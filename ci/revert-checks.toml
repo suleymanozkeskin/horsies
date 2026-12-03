@@ -2235,7 +2235,7 @@ id = "ts-seat-sends-the-result-as-one-piece"
 file = "clients/typescript/horsies/src/codec/end-path-bounds.ts"
 find = 'export const END_SLICE_BYTES = 1_048_576;'
 replace = 'export const END_SLICE_BYTES = 1_073_741_824;'
-command = 'cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/seats/end-path-transfer.test.ts -t "the main loop.s largest gap stays near the time of one piece"'
+command = 'cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/seats/end-path-transfer.test.ts -t "each append to the core is its own macrotask"'
 expect = "fail"
 timeout_minutes = 45
 

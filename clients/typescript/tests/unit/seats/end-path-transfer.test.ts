@@ -580,49 +580,75 @@ describe("a seat isolate and the seat pool, one thread", () => {
   });
 });
 
-// ---- Level of the worker threads: the main loop's gaps -------------------------------------------------------------
+// ---- Level of the worker threads: the order of the main thread's appends ------------------------------------------------
 
 const ENTRY: string = fileURLToPath(new URL("fixtures/seat-entry.ts", import.meta.url));
 
-/** The core's copy of a piece out of a JavaScript string, modelled at 1 ns for each byte: the main thread is held that long. */
+/** The core's copy of a piece, modelled at 2 ns for each byte and at least 2 ms: the main thread is held that long, so a timer of 0 ms is due after it. */
 function coreCopy(bytes: number): void {
-  const until = performance.now() + bytes / 1_000_000;
+  const until = performance.now() + Math.max(2, bytes / 500_000);
 
   while (performance.now() < until) {
     // The copy of the core holds the main thread: nothing else runs here.
   }
 }
 
-/** The time of one piece's copy on the main thread: the decode of 1 MiB and the modelled copy of the core. */
-function pieceCopyMs(): number {
-  const bytes = new TextEncoder().encode("x".repeat(MIB)).buffer;
-  const samples: number[] = [];
+/** What the main thread did, in order: a call of `appendResultBytes` with its size, a callback of the test's timer, a piece in, an acknowledgement out. */
+type MainEvent =
+  | { readonly kind: "append"; readonly bytes: number }
+  | { readonly kind: "tick" }
+  | { readonly kind: "pieceIn" }
+  | { readonly kind: "ackOut" };
 
-  for (let round = 0; round < 15; round += 1) {
-    const started = performance.now();
-
-    coreCopy(decoder.decode(bytes).length);
-    samples.push(performance.now() - started);
-  }
-
-  samples.sort((first, second) => first - second);
-
-  return samples[Math.floor(samples.length / 2)] ?? 0;
-}
-
-describe("the main loop while a seat sends a 64 MiB result", () => {
-  test("the main loop's largest gap stays near the time of one piece's copy", async () => {
+describe("the main thread while a seat sends a 64 MiB result", () => {
+  test("each append to the core is its own macrotask: a timer runs between two appends, each append is at most END_SLICE_BYTES, and at most END_PIECES_IN_FLIGHT pieces are in transit", async () => {
     const outcomes = new Map<bigint, SeatOutcome>();
     const defects: CoreDefect[] = [];
+    const events: MainEvent[] = [];
     const endPath = new FakeEndPathCalls();
-    // The core copies each piece out of a JavaScript string: `coreCopy` stands for that.
+
+    // The test's timer: each append schedules one callback. It runs before the next append only if that append is in a later macrotask.
     endPath.onAppend = (text) => {
+      events.push({ kind: "append", bytes: Buffer.byteLength(text, "utf8") });
+      setTimeout(() => {
+        events.push({ kind: "tick" });
+      }, 0);
       coreCopy(text.length);
     };
 
+    const start = workerIsolates(ENTRY, seatResourceLimits(getHeapStatistics().heap_size_limit));
+
     const started = startSeatPool(testPoolSize(1), {
       endPath,
-      start: workerIsolates(ENTRY, seatResourceLimits(getHeapStatistics().heap_size_limit)),
+      start: (marker, isolateEvents) => {
+        const begun = start(marker, {
+          ...isolateEvents,
+          message: (message) => {
+            if ("kind" in message && message.kind === "piece") {
+              events.push({ kind: "pieceIn" });
+            }
+
+            isolateEvents.message(message);
+          },
+        });
+
+        if (begun.kind === "notStarted") {
+          return begun;
+        }
+
+        return {
+          kind: "started",
+          isolate: {
+            post: (message) => {
+              if (message.kind === "pieceAck") {
+                events.push({ kind: "ackOut" });
+              }
+
+              begun.isolate.post(message);
+            },
+          },
+        };
+      },
       memory: UNREAD_MEMORY,
       bounds: () => TEST_SEAT_BOUNDS,
       clock: () => performance.now(),
@@ -648,18 +674,6 @@ describe("the main loop while a seat sends a 64 MiB result", () => {
     });
 
     await started.booted;
-
-    const copyMs = pieceCopyMs();
-    const gaps: number[] = [];
-    let last = performance.now();
-
-    const sampler = setInterval(() => {
-      const now = performance.now();
-
-      gaps.push(now - last);
-      last = now;
-    }, 1);
-
     started.pool.run({
       kind: "runBody",
       runKey: 1n,
@@ -670,22 +684,46 @@ describe("the main loop while a seat sends a 64 MiB result", () => {
       maxRetries: 0,
       facts: { kind: "notRecorded" },
     });
-    last = performance.now();
     await until(() => outcomes.has(1n) || defects.length > 0, 120_000, "the settle of the 64 MiB run");
-    clearInterval(sampler);
+    await settled();
     assert.deepEqual(defects.map((defect) => defect.message), []);
     assert.deepEqual(outcomes.get(1n), { kind: "blocks" });
     assert.equal(endPath.textOf(1n).length, 64 * MIB + 2);
 
-    const largestGap = Math.max(...gaps);
-    const bound = GAP_FACTOR * copyMs + GAP_SLACK_MS;
+    const appends = events.filter((event) => event.kind === "append");
 
-    assert.ok(largestGap <= bound, `the largest gap ${largestGap.toFixed(1)} ms is over ${bound.toFixed(1)} ms (one piece's copy: ${copyMs.toFixed(2)} ms)`);
+    assert.ok(appends.length >= 64, `appends: ${String(appends.length)}`);
+    assert.ok(appends.every((event) => event.bytes <= END_SLICE_BYTES), "an append is over END_SLICE_BYTES");
+
+    // Between two appends there is a callback of the test's timer: the appends are in different macrotasks.
+    let ticksSinceAppend = 0;
+    let sawAppend = false;
+
+    for (const event of events) {
+      if (event.kind === "tick") {
+        ticksSinceAppend += 1;
+      } else if (event.kind === "append") {
+        assert.ok(!sawAppend || ticksSinceAppend > 0, "two appends with no timer callback between them");
+        sawAppend = true;
+        ticksSinceAppend = 0;
+      }
+    }
+
+    // Pieces in transit, as the main thread sees them: pieces in, minus acknowledgements out.
+    let inTransit = 0;
+    let most = 0;
+
+    for (const event of events) {
+      if (event.kind === "pieceIn") {
+        inTransit += 1;
+      } else if (event.kind === "ackOut") {
+        inTransit -= 1;
+      }
+
+      most = Math.max(most, inTransit);
+    }
+
+    assert.ok(most <= END_PIECES_IN_FLIGHT, `most pieces in transit: ${String(most)}`);
+    assert.equal(inTransit, 0);
   });
 });
-
-/** The gaps that the main loop may show: this many piece copies (the pool's turn, the clone of a small post)... */
-const GAP_FACTOR = 4;
-
-/** ...and this much slack for the timer of the sampler and the other threads of the machine. */
-const GAP_SLACK_MS = 30;
