@@ -32,8 +32,8 @@ const LISTEN_TASK_DONE: &str = "LISTEN \"task_done\"";
 const UNLISTEN_TASK_DONE: &str = "UNLISTEN \"task_done\"";
 
 /// The LISTEN and UNLISTEN of the workflow result wait's channel.
-const LISTEN_WORKFLOW_DONE: &str = "LISTEN \"workflow_done\"";
-const UNLISTEN_WORKFLOW_DONE: &str = "UNLISTEN \"workflow_done\"";
+const LISTEN_RUN_DONE: &str = "LISTEN \"horsies_run_done\"";
+const UNLISTEN_RUN_DONE: &str = "UNLISTEN \"horsies_run_done\"";
 
 fn pong_payload(correlation_id: &str) -> String {
     serde_json::to_string(&WorkerPongPayload {
@@ -193,7 +193,7 @@ async fn a_result_wait_dropped_while_it_waits_unlistens_its_channel() {
 /// a workflow result wait (`wait_workflow_end`, the wait of
 /// `WorkflowHandle.get`) that its caller drops while it waits leaves no
 /// LISTEN behind. The drop of its subscription is synchronous, so no second
-/// cancel can interrupt it; the listener then UNLISTENs `workflow_done`.
+/// cancel can interrupt it; the listener then UNLISTENs `horsies_run_done`.
 #[tokio::test]
 async fn a_workflow_wait_dropped_while_it_waits_unlistens_its_channel() {
     let application_name = format!("workflow_wait_drop_{}", Uuid::new_v4().simple());
@@ -219,13 +219,12 @@ async fn a_workflow_wait_dropped_while_it_waits_unlistens_its_channel() {
 
     let listened = tokio::select! {
         _ended = &mut wait => panic!("the wait for a RUNNING workflow ended before its limit"),
-        listened = wait_for_listener_statement(&pool, &application_name, LISTEN_WORKFLOW_DONE) => listened,
+        listened = wait_for_listener_statement(&pool, &application_name, LISTEN_RUN_DONE) => listened,
     };
-    assert!(listened, "the wait subscribed on workflow_done");
+    assert!(listened, "the wait subscribed on horsies_run_done");
     drop(wait);
 
-    let unlistened =
-        wait_for_listener_statement(&pool, &application_name, UNLISTEN_WORKFLOW_DONE).await;
+    let unlistened = wait_for_listener_statement(&pool, &application_name, UNLISTEN_RUN_DONE).await;
     sql::query("DELETE FROM horsies_runs WHERE id = $1")
         .bind(workflow_id)
         .execute(&pool)

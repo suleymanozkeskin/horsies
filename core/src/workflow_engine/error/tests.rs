@@ -56,7 +56,7 @@ fn stored_data_and_contract_errors_are_not_retryable() {
         },
         WorkflowError::InvalidStatus("BOGUS".to_owned()),
         WorkflowError::StepContract(StepContractError::UnknownOutcome {
-            function: "horsies_workflow_node_finish",
+            function: "horsies_run_node_finish",
             outcome: "BOGUS".to_owned(),
         }),
     ];

@@ -1,36 +1,52 @@
 #!/usr/bin/env python3
-"""Write the function section of the run table migration from the newest texts of the chain.
+"""Write the generated sections of the run table migrations from the newest texts of the chain.
 
 Usage (from the repository root):
-    python3 tools/run-tables-migration/generate.py            write the section
-    python3 tools/run-tables-migration/generate.py --check    exit 1 when the file differs
+    python3 tools/run-tables-migration/generate.py                      write every section
+    python3 tools/run-tables-migration/generate.py --check              exit 1 when a file differs
+    python3 tools/run-tables-migration/generate.py --migration 1031     only this migration
 
-The migration (`MIGRATION_PATH`) renames the workflow tables and their columns, maps the run
-states, and replaces `is_subworkflow` by `node_kind`. Every SQL function whose body names a
-renamed table or column, or reads a changed run state or node kind, must be created again in
-that migration. This script makes each of those texts from the newest text of the function in
-the chain, so the reviewer reads one diff per function against its newest text:
+Each target migration (`TARGETS`, in chain order) holds one generated section between two marker
+lines. Its data module names its renames:
+- `1030_run_tables.sql` (`edits.py`): the workflow tables and their columns take their run names,
+  the run states and `is_subworkflow` change. Every SQL function whose body names a renamed table or
+  column, or reads a changed run state or node kind, is created again under its own name.
+- `1031_run_function_names.sql` (`function_names.py`): the SQL functions, their row type and the
+  notify channels take their run names, and the lineage value `FIRST_RUN` is `ORIGINAL`. The section
+  renames the type and each function (`ALTER ... RENAME`: the object id stays, so triggers keep their
+  function), then creates again every renamed function and every function whose text names a renamed
+  function, type, channel or value.
 
-1. Find every `CREATE FUNCTION` and `DROP FUNCTION` line of `core/baseline/*.sql` and
-   `core/migrations/*.sql` with `git grep` (tracked files of the working tree). The migration
-   itself is left out, so a rerun reads the same chain. A function whose last line in chain
-   order is a CREATE is live; that CREATE is its newest text.
-2. Select each live function whose newest text holds a renamed name in its code (`edits.py`:
-   `IDENTIFIER_RENAMES`, `LITERAL_RENAMES`), or that `edits.py` names (`FUNCTION_EDITS`).
-3. Make the new text: `CREATE OR REPLACE FUNCTION`. The head (the text before the body's dollar
-   quote: parameters, result columns, options) takes the table renames only, so the parameter and
-   result names of each function stay as they are. The body takes the identifier renames in code
-   (never in a quoted literal or a comment) and the literal renames on whole quoted literals.
-   Comments take the table renames. Then the edits of `FUNCTION_EDITS` apply, each an exact text
-   with the number of times it occurs.
-4. Check the result: no code token of `RESIDUE_TOKENS` is left in the body unless `FUNCTION_EDITS`
-   keeps it with a count (`keep`), and every edit applied its count.
-5. Write the functions, in chain order of their newest text, between the two marker lines of
-   the migration.
+This script makes each text from the newest text of the function in the chain before the target,
+so the reviewer reads one diff per function against its newest text:
 
-Effects: reads the chain through `git grep` and the working tree; writes only the migration
-file (not with `--check`). Exit status: 0 done or equal; 1 `--check` found a difference; 2 a
-read failed or a marker is missing; 3 an edit, a keep or a residue check failed (each message
+1. Find every `CREATE FUNCTION`, `DROP FUNCTION` and `ALTER FUNCTION <name> RENAME TO <name>;` line
+   of `core/baseline/*.sql` and `core/migrations/*.sql` with `git grep` (tracked files of the
+   working tree). The target and every later file are left out, so a rerun reads the same chain.
+   A function whose last line in chain order is a CREATE is live; that CREATE is its newest text.
+   A rename ends the old name; a CREATE of the new name must follow it.
+2. Check the object renames of the target against the live functions: each renamed function is
+   live, no new name is live, and every live function whose name holds a rename word is renamed or
+   kept by name.
+3. Select each live function whose head names a renamed object, whose body code holds a renamed
+   name, or whose literals hold a renamed literal or name; or that the data module names
+   (`FUNCTION_EDITS`).
+4. Make the new text: `CREATE OR REPLACE FUNCTION`. The head (the text before the body's dollar
+   quote: name, parameters, result columns, options) and the comments take the head renames, so
+   the parameter and result names of each function stay as they are. The body takes the identifier
+   renames in code, the literal renames on whole quoted literals and the literal token renames on
+   names inside other literals. Then the edits of `FUNCTION_EDITS` apply, each an exact text with
+   the number of times it occurs.
+5. Check the result: no code token of the residue list is left in the body unless `FUNCTION_EDITS`
+   keeps it with a count (`keep`), no literal holds a literal residue token, and every edit applied
+   its count.
+6. Write the object renames, then the functions in chain order of their newest text, between the
+   two marker lines of the target.
+
+Effects: reads the chain through `git grep` and the working tree; writes only the target files (not
+with `--check`). A target reads the earlier targets as they are in the working tree, so the targets
+are written in chain order. Exit status: 0 done or equal; 1 `--check` found a difference; 2 a read
+failed or a marker is missing; 3 an edit, a keep, a rename or the residue check failed (each message
 names the function and the text).
 """
 
@@ -40,7 +56,7 @@ import argparse
 import re
 import subprocess
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -48,21 +64,26 @@ from typing import Final
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import edits  # noqa: E402  (the data module next to this file)
+import edits  # noqa: E402  (the data module of the run tables, next to this file)
+import function_names  # noqa: E402  (the data module of the function names, next to this file)
 
-MIGRATION_PATH: Final = Path("core/migrations/1030_run_tables.sql")
 CHAIN_DIRECTORIES: Final = ("core/baseline", "core/migrations")
-BEGIN_MARKER: Final = "-- BEGIN FUNCTIONS made by tools/run-tables-migration/generate.py"
-END_MARKER: Final = "-- END FUNCTIONS made by tools/run-tables-migration/generate.py"
+SCRIPT_PATH: Final = "tools/run-tables-migration/generate.py"
 MAX_STATEMENT_LINES: Final = 2000  # bound of one CREATE FUNCTION statement
 MAX_HEAD_LINES: Final = 200  # bound of the lines before the body opens
+CHAIN_LINE_PATTERN: Final = (
+    r"^(CREATE (OR REPLACE )?FUNCTION|DROP FUNCTION( IF EXISTS)?) [a-z_][a-z0-9_]*"
+    r"|^ALTER FUNCTION [a-z_][a-z0-9_]* RENAME TO [a-z_][a-z0-9_]*;"
+)
 DEFINITION: Final = re.compile(
-    r"^(?P<path>[^:]+):(?P<line>[0-9]+):(?P<verb>CREATE (?:OR REPLACE )?FUNCTION|DROP FUNCTION(?: IF EXISTS)?) "
-    r"(?P<name>[a-z_][a-z0-9_]*)"
+    r"^(?P<path>[^:]+):(?P<line>[0-9]+):(?:"
+    r"(?P<verb>CREATE (?:OR REPLACE )?FUNCTION|DROP FUNCTION(?: IF EXISTS)?) (?P<name>[a-z_][a-z0-9_]*)"
+    r"|ALTER FUNCTION (?P<old>[a-z_][a-z0-9_]*) RENAME TO (?P<new>[a-z_][a-z0-9_]*);)"
 )
 DOLLAR_TAG: Final = re.compile(r"\bAS (\$[a-z_]*\$)")
 TOKEN_BOUNDARY_BEFORE: Final = r"(?<![A-Za-z0-9_$])"
 TOKEN_BOUNDARY_AFTER: Final = r"(?![A-Za-z0-9_])"
+NEVER: Final = re.compile(r"(?!)")  # the pattern of an empty token list
 
 
 class ReadFailure(Exception):
@@ -70,17 +91,38 @@ class ReadFailure(Exception):
 
 
 class EditFailure(Exception):
-    """An edit, a keep or the residue check did not hold."""
+    """An edit, a keep, a rename or the residue check did not hold."""
 
 
 @dataclass(frozen=True)
-class Definition:
-    """One CREATE or DROP line of a function in the chain."""
+class Created:
+    """A CREATE FUNCTION line of the chain."""
 
     path: str
     line: int  # 1-based
-    is_create: bool
     name: str
+
+
+@dataclass(frozen=True)
+class Dropped:
+    """A DROP FUNCTION line of the chain."""
+
+    path: str
+    line: int  # 1-based
+    name: str
+
+
+@dataclass(frozen=True)
+class Renamed:
+    """An `ALTER FUNCTION <name> RENAME TO <new_name>;` line of the chain."""
+
+    path: str
+    line: int  # 1-based
+    name: str
+    new_name: str
+
+
+Definition = Created | Dropped | Renamed
 
 
 @dataclass(frozen=True)
@@ -106,6 +148,111 @@ class Segment:
     text: str
 
 
+@dataclass(frozen=True)
+class Renames:
+    """The text renames of one target.
+
+    head: the tokens of the head code and of every comment. identifiers: the tokens of the body code.
+    literals: whole plain quoted literals. literal_tokens: tokens inside the other literals.
+    residue: code tokens that no re-created body may hold unless kept. literal_residue: tokens that no
+    literal of a re-created body may hold.
+    """
+
+    head: Mapping[str, str]
+    identifiers: Mapping[str, str]
+    literals: Mapping[str, str]
+    literal_tokens: Mapping[str, str]
+    residue: tuple[str, ...]
+    literal_residue: tuple[str, ...]
+    function_edits: Mapping[str, edits.FunctionEdits]
+
+
+@dataclass(frozen=True)
+class ObjectRenames:
+    """The `ALTER ... RENAME` statements of one target, with the rule that checks them.
+
+    A live function whose name holds a word of `rename_words` is in `functions` or in `kept_functions`.
+    """
+
+    functions: Mapping[str, str]
+    types: Mapping[str, str]
+    rename_words: frozenset[str]
+    kept_functions: frozenset[str]
+
+
+@dataclass(frozen=True)
+class Target:
+    """One migration with a generated section."""
+
+    key: str
+    migration: Path
+    section_label: str
+    renames: Renames
+    objects: ObjectRenames
+
+    def begin_marker(self) -> str:
+        return f"-- BEGIN {self.section_label} made by {SCRIPT_PATH}"
+
+    def end_marker(self) -> str:
+        return f"-- END {self.section_label} made by {SCRIPT_PATH}"
+
+
+NO_OBJECT_RENAMES: Final = ObjectRenames(functions={}, types={}, rename_words=frozenset(), kept_functions=frozenset())
+
+FUNCTION_NAME_RENAMES: Final[dict[str, str]] = {
+    **function_names.FUNCTION_RENAMES,
+    **function_names.TYPE_RENAMES,
+}
+
+TARGETS: Final[tuple[Target, ...]] = (
+    Target(
+        key="1030",
+        migration=Path("core/migrations/1030_run_tables.sql"),
+        section_label="FUNCTIONS",
+        renames=Renames(
+            head=edits.TABLE_RENAMES,
+            identifiers=edits.IDENTIFIER_RENAMES,
+            literals=edits.LITERAL_RENAMES,
+            literal_tokens={},
+            residue=edits.RESIDUE_TOKENS,
+            literal_residue=(),
+            function_edits=edits.FUNCTION_EDITS,
+        ),
+        objects=NO_OBJECT_RENAMES,
+    ),
+    Target(
+        key="1031",
+        migration=Path("core/migrations/1031_run_function_names.sql"),
+        section_label="RENAMES AND FUNCTIONS",
+        renames=Renames(
+            head={**FUNCTION_NAME_RENAMES, **function_names.CHANNEL_RENAMES, **function_names.VALUE_RENAMES},
+            identifiers=FUNCTION_NAME_RENAMES,
+            # A whole literal that names a function is the label of that function (the release line fence).
+            literals={
+                **function_names.FUNCTION_RENAMES,
+                **function_names.CHANNEL_RENAMES,
+                **function_names.VALUE_RENAMES,
+            },
+            # A function name inside a message names the function that raises it.
+            literal_tokens=function_names.FUNCTION_RENAMES,
+            residue=tuple(FUNCTION_NAME_RENAMES),
+            literal_residue=(
+                *function_names.FUNCTION_RENAMES,
+                *function_names.CHANNEL_RENAMES,
+                *function_names.VALUE_RENAMES,
+            ),
+            function_edits={},
+        ),
+        objects=ObjectRenames(
+            functions=function_names.FUNCTION_RENAMES,
+            types=function_names.TYPE_RENAMES,
+            rename_words=function_names.RENAME_WORDS,
+            kept_functions=function_names.KEPT_FUNCTION_NAMES,
+        ),
+    ),
+)
+
+
 def run_git(arguments: Sequence[str]) -> str:
     """The standard output of `git <arguments>`. Raises ReadFailure with git's message."""
     completed = subprocess.run(["git", *arguments], capture_output=True, text=True, check=False)
@@ -127,34 +274,32 @@ def chain_order_key(path: str) -> tuple[int, str]:
             raise ReadFailure(f"{path}: not a chain folder ({other})")
 
 
-def read_definitions() -> list[Definition]:
-    """Every CREATE FUNCTION and DROP FUNCTION line of the chain, in chain order, the migration left out."""
-    output = run_git(
-        [
-            "grep",
-            "-n",
-            "-E",
-            r"^(CREATE (OR REPLACE )?FUNCTION|DROP FUNCTION( IF EXISTS)?) [a-z_][a-z0-9_]*",
-            "--",
-            *CHAIN_DIRECTORIES,
-        ]
-    )
+def definition_of(raw: str) -> Definition:
+    """The definition of one `git grep -n` line."""
+    match_ = DEFINITION.match(raw)
+    if match_ is None:
+        raise ReadFailure(f"git grep line not understood: {raw!r}")
+    path = match_.group("path")
+    line = int(match_.group("line"))
+    match match_.group("verb"):
+        case str(verb) if verb.startswith("CREATE"):
+            return Created(path=path, line=line, name=match_.group("name"))
+        case str():
+            return Dropped(path=path, line=line, name=match_.group("name"))
+        case None:
+            return Renamed(path=path, line=line, name=match_.group("old"), new_name=match_.group("new"))
+
+
+def read_definitions(target: Target) -> list[Definition]:
+    """Every function line of the chain before `target`, in chain order."""
+    output = run_git(["grep", "-n", "-E", CHAIN_LINE_PATTERN, "--", *CHAIN_DIRECTORIES])
+    limit = chain_order_key(target.migration.as_posix())
     definitions: list[Definition] = []
     for raw in output.splitlines():
-        match_ = DEFINITION.match(raw)
-        if match_ is None:
-            raise ReadFailure(f"git grep line not understood: {raw!r}")
-        path = match_.group("path")
-        if path == MIGRATION_PATH.as_posix() or not path.endswith(".sql"):
+        definition = definition_of(raw)
+        if not definition.path.endswith(".sql") or chain_order_key(definition.path) >= limit:
             continue
-        definitions.append(
-            Definition(
-                path=path,
-                line=int(match_.group("line")),
-                is_create=match_.group("verb").startswith("CREATE"),
-                name=match_.group("name"),
-            )
-        )
+        definitions.append(definition)
     definitions.sort(key=lambda item: (chain_order_key(item.path), item.line))
     return definitions
 
@@ -186,25 +331,40 @@ def statement_text(lines: Sequence[str], start: int, path: str) -> str:
     raise ReadFailure(f"{path}:{start + 1}: no closing {tag} within {MAX_STATEMENT_LINES} lines")
 
 
+def check_renames_are_created(definitions: Sequence[Definition]) -> None:
+    """Every rename line of the chain is followed by a CREATE of its new name."""
+    for position, definition in enumerate(definitions):
+        match definition:
+            case Renamed(path=path, line=line, name=old, new_name=new):
+                if not any(
+                    isinstance(later, Created) and later.name == new for later in definitions[position + 1 :]
+                ):
+                    raise ReadFailure(f"{path}:{line}: {old} is renamed to {new}, and no later CREATE of {new} follows")
+            case Created() | Dropped():
+                pass
+
+
 def newest_texts(definitions: Sequence[Definition]) -> list[NewestText]:
     """The newest CREATE of each live function, in chain order of that CREATE."""
+    check_renames_are_created(definitions)
     last: dict[str, Definition] = {}
     for definition in definitions:
         last[definition.name] = definition
     file_lines: dict[str, list[str]] = {}
     texts: list[NewestText] = []
     for definition in sorted(last.values(), key=lambda item: (chain_order_key(item.path), item.line)):
-        if not definition.is_create:
-            continue
-        lines = file_lines.get(definition.path)
-        if lines is None:
-            try:
-                lines = Path(definition.path).read_text(encoding="utf-8").splitlines()
-            except OSError as error:
-                raise ReadFailure(f"{definition.path}: {error}") from error
-            file_lines[definition.path] = lines
-        text = statement_text(lines, definition.line - 1, definition.path)
-        texts.append(NewestText(definition.name, definition.path, definition.line, text))
+        match definition:
+            case Created(path=path, line=line, name=name):
+                lines = file_lines.get(path)
+                if lines is None:
+                    try:
+                        lines = Path(path).read_text(encoding="utf-8").splitlines()
+                    except OSError as error:
+                        raise ReadFailure(f"{path}: {error}") from error
+                    file_lines[path] = lines
+                texts.append(NewestText(name, path, line, statement_text(lines, line - 1, path)))
+            case Dropped() | Renamed():
+                pass
     return texts
 
 
@@ -270,13 +430,31 @@ def segments_of(text: str) -> list[Segment]:
 
 
 def token_pattern(tokens: Sequence[str]) -> re.Pattern[str]:
+    if not tokens:
+        return NEVER
     alternatives = "|".join(re.escape(token) for token in sorted(tokens, key=len, reverse=True))
     return re.compile(TOKEN_BOUNDARY_BEFORE + "(" + alternatives + ")" + TOKEN_BOUNDARY_AFTER)
 
 
-IDENTIFIER_PATTERN: Final = token_pattern(list(edits.IDENTIFIER_RENAMES))
-COMMENT_PATTERN: Final = token_pattern(list(edits.TABLE_RENAMES))
-RESIDUE_PATTERN: Final = token_pattern(list(edits.RESIDUE_TOKENS))
+@dataclass(frozen=True)
+class Patterns:
+    """The compiled token patterns of one target."""
+
+    head: re.Pattern[str]
+    identifiers: re.Pattern[str]
+    literal_tokens: re.Pattern[str]
+    residue: re.Pattern[str]
+    literal_residue: re.Pattern[str]
+
+
+def patterns_of(renames: Renames) -> Patterns:
+    return Patterns(
+        head=token_pattern(list(renames.head)),
+        identifiers=token_pattern(list(renames.identifiers)),
+        literal_tokens=token_pattern(list(renames.literal_tokens)),
+        residue=token_pattern(list(renames.residue)),
+        literal_residue=token_pattern(list(renames.literal_residue)),
+    )
 
 
 def literal_content(literal: str) -> str | None:
@@ -294,63 +472,73 @@ def split_head(name: str, text: str) -> tuple[str, str]:
     return text[: tag_match.start()], text[tag_match.start() :]
 
 
-def renamed_head(text: str) -> str:
-    """Apply the table renames to the code and comments of a function head."""
+def replaced(pattern: re.Pattern[str], mapping: Mapping[str, str], text: str) -> str:
+    return pattern.sub(lambda m: mapping[m.group(1)], text)
+
+
+def renamed_head(renames: Renames, patterns: Patterns, text: str) -> str:
+    """Apply the head renames to the code and comments of a function head."""
     parts: list[str] = []
     for segment in segments_of(text):
         match segment.kind:
             case SegmentKind.CODE | SegmentKind.COMMENT:
-                parts.append(COMMENT_PATTERN.sub(lambda m: edits.TABLE_RENAMES[m.group(1)], segment.text))
+                parts.append(replaced(patterns.head, renames.head, segment.text))
             case SegmentKind.LITERAL | SegmentKind.QUOTED_IDENTIFIER:
                 parts.append(segment.text)
     return "".join(parts)
 
 
-def renamed(text: str) -> str:
-    """Apply the identifier, literal and comment renames of `edits.py` to a function body."""
+def renamed_literal(renames: Renames, patterns: Patterns, literal: str) -> str:
+    """A whole literal rename, else the literal token renames inside it."""
+    match literal_content(literal):
+        case str(value) if value in renames.literals:
+            return "'" + renames.literals[value] + "'"
+        case _:
+            return replaced(patterns.literal_tokens, renames.literal_tokens, literal)
+
+
+def renamed(renames: Renames, patterns: Patterns, text: str) -> str:
+    """Apply the identifier, literal and comment renames of `renames` to a function body."""
     parts: list[str] = []
     for segment in segments_of(text):
         match segment.kind:
             case SegmentKind.CODE:
-                parts.append(IDENTIFIER_PATTERN.sub(lambda m: edits.IDENTIFIER_RENAMES[m.group(1)], segment.text))
+                parts.append(replaced(patterns.identifiers, renames.identifiers, segment.text))
             case SegmentKind.COMMENT:
-                parts.append(COMMENT_PATTERN.sub(lambda m: edits.TABLE_RENAMES[m.group(1)], segment.text))
+                parts.append(replaced(patterns.head, renames.head, segment.text))
             case SegmentKind.LITERAL:
-                content = literal_content(segment.text)
-                match content:
-                    case str(value) if value in edits.LITERAL_RENAMES:
-                        parts.append("'" + edits.LITERAL_RENAMES[value] + "'")
-                    case _:
-                        parts.append(segment.text)
+                parts.append(renamed_literal(renames, patterns, segment.text))
             case SegmentKind.QUOTED_IDENTIFIER:
                 parts.append(segment.text)
     return "".join(parts)
 
 
-def code_residue(text: str) -> dict[str, int]:
-    """How often each residue token occurs in the code segments of `text`."""
+def residue_counts(text: str, kind: SegmentKind, pattern: re.Pattern[str]) -> dict[str, int]:
+    """How often each token of `pattern` occurs in the segments of `kind` of `text`."""
     counts: dict[str, int] = {}
     for segment in segments_of(text):
-        if segment.kind is SegmentKind.CODE:
-            for match_ in RESIDUE_PATTERN.finditer(segment.text):
+        if segment.kind is kind:
+            for match_ in pattern.finditer(segment.text):
                 counts[match_.group(1)] = counts.get(match_.group(1), 0) + 1
     return counts
 
 
-def needs_recreation(name: str, text: str) -> bool:
-    """Whether the head names a renamed table, or the body code a renamed identifier or literal."""
+def needs_recreation(renames: Renames, patterns: Patterns, name: str, text: str) -> bool:
+    """Whether the head names a renamed object, or the body a renamed identifier, literal or literal token."""
     head, body = split_head(name, text)
     for segment in segments_of(head):
         match segment.kind:
-            case SegmentKind.CODE if COMMENT_PATTERN.search(segment.text) is not None:
+            case SegmentKind.CODE if patterns.head.search(segment.text) is not None:
                 return True
             case _:
                 pass
     for segment in segments_of(body):
         match segment.kind:
-            case SegmentKind.CODE if IDENTIFIER_PATTERN.search(segment.text) is not None:
+            case SegmentKind.CODE if patterns.identifiers.search(segment.text) is not None:
                 return True
-            case SegmentKind.LITERAL if literal_content(segment.text) in edits.LITERAL_RENAMES:
+            case SegmentKind.LITERAL if literal_content(segment.text) in renames.literals:
+                return True
+            case SegmentKind.LITERAL if patterns.literal_tokens.search(segment.text) is not None:
                 return True
             case _:
                 pass
@@ -367,9 +555,9 @@ def apply_edits(name: str, text: str, function_edits: Sequence[edits.Edit]) -> s
     return text
 
 
-def check_residue(name: str, text: str, keeps: Sequence[edits.Keep]) -> None:
-    """Every residue token left in code is kept with its exact count."""
-    left = code_residue(text)
+def check_residue(patterns: Patterns, name: str, text: str, keeps: Sequence[edits.Keep]) -> None:
+    """Every residue token left in code is kept with its exact count; no literal holds a literal residue token."""
+    left = residue_counts(text, SegmentKind.CODE, patterns.residue)
     kept = {keep.token: keep.count for keep in keeps}
     for token, count in sorted(left.items()):
         if kept.get(token) != count:
@@ -377,30 +565,64 @@ def check_residue(name: str, text: str, keeps: Sequence[edits.Keep]) -> None:
     for token, count in sorted(kept.items()):
         if left.get(token, 0) != count:
             raise EditFailure(f"{name}: keep says {count} of {token!r}; {left.get(token, 0)} left")
+    for token, count in sorted(residue_counts(text, SegmentKind.LITERAL, patterns.literal_residue).items()):
+        raise EditFailure(f"{name}: {count} literal token(s) {token!r} left")
 
 
-def made_text(source: NewestText) -> str:
+def made_text(target: Target, patterns: Patterns, source: NewestText) -> str:
     """The re-created statement of one function."""
     text = re.sub(r"^CREATE (?:OR REPLACE )?FUNCTION ", "CREATE OR REPLACE FUNCTION ", source.text, count=1)
     head, body = split_head(source.name, text)
-    text = renamed_head(head) + renamed(body)
-    function_edits = edits.FUNCTION_EDITS.get(source.name, edits.FunctionEdits())
+    text = renamed_head(target.renames, patterns, head) + renamed(target.renames, patterns, body)
+    function_edits = target.renames.function_edits.get(source.name, edits.FunctionEdits())
     text = apply_edits(source.name, text, function_edits.edits)
-    check_residue(source.name, split_head(source.name, text)[1], function_edits.keeps)
+    check_residue(patterns, source.name, split_head(source.name, text)[1], function_edits.keeps)
     return text
 
 
-def function_section(texts: Sequence[NewestText]) -> tuple[str, list[str]]:
-    """The text between the markers and the names of the functions in it, in order."""
-    selected = [text for text in texts if needs_recreation(text.name, text.text) or text.name in edits.FUNCTION_EDITS]
-    names = {text.name for text in texts}
-    unknown = sorted(set(edits.FUNCTION_EDITS) - names)
+def name_words(name: str) -> frozenset[str]:
+    return frozenset(name.split("_"))
+
+
+def object_renames_section(objects: ObjectRenames, live: frozenset[str]) -> str:
+    """The `ALTER ... RENAME` statements of the target, checked against the live functions."""
+    stale = sorted(set(objects.functions) - live) + sorted(objects.kept_functions - live)
+    if stale:
+        raise EditFailure(f"renames or keeps functions that are not live in the chain: {stale}")
+    taken = sorted(set(objects.functions.values()) & live)
+    if taken:
+        raise EditFailure(f"new function names that are live in the chain already: {taken}")
+    unlisted = sorted(
+        name
+        for name in live
+        if name_words(name) & objects.rename_words
+        and name not in objects.functions
+        and name not in objects.kept_functions
+    )
+    if unlisted:
+        raise EditFailure(f"live functions whose name holds a rename word, neither renamed nor kept: {unlisted}")
+    statements = [f"ALTER TYPE {old} RENAME TO {new};" for old, new in sorted(objects.types.items())]
+    statements += [f"ALTER FUNCTION {old} RENAME TO {new};" for old, new in sorted(objects.functions.items())]
+    return "\n".join(statements)
+
+
+def generated_section(target: Target, texts: Sequence[NewestText]) -> tuple[str, list[str]]:
+    """The text between the markers of `target` and the names of the functions in it, in order."""
+    patterns = patterns_of(target.renames)
+    live = frozenset(text.name for text in texts)
+    unknown = sorted(set(target.renames.function_edits) - live)
     if unknown:
         raise EditFailure(f"edits name functions that are not live in the chain: {unknown}")
-    blocks: list[str] = []
+    renames = object_renames_section(target.objects, live)
+    selected = [
+        text
+        for text in texts
+        if needs_recreation(target.renames, patterns, text.name, text.text) or text.name in target.renames.function_edits
+    ]
+    blocks: list[str] = [renames] if renames else []
     names_written: list[str] = []
     for source in selected:
-        text = made_text(source)
+        text = made_text(target, patterns, source)
         if text == re.sub(r"^CREATE FUNCTION ", "CREATE OR REPLACE FUNCTION ", source.text, count=1):
             continue  # the edits restore the newest text: nothing to create again
         blocks.append(f"-- {source.name}: newest text {source.path}:{source.line}\n{text}")
@@ -408,47 +630,68 @@ def function_section(texts: Sequence[NewestText]) -> tuple[str, list[str]]:
     return "\n\n".join(blocks), names_written
 
 
-def replace_section(migration: str, section: str) -> str:
-    """`migration` with the text between the markers replaced by `section`."""
-    begin = migration.find(BEGIN_MARKER + "\n")
-    end = migration.find("\n" + END_MARKER)
+def replace_section(target: Target, migration: str, section: str) -> str:
+    """`migration` with the text between the markers of `target` replaced by `section`."""
+    begin = migration.find(target.begin_marker() + "\n")
+    end = migration.find("\n" + target.end_marker())
     if begin < 0 or end < 0 or end < begin:
-        raise ReadFailure(f"{MIGRATION_PATH}: the marker lines are missing or out of order")
-    head = migration[: begin + len(BEGIN_MARKER) + 1]
+        raise ReadFailure(f"{target.migration}: the marker lines are missing or out of order")
+    head = migration[: begin + len(target.begin_marker()) + 1]
     return head + "\n" + section + "\n" + migration[end:]
+
+
+@dataclass(frozen=True)
+class TargetResult:
+    target: Target
+    current: str
+    updated: str
+    names: list[str]
+
+
+def run_target(target: Target) -> TargetResult:
+    """Read the chain before `target` and make its file text. Raises ReadFailure, EditFailure, OSError."""
+    current = target.migration.read_text(encoding="utf-8")
+    section, names = generated_section(target, newest_texts(read_definitions(target)))
+    return TargetResult(target, current, replace_section(target, current, section), names)
 
 
 def main(argv: Sequence[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--check", action="store_true", help="exit 1 when the migration differs")
+    parser.add_argument("--check", action="store_true", help="exit 1 when a migration differs")
     parser.add_argument("--list", action="store_true", help="print the re-created function names")
+    parser.add_argument(
+        "--migration",
+        choices=[target.key for target in TARGETS],
+        action="append",
+        help="only this migration (repeatable); default: every target, in chain order",
+    )
     arguments = parser.parse_args(argv)
-    try:
-        migration = MIGRATION_PATH.read_text(encoding="utf-8")
-        section, names = function_section(newest_texts(read_definitions()))
-        updated = replace_section(migration, section)
-    except ReadFailure as failure:
-        print(f"generate: {failure}", file=sys.stderr)
-        return 2
-    except OSError as error:
-        print(f"generate: {MIGRATION_PATH}: {error}", file=sys.stderr)
-        return 2
-    except EditFailure as failure:
-        print(f"generate: {failure}", file=sys.stderr)
-        return 3
-    if arguments.list:
-        print("\n".join(names))
-    match arguments.check:
-        case True if updated != migration:
-            print(f"generate: {MIGRATION_PATH} differs from the script output", file=sys.stderr)
-            return 1
-        case True:
-            print(f"generate: {MIGRATION_PATH} is equal to the script output ({len(names)} functions)")
-            return 0
-        case False:
-            MIGRATION_PATH.write_text(updated, encoding="utf-8")
-            print(f"generate: wrote {len(names)} functions into {MIGRATION_PATH}")
-            return 0
+    chosen = [target for target in TARGETS if arguments.migration is None or target.key in arguments.migration]
+    differs = False
+    for target in chosen:
+        try:
+            result = run_target(target)
+        except ReadFailure as failure:
+            print(f"generate: {failure}", file=sys.stderr)
+            return 2
+        except OSError as error:
+            print(f"generate: {target.migration}: {error}", file=sys.stderr)
+            return 2
+        except EditFailure as failure:
+            print(f"generate: {target.migration}: {failure}", file=sys.stderr)
+            return 3
+        if arguments.list:
+            print("\n".join(result.names))
+        match arguments.check:
+            case True if result.updated != result.current:
+                print(f"generate: {target.migration} differs from the script output", file=sys.stderr)
+                differs = True
+            case True:
+                print(f"generate: {target.migration} is equal to the script output ({len(result.names)} functions)")
+            case False:
+                target.migration.write_text(result.updated, encoding="utf-8")
+                print(f"generate: wrote {len(result.names)} functions into {target.migration}")
+    return 1 if differs else 0
 
 
 if __name__ == "__main__":

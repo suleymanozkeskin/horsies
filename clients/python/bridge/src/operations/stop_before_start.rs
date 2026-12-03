@@ -1,5 +1,5 @@
 //! The stop of a claimed workflow task whose start missed, through the core:
-//! `horsies_workflow_task_stop_before_start`
+//! `horsies_run_task_stop_before_start`
 //! (`PostgresBroker::stop_workflow_task_before_start`).
 //!
 //! A Python child sends it after `start_attempt` missed for a workflow
@@ -178,7 +178,7 @@ mod tests {
         let StopRecord::Failed(failed) = stop_record(
             task(),
             Err(BrokerError::TerminalizationContract(
-                "horsies_workflow_task_stop_before_start returned 0 rows".to_owned(),
+                "horsies_run_task_stop_before_start returned 0 rows".to_owned(),
             )),
         ) else {
             panic!("a failed stop gives StopBeforeStartFailed");

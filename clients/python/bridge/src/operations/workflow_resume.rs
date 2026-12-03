@@ -1,5 +1,5 @@
 //! The resume of a workflow through the core
-//! (`PostgresBroker::resume_client_workflow`): `horsies_workflow_resume` with
+//! (`PostgresBroker::resume_client_workflow`): `horsies_run_resume` with
 //! its child starts from the handle's child spec source, the parent advances
 //! after the commit, and the recovery pass of the tree.
 //!

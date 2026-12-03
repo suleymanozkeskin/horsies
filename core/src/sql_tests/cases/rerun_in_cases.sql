@@ -159,7 +159,7 @@ SELECT rin_expect('fixture: the live source',
     (SELECT outcome FROM horsies_enqueue_task(
         rin_id(900), 'rin.task', 'q_rin', 100, '{"x":1}', NULL, 'ISOLATED', 'forever', TRUE, 3, NULL,
         now(), 'NOW', NULL, NULL, 1::smallint, sha256('live'::bytea),
-        'FIRST_RUN', NULL, NULL, 'UNKEYED', NULL, NULL, NULL, 'FIRST', 'NO_CARRIER', NULL, NULL, build_release_line()
+        'ORIGINAL', NULL, NULL, 'UNKEYED', NULL, NULL, NULL, 'FIRST', 'NO_CARRIER', NULL, NULL, build_release_line()
     )),
     'INSERTED');
 

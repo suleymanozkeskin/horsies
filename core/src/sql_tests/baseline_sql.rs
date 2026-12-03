@@ -28,13 +28,15 @@ use crate::broker::migrations::{
     RELEASE_LINE_MIGRATION_VERSION, RELEASE_UNSTARTED_ATTEMPT_MIGRATION_VERSION,
     RERUN_IN_MIGRATION_VERSION, RERUN_IN_VALIDATE_MIGRATION_VERSION,
     RETRY_POLICY_KEYS_AND_CUSTOM_CATEGORY_MIGRATION_VERSION, RUN_CLAIM_STATES_MIGRATION_VERSION,
-    RUN_TABLES_MIGRATION_VERSION, SCHEDULE_REFUSED_FIRES_MIGRATION_VERSION,
-    SEND_IN_MIGRATION_VERSION, START_COMMAND_FINGERPRINT_MIGRATION_VERSION,
-    START_REFUSAL_MIGRATION_VERSION, SUB_WORKFLOW_FAILED_CODE_MIGRATION_VERSION,
+    RUN_FUNCTION_NAMES_MIGRATION_VERSION, RUN_TABLES_MIGRATION_VERSION,
+    SCHEDULE_REFUSED_FIRES_MIGRATION_VERSION, SEND_IN_MIGRATION_VERSION,
+    START_COMMAND_FINGERPRINT_MIGRATION_VERSION, START_REFUSAL_MIGRATION_VERSION,
+    SUB_WORKFLOW_FAILED_CODE_MIGRATION_VERSION,
     TERMINALIZATION_MISS_CLAIM_GENERATION_MIGRATION_VERSION,
     TYPESCRIPT_CLIENT_FAMILY_MIGRATION_VERSION, WORKER_CAPABILITIES_MIGRATION_VERSION,
     WORKER_PROFILE_NAME_MIGRATION_VERSION, WORKFLOW_SETTLE_ENDED_NODE_MIGRATION_VERSION,
 };
+use crate::broker::process_listener::RUN_DONE_CHANNEL;
 
 const FUNCTION_CALLS_SQL: &str = include_str!("cases/baseline_function_calls.sql");
 
@@ -568,6 +570,184 @@ const LATER_MIGRATION_OBJECTS: [MigrationObjects; LATER_MIGRATION_FILES.len()] =
         ],
         added_functions: &[],
         dropped_functions: &[],
+    },
+    // The run function names: each renamed function drops its old name and
+    // adds its new one; a function created again under its name is in
+    // neither list.
+    MigrationObjects {
+        version: RUN_FUNCTION_NAMES_MIGRATION_VERSION,
+        added_tables: &[],
+        dropped_tables: &[],
+        added_functions: &[
+            "horsies_abandon_nodes_of_paused_runs",
+            "horsies_cancel_nodes_of_cancelled_run",
+            "horsies_cancelled_claims",
+            "horsies_claim_states",
+            "horsies_find_non_runnable_graph_node_tasks",
+            "horsies_finish_graph_node_task_success",
+            "horsies_monitoring_graph_node",
+            "horsies_monitoring_run",
+            "horsies_monitoring_runs",
+            "horsies_node_downstream_child_graph",
+            "horsies_notify_run_status_change",
+            "horsies_run_apply_recovery_limit",
+            "horsies_run_args_from_entries",
+            "horsies_run_args_from_index",
+            "horsies_run_audit_claim_renew",
+            "horsies_run_cancel",
+            "horsies_run_child_finish",
+            "horsies_run_child_node_result",
+            "horsies_run_child_start",
+            "horsies_run_child_start_rows",
+            "horsies_run_claimed_tasks_settle",
+            "horsies_run_err_slot",
+            "horsies_run_execution_refusal",
+            "horsies_run_expire_paused",
+            "horsies_run_explicit_output",
+            "horsies_run_fail_orphaned",
+            "horsies_run_fail_unbuildable",
+            "horsies_run_failure_error",
+            "horsies_run_json_breaks_strict_rules",
+            "horsies_run_json_int",
+            "horsies_run_json_or_null",
+            "horsies_run_json_type_name",
+            "horsies_run_move_descendants",
+            "horsies_run_node_apply",
+            "horsies_run_node_finish",
+            "horsies_run_node_reevaluate",
+            "horsies_run_node_tasks_insert",
+            "horsies_run_nodes_enqueue_ready",
+            "horsies_run_options_json",
+            "horsies_run_outcome_row",
+            "horsies_run_output_error_data",
+            "horsies_run_pause",
+            "horsies_run_phase2_record_raise",
+            "horsies_run_phase2_recover",
+            "horsies_run_phase2_source",
+            "horsies_run_policy_indices_cause",
+            "horsies_run_progress",
+            "horsies_run_promote",
+            "horsies_run_promote_and_complete",
+            "horsies_run_promote_level",
+            "horsies_run_python_str_list",
+            "horsies_run_record_failure",
+            "horsies_run_recover_completion",
+            "horsies_run_recovery_audit_page",
+            "horsies_run_recovery_record_raise",
+            "horsies_run_require",
+            "horsies_run_result_kind",
+            "horsies_run_resume",
+            "horsies_run_retry_code_entries",
+            "horsies_run_retry_codes_plain",
+            "horsies_run_retry_interval_entries",
+            "horsies_run_retry_policy_entries",
+            "horsies_run_retry_policy_refusal",
+            "horsies_run_retry_policy_value_error",
+            "horsies_run_settle_ended_node",
+            "horsies_run_source_value",
+            "horsies_run_start",
+            "horsies_run_start_advance",
+            "horsies_run_start_check",
+            "horsies_run_start_child_row",
+            "horsies_run_start_failed_node",
+            "horsies_run_start_nodes",
+            "horsies_run_start_top_row",
+            "horsies_run_start_tree",
+            "horsies_run_success_cases",
+            "horsies_run_task_input",
+            "horsies_run_task_node_refusal",
+            "horsies_run_task_options_refusal",
+            "horsies_run_task_stop_before_start",
+            "horsies_run_tree_check",
+            "horsies_run_try_complete",
+            "horsies_run_unbuildable_nodes",
+            "horsies_run_unreadable_result_cause",
+        ],
+        dropped_functions: &[
+            "horsies_abandon_nodes_of_paused_workflows",
+            "horsies_cancel_nodes_of_cancelled_workflow",
+            "horsies_cancelled_runs",
+            "horsies_find_non_runnable_workflow_tasks",
+            "horsies_finish_workflow_success",
+            "horsies_monitoring_workflow_node",
+            "horsies_monitoring_workflow_run",
+            "horsies_monitoring_workflow_runs",
+            "horsies_node_downstream_subworkflow",
+            "horsies_notify_workflow_status_change",
+            "horsies_run_claim_states",
+            "horsies_workflow_apply_recovery_limit",
+            "horsies_workflow_args_from_entries",
+            "horsies_workflow_args_from_index",
+            "horsies_workflow_audit_claim_renew",
+            "horsies_workflow_cancel",
+            "horsies_workflow_child_finish",
+            "horsies_workflow_child_node_result",
+            "horsies_workflow_child_start",
+            "horsies_workflow_child_start_rows",
+            "horsies_workflow_claimed_tasks_settle",
+            "horsies_workflow_err_slot",
+            "horsies_workflow_execution_refusal",
+            "horsies_workflow_expire_paused",
+            "horsies_workflow_explicit_output",
+            "horsies_workflow_fail_orphaned",
+            "horsies_workflow_fail_unbuildable",
+            "horsies_workflow_failure_error",
+            "horsies_workflow_json_breaks_strict_rules",
+            "horsies_workflow_json_int",
+            "horsies_workflow_json_or_null",
+            "horsies_workflow_json_type_name",
+            "horsies_workflow_move_descendants",
+            "horsies_workflow_node_apply",
+            "horsies_workflow_node_finish",
+            "horsies_workflow_node_reevaluate",
+            "horsies_workflow_node_tasks_insert",
+            "horsies_workflow_nodes_enqueue_ready",
+            "horsies_workflow_options_json",
+            "horsies_workflow_outcome_row",
+            "horsies_workflow_output_error_data",
+            "horsies_workflow_pause",
+            "horsies_workflow_phase2_record_raise",
+            "horsies_workflow_phase2_recover",
+            "horsies_workflow_phase2_source",
+            "horsies_workflow_policy_indices_cause",
+            "horsies_workflow_progress",
+            "horsies_workflow_promote",
+            "horsies_workflow_promote_and_complete",
+            "horsies_workflow_promote_level",
+            "horsies_workflow_python_str_list",
+            "horsies_workflow_record_failure",
+            "horsies_workflow_recover_completion",
+            "horsies_workflow_recovery_audit_page",
+            "horsies_workflow_recovery_record_raise",
+            "horsies_workflow_require",
+            "horsies_workflow_result_kind",
+            "horsies_workflow_resume",
+            "horsies_workflow_retry_code_entries",
+            "horsies_workflow_retry_codes_plain",
+            "horsies_workflow_retry_interval_entries",
+            "horsies_workflow_retry_policy_entries",
+            "horsies_workflow_retry_policy_refusal",
+            "horsies_workflow_retry_policy_value_error",
+            "horsies_workflow_settle_ended_node",
+            "horsies_workflow_source_value",
+            "horsies_workflow_start",
+            "horsies_workflow_start_advance",
+            "horsies_workflow_start_check",
+            "horsies_workflow_start_child_row",
+            "horsies_workflow_start_failed_node",
+            "horsies_workflow_start_nodes",
+            "horsies_workflow_start_top_row",
+            "horsies_workflow_start_tree",
+            "horsies_workflow_success_cases",
+            "horsies_workflow_task_input",
+            "horsies_workflow_task_node_refusal",
+            "horsies_workflow_task_options_refusal",
+            "horsies_workflow_task_stop_before_start",
+            "horsies_workflow_tree_check",
+            "horsies_workflow_try_complete",
+            "horsies_workflow_unbuildable_nodes",
+            "horsies_workflow_unreadable_result_cause",
+        ],
     },
 ];
 
@@ -1787,14 +1967,14 @@ async fn the_run_key_and_the_concurrency_scope_are_bound_at_run_key_max_bytes() 
 }
 
 /// An ACTIVE GRAPH run with the given id, as the start writes it.
-const ACTIVE_RUN_SQL: &str = "
+pub(super) const ACTIVE_RUN_SQL: &str = "
     INSERT INTO horsies_runs (
         id, name, status, on_error, depth, root_run_id, sent_at, created_at, updated_at, form, build_stage
     ) VALUES ($1, 'notice.run', 'ACTIVE', 'fail', 0, $1, now(), now(), now(), 'GRAPH', 'BUILT')
 ";
 
 /// The run states that a status update can enter, each with the facts that the state needs and whether it is in
-/// the done set of the `workflow_done` notice. BLOCKED is in the done set: a wait for the end of a run returns on
+/// the done set of the `horsies_run_done` notice. BLOCKED is in the done set: a wait for the end of a run returns on
 /// it. RUNNING_IF_NOT_COMPLETE_ACTIONS is not: the run has not reached its end.
 const RUN_STATE_UPDATES: [(&str, &str, bool); 7] = [
     ("PAUSED", "status = 'PAUSED'", true),
@@ -1822,8 +2002,8 @@ const RUN_STATE_UPDATES: [(&str, &str, bool); 7] = [
     ("EXPIRED", "status = 'EXPIRED', completed_at = now()", true),
 ];
 
-/// A status update of a run sends `workflow_done` with the run id when the new state is in the done set (the four
-/// ends, PAUSED and BLOCKED), and no `workflow_done` for RUNNING_IF_NOT_COMPLETE_ACTIONS.
+/// A status update of a run sends `horsies_run_done` with the run id when the new state is in the done set (the four
+/// ends, PAUSED and BLOCKED), and no `horsies_run_done` for RUNNING_IF_NOT_COMPLETE_ACTIONS.
 #[tokio::test]
 async fn a_run_status_update_sends_the_done_notice_for_blocked_and_each_end() {
     let database = BaselineDatabase::create(&[]).await;
@@ -1839,7 +2019,7 @@ async fn a_run_status_update_sends_the_done_notice_for_blocked_and_each_end() {
             .await
             .unwrap_or_else(|error| panic!("insert the run {id}: {}", describe(&error)));
     }
-    run(client, "LISTEN workflow_done").await;
+    run(client, &format!("LISTEN {RUN_DONE_CHANNEL}")).await;
     for ((state, _, _), (id, set, _)) in RUN_STATE_UPDATES.iter().zip(&runs) {
         let _rows = client
             .execute(
@@ -1853,7 +2033,7 @@ async fn a_run_status_update_sends_the_done_notice_for_blocked_and_each_end() {
     let expected: Vec<(String, String)> = runs
         .iter()
         .filter(|(_, _, done)| *done)
-        .map(|(id, _, _)| ("workflow_done".to_owned(), id.to_string()))
+        .map(|(id, _, _)| (RUN_DONE_CHANNEL.to_owned(), id.to_string()))
         .collect();
     assert_eq!(session.take_notifications(), expected);
 }

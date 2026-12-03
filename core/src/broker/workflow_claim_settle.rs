@@ -1,5 +1,5 @@
 //! The settle of the claimed workflow tasks of a claim pass, on the
-//! statement layer: `horsies_workflow_claimed_tasks_settle`
+//! statement layer: `horsies_run_claimed_tasks_settle`
 //! (`0005_workflow_functions.sql`), one statement in autocommit per
 //! [`MAX_SETTLED_CLAIMS`] claims.
 //!
@@ -24,14 +24,14 @@ use crate::broker::error::BrokerError;
 use crate::db::{CheckoutClass, CorePool, ParameterType, TypedStatement};
 
 /// The most claims one settle statement takes (the bound of
-/// `horsies_workflow_claimed_tasks_settle`).
+/// `horsies_run_claimed_tasks_settle`).
 pub(crate) const MAX_SETTLED_CLAIMS: usize = 1000;
 
-/// `horsies_workflow_claimed_tasks_settle`. Parameters in order: task ids,
+/// `horsies_run_claimed_tasks_settle`. Parameters in order: task ids,
 /// claim generations, worker id. One row per input task, in input order.
 static SETTLE_CLAIMED_TASKS: TypedStatement = TypedStatement::new(
     "workflow_claimed_tasks_settle",
-    "SELECT task_id, disposition FROM horsies_workflow_claimed_tasks_settle($1, $2, $3)",
+    "SELECT task_id, disposition FROM horsies_run_claimed_tasks_settle($1, $2, $3)",
     &[
         ParameterType::UuidArray,
         ParameterType::TimestamptzArray,

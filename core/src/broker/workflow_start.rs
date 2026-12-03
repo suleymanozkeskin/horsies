@@ -1,6 +1,6 @@
 //! The workflow start of a client spec on a client handle: the tree of a
 //! spec that the client sent as data ([`ClientSpec`]), written by
-//! `horsies_workflow_start`, with the children of its sub-workflow nodes
+//! `horsies_run_start`, with the children of its sub-workflow nodes
 //! from the client's [`ChildSpecSource`].
 //!
 //! The entry point of the Python client's `start_workflow_async`
@@ -117,7 +117,7 @@ impl PostgresBroker {
     ///    (`StartCommandV1`, `workflow_engine/start_fingerprint.rs`), once:
     ///    every attempt sends the same fingerprint.
     /// 2. Each attempt: the schema install (once per handle), the client
-    ///    family check (once per handle), then `horsies_workflow_start` with
+    ///    family check (once per handle), then `horsies_run_start` with
     ///    `sent_at` as the start call time and the trace carrier of `trace`:
     ///    one statement in autocommit, or a transaction with the child starts
     ///    it owes when the tree has a failed-node record. Every workflow row

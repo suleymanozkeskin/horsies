@@ -1,6 +1,6 @@
 //! The paused workflow expiry of the reaper through the core
 //! (`PostgresBroker::expire_paused_workflows`): one read of the candidates,
-//! then one `horsies_workflow_expire_paused` per candidate.
+//! then one `horsies_run_expire_paused` per candidate.
 //!
 //! The outcome is `PausedExpired` or `PausedExpiryFailed`. The Python reaper
 //! logs a failure as its paused-workflow expiry error, as it logs the

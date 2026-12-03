@@ -41,13 +41,13 @@ const MAX_ERROR_TYPE_CHARS: usize = 255;
 /// The error type stored for a candidate that panicked.
 const PANIC_ERROR_TYPE: &str = "Panic";
 
-/// `horsies_workflow_recovery_record_raise(workflow_id, pass_id, case, task_index, error_type, error_detail,
+/// `horsies_run_recovery_record_raise(workflow_id, pass_id, case, task_index, error_type, error_detail,
 /// limit)`: counts one persistent raise once per pass, and at the limit writes the recovery limit, in one
 /// statement in autocommit.
 static RECORD_RAISE: TypedStatement = TypedStatement::new(
-    "horsies_workflow_recovery_record_raise",
+    "horsies_run_recovery_record_raise",
     "SELECT outcome, failed_passes, limit_write_error
-     FROM horsies_workflow_recovery_record_raise($1, $2, $3, $4, $5, $6, $7)",
+     FROM horsies_run_recovery_record_raise($1, $2, $3, $4, $5, $6, $7)",
     &[
         ParameterType::Uuid,
         ParameterType::Uuid,
@@ -339,7 +339,7 @@ pub(crate) enum FailureRecord {
     LimitReached,
 }
 
-/// What `horsies_workflow_recovery_record_raise` did with one persistent raise.
+/// What `horsies_run_recovery_record_raise` did with one persistent raise.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RaiseRecorded {
     /// The workflow row is gone; nothing written.
@@ -474,7 +474,7 @@ pub(crate) async fn record_candidate_failure(
     }
 }
 
-/// Counts one persistent failure with `horsies_workflow_recovery_record_raise`, one statement in autocommit on
+/// Counts one persistent failure with `horsies_run_recovery_record_raise`, one statement in autocommit on
 /// the reserve (the reaper's class). The function builds the limit error from the stored count.
 ///
 /// Errors: [`WorkflowError::Broker`] when the statement failed (nothing counted, or `OutcomeUnknown`);
@@ -515,7 +515,7 @@ async fn record_raise(
     Ok(raise_recorded(rows)?)
 }
 
-/// Decodes the one row of `horsies_workflow_recovery_record_raise`. Pure.
+/// Decodes the one row of `horsies_run_recovery_record_raise`. Pure.
 pub(crate) fn raise_recorded(rows: Vec<Row>) -> Result<RaiseRecorded, StepContractError> {
     let row = one_row(rows, &RECORD_RAISE)?;
     let outcome: String = column(&row, &RECORD_RAISE, "outcome")?;

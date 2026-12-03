@@ -3,7 +3,7 @@
 //! in a phase 2 whose parent write fails once with a connection error.
 //!
 //! The core advances the parent after the commit that ends the child, one
-//! transaction per level (`horsies_workflow_child_finish`, from phase 2 and
+//! transaction per level (`horsies_run_child_finish`, from phase 2 and
 //! from recovery case 1.6).
 
 use uuid::Uuid;

@@ -1,5 +1,5 @@
 //! Promotion branches of one node on the step path: the stored data of a
-//! PENDING node that recovery case 0 promotes (`horsies_workflow_node_reevaluate`
+//! PENDING node that recovery case 0 promotes (`horsies_run_node_reevaluate`
 //! through the tree recovery pass), for a task node and for a sub-workflow
 //! node whose child start the step owes.
 
@@ -242,7 +242,7 @@ async fn a_pending_node_without_dependencies_is_promoted() {
 }
 
 /// A context node whose stored result is NULL or empty gets the entry of
-/// `horsies_workflow_source_value` and Python `_missing_result_entry`:
+/// `horsies_run_source_value` and Python `_missing_result_entry`:
 /// `RESULT_DESERIALIZATION_ERROR` naming the node, its index, its task and its
 /// status, with the dependency index in `data`. A context of task nodes only
 /// holds no summary (`TestBuildWorkflowContextData::test_empty_ctx_from_ids_no_summaries`).
@@ -352,7 +352,7 @@ async fn a_promoted_node_whose_args_from_is_a_map_of_indexes_or_empty_is_enqueue
 
 /// Stored task options that do not parse, or that are not a JSON object, fail
 /// the promoted node alone with `WORKER_SERIALIZATION_ERROR` and Python's
-/// message (`horsies_workflow_task_options_refusal`), and no task row is
+/// message (`horsies_run_task_options_refusal`), and no task row is
 /// written.
 #[tokio::test]
 async fn a_promoted_node_whose_stored_options_do_not_read_fails_alone() {
@@ -376,7 +376,7 @@ async fn a_promoted_node_whose_stored_options_do_not_read_fails_alone() {
 
 /// `TestCheckAndPromoteTask::test_a_pending_node_without_dependencies_and_join_any_is_skipped`:
 /// join `any` with no dependencies can never be met. Recovery case 0 skips
-/// the node (`horsies_workflow_promote_level`), and the skip cascade
+/// the node (`horsies_run_promote_level`), and the skip cascade
 /// processes its dependents: the dependent that waits for it (join `all`) is
 /// SKIPPED too.
 #[tokio::test]

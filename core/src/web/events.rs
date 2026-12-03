@@ -24,7 +24,7 @@ use crate::db::{PayloadEvent, PayloadSubscription};
 
 pub const CHANNEL_TOPICS: [(&str, &str); 3] = [
     ("horsies_task_status", "tasks"),
-    ("horsies_workflow_status", "workflows"),
+    ("horsies_run_status", "workflows"),
     ("horsies_worker_state", "workers"),
 ];
 pub const TOPIC_DEGRADED: &str = "degraded";

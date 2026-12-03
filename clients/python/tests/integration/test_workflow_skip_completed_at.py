@@ -4,11 +4,11 @@ Rule of the baseline workflow functions: every write of a node to
 COMPLETED, FAILED or SKIPPED sets ``completed_at``. Each test runs one of
 the skip writes of the core progression:
 
-- the level promotion of phase 2 (``horsies_workflow_promote_level``): a
+- the level promotion of phase 2 (``horsies_run_promote_level``): a
   join that can no longer be met, and a join ``all`` with a failed
   dependency;
 - the re-evaluation of one node by the workflow recovery pass (case 0,
-  ``horsies_workflow_node_reevaluate``): the same two cases.
+  ``horsies_run_node_reevaluate``): the same two cases.
 """
 
 from __future__ import annotations

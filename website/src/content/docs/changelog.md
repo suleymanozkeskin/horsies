@@ -66,6 +66,41 @@ there is no migration contract between pre-1.0 versions.
   needs the `ACTIVE` arm in place of the two, and code that compares a
   run state with `PENDING` or `RUNNING` compares with `ACTIVE`.
 
+- **Breaking: the SQL functions, their row type and the notify channels of
+  workflows take run names (migration 1031).** Each function
+  `horsies_workflow_<rest>` is `horsies_run_<rest>` (for example
+  `horsies_run_start`, `horsies_run_pause`, `horsies_run_resume`,
+  `horsies_run_cancel`). The other renamed functions:
+  `horsies_finish_workflow_success` is
+  `horsies_finish_graph_node_task_success`;
+  `horsies_monitoring_workflow_run`, `horsies_monitoring_workflow_runs` and
+  `horsies_monitoring_workflow_node` are `horsies_monitoring_run`,
+  `horsies_monitoring_runs` and `horsies_monitoring_graph_node`;
+  `horsies_notify_workflow_status_change` is
+  `horsies_notify_run_status_change`;
+  `horsies_abandon_nodes_of_paused_workflows` is
+  `horsies_abandon_nodes_of_paused_runs`;
+  `horsies_cancel_nodes_of_cancelled_workflow` is
+  `horsies_cancel_nodes_of_cancelled_run`;
+  `horsies_find_non_runnable_workflow_tasks` is
+  `horsies_find_non_runnable_graph_node_tasks`;
+  `horsies_node_downstream_subworkflow` is
+  `horsies_node_downstream_child_graph`; `horsies_cancelled_runs` is
+  `horsies_cancelled_claims` and `horsies_run_claim_states` is
+  `horsies_claim_states` (their "run" is a claim of a task). The row type
+  `horsies_workflow_step_row` is `horsies_run_advance_row`.
+  `horsies_monitoring_workflow_names` keeps its name. The notify channels
+  `workflow_done` and `horsies_workflow_status` are `horsies_run_done` and
+  `horsies_run_status`: a `LISTEN` on an old channel gets no notification.
+  The Rust constant `horsies_core::web::CHANNEL_TOPICS` names
+  `horsies_run_status`. The lineage kind of a send that is not a rerun
+  (`p_lineage_kind` of `horsies_enqueue_task`) is `ORIGINAL` in place of
+  `FIRST_RUN`; the function refuses `FIRST_RUN` as an unknown lineage
+  kind. The migration renames each function in place and creates again
+  each function whose text names a renamed function, the type, a channel
+  or the lineage kind. It runs in the advance to release line 3, with
+  migration 1030; it reads and writes no table row.
+
 - **Breaking: `RELEASE_LINE_ADVANCED` is removed; every call gives
   `RELEASE_LINE_NEWER` or `RELEASE_LINE_SUPERSEDED` (Python, Rust,
   TypeScript).** A send, a workflow start, a send in the caller's

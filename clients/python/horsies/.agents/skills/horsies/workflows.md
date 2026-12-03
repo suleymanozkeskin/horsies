@@ -399,7 +399,7 @@ appearing during a pause are expected, not a fault.
 
 ### `get()` semantics
 
-- Polls via PostgreSQL `LISTEN` on `workflow_done` channel, with 1-second polling fallback.
+- Polls via PostgreSQL `LISTEN` on `horsies_run_done` channel, with 1-second polling fallback.
 - `COMPLETED` → returns `Ok(Succeeded(value))` with the output node's value. With no `output` it returns `Ok(Succeeded(NoWorkflowOutput()))`; `results()`, `nodes()` and `result_for(node)` give the node values. With a success case that does not require the output node: a `SKIPPED` output node → `Ok(Failed(task_error))` with `OutcomeCode.RUN_OUTPUT_SKIPPED`, and a `FAILED` output node → `Ok(Failed(task_error))` with that node's error. A `COMPLETED` row whose result is NULL or empty → `Err(ReadResultDeserializationError(...))`: the library always stores a result with `COMPLETED`.
 - `FAILED` / `CANCELLED` → returns `Ok(Failed(task_error))`: the stored error, or `OutcomeCode.RUN_FAILED` / `RUN_CANCELLED` when the error is NULL (no error is stored). An empty stored error → `Err(ReadResultDeserializationError(...))`.
 - `EXPIRED` → returns `Ok(Failed(task_error))` with `OutcomeCode.RUN_EXPIRED`. The error `data` holds the policy name and the age.

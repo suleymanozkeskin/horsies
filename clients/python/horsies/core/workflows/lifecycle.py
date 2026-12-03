@@ -120,7 +120,7 @@ async def start_workflow_async(
 
     The spec goes to the core as data (``workflow_spec_data``), and the core
     writes the tree (``CoreHandle.start_workflow_async``,
-    ``horsies_workflow_start``): the workflow row, every node row, a
+    ``horsies_run_start``): the workflow row, every node row, a
     pre-built child for every sub-workflow root, and a failed-node record for
     each sub-workflow root whose child cannot be built. The core builds each
     child through the broker's child spec source, which runs its
@@ -133,7 +133,7 @@ async def start_workflow_async(
 
     - no failed-node record: one statement in autocommit;
     - failed-node records: ``BEGIN``, the start, one
-      ``horsies_workflow_child_start`` per child start that their
+      ``horsies_run_child_start`` per child start that their
       progression owes, ``COMMIT``. After the commit, the parent nodes of
       the child workflows that those child starts ended advance, one
       transaction per level; a failed advance is logged and left to
@@ -559,7 +559,7 @@ async def pause_workflow_async(
     Also pauses every RUNNING descendant workflow, and abandons the claimed
     tasks of the paused tree: their nodes go back to READY, so the resume
     enqueues new tasks. One statement in autocommit
-    (``horsies_workflow_pause``) that the core runs on the broker's core
+    (``horsies_run_pause``) that the core runs on the broker's core
     handle (``CoreHandle.pause_workflow_async``); a cancel of the caller
     does not stop it.
 
@@ -650,7 +650,7 @@ def _pause_answer(
     )
 
     # The status trigger (horsies_notify_workflow_changes) sends
-    # workflow_done for each paused workflow at commit, so get() returns
+    # horsies_run_done for each paused workflow at commit, so get() returns
     # RUN_PAUSED without waiting for a poll.
     match record:
         case WorkflowPaused():
@@ -712,7 +712,7 @@ async def resume_workflow_async(
 
     The core runs it on the broker's core handle
     (``CoreHandle.resume_workflow_async``): one transaction, ``BEGIN``,
-    ``horsies_workflow_resume``, one ``horsies_workflow_child_start`` per
+    ``horsies_run_resume``, one ``horsies_run_child_start`` per
     child start that it owes (each child built through the broker's child
     spec source, which runs its ``build_with``), ``COMMIT``. The function
     moves the workflow and its PAUSED descendants to RUNNING, promotes their

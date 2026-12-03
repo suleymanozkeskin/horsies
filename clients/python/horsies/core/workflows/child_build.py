@@ -2,7 +2,7 @@
 
 A workflow start builds the child of every sub-workflow root before it sends
 its statement; a step that promotes a sub-workflow node builds its child
-before it calls ``horsies_workflow_child_start``. Both take the same steps,
+before it calls ``horsies_run_child_start``. Both take the same steps,
 in the order of ``enqueue_subworkflow_task`` (``core/workflows/engine.py``):
 
 1. the depth limit (``MAX_SUBWORKFLOW_DEPTH``), which the core checks before
@@ -129,7 +129,7 @@ type NodeKind = TaskNodeKind | SubWorkflowNodeKind
 
 @dataclass(frozen=True, slots=True)
 class NodeRow:
-    """One node row of a starting workflow, as ``horsies_workflow_start`` takes it."""
+    """One node row of a starting workflow, as ``horsies_run_start`` takes it."""
 
     task_index: int
     node_id: str | None

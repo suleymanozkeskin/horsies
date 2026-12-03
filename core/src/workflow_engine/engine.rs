@@ -1,6 +1,6 @@
 //! Phase 2 of a finished workflow task, for a caller that does not hold the
 //! phase-1 node facts: the node finish step of the baseline
-//! (`horsies_workflow_node_finish`), its owed child starts, and the parent
+//! (`horsies_run_node_finish`), its owed child starts, and the parent
 //! advances after the commit (`workflow_engine::steps`).
 
 use uuid::Uuid;
@@ -64,8 +64,8 @@ pub enum WorkflowTaskCompletionError {
 }
 
 /// Phase 2 of a finished workflow task, in the form the worker runs when the phase-1 node facts are not
-/// at hand: `BEGIN`; `horsies_workflow_node_finish(task_id, FALSE, 'READ')`; one
-/// `horsies_workflow_child_start` per owed child start; `COMMIT`. Then the parent advances that the step
+/// at hand: `BEGIN`; `horsies_run_node_finish(task_id, FALSE, 'READ')`; one
+/// `horsies_run_child_start` per owed child start; `COMMIT`. Then the parent advances that the step
 /// owes (`advance_parents`, one transaction per level). Every statement runs on the main core pool of
 /// `broker` with the worker reserve ([`CheckoutClass::Reserved`]), as the worker's phase 2.
 ///

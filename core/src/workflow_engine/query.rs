@@ -4,7 +4,7 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::broker::core_rows::{column, first_row, RowDecodeError};
-use crate::broker::process_listener::{fixed_channel, ListenError, WORKFLOW_DONE_CHANNEL};
+use crate::broker::process_listener::{fixed_channel, ListenError, RUN_DONE_CHANNEL};
 use crate::broker::{BrokerError, PostgresBroker};
 use crate::core::RunState;
 use crate::db::{
@@ -449,7 +449,7 @@ enum TerminalWait {
 /// Wait until the workflow row is COMPLETED, FAILED, CANCELLED, EXPIRED or PAUSED, or until
 /// `timeout` (none: no limit), with the pattern of `PostgresBroker::get_raw_result_record`:
 /// 1. read the row; a terminal or absent row returns at once;
-/// 2. subscribe a wake for the workflow id on `workflow_done` on the broker's listener;
+/// 2. subscribe a wake for the workflow id on `horsies_run_done` on the broker's listener;
 /// 3. read again (race guard);
 /// 4. wait for a wake, a listener gap, the repoll interval or the deadline, then read again;
 ///    at the deadline one last read decides.
@@ -516,13 +516,13 @@ async fn wait_for_terminal_row(
     }
 }
 
-/// Repoll interval of a subscribed workflow result wait: a lost `workflow_done` wake costs at
+/// Repoll interval of a subscribed workflow result wait: a lost `horsies_run_done` wake costs at
 /// most this much (Python's 5 s, `WorkflowHandle.get_async`).
 pub(crate) const WORKFLOW_RESULT_REPOLL_SUBSCRIBED: Duration = Duration::from_secs(5);
 
 /// How a workflow result wait learns that the workflow may have ended.
 enum WorkflowWaitMode {
-    /// A wake for the workflow id on `workflow_done`; a listener gap also
+    /// A wake for the workflow id on `horsies_run_done`; a listener gap also
     /// wakes it. Reads again at least every [`WORKFLOW_RESULT_REPOLL_SUBSCRIBED`].
     Subscribed(WakeSubscription),
     /// No listener: reads again every [`WORKFLOW_RESULT_REPOLL_POLLING`].
@@ -536,7 +536,7 @@ impl WorkflowWaitMode {
         let filter = PayloadFilter::Payload(workflow_id.to_string());
         match broker
             .listener()
-            .subscribe_wake(fixed_channel(WORKFLOW_DONE_CHANNEL), filter)
+            .subscribe_wake(fixed_channel(RUN_DONE_CHANNEL), filter)
             .await
         {
             Ok(subscription) => WorkflowWaitMode::Subscribed(subscription),
@@ -548,7 +548,7 @@ impl WorkflowWaitMode {
                 tracing::warn!(
                     %workflow_id,
                     error = %error,
-                    "LISTEN unavailable; falling back to polling for workflow_done. If using \
+                    "LISTEN unavailable; falling back to polling for horsies_run_done. If using \
                      PgBouncer transaction pooling, set PostgresConfig.session_database \
                      to a separate direct/session-capable Postgres URL. Original error: {error}",
                 );

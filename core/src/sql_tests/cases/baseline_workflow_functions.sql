@@ -9,7 +9,7 @@
 DO $$
 DECLARE
     v_wf uuid := '00000000-0000-7000-8000-000000000101';
-    v_row horsies_workflow_step_row;
+    v_row horsies_run_advance_row;
     v_task horsies_tasks;
 BEGIN
     SELECT * INTO v_row FROM wft_start1(v_wf, 'fail', '[
@@ -49,7 +49,7 @@ END $$;
 DO $$
 DECLARE
     v_wf uuid := '00000000-0000-7000-8000-000000000101';
-    v_row horsies_workflow_step_row;
+    v_row horsies_run_advance_row;
     v_nodes bigint := (SELECT count(*) FROM horsies_graph_nodes);
     v_tasks bigint := (SELECT count(*) FROM horsies_tasks);
     v_stored horsies_runs := wft_workflow('00000000-0000-7000-8000-000000000101');
@@ -82,7 +82,7 @@ DO $$
 DECLARE
     v_parent uuid := '00000000-0000-7000-8000-000000000105';
     v_child uuid := '00000000-0000-7000-8000-000000000106';
-    v_row horsies_workflow_step_row;
+    v_row horsies_run_advance_row;
     v_nodes bigint;
 BEGIN
     -- A top-level row with no start command pair: a run that a build before migration 1002 started.
@@ -152,7 +152,7 @@ END $$;
 DO $$
 BEGIN
     PERFORM wft_refused($q$
-        SELECT * FROM horsies_workflow_start(
+        SELECT * FROM horsies_run_start(
             ARRAY['00000000-0000-7000-8000-000000000102'::uuid], ARRAY['wf'], ARRAY[NULL::text], ARRAY['fail'],
             ARRAY[NULL::integer], ARRAY[NULL::text], ARRAY[NULL::uuid], ARRAY[NULL::integer], ARRAY[0], now(),
             ARRAY['00000000-0000-7000-8000-000000000102'::uuid], ARRAY[0, 1], ARRAY['n0'], ARRAY['t0'], ARRAY['{}'],
@@ -197,7 +197,7 @@ DO $$
 DECLARE
     v_wf uuid := '00000000-0000-7000-8000-000000000111';
     v_child uuid := '00000000-0000-7000-8000-000000000112';
-    v_row horsies_workflow_step_row;
+    v_row horsies_run_advance_row;
 BEGIN
     SELECT * INTO v_row FROM wft_start(
         jsonb_build_array(
@@ -377,7 +377,7 @@ DECLARE
     v_child uuid := '00000000-0000-7000-8000-000000000182';
     v_grandchild uuid := '00000000-0000-7000-8000-000000000183';
     v_error text := horsies_task_error_envelope('RUN_ENQUEUE_FAILED', 'build failed', NULL, NULL, NULL);
-    v_row horsies_workflow_step_row;
+    v_row horsies_run_advance_row;
 BEGIN
     -- on_error pause; root 0 has a failed record, root 1 a pre-built child with a pre-built grandchild and a failed
     -- record of its own, root 2 is a task.
@@ -409,7 +409,7 @@ BEGIN
                       'start, pre-built child under a pause: the child and its subtree are not written');
     PERFORM wft_check((wft_node(v_wf, 2)).status = 'READY' AND (wft_node(v_wf, 2)).task_id IS NULL,
                       'start, pre-built child under a pause: the task root stays READY (the pause gate)');
-    PERFORM wft_check(EXISTS (SELECT 1 FROM horsies_workflow_resume(v_wf, build_release_line()) AS r
+    PERFORM wft_check(EXISTS (SELECT 1 FROM horsies_run_resume(v_wf, build_release_line()) AS r
                               WHERE r.row_kind = 'CHILD_START' AND r.workflow_id = v_wf AND r.task_index = 1),
                       'start, pre-built child under a pause: the resume owes the child start of the node');
 END $$;
@@ -582,10 +582,10 @@ BEGIN
                       AND (wft_workflow(v_wf)).error = ((wft_err('USER'))::json -> 'err')::text
                       AND (wft_workflow(v_wf)).result IS NULL AND (wft_workflow(v_wf)).completed_at IS NOT NULL,
                       'phase 2: workflow FAILED with the first error, no result');
-    SELECT count(*) INTO v_rows FROM horsies_workflow_node_finish(wft_task_of(v_wf, 1), TRUE, 'READ')
+    SELECT count(*) INTO v_rows FROM horsies_run_node_finish(wft_task_of(v_wf, 1), TRUE, 'READ')
     WHERE row_kind = 'OUTCOME' AND disposition = 'ALREADY_APPLIED';
     PERFORM wft_check(v_rows = 1, 'phase 2: a replay is ALREADY_APPLIED');
-    SELECT count(*) INTO v_rows FROM horsies_workflow_node_finish('00000000-0000-7000-8000-0000000002ff', TRUE, 'READ')
+    SELECT count(*) INTO v_rows FROM horsies_run_node_finish('00000000-0000-7000-8000-0000000002ff', TRUE, 'READ')
     WHERE row_kind = 'OUTCOME' AND disposition = 'PENDING_ABSENT';
     PERFORM wft_check(v_rows = 1, 'phase 2: an unknown task is PENDING_ABSENT');
 END $$;
@@ -778,7 +778,7 @@ BEGIN
     PERFORM wft_check((wft_node(v_wf, 6)).status = 'ENQUEUED' AND wft_task_of(v_wf, 6) IS NOT NULL,
                       'stored options (fail): the failed node is a source in the same step');
     PERFORM wft_check((wft_workflow(v_wf)).status = 'ACTIVE'
-                      AND (wft_workflow(v_wf)).error = horsies_workflow_err_slot((wft_node(v_wf, 1)).result),
+                      AND (wft_workflow(v_wf)).error = horsies_run_err_slot((wft_node(v_wf, 1)).result),
                       'stored options (fail): the workflow error is the error of the lowest failed node');
 END $$;
 
@@ -798,7 +798,7 @@ BEGIN
     v_tasks := (SELECT count(*) FROM horsies_tasks);
     PERFORM wft_finish(v_wf, 0, wft_ok('1'));
     PERFORM wft_check((wft_workflow(v_wf)).status = 'PAUSED'
-                      AND (wft_workflow(v_wf)).error = horsies_workflow_err_slot((wft_node(v_wf, 2)).result),
+                      AND (wft_workflow(v_wf)).error = horsies_run_err_slot((wft_node(v_wf, 2)).result),
                       'stored options (pause): the workflow pauses with the error of the lowest refused node');
     PERFORM wft_check((wft_node(v_wf, 2)).status = 'FAILED'
                       AND ((wft_node(v_wf, 2)).result::json -> 'err' ->> 'message')
@@ -891,7 +891,7 @@ BEGIN
 END $$;
 
 -- Stored input and args_from of a promoted task node, read as Python's _build_enqueued_task_params reads them
--- (horsies_workflow_task_node_refusal). The start writes readable data; these cases change the stored data of PENDING
+-- (horsies_run_task_node_refusal). The start writes readable data; these cases change the stored data of PENDING
 -- nodes after the start.
 
 DO $$
@@ -1035,13 +1035,13 @@ END $$;
 DO $$
 DECLARE
     v_wf uuid := '00000000-0000-7000-8000-0000000002b4';
-    v_owed horsies_workflow_step_row;
+    v_owed horsies_run_advance_row;
 BEGIN
     -- The CHILD_START row gives a jsonb string args_from as its text, which the child build reads again as JSON.
     PERFORM * FROM wft_start1(v_wf, 'fail', '[{"idx":0},{"idx":1,"deps":[0],"sub":true}]');
     UPDATE horsies_graph_nodes SET args_from = '"{broken"' WHERE run_id = v_wf AND node_index = 1;
     PERFORM wft_phase1(wft_task_of(v_wf, 0), wft_ok('1'));
-    SELECT * INTO v_owed FROM horsies_workflow_node_finish(wft_task_of(v_wf, 0), TRUE, 'READ') AS r
+    SELECT * INTO v_owed FROM horsies_run_node_finish(wft_task_of(v_wf, 0), TRUE, 'READ') AS r
     WHERE r.row_kind = 'CHILD_START';
     PERFORM wft_check(v_owed.args_from = '{broken', 'child start row: a jsonb string args_from as its text');
 END $$;
@@ -1061,7 +1061,7 @@ BEGIN
            count(*) FILTER (WHERE row_kind = 'SOURCE' AND task_index = 1 AND source_task_index = 0
                             AND source_result = wft_ok('5') AND source_status = 'COMPLETED')
     INTO v_rows, v_sources
-    FROM horsies_workflow_node_finish(wft_task_of(v_wf, 0), FALSE, 'READ');
+    FROM horsies_run_node_finish(wft_task_of(v_wf, 0), FALSE, 'READ');
     PERFORM wft_check(v_rows = 1 AND v_sources = 1, 'sub-workflow promotion: CHILD_START and SOURCE rows owed');
     PERFORM wft_check((wft_node(v_wf, 1)).status = 'ENQUEUED' AND (wft_node(v_wf, 1)).child_run_id IS NULL,
                       'sub-workflow promotion: node ENQUEUED with no child');
@@ -1087,7 +1087,7 @@ BEGIN
            count(*) FILTER (WHERE row_kind = 'CHILD_START' AND workflow_name = 'parent.wf'),
            count(*) FILTER (WHERE row_kind IN ('OUTCOME', 'SOURCE') AND workflow_name IS NULL)
     INTO v_child_starts, v_named, v_unnamed
-    FROM horsies_workflow_node_finish(wft_task_of(v_wf, 0), FALSE, 'READ');
+    FROM horsies_run_node_finish(wft_task_of(v_wf, 0), FALSE, 'READ');
     PERFORM wft_check(v_child_starts = 1 AND v_named = 1,
                       'workflow name: the CHILD_START row of a phase 2 carries the parent workflow name');
     PERFORM wft_check(v_unnamed = 2, 'workflow name: the OUTCOME and SOURCE rows carry NULL');
@@ -1144,7 +1144,7 @@ BEGIN
         NULL, NULL, NULL, NULL, NULL, 'NONE', 'READY', NULL,
         'CHILD_GRAPH', NULL, 'child.wf', 'child.key', 'NOT_GIVEN',
         NULL, NULL, NULL, now(), NULL, NULL);
-    PERFORM wft_check((SELECT advance_child_workflow_id FROM horsies_workflow_resume(v_wf, build_release_line()) WHERE row_kind = 'OUTCOME')
+    PERFORM wft_check((SELECT advance_child_workflow_id FROM horsies_run_resume(v_wf, build_release_line()) WHERE row_kind = 'OUTCOME')
                       = v_wf, 'depth limit: the resume that ends a child names it for the parent advance');
     PERFORM wft_check((wft_node(v_wf, 0)).status = 'FAILED'
                       AND ((wft_node(v_wf, 0)).result::json -> 'err' -> 'error_code' ->> '__builtin_task_code__')
@@ -1182,13 +1182,13 @@ DO $$
 DECLARE
     v_wf uuid := '00000000-0000-7000-8000-000000000421';
     v_task uuid;
-    v_row horsies_workflow_step_row;
+    v_row horsies_run_advance_row;
 BEGIN
     PERFORM * FROM wft_start1(v_wf, 'fail', '[{"idx":0}]');
     v_task := wft_task_of(v_wf, 0);
     PERFORM wft_phase1(v_task, wft_ok('1'));
     UPDATE horsies_run_phase2_pending SET result_digest = sha256('other'::bytea) WHERE task_id = v_task;
-    SELECT * INTO v_row FROM horsies_workflow_node_finish(v_task, TRUE, 'READ') WHERE row_kind = 'OUTCOME';
+    SELECT * INTO v_row FROM horsies_run_node_finish(v_task, TRUE, 'READ') WHERE row_kind = 'OUTCOME';
     PERFORM wft_check(v_row.disposition = 'SOURCE_DIGEST_MISMATCH', 'retaining: digest mismatch');
     PERFORM wft_check((wft_node(v_wf, 0)).status = 'ENQUEUED'
                       AND EXISTS (SELECT 1 FROM horsies_run_phase2_pending WHERE task_id = v_task),
@@ -1199,20 +1199,20 @@ DO $$
 DECLARE
     v_wf uuid := '00000000-0000-7000-8000-000000000422';
     v_task uuid;
-    v_row horsies_workflow_step_row;
+    v_row horsies_run_advance_row;
 BEGIN
     PERFORM * FROM wft_start1(v_wf, 'fail', '[{"idx":0}]');
     v_task := wft_task_of(v_wf, 0);
     PERFORM wft_phase1(v_task, wft_ok('1'));
     UPDATE horsies_task_history SET result_envelope_version = 2 WHERE task_id = v_task;
-    SELECT * INTO v_row FROM horsies_workflow_node_finish(v_task, TRUE, 'READ') WHERE row_kind = 'OUTCOME';
+    SELECT * INTO v_row FROM horsies_run_node_finish(v_task, TRUE, 'READ') WHERE row_kind = 'OUTCOME';
     PERFORM wft_check(v_row.disposition = 'SOURCE_VERSION_CONFLICT',
                       'retaining: a history source of result envelope version 2 is a version conflict');
     PERFORM wft_check((wft_node(v_wf, 0)).status = 'ENQUEUED'
                       AND EXISTS (SELECT 1 FROM horsies_run_phase2_pending WHERE task_id = v_task),
                       'retaining: unknown envelope version in history, node not written, record kept');
     UPDATE horsies_task_history SET result_envelope_version = 1 WHERE task_id = v_task;
-    SELECT * INTO v_row FROM horsies_workflow_node_finish(v_task, TRUE, 'READ') WHERE row_kind = 'OUTCOME';
+    SELECT * INTO v_row FROM horsies_run_node_finish(v_task, TRUE, 'READ') WHERE row_kind = 'OUTCOME';
     PERFORM wft_check(v_row.disposition = 'APPLIED' AND (wft_node(v_wf, 0)).status = 'COMPLETED',
                       'the same history source of result envelope version 1 applies');
 END $$;
@@ -1221,7 +1221,7 @@ DO $$
 DECLARE
     v_wf uuid := '00000000-0000-7000-8000-000000000423';
     v_task uuid;
-    v_row horsies_workflow_step_row;
+    v_row horsies_run_advance_row;
 BEGIN
     PERFORM * FROM wft_start1(v_wf, 'fail', '[{"idx":0}]');
     v_task := wft_task_of(v_wf, 0);
@@ -1229,7 +1229,7 @@ BEGIN
     PERFORM wft_check((horsies_phase2_quarantine_one(v_task)).verdict = 'REPOINTED',
                       'quarantine source: the copy is taken');
     UPDATE horsies_run_phase2_quarantine SET result_envelope_version = 2 WHERE task_id = v_task;
-    SELECT * INTO v_row FROM horsies_workflow_node_finish(v_task, TRUE, 'READ') WHERE row_kind = 'OUTCOME';
+    SELECT * INTO v_row FROM horsies_run_node_finish(v_task, TRUE, 'READ') WHERE row_kind = 'OUTCOME';
     PERFORM wft_check(v_row.disposition = 'SOURCE_VERSION_CONFLICT',
                       'retaining: a quarantine source of result envelope version 2 is a version conflict');
     PERFORM wft_check((wft_node(v_wf, 0)).status = 'ENQUEUED'
@@ -1238,7 +1238,7 @@ BEGIN
                       AND EXISTS (SELECT 1 FROM horsies_run_phase2_quarantine WHERE task_id = v_task),
                       'retaining: unknown envelope version in quarantine, node not written, record and copy kept');
     UPDATE horsies_run_phase2_quarantine SET result_envelope_version = 1 WHERE task_id = v_task;
-    SELECT * INTO v_row FROM horsies_workflow_node_finish(v_task, TRUE, 'READ') WHERE row_kind = 'OUTCOME';
+    SELECT * INTO v_row FROM horsies_run_node_finish(v_task, TRUE, 'READ') WHERE row_kind = 'OUTCOME';
     PERFORM wft_check(v_row.disposition = 'APPLIED' AND (wft_node(v_wf, 0)).status = 'COMPLETED'
                       AND NOT EXISTS (SELECT 1 FROM horsies_run_phase2_quarantine WHERE task_id = v_task),
                       'the same quarantine source of result envelope version 1 applies and drops the copy');
@@ -1258,7 +1258,7 @@ BEGIN
     PERFORM wft_check((wft_workflow(v_wf)).status = 'COMPLETED' AND (wft_workflow(v_wf)).completed_at IS NOT NULL,
                       'completion: COMPLETED');
     PERFORM wft_check((wft_workflow(v_wf)).result = '{"__h_task_result__":true,"ok":null,"err":null}'
-                      AND horsies_workflow_result_kind((wft_workflow(v_wf)).result) = 'VALUE',
+                      AND horsies_run_result_kind((wft_workflow(v_wf)).result) = 'VALUE',
                       'completion: a workflow with no output node stores the plain envelope');
 END $$;
 
@@ -1354,8 +1354,8 @@ BEGIN
             v_message := NULL;
             BEGIN
                 CASE v_reader
-                    WHEN 'try_complete' THEN PERFORM horsies_workflow_try_complete(v_wf);
-                    WHEN 'failure_error' THEN PERFORM horsies_workflow_failure_error(v_wf, v_form.policy);
+                    WHEN 'try_complete' THEN PERFORM horsies_run_try_complete(v_wf);
+                    WHEN 'failure_error' THEN PERFORM horsies_run_failure_error(v_wf, v_form.policy);
                 END CASE;
             EXCEPTION
                 WHEN data_corrupted THEN
@@ -1410,7 +1410,7 @@ BEGIN
         UPDATE horsies_runs
         SET status = 'ACTIVE', success_policy = v_form.policy, result = NULL, error = NULL, completed_at = NULL
         WHERE id = v_wf;
-        PERFORM wft_check(horsies_workflow_try_complete(v_wf) = v_form.status,
+        PERFORM wft_check(horsies_run_try_complete(v_wf) = v_form.status,
                           'accepted policy: ' || v_form.name || ' (status)');
         v_row := wft_workflow(v_wf);
         PERFORM wft_check(
@@ -1438,12 +1438,12 @@ BEGIN
     v_task := wft_task_of(v_wf, 0);
     PERFORM wft_phase1(v_task, wft_ok('1'));
     FOR v_pass IN 1..3 LOOP
-        PERFORM wft_refused(format('SELECT * FROM horsies_workflow_node_finish(%L, TRUE, %L)', v_task, 'READ'),
+        PERFORM wft_refused(format('SELECT * FROM horsies_run_node_finish(%L, TRUE, %L)', v_task, 'READ'),
                             'XX001', 'unreadable policy: the phase-2 step raises (pass ' || v_pass || ')');
         PERFORM wft_check((wft_node(v_wf, 0)).status = 'ENQUEUED' AND (wft_workflow(v_wf)).status = 'ACTIVE'
                           AND EXISTS (SELECT 1 FROM horsies_run_phase2_pending WHERE task_id = v_task),
                           'unreadable policy: the raised step writes nothing (pass ' || v_pass || ')');
-        SELECT * INTO v_row FROM horsies_workflow_phase2_record_raise(v_task, 3, v_limit_error, v_limit_node);
+        SELECT * INTO v_row FROM horsies_run_phase2_record_raise(v_task, 3, v_limit_error, v_limit_node);
     END LOOP;
     PERFORM wft_check(v_row.outcome = 'LIMIT_REACHED' AND v_row.limit_outcome = 'LIMIT_REACHED_FAILED',
                       'unreadable policy: the third raise reaches the recovery limit');
@@ -1477,9 +1477,9 @@ END $$;
 
 DO $$
 BEGIN
-    PERFORM wft_refused($q$SELECT * FROM horsies_workflow_node_finish(gen_random_uuid(), TRUE, 'SOME')$q$, '22023',
+    PERFORM wft_refused($q$SELECT * FROM horsies_run_node_finish(gen_random_uuid(), TRUE, 'SOME')$q$, '22023',
                         'node finish refuses an unknown dependents value');
-    PERFORM wft_refused($q$SELECT * FROM horsies_workflow_node_finish(gen_random_uuid(), NULL, 'READ')$q$, '22023',
+    PERFORM wft_refused($q$SELECT * FROM horsies_run_node_finish(gen_random_uuid(), NULL, 'READ')$q$, '22023',
                         'node finish refuses a NULL wake');
     PERFORM wft_refused($q$SELECT horsies_task_error_envelope('USER_CODE', 'm', NULL, NULL, NULL)$q$, '22023',
                         'the envelope helper refuses a code outside the engine catalog');
@@ -1491,7 +1491,7 @@ DO $$
 DECLARE
     v_wf uuid := '00000000-0000-7000-8000-000000000501';
     v_child uuid := '00000000-0000-7000-8000-000000000502';
-    v_row horsies_workflow_step_row;
+    v_row horsies_run_advance_row;
 BEGIN
     PERFORM * FROM wft_start(
         jsonb_build_array(
@@ -1503,14 +1503,14 @@ BEGIN
             jsonb_build_object('idx', 1, 'deps', jsonb_build_array(0), 'args_from', jsonb_build_object('c', 0)),
             jsonb_build_object('wf', v_child, 'idx', 0))
     );
-    SELECT * INTO v_row FROM horsies_workflow_child_finish(v_child) WHERE row_kind = 'OUTCOME';
+    SELECT * INTO v_row FROM horsies_run_child_finish(v_child) WHERE row_kind = 'OUTCOME';
     PERFORM wft_check(v_row.disposition = 'CHILD_NOT_TERMINAL' AND (wft_node(v_wf, 0)).status = 'RUNNING',
                       'child finish: a live child is refused, nothing written');
     PERFORM wft_check(wft_finish(v_child, 0, wft_ok('{"v":9}')) = 'APPLIED', 'child finish: child node APPLIED');
-    SELECT * INTO v_row FROM horsies_workflow_node_finish(wft_task_of(v_child, 0), FALSE, 'READ')
+    SELECT * INTO v_row FROM horsies_run_node_finish(wft_task_of(v_child, 0), FALSE, 'READ')
     WHERE row_kind = 'OUTCOME';
     PERFORM wft_check((wft_workflow(v_child)).status = 'COMPLETED', 'child finish: child COMPLETED');
-    SELECT * INTO v_row FROM horsies_workflow_child_finish(v_child) WHERE row_kind = 'OUTCOME';
+    SELECT * INTO v_row FROM horsies_run_child_finish(v_child) WHERE row_kind = 'OUTCOME';
     PERFORM wft_check(v_row.disposition = 'APPLIED' AND v_row.workflow_id = v_wf,
                       'child finish: parent node advanced');
     PERFORM wft_check((wft_node(v_wf, 0)).status = 'COMPLETED' AND (wft_node(v_wf, 0)).result = wft_ok('{"v":9}')
@@ -1520,7 +1520,7 @@ BEGIN
                       AND (SELECT input::jsonb -> 'c' -> 'inner' FROM horsies_tasks WHERE id = wft_task_of(v_wf, 1))
                           = (wft_ok('{"v":9}'))::jsonb,
                       'child finish: parent dependent promoted with the child output');
-    SELECT * INTO v_row FROM horsies_workflow_child_finish(v_child) WHERE row_kind = 'OUTCOME';
+    SELECT * INTO v_row FROM horsies_run_child_finish(v_child) WHERE row_kind = 'OUTCOME';
     PERFORM wft_check(v_row.disposition = 'ALREADY_APPLIED', 'child finish: a second advance is ALREADY_APPLIED');
 END $$;
 
@@ -1528,7 +1528,7 @@ DO $$
 DECLARE
     v_wf uuid := '00000000-0000-7000-8000-000000000511';
     v_child uuid := '00000000-0000-7000-8000-000000000512';
-    v_row horsies_workflow_step_row;
+    v_row horsies_run_advance_row;
 BEGIN
     PERFORM * FROM wft_start(
         jsonb_build_array(
@@ -1537,13 +1537,13 @@ BEGIN
         jsonb_build_array(jsonb_build_object('idx', 0, 'sub', true), jsonb_build_object('wf', v_child, 'idx', 0))
     );
     SELECT * INTO v_row FROM (
-        SELECT r.* FROM horsies_workflow_node_finish(
+        SELECT r.* FROM horsies_run_node_finish(
             (SELECT wft_task_of(v_child, 0) FROM (SELECT wft_phase1(wft_task_of(v_child, 0), wft_err('CHILD'))) AS p),
             FALSE, 'READ') AS r
     ) AS q WHERE row_kind = 'OUTCOME';
     PERFORM wft_check(v_row.advance_child_workflow_id = v_child,
                       'child finish: the step that ends a child names it for the parent advance');
-    PERFORM * FROM horsies_workflow_child_finish(v_child);
+    PERFORM * FROM horsies_run_child_finish(v_child);
     PERFORM wft_check((wft_node(v_wf, 0)).status = 'FAILED'
                       AND ((wft_node(v_wf, 0)).result::json -> 'err' -> 'error_code' ->> '__builtin_task_code__')
                           = 'CHILD_RUN_FAILED'
@@ -1569,17 +1569,17 @@ BEGIN
     -- characters of a stored error that does not read as a JSON value other than null.
     UPDATE horsies_runs SET status = 'FAILED', error = 'null', completed_at = now(), updated_at = now()
     WHERE id = v_child;
-    SELECT * INTO v_result FROM horsies_workflow_child_node_result(v_child);
+    SELECT * INTO v_result FROM horsies_run_child_node_result(v_child);
     PERFORM wft_check(v_result.node_status = 'FAILED'
                       AND (v_result.summary::json -> 'error_summary')::text = '"null"'
                       AND (v_result.failure_error::json -> 'sub_workflow_summary' -> 'error_summary')::text = '"null"',
                       'child node result: a stored error null is summarized as the text null');
     UPDATE horsies_runs SET error = ' null ' WHERE id = v_child;
-    SELECT * INTO v_result FROM horsies_workflow_child_node_result(v_child);
+    SELECT * INTO v_result FROM horsies_run_child_node_result(v_child);
     PERFORM wft_check((v_result.summary::json -> 'error_summary')::text = '" null "',
                       'child node result: a stored error null with spaces is summarized as its text');
     UPDATE horsies_runs SET error = '7' WHERE id = v_child;
-    SELECT * INTO v_result FROM horsies_workflow_child_node_result(v_child);
+    SELECT * INTO v_result FROM horsies_run_child_node_result(v_child);
     PERFORM wft_check((v_result.summary::json -> 'error_summary')::text = 'null',
                       'child node result: a stored error that is JSON other than an object or null has no summary');
 END $$;
@@ -1606,7 +1606,7 @@ BEGIN
     UPDATE horsies_tasks SET status = 'CLAIMED', claimed_at = now(), claimed_by_worker_id = 'worker-1',
         claim_expires_at = now() + interval '1 minute', attempt_claims = 1, first_claimed_at = now()
     WHERE id = v_claimed;
-    SELECT * INTO v_row FROM horsies_workflow_pause(v_wf, build_release_line());
+    SELECT * INTO v_row FROM horsies_run_pause(v_wf, build_release_line());
     PERFORM wft_check(v_row.outcome = 'PAUSED' AND v_row.paused_workflow_ids = ARRAY[v_wf, v_child]
                       AND v_row.abandoned_task_ids = ARRAY[v_claimed], 'pause: tree PAUSED, claimed task abandoned');
     PERFORM wft_check((wft_workflow(v_child)).status = 'PAUSED'
@@ -1615,17 +1615,17 @@ BEGIN
                       'pause: abandoned node back to READY with no task');
     PERFORM wft_check(EXISTS (SELECT 1 FROM horsies_tasks WHERE id = wft_task_of(v_child, 1) AND status = 'PENDING'),
                       'pause: an unclaimed task stays for the claim-time check');
-    SELECT * INTO v_row FROM horsies_workflow_pause(v_wf, build_release_line());
+    SELECT * INTO v_row FROM horsies_run_pause(v_wf, build_release_line());
     PERFORM wft_check(v_row.outcome = 'NOT_RUNNING' AND v_row.observed_status = 'PAUSED',
                       'pause: a PAUSED workflow is NOT_RUNNING');
-    SELECT * INTO v_row FROM horsies_workflow_pause('00000000-0000-7000-8000-0000000006ff', build_release_line());
+    SELECT * INTO v_row FROM horsies_run_pause('00000000-0000-7000-8000-0000000006ff', build_release_line());
     PERFORM wft_check(v_row.outcome = 'NOT_FOUND', 'pause: unknown id');
 
     -- Resume: the READY node is enqueued again, the PENDING node is judged, the child is resumed.
     PERFORM wft_phase1(wft_task_of(v_wf, 1), wft_ok('1'));
-    PERFORM * FROM horsies_workflow_node_finish(wft_task_of(v_wf, 1), FALSE, 'READ');
+    PERFORM * FROM horsies_run_node_finish(wft_task_of(v_wf, 1), FALSE, 'READ');
     PERFORM wft_check((wft_node(v_wf, 2)).status = 'PENDING', 'resume setup: nothing promoted while PAUSED');
-    PERFORM wft_check((SELECT disposition FROM horsies_workflow_resume(v_wf, build_release_line()) WHERE row_kind = 'OUTCOME') = 'RESUMED',
+    PERFORM wft_check((SELECT disposition FROM horsies_run_resume(v_wf, build_release_line()) WHERE row_kind = 'OUTCOME') = 'RESUMED',
                       'resume: RESUMED');
     PERFORM wft_check((wft_workflow(v_wf)).status = 'ACTIVE' AND (wft_workflow(v_child)).status = 'ACTIVE',
                       'resume: tree RUNNING');
@@ -1633,9 +1633,9 @@ BEGIN
                       AND wft_task_of(v_child, 0) <> v_claimed, 'resume: READY node enqueued with a new task');
     PERFORM wft_check((wft_node(v_wf, 2)).status = 'ENQUEUED' AND wft_task_of(v_wf, 2) IS NOT NULL,
                       'resume: PENDING node with a met join enqueued');
-    PERFORM wft_check((SELECT disposition FROM horsies_workflow_resume(v_wf, build_release_line()) WHERE row_kind = 'OUTCOME')
+    PERFORM wft_check((SELECT disposition FROM horsies_run_resume(v_wf, build_release_line()) WHERE row_kind = 'OUTCOME')
                       = 'NOT_PAUSED', 'resume: a RUNNING workflow is NOT_PAUSED');
-    PERFORM wft_check((SELECT disposition FROM horsies_workflow_resume('00000000-0000-7000-8000-0000000006ff', build_release_line())
+    PERFORM wft_check((SELECT disposition FROM horsies_run_resume('00000000-0000-7000-8000-0000000006ff', build_release_line())
                        WHERE row_kind = 'OUTCOME') = 'NOT_FOUND', 'resume: unknown id');
 END $$;
 
@@ -1650,11 +1650,11 @@ BEGIN
             jsonb_build_object('id', v_child, 'on_error', 'fail', 'parent', v_wf, 'parent_index', 0, 'depth', 1)),
         jsonb_build_array(jsonb_build_object('idx', 0, 'sub', true), jsonb_build_object('wf', v_child, 'idx', 0))
     );
-    PERFORM horsies_workflow_pause(v_wf, build_release_line());
+    PERFORM horsies_run_pause(v_wf, build_release_line());
     PERFORM wft_phase1(wft_task_of(v_child, 0), wft_ok('4'));
-    PERFORM * FROM horsies_workflow_node_finish(wft_task_of(v_child, 0), FALSE, 'READ');
+    PERFORM * FROM horsies_run_node_finish(wft_task_of(v_child, 0), FALSE, 'READ');
     PERFORM wft_check((wft_workflow(v_child)).status = 'PAUSED', 'resume completion setup: child stays PAUSED');
-    PERFORM * FROM horsies_workflow_resume(v_wf, build_release_line());
+    PERFORM * FROM horsies_run_resume(v_wf, build_release_line());
     PERFORM wft_check((wft_workflow(v_child)).status = 'COMPLETED' AND (wft_node(v_wf, 0)).status = 'COMPLETED'
                       AND (wft_workflow(v_wf)).status = 'COMPLETED',
                       'resume: a resumed tree with every node terminal completes, child to parent');
@@ -1682,7 +1682,7 @@ BEGIN
         started_at = now(), attempt_claims = 1, first_claimed_at = now() WHERE id = v_running;
     UPDATE horsies_graph_nodes SET status = 'RUNNING' WHERE run_id = v_wf AND node_index = 2;
     v_pending_task := wft_task_of(v_wf, 1);
-    SELECT * INTO v_row FROM horsies_workflow_cancel(v_wf, build_release_line());
+    SELECT * INTO v_row FROM horsies_run_cancel(v_wf, build_release_line());
     PERFORM wft_check(v_row.outcome = 'CANCELLED' AND v_row.cancelled_workflow_ids = ARRAY[v_wf, v_child],
                       'cancel: the tree is CANCELLED');
     PERFORM wft_check((wft_workflow(v_wf)).completed_at IS NOT NULL AND (wft_workflow(v_child)).status = 'CANCELLED',
@@ -1694,10 +1694,10 @@ BEGIN
     PERFORM wft_check((wft_node(v_wf, 3)).status = 'SKIPPED', 'cancel: PENDING node SKIPPED');
     PERFORM wft_check((wft_node(v_wf, 2)).status = 'RUNNING' AND EXISTS (SELECT 1 FROM horsies_tasks WHERE id = v_running),
                       'cancel: a started task keeps its RUNNING node');
-    SELECT * INTO v_row FROM horsies_workflow_cancel(v_wf, build_release_line());
+    SELECT * INTO v_row FROM horsies_run_cancel(v_wf, build_release_line());
     PERFORM wft_check(v_row.outcome = 'NOT_CANCELLABLE' AND v_row.observed_status = 'CANCELLED',
                       'cancel: a terminal workflow is NOT_CANCELLABLE');
-    SELECT * INTO v_row FROM horsies_workflow_cancel('00000000-0000-7000-8000-0000000006fe', build_release_line());
+    SELECT * INTO v_row FROM horsies_run_cancel('00000000-0000-7000-8000-0000000006fe', build_release_line());
     PERFORM wft_check(v_row.outcome = 'NOT_FOUND', 'cancel: unknown id');
 END $$;
 
@@ -1707,32 +1707,32 @@ DO $$
 DECLARE
     v_wf uuid := '00000000-0000-7000-8000-000000000701';
     v_task uuid;
-    v_row horsies_workflow_step_row;
+    v_row horsies_run_advance_row;
     v_pending horsies_run_phase2_pending;
 BEGIN
     PERFORM * FROM wft_start1(v_wf, 'fail', '[{"idx":0},{"idx":1,"deps":[0]}]');
     v_task := wft_task_of(v_wf, 0);
     PERFORM wft_phase1(v_task, wft_ok('1'));
     UPDATE horsies_run_phase2_pending SET result_digest = sha256('other'::bytea) WHERE task_id = v_task;
-    SELECT * INTO v_row FROM horsies_workflow_phase2_recover(v_task, 3) WHERE row_kind = 'OUTCOME';
+    SELECT * INTO v_row FROM horsies_run_phase2_recover(v_task, 3) WHERE row_kind = 'OUTCOME';
     SELECT * INTO v_pending FROM horsies_run_phase2_pending WHERE task_id = v_task;
     PERFORM wft_check(v_row.disposition = 'SOURCE_DIGEST_MISMATCH' AND v_pending.attempt_count = 1
                       AND v_pending.last_failure_class = 'SOURCE_DIGEST_MISMATCH'
                       AND v_pending.last_attempt_at IS NOT NULL, 'phase-2 recovery: a retaining outcome counts');
-    PERFORM horsies_workflow_phase2_recover(v_task, 3);
-    SELECT * INTO v_row FROM horsies_workflow_phase2_recover(v_task, 3) WHERE row_kind = 'OUTCOME';
+    PERFORM horsies_run_phase2_recover(v_task, 3);
+    SELECT * INTO v_row FROM horsies_run_phase2_recover(v_task, 3) WHERE row_kind = 'OUTCOME';
     SELECT * INTO v_pending FROM horsies_run_phase2_pending WHERE task_id = v_task;
     PERFORM wft_check(v_pending.attempt_count = 3 AND v_row.detail LIKE 'COPY_VERIFICATION_FAILED%',
                       'phase-2 recovery: at the bound the quarantine runs (a bad digest refuses the copy)');
     UPDATE horsies_run_phase2_pending
     SET result_digest = (SELECT result_digest FROM horsies_task_history WHERE task_id = v_task)
     WHERE task_id = v_task;
-    SELECT * INTO v_row FROM horsies_workflow_phase2_recover(v_task, 10) WHERE row_kind = 'OUTCOME';
+    SELECT * INTO v_row FROM horsies_run_phase2_recover(v_task, 10) WHERE row_kind = 'OUTCOME';
     PERFORM wft_check(v_row.disposition = 'APPLIED' AND (wft_node(v_wf, 1)).status = 'ENQUEUED',
                       'phase-2 recovery: an applied record progresses');
-    PERFORM wft_refused($q$SELECT * FROM horsies_workflow_phase2_recover(gen_random_uuid(), 2)$q$, '22023',
+    PERFORM wft_refused($q$SELECT * FROM horsies_run_phase2_recover(gen_random_uuid(), 2)$q$, '22023',
                         'phase-2 recovery refuses a bound under 3');
-    PERFORM wft_refused($q$SELECT * FROM horsies_workflow_phase2_recover(gen_random_uuid(), 1001)$q$, '22023',
+    PERFORM wft_refused($q$SELECT * FROM horsies_run_phase2_recover(gen_random_uuid(), 1001)$q$, '22023',
                         'phase-2 recovery refuses a bound over 1000');
 END $$;
 
@@ -1747,18 +1747,18 @@ BEGIN
     PERFORM * FROM wft_start1(v_wf, 'fail', '[{"idx":0},{"idx":1,"deps":[0]}]');
     v_task := wft_task_of(v_wf, 0);
     PERFORM wft_phase1(v_task, wft_ok('1'));
-    SELECT * INTO v_row FROM horsies_workflow_phase2_record_raise(v_task, 3, v_limit_error, v_limit_node);
+    SELECT * INTO v_row FROM horsies_run_phase2_record_raise(v_task, 3, v_limit_error, v_limit_node);
     PERFORM wft_check(v_row.outcome = 'COUNTED' AND v_row.attempt_count = 1
                       AND (SELECT last_failure_class FROM horsies_run_phase2_pending WHERE task_id = v_task)
                           = 'RAISED', 'raise record: COUNTED under the bound');
-    PERFORM horsies_workflow_phase2_record_raise(v_task, 3, v_limit_error, v_limit_node);
+    PERFORM horsies_run_phase2_record_raise(v_task, 3, v_limit_error, v_limit_node);
     UPDATE horsies_runs SET status = 'PAUSED' WHERE id = v_wf;
-    SELECT * INTO v_row FROM horsies_workflow_phase2_record_raise(v_task, 3, v_limit_error, v_limit_node);
+    SELECT * INTO v_row FROM horsies_run_phase2_record_raise(v_task, 3, v_limit_error, v_limit_node);
     PERFORM wft_check(v_row.outcome = 'NOT_RECORDED'
                       AND (SELECT attempt_count FROM horsies_run_phase2_pending WHERE task_id = v_task) = 2,
                       'raise record: NOT_RECORDED at the bound when the workflow is not RUNNING');
     UPDATE horsies_runs SET status = 'ACTIVE' WHERE id = v_wf;
-    SELECT * INTO v_row FROM horsies_workflow_phase2_record_raise(v_task, 3, v_limit_error, v_limit_node);
+    SELECT * INTO v_row FROM horsies_run_phase2_record_raise(v_task, 3, v_limit_error, v_limit_node);
     PERFORM wft_check(v_row.outcome = 'LIMIT_REACHED' AND v_row.limit_outcome = 'LIMIT_REACHED_FAILED'
                       AND v_row.quarantine_verdict = 'REPOINTED' AND v_row.attempt_count = 3,
                       'raise record: LIMIT_REACHED at the bound');
@@ -1768,9 +1768,9 @@ BEGIN
                       'raise record: the limit fails the node and the workflow closed');
     PERFORM wft_check((SELECT recovery_source FROM horsies_run_phase2_pending WHERE task_id = v_task)
                       = 'QUARANTINE', 'raise record: the evidence is repointed to the quarantine copy');
-    SELECT * INTO v_row FROM horsies_workflow_phase2_record_raise(gen_random_uuid(), 3, v_limit_error, v_limit_node);
+    SELECT * INTO v_row FROM horsies_run_phase2_record_raise(gen_random_uuid(), 3, v_limit_error, v_limit_node);
     PERFORM wft_check(v_row.outcome = 'PENDING_ABSENT', 'raise record: an unknown record');
-    PERFORM wft_refused($q$SELECT * FROM horsies_workflow_phase2_record_raise(gen_random_uuid(), 3, NULL, '{}')$q$,
+    PERFORM wft_refused($q$SELECT * FROM horsies_run_phase2_record_raise(gen_random_uuid(), 3, NULL, '{}')$q$,
                         '22023', 'raise record refuses a NULL limit error');
 END $$;
 
@@ -1778,7 +1778,7 @@ DO $$
 DECLARE
     v_wf uuid := '00000000-0000-7000-8000-000000000721';
     v_task uuid;
-    v_row horsies_workflow_step_row;
+    v_row horsies_run_advance_row;
 BEGIN
     PERFORM * FROM wft_start1(v_wf, 'fail', '[{"idx":0},{"idx":1,"deps":[0]}]');
     v_task := wft_task_of(v_wf, 0);
@@ -1786,7 +1786,7 @@ BEGIN
     UPDATE horsies_run_phase2_pending SET attempt_count = 2, last_attempt_at = now(),
         last_failure_class = 'RAISED' WHERE task_id = v_task;
     PERFORM horsies_phase2_quarantine_one(v_task);
-    SELECT * INTO v_row FROM horsies_workflow_phase2_recover(v_task, 3) WHERE row_kind = 'OUTCOME';
+    SELECT * INTO v_row FROM horsies_run_phase2_recover(v_task, 3) WHERE row_kind = 'OUTCOME';
     PERFORM wft_check(v_row.disposition = 'APPLIED' AND (wft_node(v_wf, 0)).result = wft_ok('1')
                       AND NOT EXISTS (SELECT 1 FROM horsies_run_phase2_quarantine WHERE task_id = v_task),
                       'phase-2 recovery: a quarantined record applies from the copy and deletes it');
@@ -1829,7 +1829,7 @@ BEGIN
                       AND (wft_node(v_wf, 0)).child_input_given IS NULL,
                       'start: sub_workflow_params stored on sub-workflow nodes only');
     PERFORM wft_refused($q$
-        SELECT * FROM horsies_workflow_start(
+        SELECT * FROM horsies_run_start(
             ARRAY['00000000-0000-7000-8000-000000000803'::uuid], ARRAY['wf'], ARRAY[NULL::text], ARRAY['fail'],
             ARRAY[NULL::integer], ARRAY[NULL::text], ARRAY[NULL::uuid], ARRAY[NULL::integer], ARRAY[0], now(),
             ARRAY['00000000-0000-7000-8000-000000000803'::uuid], ARRAY[0], ARRAY['n0'], ARRAY['s0'], ARRAY['{}'],
@@ -1854,14 +1854,14 @@ BEGIN
     -- Node 0: downstream NONE, the one-statement form; it owes no child start.
     PERFORM wft_phase1(wft_task_of(v_wf, 0), wft_ok('1'));
     SELECT count(*), count(*) FILTER (WHERE row_kind = 'CHILD_START') INTO v_rows, v_child_starts
-    FROM horsies_workflow_node_finish(wft_task_of(v_wf, 0), TRUE, 'READ');
+    FROM horsies_run_node_finish(wft_task_of(v_wf, 0), TRUE, 'READ');
     PERFORM wft_check(v_rows = 1 AND v_child_starts = 0 AND (wft_node(v_wf, 1)).status = 'ENQUEUED',
                       'downstream NONE: one statement, task node promoted, no child start owed');
     -- Node 2: downstream REACHABLE, the transaction form; it owes the child start of node 3.
     PERFORM wft_phase1(wft_task_of(v_wf, 2), wft_ok('2'));
     SELECT count(*) FILTER (WHERE row_kind = 'CHILD_START' AND task_index = 3 AND sub_workflow_params = 'GIVEN')
     INTO v_child_starts
-    FROM horsies_workflow_node_finish(wft_task_of(v_wf, 2), TRUE, 'READ');
+    FROM horsies_run_node_finish(wft_task_of(v_wf, 2), TRUE, 'READ');
     PERFORM wft_check(v_child_starts = 1, 'downstream REACHABLE: the step owes the child start, with its params');
 END $$;
 
@@ -1875,7 +1875,7 @@ BEGIN
     PERFORM wft_phase1(v_task, wft_ok('1'));
     UPDATE horsies_graph_nodes SET downstream_child_graph = 'NONE' WHERE run_id = v_wf AND node_index = 0;
     PERFORM wft_refused(
-        format($q$SELECT * FROM horsies_workflow_node_finish(%L, TRUE, 'READ')$q$, v_task), 'XX001',
+        format($q$SELECT * FROM horsies_run_node_finish(%L, TRUE, 'READ')$q$, v_task), 'XX001',
         'node finish refuses a child start owed by a node whose fact says NONE');
     PERFORM wft_check((wft_node(v_wf, 0)).status = 'ENQUEUED' AND (wft_node(v_wf, 1)).status = 'PENDING'
                       AND EXISTS (SELECT 1 FROM horsies_run_phase2_pending WHERE task_id = v_task),
@@ -1898,7 +1898,7 @@ BEGIN
     UPDATE horsies_tasks SET status = 'RUNNING', claimed_at = v_claimed, claimed_by_worker_id = 'worker-1',
         started_at = now(), worker_pid = 1, worker_hostname = 'host', worker_process_name = 'proc',
         attempt_claims = 1, first_claimed_at = v_claimed WHERE id = v_task;
-    SELECT * INTO v_out FROM horsies_finish_workflow_success(
+    SELECT * INTO v_out FROM horsies_finish_graph_node_task_success(
         v_task, 'worker-1', v_claimed, wft_ok('1'), 'NOT_OBSERVED', NULL);
     PERFORM wft_check(v_out.outcome = 'APPLIED' AND v_out.node_has_dependents
                       AND v_out.downstream_subworkflow = 'REACHABLE',
@@ -1917,11 +1917,11 @@ BEGIN
     UPDATE horsies_tasks SET status = 'RUNNING', claimed_at = v_claimed, claimed_by_worker_id = 'worker-1',
         started_at = now(), worker_pid = 1, worker_hostname = 'host', worker_process_name = 'proc',
         attempt_claims = 1, first_claimed_at = v_claimed WHERE id = v_task;
-    SELECT * INTO v_out FROM horsies_finish_workflow_success(
+    SELECT * INTO v_out FROM horsies_finish_graph_node_task_success(
         v_task, 'worker-1', v_claimed, wft_ok('1'), 'NOT_OBSERVED', NULL);
     PERFORM wft_check(v_out.outcome = 'APPLIED' AND NOT v_out.node_has_dependents
                       AND v_out.downstream_subworkflow = 'NONE', 'phase 1 of a leaf: no dependents, NONE');
-    SELECT * INTO v_out FROM horsies_finish_workflow_success(
+    SELECT * INTO v_out FROM horsies_finish_graph_node_task_success(
         v_task, 'worker-1', v_claimed, wft_ok('1'), 'NOT_OBSERVED', NULL);
     PERFORM wft_check(v_out.outcome <> 'APPLIED' AND v_out.node_has_dependents IS NULL
                       AND v_out.downstream_subworkflow IS NULL, 'phase 1 miss: both facts NULL');
@@ -1981,7 +1981,7 @@ BEGIN
         ) RETURNS TABLE(ordinality bigint, task_id uuid, outcome text) LANGUAGE sql AS $f$
             SELECT u.position, u.id, 'PAYLOAD_MISMATCH'::text FROM unnest(p_ids) WITH ORDINALITY AS u(id, position)
         $f$;
-        PERFORM * FROM horsies_workflow_node_finish(v_task, TRUE, 'READ');
+        PERFORM * FROM horsies_run_node_finish(v_task, TRUE, 'READ');
         RAISE EXCEPTION 'workflow function case failed: node task insert accepted a conflict (no error)';
     EXCEPTION
         WHEN unique_violation THEN
@@ -1992,12 +1992,12 @@ BEGIN
                       AND EXISTS (SELECT 1 FROM horsies_run_phase2_pending WHERE task_id = v_task)
                       AND (SELECT count(*) FROM horsies_tasks) = v_tasks,
                       'node task insert: a conflict on a minted id fails the step (23505), nothing written');
-    PERFORM * FROM horsies_workflow_node_finish(v_task, TRUE, 'READ');
+    PERFORM * FROM horsies_run_node_finish(v_task, TRUE, 'READ');
     PERFORM wft_check((wft_node(v_wf, 1)).status = 'ENQUEUED' AND wft_task_of(v_wf, 1) IS NOT NULL,
                       'node task insert: the same step applies once the helper inserts');
 END $$;
 
--- Sub-workflow start: horsies_workflow_child_start -------------------------------------------------------------------
+-- Sub-workflow start: horsies_run_child_start -------------------------------------------------------------------
 
 DO $$
 DECLARE
@@ -2005,7 +2005,7 @@ DECLARE
     v_child uuid := '00000000-0000-7000-8000-000000000922';
     v_grandchild uuid := '00000000-0000-7000-8000-000000000923';
     v_owed bigint;
-    v_row horsies_workflow_step_row;
+    v_row horsies_run_advance_row;
     v_started timestamptz;
 BEGIN
     PERFORM * FROM wft_start1(v_wf, 'fail', '[
@@ -2013,7 +2013,7 @@ BEGIN
     ]');
     PERFORM wft_phase1(wft_task_of(v_wf, 0), wft_ok('5'));
     SELECT count(*) FILTER (WHERE row_kind = 'CHILD_START' AND task_index = 1) INTO v_owed
-    FROM horsies_workflow_node_finish(wft_task_of(v_wf, 0), FALSE, 'READ');
+    FROM horsies_run_node_finish(wft_task_of(v_wf, 0), FALSE, 'READ');
     PERFORM wft_check(v_owed = 1, 'child start setup: the step owes the child start of node 1');
     v_started := (wft_node(v_wf, 1)).started_at;
     SELECT * INTO v_row FROM wft_child_start(v_wf, 1,
@@ -2074,7 +2074,7 @@ DECLARE
     v_parent uuid := '00000000-0000-7000-8000-000000000932';
     v_child uuid := '00000000-0000-7000-8000-000000000933';
     v_owed bigint;
-    v_row horsies_workflow_step_row;
+    v_row horsies_run_advance_row;
     v_error text := horsies_task_error_envelope('CHILD_GRAPH_DEPTH_LIMIT_REACHED', 'deep', NULL, NULL, NULL);
 BEGIN
     -- The start of the top workflow pre-builds the parent and owes the child start of the parent's sub-workflow
@@ -2158,7 +2158,7 @@ END $$;
 DO $$
 DECLARE
     v_wf uuid := '00000000-0000-7000-8000-000000000961';
-    v_row horsies_workflow_step_row;
+    v_row horsies_run_advance_row;
     v_owed bigint;
     v_error text := horsies_task_error_envelope('RUN_ENQUEUE_FAILED', 'build failed',
                                                 '{"workflow_id":"x","task_index":1}', NULL, NULL);
@@ -2167,7 +2167,7 @@ BEGIN
         {"idx":0},{"idx":1,"deps":[0],"sub":true},{"idx":2,"deps":[1],"allow":true,"sub":true},{"idx":3,"deps":[1]}
     ]');
     PERFORM wft_phase1(wft_task_of(v_wf, 0), wft_ok('1'));
-    PERFORM * FROM horsies_workflow_node_finish(wft_task_of(v_wf, 0), FALSE, 'READ');
+    PERFORM * FROM horsies_run_node_finish(wft_task_of(v_wf, 0), FALSE, 'READ');
     SELECT count(*) FILTER (WHERE row_kind = 'CHILD_START' AND task_index = 2) INTO v_owed
     FROM wft_child_fail(v_wf, 1, v_error);
     PERFORM wft_check((wft_node(v_wf, 1)).status = 'FAILED' AND (wft_node(v_wf, 1)).result = v_error
@@ -2187,14 +2187,14 @@ END $$;
 DO $$
 DECLARE
     v_wf uuid := '00000000-0000-7000-8000-000000000971';
-    v_row horsies_workflow_step_row;
+    v_row horsies_run_advance_row;
     v_error text := horsies_task_error_envelope('RUN_ENQUEUE_FAILED', 'build failed', NULL, NULL, NULL);
 BEGIN
     PERFORM * FROM wft_start1(v_wf, 'pause', '[
         {"idx":0},{"idx":1,"deps":[0],"sub":true},{"idx":2,"deps":[0],"sub":true},{"idx":3,"deps":[0]}
     ]');
     PERFORM wft_phase1(wft_task_of(v_wf, 0), wft_ok('1'));
-    PERFORM * FROM horsies_workflow_node_finish(wft_task_of(v_wf, 0), FALSE, 'READ');
+    PERFORM * FROM horsies_run_node_finish(wft_task_of(v_wf, 0), FALSE, 'READ');
     PERFORM wft_check((wft_node(v_wf, 1)).status = 'ENQUEUED' AND (wft_node(v_wf, 2)).status = 'ENQUEUED',
                       'child start setup: two child starts owed');
     SELECT * INTO v_row FROM wft_child_fail(v_wf, 1, v_error) WHERE row_kind = 'OUTCOME';
@@ -2210,7 +2210,7 @@ BEGIN
                       AND (wft_node(v_wf, 2)).status = 'READY' AND (wft_node(v_wf, 2)).started_at IS NULL
                       AND NOT EXISTS (SELECT 1 FROM horsies_runs WHERE id = '00000000-0000-7000-8000-000000000972'),
                       'child start in a paused workflow: the node goes back to READY with no child');
-    PERFORM wft_check((SELECT count(*) FROM horsies_workflow_resume(v_wf, build_release_line())
+    PERFORM wft_check((SELECT count(*) FROM horsies_run_resume(v_wf, build_release_line())
                        WHERE row_kind = 'CHILD_START' AND task_index = 2) = 1,
                       'child start in a paused workflow: the resume owes the child start again');
 END $$;
@@ -2221,7 +2221,7 @@ DECLARE
     v_error text := horsies_task_error_envelope('RUN_ENQUEUE_FAILED', 'build failed', NULL, NULL, NULL);
 BEGIN
     PERFORM * FROM wft_start1(v_wf, 'fail', '[{"idx":0,"sub":true}]');
-    PERFORM wft_refused(format($q$SELECT * FROM horsies_workflow_child_start(%L, 0, 'OTHER', NULL, NULL,
+    PERFORM wft_refused(format($q$SELECT * FROM horsies_run_child_start(%L, 0, 'OTHER', NULL, NULL,
         NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
         NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
         NULL, NULL, NULL, NULL, NULL, NULL, NULL)$q$, v_wf), '22023', 'child start refuses an unknown outcome kind');
@@ -2229,12 +2229,12 @@ BEGIN
                         'child start refuses a FAILURE result that is not an error envelope');
     PERFORM wft_refused(format($q$SELECT * FROM wft_child_fail(NULL, 0, %L)$q$, v_error), '22023',
                         'child start refuses a NULL parent');
-    PERFORM wft_refused(format($q$SELECT * FROM horsies_workflow_child_start(%L, 0, 'FAILURE', %L, now(),
+    PERFORM wft_refused(format($q$SELECT * FROM horsies_run_child_start(%L, 0, 'FAILURE', %L, now(),
         NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
         NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
         NULL, NULL, NULL, NULL, NULL, NULL, NULL)$q$, v_wf, v_error), '22023',
         'child start refuses a FAILURE with the arguments of a TREE');
-    PERFORM wft_refused(format($q$SELECT * FROM horsies_workflow_child_start(%L, 0, 'TREE', %L, now(),
+    PERFORM wft_refused(format($q$SELECT * FROM horsies_run_child_start(%L, 0, 'TREE', %L, now(),
         NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
         NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
         NULL, NULL, NULL, NULL, NULL, NULL, NULL)$q$, v_wf, v_error), '22023',
@@ -2253,7 +2253,7 @@ BEGIN
                       'child start refusals write nothing');
 END $$;
 
--- Claim-time workflow check: horsies_workflow_claimed_tasks_settle ---------------------------------------------------
+-- Claim-time workflow check: horsies_run_claimed_tasks_settle ---------------------------------------------------
 
 DO $$
 DECLARE
@@ -2290,7 +2290,7 @@ BEGIN
 
     SELECT string_agg(s.disposition, ',' ORDER BY s.position) INTO v_result
     FROM (SELECT r.*, row_number() OVER () AS position
-          FROM horsies_workflow_claimed_tasks_settle(
+          FROM horsies_run_claimed_tasks_settle(
               ARRAY[v_plain, v_run_task, v_paused_task, v_paused_lost, v_cancelled_task, v_expired_task],
               ARRAY[v_claimed, v_claimed, v_claimed, v_claimed, v_claimed, v_claimed], 'worker-1') AS r) AS s;
     PERFORM wft_check(v_result = 'DISPATCH,DISPATCH,BLOCKED,BLOCKED,BLOCKED,BLOCKED',
@@ -2314,24 +2314,24 @@ BEGIN
                       AND (wft_node(v_expired, 0)).completed_at IS NOT NULL,
                       'settle: a claimed task of an EXPIRED workflow is cancelled and its node SKIPPED');
     SELECT string_agg(r.disposition, ',') INTO v_result
-    FROM horsies_workflow_claimed_tasks_settle(ARRAY[]::uuid[], ARRAY[]::timestamptz[], 'worker-1') AS r;
+    FROM horsies_run_claimed_tasks_settle(ARRAY[]::uuid[], ARRAY[]::timestamptz[], 'worker-1') AS r;
     PERFORM wft_check(v_result IS NULL, 'settle: an empty batch returns no row');
 
-    PERFORM wft_refused($q$SELECT * FROM horsies_workflow_claimed_tasks_settle(
+    PERFORM wft_refused($q$SELECT * FROM horsies_run_claimed_tasks_settle(
         ARRAY[gen_random_uuid()], ARRAY[now(), now()], 'w')$q$, '22023', 'settle refuses arrays of different lengths');
-    PERFORM wft_refused($q$SELECT * FROM horsies_workflow_claimed_tasks_settle(
+    PERFORM wft_refused($q$SELECT * FROM horsies_run_claimed_tasks_settle(
         ARRAY[NULL::uuid], ARRAY[now()], 'w')$q$, '22023', 'settle refuses a NULL id');
-    PERFORM wft_refused($q$SELECT * FROM horsies_workflow_claimed_tasks_settle(
+    PERFORM wft_refused($q$SELECT * FROM horsies_run_claimed_tasks_settle(
         ARRAY['00000000-0000-7000-8000-000000000b09'::uuid, '00000000-0000-7000-8000-000000000b09'::uuid],
         ARRAY[now(), now()], 'w')$q$, '22023', 'settle refuses a repeated id');
-    PERFORM wft_refused($q$SELECT * FROM horsies_workflow_claimed_tasks_settle(
+    PERFORM wft_refused($q$SELECT * FROM horsies_run_claimed_tasks_settle(
         ARRAY[gen_random_uuid()], ARRAY[now()], NULL)$q$, '22023', 'settle refuses a NULL worker');
-    PERFORM wft_refused($q$SELECT * FROM horsies_workflow_claimed_tasks_settle(
+    PERFORM wft_refused($q$SELECT * FROM horsies_run_claimed_tasks_settle(
         ARRAY(SELECT gen_random_uuid() FROM generate_series(1, 1001)),
         ARRAY(SELECT now() FROM generate_series(1, 1001)), 'w')$q$, '22023', 'settle refuses more than 1000 ids');
 END $$;
 
--- The stop before start: horsies_workflow_task_stop_before_start -----------------------------------------------------
+-- The stop before start: horsies_run_task_stop_before_start -----------------------------------------------------
 
 DO $$
 DECLARE
@@ -2348,7 +2348,7 @@ BEGIN
     v_task := wft_task_of(v_wf, 0);
     PERFORM wft_claim(v_task, v_claimed);
     UPDATE horsies_tasks SET good_until = now() - interval '1 second' WHERE id = v_task;
-    SELECT * INTO v_row FROM horsies_workflow_task_stop_before_start(v_task, 'worker-1', v_claimed, v_expired, TRUE);
+    SELECT * INTO v_row FROM horsies_run_task_stop_before_start(v_task, 'worker-1', v_claimed, v_expired, TRUE);
     PERFORM wft_check(v_row.outcome = 'EXPIRED' AND v_row.move_outcome = 'APPLIED'
                       AND wft_moved(v_task) = 'EXPIRED:EXPIRE_CLAIMED'
                       AND EXISTS (SELECT 1 FROM horsies_run_phase2_pending WHERE task_id = v_task),
@@ -2357,13 +2357,13 @@ BEGIN
     -- RUNNING workflow, startable claim, linked node: RESUMED.
     v_task := wft_task_of(v_wf, 1);
     PERFORM wft_claim(v_task, v_claimed);
-    SELECT * INTO v_row FROM horsies_workflow_task_stop_before_start(v_task, 'worker-1', v_claimed, v_expired, TRUE);
+    SELECT * INTO v_row FROM horsies_run_task_stop_before_start(v_task, 'worker-1', v_claimed, v_expired, TRUE);
     PERFORM wft_check(v_row.outcome = 'RESUMED' AND v_row.move_outcome IS NULL
                       AND (SELECT status FROM horsies_tasks WHERE id = v_task) = 'CLAIMED',
                       'stop before start: a startable claim in a RUNNING workflow is RESUMED, nothing written');
 
     -- Another claim generation: NOT_HELD.
-    SELECT * INTO v_row FROM horsies_workflow_task_stop_before_start(v_task, 'worker-1', v_claimed - interval '1 hour',
+    SELECT * INTO v_row FROM horsies_run_task_stop_before_start(v_task, 'worker-1', v_claimed - interval '1 hour',
                                                                      v_expired, TRUE);
     PERFORM wft_check(v_row.outcome = 'NOT_HELD' AND v_row.move_outcome = 'LOST_CLAIM'
                       AND (SELECT status FROM horsies_tasks WHERE id = v_task) = 'CLAIMED',
@@ -2374,17 +2374,17 @@ BEGIN
     PERFORM wft_claim(v_task, v_claimed);
     UPDATE horsies_graph_nodes SET status = 'FAILED', completed_at = now(), result = wft_err('LIMIT')
     WHERE run_id = v_wf AND node_index = 2;
-    SELECT * INTO v_row FROM horsies_workflow_task_stop_before_start(v_task, 'worker-1', v_claimed, v_expired, FALSE);
+    SELECT * INTO v_row FROM horsies_run_task_stop_before_start(v_task, 'worker-1', v_claimed, v_expired, FALSE);
     PERFORM wft_check(v_row.outcome = 'NODE_NOT_LINKED' AND v_row.move_outcome IS NULL
                       AND (SELECT status FROM horsies_tasks WHERE id = v_task) = 'CLAIMED',
                       'stop before start: an unlinked claim with self-heal off is NODE_NOT_LINKED, nothing written');
-    SELECT * INTO v_row FROM horsies_workflow_task_stop_before_start(v_task, 'worker-1', v_claimed, v_expired, TRUE);
+    SELECT * INTO v_row FROM horsies_run_task_stop_before_start(v_task, 'worker-1', v_claimed, v_expired, TRUE);
     PERFORM wft_check(v_row.outcome = 'ORPHAN_CANCELLED' AND v_row.move_outcome = 'APPLIED'
                       AND wft_moved(v_task) = 'CANCELLED:CANCEL_ORPHAN' AND (wft_node(v_wf, 2)).status = 'FAILED',
                       'stop before start: an unlinked claim with self-heal on cancels the orphan');
 
     -- Unknown task: NOT_HELD, TASK_ABSENT.
-    SELECT * INTO v_row FROM horsies_workflow_task_stop_before_start(
+    SELECT * INTO v_row FROM horsies_run_task_stop_before_start(
         '00000000-0000-7000-8000-000000000bff', 'worker-1', v_claimed, v_expired, TRUE);
     PERFORM wft_check(v_row.outcome = 'NOT_HELD' AND v_row.move_outcome = 'TASK_ABSENT',
                       'stop before start: an unknown task is NOT_HELD, TASK_ABSENT');
@@ -2393,19 +2393,19 @@ BEGIN
     v_task := wft_task_of(v_wf, 3);
     PERFORM wft_claim(v_task, v_claimed);
     UPDATE horsies_runs SET status = 'PAUSED' WHERE id = v_wf;
-    SELECT * INTO v_row FROM horsies_workflow_task_stop_before_start(v_task, 'worker-1', v_claimed - interval '1 hour',
+    SELECT * INTO v_row FROM horsies_run_task_stop_before_start(v_task, 'worker-1', v_claimed - interval '1 hour',
                                                                      v_expired, TRUE);
     PERFORM wft_check(v_row.outcome = 'ABANDONED' AND v_row.move_outcome = 'LOST_CLAIM'
                       AND (SELECT status FROM horsies_tasks WHERE id = v_task) = 'CLAIMED'
                       AND (wft_node(v_wf, 3)).status = 'ENQUEUED',
                       'stop before start: PAUSED with another claim generation abandons nothing');
-    SELECT * INTO v_row FROM horsies_workflow_task_stop_before_start(v_task, 'worker-1', v_claimed, v_expired, TRUE);
+    SELECT * INTO v_row FROM horsies_run_task_stop_before_start(v_task, 'worker-1', v_claimed, v_expired, TRUE);
     PERFORM wft_check(v_row.outcome = 'ABANDONED' AND v_row.move_outcome = 'APPLIED'
                       AND wft_moved(v_task) = 'CANCELLED:PAUSE_ABANDON_CLAIM'
                       AND (wft_node(v_wf, 3)).status = 'READY' AND (wft_node(v_wf, 3)).task_id IS NULL
                       AND (wft_node(v_wf, 3)).started_at IS NULL,
                       'stop before start: PAUSED abandons the claim and the node goes back to READY');
-    PERFORM wft_refused(format($q$SELECT * FROM horsies_workflow_task_stop_before_start(%L, 'worker-1', now(), NULL,
+    PERFORM wft_refused(format($q$SELECT * FROM horsies_run_task_stop_before_start(%L, 'worker-1', now(), NULL,
                                TRUE)$q$, v_task), '22023', 'stop before start refuses a NULL argument');
 END $$;
 
@@ -2422,20 +2422,20 @@ BEGIN
     v_requeued := wft_task_of(v_wf, 1);
     PERFORM wft_claim(v_held, v_claimed);
     UPDATE horsies_runs SET status = 'CANCELLED', completed_at = now() WHERE id = v_wf;
-    SELECT * INTO v_row FROM horsies_workflow_task_stop_before_start(v_held, 'worker-1', v_claimed, '{}', TRUE);
+    SELECT * INTO v_row FROM horsies_run_task_stop_before_start(v_held, 'worker-1', v_claimed, '{}', TRUE);
     PERFORM wft_check(v_row.outcome = 'CANCELLED' AND v_row.move_outcome = 'APPLIED'
                       AND wft_moved(v_held) = 'CANCELLED:WORKFLOW_CANCEL_CLAIM'
                       AND (wft_node(v_wf, 0)).status = 'SKIPPED' AND (wft_node(v_wf, 0)).completed_at IS NOT NULL,
                       'stop before start: CANCELLED cancels the claim and skips the node');
     -- A row requeued to PENDING since the claim: the cancel's carve-out still cancels it.
-    SELECT * INTO v_row FROM horsies_workflow_task_stop_before_start(v_requeued, 'worker-1', v_claimed, '{}', TRUE);
+    SELECT * INTO v_row FROM horsies_run_task_stop_before_start(v_requeued, 'worker-1', v_claimed, '{}', TRUE);
     PERFORM wft_check(v_row.outcome = 'CANCELLED' AND v_row.move_outcome = 'APPLIED'
                       AND wft_moved(v_requeued) = 'CANCELLED:WORKFLOW_CANCEL_CLAIM'
                       AND (wft_node(v_wf, 1)).status = 'SKIPPED',
                       'stop before start: CANCELLED also cancels a row requeued to PENDING');
 END $$;
 
--- Paused workflow expiry: horsies_workflow_expire_paused -------------------------------------------------------------
+-- Paused workflow expiry: horsies_run_expire_paused -------------------------------------------------------------
 
 DO $$
 DECLARE
@@ -2461,10 +2461,10 @@ BEGIN
     UPDATE horsies_tasks SET status = 'RUNNING', claimed_at = now(), claimed_by_worker_id = 'worker-1',
         started_at = now(), attempt_claims = 1, first_claimed_at = now() WHERE id = v_running_task;
     UPDATE horsies_graph_nodes SET status = 'RUNNING' WHERE run_id = v_wf AND node_index = 2;
-    PERFORM horsies_workflow_pause(v_wf, build_release_line());
+    PERFORM horsies_run_pause(v_wf, build_release_line());
     UPDATE horsies_runs SET updated_at = now() - interval '2 hours' WHERE id IN (v_wf, v_child);
 
-    SELECT * INTO v_row FROM horsies_workflow_expire_paused(v_wf, 3600000000, v_error);
+    SELECT * INTO v_row FROM horsies_run_expire_paused(v_wf, 3600000000, v_error);
     PERFORM wft_check(v_row.outcome = 'EXPIRED' AND v_row.expired_task_ids = ARRAY[v_pending_task],
                       'expire paused: EXPIRED, the task behind an ENQUEUED node moved');
     PERFORM wft_check((wft_workflow(v_wf)).status = 'EXPIRED' AND (wft_workflow(v_wf)).error = v_error
@@ -2478,25 +2478,25 @@ BEGIN
                       AND EXISTS (SELECT 1 FROM horsies_tasks WHERE id = v_running_task),
                       'expire paused: a started task keeps its RUNNING node');
     PERFORM wft_check((wft_workflow(v_child)).status = 'PAUSED', 'expire paused: no cascade to a paused child');
-    SELECT * INTO v_row FROM horsies_workflow_expire_paused(v_wf, 3600000000, v_error);
+    SELECT * INTO v_row FROM horsies_run_expire_paused(v_wf, 3600000000, v_error);
     PERFORM wft_check(v_row.outcome = 'NOT_EXPIRED' AND v_row.observed_status = 'EXPIRED',
                       'expire paused: a terminal workflow is NOT_EXPIRED');
 
     PERFORM * FROM wft_start1(v_young, 'fail', '[{"idx":0}]');
-    PERFORM horsies_workflow_pause(v_young, build_release_line());
-    SELECT * INTO v_row FROM horsies_workflow_expire_paused(v_young, 3600000000, v_error);
+    PERFORM horsies_run_pause(v_young, build_release_line());
+    SELECT * INTO v_row FROM horsies_run_expire_paused(v_young, 3600000000, v_error);
     PERFORM wft_check(v_row.outcome = 'NOT_EXPIRED' AND v_row.observed_status = 'PAUSED'
                       AND (wft_workflow(v_young)).status = 'PAUSED' AND wft_task_of(v_young, 0) IS NOT NULL,
                       'expire paused: a workflow paused for less than the age is NOT_EXPIRED, nothing written');
-    PERFORM horsies_workflow_resume(v_young, build_release_line());
-    SELECT * INTO v_row FROM horsies_workflow_expire_paused(v_young, 0, v_error);
+    PERFORM horsies_run_resume(v_young, build_release_line());
+    SELECT * INTO v_row FROM horsies_run_expire_paused(v_young, 0, v_error);
     PERFORM wft_check(v_row.outcome = 'NOT_EXPIRED' AND v_row.observed_status = 'ACTIVE',
                       'expire paused: an ACTIVE workflow is NOT_EXPIRED');
-    SELECT * INTO v_row FROM horsies_workflow_expire_paused('00000000-0000-7000-8000-000000000cff', 0, v_error);
+    SELECT * INTO v_row FROM horsies_run_expire_paused('00000000-0000-7000-8000-000000000cff', 0, v_error);
     PERFORM wft_check(v_row.outcome = 'NOT_FOUND', 'expire paused: unknown id');
-    PERFORM wft_refused(format($q$SELECT * FROM horsies_workflow_expire_paused(%L, -1, '{}')$q$, v_young), '22023',
+    PERFORM wft_refused(format($q$SELECT * FROM horsies_run_expire_paused(%L, -1, '{}')$q$, v_young), '22023',
                         'expire paused refuses a negative age');
-    PERFORM wft_refused(format($q$SELECT * FROM horsies_workflow_expire_paused(%L, 0, NULL)$q$, v_young), '22023',
+    PERFORM wft_refused(format($q$SELECT * FROM horsies_run_expire_paused(%L, 0, NULL)$q$, v_young), '22023',
                         'expire paused refuses a NULL error');
 END $$;
 
@@ -2511,15 +2511,15 @@ DECLARE
 BEGIN
     PERFORM * FROM wft_start1(v_older, 'fail', '[{"idx":0}]');
     PERFORM * FROM wft_start1(v_younger, 'fail', '[{"idx":0}]');
-    PERFORM horsies_workflow_pause(v_older, build_release_line());
-    PERFORM horsies_workflow_pause(v_younger, build_release_line());
+    PERFORM horsies_run_pause(v_older, build_release_line());
+    PERFORM horsies_run_pause(v_younger, build_release_line());
     UPDATE horsies_runs SET updated_at = now() - interval '600 microseconds' WHERE id = v_older;
     UPDATE horsies_runs SET updated_at = now() - interval '400 microseconds' WHERE id = v_younger;
 
-    SELECT * INTO v_row FROM horsies_workflow_expire_paused(v_older, 500, v_error);
+    SELECT * INTO v_row FROM horsies_run_expire_paused(v_older, 500, v_error);
     PERFORM wft_check(v_row.outcome = 'EXPIRED' AND (wft_workflow(v_older)).status = 'EXPIRED',
                       'expire paused: an age of 500 us expires a workflow paused 600 us ago');
-    SELECT * INTO v_row FROM horsies_workflow_expire_paused(v_younger, 500, v_error);
+    SELECT * INTO v_row FROM horsies_run_expire_paused(v_younger, 500, v_error);
     PERFORM wft_check(v_row.outcome = 'NOT_EXPIRED' AND v_row.observed_status = 'PAUSED'
                       AND (wft_workflow(v_younger)).status = 'PAUSED',
                       'expire paused: an age of 500 us keeps a workflow paused 400 us ago');
@@ -2547,16 +2547,16 @@ BEGIN
 
     PERFORM * FROM wft_start1(v_kept, 'fail', '[{"idx":0}]');
     PERFORM * FROM wft_start1(v_expired, 'fail', '[{"idx":0}]');
-    PERFORM horsies_workflow_pause(v_kept, build_release_line());
-    PERFORM horsies_workflow_pause(v_expired, build_release_line());
+    PERFORM horsies_run_pause(v_kept, build_release_line());
+    PERFORM horsies_run_pause(v_expired, build_release_line());
     UPDATE horsies_runs SET updated_at = now() - interval '23 hours 30 minutes' WHERE id = v_kept;
     UPDATE horsies_runs SET updated_at = now() - interval '24 hours 30 minutes' WHERE id = v_expired;
 
-    SELECT * INTO v_row FROM horsies_workflow_expire_paused(v_kept, v_one_day_us, v_error);
+    SELECT * INTO v_row FROM horsies_run_expire_paused(v_kept, v_one_day_us, v_error);
     PERFORM wft_check(v_row.outcome = 'NOT_EXPIRED' AND v_row.observed_status = 'PAUSED'
                       AND (wft_workflow(v_kept)).status = 'PAUSED',
                       'expire paused across DST: an age of one day keeps a workflow paused 23 h 30 min ago');
-    SELECT * INTO v_row FROM horsies_workflow_expire_paused(v_expired, v_one_day_us, v_error);
+    SELECT * INTO v_row FROM horsies_run_expire_paused(v_expired, v_one_day_us, v_error);
     PERFORM wft_check(v_row.outcome = 'EXPIRED' AND (wft_workflow(v_expired)).status = 'EXPIRED',
                       'expire paused across DST: an age of one day expires a workflow paused 24 h 30 min ago');
     PERFORM set_config('TimeZone', v_session_zone, true);
@@ -2568,7 +2568,7 @@ DO $$
 DECLARE
     v_wf uuid := '00000000-0000-7000-8000-000000000c11';
     v_child uuid := '00000000-0000-7000-8000-000000000c12';
-    v_row horsies_workflow_step_row;
+    v_row horsies_run_advance_row;
     v_owed bigint;
 BEGIN
     -- Two dependencies went terminal and both steps missed the join: node 2 is PENDING with its dependencies terminal.
@@ -2581,26 +2581,26 @@ BEGIN
     UPDATE horsies_graph_nodes SET status = 'FAILED', result = wft_err('USER'), completed_at = now(), task_id = NULL
     WHERE run_id = v_wf AND node_index = 1;
 
-    SELECT * INTO v_row FROM horsies_workflow_node_reevaluate(v_wf, 2) WHERE row_kind = 'OUTCOME';
+    SELECT * INTO v_row FROM horsies_run_node_reevaluate(v_wf, 2) WHERE row_kind = 'OUTCOME';
     PERFORM wft_check(v_row.disposition = 'APPLIED' AND v_row.detail = 'SKIPPED' AND (wft_node(v_wf, 2)).status = 'SKIPPED',
                       'case 0: join all with a FAILED dependency is SKIPPED');
     SELECT count(*) FILTER (WHERE row_kind = 'CHILD_START' AND task_index = 3) INTO v_owed
-    FROM horsies_workflow_node_reevaluate(v_wf, 3);
+    FROM horsies_run_node_reevaluate(v_wf, 3);
     PERFORM wft_check(v_owed = 1 AND (wft_node(v_wf, 3)).status = 'ENQUEUED',
                       'case 0: a met sub-workflow node owes its child start');
-    SELECT * INTO v_row FROM horsies_workflow_node_reevaluate(v_wf, 4) WHERE row_kind = 'OUTCOME';
+    SELECT * INTO v_row FROM horsies_run_node_reevaluate(v_wf, 4) WHERE row_kind = 'OUTCOME';
     PERFORM wft_check(v_row.disposition = 'APPLIED' AND (wft_node(v_wf, 4)).status = 'SKIPPED'
                       AND (wft_node(v_wf, 5)).status = 'SKIPPED',
                       'case 0: an impossible join any is SKIPPED, with the skip cascade');
-    SELECT * INTO v_row FROM horsies_workflow_node_reevaluate(v_wf, 4) WHERE row_kind = 'OUTCOME';
+    SELECT * INTO v_row FROM horsies_run_node_reevaluate(v_wf, 4) WHERE row_kind = 'OUTCOME';
     PERFORM wft_check(v_row.disposition = 'STALE' AND v_row.detail = 'SKIPPED', 'case 0: a node not PENDING is STALE');
     UPDATE horsies_runs SET status = 'PAUSED' WHERE id = v_wf;
-    SELECT * INTO v_row FROM horsies_workflow_node_reevaluate(v_wf, 2) WHERE row_kind = 'OUTCOME';
+    SELECT * INTO v_row FROM horsies_run_node_reevaluate(v_wf, 2) WHERE row_kind = 'OUTCOME';
     PERFORM wft_check(v_row.disposition = 'NOT_RUNNING' AND v_row.detail = 'PAUSED', 'case 0: a PAUSED workflow');
-    SELECT * INTO v_row FROM horsies_workflow_node_reevaluate('00000000-0000-7000-8000-000000000cfe', 0)
+    SELECT * INTO v_row FROM horsies_run_node_reevaluate('00000000-0000-7000-8000-000000000cfe', 0)
     WHERE row_kind = 'OUTCOME';
     PERFORM wft_check(v_row.disposition = 'NOT_FOUND', 'case 0: unknown workflow');
-    PERFORM wft_refused($q$SELECT * FROM horsies_workflow_node_reevaluate(gen_random_uuid(), NULL)$q$, '22023',
+    PERFORM wft_refused($q$SELECT * FROM horsies_run_node_reevaluate(gen_random_uuid(), NULL)$q$, '22023',
                         'case 0 refuses a NULL task index');
 
     -- A child whose last PENDING node is skipped ends: the outcome names it for the parent advance.
@@ -2615,7 +2615,7 @@ BEGIN
             jsonb_build_object('wf', v_child, 'idx', 1, 'deps', jsonb_build_array(0))));
     UPDATE horsies_graph_nodes SET status = 'FAILED', result = wft_err('USER'), completed_at = now(), task_id = NULL
     WHERE run_id = v_child AND node_index = 0;
-    SELECT * INTO v_row FROM horsies_workflow_node_reevaluate(v_child, 1) WHERE row_kind = 'OUTCOME';
+    SELECT * INTO v_row FROM horsies_run_node_reevaluate(v_child, 1) WHERE row_kind = 'OUTCOME';
     PERFORM wft_check(v_row.disposition = 'APPLIED' AND v_row.workflow_status = 'FAILED'
                       AND v_row.advance_child_workflow_id = v_child,
                       'case 0: a step that ends a child names it for the parent advance');
@@ -2625,7 +2625,7 @@ DO $$
 DECLARE
     v_wf uuid := '00000000-0000-7000-8000-000000000c14';
     v_lost_task uuid;
-    v_row horsies_workflow_step_row;
+    v_row horsies_run_advance_row;
 BEGIN
     -- Root node 1 was left PENDING with no task by its start (simulated: its minted task row is gone).
     PERFORM * FROM wft_start1(v_wf, 'fail', '[{"idx":0},{"idx":1},{"idx":2,"deps":[0]}]');
@@ -2639,7 +2639,7 @@ BEGIN
                       AND (wft_node(v_wf, 1)).task_id IS NULL,
                       'case 0 root: a node with no dependencies is not a dependent of a finished source');
 
-    SELECT * INTO v_row FROM horsies_workflow_node_reevaluate(v_wf, 1) WHERE row_kind = 'OUTCOME';
+    SELECT * INTO v_row FROM horsies_run_node_reevaluate(v_wf, 1) WHERE row_kind = 'OUTCOME';
     PERFORM wft_check(v_row.disposition = 'APPLIED' AND v_row.detail = 'ENQUEUED'
                       AND (wft_node(v_wf, 1)).status = 'ENQUEUED' AND (wft_node(v_wf, 1)).started_at IS NOT NULL,
                       'case 0 root: a PENDING node with no dependencies is APPLIED, ENQUEUED (join all, 0 of 0)');
@@ -2647,7 +2647,7 @@ BEGIN
                               WHERE t.id = (wft_node(v_wf, 1)).task_id AND t.status = 'PENDING'
                                 AND t.is_workflow_task AND t.id <> v_lost_task),
                       'case 0 root: the promotion mints the task row of the node');
-    SELECT * INTO v_row FROM horsies_workflow_node_reevaluate(v_wf, 1) WHERE row_kind = 'OUTCOME';
+    SELECT * INTO v_row FROM horsies_run_node_reevaluate(v_wf, 1) WHERE row_kind = 'OUTCOME';
     PERFORM wft_check(v_row.disposition = 'STALE' AND v_row.detail = 'ENQUEUED',
                       'case 0 root: a second pass finds the node ENQUEUED (STALE)');
 END $$;
@@ -2655,7 +2655,7 @@ END $$;
 DO $$
 DECLARE
     v_wf uuid := '00000000-0000-7000-8000-000000000c21';
-    v_row horsies_workflow_step_row;
+    v_row horsies_run_advance_row;
     v_owed bigint;
     v_input text;
 BEGIN
@@ -2671,7 +2671,7 @@ BEGIN
     SELECT count(*) FILTER (WHERE row_kind = 'CHILD_START' AND task_index = 2),
            max(detail) FILTER (WHERE row_kind = 'OUTCOME' AND disposition = 'APPLIED')
     INTO v_owed, v_input
-    FROM horsies_workflow_nodes_enqueue_ready(v_wf, ARRAY[1, 2, 3]);
+    FROM horsies_run_nodes_enqueue_ready(v_wf, ARRAY[1, 2, 3]);
     PERFORM wft_check(v_owed = 1 AND v_input = '[1,2]',
                       'cases 1 and 1.5: the READY nodes with no work move; node 3 (ENQUEUED) is left alone');
     SELECT input INTO v_input FROM horsies_tasks WHERE id = wft_task_of(v_wf, 1);
@@ -2679,18 +2679,18 @@ BEGIN
                       'case 1: the task node gets its task row with the stored dependency result');
     PERFORM wft_check((wft_node(v_wf, 2)).status = 'ENQUEUED' AND (wft_node(v_wf, 2)).child_run_id IS NULL,
                       'case 1.5: the sub-workflow node owes its child start');
-    SELECT * INTO v_row FROM horsies_workflow_nodes_enqueue_ready(v_wf, ARRAY[1]) WHERE row_kind = 'OUTCOME';
+    SELECT * INTO v_row FROM horsies_run_nodes_enqueue_ready(v_wf, ARRAY[1]) WHERE row_kind = 'OUTCOME';
     PERFORM wft_check(v_row.disposition = 'STALE', 'cases 1 and 1.5: a node with work is STALE');
-    PERFORM wft_refused(format($q$SELECT * FROM horsies_workflow_nodes_enqueue_ready(%L, ARRAY[]::integer[])$q$, v_wf),
+    PERFORM wft_refused(format($q$SELECT * FROM horsies_run_nodes_enqueue_ready(%L, ARRAY[]::integer[])$q$, v_wf),
                         '22023', 'cases 1 and 1.5 refuse an empty index array');
-    PERFORM wft_refused(format($q$SELECT * FROM horsies_workflow_nodes_enqueue_ready(%L, ARRAY[1, 1])$q$, v_wf),
+    PERFORM wft_refused(format($q$SELECT * FROM horsies_run_nodes_enqueue_ready(%L, ARRAY[1, 1])$q$, v_wf),
                         '22023', 'cases 1 and 1.5 refuse a repeated index');
-    PERFORM wft_refused(format($q$SELECT * FROM horsies_workflow_nodes_enqueue_ready(%L, ARRAY[1, NULL])$q$, v_wf),
+    PERFORM wft_refused(format($q$SELECT * FROM horsies_run_nodes_enqueue_ready(%L, ARRAY[1, NULL])$q$, v_wf),
                         '22023', 'cases 1 and 1.5 refuse a NULL index');
     UPDATE horsies_runs SET status = 'PAUSED' WHERE id = v_wf;
-    SELECT * INTO v_row FROM horsies_workflow_nodes_enqueue_ready(v_wf, ARRAY[1]) WHERE row_kind = 'OUTCOME';
+    SELECT * INTO v_row FROM horsies_run_nodes_enqueue_ready(v_wf, ARRAY[1]) WHERE row_kind = 'OUTCOME';
     PERFORM wft_check(v_row.disposition = 'NOT_RUNNING' AND v_row.detail = 'PAUSED', 'cases 1 and 1.5: a PAUSED workflow');
-    SELECT * INTO v_row FROM horsies_workflow_nodes_enqueue_ready('00000000-0000-7000-8000-000000000cfd', ARRAY[0])
+    SELECT * INTO v_row FROM horsies_run_nodes_enqueue_ready('00000000-0000-7000-8000-000000000cfd', ARRAY[0])
     WHERE row_kind = 'OUTCOME';
     PERFORM wft_check(v_row.disposition = 'NOT_FOUND', 'cases 1 and 1.5: unknown workflow');
 END $$;
@@ -2732,7 +2732,7 @@ BEGIN
         cycle_upper_id = NULL, claim_token = NULL, claim_expires_at = NULL
     WHERE scan_name = 'running_workflows';
 
-    SELECT * INTO v_page FROM horsies_workflow_recovery_audit_page(1000, v_token, 300000);
+    SELECT * INTO v_page FROM horsies_run_recovery_audit_page(1000, v_token, 300000);
     PERFORM wft_check(v_page.outcome = 'PAGE' AND v_page.claim_token = v_token
                       AND v_page.scanned_count = (SELECT count(*) FROM horsies_runs WHERE status = 'ACTIVE'),
                       'audit page: one page holds every RUNNING workflow under the page size, claimed');
@@ -2745,57 +2745,57 @@ BEGIN
                               AND c.completed_cycles = 1 AND c.last_scan_rows = v_page.scanned_count
                        FROM horsies_recovery_scan_cursors c WHERE c.scan_name = 'running_workflows'),
                       'audit page: a short page ends the cycle, and the claim is stored');
-    SELECT * INTO v_page FROM horsies_workflow_recovery_audit_page(1000, v_other, 300000);
+    SELECT * INTO v_page FROM horsies_run_recovery_audit_page(1000, v_other, 300000);
     PERFORM wft_check(v_page.outcome = 'CURSOR_HELD' AND v_page.scanned_count IS NULL,
                       'audit page: a live claim holds the cursor for another reaper');
 
-    SELECT * INTO v_row FROM horsies_workflow_recover_completion(v_done, v_other, 300000);
+    SELECT * INTO v_row FROM horsies_run_recover_completion(v_done, v_other, 300000);
     PERFORM wft_check(v_row.outcome = 'AUDIT_CLAIM_LOST' AND (wft_workflow(v_done)).status = 'ACTIVE',
                       'recover completion: another token is AUDIT_CLAIM_LOST, nothing done');
-    SELECT * INTO v_row FROM horsies_workflow_recover_completion(v_done, v_token, 300000);
+    SELECT * INTO v_row FROM horsies_run_recover_completion(v_done, v_token, 300000);
     PERFORM wft_check(v_row.outcome = 'COMPLETED' AND v_row.workflow_status = 'COMPLETED'
                       AND v_row.advance_child_workflow_id IS NULL
                       AND (wft_workflow(v_done)).result = '{"__h_task_result__":true,"ok":null,"err":null}',
                       'recover completion: an all-terminal workflow completes with its output');
-    SELECT * INTO v_row FROM horsies_workflow_recover_completion(v_child, v_token, 300000);
+    SELECT * INTO v_row FROM horsies_run_recover_completion(v_child, v_token, 300000);
     PERFORM wft_check(v_row.outcome = 'COMPLETED' AND v_row.advance_child_workflow_id = v_child,
                       'recover completion: a child that completes is named for the parent advance');
-    SELECT * INTO v_row FROM horsies_workflow_recover_completion(v_live, v_token, 300000);
+    SELECT * INTO v_row FROM horsies_run_recover_completion(v_live, v_token, 300000);
     PERFORM wft_check(v_row.outcome = 'UNCHANGED' AND v_row.workflow_status = 'ACTIVE',
                       'recover completion: a workflow with a live node is UNCHANGED');
-    SELECT * INTO v_row FROM horsies_workflow_recover_completion('00000000-0000-7000-8000-000000000dff', v_token, 300000);
+    SELECT * INTO v_row FROM horsies_run_recover_completion('00000000-0000-7000-8000-000000000dff', v_token, 300000);
     PERFORM wft_check(v_row.outcome = 'UNCHANGED' AND v_row.workflow_status IS NULL,
                       'recover completion: a workflow that is gone is UNCHANGED with no status');
 
-    SELECT * INTO v_row FROM horsies_workflow_fail_orphaned(v_live, v_token, 300000, v_error);
+    SELECT * INTO v_row FROM horsies_run_fail_orphaned(v_live, v_token, 300000, v_error);
     PERFORM wft_check(v_row.outcome = 'UNCHANGED' AND v_row.workflow_status = 'ACTIVE'
                       AND (wft_workflow(v_live)).status = 'ACTIVE',
                       'fail orphaned: a workflow with a node is UNCHANGED');
-    SELECT * INTO v_row FROM horsies_workflow_fail_orphaned(v_orphan, v_token, 300000, v_error);
+    SELECT * INTO v_row FROM horsies_run_fail_orphaned(v_orphan, v_token, 300000, v_error);
     PERFORM wft_check(v_row.outcome = 'FAILED' AND (wft_workflow(v_orphan)).status = 'FAILED'
                       AND (wft_workflow(v_orphan)).error = v_error AND (wft_workflow(v_orphan)).completed_at IS NOT NULL,
                       'fail orphaned: a RUNNING workflow with no node is FAILED with the error');
 
     UPDATE horsies_recovery_scan_cursors SET claim_expires_at = now() - interval '1 second'
     WHERE scan_name = 'running_workflows';
-    SELECT * INTO v_row FROM horsies_workflow_fail_orphaned(v_live, v_token, 300000, v_error);
+    SELECT * INTO v_row FROM horsies_run_fail_orphaned(v_live, v_token, 300000, v_error);
     PERFORM wft_check(v_row.outcome = 'AUDIT_CLAIM_LOST', 'fail orphaned: an expired claim is AUDIT_CLAIM_LOST');
-    SELECT * INTO v_page FROM horsies_workflow_recovery_audit_page(1000, v_other, 300000);
+    SELECT * INTO v_page FROM horsies_run_recovery_audit_page(1000, v_other, 300000);
     PERFORM wft_check(v_page.outcome = 'PAGE', 'audit page: an expired claim frees the cursor');
 
-    PERFORM wft_refused($q$SELECT * FROM horsies_workflow_recovery_audit_page(0, gen_random_uuid(), 1000)$q$, '22023',
+    PERFORM wft_refused($q$SELECT * FROM horsies_run_recovery_audit_page(0, gen_random_uuid(), 1000)$q$, '22023',
                         'audit page refuses a page size of 0');
-    PERFORM wft_refused($q$SELECT * FROM horsies_workflow_recovery_audit_page(1001, gen_random_uuid(), 1000)$q$, '22023',
+    PERFORM wft_refused($q$SELECT * FROM horsies_run_recovery_audit_page(1001, gen_random_uuid(), 1000)$q$, '22023',
                         'audit page refuses a page size over 1000');
-    PERFORM wft_refused($q$SELECT * FROM horsies_workflow_recovery_audit_page(10, NULL, 1000)$q$, '22023',
+    PERFORM wft_refused($q$SELECT * FROM horsies_run_recovery_audit_page(10, NULL, 1000)$q$, '22023',
                         'audit page refuses a NULL token');
-    PERFORM wft_refused($q$SELECT * FROM horsies_workflow_recover_completion(gen_random_uuid(), gen_random_uuid(), 0)$q$,
+    PERFORM wft_refused($q$SELECT * FROM horsies_run_recover_completion(gen_random_uuid(), gen_random_uuid(), 0)$q$,
                         '22023', 'recover completion refuses a time to live of 0');
-    PERFORM wft_refused($q$SELECT * FROM horsies_workflow_fail_orphaned(gen_random_uuid(), gen_random_uuid(), 1000,
+    PERFORM wft_refused($q$SELECT * FROM horsies_run_fail_orphaned(gen_random_uuid(), gen_random_uuid(), 1000,
                         NULL)$q$, '22023', 'fail orphaned refuses a NULL error');
 END $$;
 
--- Recovery failure bound: horsies_workflow_recovery_record_raise ----------------------------------------------------
+-- Recovery failure bound: horsies_run_recovery_record_raise ----------------------------------------------------
 
 DO $$
 DECLARE
@@ -2815,28 +2815,28 @@ BEGIN
     WHERE run_id = v_wf AND node_index = 0;
     -- The task of node 0 left the node: the limit then finds no live node.
 
-    SELECT * INTO v_row FROM horsies_workflow_recovery_record_raise(v_wf, v_pass1, 'pending_terminal_deps', 1,
+    SELECT * INTO v_row FROM horsies_run_recovery_record_raise(v_wf, v_pass1, 'pending_terminal_deps', 1,
                                                                     'KeyError', 'boom', 3);
     SELECT * INTO v_failure FROM horsies_run_recovery_failures WHERE run_id = v_wf;
     PERFORM wft_check(v_row.outcome = 'COUNTED' AND v_row.failed_passes = 1 AND v_failure.failed_passes = 1
                       AND v_failure.last_pass_id = v_pass1 AND v_failure.last_case = 'pending_terminal_deps'
                       AND v_failure.last_node_index = 1 AND v_failure.last_error_type = 'KeyError',
                       'raise record: the first raise is COUNTED and stored');
-    SELECT * INTO v_row FROM horsies_workflow_recovery_record_raise(v_wf, v_pass1, 'pending_terminal_deps', 1,
+    SELECT * INTO v_row FROM horsies_run_recovery_record_raise(v_wf, v_pass1, 'pending_terminal_deps', 1,
                                                                     'KeyError', 'boom', 3);
     PERFORM wft_check(v_row.outcome = 'ALREADY_COUNTED' AND v_row.failed_passes IS NULL
                       AND (SELECT failed_passes FROM horsies_run_recovery_failures WHERE run_id = v_wf) = 1,
                       'raise record: a second raise in the same pass is ALREADY_COUNTED');
-    PERFORM horsies_workflow_recovery_record_raise(v_wf, v_pass2, 'pending_terminal_deps', 1, 'KeyError', 'boom', 3);
+    PERFORM horsies_run_recovery_record_raise(v_wf, v_pass2, 'pending_terminal_deps', 1, 'KeyError', 'boom', 3);
     UPDATE horsies_runs SET status = 'PAUSED' WHERE id = v_wf;
-    SELECT * INTO v_row FROM horsies_workflow_recovery_record_raise(v_wf, v_pass3, 'pending_terminal_deps', 1,
+    SELECT * INTO v_row FROM horsies_run_recovery_record_raise(v_wf, v_pass3, 'pending_terminal_deps', 1,
                                                                     'KeyError', 'boom', 3);
     PERFORM wft_check(v_row.outcome = 'REFUSED' AND v_row.failed_passes = 3
                       AND (SELECT failed_passes FROM horsies_run_recovery_failures WHERE run_id = v_wf) = 3
                       AND (wft_node(v_wf, 1)).status = 'PENDING' AND (wft_workflow(v_wf)).error IS NULL,
                       'raise record: at the limit a workflow that is not RUNNING refuses, the count stays');
     UPDATE horsies_runs SET status = 'ACTIVE' WHERE id = v_wf;
-    SELECT * INTO v_row FROM horsies_workflow_recovery_record_raise(v_wf, v_pass4, 'pending_terminal_deps', 1,
+    SELECT * INTO v_row FROM horsies_run_recovery_record_raise(v_wf, v_pass4, 'pending_terminal_deps', 1,
                                                                     'KeyError', 'boom', 3);
     PERFORM wft_check(v_row.outcome = 'LIMIT_REACHED_FAILED' AND v_row.failed_passes = 4,
                       'raise record: over the limit with no live node, the workflow fails closed');
@@ -2857,9 +2857,9 @@ BEGIN
                       'raise record: PENDING nodes SKIPPED, the workflow FAILED with the limit error');
 
     PERFORM * FROM wft_start1(v_live, 'fail', '[{"idx":0},{"idx":1}]');
-    PERFORM horsies_workflow_recovery_record_raise(v_live, v_pass1, 'terminal_workflow_running', NULL, 'E', '', 3);
-    PERFORM horsies_workflow_recovery_record_raise(v_live, v_pass2, 'terminal_workflow_running', NULL, 'E', '', 3);
-    SELECT * INTO v_row FROM horsies_workflow_recovery_record_raise(v_live, v_pass3, 'terminal_workflow_running', NULL,
+    PERFORM horsies_run_recovery_record_raise(v_live, v_pass1, 'terminal_workflow_running', NULL, 'E', '', 3);
+    PERFORM horsies_run_recovery_record_raise(v_live, v_pass2, 'terminal_workflow_running', NULL, 'E', '', 3);
+    SELECT * INTO v_row FROM horsies_run_recovery_record_raise(v_live, v_pass3, 'terminal_workflow_running', NULL,
                                                                     'E', '', 3);
     PERFORM wft_check(v_row.outcome = 'LIMIT_REACHED_LIVE_NODES' AND (wft_workflow(v_live)).status = 'ACTIVE'
                       AND ((wft_workflow(v_live)).error::json -> 'data' ->> 'task_index') IS NULL
@@ -2869,16 +2869,16 @@ BEGIN
     -- A limit write that raises: the count stays. A stand-in limit function raises for one subtransaction.
     PERFORM * FROM wft_start1(v_done, 'fail', '[{"idx":0}]');
     BEGIN
-        CREATE OR REPLACE FUNCTION horsies_workflow_apply_recovery_limit(
+        CREATE OR REPLACE FUNCTION horsies_run_apply_recovery_limit(
             p_workflow_id uuid, p_task_index integer, p_limit_error text, p_limit_node_result text
         ) RETURNS text LANGUAGE plpgsql AS $f$
         BEGIN
             RAISE EXCEPTION 'limit write failed' USING ERRCODE = 'check_violation';
         END;
         $f$;
-        PERFORM horsies_workflow_recovery_record_raise(v_done, v_pass1, 'ready_not_enqueued', 0, 'E', 'x', 3);
-        PERFORM horsies_workflow_recovery_record_raise(v_done, v_pass2, 'ready_not_enqueued', 0, 'E', 'x', 3);
-        SELECT * INTO v_row FROM horsies_workflow_recovery_record_raise(v_done, v_pass3, 'ready_not_enqueued', 0, 'E',
+        PERFORM horsies_run_recovery_record_raise(v_done, v_pass1, 'ready_not_enqueued', 0, 'E', 'x', 3);
+        PERFORM horsies_run_recovery_record_raise(v_done, v_pass2, 'ready_not_enqueued', 0, 'E', 'x', 3);
+        SELECT * INTO v_row FROM horsies_run_recovery_record_raise(v_done, v_pass3, 'ready_not_enqueued', 0, 'E',
                                                                         'x', 3);
         PERFORM wft_check(v_row.outcome = 'LIMIT_WRITE_FAILED' AND v_row.failed_passes = 3
                           AND v_row.limit_write_error = '23514: limit write failed'
@@ -2891,25 +2891,25 @@ BEGIN
             NULL;
     END;
 
-    SELECT * INTO v_row FROM horsies_workflow_recovery_record_raise('00000000-0000-7000-8000-000000000dfe', v_pass1,
+    SELECT * INTO v_row FROM horsies_run_recovery_record_raise('00000000-0000-7000-8000-000000000dfe', v_pass1,
                                                                     'terminal_workflow_running', NULL, 'E', '', 3);
     PERFORM wft_check(v_row.outcome = 'WORKFLOW_ABSENT', 'raise record: an unknown workflow is WORKFLOW_ABSENT');
-    PERFORM wft_refused(format($q$SELECT * FROM horsies_workflow_recovery_record_raise(%L, %L, 'phase2_progression', 0,
+    PERFORM wft_refused(format($q$SELECT * FROM horsies_run_recovery_record_raise(%L, %L, 'phase2_progression', 0,
                                'E', '', 3)$q$, v_live, v_pass4), '22023', 'raise record refuses a case it does not count');
-    PERFORM wft_refused(format($q$SELECT * FROM horsies_workflow_recovery_record_raise(%L, %L, 'terminal_workflow_running',
+    PERFORM wft_refused(format($q$SELECT * FROM horsies_run_recovery_record_raise(%L, %L, 'terminal_workflow_running',
                                0, 'E', '', 3)$q$, v_live, v_pass4), '22023',
                         'raise record refuses a node index on terminal_workflow_running');
-    PERFORM wft_refused(format($q$SELECT * FROM horsies_workflow_recovery_record_raise(%L, %L, 'ready_not_enqueued',
+    PERFORM wft_refused(format($q$SELECT * FROM horsies_run_recovery_record_raise(%L, %L, 'ready_not_enqueued',
                                NULL, 'E', '', 3)$q$, v_live, v_pass4), '22023',
                         'raise record refuses a node case with no index');
-    PERFORM wft_refused(format($q$SELECT * FROM horsies_workflow_recovery_record_raise(%L, %L, 'ready_not_enqueued', 0,
+    PERFORM wft_refused(format($q$SELECT * FROM horsies_run_recovery_record_raise(%L, %L, 'ready_not_enqueued', 0,
                                'E', '', 2)$q$, v_live, v_pass4), '22023', 'raise record refuses a limit under 3');
-    PERFORM wft_refused(format($q$SELECT * FROM horsies_workflow_recovery_record_raise(%L, %L, 'ready_not_enqueued', 0,
+    PERFORM wft_refused(format($q$SELECT * FROM horsies_run_recovery_record_raise(%L, %L, 'ready_not_enqueued', 0,
                                '', '', 3)$q$, v_live, v_pass4), '22023', 'raise record refuses an empty error type');
-    PERFORM wft_refused(format($q$SELECT * FROM horsies_workflow_recovery_record_raise(%L, %L, 'ready_not_enqueued', 0,
+    PERFORM wft_refused(format($q$SELECT * FROM horsies_run_recovery_record_raise(%L, %L, 'ready_not_enqueued', 0,
                                'E', repeat('x', 501), 3)$q$, v_live, v_pass4), '22023',
                         'raise record refuses a detail over 500 characters');
-    PERFORM wft_refused(format($q$SELECT * FROM horsies_workflow_recovery_record_raise(%L, NULL, 'ready_not_enqueued', 0,
+    PERFORM wft_refused(format($q$SELECT * FROM horsies_run_recovery_record_raise(%L, NULL, 'ready_not_enqueued', 0,
                                'E', '', 3)$q$, v_live), '22023', 'raise record refuses a NULL pass id');
     PERFORM wft_check((SELECT failed_passes FROM horsies_run_recovery_failures WHERE run_id = v_live) = 3,
                       'raise record refusals write nothing');
@@ -2922,10 +2922,10 @@ END $$;
 
 DO $$
 BEGIN
-    PERFORM wft_check(horsies_workflow_json_or_null(NULL) IS NULL
-                      AND horsies_workflow_json_or_null('') IS NULL
-                      AND horsies_workflow_json_or_null('{bad') IS NULL
-                      AND horsies_workflow_json_or_null('null')::text = 'null',
+    PERFORM wft_check(horsies_run_json_or_null(NULL) IS NULL
+                      AND horsies_run_json_or_null('') IS NULL
+                      AND horsies_run_json_or_null('{bad') IS NULL
+                      AND horsies_run_json_or_null('null')::text = 'null',
                       'empty text: json_or_null reads an empty text as a text that is not JSON');
 END $$;
 
@@ -2933,13 +2933,13 @@ DO $$
 DECLARE
     c_cause CONSTANT text := 'Stored task result is not JSON: JSON parse failed: the text is empty';
 BEGIN
-    PERFORM wft_check(horsies_workflow_result_kind(NULL) = 'ABSENT'
-                      AND horsies_workflow_result_kind('') = 'UNREADABLE',
+    PERFORM wft_check(horsies_run_result_kind(NULL) = 'ABSENT'
+                      AND horsies_run_result_kind('') = 'UNREADABLE',
                       'empty text: the result kind of an empty text is UNREADABLE, of NULL ABSENT');
-    PERFORM wft_check(horsies_workflow_unreadable_result_cause('') = c_cause,
+    PERFORM wft_check(horsies_run_unreadable_result_cause('') = c_cause,
                       'empty text: the cause of an empty result is the text of Python''s EmptyJsonTextError');
-    PERFORM wft_check(horsies_workflow_err_slot(NULL) IS NULL
-                      AND horsies_workflow_err_slot('')
+    PERFORM wft_check(horsies_run_err_slot(NULL) IS NULL
+                      AND horsies_run_err_slot('')
                           = horsies_task_error_object('RESULT_DESERIALIZATION_ERROR', c_cause, NULL),
                       'empty text: the error of an empty result is RESULT_DESERIALIZATION_ERROR, of NULL none');
 END $$;
@@ -2948,15 +2948,15 @@ DO $$
 DECLARE
     v_wf uuid := '00000000-0000-7000-8000-000000000e01';
 BEGIN
-    -- The workflow error of a completion read from the first FAILED node (horsies_workflow_err_slot).
+    -- The workflow error of a completion read from the first FAILED node (horsies_run_err_slot).
     PERFORM * FROM wft_start1(v_wf, 'fail', '[{"idx":0},{"idx":1}]');
     UPDATE horsies_graph_nodes SET status = 'FAILED', result = '' WHERE run_id = v_wf AND node_index = 0;
-    PERFORM wft_check(horsies_workflow_failure_error(v_wf, NULL) = horsies_task_error_object(
+    PERFORM wft_check(horsies_run_failure_error(v_wf, NULL) = horsies_task_error_object(
                           'RESULT_DESERIALIZATION_ERROR',
                           'Stored task result is not JSON: JSON parse failed: the text is empty', NULL),
                       'empty text: the failure error of a FAILED node with an empty result does not read');
     UPDATE horsies_graph_nodes SET result = NULL WHERE run_id = v_wf AND node_index = 0;
-    PERFORM wft_check(horsies_workflow_failure_error(v_wf, NULL) IS NULL,
+    PERFORM wft_check(horsies_run_failure_error(v_wf, NULL) IS NULL,
                       'empty text: a FAILED node with no result gives no failure error');
 END $$;
 
@@ -2968,19 +2968,19 @@ BEGIN
     UPDATE horsies_graph_nodes
     SET status = 'COMPLETED', result = CASE node_index WHEN 0 THEN '' WHEN 1 THEN wft_ok('1') END
     WHERE run_id = v_wf;
-    PERFORM wft_check(horsies_workflow_try_complete(v_wf) = 'COMPLETED'
+    PERFORM wft_check(horsies_run_try_complete(v_wf) = 'COMPLETED'
                       AND (wft_workflow(v_wf)).result = '{"__h_task_result__":true,"ok":null,"err":null}',
                       'empty text: an empty terminal result does not change the plain envelope');
 END $$;
 
 DO $$
 BEGIN
-    PERFORM wft_check(horsies_workflow_result_kind(
+    PERFORM wft_check(horsies_run_result_kind(
                           '{"__h_task_result__":true,"__h_outputless_terminals__":true,"ok":{"results_by_id":{},"task_name_by_id":{},"definition_key_by_id":{}},"err":null}'
                       ) = 'UNREADABLE'
-                      AND horsies_workflow_result_kind('{"__h_task_result__":true,"ok":null,"err":null}') = 'VALUE',
+                      AND horsies_run_result_kind('{"__h_task_result__":true,"ok":null,"err":null}') = 'VALUE',
                       'old outputless envelope: the result written before migration 1009 does not read; the plain envelope is a value');
-    PERFORM wft_check((horsies_workflow_err_slot(
+    PERFORM wft_check((horsies_run_err_slot(
                           '{"__h_task_result__":true,"__h_outputless_terminals__":true,"ok":{"results_by_id":{},"task_name_by_id":{},"definition_key_by_id":{}},"err":null}'
                       )::json -> 'error_code')::text LIKE '%RESULT_DESERIALIZATION_ERROR%',
                       'old outputless envelope: the err slot read gives RESULT_DESERIALIZATION_ERROR');
@@ -2994,26 +2994,26 @@ DECLARE
 BEGIN
     PERFORM * FROM wft_start1(v_wf, 'fail', '[{"idx":0}]', 0);
     UPDATE horsies_graph_nodes SET status = 'COMPLETED', result = '' WHERE run_id = v_wf AND node_index = 0;
-    v_empty := horsies_workflow_explicit_output(v_wf, 0);
+    v_empty := horsies_run_explicit_output(v_wf, 0);
     UPDATE horsies_graph_nodes SET result = NULL WHERE run_id = v_wf AND node_index = 0;
-    v_null := horsies_workflow_explicit_output(v_wf, 0);
+    v_null := horsies_run_explicit_output(v_wf, 0);
     PERFORM wft_check(v_empty = horsies_task_error_envelope(
                           'RESULT_DESERIALIZATION_ERROR',
                           format('Workflow %s is COMPLETED and its output node ''n0'' is COMPLETED with no stored result',
                                  v_wf),
-                          horsies_workflow_output_error_data(v_wf, 'n0', 0, 't0'), NULL, NULL)
+                          horsies_run_output_error_data(v_wf, 'n0', 0, 't0'), NULL, NULL)
                       AND v_empty = v_null,
                       'empty text: an empty output result fails closed with the entry of a missing result');
 END $$;
 
 DO $$
 BEGIN
-    PERFORM wft_check(horsies_workflow_source_value('COMPLETED', '', 3, 'n3', 't3') = horsies_task_error_envelope(
+    PERFORM wft_check(horsies_run_source_value('COMPLETED', '', 3, 'n3', 't3') = horsies_task_error_envelope(
                           'RESULT_DESERIALIZATION_ERROR',
                           'Dependency node n3 (index 3, task t3) is COMPLETED with no stored result',
                           '{"dependency_index":3}', NULL, NULL)
-                      AND horsies_workflow_source_value('FAILED', '', 3, 'n3', 't3')
-                          = horsies_workflow_source_value('FAILED', NULL, 3, 'n3', 't3'),
+                      AND horsies_run_source_value('FAILED', '', 3, 'n3', 't3')
+                          = horsies_run_source_value('FAILED', NULL, 3, 'n3', 't3'),
                       'empty text: an empty source result fails closed with the entry of a missing result');
 END $$;
 
@@ -3031,17 +3031,17 @@ BEGIN
     );
     UPDATE horsies_runs SET status = 'FAILED', error = '', completed_at = now(), updated_at = now()
     WHERE id = v_child;
-    SELECT * INTO v_result FROM horsies_workflow_child_node_result(v_child);
+    SELECT * INTO v_result FROM horsies_run_child_node_result(v_child);
     PERFORM wft_check(v_result.node_status = 'FAILED'
                       AND (v_result.summary::json -> 'error_summary')::text = '""'
                       AND (v_result.failure_error::json -> 'sub_workflow_summary' -> 'error_summary')::text = '""',
                       'empty text: an empty child error is summarized as its text, as a text that is not JSON');
     UPDATE horsies_runs SET error = NULL WHERE id = v_child;
-    SELECT * INTO v_result FROM horsies_workflow_child_node_result(v_child);
+    SELECT * INTO v_result FROM horsies_run_child_node_result(v_child);
     PERFORM wft_check((v_result.summary::json -> 'error_summary')::text = 'null',
                       'empty text: a NULL child error has no summary');
     UPDATE horsies_runs SET status = 'COMPLETED', result = '' WHERE id = v_child;
-    SELECT * INTO v_result FROM horsies_workflow_child_node_result(v_child);
+    SELECT * INTO v_result FROM horsies_run_child_node_result(v_child);
     PERFORM wft_check(v_result.node_status = 'FAILED'
                       AND v_result.node_result = horsies_task_error_envelope(
                           'RESULT_DESERIALIZATION_ERROR',
@@ -3052,14 +3052,14 @@ END $$;
 
 DO $$
 BEGIN
-    PERFORM wft_check(horsies_workflow_task_options_refusal(NULL, 4) IS NULL
-                      AND horsies_workflow_task_options_refusal('', 4) = 'Corrupt task_options JSON for task 4',
+    PERFORM wft_check(horsies_run_task_options_refusal(NULL, 4) IS NULL
+                      AND horsies_run_task_options_refusal('', 4) = 'Corrupt task_options JSON for task 4',
                       'empty text: empty node task options do not read; NULL options are no options');
 END $$;
 
 -- The output node at completion ------------------------------------------------------------------------------------
 -- An absent output row, or an output node that is not terminal, is a defect of the caller, which counted no live
--- node: horsies_workflow_explicit_output raises data_corrupted (Python clients/python/tests/unit/test_workflow_output_skipped.py,
+-- node: horsies_run_explicit_output raises data_corrupted (Python clients/python/tests/unit/test_workflow_output_skipped.py,
 -- TestExplicitOutputResult).
 
 DO $$
@@ -3068,9 +3068,9 @@ DECLARE
 BEGIN
     PERFORM * FROM wft_start1(v_wf, 'fail', '[{"idx":0}]', 0);
     PERFORM wft_check((wft_node(v_wf, 0)).status = 'ENQUEUED', 'output node raise setup: the output node is live');
-    PERFORM wft_refused(format('SELECT horsies_workflow_explicit_output(%L, 0)', v_wf), 'XX001',
+    PERFORM wft_refused(format('SELECT horsies_run_explicit_output(%L, 0)', v_wf), 'XX001',
                         'output node: a live output node raises data_corrupted');
-    PERFORM wft_refused(format('SELECT horsies_workflow_explicit_output(%L, 5)', v_wf), 'XX001',
+    PERFORM wft_refused(format('SELECT horsies_run_explicit_output(%L, 5)', v_wf), 'XX001',
                         'output node: an absent output row raises data_corrupted');
 END $$;
 
@@ -3099,20 +3099,20 @@ BEGIN
         '{"error_code":"RATE_LIMITED"}'
     ] LOOP
         v_envelope := '{"__h_task_result__":true,"ok":null,"err":' || v_slot || '}';
-        PERFORM wft_check(horsies_workflow_result_kind(v_envelope) = 'ERROR'
-                          AND horsies_workflow_err_slot(v_envelope) = v_slot,
+        PERFORM wft_check(horsies_run_result_kind(v_envelope) = 'ERROR'
+                          AND horsies_run_err_slot(v_envelope) = v_slot,
                           'code-only error: the err slot is the stored error with its code: ' || v_slot);
-        PERFORM wft_check(horsies_workflow_source_value('FAILED', v_envelope, 1, 'n1', 't1') = v_envelope,
+        PERFORM wft_check(horsies_run_source_value('FAILED', v_envelope, 1, 'n1', 't1') = v_envelope,
                           'code-only error: a dependency gets the stored error: ' || v_slot);
         UPDATE horsies_graph_nodes SET status = 'FAILED', result = v_envelope
         WHERE run_id = v_wf AND node_index = 1;
-        PERFORM wft_check(horsies_workflow_failure_error(v_wf, NULL) = v_slot
-                          AND horsies_workflow_failure_error(v_wf, '{"cases":[{"required_indices":[1]}]}') = v_slot,
+        PERFORM wft_check(horsies_run_failure_error(v_wf, NULL) = v_slot
+                          AND horsies_run_failure_error(v_wf, '{"cases":[{"required_indices":[1]}]}') = v_slot,
                           'code-only error: the workflow error is the stored error: ' || v_slot);
         UPDATE horsies_runs
         SET status = 'COMPLETED', result = v_envelope, completed_at = now(), updated_at = now()
         WHERE id = v_child;
-        SELECT * INTO v_result FROM horsies_workflow_child_node_result(v_child);
+        SELECT * INTO v_result FROM horsies_run_child_node_result(v_child);
         PERFORM wft_check(v_result.node_status = 'FAILED' AND v_result.node_result = v_envelope
                           AND v_result.failure_error = v_slot,
                           'code-only error: a child output with the error fails the parent node with it: ' || v_slot);
@@ -3137,10 +3137,10 @@ BEGIN
     ] LOOP
         UPDATE horsies_graph_nodes SET status = 'FAILED', result = v_stored
         WHERE run_id = v_wf AND node_index = 1;
-        v_error := horsies_workflow_failure_error(v_wf, '{"cases":[{"required_indices":[1]}]}')::json;
+        v_error := horsies_run_failure_error(v_wf, '{"cases":[{"required_indices":[1]}]}')::json;
         PERFORM wft_check((v_error -> 'error_code' ->> '__builtin_task_code__') = 'RESULT_DESERIALIZATION_ERROR'
-                          AND (v_error ->> 'message') = horsies_workflow_unreadable_result_cause(v_stored)
-                          AND v_error::text = horsies_workflow_failure_error(v_wf, NULL),
+                          AND (v_error ->> 'message') = horsies_run_unreadable_result_cause(v_stored)
+                          AND v_error::text = horsies_run_failure_error(v_wf, NULL),
                           'unreadable result: the workflow error of a required FAILED node names the cause: '
                           || v_stored);
     END LOOP;
@@ -3224,7 +3224,7 @@ BEGIN
         v_carrier, v_trace_id
     );
     v_tasks := ARRAY[wft_task_of(v_wf, 0), wft_task_of(v_wf, 1)];
-    SELECT * INTO v_row FROM horsies_workflow_cancel(v_wf, build_release_line());
+    SELECT * INTO v_row FROM horsies_run_cancel(v_wf, build_release_line());
     PERFORM wft_check(v_row.outcome = 'CANCELLED', 'trace: the workflow is cancelled');
     PERFORM wft_check((SELECT count(*) FROM horsies_task_history
                        WHERE task_id = ANY(v_tasks) AND trace_id = v_trace_id) = 2,

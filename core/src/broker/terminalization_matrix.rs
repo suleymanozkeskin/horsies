@@ -406,7 +406,7 @@ async fn seeded_generation(pool: &TestPool, id: &str) -> DateTime<Utc> {
 // ---------------------------------------------------------------------------
 
 /// The writer of COMPLETE_LOCKED is phase 1 of a workflow task's success
-/// (`horsies_finish_workflow_success`).
+/// (`horsies_finish_graph_node_task_success`).
 #[tokio::test]
 async fn complete_locked_moves_to_history_and_preserves_last_claim_evidence() {
     let pool = migrated_pool().await;
@@ -2805,8 +2805,8 @@ async fn assert_batch_snapshot_encoding(pool: &TestPool) {
             }
             "paused" | "cancelled" => {
                 let query = match operation {
-                    "paused" => "SELECT outcome FROM horsies_abandon_nodes_of_paused_workflows($1)",
-                    _ => "SELECT outcome FROM horsies_cancel_nodes_of_cancelled_workflow($1)",
+                    "paused" => "SELECT outcome FROM horsies_abandon_nodes_of_paused_runs($1)",
+                    _ => "SELECT outcome FROM horsies_cancel_nodes_of_cancelled_run($1)",
                 };
                 sql::query_scalar(query)
                     .bind(vec![workflow])

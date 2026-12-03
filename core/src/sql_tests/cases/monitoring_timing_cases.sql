@@ -1,4 +1,4 @@
--- Cases for the timing rows of horsies_monitoring_workflow_run (core/migrations/1001_lifecycle_record.sql), one
+-- Cases for the timing rows of horsies_monitoring_run (core/migrations/1001_lifecycle_record.sql), one
 -- session.
 --
 -- Run on a database that holds the migration chain and the workflow fixtures (baseline_workflow_fixtures.sql), in one
@@ -30,7 +30,7 @@ CREATE FUNCTION mt_rows(p_workflow uuid) RETURNS text LANGUAGE sql AS $$
         END,
         ',' ORDER BY r.row_position
     )
-    FROM horsies_monitoring_workflow_run(p_workflow) AS r
+    FROM horsies_monitoring_run(p_workflow) AS r
 $$;
 
 -- The runner applies the migration texts with no bookkeeping row; the record starts one day before these cases.
@@ -46,7 +46,7 @@ SELECT mt_check('bound: the run read has five RETURN QUERY statements and no loo
     (SELECT (length(p.prosrc) - length(replace(p.prosrc, 'RETURN QUERY', ''))) / length('RETURN QUERY') = 5
             AND position('LOOP' IN p.prosrc) = 0 AND position('FOREACH' IN p.prosrc) = 0
      FROM pg_proc AS p
-     WHERE p.proname = 'horsies_monitoring_workflow_run'));
+     WHERE p.proname = 'horsies_monitoring_run'));
 
 ------------------------------------------------------------------------------------------------------------------------
 -- The rows of a run
@@ -66,16 +66,16 @@ SELECT mt_check('rows: RUN, the nodes in index order, the events in event order,
         = 'RUN,NODE,NODE,EVENT:TASK_MOVED@0,TASK:LIVE,TASK:HISTORY');
 SELECT mt_check('rows: the positions run from 0 with no gap',
     (SELECT array_agg(r.row_position ORDER BY r.row_position) = ARRAY[0, 1, 2, 3, 4, 5]
-     FROM horsies_monitoring_workflow_run('00000000-0000-7000-8000-00000000e010') AS r));
+     FROM horsies_monitoring_run('00000000-0000-7000-8000-00000000e010') AS r));
 SELECT mt_check('rows: the RUN row holds the read time, the capture start and INCLUDED',
     (SELECT r.as_of >= now() AND r.captured_since = now() - interval '1 day' AND r.timing_rows = 'INCLUDED'
             AND r.created_at = (wft_workflow('00000000-0000-7000-8000-00000000e010')).created_at
-     FROM horsies_monitoring_workflow_run('00000000-0000-7000-8000-00000000e010') AS r
+     FROM horsies_monitoring_run('00000000-0000-7000-8000-00000000e010') AS r
      WHERE r.row_kind = 'RUN'));
 SELECT mt_check('rows: each NODE row holds the node creation and the task it links',
     (SELECT bool_and(r.node_created_at = n.created_at AND r.node_task_id IS NOT DISTINCT FROM n.task_id
                      AND r.child_created_at IS NULL AND r.child_completed_at IS NULL)
-     FROM horsies_monitoring_workflow_run('00000000-0000-7000-8000-00000000e010') AS r
+     FROM horsies_monitoring_run('00000000-0000-7000-8000-00000000e010') AS r
      JOIN horsies_graph_nodes AS n
        ON n.run_id = '00000000-0000-7000-8000-00000000e010' AND n.node_index = r.task_index
      WHERE r.row_kind = 'NODE'));
@@ -83,7 +83,7 @@ SELECT mt_check('rows: the TASK_MOVED row holds its event, the node index, the t
     (SELECT r.event_id = e.event_id AND r.occurred_at = e.occurred_at AND r.task_index = 0
             AND r.task_id = wft_task_of('00000000-0000-7000-8000-00000000e010', 0)
             AND r.terminalization_kind = 'COMPLETE_LOCKED'
-     FROM horsies_monitoring_workflow_run('00000000-0000-7000-8000-00000000e010') AS r
+     FROM horsies_monitoring_run('00000000-0000-7000-8000-00000000e010') AS r
      JOIN horsies_run_events AS e ON e.run_id = '00000000-0000-7000-8000-00000000e010'
      WHERE r.row_kind = 'EVENT'));
 SELECT mt_check('rows: the LIVE row holds the live task and its version-2 archive with the open attempt',
@@ -92,7 +92,7 @@ SELECT mt_check('rows: the LIVE row holds the live task and its version-2 archiv
             AND r.attempt_archive_version = 2 AND r.attempt_snapshot = horsies_encode_attempt_archive(t)
             AND r.attempt_snapshot_digest IS NULL
             AND jsonb_array_length(convert_from(r.attempt_snapshot, 'UTF8')::jsonb) = 2
-     FROM horsies_monitoring_workflow_run('00000000-0000-7000-8000-00000000e010') AS r
+     FROM horsies_monitoring_run('00000000-0000-7000-8000-00000000e010') AS r
      JOIN horsies_tasks AS t ON t.id = wft_task_of('00000000-0000-7000-8000-00000000e010', 1)
      WHERE r.row_kind = 'TASK' AND r.location = 'LIVE'));
 SELECT mt_check('rows: the HISTORY row is the history row at the locator of the event, with its archive and digest',
@@ -100,7 +100,7 @@ SELECT mt_check('rows: the HISTORY row is the history row at the locator of the 
             AND r.enqueued_at = h.enqueued_at AND r.claimed_at = h.claimed_at AND r.started_at = h.started_at
             AND r.attempt_archive_version = h.attempt_archive_version AND r.attempt_archive_version = 2
             AND r.attempt_snapshot = h.attempt_snapshot AND r.attempt_snapshot_digest = h.attempt_snapshot_digest
-     FROM horsies_monitoring_workflow_run('00000000-0000-7000-8000-00000000e010') AS r
+     FROM horsies_monitoring_run('00000000-0000-7000-8000-00000000e010') AS r
      JOIN horsies_task_history AS h ON h.task_id = wft_task_of('00000000-0000-7000-8000-00000000e010', 0)
      WHERE r.row_kind = 'TASK' AND r.location = 'HISTORY'));
 
@@ -110,7 +110,7 @@ SELECT mt_check('rows: a TASK_MOVED event with no history row gives a PRUNED row
     (SELECT r.task_id = wft_task_of('00000000-0000-7000-8000-00000000e010', 0) AND r.status IS NULL
             AND r.created_at IS NULL AND r.enqueued_at IS NULL AND r.attempt_archive_version IS NULL
             AND r.attempt_snapshot IS NULL AND r.attempt_snapshot_digest IS NULL
-     FROM horsies_monitoring_workflow_run('00000000-0000-7000-8000-00000000e010') AS r
+     FROM horsies_monitoring_run('00000000-0000-7000-8000-00000000e010') AS r
      WHERE r.row_kind = 'TASK' AND r.location = 'PRUNED'));
 
 ------------------------------------------------------------------------------------------------------------------------
@@ -124,8 +124,8 @@ DECLARE
 BEGIN
     PERFORM * FROM wft_start1(v_wf, 'fail', '[{"idx":0},{"idx":1}]');
     PERFORM wft_claim(wft_task_of(v_wf, 1), now());
-    PERFORM * FROM horsies_workflow_pause(v_wf, build_release_line());
-    PERFORM * FROM horsies_workflow_resume(v_wf, build_release_line());
+    PERFORM * FROM horsies_run_pause(v_wf, build_release_line());
+    PERFORM * FROM horsies_run_resume(v_wf, build_release_line());
 END $$;
 
 SELECT mt_check('events: the run events have no node; the abandoned task is HISTORY and the new task is LIVE',
@@ -151,7 +151,7 @@ END $$;
 SELECT mt_check('child: the NODE row of a sub-workflow node holds the times of its child run and no task',
     (SELECT r.node_task_id IS NULL AND r.child_created_at = c.created_at
             AND r.child_completed_at IS NOT DISTINCT FROM c.completed_at
-     FROM horsies_monitoring_workflow_run('00000000-0000-7000-8000-00000000e030') AS r
+     FROM horsies_monitoring_run('00000000-0000-7000-8000-00000000e030') AS r
      JOIN horsies_runs AS c ON c.id = '00000000-0000-7000-8000-00000000e031'
      WHERE r.row_kind = 'NODE' AND r.task_index = 0));
 SELECT mt_check('child: the child run is read with its own task',
@@ -165,7 +165,7 @@ UPDATE horsies_runs SET created_at = now() - interval '2 days' WHERE id = '00000
 SELECT mt_check('before capture: a run created before the capture start has its RUN and NODE rows only',
     mt_rows('00000000-0000-7000-8000-00000000e020') = 'RUN,NODE,NODE'
     AND (SELECT r.timing_rows = 'BEFORE_CAPTURE'
-         FROM horsies_monitoring_workflow_run('00000000-0000-7000-8000-00000000e020') AS r
+         FROM horsies_monitoring_run('00000000-0000-7000-8000-00000000e020') AS r
          WHERE r.row_kind = 'RUN'));
 
 -- 100,001 events: one more than the bound of one read.
@@ -179,7 +179,7 @@ FROM generate_series(1, 100000);
 SELECT mt_check('bound: a run with more than 100,000 events has its RUN and NODE rows only, BOUND_EXCEEDED',
     mt_rows('00000000-0000-7000-8000-00000000e010') = 'RUN,NODE,NODE'
     AND (SELECT r.timing_rows = 'BOUND_EXCEEDED'
-         FROM horsies_monitoring_workflow_run('00000000-0000-7000-8000-00000000e010') AS r
+         FROM horsies_monitoring_run('00000000-0000-7000-8000-00000000e010') AS r
          WHERE r.row_kind = 'RUN'));
 
 ------------------------------------------------------------------------------------------------------------------------
@@ -190,7 +190,7 @@ DELETE FROM horsies_migrations WHERE version = 1001;
 DO $$
 BEGIN
     BEGIN
-        PERFORM * FROM horsies_monitoring_workflow_run('00000000-0000-7000-8000-00000000e030');
+        PERFORM * FROM horsies_monitoring_run('00000000-0000-7000-8000-00000000e030');
     EXCEPTION WHEN data_corrupted THEN
         PERFORM mt_check('capture start: the read of an existing run with no bookkeeping row raises XX001', TRUE);
         RETURN;

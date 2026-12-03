@@ -13,6 +13,28 @@ attribute horsies_phase2_disposition.8 on_error text
 attribute horsies_phase2_disposition.9 node_status text
 attribute horsies_phase2_quarantine_verdict.1 verdict text
 attribute horsies_phase2_quarantine_verdict.2 detail text
+attribute horsies_run_advance_row.1 row_kind text
+attribute horsies_run_advance_row.10 args_from text
+attribute horsies_run_advance_row.11 sub_workflow_name text
+attribute horsies_run_advance_row.12 sub_definition_key text
+attribute horsies_run_advance_row.13 sub_workflow_params text
+attribute horsies_run_advance_row.14 parent_depth integer
+attribute horsies_run_advance_row.15 root_workflow_id uuid
+attribute horsies_run_advance_row.16 source_task_index integer
+attribute horsies_run_advance_row.17 source_node_id text
+attribute horsies_run_advance_row.18 source_status text
+attribute horsies_run_advance_row.19 source_task_name text
+attribute horsies_run_advance_row.2 disposition text
+attribute horsies_run_advance_row.20 source_definition_key text
+attribute horsies_run_advance_row.21 source_result text
+attribute horsies_run_advance_row.22 source_summary text
+attribute horsies_run_advance_row.3 workflow_id uuid
+attribute horsies_run_advance_row.4 workflow_name text
+attribute horsies_run_advance_row.5 workflow_status text
+attribute horsies_run_advance_row.6 advance_child_workflow_id uuid
+attribute horsies_run_advance_row.7 detail text
+attribute horsies_run_advance_row.8 task_index integer
+attribute horsies_run_advance_row.9 node_input text
 attribute horsies_terminalization_outcome.1 task_id uuid
 attribute horsies_terminalization_outcome.10 observed_guard jsonb
 attribute horsies_terminalization_outcome.2 ordinality bigint
@@ -23,28 +45,6 @@ attribute horsies_terminalization_outcome.6 observed_status text
 attribute horsies_terminalization_outcome.7 observed_worker_id character varying
 attribute horsies_terminalization_outcome.8 observed_claimed_at timestamp with time zone
 attribute horsies_terminalization_outcome.9 guard_kind text
-attribute horsies_workflow_step_row.1 row_kind text
-attribute horsies_workflow_step_row.10 args_from text
-attribute horsies_workflow_step_row.11 sub_workflow_name text
-attribute horsies_workflow_step_row.12 sub_definition_key text
-attribute horsies_workflow_step_row.13 sub_workflow_params text
-attribute horsies_workflow_step_row.14 parent_depth integer
-attribute horsies_workflow_step_row.15 root_workflow_id uuid
-attribute horsies_workflow_step_row.16 source_task_index integer
-attribute horsies_workflow_step_row.17 source_node_id text
-attribute horsies_workflow_step_row.18 source_status text
-attribute horsies_workflow_step_row.19 source_task_name text
-attribute horsies_workflow_step_row.2 disposition text
-attribute horsies_workflow_step_row.20 source_definition_key text
-attribute horsies_workflow_step_row.21 source_result text
-attribute horsies_workflow_step_row.22 source_summary text
-attribute horsies_workflow_step_row.3 workflow_id uuid
-attribute horsies_workflow_step_row.4 workflow_name text
-attribute horsies_workflow_step_row.5 workflow_status text
-attribute horsies_workflow_step_row.6 advance_child_workflow_id uuid
-attribute horsies_workflow_step_row.7 detail text
-attribute horsies_workflow_step_row.8 task_index integer
-attribute horsies_workflow_step_row.9 node_input text
 column horsies_client_family.family text NOT NULL NO DEFAULT
 column horsies_client_family.only_row boolean NOT NULL NO DEFAULT
 column horsies_client_family.recorded_at timestamp with time zone NOT NULL NO DEFAULT
@@ -544,23 +544,24 @@ constraint horsies_worker_liveness.horsies_worker_liveness_record_together CHECK
 constraint horsies_worker_liveness.horsies_worker_liveness_release_line_range CHECK (((release_line IS NULL) OR ((release_line >= 1) AND (release_line <= 65535))))
 constraint horsies_worker_states.horsies_worker_states_counts_valid CHECK (((processes >= 0) AND (max_claim_batch >= 0) AND (max_claim_per_worker >= 0) AND (tasks_running >= 0) AND (tasks_claimed >= 0) AND ((cluster_wide_cap IS NULL) OR (cluster_wide_cap > 0))))
 constraint horsies_worker_states.horsies_worker_states_profile_name_shape CHECK (((profile_name IS NULL) OR ((profile_name)::text ~ '^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$'::text)))
-function horsies_abandon_nodes_of_paused_workflows(p_workflow_ids uuid[]) -> SETOF horsies_terminalization_outcome
+function horsies_abandon_nodes_of_paused_runs(p_workflow_ids uuid[]) -> SETOF horsies_terminalization_outcome
 function horsies_abandon_owned_node(p_task_id uuid, p_worker_id text, p_claimed_at timestamp with time zone) -> SETOF horsies_terminalization_outcome
 function horsies_abandon_owned_nodes(p_ids uuid[], p_claimed_ats timestamp with time zone[], p_worker_id text) -> SETOF horsies_terminalization_outcome
 function horsies_begin_leaf_detach(p_leaf_name text) -> TABLE(outcome text, class_key text, class_kind text, parent_name text, lower_anchor timestamp with time zone, upper_anchor timestamp with time zone, expires_at timestamp with time zone, blocker_count bigint, attachment text, conflict_kind text)
 function horsies_begin_line_migration(p_to_line integer) -> text
-function horsies_cancel_nodes_of_cancelled_workflow(p_workflow_ids uuid[]) -> SETOF horsies_terminalization_outcome
+function horsies_cancel_nodes_of_cancelled_run(p_workflow_ids uuid[]) -> SETOF horsies_terminalization_outcome
 function horsies_cancel_orphaned_tasks(p_batch_size integer) -> TABLE(task_id uuid, ordinality bigint, outcome text, terminal_at timestamp with time zone, terminalization_kind text, observed_status text, observed_worker_id text, observed_claimed_at timestamp with time zone, guard_kind text, observed_guard jsonb, task_name text, queue_name text)
 function horsies_cancel_owned_node(p_task_id uuid, p_worker_id text, p_claimed_at timestamp with time zone, p_accepts_requeued_pending boolean) -> SETOF horsies_terminalization_outcome
 function horsies_cancel_owned_nodes(p_ids uuid[], p_claimed_ats timestamp with time zone[], p_worker_id text) -> SETOF horsies_terminalization_outcome
 function horsies_cancel_owned_orphan(p_task_id uuid, p_worker_id text, p_claimed_at timestamp with time zone) -> TABLE(task_id uuid, ordinality bigint, outcome text, terminal_at timestamp with time zone, terminalization_kind text, observed_status text, observed_worker_id text, observed_claimed_at timestamp with time zone, guard_kind text, observed_guard jsonb)
 function horsies_cancel_task(p_task_id uuid, p_include_running boolean, p_release_line integer) -> TABLE(task_id uuid, ordinality bigint, outcome text, terminal_at timestamp with time zone, terminalization_kind text, observed_status text, observed_worker_id text, observed_claimed_at timestamp with time zone, guard_kind text, observed_guard jsonb)
-function horsies_cancelled_runs(p_task_ids uuid[], p_claimed_ats timestamp with time zone[]) -> TABLE(task_id uuid, claimed_at timestamp with time zone)
+function horsies_cancelled_claims(p_task_ids uuid[], p_claimed_ats timestamp with time zone[]) -> TABLE(task_id uuid, claimed_at timestamp with time zone)
 function horsies_charge_refused_start(p_task_id uuid, p_worker_id text, p_claimed_at timestamp with time zone, p_retry_kind text, p_expected_retry_count integer, p_retry_delay_s double precision, p_retry_placement text, p_result text, p_error_code text, p_failed_reason text, p_attempt_message text, p_attempt_reason text, p_placement_kind text, p_slot_wait_us bigint, p_worker_hostname text, p_worker_pid integer, p_worker_process_name text) -> TABLE(task_id uuid, ordinality bigint, outcome text, terminal_at timestamp with time zone, terminalization_kind text, observed_status text, observed_worker_id text, observed_claimed_at timestamp with time zone, guard_kind text, observed_guard jsonb, retry_disposition text, retry_count integer, next_retry_at timestamp with time zone, good_until timestamp with time zone, is_workflow_task boolean, queue_name text, task_name text, node_has_dependents boolean, downstream_subworkflow text)
 function horsies_claim(p_worker_id text, p_queues jsonb, p_queue_priority jsonb, p_queue_max_concurrency jsonb, p_hard_cap_mode boolean, p_budgets jsonb, p_routes jsonb, p_prefetch_buffer integer, p_max_claim_per_worker integer, p_max_claim_batch integer, p_cluster_wide_cap integer, p_lease_ms bigint, p_lock_keys jsonb, p_skip_task_names text[], p_local_taken jsonb, p_live_task_ids uuid[]) -> TABLE(row_kind text, id uuid, task_name text, queue_name text, input text, task_options text, execution text, is_workflow_task boolean, claimed_at timestamp with time zone, retry_count integer, max_retries integer, priority integer, enqueued_at timestamp with time zone, trace_carrier text, trace_id bytea, short_by integer)
 function horsies_claim_candidates(p_total integer, p_available jsonb, p_routes jsonb, p_queues jsonb, p_queue_priority jsonb, p_queue_max_concurrency jsonb, p_queue_counts jsonb, p_max_claim_batch integer, p_worker_id text, p_lease_ms bigint, p_skip_task_names text[], p_live_task_ids uuid[]) -> TABLE(row_kind text, id uuid, task_name text, queue_name text, input text, task_options text, execution text, is_workflow_task boolean, claimed_at timestamp with time zone, retry_count integer, max_retries integer, priority integer, enqueued_at timestamp with time zone, trace_carrier text, trace_id bytea, short_by integer)
 function horsies_claim_in_flight(p_worker_id text, p_capped text[], p_hard_cap_mode boolean, p_routes jsonb) -> TABLE(my_claimed bigint, my_in_flight bigint, global_in_flight bigint, queue_counts jsonb, budget_counts jsonb)
 function horsies_claim_plan(p_total integer, p_available jsonb, p_routes jsonb, p_queues jsonb, p_queue_priority jsonb, p_queue_max_concurrency jsonb, p_queue_counts jsonb, p_max_claim_batch integer, p_skip_task_names text[], p_live_task_ids uuid[]) -> TABLE(queue_name text, row_class text, arm text, take integer)
+function horsies_claim_states(p_worker_id text, p_task_ids uuid[], p_claimed_ats timestamp with time zone[]) -> TABLE(task_id uuid, claimed_at timestamp with time zone, state text, evidence text)
 function horsies_command_answer_cleanup(p_batch_size integer) -> integer
 function horsies_command_result(p_command_id uuid) -> TABLE(source text, command_kind text, answer text, subject_task_id uuid)
 function horsies_commit_waits_for_replication() -> void
@@ -577,10 +578,10 @@ function horsies_end_worker_liveness(p_worker_id text, p_generation bigint) -> t
 function horsies_enqueue_task(p_task_id uuid, p_task_name text, p_queue_name text, p_priority integer, p_input text, p_task_options text, p_execution text, p_retention_class_key text, p_retain_rerun_input boolean, p_max_retries integer, p_good_until timestamp with time zone, p_sent_at timestamp with time zone, p_start_kind text, p_start_at timestamp with time zone, p_start_delay_s integer, p_fingerprint_version smallint, p_fingerprint bytea, p_lineage_kind text, p_rerun_of_task_id uuid, p_rerun_root_task_id uuid, p_key_kind text, p_key_digest bytea, p_key_scope_version smallint, p_key_window interval, p_send_kind text, p_trace_kind text, p_trace_carrier text, p_trace_id bytea, p_release_line integer) -> TABLE(outcome text, task_id uuid)
 function horsies_expire_owned_claim(p_task_id uuid, p_worker_id text, p_result text, p_error_code text) -> TABLE(task_id uuid, ordinality bigint, outcome text, terminal_at timestamp with time zone, terminalization_kind text, observed_status text, observed_worker_id text, observed_claimed_at timestamp with time zone, guard_kind text, observed_guard jsonb)
 function horsies_expire_pending_tasks(p_batch_size integer, p_result text, p_error_code text) -> TABLE(task_id uuid, ordinality bigint, outcome text, terminal_at timestamp with time zone, terminalization_kind text, observed_status text, observed_worker_id text, observed_claimed_at timestamp with time zone, guard_kind text, observed_guard jsonb, task_name text, queue_name text)
-function horsies_find_non_runnable_workflow_tasks(p_task_ids uuid[]) -> TABLE(id uuid, status character varying)
+function horsies_find_non_runnable_graph_node_tasks(p_task_ids uuid[]) -> TABLE(id uuid, status character varying)
 function horsies_finish_failed_attempt(p_task_id uuid, p_worker_id text, p_claimed_at timestamp with time zone, p_retry_kind text, p_expected_retry_count integer, p_retry_delay_s double precision, p_retry_placement text, p_result text, p_error_code text, p_failed_reason text, p_attempt_outcome text, p_attempt_message text, p_attempt_reason text, p_claimed_row_rule text, p_wake boolean, p_placement_kind text, p_slot_wait_us bigint) -> TABLE(task_id uuid, ordinality bigint, outcome text, terminal_at timestamp with time zone, terminalization_kind text, observed_status text, observed_worker_id text, observed_claimed_at timestamp with time zone, guard_kind text, observed_guard jsonb, retry_disposition text, retry_count integer, next_retry_at timestamp with time zone, good_until timestamp with time zone, is_workflow_task boolean, queue_name text, task_name text, node_has_dependents boolean, downstream_subworkflow text)
+function horsies_finish_graph_node_task_success(p_task_id uuid, p_worker_id text, p_claimed_at timestamp with time zone, p_result text, p_placement_kind text, p_slot_wait_us bigint) -> TABLE(task_id uuid, ordinality bigint, outcome text, terminal_at timestamp with time zone, terminalization_kind text, observed_status text, observed_worker_id text, observed_claimed_at timestamp with time zone, guard_kind text, observed_guard jsonb, queue_name text, task_name text, node_has_dependents boolean, downstream_subworkflow text)
 function horsies_finish_stale_attempt(p_task_id uuid, p_evidence text, p_stale_after_ms integer, p_finalizing_stale_after_ms integer, p_owner_worker_id text, p_owner_claimed_at timestamp with time zone, p_retry_kind text, p_expected_retry_count integer, p_retry_delay_s double precision, p_result text, p_error_code text, p_failed_reason text, p_attempt_message text, p_attempt_reason text) -> TABLE(task_id uuid, ordinality bigint, outcome text, terminal_at timestamp with time zone, terminalization_kind text, observed_status text, observed_worker_id text, observed_claimed_at timestamp with time zone, guard_kind text, observed_guard jsonb, retry_disposition text, retry_count integer, next_retry_at timestamp with time zone, good_until timestamp with time zone, is_workflow_task boolean, queue_name text, task_name text, node_has_dependents boolean, downstream_subworkflow text)
-function horsies_finish_workflow_success(p_task_id uuid, p_worker_id text, p_claimed_at timestamp with time zone, p_result text, p_placement_kind text, p_slot_wait_us bigint) -> TABLE(task_id uuid, ordinality bigint, outcome text, terminal_at timestamp with time zone, terminalization_kind text, observed_status text, observed_worker_id text, observed_claimed_at timestamp with time zone, guard_kind text, observed_guard jsonb, queue_name text, task_name text, node_has_dependents boolean, downstream_subworkflow text)
 function horsies_fire_schedule(p_schedule_name text, p_expected_next_run_at timestamp with time zone, p_next_run_at timestamp with time zone, p_slot_ats timestamp with time zone[], p_task_name text, p_queue_name text, p_priority integer, p_input text, p_task_options text, p_execution text, p_max_retries integer, p_retention_class_key text, p_retain_rerun_input boolean, p_fingerprint_version smallint, p_fingerprint bytea, p_release_line integer) -> TABLE(row_kind text, slot_at timestamp with time zone, task_id uuid, slot_outcome text)
 function horsies_forget_ended_worker_liveness(p_batch_size integer) -> integer
 function horsies_heartbeat_leaf_name(p_lower_anchor timestamp with time zone) -> text
@@ -604,6 +605,9 @@ function horsies_live_workers_below_line(p_line integer, p_batch_size integer) -
 function horsies_mark_finalizing(p_task_id uuid, p_worker_id text, p_claimed_at timestamp with time zone) -> TABLE(outcome text)
 function horsies_mark_worker_draining(p_worker_id text) -> text
 function horsies_monitoring_check_scope(p_window_lower timestamp with time zone, p_window_upper timestamp with time zone, p_statuses text[], p_error_categories text[], p_builtin_codes text[], p_builtin_categories text[]) -> void
+function horsies_monitoring_graph_node(p_workflow_id uuid, p_task_index integer) -> TABLE(row_kind text, node_task_index integer, node_id character varying, node_task_name character varying, node_status text, node_is_subworkflow boolean, node_task_id uuid, node_result text, location text, task_id uuid, task_name character varying, queue_name character varying, priority integer, status text, is_workflow_task boolean, retry_count integer, max_retries integer, sent_at timestamp with time zone, enqueued_at timestamp with time zone, claimed_at timestamp with time zone, started_at timestamp with time zone, good_until timestamp with time zone, worker_id character varying, worker_hostname character varying, worker_pid integer, worker_process_name character varying, next_retry_at timestamp with time zone, execution text, terminal_at timestamp with time zone, terminalization_kind text, error_code text, final_failed_reason text, result_envelope_version smallint, result_payload bytea, result_digest bytea, attempt_archive_version smallint, attempt_snapshot bytea, attempt_snapshot_digest bytea, workflow_id uuid, workflow_task_index integer, absence_reason text, trace_id bytea)
+function horsies_monitoring_run(p_workflow_id uuid) -> TABLE(row_kind text, row_position integer, workflow_id uuid, workflow_name character varying, definition_key character varying, status text, created_at timestamp with time zone, started_at timestamp with time zone, completed_at timestamp with time zone, task_index integer, node_id character varying, task_name character varying, dependencies integer[], allow_failed_deps boolean, is_subworkflow boolean, sub_workflow_id uuid, child_total bigint, child_failed bigint, trace_id bytea, as_of timestamp with time zone, captured_since timestamp with time zone, timing_rows text, node_created_at timestamp with time zone, node_task_id uuid, child_created_at timestamp with time zone, child_completed_at timestamp with time zone, event_id bigint, event_kind text, occurred_at timestamp with time zone, terminalization_kind text, location text, task_id uuid, enqueued_at timestamp with time zone, claimed_at timestamp with time zone, attempt_archive_version smallint, attempt_snapshot bytea, attempt_snapshot_digest bytea)
+function horsies_monitoring_runs(p_name text, p_status text, p_limit integer) -> TABLE(row_position integer, workflow_id uuid, workflow_name character varying, definition_key character varying, status text, created_at timestamp with time zone, completed_at timestamp with time zone)
 function horsies_monitoring_schedules() -> TABLE(row_kind text, row_position integer, schedule_name character varying, last_run_at timestamp with time zone, next_run_at timestamp with time zone, last_task_id uuid, run_count integer, updated_at timestamp with time zone, list_state text, row_bound integer)
 function horsies_monitoring_task_breakdown(p_window_lower timestamp with time zone, p_window_upper timestamp with time zone, p_group_by text, p_statuses text[], p_task_names text[], p_queue_names text[], p_worker_ids text[], p_error_codes text[], p_error_categories text[], p_retried_only boolean, p_builtin_codes text[], p_builtin_categories text[], p_limit integer) -> TABLE(row_kind text, row_position integer, group_kind text, group_value text, group_count bigint, total bigint, pending bigint, claimed bigint, running bigint, completed bigint, failed bigint, cancelled bigint, expired bigint, retried bigint)
 function horsies_monitoring_task_detail(p_task_id uuid, p_with_result boolean, p_with_attempts boolean) -> TABLE(location text, task_id uuid, task_name character varying, queue_name character varying, priority integer, status text, is_workflow_task boolean, retry_count integer, max_retries integer, sent_at timestamp with time zone, enqueued_at timestamp with time zone, claimed_at timestamp with time zone, started_at timestamp with time zone, good_until timestamp with time zone, worker_id character varying, worker_hostname character varying, worker_pid integer, worker_process_name character varying, next_retry_at timestamp with time zone, execution text, terminal_at timestamp with time zone, terminalization_kind text, error_code text, final_failed_reason text, result_envelope_version smallint, result_payload bytea, result_digest bytea, attempt_archive_version smallint, attempt_snapshot bytea, attempt_snapshot_digest bytea, workflow_id uuid, workflow_task_index integer, absence_reason text, trace_id bytea)
@@ -611,17 +615,14 @@ function horsies_monitoring_task_facets(p_window_lower timestamp with time zone,
 function horsies_monitoring_task_list(p_window_lower timestamp with time zone, p_window_upper timestamp with time zone, p_statuses text[], p_task_names text[], p_queue_names text[], p_worker_ids text[], p_error_codes text[], p_error_categories text[], p_retried_only boolean, p_builtin_codes text[], p_builtin_categories text[], p_sort_key text, p_sort_direction text, p_offset integer, p_limit integer) -> TABLE(row_kind text, row_position integer, total_kind text, live_total bigint, history_total bigint, history_estimate_plan text, location text, task_id uuid, task_name character varying, queue_name character varying, priority integer, status text, retry_count integer, max_retries integer, is_workflow_task boolean, error_code text, worker_id character varying, worker_hostname character varying, enqueued_at timestamp with time zone, started_at timestamp with time zone, terminal_at timestamp with time zone)
 function horsies_monitoring_task_stats(p_window_lower timestamp with time zone, p_window_upper timestamp with time zone, p_task_names text[], p_queue_names text[], p_worker_ids text[], p_error_codes text[], p_error_categories text[], p_retried_only boolean, p_builtin_codes text[], p_builtin_categories text[]) -> TABLE(row_position integer, status text, task_count bigint)
 function horsies_monitoring_workflow_names() -> TABLE(row_kind text, row_position integer, workflow_name character varying, list_state text, row_bound integer)
-function horsies_monitoring_workflow_node(p_workflow_id uuid, p_task_index integer) -> TABLE(row_kind text, node_task_index integer, node_id character varying, node_task_name character varying, node_status text, node_is_subworkflow boolean, node_task_id uuid, node_result text, location text, task_id uuid, task_name character varying, queue_name character varying, priority integer, status text, is_workflow_task boolean, retry_count integer, max_retries integer, sent_at timestamp with time zone, enqueued_at timestamp with time zone, claimed_at timestamp with time zone, started_at timestamp with time zone, good_until timestamp with time zone, worker_id character varying, worker_hostname character varying, worker_pid integer, worker_process_name character varying, next_retry_at timestamp with time zone, execution text, terminal_at timestamp with time zone, terminalization_kind text, error_code text, final_failed_reason text, result_envelope_version smallint, result_payload bytea, result_digest bytea, attempt_archive_version smallint, attempt_snapshot bytea, attempt_snapshot_digest bytea, workflow_id uuid, workflow_task_index integer, absence_reason text, trace_id bytea)
-function horsies_monitoring_workflow_run(p_workflow_id uuid) -> TABLE(row_kind text, row_position integer, workflow_id uuid, workflow_name character varying, definition_key character varying, status text, created_at timestamp with time zone, started_at timestamp with time zone, completed_at timestamp with time zone, task_index integer, node_id character varying, task_name character varying, dependencies integer[], allow_failed_deps boolean, is_subworkflow boolean, sub_workflow_id uuid, child_total bigint, child_failed bigint, trace_id bytea, as_of timestamp with time zone, captured_since timestamp with time zone, timing_rows text, node_created_at timestamp with time zone, node_task_id uuid, child_created_at timestamp with time zone, child_completed_at timestamp with time zone, event_id bigint, event_kind text, occurred_at timestamp with time zone, terminalization_kind text, location text, task_id uuid, enqueued_at timestamp with time zone, claimed_at timestamp with time zone, attempt_archive_version smallint, attempt_snapshot bytea, attempt_snapshot_digest bytea)
-function horsies_monitoring_workflow_runs(p_name text, p_status text, p_limit integer) -> TABLE(row_position integer, workflow_id uuid, workflow_name character varying, definition_key character varying, status text, created_at timestamp with time zone, completed_at timestamp with time zone)
 function horsies_move_task_to_history(p_task horsies_tasks, p_terminal_status text, p_terminalization_kind text, p_terminal_at timestamp with time zone, p_result text, p_error_code text, p_failed_reason text) -> void
 function horsies_move_tasks_to_history(p_task_ids uuid[], p_terminal_status text, p_terminalization_kind text, p_terminal_at timestamp with time zone, p_result text, p_error_code text, p_failed_reason text) -> void
-function horsies_node_downstream_subworkflow(p_task_id uuid) -> text
+function horsies_node_downstream_child_graph(p_task_id uuid) -> text
 function horsies_node_has_dependents(p_task_id uuid) -> boolean
+function horsies_notify_run_status_change() -> trigger
 function horsies_notify_task_changes() -> trigger
 function horsies_notify_task_status_change() -> trigger
 function horsies_notify_worker_state_change() -> trigger
-function horsies_notify_workflow_status_change() -> trigger
 function horsies_phase2_consume(p_task_id uuid, p_terminal_node_status text) -> horsies_phase2_disposition
 function horsies_phase2_quarantine_one(p_task_id uuid) -> horsies_phase2_quarantine_verdict
 function horsies_prune_candidates(p_limit integer) -> TABLE(leaf_name text, class_key text, class_kind text, lower_anchor timestamp with time zone, upper_anchor timestamp with time zone, expires_at timestamp with time zone, attachment text, detach_recorded boolean)
@@ -652,7 +653,78 @@ function horsies_rerun_in_refusal(p_release_line integer, p_installation_id uuid
 function horsies_rerun_source_read(p_source_task_id uuid, p_retention_class_key text) -> TABLE(class_registered boolean, client_family text, location text, absence_reason text, task_id uuid, task_name text, queue_name text, priority integer, max_retries integer, status text, terminalization_kind text, terminal_at timestamp with time zone, is_workflow_task boolean, rerun_root_task_id uuid, attempt_archive_version smallint, attempt_snapshot bytea, attempt_snapshot_digest bytea, rerun_input_disposition text, rerun_input_version smallint, rerun_input_digest bytea, rerun_input_inline bytea)
 function horsies_reset_installation(p_current uuid) -> TABLE(outcome text, installation_id uuid)
 function horsies_retention_period_days(p_declared_days smallint[]) -> smallint[]
-function horsies_run_claim_states(p_worker_id text, p_task_ids uuid[], p_claimed_ats timestamp with time zone[]) -> TABLE(task_id uuid, claimed_at timestamp with time zone, state text, evidence text)
+function horsies_run_apply_recovery_limit(p_workflow_id uuid, p_task_index integer, p_limit_error text, p_limit_node_result text) -> text
+function horsies_run_args_from_entries(p_args_from jsonb) -> TABLE(entry_position bigint, entry_key text, entry_value json)
+function horsies_run_args_from_index(p_value json) -> integer
+function horsies_run_audit_claim_renew(p_claim_token uuid, p_claim_ttl_ms integer) -> boolean
+function horsies_run_cancel(p_workflow_id uuid, p_release_line integer) -> TABLE(outcome text, observed_status text, cancelled_workflow_ids uuid[], cancelled_task_ids uuid[])
+function horsies_run_child_finish(p_child_workflow_id uuid) -> SETOF horsies_run_advance_row
+function horsies_run_child_node_result(p_child_workflow_id uuid, OUT node_status text, OUT node_result text, OUT summary text, OUT failure_error text) -> record
+function horsies_run_child_start(p_parent_workflow_id uuid, p_parent_task_index integer, p_outcome_kind text, p_failure_result text, p_sent_at timestamp with time zone, p_workflow_ids uuid[], p_names text[], p_definition_keys text[], p_on_errors text[], p_output_task_indexes integer[], p_success_policies text[], p_parent_workflow_ids uuid[], p_parent_task_indexes integer[], p_depths integer[], p_node_workflow_ids uuid[], p_node_task_indexes integer[], p_node_ids text[], p_node_task_names text[], p_node_inputs text[], p_node_queue_names text[], p_node_priorities integer[], p_node_dependencies text[], p_node_args_from text[], p_node_workflow_ctx_from text[], p_node_allow_failed_deps boolean[], p_node_join_types text[], p_node_min_successes integer[], p_node_task_options text[], p_node_max_retries integer[], p_node_executions text[], p_node_good_untils timestamp with time zone[], p_node_retention_class_keys text[], p_node_is_subworkflow boolean[], p_node_sub_workflow_names text[], p_node_sub_definition_keys text[], p_node_sub_workflow_params text[], p_failed_workflow_ids uuid[], p_failed_task_indexes integer[], p_failed_results text[]) -> SETOF horsies_run_advance_row
+function horsies_run_child_start_rows(p_workflow_id uuid, p_task_indexes integer[]) -> SETOF horsies_run_advance_row
+function horsies_run_claimed_tasks_settle(p_task_ids uuid[], p_claimed_ats timestamp with time zone[], p_worker_id text) -> TABLE(task_id uuid, disposition text)
+function horsies_run_err_slot(p_result text) -> text
+function horsies_run_execution_refusal(p_options json) -> text
+function horsies_run_expire_paused(p_workflow_id uuid, p_older_than_us bigint, p_error text) -> TABLE(outcome text, observed_status text, expired_task_ids uuid[])
+function horsies_run_explicit_output(p_workflow_id uuid, p_output_task_index integer) -> text
+function horsies_run_fail_orphaned(p_workflow_id uuid, p_claim_token uuid, p_claim_ttl_ms integer, p_error text) -> TABLE(outcome text, workflow_status text, advance_child_workflow_id uuid)
+function horsies_run_fail_unbuildable(p_workflow_id uuid, p_task_indexes integer[], p_on_error text) -> integer[]
+function horsies_run_failure_error(p_workflow_id uuid, p_success_policy jsonb) -> text
+function horsies_run_json_breaks_strict_rules(p_doc json) -> boolean
+function horsies_run_json_int(p_value json) -> numeric
+function horsies_run_json_or_null(p_text text) -> json
+function horsies_run_json_type_name(p_value json) -> text
+function horsies_run_move_descendants(p_workflow_id uuid, p_from_status text, p_to_status text) -> uuid[]
+function horsies_run_node_apply(p_task_id uuid, p_wake boolean) -> TABLE(disposition text, workflow_id uuid, task_index integer, workflow_status text, node_status text)
+function horsies_run_node_finish(p_task_id uuid, p_wake boolean, p_dependents text) -> SETOF horsies_run_advance_row
+function horsies_run_node_reevaluate(p_workflow_id uuid, p_task_index integer) -> SETOF horsies_run_advance_row
+function horsies_run_node_tasks_insert(p_workflow_id uuid, p_task_indexes integer[], p_row_time timestamp with time zone) -> integer
+function horsies_run_nodes_enqueue_ready(p_workflow_id uuid, p_task_indexes integer[]) -> SETOF horsies_run_advance_row
+function horsies_run_options_json(p_text text) -> json
+function horsies_run_outcome_row(p_disposition text, p_workflow_id uuid, p_ended_check boolean, p_detail text) -> horsies_run_advance_row
+function horsies_run_output_error_data(p_workflow_id uuid, p_node_id text, p_task_index integer, p_task_name text) -> text
+function horsies_run_pause(p_workflow_id uuid, p_release_line integer) -> TABLE(outcome text, observed_status text, paused_workflow_ids uuid[], abandoned_task_ids uuid[])
+function horsies_run_phase2_record_raise(p_task_id uuid, p_attempt_bound integer, p_limit_error text, p_limit_node_result text) -> TABLE(outcome text, attempt_count integer, limit_outcome text, quarantine_verdict text)
+function horsies_run_phase2_recover(p_task_id uuid, p_attempt_bound integer) -> SETOF horsies_run_advance_row
+function horsies_run_phase2_source(p_pending horsies_run_phase2_pending, OUT failure text, OUT payload bytea) -> record
+function horsies_run_policy_indices_cause(p_indices jsonb) -> text
+function horsies_run_progress(p_workflow_id uuid, p_task_index integer, p_dependents text) -> SETOF horsies_run_advance_row
+function horsies_run_promote(p_workflow_id uuid, p_source_indexes integer[], p_candidate_indexes integer[], p_ready_indexes integer[]) -> SETOF horsies_run_advance_row
+function horsies_run_promote_and_complete(p_workflow_id uuid, p_task_index integer, p_dependents text) -> SETOF horsies_run_advance_row
+function horsies_run_promote_level(p_workflow_id uuid, p_sources integer[], p_candidates integer[], OUT skipped integer[], OUT enqueued integer[]) -> record
+function horsies_run_python_str_list(p_keys text[]) -> text
+function horsies_run_record_failure(p_workflow_id uuid, p_error text) -> boolean
+function horsies_run_recover_completion(p_workflow_id uuid, p_claim_token uuid, p_claim_ttl_ms integer) -> TABLE(outcome text, workflow_status text, advance_child_workflow_id uuid)
+function horsies_run_recovery_audit_page(p_max_rows integer, p_claim_token uuid, p_claim_ttl_ms integer) -> TABLE(outcome text, scanned_count bigint, completion_ids uuid[], orphan_ids uuid[], orphan_names text[], claim_token uuid)
+function horsies_run_recovery_record_raise(p_workflow_id uuid, p_pass_id uuid, p_case text, p_task_index integer, p_error_type text, p_error_detail text, p_limit integer) -> TABLE(outcome text, failed_passes integer, limit_write_error text)
+function horsies_run_require(p_condition boolean, p_message text) -> void
+function horsies_run_result_kind(p_text text) -> text
+function horsies_run_resume(p_workflow_id uuid, p_release_line integer) -> SETOF horsies_run_advance_row
+function horsies_run_retry_code_entries(p_codes json) -> text[]
+function horsies_run_retry_codes_plain(p_codes json) -> boolean
+function horsies_run_retry_interval_entries(p_intervals json) -> text[]
+function horsies_run_retry_policy_entries(p_policy json) -> text[]
+function horsies_run_retry_policy_refusal(p_policy json) -> text
+function horsies_run_retry_policy_value_error(p_policy json) -> text
+function horsies_run_settle_ended_node(p_workflow_id uuid, p_task_index integer) -> TABLE(outcome text)
+function horsies_run_source_value(p_status text, p_result text, p_task_index integer, p_node_id text, p_task_name text) -> text
+function horsies_run_start(p_workflow_ids uuid[], p_names text[], p_definition_keys text[], p_on_errors text[], p_output_task_indexes integer[], p_success_policies text[], p_parent_workflow_ids uuid[], p_parent_task_indexes integer[], p_depths integer[], p_sent_at timestamp with time zone, p_node_workflow_ids uuid[], p_node_task_indexes integer[], p_node_ids text[], p_node_task_names text[], p_node_inputs text[], p_node_queue_names text[], p_node_priorities integer[], p_node_dependencies text[], p_node_args_from text[], p_node_workflow_ctx_from text[], p_node_allow_failed_deps boolean[], p_node_join_types text[], p_node_min_successes integer[], p_node_task_options text[], p_node_max_retries integer[], p_node_executions text[], p_node_good_untils timestamp with time zone[], p_node_retention_class_keys text[], p_node_is_subworkflow boolean[], p_node_sub_workflow_names text[], p_node_sub_definition_keys text[], p_node_sub_workflow_params text[], p_failed_workflow_ids uuid[], p_failed_task_indexes integer[], p_failed_results text[], p_trace_kind text, p_trace_carrier text, p_trace_id bytea, p_command_fingerprint_version smallint, p_command_fingerprint bytea, p_release_line integer) -> SETOF horsies_run_advance_row
+function horsies_run_start_advance(p_workflow_id uuid, p_top_workflow_id uuid) -> SETOF horsies_run_advance_row
+function horsies_run_start_check(p_workflow_ids uuid[], p_names text[], p_on_errors text[], p_parent_workflow_ids uuid[], p_parent_task_indexes integer[], p_depths integer[], p_top_parent_workflow_id uuid, p_top_parent_task_index integer, p_top_depth integer, p_other_workflow_lengths integer[], p_node_workflow_ids uuid[], p_node_task_indexes integer[], p_node_required_lengths integer[], p_node_has_null boolean, p_failed_workflow_ids uuid[], p_failed_task_indexes integer[], p_failed_results text[]) -> void
+function horsies_run_start_child_row(p_position integer, p_workflow_ids uuid[], p_names text[], p_definition_keys text[], p_on_errors text[], p_output_task_indexes integer[], p_success_policies text[], p_parent_workflow_ids uuid[], p_parent_task_indexes integer[], p_depths integer[], p_sent_at timestamp with time zone, p_root_workflow_id uuid, p_trace_carrier text, p_trace_id bytea) -> uuid
+function horsies_run_start_failed_node(p_workflow_id uuid, p_task_index integer, p_result text) -> SETOF horsies_run_advance_row
+function horsies_run_start_nodes(p_level uuid[], p_node_workflow_ids uuid[], p_node_task_indexes integer[], p_node_ids text[], p_node_task_names text[], p_node_inputs text[], p_node_queue_names text[], p_node_priorities integer[], p_node_dependencies text[], p_node_args_from text[], p_node_workflow_ctx_from text[], p_node_allow_failed_deps boolean[], p_node_join_types text[], p_node_min_successes integer[], p_node_task_options text[], p_node_max_retries integer[], p_node_executions text[], p_node_good_untils timestamp with time zone[], p_node_retention_class_keys text[], p_node_is_subworkflow boolean[], p_node_sub_workflow_names text[], p_node_sub_definition_keys text[], p_node_sub_workflow_params text[]) -> void
+function horsies_run_start_top_row(p_workflow_ids uuid[], p_names text[], p_definition_keys text[], p_on_errors text[], p_output_task_indexes integer[], p_success_policies text[], p_parent_workflow_ids uuid[], p_parent_task_indexes integer[], p_depths integer[], p_sent_at timestamp with time zone, p_root_workflow_id uuid, p_trace_carrier text, p_trace_id bytea, p_command_fingerprint_version smallint, p_command_fingerprint bytea) -> boolean
+function horsies_run_start_tree(p_workflow_id uuid, p_level integer, p_top_workflow_id uuid, p_workflow_ids uuid[], p_names text[], p_definition_keys text[], p_on_errors text[], p_output_task_indexes integer[], p_success_policies text[], p_parent_workflow_ids uuid[], p_parent_task_indexes integer[], p_depths integer[], p_sent_at timestamp with time zone, p_root_workflow_id uuid, p_trace_carrier text, p_trace_id bytea, p_node_workflow_ids uuid[], p_node_task_indexes integer[], p_node_ids text[], p_node_task_names text[], p_node_inputs text[], p_node_queue_names text[], p_node_priorities integer[], p_node_dependencies text[], p_node_args_from text[], p_node_workflow_ctx_from text[], p_node_allow_failed_deps boolean[], p_node_join_types text[], p_node_min_successes integer[], p_node_task_options text[], p_node_max_retries integer[], p_node_executions text[], p_node_good_untils timestamp with time zone[], p_node_retention_class_keys text[], p_node_is_subworkflow boolean[], p_node_sub_workflow_names text[], p_node_sub_definition_keys text[], p_node_sub_workflow_params text[], p_failed_workflow_ids uuid[], p_failed_task_indexes integer[], p_failed_results text[]) -> SETOF horsies_run_advance_row
+function horsies_run_success_cases(p_workflow_id uuid, p_success_policy jsonb) -> jsonb
+function horsies_run_task_input(p_node horsies_graph_nodes) -> text
+function horsies_run_task_node_refusal(p_node horsies_graph_nodes, OUT error_code text, OUT message text) -> record
+function horsies_run_task_options_refusal(p_task_options text, p_task_index integer) -> text
+function horsies_run_task_stop_before_start(p_task_id uuid, p_worker_id text, p_claimed_at timestamp with time zone, p_expiry_result text, p_orphan_self_heal boolean) -> TABLE(outcome text, move_outcome text)
+function horsies_run_tree_check(p_top_parent_workflow_id uuid, p_top_parent_task_index integer, p_top_depth integer, p_workflow_ids uuid[], p_names text[], p_definition_keys text[], p_on_errors text[], p_output_task_indexes integer[], p_success_policies text[], p_parent_workflow_ids uuid[], p_parent_task_indexes integer[], p_depths integer[], p_node_workflow_ids uuid[], p_node_task_indexes integer[], p_node_ids text[], p_node_task_names text[], p_node_inputs text[], p_node_queue_names text[], p_node_priorities integer[], p_node_dependencies text[], p_node_args_from text[], p_node_workflow_ctx_from text[], p_node_allow_failed_deps boolean[], p_node_join_types text[], p_node_min_successes integer[], p_node_task_options text[], p_node_max_retries integer[], p_node_executions text[], p_node_good_untils timestamp with time zone[], p_node_retention_class_keys text[], p_node_is_subworkflow boolean[], p_node_sub_workflow_names text[], p_node_sub_definition_keys text[], p_node_sub_workflow_params text[], p_failed_workflow_ids uuid[], p_failed_task_indexes integer[], p_failed_results text[]) -> void
+function horsies_run_try_complete(p_workflow_id uuid) -> text
+function horsies_run_unbuildable_nodes(p_workflow_id uuid, p_task_indexes integer[]) -> TABLE(task_index integer, error_result text)
+function horsies_run_unreadable_result_cause(p_result text) -> text
 function horsies_schedule_slot_task_id(p_schedule_name text, p_slot_at timestamp with time zone) -> uuid
 function horsies_send_in(p_release_line integer, p_installation_id uuid, p_command_id uuid, p_task_name text, p_queue_name text, p_priority integer, p_input text, p_task_options text, p_execution text, p_retention_class_key text, p_retain_rerun_input boolean, p_max_retries integer, p_good_until timestamp with time zone, p_sent_at timestamp with time zone, p_start_kind text, p_start_at timestamp with time zone, p_start_delay_s integer, p_fingerprint_version smallint, p_fingerprint bytea, p_key_kind text, p_key_digest bytea, p_key_scope_version smallint, p_key_window interval, p_trace_kind text, p_trace_carrier text, p_trace_id bytea) -> TABLE(outcome text, holder_task_id uuid, class_key text, found_installation_id uuid, stored_state text, stored_settled_line integer, stored_target_line integer)
 function horsies_settle_first_line(p_line integer) -> text
@@ -677,78 +749,6 @@ function horsies_withdraw_abandoned_line_advance(p_expected_to_line integer, p_g
 function horsies_withdraw_line_advance(p_expected_to_line integer) -> text
 function horsies_worker_liveness_generations(p_worker_ids text[]) -> TABLE(worker_id text, generation bigint)
 function horsies_worker_liveness_key(p_worker_id text) -> bigint
-function horsies_workflow_apply_recovery_limit(p_workflow_id uuid, p_task_index integer, p_limit_error text, p_limit_node_result text) -> text
-function horsies_workflow_args_from_entries(p_args_from jsonb) -> TABLE(entry_position bigint, entry_key text, entry_value json)
-function horsies_workflow_args_from_index(p_value json) -> integer
-function horsies_workflow_audit_claim_renew(p_claim_token uuid, p_claim_ttl_ms integer) -> boolean
-function horsies_workflow_cancel(p_workflow_id uuid, p_release_line integer) -> TABLE(outcome text, observed_status text, cancelled_workflow_ids uuid[], cancelled_task_ids uuid[])
-function horsies_workflow_child_finish(p_child_workflow_id uuid) -> SETOF horsies_workflow_step_row
-function horsies_workflow_child_node_result(p_child_workflow_id uuid, OUT node_status text, OUT node_result text, OUT summary text, OUT failure_error text) -> record
-function horsies_workflow_child_start(p_parent_workflow_id uuid, p_parent_task_index integer, p_outcome_kind text, p_failure_result text, p_sent_at timestamp with time zone, p_workflow_ids uuid[], p_names text[], p_definition_keys text[], p_on_errors text[], p_output_task_indexes integer[], p_success_policies text[], p_parent_workflow_ids uuid[], p_parent_task_indexes integer[], p_depths integer[], p_node_workflow_ids uuid[], p_node_task_indexes integer[], p_node_ids text[], p_node_task_names text[], p_node_inputs text[], p_node_queue_names text[], p_node_priorities integer[], p_node_dependencies text[], p_node_args_from text[], p_node_workflow_ctx_from text[], p_node_allow_failed_deps boolean[], p_node_join_types text[], p_node_min_successes integer[], p_node_task_options text[], p_node_max_retries integer[], p_node_executions text[], p_node_good_untils timestamp with time zone[], p_node_retention_class_keys text[], p_node_is_subworkflow boolean[], p_node_sub_workflow_names text[], p_node_sub_definition_keys text[], p_node_sub_workflow_params text[], p_failed_workflow_ids uuid[], p_failed_task_indexes integer[], p_failed_results text[]) -> SETOF horsies_workflow_step_row
-function horsies_workflow_child_start_rows(p_workflow_id uuid, p_task_indexes integer[]) -> SETOF horsies_workflow_step_row
-function horsies_workflow_claimed_tasks_settle(p_task_ids uuid[], p_claimed_ats timestamp with time zone[], p_worker_id text) -> TABLE(task_id uuid, disposition text)
-function horsies_workflow_err_slot(p_result text) -> text
-function horsies_workflow_execution_refusal(p_options json) -> text
-function horsies_workflow_expire_paused(p_workflow_id uuid, p_older_than_us bigint, p_error text) -> TABLE(outcome text, observed_status text, expired_task_ids uuid[])
-function horsies_workflow_explicit_output(p_workflow_id uuid, p_output_task_index integer) -> text
-function horsies_workflow_fail_orphaned(p_workflow_id uuid, p_claim_token uuid, p_claim_ttl_ms integer, p_error text) -> TABLE(outcome text, workflow_status text, advance_child_workflow_id uuid)
-function horsies_workflow_fail_unbuildable(p_workflow_id uuid, p_task_indexes integer[], p_on_error text) -> integer[]
-function horsies_workflow_failure_error(p_workflow_id uuid, p_success_policy jsonb) -> text
-function horsies_workflow_json_breaks_strict_rules(p_doc json) -> boolean
-function horsies_workflow_json_int(p_value json) -> numeric
-function horsies_workflow_json_or_null(p_text text) -> json
-function horsies_workflow_json_type_name(p_value json) -> text
-function horsies_workflow_move_descendants(p_workflow_id uuid, p_from_status text, p_to_status text) -> uuid[]
-function horsies_workflow_node_apply(p_task_id uuid, p_wake boolean) -> TABLE(disposition text, workflow_id uuid, task_index integer, workflow_status text, node_status text)
-function horsies_workflow_node_finish(p_task_id uuid, p_wake boolean, p_dependents text) -> SETOF horsies_workflow_step_row
-function horsies_workflow_node_reevaluate(p_workflow_id uuid, p_task_index integer) -> SETOF horsies_workflow_step_row
-function horsies_workflow_node_tasks_insert(p_workflow_id uuid, p_task_indexes integer[], p_row_time timestamp with time zone) -> integer
-function horsies_workflow_nodes_enqueue_ready(p_workflow_id uuid, p_task_indexes integer[]) -> SETOF horsies_workflow_step_row
-function horsies_workflow_options_json(p_text text) -> json
-function horsies_workflow_outcome_row(p_disposition text, p_workflow_id uuid, p_ended_check boolean, p_detail text) -> horsies_workflow_step_row
-function horsies_workflow_output_error_data(p_workflow_id uuid, p_node_id text, p_task_index integer, p_task_name text) -> text
-function horsies_workflow_pause(p_workflow_id uuid, p_release_line integer) -> TABLE(outcome text, observed_status text, paused_workflow_ids uuid[], abandoned_task_ids uuid[])
-function horsies_workflow_phase2_record_raise(p_task_id uuid, p_attempt_bound integer, p_limit_error text, p_limit_node_result text) -> TABLE(outcome text, attempt_count integer, limit_outcome text, quarantine_verdict text)
-function horsies_workflow_phase2_recover(p_task_id uuid, p_attempt_bound integer) -> SETOF horsies_workflow_step_row
-function horsies_workflow_phase2_source(p_pending horsies_run_phase2_pending, OUT failure text, OUT payload bytea) -> record
-function horsies_workflow_policy_indices_cause(p_indices jsonb) -> text
-function horsies_workflow_progress(p_workflow_id uuid, p_task_index integer, p_dependents text) -> SETOF horsies_workflow_step_row
-function horsies_workflow_promote(p_workflow_id uuid, p_source_indexes integer[], p_candidate_indexes integer[], p_ready_indexes integer[]) -> SETOF horsies_workflow_step_row
-function horsies_workflow_promote_and_complete(p_workflow_id uuid, p_task_index integer, p_dependents text) -> SETOF horsies_workflow_step_row
-function horsies_workflow_promote_level(p_workflow_id uuid, p_sources integer[], p_candidates integer[], OUT skipped integer[], OUT enqueued integer[]) -> record
-function horsies_workflow_python_str_list(p_keys text[]) -> text
-function horsies_workflow_record_failure(p_workflow_id uuid, p_error text) -> boolean
-function horsies_workflow_recover_completion(p_workflow_id uuid, p_claim_token uuid, p_claim_ttl_ms integer) -> TABLE(outcome text, workflow_status text, advance_child_workflow_id uuid)
-function horsies_workflow_recovery_audit_page(p_max_rows integer, p_claim_token uuid, p_claim_ttl_ms integer) -> TABLE(outcome text, scanned_count bigint, completion_ids uuid[], orphan_ids uuid[], orphan_names text[], claim_token uuid)
-function horsies_workflow_recovery_record_raise(p_workflow_id uuid, p_pass_id uuid, p_case text, p_task_index integer, p_error_type text, p_error_detail text, p_limit integer) -> TABLE(outcome text, failed_passes integer, limit_write_error text)
-function horsies_workflow_require(p_condition boolean, p_message text) -> void
-function horsies_workflow_result_kind(p_text text) -> text
-function horsies_workflow_resume(p_workflow_id uuid, p_release_line integer) -> SETOF horsies_workflow_step_row
-function horsies_workflow_retry_code_entries(p_codes json) -> text[]
-function horsies_workflow_retry_codes_plain(p_codes json) -> boolean
-function horsies_workflow_retry_interval_entries(p_intervals json) -> text[]
-function horsies_workflow_retry_policy_entries(p_policy json) -> text[]
-function horsies_workflow_retry_policy_refusal(p_policy json) -> text
-function horsies_workflow_retry_policy_value_error(p_policy json) -> text
-function horsies_workflow_settle_ended_node(p_workflow_id uuid, p_task_index integer) -> TABLE(outcome text)
-function horsies_workflow_source_value(p_status text, p_result text, p_task_index integer, p_node_id text, p_task_name text) -> text
-function horsies_workflow_start(p_workflow_ids uuid[], p_names text[], p_definition_keys text[], p_on_errors text[], p_output_task_indexes integer[], p_success_policies text[], p_parent_workflow_ids uuid[], p_parent_task_indexes integer[], p_depths integer[], p_sent_at timestamp with time zone, p_node_workflow_ids uuid[], p_node_task_indexes integer[], p_node_ids text[], p_node_task_names text[], p_node_inputs text[], p_node_queue_names text[], p_node_priorities integer[], p_node_dependencies text[], p_node_args_from text[], p_node_workflow_ctx_from text[], p_node_allow_failed_deps boolean[], p_node_join_types text[], p_node_min_successes integer[], p_node_task_options text[], p_node_max_retries integer[], p_node_executions text[], p_node_good_untils timestamp with time zone[], p_node_retention_class_keys text[], p_node_is_subworkflow boolean[], p_node_sub_workflow_names text[], p_node_sub_definition_keys text[], p_node_sub_workflow_params text[], p_failed_workflow_ids uuid[], p_failed_task_indexes integer[], p_failed_results text[], p_trace_kind text, p_trace_carrier text, p_trace_id bytea, p_command_fingerprint_version smallint, p_command_fingerprint bytea, p_release_line integer) -> SETOF horsies_workflow_step_row
-function horsies_workflow_start_advance(p_workflow_id uuid, p_top_workflow_id uuid) -> SETOF horsies_workflow_step_row
-function horsies_workflow_start_check(p_workflow_ids uuid[], p_names text[], p_on_errors text[], p_parent_workflow_ids uuid[], p_parent_task_indexes integer[], p_depths integer[], p_top_parent_workflow_id uuid, p_top_parent_task_index integer, p_top_depth integer, p_other_workflow_lengths integer[], p_node_workflow_ids uuid[], p_node_task_indexes integer[], p_node_required_lengths integer[], p_node_has_null boolean, p_failed_workflow_ids uuid[], p_failed_task_indexes integer[], p_failed_results text[]) -> void
-function horsies_workflow_start_child_row(p_position integer, p_workflow_ids uuid[], p_names text[], p_definition_keys text[], p_on_errors text[], p_output_task_indexes integer[], p_success_policies text[], p_parent_workflow_ids uuid[], p_parent_task_indexes integer[], p_depths integer[], p_sent_at timestamp with time zone, p_root_workflow_id uuid, p_trace_carrier text, p_trace_id bytea) -> uuid
-function horsies_workflow_start_failed_node(p_workflow_id uuid, p_task_index integer, p_result text) -> SETOF horsies_workflow_step_row
-function horsies_workflow_start_nodes(p_level uuid[], p_node_workflow_ids uuid[], p_node_task_indexes integer[], p_node_ids text[], p_node_task_names text[], p_node_inputs text[], p_node_queue_names text[], p_node_priorities integer[], p_node_dependencies text[], p_node_args_from text[], p_node_workflow_ctx_from text[], p_node_allow_failed_deps boolean[], p_node_join_types text[], p_node_min_successes integer[], p_node_task_options text[], p_node_max_retries integer[], p_node_executions text[], p_node_good_untils timestamp with time zone[], p_node_retention_class_keys text[], p_node_is_subworkflow boolean[], p_node_sub_workflow_names text[], p_node_sub_definition_keys text[], p_node_sub_workflow_params text[]) -> void
-function horsies_workflow_start_top_row(p_workflow_ids uuid[], p_names text[], p_definition_keys text[], p_on_errors text[], p_output_task_indexes integer[], p_success_policies text[], p_parent_workflow_ids uuid[], p_parent_task_indexes integer[], p_depths integer[], p_sent_at timestamp with time zone, p_root_workflow_id uuid, p_trace_carrier text, p_trace_id bytea, p_command_fingerprint_version smallint, p_command_fingerprint bytea) -> boolean
-function horsies_workflow_start_tree(p_workflow_id uuid, p_level integer, p_top_workflow_id uuid, p_workflow_ids uuid[], p_names text[], p_definition_keys text[], p_on_errors text[], p_output_task_indexes integer[], p_success_policies text[], p_parent_workflow_ids uuid[], p_parent_task_indexes integer[], p_depths integer[], p_sent_at timestamp with time zone, p_root_workflow_id uuid, p_trace_carrier text, p_trace_id bytea, p_node_workflow_ids uuid[], p_node_task_indexes integer[], p_node_ids text[], p_node_task_names text[], p_node_inputs text[], p_node_queue_names text[], p_node_priorities integer[], p_node_dependencies text[], p_node_args_from text[], p_node_workflow_ctx_from text[], p_node_allow_failed_deps boolean[], p_node_join_types text[], p_node_min_successes integer[], p_node_task_options text[], p_node_max_retries integer[], p_node_executions text[], p_node_good_untils timestamp with time zone[], p_node_retention_class_keys text[], p_node_is_subworkflow boolean[], p_node_sub_workflow_names text[], p_node_sub_definition_keys text[], p_node_sub_workflow_params text[], p_failed_workflow_ids uuid[], p_failed_task_indexes integer[], p_failed_results text[]) -> SETOF horsies_workflow_step_row
-function horsies_workflow_success_cases(p_workflow_id uuid, p_success_policy jsonb) -> jsonb
-function horsies_workflow_task_input(p_node horsies_graph_nodes) -> text
-function horsies_workflow_task_node_refusal(p_node horsies_graph_nodes, OUT error_code text, OUT message text) -> record
-function horsies_workflow_task_options_refusal(p_task_options text, p_task_index integer) -> text
-function horsies_workflow_task_stop_before_start(p_task_id uuid, p_worker_id text, p_claimed_at timestamp with time zone, p_expiry_result text, p_orphan_self_heal boolean) -> TABLE(outcome text, move_outcome text)
-function horsies_workflow_tree_check(p_top_parent_workflow_id uuid, p_top_parent_task_index integer, p_top_depth integer, p_workflow_ids uuid[], p_names text[], p_definition_keys text[], p_on_errors text[], p_output_task_indexes integer[], p_success_policies text[], p_parent_workflow_ids uuid[], p_parent_task_indexes integer[], p_depths integer[], p_node_workflow_ids uuid[], p_node_task_indexes integer[], p_node_ids text[], p_node_task_names text[], p_node_inputs text[], p_node_queue_names text[], p_node_priorities integer[], p_node_dependencies text[], p_node_args_from text[], p_node_workflow_ctx_from text[], p_node_allow_failed_deps boolean[], p_node_join_types text[], p_node_min_successes integer[], p_node_task_options text[], p_node_max_retries integer[], p_node_executions text[], p_node_good_untils timestamp with time zone[], p_node_retention_class_keys text[], p_node_is_subworkflow boolean[], p_node_sub_workflow_names text[], p_node_sub_definition_keys text[], p_node_sub_workflow_params text[], p_failed_workflow_ids uuid[], p_failed_task_indexes integer[], p_failed_results text[]) -> void
-function horsies_workflow_try_complete(p_workflow_id uuid) -> text
-function horsies_workflow_unbuildable_nodes(p_workflow_id uuid, p_task_indexes integer[]) -> TABLE(task_index integer, error_result text)
-function horsies_workflow_unreadable_result_cause(p_result text) -> text
 migration 1001 EXCLUSIVE
 migration 1002 EXCLUSIVE
 migration 1003 EXCLUSIVE
@@ -757,21 +757,21 @@ migration 1005 EXCLUSIVE
 migration 1006 EXCLUSIVE
 migration 1012 EXCLUSIVE
 migration 1030 EXCLUSIVE
+protocol notify horsies_run_done payload run_id
+protocol notify horsies_run_status payload run_id
 protocol notify horsies_task_cancel payload task_id claim_generation_epoch_microseconds
 protocol notify horsies_task_status payload task_id
 protocol notify horsies_worker_state payload worker_id
-protocol notify horsies_workflow_status payload workflow_id
 protocol notify task_done payload task_id
 protocol notify task_new payload task_id
 protocol notify task_queue_<queue_name> payload one of capacity,class,new
-protocol notify workflow_done payload workflow_id
 protocol stored_envelope attempts versions 1,2
 protocol stored_envelope history_row versions 1
 protocol stored_envelope input_envelope versions 1
 protocol stored_envelope rerun_input versions 1
 protocol stored_envelope result versions 1
-trigger horsies_runs.horsies_run_status_notify_insert_trigger CREATE TRIGGER horsies_run_status_notify_insert_trigger AFTER INSERT ON public.horsies_runs FOR EACH ROW EXECUTE FUNCTION horsies_notify_workflow_status_change()
-trigger horsies_runs.horsies_run_status_notify_update_trigger CREATE TRIGGER horsies_run_status_notify_update_trigger AFTER UPDATE ON public.horsies_runs FOR EACH ROW WHEN ((old.status IS DISTINCT FROM new.status)) EXECUTE FUNCTION horsies_notify_workflow_status_change()
+trigger horsies_runs.horsies_run_status_notify_insert_trigger CREATE TRIGGER horsies_run_status_notify_insert_trigger AFTER INSERT ON public.horsies_runs FOR EACH ROW EXECUTE FUNCTION horsies_notify_run_status_change()
+trigger horsies_runs.horsies_run_status_notify_update_trigger CREATE TRIGGER horsies_run_status_notify_update_trigger AFTER UPDATE ON public.horsies_runs FOR EACH ROW WHEN ((old.status IS DISTINCT FROM new.status)) EXECUTE FUNCTION horsies_notify_run_status_change()
 trigger horsies_tasks.horsies_task_status_notify_update_trigger CREATE TRIGGER horsies_task_status_notify_update_trigger AFTER UPDATE ON public.horsies_tasks FOR EACH ROW WHEN ((((old.status)::text IS DISTINCT FROM (new.status)::text) AND ((new.status)::text <> 'RUNNING'::text))) EXECUTE FUNCTION horsies_notify_task_status_change()
 trigger horsies_tasks.horsies_tasks_insert_notify CREATE TRIGGER horsies_tasks_insert_notify AFTER INSERT ON public.horsies_tasks FOR EACH ROW EXECUTE FUNCTION horsies_notify_task_changes()
 trigger horsies_worker_states.horsies_worker_state_notify_trigger CREATE TRIGGER horsies_worker_state_notify_trigger AFTER INSERT ON public.horsies_worker_states FOR EACH ROW EXECUTE FUNCTION horsies_notify_worker_state_change()

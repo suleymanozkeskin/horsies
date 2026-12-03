@@ -909,7 +909,7 @@ pub enum NotifyChannel {
 pub enum NotifyPayload {
     TaskId,
     WorkerId,
-    WorkflowId,
+    RunId,
     /// The task id, a space and the claim generation (`claimed_at`) as epoch
     /// microseconds.
     CancelNotice,
@@ -952,12 +952,12 @@ pub const NOTIFY_DECLARATIONS: [NotifyDeclaration; 8] = [
         payload: NotifyPayload::WorkerId,
     },
     NotifyDeclaration {
-        channel: NotifyChannel::Exact("workflow_done"),
-        payload: NotifyPayload::WorkflowId,
+        channel: NotifyChannel::Exact("horsies_run_done"),
+        payload: NotifyPayload::RunId,
     },
     NotifyDeclaration {
-        channel: NotifyChannel::Exact("horsies_workflow_status"),
-        payload: NotifyPayload::WorkflowId,
+        channel: NotifyChannel::Exact("horsies_run_status"),
+        payload: NotifyPayload::RunId,
     },
 ];
 
@@ -969,7 +969,7 @@ fn notify_item(declaration: &NotifyDeclaration) -> ProtocolItem {
     let payload = match declaration.payload {
         NotifyPayload::TaskId => "task_id".to_owned(),
         NotifyPayload::WorkerId => "worker_id".to_owned(),
-        NotifyPayload::WorkflowId => "workflow_id".to_owned(),
+        NotifyPayload::RunId => "run_id".to_owned(),
         NotifyPayload::CancelNotice => "task_id claim_generation_epoch_microseconds".to_owned(),
         NotifyPayload::Words(words) => format!("one of {}", words.join(",")),
     };

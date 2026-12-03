@@ -1101,8 +1101,8 @@ class NotificationPayload(Enum):
 TASK_CHANNELS: Final = ('task_new', 'task_done', 'horsies_task_status')
 """Channels whose payload is a task id (``0001_tables.sql`` triggers, ``0006_history_functions.sql`` moves)."""
 
-WORKFLOW_CHANNELS: Final = ('workflow_done', 'horsies_workflow_status')
-"""Channels whose payload is a workflow id."""
+RUN_CHANNELS: Final = ('horsies_run_done', 'horsies_run_status')
+"""Channels whose payload is a run id."""
 
 QUEUE_CHANNEL_PREFIX: Final = 'task_queue_'
 """The wake channel of a queue, ``task_queue_<queue>``; its payload is
@@ -1120,7 +1120,7 @@ def notification_payload(channel: str) -> NotificationPayload:
     match channel:
         case _ if channel in TASK_CHANNELS:
             return NotificationPayload.TASK_ID
-        case _ if channel in WORKFLOW_CHANNELS:
+        case _ if channel in RUN_CHANNELS:
             return NotificationPayload.WORKFLOW_ID
         case _ if channel.startswith(QUEUE_CHANNEL_PREFIX):
             return NotificationPayload.QUEUE_WAKE

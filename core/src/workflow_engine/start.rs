@@ -154,7 +154,7 @@ pub(crate) fn stored_queue_and_priority(node: &AnyNode) -> Result<(&str, i32), W
 /// A node defined with an empty list takes no context, and its row stores NULL, as for no list
 /// (Python `_graph_columns`, `clients/python/horsies/core/workflows/child_build.py:479-485`). The task input of
 /// the baseline mint adds the context member for any stored array, an empty one included
-/// (`horsies_workflow_task_input`). Pure.
+/// (`horsies_run_task_input`). Pure.
 pub(crate) fn stored_workflow_context_from(node: &AnyNode) -> Option<&[String]> {
     match node.workflow_context_from.as_deref() {
         None | Some([]) => None,
@@ -312,7 +312,7 @@ mod tests {
     }
 
     /// A node with no input stores `{}`, as Python does: the start and the resume refuse a node input that
-    /// is not a JSON object text (`horsies_workflow_task_input`, `0005_workflow_functions.sql:341-343`).
+    /// is not a JSON object text (`horsies_run_task_input`, `0005_workflow_functions.sql:341-343`).
     fn node_with(is_subworkflow: bool, priority: Option<i32>) -> AnyNode {
         AnyNode {
             task_name: "t".to_owned(),
@@ -1136,7 +1136,7 @@ mod tests {
     }
 
     /// A root task row stores the start call time of its workflow as `sent_at`, not the time the start
-    /// wrote the row (the start mints every root task row through `horsies_workflow_node_tasks_insert`).
+    /// wrote the row (the start mints every root task row through `horsies_run_node_tasks_insert`).
     #[tokio::test]
     async fn a_root_task_row_stores_the_start_call_time_of_its_workflow() {
         let pool = crate::broker::enqueue_history_tests::migrated_pool().await;

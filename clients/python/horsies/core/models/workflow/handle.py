@@ -788,7 +788,7 @@ class WorkflowHandle(Generic[OutT]):
         Then, in a process that runs task bodies, it returns
         ``Err(ReadWaitInsideTask)`` with no wait. The wait runs in the core
         (``CoreHandle.wait_workflow_result_async``): a finished workflow is
-        one read; a running one is read again on its ``workflow_done`` wake,
+        one read; a running one is read again on its ``horsies_run_done`` wake,
         and at least every 5 s. The handle decodes the stored result with its
         ``output_type``.
         """
@@ -1367,7 +1367,7 @@ class WorkflowHandle(Generic[OutT]):
     async def cancel_async(self) -> HandleResult[None]:
         """Async version of cancel().
 
-        One statement in autocommit (``horsies_workflow_cancel``) that the
+        One statement in autocommit (``horsies_run_cancel``) that the
         core runs on the broker's core handle
         (``CoreHandle.cancel_workflow_async``); a cancel of the caller does
         not stop it. The workflow and every PENDING, RUNNING or PAUSED
@@ -1421,7 +1421,7 @@ class WorkflowHandle(Generic[OutT]):
         from horsies._core import WorkflowAbsent, WorkflowCancelled, WorkflowNotCancellable
 
         # The CANCELLED status write fires horsies_workflow_notify_trigger
-        # per workflow row, so no workflow_done notify is sent here.
+        # per workflow row, so no horsies_run_done notify is sent here.
         match record:
             case WorkflowCancelled() | WorkflowNotCancellable():
                 return Ok(None)

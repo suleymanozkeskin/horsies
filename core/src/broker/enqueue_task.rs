@@ -44,7 +44,7 @@ pub(crate) static ENQUEUE_TASK: TypedStatement = TypedStatement::new(
     "enqueue_task",
     "SELECT outcome, task_id FROM horsies_enqueue_task(\
      $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::integer, $16, $17, \
-     'FIRST_RUN', NULL, NULL, $18, $19, $20, $21::bigint * interval '1 microsecond', $22, \
+     'ORIGINAL', NULL, NULL, $18, $19, $20, $21::bigint * interval '1 microsecond', $22, \
      $23, $24, $25, $26)",
     &[
         ParameterType::Uuid,

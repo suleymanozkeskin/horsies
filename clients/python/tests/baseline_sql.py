@@ -12,8 +12,10 @@ order). Two readings of it:
 - The chain: the text of every migration in run order (``chain_sql``). A
   function is read as the chain leaves it installed (``installed_function``
   and the helpers next to it): a later ``CREATE OR REPLACE FUNCTION``
-  replaces the definition with the same parameters, and a ``DROP FUNCTION``
-  removes the overload with its argument types.
+  replaces the definition with the same parameters, a ``DROP FUNCTION``
+  removes the overload with its argument types, an ``ALTER FUNCTION
+  ... RENAME TO`` gives the one overload of a name the new name, and an
+  ``ALTER TABLE ... RENAME TO`` renames the row type in the argument types.
 """
 
 from __future__ import annotations
@@ -30,7 +32,9 @@ BASELINE_MIGRATION_VERSION: Final = 1000
 """The version of the baseline migration (``core/src/broker/migrations.rs``)."""
 
 _FUNCTION_EVENT: Final = re.compile(
-    r'^(?P<verb>CREATE FUNCTION|CREATE OR REPLACE FUNCTION|DROP FUNCTION) (?P<name>\w+)\(',
+    r'^(?:(?P<verb>CREATE FUNCTION|CREATE OR REPLACE FUNCTION|DROP FUNCTION) (?P<name>\w+)\('
+    r'|ALTER FUNCTION (?P<renamed>\w+) RENAME TO (?P<new_name>\w+);$'
+    r'|ALTER TABLE (?P<renamed_table>\w+) RENAME TO (?P<new_table>\w+);$)',
     re.MULTILINE,
 )
 _DOLLAR_QUOTE: Final = '$$'
@@ -144,6 +148,41 @@ def _create_statement(name: str, sql: str, start: int, list_end: int) -> str:
     return sql[start : statement_end + 1]
 
 
+def _renamed(
+    installed: dict[tuple[str, tuple[str, ...]], tuple[str, tuple[str, ...], str]],
+    name: str,
+    new_name: str,
+) -> dict[tuple[str, tuple[str, ...]], tuple[str, tuple[str, ...], str]]:
+    """``installed`` with the one function named ``name`` named ``new_name``, in its place.
+
+    Fails the test when no function or more than one overload has the name.
+    """
+    keys = [key for key in installed if key[0] == name]
+    match keys:
+        case [(_, argument_types)]:
+            return {
+                ((new_name, argument_types) if key[0] == name else key): (
+                    (new_name, value[1], value[2]) if key[0] == name else value
+                )
+                for key, value in installed.items()
+            }
+        case _:
+            pytest.fail(f'the chain renames {name}, which has {len(keys)} installed overloads')
+
+
+def _table_renamed(
+    installed: dict[tuple[str, tuple[str, ...]], tuple[str, tuple[str, ...], str]],
+    table: str,
+    new_table: str,
+) -> dict[tuple[str, tuple[str, ...]], tuple[str, tuple[str, ...], str]]:
+    """``installed`` with each argument type ``table`` or ``table[]`` named after ``new_table``, in its place."""
+    renames = {table: new_table, f'{table}[]': f'{new_table}[]'}
+    return {
+        (name, tuple(renames.get(argument_type, argument_type) for argument_type in types)): value
+        for (name, types), value in installed.items()
+    }
+
+
 def _function_statements() -> list[tuple[str, tuple[str, ...], str]]:
     """``(name, parameter declarations, statement)`` of every function that the chain leaves installed, in install order.
 
@@ -154,10 +193,26 @@ def _function_statements() -> list[tuple[str, tuple[str, ...], str]]:
       with the same name and argument types in its place, or adds it.
     - ``DROP FUNCTION`` removes the function with that name and argument
       types; a drop of a function that is not installed fails the test.
+    - ``ALTER FUNCTION <name> RENAME TO <new name>;`` gives the installed
+      function of that name the new name and keeps its statement in its
+      place; a name with no installed function or with more than one
+      overload fails the test (the database refuses an ambiguous rename).
+    - ``ALTER TABLE <name> RENAME TO <new name>;`` renames the row type of
+      the table: an argument type of that name (or its array) takes the new
+      name, so a later ``CREATE OR REPLACE`` with the new type name replaces
+      the same function.
     """
     sql = chain_sql()
     installed: dict[tuple[str, tuple[str, ...]], tuple[str, tuple[str, ...], str]] = {}
     for event in _FUNCTION_EVENT.finditer(sql):
+        renamed = event.group('renamed')
+        if renamed is not None:
+            installed = _renamed(installed, renamed, event.group('new_name'))
+            continue
+        renamed_table = event.group('renamed_table')
+        if renamed_table is not None:
+            installed = _table_renamed(installed, renamed_table, event.group('new_table'))
+            continue
         name = event.group('name')
         parameters, list_end = _parameter_list(name, sql, event.end())
         match event.group('verb'):

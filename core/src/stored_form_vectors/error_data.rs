@@ -149,7 +149,7 @@ fn the_engine_merge_errors_are_python_s_texts() {
 }
 
 /// The SQL writer of the engine's errors (`horsies_task_error_envelope`, and
-/// `horsies_workflow_output_error_data` for the data of
+/// `horsies_run_output_error_data` for the data of
 /// `RUN_OUTPUT_SKIPPED`), given the code, the message and the data text
 /// of each vector. The non-ASCII vectors pin that Postgres writes the
 /// characters as Python does, not as `\u` escapes.
@@ -191,7 +191,7 @@ async fn the_sql_writer_builds_python_s_engine_errors() {
     ] {
         let output = vector(name);
         let data: String = crate::test_support::sql::query_scalar(
-            "SELECT horsies_workflow_output_error_data($1, $2, $3, $4)",
+            "SELECT horsies_run_output_error_data($1, $2, $3, $4)",
         )
         .bind(Uuid::parse_str(input_text(&output, "workflow_id")).expect("a UUID"))
         .bind(input_text(&output, "node_id"))
