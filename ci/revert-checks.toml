@@ -2164,3 +2164,104 @@ replace = '''    RunState::try_from(text).map(Some).or_else(|_| Ok::<_, String>(
 command = 'cargo test -p horsies-core --features web --lib -- web::tests::the_run_list_refuses_a_status_that_is_no_run_state_with_the_accepted_values --exact'
 expect = "fail"
 timeout_minutes = 45
+# ---- Revert-check gate: a helper function that its own migration drops is not stale ----
+# The mutation removes the rule, so a check on a migration helper is called stale when a later migration creates a
+# helper of the same name.
+[[check]]
+id = "gate-helper-dropped-in-its-own-migration-is-not-stale"
+file = ".github/scripts/group_verify.py"
+find = '''
+    if drops_after(original, bodies, holder, end):
+        match live_before(repository, file, number, holder):
+            case Err(error=verdict):
+                return verdict
+            case Ok(value=was_live):
+                if not was_live:
+                    return NotStale()
+'''
+replace = '''
+'''
+command = 'uvx --with pyyaml pytest .github/scripts/test_group_verify.py::test_a_function_dropped_in_its_own_migration_is_accepted .github/scripts/test_group_verify.py::test_a_drop_in_a_target_list_is_read_by_name'
+expect = "fail"
+timeout_minutes = 10
+# The mutations below each remove one limit of the helper rule: the drop after the body, the name compare, the
+# live-before walk, the baseline files in that walk, and the line start of a drop statement.
+[[check]]
+id = "gate-helper-drop-must-follow-the-body"
+file = ".github/scripts/group_verify.py"
+find = '''
+        drop.position > position and name in drop.names
+'''
+replace = '''
+        name in drop.names
+'''
+command = 'uvx --with pyyaml pytest .github/scripts/test_group_verify.py::test_a_drop_before_the_body_keeps_the_check_stale'
+expect = "fail"
+timeout_minutes = 10
+[[check]]
+id = "gate-helper-drop-must-name-the-function"
+file = ".github/scripts/group_verify.py"
+find = '''
+        drop.position > position and name in drop.names
+'''
+replace = '''
+        drop.position > position and bool(drop.names)
+'''
+command = 'uvx --with pyyaml pytest .github/scripts/test_group_verify.py::test_a_drop_of_another_name_keeps_the_check_stale'
+expect = "fail"
+timeout_minutes = 10
+[[check]]
+id = "gate-helper-must-not-be-live-before"
+file = ".github/scripts/group_verify.py"
+find = '''
+            case Ok(value=was_live):
+                if not was_live:
+                    return NotStale()
+'''
+replace = '''
+            case Ok():
+                return NotStale()
+'''
+command = 'uvx --with pyyaml pytest .github/scripts/test_group_verify.py::test_a_dropped_overload_of_a_live_function_keeps_the_check_stale'
+expect = "fail"
+timeout_minutes = 10
+[[check]]
+id = "gate-helper-live-walk-reads-the-baseline"
+file = ".github/scripts/group_verify.py"
+find = '''
+        for folder in (BASELINE_DIRECTORY, MIGRATION_DIRECTORY)
+'''
+replace = '''
+        for folder in (MIGRATION_DIRECTORY,)
+'''
+command = 'uvx --with pyyaml pytest .github/scripts/test_group_verify.py::test_a_baseline_function_is_live_before_the_first_migration'
+expect = "fail"
+timeout_minutes = 10
+[[check]]
+id = "gate-helper-drop-starts-a-line"
+file = ".github/scripts/group_verify.py"
+find = '''
+    r'^DROP\s+FUNCTION\s+(?:IF\s+EXISTS\s+)?([^;]*);', re.IGNORECASE | re.MULTILINE
+'''
+replace = '''
+    r'\bDROP\s+FUNCTION\s+(?:IF\s+EXISTS\s+)?([^;]*);', re.IGNORECASE | re.MULTILINE
+'''
+command = 'uvx --with pyyaml pytest .github/scripts/test_group_verify.py::test_a_drop_in_a_comment_does_not_count .github/scripts/test_group_verify.py::test_a_drop_inside_a_do_block_does_not_count'
+expect = "fail"
+timeout_minutes = 10
+# ---- Contract check: a program commit compares with its checkpoint tag ----
+# The mutation removes the checkpoint base, so a program commit compares with the merge base on main again.
+[[check]]
+id = "contract-check-base-is-the-program-checkpoint"
+file = ".github/workflows/group-verify.yml"
+find = '''
+          if checkpoint="$(git describe --tags --match 'durable-execution-checkpoint-*' --abbrev=0 HEAD 2>/dev/null)" \
+            && ! git merge-base --is-ancestor "$checkpoint" origin/main; then
+            base="$checkpoint"
+          fi
+'''
+replace = '''
+'''
+command = 'uvx --with pyyaml pytest .github/scripts/test_group_verify.py::test_the_contract_check_of_a_program_commit_compares_with_its_checkpoint'
+expect = "fail"
+timeout_minutes = 10

@@ -217,7 +217,8 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     steps:
-      # The contract check compares with the merge base on main.
+      # The contract check compares with the newest program checkpoint tag or
+      # the merge base on main (see the contract step); both need the history.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.resolve.outputs.sha }}
@@ -331,8 +332,12 @@ jobs:
           PYTHONDONTWRITEBYTECODE: '1'
         run: group-verify-step.sh run-tables-stored-codes python3 tools/run-tables-migration/stored_codes.py --check
 
-      # The base of a manual run is the merge base with origin/main, as in the
-      # contract-check job of tests.yml.
+      # The base of a manual run. A commit of the program branch compares with
+      # the newest durable-execution checkpoint tag that it contains and that
+      # main does not contain: the tag is the program's last deploy point, and
+      # its release line is the line that the program's next migrations
+      # advance. Any other commit compares with the merge base with
+      # origin/main, as in the contract-check job of tests.yml.
       - name: Check the contract
         id: contract-check
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
@@ -340,6 +345,11 @@ jobs:
           HORSIES_CONTRACT_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/contract
         run: |
           base="$(git merge-base origin/main HEAD)"
+          if checkpoint="$(git describe --tags --match 'durable-execution-checkpoint-*' --abbrev=0 HEAD 2>/dev/null)" \
+            && ! git merge-base --is-ancestor "$checkpoint" origin/main; then
+            base="$checkpoint"
+          fi
+          echo "contract base: $base"
           group-verify-step.sh contract-check .github/scripts/contract-check.sh "$base"
 
       - name: Test the contract tool

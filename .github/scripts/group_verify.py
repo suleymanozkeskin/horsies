@@ -2826,6 +2826,8 @@ def render_summary(
 # ---------------------------------------------------------------- stale functions
 
 MIGRATION_DIRECTORY = Path('core/migrations')
+# The baseline files run before every migration of MIGRATION_DIRECTORY.
+BASELINE_DIRECTORY = Path('core/baseline')
 MIGRATION_NUMBER = re.compile(r'^(\d+)_.*\.sql$')
 _NAME = r'(?:"?\w+"?\s*\.\s*)?"?(\w+)"?'
 CREATE_FUNCTION = re.compile(
@@ -2836,6 +2838,13 @@ RENAME_FUNCTION = re.compile(
     re.IGNORECASE,
 )
 DOLLAR_QUOTE = re.compile(r'\$(?:[A-Za-z_]\w*)?\$')
+# One top-level `DROP FUNCTION` statement, at the start of a line; group 1 is
+# its target list, for example `a(int), s.b(text) CASCADE`. A drop in a
+# comment or inside an indented block (a `DO` block) is not matched.
+DROP_FUNCTION = re.compile(
+    r'^DROP\s+FUNCTION\s+(?:IF\s+EXISTS\s+)?([^;]*);', re.IGNORECASE | re.MULTILINE
+)
+DROPPED_NAME = re.compile(rf'\s*{_NAME}')
 
 
 @dataclass(frozen=True)
@@ -2859,7 +2868,8 @@ class RenamedFunction:
 
 @dataclass(frozen=True)
 class NotStale:
-    """The `find` text is outside any function body, or in the newest definition."""
+    """The `find` text is outside any function body, in the newest definition,
+    or in a function that its own migration drops after its body."""
 
 
 @dataclass(frozen=True)
@@ -2947,6 +2957,127 @@ def function_holding(bodies: Sequence[FunctionBody], start: int, end: int) -> st
     return None
 
 
+def dropped_names(targets: str) -> frozenset[str]:
+    """The lowercase function names of the target list of one `DROP FUNCTION`
+    statement. The argument lists are left out, so a comma inside them does not
+    split a target. Pure."""
+    outside: list[str] = []
+    depth = 0
+    for character in targets:
+        match character:
+            case '(':
+                depth += 1
+            case ')':
+                depth -= 1
+            case _ if depth == 0:
+                outside.append(character)
+            case _:
+                pass
+    names: set[str] = set()
+    for part in ''.join(outside).split(','):
+        found = DROPPED_NAME.match(part)
+        if found is not None:
+            names.add(found.group(1).lower())
+    return frozenset(names)
+
+
+@dataclass(frozen=True)
+class DroppedFunctions:
+    """A top-level `DROP FUNCTION` statement at offset `position` and the names
+    that it drops."""
+
+    names: frozenset[str]
+    position: int
+
+
+def top_level_drops(text: str, bodies: Sequence[FunctionBody]) -> list[DroppedFunctions]:
+    """The `DROP FUNCTION` statements of `text` that are outside every function
+    body, in file order. Pure."""
+    return [
+        DroppedFunctions(dropped_names(statement.group(1)), statement.start())
+        for statement in DROP_FUNCTION.finditer(text)
+        if function_holding(bodies, statement.start(), statement.end()) is None
+    ]
+
+
+def drops_after(
+    text: str, bodies: Sequence[FunctionBody], name: str, position: int
+) -> bool:
+    """Whether a top-level statement of `text` after `position` drops function
+    `name`. Names are compared without argument types. Pure."""
+    return any(
+        drop.position > position and name in drop.names
+        for drop in top_level_drops(text, bodies)
+    )
+
+
+def names_live_after(names: frozenset[str], text: str) -> Result[frozenset[str], OverBound]:
+    """The function names that are live after `text` runs, when `names` are
+    live before it: a CREATE adds its name, a top-level DROP removes its
+    targets, a rename moves a live name. Pure."""
+    match function_bodies(text):
+        case Err(error=over):
+            return Err(over)
+        case Ok(value=bodies):
+            pass
+    events: list[tuple[int, FunctionBody | RenamedFunction | DroppedFunctions]] = [
+        (body.start, body) for body in bodies
+    ]
+    events += [(rename.position, rename) for rename in renamed_functions(text)]
+    events += [(drop.position, drop) for drop in top_level_drops(text, bodies)]
+    live = names
+    for _, event in sorted(events, key=lambda event: event[0]):
+        match event:
+            case FunctionBody(name=name):
+                live = live | {name}
+            case RenamedFunction(old_name=old_name, new_name=new_name):
+                if old_name in live:
+                    live = (live - {old_name}) | {new_name}
+            case DroppedFunctions(names=dropped):
+                live = live - dropped
+    return Ok(live)
+
+
+def read_migration(path: Path) -> Result[str, MigrationChainUnreadable]:
+    """The text of one chain file, at most MAX_MUTATED_FILE_BYTES. Reads the
+    file; writes nothing."""
+    try:
+        if path.stat().st_size > MAX_MUTATED_FILE_BYTES:
+            return Err(MigrationChainUnreadable(path.name, 'larger than the bound'))
+        return Ok(path.read_bytes().decode('utf-8'))
+    except (OSError, UnicodeDecodeError) as error:
+        return Err(MigrationChainUnreadable(path.name, str(error)))
+
+
+def live_before(
+    repository: Path, file: Path, number: int, name: str
+) -> Result[bool, MigrationChainUnreadable | MigrationChainOverBound]:
+    """Whether function `name` is live when migration `file` (number `number`)
+    starts: the baseline files and then the earlier migrations run in order.
+    Reads those files; writes nothing."""
+    earlier = sorted(
+        (found, path)
+        for folder in (BASELINE_DIRECTORY, MIGRATION_DIRECTORY)
+        for path in (repository / folder).glob('*.sql')
+        if (found := migration_number(path.name)) is not None and found < number
+    )
+    if len(earlier) > MAX_MIGRATION_FILES:
+        return Err(MigrationChainOverBound(file.name, 'MAX_MIGRATION_FILES'))
+    live: frozenset[str] = frozenset()
+    for _, path in earlier:
+        match read_migration(path):
+            case Err(error=unreadable):
+                return Err(unreadable)
+            case Ok(value=text):
+                pass
+        match names_live_after(live, text):
+            case Err(error=over):
+                return Err(MigrationChainOverBound(path.name, over.bound_name))
+            case Ok(value=after):
+                live = after
+    return Ok(name in live)
+
+
 def names_after_migration(
     names: frozenset[str], text: str
 ) -> Result[tuple[frozenset[str], str | None], OverBound]:
@@ -2979,8 +3110,11 @@ def stale_function_of(
 ) -> StaleVerdict:
     """Judges a `find` span of `original` (the text of `file`). Stale when the
     span lies inside a function body that a later migration of the same folder
-    creates again, directly or after renames. A file outside core/migrations is
-    NotStale. Reads the later migrations; writes nothing."""
+    creates again, directly or after renames. A helper of the migration is
+    NotStale: a function that no earlier file leaves live and that `original`
+    drops in a top-level statement after its body; the later function of the
+    same name is another function. A file outside core/migrations is NotStale.
+    Reads the chain files; writes nothing."""
     number = migration_number(file.name)
     if file.parent != MIGRATION_DIRECTORY or number is None:
         return NotStale()
@@ -2992,6 +3126,13 @@ def stale_function_of(
     holder = function_holding(bodies, start, end)
     if holder is None:
         return NotStale()
+    if drops_after(original, bodies, holder, end):
+        match live_before(repository, file, number, holder):
+            case Err(error=verdict):
+                return verdict
+            case Ok(value=was_live):
+                if not was_live:
+                    return NotStale()
     later = sorted(
         (found, path.name)
         for path in (repository / MIGRATION_DIRECTORY).glob('*.sql')
@@ -3001,13 +3142,11 @@ def stale_function_of(
         return MigrationChainOverBound(file.name, 'MAX_MIGRATION_FILES')
     names = frozenset({holder})
     for _, name in later:
-        path = repository / MIGRATION_DIRECTORY / name
-        try:
-            if path.stat().st_size > MAX_MUTATED_FILE_BYTES:
-                return MigrationChainUnreadable(name, 'larger than the bound')
-            text = path.read_bytes().decode('utf-8')
-        except (OSError, UnicodeDecodeError) as error:
-            return MigrationChainUnreadable(name, str(error))
+        match read_migration(repository / MIGRATION_DIRECTORY / name):
+            case Err(error=unreadable):
+                return unreadable
+            case Ok(value=text):
+                pass
         match names_after_migration(names, text):
             case Err(error=over):
                 return MigrationChainOverBound(name, over.bound_name)
