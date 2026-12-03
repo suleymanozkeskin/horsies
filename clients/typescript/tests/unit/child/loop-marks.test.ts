@@ -31,6 +31,22 @@ class HolderCell implements LoopNative {
   loopRelease(): void {
     this.holder = "noRun";
   }
+
+  endPathEnter(): void {
+    return undefined;
+  }
+
+  endPathLeave(): void {
+    return undefined;
+  }
+
+  userCodeEnter(): void {
+    return undefined;
+  }
+
+  userCodeLeave(): void {
+    return undefined;
+  }
 }
 
 class RecordingLoop implements LoopNative {
@@ -46,6 +62,22 @@ class RecordingLoop implements LoopNative {
 
   loopRelease(): void {
     this.marks.push("release");
+  }
+
+  endPathEnter(): void {
+    this.marks.push("endPathEnter");
+  }
+
+  endPathLeave(): void {
+    this.marks.push("endPathLeave");
+  }
+
+  userCodeEnter(): void {
+    this.marks.push("userCodeEnter");
+  }
+
+  userCodeLeave(): void {
+    this.marks.push("userCodeLeave");
   }
 }
 

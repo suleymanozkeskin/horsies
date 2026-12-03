@@ -4,15 +4,30 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
+import { z } from "zod";
+
 import { servedMembers } from "../../../horsies/src/child/app-members.ts";
 import { AttemptNumber } from "../../../horsies/src/child/attempt.ts";
 import { MaxRetries } from "../../../horsies/src/child/retry-budget.ts";
 import { TaskRuntime, type WorkflowTaskRuntime } from "../../../horsies/src/child/runtime.ts";
 import { taskIdFromCore } from "../../../horsies/src/contract/ids.ts";
-import { implementationOf } from "../../../horsies/src/contract/implementation.ts";
+import {
+  MAX_RESULT_VALUE_BYTES,
+  RESULT_OVER_BOUND_BYTES_KEY,
+  RESULT_OVER_BOUND_MESSAGE,
+  RESULT_OVER_BOUND_TASK_NAME_KEY,
+} from "../../../horsies/src/_catalog/codec_bounds.ts";
+import { addonEndPathPort } from "../../../horsies/src/child/end-path.ts";
+import { END_SLICE_BYTES } from "../../../horsies/src/codec/end-path-bounds.ts";
+import { encodeWithReadBack } from "../../../horsies/src/codec/read-back.ts";
+import { implementationOf, implementationParts } from "../../../horsies/src/contract/implementation.ts";
+import { runImplementation, TestRunBlocks } from "../../../horsies/src/testing/run.ts";
 import { defineTask } from "../../../horsies/src/contract/public.ts";
 import type { StoredWorkflowContext } from "../../../horsies/src/testing/task-runtime.ts";
 import { h } from "../../../horsies/src/wire/public.ts";
+import { kindOf } from "../../../horsies/src/wire/wire-type.ts";
+import { FakeChildNative } from "../child/child-native.ts";
+import { adapterRun } from "../child/support.ts";
 import { contextOf, testApp } from "../worker/support.ts";
 
 const TASK_ID = taskIdFromCore("0190a5b2-7c3d-7e4f-8a9b-0c1d2e3f4a5b", "test");
@@ -254,6 +269,93 @@ describe("implementation.run", () => {
 
     assert.deepEqual(outcome.kind === "failed" ? [outcome.error.kind, outcome.error.code] : undefined, ["builtIn", "WORKER_SERIALIZATION_ERROR"]);
     assert.match(outcome.kind === "failed" ? (outcome.error.message ?? "") : "", /^task returned a value of type ping\.output/u);
+  });
+});
+
+describe("the result blocks of a test run", () => {
+  const text = defineTask({ name: "text_out", input: {}, output: h.string() });
+
+  test("a result above the bound of the blocks ends with the core's over-bound error, and the body's value is dropped", async () => {
+    // The blocks take 16 bytes: the text of 40 characters (42 bytes with its quotes) passes them at its first piece.
+    const parts = implementationParts(implementationOf(text, (_input, { ok }) => ok("x".repeat(40)), []));
+    const outcome = await runImplementation(parts, {}, runtime(), new TestRunBlocks(16));
+
+    assert.deepEqual(outcome, {
+      kind: "failed",
+      error: {
+        kind: "builtIn",
+        code: "WORKER_SERIALIZATION_ERROR",
+        message: RESULT_OVER_BOUND_MESSAGE,
+        data: { [RESULT_OVER_BOUND_TASK_NAME_KEY]: "text_out", [RESULT_OVER_BOUND_BYTES_KEY]: MAX_RESULT_VALUE_BYTES },
+        exception: null,
+        subWorkflow: null,
+      },
+    });
+    assert.equal(RESULT_OVER_BOUND_MESSAGE, `the result is above the ${String(MAX_RESULT_VALUE_BYTES)} byte bound`);
+    assert.deepEqual([RESULT_OVER_BOUND_TASK_NAME_KEY, RESULT_OVER_BOUND_BYTES_KEY], ["task_name", "result_bytes_above"]);
+  });
+
+  test("a result at the bound of the blocks is kept", async () => {
+    const parts = implementationParts(implementationOf(text, (_input, { ok }) => ok("x".repeat(40)), []));
+
+    assert.deepEqual(await runImplementation(parts, {}, runtime(), new TestRunBlocks(42)), { kind: "succeeded", value: "x".repeat(40) });
+  });
+
+  test("the stored bytes of one value are the same on the whole path, the sliced path of a child and a test run", async () => {
+    const wire = h.object({
+      text: h.string(),
+      count: h.bigint(),
+      ratio: h.float(),
+      tags: h.array(h.string()),
+      meta: h.json(),
+    });
+
+    const mixed = defineTask({ name: "mixed_out", input: {}, output: wire });
+
+    const value = {
+      text: 'a"\\\n\u00e9\u{1F600}',
+      count: 12_345_678_901_234_567_890n,
+      ratio: 0.1,
+      tags: ["x", "y\u0001"],
+      meta: { k: [1, 2.5, "z"], empty: {} },
+    };
+
+    const parts = implementationParts(implementationOf(mixed, (_input, { ok }) => ok(value), []));
+    const whole = encodeWithReadBack(kindOf(wire), value);
+    const wholeText = whole.ok ? whole.value : assert.fail("the value does not encode");
+
+    // The `whole` host of a seat isolate: one stored text.
+    const seat = await adapterRun(parts, "{}");
+
+    // The sliced path of a child: the pieces that go to the addon.
+    const native = new FakeChildNative();
+
+    await adapterRun(parts, "{}", undefined, undefined, { kind: "sliced", port: addonEndPathPort(native, 1n, () => Promise.resolve()) });
+
+    // A test run: the pieces in its blocks.
+    const blocks = new TestRunBlocks();
+    const outcome = await runImplementation(parts, {}, runtime(), blocks);
+    const written = blocks.written();
+
+    assert.deepEqual(seat.outcome, { kind: "value", json: wholeText });
+    assert.equal(native.appended.map(([, piece]) => piece).join(""), wholeText);
+    assert.equal(written.kind === "written" ? written.text.pieces.join("") : "overBound", wholeText);
+    assert.deepEqual(outcome, { kind: "succeeded", value });
+  });
+
+  test("a checked unit of 3 MiB is written and read back in pieces of at most END_SLICE_BYTES bytes", async () => {
+    const big = "y".repeat(3 * END_SLICE_BYTES);
+    const checked = defineTask({ name: "checked_out", input: {}, output: z.string().refine(() => true) });
+    const parts = implementationParts(implementationOf(checked, (_input, { ok }) => ok(big), []));
+    const blocks = new TestRunBlocks();
+    const outcome = await runImplementation(parts, {}, runtime(), blocks);
+    const written = blocks.written();
+    const pieces = written.kind === "written" ? written.text.pieces : assert.fail("the blocks ended over the bound");
+
+    assert.deepEqual(outcome, { kind: "succeeded", value: big });
+    assert(pieces.length >= 3, `pieces ${String(pieces.length)}`);
+    assert(pieces.every((piece) => Buffer.byteLength(piece, "utf8") <= END_SLICE_BYTES));
+    assert.equal(pieces.join(""), JSON.stringify(big));
   });
 });
 

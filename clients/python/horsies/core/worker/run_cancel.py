@@ -21,6 +21,9 @@ The phases of a run, in order:
 - ``IN_BODY``: the body may run. A cancel goes to it: an ``async def`` body
   gets ``asyncio.CancelledError`` at its next ``await``; a ``def`` body reads
   ``cancel_state``.
+- ``END_PATH``: the body returned before any stop, and its result is being
+  encoded (the end path of a shared child, or of an isolated child). The deadline no longer applies. A
+  stop now makes the end cancelled and ends the encode at its next slice.
 - ``AFTER_BODY``: the body ended; the run reports its end next. A cancel now
   makes the end cancelled.
 - ``ENDED``: the end of the run is fixed. A later cancel is ignored: the
@@ -40,7 +43,7 @@ import threading
 import uuid
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Literal, assert_never
+from typing import Any, Literal, Protocol, assert_never
 
 from horsies.core.task_runtime import (
     CancelAlreadySet,
@@ -87,6 +90,9 @@ class BodyPhase(Enum):
 
     BEFORE_BODY = 'before_body'
     IN_BODY = 'in_body'
+    END_PATH = 'end_path'
+    """The body returned before any stop (``RunCancel.enter_end_path``): the
+    result is being encoded."""
     AFTER_BODY = 'after_body'
     SKIPPED = 'skipped'
     """An operator cancel came before the body: the body did not start."""
@@ -127,6 +133,13 @@ class CancelAfterBody:
 
 
 @dataclass(frozen=True, slots=True)
+class CancelInEndPath:
+    """The stop was recorded while the result of the run is encoded: the end
+    of the run is cancelled, and the encode stops at its next slice. The
+    caller gives nothing to the body, which returned."""
+
+
+@dataclass(frozen=True, slots=True)
 class CancelEarlierCause:
     """A cancel was requested before, for ``cause``: the request changed
     nothing."""
@@ -140,10 +153,36 @@ class CancelAfterEnd:
 
 
 type ParentStop = (
-    CancelKept | CancelToBody | CancelAfterBody | CancelEarlierCause | CancelAfterEnd
+    CancelKept
+    | CancelToBody
+    | CancelInEndPath
+    | CancelAfterBody
+    | CancelEarlierCause
+    | CancelAfterEnd
 )
 """What a stop that the parent sent (an operator cancel, or a lost claim)
 did to one run."""
+
+
+@dataclass(frozen=True, slots=True)
+class Latched:
+    """The body returned before any stop: the deadline no longer applies, and
+    the result is encoded. An operator cancel or a lost claim still ends the
+    encode."""
+
+
+@dataclass(frozen=True, slots=True)
+class AlreadyStopped:
+    """A stop came before the return of the body, with ``cause``: its report
+    is already queued. The result is not encoded, and the run takes the path
+    of that stop."""
+
+    cause: CancelCause
+
+
+type EndPathLatch = Latched | AlreadyStopped
+"""The answer of the latch at the return of a body
+(``RunCancel.enter_end_path``)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -178,13 +217,40 @@ class _BodyTask:
     task: asyncio.Task[Any]
 
 
+class EndPathReport(Protocol):
+    """Where a run of an isolated child tells the parent about its end path:
+    the latch, then the work of the encode. The parent holds the deadline of
+    the run until it reads the first call."""
+
+    def latched(self) -> None:
+        """The latch answered ``Latched``; the encode has not started."""
+        ...
+
+    def work(self, work: int) -> None:
+        """The work of the encode so far; larger than at the call before."""
+        ...
+
+
+class NoEndPathReport:
+    """A run that nobody reads: it reports nothing (a shared child, which
+    reports through its seat, and a test run)."""
+
+    def latched(self) -> None:
+        """Reports nothing."""
+
+    def work(self, work: int) -> None:
+        """Reports nothing."""
+
+
 class RunCancel:
     """The cancel of one run: its state (``cell``, which the runtime of the
-    run reads) and its phase. Safe between threads."""
+    run reads) and its phase. Safe between threads. ``end_report`` is where
+    an isolated run tells the parent about its end path."""
 
-    __slots__ = ('_body_task', '_cell', '_lock', '_phase')
+    __slots__ = ('_body_task', '_cell', '_lock', '_phase', 'end_report')
 
-    def __init__(self) -> None:
+    def __init__(self, end_report: EndPathReport | None = None) -> None:
+        self.end_report: EndPathReport = end_report or NoEndPathReport()
         self._lock = threading.Lock()
         self._cell = RunCancelCell()
         self._phase = BodyPhase.BEFORE_BODY
@@ -216,6 +282,7 @@ class RunCancel:
                 case (
                     BodyPhase.BEFORE_BODY
                     | BodyPhase.IN_BODY
+                    | BodyPhase.END_PATH
                     | BodyPhase.AFTER_BODY
                     | BodyPhase.SKIPPED
                 ):
@@ -235,6 +302,8 @@ class RunCancel:
                 case BodyPhase.IN_BODY:
                     _cancel_from_other_thread(self._body_task)
                     return CancelToBody()
+                case BodyPhase.END_PATH:
+                    return CancelInEndPath()
                 case BodyPhase.AFTER_BODY:
                     return CancelAfterBody()
                 case BodyPhase.SKIPPED:
@@ -261,6 +330,7 @@ class RunCancel:
                     pass
                 case (
                     BodyPhase.IN_BODY
+                    | BodyPhase.END_PATH
                     | BodyPhase.AFTER_BODY
                     | BodyPhase.SKIPPED
                     | BodyPhase.ENDED
@@ -289,6 +359,7 @@ class RunCancel:
                     pass
                 case (
                     BodyPhase.BEFORE_BODY
+                    | BodyPhase.END_PATH
                     | BodyPhase.AFTER_BODY
                     | BodyPhase.SKIPPED
                     | BodyPhase.ENDED
@@ -304,13 +375,47 @@ class RunCancel:
                 case False:
                     pass
 
+    def enter_end_path(self) -> EndPathLatch:
+        """The body of the run returned: the latch of its end path, in one step
+        under the lock. ``Latched`` when no stop was recorded: the phase turns
+        ``END_PATH``, the deadline no longer applies, and a later operator
+        cancel or lost claim (``request_stop``) answers ``CancelInEndPath``.
+        ``AlreadyStopped`` when the deadline, an operator cancel or a lost
+        claim came first: the phase stays ``IN_BODY``, and the caller does not
+        encode the result. Call it once per run, from ``IN_BODY``; another
+        phase is a defect: ``AssertionError``."""
+        with self._lock:
+            match self._phase:
+                case BodyPhase.IN_BODY:
+                    pass
+                case (
+                    BodyPhase.BEFORE_BODY
+                    | BodyPhase.END_PATH
+                    | BodyPhase.AFTER_BODY
+                    | BodyPhase.SKIPPED
+                    | BodyPhase.ENDED
+                ):
+                    raise AssertionError(
+                        f'an end path began in phase {self._phase.value}',
+                    )
+                case _ as unreachable:
+                    assert_never(unreachable)
+            match self._cell.state():
+                case CancelNotRequested():
+                    self._phase = BodyPhase.END_PATH
+                    return Latched()
+                case CancelRequested(cause=cause):
+                    return AlreadyStopped(cause=cause)
+                case _ as unreachable:
+                    assert_never(unreachable)
+
     def end_body(self) -> None:
         """The body ended (it returned, raised, or was mapped from a
         cancel). A later cancel changes the end only. Call it once after
         ``StartTheBody``."""
         with self._lock:
             match self._phase:
-                case BodyPhase.IN_BODY:
+                case BodyPhase.IN_BODY | BodyPhase.END_PATH:
                     self._phase = BodyPhase.AFTER_BODY
                     self._body_task = _NoBodyTask()
                 case (
@@ -340,7 +445,7 @@ class RunCancel:
                     return EndNotCancelled()
                 case BodyPhase.SKIPPED:
                     return EndCancelled(body=CancelledBody.NOT_STARTED)
-                case BodyPhase.IN_BODY | BodyPhase.AFTER_BODY:
+                case BodyPhase.IN_BODY | BodyPhase.END_PATH | BodyPhase.AFTER_BODY:
                     pass
                 case _ as unreachable:
                     assert_never(unreachable)
@@ -465,10 +570,11 @@ class IsolatedRuns:
         self._lock = threading.Lock()
         self._now: _NoRunNow | _RunNow = _NoRunNow()
 
-    def begin(self, task_id: uuid.UUID) -> RunCancel:
-        """Main thread: the run of ``task_id`` starts; its cancel is new. A
-        run while another runs is a defect: ``AssertionError``."""
-        cancel = RunCancel()
+    def begin(self, task_id: uuid.UUID, end_report: EndPathReport | None = None) -> RunCancel:
+        """Main thread: the run of ``task_id`` starts; its cancel is new, and
+        reports the end path of the run to ``end_report``. A run while another
+        runs is a defect: ``AssertionError``."""
+        cancel = RunCancel(end_report)
         with self._lock:
             match self._now:
                 case _NoRunNow():

@@ -13,7 +13,14 @@
 //!   its exit, with no stop frame; a run that it still holds ends at its
 //!   exit, as at a loss.
 //! - A run with no end at its backstop, whose child reported neither the
-//!   due step of its stop nor its end, kills the child.
+//!   due step of its stop nor its end, kills the child. A backstop that
+//!   would kill first holds for the frame that the child is writing and for
+//!   one gap behind it ([`super::reception_hold`]).
+//! - A run whose child reported its end path (`end_progress`) is at its
+//!   first backstop as long as the end path reports new work: each report
+//!   moves the first backstop to the end-path window from now at the least. An
+//!   end path with no new work for that window past its first backstop kills
+//!   the child, and the run ends `TASK_TIMEOUT`, retried isolated.
 //! - The runner beats of every run of a child end when a kill is sent.
 //! - At a loss whose exit was seen, each run gets its verdict. When the
 //!   exit is not seen, the end is not known (stale recovery on), or a task
@@ -50,17 +57,17 @@ use super::dispatch::{AttemptEnd, AttemptLog, CancelledEnd, NotRunCause};
 use super::pool::{Answer, ExitNotSeen};
 use super::replacement::{reason_of_loss, tell_replaced, ChildLeave, GenerationChild};
 use super::seat_runs::{
-    backstop_step, end_at_late_backstop_exit, end_at_loss, end_past_deadlines, shared_recycle,
-    Backstop, BackstopStep, CancelSend, ChildService, CloseReason, FrameOutOfTurn, LoopBlockStep,
-    LossSight, RunStopReport, RunStopSent, RunWork, SeatRun, SeatRuns, SharedChildKind,
-    StopReportFrame, StopStep, SHARED_STUCK_BACKSTOP,
+    check_due_backstop, end_at_late_backstop_exit, end_at_loss, end_past_deadlines, shared_recycle,
+    Backstop, CancelSend, ChildService, CloseReason, DueCheck, FirstRearm, FrameOutOfTurn,
+    LoopBlockStep, LossSight, RunStopReport, RunStopSent, RunWork, SeatRun, SeatRuns,
+    SharedChildKind, StopReportFrame, StopStep,
 };
 use super::shared::{Accepting, QueuedSeatRun, SharedPoolShared, Take};
 use crate::events::LostClaimEnd;
 use crate::telemetry::labels::ReplaceReason;
 use crate::worker::executor::protocol::{
-    CancelRunCause, CancelTarget, ChildAfterFrame, ChildFrame, ParentFrame, ProcessId, RunRef,
-    SharedResultFrame,
+    CancelRunCause, CancelTarget, ChildAfterFrame, ChildFrame, EndProgressFrame, ParentFrame,
+    ProcessId, RunRef, SharedResultFrame,
 };
 use crate::worker::executor::supervisor::{
     log_core_stopped_child, ChildChannel, ChildExit, ChildLost, EndWithoutTask, ExitState,
@@ -642,6 +649,15 @@ async fn send_kill(generation: &mut Generation, reason: KillReason) {
         return;
     }
     generation.kill = KillSent::Sent(reason);
+    match reason {
+        KillReason::Backstop { run } => generation.runs.note_backstop_kill(run),
+        KillReason::BlockedLoop
+        | KillReason::DrainDeadline
+        | KillReason::PastDeadlines
+        | KillReason::RegistryClosed
+        | KillReason::SendFailed
+        | KillReason::SlotDefect => {}
+    }
     for hold in generation.runs.attached_mut() {
         hold.beats = Beats::Ended;
         hold.backstop = Backstop::Done;
@@ -673,6 +689,10 @@ async fn send_cancels(kind: SharedChildKind, generation: &mut Generation) {
             .note_cancel_sent(requested_run.dispatch, cause)
         {
             CancelSend::Send(run) => run,
+            CancelSend::SendAfterEndPath { run, rearm } => {
+                rearm_first_backstop(generation, run, rearm);
+                run
+            }
             CancelSend::Skip => {
                 tracing::debug!(
                     task_id = %requested_run.task_id,
@@ -727,6 +747,16 @@ async fn send_cancels(kind: SharedChildKind, generation: &mut Generation) {
                 return;
             }
         }
+    }
+}
+
+/// Move the first backstop of run `run` by `rearm`, at the time now (T1, T2,
+/// T6, T8): it is due no earlier than now plus the window, and its hold is
+/// cleared.
+fn rearm_first_backstop(generation: &mut Generation, run: RunRef, rearm: FirstRearm) {
+    let now = Instant::now();
+    if let Some(hold) = generation.runs.attached_of(run.dispatch) {
+        hold.backstop = hold.backstop.rearmed(rearm, now);
     }
 }
 
@@ -866,10 +896,12 @@ async fn on_frame(
             on_stop_report(generation, &StopReportFrame::SecondCancel(run))
         }
         ChildFrame::CancelFired(run) => {
-            let cause = generation
+            let applied = generation
                 .runs
                 .note_cancel_fired(run)
                 .map_err(BadFrame::OutOfTurn)?;
+            let cause = applied.cause;
+            rearm_first_backstop(generation, run, applied.rearm);
             let log = generation
                 .runs
                 .get(run.dispatch)
@@ -893,6 +925,7 @@ async fn on_frame(
         ChildFrame::LeftoverStuck(stuck) => {
             on_stop_report(generation, &StopReportFrame::LeftoverStuck(stuck))
         }
+        ChildFrame::EndProgress(progress) => on_end_progress(generation, &progress),
         ChildFrame::LoopBlocked(blocked) => {
             match generation
                 .runs
@@ -922,8 +955,34 @@ async fn on_frame(
         ChildFrame::LeftWorkEnded(_) => Err(BadFrame::WrongKind("left_work_ended")),
         ChildFrame::LeftWorkStuck(_) => Err(BadFrame::WrongKind("left_work_stuck")),
         ChildFrame::RunCancelled(_) => Err(BadFrame::WrongKind("run_cancelled")),
+        ChildFrame::IsolatedEndPath(_) => Err(BadFrame::WrongKind("isolated_end_path")),
         ChildFrame::HandlerStats(_) => Err(BadFrame::WrongKind("handler_stats")),
     }
+}
+
+/// Record the end-path progress of a run, and move its first backstop.
+fn on_end_progress(
+    generation: &mut Generation,
+    progress: &EndProgressFrame,
+) -> Result<(), BadFrame> {
+    let rearm = generation
+        .runs
+        .note_end_progress(progress)
+        .map_err(BadFrame::OutOfTurn)?;
+    rearm_first_backstop(generation, progress.run, rearm);
+    let log = generation
+        .runs
+        .get(progress.run.dispatch)
+        .map(|seat| seat.attached.log);
+    tracing::debug!(
+        task_id = %progress.run.task_id,
+        attempt = log.map(|log| log.attempt.get()),
+        trace_id = log.and_then(|log| log.trace_id.log_field()),
+        pid = generation.channel.pid().get(),
+        work = progress.work.get(),
+        "the end path of a task reported its work",
+    );
+    Ok(())
 }
 
 /// A run of the slot `local` ended: note the RSS of its frame on the board,
@@ -989,42 +1048,73 @@ fn on_stop_report(generation: &mut Generation, report: &StopReportFrame) -> Resu
 // Backstops
 // ---------------------------------------------------------------------------
 
-/// Act on every backstop that came due: kill a frozen child, or wait more.
+/// What the log line of a backstop kill says about the end path of its run.
+enum EndPathLog {
+    /// The child had reported the end path of the run, with this count.
+    Reported {
+        work: u64,
+    },
+    NotReported,
+}
+
+/// Act on every backstop that came due: kill a frozen child, hold for the
+/// frames that it is writing, or wait more ([`check_due_backstop`]).
 async fn run_backstops(generation: &mut Generation) {
     let now = Instant::now();
-    let mut frozen = Vec::new();
+    let reception = generation.channel.reception();
+    let mut due = Vec::new();
     for seat in generation.runs.iter() {
         let backstop = seat.attached.backstop;
-        if backstop.due_at().is_some_and(|due| due <= now) {
-            frozen.push((
+        if backstop.due_at().is_some_and(|at| at <= now) {
+            let end_path = match &seat.report {
+                RunStopReport::EndPathReported { work } => {
+                    EndPathLog::Reported { work: work.get() }
+                }
+                _ => EndPathLog::NotReported,
+            };
+            due.push((
                 seat.run,
                 seat.attached.log,
-                backstop_step(backstop, seat.work, &seat.report),
+                end_path,
+                check_due_backstop(backstop, seat.work, &seat.report, reception, now),
             ));
         }
     }
-    for (run, log, step) in frozen {
-        let next = match step {
-            BackstopStep::KillChild => {
-                tracing::warn!(
-                    task_id = %run.task_id,
-                    attempt = log.attempt.get(),
-                    trace_id = log.trace_id.log_field(),
-                    pid = generation.channel.pid().get(),
-                    "a task passed its backstop, and its shared child reported neither the due \
-                     step of its stop nor its end; killing the child with every task of it",
-                );
+    for (run, log, end_path, check) in due {
+        let next = match check {
+            DueCheck::KillChild => {
+                log_backstop_kill(generation, run, log, &end_path);
                 send_kill(generation, KillReason::Backstop { run }).await;
                 return;
             }
-            BackstopStep::CheckStuckLater => Backstop::Stuck {
-                at: now + SHARED_STUCK_BACKSTOP,
-            },
-            BackstopStep::WaitForEnd => Backstop::Done,
+            DueCheck::Next(next) => next,
         };
         if let Some(hold) = generation.runs.attached_of(run.dispatch) {
             hold.backstop = next;
         }
+    }
+}
+
+/// Log the kill of a child by the backstop of run `run`.
+fn log_backstop_kill(generation: &Generation, run: RunRef, log: AttemptLog, end_path: &EndPathLog) {
+    match end_path {
+        EndPathLog::Reported { work } => tracing::warn!(
+            task_id = %run.task_id,
+            attempt = log.attempt.get(),
+            trace_id = log.trace_id.log_field(),
+            pid = generation.channel.pid().get(),
+            work,
+            "the end path of a task reported no new work for its window past the first \
+             backstop of the task; killing its shared child with every task of it",
+        ),
+        EndPathLog::NotReported => tracing::warn!(
+            task_id = %run.task_id,
+            attempt = log.attempt.get(),
+            trace_id = log.trace_id.log_field(),
+            pid = generation.channel.pid().get(),
+            "a task passed its backstop, and its shared child reported neither the due \
+             step of its stop nor its end; killing the child with every task of it",
+        ),
     }
 }
 
@@ -1218,7 +1308,7 @@ async fn answer_after_exit(
     for seat in seats {
         let end = match kill {
             KillSent::Sent(KillReason::Backstop { run }) if run == seat.run => {
-                end_at_late_backstop_exit(seat.work, seat.run, loss)
+                end_at_late_backstop_exit(seat.work, seat.run, &seat.report, loss)
             }
             KillSent::Sent(_) | KillSent::NotSent => AttemptEnd::of_lost_child(&late),
         };
@@ -1325,3 +1415,6 @@ mod replace_reason_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod end_path_slot_tests;

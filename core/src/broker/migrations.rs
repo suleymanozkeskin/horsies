@@ -102,10 +102,11 @@
 //!   Version 1024 (`1024_advance_self_healing.sql`) gives an advance of the
 //!   release line the means to recover by itself: `horsies_release_line`
 //!   gains `holder_free_seen_at` (the first read of a worker that found the
-//!   request with no holder) and the record of a refused advance migration
-//!   (`migration_failed_at`, `migration_failed_version`,
-//!   `migration_failed_sqlstate`, `migration_failure`), with the CHECK
-//!   `horsies_release_line_advance_records` (added `NOT VALID`); the
+//!   request with no holder), with the CHECK
+//!   `horsies_release_line_advance_records` (added `NOT VALID`); the record of
+//!   a refused advance migration (`migration_failed_at`,
+//!   `migration_failed_version`, `migration_failed_sqlstate`,
+//!   `migration_failure`) is part of the table since version 1012; the
 //!   request, the start of the migrations, the settle and the withdraw keep
 //!   them in shape; and `horsies_release_line_records` (their read),
 //!   `horsies_withdraw_abandoned_line_advance` (the withdraw after the
@@ -1352,7 +1353,7 @@ const MIGRATION_SOURCES: [MigrationSource; 30] = [
         retired_indexes: &[],
     },
     // The migration builds no index, publishes no reader and writes no row.
-    // It adds five nullable columns (no default) to horsies_release_line,
+    // It adds one nullable column (no default) to horsies_release_line,
     // adds the CHECK horsies_release_line_advance_records NOT VALID
     // (migration 1025 validates it), replaces four functions of the line in
     // place and adds three.

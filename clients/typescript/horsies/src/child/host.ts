@@ -31,7 +31,13 @@ import { appInternals } from "../app/internals.ts";
 import { addonSettlement, settlingCallback, type CallbackSettlement } from "../native/call/callback.ts";
 import { reportDefect } from "../native/call/defect.ts";
 import {
+  appendResultBytes,
+  appendResultPiece,
+  bodyReturned,
   childArguments,
+  endPathEnter,
+  endPathWork,
+  endPathLeave,
   endSpawn,
   loopHold,
   loopRelease,
@@ -39,8 +45,11 @@ import {
   registerSpawn,
   runCancelStateOf,
   serveChild,
+  settleBodyBlocks,
   settleBodyError,
   settleBodyValue,
+  userCodeEnter,
+  userCodeLeave,
 } from "../native/child/child.ts";
 import { setPanicRule } from "../native/process-core/process-core.ts";
 import { fillHandlerChild } from "../native/handler-child/handler-child.ts";
@@ -85,6 +94,7 @@ import {
 import { installProcessEvents, processEventHooks, type ProcessEventHooks, UNCAUGHT_EXIT_CODE } from "./process-events.ts";
 import { thrownRecord } from "./thrown-error.ts";
 import { currentRun } from "./run-store.ts";
+import { loopTurn } from "./end-path.ts";
 import { RunTable } from "./run-table.ts";
 import {
   bodyFormOf,
@@ -328,6 +338,13 @@ function seatRouterOf(context: AppContext, serve: ChildServe, deps: ChildModeDep
     settle: (runKey, taskName, outcome) => {
       settleRun(serve, runKey, taskName, outcome);
     },
+    endPath: {
+      latch: (runKey) => serve.native.bodyReturned(runKey),
+      // The copy of one piece into the core is work of the library: the loop watch does not charge it.
+      append: (runKey, piece) => serve.marks.endPath(() => serve.native.appendResultBytes(runKey, piece)),
+      work: (runKey, units) => serve.native.endPathWork(runKey, units),
+      turn: loopTurn,
+    },
     isolateEnded: (run) => {
       seatBodyObserverOf(context).isolateEnded(run);
     },
@@ -398,10 +415,19 @@ export function processChildNative(): ChildNative {
     serveChild,
     settleBodyValue,
     settleBodyError,
+    settleBodyBlocks,
+    appendResultBytes,
+    appendResultPiece,
+    bodyReturned,
+    endPathWork,
     runCancelStateOf,
     registerSpawn,
     endSpawn,
     loopTurned,
+    endPathEnter,
+    endPathLeave,
+    userCodeEnter,
+    userCodeLeave,
     loopHold,
     loopRelease,
     buildTaskError,

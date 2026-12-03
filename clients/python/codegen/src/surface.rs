@@ -464,8 +464,8 @@ const SEND_IN_RECHECK_PARAMETERS: &[StubParameter] = &[
     positional("prepared", "SendInPrepared"),
     positional("found", "uuid.UUID | None"),
 ];
-const SEND_IN_ANSWER: &str = "SendInQueued | SendInKeyConflict | SendInClassNotRegistered | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | SendInOtherInstallation | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused";
-const SEND_IN_FAILURE_OUTCOME: &str = "SendInKeyConflict | SendInClassNotRegistered | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | SendInOtherInstallation | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused";
+const SEND_IN_ANSWER: &str = "SendInQueued | SendInKeyConflict | SendInClassNotRegistered | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | SendInLineMigrationFailed | SendInOtherInstallation | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused";
+const SEND_IN_FAILURE_OUTCOME: &str = "SendInKeyConflict | SendInClassNotRegistered | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | SendInLineMigrationFailed | SendInOtherInstallation | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused";
 const SEND_IN_FAILURE_PARAMETERS: &[StubParameter] = &[
     positional("database", "DeclaredAppDatabase"),
     positional("sql_state", "str | None"),
@@ -474,9 +474,9 @@ const SEND_IN_FAILURE_PARAMETERS: &[StubParameter] = &[
 const COMMAND_RESULT_OUTCOME: &str = "CommandEnqueuedRecord | CommandKeyReplayedRecord | CommandKeyConflictRecord | CommandClassNotRegisteredRecord | CommandPendingRecord | CommandNotRecordedRecord | CommandReadHandleFailedRecord | CommandReadFailedRecord | CommandAnswerUnreadableRecord";
 const RERUN_IN_PREPARE_OUTCOME: &str =
     "RerunInReadPrepared | RerunInValidationFailedRecord | SendInHandleFailed";
-const RERUN_IN_DECISION: &str = "RerunInWritePrepared | RerunInRefusedRecord | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | SendInOtherInstallation | RerunInClientFamilyMismatchRecord | RerunInUnknownStoredFamilyRecord | RerunInIdempotencyKeyRefusedRecord | RerunInRetryCodeNotDeclaredRecord | RerunInTaskNotRegisteredRecord | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused";
-const RERUN_IN_ANSWER: &str = "SendInQueued | RerunInRefusedRecord | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | SendInOtherInstallation | RerunInClientFamilyMismatchRecord | RerunInUnknownStoredFamilyRecord | RerunInIdempotencyKeyRefusedRecord | RerunInRetryCodeNotDeclaredRecord | RerunInTaskNotRegisteredRecord | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused";
-const RERUN_IN_FAILURE_OUTCOME: &str = "RerunInRefusedRecord | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | SendInOtherInstallation | RerunInClientFamilyMismatchRecord | RerunInUnknownStoredFamilyRecord | RerunInIdempotencyKeyRefusedRecord | RerunInRetryCodeNotDeclaredRecord | RerunInTaskNotRegisteredRecord | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused";
+const RERUN_IN_DECISION: &str = "RerunInWritePrepared | RerunInRefusedRecord | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | RerunInLineMigrationFailed | SendInOtherInstallation | RerunInClientFamilyMismatchRecord | RerunInUnknownStoredFamilyRecord | RerunInIdempotencyKeyRefusedRecord | RerunInRetryCodeNotDeclaredRecord | RerunInTaskNotRegisteredRecord | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused";
+const RERUN_IN_ANSWER: &str = "SendInQueued | RerunInRefusedRecord | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | RerunInLineMigrationFailed | SendInOtherInstallation | RerunInClientFamilyMismatchRecord | RerunInUnknownStoredFamilyRecord | RerunInIdempotencyKeyRefusedRecord | RerunInRetryCodeNotDeclaredRecord | RerunInTaskNotRegisteredRecord | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused";
+const RERUN_IN_FAILURE_OUTCOME: &str = "RerunInRefusedRecord | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | RerunInLineMigrationFailed | SendInOtherInstallation | RerunInClientFamilyMismatchRecord | RerunInUnknownStoredFamilyRecord | RerunInIdempotencyKeyRefusedRecord | RerunInRetryCodeNotDeclaredRecord | RerunInTaskNotRegisteredRecord | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused";
 const RERUN_COMMAND_RESULT_OUTCOME: &str = "RerunCommandEnqueuedRecord | RerunCommandKeyReplayedRecord | RerunSourceLiveRecord | RerunSourceAbsentRecord | RerunSourceCorruptRecord | RerunNotEligibleRecord | RerunInputUnavailableRecord | RerunInputCorruptRecord | RerunKeyConflictRecord | RerunClassNotRegisteredRecord | CommandPendingRecord | CommandNotRecordedRecord | CommandReadHandleFailedRecord | CommandReadFailedRecord | CommandAnswerUnreadableRecord";
 const RERUN_IN_PREPARE_PARAMETERS: &[StubParameter] = &[
     positional("command", "RerunCommandRecord"),
@@ -3763,6 +3763,20 @@ const HISTORY_CLASSES: &[StubClass] = &[
         methods: &[],
     },
     StubClass {
+        name: "SendInLineMigrationFailed",
+        doc: "An advance (from_line to to_line) from a line below this build's release line (own_line)\nstopped: the stored line records a migration of it that failed for good. The server refused\nschema migration version with the SQLSTATE sqlstate and the text failure; failed_at is the\ntime of the record, in UTC, as text. Nothing written.",
+        constructor: Constructor::NoConstructor,
+        properties: &[property("from_line", "int"), property("to_line", "int"), property("own_line", "int"), property("version", "int"), property("sqlstate", "str"), property("failure", "str"), property("failed_at", "str"), MESSAGE_PROPERTY, TRANSACTION_AFTER_PROPERTY, RETRY_PROPERTY],
+        methods: &[],
+    },
+    StubClass {
+        name: "RerunInLineMigrationFailed",
+        doc: "An advance (from_line to to_line) from a line below this build's release line (own_line)\nstopped: the stored line records a migration of it that failed for good. The server refused\nschema migration version with the SQLSTATE sqlstate and the text failure; failed_at is the\ntime of the record, in UTC, as text. Nothing written.",
+        constructor: Constructor::NoConstructor,
+        properties: &[property("from_line", "int"), property("to_line", "int"), property("own_line", "int"), property("version", "int"), property("sqlstate", "str"), property("failure", "str"), property("failed_at", "str"), MESSAGE_PROPERTY, TRANSACTION_AFTER_PROPERTY, RETRY_PROPERTY],
+        methods: &[],
+    },
+    StubClass {
         name: "SendInOtherInstallation",
         doc: "The statement ran on a horsies database of another installation than the app's handle\n(expected); found is the id that the database holds, or None when it holds no row.",
         constructor: Constructor::NoConstructor,
@@ -4071,10 +4085,84 @@ const FRAME_CLASSES: &[StubClass] = &[
         methods: &[],
     },
     StubClass {
+        name: "EncodePlan",
+        doc: "The plan of one declared ok type, built by build_encode_plan: what the encoder writes\nat each position of a result.",
+        constructor: Constructor::NoConstructor,
+        properties: &[],
+        methods: &[],
+    },
+    StubClass {
+        name: "EncodedText",
+        doc: "The JSON text of a result envelope that the encoder wrote, held in the extension as\nblocks. Python holds no str of it: the frame writer writes the blocks in order, and nothing\njoins them.",
+        constructor: Constructor::NoConstructor,
+        properties: &[property("unit_calls", "int"), property("byte_count", "int"), property("block_count", "int")],
+        methods: &[StubFunction {
+            name: "decoded_text",
+            parameters: &[],
+            returns: TypeText::Plain("str"),
+            doc: "The text as a str: a copy of every block. For tests and logs.",
+        }],
+    },
+    StubClass {
+        name: "WalkRefused",
+        doc: "The encoder did not write the value. The caller refuses the result with the position\nand the reason; the encoder ran no other path on the value.",
+        constructor: Constructor::NoConstructor,
+        properties: &[property("reason", "Literal['TOO_DEEP', 'NON_FINITE_FLOAT', 'LONE_SURROGATE', 'RESERVED_KEY', 'INTEGER_DIGITS', 'NOT_JSON_NATIVE', 'MISSING_FIELD', 'CHANGED_WHILE_WALKED']"), property("position", "str")],
+        methods: &[],
+    },
+    StubClass {
+        name: "UnitRaised",
+        doc: "A codec of the plan raised while it ran one position (pydantic, with the checks of the\nPython codec). error is the exception as it was raised; position is the path to the value,\nas in WalkRefused.",
+        constructor: Constructor::NoConstructor,
+        properties: &[property("error", "BaseException"), property("position", "str")],
+        methods: &[],
+    },
+    StubClass {
+        name: "ResultOverBound",
+        doc: "The result is over the bound of a frame body. The encoder stopped when it passed the\nbound, so the size of the whole result is not known.",
+        constructor: Constructor::NoConstructor,
+        properties: &[],
+        methods: &[],
+    },
+    StubClass {
+        name: "EncodeYielded",
+        doc: "A walk that gave the thread back with more to write. work is the count of the walk so far:\nthe values that it begun, the bytes that it wrote and the bytes that its codecs read back. It\ngrows at every step.",
+        constructor: Constructor::NoConstructor,
+        properties: &[property("work", "int")],
+        methods: &[],
+    },
+    StubClass {
+        name: "EncodeRun",
+        doc: "The walk of one result, in steps. step writes until its budget is spent and then gives\nthe thread back, so the caller runs other work between two steps. The walk keeps the value\nand what it has not written yet. After step gave a result other than EncodeYielded, or\nraised, the walk is over: release drops what it still holds.",
+        constructor: Constructor::Parameters(&[positional("plan", "EncodePlan"), positional("value", "object"), positional("spans", "object")]),
+        properties: &[property("work", "int")],
+        methods: &[
+            StubFunction {
+                name: "step",
+                parameters: &[positional("values", "int"), positional("bytes", "int"), positional("unit_weight", "int")],
+                returns: TypeText::Plain("EncodeYielded | EncodedText | WalkRefused | UnitRaised | ResultOverBound"),
+                doc: "Write until values credits or bytes bytes are spent, or the result is whole. A value\ncosts one credit, and a position that goes to a codec costs unit_weight more. Raises what a\ncall of the walk itself raises (not what a codec raises), and RuntimeError for a step after\nthe walk was over.",
+            },
+            StubFunction {
+                name: "release",
+                parameters: &[positional("values", "int")],
+                returns: TypeText::Plain("bool"),
+                doc: "Drop at most values of the entries that the walk still holds. True when it holds\nnothing. Call it after the walk is over and its result is not used.",
+            },
+        ],
+    },
+    StubClass {
+        name: "FrameWriteFailed",
+        doc: "A write of a child frame that failed with an error of the operating system that no other\noutcome of write_child_frame names. Part of the frame may have reached the channel.",
+        constructor: Constructor::NoConstructor,
+        properties: &[property("errno", "int")],
+        methods: &[],
+    },
+    StubClass {
         name: "ProtocolNumbers",
         doc: "The protocol version, the exit codes of a child, the spawn request byte, and the bounds\nthat a child applies before it builds a frame: the names of a report of left work, the\nbytes of a body, the handlers of a handler child and the characters of a handler name.",
         constructor: Constructor::NoConstructor,
-        properties: &[property("protocol_version", "int"), property("parent_gone_exit_code", "int"), property("bad_parent_frame_exit_code", "int"), property("bad_arguments_exit_code", "int"), property("stopped_with_executor_threads_exit_code", "int"), property("boot_failed_exit_code", "int"), property("reparent_failed_exit_code", "int"), property("protocol_mismatch_exit_code", "int"), property("core_stopped_exit_code", "int"), property("run_lease_ended_exit_code", "int"), property("child_hook_failed_exit_code", "int"), property("spawn_request_byte", "int"), property("max_leftover_task_names", "int"), property("max_body_bytes", "int"), property("max_event_handlers", "int"), property("max_handler_name_chars", "int")],
+        properties: &[property("protocol_version", "int"), property("parent_gone_exit_code", "int"), property("bad_parent_frame_exit_code", "int"), property("bad_arguments_exit_code", "int"), property("stopped_with_executor_threads_exit_code", "int"), property("boot_failed_exit_code", "int"), property("reparent_failed_exit_code", "int"), property("protocol_mismatch_exit_code", "int"), property("core_stopped_exit_code", "int"), property("run_lease_ended_exit_code", "int"), property("child_hook_failed_exit_code", "int"), property("spawn_request_byte", "int"), property("max_leftover_task_names", "int"), property("max_body_bytes", "int"), property("max_event_handlers", "int"), property("max_handler_name_chars", "int"), property("end_progress_interval_ms", "int"), property("end_work_bound", "int")],
         methods: &[],
     },
     StubClass {
@@ -4132,7 +4220,7 @@ const FRAME_CLASSES: &[StubClass] = &[
     StubClass {
         name: "TaskResult",
         doc: "The task produced a result envelope: a value or a task error.",
-        constructor: Constructor::Parameters(&[keyword("envelope", "str")]),
+        constructor: Constructor::Parameters(&[keyword("envelope", "str | EncodedText")]),
         properties: &[],
         methods: &[],
     },
@@ -4284,6 +4372,20 @@ const FRAME_CLASSES: &[StubClass] = &[
         methods: &[],
     },
     StubClass {
+        name: "EndProgressFrame",
+        doc: "The body of a run returned before its deadline, and its end path still works: work is the\ncount of that end path so far, from 0 to the end_work_bound of protocol_numbers.",
+        constructor: Constructor::Parameters(&[keyword("dispatch", "int"), keyword("task_id", "uuid.UUID"), keyword("work", "int")]),
+        properties: &[],
+        methods: &[],
+    },
+    StubClass {
+        name: "IsolatedEndPathFrame",
+        doc: "The body of an isolated run returned before its deadline, and its end path works: work is\nthe count of that end path so far, from 0 to the end_work_bound of protocol_numbers. The first\nframe is the latch of the run, with work 0.",
+        constructor: Constructor::Parameters(&[keyword("task_id", "uuid.UUID"), keyword("work", "int")]),
+        properties: &[],
+        methods: &[],
+    },
+    StubClass {
         name: "LoopBlockedFrame",
         doc: "The event loop of a shared async child has not turned for blocked_ms. The location\nis cut to its bound.",
         constructor: Constructor::Parameters(&[keyword("culprit", "BlockingRun | Literal['UNKNOWN']"), keyword("blocked_ms", "int"), keyword("location", "str")]),
@@ -4341,7 +4443,8 @@ const WORKER_BOOT_CAUSE: &str = "Literal['SCHEMA_REFUSED', 'CLIENT_FAMILY_REFUSE
      'LISTENER_REFUSED', 'RELEASE_LINE_NEWER', 'RELEASE_LINE_SUPERSEDED', \
      'RELEASE_LINE_NOT_YET_ADVANCED', 'RELEASE_LINE_MIGRATION_FAILED']";
 const WORKER_FAIL_CAUSE: &str = "Literal['SERVICE_LOOP_DIED', 'RUNNER_HEARTBEAT_LOST', \
-     'POOL_FAILED', 'BASELINE_OVER_LIMIT', 'CLAIM_FAILED', 'RELEASE_LINE_NOT_YET_ADVANCED']";
+     'POOL_FAILED', 'BASELINE_OVER_LIMIT', 'CLAIM_FAILED', 'RELEASE_LINE_NOT_YET_ADVANCED', \
+     'RELEASE_LINE_MIGRATION_FAILED']";
 const SUPERSEDED_REASON: &str = "Literal['ADVANCE_REQUESTED', 'ADVANCED_WHILE_RUNNING']";
 const WORKER_RUN_OUTCOME: &str =
     "WorkerStopped | WorkerBootFailed | WorkerFailed | WorkerSuperseded";
@@ -4569,7 +4672,7 @@ const FUNCTIONS: &[StubFunction] = &[
     },
     StubFunction {
         name: "encode_child_frame",
-        parameters: &[positional("frame", "ReadyFrame | BootFailedFrame | ResultFrame | BodyReturnedFrame | LeftWorkEndedFrame | LeftWorkStuckFrame | SharedResultFrame | DeadlineFiredFrame | SecondCancelFrame | CancelFiredFrame | RunCancelledFrame | RunStuckFrame | LeftoverCancelFrame | LeftoverStuckFrame | LoopBlockedFrame | HandlerStatsFrame")],
+        parameters: &[positional("frame", "ReadyFrame | BootFailedFrame | ResultFrame | BodyReturnedFrame | LeftWorkEndedFrame | LeftWorkStuckFrame | SharedResultFrame | DeadlineFiredFrame | SecondCancelFrame | CancelFiredFrame | RunCancelledFrame | RunStuckFrame | LeftoverCancelFrame | LeftoverStuckFrame | EndProgressFrame | IsolatedEndPathFrame | LoopBlockedFrame | HandlerStatsFrame")],
         returns: TypeText::Plain("bytes | FrameTooLarge"),
         doc: "Encode a child frame: its bytes, or FrameTooLarge when it is over a bound of the\nheader. Pure.",
     },
@@ -4578,6 +4681,30 @@ const FUNCTIONS: &[StubFunction] = &[
         parameters: &[positional("frame", "PreloadReadyFrame | ChildForkedFrame | ForkFailedFrame | PreloadRefusedFrame")],
         returns: TypeText::Plain("bytes"),
         doc: "Encode a preload frame: its bytes. Pure.",
+    },
+    StubFunction {
+        name: "write_child_frame",
+        parameters: &[positional("fd", "int"), positional("frame", "ReadyFrame | BootFailedFrame | ResultFrame | BodyReturnedFrame | LeftWorkEndedFrame | LeftWorkStuckFrame | SharedResultFrame | DeadlineFiredFrame | SecondCancelFrame | CancelFiredFrame | RunCancelledFrame | RunStuckFrame | LeftoverCancelFrame | LeftoverStuckFrame | EndProgressFrame | IsolatedEndPathFrame | LoopBlockedFrame | HandlerStatsFrame")],
+        returns: TypeText::Plain("Literal['WRITTEN', 'PARENT_GONE', 'CHANNEL_NOT_BLOCKING'] | FrameWriteFailed | FrameTooLarge"),
+        doc: "Write a child frame to the descriptor fd of the channel to the worker parent, with the GIL\nreleased: 'WRITTEN'; 'PARENT_GONE' when the worker closed its end (broken pipe, reset\nconnection, zero write); 'CHANNEL_NOT_BLOCKING' when the write found no room, so fd is\nnot blocking (a defect of the caller); FrameWriteFailed with the errno of any other failed\nwrite; or FrameTooLarge when the frame is over a bound of the header (nothing is written\nthen). A failed write may have written part of the frame. fd must be an open, blocking\ndescriptor that the caller keeps open; the call never closes it. The text of a result is\nwritten from the memory that holds it, with no copy: the blocks of an EncodedText, or the\nstr of the task (an ASCII str is read in place, any other str has one UTF-8 copy that the\nstr keeps). Raises ValueError for a negative fd.",
+    },
+    StubFunction {
+        name: "build_encode_plan",
+        parameters: &[positional("description", "list[tuple[str, tuple[object, ...], object | None]]"), positional("root", "int")],
+        returns: TypeText::Plain("EncodePlan"),
+        doc: "Build the plan of a declared ok type from its description: a list of (kind, args,\ncodec) nodes and the index of the root. Raises ValueError for a description that does not\nfit.",
+    },
+    StubFunction {
+        name: "encode_ok_value",
+        parameters: &[positional("plan", "EncodePlan"), positional("value", "object"), positional("spans", "object")],
+        returns: TypeText::Plain("EncodedText | WalkRefused | UnitRaised | ResultOverBound"),
+        doc: "Write the result envelope of the ok value by the plan, in one pass: EncodedText,\nWalkRefused when the value is not written, UnitRaised when a codec of the plan raised, or\nResultOverBound when the text passes the bound of a frame body. Raises what a call of the\nwalk itself raises, not what a codec raises. spans is the ExcludedSpans of the run: the walk\nkeeps its span open and shuts it around a codec that can run task code.",
+    },
+    StubFunction {
+        name: "result_over_bound_envelope_text",
+        parameters: &[positional("task_name", "str")],
+        returns: TypeText::Plain("str"),
+        doc: "The text of the stored envelope of a result of the task that is above the bound of a\nframe body: WORKER_SERIALIZATION_ERROR with the task name and the bound in its data. The\ncore writes it, the same text as for a Rust or TypeScript task. Pure.",
     },
     StubFunction {
         name: "migration_sql_files",

@@ -51,6 +51,7 @@ from horsies.core.worker.child_main import (
     bounded_text,
     flush_output,
     ignore_stop_signals,
+    open_parent_channel,
     production_runners,
     python_program_of,
     read_init_frame,
@@ -209,7 +210,7 @@ def _run_child(
     """Become a worker child. After a stop frame, ``serve`` ends the process."""
     os.setsid()
     _wait_for_reparent(worker_pid)
-    serve(socket.socket(fileno=child_fd), worker_pid, boot, runners)
+    serve(open_parent_channel(child_fd), worker_pid, boot, runners)
 
 
 def _run_middle(

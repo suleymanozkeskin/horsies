@@ -12,10 +12,14 @@ pub mod user_value;
 pub(crate) use any_format_text::optional_json_text_of_any_format;
 pub use json_text::{JsonText, JsonTextRefused};
 pub use object_members::object_members;
-pub use strict::{to_json_bytes_strict, to_json_value_strict};
+pub use strict::{
+    to_json_bytes_strict, to_json_value_strict, to_json_writer_strict, to_json_writer_user_value,
+    UserValueEncodeError, ValueRuleRefused,
+};
 pub use strict_read::{
-    check_json_bytes, check_json_bytes_with, check_json_text, check_json_text_with, JsonConstant,
-    StrictJsonError, SyntaxReason, TextRule, MAX_INT_DIGITS, MAX_JSON_DEPTH,
+    check_json_bytes, check_json_bytes_with, check_json_reader_with, check_json_text,
+    check_json_text_with, JsonConstant, ReaderCheckError, StrictJsonError, SyntaxReason, TextRule,
+    MAX_INT_DIGITS, MAX_JSON_DEPTH,
 };
 pub use user_value::{
     check_user_value, check_user_value_text, UserValueRefused, MAX_VALUE_JSON_DEPTH,

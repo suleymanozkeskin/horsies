@@ -1,4 +1,4 @@
-# Revert checks of merged groups (4, 5, 6, 7 and 8). Each entry was CAUGHT in the group-verify run of its group.
+# Revert checks of merged groups (4, 5, 6, 7, 8, 9, 10 and 11). Each entry was CAUGHT in the group-verify run of its group.
 # No job reads this file. Format: ci/README.md.
 
 [[check]]
@@ -421,13 +421,19 @@ timeout_minutes = 45
 [[check]]
 id = "s8-12-schedule-fire-advanced-is-refused"
 file = "core/src/worker/scheduler/state.rs"
-find = '''            WriteFailure::LineAdvanced { past, cause } => Self::ReleaseLineAdvanced {
+find = '''            WriteFailure::LineAdvanced {
+                past: PastLine::Newer { stored },
+                cause,
+            } => Self::ReleaseLineNewer {
                 schedule_name,
-                past,
+                stored,
                 own_line: RELEASE_LINE,
                 cause,
             },'''
-replace = '''            WriteFailure::LineAdvanced { cause, .. } => Self::Refused {
+replace = '''            WriteFailure::LineAdvanced {
+                past: PastLine::Newer { .. },
+                cause,
+            } => Self::Refused {
                 schedule_name,
                 cause,
             },'''
@@ -4407,3 +4413,3728 @@ find = '''if obs.held_ends_reachable_below_tolerance and not _l26_held_ends_prov
 replace = '''if False and not _l26_held_ends_proven('''
 command = '''uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier2/tests_unit/test_l26_frozen_primary_verdicts.py -k "inconclusive_before_red" -q'''
 expect = "fail"
+
+# ---- Groups 9, 10 and 11 ----
+
+# Revert checks of integration/group-9 (every check of the group). Format: ci/README.md.
+
+# ---- Finalize batcher: the rows of a batch cancelled at its end-write deadline are sent alone afterwards ----
+# The mutation keeps the batching of the rows of a statement of several rows that the core cancelled at its
+# end-write deadline: their later sends join a batch again.
+
+[[check]]
+id = "batch-rows-alone-after-deadline-cancel"
+file = "core/src/worker/finalize_batch.rs"
+find = '        (BatchFailure::CancelledAtDeadline(_), _) => LaterSends::Alone,'
+replace = '        (BatchFailure::CancelledAtDeadline(_), _) => LaterSends::KeepBatching,'
+command = 'cargo test -p horsies-core --lib -- worker::finalize_batch::tests::a_batch_cancelled_at_its_deadline_sends_each_row_alone_afterwards worker::executor::slots::outcome::plain_success_end_tests::the_sends_of_an_end_after_a_deadline_cancel_of_its_batch_go_alone'
+expect = "fail"
+timeout_minutes = 45
+
+# ---- Pool: oversized connections close; the finalize batch is capped by its encoded size ----
+
+[[check]]
+id = "pool-evicts-oversized-connection"
+file = "core/src/db/payload.rs"
+find = '                PayloadFit::EvictOnReturn(OversizedPayload { statement, payload })'
+replace = '                PayloadFit::WithinLimit'
+command = 'cargo test -p horsies-core --lib -- db::pool::eviction_tests::'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_poolevict_" }
+
+[[check]]
+id = "pool-closes-discarded-connection-at-once"
+file = "core/src/db/pool.rs"
+find = '''            (Disposition::Discard, PayloadFit::WithinLimit | PayloadFit::EvictOnReturn(_)) => {
+                close_out_of_pool(object);'''
+replace = '''            (Disposition::Discard, PayloadFit::WithinLimit | PayloadFit::EvictOnReturn(_)) => {
+                object.driver.abort();'''
+command = 'cargo test -p horsies-core --lib -- db::pool::eviction_tests::a_run_dropped_after_an_oversized_bind_leaves_its_pool_at_once --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_pooldrop_" }
+
+[[check]]
+id = "pool-counts-rows-before-a-refusal"
+file = "core/src/db/pool.rs"
+find = '        self.carried(name, Payload::ReadRow(read.bytes()));'
+replace = '        self.carried(name, Payload::ReadRow(match &outcome { BoundedOutcome::Completed(Ok(_)) | BoundedOutcome::CompletedAfterCancel { result: Ok(_), .. } => read.bytes(), _ => LargestRow::default().bytes() }));'
+command = 'cargo test -p horsies-core --lib -- db::pool::eviction_tests::an_oversized_row_before_a_refusal_closes_its_connection_on_return --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_poolrows_" }
+
+[[check]]
+id = "finalize-batch-encoded-cap"
+file = "core/src/worker/finalize_batch.rs"
+find = '        let bytes = statement::encoded_row_bytes(&queued.row);'
+replace = '        let bytes = ByteSize::from_bytes(u64::try_from(queued.row.result_json.len()).unwrap_or(u64::MAX));'
+command = 'cargo test -p horsies-core --lib -- worker::finalize_batch::tests::the_take_stops_at_the_byte_cap --exact'
+expect = "fail"
+timeout_minutes = 45
+
+# ---- Held end: one live copy of a result ----
+
+[[check]]
+id = "held-result-sends-share-the-read-envelope"
+file = "core/src/worker/executor/slots/outcome.rs"
+find = '                    result_json: Arc::clone(envelope),'
+replace = '                    result_json: Arc::from(envelope.to_string()),'
+command = 'cargo test -p horsies-core --lib --features web -- worker::executor::slots::held_result_copy_tests::a_held_result_keeps_one_copy_from_its_read_to_its_commit --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "held-result-write-keeps-no-copy-while-held"
+file = "core/src/worker/executor/slots/outcome.rs"
+find = '''                let write = write.into_phase_one(task, &self.worker_id, placement);
+                self.phase_one(task, &write, ClaimedRowRule::Refuse, placement, hold.0)'''
+replace = '''                let write = write.into_phase_one(task, &self.worker_id, placement);
+                let _kept_copy: Option<String> = match &write {
+                    PhaseOneWrite::Success { envelope } => Some(envelope.to_string()),
+                    PhaseOneWrite::Undecodable { .. } | PhaseOneWrite::Failure(_) => None,
+                };
+                self.phase_one(task, &write, ClaimedRowRule::Refuse, placement, hold.0)'''
+command = 'cargo test -p horsies-core --lib --features web -- worker::executor::slots::held_result_copy_tests::a_held_result_keeps_one_copy_from_its_read_to_its_commit --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "held-result-bytes-free-after-the-commit"
+file = "core/src/worker/executor/slots/outcome.rs"
+find = '            let envelope = Arc::<str>::from(stored);'
+replace = '''            let envelope = Arc::<str>::from(stored);
+            std::mem::forget(Arc::clone(&envelope));'''
+command = 'cargo test -p horsies-core --lib --features web -- worker::executor::slots::held_result_copy_tests::a_held_result_keeps_one_copy_from_its_read_to_its_commit --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "held-result-read-builds-the-envelope-at-its-length"
+file = "core/src/worker/executor/slots/outcome.rs"
+find = '''    let envelope = TaskResult::Ok(raw);
+    let mut length = WrittenBytes::default();
+    serde_json::to_writer(&mut length, &envelope).map_err(|error| error.to_string())?;
+    let mut stored = Vec::with_capacity(length.count());
+    serde_json::to_writer(&mut stored, &envelope).map_err(|error| error.to_string())?;
+    String::from_utf8(stored).map_err(|error| error.to_string())'''
+replace = '''    serde_json::to_string(&TaskResult::Ok(raw)).map_err(|error| error.to_string())'''
+command = 'cargo test -p horsies-core --lib --features web -- worker::executor::slots::held_result_copy_tests::a_held_result_keeps_one_copy_from_its_read_to_its_commit --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "held-result-read-drops-the-report-first"
+file = "core/src/worker/executor/slots/outcome.rs"
+find = '            drop(envelope);'
+replace = ''
+command = 'cargo test -p horsies-core --lib --features web -- worker::executor::slots::held_result_copy_tests::a_held_result_keeps_one_copy_from_its_read_to_its_commit --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "strict-check-keeps-no-copy-of-a-string-value"
+file = "core/src/core/codec/strict_read.rs"
+find = '''            Some(b'"') => self.string(&mut UnkeptCharacters),'''
+replace = '''            Some(b'"') => self.key().map(|_key| ()),'''
+command = 'cargo test -p horsies-core --lib --features web -- core::codec::strict_read::tests::a_string_value_is_checked_without_a_copy --exact'
+expect = "fail"
+timeout_minutes = 45
+
+# ---- The end-write wait after the regain ----
+
+[[check]]
+id = "end-send-waits-start-again-after-regain"
+file = "core/src/worker/end_write_span.rs"
+find = '            false => FailedSinceRegain { regain, sends: 1 },'
+replace = '''            false => FailedSinceRegain {
+                regain,
+                sends: self.sends.saturating_add(1),
+            },'''
+command = 'cargo test -p horsies-core --lib -- worker::end_write_span::tests::a_send_that_fails_after_a_regain_waits_the_first_wait worker::end_write_span::tests::an_end_in_a_send_at_the_regain_waits_the_first_wait worker::end_write_span::tests::a_regain_between_the_read_and_the_wait_wakes_the_wait worker::end_write_span::tests::the_waits_after_a_regain_double_until_the_span_ends worker::end_write_span::tests::a_woken_end_takes_its_jitter_once_and_its_waits_double_after'
+expect = "fail"
+timeout_minutes = 45
+
+# The mutation makes the wait listen for a confirmation only from its start, after the read of the
+# regain record and after the report of the failed send: a confirmation in between is missed, and
+# the end waits the wait of the outage once more.
+
+[[check]]
+id = "end-send-wait-listens-before-the-regain-read"
+file = "core/src/worker/end_write_span.rs"
+find = '        tokio::pin!(woken);'
+replace = '''        drop(woken);
+        let woken = wake.lock_regained();
+        tokio::pin!(woken);'''
+command = 'cargo test -p horsies-core --lib -- worker::end_write_span::tests::a_regain_between_the_read_and_the_wait_wakes_the_wait'
+expect = "fail"
+timeout_minutes = 45
+
+# The mutation starts the count again at a confirmation but keeps the record it ran from: every
+# later failed send counts as the first since the confirmation, and the waits stay at 0.5 s
+# instead of doubling.
+
+[[check]]
+id = "end-send-waits-double-after-regain"
+file = "core/src/worker/end_write_span.rs"
+find = '            false => FailedSinceRegain { regain, sends: 1 },'
+replace = '            false => FailedSinceRegain { regain: self.regain, sends: 1 },'
+command = 'cargo test -p horsies-core --lib -- worker::end_write_span::tests::the_waits_after_a_regain_double_until_the_span_ends worker::end_write_span::tests::a_woken_end_takes_its_jitter_once_and_its_waits_double_after'
+expect = "fail"
+timeout_minutes = 45
+
+# The mutation takes every wake of the wait as a new confirmation: the wake of a confirmation whose
+# record the read of the failed send already saw cuts the first wait and gives the reconnect jitter.
+
+[[check]]
+id = "end-send-wait-ignores-wake-of-seen-regain"
+file = "core/src/worker/end_write_span.rs"
+find = '                    match wake.last_lock_regain() == since_regain.regain {'
+replace = '                    match false {'
+command = 'cargo test -p horsies-core --lib -- worker::end_write_span::tests::the_wake_of_a_regain_that_the_read_saw_cuts_no_wait'
+expect = "fail"
+timeout_minutes = 45
+
+# The mutation gives each confirmation the number of the one before: two confirmations at one
+# instant leave equal records, and the second does not start the count again.
+
+[[check]]
+id = "regain-records-differ-at-one-instant"
+file = "core/src/worker/reconnect_flush.rs"
+find = '        RegainNumber(self.0.saturating_add(1))'
+replace = '        self'
+command = 'cargo test -p horsies-core --lib -- worker::end_write_span::tests::two_regains_at_one_instant_each_start_the_waits_again'
+expect = "fail"
+timeout_minutes = 45
+
+# The mutation caps the wait after a failed send at the time left in the span, with no half-time
+# rule: with a backoff at or above the time left, the end sleeps to the span end and sends no more.
+
+[[check]]
+id = "end-send-wait-has-no-tail-rule"
+file = "core/src/worker/end_write_span.rs"
+find = '        true => backoff.min(time_left / 2),'
+replace = '        true => backoff.min(time_left),'
+command = 'cargo test -p horsies-core --lib -- worker::end_write_span::tests::a_database_that_answers_in_the_tail_of_the_span_gets_a_send_inside_the_span'
+expect = "fail"
+timeout_minutes = 45
+
+# The mutation reports a wait equal to the time left as a wait that ends before the span end:
+# the report of the last wait no longer says that no timed send follows.
+
+[[check]]
+id = "end-send-wait-end-is-at-the-span-end"
+file = "core/src/worker/end_write_span.rs"
+find = '    match wait >= time_left {'
+replace = '    match wait > time_left {'
+command = 'cargo test -p horsies-core --lib -- worker::end_write_span::tests::a_wait_ends_at_the_span_end_only_when_it_is_the_time_left'
+expect = "fail"
+timeout_minutes = 45
+
+# ---- Child processes keep no copy of a result ----
+
+[[check]]
+id = "shared-child-writer-keeps-no-written-result"
+file = "clients/python/horsies/core/worker/shared_child.py"
+find = '''            self._write_body(body)
+            del body'''
+replace = '''            self._write_body(body)'''
+command = "cd clients/python && uv run pytest tests/unit/test_shared_child.py::TestAWrittenResultIsFreed::test_results_written_one_after_another_leave_no_copy -q"
+expect = "fail"
+
+
+# The loop of a shared async child drops its reference to a run frame once the frame is run. The
+# mutation removes the drop: the loop keeps the last frame while it waits for the next one.
+
+[[check]]
+id = "shared-child-loop-keeps-no-run-frame"
+file = "clients/python/horsies/core/worker/shared_child.py"
+find = '''            # The loop waits for the next frame without the last one.
+            del frame'''
+replace = '''            pass'''
+command = "cd clients/python && uv run pytest tests/unit/test_shared_child.py::TestARunFrameIsFreedOnceTaken -q"
+expect = "fail"
+
+# A seat thread of a shared thread child drops its reference to a job once the job is run. The
+# mutation removes the drop: the seat keeps the last job's frame while it waits for the next job.
+
+[[check]]
+id = "thread-seat-keeps-no-run-frame"
+file = "clients/python/horsies/core/worker/thread_child.py"
+find = '''                    # The seat waits for the next job without the last one.
+                    del frame, work, cancel'''
+replace = '''                    pass'''
+command = "cd clients/python && uv run pytest tests/unit/test_thread_child.py::TestARunFrameIsFreedOnceTaken -q"
+expect = "fail"
+
+# The control thread of a task child hands each parent frame over in a function of its own, so
+# it holds none while it waits for the next frame. The mutation reads the frame in the loop
+# itself: the thread keeps the last frame it read.
+
+[[check]]
+id = "control-thread-keeps-no-run-frame"
+file = "clients/python/horsies/core/worker/child_main.py"
+find = '''            _forward_next_frame(reader, work)'''
+replace = '''            frame = reader.next_frame()
+            work.put(frame)'''
+command = "cd clients/python && uv run pytest tests/unit/test_child_frames_v2.py::TestTheControlThreadKeepsNoFrame -q"
+expect = "fail"
+
+# The loop of a shared thread child drops the run that it gave to a seat. The mutation removes
+# the drop: the loop keeps the last run frame while it waits for the next frame.
+
+[[check]]
+id = "thread-serve-loop-keeps-no-run-frame"
+file = "clients/python/horsies/core/worker/thread_child.py"
+find = '''                # The loop waits for the next frame without the last run.
+                del frame, work, cancel'''
+replace = '''                pass'''
+command = "cd clients/python && uv run pytest tests/unit/test_thread_child.py::TestARunFrameIsFreedOnceTaken::test_the_serve_loop_holds_none_of_the_frames_it_took -q"
+expect = "fail"
+
+# An isolated child drops the return of a run once its report is written. The mutation keeps the
+# return of the last run while the child waits for the next frame.
+
+[[check]]
+id = "isolated-child-keeps-no-reported-result"
+file = "clients/python/horsies/core/worker/child_main.py"
+find = '''            runs.end()
+            held.end_run()
+            return reported'''
+replace = '''            runs.end()
+            held.end_run()
+            _serve_next_frame.kept_return = returned  # type: ignore[attr-defined]
+            return reported'''
+command = "cd clients/python && uv run pytest tests/unit/test_isolated_child_run.py::TestAnIdleIsolatedChild::test_the_result_of_a_reported_run_is_freed -q"
+expect = "fail"
+
+# An isolated child drops the run frame once its report is written. The mutation keeps the frame
+# of the last run while the child waits for the next frame.
+
+[[check]]
+id = "isolated-child-keeps-no-run-frame"
+file = "clients/python/horsies/core/worker/child_main.py"
+find = '''            cancel = runs.begin(frame.task_id, _SocketEndPathReport(sock, frame.task_id))'''
+replace = '''            cancel = runs.begin(frame.task_id, _SocketEndPathReport(sock, frame.task_id))
+            _serve_next_frame.kept_frame = frame  # type: ignore[attr-defined]'''
+command = "cd clients/python && uv run pytest tests/unit/test_isolated_child_run.py::TestAnIdleIsolatedChild::test_the_frame_of_a_reported_run_is_freed -q"
+expect = "fail"
+
+# ---- Fault row L24: held ends and the reaper ----
+
+[[check]]
+id = "l24-held-ends-read-the-reaper-endpoint"
+file = "faults/tier2/harness/held_ends.py"
+find = '''reaper = _read_held_ends(reaper_client, endpoint='reaper')'''
+replace = '''reaper = EndpointHeldEnds(worker_id='reaper-not-read', held_ends=0)'''
+command = '''uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier2/tests_unit/test_held_ends.py -k "scrape_held_ends_sample or wait_held_ends_count" -q'''
+expect = "fail"
+
+[[check]]
+id = "l24-held-ends-sum-counts-both-containers"
+file = "faults/tier2/harness/held_ends.py"
+find = '''return self.worker_held_ends + self.reaper_held_ends'''
+replace = '''return self.worker_held_ends'''
+command = '''uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier2/tests_unit/test_held_ends.py faults/tier2/tests_unit/test_tier2_failover_verdicts.py -k "sums_worker_and_reaper or accepts_reaper_held_ends" -q'''
+expect = "fail"
+
+[[check]]
+id = "l24-held-ends-wait-ends-on-the-summed-total"
+file = "faults/tier2/harness/held_ends.py"
+find = '''                if sample.total >= expected:'''
+replace = '''                if sample.worker_held_ends >= expected:'''
+command = '''uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier2/tests_unit/test_held_ends.py -k "wait_held_ends_count" -q'''
+expect = "fail"
+
+[[check]]
+id = "l24-held-ends-wait-not-run-is-its-own-outcome"
+file = "faults/tier2/harness/held_ends.py"
+find = '''        case HeldEndsWaitNotRun():
+            return wait'''
+replace = '''        case HeldEndsWaitNotRun():
+            return HeldEndsNotSampled(failed_scrapes=0)'''
+command = '''uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier2/tests_unit/test_held_ends.py -k "one_outcome_per_wait" -q'''
+expect = "fail"
+
+[[check]]
+id = "l24-unproven-held-ends-block-the-verdict"
+file = "faults/tier2/harness/verdicts.py"
+find = '''    if not held_ends_proven(obs.held_ends_during_outage):'''
+replace = '''    if False:'''
+command = '''uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier2/tests_unit/test_tier2_failover_verdicts.py -k "decide_l24_no_loss_inconclusive_before_red or accepts_reaper_held_ends_and_rejects_unproven" -q'''
+expect = "fail"
+
+[[check]]
+id = "l24-l26-held-ends-same-worker-id-is-a-failed-read"
+file = "faults/tier2/harness/held_ends.py"
+find = '''    if reaper.worker_id == worker.worker_id:'''
+replace = '''    if False:'''
+command = '''uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier2/tests_unit/test_held_ends.py -k "same_worker_id" -q'''
+expect = "fail"
+
+[[check]]
+id = "l24-l26-held-ends-undeclared-gauge-is-a-failed-read"
+file = "faults/tier2/harness/held_ends.py"
+find = '''    if _HELD_ENDS_DECLARATION not in lines:'''
+replace = '''    if False:'''
+command = '''uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier2/tests_unit/test_held_ends.py -k "refuses_an_answer_without_one_read or failed_read_is_no_partial_sum" -q'''
+expect = "fail"
+
+[[check]]
+id = "l24-l26-held-ends-value-is-a-count"
+file = "faults/tier2/harness/held_ends.py"
+find = '''    if not math.isfinite(value) or value < 0 or not value.is_integer():'''
+replace = '''    if False:'''
+command = '''uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier2/tests_unit/test_held_ends.py -k "refuses_an_answer_without_one_read" -q'''
+expect = "fail"
+
+[[check]]
+id = "l24-l26-held-ends-declared-gauge-without-sample-reads-zero"
+file = "faults/tier2/harness/held_ends.py"
+find = '''            held: int | ExpositionRefused = 0'''
+replace = '''            held: int | ExpositionRefused = ExpositionRefused(cause='no sample')'''
+command = '''uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier2/tests_unit/test_held_ends.py -k "declared_gauge_without_sample_reads_zero" -q'''
+expect = "fail"
+
+# ---- Python codec boundary: the refusals of six defects ----
+# Each mutation turns one refusal off. The listed tests must fail.
+
+[[check]]
+id = "codec-depth-text-for-a-deep-value"
+file = "clients/python/horsies/core/codec/typed.py"
+find = '''    if _nests_deeper_than(value, MAX_TYPED_JSON_DEPTH):'''
+replace = '''    if False:'''
+command = '''cd clients/python && uv run pytest tests/unit/test_strict_codec.py::TestParseErrorText::test_the_depth_limit_keeps_the_depth_text -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-parse-error-text-not-always-depth"
+file = "clients/python/horsies/core/codec/typed.py"
+find = '''    if _nests_deeper_than(value, MAX_TYPED_JSON_DEPTH):'''
+replace = '''    if True:'''
+command = '''cd clients/python && uv run pytest tests/unit/test_strict_codec.py::TestParseErrorText::test_a_number_out_of_range_names_the_parse_error -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-dataclass-init-false-with-a-default-refused"
+file = "clients/python/horsies/core/codec/signature_check.py"
+find = '''        if not field.init and has_default:'''
+replace = '''        if False:'''
+command = '''cd clients/python && uv run pytest tests/unit/test_signature_check.py::TestWireShapesNoValueCanCross -k init_false -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-dataclass-value-compared-at-read-back"
+file = "clients/python/horsies/core/codec/typed.py"
+find = '''    if compared_field is not None and _leaves_differ(held, read):'''
+replace = '''    if compared_field is not None and isinstance(held, bool) != isinstance(read, bool):'''
+command = '''cd clients/python && uv run pytest tests/unit/test_strict_codec.py::TestDataclassValuesCompared -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-dataclass-bool-int-compared-at-read-back"
+file = "clients/python/horsies/core/codec/typed.py"
+find = '''    if compared_field is not None and _leaves_differ(held, read):'''
+replace = '''    if compared_field is not None and held != read:'''
+command = '''cd clients/python && uv run pytest tests/unit/test_strict_codec.py::TestDataclassValuesCompared::test_a_bool_that_becomes_an_int_is_found -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-dataclass-list-length-compared-at-read-back"
+file = "clients/python/horsies/core/codec/typed.py"
+find = '''        if compared_field is not None and len(held_items) != len(read_items):'''
+replace = '''        if False:'''
+command = '''cd clients/python && uv run pytest tests/unit/test_strict_codec.py::TestDataclassValuesCompared::test_a_post_init_that_changes_a_list_length_is_found -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-dataclass-sequence-type-compared-at-read-back"
+file = "clients/python/horsies/core/codec/typed.py"
+find = '''        if compared_field is not None and type(held_items) is not type(read_items):'''
+replace = '''        if False:'''
+command = '''cd clients/python && uv run pytest tests/unit/test_strict_codec.py::TestDataclassValuesCompared::test_a_tuple_that_becomes_a_list_is_found -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-dataclass-comparison-reaches-a-nested-model"
+file = "clients/python/horsies/core/codec/typed.py"
+find = '''        return _lost_record_field(held, read, depth, compared_field=compared_field)'''
+replace = '''        return _lost_record_field(held, read, depth)'''
+command = '''cd clients/python && uv run pytest tests/unit/test_strict_codec.py::TestDataclassValuesCompared -k model -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-dataclass-record-class-compared-at-read-back"
+file = "clients/python/horsies/core/codec/typed.py"
+find = '''    if not issubclass(type(held), type(read)):'''
+replace = '''    if False:'''
+command = '''cd clients/python && uv run pytest tests/unit/test_strict_codec.py::TestDataclassValuesCompared::test_a_model_of_another_class_with_the_same_fields_is_found -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-model-value-compared-at-read-back"
+file = "clients/python/horsies/core/codec/typed.py"
+find = '''    if enclosing is None:
+        return f'{class_name}.{field_name}''''
+replace = '''    if enclosing is None:
+        return None'''
+command = '''cd clients/python && uv run pytest tests/unit/test_strict_codec.py::TestModelValuesCompared -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-dataclass-field-missing-at-read-back-found"
+file = "clients/python/horsies/core/codec/typed.py"
+find = '''        if hasattr(held, name) and not hasattr(read, name):'''
+replace = '''        if False:'''
+command = '''cd clients/python && uv run pytest tests/unit/test_strict_codec.py::TestDataclassValuesCompared::test_a_field_that_the_reader_does_not_set_is_found -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-fence-reads-the-wire-fields"
+file = "clients/python/horsies/core/codec/typed.py"
+find = '''            if field_name not in wire_names:'''
+replace = '''            if field_name.startswith('_'):'''
+command = '''cd clients/python && uv run pytest tests/unit/test_strict_codec.py::TestFenceReadsTheWireFields -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-fence-reads-computed-fields-of-a-model"
+file = "clients/python/horsies/core/codec/typed.py"
+find = '''        _fence_computed_fields(value, expected_type, next_visited)
+        return
+
+    # Parameterized BaseModel'''
+replace = '''        return
+
+    # Parameterized BaseModel'''
+command = '''cd clients/python && uv run pytest tests/unit/test_strict_codec.py::TestFenceReadsComputedFields -k "ComputedJson and not Dataclass" -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-fence-reads-computed-fields-of-a-dataclass"
+file = "clients/python/horsies/core/codec/typed.py"
+find = '''        _fence_computed_fields(value, expected_type, next_visited)
+        return
+
+
+def dataclass_wire_fields('''
+replace = '''        return
+
+
+def dataclass_wire_fields('''
+command = '''cd clients/python && uv run pytest tests/unit/test_strict_codec.py::TestFenceReadsComputedFields -k ComputedJsonDataclass -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-serializer-setting-that-writes-a-number-refused"
+file = "clients/python/horsies/core/codec/wire_shape.py"
+find = '''    if not isinstance(setting, str) or setting not in _NUMBER_TEMPORAL_SETTINGS:'''
+replace = '''    if True:'''
+command = '''cd clients/python && uv run pytest tests/unit/test_signature_check.py::TestWireShapesNoValueCanCross -k serializer_setting -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-serializer-setting-reaches-only-its-own-scope"
+file = "clients/python/horsies/core/codec/wire_shape.py"
+find = '''            config = cast('Mapping[str, Any]', node.get('config') or {})'''
+replace = '''            config = {**config, **cast('Mapping[str, Any]', node.get('config') or {})}'''
+command = '''cd clients/python && uv run pytest tests/unit/test_signature_check.py::TestWireShapesNoValueCanCross::test_serializer_setting_without_a_field_that_it_changes_accepted -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-computed-field-types-walked-for-a-model"
+file = "clients/python/horsies/core/codec/signature_check.py"
+find = '''    _walk_computed_fields(model_cls, 'BaseModel', next_visited)'''
+replace = '''    pass'''
+command = '''cd clients/python && uv run pytest tests/unit/test_signature_check.py::TestWireShapesNoValueCanCross::test_computed_field_returning_bytes_rejected -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-computed-field-types-walked-for-a-dataclass"
+file = "clients/python/horsies/core/codec/signature_check.py"
+find = '''    _walk_computed_fields(dc, 'dataclass', next_visited)'''
+replace = '''    pass'''
+command = '''cd clients/python && uv run pytest tests/unit/test_signature_check.py::TestWireShapesNoValueCanCross::test_pydantic_dataclass_computed_field_returning_bytes_rejected -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-adapter-key-keeps-member-order"
+file = "clients/python/horsies/core/codec/typed.py"
+find = '''    cache_key = (expected_type, key)'''
+replace = '''    cache_key = expected_type'''
+command = '''cd clients/python && uv run pytest tests/unit/test_typed_codec.py::TestAdapterCache -q'''
+expect = "fail"
+
+# ---- Rust child: the end path of a returned result runs off the runtime worker and outside the poll watch ----
+# Each mutation removes one part of the end path: the hand-over of the worker, the poll mark, the flavor guard,
+# the seat's call, or one of the four macro calls.
+
+[[check]]
+id = "end-path-hands-over-the-worker"
+file = "core/src/worker/executor/child_host/run_work.rs"
+find = '                tokio::task::block_in_place(work)'
+replace = '                work()'
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::end_path_tests::a_timer_of_another_task_fires_on_time_while_a_body_is_in_its_end_path --exact && cargo test -p horsies --lib -- task::end_path_tests::the_encode_of_an_async_task_fn_runs_off_the_runtime_worker task::end_path_tests::the_encode_of_an_async_task_attribute_runs_off_the_runtime_worker'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-poll-is-not-timed"
+file = "core/src/worker/executor/child_host/run_work.rs"
+find = '            Some(poll) => poll.started.store(NO_POLL_IN_PROGRESS, Ordering::Release),'
+replace = '            Some(_poll) => {}'
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::end_path_tests::the_poll_of_a_body_in_its_end_path_is_not_reported_as_blocked --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-poll-is-timed-again-after"
+file = "core/src/worker/executor/child_host/run_work.rs"
+find = '                    .store(poll_start_value(poll.epoch), Ordering::Release);'
+replace = '                    .store(NO_POLL_IN_PROGRESS, Ordering::Release);'
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::end_path_tests::the_poll_is_timed_again_after_the_end_path --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-flavor-guard"
+file = "core/src/worker/executor/child_host/run_work.rs"
+find = '            _ => work(),'
+replace = '            _ => tokio::task::block_in_place(work),'
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::end_path_tests::the_end_path_runs_in_place_on_a_current_thread_runtime --exact && cargo test -p horsies --lib -- task::end_path_tests::an_async_task_fn_polled_on_a_current_thread_runtime_returns_its_result task::end_path_tests::an_async_task_attribute_polled_on_a_current_thread_runtime_returns_its_result'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-seat-envelope-off-the-worker"
+file = "core/src/worker/executor/child_host/seats.rs"
+find = '                        let end = in_end_path(|| result_end(&facts.task_name, result));'
+replace = '                        let end = result_end(&facts.task_name, result);'
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::end_path_tests::the_seat_of_a_shared_async_run_ends_the_returned_result_in_the_end_path --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_endpath_" }
+
+[[check]]
+id = "end-path-nested-keeps-the-poll-out-of-sight"
+file = "core/src/worker/executor/child_host/run_work.rs"
+find = '        let marked = CURRENT_POLL.with(|slot| slot.borrow_mut().take());'
+replace = '        let marked = CURRENT_POLL.with(|slot| slot.borrow().clone());'
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::end_path_tests::a_nested_end_path_does_not_time_the_poll_while_the_outer_one_runs --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-poll-is-cleared-on-unwind"
+file = "core/src/worker/executor/child_host/run_work.rs"
+find = '        self.started.store(NO_POLL_IN_PROGRESS, Ordering::Release);'
+replace = '        let _kept = &self.started;'
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::end_path_tests::a_body_that_panics_in_its_end_path_leaves_no_poll_in_progress --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-attribute-async-call"
+file = "clients/rust/macros/src/codegen.rs"
+find = '::horsies::__private::async_end_path('
+replace = '::horsies::__private::blocking_end_path('
+command = 'cargo test -p horsies --lib -- task::end_path_tests::the_encode_of_an_async_task_attribute_runs_off_the_runtime_worker --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-macro-async-call"
+file = "clients/rust/horsies/src/task/macros.rs"
+find = '$crate::__private::async_end_path('
+replace = '$crate::__private::blocking_end_path('
+command = 'cargo test -p horsies --lib -- task::end_path_tests::the_encode_of_an_async_task_fn_runs_off_the_runtime_worker --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-blocking-body-keeps-its-thread"
+file = "clients/rust/horsies/src/task/end_path.rs"
+find = 'Latch::Latched(path) => end_result(returned, path, encode),'
+replace = 'Latch::Latched(path) => horsies_core::in_end_path(|| end_result(returned, path, encode)),'
+command = 'cargo test -p horsies --lib -- task::end_path_tests::the_encode_of_a_blocking_task_fn_does_not_hand_over_the_worker task::end_path_tests::the_encode_of_a_blocking_task_attribute_does_not_hand_over_the_worker'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-attribute-blocking-call"
+file = "clients/rust/macros/src/codegen.rs"
+find = '::horsies::__private::blocking_end_path('
+replace = '::horsies::__private::async_end_path('
+command = 'cargo test -p horsies --lib -- task::end_path_tests::the_encode_of_a_blocking_task_attribute_does_not_hand_over_the_worker --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-macro-blocking-call"
+file = "clients/rust/horsies/src/task/macros.rs"
+find = '$crate::__private::blocking_end_path('
+replace = '$crate::__private::async_end_path('
+command = 'cargo test -p horsies --lib -- task::end_path_tests::the_encode_of_a_blocking_task_fn_does_not_hand_over_the_worker --exact'
+expect = "fail"
+timeout_minutes = 45
+
+# ---- Host loop: the end path of a returned result leaves the block measure (TypeScript child) ----
+# Each mutation below removes one rule of the record of spans in `HostLoop` or of its brackets in the
+# TypeScript package. Rust tests use a clock that the test sets; the TypeScript tests use a model of the
+# same span stack on a clock that the test moves.
+
+[[check]]
+id = "host-loop-end-path-time-is-charged"
+file = "core/src/worker/executor/child_host/event_loop.rs"
+find = '''        self.now_ms
+            .saturating_sub(turn_ms)
+            .saturating_sub(self.excluded_ms)'''
+replace = '''        self.now_ms.saturating_sub(turn_ms)'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::event_loop::tests::an_end_path_span_longer_than_the_limit_gives_no_report worker::executor::child_host::event_loop::tests::task_code_and_end_path_time_in_one_turn_are_charged_apart worker::executor::child_host::event_loop::tests::eight_ends_in_one_turn_give_no_report'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "host-loop-open-span-takes-samples"
+file = "core/src/worker/executor/child_host/event_loop.rs"
+find = '''            ExcludedSpan::Open => {}
+            ExcludedSpan::NotOpen => self.samples = with_sample(self.samples, read.holder),'''
+replace = '''            ExcludedSpan::Open | ExcludedSpan::NotOpen => {
+                self.samples = with_sample(self.samples, read.holder)
+            }'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::event_loop::tests::a_pass_during_an_open_end_path_span_takes_no_sample --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "host-loop-callback-time-is-excluded"
+file = "core/src/worker/executor/child_host/event_loop.rs"
+find = '                SpanMode::Measured => {}'
+replace = '''                SpanMode::Measured => {
+                    self.excluded_ms = self
+                        .excluded_ms
+                        .saturating_add(now_ms.saturating_sub(innermost.segment_start_ms));
+                }'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::event_loop::tests::a_user_callback_inside_the_end_path_is_charged worker::executor::child_host::event_loop::tests::a_callback_that_calls_the_codec_stays_charged worker::executor::child_host::event_loop::tests::a_user_callback_outside_an_end_path_is_charged'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "host-loop-outer-span-keeps-its-start"
+file = "core/src/worker/executor/child_host/event_loop.rs"
+find = '''        if let Some(below) = self.open.last_mut() {
+            below.segment_start_ms = now_ms;
+        }'''
+replace = '''        let _ = self.open.last_mut();'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::event_loop::tests::a_user_callback_inside_the_end_path_is_charged worker::executor::child_host::event_loop::tests::a_callback_that_calls_the_codec_stays_charged'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "host-loop-span-closes-in-two-steps"
+file = "core/src/worker/executor/child_host/event_loop.rs"
+find = '''        let now_ms = self.clock.now_ms();
+        record.spans.leave(mode, now_ms)
+    }'''
+replace = '''        let now_ms = self.clock.now_ms();
+        let segment = record.spans.open.last().copied();
+        record.spans.open.pop();
+        drop(record);
+        let _ = self.clock.now_ms();
+        let mut record = self.lock_record();
+        if let Some(OpenSpan {
+            mode: SpanMode::Excluded,
+            segment_start_ms,
+        }) = segment
+        {
+            record.spans.excluded_ms += now_ms.saturating_sub(segment_start_ms);
+        }
+        Ok(())
+    }'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::event_loop::tests::a_read_during_the_close_of_a_span_never_sees_half_a_close --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "host-loop-turn-stores-in-two-steps"
+file = "core/src/worker/executor/child_host/event_loop.rs"
+find = '        record.last_turn_ms = self.clock.now_ms();'
+replace = '''        drop(record);
+        let now_ms = self.clock.now_ms();
+        self.lock_record().last_turn_ms = now_ms;'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::event_loop::tests::a_read_during_a_turn_sees_the_turn_and_its_restart_together --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "host-loop-open-span-hides-a-block-past-the-limit"
+file = "core/src/worker/executor/child_host/event_loop.rs"
+find = '        let turn = read.last_turn_ms.max(self.started_ms);'
+replace = '''        if read.excluded_span == ExcludedSpan::Open {
+            return HostPass::NoReport;
+        }
+        let turn = read.last_turn_ms.max(self.started_ms);'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::event_loop::tests::a_pass_in_an_open_span_at_the_limit_reports_the_block --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "ts-user-code-bracket-dropped"
+file = "clients/typescript/horsies/src/codec/user-code.ts"
+find = '      return slot.scope.measured(call);'
+replace = '      return call();'
+command = 'cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && node --test tests/unit/child/end-path-brackets.test.ts'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "ts-end-path-not-entered"
+file = "clients/typescript/horsies/src/child/loop-marks.ts"
+find = '''        () => {
+          native.endPathEnter();
+        },'''
+replace = '''        () => undefined,'''
+command = 'cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && node --test tests/unit/child/end-path-brackets.test.ts'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "ts-body-end-path-not-bracketed"
+file = "clients/typescript/horsies/src/child/body.ts"
+find = '''    case "whole":
+      return notStopped(run.marks.endPath(() => outcomeOfResult(run, result)));'''
+replace = '''    case "whole":
+      return notStopped(outcomeOfResult(run, result));'''
+command = 'cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && node --test tests/unit/child/end-path-brackets.test.ts'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "ts-err-data-encoded-outside-end-path"
+file = "clients/typescript/horsies/src/child/body.ts"
+find = '  return data === undefined ? { kind: "none" } : { kind: "given", value: data };'
+replace = '  return data === undefined ? { kind: "none" } : { kind: "given", value: JSON.parse(errorDataText(data).text) };'
+command = 'cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && node --test tests/unit/child/end-path-brackets.test.ts'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "ts-settle-copy-not-bracketed"
+file = "clients/typescript/horsies/src/child/serve.ts"
+find = '        settledOnce(serve.marks.endPath(() => serve.native.settleBodyValue(runKey, outcome.json)));'
+replace = '        settledOnce(serve.native.settleBodyValue(runKey, outcome.json));'
+command = 'cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && node --test tests/unit/child/end-path-brackets.test.ts'
+expect = "fail"
+timeout_minutes = 45
+# ---- Python codec boundary: the refusals of six defects ----
+# Each mutation turns one refusal off. The listed tests must fail.
+
+[[check]]
+id = "loop-measure-excluded-time-is-not-charged"
+file = "clients/python/horsies/core/worker/loop_watchdog.py"
+find = '''        return (now_ns - self.turned_at_ns - self.excluded_ns - open_ns) // NS_PER_MS'''
+replace = '''        return (now_ns - self.turned_at_ns) // NS_PER_MS'''
+command = '''cd clients/python && uv run pytest tests/unit/test_loop_watchdog_spans.py -k "TestTheTimeChargedToTaskCode" -q'''
+expect = "fail"
+
+[[check]]
+id = "loop-measure-no-sample-in-an-open-span"
+file = "clients/python/horsies/core/worker/loop_watchdog.py"
+find = '''                sampling = False'''
+replace = '''                sampling = True'''
+command = '''cd clients/python && uv run pytest tests/unit/test_loop_watchdog_spans.py -k "a_poll_during_an_open_span" -q'''
+expect = "fail"
+
+[[check]]
+id = "loop-measure-span-close-is-one-store"
+file = "clients/python/horsies/core/worker/loop_watchdog.py"
+find = '''                self._store(closed)'''
+replace = '''                self._store(replace(measure, span=_NO_OPEN_SPAN))
+                self._store(closed)'''
+command = '''cd clients/python && uv run pytest tests/unit/test_loop_watchdog_spans.py -k "between_the_steps_of_a_span_close" -q'''
+expect = "fail"
+
+[[check]]
+id = "loop-measure-sample-keeps-no-task"
+file = "clients/python/horsies/core/worker/loop_watchdog.py"
+find = '''        task = asyncio.current_task(self._loop)'''
+replace = '''        task = asyncio.current_task(self._loop)
+        self._kept_task = task'''
+command = '''cd clients/python && uv run pytest tests/unit/test_shared_child.py -k "TestAResultIsFreedAfterTheLoopWasWatched" -q'''
+expect = "fail"
+
+[[check]]
+id = "result-encode-no-user-code-type-is-one-excluded-span"
+file = "clients/python/horsies/core/worker/child_runner.py"
+find = '''        case Ok() if not runs_user_code(ok_type):'''
+replace = '''        case Ok() if False:'''
+command = '''cd clients/python && uv run pytest tests/unit/test_loop_watchdog_spans.py -k "a_type_with_no_user_code_excludes_the_whole_encode" -q'''
+expect = "fail"
+
+[[check]]
+id = "result-encode-user-code-type-stays-measured"
+file = "clients/python/horsies/core/worker/child_runner.py"
+find = '''        case Ok() if not runs_user_code(ok_type):'''
+replace = '''        case Ok() if True:'''
+command = '''cd clients/python && uv run pytest tests/unit/test_loop_watchdog_spans.py -k "a_type_with_a_validator_keeps_its_validation_measured" -q'''
+expect = "fail"
+
+[[check]]
+id = "result-writer-writes-through-a-bytes-copy"
+file = "clients/python/horsies/core/worker/child_main.py"
+find = '''    match core.write_child_frame(sock.fileno(), core_child_frame(frame)):'''
+replace = '''    _send_child_frame(sock, frame)
+    match 'WRITTEN':'''
+command = '''cd clients/python && uv run pytest tests/unit/test_child_frame_io.py -k "neither_the_gil_nor_a_copy" -q'''
+expect = "fail"
+
+# ---- One-pass encoder of the ok value of a result ----
+
+[[check]]
+id = "encoder-no-depth-bound"
+file = "clients/python/bridge/src/encode/walk.rs"
+find = '''    match depth < MAX_NESTING {'''
+replace = '''    match true {'''
+command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder.py -k "nested_containers or nested_records" -q'''
+expect = "fail"
+
+[[check]]
+id = "encoder-no-reserved-key-check"
+file = "clients/python/bridge/src/encode/walk.rs"
+find = '''    if is_reserved_key(key)? {'''
+replace = '''    if false {'''
+command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder.py -k "python_codec" -q'''
+expect = "fail"
+
+[[check]]
+id = "encoder-record-without-exact-type"
+file = "clients/python/bridge/src/encode/walk.rs"
+find = '''            Kind::Record(record) => match value.get_type().as_ptr() == record.class.as_ptr() {'''
+replace = '''            Kind::Record(record) => match true {'''
+command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder.py -k "python_codec" -q'''
+expect = "fail"
+
+[[check]]
+id = "encoder-utf8-copy-of-whole-string"
+file = "clients/python/bridge/src/encode/walk.rs"
+find = '''        let ascii = is_ascii(self.py, text)?;'''
+replace = '''        let ascii = text.to_str().is_ok() && is_ascii(self.py, text)?;'''
+command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder.py -k "keeps_no_utf8_copy" -q'''
+expect = "fail"
+
+[[check]]
+id = "child-channel-keeps-the-default-socket-timeout"
+file = "clients/python/horsies/core/worker/child_main.py"
+find = '''    channel.settimeout(None)'''
+replace = '''    channel.gettimeout()'''
+command = '''cd clients/python && uv run pytest tests/unit/test_child_frame_io.py -k "default_socket_timeout_does_not_reach_the_channel" -q'''
+expect = "fail"
+
+[[check]]
+id = "loop-watchdog-keeps-samples-of-an-earlier-turn"
+file = "clients/python/horsies/core/worker/loop_watchdog.py"
+find = '''        if measure.turn != self._samples_of_turn:'''
+replace = '''        if False:'''
+command = '''cd clients/python && uv run pytest tests/unit/test_loop_watchdog_spans.py -k "does_not_name_the_run_of_an_earlier_turn" -q'''
+expect = "fail"
+
+[[check]]
+id = "loop-watchdog-second-dump-inside-a-span"
+file = "clients/python/horsies/core/codec/typed.py"
+find = '''        dumped_python = _dump(adapter, validated, 'python', location)'''
+replace = '''        with spans.excluded():
+            dumped_python = _dump(adapter, validated, 'python', location)'''
+command = '''cd clients/python && uv run pytest tests/unit/test_loop_watchdog_spans.py -k "second_dump_of_a_replacement_key_is_task_code" -q'''
+expect = "fail"
+
+[[check]]
+id = "frame-write-would-block-is-parent-gone"
+file = "clients/python/bridge/src/frames/mod.rs"
+find = '''        ErrorKind::WouldBlock => FrameWrite::ChannelNotBlocking,'''
+replace = '''        ErrorKind::WouldBlock => FrameWrite::ParentGone,'''
+command = '''cargo test -p horsies-python --lib -- write_child_frame_reports_a_channel_that_is_not_blocking'''
+expect = "fail"
+
+[[check]]
+id = "frame-write-other-errno-is-parent-gone"
+file = "clients/python/bridge/src/frames/mod.rs"
+find = '''            Some(errno) => FrameWrite::Failed { errno },'''
+replace = '''            Some(_) => FrameWrite::ParentGone,'''
+command = '''cargo test -p horsies-python --lib -- write_child_frame_reports_the_errno_of_any_other_failed_write'''
+expect = "fail"
+
+[[check]]
+id = "child-writer-maps-not-blocking-to-parent-gone"
+file = "clients/python/horsies/core/worker/child_main.py"
+find = '''        case 'PARENT_GONE':'''
+replace = '''        case 'PARENT_GONE' | 'CHANNEL_NOT_BLOCKING':'''
+command = '''cd clients/python && uv run pytest tests/unit/test_child_frame_io.py -k "ends_the_child_loud_when_the_channel_is_not_blocking" -q'''
+expect = "fail"
+
+[[check]]
+id = "migration-failed-check-reads-the-failure-record"
+file = "core/src/broker/release_line/boot.rs"
+find = '''LineVerdict::Refuse(refusal) => return Err(refused_with_record(port, refusal).await),'''
+replace = '''LineVerdict::Refuse(refusal) => return Err(LineCheckError::Refused(refusal)),'''
+command = '''cargo test -p horsies-core --lib -- broker::release_line::boot::tests::a_migrating_line_with_a_recorded_failure_refuses_with_the_failure --exact'''
+expect = "fail"
+
+[[check]]
+id = "migration-failed-fence-reads-the-failure-record"
+file = "core/src/broker/release_line.rs"
+find = '''with_failure_record(pool, stage, failure, deadline).await'''
+replace = '''WriteFailure::LineNotYetAdvanced { stored: StoredLine::Stage(stage), cause: failure }'''
+command = '''cargo test -p horsies-core --lib -- broker::release_line::tests::a_send_while_a_recorded_migration_failure_stops_the_advance_names_the_failure --exact'''
+expect = "fail"
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_d4ref_" }
+
+[[check]]
+id = "migration-failed-finish-names-the-record"
+file = "core/src/broker/release_line/upgrade/database.rs"
+find = '''            Err(BrokerError::ReleaseLineMigrationFailed(Box::new(
+                ReleaseLineMigrationFailed::of_record(from, own, own, failed_at, &failure),
+            )))'''
+replace = '''            Err(not_yet())'''
+command = '''cargo test -p horsies-core --lib -- broker::release_line::boot::tests::a_recorded_refused_migration_refuses_the_worker_and_writes_nothing --exact'''
+expect = "fail"
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_d4ref_" }
+
+[[check]]
+id = "migration-failed-is-its-own-boot-cause"
+file = "core/src/worker/run_end.rs"
+find = '''        WorkerError::Broker(BrokerError::ReleaseLineMigrationFailed(_)) => {
+            WorkerBootCause::ReleaseLineMigrationFailed
+        }'''
+replace = '''        WorkerError::Broker(BrokerError::ReleaseLineMigrationFailed(_)) => {
+            WorkerBootCause::DatabaseRefused
+        }'''
+command = '''cargo test -p horsies-core --lib -- worker::run_end::tests::a_recorded_migration_failure_at_the_start_is_its_own_boot_cause --exact'''
+expect = "fail"
+
+[[check]]
+id = "claim-lost-isolated-grace-kill-reason"
+file = "core/src/worker/executor/slots/isolated.rs"
+find = '''(Self::GraceEnd(_), StopCause::ClaimLost(_)) => ReplaceReason::ClaimLost,'''
+replace = '''(Self::GraceEnd(_), StopCause::ClaimLost(_)) => ReplaceReason::KilledByParent,'''
+command = '''cargo test -p horsies-core --lib -- worker::executor::slots::isolated::answer_tests::a_kill_at_the_grace_of_a_lost_claim_is_replaced_for_the_lost_claim --exact'''
+expect = "fail"
+
+[[check]]
+id = "claim-lost-shared-close-reason"
+file = "core/src/worker/executor/slots/shared_slot.rs"
+find = '''CloseReason::ClaimLost { .. } => ChildLeave::For(ReplaceReason::ClaimLost),'''
+replace = '''CloseReason::ClaimLost { .. } => ChildLeave::For(ReplaceReason::AtDeadline),'''
+command = '''cargo test -p horsies-core --lib -- worker::executor::slots::shared_slot::replace_reason_tests::each_close_reason_but_the_pool_stop_is_a_replacement --exact'''
+expect = "fail"
+
+[[check]]
+id = "claim-lost-body-end-of-the-signal"
+file = "core/src/worker/executor/child_host/body_scope.rs"
+find = '''CancelCause::ClaimLost => BodyOutcome::ClaimLost'''
+replace = '''CancelCause::ClaimLost => BodyOutcome::Cancelled'''
+command = '''cargo test -p horsies-core --lib -- worker::executor::child_host::body_scope::tests::the_end_of_a_stopped_body_is_the_first_cause_of_its_signal --exact'''
+expect = "fail"
+
+[[check]]
+id = "claim-lost-python-span-end"
+file = "clients/python/horsies/core/telemetry/attempt_span.py"
+find = '''        case CancelCause.CLAIM_LOST:
+            return RUN_CLAIM_LOST'''
+replace = '''        case CancelCause.CLAIM_LOST:
+            return RUN_CANCELLED_BY_OPERATOR'''
+command = '''cd clients/python && uv run pytest tests/unit/test_attempt_span.py::TestTheOrderAtTheEndOfTheSteps::test_a_lost_claim_that_came_first_ends_the_span_with_the_lost_claim -q'''
+expect = "fail"
+
+[[check]]
+id = "claim-lost-typescript-span-end"
+file = "clients/typescript/horsies/src/telemetry/attempt-span.ts"
+find = '''const CLAIM_LOST_ERROR_TYPE: StopReason = "CLAIM_LOST";'''
+replace = '''const CLAIM_LOST_ERROR_TYPE: StopReason = "OWNERSHIP_UNCONFIRMED";'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/telemetry/attempt/attempt-span.test.ts -t "SHARED_ASYNC: a lost claim ends the span with CLAIM_LOST"'''
+expect = "fail"
+
+[[check]]
+id = "migration-failed-fence-guards-the-line-of-the-advance"
+file = "core/src/broker/release_line.rs"
+find = '''        LineStage::Migrating { from, to } if from < RELEASE_LINE => (from, to),'''
+replace = '''        LineStage::Migrating { from, to } if true => (from, to),'''
+command = '''cargo test -p horsies-core --lib -- broker::release_line::tests::a_send_refused_while_an_advance_away_from_this_line_migrates_reads_no_record --exact'''
+expect = "fail"
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_d4ref_" }
+
+[[check]]
+id = "migration-failed-pool-read-guards-the-line-of-the-advance"
+file = "core/src/broker/release_line/boot.rs"
+find = '''        } if from < own_line => Some((*from, *to, *own_line)),'''
+replace = '''        } if true => Some((*from, *to, *own_line)),'''
+command = '''cargo test -p horsies-core --lib -- broker::release_line::tests::a_refusal_of_an_advance_from_this_line_reads_no_record --exact'''
+expect = "fail"
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_d4ref_" }
+
+[[check]]
+id = "migration-failed-install-under-lock-reads-the-record"
+file = "core/src/broker/postgres.rs"
+find = '''                Err(refused_with_record_on_pool(pool, refusal).await.into())'''
+replace = '''                Err(BrokerError::ReleaseLine(refusal))'''
+command = '''cargo test -p horsies-core --lib -- broker::release_line::tests::an_install_refused_under_the_install_lock_names_a_recorded_failure --exact'''
+expect = "fail"
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_d4ref_" }
+
+[[check]]
+id = "migration-failed-small-pool-finish-reads-the-record"
+file = "core/src/broker/release_line/upgrade/database.rs"
+find = '''        return Err(refused_with_record_on_pool(pool, refusal).await.into());'''
+replace = '''        return Err(not_yet());'''
+command = '''cargo test -p horsies-core --lib -- broker::release_line::upgrade::tests::a_worker_with_a_small_session_pool_names_a_recorded_failure_of_the_advance --exact'''
+expect = "fail"
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_d4ref_" }
+
+[[check]]
+id = "migration-failed-liveness-take-reads-the-record"
+file = "core/src/worker/worker.rs"
+find = '''            match broker.refused_with_record(line_refusal).await {'''
+replace = '''            match LineCheckError::Refused(line_refusal) {'''
+command = '''cargo test -p horsies-core --lib -- worker::worker::liveness_refusal_tests::a_refused_take_names_a_recorded_failure_of_the_advance --exact'''
+expect = "fail"
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_d4ref_" }
+
+[[check]]
+id = "claim-lost-event-contract-version"
+file = "core/src/events/mod.rs"
+find = '''pub const EVENT_CONTRACT_VERSION: u32 = 15;'''
+replace = '''pub const EVENT_CONTRACT_VERSION: u32 = 14;'''
+command = '''cargo test -p horsies-core --lib -- events::tests::the_contract_is_the_snapshot_of_its_version --exact'''
+expect = "fail"
+
+# ---- Release line: the refusal of a statement in the caller's transaction names the stage of the fence; a recorded failed advance migration on the not-yet-advanced paths ----
+
+[[check]]
+id = "rlf-send-in-reads-the-stage-of-the-fence"
+file = "core/migrations/1019_send_in.sql"
+find = '''        FROM horsies_release_line_fence_stage() f
+        LEFT JOIN horsies_release_line r'''
+replace = '''        FROM horsies_release_line_stage() f
+        LEFT JOIN horsies_release_line r'''
+command = '''cargo test -p horsies-core --lib -- sql_tests::release_line_sql::a_send_in_whose_snapshot_is_older_than_a_transition_answers_the_stage_of_the_fence --exact'''
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_rlf_" }
+
+[[check]]
+id = "rlf-rerun-in-read-reads-the-stage-of-the-fence"
+file = "core/migrations/1021_rerun_in.sql"
+find = '''    v_stored_installation uuid;
+BEGIN
+    -- 1. The write fence, before any other check.
+    v_fence := horsies_release_line_fence(p_release_line);
+    IF v_fence IN ('LINE_ADVANCED', 'LINE_NOT_YET_ADVANCED') THEN
+        SELECT f.state, f.settled_line, f.target_line,
+            r.migration_failed_at, r.migration_failed_version, r.migration_failed_sqlstate, r.migration_failure
+        INTO v_stage_state, v_stage_settled, v_stage_target,
+            v_failed_at, v_failed_version, v_failed_sqlstate, v_failure
+        FROM horsies_release_line_fence_stage() f
+        LEFT JOIN horsies_release_line r
+            ON f.state = 'MIGRATING' AND f.settled_line < p_release_line
+            AND r.only_row AND r.state = 'MIGRATING'
+            AND r.settled_line = f.settled_line AND r.target_line = f.target_line;'''
+replace = '''    v_stored_installation uuid;
+BEGIN
+    -- 1. The write fence, before any other check.
+    v_fence := horsies_release_line_fence(p_release_line);
+    IF v_fence IN ('LINE_ADVANCED', 'LINE_NOT_YET_ADVANCED') THEN
+        SELECT f.state, f.settled_line, f.target_line,
+            r.migration_failed_at, r.migration_failed_version, r.migration_failed_sqlstate, r.migration_failure
+        INTO v_stage_state, v_stage_settled, v_stage_target,
+            v_failed_at, v_failed_version, v_failed_sqlstate, v_failure
+        FROM horsies_release_line_stage() f
+        LEFT JOIN horsies_release_line r
+            ON f.state = 'MIGRATING' AND f.settled_line < p_release_line
+            AND r.only_row AND r.state = 'MIGRATING'
+            AND r.settled_line = f.settled_line AND r.target_line = f.target_line;'''
+command = '''cargo test -p horsies-core --lib -- sql_tests::release_line_sql::a_rerun_in_read_whose_snapshot_is_older_than_a_transition_answers_the_stage_of_the_fence --exact'''
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_rlf_" }
+
+[[check]]
+id = "rlf-rerun-in-reads-the-stage-of-the-fence"
+file = "core/migrations/1021_rerun_in.sql"
+find = '''    v_send_task_id uuid;
+BEGIN
+    -- 1. The write fence, before any other check.
+    v_fence := horsies_release_line_fence(p_release_line);
+    IF v_fence IN ('LINE_ADVANCED', 'LINE_NOT_YET_ADVANCED') THEN
+        SELECT f.state, f.settled_line, f.target_line,
+            r.migration_failed_at, r.migration_failed_version, r.migration_failed_sqlstate, r.migration_failure
+        INTO v_stage_state, v_stage_settled, v_stage_target,
+            v_failed_at, v_failed_version, v_failed_sqlstate, v_failure
+        FROM horsies_release_line_fence_stage() f
+        LEFT JOIN horsies_release_line r
+            ON f.state = 'MIGRATING' AND f.settled_line < p_release_line
+            AND r.only_row AND r.state = 'MIGRATING'
+            AND r.settled_line = f.settled_line AND r.target_line = f.target_line;'''
+replace = '''    v_send_task_id uuid;
+BEGIN
+    -- 1. The write fence, before any other check.
+    v_fence := horsies_release_line_fence(p_release_line);
+    IF v_fence IN ('LINE_ADVANCED', 'LINE_NOT_YET_ADVANCED') THEN
+        SELECT f.state, f.settled_line, f.target_line,
+            r.migration_failed_at, r.migration_failed_version, r.migration_failed_sqlstate, r.migration_failure
+        INTO v_stage_state, v_stage_settled, v_stage_target,
+            v_failed_at, v_failed_version, v_failed_sqlstate, v_failure
+        FROM horsies_release_line_stage() f
+        LEFT JOIN horsies_release_line r
+            ON f.state = 'MIGRATING' AND f.settled_line < p_release_line
+            AND r.only_row AND r.state = 'MIGRATING'
+            AND r.settled_line = f.settled_line AND r.target_line = f.target_line;'''
+command = '''cargo test -p horsies-core --lib -- sql_tests::release_line_sql::a_rerun_in_whose_snapshot_is_older_than_a_transition_answers_the_stage_of_the_fence --exact'''
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_rlf_" }
+
+[[check]]
+id = "rlf-rerun-in-refusal-reads-the-stage-of-the-fence"
+file = "core/migrations/1021_rerun_in.sql"
+find = '''    v_expires_at timestamptz;
+BEGIN
+    -- 1. The write fence, before any other check.
+    v_fence := horsies_release_line_fence(p_release_line);
+    IF v_fence IN ('LINE_ADVANCED', 'LINE_NOT_YET_ADVANCED') THEN
+        SELECT f.state, f.settled_line, f.target_line,
+            r.migration_failed_at, r.migration_failed_version, r.migration_failed_sqlstate, r.migration_failure
+        INTO v_stage_state, v_stage_settled, v_stage_target,
+            v_failed_at, v_failed_version, v_failed_sqlstate, v_failure
+        FROM horsies_release_line_fence_stage() f
+        LEFT JOIN horsies_release_line r
+            ON f.state = 'MIGRATING' AND f.settled_line < p_release_line
+            AND r.only_row AND r.state = 'MIGRATING'
+            AND r.settled_line = f.settled_line AND r.target_line = f.target_line;'''
+replace = '''    v_expires_at timestamptz;
+BEGIN
+    -- 1. The write fence, before any other check.
+    v_fence := horsies_release_line_fence(p_release_line);
+    IF v_fence IN ('LINE_ADVANCED', 'LINE_NOT_YET_ADVANCED') THEN
+        SELECT f.state, f.settled_line, f.target_line,
+            r.migration_failed_at, r.migration_failed_version, r.migration_failed_sqlstate, r.migration_failure
+        INTO v_stage_state, v_stage_settled, v_stage_target,
+            v_failed_at, v_failed_version, v_failed_sqlstate, v_failure
+        FROM horsies_release_line_stage() f
+        LEFT JOIN horsies_release_line r
+            ON f.state = 'MIGRATING' AND f.settled_line < p_release_line
+            AND r.only_row AND r.state = 'MIGRATING'
+            AND r.settled_line = f.settled_line AND r.target_line = f.target_line;'''
+command = '''cargo test -p horsies-core --lib -- sql_tests::release_line_sql::a_rerun_in_refusal_whose_snapshot_is_older_than_a_transition_answers_the_stage_of_the_fence --exact'''
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_rlf_" }
+
+[[check]]
+id = "rlf-begin-migration-writes-the-stage-of-the-fence"
+file = "core/migrations/1024_advance_self_healing.sql"
+find = '''    PERFORM horsies_release_line_fence_migrating(v_line.settled_line, p_to_line);'''
+replace = '''    EXECUTE format(
+        $body$CREATE OR REPLACE FUNCTION horsies_release_line_fence_answer(p_line integer) RETURNS text
+    LANGUAGE plpgsql VOLATILE
+    AS $answer$
+BEGIN
+    IF p_line <= %s THEN
+        RETURN 'LINE_ADVANCED';
+    ELSE
+        RETURN 'LINE_NOT_YET_ADVANCED';
+    END IF;
+END
+$answer$
+$body$,
+        v_line.settled_line
+    );'''
+command = '''cargo test -p horsies-core --lib -- sql_tests::release_line_sql::a_send_in_whose_snapshot_is_older_than_a_transition_answers_the_stage_of_the_fence --exact'''
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_rlf_" }
+
+[[check]]
+id = "rlf-send-in-newer-stage-must-be-above-this-line"
+file = "core/src/core/task/send_in.rs"
+find = '''        ) => match newer_line(row.stored_line().map_err(refused)?) {'''
+replace = '''        ) => match Ok::<LineStage, String>(row.stored_line().map_err(refused)?) {'''
+command = '''cargo test -p horsies-core --lib -- core::task::send_in::tests::a_newer_line_answer_whose_stage_is_not_above_this_build_is_row_refused --exact'''
+expect = "fail"
+
+[[check]]
+id = "rlf-rerun-in-newer-stage-must-be-above-this-line"
+file = "core/src/core/history/rerun/rerun_in.rs"
+find = '''                Ok(stored) => match newer_line(stored) {'''
+replace = '''                Ok(stored) => match Ok::<LineStage, String>(stored) {'''
+command = '''cargo test -p horsies-core --lib -- core::history::rerun::rerun_in::tests::a_newer_line_answer_whose_stage_is_not_above_this_build_is_row_refused --exact'''
+expect = "fail"
+
+[[check]]
+id = "rlf-line-watch-reads-the-record"
+file = "core/src/worker/worker.rs"
+find = '''        ))) => match broker.refused_with_record(refusal).await {'''
+replace = '''        ))) => match LineCheckError::Refused(refusal) {'''
+command = '''cargo test -p horsies-core --lib -- worker::worker::liveness_refusal_tests::a_line_watch_refusal_names_a_recorded_failure_of_the_advance --exact'''
+expect = "fail"
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_rlf_" }
+
+[[check]]
+id = "rlf-line-watch-migration-failed-fail-cause"
+file = "core/src/worker/run_end.rs"
+find = '''            Some(WorkerFailCause::ReleaseLineMigrationFailed)'''
+replace = '''            Some(WorkerFailCause::ClaimFailed)'''
+command = '''cargo test -p horsies-core --lib -- worker::run_end::tests::a_recorded_migration_failure_while_serving_is_its_own_fail_cause --exact'''
+expect = "fail"
+
+[[check]]
+id = "rlf-liveness-start-reads-the-record"
+file = "core/src/worker/worker.rs"
+find = '''                Err(failed) => liveness_start_error(&self.broker, failed).await,'''
+replace = '''                Err(failed) => WorkerError::LivenessLock(failed),'''
+command = '''cargo test -p horsies-core --lib -- worker::worker::start_tests::a_liveness_start_refused_while_a_recorded_failure_stops_the_advance_names_the_failure --exact'''
+expect = "fail"
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_rlf_" }
+
+[[check]]
+id = "l49-wire-tap-closes-both-sides"
+file = "faults/tier2/harness/wire_tap.py"
+find = '''        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for w in writers:
+            w.close()
+'''
+replace = '''        await asyncio.wait(tasks, return_when=asyncio.ALL_COMPLETED)
+    finally:
+        pass
+'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "pg_wire_tap_streams_fused_bind or pg_wire_tap_closes_client or pg_wire_tap_records_a_bind"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-oversized-send-after-repoint-inconclusive"
+file = "faults/tier2/harness/verdicts.py"
+find = '''    if any(end.send_proof is OversizedSendProof.NOT_PROVEN for end in obs.oversized_ends):
+        return _inconclusive(Tier2VerdictReason.OVERSIZED_SEND_NOT_PROVEN_IN_OUTAGE)
+'''
+replace = ''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "send_after_the_repoint_is_inconclusive_not_red"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-missing-outage-sample-inconclusive"
+file = "faults/tier2/harness/verdicts.py"
+find = '''    if any(isinstance(w.outage, L49OutageNotSampled) for w in obs.workers):
+        return _inconclusive(Tier2VerdictReason.WORKER_OUTAGE_SAMPLE_MISSING)
+'''
+replace = ''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "inconclusive_before_red"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+# ---- L49: the proof names each failed claim; the parent memory claims; undecoded statements per cause ----
+
+[[check]]
+id = "l49-failed-claim-names-its-worker"
+file = "faults/tier2/harness/verdicts.py"
+find = "            return f'{service}:{claim.value}'\n"
+replace = "            return claim.value\n"
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "bytes_fill_red_paths or proof_names_every_failed_claim"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-parent-memory-is-the-last-reading-before-the-repoint"
+file = "faults/tier2/harness/l49_observe.py"
+find = '''_point(holding[-1], baseline_bytes) if holding else ParentMemoryPointNotSampled()'''
+replace = '''_point(max(holding, key=_by_value), baseline_bytes) if holding else ParentMemoryPointNotSampled()'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "memory_points_cut_the_readings_at_the_marks"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-parent-memory-point-not-sampled-inconclusive"
+file = "faults/tier2/harness/verdicts.py"
+find = '''                missing = _memory_points_missing(points, memory.post_drain)
+'''
+replace = '''                missing: list[str] = []
+'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "parent_memory_gaps_are_inconclusive_before_red"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-no-mallinfo2-inconclusive"
+file = "faults/tier2/harness/verdicts.py"
+find = '''            case HeapInUseNotCounted(cause=cause):
+                return Tier2VerdictDecision(
+                    Verdict.INCONCLUSIVE,
+                    Tier2VerdictReason.HEAP_IN_USE_NOT_PROVEN.value,
+                    fault_proof=f'{worker.service}: no mallinfo2: {cause}',
+                )
+'''
+replace = '''            case HeapInUseNotCounted():
+                pass
+'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "parent_memory_gaps_are_inconclusive_before_red"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-fast-never-claims-vmrss-without-mallinfo2"
+file = "faults/tier2/harness/l49_observe.py"
+find = '''                        case HeapInUseNotCounted():
+                            return heap_in_use
+'''
+replace = '''                        case HeapInUseNotCounted():
+                            return memory_points(vmrss, marks)
+'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "claimed_parent_memory_reads_the_source_of_the_profile"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-heap-in-use-floor-inconclusive"
+file = "faults/tier2/harness/verdicts.py"
+find = '''    if holding.growth_bytes >= floor_bytes:
+'''
+replace = '''    if floor_bytes >= 0:
+'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "fast_heap_in_use_floor"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-post-drain-memory-claim"
+file = "faults/tier2/harness/verdicts.py"
+find = '''            checks.append((L49WorkerClaim.POST_DRAIN_MEMORY, points.post_drain.growth_bytes < post_drain_bound))
+'''
+replace = '''            checks.append((L49WorkerClaim.POST_DRAIN_MEMORY, points.post_drain.growth_bytes <= post_drain_bound))
+'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "default_bytes_fill_memory_claims"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-flush-bound-keeps-the-pooled-buffers"
+file = "faults/tier2/harness/verdicts.py"
+find = '''    pooled_bytes = 0 if leaves_pool else L49_PARENT_POOL_CONNECTIONS * L49_DRIVER_COPIES_PER_STATEMENT * FUSED_BATCH_MAX_BYTES
+'''
+replace = '''    pooled_bytes = 0
+'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "parent_memory_bounds_both_profiles_and_variants"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-sampler-only-in-the-worker-parent"
+file = "faults/tier2/app/l49_parent_memory.py"
+find = ''' and environ.get(HORSIES_CHILD_PROCESS_ENV) != ENV_FLAG_ON'''
+replace = ''''''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "samples_parent_memory_only_in_the_worker_parent"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-wire-audit-counts-not-decoded-per-cause"
+file = "faults/tier2/harness/wire_tap.py"
+find = "                        connection_ended += 1\n"
+replace = "                        parameter_shape += 1\n"
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "not_decoded_per_cause"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-past-span-judges-each-end-by-its-span"
+file = "faults/tier2/harness/verdicts.py"
+find = '''    if span_end_wall <= window.repoint_start_wall:
+'''
+replace = '''    if span_end_wall >= 0:
+'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "judges_each_end_by_its_own_span or cut_end_place_boundaries"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-past-span-open-after-the-return-is-stored"
+file = "faults/tier2/harness/verdicts.py"
+find = '''        case L49CutEndPlace.OPEN_AFTER_RETURN:
+            return outcome is L49CutEndOutcome.STORED_ONCE
+'''
+replace = '''        case L49CutEndPlace.OPEN_AFTER_RETURN:
+            return outcome is not L49CutEndOutcome.NEITHER
+'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "end_open_after_the_return_is_stored_once or cut_end_outcome_allowed_per_place"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-past-span-metric-counts-the-span-ended-events"
+file = "faults/tier2/harness/verdicts.py"
+find = '''            (L49PastSpanWorkerClaim.SPAN_ENDED_METRIC, final.span_ended_delta == span_ended),
+'''
+replace = '''            (L49PastSpanWorkerClaim.SPAN_ENDED_METRIC, True),
+'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "past_span_red_paths"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-past-span-missing-span-start-is-a-read-failure"
+file = "faults/tier2/harness/l49_observe.py"
+find = '''    if missing:
+        return L49SpanStartsNotRead(cause=f'no AttemptEnded event'''
+replace = '''    if not reads:
+        return L49SpanStartsNotRead(cause=f'no AttemptEnded event'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "cut_ends_read_failures_are_never_a_guess"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-past-span-no-span-open-after-the-return-is-inconclusive"
+file = "faults/tier2/harness/verdicts.py"
+find = '''    if not any(place is L49CutEndPlace.OPEN_AFTER_RETURN for _, place, _ in judged):
+'''
+replace = '''    if False:
+'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "no_span_open_after_the_return_is_inconclusive or past_span_inconclusive_paths"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-past-span-releases-the-cut-ends-in-two-waves"
+file = "faults/tier2/harness/verdicts.py"
+find = '''L49_PAST_SPAN_WAVE_ONE_ENDS_PER_WORKER: Final = L49_BYTES_VARIANT_ENDS_PER_WORKER // 2
+'''
+replace = '''L49_PAST_SPAN_WAVE_ONE_ENDS_PER_WORKER: Final = L49_BYTES_VARIANT_ENDS_PER_WORKER
+'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "waves_split_each_worker_in_half"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-past-span-allowance-uses-the-half-of-the-span-left"
+file = "faults/tier2/harness/verdicts.py"
+find = '''    return min(statement_bound_s + longest_wait_s, 2 * statement_bound_s)
+'''
+replace = '''    return statement_bound_s + longest_wait_s
+'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "past_span_return_allowance_derivation"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-past-span-reads-by-the-beat-bound"
+file = "faults/tier2/harness/verdicts.py"
+find = '''    return timing.fail_closed_window_s - interval_s - retry_s - L49_PGBOUNCER_SERVER_CONNECT_TIMEOUT_S
+'''
+replace = '''    return timing.fail_closed_window_s
+'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "past_span_layout_derivation_both_profiles"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-past-span-names-the-cut-ends-not-read"
+file = "faults/tier2/harness/l49_observe.py"
+find = '''    not_read = tuple(task_id for task_id in task_ids if task_id not in seen)
+'''
+replace = '''    not_read = ()
+'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "cut_ends_read_state_names_the_ends_not_read"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-fast-floor-only-from-the-minimum-held-bytes"
+file = "faults/tier2/harness/verdicts.py"
+find = '''            if peak_held_bytes >= L49_HEAP_IN_USE_FLOOR_MIN_HELD_BYTES:
+'''
+replace = '''            if peak_held_bytes >= 0:
+'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "fast_count_fill_makes_no_memory_claim or floor_applies_from_the_minimum or parent_memory_role_by_source"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-past-span-beat-bound-includes-the-connect-timeout"
+file = "faults/tier2/harness/verdicts.py"
+find = '''    return timing.fail_closed_window_s - interval_s - retry_s - L49_PGBOUNCER_SERVER_CONNECT_TIMEOUT_S
+'''
+replace = '''    return timing.fail_closed_window_s - interval_s - retry_s
+'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "past_span_beat_bound_subtracts_the_pgbouncer_connect_timeout"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-past-span-wave-two-waits-for-the-repoint"
+file = "faults/tier2/harness/verdicts.py"
+find = '''    wave_two_release_s = read_budget_s + return_allowance_s + repoint_bound_s
+'''
+replace = '''    wave_two_release_s = read_budget_s + return_allowance_s
+'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "past_span_layout_derivation_both_profiles or past_span_layout_places_each_wave or past_span_repoint_bound_places_wave_two"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-past-span-repoint-bound-is-checked"
+file = "faults/tier2/harness/verdicts.py"
+find = '''        return self.repoint_duration_s <= L49_REPOINT_BOUND_S
+'''
+replace = '''        return True
+'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "past_span_repoint_over_the_bound_is_flagged"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+[[check]]
+id = "encoder-entry-vector-grows"
+file = "clients/python/bridge/src/encode/walk.rs"
+find = '''    let mut entries = Vec::with_capacity(dict.len());'''
+replace = '''    let mut entries = Vec::new();'''
+command = '''cargo test -p horsies-python --lib -- the_entry_vector_of_a_dict_of_a_million_entries_is_one_allocation'''
+expect = "fail"
+
+[[check]]
+id = "encoder-block-grows-by-doubling"
+file = "clients/python/bridge/src/encode/blocks.rs"
+find = '''            let room = BLOCK_BYTES - self.current.len();
+            let (now, later) = rest.split_at(room.min(rest.len()));
+            self.reserve_for(now.len());'''
+replace = '''            let (now, later) = rest.split_at(rest.len());
+            self.current.reserve(now.len());'''
+command = '''cargo test -p horsies-python --lib -- a_64_mib_result_peaks_at_the_text_and_one_block'''
+expect = "fail"
+
+[[check]]
+id = "encoder-float-text-not-python-repr"
+file = "clients/python/bridge/src/encode/text.rs"
+find = '''    match to_json_bytes_strict(&value) {'''
+replace = '''    match Ok::<_, ()>(format!("{value}").into_bytes()) {'''
+command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder.py -k "float_text_vectors" -q'''
+expect = "fail"
+
+[[check]]
+id = "encoder-json-value-exact-int-only"
+file = "clients/python/bridge/src/encode/walk.rs"
+find = '''        if value.is_instance_of::<PyInt>() {'''
+replace = '''        if value.is_exact_instance_of::<PyInt>() {'''
+command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder.py -k "json_value_positions_write_a_subclass" -q'''
+expect = "fail"
+
+[[check]]
+id = "encoder-text-accepts-a-str-subclass"
+file = "clients/python/bridge/src/encode/walk.rs"
+find = '''            Kind::Text => match value.cast_exact::<PyString>() {'''
+replace = '''            Kind::Text => match value.cast::<PyString>() {'''
+command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder.py -k "subclass_or_a_wrong_type_goes_to_pydantic" -q'''
+expect = "fail"
+
+[[check]]
+id = "encoder-validator-reads-a-sibling-walked"
+file = "clients/python/horsies/core/codec/encode_plan.py"
+find = '''                if node_type.startswith('function-'):
+                    return False'''
+replace = '''                if False:
+                    return False'''
+command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder.py -k "unit_node_keeps_the_read_back or reads_a_sibling" -q'''
+expect = "fail"
+
+[[check]]
+id = "encoder-unknown-union-shape-asserts"
+file = "clients/python/horsies/core/codec/encode_plan.py"
+find = '''                or member_type in names
+            ):
+                return self._unit(schema, under_record)'''
+replace = '''                or member_type in names
+            ):
+                raise AssertionError('union shape')'''
+command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder.py -k "union_shape_that_registration_refuses" -q'''
+expect = "fail"
+
+[[check]]
+id = "encoder-slotted-property-walked"
+file = "clients/python/horsies/core/codec/encode_plan.py"
+find = '''                if type(attribute) is not types.MemberDescriptorType:
+                    return False'''
+replace = '''                if False:
+                    return False'''
+command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder.py -k "slotted_class_with_a_property" -q'''
+expect = "fail"
+
+[[check]]
+id = "encoder-frame-writes-only-the-first-block"
+file = "core/src/worker/executor/protocol/header.rs"
+find = '''        parts.extend(self.body.slices().map(IoSlice::new));'''
+replace = '''        parts.extend(self.body.slices().take(1).map(IoSlice::new));'''
+command = '''cargo test -p horsies-core --lib -- held_blocks'''
+expect = "fail"
+
+[[check]]
+id = "encoder-byte-length-of-the-first-block-only"
+file = "core/src/worker/executor/protocol/values.rs"
+find = '''        self.blocks().map(<[u8]>::len).sum()'''
+replace = '''        self.blocks().take(1).map(<[u8]>::len).sum()'''
+command = '''cargo test -p horsies-core --lib -- held_blocks'''
+expect = "fail"
+
+[[check]]
+id = "encoder-refusal-replays-the-earlier-path"
+file = "clients/python/horsies/core/worker/child_runner.py"
+find = '''            return _encode_refused_response(task_name, walk_refusal_text(written))'''
+replace = '''            return NoOnePassPlan()'''
+command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder.py -k "refused_value_does_not_run_the_earlier_path" -q'''
+expect = "fail"
+
+[[check]]
+id = "encoder-json-value-position-without-the-fence"
+file = "clients/python/horsies/core/codec/encode_plan.py"
+find = '''            fences_json_value=any(
+                self._is_json_value_reference(node) for node in reachable
+            ),'''
+replace = '''            fences_json_value=False,'''
+command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder.py -k "subtype_value_that_the_fence_refuses" -q'''
+expect = "fail"
+
+[[check]]
+id = "encoder-plan-takes-a-node-without-a-codec"
+file = "clients/python/bridge/src/encode/plan.rs"
+find = '''            if codec.is_none() && !matches!(kind, Kind::JsonValue) {'''
+replace = '''            if false {'''
+command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder.py -k "node_without_a_codec_is_refused" -q'''
+expect = "fail"
+
+[[check]]
+id = "encoder-second-dump-inside-the-excluded-span"
+file = "clients/python/horsies/core/codec/encode_plan.py"
+find = '''            dumped_python = _dump(adapter, held, 'python', ())'''
+replace = '''            with within.excluded():
+                dumped_python = _dump(adapter, held, 'python', ())'''
+command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder.py -k "serializer_runs_outside_the_excluded_span" -q'''
+expect = "fail"
+
+[[check]]
+id = "encoder-position-text-without-a-total-bound"
+file = "clients/python/bridge/src/encode/walk.rs"
+find = '''        if whole > MAX_POSITION_CHARS {'''
+replace = '''        if false {'''
+command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder.py -k "position_over_the_total_bound" -q'''
+expect = "fail"
+
+[[check]]
+id = "encoder-field-name-without-a-segment-bound"
+file = "clients/python/bridge/src/encode/walk.rs"
+find = '''        if shown_chars + piece_chars > MAX_SEGMENT_CHARS {'''
+replace = '''        if false {'''
+command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder.py -k "field_name_over_the_segment_bound" -q'''
+expect = "fail"
+
+[[check]]
+id = "encoder-segment-cut-without-the-marker"
+file = "clients/python/bridge/src/encode/walk.rs"
+find = '''            shown.push_str(CUT_MARKER);
+            return shown;'''
+replace = '''            return shown;'''
+command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder.py -k "over_the_segment_bound_is_cut_with_the_marker" -q'''
+expect = "fail"
+
+[[check]]
+id = "encoder-segment-written-without-escapes"
+file = "clients/python/bridge/src/encode/walk.rs"
+find = '''        let piece = escaped_character(character);'''
+replace = '''        let piece = String::from(character);'''
+command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder.py -k "key_in_a_position_is_escaped" -q'''
+expect = "fail"
+
+[[check]]
+id = "encoder-isascii-of-a-subclass-runs-its-own-code"
+file = "clients/python/bridge/src/encode/walk.rs"
+find = '''        .call_method1("isascii", (text,))?'''
+replace = '''        .call_method1("__len__", (text,))
+        .and_then(|_| text.call_method0("isascii"))?'''
+command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder.py -k "str_subclass_cannot_run_its_own_isascii" -q'''
+expect = "fail"
+
+[[check]]
+id = "encoder-tagged-union-takes-the-variant-by-class"
+file = "clients/python/bridge/src/encode/walk.rs"
+find = '''            Some(named) if named.class.as_ptr() == class.as_ptr() => {'''
+replace = '''            Some(_) | None if true => {'''
+command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder.py -k "subclass_each_other or subclass_with_the_tag_of_its_parent" -q'''
+expect = "fail"
+
+[[check]]
+id = "encoder-fence-follows-a-cycle-of-definitions"
+file = "clients/python/horsies/core/codec/encode_plan.py"
+find = '''    if entered in visited:'''
+replace = '''    if False:'''
+command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder.py -k "fence_ends_on_data_that_holds_itself" -q'''
+expect = "fail"
+
+[[check]]
+id = "encoder-unit-reach-takes-every-definition"
+file = "clients/python/horsies/core/codec/encode_plan.py"
+find = '''        reachable = list(self._reachable(self._unit_body(schema)))'''
+replace = '''        reachable = list(self._reachable(unit_schema))'''
+command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder.py -k "unit_that_holds_no_json_value_does_not_refuse" -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-record-class-compared-at-the-top-record"
+file = "clients/python/horsies/core/codec/typed.py"
+find = '''    if not issubclass(type(held), type(read)):'''
+replace = '''    if compared_field is not None and not issubclass(type(held), type(read)):'''
+command = '''cd clients/python && uv run pytest tests/unit/test_strict_codec.py::TestTopRecordClassCompared -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-serializer-node-kind-is-a-string"
+file = "clients/python/horsies/core/codec/wire_shape.py"
+find = '''    if not isinstance(kind, str) or kind not in _TEMPORAL_KINDS:'''
+replace = '''    if kind not in _TEMPORAL_KINDS:'''
+command = '''cd clients/python && uv run pytest tests/unit/test_wire_shape.py::TestValidShapes::test_no_refusal tests/unit/test_signature_check.py::TestRecursiveFieldWalk::test_taskerror_walk_skipped tests/unit/test_signature_check.py::TestWireShapesNoValueCanCross::test_serializer_setting_found_in_a_model_with_a_field_named_type -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-computed-return-type-from-the-annotation"
+file = "clients/python/horsies/core/codec/typed.py"
+find = '''    if info.return_type is not PydanticUndefined:'''
+replace = '''    if True:'''
+command = '''cd clients/python && uv run pytest tests/unit/test_signature_check.py::TestWireShapesNoValueCanCross -k deferred tests/unit/test_strict_codec.py::TestDeferredBuildFenced -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-computed-return-type-of-a-cached-property"
+file = "clients/python/horsies/core/codec/typed.py"
+find = '''            function = wrapped.func'''
+replace = '''            function = wrapped.fget'''
+command = '''cd clients/python && uv run pytest tests/unit/test_signature_check.py::TestWireShapesNoValueCanCross -k deferred_dataclass_cached tests/unit/test_strict_codec.py::TestDeferredBuildFenced -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-fence-skips-a-computed-field-of-a-plain-type"
+file = "clients/python/horsies/core/codec/typed.py"
+find = '''        if _can_hold_json_value(field_type):'''
+replace = '''        if True:'''
+command = '''cd clients/python && uv run pytest tests/unit/test_strict_codec.py::TestComputedFieldRunsOnce tests/unit/test_strict_codec.py::TestDeferredBuildFenced::test_a_deferred_model_property_of_a_plain_type_runs_once -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-fence-reads-a-computed-field-that-can-hold-json"
+file = "clients/python/horsies/core/codec/typed.py"
+find = '''        if _can_hold_json_value(field_type):'''
+replace = '''        if False:'''
+command = '''cd clients/python && uv run pytest tests/unit/test_strict_codec.py::TestFenceReadsComputedFields tests/unit/test_strict_codec.py::TestDeferredBuildFenced -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-nan-decimal-compared-by-kind"
+file = "clients/python/horsies/core/codec/typed.py"
+find = '''    if held_nan or read_nan:'''
+replace = '''    if False:'''
+command = '''cd clients/python && uv run pytest tests/unit/test_strict_codec.py::TestNanDecimalsCompared -q'''
+expect = "fail"
+
+# ---- End-path progress frame, reception hold, protocol version 9 ----
+
+[[check]]
+id = "rlf-send-in-line-failure-needs-its-record-row"
+file = "core/migrations/1019_send_in.sql"
+find = '''        FROM horsies_release_line_fence_stage() f
+        LEFT JOIN horsies_release_line r
+            ON f.state = 'MIGRATING' AND f.settled_line < p_release_line
+            AND r.only_row AND r.state = 'MIGRATING'
+            AND r.settled_line = f.settled_line AND r.target_line = f.target_line;'''
+replace = '''        FROM horsies_release_line_fence_stage() f
+        LEFT JOIN horsies_release_line r
+            ON f.state = 'MIGRATING' AND f.settled_line < p_release_line
+            AND r.only_row AND r.state = 'MIGRATING'
+            AND FALSE;'''
+command = '''cargo test -p horsies-core --lib -- sql_tests::release_line_sql::a_send_in_refused_as_not_yet_advanced_carries_the_failure_record_of_its_snapshot --exact'''
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_rlf_" }
+
+[[check]]
+id = "rlf-send-in-line-failure-only-below-own-line"
+file = "core/migrations/1019_send_in.sql"
+find = '''        FROM horsies_release_line_fence_stage() f
+        LEFT JOIN horsies_release_line r
+            ON f.state = 'MIGRATING' AND f.settled_line < p_release_line
+            AND r.only_row AND r.state = 'MIGRATING'
+            AND r.settled_line = f.settled_line AND r.target_line = f.target_line;'''
+replace = '''        FROM horsies_release_line_fence_stage() f
+        LEFT JOIN horsies_release_line r
+            ON f.state = 'MIGRATING'
+            AND r.only_row AND r.state = 'MIGRATING'
+            AND r.settled_line = f.settled_line AND r.target_line = f.target_line;'''
+command = '''cargo test -p horsies-core --lib -- broker::postgres::send_in::tests::a_refusal_of_an_advance_away_from_this_line_names_no_failure --exact'''
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_rlf_" }
+
+[[check]]
+id = "rlf-rerun-in-read-line-failure-needs-its-record-row"
+file = "core/migrations/1021_rerun_in.sql"
+find = '''    v_stored_installation uuid;
+BEGIN
+    -- 1. The write fence, before any other check.
+    v_fence := horsies_release_line_fence(p_release_line);
+    IF v_fence IN ('LINE_ADVANCED', 'LINE_NOT_YET_ADVANCED') THEN
+        SELECT f.state, f.settled_line, f.target_line,
+            r.migration_failed_at, r.migration_failed_version, r.migration_failed_sqlstate, r.migration_failure
+        INTO v_stage_state, v_stage_settled, v_stage_target,
+            v_failed_at, v_failed_version, v_failed_sqlstate, v_failure
+        FROM horsies_release_line_fence_stage() f
+        LEFT JOIN horsies_release_line r
+            ON f.state = 'MIGRATING' AND f.settled_line < p_release_line
+            AND r.only_row AND r.state = 'MIGRATING'
+            AND r.settled_line = f.settled_line AND r.target_line = f.target_line;'''
+replace = '''    v_stored_installation uuid;
+BEGIN
+    -- 1. The write fence, before any other check.
+    v_fence := horsies_release_line_fence(p_release_line);
+    IF v_fence IN ('LINE_ADVANCED', 'LINE_NOT_YET_ADVANCED') THEN
+        SELECT f.state, f.settled_line, f.target_line,
+            r.migration_failed_at, r.migration_failed_version, r.migration_failed_sqlstate, r.migration_failure
+        INTO v_stage_state, v_stage_settled, v_stage_target,
+            v_failed_at, v_failed_version, v_failed_sqlstate, v_failure
+        FROM horsies_release_line_fence_stage() f
+        LEFT JOIN horsies_release_line r
+            ON f.state = 'MIGRATING' AND f.settled_line < p_release_line
+            AND r.only_row AND r.state = 'MIGRATING'
+            AND FALSE;'''
+command = '''cargo test -p horsies-core --lib -- sql_tests::release_line_sql::a_rerun_in_read_refused_as_not_yet_advanced_carries_the_failure_record_of_its_snapshot --exact'''
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_rlf_" }
+
+[[check]]
+id = "rlf-rerun-in-line-failure-needs-its-record-row"
+file = "core/migrations/1021_rerun_in.sql"
+find = '''    v_send_task_id uuid;
+BEGIN
+    -- 1. The write fence, before any other check.
+    v_fence := horsies_release_line_fence(p_release_line);
+    IF v_fence IN ('LINE_ADVANCED', 'LINE_NOT_YET_ADVANCED') THEN
+        SELECT f.state, f.settled_line, f.target_line,
+            r.migration_failed_at, r.migration_failed_version, r.migration_failed_sqlstate, r.migration_failure
+        INTO v_stage_state, v_stage_settled, v_stage_target,
+            v_failed_at, v_failed_version, v_failed_sqlstate, v_failure
+        FROM horsies_release_line_fence_stage() f
+        LEFT JOIN horsies_release_line r
+            ON f.state = 'MIGRATING' AND f.settled_line < p_release_line
+            AND r.only_row AND r.state = 'MIGRATING'
+            AND r.settled_line = f.settled_line AND r.target_line = f.target_line;'''
+replace = '''    v_send_task_id uuid;
+BEGIN
+    -- 1. The write fence, before any other check.
+    v_fence := horsies_release_line_fence(p_release_line);
+    IF v_fence IN ('LINE_ADVANCED', 'LINE_NOT_YET_ADVANCED') THEN
+        SELECT f.state, f.settled_line, f.target_line,
+            r.migration_failed_at, r.migration_failed_version, r.migration_failed_sqlstate, r.migration_failure
+        INTO v_stage_state, v_stage_settled, v_stage_target,
+            v_failed_at, v_failed_version, v_failed_sqlstate, v_failure
+        FROM horsies_release_line_fence_stage() f
+        LEFT JOIN horsies_release_line r
+            ON f.state = 'MIGRATING' AND f.settled_line < p_release_line
+            AND r.only_row AND r.state = 'MIGRATING'
+            AND FALSE;'''
+command = '''cargo test -p horsies-core --lib -- sql_tests::release_line_sql::a_rerun_in_refused_as_not_yet_advanced_carries_the_failure_record_of_its_snapshot --exact'''
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_rlf_" }
+
+[[check]]
+id = "rlf-rerun-in-refusal-line-failure-needs-its-record-row"
+file = "core/migrations/1021_rerun_in.sql"
+find = '''    v_expires_at timestamptz;
+BEGIN
+    -- 1. The write fence, before any other check.
+    v_fence := horsies_release_line_fence(p_release_line);
+    IF v_fence IN ('LINE_ADVANCED', 'LINE_NOT_YET_ADVANCED') THEN
+        SELECT f.state, f.settled_line, f.target_line,
+            r.migration_failed_at, r.migration_failed_version, r.migration_failed_sqlstate, r.migration_failure
+        INTO v_stage_state, v_stage_settled, v_stage_target,
+            v_failed_at, v_failed_version, v_failed_sqlstate, v_failure
+        FROM horsies_release_line_fence_stage() f
+        LEFT JOIN horsies_release_line r
+            ON f.state = 'MIGRATING' AND f.settled_line < p_release_line
+            AND r.only_row AND r.state = 'MIGRATING'
+            AND r.settled_line = f.settled_line AND r.target_line = f.target_line;'''
+replace = '''    v_expires_at timestamptz;
+BEGIN
+    -- 1. The write fence, before any other check.
+    v_fence := horsies_release_line_fence(p_release_line);
+    IF v_fence IN ('LINE_ADVANCED', 'LINE_NOT_YET_ADVANCED') THEN
+        SELECT f.state, f.settled_line, f.target_line,
+            r.migration_failed_at, r.migration_failed_version, r.migration_failed_sqlstate, r.migration_failure
+        INTO v_stage_state, v_stage_settled, v_stage_target,
+            v_failed_at, v_failed_version, v_failed_sqlstate, v_failure
+        FROM horsies_release_line_fence_stage() f
+        LEFT JOIN horsies_release_line r
+            ON f.state = 'MIGRATING' AND f.settled_line < p_release_line
+            AND r.only_row AND r.state = 'MIGRATING'
+            AND FALSE;'''
+command = '''cargo test -p horsies-core --lib -- sql_tests::release_line_sql::a_rerun_in_refusal_refused_as_not_yet_advanced_carries_the_failure_record_of_its_snapshot --exact'''
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_rlf_" }
+
+[[check]]
+id = "rlf-send-in-older-advance-failure-not-reported"
+file = "core/migrations/1019_send_in.sql"
+find = '''        FROM horsies_release_line_fence_stage() f
+        LEFT JOIN horsies_release_line r
+            ON f.state = 'MIGRATING' AND f.settled_line < p_release_line
+            AND r.only_row AND r.state = 'MIGRATING'
+            AND r.settled_line = f.settled_line AND r.target_line = f.target_line;'''
+replace = '''        FROM horsies_release_line_fence_stage() f
+        LEFT JOIN horsies_release_line r
+            ON f.state = 'MIGRATING' AND f.settled_line < p_release_line
+            AND r.only_row AND r.state = 'MIGRATING'
+            AND TRUE;'''
+command = '''cargo test -p horsies-core --lib -- sql_tests::release_line_sql::a_send_in_refused_with_an_older_snapshot_names_no_failure_of_an_older_advance --exact'''
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_rlf_" }
+
+[[check]]
+id = "rlf-rerun-in-read-older-advance-failure-not-reported"
+file = "core/migrations/1021_rerun_in.sql"
+find = '''    v_stored_installation uuid;
+BEGIN
+    -- 1. The write fence, before any other check.
+    v_fence := horsies_release_line_fence(p_release_line);
+    IF v_fence IN ('LINE_ADVANCED', 'LINE_NOT_YET_ADVANCED') THEN
+        SELECT f.state, f.settled_line, f.target_line,
+            r.migration_failed_at, r.migration_failed_version, r.migration_failed_sqlstate, r.migration_failure
+        INTO v_stage_state, v_stage_settled, v_stage_target,
+            v_failed_at, v_failed_version, v_failed_sqlstate, v_failure
+        FROM horsies_release_line_fence_stage() f
+        LEFT JOIN horsies_release_line r
+            ON f.state = 'MIGRATING' AND f.settled_line < p_release_line
+            AND r.only_row AND r.state = 'MIGRATING'
+            AND r.settled_line = f.settled_line AND r.target_line = f.target_line;'''
+replace = '''    v_stored_installation uuid;
+BEGIN
+    -- 1. The write fence, before any other check.
+    v_fence := horsies_release_line_fence(p_release_line);
+    IF v_fence IN ('LINE_ADVANCED', 'LINE_NOT_YET_ADVANCED') THEN
+        SELECT f.state, f.settled_line, f.target_line,
+            r.migration_failed_at, r.migration_failed_version, r.migration_failed_sqlstate, r.migration_failure
+        INTO v_stage_state, v_stage_settled, v_stage_target,
+            v_failed_at, v_failed_version, v_failed_sqlstate, v_failure
+        FROM horsies_release_line_fence_stage() f
+        LEFT JOIN horsies_release_line r
+            ON f.state = 'MIGRATING' AND f.settled_line < p_release_line
+            AND r.only_row AND r.state = 'MIGRATING'
+            AND TRUE;'''
+command = '''cargo test -p horsies-core --lib -- sql_tests::release_line_sql::a_rerun_in_read_refused_with_an_older_snapshot_names_no_failure_of_an_older_advance --exact'''
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_rlf_" }
+
+[[check]]
+id = "rlf-rerun-in-read-line-failure-only-below-own-line"
+file = "core/migrations/1021_rerun_in.sql"
+find = '''    v_stored_installation uuid;
+BEGIN
+    -- 1. The write fence, before any other check.
+    v_fence := horsies_release_line_fence(p_release_line);
+    IF v_fence IN ('LINE_ADVANCED', 'LINE_NOT_YET_ADVANCED') THEN
+        SELECT f.state, f.settled_line, f.target_line,
+            r.migration_failed_at, r.migration_failed_version, r.migration_failed_sqlstate, r.migration_failure
+        INTO v_stage_state, v_stage_settled, v_stage_target,
+            v_failed_at, v_failed_version, v_failed_sqlstate, v_failure
+        FROM horsies_release_line_fence_stage() f
+        LEFT JOIN horsies_release_line r
+            ON f.state = 'MIGRATING' AND f.settled_line < p_release_line
+            AND r.only_row AND r.state = 'MIGRATING'
+            AND r.settled_line = f.settled_line AND r.target_line = f.target_line;'''
+replace = '''    v_stored_installation uuid;
+BEGIN
+    -- 1. The write fence, before any other check.
+    v_fence := horsies_release_line_fence(p_release_line);
+    IF v_fence IN ('LINE_ADVANCED', 'LINE_NOT_YET_ADVANCED') THEN
+        SELECT f.state, f.settled_line, f.target_line,
+            r.migration_failed_at, r.migration_failed_version, r.migration_failed_sqlstate, r.migration_failure
+        INTO v_stage_state, v_stage_settled, v_stage_target,
+            v_failed_at, v_failed_version, v_failed_sqlstate, v_failure
+        FROM horsies_release_line_fence_stage() f
+        LEFT JOIN horsies_release_line r
+            ON f.state = 'MIGRATING'
+            AND r.only_row AND r.state = 'MIGRATING'
+            AND r.settled_line = f.settled_line AND r.target_line = f.target_line;'''
+command = '''cargo test -p horsies-core --lib -- sql_tests::release_line_sql::a_rerun_in_read_refused_as_not_yet_advanced_carries_the_failure_record_of_its_snapshot --exact'''
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_rlf_" }
+
+[[check]]
+id = "rlf-rerun-in-older-advance-failure-not-reported"
+file = "core/migrations/1021_rerun_in.sql"
+find = '''    v_send_task_id uuid;
+BEGIN
+    -- 1. The write fence, before any other check.
+    v_fence := horsies_release_line_fence(p_release_line);
+    IF v_fence IN ('LINE_ADVANCED', 'LINE_NOT_YET_ADVANCED') THEN
+        SELECT f.state, f.settled_line, f.target_line,
+            r.migration_failed_at, r.migration_failed_version, r.migration_failed_sqlstate, r.migration_failure
+        INTO v_stage_state, v_stage_settled, v_stage_target,
+            v_failed_at, v_failed_version, v_failed_sqlstate, v_failure
+        FROM horsies_release_line_fence_stage() f
+        LEFT JOIN horsies_release_line r
+            ON f.state = 'MIGRATING' AND f.settled_line < p_release_line
+            AND r.only_row AND r.state = 'MIGRATING'
+            AND r.settled_line = f.settled_line AND r.target_line = f.target_line;'''
+replace = '''    v_send_task_id uuid;
+BEGIN
+    -- 1. The write fence, before any other check.
+    v_fence := horsies_release_line_fence(p_release_line);
+    IF v_fence IN ('LINE_ADVANCED', 'LINE_NOT_YET_ADVANCED') THEN
+        SELECT f.state, f.settled_line, f.target_line,
+            r.migration_failed_at, r.migration_failed_version, r.migration_failed_sqlstate, r.migration_failure
+        INTO v_stage_state, v_stage_settled, v_stage_target,
+            v_failed_at, v_failed_version, v_failed_sqlstate, v_failure
+        FROM horsies_release_line_fence_stage() f
+        LEFT JOIN horsies_release_line r
+            ON f.state = 'MIGRATING' AND f.settled_line < p_release_line
+            AND r.only_row AND r.state = 'MIGRATING'
+            AND TRUE;'''
+command = '''cargo test -p horsies-core --lib -- sql_tests::release_line_sql::a_rerun_in_refused_with_an_older_snapshot_names_no_failure_of_an_older_advance --exact'''
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_rlf_" }
+
+[[check]]
+id = "rlf-rerun-in-line-failure-only-below-own-line"
+file = "core/migrations/1021_rerun_in.sql"
+find = '''    v_send_task_id uuid;
+BEGIN
+    -- 1. The write fence, before any other check.
+    v_fence := horsies_release_line_fence(p_release_line);
+    IF v_fence IN ('LINE_ADVANCED', 'LINE_NOT_YET_ADVANCED') THEN
+        SELECT f.state, f.settled_line, f.target_line,
+            r.migration_failed_at, r.migration_failed_version, r.migration_failed_sqlstate, r.migration_failure
+        INTO v_stage_state, v_stage_settled, v_stage_target,
+            v_failed_at, v_failed_version, v_failed_sqlstate, v_failure
+        FROM horsies_release_line_fence_stage() f
+        LEFT JOIN horsies_release_line r
+            ON f.state = 'MIGRATING' AND f.settled_line < p_release_line
+            AND r.only_row AND r.state = 'MIGRATING'
+            AND r.settled_line = f.settled_line AND r.target_line = f.target_line;'''
+replace = '''    v_send_task_id uuid;
+BEGIN
+    -- 1. The write fence, before any other check.
+    v_fence := horsies_release_line_fence(p_release_line);
+    IF v_fence IN ('LINE_ADVANCED', 'LINE_NOT_YET_ADVANCED') THEN
+        SELECT f.state, f.settled_line, f.target_line,
+            r.migration_failed_at, r.migration_failed_version, r.migration_failed_sqlstate, r.migration_failure
+        INTO v_stage_state, v_stage_settled, v_stage_target,
+            v_failed_at, v_failed_version, v_failed_sqlstate, v_failure
+        FROM horsies_release_line_fence_stage() f
+        LEFT JOIN horsies_release_line r
+            ON f.state = 'MIGRATING'
+            AND r.only_row AND r.state = 'MIGRATING'
+            AND r.settled_line = f.settled_line AND r.target_line = f.target_line;'''
+command = '''cargo test -p horsies-core --lib -- sql_tests::release_line_sql::a_rerun_in_refused_as_not_yet_advanced_carries_the_failure_record_of_its_snapshot --exact'''
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_rlf_" }
+
+[[check]]
+id = "rlf-rerun-in-refusal-older-advance-failure-not-reported"
+file = "core/migrations/1021_rerun_in.sql"
+find = '''    v_expires_at timestamptz;
+BEGIN
+    -- 1. The write fence, before any other check.
+    v_fence := horsies_release_line_fence(p_release_line);
+    IF v_fence IN ('LINE_ADVANCED', 'LINE_NOT_YET_ADVANCED') THEN
+        SELECT f.state, f.settled_line, f.target_line,
+            r.migration_failed_at, r.migration_failed_version, r.migration_failed_sqlstate, r.migration_failure
+        INTO v_stage_state, v_stage_settled, v_stage_target,
+            v_failed_at, v_failed_version, v_failed_sqlstate, v_failure
+        FROM horsies_release_line_fence_stage() f
+        LEFT JOIN horsies_release_line r
+            ON f.state = 'MIGRATING' AND f.settled_line < p_release_line
+            AND r.only_row AND r.state = 'MIGRATING'
+            AND r.settled_line = f.settled_line AND r.target_line = f.target_line;'''
+replace = '''    v_expires_at timestamptz;
+BEGIN
+    -- 1. The write fence, before any other check.
+    v_fence := horsies_release_line_fence(p_release_line);
+    IF v_fence IN ('LINE_ADVANCED', 'LINE_NOT_YET_ADVANCED') THEN
+        SELECT f.state, f.settled_line, f.target_line,
+            r.migration_failed_at, r.migration_failed_version, r.migration_failed_sqlstate, r.migration_failure
+        INTO v_stage_state, v_stage_settled, v_stage_target,
+            v_failed_at, v_failed_version, v_failed_sqlstate, v_failure
+        FROM horsies_release_line_fence_stage() f
+        LEFT JOIN horsies_release_line r
+            ON f.state = 'MIGRATING' AND f.settled_line < p_release_line
+            AND r.only_row AND r.state = 'MIGRATING'
+            AND TRUE;'''
+command = '''cargo test -p horsies-core --lib -- sql_tests::release_line_sql::a_rerun_in_refusal_refused_with_an_older_snapshot_names_no_failure_of_an_older_advance --exact'''
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_rlf_" }
+
+[[check]]
+id = "rlf-rerun-in-refusal-line-failure-only-below-own-line"
+file = "core/migrations/1021_rerun_in.sql"
+find = '''    v_expires_at timestamptz;
+BEGIN
+    -- 1. The write fence, before any other check.
+    v_fence := horsies_release_line_fence(p_release_line);
+    IF v_fence IN ('LINE_ADVANCED', 'LINE_NOT_YET_ADVANCED') THEN
+        SELECT f.state, f.settled_line, f.target_line,
+            r.migration_failed_at, r.migration_failed_version, r.migration_failed_sqlstate, r.migration_failure
+        INTO v_stage_state, v_stage_settled, v_stage_target,
+            v_failed_at, v_failed_version, v_failed_sqlstate, v_failure
+        FROM horsies_release_line_fence_stage() f
+        LEFT JOIN horsies_release_line r
+            ON f.state = 'MIGRATING' AND f.settled_line < p_release_line
+            AND r.only_row AND r.state = 'MIGRATING'
+            AND r.settled_line = f.settled_line AND r.target_line = f.target_line;'''
+replace = '''    v_expires_at timestamptz;
+BEGIN
+    -- 1. The write fence, before any other check.
+    v_fence := horsies_release_line_fence(p_release_line);
+    IF v_fence IN ('LINE_ADVANCED', 'LINE_NOT_YET_ADVANCED') THEN
+        SELECT f.state, f.settled_line, f.target_line,
+            r.migration_failed_at, r.migration_failed_version, r.migration_failed_sqlstate, r.migration_failure
+        INTO v_stage_state, v_stage_settled, v_stage_target,
+            v_failed_at, v_failed_version, v_failed_sqlstate, v_failure
+        FROM horsies_release_line_fence_stage() f
+        LEFT JOIN horsies_release_line r
+            ON f.state = 'MIGRATING'
+            AND r.only_row AND r.state = 'MIGRATING'
+            AND r.settled_line = f.settled_line AND r.target_line = f.target_line;'''
+command = '''cargo test -p horsies-core --lib -- sql_tests::release_line_sql::a_rerun_in_refusal_refused_as_not_yet_advanced_carries_the_failure_record_of_its_snapshot --exact'''
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_rlf_" }
+
+[[check]]
+id = "rlf-not-yet-advanced-stage-below-own-send-in"
+file = "core/src/core/task/send_in.rs"
+find = '''    let stored = not_yet_line(stored)?;'''
+replace = '''    let stored = stored;'''
+command = '''cargo test -p horsies-core --lib -- core::task::send_in::tests::a_not_yet_advanced_answer_whose_stage_is_not_below_this_build_is_row_refused --exact'''
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_rlf_" }
+
+[[check]]
+id = "rlf-not-yet-advanced-stage-below-own-rerun-in"
+file = "core/src/core/task/send_in.rs"
+find = '''    let stored = not_yet_line(stored)?;'''
+replace = '''    let stored = stored;'''
+command = '''cargo test -p horsies-core --lib -- core::history::rerun::rerun_in::tests::a_not_yet_advanced_answer_whose_stage_is_not_below_this_build_is_row_refused --exact'''
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_rlf_" }
+
+[[check]]
+id = "rlf-serve-reads-the-record"
+file = "core/src/worker/worker.rs"
+find = '''        serve_end_with_record(&self.broker, ended).await'''
+replace = '''        ended'''
+command = '''cargo test -p horsies-core --lib -- worker::worker::held_task_tests::a_recorded_failed_advance_to_the_worker_s_line_ends_its_run_with_migration_failed --exact'''
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_rlf_" }
+
+[[check]]
+id = "rlf-fence-admitting-replaces-the-stage-body"
+file = "core/migrations/1012_release_line.sql"
+find = '''    EXECUTE format(
+        $body$CREATE OR REPLACE FUNCTION horsies_release_line_fence_stage()
+RETURNS TABLE(state text, settled_line integer, target_line integer)
+    LANGUAGE plpgsql VOLATILE
+    AS $stage$
+BEGIN
+    RETURN QUERY SELECT 'SETTLED'::text, %1$s::integer, NULL::integer;
+END
+$stage$
+$body$,
+        p_line
+    );
+'''
+replace = ''''''
+command = '''cargo test -p horsies-core --lib -- sql_tests::release_line_sql::a_send_in_whose_snapshot_is_older_than_a_transition_answers_the_stage_of_the_fence --exact'''
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_rlf_" }
+
+# ---- Fault row L3-start: the burst waits for a claim pass result under the toxic ----
+# The mutation proves the claim link when settled claim passes grow by two instead of one.
+
+[[check]]
+id = "l3-start-claim-link-proof-needs-one-settled-pass"
+file = "faults/tier1/harness/claim_link.py"
+find = '''                if counts.settled - baseline.settled >= CLAIM_LINK_MIN_GROWTH:'''
+replace = '''                if counts.settled - baseline.settled > CLAIM_LINK_MIN_GROWTH:'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier1/tests_unit/test_claim_link.py -k "proven_when_settled_passes_grow_by_one"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+# ---- End-path progress frame, reception hold, protocol version 9 ----
+
+[[check]]
+id = "end-path-rearm-never-moves-the-first-backstop-earlier"
+file = "core/src/worker/executor/slots/seat_runs.rs"
+find = '''                at: at.max(now + window),'''
+replace = '''                at: now + window,'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::end_progress_tests::an_end_progress_frame_long_before_the_deadline_leaves_the_first_backstop_unchanged --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-count-must-grow"
+file = "core/src/worker/executor/slots/seat_runs.rs"
+find = '''match frame.work > *previous {'''
+replace = '''match frame.work >= *previous {'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::end_progress_tests::a_count_that_does_not_grow_is_out_of_turn --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-window-of-an-async-run-holds-the-cancel-grace"
+file = "core/src/worker/executor/slots/seat_runs.rs"
+find = '''            RunWork::AsyncTask { grace, .. } => Self::NoEarlierThan(
+                Duration::from_millis(grace.get()).saturating_add(SHARED_BACKSTOP_MARGIN),
+            ),
+            RunWork::ThreadTask { .. } => Self::NoEarlierThan(SHARED_BACKSTOP_MARGIN),
+            RunWork::Refusal => Self::Unchanged,'''
+replace = '''            RunWork::AsyncTask { .. } | RunWork::ThreadTask { .. } => {
+                Self::NoEarlierThan(SHARED_BACKSTOP_MARGIN)
+            }
+            RunWork::Refusal => Self::Unchanged,'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::end_progress_tests::the_end_path_window_is_the_cancel_grace_and_the_margin_for_async_and_the_margin_for_thread --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-cancel-moves-the-first-backstop"
+file = "core/src/worker/executor/slots/seat_runs.rs"
+find = '''                CancelSend::SendAfterEndPath {
+                    run: seat.run,
+                    rearm: FirstRearm::end_path_window(seat.work),
+                }'''
+replace = '''                CancelSend::SendAfterEndPath {
+                    run: seat.run,
+                    rearm: FirstRearm::Unchanged,
+                }'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::end_progress_tests::a_cancel_sent_in_the_end_path_requests_it_and_moves_the_first_backstop --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-crossed-frame-moves-nothing"
+file = "core/src/worker/executor/slots/seat_runs.rs"
+find = '''            ) => Ok(FirstRearm::Unchanged),
+            (
+                RunWork::AsyncTask { .. } | RunWork::ThreadTask { .. },
+                RunStopReport::DeadlineReported'''
+replace = '''            ) => Ok(FirstRearm::end_path_window(seat.work)),
+            (
+                RunWork::AsyncTask { .. } | RunWork::ThreadTask { .. },
+                RunStopReport::DeadlineReported'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::end_progress_tests::an_end_progress_frame_that_crossed_the_cancel_is_accepted_and_moves_nothing --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-verdict-own-backstop-at-loss"
+file = "core/src/worker/executor/slots/seat_runs.rs"
+find = '''    if killed_by_own_backstop_in_end_path(seat, kill) {'''
+replace = '''    if false && killed_by_own_backstop_in_end_path(seat, kill) {'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::end_progress_tests::a_run_whose_own_backstop_killed_the_child_in_its_end_path_times_out_and_retries_isolated --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-verdict-own-backstop-at-late-exit"
+file = "core/src/worker/executor/slots/seat_runs.rs"
+find = '''            timed_out(work, run, retry_at_own_backstop_kill(report))'''
+replace = '''            timed_out(work, run, RetryPlacement::SameClass)'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::end_progress_tests::a_late_exit_after_the_own_backstop_in_the_end_path_retries_isolated --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-backstop-kill-is-named"
+file = "core/src/worker/executor/slots/seat_runs.rs"
+find = '''            ChildKill::NoNamedKill => self.kill = ChildKill::OwnBackstop { run },'''
+replace = '''            ChildKill::NoNamedKill => {}'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::end_progress_tests::a_named_backstop_kill_stays_and_a_blocked_loop_report_replaces_it --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "reception-hold-stall-is-strict"
+file = "core/src/worker/executor/slots/reception_hold.rs"
+find = '''    now < last_byte_at + RECEPTION_STALL'''
+replace = '''    now <= last_byte_at + RECEPTION_STALL'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::end_progress_tests::a_frame_with_no_byte_for_the_stall_does_not_hold_the_backstop --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "reception-hold-gap-ends-the-hold"
+file = "core/src/worker/executor/slots/reception_hold.rs"
+find = '''        (ReceptionHold::HeldForGap { until }, _) if now < until => {'''
+replace = '''        (ReceptionHold::HeldForGap { until }, _) if now <= until + RECEPTION_GAP => {'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::end_progress_tests::a_hold_for_a_gap_waits_until_its_end_and_then_is_spent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "reception-hold-next-check-is-later-than-now"
+file = "core/src/worker/executor/slots/reception_hold.rs"
+find = '''    (now + RECEPTION_GAP).min(last_byte_at + RECEPTION_STALL)'''
+replace = '''    last_byte_at + RECEPTION_STALL'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::end_progress_tests::a_hold_for_a_frame_goes_on_while_that_frame_receives_bytes --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "inbox-merges-progress-frames-of-a-run"
+file = "core/src/worker/executor/supervisor/channel.rs"
+find = '''        Some(ChildFrame::EndProgress(queued)) if queued.run == new.run => {'''
+replace = '''        Some(ChildFrame::EndProgress(queued)) if false && queued.run == new.run => {'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::supervisor::inbox_tests::a_progress_frame_takes_the_place_of_the_queued_progress_frame_of_its_run --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "inbox-refuses-a-count-that-does-not-grow"
+file = "core/src/worker/executor/supervisor/channel.rs"
+find = '''            match new.work > queued.work {'''
+replace = '''            match new.work >= queued.work {'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::supervisor::inbox_tests::a_progress_frame_with_a_count_that_does_not_grow_is_refused --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "mailbox-bound-holds-five-frames-per-seat"
+file = "core/src/worker/executor/supervisor/channel.rs"
+find = '''const MAILBOX_FRAMES_PER_SEAT: usize = 5;'''
+replace = '''const MAILBOX_FRAMES_PER_SEAT: usize = 4;'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::supervisor::tests::the_mailbox_holds_five_frames_per_seat_and_two --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-latch-lost-answers-already-stopped"
+file = "core/src/worker/executor/child_host/run_work.rs"
+find = '''                SignalState::Fired { cause } => EndPathEntry::AlreadyStopped { cause },'''
+replace = '''                SignalState::Fired { .. } => EndPathEntry::Latched,'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::end_path_latch_tests::the_latch_of_a_signal_that_an_operator_cancel_fired_answers_already_stopped --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "slot-end-progress-frame-not-applied"
+file = "core/src/worker/executor/slots/shared_slot.rs"
+find = '''        ChildFrame::EndProgress(progress) => on_end_progress(generation, &progress),'''
+replace = '''        ChildFrame::EndProgress(progress) => match false {
+            true => on_end_progress(generation, &progress),
+            false => Ok(()),
+        },'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::shared_slot::end_path_slot_tests::an_end_path_whose_work_grows_keeps_its_seat_and_a_stopped_end_path_is_killed --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-work-count-stays-at-the-bound"
+file = "core/src/worker/executor/child_host/run_work.rs"
+find = '''                    Some(count.saturating_add(work).min(END_WORK_BOUND))'''
+replace = '''                    Some(count.saturating_add(work))'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::end_path_latch_tests::the_work_count_stays_at_the_bound --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "slot-backstops-not-run-on-expiry"
+file = "core/src/worker/executor/slots/shared_slot.rs"
+find = '''            run_backstops(generation).await;
+            Flow::Continue'''
+replace = '''            let _ = run_backstops;
+            Flow::Continue'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::shared_slot::end_path_slot_tests::an_end_path_whose_work_grows_keeps_its_seat_and_a_stopped_end_path_is_killed --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-sender-sets-only-a-larger-count"
+file = "core/src/worker/executor/child_host/end_path.rs"
+find = '''            Some(last) if work <= last => return ProgressReport::NotLarger,'''
+replace = '''            Some(last) if work < last => return ProgressReport::NotLarger,'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::end_path_latch_tests::a_sender_sets_an_entry_only_with_a_larger_count --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "slot-backstop-ignores-the-reception-of-the-channel"
+file = "core/src/worker/executor/slots/shared_slot.rs"
+find = '''    let reception = generation.channel.reception();'''
+replace = '''    let reception = crate::worker::executor::supervisor::Reception {
+        frames_done: 0,
+        state: crate::worker::executor::supervisor::ReceptionState::Idle {
+            last_frame_end: now - std::time::Duration::from_secs(60),
+        },
+    };'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::shared_slot::end_path_slot_tests::a_frame_of_another_seat_in_reception_holds_a_due_backstop_until_it_stalls --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-writer-frame-removes-the-progress-entry"
+file = "core/src/worker/executor/child_host/frame_writer.rs"
+find = '''                let _stale = self.progress.remove(&dispatch);'''
+replace = '''                let _stale = dispatch;'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::frame_writer_tests::a_result_of_a_run_removes_its_progress_entry --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "slot-cancel-in-end-path-does-not-rearm-the-backstop"
+file = "core/src/worker/executor/slots/shared_slot.rs"
+find = '''            CancelSend::SendAfterEndPath { run, rearm } => {
+                rearm_first_backstop(generation, run, rearm);'''
+replace = '''            CancelSend::SendAfterEndPath { run, rearm } => {
+                let _ = rearm;'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::shared_slot::end_path_slot_tests::a_cancel_during_the_end_path_with_16_seats_does_not_kill_the_child_at_once --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-writer-control-follows-the-frame-in-write"
+file = "core/src/worker/executor/child_host/frame_writer.rs"
+find = '''        self.in_write == InWrite::BodyFrame(of) || self.body.iter().any(|queued| queued.of == of)'''
+replace = '''        self.body.iter().any(|queued| queued.of == of)'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::frame_writer_tests::a_control_frame_of_a_run_with_a_frame_in_write_follows_the_body_lane --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-thread-latch-starts-the-ticker"
+file = "core/src/worker/executor/child_host/end_path.rs"
+find = '''                self.ticker.start();
+                EndPathEntry::Latched'''
+replace = '''                EndPathEntry::Latched'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::end_path_seat_tests::a_deadline_after_the_return_of_a_thread_body_keeps_the_result --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_childend_" }
+
+[[check]]
+id = "end-path-async-progress-reads-the-run-count"
+file = "core/src/worker/executor/child_host/end_path.rs"
+find = '''            SignalState::EndPath => self.sender.report(writer, self.signal.end_work()),'''
+replace = '''            SignalState::EndPath => ProgressReport::NotInEndPath,'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::end_path_seat_tests::a_deadline_after_the_return_of_an_async_body_keeps_the_result --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_childend_" }
+[[check]]
+id = "end-path-ts-array-walk-yields"
+file = "clients/typescript/horsies/src/codec/end-path-writer.ts"
+find = '''    if (buffer.spent()) {
+      yield;
+    }
+
+    if (value.length !== length) {'''
+replace = '''    if (value.length !== length) {'''
+command = '''cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/codec/end-path-writer.test.ts -t "25,000 ints yield twice"'''
+expect = "fail"
+timeout_minutes = 45
+[[check]]
+id = "end-path-ts-string-in-one-piece"
+file = "clients/typescript/horsies/src/codec/end-path-writer.ts"
+find = '''  if (!isString(value) || value.length <= END_SLICE_BYTES) {'''
+replace = '''  if (!isString(value) || value.length <= Number.MAX_SAFE_INTEGER) {'''
+command = '''cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/codec/end-path-writer.test.ts -t "a string of 3 MiB writes the text of JSON.stringify"'''
+expect = "fail"
+timeout_minutes = 45
+[[check]]
+id = "end-path-ts-conversion-skips-read-back"
+file = "clients/typescript/horsies/src/codec/end-path-plan.ts"
+find = '''    case "taskOutcome":
+    case "conversion":
+    case "checked":
+    case "lazy":
+      return { position: "unit", kind };'''
+replace = '''    case "taskOutcome":
+    case "checked":
+    case "lazy":
+      return { position: "unit", kind };
+    case "conversion":
+      return { position: "plainLeaf", kind };'''
+command = '''cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/codec/end-path-writer.test.ts -t "a conversion is read back"'''
+expect = "fail"
+timeout_minutes = 45
+[[check]]
+id = "end-path-ts-no-stop-check"
+file = "clients/typescript/horsies/src/child/end-path.ts"
+find = '''    if (progress.kind === "stopped") {
+      return { kind: "stopped", cause: progress.cause };'''
+replace = '''    if (progress.kind === "stopped" && progress.cause === undefined) {
+      return { kind: "stopped", cause: progress.cause };'''
+command = '''cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/child/end-path-slices.test.ts -t "a stop at the second slice ends the walk"'''
+expect = "fail"
+timeout_minutes = 45
+[[check]]
+id = "end-path-ts-one-bracket-for-all-slices"
+file = "clients/typescript/horsies/src/child/end-path.ts"
+find = '    const done = walk.marks.endPath(() => sliceDone(walk.port, steps, buffer));'
+replace = '    const done = sliceDone(walk.port, steps, buffer);'
+command = '''cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/child/end-path-slices.test.ts -t "a root checked unit of more than one slice"'''
+expect = "fail"
+timeout_minutes = 45
+[[check]]
+id = "end-path-ts-unit-passes-add-no-work"
+file = "clients/typescript/horsies/src/codec/end-path-writer.ts"
+find = '''    buffer.addWork(characters);'''
+replace = '''    void characters;'''
+command = '''cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/child/end-path-slices.test.ts -t "a root checked unit of more than one slice"'''
+expect = "fail"
+timeout_minutes = 45
+[[check]]
+id = "end-path-ts-array-open-costs-no-credit"
+file = "clients/typescript/horsies/src/codec/end-path-writer.ts"
+find = '''  buffer.writeOpening("[");'''
+replace = '''  buffer.writeFraming("[");'''
+command = '''cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/codec/end-path-writer.test.ts -t "200,000 empty arrays yield"'''
+expect = "fail"
+timeout_minutes = 45
+[[check]]
+id = "end-path-ts-record-open-costs-no-credit"
+file = "clients/typescript/horsies/src/codec/end-path-writer.ts"
+find = '''  buffer.writeOpening("{");
+
+  for (const [index, key] of keys.entries()) {'''
+replace = '''  buffer.writeFraming("{");
+
+  for (const [index, key] of keys.entries()) {'''
+command = '''cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/codec/end-path-writer.test.ts -t "200,000 empty records yield"'''
+expect = "fail"
+timeout_minutes = 45
+[[check]]
+id = "end-path-ts-object-open-costs-no-credit"
+file = "clients/typescript/horsies/src/codec/end-path-writer.ts"
+find = '''  buffer.writeOpening("{");
+  let first = true;'''
+replace = '''  buffer.writeFraming("{");
+  let first = true;'''
+command = '''cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/codec/end-path-writer.test.ts -t "200,000 objects with no member yield"'''
+expect = "fail"
+timeout_minutes = 45
+[[check]]
+id = "end-path-ts-absent-member-costs-no-credit"
+file = "clients/typescript/horsies/src/codec/end-path-writer.ts"
+find = '''    buffer.spendExamined();
+'''
+replace = ''''''
+command = '''cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/codec/end-path-writer.test.ts -t "200,000 objects of 50 absent optional members yield"'''
+expect = "fail"
+timeout_minutes = 45
+[[check]]
+id = "end-path-ts-read-back-parse-has-no-value-cap"
+file = "clients/typescript/horsies/src/codec/number-text.ts"
+find = '''sliceValues >= END_SLICE_VALUES || '''
+replace = ''''''
+command = '''cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/codec/end-path-writer.test.ts -t "25,000 integers"'''
+expect = "fail"
+timeout_minutes = 45
+[[check]]
+id = "end-path-ts-read-back-string-scans-in-one-chunk"
+file = "clients/typescript/horsies/src/codec/number-text.ts"
+find = '''Math.max(1, END_SLICE_BYTES - (reader.offset() - sliceStart))'''
+replace = '''Number.POSITIVE_INFINITY'''
+command = '''cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/codec/end-path-writer.test.ts -t "a string literal of 3 MiB yields inside the string"'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-ts-refusal-drops-the-stop-answer"
+file = "clients/typescript/horsies/src/child/end-path.ts"
+find = '''      const refusedProgress = walk.port.work(done.slice.work);
+
+      return refusedProgress.kind === "stopped"'''
+replace = '''      const refusedProgress = walk.port.work(done.slice.work);
+
+      return refusedProgress.kind === "never"'''
+command = '''cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/child/end-path-slices.test.ts -t "a refusal in a slice that the core stopped"'''
+expect = "fail"
+[[check]]
+id = "end-path-ts-read-back-parse-of-a-small-unit-has-no-slices"
+file = "clients/typescript/horsies/src/codec/end-path-writer.ts"
+find = '''  const tree = yield* readTreeInSlices(writtenPiecesOf(text.pieces), (characters) => {
+    buffer.addWork(characters);
+  });'''
+replace = '''  const treeSteps = readTreeInSlices(writtenPiecesOf(text.pieces), (characters) => {
+    buffer.addWork(characters);
+  });
+  let treeStep = treeSteps.next();
+
+  while (treeStep.done !== true) {
+    if (large) {
+      yield;
+    }
+
+    treeStep = treeSteps.next();
+  }
+
+  const tree = treeStep.value;'''
+command = '''cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/codec/end-path-writer.test.ts -t "a dense unit under 1 MiB yields"'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "slot-count-that-does-not-grow-is-merged-not-refused"
+file = "core/src/worker/executor/supervisor/channel.rs"
+find = '''            match new.work > queued.work {'''
+replace = '''            match new.work >= queued.work {'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::shared_slot::end_path_slot_tests::a_progress_count_that_does_not_grow_ends_the_child_as_a_violation --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-signal-latch-does-not-enter-the-end-path"
+file = "core/src/worker/executor/child_host/run_work.rs"
+find = '''SIGNAL_END_PATH,
+            Ordering::AcqRel,'''
+replace = '''SIGNAL_NOT_FIRED,
+            Ordering::AcqRel,'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::end_path_seat_tests::a_deadline_after_the_return_of_an_async_body_keeps_the_result --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_childend_" }
+
+[[check]]
+id = "end-path-latch-lost-body-encodes-after-the-deadline"
+file = "core/src/worker/executor/child_host/run_work.rs"
+find = '''SignalState::Fired { cause } => EndPathEntry::AlreadyStopped { cause },'''
+replace = '''SignalState::Fired { .. } => EndPathEntry::Latched,'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::end_path_seat_tests::an_async_body_that_the_deadline_beat_to_the_latch_does_not_encode --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_childend_" }
+
+[[check]]
+id = "end-path-thread-cancel-reports-before-the-end-path-stops"
+file = "core/src/worker/executor/child_host/seats.rs"
+find = '''            // that: the seat thread sends it after its end path stopped.
+            let _fired = seat.signal.fire(cancel_cause_of(cause));'''
+replace = '''            // that: the seat thread sends it after its end path stopped.
+            let _fired = seat.signal.fire(cancel_cause_of(cause));
+            context.writer.send(ChildFrame::CancelFired(target)).await;'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::end_path_seat_tests::a_lost_claim_in_a_thread_end_path_reports_after_the_end_path_stopped --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_childend_" }
+
+[[check]]
+id = "end-path-progress-ignores-the-stop"
+file = "core/src/worker/executor/child_host/end_path.rs"
+find = '''            SignalState::EndPath => self.sender.report(writer, self.signal.end_work()),
+            SignalState::NotFired | SignalState::Fired { .. } => ProgressReport::NotInEndPath,'''
+replace = '''            SignalState::EndPath | SignalState::Fired { .. } => self.sender.report(writer, self.signal.end_work()),
+            SignalState::NotFired => ProgressReport::NotInEndPath,'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::end_path_latch_tests::progress_follows_its_rules_for_a_thousand_random_runs --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-progress-entry-counts-in-the-lane-bound"
+file = "core/src/worker/executor/child_host/frame_writer.rs"
+find = '''match self.progress.contains_key(&dispatch) || self.progress.len() < self.bound {'''
+replace = '''match !self.lanes_full() && (self.progress.contains_key(&dispatch) || self.progress.len() < self.bound) {'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::frame_writer_tests::a_progress_entry_is_set_at_once_while_the_writer_is_held_and_the_lanes_are_full --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-writer-control-frames-share-the-body-lane"
+file = "core/src/worker/executor/child_host/frame_writer.rs"
+find = '''match self.body_holds_frame_of(run) {'''
+replace = '''match self.body_holds_frame_of(run) || true {'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::frame_writer_tests::progress_and_control_frames_are_written_before_the_next_body_frame --exact'
+expect = "fail"
+timeout_minutes = 45
+[[check]]
+id = "end-path-result-over-the-bound-is-read-first"
+file = "core/src/worker/executor/child_host/run.rs"
+find = '    if output.is_above_the_result_bound() {'
+replace = '    if false && output.is_above_the_result_bound() {'
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::tests::a_value_within_the_envelope_of_the_frame_bound_is_refused_by_its_length --exact'
+expect = "fail"
+timeout_minutes = 45
+[[check]]
+id = "slot-cancel-fired-does-not-rearm-the-backstop"
+file = "core/src/worker/executor/slots/shared_slot.rs"
+find = '''            rearm_first_backstop(generation, run, applied.rearm);'''
+replace = '''            let _ = applied.rearm;'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::shared_slot::end_path_slot_tests::a_cancel_fired_frame_after_a_cancel_in_the_end_path_moves_the_backstop_again --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "slot-end-progress-out-of-turn-is-ignored"
+file = "core/src/worker/executor/slots/shared_slot.rs"
+find = '''        .note_end_progress(progress)
+        .map_err(BadFrame::OutOfTurn)?;'''
+replace = '''        .note_end_progress(progress)
+        .unwrap_or(FirstRearm::Unchanged);'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::shared_slot::end_path_slot_tests::a_progress_count_that_does_not_grow_is_refused_by_the_slot_as_out_of_turn --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "slot-end-progress-unknown-run-is-ignored"
+file = "core/src/worker/executor/slots/shared_slot.rs"
+find = '''        .note_end_progress(progress)
+        .map_err(BadFrame::OutOfTurn)?;'''
+replace = '''        .note_end_progress(progress)
+        .unwrap_or(FirstRearm::Unchanged);'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::shared_slot::end_path_slot_tests::a_progress_frame_of_a_run_that_is_not_in_flight_is_refused_by_the_slot --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "slot-hold-next-state-is-not-stored"
+file = "core/src/worker/executor/slots/shared_slot.rs"
+find = '''            hold.backstop = next;'''
+replace = '''            let _ = next;'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::shared_slot::end_path_slot_tests::the_end_of_the_held_frame_gives_a_due_backstop_one_gap --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "slot-hold-gap-starts-at-the-check-not-after-it"
+file = "core/src/worker/executor/slots/reception_hold.rs"
+find = '''                until: now + RECEPTION_GAP,'''
+replace = '''                until: now,'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::shared_slot::end_path_slot_tests::the_end_of_the_held_frame_gives_a_due_backstop_one_gap --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "slot-hold-gap-is-checked-at-the-due-time"
+file = "core/src/worker/executor/slots/reception_hold.rs"
+find = '''            Self::HeldForGap { until } => until,'''
+replace = '''            Self::HeldForGap { .. } => due,'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::shared_slot::end_path_slot_tests::a_due_backstop_in_its_gap_is_held_until_the_gap_ends --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "slot-hold-gap-never-ends"
+file = "core/src/worker/executor/slots/reception_hold.rs"
+find = '''        (ReceptionHold::HeldForGap { .. }, _) => HoldVerdict::Spent,'''
+replace = '''        (ReceptionHold::HeldForGap { .. }, _) => HoldVerdict::Hold(hold),'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::shared_slot::end_path_slot_tests::a_due_backstop_whose_gap_ended_kills_the_child_though_a_frame_is_in_reception --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-result-end-builds-one-text"
+file = "core/src/worker/executor/child_host/run.rs"
+find = '''        Ok(()) => RunEnd::Result(ResultEnvelopeText::held(Arc::new(OkEnvelopeBlocks::of(
+            output,
+        )))),'''
+replace = '''        Ok(()) => RunEnd::Result(ResultEnvelopeText::new(
+            serde_json::to_string(&TaskResult::Ok(
+                serde_json::from_slice::<&serde_json::value::RawValue>(
+                    output.block(0).expect("one block"),
+                )
+                .expect("checked"),
+            ))
+            .expect("a raw value encodes"),
+        )),'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::tests::result_end_copies_no_byte_of_the_result --exact'
+expect = "fail"
+timeout_minutes = 45
+[[check]]
+id = "end-path-ok-envelope-suffix-differs-from-the-stored-form"
+file = "core/src/core/task/result_blocks.rs"
+find = '''pub(crate) const OK_ENVELOPE_SUFFIX: &[u8] = br#","err":null}"#;'''
+replace = '''pub(crate) const OK_ENVELOPE_SUFFIX: &[u8] = br#", "err":null}"#;'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::stored_form_vector_tests::the_frame_bytes_from_blocks_equal_the_bytes_from_the_stored_text --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-ok-value-block-keeps-the-white-space"
+file = "core/src/core/task/result_blocks.rs"
+find = '''        start..end
+    }'''
+replace = '''        0..self.len
+    }'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::tests::the_white_space_around_a_returned_value_is_not_in_its_envelope --exact'
+expect = "fail"
+timeout_minutes = 45
+[[check]]
+id = "end-path-result-over-the-bound-names-no-task"
+file = "core/src/core/task/result_blocks.rs"
+find = '''    let _no_earlier_name = data.insert(
+        RESULT_OVER_BOUND_TASK_NAME_KEY.to_owned(),
+        serde_json::Value::from(task_name),
+    );'''
+replace = '    let _no_earlier_name = task_name;'
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::tests::a_value_within_the_envelope_of_the_frame_bound_is_refused_by_its_length --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-thread-ticker-reports-after-a-stop"
+file = "core/src/worker/executor/child_host/end_path.rs"
+find = '''            _cause = signal.fired_cause() => return,
+            _tick_time = ticks.tick() => {
+                // The gate of a thread run latches the end path, not its
+                // signal: the signal is not fired until a stop reaches it,
+                // and no progress frame follows a stop.
+                match signal.state() {
+                    SignalState::NotFired | SignalState::EndPath => {
+                        let _report = sender.report(&writer, signal.end_work());
+                    }
+                    SignalState::Fired { .. } => return,'''
+replace = '''            _cause = std::future::pending::<super::run_work::CancelCause>() => return,
+            _tick_time = ticks.tick() => {
+                // The gate of a thread run latches the end path, not its
+                // signal: the signal is not fired until a stop reaches it,
+                // and no progress frame follows a stop.
+                match signal.state() {
+                    SignalState::NotFired | SignalState::EndPath => {
+                        let _report = sender.report(&writer, signal.end_work());
+                    }
+                    SignalState::Fired { .. } => {
+                        let _report = sender.report(&writer, signal.end_work());
+                    }'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::end_path_latch_tests::the_ticker_of_a_thread_run_sets_no_entry_after_a_stop_reached_the_end_path --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-thread-deadline-end-does-not-wait-for-its-frame"
+file = "core/src/worker/executor/child_host/seats.rs"
+find = '''            let _timer_ended = runtime.block_on(timer);'''
+replace = '''            let _timer_ended = timer;'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::end_path_seat_tests::a_thread_run_whose_deadline_frame_is_not_queued_yet_ends_after_that_frame --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_childend_" }
+
+[[check]]
+id = "end-path-fire-does-not-wake-the-wait-for-the-entry"
+file = "core/src/worker/executor/child_host/run_work.rs"
+find = '''                self.shared.woken.notify_waiters();
+                self.shared.end_path_entered.notify_waiters();'''
+replace = '''                self.shared.woken.notify_waiters();'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::end_path_latch_tests::a_stop_that_fires_a_signal_not_yet_in_its_end_path_wakes_the_wait_for_the_entry --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-ticker-waits-for-the-next-interval-after-a-stop"
+file = "core/src/worker/executor/child_host/end_path.rs"
+find = '''            _cause = signal.fired_cause() => return,'''
+replace = '''            _cause = std::future::pending::<super::run_work::CancelCause>() => return,'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::end_path_latch_tests::a_stop_ends_the_ticker_without_the_next_interval --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-result-block-grows-past-the-block-size"
+file = "core/src/core/task/result_blocks.rs"
+find = '''                block.reserve_exact(wanted.saturating_sub(block.len()));'''
+replace = '''                let _unused = wanted;'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::result_blocks_tests::an_append_never_grows_a_block_past_the_block_size --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "rust-end-a-derived-vec-is-plain"
+file = "clients/rust/horsies/src/task/end_path.rs"
+find = '''impl<T: PlainOutput> sealed::Sealed for Vec<T> {}
+impl<T: PlainOutput> PlainOutput for Vec<T> {}'''
+replace = '''impl<T: Serialize> sealed::Sealed for Vec<T> {}
+impl<T: Serialize> PlainOutput for Vec<T> {}'''
+command = 'cargo test -p horsies --lib -- task::end_path_encode_tests::selection::a_plain_type_skips_the_decode_and_a_derived_struct_keeps_it --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "rust-end-engine-key-check-dropped"
+file = "core/src/core/codec/strict.rs"
+find = '                Err(ProbeStop::EngineKey) => Err(user.refuse(ValueRuleRefused::EngineKey)),'
+replace = '                Err(ProbeStop::EngineKey) => Ok(()),'
+command = 'cargo test -p horsies --lib -- task::end_path_encode_tests::rules_while_writing::an_engine_key_in_a_plain_map_is_refused --exact && cargo test -p horsies-core --lib -- core::codec::strict::tests::user_value_rules::an_engine_key_is_refused_in_a_map_a_struct_and_a_variant --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "rust-end-depth-check-dropped"
+file = "core/src/core/codec/strict.rs"
+find = '                match open_levels > MAX_VALUE_JSON_DEPTH {'
+replace = '                match open_levels > usize::MAX {'
+command = 'cargo test -p horsies --lib -- task::end_path_encode_tests::rules_while_writing::a_value_nested_201_levels_is_refused_and_200_is_written --exact && cargo test -p horsies-core --lib -- core::codec::strict::tests::user_value_rules::the_depth_bound_is_the_bound_of_a_user_value --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "rust-end-output-writer-ignores-the-stop"
+file = "clients/rust/horsies/src/task/end_path.rs"
+find = '''                self.end = Some(WriteEnd::Stopped { cause });
+                Err(io::Error::other("a stop ended the end path"))'''
+replace = '''                let _ignored = cause;
+                Ok(buffer.len())'''
+command = 'cargo test -p horsies --lib -- task::end_path_encode_tests::bound_and_work::a_slow_serialize_adds_work_per_write_and_a_stop_ends_it_at_the_next_write --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "rust-end-block-reader-adds-no-work"
+file = "clients/rust/horsies/src/task/end_path.rs"
+find = '        let added = u64::try_from(count).unwrap_or(u64::MAX);'
+replace = '        let added = 0_u64;'
+command = 'cargo test -p horsies --lib -- task::end_path_encode_tests::bound_and_work::each_pass_of_a_read_back_adds_the_length_of_the_text --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "rust-end-block-reader-ignores-the-stop"
+file = "clients/rust/horsies/src/task/end_path.rs"
+find = '''                self.stopped = Some(cause);
+                Err(io::Error::other("a stop ended the end path"))'''
+replace = '''                let _ignored = cause;
+                Ok(count)'''
+command = 'cargo test -p horsies --lib -- task::end_path_encode_tests::bound_and_work::a_stop_in_each_pass_ends_the_pass_at_its_next_block --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "rust-end-already-stopped-still-encodes"
+file = "clients/rust/horsies/src/task/end_path.rs"
+find = '        Ok(EndPathEntry::AlreadyStopped { cause }) => Latch::Stopped(cause),'
+replace = '        Ok(EndPathEntry::AlreadyStopped { cause: _ }) => Latch::Latched(EndPath::without_run()),'
+command = 'cargo test -p horsies --lib -- task::end_path_encode_tests::latch::a_run_that_was_stopped_first_encodes_nothing --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "rust-end-reader-check-skips-the-utf8-order"
+file = "core/src/core/codec/strict_read.rs"
+find = '    source.read_to_end();'
+replace = '    let _skipped = &source;'
+command = 'cargo test -p horsies-core --lib -- core::codec::strict_read::tests::the_check_over_a_reader_refuses_a_text_that_is_not_utf8_before_the_grammar --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "rust-end-bytes-open-no-level"
+file = "core/src/core/codec/strict.rs"
+find = '''        let _inside = self.1.opened::<Self::Error>(1)?;
+        self.0.serialize_bytes(v)'''
+replace = '        self.0.serialize_bytes(v)'
+command = 'cargo test -p horsies-core --lib -- core::codec::strict::tests::user_value_rules::bytes_are_one_level_like_the_text --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "rust-end-number-token-opens-a-level"
+file = "core/src/core/codec/strict.rs"
+find = '        match (name == NUMBER_TOKEN, token_form()) {'
+replace = '        match (name == NUMBER_TOKEN && false, token_form()) {'
+command = 'cargo test -p horsies-core --lib --features arbitrary-precision -- core::codec::strict::tests::user_value_rules::a_number_token_opens_no_level_and_holds_a_number --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "rust-end-number-token-text-unchecked"
+file = "core/src/core/codec/strict.rs"
+find = '        Err(refused) => Err(ProbeStop::NumberToken(refused)),'
+replace = '''        Err(_refused) => {
+            found = Some(CheckedNumber::Digits);
+            Ok(())
+        }'''
+command = 'cargo test -p horsies-core --lib --features arbitrary-precision -- core::codec::strict::tests::user_value_rules::a_number_token_opens_no_level_and_holds_a_number --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-no-yield-between-slices"
+file = "clients/python/horsies/core/worker/end_path.py"
+find = '''        await asyncio.sleep(0)
+'''
+replace = '''        pass
+'''
+command = "cd clients/python && uv run pytest tests/unit/test_end_path.py::TestTheSlices::test_n_plain_values_yield_one_slice_per_budget_and_a_task_runs_between_slices tests/unit/test_end_path.py::TestADeadlineDuringTheEncode::test_another_runs_deadline_goes_out_within_one_slice -q"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-no-latch-state"
+file = "clients/python/horsies/core/worker/shared_child.py"
+find = '''        seat = self._seats[dispatch]
+        assert seat.stop is _Stop.BEFORE_DEADLINE, (
+            f'run {dispatch} latched at step {seat.stop}'
+        )
+        _cancel_timer(seat)
+        seat.stop = _Stop.END_PATH
+'''
+replace = '''        return
+'''
+command = "cd clients/python && uv run pytest tests/unit/test_end_path.py::TestADeadlineDuringTheEncode::test_the_own_deadline_during_the_encode_keeps_the_result_and_writes_no_marker -q"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-stops-ignored-in-the-end-path"
+file = "clients/python/horsies/core/worker/end_path.py"
+find = '''        match end_path.stop():
+'''
+replace = '''        match NotStopped():
+'''
+command = "cd clients/python && uv run pytest tests/unit/test_end_path.py::TestAnOperatorCancelDuringTheEncode::test_the_report_goes_out_at_once_and_the_walk_stops_at_the_next_slice tests/unit/test_end_path.py::TestAStopOfAThreadRunDuringTheEncode::test_a_lost_claim_reports_after_the_walk_stopped_then_the_cancelled_end -q"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-thread-cancel-fired-at-once"
+file = "clients/python/horsies/core/worker/thread_child.py"
+find = '''                run.state = _EndPathStopped(cause=cause)
+                self._writer.clear_progress(run.frame.dispatch)
+'''
+replace = '''                run.state = _EndPathStopped(cause=cause)
+                self._writer.clear_progress(run.frame.dispatch)
+                self._send_cancel_fired(run)
+'''
+command = "cd clients/python && uv run pytest tests/unit/test_end_path.py::TestAStopOfAThreadRunDuringTheEncode::test_a_lost_claim_reports_after_the_walk_stopped_then_the_cancelled_end -q"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-no-list-length-check"
+file = "clients/python/bridge/src/encode/walk.rs"
+find = '''                if list.len() != *count {
+'''
+replace = '''                if false {
+'''
+command = '''cd clients/python && uv run pytest tests/unit/test_end_path.py::TestALeftoverTaskThatChangesTheResult::test_an_appended_element_between_slices_is_a_serialization_error -q'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-list-length-checked-after-the-close"
+file = "clients/python/bridge/src/encode/walk.rs"
+find = '''                if list.len() != *count {
+'''
+replace = '''                if *next != *count && list.len() != *count {
+'''
+command = '''cd clients/python && uv run pytest tests/unit/test_end_path.py::TestAnOuterListThatChangesWhileAnItemYields -q'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-json-items-cost-no-credit"
+file = "clients/python/bridge/src/encode/walk.rs"
+find = '''            Action::Json { value, depth } => {
+                self.count_value();
+'''
+replace = '''            Action::Json { value, depth } => {
+'''
+command = '''cd clients/python && uv run pytest tests/unit/test_end_path.py::TestEveryValueCostsACredit -q'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-optional-value-costs-two-credits"
+file = "clients/python/bridge/src/encode/walk.rs"
+find = '''                false => self.begin_node(*inner, value, depth),'''
+replace = '''                false => self.begin(*inner, value, depth),'''
+command = '''cd clients/python && uv run pytest tests/unit/test_end_path.py::TestEveryValueCostsACredit::test_an_optional_value_costs_one_credit -q'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-latch-only-for-a-walk-in-slices"
+file = "clients/python/horsies/core/worker/end_path.py"
+find = '''    match end_path.latch():
+        case AlreadyStopped(cause=cause):
+            return stopped_end_path_result(cause)
+        case Latched():
+            pass
+        case _ as unreachable:
+            assert_never(unreachable)
+    return open_one_pass_walk(task_name, task, out, spans)
+'''
+replace = '''    walk = open_one_pass_walk(task_name, task, out, spans)
+    if isinstance(walk, NoOnePassWalk):
+        return walk
+    match end_path.latch():
+        case AlreadyStopped(cause=cause):
+            return stopped_end_path_result(cause)
+        case Latched():
+            return walk
+        case _ as unreachable:
+            assert_never(unreachable)
+'''
+command = '''cd clients/python && uv run pytest tests/unit/test_end_path.py::TestEveryOutcomeTakesTheLatch -q'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-no-drain-after-a-raise"
+file = "clients/python/horsies/core/worker/end_path.py"
+find = '''        except BaseException:
+            while not walk.run.release(END_SLICE_VALUES):
+                yield
+            raise
+'''
+replace = '''        except BaseException:
+            raise
+'''
+command = '''cd clients/python && uv run pytest tests/unit/test_end_path.py::TestAWalkThatRaises -q'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-unit-weight-is-one"
+file = "clients/python/horsies/core/codec/encode_plan.py"
+find = '''END_SLICE_UNIT_WEIGHT: Final = 50
+'''
+replace = '''END_SLICE_UNIT_WEIGHT: Final = 1
+'''
+command = "cd clients/python && uv run pytest tests/unit/test_end_path.py::TestUnits::test_units_cost_their_weight_so_a_list_of_records_yields_every_budget_over_the_weight -q"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-body-end-read-before-the-encode"
+file = "clients/python/horsies/core/worker/shared_runner.py"
+find = '''        lambda: _seat_steps(frame, cancel, spans, end_path),
+        body_end,
+'''
+replace = '''        lambda: _seat_steps(frame, cancel, spans, end_path),
+        (lambda order: lambda: order)(body_end()),
+'''
+command = "cd clients/python && uv run pytest tests/unit/test_end_path.py::TestTheSpanOfTheEndPath::test_an_operator_cancel_during_the_encode_ends_the_span_with_the_cancel tests/unit/test_end_path.py::TestTheSpanOfTheEndPath::test_a_lost_claim_during_the_encode_ends_the_span_with_the_lost_claim -q"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-no-already-stopped-answer"
+file = "clients/python/horsies/core/worker/run_cancel.py"
+find = '''                case CancelRequested(cause=cause):
+                    return AlreadyStopped(cause=cause)
+'''
+replace = '''                case CancelRequested():
+                    self._phase = BodyPhase.END_PATH
+                    return Latched()
+'''
+command = "cd clients/python && uv run pytest tests/unit/test_end_path.py::TestTheLatchLost::test_a_body_that_catches_the_cancel_of_its_deadline_and_returns_is_not_encoded tests/unit/test_end_path.py::TestTheLatchLost::test_the_latch_answers_by_what_came_first -q"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-body-ended-is-the-latch"
+file = "clients/python/horsies/core/worker/thread_child.py"
+find = '''                            run.state = _EndPath()
+'''
+replace = '''                            run.state = _BodyEnded()
+'''
+command = "cd clients/python && uv run pytest tests/unit/test_end_path.py::TestAStopOfAThreadRunDuringTheEncode::test_a_stop_in_the_end_path_is_not_lost -q"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-progress-through-the-queue"
+file = "clients/python/horsies/core/worker/shared_child.py"
+find = '''            self._progress[frame.dispatch] = frame
+'''
+replace = '''            self._body.append(frame)
+'''
+command = "cd clients/python && uv run pytest tests/unit/test_end_path.py::TestTheProgress::test_the_slot_holds_one_entry_per_run_and_a_later_frame_clears_it tests/unit/test_end_path.py::TestTheWriterLanes::test_a_writer_held_in_one_frame_takes_every_progress_entry_and_control_frame_without_waiting -q"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-writer-has-one-lane"
+file = "clients/python/horsies/core/worker/shared_child.py"
+find = '''            return _Lane.CONTROL
+'''
+replace = '''            return _Lane.BODY
+'''
+command = "cd clients/python && uv run pytest tests/unit/test_end_path.py::TestTheWriterLanes::test_a_writer_held_in_one_frame_takes_every_progress_entry_and_control_frame_without_waiting -q"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "rust-end-output-writer-grows-one-vec"
+file = "clients/rust/horsies/src/task/end_path.rs"
+find = '        if let Err(over) = self.blocks.append(buffer) {'
+replace = '''        thread_local! {
+            static GROWING: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+        }
+        GROWING.with(|growing| growing.borrow_mut().extend_from_slice(buffer));
+        if let Err(over) = self.blocks.append(buffer) {'''
+command = 'cargo test -p horsies --lib -- task::end_path_encode_tests::memory::a_64_mib_string_peaks_at_its_text_and_one_block --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "rust-end-over-bound-builds-an-error-in-the-client"
+file = "clients/rust/horsies/src/task/end_path.rs"
+find = '        EndFailure::OverBound(over) => RawTaskResult::OverBound(over),'
+replace = '        EndFailure::OverBound(_over) => RawTaskResult::Err(serialization_error::<T>("over the bound".to_owned())),'
+command = 'cargo test -p horsies --lib -- task::end_path_encode_tests::bound_and_work::an_encode_ended_at_the_bound_is_the_over_bound_outcome --exact'
+expect = "fail"
+timeout_minutes = 45
+[[check]]
+id = "end-path-over-bound-outcome-takes-the-task-name-of-no-host"
+file = "core/src/worker/executor/child_host/run.rs"
+find = '        RawTaskResult::OverBound(_over) => result_over_bound_end(task_name),'
+replace = '        RawTaskResult::OverBound(_over) => result_over_bound_end(""),'
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::tests::an_over_bound_outcome_is_a_serialization_error_with_the_task_name_of_the_host --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "ts-bridge-piece-past-the-bound-is-kept"
+file = "clients/typescript/bridge/src/child/body.rs"
+find = '        ResultOutput::Writing(blocks) => blocks.append(bytes).err(),'
+replace = '        ResultOutput::Writing(blocks) => blocks.append(bytes).err().and(None::<ResultOverBound>),'
+command = 'cargo test -p horsies-typescript --lib -- child::body::tests::a_piece_past_the_bound_ends_the_run_over_bound --exact'
+expect = "fail"
+timeout_minutes = 45
+[[check]]
+id = "ts-end-path-sends-one-full-string-again"
+file = "clients/typescript/horsies/src/child/end-path.ts"
+find = '''  for (const text of texts) {
+    for (const piece of splitPieces(text)) {'''
+replace = '''  for (const text of texts) {
+    for (const piece of [text]) {'''
+command = 'cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test --timeout 600000 tests/unit/child/end-path-slices.test.ts -t "a 300 MiB string goes to the core in pieces"'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-over-bound-reports-the-frame-bound"
+file = "core/src/core/task/result_blocks.rs"
+find = '        serde_json::Value::from(MAX_RESULT_VALUE_BYTES),'
+replace = '        serde_json::Value::from(MAX_BODY_BYTES),'
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::tests::an_over_bound_outcome_is_a_serialization_error_with_the_task_name_of_the_host --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "result-value-bound-keeps-the-ok-envelope"
+file = "core/src/core/task/result_blocks.rs"
+find = '    MAX_BODY_BYTES - (OK_ENVELOPE_PREFIX.len() + OK_ENVELOPE_SUFFIX.len()) as u64;'
+replace = '    MAX_BODY_BYTES;'
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::result_blocks_tests::the_default_bound_is_the_frame_bound_less_the_ok_envelope --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "result-over-bound-message-names-no-bound"
+file = "core/src/core/task/result_blocks.rs"
+find = '    format!("the result is above the {MAX_RESULT_VALUE_BYTES} byte bound")'
+replace = '    "the result is above the bound".to_owned()'
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::tests::a_value_within_the_envelope_of_the_frame_bound_is_refused_by_its_length --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "ts-bridge-piece-before-the-latch-makes-blocks"
+file = "clients/typescript/bridge/src/child/body.rs"
+find = '            None => ResultAppend::NotLatched,'
+replace = '            None => append_bytes_to(outputs.entry(run_key).or_insert_with(|| ResultOutput::Writing(ResultBlocks::new())), bytes),'
+command = 'cargo test -p horsies-typescript --lib -- child::body::tests::a_piece_before_the_latch_is_refused_and_keeps_nothing --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "ts-bridge-piece-after-the-settle-makes-blocks"
+file = "clients/typescript/bridge/src/child/body.rs"
+find = '        None => ResultAppend::UnknownRun,'
+replace = '        None => append_bytes_to(outputs.entry(run_key).or_insert_with(|| ResultOutput::Writing(ResultBlocks::new())), bytes),'
+command = 'cargo test -p horsies-typescript --lib -- child::body::tests::a_piece_after_the_settle_is_refused_and_keeps_nothing --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "ts-bridge-latch-opens-no-blocks"
+file = "clients/typescript/bridge/src/child/body.rs"
+find = '''            let _opened_or_kept = outputs
+                .entry(run_key)
+                .or_insert_with(|| ResultOutput::Writing(ResultBlocks::new()));'''
+replace = '            let _opened_or_kept = outputs.get(&run_key);'
+command = 'cargo test -p horsies-typescript --lib -- child::body::tests::a_latch_opens_the_blocks_and_a_second_latch_keeps_them --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "ts-bridge-second-latch-drops-the-written-blocks"
+file = "clients/typescript/bridge/src/child/body.rs"
+find = '''            let _opened_or_kept = outputs
+                .entry(run_key)
+                .or_insert_with(|| ResultOutput::Writing(ResultBlocks::new()));'''
+replace = '            let _opened_or_kept = outputs.insert(run_key, ResultOutput::Writing(ResultBlocks::new()));'
+command = 'cargo test -p horsies-typescript --lib -- child::body::tests::a_latch_opens_the_blocks_and_a_second_latch_keeps_them --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "ts-end-path-unit-text-joined"
+file = "clients/typescript/horsies/src/codec/end-path-writer.ts"
+find = '  const pieces = sink.takePieces();'
+replace = '  const pieces = [sink.takePieces().join("")];'
+command = 'cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/codec/end-path-writer.test.ts -t "each pass over a unit of 3 MiB is a slice of its own"'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "ts-split-pieces-gives-a-lone-high-surrogate"
+file = "clients/typescript/horsies/src/codec/end-path-pieces.ts"
+find = '    return end - 1 > start ? end - 1 : end + 1;'
+replace = '    return end - 1 > start ? end - 1 : end;'
+command = 'cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/codec/end-path-writer.test.ts -t "splitPieces: a bound of 4 to 7 bytes"'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "ts-split-pieces-takes-a-bound-under-four"
+file = "clients/typescript/horsies/src/codec/end-path-pieces.ts"
+find = '  if (maxBytes < MIN_PIECE_BYTES) {'
+replace = '  if (maxBytes < 0) {'
+command = 'cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/codec/end-path-writer.test.ts -t "splitPieces: a bound under 4 bytes"'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "ts-over-bound-run-observed-as-returned"
+file = "clients/typescript/horsies/src/child/body.ts"
+find = '''    case "blocks":
+      return { kind: "returned" };
+    case "overBound":
+      return { kind: "failed", code: "WORKER_SERIALIZATION_ERROR" };'''
+replace = '''    case "blocks":
+    case "overBound":
+      return { kind: "returned" };'''
+command = 'cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/child/serve.test.ts -t "an over-bound run settles with its blocks"'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "ts-serve-settles-an-over-bound-run-with-a-value"
+file = "clients/typescript/horsies/src/child/serve.ts"
+find = '''      case "blocks":
+      case "overBound":'''
+replace = '''      case "overBound":
+        settledOnce(serve.native.settleBodyValue(runKey, outcome.kind));
+
+        return;
+      case "blocks":'''
+command = 'cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/child/serve.test.ts -t "an over-bound run settles with its blocks"'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "ts-test-run-keeps-a-text-over-the-bound"
+file = "clients/typescript/horsies/src/testing/run.ts"
+find = '        if (bytes > this.#bound) {'
+replace = '        if (bytes > Number.MAX_SAFE_INTEGER) {'
+command = 'cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/testing/run.test.ts -t "a result above the bound of the blocks ends with the core"'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "ts-reader-cuts-a-number-at-a-piece-edge"
+file = "clients/typescript/horsies/src/codec/number-text.ts"
+find = '''    this.#ensureNumberText();
+    NUMBER_TEXT.lastIndex = this.at;'''
+replace = '''    NUMBER_TEXT.lastIndex = this.at;'''
+command = 'cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/codec/text-sink.test.ts -t "a text cut at every pair of places reads as the joined text"'
+expect = "fail"
+timeout_minutes = 45
+
+# ---- TypeScript shared thread: the seat sends its result by transfer, after the core's latch ----
+
+[[check]]
+id = "ts-seat-sends-the-result-as-one-piece"
+file = "clients/typescript/horsies/src/codec/end-path-bounds.ts"
+find = 'export const END_SLICE_BYTES = 1_048_576;'
+replace = 'export const END_SLICE_BYTES = 1_073_741_824;'
+command = 'cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/seats/end-path-transfer.test.ts -t "each append to the core is its own macrotask"'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "ts-seat-encodes-before-the-latch-answer"
+file = "clients/typescript/horsies/src/child/body.ts"
+find = 'return await afterLatch(run, result, await port.latch(), (read) => walkTransferred('
+replace = 'return await afterLatch(run, result, { kind: "latched" }, (read) => walkTransferred('
+command = 'cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/seats/end-path-transfer.test.ts -t "latch"'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "ts-seat-pool-decodes-the-piece-for-the-core"
+file = "clients/typescript/horsies/src/seats/pool.ts"
+find = 'this.#deps.endPath.append(runKey, new Uint8Array(bytes))'
+replace = 'this.#deps.endPath.append(runKey, new TextEncoder().encode(new TextDecoder().decode(bytes)))'
+command = 'cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/seats/pool.test.ts -t "the pool hands a piece to the core as bytes"'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "ts-seat-walk-drains-the-pieces-after-a-user-throw"
+file = "clients/typescript/horsies/src/child/end-path.ts"
+find = '    await drainAfterUserThrow(walk.port, thrown instanceof Error ? thrown.message : String(thrown));'
+replace = '    void drainAfterUserThrow;'
+command = 'cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/seats/end-path-transfer.test.ts -t "a user throw in the middle of the walk"'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "protocol-version-is-ten"
+file = "core/src/worker/executor/protocol/mod.rs"
+find = '''pub const PROTOCOL_VERSION: u32 = 10;'''
+replace = '''pub const PROTOCOL_VERSION: u32 = 9;'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::protocol::tests::version_ten::this_build_speaks_version_ten --exact'
+expect = "fail"
+timeout_minutes = 45
+
+# ---- Isolated run: the deadline stops at the latch frame of the child, and a progress bound follows ----
+# Each mutation removes one rule of the slot or of the child host; the named test fails.
+
+[[check]]
+id = "isolated-latch-frame-stops-the-deadline"
+file = "core/src/worker/executor/slots/isolated.rs"
+find = '''Ok(next) => clock = next,'''
+replace = '''Ok(_next) => {}'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::isolated_end_path_tests::a_deadline_after_the_latch_keeps_the_result --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "isolated-progress-bound-is-one-margin-after-the-latest-frame"
+file = "core/src/worker/executor/slots/isolated.rs"
+find = '''until.map(|until| until.max(now + SHARED_BACKSTOP_MARGIN))'''
+replace = '''until'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::isolated_end_path_tests::a_frozen_end_path_past_the_progress_bound_is_a_timeout worker::executor::slots::isolated_end_path_tests::a_moving_end_path_lives_past_one_margin_after_its_latch'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "isolated-progress-bound-never-moves-earlier"
+file = "core/src/worker/executor/slots/isolated.rs"
+find = '''until.map(|until| until.max(now + SHARED_BACKSTOP_MARGIN))'''
+replace = '''until.map(|_until| now + SHARED_BACKSTOP_MARGIN)'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::isolated_end_path_tests::a_larger_count_moves_the_bound_and_never_earlier --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "isolated-progress-count-must-grow"
+file = "core/src/worker/executor/slots/isolated.rs"
+find = '''Self::EndPath { until, last } => match frame.work > last {'''
+replace = '''Self::EndPath { until, last } => match frame.work >= last {'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::isolated_end_path_tests::a_count_that_is_not_larger_is_refused --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "isolated-stop-phase-skips-the-progress-frames-of-its-run"
+file = "core/src/worker/executor/slots/isolated.rs"
+find = '''            FirstAnswer::Wait(FrameWait::Frame(ChildFrame::IsolatedEndPath(end_path)))
+                if end_path.task_id == task_id => {}'''
+replace = '''            FirstAnswer::Wait(FrameWait::Frame(ChildFrame::IsolatedEndPath(end_path)))
+                if end_path.task_id != task_id => {}'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::isolated_end_path_tests::an_operator_cancel_during_the_end_path_ends_the_run_cancelled --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "isolated-latch-reports-to-the-parent"
+file = "core/src/worker/executor/child_host/run_work.rs"
+find = '''            Ok(_) => {
+                self.report_latch();'''
+replace = '''            Ok(_) => {'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::isolated_end_path_tests::'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_isolatch_" }
+
+[[check]]
+id = "isolated-blocking-latch-reports-to-the-parent"
+file = "core/src/worker/executor/child_host/end_path.rs"
+find = '''            Self::Signal => cancel.enter_end_path(),'''
+replace = '''            Self::Signal => EndPathEntry::Latched,'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::isolated_end_path_tests::a_blocking_latch_asked_from_another_thread'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_isolatch2_" }
+
+[[check]]
+id = "isolated-python-latch-goes-to-the-parent"
+file = "clients/python/horsies/core/worker/end_path.py"
+find = '''                self._report.latched()'''
+replace = '''                pass'''
+command = 'cd clients/python && uv run pytest tests/unit/test_isolated_end_path.py::TestTheLatchFrame::test_the_latch_is_reported_before_the_first_slice -q'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "isolated-python-work-goes-to-the-parent"
+file = "clients/python/horsies/core/worker/end_path.py"
+find = '''        self._report.work(work)'''
+replace = '''        return'''
+command = 'cd clients/python && uv run pytest tests/unit/test_isolated_end_path.py::TestTheProgressFrames -q'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "isolated-typescript-latch-lost-writes-nothing"
+file = "clients/typescript/horsies/src/child/body.ts"
+find = '''    case "alreadyStopped":
+      return stoppedEnd(run, latch.cause);
+    case "latched":
+      return await slicedOutcome(run, result, walk);'''
+replace = '''    case "alreadyStopped":
+    case "latched":
+      return await slicedOutcome(run, result, walk);'''
+command = 'cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/child/isolated-end-path.test.ts'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "rust-end-number-token-float-written-as-text"
+file = "core/src/core/codec/strict.rs"
+find = '''        CheckedNumber::Float(float) => serializer.serialize_f64(float),
+        CheckedNumber::Signed(signed) => serializer.serialize_i64(signed),
+        CheckedNumber::Unsigned(unsigned) => serializer.serialize_u64(unsigned),
+        CheckedNumber::Digits => {'''
+replace = '''        CheckedNumber::Signed(signed) => serializer.serialize_i64(signed),
+        CheckedNumber::Unsigned(unsigned) => serializer.serialize_u64(unsigned),
+        CheckedNumber::Float(_) | CheckedNumber::Digits => {'''
+command = 'cargo test -p horsies-core --lib --features arbitrary-precision -- core::codec::strict::tests::user_value_rules::a_float_token_is_written_in_python_notation --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "rust-end-number-token-grammar-dropped"
+file = "core/src/core/codec/strict_read.rs"
+find = '    match integer_fits && fraction_fits && exponent_fits {'
+replace = '    match (integer_fits && fraction_fits && exponent_fits) || !literal.is_empty() {'
+command = 'cargo test -p horsies-core --lib -- core::codec::strict_read::tests::a_number_token_text_holds_the_json_number_grammar --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "rust-end-number-token-negative-zero-kept"
+file = "core/src/core/codec/strict.rs"
+find = '''            (Ok(signed), _) => CheckedNumber::Signed(signed),'''
+replace = '''            (Ok(signed), _) if signed != 0 || !text.starts_with('-') => CheckedNumber::Signed(signed),
+            (Ok(_), _) => CheckedNumber::Digits,'''
+command = 'cargo test -p horsies-core --lib --features arbitrary-precision -- core::codec::strict::tests::user_value_rules::a_negative_zero_integer_token_is_zero --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "rust-end-variant-key-before-its-object"
+file = "core/src/core/codec/strict.rs"
+find = '''        let inside = self.1.opened::<Self::Error>(1)?;
+        inside.key::<Self::Error>(variant)?;'''
+replace = '''        self.1.key::<Self::Error>(variant)?;
+        let inside = self.1.opened::<Self::Error>(1)?;'''
+command = 'cargo test -p horsies-core --lib -- core::codec::strict::tests::user_value_rules::a_variant_at_the_bound_gives_the_error_kind_of_the_text --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "python-over-bound-one-pass-writes-its-own-text"
+file = "clients/python/horsies/core/worker/child_runner.py"
+find = '''        ResultEnvelope(core.result_over_bound_envelope_text(task_name)),'''
+replace = '''        ResultEnvelope(core.result_over_bound_envelope_text(task_name).replace('the result', 'result of task')),'''
+command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder.py -k the_over_bound_response_is_the_text_of_the_core -q'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "python-over-bound-string-path-writes-its-own-text"
+file = "clients/python/horsies/core/worker/child_main.py"
+find = '''    return ResultEnvelope(core.result_over_bound_envelope_text(task_name))'''
+replace = '''    return ResultEnvelope(core.result_over_bound_envelope_text(task_name).replace('the result', 'result of task'))'''
+command = '''cd clients/python && uv run pytest tests/unit/test_isolated_child_run.py -k "TestBounds and test_an_ascii_result_is_counted_by_its_length" -q'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "core-over-bound-message-differs-from-the-vector"
+file = "core/src/core/task/result_blocks.rs"
+find = '''    format!("the result is above the {MAX_RESULT_VALUE_BYTES} byte bound")'''
+replace = '''    format!("result is above the {MAX_RESULT_VALUE_BYTES} byte bound")'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::stored_form_vector_tests::every_writer_of_the_over_bound_error_writes_the_vector_text --exact'
+expect = "fail"
+timeout_minutes = 45

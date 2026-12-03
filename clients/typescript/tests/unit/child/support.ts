@@ -3,12 +3,14 @@
 import assert from "node:assert/strict";
 
 import { runBody, type StoredBodyOutcome } from "../../../horsies/src/child/body.ts";
+import { type EndPathHost, WHOLE_END_PATH } from "../../../horsies/src/child/end-path.ts";
 import type { BodyEnd, BodyObservation } from "../../../horsies/src/child/body-observer.ts";
 import { attemptFromCore } from "../../../horsies/src/child/attempt.ts";
 import { maxRetriesFromCore } from "../../../horsies/src/child/retry-budget.ts";
 import { type LoopHolder, type LoopMarks, type RunNative, RunTable } from "../../../horsies/src/child/run-table.ts";
 import { type RunControls, taskRuntimeOf, type TaskRuntime } from "../../../horsies/src/child/runtime.ts";
 import { StateValues } from "../../../horsies/src/child/state.ts";
+import { withUserCodeScope } from "../../../horsies/src/codec/user-code.ts";
 import { jsonTextCheckedByCore } from "../../../horsies/src/codec/json-text.ts";
 import { compileContract } from "../../../horsies/src/contract/compile.ts";
 import { type TaskId, taskIdFromCore } from "../../../horsies/src/contract/ids.ts";
@@ -51,7 +53,32 @@ export class FakeRunNative implements RunNative {
 /** Loop marks that record each mark, and keep the holder in force as the child's marks do. */
 export class RecordingMarks implements LoopMarks {
   readonly marks: string[] = [];
+  /** The end-path brackets and the user-code brackets inside them, in order; apart from the holder marks. */
+  readonly spans: string[] = [];
   #current: LoopHolder = { kind: "noRun" };
+
+  endPath<T>(work: () => T): T {
+    this.spans.push("endPathEnter");
+
+    try {
+      return withUserCodeScope(
+        {
+          measured: <U>(call: () => U): U => {
+            this.spans.push("userCodeEnter");
+
+            try {
+              return call();
+            } finally {
+              this.spans.push("userCodeLeave");
+            }
+          },
+        },
+        work,
+      );
+    } finally {
+      this.spans.push("endPathLeave");
+    }
+  }
 
   hold(taskId: string): LoopHolder {
     const before = this.#current;
@@ -120,6 +147,8 @@ export async function adapterRun(
   implementation: ImplementationParts,
   inputJson: string,
   cancel?: CancelCauseName,
+  marks: RecordingMarks = new RecordingMarks(),
+  endPath: EndPathHost = WHOLE_END_PATH,
 ): Promise<{
   readonly outcome: StoredBodyOutcome;
   readonly observation: RecordingObservation;
@@ -131,7 +160,6 @@ export async function adapterRun(
     assert.fail(`the test contract does not compile: ${compiled.error.map((refused) => refused.detail).join("; ")}`);
   }
 
-  const marks = new RecordingMarks();
   const observation = new RecordingObservation();
   const { table, controls, runKey } = tableRun(new FakeRunNative(), marks);
 
@@ -146,6 +174,7 @@ export async function adapterRun(
     mark: { taskId: RUN_TASK_ID, taskName: compiled.value.record.name, attempt: 2 },
     marks,
     observation,
+    endPath,
   });
 
   return { outcome, observation, marks };
@@ -154,7 +183,7 @@ export async function adapterRun(
 /** The stored error parts of an outcome; a value fails the test. */
 export function errorParts(outcome: StoredBodyOutcome): Extract<StoredBodyOutcome, { kind: "error" }>["parts"] {
   if (outcome.kind !== "error") {
-    return assert.fail(`the outcome is a value: ${outcome.json}`);
+    return assert.fail(`the outcome is not an error: ${outcome.kind}`);
   }
 
   return outcome.parts;

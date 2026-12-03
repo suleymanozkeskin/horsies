@@ -11,6 +11,13 @@ from typing import Any, Final, assert_never, cast
 
 import pytest
 
+from horsies import _core as core
+from horsies.core.codec.encode_plan import (
+    EncodePlanCompiled,
+    NoEncodePlan,
+    encode_plan_of,
+)
+from horsies.core.codec.excluded_spans import NO_EXCLUDED_SPANS
 from horsies.core.codec.json_io import dumps_json, loads_json
 from horsies.core.codec.json_value import StrictJsonError
 from horsies.core.codec.typed import decode_task_result, encode_returned_result
@@ -69,6 +76,34 @@ def test_each_result_encodes_to_its_text(vector: dict[str, object]) -> None:
             raise AssertionError(f'dumps_json refused an encoded result: {error}')
         case _ as unreachable:
             assert_never(unreachable)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    'vector', rows(_FORM, 'vectors'), ids=lambda vector: text_of(vector, 'name'),
+)
+def test_each_ok_result_encodes_to_its_text_in_one_pass(vector: dict[str, object]) -> None:
+    """The one-pass encoder of the core writes the text of the vector, byte
+    for byte, for each ok vector whose type has a plan."""
+    result, annotation = _value_and_type(vector)
+    match result:
+        case Err():
+            return
+        case Ok(ok_value=value):
+            pass
+        case _ as unreachable:
+            assert_never(unreachable)
+    compiled = encode_plan_of(annotation)
+    match compiled:
+        case NoEncodePlan():
+            return
+        case EncodePlanCompiled(plan=plan):
+            pass
+        case _ as unreachable:
+            assert_never(unreachable)
+    written = core.encode_ok_value(plan, value, NO_EXCLUDED_SPANS)
+    assert isinstance(written, core.EncodedText), f'{written!r}'
+    assert written.decoded_text() == text_of(vector, 'text')
 
 
 @pytest.mark.unit

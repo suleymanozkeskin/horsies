@@ -515,10 +515,6 @@ REWIND_DROP_COLUMNS: Final[tuple[tuple[int, str, str], ...]] = (
     (1021, 'horsies_command_answers', 'answer_detail'),
     (1021, 'horsies_command_answers', 'source_task_id'),
     (1024, 'horsies_release_line', 'holder_free_seen_at'),
-    (1024, 'horsies_release_line', 'migration_failed_at'),
-    (1024, 'horsies_release_line', 'migration_failed_version'),
-    (1024, 'horsies_release_line', 'migration_failed_sqlstate'),
-    (1024, 'horsies_release_line', 'migration_failure'),
     (1028, 'horsies_schedule_state', 'refused_slot_at'),
     (1028, 'horsies_schedule_state', 'refused_fires'),
 )

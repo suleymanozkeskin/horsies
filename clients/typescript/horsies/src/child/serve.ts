@@ -2,8 +2,10 @@
 // stop request of spawned work, and the start hook runner, which the core calls with the index of each start hook.
 //
 // - `runBody`: find the implementation, enter the run in the run table, run the body through the adapter, then settle
-//   the run: `settleBodyValue` with the stored text, or `settleBodyError` with the core's task error. An `err` code
-//   that the core refuses is stored as `RETURN_TYPE_MISMATCH` (`refusedCodeParts`).
+//   the run: `settleBodyValue` with the stored text; `settleBodyBlocks` when the pieces of the text went to the core
+//   as the walk wrote them, or when the core kept a piece out (the core then ends the run with its own over-bound
+//   `WORKER_SERIALIZATION_ERROR`); or `settleBodyError` with the core's task error. An `err` code that the core refuses
+//   is stored as `RETURN_TYPE_MISMATCH` (`refusedCodeParts`).
 // - `cancelRun` and `stopWork` abort the signals of the run table; `cancelRun` also reaches the body observation of the
 //   run (its `cancelled`), so the observer can end the run's span at the core's decision.
 // - `bodyEnded` gives the body observation of the run that it names (the task id and the attempt) the core's end of
@@ -30,6 +32,7 @@ import type {
   StartHookEnd,
   TaskContextUse,
 } from "../native/child/addon.ts";
+import type { ResultBytesAppend } from "../native/child/addon.ts";
 import type { NativeTaskError, TaskErrorBuild, TaskErrorParts } from "../native/sends/addon.ts";
 import { thrownFacts } from "../native/call/thrown-facts.ts";
 import type { SeatOutcome } from "../seats/protocol.ts";
@@ -40,6 +43,7 @@ import { attemptFromCore } from "./attempt.ts";
 import { maxRetriesFromCore } from "./retry-budget.ts";
 import { refusedCodeParts, runBody, type StoredBodyOutcome } from "./body.ts";
 import type { BodyObservation, BodyObserver } from "./body-observer.ts";
+import { addonEndPathPort, type EndPathNative, loopTurn } from "./end-path.ts";
 import type { LoopMarks, RunNative, RunTable } from "./run-table.ts";
 import type { StateValues } from "./state.ts";
 
@@ -47,9 +51,11 @@ import type { StateValues } from "./state.ts";
 export const CHILD_KIND_HOOK_NAME = "horsies: the kind of the child";
 
 /** The calls of the addon that the post dispatcher makes. */
-export interface ServeNative extends RunNative {
+export interface ServeNative extends RunNative, EndPathNative {
   settleBodyValue(runKey: bigint, json: string): BodySettle;
   settleBodyError(runKey: bigint, error: NativeTaskError): BodySettle;
+  settleBodyBlocks(runKey: bigint): BodySettle;
+  appendResultBytes(runKey: bigint, piece: Uint8Array): ResultBytesAppend;
   buildTaskError(parts: TaskErrorParts): TaskErrorBuild;
 }
 
@@ -150,6 +156,7 @@ function startRun(serve: ChildServe, observations: RunObservations, post: RunBod
     mark: { taskId, taskName: post.taskName, attempt },
     marks: serve.marks,
     observation: adapterObservation,
+    endPath: { kind: "sliced", port: addonEndPathPort(serve.native, post.runKey, loopTurn) },
   }).then(
     (outcome) => {
       settledObservation(observations, post);
@@ -234,7 +241,15 @@ export function settleRun(serve: ChildServe, runKey: bigint, taskName: string, o
   try {
     switch (outcome.kind) {
       case "value":
-        settledOnce(serve.native.settleBodyValue(runKey, outcome.json));
+        // The copy of the stored text into the core is work of the library: the loop watch does not charge it.
+        settledOnce(serve.marks.endPath(() => serve.native.settleBodyValue(runKey, outcome.json)));
+
+        return;
+      case "blocks":
+      case "overBound":
+        // The text, or its over-bound ending, is in the run's blocks in the core already: the settle copies nothing,
+        // and the core builds the error of an over-bound text.
+        settledOnce(serve.native.settleBodyBlocks(runKey));
 
         return;
       case "error":

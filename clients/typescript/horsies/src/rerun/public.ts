@@ -63,6 +63,7 @@ export type {
   RerunInHorsiesSchemaMissing,
   RerunInIdempotencyKeyRefused,
   RerunInRefused,
+  RerunInReleaseLineMigrationFailed,
   RerunInReleaseLineNewer,
   RerunInReleaseLineNotRead,
   RerunInReleaseLineNotYetAdvanced,

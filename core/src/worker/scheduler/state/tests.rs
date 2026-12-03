@@ -371,12 +371,12 @@ async fn a_slot_after_the_database_time_is_a_caller_defect() {
 
 /// A fire of this build while the advance migrates away from its line: the
 /// write fence refuses it (`HR001`), the read after the refusal names the
-/// stored stage, and the fire is `ReleaseLineAdvanced`, not `Refused` (which
+/// target of the advance, and the fire is `ReleaseLineSuperseded`, not `Refused` (which
 /// would move the schedule past its slot) and not `OutcomeUnknown`. Nothing
 /// committed: no task, and the row stays due.
 #[tokio::test]
-async fn a_fire_while_the_advance_migrates_is_release_line_advanced_and_writes_nothing() {
-    use crate::broker::release_line::{PastLine, ReleaseLine};
+async fn a_fire_while_the_advance_migrates_is_release_line_superseded_and_writes_nothing() {
+    use crate::broker::release_line::ReleaseLine;
 
     let pool = crate::test_support::migrated_pool().await;
     let core = crate::broker::pools::core_pool_for_test_url(pool.url());
@@ -401,14 +401,12 @@ async fn a_fire_while_the_advance_migrates_is_release_line_advanced_and_writes_n
 
     let refused = fire_schedule(&core, StatementLog::Off, &fire).await;
 
-    let superseded = PastLine::Superseded {
-        to_line: ReleaseLine::from_stored(RELEASE_LINE.as_sql() + 1).expect("the next line"),
-    };
+    let target = ReleaseLine::from_stored(RELEASE_LINE.as_sql() + 1).expect("the next line");
     assert!(
         matches!(
             &refused,
-            Err(ScheduleFireError::ReleaseLineAdvanced { past, own_line, .. })
-                if *past == superseded && *own_line == RELEASE_LINE
+            Err(ScheduleFireError::ReleaseLineSuperseded { own_line, to_line, .. })
+                if *to_line == target && *own_line == RELEASE_LINE
         ),
         "{refused:?}"
     );
@@ -439,7 +437,19 @@ fn a_release_line_refusal_of_a_fire_is_its_own_variant() {
                 cause: cause(),
             },
         ),
-        ScheduleFireError::ReleaseLineAdvanced { own_line, .. } if own_line == RELEASE_LINE
+        ScheduleFireError::ReleaseLineNewer { own_line, .. } if own_line == RELEASE_LINE
+    ));
+    assert!(matches!(
+        ScheduleFireError::of_write_failure(
+            "nightly",
+            WriteFailure::LineAdvanced {
+                past: PastLine::Superseded {
+                    to_line: RELEASE_LINE,
+                },
+                cause: cause(),
+            },
+        ),
+        ScheduleFireError::ReleaseLineSuperseded { own_line, .. } if own_line == RELEASE_LINE
     ));
     assert!(matches!(
         ScheduleFireError::of_write_failure(

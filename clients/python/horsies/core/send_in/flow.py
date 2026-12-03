@@ -50,6 +50,7 @@ from horsies._core import (
     SendInClassNotRegistered,
     SendInHandleFailed,
     SendInKeyConflict,
+    SendInLineMigrationFailed,
     SendInLineNewer,
     SendInLineNotRead,
     SendInLineNotYetAdvanced,
@@ -122,6 +123,7 @@ from horsies.core.send_in.types import (
     TaskSendInHandleConnectFailed,
     TaskSendInHorsiesSchemaMissing,
     TaskSendInRefused,
+    TaskSendInReleaseLineMigrationFailed,
     TaskSendInReleaseLineNewer,
     TaskSendInReleaseLineSuperseded,
     TaskSendInReleaseLineNotRead,
@@ -323,11 +325,17 @@ def _facts(record: SendInFailureRecord) -> tuple[CallerTransactionAfter, SendInR
 
 
 def _line_error(
-    record: SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced,
+    record: (
+        SendInLineNewer
+        | SendInLineSuperseded
+        | SendInLineNotYetAdvanced
+        | SendInLineMigrationFailed
+    ),
 ) -> (
     TaskSendInReleaseLineNewer
     | TaskSendInReleaseLineSuperseded
     | TaskSendInReleaseLineNotYetAdvanced
+    | TaskSendInReleaseLineMigrationFailed
 ):
     '''The error of a release line answer. Pure.'''
     after, retry = _facts(record)
@@ -336,6 +344,19 @@ def _line_error(
             return TaskSendInReleaseLineNotYetAdvanced(
                 stored=record.stored,
                 own_line=record.own_line,
+                message=record.message,
+                transaction_after=after,
+                retry=retry,
+            )
+        case SendInLineMigrationFailed():
+            return TaskSendInReleaseLineMigrationFailed(
+                from_line=record.from_line,
+                to_line=record.to_line,
+                own_line=record.own_line,
+                version=record.version,
+                sqlstate=record.sqlstate,
+                failure=record.failure,
+                failed_at=record.failed_at,
                 message=record.message,
                 transaction_after=after,
                 retry=retry,
@@ -402,7 +423,12 @@ def statement_error[T, C](
                 transaction_after=after,
                 retry=retry,
             )
-        case SendInLineNewer() | SendInLineSuperseded() | SendInLineNotYetAdvanced():
+        case (
+            SendInLineNewer()
+            | SendInLineSuperseded()
+            | SendInLineNotYetAdvanced()
+            | SendInLineMigrationFailed()
+        ):
             return _line_error(record)
         case SendInOtherInstallation(database=database, expected=expected, found=found):
             return TaskSendInTransactionOnOtherDatabase(
@@ -685,6 +711,7 @@ def _failure_error[T, C](
             | SendInLineNewer()
             | SendInLineSuperseded()
             | SendInLineNotYetAdvanced()
+            | SendInLineMigrationFailed()
             | SendInOtherInstallation()
             | SendInSchemaMissing()
             | SendInLineNotRead()

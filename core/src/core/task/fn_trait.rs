@@ -4,16 +4,30 @@ use std::sync::Arc;
 
 use crate::core::task::error::TaskError;
 use crate::core::task::options::TaskOptions;
-use crate::core::task::result::TaskResult;
+use crate::core::task::result_blocks::{ResultBlocks, ResultOverBound};
 
-/// Type-erased result from task execution: serialized Ok bytes or TaskError.
-pub type RawTaskResult = TaskResult<Vec<u8>>;
+/// Type-erased result from task execution.
+///
+/// - `Ok`: the serialized value, as result blocks.
+/// - `OverBound`: the serialized value passed the bound of its result blocks,
+///   and the encode stopped there. The child host writes the run's
+///   `WORKER_SERIALIZATION_ERROR` with its own bound
+///   ([`crate::core::task::MAX_RESULT_VALUE_BYTES`]); a client does not build
+///   that error.
+/// - `Err`: the task's own error.
+#[derive(Debug)]
+pub enum RawTaskResult {
+    Ok(ResultBlocks),
+    OverBound(ResultOverBound),
+    Err(TaskError),
+}
 
 /// Async task function trait.
 ///
 /// Implemented by task functions that are async (IO-bound work).
-/// The serde boundary lives here: args come in as `&[u8]` (JSON),
-/// result goes out as `Vec<u8>` (JSON) or `TaskError`.
+/// The serde boundary lives here: args come in as `&[u8]` (JSON), and the
+/// result goes out as a [`RawTaskResult`]: the JSON text in result blocks,
+/// the over-bound ending of it, or a `TaskError`.
 pub trait AsyncTaskFn: Send + Sync + 'static {
     /// Execute the task with serialized arguments, returning serialized result.
     fn execute(&self, args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>>;
@@ -354,12 +368,21 @@ mod tests {
     use super::*;
     use crate::core::task::error::{OperationalCode, TaskError};
 
+    /// The bytes of an ok result.
+    fn ok_bytes(result: RawTaskResult) -> Vec<u8> {
+        match result {
+            RawTaskResult::Ok(blocks) => blocks.into_vec(),
+            RawTaskResult::OverBound(over) => panic!("the result was over the bound: {over}"),
+            RawTaskResult::Err(error) => panic!("the task failed: {error:?}"),
+        }
+    }
+
     struct DummyAsync;
 
     impl AsyncTaskFn for DummyAsync {
         fn execute(&self, args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
             let args = args.to_vec();
-            Box::pin(async move { TaskResult::Ok(args) })
+            Box::pin(async move { RawTaskResult::Ok(ResultBlocks::from_vec(args)) })
         }
     }
 
@@ -367,7 +390,7 @@ mod tests {
 
     impl BlockingTaskFn for DummyBlocking {
         fn execute(&self, args: &[u8]) -> RawTaskResult {
-            TaskResult::Ok(args.to_vec())
+            RawTaskResult::Ok(ResultBlocks::from_vec(args.to_vec()))
         }
     }
 
@@ -410,14 +433,14 @@ mod tests {
             .build()
             .unwrap();
         let result = rt.block_on(task.execute(b"hello"));
-        assert_eq!(result.unwrap(), b"hello");
+        assert_eq!(ok_bytes(result), b"hello");
     }
 
     #[test]
     fn blocking_task_executes() {
         let task = DummyBlocking;
         let result = task.execute(b"world");
-        assert_eq!(result.unwrap(), b"world");
+        assert_eq!(ok_bytes(result), b"world");
     }
 
     #[test]
@@ -425,7 +448,7 @@ mod tests {
         struct FailingTask;
         impl BlockingTaskFn for FailingTask {
             fn execute(&self, _args: &[u8]) -> RawTaskResult {
-                TaskResult::Err(TaskError::built_in(
+                RawTaskResult::Err(TaskError::built_in(
                     OperationalCode::TaskException,
                     "something broke",
                 ))
@@ -434,6 +457,6 @@ mod tests {
 
         let task = FailingTask;
         let result = task.execute(b"");
-        assert!(result.is_err());
+        assert!(matches!(result, RawTaskResult::Err(_)));
     }
 }

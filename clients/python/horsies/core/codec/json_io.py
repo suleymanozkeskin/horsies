@@ -83,12 +83,14 @@ def dumps_json(value: object) -> SerdeResult[str]:
     # ensure_ascii=False emits lone UTF-16 surrogates verbatim; they are not
     # UTF-8 encodable and would otherwise fail far downstream in the Postgres
     # TEXT insert. Fail closed here at the producer-side encode boundary.
-    try:
-        encoded.encode('utf-8')
-    except UnicodeEncodeError as exc:
-        return Err(SerializationError(
-            f'serialized value is not valid UTF-8 (lone surrogate?): {exc}'
-        ))
+    # An ASCII text holds no surrogate: its check costs no copy.
+    if not encoded.isascii():
+        try:
+            encoded.encode('utf-8')
+        except UnicodeEncodeError as exc:
+            return Err(SerializationError(
+                f'serialized value is not valid UTF-8 (lone surrogate?): {exc}'
+            ))
     return Ok(encoded)
 
 

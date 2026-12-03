@@ -9824,3 +9824,49 @@ def test_finalizing_marker_bound_pinned_to_core() -> None:
     assert int(marker_match.group(1)) * 1_000 == FINALIZING_MARKER_BOUND_MS
     assert FINALIZING_MARKER_END_MS == FINALIZING_MARKER_BOUND_MS + WORST_END_AFTER_DEADLINE_MS
     assert FINALIZING_MARKER_END_S == FINALIZING_MARKER_END_MS / 1_000.0
+
+
+def test_l15_http_request_body_read_timeout_after_error_status_is_a_timed_out_response() -> None:
+    """A 503 status line followed by a stalled body returns a response, not a raised timeout."""
+    import socket
+    import threading
+    import time as time_module
+
+    from faults.tier1.tests.test_l15_web_under_db_failure import _http_request_sync
+
+    server = socket.socket()
+    server.bind(('127.0.0.1', 0))
+    server.listen(1)
+    port = server.getsockname()[1]
+
+    def serve_stalled_body() -> None:
+        conn, _ = server.accept()
+        conn.recv(4096)
+        conn.sendall(b'HTTP/1.1 503 Service Unavailable\r\nContent-Length: 100\r\n\r\nabc')
+        time_module.sleep(2.0)
+        conn.close()
+
+    thread = threading.Thread(target=serve_stalled_body, daemon=True)
+    thread.start()
+    try:
+        resp = _http_request_sync(f'http://127.0.0.1:{port}/', timeout_s=0.5)
+    finally:
+        thread.join(timeout=5.0)
+        server.close()
+    assert resp.status_code == 503
+    assert resp.timed_out is True
+    assert resp.transport_error is not None and resp.transport_error.startswith('body_read:')
+
+
+def test_l15_describe_setup_error_names_type_text_and_innermost_frame() -> None:
+    from faults.tier1.tests.test_l15_web_under_db_failure import _describe_setup_error
+
+    def raise_timeout() -> None:
+        raise TimeoutError('timed out')
+
+    try:
+        raise_timeout()
+    except TimeoutError as exc:
+        text = _describe_setup_error(exc)
+    assert text.startswith('TimeoutError: timed out [')
+    assert 'raise_timeout' in text

@@ -36,7 +36,6 @@ use super::run_work::CancelCause;
 use crate::broker::claims::RunWorkflow;
 use crate::core::task::error::TaskErrorCode;
 use crate::core::task::fn_trait::RawTaskResult;
-use crate::core::task::result::TaskResult;
 use crate::events::{AttemptNumber, RunTrace};
 use crate::Execution;
 
@@ -172,8 +171,8 @@ impl<'a> BodyOutcome<'a> {
     /// How a body ended that returned `result`. Pure.
     pub(super) fn of_result(result: &'a RawTaskResult) -> BodyOutcome<'a> {
         match result {
-            TaskResult::Ok(_) => BodyOutcome::Returned,
-            TaskResult::Err(error) => BodyOutcome::Failed {
+            RawTaskResult::Ok(_) | RawTaskResult::OverBound(_) => BodyOutcome::Returned,
+            RawTaskResult::Err(error) => BodyOutcome::Failed {
                 error_code: &error.error_code,
             },
         }

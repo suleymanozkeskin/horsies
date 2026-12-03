@@ -75,7 +75,8 @@ export type WorkerFailCauseName =
   | "POOL_FAILED"
   | "BASELINE_OVER_LIMIT"
   | "CLAIM_FAILED"
-  | "RELEASE_LINE_NOT_YET_ADVANCED";
+  | "RELEASE_LINE_NOT_YET_ADVANCED"
+  | "RELEASE_LINE_MIGRATION_FAILED";
 
 /**
  * Why a running worker was superseded, as the core names it: the line watch saw an advance request from the worker's

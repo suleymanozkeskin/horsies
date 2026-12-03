@@ -90,12 +90,14 @@ from horsies._core import (
     RerunKeyConflictRecord,
     RerunNotEligibleRecord,
     RerunPolicyRecord,
+    RerunInLineMigrationFailed,
     RerunSourceAbsentRecord,
     RerunSourceCorruptRecord,
     RerunSourceLiveRecord,
     SendInClassNotRegistered,
     SendInHandleFailed,
     SendInKeyConflict,
+    SendInLineMigrationFailed,
     SendInLineNewer,
     SendInLineNotRead,
     SendInLineNotYetAdvanced,
@@ -925,6 +927,7 @@ type SendInFailureRecord = (
     | SendInLineNewer
     | SendInLineSuperseded
     | SendInLineNotYetAdvanced
+    | SendInLineMigrationFailed
     | SendInOtherInstallation
     | SendInSchemaMissing
     | SendInLineNotRead
@@ -955,6 +958,7 @@ type RerunInFailureRecord = (
     | SendInLineNewer
     | SendInLineSuperseded
     | SendInLineNotYetAdvanced
+    | RerunInLineMigrationFailed
     | SendInOtherInstallation
     | RerunInClientFamilyMismatchRecord
     | RerunInUnknownStoredFamilyRecord

@@ -69,14 +69,34 @@ that the child does not run, is ignored: the worker writes nothing for that
 end (the row is in history). A run that an operator cancelled writes no
 finalizing marker.
 
-A ``LoopWatchdog`` thread reports a loop that has not turned for the block
-limit (``LoopBlockedFrame``); the parent kills the child at once.
+A ``LoopWatchdog`` thread reports a loop that task code has held for the block
+limit without a turn (``LoopBlockedFrame``); the parent kills the child at
+once. The encode of the result of a run, after its body returned, is work of
+horsies: the watchdog does not charge it to the task, except the time of a
+validator or a serializer of the result type, which is task code.
+
+The encode runs in slices (``end_path``): no frame write and no result
+encode holds the loop for more than one slice (``END_SLICE_VALUES`` credits,
+``END_SLICE_BYTES`` bytes), one unit that the plan gives to pydantic, or the
+read of the entries of one dict or record. The body of a run that returned
+before any stop takes the latch (``RunCancel.enter_end_path``) in the step
+that it returned in: ``Latched`` turns the stop state of the run to
+``_Stop.END_PATH``. The deadline of the run no longer applies; an operator
+cancel or a lost claim still does (``SeatLoop._parent_stop``): the run
+reports ``CancelFiredFrame`` at once and the encode stops at its next
+slice. ``AlreadyStopped``: a stop came first, and the result is not encoded.
+While the encode works, the run sets a progress entry at most once per
+``END_PROGRESS_INTERVAL_S`` (``FrameWriter.set_progress``).
 
 No frame write blocks the loop. The loop hands each frame to a writer thread
-through a bounded queue, and that thread encodes and writes it. Each run
-gives at most ``FRAMES_PER_SEAT`` frames, and the parent sends a run only to
-a seat that it saw free, so the queue holds at most that many frames per
-seat, and ``FRAMES_PER_CHILD`` more.
+(``FrameWriter``), and that thread writes it with the GIL released, from the
+text that the frame holds (``write_child_frame``). The writer has a body lane,
+a control lane and a progress slot, with the order rule that the progress
+entry of a run is cleared before a later frame of that run is queued. Each
+run gives at most ``FRAMES_PER_SEAT`` frames to the two lanes, and the parent
+sends a run only to a seat that it saw free, so the lanes hold at most that
+many frames per seat, and ``FRAMES_PER_CHILD`` more. The slot is outside that
+bound and holds one entry per run.
 """
 
 # pyright: reportPrivateUsage=false
@@ -89,15 +109,16 @@ import functools
 import gc
 import logging
 import os
-import queue
 import socket
 import threading
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Final, NoReturn, Protocol, assert_never
 
 from horsies import _core as core
+from horsies.core.codec.excluded_spans import NO_EXCLUDED_SPANS, ExcludedSpans
 from horsies.core.logging import get_logger
 from horsies.core.models.boot_failure import ThreadStartRefused
 from horsies.core.telemetry.attempt_span import (
@@ -115,7 +136,7 @@ from horsies.core.worker.child_main import (
     bounded_envelope,
     end_shared_child_after_frame,
     _read_rss,
-    _send_child_frame,
+    write_child_frame,
     exit_after_stop,
     fail_boot,
     flush_output,
@@ -127,6 +148,7 @@ from horsies.core.worker.child_frames import (
     CancelFiredFrame,
     ChildFrame,
     DeadlineFiredFrame,
+    EndProgressFrame,
     LeftoverCancelFrame,
     LeftoverStuckFrame,
     ReadyFrame,
@@ -157,7 +179,10 @@ from horsies.core.worker.run_cancel import (
     CancelAfterBody,
     CancelAfterEnd,
     CancelEarlierCause,
+    CancelInEndPath,
     CancelKept,
+    EndPathLatch,
+    Latched,
     CancelToBody,
     EndCancelled,
     EndNotCancelled,
@@ -168,6 +193,12 @@ from horsies.core.worker.run_cancel import (
     parent_stop_cause,
 )
 from horsies.core.worker.child_runner import CHILD_HOOK_FAILURE_EXIT_CODE
+from horsies.core.worker.end_path import (
+    EndPath,
+    EndPathStop,
+    NoEndPath,
+    stop_of,
+)
 from horsies.core.worker.run_mark import (
     RUN_MARK,
     UNMARKED,
@@ -192,7 +223,11 @@ FRAMES_PER_SEAT: Final = 4
 """The most frames that one run gives: a deadline report (or a cancel
 report, after an operator cancel), a second cancel report, a stuck report,
 and a result. A run that returned before its deadline gives at most a
-leftover cancel report, a leftover stuck report, and a result."""
+leftover cancel report, a leftover stuck report, and a result. A run that
+an operator cancel or a lost claim stopped in its end path gives the same
+frames as one stopped in its body: a cancel report, a second cancel report,
+a stuck report and a result. Progress entries are not frames of this
+bound: they go through the slot of the writer."""
 
 FRAMES_PER_CHILD: Final = 2
 """The frames of a child outside its runs: the ready frame, and one report of
@@ -233,6 +268,8 @@ class StartedSeats(Protocol):
         frame: core.SharedRunFrame,
         body_end: Callable[[], BodyEndOrder],
         cancel: RunCancel,
+        spans: ExcludedSpans,
+        end_path: EndPath | NoEndPath,
     ) -> SeatReturn:
         """Run the task of ``frame`` on a seat, up to its result. Writes no
         finalizing marker. ``body_end`` gives, when the steps of the run
@@ -241,6 +278,11 @@ class StartedSeats(Protocol):
         run marks its body with it (``RunCancel.begin_body``,
         ``RunCancel.end_body``), skips the body after an operator cancel
         that came first (``RunCancelled``), and its runtime reads its cell.
+        ``spans`` brackets the work of horsies on the result that the loop
+        watchdog does not charge to the task (``LoopWatchdog.excluded``).
+        ``end_path`` is the end path of the run (``SeatLoop``): the latch at
+        the return of the body, the stop check, and the progress of the
+        encode of the result.
 
         A cancel of the calling task ends the run: the cancel propagates, or
         the run returns, whichever the task body does. Any other exception
@@ -275,11 +317,6 @@ def _exit_for_defect(message: str, exit_code: int) -> NoReturn:
     logging.shutdown()
     flush_output()
     os._exit(exit_code)
-
-
-@dataclass(frozen=True, slots=True)
-class _WriterStop:
-    """The writer thread ends after the frames before this one."""
 
 
 type FrameWithResult = SharedResultFrame | LeftoverCancelFrame | LeftoverStuckFrame
@@ -346,28 +383,57 @@ def _bounded_shared_result(
 
 
 class FrameWriter:
-    """Writes child frames from a thread of its own, in the order they are sent.
+    """Writes child frames from a thread of its own.
 
-    ``send`` and ``send_result`` put a frame in a queue of ``capacity``
-    frames and return at once. The thread bounds each result, then encodes
-    and writes each frame with ``write``, so no encode of a large result runs
-    on the loop. A full queue is a defect of the caller: the process ends at
-    once. A failed write ends the process in ``write`` (the parent is gone).
-    Once a result frame of a run that met the stopped core of the child is
-    written, the thread ends the process (``end_shared_child_after_frame``): the
-    worker has the release of a refused start, or the result of a body that
-    finished, first. The thread keeps no reference to a frame that it wrote:
-    a written result is freed before the thread waits for the next frame.
+    ``send`` and ``send_result`` queue a frame and return at once. The thread
+    bounds each result, then writes each frame with ``write`` (in a child,
+    ``write_child_frame``: the core encodes the head of the frame and writes
+    it and the result text with the GIL released), so no write of a large
+    result holds the loop or the GIL. The encode of the result itself runs
+    before the frame is queued, in slices (``end_path``). A full queue is a
+    defect of the caller: the process ends at once. A failed write ends the
+    process in ``write`` (the parent is gone). Once a result frame of a run
+    that met the stopped core of the child is written, the thread ends the
+    process (``end_shared_child_after_frame``). The thread keeps no reference
+    to a frame that it wrote: a written result is freed before the thread
+    waits for the next frame.
+
+    One ``threading.Condition`` guards three places, so a sender never waits
+    for the writer:
+
+    - The body lane: frames that carry a returned value, frames of the whole
+      child, and every frame of a run that has a frame in the body lane or in
+      write. First in, first out.
+    - The control lane: the frames of one run with no returned value
+      (``DeadlineFiredFrame``, ``CancelFiredFrame``, ``SecondCancelFrame``,
+      ``RunStuckFrame``). First in, first out.
+    - The progress slot: one ``EndProgressFrame`` per run, set by
+      ``set_progress``. A new entry replaces the old one.
+
+    After each frame it writes, and when it wakes, the thread writes every
+    progress entry, then every control frame, then one frame of the body
+    lane. So a control frame or a progress entry waits for one frame of the
+    body lane at most: the one in write when it was queued. The two lanes
+    hold ``capacity`` frames together; the slot is outside that bound and
+    holds one entry per run.
+
+    Order rule: the progress entry of a run is cleared, under the lock,
+    before any later frame of that run is queued (``send``, ``send_result``,
+    ``clear_progress``). So a progress frame never reaches the parent after a
+    later frame of its run.
     """
 
     def __init__(self, write: Callable[[ChildFrame], None], capacity: int) -> None:
         assert capacity >= 1, f'a frame writer holds at least one frame, got {capacity}'
         self._write = write
         self._capacity = capacity
-        # One place more, for the stop marker.
-        self._queue: queue.Queue[ChildFrame | _ResultToWrite | _WriterStop] = (
-            queue.Queue(capacity + 1)
-        )
+        self._wake = threading.Condition()
+        self._body: deque[ChildFrame | _ResultToWrite] = deque()
+        self._control: deque[ChildFrame] = deque()
+        self._progress: dict[int, EndProgressFrame] = {}
+        self._last_work: dict[int, int] = {}
+        self._body_runs: dict[int, int] = {}
+        self._closing = False
         self._thread = threading.Thread(
             target=self._run,
             name='horsies-child-writer',
@@ -392,38 +458,159 @@ class FrameWriter:
         """Queue one frame with a result of task ``task_name``. Never blocks."""
         self._put(_ResultToWrite(task_name, frame))
 
+    def set_progress(self, frame: EndProgressFrame) -> None:
+        """Set the progress entry of the run of ``frame``. Never blocks, and
+        never fills a lane. Dropped when its ``work`` is not larger than the
+        work of the entry that this run set last."""
+        with self._wake:
+            if frame.work <= self._last_work.get(frame.dispatch, 0):
+                return
+            self._last_work[frame.dispatch] = frame.work
+            self._progress[frame.dispatch] = frame
+            self._wake.notify()
+
+    def clear_progress(self, dispatch: int) -> None:
+        """Drop the progress entry of run ``dispatch``, and forget its last
+        work. The run of a stop calls it before it queues a frame of its own
+        (the order rule)."""
+        with self._wake:
+            self._forget_progress(dispatch)
+
+    def _forget_progress(self, dispatch: int) -> None:
+        _ = self._progress.pop(dispatch, None)
+        _ = self._last_work.pop(dispatch, None)
+
     def _put(self, item: ChildFrame | _ResultToWrite) -> None:
-        if self._queue.qsize() >= self._capacity:
+        frame = item.frame if isinstance(item, _ResultToWrite) else item
+        dispatch = _dispatch_of(frame)
+        with self._wake:
+            if len(self._body) + len(self._control) >= self._capacity:
+                full = True
+            else:
+                full = False
+                if dispatch is not None:
+                    self._forget_progress(dispatch)
+                self._queue_in_lane(item, frame, dispatch)
+                self._wake.notify()
+        if full:
             _exit_for_defect(
                 f'the frame writer holds {self._capacity} frames, its bound',
                 CHILD_DEFECT_EXIT_CODE,
             )
-        self._queue.put_nowait(item)
+
+    def _queue_in_lane(
+        self,
+        item: ChildFrame | _ResultToWrite,
+        frame: ChildFrame,
+        dispatch: int | None,
+    ) -> None:
+        """Queue ``item`` in its lane. Call it with the lock held."""
+        match _lane_of(frame), dispatch:
+            case _Lane.CONTROL, int() if self._body_runs.get(dispatch, 0) == 0:
+                assert not isinstance(item, _ResultToWrite)
+                self._control.append(item)
+            case _:
+                if dispatch is not None:
+                    self._body_runs[dispatch] = self._body_runs.get(dispatch, 0) + 1
+                self._body.append(item)
 
     def close(self, timeout_s: float) -> None:
         """Write what is queued, then end the thread. Waits at most ``timeout_s``."""
-        self._queue.put_nowait(_WriterStop())
+        with self._wake:
+            self._closing = True
+            self._wake.notify()
         self._thread.join(timeout_s)
 
     def _run(self) -> None:
-        """Write each queued frame until the stop marker. ``item`` is the only
-        local that refers to a frame, and it is deleted after the write."""
+        """Write what the lanes hold, in the order of the class doc, until
+        close. ``body`` is the only local that refers to a frame of the body
+        lane, and it is deleted after the write."""
         while True:
-            item = self._queue.get()
-            match item:
-                case _WriterStop():
+            with self._wake:
+                while not (
+                    self._progress or self._control or self._body or self._closing
+                ):
+                    _ = self._wake.wait()
+                progress = list(self._progress.values())
+                self._progress.clear()
+                control = list(self._control)
+                self._control.clear()
+                body = self._body.popleft() if self._body else None
+                if not (progress or control or body is not None):
                     return
-                case _ResultToWrite():
-                    self._write_result(item)
-                case _:
-                    self._write(item)
-            del item
+            for frame in progress:
+                self._write(frame)
+            for frame in control:
+                self._write(frame)
+            del progress, control
+            if body is None:
+                continue
+            self._write_body(body)
+            del body
+
+    def _write_body(self, item: ChildFrame | _ResultToWrite) -> None:
+        """Write one frame of the body lane, then release its run."""
+        match item:
+            case _ResultToWrite():
+                self._write_result(item)
+                dispatch = _dispatch_of(item.frame)
+            case _:
+                self._write(item)
+                dispatch = _dispatch_of(item)
+        if dispatch is not None:
+            with self._wake:
+                left = self._body_runs[dispatch] - 1
+                if left == 0:
+                    del self._body_runs[dispatch]
+                else:
+                    self._body_runs[dispatch] = left
 
     def _write_result(self, item: _ResultToWrite) -> None:
         """Bound, encode and write one frame with a result, then end the
         child when its run met the stopped core (``_end_after_written``)."""
         self._write(bounded_result_frame(item.task_name, item.frame))
         _end_after_written(item.frame)
+
+
+class _Lane(Enum):
+    """The lane of a frame in the writer."""
+
+    CONTROL = 'control'
+    BODY = 'body'
+
+
+def _lane_of(frame: ChildFrame) -> _Lane:
+    """The lane of ``frame``: the frames of one run with no returned value go
+    in the control lane; every other frame goes in the body lane. Pure."""
+    match frame:
+        case (
+            DeadlineFiredFrame()
+            | CancelFiredFrame()
+            | SecondCancelFrame()
+            | RunStuckFrame()
+        ):
+            return _Lane.CONTROL
+        case _:
+            return _Lane.BODY
+
+
+def _dispatch_of(frame: ChildFrame) -> int | None:
+    """The run that ``frame`` belongs to; ``None`` for a frame of the whole
+    child. Pure."""
+    match frame:
+        case (
+            DeadlineFiredFrame(dispatch=dispatch)
+            | CancelFiredFrame(dispatch=dispatch)
+            | SecondCancelFrame(dispatch=dispatch)
+            | RunStuckFrame(dispatch=dispatch)
+            | SharedResultFrame(dispatch=dispatch)
+            | LeftoverCancelFrame(dispatch=dispatch)
+            | LeftoverStuckFrame(dispatch=dispatch)
+            | EndProgressFrame(dispatch=dispatch)
+        ):
+            return dispatch
+        case _:
+            return None
 
 
 def _end_after_written(frame: FrameWithResult) -> None:
@@ -447,6 +634,10 @@ class _Stop(Enum):
 
     NO_DEADLINE = 'no_deadline'
     BEFORE_DEADLINE = 'before_deadline'
+    END_PATH = 'end_path'
+    """The body returned before any stop (the latch answered ``Latched``): the
+    result is encoded in slices. The deadline no longer applies; an operator
+    cancel or a lost claim still does."""
     CANCELLED = 'cancelled'
     SECOND_CANCEL = 'second_cancel'
     STUCK = 'stuck'
@@ -575,6 +766,35 @@ class _Seat:
     cancel: RunCancel
 
 
+class _SeatEndPath:
+    """The end path of one run of a ``SeatLoop`` (``EndPath``). Every call runs
+    on the task loop, in the seat task of the run."""
+
+    def __init__(self, owner: SeatLoop, dispatch: int, cancel: RunCancel) -> None:
+        self._owner = owner
+        self._dispatch = dispatch
+        self._cancel = cancel
+
+    def latch(self) -> EndPathLatch:
+        answer = self._cancel.enter_end_path()
+        match answer:
+            case Latched():
+                self._owner._latched(self._dispatch)
+            case _:
+                pass
+        return answer
+
+    def stop(self) -> EndPathStop:
+        return stop_of(self._cancel.parent_stop())
+
+    def report_work(self, work: int) -> None:
+        self._owner._progress(self._dispatch, work)
+
+    def walk_stopped(self, cause: ParentStopCause) -> None:
+        """The stop reported ``CancelFiredFrame`` when it came
+        (``SeatLoop._parent_stop``)."""
+
+
 class SeatLoop:
     """The runs of one shared async child, on its task loop.
 
@@ -582,7 +802,9 @@ class SeatLoop:
     ``executor_threads`` is the size of the default executor of the loop.
     ``read_rss`` reads the RSS of the child for each result frame. Each run
     counts in ``runs`` for the run lease from the take of its frame until
-    its seat is freed, before its end is queued.
+    its seat is freed, before its end is queued. ``spans`` is given to each
+    run, to bracket the work of horsies on its result for the loop
+    watchdog.
     ``install_marks`` sets the task factory and the default executor that
     mark the work of each run: call it once, before the start hooks, and
     ``keep_marks_after_hooks`` once after them.
@@ -595,9 +817,11 @@ class SeatLoop:
         writer: FrameWriter,
         read_rss: Callable[[], RssReading],
         runs: RunCount,
+        spans: ExcludedSpans = NO_EXCLUDED_SPANS,
     ) -> None:
         self._capacity = seats
         self._runs = runs
+        self._spans = spans
         self._writer = writer
         self._read_rss = read_rss
         self._loop = asyncio.get_running_loop()
@@ -693,7 +917,13 @@ class SeatLoop:
         _ = context.run(RUN_MARK.set, mark)
         cancel = RunCancel()
         task = self._loop.create_task(
-            started.run(frame, functools.partial(self._body_end, frame.dispatch), cancel),
+            started.run(
+                frame,
+                functools.partial(self._body_end, frame.dispatch),
+                cancel,
+                self._spans,
+                _SeatEndPath(self, frame.dispatch, cancel),
+            ),
             name=f'horsies-seat-{frame.dispatch}',
             context=context,
         )
@@ -738,8 +968,11 @@ class SeatLoop:
         A run before its deadline whose coroutine has not returned takes
         the cancel with its cause (``RunCancel.request_stop``): with its body running,
         its task is cancelled, ``CancelFiredFrame`` goes out, and the cancel
-        grace starts; with its start write in flight, the body will not
-        start. Its deadline no longer applies. Any other run ignores the
+        grace starts; with its result in the end path, the task is not
+        cancelled: ``CancelFiredFrame`` goes out, the cancel grace starts, and
+        the encode stops at its next slice; with its start write in flight,
+        the body will not start. The progress entry of the run is dropped
+        first (``FrameWriter.clear_progress``). Its deadline no longer applies. Any other run ignores the
         cancel: a deadline came first, its coroutine returned, or the child
         does not run it. The cancel of an isolated run is a parent defect:
         the process ends with ``BAD_PARENT_FRAME_EXIT_CODE``.
@@ -760,7 +993,9 @@ class SeatLoop:
             logger.debug('The cancel of run %s (task %s) found no such run', dispatch, task_id)
             return
         match seat.stop:
-            case _Stop.BEFORE_DEADLINE | _Stop.NO_DEADLINE if not seat.task.done():
+            case (
+                _Stop.BEFORE_DEADLINE | _Stop.NO_DEADLINE | _Stop.END_PATH
+            ) if not seat.task.done():
                 pass
             case _:
                 logger.debug(
@@ -771,11 +1006,12 @@ class SeatLoop:
                 )
                 return
         cause = parent_stop_cause(frame.cause)
+        self._writer.clear_progress(dispatch)
         match seat.cancel.request_stop(cause):
             case CancelToBody():
                 seat.task.cancel()
                 self._signalled(dispatch, seat, cause)
-            case CancelAfterBody():
+            case CancelAfterBody() | CancelInEndPath():
                 self._signalled(dispatch, seat, cause)
             case CancelKept():
                 _cancel_timer(seat)
@@ -848,7 +1084,11 @@ class SeatLoop:
         cancelled the task, the run whose end is ``SeatTimedOut``
         (``_end_of``). The seat task ends in the same step of the loop as
         its steps, so ``_fire`` cannot come between the two: a deadline
-        that fires later finds the task done and keeps what it returned."""
+        that fires later finds the task done and keeps what it returned. A run
+        whose body returned before any stop took the latch first
+        (``_latched``): its deadline timer ended, so the step is
+        ``_Stop.END_PATH`` and the order is ``BodyFirst``, however long its
+        result took to encode."""
         seat = self._seats[dispatch]
         match seat.stop:
             case _Stop.CANCELLED | _Stop.SECOND_CANCEL | _Stop.STUCK:
@@ -858,6 +1098,7 @@ class SeatLoop:
             case (
                 _Stop.NO_DEADLINE
                 | _Stop.BEFORE_DEADLINE
+                | _Stop.END_PATH
                 | _LeftoverGrace()
                 | _LeftoverCancel()
                 | _LeftoverStuck()
@@ -866,6 +1107,31 @@ class SeatLoop:
                 return BodyFirst()
             case _ as unreachable:
                 assert_never(unreachable)
+
+    def _latched(self, dispatch: int) -> None:
+        """The body of run ``dispatch`` returned before any stop (the latch
+        answered ``Latched``): its deadline no longer applies. Runs in the
+        seat task, in the step that the body returned in, so no step of the
+        stop came between the return and this call."""
+        seat = self._seats[dispatch]
+        assert seat.stop is _Stop.BEFORE_DEADLINE, (
+            f'run {dispatch} latched at step {seat.stop}'
+        )
+        _cancel_timer(seat)
+        seat.stop = _Stop.END_PATH
+
+    def _progress(self, dispatch: int, work: int) -> None:
+        """Set the progress entry of run ``dispatch``: the work of its encode
+        so far. The walk asks for the stop and then reports in one step of the
+        seat task, so no stop of the run came between: a run that is not in its
+        end path with no stop is a defect. Never blocks."""
+        seat = self._seats[dispatch]
+        assert seat.stop is _Stop.END_PATH, (
+            f'run {dispatch} reported end path work at step {seat.stop}'
+        )
+        self._writer.set_progress(
+            EndProgressFrame(dispatch=dispatch, task_id=seat.frame.task_id, work=work),
+        )
 
     def _fire(self, dispatch: int) -> None:
         """The deadline of run ``dispatch`` (T): cancel its task, report the
@@ -1035,6 +1301,7 @@ class SeatLoop:
             case (
                 _Stop.NO_DEADLINE
                 | _Stop.BEFORE_DEADLINE
+                | _Stop.END_PATH
                 | _Stop.CANCELLED
                 | _Stop.STUCK
                 | _Cancelled.SIGNALLED
@@ -1091,7 +1358,7 @@ class SeatLoop:
             case _Stop.NO_DEADLINE:
                 _exit_for_end_defect(seat, task)
                 self._check_end(dispatch)
-            case _Stop.BEFORE_DEADLINE:
+            case _Stop.BEFORE_DEADLINE | _Stop.END_PATH:
                 self._returned(dispatch)
             case _Stop.CANCELLED | _Stop.SECOND_CANCEL | _Stop.STUCK | _Cancelled():
                 self._check_end(dispatch)
@@ -1351,6 +1618,7 @@ def _end_of(seat: _Seat) -> SeatEnd:
         case (
             _Stop.NO_DEADLINE
             | _Stop.BEFORE_DEADLINE
+            | _Stop.END_PATH
             | _Cancelled()
             | _LeftoverGrace()
             | _LeftoverCancel()
@@ -1450,7 +1718,7 @@ def _marker_at_end(seat: _Seat, now: float) -> MarkerDue | NoMarker:
     while its beats cover the row until then.
     """
     match seat.stop:
-        case _Stop.NO_DEADLINE | _Stop.BEFORE_DEADLINE | _LeftoverGrace():
+        case _Stop.NO_DEADLINE | _Stop.BEFORE_DEADLINE | _Stop.END_PATH | _LeftoverGrace():
             pass
         case (
             _Stop.CANCELLED
@@ -1545,6 +1813,13 @@ def _wake_from_thread(loop: asyncio.AbstractEventLoop, arrived: asyncio.Event) -
         return
 
 
+def _end_child_over_span_defect(message: str) -> NoReturn:
+    """End the process: the code that brackets the work of horsies on a
+    result broke its rule (``LoopWatchdog.excluded``). A defect of the
+    child."""
+    _exit_for_defect(message, CHILD_DEFECT_EXIT_CODE)
+
+
 async def _live(
     sock: socket.socket,
     work: ParentFrameInbox,
@@ -1559,7 +1834,14 @@ async def _live(
     watchdog. The runs that hold a seat count in ``runs`` for the claim
     lease.
     Runs on the task loop for the whole life of the child."""
-    seat_loop = SeatLoop(kind.seats, kind.executor_threads, writer, _read_rss, runs)
+    watchdog = LoopWatchdog(
+        asyncio.get_running_loop(),
+        writer.send,
+        end_child=_end_child_over_span_defect,
+    )
+    seat_loop = SeatLoop(
+        kind.seats, kind.executor_threads, writer, _read_rss, runs, watchdog,
+    )
     seat_loop.install_marks()
     match await program.start():
         case Ok(started):
@@ -1568,7 +1850,6 @@ async def _live(
             fail_boot(sock, failed)
     seat_loop.keep_marks_after_hooks()
     gc.collect()
-    watchdog = LoopWatchdog(asyncio.get_running_loop(), writer.send)
     match watchdog.start():
         case Ok():
             pass
@@ -1604,7 +1885,7 @@ def serve_shared(
     """
     _ = init
     writer = FrameWriter(
-        functools.partial(_send_child_frame, sock),
+        functools.partial(write_child_frame, sock),
         capacity=FRAMES_PER_SEAT * kind.seats + FRAMES_PER_CHILD,
     )
     match writer.start():

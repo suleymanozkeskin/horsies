@@ -31,6 +31,7 @@ from horsies.core.history.periods import RetentionDays, period_class_key
 from horsies.core.brokers.result_types import (
     DatabaseErrorCode,
     DatabaseOperationFailed,
+    DatabaseReleaseLineMigrationFailed,
     DatabaseReleaseLineNewer,
     DatabaseReleaseLineNotYetAdvanced,
     DatabaseReleaseLineSuperseded,
@@ -150,6 +151,7 @@ async def _initialize(
                     | DatabaseReleaseLineNewer()
                     | DatabaseReleaseLineNotYetAdvanced()
                     | DatabaseReleaseLineSuperseded()
+                    | DatabaseReleaseLineMigrationFailed()
                 ) as failed
             ):
                 return Err(failed.message)

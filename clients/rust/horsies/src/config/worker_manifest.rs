@@ -240,8 +240,9 @@ mod tests {
     use std::sync::Arc;
 
     use horsies_core::core::task::fn_trait::{BlockingTaskFn, RawTaskResult, TaskMetadata};
+    use horsies_core::core::task::ResultBlocks;
     use horsies_core::worker_manifest::parse_worker_manifest;
-    use horsies_core::{RegisteredTask, TaskOptions, TaskResult, DEFAULT_CANCEL_GRACE_MS};
+    use horsies_core::{RegisteredTask, TaskOptions, DEFAULT_CANCEL_GRACE_MS};
 
     use super::*;
     use crate::{
@@ -253,7 +254,7 @@ mod tests {
 
     impl BlockingTaskFn for EchoTask {
         fn execute(&self, input: &[u8]) -> RawTaskResult {
-            TaskResult::Ok(input.to_vec())
+            RawTaskResult::Ok(ResultBlocks::from_vec(input.to_vec()))
         }
     }
 

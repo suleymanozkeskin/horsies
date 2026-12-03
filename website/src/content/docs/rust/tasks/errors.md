@@ -91,7 +91,8 @@ A value cannot be stored when:
 | Event | Stored error |
 |-------|--------------|
 | The input does not decode with the task's input type | `WORKER_SERIALIZATION_ERROR`. The stored error names the type, the field path and the kind of failure; a part of the message that comes from the input is written as `<input>` |
-| The returned value does not read back with the output type | `WORKER_SERIALIZATION_ERROR`. The child encodes the value, decodes the text with `T`, encodes it again, and stores the result only when the two texts are equal |
+| The returned value does not read back with the output type | `WORKER_SERIALIZATION_ERROR`. The child encodes the value, decodes the text with `T`, encodes it again, and stores the result only when the two texts are equal. A plain output type (`bool`, the integers up to 64 bits, `f32`, `f64`, `String`, `()`, `serde_json::Value`, and `Option`, `Vec`, `Box` and `BTreeMap<String, _>` of these) is encoded once and not read back; its rules are checked while it is written |
+| The text of the returned value is above `MAX_RESULT_VALUE_BYTES` (`MAX_BODY_BYTES` less the 43 bytes of the ok result envelope) | `WORKER_SERIALIZATION_ERROR`, with the message `the result is above the 1073741780 byte bound` and the data `task_name` and `result_bytes_above` (the bound, a lower bound of the size of the text). The encode stops at the bound. The core writes this error; the data has no `expected_type` |
 
 The other built-in codes (timeouts, crashes, cancels, expiry) are on the [Errors Reference](/horsies/tasks/errors/).
 

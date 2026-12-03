@@ -182,14 +182,14 @@ When the library itself encounters an error (not your task code), it uses one of
 | `WORKER_CRASHED` | A child process died (the worker sees it at once), or the worker died (detected via missing heartbeats) |
 | `DATABASE_ERROR` | Broker failed while retrieving the result |
 | `WORKER_RESOLUTION_ERROR` | Worker couldn't find the task in registry |
-| `WORKER_SERIALIZATION_ERROR` | Result couldn't be serialized |
+| `WORKER_SERIALIZATION_ERROR` | Result couldn't be serialized. A result whose value text is above `MAX_RESULT_VALUE_BYTES` (`MAX_BODY_BYTES` less the 43 bytes of the ok result envelope) ends with this code in every client, with the message `the result is above the 1073741780 byte bound`. The error data holds `task_name` and `result_bytes_above`, the bound that the text is above. The encode stops at the bound, so the size of the text is not known. The core writes this error; a client only reports that the bound was passed (the Python child asks the core for the text). The V8 string limit does not bound the result of a TypeScript task, in `SHARED_ASYNC`, `ISOLATED` or `SHARED_THREAD`: its text is never one string. One string value in the result is still bounded by V8 |
 | `RESULT_DESERIALIZATION_ERROR` | A stored result or a stored workflow error is corrupt or could not be deserialized |
 | `WORKFLOW_ENQUEUE_FAILED` | Workflow node failed during enqueue/build |
 | `SUBWORKFLOW_LOAD_FAILED` | Subworkflow definition could not be loaded |
 | `WORKFLOW_RECOVERY_LIMIT_REACHED` | Workflow recovery raised a persistent error in too many reaper passes |
 | `SUBWORKFLOW_DEPTH_LIMIT_REACHED` | The engine did not start a child workflow, because its depth would pass 32 |
-| `TASK_BLOCKED_LOOP` | The task held the event loop of its shared async child past the block limit, before its `timeout_ms`; the worker killed the child |
-| `NEIGHBOUR_BLOCKED_LOOP` | Another task held the event loop of this task's shared async child past the block limit, before this task's `timeout_ms`; the worker killed the child |
+| `TASK_BLOCKED_LOOP` | The task held the event loop of its shared async child past the block limit, before its `timeout_ms`; the worker killed the child. The encode of a returned result does not count. Code of the result type that runs during the encode does count: a Python validator or serializer, or a TypeScript `conversion`, `checked` rule or default function |
+| `NEIGHBOUR_BLOCKED_LOOP` | Another task held the event loop of this task's shared async child past the block limit, before this task's `timeout_ms`; the worker killed the child. The encode of a result does not count |
 | `WORKFLOW_START_INCOMPLETE` | A RUNNING workflow has no node rows: its start did not finish, and recovery failed it |
 | `START_REFUSED` | The database refused the start of the attempt for good, or its answer did not decode; no task code ran, and the worker charged the attempt |
 
@@ -228,7 +228,7 @@ A read gives these codes as `read_error.code`, not inside a `TaskError`. Each co
 | ---- | ---- |
 | `TASK_CANCELLED` | Task was cancelled before completion |
 | `TASK_EXPIRED` | Task's `good_until` deadline passed before execution started |
-| `TASK_TIMEOUT` | Task exceeded its `timeout_ms` execution limit: the worker killed its child process, or, for a `SHARED_ASYNC` task on a shared async child, cancelled it and ended its work. `data` has `task_id` and `timeout_ms`; a `SHARED_ASYNC` task on a shared async child also has `cancel_end`: `RETURNED_AFTER_SIGNAL`, `DROPPED_AFTER_GRACE` or `KILLED_WITH_CHILD` ([The Timeout](/horsies/workers/shared-async-tasks/#the-timeout)) |
+| `TASK_TIMEOUT` | Task exceeded its `timeout_ms` execution limit: the worker killed its child process, or, for a `SHARED_ASYNC` task on a shared async child, cancelled it and ended its work. `data` has `task_id` and `timeout_ms`; a `SHARED_ASYNC` task on a shared async child also has `cancel_end`: `RETURNED_AFTER_SIGNAL`, `DROPPED_AFTER_GRACE` or `KILLED_WITH_CHILD` ([The Timeout](/horsies/workers/shared-async-tasks/#the-timeout)). A shared child run whose body returned before its deadline and whose result encode reports no new work for its backstop window (the cancel grace and 10 seconds for a shared async run, 10 seconds for a shared thread run) also ends `TASK_TIMEOUT`, and its retry runs in an isolated child |
 | `WORKFLOW_PAUSED` | Workflow was paused |
 | `WORKFLOW_EXPIRED` | A paused workflow passed `paused_workflow_cancel_after` and expired |
 | `WORKFLOW_FAILED` | Workflow failed |

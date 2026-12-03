@@ -32,9 +32,17 @@ import { MAX_VALUE_JSON_DEPTH } from "../_catalog/codec_bounds.ts";
 import { isEngineKey } from "./engine-keys.ts";
 import { issuesText } from "./conversion.ts";
 import { readEnvelopeSlots } from "./envelope.ts";
-import type { JsonText } from "./json-text.ts";
+import type { JsonPieces, JsonText } from "./json-text.ts";
 import { decodeJsonNode } from "./json-value.ts";
-import { IntegralFloat, isTreeArray, isTreeObject, readTree, type TreeObject, type TreeValue } from "./number-text.ts";
+import {
+  IntegralFloat,
+  isTreeArray,
+  isTreeObject,
+  readTree,
+  readTreeOfPieces,
+  type TreeObject,
+  type TreeValue,
+} from "./number-text.ts";
 import {
   decodeRefused,
   type DecodeRefusalKind,
@@ -54,6 +62,7 @@ import {
   type TemporalReadRefused,
 } from "./temporal-text.ts";
 import { tupleItem, tupleLength } from "./tuple-items.ts";
+import { measuredUserCode } from "./user-code.ts";
 import { isLiteralType, unionRefusal } from "./union.ts";
 import { isBigint, isBoolean, isNumber, isString, isUuidText, setOwn } from "./values.ts";
 
@@ -80,6 +89,11 @@ const PARAMETERS_DEPTH = -1;
  */
 export function decodeValue(kind: Kind, text: JsonText, form: DecodeForm): Decoded {
   return decodeNode(kind, readTree(text), ROOT_PATH, TOP_DEPTH, form);
+}
+
+/** The value of the text in `text` under `kind`, read across its pieces. Pure; see `decodeValue`. */
+export function decodeValueOfPieces(kind: Kind, text: JsonPieces, form: DecodeForm): Decoded {
+  return decodeNode(kind, readTreeOfPieces(text), ROOT_PATH, TOP_DEPTH, form);
 }
 
 /**
@@ -256,7 +270,7 @@ function decodeConverted(
     return stored;
   }
 
-  const value = kind.decode(stored.value);
+  const value = measuredUserCode(() => kind.decode(stored.value));
 
   return value.ok
     ? value
@@ -273,7 +287,7 @@ function decodeChecked(kind: CheckedKind, node: TreeValue, path: string, depth: 
 
   switch (form) {
     case "worker": {
-      const checked = kind.check(value.value);
+      const checked = measuredUserCode(() => kind.check(value.value));
 
       return checked.ok
         ? value
@@ -581,7 +595,7 @@ function filledDefault(fallback: DefaultText, kind: Kind, path: string, level: n
     case "stored":
       return decodeNode(kind, readTree(fallback.text), path, level, "worker");
     case "computed": {
-      const text = fallback.compute();
+      const text = measuredUserCode(() => fallback.compute());
       const detail = text.ok ? "" : `the default function gave a value that does not encode: ${refusalText(text.error)}`;
 
       return text.ok ? decodeNode(kind, readTree(text.value), path, level, "worker") : refuse("DefaultRefused", path, detail);

@@ -236,6 +236,12 @@ pub enum WorkerFailCause {
     /// edit of the line row). The worker stopped claiming and drained. A
     /// restart is refused the same way until the line admits it again.
     ReleaseLineNotYetAdvanced,
+    /// The line watch read a stored line that does not admit the worker's
+    /// line while the advance to it migrates, and the line records a
+    /// migration of that advance that failed for good. The worker stopped
+    /// claiming and drained. A restart is refused the same way until an
+    /// operator fixes the cause and runs `horsies upgrade` again.
+    ReleaseLineMigrationFailed,
 }
 
 impl WorkerFailCause {
@@ -248,6 +254,7 @@ impl WorkerFailCause {
             Self::BaselineOverLimit => "BASELINE_OVER_LIMIT",
             Self::ClaimFailed => "CLAIM_FAILED",
             Self::ReleaseLineNotYetAdvanced => "RELEASE_LINE_NOT_YET_ADVANCED",
+            Self::ReleaseLineMigrationFailed => "RELEASE_LINE_MIGRATION_FAILED",
         }
     }
 }
@@ -314,6 +321,9 @@ pub fn run_end_of(
             })),
             RunPhase::Serving,
         ) => Some(WorkerFailCause::ReleaseLineNotYetAdvanced),
+        (WorkerError::Broker(BrokerError::ReleaseLineMigrationFailed(_)), RunPhase::Serving) => {
+            Some(WorkerFailCause::ReleaseLineMigrationFailed)
+        }
         (_, RunPhase::Serving) => Some(WorkerFailCause::ClaimFailed),
         (_, RunPhase::Starting) => None,
     };
@@ -793,6 +803,42 @@ mod tests {
         assert_eq!(
             WorkerFailCause::ReleaseLineNotYetAdvanced.as_str(),
             "RELEASE_LINE_NOT_YET_ADVANCED"
+        );
+    }
+
+    /// A worker whose line watch met a recorded failure of the advance to
+    /// its line ends `Failed` with the cause `RELEASE_LINE_MIGRATION_FAILED`,
+    /// not `CLAIM_FAILED`; exit 1.
+    #[test]
+    fn a_recorded_migration_failure_while_serving_is_its_own_fail_cause() {
+        use crate::broker::release_line::{ReleaseLineMigrationFailed, RELEASE_LINE};
+
+        let from = ReleaseLine::from_stored(RELEASE_LINE.as_sql() - 1)
+            .expect("the line before this build's line is a line");
+        let error = WorkerError::Broker(BrokerError::ReleaseLineMigrationFailed(Box::new(
+            ReleaseLineMigrationFailed {
+                from,
+                to: RELEASE_LINE,
+                own_line: RELEASE_LINE,
+                version: 1031,
+                sqlstate: crate::SqlStateCode::parse("23505").expect("a SQLSTATE"),
+                failure: "duplicate key value".to_owned(),
+                failed_at: chrono::DateTime::UNIX_EPOCH,
+            },
+        )));
+        let message = error.to_string();
+        let end = run_end_of(Err(error), RunPhase::Serving);
+        assert_eq!(
+            end,
+            WorkerRunEnd::Failed {
+                cause: WorkerFailCause::ReleaseLineMigrationFailed,
+                message,
+            }
+        );
+        assert_eq!(end.exit().code(), 1);
+        assert_eq!(
+            WorkerFailCause::ReleaseLineMigrationFailed.as_str(),
+            "RELEASE_LINE_MIGRATION_FAILED"
         );
     }
 

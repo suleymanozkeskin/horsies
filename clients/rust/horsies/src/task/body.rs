@@ -16,17 +16,15 @@
 use std::any::TypeId;
 use std::collections::BTreeMap;
 
-use horsies_core::core::codec::{
-    check_json_bytes, check_json_bytes_with, object_members, to_json_bytes_strict, TextRule,
-    MAX_JSON_DEPTH,
-};
-use horsies_core::core::task::RawTaskResult;
-use horsies_core::{OperationalCode, TaskErrorKind, TaskResult};
+use horsies_core::core::codec::{check_json_bytes, object_members, MAX_JSON_DEPTH};
+use horsies_core::core::task::{RawTaskResult, ResultBlocks};
+use horsies_core::{OperationalCode, TaskErrorKind};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
 use super::custom_code::CustomErrorCode;
+use super::end_path::{self, EndPath};
 use super::error::TaskError;
 
 /// Written in place of a part of a decode message that comes from the input
@@ -370,16 +368,16 @@ pub(crate) fn decode_unit(input: &[u8]) -> Result<(), DecodeFailure> {
 ///   `WORKER_SERIALIZATION_ERROR`.
 /// - `Err(error)`: the stored form of `error`.
 ///
-/// Pure.
+/// A direct call: no latch, no run to count work in. The end path of a run is
+/// `async_end_path` and `blocking_end_path` (`end_path`). Pure.
 pub fn body_result<T, E>(returned: Result<T, TaskError<E>>) -> RawTaskResult
 where
     T: Serialize + DeserializeOwned,
     E: CustomErrorCode,
 {
-    match returned {
-        Ok(value) => encode_output(&value),
-        Err(error) => TaskResult::Err(error.into_stored()),
-    }
+    end_path::end_result(returned, EndPath::without_run(), |value, _path| {
+        encode_output(value)
+    })
 }
 
 /// The encoded return value: encode `value`, check the rules of a user value
@@ -387,51 +385,41 @@ where
 /// decoded value again and compare the bytes (Python
 /// `encode_returned_result`). Any difference is `WORKER_SERIALIZATION_ERROR`:
 /// the reader of the result would get another value than the body returned.
-/// Pure.
+/// A direct call: no run, no stop. Pure.
 pub(crate) fn encode_output<T>(value: &T) -> RawTaskResult
 where
     T: Serialize + DeserializeOwned,
 {
-    match encode_read_back(value) {
-        Ok(bytes) => TaskResult::Ok(bytes),
-        Err(text) => TaskResult::Err(serialization_error::<T>(format!(
-            "task returned a value of type {}: {text}",
-            std::any::type_name::<T>()
-        ))),
+    let mut steps = end_path::NoRunSteps;
+    match end_path::encode_read_back_in_blocks(value, &mut steps, ResultBlocks::new()) {
+        Ok(blocks) => RawTaskResult::Ok(blocks),
+        Err(failure) => end_path::failure_result::<T>(failure),
     }
 }
 
 /// The bytes of `value` when they read back as `T` to the same bytes, else
 /// the value-free cause: the strict encode, the rules of a user value, the
 /// decode with `T`, the second encode and the compare. The return check of
-/// a body and the input check of a send share it. Pure.
+/// a body and the input check of a send share it. No bound on the size, no
+/// run. Pure.
 pub(crate) fn encode_read_back<T>(value: &T) -> Result<Vec<u8>, String>
 where
     T: Serialize + DeserializeOwned,
 {
-    let first = to_json_bytes_strict(value).map_err(|error| {
-        format!(
-            "it does not encode as JSON: {}",
-            value_free_encode_text(&error)
-        )
-    })?;
-    check_json_bytes_with(&first, TextRule::UserValue)
-        .map_err(|refused| format!("it breaks a rule of a stored value: {refused}"))?;
-    let decoded = decode_checked::<T>(&first)
-        .map_err(|failure| format!("it does not read back as its type: {failure}"))?;
-    let second = to_json_bytes_strict(&decoded).map_err(|error| {
-        format!(
-            "the value read back does not encode as JSON: {}",
-            value_free_encode_text(&error)
-        )
-    })?;
-    match first == second {
-        true => Ok(first),
-        false => Err(
-            "it does not read back as its type: the value read back encodes to other JSON \
-             (a field that serde writes and does not read, or reads in another form)"
-                .to_owned(),
-        ),
+    let mut steps = end_path::NoRunSteps;
+    match end_path::encode_read_back_in_blocks(
+        value,
+        &mut steps,
+        ResultBlocks::with_bound(usize::MAX),
+    ) {
+        Ok(blocks) => Ok(blocks.into_vec()),
+        Err(end_path::EndFailure::Refused(text)) => Err(text),
+        Err(end_path::EndFailure::OverBound(_)) => {
+            Err("the encoded value is above the size bound".to_owned())
+        }
+        Err(end_path::EndFailure::Stopped { cause }) => {
+            Err(format!("the encode was stopped: {cause:?}"))
+        }
     }
 }
 
@@ -478,7 +466,19 @@ impl std::fmt::Display for DecodeFailure {
 /// bounded and serde_json's own recursion limit is off (as the core's
 /// `from_json_bytes`). Pure.
 pub(crate) fn decode_checked<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, DecodeFailure> {
-    let mut deserializer = serde_json::Deserializer::from_slice(bytes);
+    decode_with(serde_json::Deserializer::from_slice(bytes))
+}
+
+/// Decode the text that `deserializer` reads, as [`decode_checked`] does. The
+/// text passed a strict read rule, so its depth is bounded and serde_json's
+/// own recursion limit is off. Pure apart from the reads of `deserializer`.
+pub(crate) fn decode_with<'de, R, T>(
+    mut deserializer: serde_json::Deserializer<R>,
+) -> Result<T, DecodeFailure>
+where
+    R: serde_json::de::Read<'de>,
+    T: DeserializeOwned,
+{
     deserializer.disable_recursion_limit();
     let decoded: Result<T, _> = serde_path_to_error::deserialize(&mut deserializer);
     let value = decoded.map_err(|error| DecodeFailure {
@@ -540,10 +540,14 @@ fn with_placeholder(prefix: &str, rest: &str) -> String {
 
 /// The message of a serde_json encode error, kept only when it names no
 /// value: the strict encoder's non-finite float refusal (its text holds the
-/// float kind, `NaN` or `inf`) and a map key that is not a string. Pure.
+/// float kind, `NaN` or `inf`), its refusal of a number token (the reason
+/// only, never the text of the number), and a map key that is not a string.
+/// Pure.
 pub(crate) fn value_free_encode_text(error: &serde_json::Error) -> String {
     let message = message_without_position(error);
-    let names_no_value = message.starts_with("non-finite ") || message == "key must be a string";
+    let names_no_value = message.starts_with("non-finite ")
+        || message.starts_with("a number is refused: ")
+        || message == "key must be a string";
     match names_no_value {
         true => message,
         false => UNNAMED_ENCODE_FAILURE.to_owned(),
@@ -567,7 +571,7 @@ fn message_without_position(error: &serde_json::Error) -> String {
 
 /// `WORKER_SERIALIZATION_ERROR` for a value of type `V`, with the
 /// value-free `message` as the message and as `data.validation_error`.
-fn serialization_error<V>(message: String) -> StoredTaskError {
+pub(super) fn serialization_error<V>(message: String) -> StoredTaskError {
     let mut data = serde_json::Map::new();
     let _previous = data.insert(
         "expected_type".to_owned(),
@@ -596,7 +600,18 @@ mod tests {
     use serde::{Deserialize, Serialize};
     use serde_json::json;
 
+    use horsies_core::TaskResult;
+
     use super::*;
+
+    /// `body_result` with the bytes of an ok result in a `Vec`.
+    fn body_result<T, E>(returned: Result<T, TaskError<E>>) -> TaskResult<Vec<u8>>
+    where
+        T: Serialize + DeserializeOwned,
+        E: CustomErrorCode,
+    {
+        end_path::plain_result(super::body_result(returned))
+    }
 
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     struct Order {

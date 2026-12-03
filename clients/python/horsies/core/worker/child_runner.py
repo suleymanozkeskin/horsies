@@ -52,6 +52,16 @@ from horsies.core.task_runtime import (
     TaskRuntime,
     run_task_runtime,
 )
+from horsies.core.codec.encode_plan import (
+    END_SLICE_BYTES,
+    END_SLICE_UNIT_WEIGHT,
+    END_SLICE_VALUES,
+    EncodePlanCompiled,
+    NoEncodePlan,
+    encode_plan_of,
+    walk_refusal_text,
+)
+from horsies.core.codec.excluded_spans import NO_EXCLUDED_SPANS, ExcludedSpans
 from horsies.core.codec.json_io import (
     loads_json,
     dumps_json,
@@ -59,9 +69,11 @@ from horsies.core.codec.json_io import (
 )
 from horsies.core.codec.error_payload import serialize_error_payload
 from horsies.core.codec.typed import (
+    Json,
     conform_to_target,
     decode_task_result,
     encode_returned_result,
+    runs_user_code,
 )
 from horsies.core.codec.validation_errors import ValueValidationError, exception_text
 
@@ -1166,6 +1178,7 @@ def encoded_body_end(
     task_name: str,
     task: Any,
     out: Result[Any, TaskError],
+    spans: ExcludedSpans = NO_EXCLUDED_SPANS,
 ) -> EncodedResult | BodyInterrupted:
     """The end of a body whose task call returned ``out``.
 
@@ -1173,12 +1186,14 @@ def encoded_body_end(
     body; its task error holds ``CoreStopped`` or ``ForkedAfterCoreStart``
     as its exception. Any other outcome is encoded for the frame
     (``_encode_task_outcome``), and an exception of the encode propagates.
+    ``spans`` brackets the work of horsies in that encode that no task code
+    runs in; only a run on a shared async seat watches its loop.
     """
     match out:
         case Err(err_value=TaskError(exception=CoreStopped() | ForkedAfterCoreStart() as refusal)):
             return BodyInterrupted(refusal)
         case _:
-            return _encode_task_outcome(task_name, task, out)
+            return _encode_task_outcome(task_name, task, out, spans)
 
 
 def set_running_or_end_child(
@@ -1770,13 +1785,21 @@ def _encode_task_outcome(
     task_name: str,
     task: Any,
     out: Result[Any, TaskError],
+    spans: ExcludedSpans,
 ) -> EncodedResult:
     """Encode the result of a task call for the frame, against the declared
     ok type of the task, and read the ok value back with that type
     (``encode_returned_result``): the worker stores the envelope as it is. A
     value that does not fit, or that does not read back, ends the run with
     ``WORKER_SERIALIZATION_ERROR``. The outcome is that of ``out``, or of
-    that failure. An exception propagates. No I/O."""
+    that failure. An exception propagates. No I/O.
+
+    A declared type with a plan is encoded in one pass in the core. A refusal
+    of that pass is the answer, with the first failing position in its text:
+    the earlier path does not run again. Only a type with no plan uses it.
+
+    ``spans`` marks the time that is not task code (``_returned_envelope``,
+    and the JSON text of the envelope)."""
     # Strict-serde phase 5: result encoding routes through
     # ``encode_task_result(result, ok_type)`` so the wire envelope
     # uses ``__h_task_result__`` and the ok-slot is encoded against
@@ -1792,8 +1815,23 @@ def _encode_task_outcome(
             ),
         )
 
+    match out:
+        case Ok(ok_value=ok_value):
+            one_pass = _one_pass_envelope(task_name, ok_type, ok_value, out, spans)
+            match one_pass:
+                case EncodedResult():
+                    return one_pass
+                case NoOnePassPlan():
+                    pass
+                case _ as unreachable:
+                    assert_never(unreachable)
+        case Err():
+            pass
+        case _ as unreachable:
+            assert_never(unreachable)
+
     try:
-        envelope = encode_returned_result(out, ok_type)
+        envelope = _returned_envelope(out, ok_type, spans)
     except (StrictJsonError, ValueValidationError) as exc:
         return _serialization_error_response(
             task_name,
@@ -1802,10 +1840,234 @@ def _encode_task_outcome(
                 f'{exc}'
             ),
         )
-    ser = dumps_json(envelope)
+    with spans.excluded():
+        ser = dumps_json(envelope)
     if is_err(ser):
         return _serialization_error_response(task_name, ser.err_value)
     return EncodedResult(ResultEnvelope(ser.ok_value), result_outcome_of(out))
+
+
+def _result_over_bound_response(task_name: str) -> EncodedResult:
+    """The result of a task whose encoded result passed the bound of a frame
+    body (``MAX_BODY_BYTES``): ``WORKER_SERIALIZATION_ERROR``, written by the
+    core (``result_over_bound_envelope_text``), the text that every client
+    stores for it. Logs it."""
+    logger.error(f'result of task {task_name} is above the frame body bound')
+    return EncodedResult(
+        ResultEnvelope(core.result_over_bound_envelope_text(task_name)),
+        ResultFailed(
+            error_code_text(OperationalCode.WORKER_SERIALIZATION_ERROR),
+            NothingRaised(),
+        ),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class NoOnePassPlan:
+    """The declared ok type has no encode plan (its root is a unit, or it is
+    ``TaskError``): the encoder never walked the value, and the caller encodes
+    it by ``encode_returned_result``."""
+
+
+def _one_pass_envelope(
+    task_name: str,
+    ok_type: Any,
+    ok_value: Any,
+    out: Result[Any, TaskError],
+    spans: ExcludedSpans,
+) -> EncodedResult | NoOnePassPlan:
+    """The result of an ok value that the one-pass encoder of the core
+    writes (``encode_ok_value``): its envelope, or a
+    ``WORKER_SERIALIZATION_ERROR`` for a value that the encoder refuses (the
+    text names the first position that fails) or that passes the bound of a
+    frame body. No other path runs on a refused value, so the task code of a
+    property or a serializer runs once. ``NoOnePassPlan`` when the type has no
+    plan. An exception of a codec that is not a refusal of the codec
+    propagates."""
+    compiled = encode_plan_of(ok_type)
+    match compiled:
+        case NoEncodePlan():
+            return NoOnePassPlan()
+        case EncodePlanCompiled(plan=plan):
+            pass
+        case _ as unreachable:
+            assert_never(unreachable)
+    written = core.encode_ok_value(plan, ok_value, spans)
+    return encoded_of_walk(task_name, written, result_outcome_of(out))
+
+
+def encoded_of_walk(
+    task_name: str,
+    written: core.EncodedText | core.WalkRefused | core.UnitRaised | core.ResultOverBound,
+    outcome: ResultOutcome,
+) -> EncodedResult:
+    """The result of a finished walk of the one-pass encoder: the envelope
+    that it wrote (``outcome`` is what that envelope holds), or a
+    ``WORKER_SERIALIZATION_ERROR`` for a value that the encoder refuses or
+    that passes the bound of a frame body. An exception of a codec that is
+    not a refusal of the codec is raised as it was."""
+    match written:
+        case core.EncodedText():
+            return EncodedResult(ResultEnvelope(written), outcome)
+        case core.ResultOverBound():
+            return _result_over_bound_response(task_name)
+        case core.WalkRefused():
+            return _encode_refused_response(task_name, walk_refusal_text(written))
+        case core.UnitRaised(error=error, position=position):
+            match error:
+                case StrictJsonError() | ValueValidationError():
+                    return _encode_refused_response(
+                        task_name, f'result value at {position}: {error}',
+                    )
+                case _:
+                    raise error
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
+@dataclass(frozen=True, slots=True)
+class OnePassWalk:
+    """The walk of the ok value of one run, in slices, by the plan of its
+    declared type (``open_one_pass_walk``). ``outcome`` is what the envelope
+    of the walk holds."""
+
+    run: core.EncodeRun
+    task_name: str
+    outcome: ResultOutcome
+
+
+@dataclass(frozen=True, slots=True)
+class NoOnePassWalk:
+    """The outcome has no walk in slices: an error outcome, or a declared type
+    with no encode plan. ``encoded_body_end`` encodes it in one step."""
+
+
+@dataclass(frozen=True, slots=True)
+class WalkYielded:
+    """One slice of the walk ended with more to write. ``work`` is the work
+    of the walk so far."""
+
+    work: int
+
+
+@dataclass(frozen=True, slots=True)
+class WalkEnded:
+    """The walk ended: ``result`` is its envelope, or the
+    ``WORKER_SERIALIZATION_ERROR`` that it came to."""
+
+    result: EncodedResult
+
+
+type WalkSlice = WalkYielded | WalkEnded
+
+
+def open_one_pass_walk(
+    task_name: str,
+    task: Any,
+    out: Result[Any, TaskError],
+    spans: ExcludedSpans,
+) -> OnePassWalk | NoOnePassWalk:
+    """The walk in slices of an ok outcome whose declared type has an encode
+    plan; ``NoOnePassWalk`` for any other outcome. Writes nothing and runs no
+    task code: the first slice does that (``advance_one_pass_walk``)."""
+    ok_type = getattr(task, 'task_ok_type', None)
+    match out, ok_type:
+        case Ok(ok_value=ok_value), type_or_annotation if type_or_annotation is not None:
+            pass
+        case _:
+            return NoOnePassWalk()
+    compiled = encode_plan_of(ok_type)
+    match compiled:
+        case NoEncodePlan():
+            return NoOnePassWalk()
+        case EncodePlanCompiled(plan=plan):
+            return OnePassWalk(
+                run=core.EncodeRun(plan, ok_value, spans),
+                task_name=task_name,
+                outcome=result_outcome_of(out),
+            )
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
+def advance_one_pass_walk(walk: OnePassWalk) -> WalkSlice:
+    """Run one slice of ``walk``: it spends ``END_SLICE_VALUES`` credits or
+    ``END_SLICE_BYTES`` bytes at most (a position that goes to pydantic costs
+    ``END_SLICE_UNIT_WEIGHT`` more), and the span of horsies is open inside
+    it. An exception of the walk or of a codec that is not a refusal is
+    raised as it was; the walk is over then."""
+    stepped = walk.run.step(END_SLICE_VALUES, END_SLICE_BYTES, END_SLICE_UNIT_WEIGHT)
+    match stepped:
+        case core.EncodeYielded(work=work):
+            return WalkYielded(work)
+        case (
+            core.EncodedText()
+            | core.WalkRefused()
+            | core.UnitRaised()
+            | core.ResultOverBound()
+        ) as written:
+            return WalkEnded(encoded_of_walk(walk.task_name, written, walk.outcome))
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
+def stopped_end_path_result(cause: CancelCause) -> EncodedResult:
+    """What a run returns in place of a result that its stop dropped: the
+    deadline, an operator cancel or a lost claim came before the encode of the
+    result ended. The end of the run is the end of that stop, so nothing reads
+    this envelope. Pure."""
+    match cause:
+        case CancelCause.DEADLINE:
+            code = OutcomeCode.TASK_TIMEOUT
+        case CancelCause.OPERATOR | CancelCause.CLAIM_LOST:
+            code = OutcomeCode.TASK_CANCELLED
+        case _ as unreachable:
+            assert_never(unreachable)
+    return _encoded_error(TaskError(
+        code=code,
+        message='the result was dropped: a stop came before its encode ended',
+    ))
+
+
+def _encode_refused_response(task_name: str, detail: str) -> EncodedResult:
+    """The result of a task whose ok value the encoder refused:
+    ``WORKER_SERIALIZATION_ERROR``, with the text of the earlier path
+    (``encode_task_result failed for ...``) and ``detail``, which names the
+    first position that fails. Logs it."""
+    return _serialization_error_response(
+        task_name,
+        SerializationError(f'encode_task_result failed for {task_name!r}: {detail}'),
+    )
+
+
+def _returned_envelope(
+    out: Result[Any, TaskError],
+    ok_type: Any,
+    spans: ExcludedSpans,
+) -> dict[str, Json]:
+    """The result envelope of ``out`` as a JSON-shaped value
+    (``encode_returned_result``).
+
+    An ok value of a type that runs no task code (``runs_user_code``) is
+    horsies' work from start to end, and the whole encode is one excluded
+    span. An ok value of any other type is bracketed inside the encode: the
+    validation and the dump can run a validator or a serializer, so they
+    stay measured. An error outcome is not bracketed.
+
+    Raises:
+        StrictJsonError: as ``encode_returned_result``.
+        ValueValidationError: as ``encode_returned_result``.
+    """
+    match out:
+        case Ok() if not runs_user_code(ok_type):
+            with spans.excluded():
+                return encode_returned_result(out, ok_type)
+        case Ok():
+            return encode_returned_result(out, ok_type, spans=spans)
+        case Err():
+            return encode_returned_result(out, ok_type)
+        case _ as unreachable:
+            assert_never(unreachable)
 
 
 def shared_attempt_subject(
@@ -2062,6 +2324,23 @@ def _isolated_order(cancel: RunCancel) -> BodyEndOrder:
             assert_never(unreachable)
 
 
+def _isolated_body_end(
+    task_name: str,
+    task: Any,
+    out: Result[Any, TaskError],
+    cancel: RunCancel,
+) -> EncodedResult | BodyInterrupted:
+    """The end of the body of an isolated run: the encode in slices, after the
+    latch of ``cancel`` (``end_path.IsolatedEndPath``). Imported here: the end
+    path module imports this one."""
+    from horsies.core.worker.end_path import (
+        IsolatedEndPath,
+        encoded_body_end_in_thread_slices,
+    )
+
+    return encoded_body_end_in_thread_slices(task_name, task, out, IsolatedEndPath(cancel))
+
+
 def _isolated_steps(
     task_name: str,
     input_json: str,
@@ -2106,7 +2385,7 @@ def _isolated_steps(
             cancel,
         )
         logger.info(f'Task execution completed: {task_name} ({task_id})')
-        return encoded_body_end(task_name, task, out)
+        return _isolated_body_end(task_name, task, out, cancel)
 
     except BaseException as e:
         return _task_exception_response(task_name, e)

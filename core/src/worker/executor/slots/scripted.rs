@@ -1041,7 +1041,7 @@ fn the_scripted_envelope_reads_as_a_task_result() {
 
     let envelope = ok_envelope(3);
 
-    match read_task_result_text(envelope.as_str()) {
+    match read_task_result_text(&envelope.to_text()) {
         Ok(TaskResultText::Ok(value)) => assert_eq!(value.get(), "3"),
         other => panic!("expected the value 3, got {other:?}"),
     }

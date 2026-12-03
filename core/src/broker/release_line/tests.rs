@@ -217,11 +217,13 @@ fn refused_code(error: &BrokerError) -> Option<String> {
 }
 
 /// The SQLSTATE of the refused statement under a fence refusal that the
-/// line read named (`ReleaseLineAdvanced`, `ReleaseLineNotYetAdvanced`), or
+/// line read named (`ReleaseLineNewer`, `ReleaseLineSuperseded`,
+/// `ReleaseLineNotYetAdvanced`), or
 /// `None` for another error.
 fn fence_code(error: &BrokerError) -> Option<String> {
     match error {
-        BrokerError::ReleaseLineAdvanced { cause, .. }
+        BrokerError::ReleaseLineNewer { cause, .. }
+        | BrokerError::ReleaseLineSuperseded { cause, .. }
         | BrokerError::ReleaseLineNotYetAdvanced { cause, .. } => match cause.as_ref() {
             StatementFailure::StatementRefused { cause, .. } => {
                 Some(cause.server_error().code().code().to_owned())
@@ -234,10 +236,10 @@ fn fence_code(error: &BrokerError) -> Option<String> {
 
 /// A send that the fence refuses with `HR001` while the advance migrates
 /// away from this build's line reads the stored stage once and is
-/// `ReleaseLineAdvanced` with the target of the advance; it is not
+/// `ReleaseLineSuperseded` with the target of the advance; it is not
 /// retryable and writes nothing.
 #[tokio::test]
-async fn a_send_while_the_advance_migrates_away_from_this_line_is_release_line_advanced_and_writes_nothing(
+async fn a_send_while_the_advance_migrates_away_from_this_line_is_release_line_superseded_and_writes_nothing(
 ) {
     let pool = migrated_pool().await;
     begin_advance_past_this_build(&pool).await;
@@ -249,8 +251,8 @@ async fn a_send_while_the_advance_migrates_away_from_this_line_is_release_line_a
     assert!(
         matches!(
             &refused,
-            BrokerError::ReleaseLineAdvanced { past, own_line, .. }
-                if *past == PastLine::Superseded { to_line: next } && *own_line == RELEASE_LINE
+            BrokerError::ReleaseLineSuperseded { own_line, to_line, .. }
+                if *to_line == next && *own_line == RELEASE_LINE
         ),
         "{refused:?}"
     );
@@ -274,14 +276,7 @@ async fn a_send_into_a_database_of_an_older_line_is_release_line_not_yet_advance
     assert!(older >= 1, "this build's line is 1; no older line exists");
     sql::raw_sql(&format!(
         "UPDATE horsies_release_line SET settled_line = {older};
-         CREATE OR REPLACE FUNCTION horsies_release_line_fence_answer(p_line integer) RETURNS text
-         LANGUAGE plpgsql VOLATILE AS $$
-         BEGIN
-             IF p_line = {older} THEN RETURN 'ADMITTED';
-             ELSIF p_line < {older} THEN RETURN 'LINE_ADVANCED';
-             ELSE RETURN 'LINE_NOT_YET_ADVANCED';
-             END IF;
-         END $$;"
+         SELECT horsies_release_line_fence_admitting({older});"
     ))
     .execute(&pool)
     .await
@@ -306,7 +301,7 @@ async fn a_send_into_a_database_of_an_older_line_is_release_line_not_yet_advance
 }
 
 #[tokio::test]
-async fn a_send_that_meets_a_dropped_function_after_the_advance_is_release_line_advanced() {
+async fn a_send_that_meets_a_dropped_function_after_the_advance_is_release_line_superseded() {
     let pool = migrated_pool().await;
     begin_advance_past_this_build(&pool).await;
     sql::raw_sql("ALTER FUNCTION horsies_enqueue_task RENAME TO horsies_enqueue_task_of_next_line")
@@ -318,21 +313,16 @@ async fn a_send_that_meets_a_dropped_function_after_the_advance_is_release_line_
     let refused = send(&broker).await.expect_err("the function is gone");
 
     match &refused {
-        BrokerError::ReleaseLineAdvanced {
-            past,
+        BrokerError::ReleaseLineSuperseded {
             own_line,
+            to_line,
             cause,
         } => {
             assert_eq!(*own_line, RELEASE_LINE);
-            assert_eq!(
-                *past,
-                PastLine::Superseded {
-                    to_line: line(RELEASE_LINE.as_sql() + 1),
-                }
-            );
+            assert_eq!(*to_line, line(RELEASE_LINE.as_sql() + 1));
             assert!(names_a_missing_object(cause), "{cause}");
         }
-        other => panic!("expected ReleaseLineAdvanced, got {other:?}"),
+        other => panic!("expected ReleaseLineSuperseded, got {other:?}"),
     }
     assert!(!refused.is_retryable());
 }
@@ -377,7 +367,7 @@ async fn a_dropped_function_with_no_line_table_keeps_the_server_refusal() {
 }
 
 #[tokio::test]
-async fn a_cancel_that_meets_a_dropped_function_after_the_advance_is_release_line_advanced() {
+async fn a_cancel_that_meets_a_dropped_function_after_the_advance_is_release_line_superseded() {
     let pool = migrated_pool().await;
     begin_advance_past_this_build(&pool).await;
     sql::raw_sql("ALTER FUNCTION horsies_cancel_task RENAME TO horsies_cancel_task_of_next_line")
@@ -394,7 +384,7 @@ async fn a_cancel_that_meets_a_dropped_function_after_the_advance_is_release_lin
     assert!(
         matches!(
             refused,
-            CancelTaskError::Broker(BrokerError::ReleaseLineAdvanced { own_line, .. }) if own_line == RELEASE_LINE
+            CancelTaskError::Broker(BrokerError::ReleaseLineSuperseded { own_line, .. }) if own_line == RELEASE_LINE
         ),
         "{refused:?}"
     );
@@ -426,7 +416,7 @@ async fn the_stage_read_answers_the_stored_stage() {
 /// write that met it: with that deadline spent, the read is not sent, and
 /// the refusal stays as it was, although the database moved past this
 /// build's line. A read with a deadline of its own would answer
-/// `ReleaseLineAdvanced`.
+/// `ReleaseLineSuperseded`.
 #[tokio::test]
 async fn the_line_read_after_a_missing_function_runs_within_the_write_deadline() {
     let pool = migrated_pool().await;
@@ -437,8 +427,8 @@ async fn the_line_read_after_a_missing_function_runs_within_the_write_deadline()
         .expect("drop this build's signature, as an advance migration would");
     let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
     let refused = send(&broker).await.expect_err("the function is gone");
-    let BrokerError::ReleaseLineAdvanced { cause, .. } = refused else {
-        panic!("expected ReleaseLineAdvanced, got {refused:?}");
+    let BrokerError::ReleaseLineSuperseded { cause, .. } = refused else {
+        panic!("expected ReleaseLineSuperseded, got {refused:?}");
     };
     let core = crate::broker::pools::core_pool_for_test_url(pool.url());
 
@@ -452,7 +442,7 @@ async fn the_line_read_after_a_missing_function_runs_within_the_write_deadline()
 /// migrates away from its line are refused by the fence with `HR001`, not
 /// retryable, and write nothing.
 #[tokio::test]
-async fn a_workflow_pause_resume_or_cancel_while_the_advance_migrates_is_release_line_advanced() {
+async fn a_workflow_pause_resume_or_cancel_while_the_advance_migrates_is_release_line_superseded() {
     let pool = migrated_pool().await;
     begin_advance_past_this_build(&pool).await;
     let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
@@ -478,7 +468,7 @@ async fn a_workflow_pause_resume_or_cancel_while_the_advance_migrates_is_release
             panic!("{operation}: expected a refused statement, got {error:?}");
         };
         assert!(
-            matches!(cause, BrokerError::ReleaseLineAdvanced { own_line, .. } if *own_line == RELEASE_LINE),
+            matches!(cause, BrokerError::ReleaseLineSuperseded { own_line, .. } if *own_line == RELEASE_LINE),
             "{operation}: {cause:?}"
         );
         assert_eq!(fence_code(cause).as_deref(), Some("HR001"), "{operation}");
@@ -487,10 +477,10 @@ async fn a_workflow_pause_resume_or_cancel_while_the_advance_migrates_is_release
 }
 
 /// A workflow pause, resume and cancel that meet a function that the advance
-/// dropped are `ReleaseLineAdvanced`.
+/// dropped are `ReleaseLineSuperseded`.
 #[tokio::test]
-async fn a_workflow_pause_resume_or_cancel_that_meets_a_dropped_function_is_release_line_advanced()
-{
+async fn a_workflow_pause_resume_or_cancel_that_meets_a_dropped_function_is_release_line_superseded(
+) {
     let pool = migrated_pool().await;
     begin_advance_past_this_build(&pool).await;
     sql::raw_sql(
@@ -521,7 +511,7 @@ async fn a_workflow_pause_resume_or_cancel_that_meets_a_dropped_function_is_rele
                 crate::WorkflowHandleError::DatabaseOperationFailed {
                     retryable: false,
                     cause: crate::workflow_engine::WorkflowError::Broker(
-                        BrokerError::ReleaseLineAdvanced { own_line, .. }
+                        BrokerError::ReleaseLineSuperseded { own_line, .. }
                     ),
                     ..
                 } if *own_line == RELEASE_LINE
@@ -638,14 +628,7 @@ async fn settle_at_the_older_line(pool: &sql::TestPool) -> i32 {
     assert!(older >= 1, "this build's line is 1; no older line exists");
     sql::raw_sql(&format!(
         "UPDATE horsies_release_line SET settled_line = {older};
-         CREATE OR REPLACE FUNCTION horsies_release_line_fence_answer(p_line integer) RETURNS text
-         LANGUAGE plpgsql VOLATILE AS $$
-         BEGIN
-             IF p_line = {older} THEN RETURN 'ADMITTED';
-             ELSIF p_line < {older} THEN RETURN 'LINE_ADVANCED';
-             ELSE RETURN 'LINE_NOT_YET_ADVANCED';
-             END IF;
-         END $$;"
+         SELECT horsies_release_line_fence_admitting({older});"
     ))
     .execute(pool)
     .await
@@ -990,8 +973,8 @@ async fn an_hr001_whose_line_read_fails_keeps_the_server_refusal() {
     begin_advance_past_this_build(&pool).await;
     let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
     let refused = send(&broker).await.expect_err("the fence refuses the send");
-    let BrokerError::ReleaseLineAdvanced { cause, .. } = refused else {
-        panic!("expected ReleaseLineAdvanced, got {refused:?}");
+    let BrokerError::ReleaseLineSuperseded { cause, .. } = refused else {
+        panic!("expected ReleaseLineSuperseded, got {refused:?}");
     };
     let core = crate::broker::pools::core_pool_for_test_url(pool.url());
 
@@ -1024,16 +1007,14 @@ async fn a_55h02_whose_line_read_fails_keeps_the_server_refusal() {
 
 /// A task cancel of this build while the advance migrates away from its
 /// line: the fence refuses it (`HR001`), and the cancel's own wiring reads
-/// the line: `CancelTaskError::Broker(ReleaseLineAdvanced)` with the stored
-/// stage.
+/// the line: `CancelTaskError::Broker(ReleaseLineSuperseded)` with the
+/// target of the advance.
 #[tokio::test]
-async fn a_task_cancel_while_the_advance_migrates_is_release_line_advanced() {
+async fn a_task_cancel_while_the_advance_migrates_is_release_line_superseded() {
     let pool = migrated_pool().await;
     begin_advance_past_this_build(&pool).await;
     let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
-    let superseded = PastLine::Superseded {
-        to_line: line(RELEASE_LINE.as_sql() + 1),
-    };
+    let target = line(RELEASE_LINE.as_sql() + 1);
 
     let refused = broker
         .cancel_task(Uuid::from_u128(0x5e3), true)
@@ -1042,12 +1023,14 @@ async fn a_task_cancel_while_the_advance_migrates_is_release_line_advanced() {
 
     match &refused {
         CancelTaskError::Broker(
-            error @ BrokerError::ReleaseLineAdvanced { past, own_line, .. },
+            error @ BrokerError::ReleaseLineSuperseded {
+                own_line, to_line, ..
+            },
         ) => {
-            assert_eq!(*past, superseded);
+            assert_eq!(*to_line, target);
             assert_eq!(*own_line, RELEASE_LINE);
             assert_eq!(fence_code(error).as_deref(), Some("HR001"), "{error}");
         }
-        other => panic!("expected ReleaseLineAdvanced, got {other:?}"),
+        other => panic!("expected ReleaseLineSuperseded, got {other:?}"),
     }
 }

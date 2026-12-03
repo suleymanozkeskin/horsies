@@ -623,22 +623,40 @@ class TestBounds:
 
         assert child_main.bounded_envelope('app.tasks.t', envelope) is envelope
 
-    def test_a_result_over_the_body_bound_becomes_a_serialization_error(self) -> None:
+    def test_a_result_over_the_body_bound_stores_the_text_of_the_core(self) -> None:
         text = json.dumps(
             {'__h_task_result__': True, 'ok': 'x' * MAX_BODY_BYTES, 'err': None}
         )
 
         bounded = child_main.bounded_envelope('app.tasks.t', ResultEnvelope(text))
 
-        stored = json.loads(bounded.text)
-        assert stored['ok'] is None
-        assert stored['err']['error_code'] == {
-            '__builtin_task_code__': 'WORKER_SERIALIZATION_ERROR'
-        }
-        assert stored['err']['data'] == {
-            'task_name': 'app.tasks.t',
-            'result_bytes': len(text.encode('utf-8')),
-        }
+        assert bounded.text == core.result_over_bound_envelope_text('app.tasks.t')
+
+    def test_an_ascii_result_is_counted_by_its_length(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The bound is lowered to 10 bytes; the text of the error is the
+        core's, with its own bound."""
+        monkeypatch.setattr(child_main, 'MAX_BODY_BYTES', 10)
+        at_the_bound = ResultEnvelope('x' * 10)
+
+        assert child_main.bounded_envelope('app.tasks.t', at_the_bound) is at_the_bound
+        over = child_main.bounded_envelope('app.tasks.t', ResultEnvelope('x' * 11))
+        assert over.text == core.result_over_bound_envelope_text('app.tasks.t')
+
+    def test_a_result_with_other_than_ascii_text_is_counted_in_bytes(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Five characters of two bytes are 10 bytes, at the bound; six are
+        12 bytes, over it, though 6 characters are under it."""
+        monkeypatch.setattr(child_main, 'MAX_BODY_BYTES', 10)
+        at_the_bound = ResultEnvelope('\u00e9' * 5)
+
+        assert child_main.bounded_envelope('app.tasks.t', at_the_bound) is at_the_bound
+        over = child_main.bounded_envelope(
+            'app.tasks.t', ResultEnvelope('\u00e9' * 6)
+        )
+        assert over.text == core.result_over_bound_envelope_text('app.tasks.t')
 
 
 IDLE_RUNS: Final = 4

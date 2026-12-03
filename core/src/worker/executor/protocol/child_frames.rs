@@ -8,14 +8,16 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use super::bounds::MAX_EVENT_HANDLERS;
-use super::header::{pack, EncodedFrame, FrameEncodeError, NO_BODY};
+use super::header::{pack, EncodedFrame, FrameBody, FrameEncodeError, MAX_BODY_BYTES, NO_BODY};
 use super::metadata::{
     check_protocol, no_body, parse_metadata, text_body, time_text, Fields, MalformedFrame,
     ProtocolCheck, ProtocolMismatch,
 };
+use super::timing::END_WORK_PER_BYTE;
 use super::values::{
-    BlockedWhere, BootDetail, BootErrorName, DispatchNumber, FailureDetail, HandlerName,
-    LeftoverName, LoopHoldsTasks, ProcessId, ResultEnvelopeText, RssReading, StuckWork,
+    BlockedWhere, BootDetail, BootErrorName, BoundedCount, DispatchNumber, FailureDetail,
+    HandlerName, LeftoverName, LoopHoldsTasks, ProcessId, ResultEnvelopeText, RssReading,
+    StuckWork,
 };
 use super::PROTOCOL_VERSION;
 use crate::events::AttemptStart;
@@ -358,6 +360,42 @@ pub struct RunStuckFrame {
     pub work: StuckWork,
 }
 
+/// The largest `work` of an `end_progress` frame:
+/// [`END_WORK_PER_BYTE`] times one byte more than the largest body. A frame
+/// above it is malformed.
+pub const END_WORK_BOUND: u64 = END_WORK_PER_BYTE * (MAX_BODY_BYTES + 1);
+
+/// The end-path work of a run since its body returned: the bytes and the
+/// values that the passes of its end path handled, from 0 to
+/// [`END_WORK_BOUND`].
+pub type EndWork = BoundedCount<0, END_WORK_BOUND>;
+
+/// The body of a run returned before its deadline, and its end path still
+/// works: `work` is the count of that end path so far. The child sends it
+/// only after its latch accepted the return, at most once per
+/// `END_PROGRESS_INTERVAL`, and only with a larger `work` than the frame
+/// before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EndProgressFrame {
+    pub run: RunRef,
+    pub work: EndWork,
+}
+
+/// The body of an isolated run returned before its deadline, and its end
+/// path works. `work` is the count of that end path so far, as in
+/// [`EndProgressFrame`].
+///
+/// The child sends the first frame of a run at its latch, before the end
+/// path starts, with `work` 0: the deadline no longer applies to the run.
+/// Each later frame comes at most once per `END_PROGRESS_INTERVAL`, and only
+/// with a larger `work` than the frame before. A shared child sends
+/// [`EndProgressFrame`] in its place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IsolatedEndPathFrame {
+    pub task_id: Uuid,
+    pub work: EndWork,
+}
+
 /// The body of a run returned before its deadline, and work with its mark
 /// was still alive one cancel grace later; the child cancels it in rounds.
 /// The body ran, so the attempt started at `started_at`.
@@ -503,6 +541,11 @@ pub enum ChildFrame {
     RunStuck(RunStuckFrame),
     LeftoverCancel(LeftoverCancelFrame),
     LeftoverStuck(LeftoverStuckFrame),
+    /// The end path of a run that returned before its deadline still works.
+    EndProgress(EndProgressFrame),
+    /// The end path of an isolated run that returned before its deadline
+    /// works; the first frame is the latch of the run.
+    IsolatedEndPath(IsolatedEndPathFrame),
     LoopBlocked(LoopBlockedFrame),
     HandlerStats(HandlerStatsFrame),
 }
@@ -614,6 +657,15 @@ enum ChildWire<'a> {
         returned: EndWire<'a>,
         started_at: String,
     },
+    EndProgress {
+        dispatch: u64,
+        task_id: Uuid,
+        work: u64,
+    },
+    IsolatedEndPath {
+        task_id: Uuid,
+        work: u64,
+    },
     LoopBlocked {
         culprit: CulpritWire,
         blocked_ms: u64,
@@ -712,46 +764,49 @@ fn boot_cause_wire(cause: ReportedBootCause) -> BootCauseWire {
     }
 }
 
+/// The body of a frame that carries none.
+const NO_FRAME_BODY: FrameBody<'static> = FrameBody::Bytes(NO_BODY);
+
 /// The metadata of a run end, and the body it carries.
-fn run_end_wire(end: &RunEnd) -> (EndWire<'_>, &[u8]) {
+fn run_end_wire(end: &RunEnd) -> (EndWire<'_>, FrameBody<'_>) {
     match end {
-        RunEnd::Result(envelope) => (EndWire::Result, envelope.as_str().as_bytes()),
+        RunEnd::Result(envelope) => (EndWire::Result, FrameBody::Envelope(envelope)),
         RunEnd::StoppedBeforeRunning(reason) => (
             EndWire::StoppedBeforeRunning {
                 reason: reason.as_str(),
             },
-            NO_BODY,
+            NO_FRAME_BODY,
         ),
         RunEnd::WorkerFailure(detail) => (
             EndWire::WorkerFailure {
                 detail: detail.as_str(),
             },
-            NO_BODY,
+            NO_FRAME_BODY,
         ),
     }
 }
 
-fn body_end_wire(end: &BodyEnd) -> (EndWire<'_>, &[u8]) {
+fn body_end_wire(end: &BodyEnd) -> (EndWire<'_>, FrameBody<'_>) {
     match end {
-        BodyEnd::Result(envelope) => (EndWire::Result, envelope.as_str().as_bytes()),
+        BodyEnd::Result(envelope) => (EndWire::Result, FrameBody::Envelope(envelope)),
         BodyEnd::WorkerFailure(detail) => (
             EndWire::WorkerFailure {
                 detail: detail.as_str(),
             },
-            NO_BODY,
+            NO_FRAME_BODY,
         ),
     }
 }
 
-fn seat_end_wire(end: &SeatEnd) -> (EndWire<'_>, &[u8]) {
+fn seat_end_wire(end: &SeatEnd) -> (EndWire<'_>, FrameBody<'_>) {
     match end {
         SeatEnd::Finished(run_end) => run_end_wire(run_end),
-        SeatEnd::TimedOut => (EndWire::TimedOut, NO_BODY),
+        SeatEnd::TimedOut => (EndWire::TimedOut, NO_FRAME_BODY),
         SeatEnd::Cancelled(body) => (
             EndWire::Cancelled {
                 body: body.as_str(),
             },
-            NO_BODY,
+            NO_FRAME_BODY,
         ),
     }
 }
@@ -958,6 +1013,21 @@ pub fn encode_child_frame(frame: &ChildFrame) -> Result<EncodedFrame<'_>, FrameE
                 body,
             )
         }
+        ChildFrame::EndProgress(progress) => pack(
+            &ChildWire::EndProgress {
+                dispatch: progress.run.dispatch.get(),
+                task_id: progress.run.task_id,
+                work: progress.work.get(),
+            },
+            NO_BODY,
+        ),
+        ChildFrame::IsolatedEndPath(end_path) => pack(
+            &ChildWire::IsolatedEndPath {
+                task_id: end_path.task_id,
+                work: end_path.work.get(),
+            },
+            NO_BODY,
+        ),
         ChildFrame::LoopBlocked(blocked) => pack(
             &ChildWire::LoopBlocked {
                 culprit: culprit_wire(blocked.culprit),
@@ -1008,6 +1078,10 @@ pub fn decode_child_frame(meta: &[u8], body: Vec<u8>) -> Result<ChildFrame, Chil
         "run_stuck" => ChildFrame::RunStuck(decode_run_stuck(&fields, &body)?),
         "leftover_cancel" => ChildFrame::LeftoverCancel(decode_leftover_cancel(&fields, body)?),
         "leftover_stuck" => ChildFrame::LeftoverStuck(decode_leftover_stuck(&fields, body)?),
+        "end_progress" => ChildFrame::EndProgress(decode_end_progress(&fields, &body)?),
+        "isolated_end_path" => {
+            ChildFrame::IsolatedEndPath(decode_isolated_end_path(&fields, &body)?)
+        }
         "loop_blocked" => ChildFrame::LoopBlocked(decode_loop_blocked(&fields, &body)?),
         "handler_stats" => ChildFrame::HandlerStats(decode_handler_stats(&fields, &body)?),
         other => return Err(fields.unknown_kind(other).into()),
@@ -1417,6 +1491,32 @@ fn decode_leftover_stuck(
         work: decode_stuck_work(fields)?,
         returned: decode_body_end(&fields.object("returned")?, body)?,
         started_at: fields.time("started_at")?,
+    })
+}
+
+fn decode_end_progress(
+    fields: &Fields<'_>,
+    body: &[u8],
+) -> Result<EndProgressFrame, MalformedFrame> {
+    fields.only(&["kind", "dispatch", "task_id", "work"])?;
+    no_body("end_progress", body)?;
+    let work = EndWork::new(fields.whole("work")?).ok_or_else(|| fields.out_of_bounds("work"))?;
+    Ok(EndProgressFrame {
+        run: decode_run_ref(fields)?,
+        work,
+    })
+}
+
+fn decode_isolated_end_path(
+    fields: &Fields<'_>,
+    body: &[u8],
+) -> Result<IsolatedEndPathFrame, MalformedFrame> {
+    fields.only(&["kind", "task_id", "work"])?;
+    no_body("isolated_end_path", body)?;
+    let work = EndWork::new(fields.whole("work")?).ok_or_else(|| fields.out_of_bounds("work"))?;
+    Ok(IsolatedEndPathFrame {
+        task_id: fields.task_id("task_id")?,
+        work,
     })
 }
 

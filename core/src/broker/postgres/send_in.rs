@@ -9,7 +9,8 @@ use uuid::Uuid;
 use crate::broker::core_rows::{column, RowDecodeError};
 use crate::broker::installation::{InstallationId, RecordedInstallation};
 use crate::broker::release_line::{
-    missing_function_verdict, read_line_stage, MissingFunctionVerdict, StageReadError, RELEASE_LINE,
+    missing_function_verdict, read_line_stage, MissingFunctionVerdict, PastLine, StageReadError,
+    RELEASE_LINE,
 };
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::history::rerun::caller::{
@@ -318,8 +319,9 @@ impl PostgresBroker {
     ///
     /// - A missing function or table (`42883`, `42P01`) reads the stored
     ///   line once on the app's handle, within the caller deadline of the
-    ///   main core pool: [`CallerStatementFailure::ReleaseLineAdvanced`] when
-    ///   the database moved past this build's line, else
+    ///   main core pool: [`CallerStatementFailure::ReleaseLineNewer`] or
+    ///   [`CallerStatementFailure::ReleaseLineSuperseded`] when the database
+    ///   moved past this build's line, else
     ///   [`CallerStatementFailure::HorsiesSchemaMissing`]. A line read that
     ///   fails or runs past that deadline is
     ///   [`CallerStatementFailure::ReleaseLineNotRead`] with its cause. The
@@ -358,13 +360,20 @@ impl PostgresBroker {
         let deadline = open.main().caller_work_deadline();
         match read_line_stage(open.main(), deadline).await {
             Ok(stage) => match missing_function_verdict(stage, RELEASE_LINE) {
-                MissingFunctionVerdict::LineAdvanced { past } => {
-                    CallerStatementFailure::ReleaseLineAdvanced {
-                        past,
-                        own_line: RELEASE_LINE,
-                        seen: LineAdvanceSeen::MissingFunction { sql_state: missing },
-                    }
-                }
+                MissingFunctionVerdict::LineAdvanced {
+                    past: PastLine::Newer { stored },
+                } => CallerStatementFailure::ReleaseLineNewer {
+                    stored,
+                    own_line: RELEASE_LINE,
+                    seen: LineAdvanceSeen::MissingFunction { sql_state: missing },
+                },
+                MissingFunctionVerdict::LineAdvanced {
+                    past: PastLine::Superseded { to_line },
+                } => CallerStatementFailure::ReleaseLineSuperseded {
+                    own_line: RELEASE_LINE,
+                    to_line,
+                    seen: LineAdvanceSeen::MissingFunction { sql_state: missing },
+                },
                 MissingFunctionVerdict::NotAdvanced => {
                     CallerStatementFailure::HorsiesSchemaMissing {
                         database,

@@ -22,7 +22,9 @@
 //! keeps its seat until the host ends it. A host that runs that code on an
 //! event loop of its own gives the child its [`HostLoop`]
 //! ([`EventLoopWatch::Host`]): a block of that loop is reported with
-//! `loop_blocked`, as a blocked poll of a Rust future is.
+//! `loop_blocked`, as a blocked poll of a Rust future is. The host brackets
+//! the end path of a returned result, so that its time is not charged to the
+//! block (`HostLoop::enter_end_path`).
 //!
 //! A client that traces its task bodies gives the host a [`BodySpans`]: the
 //! host runs each body inside the `tracing` span that it opens for the run
@@ -53,8 +55,10 @@
 
 mod args;
 mod body_scope;
+mod end_path;
 mod ended_spans;
 mod event_loop;
+mod frame_writer;
 mod handle_setup;
 mod handler_host;
 mod handlers;
@@ -65,6 +69,7 @@ mod host_link_queue;
 mod link;
 mod panic;
 mod producer;
+mod result_blocks;
 mod role;
 mod rss;
 mod run;
@@ -75,13 +80,27 @@ mod seats;
 #[cfg(test)]
 mod cancel_tests;
 #[cfg(test)]
+mod deadline_hold;
+#[cfg(test)]
+mod end_path_latch_tests;
+#[cfg(test)]
+mod end_path_seat_tests;
+#[cfg(test)]
+mod end_path_tests;
+#[cfg(test)]
 mod ended_spans_tests;
+#[cfg(test)]
+mod frame_writer_tests;
 #[cfg(test)]
 mod handler_tests;
 #[cfg(test)]
 mod host_link_tests;
 #[cfg(test)]
 pub(crate) mod in_process;
+#[cfg(test)]
+mod isolated_end_path_tests;
+#[cfg(test)]
+mod result_blocks_tests;
 #[cfg(test)]
 mod run_lease_tests;
 #[cfg(test)]
@@ -97,11 +116,12 @@ mod tests;
 
 pub use args::{child_mode, ChildArgs, ChildArgsError, ChildMode, CHILD_MODE_ARGUMENT};
 pub use body_scope::{BodyCarrier, BodyOutcome, BodyRun, BodyRunKey, BodyScope, BodySpans};
+pub use end_path::{EndPathEntry, EndPathRefused, EndPathStep};
 pub use ended_spans::{
     EndedAttempt, EndedSpanMaker, EndedSpanScope, EndedWorkflow, NODE_READER_STOP_BOUND,
     NODE_READ_QUEUE_SPANS,
 };
-pub use event_loop::{EventLoopWatch, HostLoop, HOST_LOOP_TURN_TICK};
+pub use event_loop::{EventLoopWatch, HostLoop, LoopSpanDefect, HOST_LOOP_TURN_TICK};
 pub use handle_setup::{child_handle_setup, ChildHandleSetup, HandlerChildHasNoHandle};
 pub use handlers::{
     EventHandlerRefused, EventHandlerSet, HandlerChildApp, HandlerError, HANDLER_DRAIN,
@@ -122,8 +142,9 @@ pub use host_link::{
 pub use producer::{child_producer, ChildProducer};
 pub use role::{process_role, thread_role, wait_inside_task_message, ProcessRole, ThreadRole};
 pub use run_work::{
-    current_run, run_cancel_signal, run_cancel_state, run_fencing_token, run_task_attempt,
-    spawn_in_run, with_test_blocking_run_scope, with_test_run_scope, CancelCause, HostStopState,
-    HostWork, HostWorkRefused, RunCancelSignal, RunCancelState, RunHandle, RunHandleRefused,
-    RunSignalRefused, RunSpawnRefused, TestRunCancel, TestRunFacts, WorkStopCause, MAX_RUN_WORK,
+    current_run, end_path_step, enter_end_path, in_end_path, run_cancel_signal, run_cancel_state,
+    run_fencing_token, run_task_attempt, spawn_in_run, with_test_blocking_run_scope,
+    with_test_run_scope, CancelCause, HostStopState, HostWork, HostWorkRefused, RunCancelSignal,
+    RunCancelState, RunHandle, RunHandleRefused, RunSignalRefused, RunSpawnRefused, TestRunCancel,
+    TestRunFacts, WorkStopCause, MAX_RUN_WORK,
 };

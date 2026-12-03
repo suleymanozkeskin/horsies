@@ -1,9 +1,10 @@
 // Every path to the codec reader, and the check that runs in front of it.
 //
-// The reader takes a `JsonText` only, and it does not check the core's strict read rule again. Two functions make a
-// `JsonText`: `jsonTextCheckedByCore` (a path on which the core's strict check ran) and `writtenJsonText` (a writer of
-// the codec). No other module may make one: a cast to `JsonText`, or a type alias of it, outside
-// `codec/json-text.ts` fails this test.
+// The reader takes a `JsonText`, or `JsonPieces` (a text in pieces), only, and it does not check the core's strict read
+// rule again. Two functions make a `JsonText`: `jsonTextCheckedByCore` (a path on which the core's strict check ran)
+// and `writtenJsonText` (a writer of the codec); `writtenJsonPieces` makes `JsonPieces` for the writer of the codec.
+// No other module may make one: a cast to `JsonText`, or a type alias of it, outside `codec/json-text.ts` fails this
+// test.
 //
 // Each module that names a maker has one row here:
 // - `checkedBy`: the function on that path that runs the check before any reader call. The module names it.
@@ -20,7 +21,7 @@ import { fileURLToPath } from "node:url";
 
 import { SOURCE_DIR } from "./support/files.ts";
 
-type Maker = "jsonTextCheckedByCore" | "writtenJsonText";
+type Maker = "jsonTextCheckedByCore" | "writtenJsonText" | "writtenJsonPieces";
 
 type ReaderPath = {
   readonly module: string;
@@ -32,7 +33,7 @@ type ReaderPath = {
 /** The module that defines the two makers, the only module that may cast to `JsonText`. */
 const DEFINING_MODULE = "codec/json-text.ts";
 
-const MAKERS: readonly Maker[] = ["jsonTextCheckedByCore", "writtenJsonText"];
+const MAKERS: readonly Maker[] = ["jsonTextCheckedByCore", "writtenJsonText", "writtenJsonPieces"];
 
 /** The tests folder: a proof file is named relative to it. */
 const TESTS_DIR: string = fileURLToPath(new URL("../../", import.meta.url));
@@ -105,6 +106,15 @@ const READER_PATHS: readonly ReaderPath[] = [
     module: "codec/writer.ts",
     maker: "writtenJsonText",
     checkedBy: "encodeValue",
+    proof: {
+      file: "unit/codec/writer.test.ts",
+      test: "the writer makes no JsonText for a value whose text breaks the strict read rule",
+    },
+  },
+  {
+    module: "codec/writer.ts",
+    maker: "writtenJsonPieces",
+    checkedBy: "writeValue",
     proof: {
       file: "unit/codec/writer.test.ts",
       test: "the writer makes no JsonText for a value whose text breaks the strict read rule",

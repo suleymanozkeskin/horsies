@@ -54,7 +54,7 @@ use horsies_core::{
     SendInHandleError, SendInRetry, SendInStatement, SqlStateCode, SqlStateOf, TaskSendApplied,
     TaskSendInError, TaskSendInErrorCode, TaskSendRefused,
 };
-use napi::bindgen_prelude::Object;
+use napi::bindgen_prelude::{BigInt, Object};
 use napi::Env;
 use napi_derive::napi;
 
@@ -72,7 +72,7 @@ use crate::sends::refusals::{CoreRefusal, RefusalHelp};
 use crate::sends::send::{
     checked_send, command_of, enqueue_failure_record, EnqueueCommand, EnqueueRequest, SendKind,
 };
-use crate::values::boundary::{text_of_uuid, uuid_of_text, BoundaryRefusal};
+use crate::values::boundary::{bigint_of_i64, text_of_uuid, uuid_of_text, BoundaryRefusal};
 use crate::values::catalog_values::RawCatalogError;
 use crate::values::core_failures::{CauseRecord, CoreFailureSource};
 use crate::values::trace_carrier::TraceArgument;
@@ -162,6 +162,7 @@ pub enum TaskSendInErrorCodeName {
     ReleaseLineNewer,
     ReleaseLineSuperseded,
     ReleaseLineNotYetAdvanced,
+    ReleaseLineMigrationFailed,
     TransactionOnOtherDatabase,
     Refused,
     HorsiesSchemaMissing,
@@ -183,6 +184,7 @@ impl From<TaskSendInErrorCode> for TaskSendInErrorCodeName {
             TaskSendInErrorCode::ReleaseLineNewer => Self::ReleaseLineNewer,
             TaskSendInErrorCode::ReleaseLineSuperseded => Self::ReleaseLineSuperseded,
             TaskSendInErrorCode::ReleaseLineNotYetAdvanced => Self::ReleaseLineNotYetAdvanced,
+            TaskSendInErrorCode::ReleaseLineMigrationFailed => Self::ReleaseLineMigrationFailed,
             TaskSendInErrorCode::TransactionOnOtherDatabase => Self::TransactionOnOtherDatabase,
             TaskSendInErrorCode::Refused => Self::Refused,
             TaskSendInErrorCode::HorsiesSchemaMissing => Self::HorsiesSchemaMissing,
@@ -423,6 +425,19 @@ pub enum SendInErrorDetail {
     ReleaseLineNotYetAdvanced {
         stored: ReleaseLineStageRecord,
         own_line: u32,
+    },
+    /// An advance from a line below this build's line stopped: the stored
+    /// line records a migration of the advance that failed for good. `version` is the
+    /// migration, `failed_at` the recorded instant as the core's text of a
+    /// UTC instant.
+    ReleaseLineMigrationFailed {
+        from_line: u32,
+        to_line: u32,
+        own_line: u32,
+        version: BigInt,
+        sqlstate: String,
+        failure: String,
+        failed_at: String,
     },
     TransactionOnOtherDatabase {
         database: String,
@@ -1117,6 +1132,17 @@ fn error_detail(error: TaskSendInError<KeptByCaller>) -> SendInErrorDetail {
             stored: stored.into(),
             own_line: line_number(own),
         },
+        TaskSendInError::ReleaseLineMigrationFailed { failed } => {
+            SendInErrorDetail::ReleaseLineMigrationFailed {
+                from_line: line_number(failed.from),
+                to_line: line_number(failed.to),
+                own_line: line_number(failed.own_line),
+                version: bigint_of_i64(failed.version),
+                sqlstate: failed.sqlstate.to_string(),
+                failure: failed.failure,
+                failed_at: failed.failed_at.to_string(),
+            }
+        }
         TaskSendInError::TransactionOnOtherDatabase {
             database,
             expected,

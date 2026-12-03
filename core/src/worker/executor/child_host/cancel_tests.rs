@@ -46,7 +46,7 @@ use crate::core::registry::task::TaskRegistry;
 use crate::core::task::fn_trait::{
     AsyncTaskFn, BlockingTaskFn, RawTaskResult, RegisteredTask, TaskMetadata,
 };
-use crate::core::task::result::TaskResult;
+use crate::core::task::ResultBlocks;
 use crate::events::{AttemptNumber, AttemptStart, QueueName, RunTrace};
 use crate::process_exit::ProcessExit;
 use crate::test_support::migrated_pool;
@@ -72,11 +72,11 @@ const STATE_POLL_INTERVAL: Duration = Duration::from_millis(25);
 /// The deadline of a run that must not reach it.
 pub(super) const LONG_TIMEOUT_MS: u64 = 600_000;
 /// The deadline of a run that reaches it: the smallest stored timeout.
-const SHORT_TIMEOUT_MS: u64 = 1_000;
+pub(super) const SHORT_TIMEOUT_MS: u64 = 1_000;
 /// The smallest cancel grace.
 const SHORT_GRACE_MS: u64 = 100;
 /// The time a test waits for a frame that must not come.
-const FRAME_READ_PAUSE: Duration = Duration::from_millis(300);
+pub(super) const FRAME_READ_PAUSE: Duration = Duration::from_millis(300);
 /// The polls of a wait for the serve loop to read every frame sent to it,
 /// and the time between two: about 10 s.
 const READ_POLLS: u32 = 400;
@@ -88,7 +88,7 @@ const HOST_WORK_NAME: &str = "host.promise";
 /// The time after which a host ends its work in the tests where it ends.
 const HOST_WORK_END_DELAY: Duration = Duration::from_millis(200);
 /// A cancel grace far longer than [`HOST_WORK_END_DELAY`].
-const LONG_GRACE_MS: u64 = 2_000;
+pub(super) const LONG_GRACE_MS: u64 = 2_000;
 
 /// What the bodies of one test saw: how many started, and the cancel state
 /// each read when it ended.
@@ -134,7 +134,7 @@ impl BodyLog {
 }
 
 pub(super) fn returns_one() -> RawTaskResult {
-    TaskResult::Ok(b"1".to_vec())
+    RawTaskResult::Ok(ResultBlocks::from_vec(b"1".to_vec()))
 }
 
 /// An async body that waits for the cancel signal of its run, notes its
@@ -335,6 +335,14 @@ pub(super) fn blocking_task(task: impl BlockingTaskFn) -> RegisteredTask {
     }
 }
 
+/// Read and drop bytes until the stream ends or fails. It parses no frame:
+/// the reader of the loop may hold the first part of a frame, and a parse
+/// from the middle of a frame would stop the drain early.
+fn drain_until_end_of_stream(socket: &UnixStream) {
+    let mut stream = socket;
+    let _discarded = std::io::copy(&mut stream, &mut std::io::sink());
+}
+
 /// The child frames that the serve loop writes, read on a thread of their
 /// own.
 pub(super) struct ChildFrames {
@@ -351,6 +359,9 @@ impl ChildFrames {
                 let frame = decode_child_frame(&raw.meta, raw.body)
                     .expect("the child writes frames that decode");
                 if sender.blocking_send(frame).is_err() {
+                    // The receiver is gone (a panicking test): keep the
+                    // socket open, so the core's writer sees no closed peer.
+                    drain_until_end_of_stream(&socket);
                     return;
                 }
             }
@@ -366,7 +377,7 @@ impl ChildFrames {
     }
 
     /// No frame comes within `wait`.
-    async fn none_within(&mut self, wait: Duration) {
+    pub(super) async fn none_within(&mut self, wait: Duration) {
         if let Ok(Some(frame)) = tokio::time::timeout(wait, self.frames.recv()).await {
             panic!("no frame was due, got {frame:?}");
         }
@@ -462,7 +473,7 @@ pub(super) fn async_work(timeout_ms: u64) -> SharedWork {
     async_work_with_grace(timeout_ms, SHORT_GRACE_MS)
 }
 
-fn async_work_with_grace(timeout_ms: u64, grace_ms: u64) -> SharedWork {
+pub(super) fn async_work_with_grace(timeout_ms: u64, grace_ms: u64) -> SharedWork {
     SharedWork::AsyncTask {
         timeout_ms: TaskTimeoutMs::new(timeout_ms).expect("a task timeout"),
         cancel_grace_ms: CancelGraceMs::new(grace_ms).expect("a cancel grace"),
@@ -498,7 +509,7 @@ fn isolated_probe() -> CancelTarget {
 }
 
 /// A cancel of a shared run that no test runs.
-fn shared_probe() -> CancelTarget {
+pub(super) fn shared_probe() -> CancelTarget {
     CancelTarget::Shared(RunRef {
         dispatch: dispatch(PROBE_DISPATCH),
         task_id: Uuid::new_v4(),
@@ -510,7 +521,10 @@ fn shared_probe() -> CancelTarget {
 /// frame only after it handled the one before. `probe` is a cancel that
 /// names no run, which the serve loop ignores; it is sent last, so the
 /// channel is empty again only after every earlier frame was handled.
-async fn until_the_frames_are_handled(parent: &mpsc::Sender<ParentFrame>, probe: CancelTarget) {
+pub(super) async fn until_the_frames_are_handled(
+    parent: &mpsc::Sender<ParentFrame>,
+    probe: CancelTarget,
+) {
     parent
         .send(ParentFrame::CancelRun {
             target: probe,

@@ -61,7 +61,8 @@ impl StartFailureKind {
             | BrokerError::InvalidConnectionSettings(_)
             | BrokerError::ListenerClosed
             | BrokerError::ProcessRuntime(_)
-            | BrokerError::ReleaseLineAdvanced { .. }
+            | BrokerError::ReleaseLineNewer { .. }
+            | BrokerError::ReleaseLineSuperseded { .. }
             | BrokerError::ReleaseLine(_)
             | BrokerError::ReleaseLineChanged
             | BrokerError::ReleaseLineNotYetAdvanced { .. }

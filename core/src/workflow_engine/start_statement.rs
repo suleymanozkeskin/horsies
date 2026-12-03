@@ -1159,10 +1159,11 @@ fn start_statement<'a>(
 /// command meets `EXISTS`; `HR001` when the database admits a newer release
 /// line, `55H02` when an older one or the advance migrations run; the
 /// producer write of the start reads the line after either
-/// ([`crate::broker::BrokerError::ReleaseLineAdvanced`],
-/// [`crate::broker::BrokerError::ReleaseLineNotYetAdvanced`]);
-/// `ReleaseLineAdvanced` when an advance dropped the function that this
-/// build calls); [`WorkflowError::StepContract`] for a row outside
+/// ([`crate::broker::BrokerError::ReleaseLineNewer`],
+/// [`crate::broker::BrokerError::ReleaseLineSuperseded`],
+/// [`crate::broker::BrokerError::ReleaseLineNotYetAdvanced`]; newer or
+/// superseded when an advance dropped the function that this build
+/// calls); [`WorkflowError::StepContract`] for a row outside
 /// the contract (owed child starts of the one-statement form included, and an
 /// `OTHER_NAME` row with no stored name); the refusal of the host build of an
 /// owed child (nothing committed).

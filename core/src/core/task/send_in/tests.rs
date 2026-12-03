@@ -52,7 +52,29 @@ fn statement() -> CallerStatement {
     CallerStatement::new(&SEND_IN, parameters, &SEND_IN_COLUMNS).expect("the values fit")
 }
 
-/// One row: the outcome, then the six other columns.
+/// The four failure columns of a line answer, all NULL.
+fn no_failure() -> [StatementValue; 4] {
+    [
+        StatementValue::Null(CallerType::Timestamptz),
+        StatementValue::Null(CallerType::Int8),
+        StatementValue::Null(CallerType::Text),
+        StatementValue::Null(CallerType::Text),
+    ]
+}
+
+/// The four failure columns of a recorded failed advance migration.
+fn recorded_failure() -> [StatementValue; 4] {
+    [
+        StatementValue::Timestamptz(
+            chrono::DateTime::from_timestamp(1_790_000_000, 0).expect("an instant"),
+        ),
+        StatementValue::Int8(1024),
+        StatementValue::Text("23505".to_owned()),
+        StatementValue::Text("a test refusal".to_owned()),
+    ]
+}
+
+/// One row: the outcome, then the six other columns, no recorded failure.
 #[allow(clippy::too_many_arguments)]
 fn row(
     outcome: &str,
@@ -63,7 +85,27 @@ fn row(
     settled: Option<i32>,
     target: Option<i32>,
 ) -> CallerRow {
-    CallerRow::new(vec![
+    row_with_failure(
+        outcome,
+        holder,
+        class_key,
+        found,
+        (state, settled, target),
+        no_failure(),
+    )
+}
+
+/// One row: the outcome, the three other answer columns, the stored line
+/// and the failure columns.
+fn row_with_failure(
+    outcome: &str,
+    holder: Option<Uuid>,
+    class_key: Option<&str>,
+    found: Option<Uuid>,
+    (state, settled, target): (Option<&str>, Option<i32>, Option<i32>),
+    failure: [StatementValue; 4],
+) -> CallerRow {
+    let mut values = vec![
         StatementValue::Text(outcome.to_owned()),
         holder.map_or(StatementValue::Null(CallerType::Uuid), StatementValue::Uuid),
         class_key.map_or(StatementValue::Null(CallerType::Text), |key| {
@@ -75,11 +117,17 @@ fn row(
         }),
         settled.map_or(StatementValue::Null(CallerType::Int4), StatementValue::Int4),
         target.map_or(StatementValue::Null(CallerType::Int4), StatementValue::Int4),
-    ])
+    ];
+    values.extend(failure);
+    CallerRow::new(values)
 }
 
 fn line(value: u16) -> ReleaseLine {
     ReleaseLine::from_stored(i32::from(value)).expect("a line")
+}
+
+fn line_before_build() -> ReleaseLine {
+    ReleaseLine::from_stored(RELEASE_LINE.as_sql() - 1).expect("a line")
 }
 
 fn line_after_build() -> ReleaseLine {
@@ -144,8 +192,9 @@ fn the_send_in_statement_casts_each_parameter_to_its_declared_type() {
     let text = positional_sql(&SEND_IN).expect("the statement declares its parameters");
     assert!(text.starts_with(
         "SELECT outcome, holder_task_id, class_key, found_installation_id, stored_state, \
-         stored_settled_line, stored_target_line FROM horsies_send_in($1::int4, $2::uuid, \
-         $3::uuid,"
+         stored_settled_line, stored_target_line, migration_failed_at, \
+         migration_failed_version, migration_failed_sqlstate, migration_failure \
+         FROM horsies_send_in($1::int4, $2::uuid, $3::uuid,"
     ));
     assert!(text.contains("$17::bigint::integer"), "{text}");
     assert!(
@@ -230,11 +279,13 @@ fn each_line_answer_carries_the_stored_line() {
             None,
             None,
             Some("SETTLED"),
-            Some(3),
+            Some(RELEASE_LINE.as_sql() + 1),
             None
         )),
         Err(SendInRefusal::ReleaseLineNewer {
-            stored: LineStage::Settled { line: line(3) }
+            stored: LineStage::Settled {
+                line: line_after_build()
+            }
         })
     );
     assert_eq!(
@@ -258,13 +309,13 @@ fn each_line_answer_carries_the_stored_line() {
             None,
             None,
             Some("MIGRATING"),
-            Some(2),
-            Some(3)
+            Some(RELEASE_LINE.as_sql() - 1),
+            Some(RELEASE_LINE.as_sql())
         )),
         Err(SendInRefusal::ReleaseLineNotYetAdvanced {
             stored: LineStage::Migrating {
-                from: line(2),
-                to: line(3)
+                from: line_before_build(),
+                to: RELEASE_LINE
             }
         })
     );
@@ -282,6 +333,130 @@ fn each_line_answer_carries_the_stored_line() {
             stored: LineStage::NotSettled
         })
     );
+}
+
+/// `RELEASE_LINE_NEWER` whose stage is not at a line above this build's
+/// line (settled at this build's line, or an advance that migrates away from
+/// it) contradicts its outcome: the row is refused, never a newer line with
+/// facts that name this build's own line.
+#[test]
+fn a_newer_line_answer_whose_stage_is_not_above_this_build_is_row_refused() {
+    let own = RELEASE_LINE.as_sql();
+    for (state, target) in [("SETTLED", None), ("MIGRATING", Some(own + 1))] {
+        let refused = answer(&row(
+            "RELEASE_LINE_NEWER",
+            None,
+            None,
+            None,
+            Some(state),
+            Some(own),
+            target,
+        ));
+        assert!(row_refused(&refused), "{state}: {refused:?}");
+    }
+}
+
+/// `RELEASE_LINE_NOT_YET_ADVANCED` at the advance from the line below this
+/// build's line to this build's line, with the failure columns of a recorded
+/// failed migration, is the recorded failure with the lines of the advance
+/// and of this build.
+#[test]
+fn a_not_yet_advanced_answer_with_a_recorded_failure_is_the_recorded_failure() {
+    let refused = answer(&row_with_failure(
+        "RELEASE_LINE_NOT_YET_ADVANCED",
+        None,
+        None,
+        None,
+        (
+            Some("MIGRATING"),
+            Some(RELEASE_LINE.as_sql() - 1),
+            Some(RELEASE_LINE.as_sql()),
+        ),
+        recorded_failure(),
+    ));
+    match refused {
+        Err(SendInRefusal::ReleaseLineMigrationFailed { failed }) => {
+            assert_eq!(failed.from, line_before_build());
+            assert_eq!(failed.to, RELEASE_LINE);
+            assert_eq!(failed.own_line, RELEASE_LINE);
+            assert_eq!(failed.version, 1024);
+            assert_eq!(failed.sqlstate.as_str(), "23505");
+            assert_eq!(failed.failure, "a test refusal");
+        }
+        other => panic!("expected the recorded failure, got {other:?}"),
+    }
+}
+
+/// `RELEASE_LINE_NOT_YET_ADVANCED` whose stage is not a line below this
+/// build's line, or an advance from one, contradicts its outcome: the row is
+/// refused, as `RELEASE_LINE_NEWER` is for a stage that is not above it.
+#[test]
+fn a_not_yet_advanced_answer_whose_stage_is_not_below_this_build_is_row_refused() {
+    let own = RELEASE_LINE.as_sql();
+    let stages = [
+        (Some("SETTLED"), Some(own), None),
+        (Some("SETTLED"), Some(own + 1), None),
+        (Some("MIGRATING"), Some(own), Some(own + 1)),
+        (Some("ADVANCE_REQUESTED"), Some(own - 1), Some(own)),
+    ];
+    for stage in stages {
+        let refused = answer(&row_with_failure(
+            "RELEASE_LINE_NOT_YET_ADVANCED",
+            None,
+            None,
+            None,
+            stage,
+            no_failure(),
+        ));
+        assert!(row_refused(&refused), "{stage:?}: {refused:?}");
+    }
+}
+
+/// A recorded failure on another outcome, at a stage that is not an advance
+/// from a line below this build's line, or recorded in part, is outside the
+/// function's contract.
+#[test]
+fn a_recorded_failure_outside_its_outcome_and_stage_is_row_refused() {
+    let own = RELEASE_LINE.as_sql();
+    let mut partial = recorded_failure();
+    partial[3] = StatementValue::Null(CallerType::Text);
+    let cases = [
+        row_with_failure(
+            "RELEASE_LINE_NOT_YET_ADVANCED",
+            None,
+            None,
+            None,
+            (Some("SETTLED"), Some(own - 1), None),
+            recorded_failure(),
+        ),
+        row_with_failure(
+            "RELEASE_LINE_NOT_YET_ADVANCED",
+            None,
+            None,
+            None,
+            (Some("MIGRATING"), Some(own - 1), Some(own)),
+            partial,
+        ),
+        row_with_failure(
+            "RELEASE_LINE_NEWER",
+            None,
+            None,
+            None,
+            (Some("SETTLED"), Some(own + 1), None),
+            recorded_failure(),
+        ),
+        row_with_failure(
+            "ENQUEUED",
+            None,
+            None,
+            None,
+            (None, None, None),
+            recorded_failure(),
+        ),
+    ];
+    for (index, case) in cases.iter().enumerate() {
+        assert!(row_refused(&answer(case)), "case {index}: {case:?}");
+    }
 }
 
 #[test]

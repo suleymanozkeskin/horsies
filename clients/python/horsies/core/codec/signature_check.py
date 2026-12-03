@@ -47,6 +47,7 @@ from horsies.core.codec.kwargs import (
     resolve_build_with_hints,
     runtime_parameter_of,
 )
+from horsies.core.codec.typed import computed_field_types, dataclass_wire_fields
 from horsies.core.codec.wire_shape import (
     parameter_default_refusal,
     shape_refusals,
@@ -1017,6 +1018,36 @@ def _walk_model_fields(
                 reason=f"in BaseModel field '{model_cls.__name__}.{field_name}': {err.rejection.reason}",
                 fix=err.rejection.fix,
             )) from None
+    _walk_computed_fields(model_cls, 'BaseModel', next_visited)
+
+
+def _walk_computed_fields(
+    record_type: type,
+    record_kind: str,
+    visited: frozenset[type],
+) -> None:
+    """Classify the return type of each `computed_field` of a model or a dataclass.
+
+    A computed field is written and never read back, so its return type decides
+    what the dump can hold. `JsonValue` stays allowed: the encode-time fence
+    checks the value.
+    """
+    for field_name, return_type in computed_field_types(record_type).items():
+        try:
+            _classify(
+                return_type,
+                json_value_allowed_position=True,
+                visited=visited,
+            )
+        except _RejectedError as err:
+            raise _RejectedError(_Rejection(
+                banned=err.rejection.banned,
+                reason=(
+                    f"in {record_kind} computed field "
+                    f"'{record_type.__name__}.{field_name}': {err.rejection.reason}"
+                ),
+                fix=err.rejection.fix,
+            )) from None
 
 
 def _walk_dataclass_fields(
@@ -1036,7 +1067,27 @@ def _walk_dataclass_fields(
         return
     next_visited = visited | {dc}
     hints: dict[str, object] = get_type_hints(dc, include_extras=True)
-    wire_fields = {field.name for field in dataclasses.fields(dc)}
+    wire_fields = {field.name for field in dataclass_wire_fields(dc)}
+    for field in dataclass_wire_fields(dc):
+        has_default = (
+            field.default is not dataclasses.MISSING
+            or field.default_factory is not dataclasses.MISSING
+        )
+        if not field.init and has_default:
+            raise _RejectedError(_Rejection(
+                banned=f'{dc.__name__}.{field.name} (init=False with a default)',
+                reason=(
+                    f"dataclass field '{dc.__name__}.{field.name}' has init=False "
+                    'and a default, so it is written to the wire, and the '
+                    'constructor of the reader does not take it: the reader gets '
+                    'the default'
+                ),
+                fix=(
+                    'give the field to the constructor, compute the value in a '
+                    'property, or remove the default and set the field in '
+                    '__post_init__'
+                ),
+            ))
     for field_name, field_type in hints.items():
         # A name with a leading `_` is a real wire field in a dataclass. `fields`
         # leaves out `ClassVar` and `KW_ONLY`, and also `InitVar`, which the walk
@@ -1056,6 +1107,7 @@ def _walk_dataclass_fields(
                 reason=f"in dataclass field '{dc.__name__}.{field_name}': {err.rejection.reason}",
                 fix=err.rejection.fix,
             )) from None
+    _walk_computed_fields(dc, 'dataclass', next_visited)
 
 
 # ---------------------------------------------------------------------------

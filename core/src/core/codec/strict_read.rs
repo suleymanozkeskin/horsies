@@ -211,9 +211,14 @@ fn read_text(text: &str, rule: TextRule) -> Result<TextShape, StrictJsonError> {
     if text.is_empty() {
         return Err(StrictJsonError::Empty);
     }
+    read_source(SliceSource::new(text.as_bytes()), rule)
+}
+
+/// Read the text that `source` gives under `rule` and give its shape. The
+/// text must not be empty. Pure apart from the reads of `source`.
+fn read_source<S: ByteSource>(source: S, rule: TextRule) -> Result<TextShape, StrictJsonError> {
     let mut reader = Reader {
-        bytes: text.as_bytes(),
-        pos: 0,
+        source,
         rule,
         deepest: 0,
         engine_key: None,
@@ -221,13 +226,100 @@ fn read_text(text: &str, rule: TextRule) -> Result<TextShape, StrictJsonError> {
     reader.skip_whitespace();
     reader.value(0)?;
     reader.skip_whitespace();
-    match reader.pos == reader.bytes.len() {
+    match reader.peek().is_none() {
         true => Ok(TextShape {
             deepest: reader.deepest,
             engine_key: reader.engine_key,
         }),
         false => Err(reader.syntax(SyntaxReason::TrailingData)),
     }
+}
+
+/// Where a reader takes its bytes from: a text in memory, or a stream that
+/// gives the bytes block by block. A source that cannot give a byte (the end,
+/// or a failed read) shows the end of the text; the caller of the reader asks
+/// the source why.
+trait ByteSource {
+    /// The byte `ahead` places after the position, or `None` when the text
+    /// ends before it.
+    fn peek_at(&mut self, ahead: usize) -> Option<u8>;
+    /// Move the position forward by `count` bytes that `peek_at` showed.
+    fn advance(&mut self, count: usize);
+    /// The number of bytes before the position.
+    fn position(&self) -> usize;
+    /// Keep the bytes from the position on, until [`Self::unpin`].
+    fn pin(&mut self);
+    /// The bytes from the pin to the position.
+    fn pinned_text(&self) -> &[u8];
+    /// Drop the pin.
+    fn unpin(&mut self);
+}
+
+impl<S: ByteSource + ?Sized> ByteSource for &mut S {
+    fn peek_at(&mut self, ahead: usize) -> Option<u8> {
+        (**self).peek_at(ahead)
+    }
+
+    fn advance(&mut self, count: usize) {
+        (**self).advance(count);
+    }
+
+    fn position(&self) -> usize {
+        (**self).position()
+    }
+
+    fn pin(&mut self) {
+        (**self).pin();
+    }
+
+    fn pinned_text(&self) -> &[u8] {
+        (**self).pinned_text()
+    }
+
+    fn unpin(&mut self) {
+        (**self).unpin();
+    }
+}
+
+/// A text in memory.
+struct SliceSource<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+    pinned: usize,
+}
+
+impl<'a> SliceSource<'a> {
+    fn new(bytes: &'a [u8]) -> Self {
+        Self {
+            bytes,
+            pos: 0,
+            pinned: 0,
+        }
+    }
+}
+
+impl ByteSource for SliceSource<'_> {
+    fn peek_at(&mut self, ahead: usize) -> Option<u8> {
+        self.bytes.get(self.pos + ahead).copied()
+    }
+
+    fn advance(&mut self, count: usize) {
+        self.pos += count;
+    }
+
+    fn position(&self) -> usize {
+        self.pos
+    }
+
+    fn pin(&mut self) {
+        self.pinned = self.pos;
+    }
+
+    fn pinned_text(&self) -> &[u8] {
+        &self.bytes[self.pinned..self.pos]
+    }
+
+    fn unpin(&mut self) {}
 }
 
 /// Where the read of a string puts its characters: an object key keeps its
@@ -261,9 +353,8 @@ impl StringCharacters for UnkeptCharacters {
     fn escaped(&mut self, _character: char) {}
 }
 
-struct Reader<'a> {
-    bytes: &'a [u8],
-    pos: usize,
+struct Reader<S: ByteSource> {
+    source: S,
     rule: TextRule,
     /// The deepest level read so far.
     deepest: usize,
@@ -271,32 +362,43 @@ struct Reader<'a> {
     engine_key: Option<String>,
 }
 
-impl Reader<'_> {
-    fn peek(&self) -> Option<u8> {
-        self.bytes.get(self.pos).copied()
+impl<S: ByteSource> Reader<S> {
+    fn peek(&mut self) -> Option<u8> {
+        self.source.peek_at(0)
+    }
+
+    fn advance(&mut self, count: usize) {
+        self.source.advance(count);
+    }
+
+    fn position(&self) -> usize {
+        self.source.position()
     }
 
     fn syntax(&self, reason: SyntaxReason) -> StrictJsonError {
         StrictJsonError::Syntax {
-            offset: self.pos,
+            offset: self.position(),
             reason,
         }
     }
 
     fn non_standard_constant(&self, constant: JsonConstant) -> StrictJsonError {
         StrictJsonError::NonStandardConstant {
-            offset: self.pos,
+            offset: self.position(),
             constant,
         }
     }
 
-    fn rest_starts_with(&self, literal: &[u8]) -> bool {
-        self.bytes[self.pos..].starts_with(literal)
+    fn rest_starts_with(&mut self, literal: &[u8]) -> bool {
+        literal
+            .iter()
+            .enumerate()
+            .all(|(ahead, expected)| self.source.peek_at(ahead) == Some(*expected))
     }
 
     fn skip_whitespace(&mut self) {
         while let Some(b' ' | b'\t' | b'\n' | b'\r') = self.peek() {
-            self.pos += 1;
+            self.advance(1);
         }
     }
 
@@ -327,7 +429,7 @@ impl Reader<'_> {
     fn literal(&mut self, literal: &[u8]) -> Result<(), StrictJsonError> {
         match self.rest_starts_with(literal) {
             true => {
-                self.pos += literal.len();
+                self.advance(literal.len());
                 Ok(())
             }
             false => Err(self.syntax(SyntaxReason::UnexpectedCharacter)),
@@ -341,15 +443,15 @@ impl Reader<'_> {
             });
         }
         self.deepest = self.deepest.max(depth);
-        self.pos += 1; // '{'
+        self.advance(1); // '{'
         self.skip_whitespace();
         if self.peek() == Some(b'}') {
-            self.pos += 1;
+            self.advance(1);
             return Ok(());
         }
         let mut keys: HashSet<String> = HashSet::new();
         loop {
-            let key_offset = self.pos;
+            let key_offset = self.position();
             match self.peek() {
                 Some(b'"') => {}
                 None => return Err(self.syntax(SyntaxReason::UnexpectedEnd)),
@@ -368,7 +470,7 @@ impl Reader<'_> {
             }
             self.skip_whitespace();
             match self.peek() {
-                Some(b':') => self.pos += 1,
+                Some(b':') => self.advance(1),
                 None => return Err(self.syntax(SyntaxReason::UnexpectedEnd)),
                 Some(_) => return Err(self.syntax(SyntaxReason::UnexpectedCharacter)),
             }
@@ -377,11 +479,11 @@ impl Reader<'_> {
             self.skip_whitespace();
             match self.peek() {
                 Some(b',') => {
-                    self.pos += 1;
+                    self.advance(1);
                     self.skip_whitespace();
                 }
                 Some(b'}') => {
-                    self.pos += 1;
+                    self.advance(1);
                     return Ok(());
                 }
                 None => return Err(self.syntax(SyntaxReason::UnexpectedEnd)),
@@ -397,10 +499,10 @@ impl Reader<'_> {
             });
         }
         self.deepest = self.deepest.max(depth);
-        self.pos += 1; // '['
+        self.advance(1); // '['
         self.skip_whitespace();
         if self.peek() == Some(b']') {
-            self.pos += 1;
+            self.advance(1);
             return Ok(());
         }
         loop {
@@ -408,11 +510,11 @@ impl Reader<'_> {
             self.skip_whitespace();
             match self.peek() {
                 Some(b',') => {
-                    self.pos += 1;
+                    self.advance(1);
                     self.skip_whitespace();
                 }
                 Some(b']') => {
-                    self.pos += 1;
+                    self.advance(1);
                     return Ok(());
                 }
                 None => return Err(self.syntax(SyntaxReason::UnexpectedEnd)),
@@ -424,11 +526,12 @@ impl Reader<'_> {
     /// An object key at the current `"`; returns its unescaped text (keys
     /// compare by it).
     fn key(&mut self) -> Result<String, StrictJsonError> {
-        let start = self.pos;
+        let start = self.position();
         let mut text: Vec<u8> = Vec::new();
         self.string(&mut text)?;
-        // The raw bytes come from a `&str` and the escapes push whole
-        // characters, so the text is UTF-8.
+        // The escapes push whole characters, and the raw bytes are UTF-8
+        // when the text is: a text that is not UTF-8 is refused as such
+        // before this refusal is read.
         String::from_utf8(text).map_err(|_| StrictJsonError::Syntax {
             offset: start,
             reason: SyntaxReason::InvalidEscape,
@@ -437,17 +540,17 @@ impl Reader<'_> {
 
     /// A string at the current `"`. Each character goes to `characters`.
     fn string(&mut self, characters: &mut impl StringCharacters) -> Result<(), StrictJsonError> {
-        let start = self.pos;
-        self.pos += 1; // '"'
+        let start = self.position();
+        self.advance(1); // '"'
         loop {
             match self.peek() {
                 None => return Err(self.syntax(SyntaxReason::UnexpectedEnd)),
                 Some(b'"') => {
-                    self.pos += 1;
+                    self.advance(1);
                     return Ok(());
                 }
                 Some(b'\\') => {
-                    self.pos += 1;
+                    self.advance(1);
                     let character = self.escape(start)?;
                     characters.escaped(character);
                 }
@@ -456,7 +559,7 @@ impl Reader<'_> {
                 }
                 Some(byte) => {
                     characters.written_byte(byte);
-                    self.pos += 1;
+                    self.advance(1);
                 }
             }
         }
@@ -477,7 +580,7 @@ impl Reader<'_> {
             Some(b'u') => None,
             Some(_) => return Err(self.syntax(SyntaxReason::InvalidEscape)),
         };
-        self.pos += 1;
+        self.advance(1);
         match simple {
             Some(character) => Ok(character),
             None => self.unicode_escape(string_start),
@@ -496,7 +599,7 @@ impl Reader<'_> {
                 if !self.rest_starts_with(b"\\u") {
                     return Err(lone);
                 }
-                self.pos += 2;
+                self.advance(2);
                 let second = self.hex4()?;
                 match second {
                     0xDC00..=0xDFFF => {
@@ -514,84 +617,405 @@ impl Reader<'_> {
     }
 
     fn hex4(&mut self) -> Result<u16, StrictJsonError> {
-        let digits = self
-            .bytes
-            .get(self.pos..self.pos + 4)
-            .ok_or_else(|| self.syntax(SyntaxReason::InvalidEscape))?;
-        let text =
-            std::str::from_utf8(digits).map_err(|_| self.syntax(SyntaxReason::InvalidEscape))?;
-        if !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            return Err(self.syntax(SyntaxReason::InvalidEscape));
+        let mut value: u16 = 0;
+        for ahead in 0..4 {
+            let digit = self
+                .source
+                .peek_at(ahead)
+                .and_then(|byte| char::from(byte).to_digit(16))
+                .ok_or_else(|| self.syntax(SyntaxReason::InvalidEscape))?;
+            // At most four hex digits: the value fits 16 bits.
+            value = (value << 4) | u16::try_from(digit).unwrap_or(0);
         }
-        let value =
-            u16::from_str_radix(text, 16).map_err(|_| self.syntax(SyntaxReason::InvalidEscape))?;
-        self.pos += 4;
+        self.advance(4);
         Ok(value)
     }
 
     fn digits(&mut self) -> usize {
-        let start = self.pos;
+        let start = self.position();
         while let Some(b'0'..=b'9') = self.peek() {
-            self.pos += 1;
+            self.advance(1);
         }
-        self.pos - start
+        self.position() - start
     }
 
     /// A number: `-? (0 | [1-9][0-9]*) (. [0-9]+)? ([eE] [+-]? [0-9]+)?`.
     fn number(&mut self) -> Result<(), StrictJsonError> {
-        let start = self.pos;
+        self.source.pin();
+        let outcome = self.number_pinned();
+        self.source.unpin();
+        outcome
+    }
+
+    /// [`Self::number`], with the bytes of the number kept by the source
+    /// from its first byte on.
+    fn number_pinned(&mut self) -> Result<(), StrictJsonError> {
+        let start = self.position();
         if self.peek() == Some(b'-') {
-            self.pos += 1;
+            self.advance(1);
         }
-        let integer_digits = match self.peek() {
-            Some(b'0') => {
-                self.pos += 1;
-                1
+        match self.peek() {
+            Some(b'0') => self.advance(1),
+            Some(b'1'..=b'9') => {
+                let _integer_digits = self.digits();
             }
-            Some(b'1'..=b'9') => self.digits(),
             None => return Err(self.syntax(SyntaxReason::UnexpectedEnd)),
             Some(_) => return Err(self.syntax(SyntaxReason::InvalidNumber)),
-        };
-        let mut is_float = false;
-        if self.peek() == Some(b'.') && matches!(self.bytes.get(self.pos + 1), Some(b'0'..=b'9')) {
-            self.pos += 1;
+        }
+        if self.peek() == Some(b'.') && matches!(self.source.peek_at(1), Some(b'0'..=b'9')) {
+            self.advance(1);
             let _fraction_digits = self.digits();
-            is_float = true;
         }
         if let Some(b'e' | b'E') = self.peek() {
-            let mark = self.pos;
-            self.pos += 1;
-            if let Some(b'+' | b'-') = self.peek() {
-                self.pos += 1;
-            }
-            match self.digits() {
-                0 => self.pos = mark, // `1e` reads as `1` followed by data
-                _ => is_float = true,
+            // `1e` reads as `1` followed by data: the exponent counts only
+            // when a digit follows its marker and its sign.
+            let sign_length = match self.source.peek_at(1) {
+                Some(b'+' | b'-') => 1,
+                _ => 0,
+            };
+            if let Some(b'0'..=b'9') = self.source.peek_at(1 + sign_length) {
+                self.advance(1 + sign_length);
+                let _exponent_digits = self.digits();
             }
         }
-        match is_float {
-            false if integer_digits > MAX_INT_DIGITS => {
+        let literal = std::str::from_utf8(self.source.pinned_text())
+            .map_err(|_| self.syntax(SyntaxReason::InvalidNumber))?;
+        match check_number_token(literal) {
+            Ok(_kind) => Ok(()),
+            Err(NumberTokenRefused::IntegerTooLong) => {
                 Err(StrictJsonError::IntegerTooLong { offset: start })
             }
-            false => Ok(()),
-            true => {
-                let literal = std::str::from_utf8(&self.bytes[start..self.pos])
-                    .map_err(|_| self.syntax(SyntaxReason::InvalidNumber))?;
-                let value: f64 = literal
-                    .parse()
-                    .map_err(|_| self.syntax(SyntaxReason::InvalidNumber))?;
-                match value.is_finite() {
-                    true => Ok(()),
-                    false => Err(StrictJsonError::NonFiniteFloat { offset: start }),
+            Err(NumberTokenRefused::NonFiniteFloat) => {
+                Err(StrictJsonError::NonFiniteFloat { offset: start })
+            }
+            Err(NumberTokenRefused::NotANumber) => Err(self.syntax(SyntaxReason::InvalidNumber)),
+        }
+    }
+}
+
+/// Why the text of one number token is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub(super) enum NumberTokenRefused {
+    /// An integer with more than [`MAX_INT_DIGITS`] digits.
+    #[error("JSON integer has more than {MAX_INT_DIGITS} digits")]
+    IntegerTooLong,
+    /// A float that binary64 cannot hold as a finite value.
+    #[error("JSON number is outside the finite binary64 range")]
+    NonFiniteFloat,
+    /// The text is not a number that binary64 reads.
+    #[error("JSON number is not a number")]
+    NotANumber,
+}
+
+/// What a number token that passed [`check_number_token`] is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum NumberKind {
+    /// No fraction and no exponent: the digits are exact.
+    Integer,
+    /// A fraction or an exponent: the finite binary64 that the text reads as.
+    Float(f64),
+}
+
+/// The text of one number token split by the JSON grammar.
+struct NumberParts<'text> {
+    /// The integer digits, without the sign.
+    integer: &'text str,
+    is_float: bool,
+}
+
+/// Split `literal` by `-? (0 | [1-9][0-9]*) (. [0-9]+)? ([eE] [+-]? [0-9]+)?`.
+/// `None` for any text that is not a number of that grammar. Pure.
+fn split_number_grammar(literal: &str) -> Option<NumberParts<'_>> {
+    let all_digits =
+        |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    let unsigned = literal.strip_prefix('-').unwrap_or(literal);
+    let (mantissa, exponent) = match unsigned.find(['e', 'E']) {
+        Some(at) => (&unsigned[..at], Some(&unsigned[at + 1..])),
+        None => (unsigned, None),
+    };
+    let (integer, fraction) = match mantissa.split_once('.') {
+        Some((integer, fraction)) => (integer, Some(fraction)),
+        None => (mantissa, None),
+    };
+    let integer_fits = integer == "0" || (all_digits(integer) && !integer.starts_with('0'));
+    let fraction_fits = fraction.is_none_or(all_digits);
+    let exponent_fits =
+        exponent.is_none_or(|digits| all_digits(digits.strip_prefix(['+', '-']).unwrap_or(digits)));
+    match integer_fits && fraction_fits && exponent_fits {
+        true => Some(NumberParts {
+            integer,
+            is_float: fraction.is_some() || exponent.is_some(),
+        }),
+        false => None,
+    }
+}
+
+/// The rules of a stored value for the text of one number token: the text
+/// has the JSON number grammar, an integer (no fraction, no exponent) has at
+/// most [`MAX_INT_DIGITS`] digits, and a float is finite as a binary64. The
+/// reader of a text and the encode of a `serde_json::Number` (which
+/// `arbitrary_precision` writes as its text) both call it, so that the rule
+/// has one place. Gives the kind of the number, with the float of a float
+/// token. Pure.
+pub(super) fn check_number_token(literal: &str) -> Result<NumberKind, NumberTokenRefused> {
+    let Some(parts) = split_number_grammar(literal) else {
+        return Err(NumberTokenRefused::NotANumber);
+    };
+    match parts.is_float {
+        false if parts.integer.len() > MAX_INT_DIGITS => Err(NumberTokenRefused::IntegerTooLong),
+        false => Ok(NumberKind::Integer),
+        true => match literal.parse::<f64>() {
+            Ok(value) if value.is_finite() => Ok(NumberKind::Float(value)),
+            Ok(_) => Err(NumberTokenRefused::NonFiniteFloat),
+            Err(_) => Err(NumberTokenRefused::NotANumber),
+        },
+    }
+}
+
+/// The most bytes that one read of a stream asks for.
+const STREAM_READ_BYTES: usize = 64 * 1024;
+
+/// Why a check over a reader gave no verdict, or refused the text.
+#[derive(Debug, thiserror::Error)]
+pub enum ReaderCheckError {
+    /// The text breaks the strict read rule. The same refusal, with the same
+    /// offset, as [`check_json_bytes_with`] gives for the same bytes.
+    #[error(transparent)]
+    Refused(#[from] StrictJsonError),
+    /// The reader failed. The check read no further; no verdict was given.
+    #[error("the read of the JSON text failed: {0}")]
+    Read(std::io::Error),
+}
+
+/// Check the text that `reader` gives against the strict read rule and the
+/// depth and key rules of `rule`: the answer of [`check_json_bytes_with`] on
+/// the same bytes, with the same refusal and the same offset, and the text
+/// never held whole in memory. The check holds one block of the text, the
+/// bytes of the number being read, and the keys of the open objects.
+///
+/// `reader` is read to its end, also after a refusal, so that a text that is
+/// not UTF-8 is refused as [`StrictJsonError::NotUtf8`] before any grammar
+/// refusal, as the check of a payload does. A failed read ends the check.
+///
+/// Errors: [`ReaderCheckError::Refused`] with the refusal of the rule;
+/// [`ReaderCheckError::Read`] with the failure of `reader`, in which case the
+/// text is not known to pass or to fail.
+pub fn check_json_reader_with<R: std::io::Read>(
+    reader: R,
+    rule: TextRule,
+) -> Result<(), ReaderCheckError> {
+    let mut source = StreamSource::new(reader);
+    let outcome = read_source(&mut source, rule);
+    source.read_to_end();
+    if let Some(failure) = source.take_failure() {
+        return Err(ReaderCheckError::Read(failure));
+    }
+    if source.is_empty() {
+        return Err(StrictJsonError::Empty.into());
+    }
+    if let Some(offset) = source.not_utf8_at() {
+        return Err(StrictJsonError::NotUtf8 { offset }.into());
+    }
+    outcome.map(|_shape| ()).map_err(ReaderCheckError::Refused)
+}
+
+/// The bytes of a stream, held one block at a time, with the check that
+/// they are UTF-8.
+struct StreamSource<R: std::io::Read> {
+    reader: R,
+    /// The held bytes: from `base` bytes after the start of the text.
+    held: Vec<u8>,
+    base: usize,
+    /// The index in `held` of the position.
+    cursor: usize,
+    /// The index in `held` of the pin.
+    pinned: Option<usize>,
+    /// The bytes of `held` before this index are checked to be UTF-8.
+    checked: usize,
+    /// Where the text stops being UTF-8, once known.
+    not_utf8_at: Option<usize>,
+    /// The reader gave its end.
+    ended: bool,
+    failure: Option<std::io::Error>,
+    /// The bytes that the reader gave so far.
+    total: usize,
+}
+
+impl<R: std::io::Read> StreamSource<R> {
+    fn new(reader: R) -> Self {
+        Self {
+            reader,
+            held: Vec::new(),
+            base: 0,
+            cursor: 0,
+            pinned: None,
+            checked: 0,
+            not_utf8_at: None,
+            ended: false,
+            failure: None,
+            total: 0,
+        }
+    }
+
+    /// Whether the reader gave no byte at all.
+    fn is_empty(&self) -> bool {
+        self.total == 0
+    }
+
+    fn take_failure(&mut self) -> Option<std::io::Error> {
+        self.failure.take()
+    }
+
+    /// Where the bytes stop being UTF-8, when the reader was read to its end.
+    fn not_utf8_at(&self) -> Option<usize> {
+        self.not_utf8_at
+    }
+
+    /// Read the reader to its end, dropping the bytes that the position has
+    /// passed, so that the UTF-8 check covers the whole text.
+    fn read_to_end(&mut self) {
+        loop {
+            self.cursor = self.held.len();
+            if !self.fill() {
+                break;
+            }
+        }
+        if self.ended && self.not_utf8_at.is_none() && self.checked < self.held.len() {
+            // The text ends inside a character.
+            self.not_utf8_at = Some(self.base + self.checked);
+        }
+    }
+
+    /// Drop the held bytes that nothing needs any more.
+    fn drop_passed_bytes(&mut self) {
+        let keep_from = [Some(self.cursor), self.pinned, Some(self.checked)]
+            .into_iter()
+            .flatten()
+            .min()
+            .unwrap_or(0);
+        if keep_from == 0 {
+            return;
+        }
+        let _dropped = self.held.drain(..keep_from);
+        self.base += keep_from;
+        self.cursor -= keep_from;
+        self.checked -= keep_from;
+        self.pinned = self.pinned.map(|index| index - keep_from);
+    }
+
+    /// Read one block more. Gives false when no byte came: the end of the
+    /// text, or a failed read.
+    fn fill(&mut self) -> bool {
+        if self.ended || self.failure.is_some() {
+            return false;
+        }
+        self.drop_passed_bytes();
+        let before = self.held.len();
+        self.held.resize(before + STREAM_READ_BYTES, 0);
+        let read = loop {
+            match self.reader.read(&mut self.held[before..]) {
+                Ok(count) => break count,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(error) => {
+                    self.held.truncate(before);
+                    self.failure = Some(error);
+                    return false;
+                }
+            }
+        };
+        self.held.truncate(before + read);
+        self.total += read;
+        match read {
+            0 => {
+                self.ended = true;
+                false
+            }
+            _ => {
+                self.check_utf8();
+                true
+            }
+        }
+    }
+
+    /// Check the new bytes: UTF-8, with a character that the next block
+    /// finishes left unchecked.
+    fn check_utf8(&mut self) {
+        if self.not_utf8_at.is_some() {
+            self.checked = self.held.len();
+            return;
+        }
+        match std::str::from_utf8(&self.held[self.checked..]) {
+            Ok(_text) => self.checked = self.held.len(),
+            Err(error) => {
+                self.checked += error.valid_up_to();
+                if error.error_len().is_some() {
+                    self.not_utf8_at = Some(self.base + self.checked);
+                    self.checked = self.held.len();
                 }
             }
         }
     }
 }
 
+impl<R: std::io::Read> ByteSource for StreamSource<R> {
+    fn peek_at(&mut self, ahead: usize) -> Option<u8> {
+        while self.cursor + ahead >= self.held.len() {
+            if !self.fill() {
+                return None;
+            }
+        }
+        Some(self.held[self.cursor + ahead])
+    }
+
+    fn advance(&mut self, count: usize) {
+        self.cursor += count;
+    }
+
+    fn position(&self) -> usize {
+        self.base + self.cursor
+    }
+
+    fn pin(&mut self) {
+        self.pinned = Some(self.cursor);
+    }
+
+    fn pinned_text(&self) -> &[u8] {
+        match self.pinned {
+            Some(start) => &self.held[start..self.cursor],
+            None => &[],
+        }
+    }
+
+    fn unpin(&mut self) {
+        self.pinned = None;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The text of a number token has the JSON number grammar, also where
+    /// Rust's float parser reads it.
+    #[test]
+    fn a_number_token_text_holds_the_json_number_grammar() {
+        let refused = [
+            "5.", ".5", "+1", "01", "-01", "1e", "1e+", "1.e5", "-", "", "1 ", "0x10", "inf",
+            "NaN", "1_0", "1.5.5", "--1",
+        ];
+        for text in refused {
+            assert!(
+                matches!(
+                    check_number_token(text),
+                    Err(NumberTokenRefused::NotANumber)
+                ),
+                "{text}",
+            );
+        }
+        for text in ["0", "-0", "-12", "1.5", "-0.25e3", "1E+2", "5e-324"] {
+            assert!(check_number_token(text).is_ok(), "{text}");
+        }
+    }
 
     /// What Python 0.7's `loads_json` does with a text, and what the core
     /// does. They differ only where the owner decided (duplicate keys).
@@ -919,5 +1343,142 @@ mod tests {
                 value.len(),
             );
         }
+    }
+
+    /// A reader that gives at most `chunk` bytes per read, so that every
+    /// token of a text straddles the edge of some read.
+    struct Chunks<'a> {
+        bytes: &'a [u8],
+        chunk: usize,
+    }
+
+    impl std::io::Read for Chunks<'_> {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            let count = self.chunk.min(self.bytes.len()).min(buffer.len());
+            buffer[..count].copy_from_slice(&self.bytes[..count]);
+            self.bytes = &self.bytes[count..];
+            Ok(count)
+        }
+    }
+
+    /// The answer of the check over a reader of `chunk` bytes per read, as
+    /// the refusal that it gives.
+    fn over_a_reader(bytes: &[u8], rule: TextRule, chunk: usize) -> Result<(), StrictJsonError> {
+        match check_json_reader_with(Chunks { bytes, chunk }, rule) {
+            Ok(()) => Ok(()),
+            Err(ReaderCheckError::Refused(refused)) => Err(refused),
+            Err(ReaderCheckError::Read(failure)) => panic!("a read failed: {failure}"),
+        }
+    }
+
+    /// The rule-check vectors of this module, read through a reader of 1, 3
+    /// and 64 bytes per read: the same answer, with the same offset, as the
+    /// check of the bytes in memory, under both rules.
+    #[test]
+    fn the_check_over_a_reader_answers_as_the_check_over_bytes() {
+        let nested = |depth: usize| format!("{}1{}", "[".repeat(depth), "]".repeat(depth));
+        let mut texts: Vec<Vec<u8>> = DIFFERENTIAL
+            .iter()
+            .map(|(text, _expected)| text.as_bytes().to_vec())
+            .collect();
+        for text in [
+            nested(MAX_VALUE_JSON_DEPTH),
+            nested(MAX_VALUE_JSON_DEPTH + 1),
+            nested(MAX_JSON_DEPTH),
+            nested(MAX_JSON_DEPTH + 1),
+            "{\"__h_task_result__\":true}".to_owned(),
+            "[{\"a\":{\"__builtin_task_code__\":\"X\"}}]".to_owned(),
+            "{\"\\u005f_horsies_x\":1}".to_owned(),
+            "{\"note\":\"__h_task_result__\"}".to_owned(),
+            format!("[{}]", "9".repeat(MAX_INT_DIGITS + 1)),
+            format!("[{}]", "9".repeat(MAX_INT_DIGITS)),
+            "[1.5e-3,-0.25,1E5,12e+2,1e,1.]".to_owned(),
+        ] {
+            texts.push(text.into_bytes());
+        }
+        texts.extend([
+            b"".to_vec(),
+            b"[\"a\xff\"]".to_vec(),
+            b"[".to_vec(),
+            b"[1,\xc3]".to_vec(),
+            b"[\"\xc3".to_vec(),
+            b"{\"a\": 1,, \"b\": \"\xff\"}".to_vec(),
+            "{\"k\":\"\u{e9}\u{20ac}\u{1f600}\"}".as_bytes().to_vec(),
+        ]);
+        for bytes in &texts {
+            for rule in [TextRule::Stored, TextRule::UserValue] {
+                let in_memory = check_json_bytes_with(bytes, rule);
+                for chunk in [1, 3, 64] {
+                    assert_eq!(
+                        over_a_reader(bytes, rule, chunk),
+                        in_memory,
+                        "{:?} under {rule:?}, {chunk} bytes per read",
+                        String::from_utf8_lossy(bytes),
+                    );
+                }
+            }
+        }
+    }
+
+    /// A text that is not UTF-8 is refused as such even when a grammar
+    /// refusal comes first, as the check of a payload does, and a text that
+    /// ends inside a character is not UTF-8.
+    #[test]
+    fn the_check_over_a_reader_refuses_a_text_that_is_not_utf8_before_the_grammar() {
+        assert_eq!(
+            over_a_reader(b"[1,,\xff]", TextRule::Stored, 2),
+            Err(StrictJsonError::NotUtf8 { offset: 4 })
+        );
+        assert_eq!(
+            over_a_reader(b"[\"\xe2\x82", TextRule::Stored, 1),
+            Err(StrictJsonError::NotUtf8 { offset: 2 })
+        );
+        assert_eq!(
+            over_a_reader(b"", TextRule::Stored, 4),
+            Err(StrictJsonError::Empty)
+        );
+    }
+
+    /// A reader that fails gives no verdict: the failure comes back.
+    #[test]
+    fn the_check_over_a_reader_gives_the_failure_of_the_reader() {
+        struct Fails;
+
+        impl std::io::Read for Fails {
+            fn read(&mut self, _buffer: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("the block source stopped"))
+            }
+        }
+
+        match check_json_reader_with(Fails, TextRule::UserValue) {
+            Err(ReaderCheckError::Read(failure)) => {
+                assert_eq!(failure.to_string(), "the block source stopped");
+            }
+            other => panic!("the failure of the reader was not given: {other:?}"),
+        }
+    }
+
+    /// The check over a reader holds one block of a long string, not the
+    /// string: the peak of the thread's heap count for a value of 8 MiB
+    /// stays within the blocks of the check.
+    #[test]
+    fn the_check_over_a_reader_holds_one_block_of_a_long_string() {
+        use crate::test_support::allocator::{
+            held_bytes_of_this_thread, peak_bytes_of_this_thread, start_peak_of_this_thread,
+        };
+        let value = "x".repeat(8 * STRING_VALUE_BYTES);
+        let text = format!("[\"{value}\"]");
+        let before = held_bytes_of_this_thread();
+        start_peak_of_this_thread();
+        assert_eq!(
+            over_a_reader(text.as_bytes(), TextRule::UserValue, 8192),
+            Ok(())
+        );
+        let peak = peak_bytes_of_this_thread() - before;
+        let bound = isize::try_from(4 * STREAM_READ_BYTES).expect("the bound fits an isize");
+        assert!(
+            peak <= bound,
+            "the check held up to {peak} bytes at one time; the bound is {bound} bytes",
+        );
     }
 }
