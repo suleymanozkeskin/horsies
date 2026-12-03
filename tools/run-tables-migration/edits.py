@@ -319,6 +319,7 @@ FUNCTION_EDITS: Final[dict[str, FunctionEdits]] = {
     "horsies_workflow_task_node_refusal": FunctionEdits(edits=(Edit("p_node.is_subworkflow", f"p_node.{CHILD_GRAPH}"),)),
     "horsies_workflow_unbuildable_nodes": FunctionEdits(edits=(Edit("n.is_subworkflow", f"n.{CHILD_GRAPH}", 3),)),
     "horsies_workflow_child_start_rows": FunctionEdits(edits=(Edit("n.is_subworkflow", f"n.{CHILD_GRAPH}", 2),)),
+    "horsies_workflow_child_starts_defer": FunctionEdits(edits=(Edit("n.is_subworkflow", f"n.{CHILD_GRAPH}"),)),
     "horsies_workflow_start_nodes": FunctionEdits(
         edits=(
             Edit("task_id, is_subworkflow, child_run_id,", "task_id, node_kind, child_run_id,"),

@@ -1544,140 +1544,6 @@ BEGIN
 END
 $$;
 
--- horsies_render_history_reader: newest text core/baseline/0008_history_maintenance_functions.sql:366
-CREATE OR REPLACE FUNCTION horsies_render_history_reader(p_reader text) RETURNS text
-    LANGUAGE plpgsql STABLE
-    SET "TimeZone" TO 'UTC'
-    AS $renderer$
-DECLARE
-    v_header text;
-    v_declare text := '';
-    v_live_probe text := '';
-    v_probe text;
-    v_absence text;
-    v_with_fallback boolean;
-    v_pruned text;
-    v_fallback text := '';
-    v_any_id text;
-    v_history_section text := '';
-BEGIN
-    CASE p_reader
-        WHEN 'DUPLICATE_GUARD' THEN
-            v_header := 'horsies_task_history_duplicate_staged(p_task_id uuid) RETURNS boolean';
-            v_probe := $probe$
-            PERFORM 1 FROM %1$I AS h WHERE h.task_id = p_task_id;
-            IF FOUND THEN
-                RETURN TRUE;
-            END IF;$probe$;
-            v_absence := 'RETURN EXISTS (SELECT 1 FROM horsies_task_history_clock_exceptions AS e '
-                || 'WHERE e.task_id = p_task_id);';
-            v_with_fallback := FALSE;
-        WHEN 'PROVENANCE' THEN
-            v_header := 'horsies_task_provenance_staged(p_task_id uuid) RETURNS TABLE(task_id uuid, status text, '
-                || 'terminal_at timestamp with time zone, terminalization_kind text, task_origin text, '
-                || 'command_fingerprint_version smallint, command_fingerprint bytea, '
-                || 'sent_at timestamp with time zone)';
-            v_probe := $probe$
-            RETURN QUERY SELECT h.task_id, h.status::text, h.terminal_at, h.terminalization_kind::text,
-                h.task_origin, h.command_fingerprint_version, h.command_fingerprint, h.sent_at
-            FROM %1$I AS h WHERE h.task_id = p_task_id;
-            IF FOUND THEN
-                RETURN;
-            END IF;$probe$;
-            v_absence := 'RETURN;';
-            v_with_fallback := TRUE;
-        WHEN 'DETAIL' THEN
-            v_header := 'horsies_task_detail_staged(p_task_id uuid) RETURNS TABLE(location text, '
-                || 'task_row horsies_task_history)';
-            v_declare := E'\n    v_row horsies_task_history;';
-            v_live_probe := $probe$
-    IF EXISTS (SELECT 1 FROM horsies_tasks AS t WHERE t.id = p_task_id) THEN
-        RETURN QUERY SELECT 'LIVE'::text, NULL::horsies_task_history;
-        RETURN;
-    END IF;$probe$;
-            v_probe := $probe$
-            SELECT h.* INTO v_row FROM %1$I AS h WHERE h.task_id = p_task_id;
-            IF FOUND THEN
-                RETURN QUERY SELECT 'HISTORY'::text, v_row;
-                RETURN;
-            END IF;$probe$;
-            v_absence := 'RETURN;';
-            v_with_fallback := TRUE;
-        WHEN 'RESULT' THEN
-            v_header := 'horsies_task_result_staged(p_task_id uuid) RETURNS TABLE(location text, status text, '
-                || 'failed_reason text, result_envelope_version smallint, result_payload bytea, '
-                || 'result_digest bytea, task_name text)';
-            v_live_probe := $probe$
-    RETURN QUERY SELECT 'LIVE'::text, t.status::text, NULL::text, NULL::smallint, NULL::bytea, NULL::bytea,
-        t.task_name::text
-    FROM horsies_tasks AS t WHERE t.id = p_task_id;
-    IF FOUND THEN
-        RETURN;
-    END IF;$probe$;
-            v_probe := $probe$
-            RETURN QUERY SELECT 'HISTORY'::text, h.status::text, h.final_failed_reason,
-                h.result_envelope_version, h.result_payload, h.result_digest, h.task_name::text
-            FROM %1$I AS h WHERE h.task_id = p_task_id;
-            IF FOUND THEN
-                RETURN;
-            END IF;$probe$;
-            v_absence := 'RETURN;';
-            v_with_fallback := TRUE;
-        ELSE
-            RAISE EXCEPTION 'horsies_render_history_reader: unknown reader %', p_reader
-                USING ERRCODE = 'invalid_parameter_value';
-    END CASE;
-
-    SELECT
-        string_agg(
-            format(E'\n        IF v_effective_birth < %L::timestamptz THEN%s\n        END IF;', m.upper_anchor,
-                   format(v_probe, m.leaf_name)),
-            '' ORDER BY m.probe_position
-        ),
-        string_agg(format(v_probe, m.leaf_name), '' ORDER BY m.probe_position DESC)
-    INTO v_pruned, v_any_id
-    FROM horsies_task_lookup_manifest AS m;
-
-    IF v_with_fallback THEN
-        SELECT string_agg(
-            format(E'\n        IF v_effective_birth >= %L::timestamptz THEN%s\n        END IF;', m.upper_anchor,
-                   format(v_probe, m.leaf_name)),
-            '' ORDER BY m.probe_position DESC
-        )
-        INTO v_fallback
-        FROM horsies_task_lookup_manifest AS m;
-    END IF;
-
-    IF v_pruned IS NOT NULL THEN
-        v_history_section := format(
-            $section$
-    v_birth_at := horsies_uuid7_birth(p_task_id);
-    IF v_birth_at IS NOT NULL THEN
-        v_effective_birth := v_birth_at - interval '5 seconds';%s%s
-    ELSE%s
-    END IF;$section$,
-            v_pruned, COALESCE(v_fallback, ''), v_any_id
-        );
-    END IF;
-
-    RETURN format(
-        $function$CREATE OR REPLACE FUNCTION %s
-    LANGUAGE plpgsql STABLE STRICT
-    SET enable_seqscan TO 'off'
-    AS $reader$
-#variable_conflict use_column
-DECLARE%s
-    v_birth_at timestamp with time zone;
-    v_effective_birth timestamp with time zone;
-BEGIN%s%s
-    %s
-END
-$reader$$function$,
-        v_header, v_declare, v_live_probe, v_history_section, v_absence
-    );
-END
-$renderer$;
-
 -- horsies_terminalization_family: newest text core/baseline/0008_history_maintenance_functions.sql:1131
 CREATE OR REPLACE FUNCTION horsies_terminalization_family(p_kind text) RETURNS text
     LANGUAGE sql IMMUTABLE STRICT
@@ -1953,7 +1819,7 @@ BEGIN
 END;
 $$;
 
--- horsies_fire_schedule: newest text core/migrations/1012_release_line.sql:1229
+-- horsies_fire_schedule: newest text core/migrations/1012_release_line.sql:1332
 CREATE OR REPLACE FUNCTION horsies_fire_schedule(
     p_schedule_name text,
     p_expected_next_run_at timestamp with time zone,
@@ -2170,7 +2036,7 @@ BEGIN
 END
 $$;
 
--- horsies_rerun_in_read: newest text core/migrations/1021_rerun_in.sql:138
+-- horsies_rerun_in_read: newest text core/migrations/1021_rerun_in.sql:147
 CREATE OR REPLACE FUNCTION horsies_rerun_in_read(
     p_release_line integer,
     p_installation_id uuid,
@@ -2182,6 +2048,10 @@ CREATE OR REPLACE FUNCTION horsies_rerun_in_read(
     stored_state text,
     stored_settled_line integer,
     stored_target_line integer,
+    migration_failed_at timestamp with time zone,
+    migration_failed_version bigint,
+    migration_failed_sqlstate text,
+    migration_failure text,
     class_registered boolean,
     client_family text,
     location text,
@@ -2207,21 +2077,36 @@ CREATE OR REPLACE FUNCTION horsies_rerun_in_read(
 #variable_conflict use_column
 DECLARE
     v_fence text;
-    v_line horsies_release_line;
+    v_stage_state text;
+    v_stage_settled integer;
+    v_stage_target integer;
+    v_failed_at timestamptz;
+    v_failed_version bigint;
+    v_failed_sqlstate text;
+    v_failure text;
     v_stored_installation uuid;
 BEGIN
     -- 1. The write fence, before any other check.
     v_fence := horsies_release_line_fence(p_release_line);
     IF v_fence IN ('LINE_ADVANCED', 'LINE_NOT_YET_ADVANCED') THEN
-        SELECT r.* INTO v_line FROM horsies_release_line r WHERE r.only_row;
+        SELECT f.state, f.settled_line, f.target_line,
+            r.migration_failed_at, r.migration_failed_version, r.migration_failed_sqlstate, r.migration_failure
+        INTO v_stage_state, v_stage_settled, v_stage_target,
+            v_failed_at, v_failed_version, v_failed_sqlstate, v_failure
+        FROM horsies_release_line_fence_stage() f
+        LEFT JOIN horsies_release_line r
+            ON f.state = 'MIGRATING' AND f.settled_line < p_release_line
+            AND r.only_row AND r.state = 'MIGRATING'
+            AND r.settled_line = f.settled_line AND r.target_line = f.target_line;
         RETURN QUERY SELECT
             CASE
-                WHEN v_fence = 'LINE_ADVANCED' AND v_line.state = 'MIGRATING'
-                     AND v_line.settled_line = p_release_line THEN 'RELEASE_LINE_SUPERSEDED'
+                WHEN v_fence = 'LINE_ADVANCED' AND v_stage_state = 'MIGRATING'
+                     AND v_stage_settled = p_release_line THEN 'RELEASE_LINE_SUPERSEDED'
                 WHEN v_fence = 'LINE_ADVANCED' THEN 'RELEASE_LINE_NEWER'
                 ELSE 'RELEASE_LINE_NOT_YET_ADVANCED'
             END::text,
-            NULL::uuid, v_line.state::text, v_line.settled_line, v_line.target_line,
+            NULL::uuid, v_stage_state, v_stage_settled, v_stage_target,
+            v_failed_at, v_failed_version, v_failed_sqlstate, v_failure,
             NULL::boolean, NULL::text, NULL::text, NULL::text, NULL::uuid, NULL::text, NULL::text, NULL::integer,
             NULL::integer, NULL::text, NULL::text, NULL::uuid, NULL::smallint, NULL::bytea, NULL::bytea, NULL::text,
             NULL::smallint, NULL::bytea, NULL::bytea;
@@ -2236,7 +2121,7 @@ BEGIN
     SELECT i.installation_id INTO v_stored_installation FROM horsies_installation i WHERE i.only_row;
     IF v_stored_installation IS DISTINCT FROM p_installation_id THEN
         RETURN QUERY SELECT 'OTHER_INSTALLATION'::text, v_stored_installation, NULL::text, NULL::integer,
-            NULL::integer,
+            NULL::integer, NULL::timestamptz, NULL::bigint, NULL::text, NULL::text,
             NULL::boolean, NULL::text, NULL::text, NULL::text, NULL::uuid, NULL::text, NULL::text, NULL::integer,
             NULL::integer, NULL::text, NULL::text, NULL::uuid, NULL::smallint, NULL::bytea, NULL::bytea, NULL::text,
             NULL::smallint, NULL::bytea, NULL::bytea;
@@ -2245,6 +2130,7 @@ BEGIN
 
     -- 3. The source read.
     RETURN QUERY SELECT 'SOURCE_READ'::text, NULL::uuid, NULL::text, NULL::integer, NULL::integer,
+        NULL::timestamptz, NULL::bigint, NULL::text, NULL::text,
         s.class_registered, s.client_family, s.location, s.absence_reason, s.task_id, s.task_name, s.queue_name,
         s.priority, s.max_retries, s.status, s.task_origin, s.rerun_root_task_id, s.attempt_archive_version,
         s.attempt_snapshot, s.attempt_snapshot_digest, s.rerun_input_disposition, s.rerun_input_version,
@@ -2578,116 +2464,6 @@ BEGIN
 END;
 $$;
 
--- horsies_cancel_task: newest text core/migrations/1027_commit_waits_for_replication.sql:218
-CREATE OR REPLACE FUNCTION horsies_cancel_task(p_task_id uuid, p_include_running boolean, p_release_line integer)
-RETURNS TABLE(
-    task_id uuid,
-    ordinality bigint,
-    outcome text,
-    terminal_at timestamp with time zone,
-    terminalization_kind text,
-    observed_status text,
-    observed_worker_id text,
-    observed_claimed_at timestamp with time zone,
-    guard_kind text,
-    observed_guard jsonb
-)
-    LANGUAGE plpgsql
-    AS $$
-#variable_conflict use_column
-DECLARE
-    v_task record;
-    v_row horsies_tasks;
-    v_provenance record;
-    v_terminal_at timestamptz;
-BEGIN
-    PERFORM horsies_release_line_admit_write(p_release_line, 'horsies_cancel_task');
-    IF num_nulls(p_task_id, p_include_running) <> 0 THEN
-        RAISE EXCEPTION 'horsies_cancel_task: the task and the running choice are required'
-            USING ERRCODE = 'invalid_parameter_value';
-    END IF;
-    PERFORM pg_advisory_xact_lock(hashtextextended(p_task_id::text, 731));
-    SELECT t.status, t.claimed_by_worker_id, t.claimed_at, t.task_origin, t AS task
-    INTO v_task
-    FROM horsies_tasks t
-    WHERE t.id = p_task_id
-    FOR UPDATE;
-
-    IF NOT FOUND THEN
-        PERFORM horsies_commit_waits_for_replication();
-        SELECT p.* INTO v_provenance FROM horsies_task_provenance_staged(p_task_id) AS p;
-        IF NOT FOUND THEN
-            RETURN QUERY SELECT
-                p_task_id, NULL::bigint, 'TASK_ABSENT'::text, NULL::timestamptz, NULL::text,
-                NULL::text, NULL::text, NULL::timestamptz, NULL::text, NULL::jsonb;
-            RETURN;
-        END IF;
-        RETURN QUERY SELECT
-            p_task_id, NULL::bigint,
-            CASE
-                WHEN v_provenance.task_origin = 'PLAIN' AND v_provenance.terminalization_kind = 'CANCEL_ADMIN'
-                THEN 'ALREADY_APPLIED'
-                ELSE 'SOURCE_STATE_CONFLICT'
-            END::text,
-            v_provenance.terminal_at, v_provenance.terminalization_kind::text,
-            v_provenance.status::text, NULL::text, NULL::timestamptz,
-            CASE
-                WHEN v_provenance.task_origin <> 'PLAIN' THEN 'NOT_A_PLAIN_TASK'
-                WHEN v_provenance.terminalization_kind = 'CANCEL_ADMIN' THEN NULL
-                ELSE 'FOREIGN_TERMINALIZATION'
-            END::text,
-            NULL::jsonb;
-        RETURN;
-    END IF;
-
-    IF v_task.task_origin <> 'PLAIN' THEN
-        RETURN QUERY SELECT
-            p_task_id, NULL::bigint, 'SOURCE_STATE_CONFLICT'::text, NULL::timestamptz, NULL::text,
-            v_task.status::text, v_task.claimed_by_worker_id::text, v_task.claimed_at, 'NOT_A_PLAIN_TASK'::text,
-            NULL::jsonb;
-        RETURN;
-    END IF;
-    IF NOT (v_task.status IN ('PENDING', 'CLAIMED') OR (p_include_running AND v_task.status = 'RUNNING')) THEN
-        RETURN QUERY SELECT
-            p_task_id, NULL::bigint, 'SOURCE_STATE_CONFLICT'::text, NULL::timestamptz, NULL::text,
-            v_task.status::text, v_task.claimed_by_worker_id::text, v_task.claimed_at, NULL::text, NULL::jsonb;
-        RETURN;
-    END IF;
-
-    v_terminal_at := NOW();
-    v_row := v_task.task;
-    IF v_row.status = 'RUNNING' THEN
-        INSERT INTO horsies_task_attempts (
-            task_id, attempt, outcome, will_retry, started_at, finished_at, error_code, error_message, failed_reason,
-            worker_id, worker_hostname, worker_pid, worker_process_name,
-            phase_record_version, enqueued_at, claimed_at, attempt_claims, first_claimed_at, placed_at,
-            finalizing_at, recorded_by, last_seen_at
-        )
-        VALUES (
-            v_row.id, v_row.retry_count + 1, 'CANCELLED', FALSE, COALESCE(v_row.started_at, v_terminal_at),
-            v_terminal_at, 'TASK_CANCELLED', 'Cancelled via monitoring API', NULL,
-            v_row.claimed_by_worker_id, v_row.worker_hostname, v_row.worker_pid, v_row.worker_process_name,
-            -- Phase record version 1, from the locked row. The cancel observed no placement and records no last
-            -- sign of life: the attempt ended at the cancel.
-            1, v_row.enqueued_at, v_row.claimed_at, v_row.attempt_claims, v_row.first_claimed_at, NULL,
-            v_row.finalizing_at, 'CANCEL', NULL
-        );
-    END IF;
-    PERFORM horsies_move_task_to_history(
-        v_row, 'CANCELLED', 'CANCEL_ADMIN', v_terminal_at, NULL, 'TASK_CANCELLED', 'Cancelled via monitoring API'
-    );
-    IF v_row.status = 'RUNNING' THEN
-        PERFORM pg_notify(
-            'horsies_task_cancel',
-            p_task_id::text || ' ' || floor(extract(epoch FROM v_row.claimed_at) * 1000000)::bigint::text
-        );
-    END IF;
-    RETURN QUERY SELECT
-        p_task_id, NULL::bigint, 'APPLIED'::text, v_terminal_at, 'CANCEL_ADMIN'::text,
-        v_task.status::text, v_task.claimed_by_worker_id::text, v_task.claimed_at, NULL::text, NULL::jsonb;
-END
-$$;
-
 -- horsies_insert_task_rows: newest text core/migrations/1027_commit_waits_for_replication.sql:624
 CREATE OR REPLACE FUNCTION horsies_insert_task_rows(
     p_ids uuid[],
@@ -2858,7 +2634,258 @@ BEGIN
 END
 $$;
 
--- horsies_requeue_stale_claims: newest text core/migrations/1030_run_tables.sql:2328
+-- horsies_render_history_reader: newest text core/migrations/1031_history_readers_refuse_a_missing_leaf.sql:85
+CREATE OR REPLACE FUNCTION horsies_render_history_reader(p_reader text) RETURNS text
+    LANGUAGE plpgsql STABLE
+    SET "TimeZone" TO 'UTC'
+    AS $renderer$
+DECLARE
+    v_header text;
+    v_declare text := '';
+    v_live_probe text := '';
+    v_probe text;
+    v_absence text;
+    v_with_fallback boolean;
+    v_pruned text;
+    v_fallback text := '';
+    v_any_id text;
+    v_history_section text := '';
+BEGIN
+    CASE p_reader
+        WHEN 'DUPLICATE_GUARD' THEN
+            v_header := 'horsies_task_history_duplicate_staged(p_task_id uuid) RETURNS boolean';
+            v_probe := $probe$
+            PERFORM 1 FROM %1$I AS h WHERE h.task_id = p_task_id;
+            IF FOUND THEN
+                RETURN TRUE;
+            END IF;$probe$;
+            v_absence := 'RETURN EXISTS (SELECT 1 FROM horsies_task_history_clock_exceptions AS e '
+                || 'WHERE e.task_id = p_task_id);';
+            v_with_fallback := FALSE;
+        WHEN 'PROVENANCE' THEN
+            v_header := 'horsies_task_provenance_staged(p_task_id uuid) RETURNS TABLE(task_id uuid, status text, '
+                || 'terminal_at timestamp with time zone, terminalization_kind text, task_origin text, '
+                || 'command_fingerprint_version smallint, command_fingerprint bytea, '
+                || 'sent_at timestamp with time zone)';
+            v_probe := $probe$
+            RETURN QUERY SELECT h.task_id, h.status::text, h.terminal_at, h.terminalization_kind::text,
+                h.task_origin, h.command_fingerprint_version, h.command_fingerprint, h.sent_at
+            FROM %1$I AS h WHERE h.task_id = p_task_id;
+            IF FOUND THEN
+                RETURN;
+            END IF;$probe$;
+            v_absence := 'RETURN;';
+            v_with_fallback := TRUE;
+        WHEN 'DETAIL' THEN
+            v_header := 'horsies_task_detail_staged(p_task_id uuid) RETURNS TABLE(location text, '
+                || 'task_row horsies_task_history)';
+            v_declare := E'\n    v_row horsies_task_history;';
+            v_live_probe := $probe$
+    IF EXISTS (SELECT 1 FROM horsies_tasks AS t WHERE t.id = p_task_id) THEN
+        RETURN QUERY SELECT 'LIVE'::text, NULL::horsies_task_history;
+        RETURN;
+    END IF;$probe$;
+            v_probe := $probe$
+            SELECT h.* INTO v_row FROM %1$I AS h WHERE h.task_id = p_task_id;
+            IF FOUND THEN
+                RETURN QUERY SELECT 'HISTORY'::text, v_row;
+                RETURN;
+            END IF;$probe$;
+            v_absence := 'RETURN;';
+            v_with_fallback := TRUE;
+        WHEN 'RESULT' THEN
+            v_header := 'horsies_task_result_staged(p_task_id uuid) RETURNS TABLE(location text, status text, '
+                || 'failed_reason text, result_envelope_version smallint, result_payload bytea, '
+                || 'result_digest bytea, task_name text)';
+            v_live_probe := $probe$
+    RETURN QUERY SELECT 'LIVE'::text, t.status::text, NULL::text, NULL::smallint, NULL::bytea, NULL::bytea,
+        t.task_name::text
+    FROM horsies_tasks AS t WHERE t.id = p_task_id;
+    IF FOUND THEN
+        RETURN;
+    END IF;$probe$;
+            v_probe := $probe$
+            RETURN QUERY SELECT 'HISTORY'::text, h.status::text, h.final_failed_reason,
+                h.result_envelope_version, h.result_payload, h.result_digest, h.task_name::text
+            FROM %1$I AS h WHERE h.task_id = p_task_id;
+            IF FOUND THEN
+                RETURN;
+            END IF;$probe$;
+            v_absence := 'RETURN;';
+            v_with_fallback := TRUE;
+        ELSE
+            RAISE EXCEPTION 'horsies_render_history_reader: unknown reader %', p_reader
+                USING ERRCODE = 'invalid_parameter_value';
+    END CASE;
+
+    SELECT
+        string_agg(
+            format(E'\n        IF v_effective_birth < %L::timestamptz THEN%s\n        END IF;', m.upper_anchor,
+                   format(v_probe, m.leaf_name)),
+            '' ORDER BY m.probe_position
+        ),
+        string_agg(format(v_probe, m.leaf_name), '' ORDER BY m.probe_position DESC)
+    INTO v_pruned, v_any_id
+    FROM horsies_task_lookup_manifest AS m;
+
+    IF v_with_fallback THEN
+        SELECT string_agg(
+            format(E'\n        IF v_effective_birth >= %L::timestamptz THEN%s\n        END IF;', m.upper_anchor,
+                   format(v_probe, m.leaf_name)),
+            '' ORDER BY m.probe_position DESC
+        )
+        INTO v_fallback
+        FROM horsies_task_lookup_manifest AS m;
+    END IF;
+
+    IF v_pruned IS NOT NULL THEN
+        v_history_section := format(
+            $section$
+    BEGIN
+    v_birth_at := horsies_uuid7_birth(p_task_id);
+    IF v_birth_at IS NOT NULL THEN
+        v_effective_birth := v_birth_at - interval '5 seconds';%s%s
+    ELSE%s
+    END IF;
+    EXCEPTION WHEN undefined_table THEN
+        RAISE EXCEPTION 'history leaf missing: %s probes a leaf whose relation does not exist'
+            USING ERRCODE = '55H01', DETAIL = SQLERRM,
+                HINT = 'The next coverage pass creates the leaf again or publishes the readers without it.';
+    END;$section$,
+            v_pruned, COALESCE(v_fallback, ''), v_any_id,
+            (SELECT s.signature FROM horsies_history_reader_signatures() AS s WHERE s.reader = p_reader)
+        );
+    END IF;
+
+    RETURN format(
+        $function$CREATE OR REPLACE FUNCTION %s
+    LANGUAGE plpgsql STABLE STRICT
+    SET enable_seqscan TO 'off'
+    AS $reader$
+#variable_conflict use_column
+DECLARE%s
+    v_birth_at timestamp with time zone;
+    v_effective_birth timestamp with time zone;
+BEGIN%s%s
+    %s
+END
+$reader$$function$,
+        v_header, v_declare, v_live_probe, v_history_section, v_absence
+    );
+END
+$renderer$;
+
+-- horsies_cancel_task: newest text core/migrations/1034_notices_after_the_commit.sql:1289
+CREATE OR REPLACE FUNCTION horsies_cancel_task(p_task_id uuid, p_include_running boolean, p_release_line integer)
+RETURNS TABLE(
+    task_id uuid,
+    ordinality bigint,
+    outcome text,
+    terminal_at timestamp with time zone,
+    terminalization_kind text,
+    observed_status text,
+    observed_worker_id text,
+    observed_claimed_at timestamp with time zone,
+    guard_kind text,
+    observed_guard jsonb
+)
+    LANGUAGE plpgsql
+    AS $$
+#variable_conflict use_column
+DECLARE
+    v_task record;
+    v_row horsies_tasks;
+    v_provenance record;
+    v_terminal_at timestamptz;
+BEGIN
+    PERFORM horsies_release_line_admit_write(p_release_line, 'horsies_cancel_task');
+    IF num_nulls(p_task_id, p_include_running) <> 0 THEN
+        RAISE EXCEPTION 'horsies_cancel_task: the task and the running choice are required'
+            USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+    PERFORM pg_advisory_xact_lock(hashtextextended(p_task_id::text, 731));
+    SELECT t.status, t.claimed_by_worker_id, t.claimed_at, t.task_origin, t AS task
+    INTO v_task
+    FROM horsies_tasks t
+    WHERE t.id = p_task_id
+    FOR UPDATE;
+
+    IF NOT FOUND THEN
+        PERFORM horsies_commit_waits_for_replication();
+        SELECT p.* INTO v_provenance FROM horsies_task_provenance_staged(p_task_id) AS p;
+        IF NOT FOUND THEN
+            RETURN QUERY SELECT
+                p_task_id, NULL::bigint, 'TASK_ABSENT'::text, NULL::timestamptz, NULL::text,
+                NULL::text, NULL::text, NULL::timestamptz, NULL::text, NULL::jsonb;
+            RETURN;
+        END IF;
+        RETURN QUERY SELECT
+            p_task_id, NULL::bigint,
+            CASE
+                WHEN v_provenance.task_origin = 'PLAIN' AND v_provenance.terminalization_kind = 'CANCEL_ADMIN'
+                THEN 'ALREADY_APPLIED'
+                ELSE 'SOURCE_STATE_CONFLICT'
+            END::text,
+            v_provenance.terminal_at, v_provenance.terminalization_kind::text,
+            v_provenance.status::text, NULL::text, NULL::timestamptz,
+            CASE
+                WHEN v_provenance.task_origin <> 'PLAIN' THEN 'NOT_A_PLAIN_TASK'
+                WHEN v_provenance.terminalization_kind = 'CANCEL_ADMIN' THEN NULL
+                ELSE 'FOREIGN_TERMINALIZATION'
+            END::text,
+            NULL::jsonb;
+        RETURN;
+    END IF;
+
+    IF v_task.task_origin <> 'PLAIN' THEN
+        RETURN QUERY SELECT
+            p_task_id, NULL::bigint, 'SOURCE_STATE_CONFLICT'::text, NULL::timestamptz, NULL::text,
+            v_task.status::text, v_task.claimed_by_worker_id::text, v_task.claimed_at, 'NOT_A_PLAIN_TASK'::text,
+            NULL::jsonb;
+        RETURN;
+    END IF;
+    IF NOT (v_task.status IN ('PENDING', 'CLAIMED') OR (p_include_running AND v_task.status = 'RUNNING')) THEN
+        RETURN QUERY SELECT
+            p_task_id, NULL::bigint, 'SOURCE_STATE_CONFLICT'::text, NULL::timestamptz, NULL::text,
+            v_task.status::text, v_task.claimed_by_worker_id::text, v_task.claimed_at, NULL::text, NULL::jsonb;
+        RETURN;
+    END IF;
+
+    v_terminal_at := NOW();
+    v_row := v_task.task;
+    IF v_row.status = 'RUNNING' THEN
+        INSERT INTO horsies_task_attempts (
+            task_id, attempt, outcome, will_retry, started_at, finished_at, error_code, error_message, failed_reason,
+            worker_id, worker_hostname, worker_pid, worker_process_name,
+            phase_record_version, enqueued_at, claimed_at, attempt_claims, first_claimed_at, placed_at,
+            finalizing_at, recorded_by, last_seen_at
+        )
+        VALUES (
+            v_row.id, v_row.retry_count + 1, 'CANCELLED', FALSE, COALESCE(v_row.started_at, v_terminal_at),
+            v_terminal_at, 'TASK_CANCELLED', 'Cancelled via monitoring API', NULL,
+            v_row.claimed_by_worker_id, v_row.worker_hostname, v_row.worker_pid, v_row.worker_process_name,
+            -- Phase record version 1, from the locked row. The cancel observed no placement and records no last
+            -- sign of life: the attempt ended at the cancel.
+            1, v_row.enqueued_at, v_row.claimed_at, v_row.attempt_claims, v_row.first_claimed_at, NULL,
+            v_row.finalizing_at, 'CANCEL', NULL
+        );
+    END IF;
+    PERFORM horsies_move_task_to_history(
+        v_row, 'CANCELLED', 'CANCEL_ADMIN', v_terminal_at, NULL, 'TASK_CANCELLED', 'Cancelled via monitoring API'
+    );
+    IF v_row.status = 'RUNNING' THEN
+        PERFORM horsies_owe_notice(
+            'horsies_task_cancel',
+            p_task_id::text || ' ' || floor(extract(epoch FROM v_row.claimed_at) * 1000000)::bigint::text
+        );
+    END IF;
+    RETURN QUERY SELECT
+        p_task_id, NULL::bigint, 'APPLIED'::text, v_terminal_at, 'CANCEL_ADMIN'::text,
+        v_task.status::text, v_task.claimed_by_worker_id::text, v_task.claimed_at, NULL::text, NULL::jsonb;
+END
+$$;
+
+-- horsies_requeue_stale_claims: newest text core/migrations/1035_run_tables.sql:2315
 CREATE OR REPLACE FUNCTION horsies_requeue_stale_claims(
     p_evidence text,
     p_stale_after_ms integer,
@@ -2963,7 +2990,7 @@ BEGIN
 END
 $$;
 
--- horsies_cancel_owned_orphan: newest text core/migrations/1030_run_tables.sql:2433
+-- horsies_cancel_owned_orphan: newest text core/migrations/1035_run_tables.sql:2420
 CREATE OR REPLACE FUNCTION horsies_cancel_owned_orphan(
     p_task_id uuid,
     p_worker_id text,
@@ -3046,7 +3073,7 @@ BEGIN
 END
 $$;
 
--- horsies_cancel_orphaned_tasks: newest text core/migrations/1030_run_tables.sql:2516
+-- horsies_cancel_orphaned_tasks: newest text core/migrations/1035_run_tables.sql:2503
 CREATE OR REPLACE FUNCTION horsies_cancel_orphaned_tasks(p_batch_size integer) RETURNS TABLE(
     task_id uuid,
     ordinality bigint,
@@ -3194,7 +3221,241 @@ BEGIN
 END
 $$;
 
--- horsies_move_task_to_history: newest text core/migrations/1030_run_tables.sql:4498
+-- horsies_monitoring_task_detail: newest text core/migrations/1035_run_tables.sql:4485
+CREATE OR REPLACE FUNCTION horsies_monitoring_task_detail(
+    p_task_id uuid,
+    p_with_result boolean,
+    p_with_attempts boolean
+) RETURNS TABLE (
+    location text,
+    task_id uuid,
+    task_name character varying,
+    queue_name character varying,
+    priority integer,
+    status text,
+    task_origin text,
+    retry_count integer,
+    max_retries integer,
+    sent_at timestamp with time zone,
+    enqueued_at timestamp with time zone,
+    claimed_at timestamp with time zone,
+    started_at timestamp with time zone,
+    good_until timestamp with time zone,
+    worker_id character varying,
+    worker_hostname character varying,
+    worker_pid integer,
+    worker_process_name character varying,
+    next_retry_at timestamp with time zone,
+    execution text,
+    terminal_at timestamp with time zone,
+    terminalization_kind text,
+    error_code text,
+    final_failed_reason text,
+    result_envelope_version smallint,
+    result_payload bytea,
+    result_digest bytea,
+    attempt_archive_version smallint,
+    attempt_snapshot bytea,
+    attempt_snapshot_digest bytea,
+    workflow_id uuid,
+    workflow_task_index integer,
+    absence_reason text,
+    trace_id bytea
+)
+    LANGUAGE plpgsql STABLE
+AS $$
+#variable_conflict use_column
+DECLARE
+    v_detail record;
+    v_location text;
+    v_row horsies_task_history;
+BEGIN
+    IF p_task_id IS NULL OR p_with_result IS NULL OR p_with_attempts IS NULL THEN
+        RAISE EXCEPTION 'horsies_monitoring_task_detail: task id and both part flags are required'
+            USING ERRCODE = 'null_value_not_allowed';
+    END IF;
+
+    RETURN QUERY
+    SELECT 'LIVE'::text, t.id, t.task_name, t.queue_name, t.priority, t.status::text, t.task_origin,
+           t.retry_count, t.max_retries, t.sent_at, t.enqueued_at, t.claimed_at, t.started_at, t.good_until,
+           t.claimed_by_worker_id, t.worker_hostname, t.worker_pid, t.worker_process_name, t.next_retry_at,
+           t.execution, NULL::timestamptz, NULL::text, NULL::text, NULL::text,
+           NULL::smallint, NULL::bytea, NULL::bytea,
+           CASE WHEN p_with_attempts THEN 2::smallint END,
+           CASE WHEN p_with_attempts THEN horsies_encode_attempt_archive(t) END,
+           NULL::bytea,
+           link.run_id, link.node_index, NULL::text, t.trace_id
+    FROM horsies_tasks AS t
+    LEFT JOIN horsies_graph_nodes AS link ON link.task_id = t.id
+    WHERE t.id = p_task_id;
+    IF FOUND THEN
+        RETURN;
+    END IF;
+
+    SELECT d.location, d.task_row INTO v_detail
+    FROM horsies_task_detail_staged(p_task_id) AS d;
+    IF FOUND THEN
+        v_location := v_detail.location;
+        v_row := v_detail.task_row;
+        IF v_location IS DISTINCT FROM 'HISTORY' THEN
+            RAISE EXCEPTION 'horsies_monitoring_task_detail: the published reader reports task % at location % after '
+                'a live miss in the same snapshot', p_task_id, v_location
+                USING ERRCODE = 'data_corrupted';
+        END IF;
+        RETURN QUERY
+        SELECT 'HISTORY'::text, v_row.task_id, v_row.task_name, v_row.queue_name, v_row.priority,
+               v_row.status::text, v_row.task_origin, v_row.retry_count, v_row.max_retries, v_row.sent_at,
+               v_row.enqueued_at, v_row.claimed_at, v_row.started_at, v_row.good_until,
+               v_row.last_claimed_worker_id, v_row.last_worker_hostname, v_row.last_worker_pid,
+               v_row.last_worker_process_name, NULL::timestamptz, NULL::text,
+               v_row.terminal_at, v_row.terminalization_kind::text, v_row.error_code, v_row.final_failed_reason,
+               CASE WHEN p_with_result THEN v_row.result_envelope_version END,
+               CASE WHEN p_with_result THEN v_row.result_payload END,
+               CASE WHEN p_with_result THEN v_row.result_digest END,
+               CASE WHEN p_with_attempts THEN v_row.attempt_archive_version END,
+               CASE WHEN p_with_attempts THEN v_row.attempt_snapshot END,
+               CASE WHEN p_with_attempts THEN v_row.attempt_snapshot_digest END,
+               link.run_id, link.node_index, NULL::text, v_row.trace_id
+        FROM (SELECT 1) AS one
+        LEFT JOIN horsies_graph_nodes AS link ON link.task_id = p_task_id;
+        RETURN;
+    END IF;
+
+    RETURN QUERY
+    SELECT 'ABSENT'::text, p_task_id, NULL::character varying, NULL::character varying, NULL::integer, NULL::text,
+           NULL::text, NULL::integer, NULL::integer, NULL::timestamptz, NULL::timestamptz, NULL::timestamptz,
+           NULL::timestamptz, NULL::timestamptz, NULL::character varying, NULL::character varying, NULL::integer,
+           NULL::character varying, NULL::timestamptz, NULL::text, NULL::timestamptz, NULL::text, NULL::text,
+           NULL::text, NULL::smallint, NULL::bytea, NULL::bytea, NULL::smallint, NULL::bytea, NULL::bytea,
+           NULL::uuid, NULL::integer,
+           horsies_task_absence_reason(p_task_id), NULL::bytea;
+END;
+$$;
+
+-- horsies_start_attempt: newest text core/migrations/1035_run_tables.sql:6144
+CREATE OR REPLACE FUNCTION horsies_start_attempt(
+    p_task_id uuid,
+    p_worker_id text,
+    p_claimed_at timestamp with time zone,
+    p_worker_pid integer,
+    p_worker_hostname text,
+    p_worker_process_name text
+) RETURNS TABLE(
+    outcome text,
+    miss_reason text,
+    started_at timestamp with time zone,
+    workflow_id uuid,
+    workflow_task_index integer,
+    root_workflow_id uuid
+)
+    LANGUAGE plpgsql
+    AS $$
+#variable_conflict use_column
+DECLARE
+    v_task record;
+    v_link record;
+    v_workflow_id uuid;
+    v_workflow_task_index integer;
+    v_root_workflow_id uuid;
+BEGIN
+    IF num_nulls(
+        p_task_id, p_worker_id, p_claimed_at, p_worker_pid, p_worker_hostname, p_worker_process_name
+    ) <> 0 THEN
+        RAISE EXCEPTION 'horsies_start_attempt: every argument is required'
+            USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+
+    SELECT t.status, t.claimed_by_worker_id, t.claimed_at, t.claim_expires_at, t.good_until, t.task_origin
+    INTO v_task
+    FROM horsies_tasks t
+    WHERE t.id = p_task_id
+    FOR NO KEY UPDATE;
+
+    IF NOT FOUND THEN
+        RETURN QUERY SELECT 'MISSED'::text, 'NOT_HELD'::text, NULL::timestamptz, NULL::uuid, NULL::integer, NULL::uuid;
+        RETURN;
+    END IF;
+    IF v_task.status = 'CLAIMED'
+       AND v_task.claimed_by_worker_id = p_worker_id
+       AND v_task.good_until <= NOW() THEN
+        RETURN QUERY
+        SELECT 'MISSED'::text, 'DEADLINE_PASSED'::text, NULL::timestamptz, NULL::uuid, NULL::integer, NULL::uuid;
+        RETURN;
+    END IF;
+    IF (
+        v_task.status = 'CLAIMED'
+        AND v_task.claimed_by_worker_id = p_worker_id
+        AND v_task.claimed_at = p_claimed_at
+    ) IS NOT TRUE THEN
+        RETURN QUERY SELECT 'MISSED'::text, 'NOT_HELD'::text, NULL::timestamptz, NULL::uuid, NULL::integer, NULL::uuid;
+        RETURN;
+    END IF;
+    IF v_task.claim_expires_at <= NOW() THEN
+        RETURN QUERY
+        SELECT 'MISSED'::text, 'LEASE_EXPIRED'::text, NULL::timestamptz, NULL::uuid, NULL::integer, NULL::uuid;
+        RETURN;
+    END IF;
+
+    IF v_task.task_origin = 'GRAPH_NODE' THEN
+        -- The node by task_id (ix_horsies_workflow_tasks_task_id), its workflow by primary key, unlocked: one probe of
+        -- each, which the status guards and the root workflow id share.
+        SELECT n.id AS node_id, n.status AS node_status, n.run_id, n.node_index,
+               w.status AS workflow_status, coalesce(w.root_run_id, w.id) AS root_run_id
+        INTO v_link
+        FROM horsies_graph_nodes n
+        LEFT JOIN horsies_runs w ON w.id = n.run_id
+        WHERE n.task_id = p_task_id
+        FOR UPDATE OF n;
+        IF FOUND AND v_link.workflow_status = 'PAUSED' THEN
+            RETURN QUERY
+            SELECT 'MISSED'::text, 'RUN_PAUSED'::text, NULL::timestamptz, NULL::uuid, NULL::integer, NULL::uuid;
+            RETURN;
+        END IF;
+        IF FOUND AND v_link.workflow_status = 'CANCELLED' THEN
+            RETURN QUERY
+            SELECT 'MISSED'::text, 'RUN_CANCELLED'::text, NULL::timestamptz, NULL::uuid, NULL::integer, NULL::uuid;
+            RETURN;
+        END IF;
+        IF FOUND AND v_link.workflow_status = 'EXPIRED' THEN
+            RETURN QUERY
+            SELECT 'MISSED'::text, 'RUN_EXPIRED'::text, NULL::timestamptz, NULL::uuid, NULL::integer, NULL::uuid;
+            RETURN;
+        END IF;
+        IF NOT FOUND OR v_link.node_status NOT IN ('ENQUEUED', 'READY', 'PENDING', 'RUNNING') THEN
+            RETURN QUERY
+            SELECT 'MISSED'::text, 'NODE_NOT_LINKED'::text, NULL::timestamptz, NULL::uuid, NULL::integer, NULL::uuid;
+            RETURN;
+        END IF;
+        v_workflow_id := v_link.run_id;
+        v_workflow_task_index := v_link.node_index;
+        v_root_workflow_id := v_link.root_run_id;
+    END IF;
+
+    UPDATE horsies_tasks t
+    SET status = 'RUNNING',
+        claim_expires_at = NULL,
+        started_at = NOW(),
+        worker_pid = p_worker_pid,
+        worker_hostname = p_worker_hostname,
+        worker_process_name = p_worker_process_name,
+        no_capable_worker_since = NULL,
+        updated_at = NOW()
+    WHERE t.id = p_task_id;
+
+    IF v_task.task_origin = 'GRAPH_NODE' THEN
+        IF v_link.node_status <> 'RUNNING' THEN
+            UPDATE horsies_graph_nodes n
+            SET status = 'RUNNING',
+                started_at = NOW()
+            WHERE n.id = v_link.node_id;
+        END IF;
+    END IF;
+
+    RETURN QUERY SELECT 'STARTED'::text, NULL::text, NOW(), v_workflow_id, v_workflow_task_index, v_root_workflow_id;
+END
+$$;
+
+-- horsies_move_task_to_history: newest text core/migrations/1035_run_tables.sql:6352
 CREATE OR REPLACE FUNCTION horsies_move_task_to_history(p_task horsies_tasks, p_terminal_status text, p_terminalization_kind text, p_terminal_at timestamp with time zone, p_result text, p_error_code text, p_failed_reason text) RETURNS void
     LANGUAGE plpgsql
     AS $$
@@ -3428,12 +3689,12 @@ BEGIN
     IF v_deleted_rows <> 1 THEN
         RAISE EXCEPTION 'live task % is gone or differs from the row the caller locked', p_task.id;
     END IF;
-    PERFORM pg_notify('task_done', p_task.id::text);
-    PERFORM pg_notify('horsies_task_status', p_task.id::text);
+    PERFORM horsies_owe_notice('task_done', p_task.id::text);
+    PERFORM horsies_owe_notice('horsies_task_status', p_task.id::text);
 END
 $$;
 
--- horsies_move_tasks_to_history: newest text core/migrations/1030_run_tables.sql:4737
+-- horsies_move_tasks_to_history: newest text core/migrations/1035_run_tables.sql:6591
 CREATE OR REPLACE FUNCTION horsies_move_tasks_to_history(p_task_ids uuid[], p_terminal_status text, p_terminalization_kind text, p_terminal_at timestamp with time zone, p_result text, p_error_code text, p_failed_reason text) RETURNS void
     LANGUAGE plpgsql
     AS $$
@@ -3653,249 +3914,16 @@ BEGIN
         RAISE EXCEPTION 'batch live delete removed % of % rows', v_deleted, cardinality(p_task_ids);
     END IF;
 
-    PERFORM pg_notify('task_done', u.id::text)
+    PERFORM horsies_owe_notice('task_done', u.id::text)
     FROM unnest(p_task_ids) WITH ORDINALITY AS u(id, position)
     ORDER BY u.position;
-    PERFORM pg_notify('horsies_task_status', u.id::text)
+    PERFORM horsies_owe_notice('horsies_task_status', u.id::text)
     FROM unnest(p_task_ids) WITH ORDINALITY AS u(id, position)
     ORDER BY u.position;
 END
 $$;
 
--- horsies_monitoring_task_detail: newest text core/migrations/1030_run_tables.sql:4966
-CREATE OR REPLACE FUNCTION horsies_monitoring_task_detail(
-    p_task_id uuid,
-    p_with_result boolean,
-    p_with_attempts boolean
-) RETURNS TABLE (
-    location text,
-    task_id uuid,
-    task_name character varying,
-    queue_name character varying,
-    priority integer,
-    status text,
-    task_origin text,
-    retry_count integer,
-    max_retries integer,
-    sent_at timestamp with time zone,
-    enqueued_at timestamp with time zone,
-    claimed_at timestamp with time zone,
-    started_at timestamp with time zone,
-    good_until timestamp with time zone,
-    worker_id character varying,
-    worker_hostname character varying,
-    worker_pid integer,
-    worker_process_name character varying,
-    next_retry_at timestamp with time zone,
-    execution text,
-    terminal_at timestamp with time zone,
-    terminalization_kind text,
-    error_code text,
-    final_failed_reason text,
-    result_envelope_version smallint,
-    result_payload bytea,
-    result_digest bytea,
-    attempt_archive_version smallint,
-    attempt_snapshot bytea,
-    attempt_snapshot_digest bytea,
-    workflow_id uuid,
-    workflow_task_index integer,
-    absence_reason text,
-    trace_id bytea
-)
-    LANGUAGE plpgsql STABLE
-AS $$
-#variable_conflict use_column
-DECLARE
-    v_detail record;
-    v_location text;
-    v_row horsies_task_history;
-BEGIN
-    IF p_task_id IS NULL OR p_with_result IS NULL OR p_with_attempts IS NULL THEN
-        RAISE EXCEPTION 'horsies_monitoring_task_detail: task id and both part flags are required'
-            USING ERRCODE = 'null_value_not_allowed';
-    END IF;
-
-    RETURN QUERY
-    SELECT 'LIVE'::text, t.id, t.task_name, t.queue_name, t.priority, t.status::text, t.task_origin,
-           t.retry_count, t.max_retries, t.sent_at, t.enqueued_at, t.claimed_at, t.started_at, t.good_until,
-           t.claimed_by_worker_id, t.worker_hostname, t.worker_pid, t.worker_process_name, t.next_retry_at,
-           t.execution, NULL::timestamptz, NULL::text, NULL::text, NULL::text,
-           NULL::smallint, NULL::bytea, NULL::bytea,
-           CASE WHEN p_with_attempts THEN 2::smallint END,
-           CASE WHEN p_with_attempts THEN horsies_encode_attempt_archive(t) END,
-           NULL::bytea,
-           link.run_id, link.node_index, NULL::text, t.trace_id
-    FROM horsies_tasks AS t
-    LEFT JOIN horsies_graph_nodes AS link ON link.task_id = t.id
-    WHERE t.id = p_task_id;
-    IF FOUND THEN
-        RETURN;
-    END IF;
-
-    SELECT d.location, d.task_row INTO v_detail
-    FROM horsies_task_detail_staged(p_task_id) AS d;
-    IF FOUND THEN
-        v_location := v_detail.location;
-        v_row := v_detail.task_row;
-        IF v_location IS DISTINCT FROM 'HISTORY' THEN
-            RAISE EXCEPTION 'horsies_monitoring_task_detail: the published reader reports task % at location % after '
-                'a live miss in the same snapshot', p_task_id, v_location
-                USING ERRCODE = 'data_corrupted';
-        END IF;
-        RETURN QUERY
-        SELECT 'HISTORY'::text, v_row.task_id, v_row.task_name, v_row.queue_name, v_row.priority,
-               v_row.status::text, v_row.task_origin, v_row.retry_count, v_row.max_retries, v_row.sent_at,
-               v_row.enqueued_at, v_row.claimed_at, v_row.started_at, v_row.good_until,
-               v_row.last_claimed_worker_id, v_row.last_worker_hostname, v_row.last_worker_pid,
-               v_row.last_worker_process_name, NULL::timestamptz, NULL::text,
-               v_row.terminal_at, v_row.terminalization_kind::text, v_row.error_code, v_row.final_failed_reason,
-               CASE WHEN p_with_result THEN v_row.result_envelope_version END,
-               CASE WHEN p_with_result THEN v_row.result_payload END,
-               CASE WHEN p_with_result THEN v_row.result_digest END,
-               CASE WHEN p_with_attempts THEN v_row.attempt_archive_version END,
-               CASE WHEN p_with_attempts THEN v_row.attempt_snapshot END,
-               CASE WHEN p_with_attempts THEN v_row.attempt_snapshot_digest END,
-               link.run_id, link.node_index, NULL::text, v_row.trace_id
-        FROM (SELECT 1) AS one
-        LEFT JOIN horsies_graph_nodes AS link ON link.task_id = p_task_id;
-        RETURN;
-    END IF;
-
-    RETURN QUERY
-    SELECT 'ABSENT'::text, p_task_id, NULL::character varying, NULL::character varying, NULL::integer, NULL::text,
-           NULL::text, NULL::integer, NULL::integer, NULL::timestamptz, NULL::timestamptz, NULL::timestamptz,
-           NULL::timestamptz, NULL::timestamptz, NULL::character varying, NULL::character varying, NULL::integer,
-           NULL::character varying, NULL::timestamptz, NULL::text, NULL::timestamptz, NULL::text, NULL::text,
-           NULL::text, NULL::smallint, NULL::bytea, NULL::bytea, NULL::smallint, NULL::bytea, NULL::bytea,
-           NULL::uuid, NULL::integer,
-           horsies_task_absence_reason(p_task_id), NULL::bytea;
-END;
-$$;
-
--- horsies_start_attempt: newest text core/migrations/1030_run_tables.sql:6256
-CREATE OR REPLACE FUNCTION horsies_start_attempt(
-    p_task_id uuid,
-    p_worker_id text,
-    p_claimed_at timestamp with time zone,
-    p_worker_pid integer,
-    p_worker_hostname text,
-    p_worker_process_name text
-) RETURNS TABLE(
-    outcome text,
-    miss_reason text,
-    started_at timestamp with time zone,
-    workflow_id uuid,
-    workflow_task_index integer,
-    root_workflow_id uuid
-)
-    LANGUAGE plpgsql
-    AS $$
-#variable_conflict use_column
-DECLARE
-    v_task record;
-    v_link record;
-    v_workflow_id uuid;
-    v_workflow_task_index integer;
-    v_root_workflow_id uuid;
-BEGIN
-    IF num_nulls(
-        p_task_id, p_worker_id, p_claimed_at, p_worker_pid, p_worker_hostname, p_worker_process_name
-    ) <> 0 THEN
-        RAISE EXCEPTION 'horsies_start_attempt: every argument is required'
-            USING ERRCODE = 'invalid_parameter_value';
-    END IF;
-
-    SELECT t.status, t.claimed_by_worker_id, t.claimed_at, t.claim_expires_at, t.good_until, t.task_origin
-    INTO v_task
-    FROM horsies_tasks t
-    WHERE t.id = p_task_id
-    FOR NO KEY UPDATE;
-
-    IF NOT FOUND THEN
-        RETURN QUERY SELECT 'MISSED'::text, 'NOT_HELD'::text, NULL::timestamptz, NULL::uuid, NULL::integer, NULL::uuid;
-        RETURN;
-    END IF;
-    IF v_task.status = 'CLAIMED'
-       AND v_task.claimed_by_worker_id = p_worker_id
-       AND v_task.good_until <= NOW() THEN
-        RETURN QUERY
-        SELECT 'MISSED'::text, 'DEADLINE_PASSED'::text, NULL::timestamptz, NULL::uuid, NULL::integer, NULL::uuid;
-        RETURN;
-    END IF;
-    IF (
-        v_task.status = 'CLAIMED'
-        AND v_task.claimed_by_worker_id = p_worker_id
-        AND v_task.claimed_at = p_claimed_at
-    ) IS NOT TRUE THEN
-        RETURN QUERY SELECT 'MISSED'::text, 'NOT_HELD'::text, NULL::timestamptz, NULL::uuid, NULL::integer, NULL::uuid;
-        RETURN;
-    END IF;
-    IF v_task.claim_expires_at <= NOW() THEN
-        RETURN QUERY
-        SELECT 'MISSED'::text, 'LEASE_EXPIRED'::text, NULL::timestamptz, NULL::uuid, NULL::integer, NULL::uuid;
-        RETURN;
-    END IF;
-
-    IF v_task.task_origin = 'GRAPH_NODE' THEN
-        -- The node by task_id (ix_horsies_workflow_tasks_task_id), its workflow by primary key, unlocked: one probe of
-        -- each, which the status guards and the root workflow id share.
-        SELECT n.id AS node_id, n.status AS node_status, n.run_id, n.node_index,
-               w.status AS workflow_status, coalesce(w.root_run_id, w.id) AS root_run_id
-        INTO v_link
-        FROM horsies_graph_nodes n
-        LEFT JOIN horsies_runs w ON w.id = n.run_id
-        WHERE n.task_id = p_task_id
-        FOR UPDATE OF n;
-        IF FOUND AND v_link.workflow_status = 'PAUSED' THEN
-            RETURN QUERY
-            SELECT 'MISSED'::text, 'RUN_PAUSED'::text, NULL::timestamptz, NULL::uuid, NULL::integer, NULL::uuid;
-            RETURN;
-        END IF;
-        IF FOUND AND v_link.workflow_status = 'CANCELLED' THEN
-            RETURN QUERY
-            SELECT 'MISSED'::text, 'RUN_CANCELLED'::text, NULL::timestamptz, NULL::uuid, NULL::integer, NULL::uuid;
-            RETURN;
-        END IF;
-        IF FOUND AND v_link.workflow_status = 'EXPIRED' THEN
-            RETURN QUERY
-            SELECT 'MISSED'::text, 'RUN_EXPIRED'::text, NULL::timestamptz, NULL::uuid, NULL::integer, NULL::uuid;
-            RETURN;
-        END IF;
-        IF NOT FOUND OR v_link.node_status NOT IN ('ENQUEUED', 'READY', 'PENDING', 'RUNNING') THEN
-            RETURN QUERY
-            SELECT 'MISSED'::text, 'NODE_NOT_LINKED'::text, NULL::timestamptz, NULL::uuid, NULL::integer, NULL::uuid;
-            RETURN;
-        END IF;
-        v_workflow_id := v_link.run_id;
-        v_workflow_task_index := v_link.node_index;
-        v_root_workflow_id := v_link.root_run_id;
-    END IF;
-
-    UPDATE horsies_tasks t
-    SET status = 'RUNNING',
-        claim_expires_at = NULL,
-        started_at = NOW(),
-        worker_pid = p_worker_pid,
-        worker_hostname = p_worker_hostname,
-        worker_process_name = p_worker_process_name,
-        updated_at = NOW()
-    WHERE t.id = p_task_id;
-
-    IF v_task.task_origin = 'GRAPH_NODE' THEN
-        IF v_link.node_status <> 'RUNNING' THEN
-            UPDATE horsies_graph_nodes n
-            SET status = 'RUNNING',
-                started_at = NOW()
-            WHERE n.id = v_link.node_id;
-        END IF;
-    END IF;
-
-    RETURN QUERY SELECT 'STARTED'::text, NULL::text, NOW(), v_workflow_id, v_workflow_task_index, v_root_workflow_id;
-END
-$$;
-
--- horsies_finish_graph_node_task_success: newest text core/migrations/1031_run_function_names.sql:650
+-- horsies_finish_graph_node_task_success: newest text core/migrations/1036_run_function_names.sql:651
 CREATE OR REPLACE FUNCTION horsies_finish_graph_node_task_success(
     p_task_id uuid,
     p_worker_id text,
@@ -4014,7 +4042,7 @@ BEGIN
 END
 $$;
 
--- horsies_finish_stale_attempt: newest text core/migrations/1031_run_function_names.sql:769
+-- horsies_finish_stale_attempt: newest text core/migrations/1036_run_function_names.sql:770
 CREATE OR REPLACE FUNCTION horsies_finish_stale_attempt(
     p_task_id uuid,
     p_evidence text,
@@ -4297,7 +4325,7 @@ BEGIN
 END
 $$;
 
--- horsies_claim_states: newest text core/migrations/1031_run_function_names.sql:1338
+-- horsies_claim_states: newest text core/migrations/1036_run_function_names.sql:1339
 CREATE OR REPLACE FUNCTION horsies_claim_states(
     p_worker_id text,
     p_task_ids uuid[],
@@ -4403,7 +4431,218 @@ BEGIN
 END
 $$;
 
--- horsies_finish_failed_attempt: newest text core/migrations/1031_run_function_names.sql:1444
+-- horsies_enqueue_task: newest text core/migrations/1036_run_function_names.sql:1617
+CREATE OR REPLACE FUNCTION horsies_enqueue_task(
+    p_task_id uuid,
+    p_task_name text,
+    p_queue_name text,
+    p_priority integer,
+    p_input text,
+    p_task_options text,
+    p_execution text,
+    p_retention_class_key text,
+    p_retain_rerun_input boolean,
+    p_max_retries integer,
+    p_good_until timestamp with time zone,
+    p_sent_at timestamp with time zone,
+    p_start_kind text,
+    p_start_at timestamp with time zone,
+    p_start_delay_s integer,
+    p_fingerprint_version smallint,
+    p_fingerprint bytea,
+    p_lineage_kind text,
+    p_rerun_of_task_id uuid,
+    p_rerun_root_task_id uuid,
+    p_key_kind text,
+    p_key_digest bytea,
+    p_key_scope_version smallint,
+    p_key_window interval,
+    p_send_kind text,
+    p_trace_kind text,
+    p_trace_carrier text,
+    p_trace_id bytea,
+    p_release_line integer
+) RETURNS TABLE(outcome text, task_id uuid)
+    LANGUAGE plpgsql
+    AS $$
+#variable_conflict use_column
+DECLARE
+    v_enqueued_at timestamptz;
+    v_keyed boolean;
+    v_claim horsies_key_reservation_outcome;
+    v_provenance record;
+    v_outcome text;
+    v_bound_digest bytea;
+BEGIN
+    PERFORM horsies_release_line_admit_write(p_release_line, 'horsies_enqueue_task');
+    IF num_nulls(
+        p_task_id, p_task_name, p_queue_name, p_priority, p_input, p_execution, p_retention_class_key,
+        p_retain_rerun_input, p_max_retries, p_sent_at, p_start_kind, p_fingerprint_version, p_fingerprint,
+        p_lineage_kind, p_key_kind, p_send_kind, p_trace_kind
+    ) <> 0 THEN
+        RAISE EXCEPTION 'horsies_enqueue_task: a required argument is NULL'
+            USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+    IF octet_length(p_fingerprint) <> 32 OR p_fingerprint_version <= 0 THEN
+        RAISE EXCEPTION 'horsies_enqueue_task: the fingerprint must be 32 bytes with a positive version'
+            USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+    CASE p_start_kind
+        WHEN 'NOW' THEN
+            IF num_nulls(p_start_at, p_start_delay_s) <> 2 THEN
+                RAISE EXCEPTION 'horsies_enqueue_task: start NOW takes no time and no delay'
+                    USING ERRCODE = 'invalid_parameter_value';
+            END IF;
+            v_enqueued_at := statement_timestamp();
+        WHEN 'AT' THEN
+            IF p_start_at IS NULL OR p_start_delay_s IS NOT NULL THEN
+                RAISE EXCEPTION 'horsies_enqueue_task: start AT takes a time and no delay'
+                    USING ERRCODE = 'invalid_parameter_value';
+            END IF;
+            v_enqueued_at := p_start_at;
+        WHEN 'AFTER_DELAY' THEN
+            IF p_start_delay_s IS NULL OR p_start_at IS NOT NULL OR p_start_delay_s < 0 THEN
+                RAISE EXCEPTION 'horsies_enqueue_task: start AFTER_DELAY takes a delay of 0 s or more and no time'
+                    USING ERRCODE = 'invalid_parameter_value';
+            END IF;
+            v_enqueued_at := statement_timestamp() + make_interval(secs => p_start_delay_s);
+        ELSE
+            RAISE EXCEPTION 'horsies_enqueue_task: unknown start kind'
+                USING ERRCODE = 'invalid_parameter_value';
+    END CASE;
+    CASE p_lineage_kind
+        WHEN 'ORIGINAL' THEN
+            IF num_nulls(p_rerun_of_task_id, p_rerun_root_task_id) <> 2 THEN
+                RAISE EXCEPTION 'horsies_enqueue_task: a first run has no lineage'
+                    USING ERRCODE = 'invalid_parameter_value';
+            END IF;
+        WHEN 'RERUN' THEN
+            IF num_nulls(p_rerun_of_task_id, p_rerun_root_task_id) <> 0 THEN
+                RAISE EXCEPTION 'horsies_enqueue_task: a rerun names its source and its root'
+                    USING ERRCODE = 'invalid_parameter_value';
+            END IF;
+        ELSE
+            RAISE EXCEPTION 'horsies_enqueue_task: unknown lineage kind'
+                USING ERRCODE = 'invalid_parameter_value';
+    END CASE;
+    CASE p_key_kind
+        WHEN 'UNKEYED' THEN
+            IF num_nulls(p_key_digest, p_key_scope_version, p_key_window) <> 3 THEN
+                RAISE EXCEPTION 'horsies_enqueue_task: an unkeyed send has no key values'
+                    USING ERRCODE = 'invalid_parameter_value';
+            END IF;
+            v_keyed := FALSE;
+        WHEN 'KEYED' THEN
+            IF num_nulls(p_key_digest, p_key_scope_version, p_key_window) <> 0 THEN
+                RAISE EXCEPTION 'horsies_enqueue_task: a keyed send names its digest, scope version and window'
+                    USING ERRCODE = 'invalid_parameter_value';
+            END IF;
+            v_keyed := TRUE;
+        ELSE
+            RAISE EXCEPTION 'horsies_enqueue_task: unknown key kind'
+                USING ERRCODE = 'invalid_parameter_value';
+    END CASE;
+    IF p_send_kind NOT IN ('FIRST', 'REPEAT') THEN
+        RAISE EXCEPTION 'horsies_enqueue_task: unknown send kind'
+            USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+    CASE p_trace_kind
+        WHEN 'NO_CARRIER' THEN
+            IF num_nulls(p_trace_carrier, p_trace_id) <> 2 THEN
+                RAISE EXCEPTION 'horsies_enqueue_task: a send with no carrier has no trace values'
+                    USING ERRCODE = 'invalid_parameter_value';
+            END IF;
+        WHEN 'CARRIER' THEN
+            IF num_nulls(p_trace_carrier, p_trace_id) <> 0 OR octet_length(p_trace_id) <> 16 THEN
+                RAISE EXCEPTION 'horsies_enqueue_task: a send with a carrier names its text and its 16-byte trace id'
+                    USING ERRCODE = 'invalid_parameter_value';
+            END IF;
+        ELSE
+            RAISE EXCEPTION 'horsies_enqueue_task: unknown trace kind'
+                USING ERRCODE = 'invalid_parameter_value';
+    END CASE;
+
+    -- 1. The key reservation. The claim refuses a digest that is not 32 bytes and a window outside 0..30 days.
+    IF v_keyed THEN
+        SELECT * INTO STRICT v_claim
+        FROM horsies_key_reservation_claim(
+            p_key_digest, p_key_scope_version, p_key_window,
+            p_fingerprint_version, p_fingerprint, p_task_id
+        );
+        CASE v_claim.outcome
+            WHEN 'REPLAY' THEN
+                RETURN QUERY SELECT 'KEY_REPLAY'::text, v_claim.task_id;
+                RETURN;
+            WHEN 'CONFLICT' THEN
+                RETURN QUERY SELECT 'KEY_CONFLICT'::text, v_claim.task_id;
+                RETURN;
+            WHEN 'APPLIED' THEN
+                NULL;
+        END CASE;
+    END IF;
+
+    -- 2. A repeat probes history under the task advisory lock.
+    IF p_send_kind = 'REPEAT' THEN
+        PERFORM pg_advisory_xact_lock(hashtextextended(p_task_id::text, 731));
+        SELECT p.* INTO v_provenance FROM horsies_task_provenance_staged(p_task_id) AS p;
+        IF FOUND THEN
+            PERFORM horsies_commit_waits_for_replication();
+            v_outcome := CASE
+                WHEN v_provenance.command_fingerprint_version = p_fingerprint_version
+                     AND v_provenance.command_fingerprint = p_fingerprint
+                     AND v_provenance.sent_at = p_sent_at THEN 'SAME_COMMAND'
+                ELSE 'PAYLOAD_MISMATCH'
+            END;
+            IF v_keyed THEN
+                DELETE FROM horsies_key_reservations r
+                WHERE r.idempotency_key_digest = p_key_digest
+                  AND r.task_id = p_task_id
+                  AND r.disposition = 'LIVE';
+            END IF;
+            RETURN QUERY SELECT v_outcome, p_task_id;
+            RETURN;
+        END IF;
+    END IF;
+
+    -- 3. The insert, or the classified conflict.
+    SELECT i.outcome INTO STRICT v_outcome
+    FROM horsies_insert_task_rows(
+        ARRAY[p_task_id], ARRAY[p_task_name], ARRAY[p_queue_name], ARRAY[p_priority], ARRAY[p_input],
+        ARRAY[p_task_options], ARRAY[p_execution], ARRAY[p_retention_class_key], ARRAY[p_retain_rerun_input],
+        ARRAY[p_max_retries], ARRAY[p_good_until], ARRAY[p_sent_at], ARRAY[v_enqueued_at], ARRAY['PLAIN'],
+        ARRAY[p_fingerprint_version], ARRAY[p_fingerprint],
+        ARRAY[CASE WHEN v_keyed THEN p_key_digest END], ARRAY[p_rerun_of_task_id], ARRAY[p_rerun_root_task_id],
+        ARRAY[p_trace_carrier], ARRAY[p_trace_id], statement_timestamp(),
+        CASE WHEN v_keyed THEN 'FOR_UPDATE' ELSE 'NONE' END
+    ) AS i;
+
+    -- 4. A keyed send on a live row of the same command binds its key; the row is locked by the read in step 3.
+    IF v_keyed AND v_outcome = 'SAME_COMMAND' THEN
+        SELECT t.idempotency_key_digest INTO STRICT v_bound_digest
+        FROM horsies_tasks t
+        WHERE t.id = p_task_id;
+        IF v_bound_digest IS NULL THEN
+            UPDATE horsies_tasks t
+            SET idempotency_key_digest = p_key_digest
+            WHERE t.id = p_task_id;
+        ELSIF v_bound_digest <> p_key_digest THEN
+            v_outcome := 'PAYLOAD_MISMATCH';
+        END IF;
+    END IF;
+
+    -- 5. A keyed send that wrote no row and bound no key leaves no reservation.
+    IF v_keyed AND v_outcome NOT IN ('INSERTED', 'SAME_COMMAND') THEN
+        DELETE FROM horsies_key_reservations r
+        WHERE r.idempotency_key_digest = p_key_digest
+          AND r.task_id = p_task_id
+          AND r.disposition = 'LIVE';
+    END IF;
+
+    RETURN QUERY SELECT v_outcome, p_task_id;
+END
+$$;
+
+-- horsies_finish_failed_attempt: newest text core/migrations/1036_run_function_names.sql:1828
 CREATE OR REPLACE FUNCTION horsies_finish_failed_attempt(
     p_task_id uuid,
     p_worker_id text,
@@ -4653,7 +4892,7 @@ BEGIN
         v_ctx.task, 'FAILED', 'FAIL_RUNNING', v_terminal_at, p_result, p_error_code, p_failed_reason
     );
     IF v_ctx.task_origin = 'PLAIN' AND p_wake THEN
-        PERFORM pg_notify('task_queue_' || v_ctx.queue_name, 'capacity');
+        PERFORM horsies_owe_notice('task_queue_' || v_ctx.queue_name, 'capacity');
     END IF;
     RETURN QUERY SELECT
         p_task_id, NULL::bigint, 'APPLIED'::text, v_terminal_at, 'FAIL_RUNNING'::text,
@@ -4665,218 +4904,7 @@ BEGIN
 END
 $$;
 
--- horsies_enqueue_task: newest text core/migrations/1031_run_function_names.sql:1854
-CREATE OR REPLACE FUNCTION horsies_enqueue_task(
-    p_task_id uuid,
-    p_task_name text,
-    p_queue_name text,
-    p_priority integer,
-    p_input text,
-    p_task_options text,
-    p_execution text,
-    p_retention_class_key text,
-    p_retain_rerun_input boolean,
-    p_max_retries integer,
-    p_good_until timestamp with time zone,
-    p_sent_at timestamp with time zone,
-    p_start_kind text,
-    p_start_at timestamp with time zone,
-    p_start_delay_s integer,
-    p_fingerprint_version smallint,
-    p_fingerprint bytea,
-    p_lineage_kind text,
-    p_rerun_of_task_id uuid,
-    p_rerun_root_task_id uuid,
-    p_key_kind text,
-    p_key_digest bytea,
-    p_key_scope_version smallint,
-    p_key_window interval,
-    p_send_kind text,
-    p_trace_kind text,
-    p_trace_carrier text,
-    p_trace_id bytea,
-    p_release_line integer
-) RETURNS TABLE(outcome text, task_id uuid)
-    LANGUAGE plpgsql
-    AS $$
-#variable_conflict use_column
-DECLARE
-    v_enqueued_at timestamptz;
-    v_keyed boolean;
-    v_claim horsies_key_reservation_outcome;
-    v_provenance record;
-    v_outcome text;
-    v_bound_digest bytea;
-BEGIN
-    PERFORM horsies_release_line_admit_write(p_release_line, 'horsies_enqueue_task');
-    IF num_nulls(
-        p_task_id, p_task_name, p_queue_name, p_priority, p_input, p_execution, p_retention_class_key,
-        p_retain_rerun_input, p_max_retries, p_sent_at, p_start_kind, p_fingerprint_version, p_fingerprint,
-        p_lineage_kind, p_key_kind, p_send_kind, p_trace_kind
-    ) <> 0 THEN
-        RAISE EXCEPTION 'horsies_enqueue_task: a required argument is NULL'
-            USING ERRCODE = 'invalid_parameter_value';
-    END IF;
-    IF octet_length(p_fingerprint) <> 32 OR p_fingerprint_version <= 0 THEN
-        RAISE EXCEPTION 'horsies_enqueue_task: the fingerprint must be 32 bytes with a positive version'
-            USING ERRCODE = 'invalid_parameter_value';
-    END IF;
-    CASE p_start_kind
-        WHEN 'NOW' THEN
-            IF num_nulls(p_start_at, p_start_delay_s) <> 2 THEN
-                RAISE EXCEPTION 'horsies_enqueue_task: start NOW takes no time and no delay'
-                    USING ERRCODE = 'invalid_parameter_value';
-            END IF;
-            v_enqueued_at := statement_timestamp();
-        WHEN 'AT' THEN
-            IF p_start_at IS NULL OR p_start_delay_s IS NOT NULL THEN
-                RAISE EXCEPTION 'horsies_enqueue_task: start AT takes a time and no delay'
-                    USING ERRCODE = 'invalid_parameter_value';
-            END IF;
-            v_enqueued_at := p_start_at;
-        WHEN 'AFTER_DELAY' THEN
-            IF p_start_delay_s IS NULL OR p_start_at IS NOT NULL OR p_start_delay_s < 0 THEN
-                RAISE EXCEPTION 'horsies_enqueue_task: start AFTER_DELAY takes a delay of 0 s or more and no time'
-                    USING ERRCODE = 'invalid_parameter_value';
-            END IF;
-            v_enqueued_at := statement_timestamp() + make_interval(secs => p_start_delay_s);
-        ELSE
-            RAISE EXCEPTION 'horsies_enqueue_task: unknown start kind'
-                USING ERRCODE = 'invalid_parameter_value';
-    END CASE;
-    CASE p_lineage_kind
-        WHEN 'ORIGINAL' THEN
-            IF num_nulls(p_rerun_of_task_id, p_rerun_root_task_id) <> 2 THEN
-                RAISE EXCEPTION 'horsies_enqueue_task: a first run has no lineage'
-                    USING ERRCODE = 'invalid_parameter_value';
-            END IF;
-        WHEN 'RERUN' THEN
-            IF num_nulls(p_rerun_of_task_id, p_rerun_root_task_id) <> 0 THEN
-                RAISE EXCEPTION 'horsies_enqueue_task: a rerun names its source and its root'
-                    USING ERRCODE = 'invalid_parameter_value';
-            END IF;
-        ELSE
-            RAISE EXCEPTION 'horsies_enqueue_task: unknown lineage kind'
-                USING ERRCODE = 'invalid_parameter_value';
-    END CASE;
-    CASE p_key_kind
-        WHEN 'UNKEYED' THEN
-            IF num_nulls(p_key_digest, p_key_scope_version, p_key_window) <> 3 THEN
-                RAISE EXCEPTION 'horsies_enqueue_task: an unkeyed send has no key values'
-                    USING ERRCODE = 'invalid_parameter_value';
-            END IF;
-            v_keyed := FALSE;
-        WHEN 'KEYED' THEN
-            IF num_nulls(p_key_digest, p_key_scope_version, p_key_window) <> 0 THEN
-                RAISE EXCEPTION 'horsies_enqueue_task: a keyed send names its digest, scope version and window'
-                    USING ERRCODE = 'invalid_parameter_value';
-            END IF;
-            v_keyed := TRUE;
-        ELSE
-            RAISE EXCEPTION 'horsies_enqueue_task: unknown key kind'
-                USING ERRCODE = 'invalid_parameter_value';
-    END CASE;
-    IF p_send_kind NOT IN ('FIRST', 'REPEAT') THEN
-        RAISE EXCEPTION 'horsies_enqueue_task: unknown send kind'
-            USING ERRCODE = 'invalid_parameter_value';
-    END IF;
-    CASE p_trace_kind
-        WHEN 'NO_CARRIER' THEN
-            IF num_nulls(p_trace_carrier, p_trace_id) <> 2 THEN
-                RAISE EXCEPTION 'horsies_enqueue_task: a send with no carrier has no trace values'
-                    USING ERRCODE = 'invalid_parameter_value';
-            END IF;
-        WHEN 'CARRIER' THEN
-            IF num_nulls(p_trace_carrier, p_trace_id) <> 0 OR octet_length(p_trace_id) <> 16 THEN
-                RAISE EXCEPTION 'horsies_enqueue_task: a send with a carrier names its text and its 16-byte trace id'
-                    USING ERRCODE = 'invalid_parameter_value';
-            END IF;
-        ELSE
-            RAISE EXCEPTION 'horsies_enqueue_task: unknown trace kind'
-                USING ERRCODE = 'invalid_parameter_value';
-    END CASE;
-
-    -- 1. The key reservation. The claim refuses a digest that is not 32 bytes and a window outside 0..30 days.
-    IF v_keyed THEN
-        SELECT * INTO STRICT v_claim
-        FROM horsies_key_reservation_claim(
-            p_key_digest, p_key_scope_version, p_key_window,
-            p_fingerprint_version, p_fingerprint, p_task_id
-        );
-        CASE v_claim.outcome
-            WHEN 'REPLAY' THEN
-                RETURN QUERY SELECT 'KEY_REPLAY'::text, v_claim.task_id;
-                RETURN;
-            WHEN 'CONFLICT' THEN
-                RETURN QUERY SELECT 'KEY_CONFLICT'::text, v_claim.task_id;
-                RETURN;
-            WHEN 'APPLIED' THEN
-                NULL;
-        END CASE;
-    END IF;
-
-    -- 2. A repeat probes history under the task advisory lock.
-    IF p_send_kind = 'REPEAT' THEN
-        PERFORM pg_advisory_xact_lock(hashtextextended(p_task_id::text, 731));
-        SELECT p.* INTO v_provenance FROM horsies_task_provenance_staged(p_task_id) AS p;
-        IF FOUND THEN
-            PERFORM horsies_commit_waits_for_replication();
-            v_outcome := CASE
-                WHEN v_provenance.command_fingerprint_version = p_fingerprint_version
-                     AND v_provenance.command_fingerprint = p_fingerprint
-                     AND v_provenance.sent_at = p_sent_at THEN 'SAME_COMMAND'
-                ELSE 'PAYLOAD_MISMATCH'
-            END;
-            IF v_keyed THEN
-                DELETE FROM horsies_key_reservations r
-                WHERE r.idempotency_key_digest = p_key_digest
-                  AND r.task_id = p_task_id
-                  AND r.disposition = 'LIVE';
-            END IF;
-            RETURN QUERY SELECT v_outcome, p_task_id;
-            RETURN;
-        END IF;
-    END IF;
-
-    -- 3. The insert, or the classified conflict.
-    SELECT i.outcome INTO STRICT v_outcome
-    FROM horsies_insert_task_rows(
-        ARRAY[p_task_id], ARRAY[p_task_name], ARRAY[p_queue_name], ARRAY[p_priority], ARRAY[p_input],
-        ARRAY[p_task_options], ARRAY[p_execution], ARRAY[p_retention_class_key], ARRAY[p_retain_rerun_input],
-        ARRAY[p_max_retries], ARRAY[p_good_until], ARRAY[p_sent_at], ARRAY[v_enqueued_at], ARRAY['PLAIN'],
-        ARRAY[p_fingerprint_version], ARRAY[p_fingerprint],
-        ARRAY[CASE WHEN v_keyed THEN p_key_digest END], ARRAY[p_rerun_of_task_id], ARRAY[p_rerun_root_task_id],
-        ARRAY[p_trace_carrier], ARRAY[p_trace_id], statement_timestamp(),
-        CASE WHEN v_keyed THEN 'FOR_UPDATE' ELSE 'NONE' END
-    ) AS i;
-
-    -- 4. A keyed send on a live row of the same command binds its key; the row is locked by the read in step 3.
-    IF v_keyed AND v_outcome = 'SAME_COMMAND' THEN
-        SELECT t.idempotency_key_digest INTO STRICT v_bound_digest
-        FROM horsies_tasks t
-        WHERE t.id = p_task_id;
-        IF v_bound_digest IS NULL THEN
-            UPDATE horsies_tasks t
-            SET idempotency_key_digest = p_key_digest
-            WHERE t.id = p_task_id;
-        ELSIF v_bound_digest <> p_key_digest THEN
-            v_outcome := 'PAYLOAD_MISMATCH';
-        END IF;
-    END IF;
-
-    -- 5. A keyed send that wrote no row and bound no key leaves no reservation.
-    IF v_keyed AND v_outcome NOT IN ('INSERTED', 'SAME_COMMAND') THEN
-        DELETE FROM horsies_key_reservations r
-        WHERE r.idempotency_key_digest = p_key_digest
-          AND r.task_id = p_task_id
-          AND r.disposition = 'LIVE';
-    END IF;
-
-    RETURN QUERY SELECT v_outcome, p_task_id;
-END
-$$;
-
--- horsies_abandon_nodes_of_paused_runs: newest text core/migrations/1031_run_function_names.sql:2078
+-- horsies_abandon_nodes_of_paused_runs: newest text core/migrations/1036_run_function_names.sql:2090
 CREATE OR REPLACE FUNCTION horsies_abandon_nodes_of_paused_runs(p_workflow_ids uuid[]) RETURNS SETOF horsies_terminalization_outcome
     LANGUAGE plpgsql
     AS $$
@@ -4930,7 +4958,7 @@ BEGIN
 END
 $$;
 
--- horsies_cancel_nodes_of_cancelled_run: newest text core/migrations/1031_run_function_names.sql:2132
+-- horsies_cancel_nodes_of_cancelled_run: newest text core/migrations/1036_run_function_names.sql:2144
 CREATE OR REPLACE FUNCTION horsies_cancel_nodes_of_cancelled_run(p_workflow_ids uuid[]) RETURNS SETOF horsies_terminalization_outcome
     LANGUAGE plpgsql
     AS $$
@@ -4987,7 +5015,7 @@ BEGIN
 END
 $$;
 
--- horsies_run_node_tasks_insert: newest text core/migrations/1031_run_function_names.sql:2304
+-- horsies_run_node_tasks_insert: newest text core/migrations/1036_run_function_names.sql:2316
 CREATE OR REPLACE FUNCTION horsies_run_node_tasks_insert(
     p_workflow_id uuid, p_task_indexes integer[], p_row_time timestamp with time zone
 ) RETURNS integer
@@ -5075,7 +5103,7 @@ BEGIN
 END;
 $$;
 
--- horsies_monitoring_graph_node: newest text core/migrations/1031_run_function_names.sql:3773
+-- horsies_monitoring_graph_node: newest text core/migrations/1036_run_function_names.sql:3785
 CREATE OR REPLACE FUNCTION horsies_monitoring_graph_node(
     p_workflow_id uuid,
     p_task_index integer

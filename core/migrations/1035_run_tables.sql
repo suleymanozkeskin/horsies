@@ -1605,19 +1605,6 @@ DROP FUNCTION horsies_stored_key_renames();
 
 -- BEGIN FUNCTIONS made by tools/run-tables-migration/generate.py
 
--- horsies_notify_workflow_status_change: newest text core/baseline/0001_tables.sql:914
-CREATE OR REPLACE FUNCTION horsies_notify_workflow_status_change() RETURNS trigger
-    LANGUAGE plpgsql
-AS $$
-BEGIN
-    IF TG_OP = 'UPDATE' AND NEW.status IN ('COMPLETED', 'FAILED', 'CANCELLED', 'PAUSED', 'EXPIRED', 'BLOCKED') THEN
-        PERFORM pg_notify('workflow_done', NEW.id::text);
-    END IF;
-    PERFORM pg_notify('horsies_workflow_status', NEW.id::text);
-    RETURN NULL;
-END;
-$$;
-
 -- horsies_abandon_nodes_of_paused_workflows: newest text core/baseline/0003_interim_functions.sql:69
 CREATE OR REPLACE FUNCTION horsies_abandon_nodes_of_paused_workflows(p_workflow_ids uuid[]) RETURNS SETOF horsies_terminalization_outcome
     LANGUAGE plpgsql
@@ -4494,474 +4481,6 @@ BEGIN
 END;
 $$;
 
--- horsies_move_task_to_history: newest text core/migrations/1001_lifecycle_record.sql:1699
-CREATE OR REPLACE FUNCTION horsies_move_task_to_history(p_task horsies_tasks, p_terminal_status text, p_terminalization_kind text, p_terminal_at timestamp with time zone, p_result text, p_error_code text, p_failed_reason text) RETURNS void
-    LANGUAGE plpgsql
-    AS $$
-DECLARE
-    v_requires_deferred_phase2 boolean;
-    v_workflow_id uuid;
-    v_workflow_node_row_id uuid;
-    v_rerun_disposition varchar(32);
-    v_rerun_version smallint;
-    v_rerun_digest bytea;
-    v_rerun_inline bytea;
-    v_rerun_envelope bytea;
-    v_attempt_snapshot bytea;
-    v_result_payload bytea;
-    v_result_digest bytea;
-    v_history_rows bigint;
-    v_deleted_rows bigint;
-BEGIN
-    CASE p_terminalization_kind
-        WHEN 'COMPLETE_LOCKED' THEN
-            IF p_terminal_status <> 'COMPLETED' THEN
-                RAISE EXCEPTION 'completion-locked projection disagrees';
-            END IF;
-            v_requires_deferred_phase2 := TRUE;
-        WHEN 'COMPLETE_FUSED' THEN
-            IF p_terminal_status <> 'COMPLETED' THEN
-                RAISE EXCEPTION 'completion-fused projection disagrees';
-            END IF;
-            v_requires_deferred_phase2 := FALSE;
-        WHEN 'FAIL_RUNNING' THEN
-            IF p_terminal_status <> 'FAILED' THEN
-                RAISE EXCEPTION 'running-failure projection disagrees';
-            END IF;
-            v_requires_deferred_phase2 := TRUE;
-        WHEN 'FAIL_STALE' THEN
-            IF p_terminal_status <> 'FAILED' THEN
-                RAISE EXCEPTION 'stale-failure projection disagrees';
-            END IF;
-            v_requires_deferred_phase2 := TRUE;
-        WHEN 'EXPIRE_CLAIMED' THEN
-            IF p_terminal_status <> 'EXPIRED' THEN
-                RAISE EXCEPTION 'claimed-expiry projection disagrees';
-            END IF;
-            v_requires_deferred_phase2 := TRUE;
-        WHEN 'CANCEL_ADMIN' THEN
-            IF p_terminal_status <> 'CANCELLED' THEN
-                RAISE EXCEPTION 'administrative-cancel projection disagrees';
-            END IF;
-            v_requires_deferred_phase2 := FALSE;
-        WHEN 'CANCEL_ORPHAN' THEN
-            IF p_terminal_status <> 'CANCELLED' THEN
-                RAISE EXCEPTION 'orphan-cancel projection disagrees';
-            END IF;
-            v_requires_deferred_phase2 := FALSE;
-        WHEN 'PAUSE_ABANDON_CLAIM' THEN
-            IF p_terminal_status <> 'CANCELLED' THEN
-                RAISE EXCEPTION 'pause-abandon projection disagrees';
-            END IF;
-            v_requires_deferred_phase2 := FALSE;
-        WHEN 'PAUSE_ABANDON_CLAIM_BATCH' THEN
-            IF p_terminal_status <> 'CANCELLED' THEN
-                RAISE EXCEPTION 'pause-abandon-batch projection disagrees';
-            END IF;
-            v_requires_deferred_phase2 := FALSE;
-        WHEN 'PAUSE_ABANDON_WORKFLOW' THEN
-            IF p_terminal_status <> 'CANCELLED' THEN
-                RAISE EXCEPTION 'paused-workflow-sweep projection disagrees';
-            END IF;
-            v_requires_deferred_phase2 := FALSE;
-        WHEN 'WORKFLOW_CANCEL_CLAIM' THEN
-            IF p_terminal_status <> 'CANCELLED' THEN
-                RAISE EXCEPTION 'workflow-cancel projection disagrees';
-            END IF;
-            v_requires_deferred_phase2 := FALSE;
-        WHEN 'WORKFLOW_CANCEL_CLAIM_BATCH' THEN
-            IF p_terminal_status <> 'CANCELLED' THEN
-                RAISE EXCEPTION 'workflow-cancel-batch projection disagrees';
-            END IF;
-            v_requires_deferred_phase2 := FALSE;
-        WHEN 'WORKFLOW_CANCEL_WORKFLOW' THEN
-            IF p_terminal_status <> 'CANCELLED' THEN
-                RAISE EXCEPTION 'cancelled-workflow-sweep projection disagrees';
-            END IF;
-            v_requires_deferred_phase2 := FALSE;
-        ELSE
-            RAISE EXCEPTION 'terminalization kind % has no single-row move', p_terminalization_kind
-                USING ERRCODE = 'invalid_parameter_value';
-    END CASE;
-
-    IF p_task.id IS NULL THEN
-        RAISE EXCEPTION 'the move needs the live row that the caller locked; got a NULL row';
-    END IF;
-    IF p_task.status NOT IN ('PENDING', 'CLAIMED', 'RUNNING') THEN
-        RAISE EXCEPTION 'live task % has non-live status %', p_task.id, p_task.status;
-    END IF;
-    IF p_terminal_at IS NULL THEN
-        RAISE EXCEPTION 'terminal timestamp is required to move task %', p_task.id;
-    END IF;
-    -- The leaf lock of the row's leaf, shared, before the first read of history: see "Retention" above.
-    PERFORM pg_advisory_xact_lock_shared(horsies_task_history_leaf_lock_key(p_task.retention_class_key, p_terminal_at));
-    IF horsies_task_history_duplicate_staged(p_task.id) THEN
-        RAISE EXCEPTION 'task identity % exists in multiple locations', p_task.id
-            USING ERRCODE = 'data_corrupted';
-    END IF;
-
-    -- The node link: one probe of the unique task_id index. A second link cannot be stored.
-    IF p_task.is_workflow_task THEN
-        IF p_terminalization_kind IN ('COMPLETE_FUSED', 'CANCEL_ADMIN') THEN
-            RAISE EXCEPTION 'operation % cannot terminalize workflow task %', p_terminalization_kind, p_task.id
-                USING ERRCODE = 'invalid_parameter_value';
-        END IF;
-        IF v_requires_deferred_phase2 THEN
-            -- A deferred kind needs the node row: STRICT raises no_data_found when it is gone.
-            SELECT n.id, n.run_id
-            INTO STRICT v_workflow_node_row_id, v_workflow_id
-            FROM horsies_graph_nodes AS n
-            WHERE n.task_id = p_task.id
-            FOR UPDATE;
-            IF p_result IS NULL THEN
-                RAISE EXCEPTION 'deferred workflow terminalization of task % requires a result payload', p_task.id
-                    USING ERRCODE = 'not_null_violation';
-            END IF;
-        ELSE
-            -- An orphan kind is defined by a missing node row, so zero rows is a valid answer.
-            SELECT n.id, n.run_id
-            INTO v_workflow_node_row_id, v_workflow_id
-            FROM horsies_graph_nodes AS n
-            WHERE n.task_id = p_task.id
-            FOR UPDATE;
-        END IF;
-    END IF;
-
-    IF p_task.is_workflow_task OR p_terminal_status = 'COMPLETED' THEN
-        v_rerun_disposition := 'NEVER_ELIGIBLE';
-    ELSIF NOT p_task.retain_rerun_input THEN
-        v_rerun_disposition := 'DECLINED_BY_POLICY';
-    ELSE
-        v_rerun_envelope := horsies_encode_rerun_input(p_task.input, p_task.task_options);
-        IF octet_length(v_rerun_envelope) > 65536 THEN
-            v_rerun_disposition := 'OVER_BOUND';
-        ELSE
-            v_rerun_disposition := 'INLINE';
-            v_rerun_version := 1;
-            v_rerun_digest := sha256(v_rerun_envelope);
-            v_rerun_inline := v_rerun_envelope;
-        END IF;
-    END IF;
-
-    v_attempt_snapshot := horsies_encode_attempt_archive(p_task);
-
-    -- An administrative cancel stores no result. One digest serves the history row and the deferred record.
-    IF p_terminalization_kind = 'CANCEL_ADMIN' OR p_result IS NULL THEN
-        v_result_payload := NULL;
-        v_result_digest := NULL;
-    ELSE
-        v_result_payload := convert_to(p_result, 'UTF8');
-        v_result_digest := sha256(v_result_payload);
-    END IF;
-
-    -- The leaf that takes the row exists: else 55H01, which names the class and the missing range.
-    PERFORM horsies_require_history_leaf(p_task.retention_class_key, p_terminal_at);
-    INSERT INTO horsies_task_history (
-        task_id, task_name, queue_name, priority, command_fingerprint_version, command_fingerprint,
-        status, terminalization_kind, terminal_at, retention_class_key,
-        sent_at, enqueued_at, claimed_at, started_at, created_at, good_until,
-        result_envelope_version, result_payload, result_digest, error_code, final_failed_reason,
-        retry_count, max_retries, last_claimed_worker_id, last_worker_hostname, last_worker_pid,
-        last_worker_process_name, rerun_of_task_id, rerun_root_task_id, workflow_id, is_workflow_task,
-        history_schema_version, attempt_archive_version, attempt_snapshot, attempt_snapshot_digest,
-        rerun_input_disposition, rerun_input_version, rerun_input_digest, rerun_input_inline, trace_id
-    ) VALUES (
-        p_task.id, p_task.task_name, p_task.queue_name, p_task.priority, p_task.command_fingerprint_version,
-        p_task.command_fingerprint,
-        p_terminal_status, p_terminalization_kind, p_terminal_at, p_task.retention_class_key,
-        p_task.sent_at, p_task.enqueued_at, p_task.claimed_at, p_task.started_at, p_task.created_at,
-        p_task.good_until,
-        1, v_result_payload, v_result_digest, p_error_code, p_failed_reason,
-        p_task.retry_count, p_task.max_retries, p_task.claimed_by_worker_id, p_task.worker_hostname,
-        p_task.worker_pid, p_task.worker_process_name, p_task.rerun_of_task_id, p_task.rerun_root_task_id,
-        v_workflow_id, p_task.is_workflow_task,
-        1, 2, v_attempt_snapshot, sha256(v_attempt_snapshot),
-        v_rerun_disposition, v_rerun_version, v_rerun_digest, v_rerun_inline, p_task.trace_id
-    );
-    GET DIAGNOSTICS v_history_rows = ROW_COUNT;
-    IF v_history_rows <> 1 THEN
-        RAISE EXCEPTION 'history insert of task % affected % rows', p_task.id, v_history_rows;
-    END IF;
-
-    -- A producer clock more than 5 s fast places the id's birth after its terminal time; the guard then finds
-    -- the id through this table, because the birth-pruned leaf probes skip the leaf that holds it.
-    IF horsies_uuid7_birth(p_task.id) - interval '5 seconds' > p_terminal_at THEN
-        INSERT INTO horsies_task_history_clock_exceptions (task_id, retention_class_key, terminal_at)
-        VALUES (p_task.id, p_task.retention_class_key, p_terminal_at)
-        ON CONFLICT (task_id) DO NOTHING;
-    END IF;
-
-    IF v_requires_deferred_phase2 AND p_task.is_workflow_task THEN
-        INSERT INTO horsies_run_phase2_pending (
-            task_id, run_id, graph_node_row_id, terminalization_kind,
-            recovery_source, history_class, history_anchor, history_schema_version, result_digest,
-            quarantine_task_id, created_at, attempt_count, last_attempt_at, last_failure_class, task_origin
-        ) VALUES (
-            p_task.id, v_workflow_id, v_workflow_node_row_id, p_terminalization_kind,
-            'HISTORY', p_task.retention_class_key, p_terminal_at, 1, v_result_digest,
-            NULL, statement_timestamp(), 0, NULL, NULL, 'GRAPH_NODE'
-        );
-    END IF;
-
-    -- The node probe above found the node that links the task: its TASK_MOVED event, with the locator of the
-    -- history row (class, terminal time, task id).
-    IF v_workflow_node_row_id IS NOT NULL THEN
-        INSERT INTO horsies_run_events (
-            run_id, event_id, event_kind, occurred_at, graph_node_row_id, task_id, history_class,
-            terminalization_kind
-        ) VALUES (
-            v_workflow_id, nextval('horsies_run_event_id'), 'TASK_MOVED', p_terminal_at, v_workflow_node_row_id,
-            p_task.id, p_task.retention_class_key, p_terminalization_kind
-        );
-    END IF;
-
-    IF p_task.idempotency_key_digest IS NOT NULL THEN
-        -- Explicit discard: a keyed live row owns the LIVE reservation that its enqueue transaction wrote, and only
-        -- this move ends it, so the update always applies; the boolean adds no information here.
-        PERFORM horsies_key_reservation_terminalize(p_task.idempotency_key_digest, p_task.id, p_terminal_at);
-    END IF;
-
-    DELETE FROM horsies_task_attempts AS a WHERE a.task_id = p_task.id;
-    -- The row comparison makes a caller that passed a row it did not lock fail closed.
-    DELETE FROM horsies_tasks AS t WHERE t.id = p_task.id AND t IS NOT DISTINCT FROM p_task;
-    GET DIAGNOSTICS v_deleted_rows = ROW_COUNT;
-    IF v_deleted_rows <> 1 THEN
-        RAISE EXCEPTION 'live task % is gone or differs from the row the caller locked', p_task.id;
-    END IF;
-    PERFORM pg_notify('task_done', p_task.id::text);
-    PERFORM pg_notify('horsies_task_status', p_task.id::text);
-END
-$$;
-
--- horsies_move_tasks_to_history: newest text core/migrations/1001_lifecycle_record.sql:1976
-CREATE OR REPLACE FUNCTION horsies_move_tasks_to_history(p_task_ids uuid[], p_terminal_status text, p_terminalization_kind text, p_terminal_at timestamp with time zone, p_result text, p_error_code text, p_failed_reason text) RETURNS void
-    LANGUAGE plpgsql
-    AS $$
-DECLARE
-    v_requires_deferred_phase2 boolean;
-    v_result_payload bytea;
-    v_result_digest bytea;
-    v_moved bigint;
-    v_deleted bigint;
-BEGIN
-    CASE p_terminalization_kind
-        WHEN 'EXPIRE_PENDING' THEN
-            IF p_terminal_status <> 'EXPIRED' THEN
-                RAISE EXCEPTION 'pending-expiry projection disagrees';
-            END IF;
-            v_requires_deferred_phase2 := TRUE;
-        WHEN 'PAUSE_ABANDON_WORKFLOW' THEN
-            IF p_terminal_status <> 'CANCELLED' THEN
-                RAISE EXCEPTION 'paused-workflow-sweep projection disagrees';
-            END IF;
-            v_requires_deferred_phase2 := FALSE;
-        WHEN 'PAUSE_ABANDON_CLAIM_BATCH' THEN
-            IF p_terminal_status <> 'CANCELLED' THEN
-                RAISE EXCEPTION 'pause-abandon-batch projection disagrees';
-            END IF;
-            v_requires_deferred_phase2 := FALSE;
-        WHEN 'WORKFLOW_CANCEL_WORKFLOW' THEN
-            IF p_terminal_status <> 'CANCELLED' THEN
-                RAISE EXCEPTION 'cancelled-workflow-sweep projection disagrees';
-            END IF;
-            v_requires_deferred_phase2 := FALSE;
-        WHEN 'WORKFLOW_CANCEL_CLAIM_BATCH' THEN
-            IF p_terminal_status <> 'CANCELLED' THEN
-                RAISE EXCEPTION 'workflow-cancel-batch projection disagrees';
-            END IF;
-            v_requires_deferred_phase2 := FALSE;
-        WHEN 'CANCEL_ORPHAN_SWEEP' THEN
-            IF p_terminal_status <> 'CANCELLED' THEN
-                RAISE EXCEPTION 'orphan-sweep projection disagrees';
-            END IF;
-            v_requires_deferred_phase2 := FALSE;
-        ELSE
-            RAISE EXCEPTION 'terminalization kind % has no batch move', p_terminalization_kind
-                USING ERRCODE = 'invalid_parameter_value';
-    END CASE;
-
-    IF p_task_ids IS NULL THEN
-        RAISE EXCEPTION 'the batch move needs an id array; got NULL'
-            USING ERRCODE = 'invalid_parameter_value';
-    END IF;
-    IF cardinality(p_task_ids) = 0 THEN
-        RETURN;
-    END IF;
-    IF (SELECT count(DISTINCT u.id) FROM unnest(p_task_ids) AS u(id)) <> cardinality(p_task_ids) THEN
-        RAISE EXCEPTION 'the batch move lists a task id more than once'
-            USING ERRCODE = 'invalid_parameter_value';
-    END IF;
-    IF p_terminal_at IS NULL THEN
-        RAISE EXCEPTION 'terminal timestamp is required for a batch move';
-    END IF;
-
-    -- The shared leaf lock of each class in the batch, in key order, before the first read of history (as the single
-    -- move).
-    PERFORM pg_advisory_xact_lock_shared(k.key)
-    FROM (
-        SELECT DISTINCT horsies_task_history_leaf_lock_key(t.retention_class_key, p_terminal_at) AS key
-        FROM horsies_tasks AS t
-        WHERE t.id = ANY(p_task_ids)
-    ) AS k
-    ORDER BY k.key;
-
-    IF v_requires_deferred_phase2 THEN
-        IF p_result IS NULL AND EXISTS (
-            SELECT 1 FROM horsies_tasks AS t WHERE t.id = ANY(p_task_ids) AND t.is_workflow_task
-        ) THEN
-            RAISE EXCEPTION 'deferred workflow terminalization requires a result payload'
-                USING ERRCODE = 'not_null_violation';
-        END IF;
-        IF EXISTS (
-            SELECT 1
-            FROM horsies_tasks AS t
-            WHERE t.id = ANY(p_task_ids)
-              AND t.is_workflow_task
-              AND NOT EXISTS (SELECT 1 FROM horsies_graph_nodes AS n WHERE n.task_id = t.id)
-        ) THEN
-            RAISE EXCEPTION 'workflow-backing task lacks exactly one node row'
-                USING ERRCODE = 'foreign_key_violation';
-        END IF;
-    END IF;
-
-    IF EXISTS (SELECT 1 FROM unnest(p_task_ids) AS u(id) WHERE horsies_task_history_duplicate_staged(u.id)) THEN
-        RAISE EXCEPTION 'task identity exists in multiple locations'
-            USING ERRCODE = 'data_corrupted';
-    END IF;
-
-    -- One payload for the whole batch: hash it once for the history rows and the deferred records.
-    IF p_result IS NULL THEN
-        v_result_payload := NULL;
-        v_result_digest := NULL;
-    ELSE
-        v_result_payload := convert_to(p_result, 'UTF8');
-        v_result_digest := sha256(v_result_payload);
-    END IF;
-
-    -- The leaf of each class in the batch exists: else 55H01, which names a class that has none and its range.
-    PERFORM horsies_require_history_leaf(c.class_key, p_terminal_at)
-    FROM (
-        SELECT DISTINCT t.retention_class_key::text AS class_key
-        FROM horsies_tasks AS t
-        WHERE t.id = ANY(p_task_ids)
-    ) AS c
-    ORDER BY c.class_key;
-
-    WITH attempt_data AS MATERIALIZED (
-        SELECT t.id, horsies_encode_attempt_archive(t) AS snapshot
-        FROM horsies_tasks AS t
-        WHERE t.id = ANY(p_task_ids)
-    )
-    INSERT INTO horsies_task_history (
-        task_id, task_name, queue_name, priority, command_fingerprint_version, command_fingerprint,
-        status, terminalization_kind, terminal_at, retention_class_key,
-        sent_at, enqueued_at, claimed_at, started_at, created_at, good_until,
-        result_envelope_version, result_payload, result_digest, error_code, final_failed_reason,
-        retry_count, max_retries, last_claimed_worker_id, last_worker_hostname, last_worker_pid,
-        last_worker_process_name, rerun_of_task_id, rerun_root_task_id, workflow_id, is_workflow_task,
-        history_schema_version, attempt_archive_version, attempt_snapshot, attempt_snapshot_digest,
-        rerun_input_disposition, rerun_input_version, rerun_input_digest, rerun_input_inline, trace_id
-    )
-    SELECT
-        t.id, t.task_name, t.queue_name, t.priority, t.command_fingerprint_version, t.command_fingerprint,
-        p_terminal_status, p_terminalization_kind, p_terminal_at, t.retention_class_key,
-        t.sent_at, t.enqueued_at, t.claimed_at, t.started_at, t.created_at, t.good_until,
-        1, v_result_payload, v_result_digest, p_error_code, p_failed_reason,
-        t.retry_count, t.max_retries, t.claimed_by_worker_id, t.worker_hostname, t.worker_pid,
-        t.worker_process_name, t.rerun_of_task_id, t.rerun_root_task_id,
-        CASE WHEN t.is_workflow_task THEN n.run_id END, t.is_workflow_task,
-        1, 2, attempt_data.snapshot, sha256(attempt_data.snapshot),
-        d.disposition,
-        CASE WHEN d.disposition = 'INLINE' THEN 1::smallint END,
-        CASE WHEN d.disposition = 'INLINE' THEN sha256(e.envelope) END,
-        CASE WHEN d.disposition = 'INLINE' THEN e.envelope END,
-        t.trace_id
-    FROM horsies_tasks AS t
-    JOIN attempt_data ON attempt_data.id = t.id
-    LEFT JOIN horsies_graph_nodes AS n ON n.task_id = t.id
-    CROSS JOIN LATERAL (
-        SELECT CASE
-            WHEN t.is_workflow_task OR p_terminal_status = 'COMPLETED' THEN NULL::bytea
-            WHEN NOT t.retain_rerun_input THEN NULL::bytea
-            ELSE horsies_encode_rerun_input(t.input, t.task_options)
-        END AS envelope
-    ) AS e
-    CROSS JOIN LATERAL (
-        SELECT CASE
-            WHEN t.is_workflow_task OR p_terminal_status = 'COMPLETED' THEN 'NEVER_ELIGIBLE'
-            WHEN NOT t.retain_rerun_input THEN 'DECLINED_BY_POLICY'
-            WHEN octet_length(e.envelope) > 65536 THEN 'OVER_BOUND'
-            ELSE 'INLINE'
-        END AS disposition
-    ) AS d
-    WHERE t.id = ANY(p_task_ids);
-    GET DIAGNOSTICS v_moved = ROW_COUNT;
-    IF v_moved <> cardinality(p_task_ids) THEN
-        RAISE EXCEPTION 'batch history insert moved % of % rows: a listed id is not a live row',
-            v_moved, cardinality(p_task_ids);
-    END IF;
-
-    INSERT INTO horsies_task_history_clock_exceptions (task_id, retention_class_key, terminal_at)
-    SELECT t.id, t.retention_class_key, p_terminal_at
-    FROM horsies_tasks AS t
-    WHERE t.id = ANY(p_task_ids)
-      AND horsies_uuid7_birth(t.id) - interval '5 seconds' > p_terminal_at
-    ON CONFLICT (task_id) DO NOTHING;
-
-    IF v_requires_deferred_phase2 THEN
-        INSERT INTO horsies_run_phase2_pending (
-            task_id, run_id, graph_node_row_id, terminalization_kind,
-            recovery_source, history_class, history_anchor, history_schema_version, result_digest,
-            quarantine_task_id, created_at, attempt_count, last_attempt_at, last_failure_class, task_origin
-        )
-        SELECT
-            t.id, n.run_id, n.id, p_terminalization_kind,
-            'HISTORY', t.retention_class_key, p_terminal_at, 1, v_result_digest,
-            NULL, statement_timestamp(), 0, NULL, NULL, 'GRAPH_NODE'
-        FROM horsies_tasks AS t
-        JOIN horsies_graph_nodes AS n ON n.task_id = t.id
-        WHERE t.id = ANY(p_task_ids) AND t.is_workflow_task;
-    END IF;
-
-    -- The TASK_MOVED event of each moved task that a node links, with the locator of its history row.
-    INSERT INTO horsies_run_events (
-        run_id, event_id, event_kind, occurred_at, graph_node_row_id, task_id, history_class,
-        terminalization_kind
-    )
-    SELECT n.run_id, nextval('horsies_run_event_id'), 'TASK_MOVED', p_terminal_at, n.id, t.id,
-           t.retention_class_key, p_terminalization_kind
-    FROM horsies_tasks AS t
-    JOIN horsies_graph_nodes AS n ON n.task_id = t.id
-    WHERE t.id = ANY(p_task_ids) AND t.is_workflow_task
-    ORDER BY t.id;
-
-    -- Explicit discard: every keyed row owns a LIVE reservation that only its move ends (see the single move).
-    PERFORM horsies_key_reservation_terminalize_batch(
-        keyed.digests, keyed.ids, p_terminal_at
-    )
-    FROM (
-        SELECT COALESCE(array_agg(t.idempotency_key_digest ORDER BY t.id), '{}') AS digests,
-               COALESCE(array_agg(t.id ORDER BY t.id), '{}') AS ids
-        FROM horsies_tasks AS t
-        WHERE t.id = ANY(p_task_ids) AND t.idempotency_key_digest IS NOT NULL
-    ) AS keyed;
-
-    DELETE FROM horsies_task_attempts AS a WHERE a.task_id = ANY(p_task_ids);
-    DELETE FROM horsies_tasks AS t WHERE t.id = ANY(p_task_ids);
-    GET DIAGNOSTICS v_deleted = ROW_COUNT;
-    IF v_deleted <> cardinality(p_task_ids) THEN
-        RAISE EXCEPTION 'batch live delete removed % of % rows', v_deleted, cardinality(p_task_ids);
-    END IF;
-
-    PERFORM pg_notify('task_done', u.id::text)
-    FROM unnest(p_task_ids) WITH ORDINALITY AS u(id, position)
-    ORDER BY u.position;
-    PERFORM pg_notify('horsies_task_status', u.id::text)
-    FROM unnest(p_task_ids) WITH ORDINALITY AS u(id, position)
-    ORDER BY u.position;
-END
-$$;
-
 -- horsies_monitoring_task_detail: newest text core/migrations/1001_lifecycle_record.sql:2246
 CREATE OR REPLACE FUNCTION horsies_monitoring_task_detail(
     p_task_id uuid,
@@ -5889,7 +5408,7 @@ BEGIN
 END;
 $$;
 
--- horsies_workflow_start: newest text core/migrations/1012_release_line.sql:1434
+-- horsies_workflow_start: newest text core/migrations/1012_release_line.sql:1537
 CREATE OR REPLACE FUNCTION horsies_workflow_start(
     p_workflow_ids uuid[],
     p_names text[],
@@ -6009,7 +5528,7 @@ BEGIN
 END;
 $$;
 
--- horsies_workflow_cancel: newest text core/migrations/1012_release_line.sql:1877
+-- horsies_workflow_cancel: newest text core/migrations/1012_release_line.sql:1980
 CREATE OR REPLACE FUNCTION horsies_workflow_cancel(p_workflow_id uuid, p_release_line integer)
     RETURNS TABLE (outcome text, observed_status text, cancelled_workflow_ids uuid[], cancelled_task_ids uuid[])
     LANGUAGE plpgsql
@@ -6252,128 +5771,6 @@ BEGIN
 END;
 $$;
 
--- horsies_start_attempt: newest text core/migrations/1017_workflow_settle_ended_node.sql:321
-CREATE OR REPLACE FUNCTION horsies_start_attempt(
-    p_task_id uuid,
-    p_worker_id text,
-    p_claimed_at timestamp with time zone,
-    p_worker_pid integer,
-    p_worker_hostname text,
-    p_worker_process_name text
-) RETURNS TABLE(
-    outcome text,
-    miss_reason text,
-    started_at timestamp with time zone,
-    workflow_id uuid,
-    workflow_task_index integer,
-    root_workflow_id uuid
-)
-    LANGUAGE plpgsql
-    AS $$
-#variable_conflict use_column
-DECLARE
-    v_task record;
-    v_link record;
-    v_workflow_id uuid;
-    v_workflow_task_index integer;
-    v_root_workflow_id uuid;
-BEGIN
-    IF num_nulls(
-        p_task_id, p_worker_id, p_claimed_at, p_worker_pid, p_worker_hostname, p_worker_process_name
-    ) <> 0 THEN
-        RAISE EXCEPTION 'horsies_start_attempt: every argument is required'
-            USING ERRCODE = 'invalid_parameter_value';
-    END IF;
-
-    SELECT t.status, t.claimed_by_worker_id, t.claimed_at, t.claim_expires_at, t.good_until, t.is_workflow_task
-    INTO v_task
-    FROM horsies_tasks t
-    WHERE t.id = p_task_id
-    FOR NO KEY UPDATE;
-
-    IF NOT FOUND THEN
-        RETURN QUERY SELECT 'MISSED'::text, 'NOT_HELD'::text, NULL::timestamptz, NULL::uuid, NULL::integer, NULL::uuid;
-        RETURN;
-    END IF;
-    IF v_task.status = 'CLAIMED'
-       AND v_task.claimed_by_worker_id = p_worker_id
-       AND v_task.good_until <= NOW() THEN
-        RETURN QUERY
-        SELECT 'MISSED'::text, 'DEADLINE_PASSED'::text, NULL::timestamptz, NULL::uuid, NULL::integer, NULL::uuid;
-        RETURN;
-    END IF;
-    IF (
-        v_task.status = 'CLAIMED'
-        AND v_task.claimed_by_worker_id = p_worker_id
-        AND v_task.claimed_at = p_claimed_at
-    ) IS NOT TRUE THEN
-        RETURN QUERY SELECT 'MISSED'::text, 'NOT_HELD'::text, NULL::timestamptz, NULL::uuid, NULL::integer, NULL::uuid;
-        RETURN;
-    END IF;
-    IF v_task.claim_expires_at <= NOW() THEN
-        RETURN QUERY
-        SELECT 'MISSED'::text, 'LEASE_EXPIRED'::text, NULL::timestamptz, NULL::uuid, NULL::integer, NULL::uuid;
-        RETURN;
-    END IF;
-
-    IF v_task.is_workflow_task THEN
-        -- The node by task_id (ix_horsies_workflow_tasks_task_id), its workflow by primary key, unlocked: one probe of
-        -- each, which the status guards and the root workflow id share.
-        SELECT n.id AS node_id, n.status AS node_status, n.run_id, n.node_index,
-               w.status AS workflow_status, coalesce(w.root_run_id, w.id) AS root_run_id
-        INTO v_link
-        FROM horsies_graph_nodes n
-        LEFT JOIN horsies_runs w ON w.id = n.run_id
-        WHERE n.task_id = p_task_id
-        FOR UPDATE OF n;
-        IF FOUND AND v_link.workflow_status = 'PAUSED' THEN
-            RETURN QUERY
-            SELECT 'MISSED'::text, 'RUN_PAUSED'::text, NULL::timestamptz, NULL::uuid, NULL::integer, NULL::uuid;
-            RETURN;
-        END IF;
-        IF FOUND AND v_link.workflow_status = 'CANCELLED' THEN
-            RETURN QUERY
-            SELECT 'MISSED'::text, 'RUN_CANCELLED'::text, NULL::timestamptz, NULL::uuid, NULL::integer, NULL::uuid;
-            RETURN;
-        END IF;
-        IF FOUND AND v_link.workflow_status = 'EXPIRED' THEN
-            RETURN QUERY
-            SELECT 'MISSED'::text, 'RUN_EXPIRED'::text, NULL::timestamptz, NULL::uuid, NULL::integer, NULL::uuid;
-            RETURN;
-        END IF;
-        IF NOT FOUND OR v_link.node_status NOT IN ('ENQUEUED', 'READY', 'PENDING', 'RUNNING') THEN
-            RETURN QUERY
-            SELECT 'MISSED'::text, 'NODE_NOT_LINKED'::text, NULL::timestamptz, NULL::uuid, NULL::integer, NULL::uuid;
-            RETURN;
-        END IF;
-        v_workflow_id := v_link.run_id;
-        v_workflow_task_index := v_link.node_index;
-        v_root_workflow_id := v_link.root_run_id;
-    END IF;
-
-    UPDATE horsies_tasks t
-    SET status = 'RUNNING',
-        claim_expires_at = NULL,
-        started_at = NOW(),
-        worker_pid = p_worker_pid,
-        worker_hostname = p_worker_hostname,
-        worker_process_name = p_worker_process_name,
-        updated_at = NOW()
-    WHERE t.id = p_task_id;
-
-    IF v_task.is_workflow_task THEN
-        IF v_link.node_status <> 'RUNNING' THEN
-            UPDATE horsies_graph_nodes n
-            SET status = 'RUNNING',
-                started_at = NOW()
-            WHERE n.id = v_link.node_id;
-        END IF;
-    END IF;
-
-    RETURN QUERY SELECT 'STARTED'::text, NULL::text, NOW(), v_workflow_id, v_workflow_task_index, v_root_workflow_id;
-END
-$$;
-
 -- horsies_workflow_claimed_tasks_settle: newest text core/migrations/1017_workflow_settle_ended_node.sql:476
 CREATE OR REPLACE FUNCTION horsies_workflow_claimed_tasks_settle(
     p_task_ids uuid[], p_claimed_ats timestamp with time zone[], p_worker_id text
@@ -6597,78 +5994,6 @@ BEGIN
 END;
 $$;
 
--- horsies_workflow_node_apply: newest text core/migrations/1027_commit_waits_for_replication.sql:333
-CREATE OR REPLACE FUNCTION horsies_workflow_node_apply(p_task_id uuid, p_wake boolean)
-    RETURNS TABLE (disposition text, workflow_id uuid, task_index integer, workflow_status text, node_status text)
-    LANGUAGE plpgsql
-    SET plan_cache_mode TO 'force_generic_plan'
-AS $$
-DECLARE
-    v_pending horsies_run_phase2_pending%ROWTYPE;
-    v_workflow_status text;
-    v_node record;
-    v_source record;
-    v_status text;
-BEGIN
-    PERFORM horsies_workflow_require(p_wake IS NOT NULL, 'wake must not be NULL');
-    SELECT * INTO v_pending FROM horsies_run_phase2_pending p WHERE p.task_id = p_task_id;
-    IF NOT FOUND THEN
-        PERFORM horsies_commit_waits_for_replication();
-        SELECT n.run_id, n.node_index, n.status, w.status AS workflow_status INTO v_node
-        FROM horsies_graph_nodes n
-        JOIN horsies_runs w ON w.id = n.run_id
-        WHERE n.task_id = p_task_id;
-        RETURN QUERY SELECT
-            CASE WHEN v_node.status IN ('COMPLETED', 'FAILED', 'SKIPPED') THEN 'ALREADY_APPLIED'
-                 ELSE 'PENDING_ABSENT' END,
-            v_node.run_id, v_node.node_index, v_node.workflow_status::text, v_node.status::text;
-        RETURN;
-    END IF;
-
-    SELECT w.status INTO v_workflow_status FROM horsies_runs w WHERE w.id = v_pending.run_id FOR UPDATE;
-    SELECT n.id, n.node_index, n.status, n.queue_name INTO v_node
-    FROM horsies_graph_nodes n
-    WHERE n.id = v_pending.graph_node_row_id AND n.run_id = v_pending.run_id
-    FOR UPDATE;
-    PERFORM 1 FROM horsies_run_phase2_pending p WHERE p.task_id = p_task_id FOR UPDATE;
-    IF NOT FOUND THEN
-        -- A concurrent phase 2 of the same record committed while this call waited for the workflow row.
-        RETURN QUERY SELECT
-            CASE WHEN v_node.status IN ('COMPLETED', 'FAILED', 'SKIPPED') THEN 'ALREADY_APPLIED'
-                 ELSE 'PENDING_ABSENT' END,
-            v_pending.run_id, v_node.node_index, v_workflow_status, v_node.status::text;
-        RETURN;
-    END IF;
-    IF p_wake THEN
-        PERFORM pg_notify('task_queue_' || v_node.queue_name, 'capacity');
-    END IF;
-
-    SELECT * INTO v_source FROM horsies_workflow_phase2_source(v_pending);
-    IF v_source.failure IS NOT NULL THEN
-        RETURN QUERY SELECT v_source.failure, v_pending.run_id, v_node.node_index, v_workflow_status,
-            v_node.status::text;
-        RETURN;
-    END IF;
-
-    v_status := CASE WHEN v_pending.terminalization_kind = 'COMPLETE_LOCKED' THEN 'COMPLETED' ELSE 'FAILED' END;
-    UPDATE horsies_graph_nodes n
-    SET status = v_status, result = convert_from(v_source.payload, 'UTF8'), completed_at = now()
-    WHERE n.id = v_node.id AND n.status NOT IN ('COMPLETED', 'FAILED', 'SKIPPED');
-    DELETE FROM horsies_run_phase2_pending p WHERE p.task_id = p_task_id;
-    IF v_pending.recovery_source = 'QUARANTINE' THEN
-        DELETE FROM horsies_run_phase2_quarantine q WHERE q.task_id = v_pending.quarantine_task_id;
-    END IF;
-    RETURN QUERY SELECT
-        CASE
-            WHEN v_node.status IN ('COMPLETED', 'FAILED', 'SKIPPED') THEN 'ALREADY_APPLIED'
-            WHEN v_workflow_status IN ('COMPLETED', 'FAILED', 'CANCELLED', 'EXPIRED') THEN 'APPLIED_WORKFLOW_ENDED'
-            ELSE 'APPLIED'
-        END,
-        v_pending.run_id, v_node.node_index, v_workflow_status,
-        CASE WHEN v_node.status IN ('COMPLETED', 'FAILED', 'SKIPPED') THEN v_node.status::text ELSE v_status END;
-END;
-$$;
-
 -- horsies_workflow_pause: newest text core/migrations/1027_commit_waits_for_replication.sql:919
 CREATE OR REPLACE FUNCTION horsies_workflow_pause(p_workflow_id uuid, p_release_line integer)
     RETURNS TABLE (outcome text, observed_status text, paused_workflow_ids uuid[], abandoned_task_ids uuid[])
@@ -6781,6 +6106,714 @@ BEGIN
     PERFORM horsies_workflow_try_complete(p_workflow_id);
     RETURN NEXT horsies_workflow_outcome_row('RESUMED', p_workflow_id, TRUE, NULL);
 END;
+$$;
+
+-- horsies_workflow_child_starts_defer: newest text core/migrations/1032_workflow_child_starts_defer.sql:43
+CREATE OR REPLACE FUNCTION horsies_workflow_child_starts_defer(p_workflow_id uuid, p_task_indexes integer[])
+    RETURNS integer[]
+    LANGUAGE plpgsql
+    SET plan_cache_mode TO 'force_generic_plan'
+AS $$
+DECLARE
+    v_written integer[];
+BEGIN
+    PERFORM horsies_workflow_require(
+        p_workflow_id IS NOT NULL AND cardinality(p_task_indexes) >= 1
+        AND array_position(p_task_indexes, NULL) IS NULL
+        AND cardinality(p_task_indexes) = (SELECT count(DISTINCT i) FROM unnest(p_task_indexes) AS i),
+        'the workflow id must not be NULL, and the task indexes must be one or more distinct non-NULL values'
+    );
+    PERFORM 1 FROM horsies_runs w WHERE w.id = p_workflow_id FOR UPDATE;
+    WITH deferred AS (
+        UPDATE horsies_graph_nodes n
+        SET status = 'READY', started_at = NULL
+        WHERE n.run_id = p_workflow_id
+          AND n.node_index = ANY(p_task_indexes)
+          AND n.status = 'ENQUEUED'
+          AND n.node_kind = 'CHILD_GRAPH'
+          AND n.child_run_id IS NULL
+        RETURNING n.node_index
+    )
+    SELECT coalesce(array_agg(deferred.node_index ORDER BY deferred.node_index), ARRAY[]::integer[])
+    INTO v_written FROM deferred;
+    RETURN v_written;
+END;
+$$;
+
+-- horsies_start_attempt: newest text core/migrations/1033_no_capable_worker_grace.sql:376
+CREATE OR REPLACE FUNCTION horsies_start_attempt(
+    p_task_id uuid,
+    p_worker_id text,
+    p_claimed_at timestamp with time zone,
+    p_worker_pid integer,
+    p_worker_hostname text,
+    p_worker_process_name text
+) RETURNS TABLE(
+    outcome text,
+    miss_reason text,
+    started_at timestamp with time zone,
+    workflow_id uuid,
+    workflow_task_index integer,
+    root_workflow_id uuid
+)
+    LANGUAGE plpgsql
+    AS $$
+#variable_conflict use_column
+DECLARE
+    v_task record;
+    v_link record;
+    v_workflow_id uuid;
+    v_workflow_task_index integer;
+    v_root_workflow_id uuid;
+BEGIN
+    IF num_nulls(
+        p_task_id, p_worker_id, p_claimed_at, p_worker_pid, p_worker_hostname, p_worker_process_name
+    ) <> 0 THEN
+        RAISE EXCEPTION 'horsies_start_attempt: every argument is required'
+            USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+
+    SELECT t.status, t.claimed_by_worker_id, t.claimed_at, t.claim_expires_at, t.good_until, t.is_workflow_task
+    INTO v_task
+    FROM horsies_tasks t
+    WHERE t.id = p_task_id
+    FOR NO KEY UPDATE;
+
+    IF NOT FOUND THEN
+        RETURN QUERY SELECT 'MISSED'::text, 'NOT_HELD'::text, NULL::timestamptz, NULL::uuid, NULL::integer, NULL::uuid;
+        RETURN;
+    END IF;
+    IF v_task.status = 'CLAIMED'
+       AND v_task.claimed_by_worker_id = p_worker_id
+       AND v_task.good_until <= NOW() THEN
+        RETURN QUERY
+        SELECT 'MISSED'::text, 'DEADLINE_PASSED'::text, NULL::timestamptz, NULL::uuid, NULL::integer, NULL::uuid;
+        RETURN;
+    END IF;
+    IF (
+        v_task.status = 'CLAIMED'
+        AND v_task.claimed_by_worker_id = p_worker_id
+        AND v_task.claimed_at = p_claimed_at
+    ) IS NOT TRUE THEN
+        RETURN QUERY SELECT 'MISSED'::text, 'NOT_HELD'::text, NULL::timestamptz, NULL::uuid, NULL::integer, NULL::uuid;
+        RETURN;
+    END IF;
+    IF v_task.claim_expires_at <= NOW() THEN
+        RETURN QUERY
+        SELECT 'MISSED'::text, 'LEASE_EXPIRED'::text, NULL::timestamptz, NULL::uuid, NULL::integer, NULL::uuid;
+        RETURN;
+    END IF;
+
+    IF v_task.is_workflow_task THEN
+        -- The node by task_id (ix_horsies_workflow_tasks_task_id), its workflow by primary key, unlocked: one probe of
+        -- each, which the status guards and the root workflow id share.
+        SELECT n.id AS node_id, n.status AS node_status, n.run_id, n.node_index,
+               w.status AS workflow_status, coalesce(w.root_run_id, w.id) AS root_run_id
+        INTO v_link
+        FROM horsies_graph_nodes n
+        LEFT JOIN horsies_runs w ON w.id = n.run_id
+        WHERE n.task_id = p_task_id
+        FOR UPDATE OF n;
+        IF FOUND AND v_link.workflow_status = 'PAUSED' THEN
+            RETURN QUERY
+            SELECT 'MISSED'::text, 'RUN_PAUSED'::text, NULL::timestamptz, NULL::uuid, NULL::integer, NULL::uuid;
+            RETURN;
+        END IF;
+        IF FOUND AND v_link.workflow_status = 'CANCELLED' THEN
+            RETURN QUERY
+            SELECT 'MISSED'::text, 'RUN_CANCELLED'::text, NULL::timestamptz, NULL::uuid, NULL::integer, NULL::uuid;
+            RETURN;
+        END IF;
+        IF FOUND AND v_link.workflow_status = 'EXPIRED' THEN
+            RETURN QUERY
+            SELECT 'MISSED'::text, 'RUN_EXPIRED'::text, NULL::timestamptz, NULL::uuid, NULL::integer, NULL::uuid;
+            RETURN;
+        END IF;
+        IF NOT FOUND OR v_link.node_status NOT IN ('ENQUEUED', 'READY', 'PENDING', 'RUNNING') THEN
+            RETURN QUERY
+            SELECT 'MISSED'::text, 'NODE_NOT_LINKED'::text, NULL::timestamptz, NULL::uuid, NULL::integer, NULL::uuid;
+            RETURN;
+        END IF;
+        v_workflow_id := v_link.run_id;
+        v_workflow_task_index := v_link.node_index;
+        v_root_workflow_id := v_link.root_run_id;
+    END IF;
+
+    UPDATE horsies_tasks t
+    SET status = 'RUNNING',
+        claim_expires_at = NULL,
+        started_at = NOW(),
+        worker_pid = p_worker_pid,
+        worker_hostname = p_worker_hostname,
+        worker_process_name = p_worker_process_name,
+        no_capable_worker_since = NULL,
+        updated_at = NOW()
+    WHERE t.id = p_task_id;
+
+    IF v_task.is_workflow_task THEN
+        IF v_link.node_status <> 'RUNNING' THEN
+            UPDATE horsies_graph_nodes n
+            SET status = 'RUNNING',
+                started_at = NOW()
+            WHERE n.id = v_link.node_id;
+        END IF;
+    END IF;
+
+    RETURN QUERY SELECT 'STARTED'::text, NULL::text, NOW(), v_workflow_id, v_workflow_task_index, v_root_workflow_id;
+END
+$$;
+
+-- horsies_notify_workflow_status_change: newest text core/migrations/1034_notices_after_the_commit.sql:258
+CREATE OR REPLACE FUNCTION horsies_notify_workflow_status_change() RETURNS trigger
+    LANGUAGE plpgsql
+AS $$
+BEGIN
+    IF TG_OP = 'UPDATE' AND NEW.status IN ('COMPLETED', 'FAILED', 'CANCELLED', 'PAUSED', 'EXPIRED', 'BLOCKED') THEN
+        PERFORM horsies_owe_notice('workflow_done', NEW.id::text);
+    END IF;
+    PERFORM horsies_owe_notice('horsies_workflow_status', NEW.id::text);
+    RETURN NULL;
+END;
+$$;
+
+-- horsies_workflow_node_apply: newest text core/migrations/1034_notices_after_the_commit.sql:740
+CREATE OR REPLACE FUNCTION horsies_workflow_node_apply(p_task_id uuid, p_wake boolean)
+    RETURNS TABLE (disposition text, workflow_id uuid, task_index integer, workflow_status text, node_status text)
+    LANGUAGE plpgsql
+    SET plan_cache_mode TO 'force_generic_plan'
+AS $$
+DECLARE
+    v_pending horsies_run_phase2_pending%ROWTYPE;
+    v_workflow_status text;
+    v_node record;
+    v_source record;
+    v_status text;
+BEGIN
+    PERFORM horsies_workflow_require(p_wake IS NOT NULL, 'wake must not be NULL');
+    SELECT * INTO v_pending FROM horsies_run_phase2_pending p WHERE p.task_id = p_task_id;
+    IF NOT FOUND THEN
+        PERFORM horsies_commit_waits_for_replication();
+        SELECT n.run_id, n.node_index, n.status, w.status AS workflow_status INTO v_node
+        FROM horsies_graph_nodes n
+        JOIN horsies_runs w ON w.id = n.run_id
+        WHERE n.task_id = p_task_id;
+        RETURN QUERY SELECT
+            CASE WHEN v_node.status IN ('COMPLETED', 'FAILED', 'SKIPPED') THEN 'ALREADY_APPLIED'
+                 ELSE 'PENDING_ABSENT' END,
+            v_node.run_id, v_node.node_index, v_node.workflow_status::text, v_node.status::text;
+        RETURN;
+    END IF;
+
+    SELECT w.status INTO v_workflow_status FROM horsies_runs w WHERE w.id = v_pending.run_id FOR UPDATE;
+    SELECT n.id, n.node_index, n.status, n.queue_name INTO v_node
+    FROM horsies_graph_nodes n
+    WHERE n.id = v_pending.graph_node_row_id AND n.run_id = v_pending.run_id
+    FOR UPDATE;
+    PERFORM 1 FROM horsies_run_phase2_pending p WHERE p.task_id = p_task_id FOR UPDATE;
+    IF NOT FOUND THEN
+        -- A concurrent phase 2 of the same record committed while this call waited for the workflow row.
+        RETURN QUERY SELECT
+            CASE WHEN v_node.status IN ('COMPLETED', 'FAILED', 'SKIPPED') THEN 'ALREADY_APPLIED'
+                 ELSE 'PENDING_ABSENT' END,
+            v_pending.run_id, v_node.node_index, v_workflow_status, v_node.status::text;
+        RETURN;
+    END IF;
+    IF p_wake THEN
+        PERFORM horsies_owe_notice('task_queue_' || v_node.queue_name, 'capacity');
+    END IF;
+
+    SELECT * INTO v_source FROM horsies_workflow_phase2_source(v_pending);
+    IF v_source.failure IS NOT NULL THEN
+        RETURN QUERY SELECT v_source.failure, v_pending.run_id, v_node.node_index, v_workflow_status,
+            v_node.status::text;
+        RETURN;
+    END IF;
+
+    v_status := CASE WHEN v_pending.terminalization_kind = 'COMPLETE_LOCKED' THEN 'COMPLETED' ELSE 'FAILED' END;
+    UPDATE horsies_graph_nodes n
+    SET status = v_status, result = convert_from(v_source.payload, 'UTF8'), completed_at = now()
+    WHERE n.id = v_node.id AND n.status NOT IN ('COMPLETED', 'FAILED', 'SKIPPED');
+    DELETE FROM horsies_run_phase2_pending p WHERE p.task_id = p_task_id;
+    IF v_pending.recovery_source = 'QUARANTINE' THEN
+        DELETE FROM horsies_run_phase2_quarantine q WHERE q.task_id = v_pending.quarantine_task_id;
+    END IF;
+    RETURN QUERY SELECT
+        CASE
+            WHEN v_node.status IN ('COMPLETED', 'FAILED', 'SKIPPED') THEN 'ALREADY_APPLIED'
+            WHEN v_workflow_status IN ('COMPLETED', 'FAILED', 'CANCELLED', 'EXPIRED') THEN 'APPLIED_WORKFLOW_ENDED'
+            ELSE 'APPLIED'
+        END,
+        v_pending.run_id, v_node.node_index, v_workflow_status,
+        CASE WHEN v_node.status IN ('COMPLETED', 'FAILED', 'SKIPPED') THEN v_node.status::text ELSE v_status END;
+END;
+$$;
+
+-- horsies_move_task_to_history: newest text core/migrations/1034_notices_after_the_commit.sql:815
+CREATE OR REPLACE FUNCTION horsies_move_task_to_history(p_task horsies_tasks, p_terminal_status text, p_terminalization_kind text, p_terminal_at timestamp with time zone, p_result text, p_error_code text, p_failed_reason text) RETURNS void
+    LANGUAGE plpgsql
+    AS $$
+DECLARE
+    v_requires_deferred_phase2 boolean;
+    v_workflow_id uuid;
+    v_workflow_node_row_id uuid;
+    v_rerun_disposition varchar(32);
+    v_rerun_version smallint;
+    v_rerun_digest bytea;
+    v_rerun_inline bytea;
+    v_rerun_envelope bytea;
+    v_attempt_snapshot bytea;
+    v_result_payload bytea;
+    v_result_digest bytea;
+    v_history_rows bigint;
+    v_deleted_rows bigint;
+BEGIN
+    CASE p_terminalization_kind
+        WHEN 'COMPLETE_LOCKED' THEN
+            IF p_terminal_status <> 'COMPLETED' THEN
+                RAISE EXCEPTION 'completion-locked projection disagrees';
+            END IF;
+            v_requires_deferred_phase2 := TRUE;
+        WHEN 'COMPLETE_FUSED' THEN
+            IF p_terminal_status <> 'COMPLETED' THEN
+                RAISE EXCEPTION 'completion-fused projection disagrees';
+            END IF;
+            v_requires_deferred_phase2 := FALSE;
+        WHEN 'FAIL_RUNNING' THEN
+            IF p_terminal_status <> 'FAILED' THEN
+                RAISE EXCEPTION 'running-failure projection disagrees';
+            END IF;
+            v_requires_deferred_phase2 := TRUE;
+        WHEN 'FAIL_STALE' THEN
+            IF p_terminal_status <> 'FAILED' THEN
+                RAISE EXCEPTION 'stale-failure projection disagrees';
+            END IF;
+            v_requires_deferred_phase2 := TRUE;
+        WHEN 'EXPIRE_CLAIMED' THEN
+            IF p_terminal_status <> 'EXPIRED' THEN
+                RAISE EXCEPTION 'claimed-expiry projection disagrees';
+            END IF;
+            v_requires_deferred_phase2 := TRUE;
+        WHEN 'CANCEL_ADMIN' THEN
+            IF p_terminal_status <> 'CANCELLED' THEN
+                RAISE EXCEPTION 'administrative-cancel projection disagrees';
+            END IF;
+            v_requires_deferred_phase2 := FALSE;
+        WHEN 'CANCEL_ORPHAN' THEN
+            IF p_terminal_status <> 'CANCELLED' THEN
+                RAISE EXCEPTION 'orphan-cancel projection disagrees';
+            END IF;
+            v_requires_deferred_phase2 := FALSE;
+        WHEN 'PAUSE_ABANDON_CLAIM' THEN
+            IF p_terminal_status <> 'CANCELLED' THEN
+                RAISE EXCEPTION 'pause-abandon projection disagrees';
+            END IF;
+            v_requires_deferred_phase2 := FALSE;
+        WHEN 'PAUSE_ABANDON_CLAIM_BATCH' THEN
+            IF p_terminal_status <> 'CANCELLED' THEN
+                RAISE EXCEPTION 'pause-abandon-batch projection disagrees';
+            END IF;
+            v_requires_deferred_phase2 := FALSE;
+        WHEN 'PAUSE_ABANDON_WORKFLOW' THEN
+            IF p_terminal_status <> 'CANCELLED' THEN
+                RAISE EXCEPTION 'paused-workflow-sweep projection disagrees';
+            END IF;
+            v_requires_deferred_phase2 := FALSE;
+        WHEN 'WORKFLOW_CANCEL_CLAIM' THEN
+            IF p_terminal_status <> 'CANCELLED' THEN
+                RAISE EXCEPTION 'workflow-cancel projection disagrees';
+            END IF;
+            v_requires_deferred_phase2 := FALSE;
+        WHEN 'WORKFLOW_CANCEL_CLAIM_BATCH' THEN
+            IF p_terminal_status <> 'CANCELLED' THEN
+                RAISE EXCEPTION 'workflow-cancel-batch projection disagrees';
+            END IF;
+            v_requires_deferred_phase2 := FALSE;
+        WHEN 'WORKFLOW_CANCEL_WORKFLOW' THEN
+            IF p_terminal_status <> 'CANCELLED' THEN
+                RAISE EXCEPTION 'cancelled-workflow-sweep projection disagrees';
+            END IF;
+            v_requires_deferred_phase2 := FALSE;
+        ELSE
+            RAISE EXCEPTION 'terminalization kind % has no single-row move', p_terminalization_kind
+                USING ERRCODE = 'invalid_parameter_value';
+    END CASE;
+
+    IF p_task.id IS NULL THEN
+        RAISE EXCEPTION 'the move needs the live row that the caller locked; got a NULL row';
+    END IF;
+    IF p_task.status NOT IN ('PENDING', 'CLAIMED', 'RUNNING') THEN
+        RAISE EXCEPTION 'live task % has non-live status %', p_task.id, p_task.status;
+    END IF;
+    IF p_terminal_at IS NULL THEN
+        RAISE EXCEPTION 'terminal timestamp is required to move task %', p_task.id;
+    END IF;
+    -- The leaf lock of the row's leaf, shared, before the first read of history: see "Retention" above.
+    PERFORM pg_advisory_xact_lock_shared(horsies_task_history_leaf_lock_key(p_task.retention_class_key, p_terminal_at));
+    IF horsies_task_history_duplicate_staged(p_task.id) THEN
+        RAISE EXCEPTION 'task identity % exists in multiple locations', p_task.id
+            USING ERRCODE = 'data_corrupted';
+    END IF;
+
+    -- The node link: one probe of the unique task_id index. A second link cannot be stored.
+    IF p_task.is_workflow_task THEN
+        IF p_terminalization_kind IN ('COMPLETE_FUSED', 'CANCEL_ADMIN') THEN
+            RAISE EXCEPTION 'operation % cannot terminalize workflow task %', p_terminalization_kind, p_task.id
+                USING ERRCODE = 'invalid_parameter_value';
+        END IF;
+        IF v_requires_deferred_phase2 THEN
+            -- A deferred kind needs the node row: STRICT raises no_data_found when it is gone.
+            SELECT n.id, n.run_id
+            INTO STRICT v_workflow_node_row_id, v_workflow_id
+            FROM horsies_graph_nodes AS n
+            WHERE n.task_id = p_task.id
+            FOR UPDATE;
+            IF p_result IS NULL THEN
+                RAISE EXCEPTION 'deferred workflow terminalization of task % requires a result payload', p_task.id
+                    USING ERRCODE = 'not_null_violation';
+            END IF;
+        ELSE
+            -- An orphan kind is defined by a missing node row, so zero rows is a valid answer.
+            SELECT n.id, n.run_id
+            INTO v_workflow_node_row_id, v_workflow_id
+            FROM horsies_graph_nodes AS n
+            WHERE n.task_id = p_task.id
+            FOR UPDATE;
+        END IF;
+    END IF;
+
+    IF p_task.is_workflow_task OR p_terminal_status = 'COMPLETED' THEN
+        v_rerun_disposition := 'NEVER_ELIGIBLE';
+    ELSIF NOT p_task.retain_rerun_input THEN
+        v_rerun_disposition := 'DECLINED_BY_POLICY';
+    ELSE
+        v_rerun_envelope := horsies_encode_rerun_input(p_task.input, p_task.task_options);
+        IF octet_length(v_rerun_envelope) > 65536 THEN
+            v_rerun_disposition := 'OVER_BOUND';
+        ELSE
+            v_rerun_disposition := 'INLINE';
+            v_rerun_version := 1;
+            v_rerun_digest := sha256(v_rerun_envelope);
+            v_rerun_inline := v_rerun_envelope;
+        END IF;
+    END IF;
+
+    v_attempt_snapshot := horsies_encode_attempt_archive(p_task);
+
+    -- An administrative cancel stores no result. One digest serves the history row and the deferred record.
+    IF p_terminalization_kind = 'CANCEL_ADMIN' OR p_result IS NULL THEN
+        v_result_payload := NULL;
+        v_result_digest := NULL;
+    ELSE
+        v_result_payload := convert_to(p_result, 'UTF8');
+        v_result_digest := sha256(v_result_payload);
+    END IF;
+
+    -- The leaf that takes the row exists: else 55H01, which names the class and the missing range.
+    PERFORM horsies_require_history_leaf(p_task.retention_class_key, p_terminal_at);
+    INSERT INTO horsies_task_history (
+        task_id, task_name, queue_name, priority, command_fingerprint_version, command_fingerprint,
+        status, terminalization_kind, terminal_at, retention_class_key,
+        sent_at, enqueued_at, claimed_at, started_at, created_at, good_until,
+        result_envelope_version, result_payload, result_digest, error_code, final_failed_reason,
+        retry_count, max_retries, last_claimed_worker_id, last_worker_hostname, last_worker_pid,
+        last_worker_process_name, rerun_of_task_id, rerun_root_task_id, workflow_id, is_workflow_task,
+        history_schema_version, attempt_archive_version, attempt_snapshot, attempt_snapshot_digest,
+        rerun_input_disposition, rerun_input_version, rerun_input_digest, rerun_input_inline, trace_id
+    ) VALUES (
+        p_task.id, p_task.task_name, p_task.queue_name, p_task.priority, p_task.command_fingerprint_version,
+        p_task.command_fingerprint,
+        p_terminal_status, p_terminalization_kind, p_terminal_at, p_task.retention_class_key,
+        p_task.sent_at, p_task.enqueued_at, p_task.claimed_at, p_task.started_at, p_task.created_at,
+        p_task.good_until,
+        1, v_result_payload, v_result_digest, p_error_code, p_failed_reason,
+        p_task.retry_count, p_task.max_retries, p_task.claimed_by_worker_id, p_task.worker_hostname,
+        p_task.worker_pid, p_task.worker_process_name, p_task.rerun_of_task_id, p_task.rerun_root_task_id,
+        v_workflow_id, p_task.is_workflow_task,
+        1, 2, v_attempt_snapshot, sha256(v_attempt_snapshot),
+        v_rerun_disposition, v_rerun_version, v_rerun_digest, v_rerun_inline, p_task.trace_id
+    );
+    GET DIAGNOSTICS v_history_rows = ROW_COUNT;
+    IF v_history_rows <> 1 THEN
+        RAISE EXCEPTION 'history insert of task % affected % rows', p_task.id, v_history_rows;
+    END IF;
+
+    -- A producer clock more than 5 s fast places the id's birth after its terminal time; the guard then finds
+    -- the id through this table, because the birth-pruned leaf probes skip the leaf that holds it.
+    IF horsies_uuid7_birth(p_task.id) - interval '5 seconds' > p_terminal_at THEN
+        INSERT INTO horsies_task_history_clock_exceptions (task_id, retention_class_key, terminal_at)
+        VALUES (p_task.id, p_task.retention_class_key, p_terminal_at)
+        ON CONFLICT (task_id) DO NOTHING;
+    END IF;
+
+    IF v_requires_deferred_phase2 AND p_task.is_workflow_task THEN
+        INSERT INTO horsies_run_phase2_pending (
+            task_id, run_id, graph_node_row_id, terminalization_kind,
+            recovery_source, history_class, history_anchor, history_schema_version, result_digest,
+            quarantine_task_id, created_at, attempt_count, last_attempt_at, last_failure_class, task_origin
+        ) VALUES (
+            p_task.id, v_workflow_id, v_workflow_node_row_id, p_terminalization_kind,
+            'HISTORY', p_task.retention_class_key, p_terminal_at, 1, v_result_digest,
+            NULL, statement_timestamp(), 0, NULL, NULL, 'GRAPH_NODE'
+        );
+    END IF;
+
+    -- The node probe above found the node that links the task: its TASK_MOVED event, with the locator of the
+    -- history row (class, terminal time, task id).
+    IF v_workflow_node_row_id IS NOT NULL THEN
+        INSERT INTO horsies_run_events (
+            run_id, event_id, event_kind, occurred_at, graph_node_row_id, task_id, history_class,
+            terminalization_kind
+        ) VALUES (
+            v_workflow_id, nextval('horsies_run_event_id'), 'TASK_MOVED', p_terminal_at, v_workflow_node_row_id,
+            p_task.id, p_task.retention_class_key, p_terminalization_kind
+        );
+    END IF;
+
+    IF p_task.idempotency_key_digest IS NOT NULL THEN
+        -- Explicit discard: a keyed live row owns the LIVE reservation that its enqueue transaction wrote, and only
+        -- this move ends it, so the update always applies; the boolean adds no information here.
+        PERFORM horsies_key_reservation_terminalize(p_task.idempotency_key_digest, p_task.id, p_terminal_at);
+    END IF;
+
+    DELETE FROM horsies_task_attempts AS a WHERE a.task_id = p_task.id;
+    -- The row comparison makes a caller that passed a row it did not lock fail closed.
+    DELETE FROM horsies_tasks AS t WHERE t.id = p_task.id AND t IS NOT DISTINCT FROM p_task;
+    GET DIAGNOSTICS v_deleted_rows = ROW_COUNT;
+    IF v_deleted_rows <> 1 THEN
+        RAISE EXCEPTION 'live task % is gone or differs from the row the caller locked', p_task.id;
+    END IF;
+    PERFORM horsies_owe_notice('task_done', p_task.id::text);
+    PERFORM horsies_owe_notice('horsies_task_status', p_task.id::text);
+END
+$$;
+
+-- horsies_move_tasks_to_history: newest text core/migrations/1034_notices_after_the_commit.sql:1057
+CREATE OR REPLACE FUNCTION horsies_move_tasks_to_history(p_task_ids uuid[], p_terminal_status text, p_terminalization_kind text, p_terminal_at timestamp with time zone, p_result text, p_error_code text, p_failed_reason text) RETURNS void
+    LANGUAGE plpgsql
+    AS $$
+DECLARE
+    v_requires_deferred_phase2 boolean;
+    v_result_payload bytea;
+    v_result_digest bytea;
+    v_moved bigint;
+    v_deleted bigint;
+BEGIN
+    CASE p_terminalization_kind
+        WHEN 'EXPIRE_PENDING' THEN
+            IF p_terminal_status <> 'EXPIRED' THEN
+                RAISE EXCEPTION 'pending-expiry projection disagrees';
+            END IF;
+            v_requires_deferred_phase2 := TRUE;
+        WHEN 'PAUSE_ABANDON_WORKFLOW' THEN
+            IF p_terminal_status <> 'CANCELLED' THEN
+                RAISE EXCEPTION 'paused-workflow-sweep projection disagrees';
+            END IF;
+            v_requires_deferred_phase2 := FALSE;
+        WHEN 'PAUSE_ABANDON_CLAIM_BATCH' THEN
+            IF p_terminal_status <> 'CANCELLED' THEN
+                RAISE EXCEPTION 'pause-abandon-batch projection disagrees';
+            END IF;
+            v_requires_deferred_phase2 := FALSE;
+        WHEN 'WORKFLOW_CANCEL_WORKFLOW' THEN
+            IF p_terminal_status <> 'CANCELLED' THEN
+                RAISE EXCEPTION 'cancelled-workflow-sweep projection disagrees';
+            END IF;
+            v_requires_deferred_phase2 := FALSE;
+        WHEN 'WORKFLOW_CANCEL_CLAIM_BATCH' THEN
+            IF p_terminal_status <> 'CANCELLED' THEN
+                RAISE EXCEPTION 'workflow-cancel-batch projection disagrees';
+            END IF;
+            v_requires_deferred_phase2 := FALSE;
+        WHEN 'CANCEL_ORPHAN_SWEEP' THEN
+            IF p_terminal_status <> 'CANCELLED' THEN
+                RAISE EXCEPTION 'orphan-sweep projection disagrees';
+            END IF;
+            v_requires_deferred_phase2 := FALSE;
+        ELSE
+            RAISE EXCEPTION 'terminalization kind % has no batch move', p_terminalization_kind
+                USING ERRCODE = 'invalid_parameter_value';
+    END CASE;
+
+    IF p_task_ids IS NULL THEN
+        RAISE EXCEPTION 'the batch move needs an id array; got NULL'
+            USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+    IF cardinality(p_task_ids) = 0 THEN
+        RETURN;
+    END IF;
+    IF (SELECT count(DISTINCT u.id) FROM unnest(p_task_ids) AS u(id)) <> cardinality(p_task_ids) THEN
+        RAISE EXCEPTION 'the batch move lists a task id more than once'
+            USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+    IF p_terminal_at IS NULL THEN
+        RAISE EXCEPTION 'terminal timestamp is required for a batch move';
+    END IF;
+
+    -- The shared leaf lock of each class in the batch, in key order, before the first read of history (as the single
+    -- move).
+    PERFORM pg_advisory_xact_lock_shared(k.key)
+    FROM (
+        SELECT DISTINCT horsies_task_history_leaf_lock_key(t.retention_class_key, p_terminal_at) AS key
+        FROM horsies_tasks AS t
+        WHERE t.id = ANY(p_task_ids)
+    ) AS k
+    ORDER BY k.key;
+
+    IF v_requires_deferred_phase2 THEN
+        IF p_result IS NULL AND EXISTS (
+            SELECT 1 FROM horsies_tasks AS t WHERE t.id = ANY(p_task_ids) AND t.is_workflow_task
+        ) THEN
+            RAISE EXCEPTION 'deferred workflow terminalization requires a result payload'
+                USING ERRCODE = 'not_null_violation';
+        END IF;
+        IF EXISTS (
+            SELECT 1
+            FROM horsies_tasks AS t
+            WHERE t.id = ANY(p_task_ids)
+              AND t.is_workflow_task
+              AND NOT EXISTS (SELECT 1 FROM horsies_graph_nodes AS n WHERE n.task_id = t.id)
+        ) THEN
+            RAISE EXCEPTION 'workflow-backing task lacks exactly one node row'
+                USING ERRCODE = 'foreign_key_violation';
+        END IF;
+    END IF;
+
+    IF EXISTS (SELECT 1 FROM unnest(p_task_ids) AS u(id) WHERE horsies_task_history_duplicate_staged(u.id)) THEN
+        RAISE EXCEPTION 'task identity exists in multiple locations'
+            USING ERRCODE = 'data_corrupted';
+    END IF;
+
+    -- One payload for the whole batch: hash it once for the history rows and the deferred records.
+    IF p_result IS NULL THEN
+        v_result_payload := NULL;
+        v_result_digest := NULL;
+    ELSE
+        v_result_payload := convert_to(p_result, 'UTF8');
+        v_result_digest := sha256(v_result_payload);
+    END IF;
+
+    -- The leaf of each class in the batch exists: else 55H01, which names a class that has none and its range.
+    PERFORM horsies_require_history_leaf(c.class_key, p_terminal_at)
+    FROM (
+        SELECT DISTINCT t.retention_class_key::text AS class_key
+        FROM horsies_tasks AS t
+        WHERE t.id = ANY(p_task_ids)
+    ) AS c
+    ORDER BY c.class_key;
+
+    WITH attempt_data AS MATERIALIZED (
+        SELECT t.id, horsies_encode_attempt_archive(t) AS snapshot
+        FROM horsies_tasks AS t
+        WHERE t.id = ANY(p_task_ids)
+    )
+    INSERT INTO horsies_task_history (
+        task_id, task_name, queue_name, priority, command_fingerprint_version, command_fingerprint,
+        status, terminalization_kind, terminal_at, retention_class_key,
+        sent_at, enqueued_at, claimed_at, started_at, created_at, good_until,
+        result_envelope_version, result_payload, result_digest, error_code, final_failed_reason,
+        retry_count, max_retries, last_claimed_worker_id, last_worker_hostname, last_worker_pid,
+        last_worker_process_name, rerun_of_task_id, rerun_root_task_id, workflow_id, is_workflow_task,
+        history_schema_version, attempt_archive_version, attempt_snapshot, attempt_snapshot_digest,
+        rerun_input_disposition, rerun_input_version, rerun_input_digest, rerun_input_inline, trace_id
+    )
+    SELECT
+        t.id, t.task_name, t.queue_name, t.priority, t.command_fingerprint_version, t.command_fingerprint,
+        p_terminal_status, p_terminalization_kind, p_terminal_at, t.retention_class_key,
+        t.sent_at, t.enqueued_at, t.claimed_at, t.started_at, t.created_at, t.good_until,
+        1, v_result_payload, v_result_digest, p_error_code, p_failed_reason,
+        t.retry_count, t.max_retries, t.claimed_by_worker_id, t.worker_hostname, t.worker_pid,
+        t.worker_process_name, t.rerun_of_task_id, t.rerun_root_task_id,
+        CASE WHEN t.is_workflow_task THEN n.run_id END, t.is_workflow_task,
+        1, 2, attempt_data.snapshot, sha256(attempt_data.snapshot),
+        d.disposition,
+        CASE WHEN d.disposition = 'INLINE' THEN 1::smallint END,
+        CASE WHEN d.disposition = 'INLINE' THEN sha256(e.envelope) END,
+        CASE WHEN d.disposition = 'INLINE' THEN e.envelope END,
+        t.trace_id
+    FROM horsies_tasks AS t
+    JOIN attempt_data ON attempt_data.id = t.id
+    LEFT JOIN horsies_graph_nodes AS n ON n.task_id = t.id
+    CROSS JOIN LATERAL (
+        SELECT CASE
+            WHEN t.is_workflow_task OR p_terminal_status = 'COMPLETED' THEN NULL::bytea
+            WHEN NOT t.retain_rerun_input THEN NULL::bytea
+            ELSE horsies_encode_rerun_input(t.input, t.task_options)
+        END AS envelope
+    ) AS e
+    CROSS JOIN LATERAL (
+        SELECT CASE
+            WHEN t.is_workflow_task OR p_terminal_status = 'COMPLETED' THEN 'NEVER_ELIGIBLE'
+            WHEN NOT t.retain_rerun_input THEN 'DECLINED_BY_POLICY'
+            WHEN octet_length(e.envelope) > 65536 THEN 'OVER_BOUND'
+            ELSE 'INLINE'
+        END AS disposition
+    ) AS d
+    WHERE t.id = ANY(p_task_ids);
+    GET DIAGNOSTICS v_moved = ROW_COUNT;
+    IF v_moved <> cardinality(p_task_ids) THEN
+        RAISE EXCEPTION 'batch history insert moved % of % rows: a listed id is not a live row',
+            v_moved, cardinality(p_task_ids);
+    END IF;
+
+    INSERT INTO horsies_task_history_clock_exceptions (task_id, retention_class_key, terminal_at)
+    SELECT t.id, t.retention_class_key, p_terminal_at
+    FROM horsies_tasks AS t
+    WHERE t.id = ANY(p_task_ids)
+      AND horsies_uuid7_birth(t.id) - interval '5 seconds' > p_terminal_at
+    ON CONFLICT (task_id) DO NOTHING;
+
+    IF v_requires_deferred_phase2 THEN
+        INSERT INTO horsies_run_phase2_pending (
+            task_id, run_id, graph_node_row_id, terminalization_kind,
+            recovery_source, history_class, history_anchor, history_schema_version, result_digest,
+            quarantine_task_id, created_at, attempt_count, last_attempt_at, last_failure_class, task_origin
+        )
+        SELECT
+            t.id, n.run_id, n.id, p_terminalization_kind,
+            'HISTORY', t.retention_class_key, p_terminal_at, 1, v_result_digest,
+            NULL, statement_timestamp(), 0, NULL, NULL, 'GRAPH_NODE'
+        FROM horsies_tasks AS t
+        JOIN horsies_graph_nodes AS n ON n.task_id = t.id
+        WHERE t.id = ANY(p_task_ids) AND t.is_workflow_task;
+    END IF;
+
+    -- The TASK_MOVED event of each moved task that a node links, with the locator of its history row.
+    INSERT INTO horsies_run_events (
+        run_id, event_id, event_kind, occurred_at, graph_node_row_id, task_id, history_class,
+        terminalization_kind
+    )
+    SELECT n.run_id, nextval('horsies_run_event_id'), 'TASK_MOVED', p_terminal_at, n.id, t.id,
+           t.retention_class_key, p_terminalization_kind
+    FROM horsies_tasks AS t
+    JOIN horsies_graph_nodes AS n ON n.task_id = t.id
+    WHERE t.id = ANY(p_task_ids) AND t.is_workflow_task
+    ORDER BY t.id;
+
+    -- Explicit discard: every keyed row owns a LIVE reservation that only its move ends (see the single move).
+    PERFORM horsies_key_reservation_terminalize_batch(
+        keyed.digests, keyed.ids, p_terminal_at
+    )
+    FROM (
+        SELECT COALESCE(array_agg(t.idempotency_key_digest ORDER BY t.id), '{}') AS digests,
+               COALESCE(array_agg(t.id ORDER BY t.id), '{}') AS ids
+        FROM horsies_tasks AS t
+        WHERE t.id = ANY(p_task_ids) AND t.idempotency_key_digest IS NOT NULL
+    ) AS keyed;
+
+    DELETE FROM horsies_task_attempts AS a WHERE a.task_id = ANY(p_task_ids);
+    DELETE FROM horsies_tasks AS t WHERE t.id = ANY(p_task_ids);
+    GET DIAGNOSTICS v_deleted = ROW_COUNT;
+    IF v_deleted <> cardinality(p_task_ids) THEN
+        RAISE EXCEPTION 'batch live delete removed % of % rows', v_deleted, cardinality(p_task_ids);
+    END IF;
+
+    PERFORM horsies_owe_notice('task_done', u.id::text)
+    FROM unnest(p_task_ids) WITH ORDINALITY AS u(id, position)
+    ORDER BY u.position;
+    PERFORM horsies_owe_notice('horsies_task_status', u.id::text)
+    FROM unnest(p_task_ids) WITH ORDINALITY AS u(id, position)
+    ORDER BY u.position;
+END
 $$;
 
 -- END FUNCTIONS made by tools/run-tables-migration/generate.py
