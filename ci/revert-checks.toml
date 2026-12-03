@@ -621,8 +621,10 @@ timeout_minutes = 45
 [[check]]
 id = "ts-body-end-path-not-bracketed"
 file = "clients/typescript/horsies/src/child/body.ts"
-find = '  return run.marks.endPath(() => outcomeOfResult(run, result));'
-replace = '  return outcomeOfResult(run, result);'
+find = '''    case "whole":
+      return notStopped(run.marks.endPath(() => outcomeOfResult(run, result)));'''
+replace = '''    case "whole":
+      return notStopped(outcomeOfResult(run, result));'''
 command = 'cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && node --test tests/unit/child/end-path-brackets.test.ts'
 expect = "fail"
 timeout_minutes = 45
