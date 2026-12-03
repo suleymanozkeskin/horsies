@@ -577,8 +577,8 @@ def _workflow_params(row: WorkflowRow) -> dict[str, object]:
 
 def _node_params(row: NodeRow) -> dict[str, object]:
     # A task node carries the task facts; a sub-workflow node carries none
-    # (horsies_workflow_tasks_task_facts_by_kind), and only a sub-workflow
-    # node carries the params choice (horsies_workflow_tasks_sub_workflow_params_by_kind).
+    # (horsies_graph_nodes_task_facts_by_kind), and only a sub-workflow
+    # node carries the params choice (horsies_graph_nodes_child_input_given_by_kind).
     match row.kind:
         case TaskNode(task_id=task_id):
             facts: dict[str, object] = {

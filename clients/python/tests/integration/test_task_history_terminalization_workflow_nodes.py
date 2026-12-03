@@ -163,7 +163,7 @@ class TestWorkflowCancelSingle:
         self, terminalization_schema: HistorySchema
     ) -> None:
         """A node has no CANCELLED status: the CHECK
-        horsies_workflow_tasks_status_known refuses it. The node of a
+        horsies_graph_nodes_status_known refuses it. The node of a
         requeued PENDING task in a cancelled workflow is ENQUEUED, as the
         carve-out test seeds it."""
         async with terminalization_schema.engine.begin() as connection:
@@ -179,7 +179,7 @@ class TestWorkflowCancelSingle:
             assert isinstance(raised.value.orig, psycopg.errors.CheckViolation)
             assert (
                 raised.value.orig.diag.constraint_name
-                == 'horsies_workflow_tasks_status_known'
+                == 'horsies_graph_nodes_status_known'
             )
 
 

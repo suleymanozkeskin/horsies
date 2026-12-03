@@ -48,7 +48,7 @@ class SubWorkflowParams(Enum):
 
     Stored in ``horsies_graph_nodes.child_input_given`` on every
     sub-workflow node row, and NULL on task node rows
-    (``horsies_workflow_tasks_sub_workflow_params_by_kind``).
+    (``horsies_graph_nodes_child_input_given_by_kind``).
     """
 
     NOT_GIVEN = 'NOT_GIVEN'
