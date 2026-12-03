@@ -873,6 +873,40 @@ replace = '''    _send_child_frame(sock, frame)
 command = '''cd clients/python && uv run pytest tests/unit/test_child_frame_io.py -k "neither_the_gil_nor_a_copy" -q'''
 expect = "fail"
 
+# ---- One-pass encoder of the ok value of a result ----
+
+[[check]]
+id = "encoder-no-depth-bound"
+file = "clients/python/bridge/src/encode/walk.rs"
+find = '''    match depth < MAX_NESTING {'''
+replace = '''    match true {'''
+command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder.py -k "nested_containers or nested_records" -q'''
+expect = "fail"
+
+[[check]]
+id = "encoder-no-reserved-key-check"
+file = "clients/python/bridge/src/encode/walk.rs"
+find = '''        if is_reserved_key(key)? {'''
+replace = '''        if false {'''
+command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder.py -k "python_codec" -q'''
+expect = "fail"
+
+[[check]]
+id = "encoder-record-without-exact-type"
+file = "clients/python/bridge/src/encode/walk.rs"
+find = '''            Kind::Record(record) => match value.get_type().as_ptr() == record.class.as_ptr() {'''
+replace = '''            Kind::Record(record) => match true {'''
+command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder.py -k "python_codec" -q'''
+expect = "fail"
+
+[[check]]
+id = "encoder-utf8-copy-of-whole-string"
+file = "clients/python/bridge/src/encode/walk.rs"
+find = '''        let whole = length <= WIDE_CHUNK_CHARS || self.is_ascii(text)?;'''
+replace = '''        let whole = true;'''
+command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder.py -k "keeps_no_utf8_copy" -q'''
+expect = "fail"
+
 [[check]]
 id = "child-channel-keeps-the-default-socket-timeout"
 file = "clients/python/horsies/core/worker/child_main.py"
@@ -1590,6 +1624,218 @@ command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/
 expect = "fail"
 timeout_minutes = 45
 env = { PYTHONPATH = "." }
+
+[[check]]
+id = "encoder-entry-vector-grows"
+file = "clients/python/bridge/src/encode/walk.rs"
+find = '''    let mut entries = Vec::with_capacity(dict.len());'''
+replace = '''    let mut entries = Vec::new();'''
+command = '''cargo test -p horsies-python --lib -- the_entry_vector_of_a_dict_of_a_million_entries_is_one_allocation'''
+expect = "fail"
+
+[[check]]
+id = "encoder-block-grows-by-doubling"
+file = "clients/python/bridge/src/encode/blocks.rs"
+find = '''            let room = BLOCK_BYTES - self.current.len();
+            let (now, later) = rest.split_at(room.min(rest.len()));
+            self.reserve_for(now.len());'''
+replace = '''            let (now, later) = rest.split_at(rest.len());
+            self.current.reserve(now.len());'''
+command = '''cargo test -p horsies-python --lib -- a_64_mib_result_peaks_at_the_text_and_one_block'''
+expect = "fail"
+
+[[check]]
+id = "encoder-float-text-not-python-repr"
+file = "clients/python/bridge/src/encode/text.rs"
+find = '''    match to_json_bytes_strict(&value) {'''
+replace = '''    match Ok::<_, ()>(format!("{value}").into_bytes()) {'''
+command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder.py -k "float_text_vectors" -q'''
+expect = "fail"
+
+[[check]]
+id = "encoder-json-value-exact-int-only"
+file = "clients/python/bridge/src/encode/walk.rs"
+find = '''        if value.is_instance_of::<PyInt>() {'''
+replace = '''        if value.is_exact_instance_of::<PyInt>() {'''
+command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder.py -k "json_value_positions_write_a_subclass" -q'''
+expect = "fail"
+
+[[check]]
+id = "encoder-text-accepts-a-str-subclass"
+file = "clients/python/bridge/src/encode/walk.rs"
+find = '''            Kind::Text => match value.cast_exact::<PyString>() {'''
+replace = '''            Kind::Text => match value.cast::<PyString>() {'''
+command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder.py -k "subclass_or_a_wrong_type_goes_to_pydantic" -q'''
+expect = "fail"
+
+[[check]]
+id = "encoder-validator-reads-a-sibling-walked"
+file = "clients/python/horsies/core/codec/encode_plan.py"
+find = '''                if node_type.startswith('function-'):
+                    return False'''
+replace = '''                if False:
+                    return False'''
+command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder.py -k "unit_node_keeps_the_read_back or reads_a_sibling" -q'''
+expect = "fail"
+
+[[check]]
+id = "encoder-unknown-union-shape-asserts"
+file = "clients/python/horsies/core/codec/encode_plan.py"
+find = '''                or member_type in names
+            ):
+                return self._unit(schema, under_record)'''
+replace = '''                or member_type in names
+            ):
+                raise AssertionError('union shape')'''
+command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder.py -k "union_shape_that_registration_refuses" -q'''
+expect = "fail"
+
+[[check]]
+id = "encoder-slotted-property-walked"
+file = "clients/python/horsies/core/codec/encode_plan.py"
+find = '''                if type(attribute) is not types.MemberDescriptorType:
+                    return False'''
+replace = '''                if False:
+                    return False'''
+command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder.py -k "slotted_class_with_a_property" -q'''
+expect = "fail"
+
+[[check]]
+id = "encoder-frame-writes-only-the-first-block"
+file = "core/src/worker/executor/protocol/header.rs"
+find = '''        parts.extend(self.body.slices().map(IoSlice::new));'''
+replace = '''        parts.extend(self.body.slices().take(1).map(IoSlice::new));'''
+command = '''cargo test -p horsies-core --lib -- held_blocks'''
+expect = "fail"
+
+[[check]]
+id = "encoder-byte-length-of-the-first-block-only"
+file = "core/src/worker/executor/protocol/values.rs"
+find = '''        self.blocks().map(<[u8]>::len).sum()'''
+replace = '''        self.blocks().take(1).map(<[u8]>::len).sum()'''
+command = '''cargo test -p horsies-core --lib -- held_blocks'''
+expect = "fail"
+
+[[check]]
+id = "encoder-refusal-replays-the-earlier-path"
+file = "clients/python/horsies/core/worker/child_runner.py"
+find = '''            return _encode_refused_response(task_name, walk_refusal_text(written))'''
+replace = '''            return NoOnePassPlan()'''
+command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder.py -k "refused_value_does_not_run_the_earlier_path" -q'''
+expect = "fail"
+
+[[check]]
+id = "encoder-dict-walked-live"
+file = "clients/python/bridge/src/encode/walk.rs"
+find = '''                    Some(entries) => self.write_dict(*item, &entries, depth),'''
+replace = '''                    Some(_) => {
+                        let depth = enter(depth)?;
+                        self.out.push_byte(b'{')?;
+                        for (position, (key, element)) in dict.iter().enumerate() {
+                            if position > 0 {
+                                self.out.push_byte(b',')?;
+                            }
+                            let key = key.cast_into::<PyString>().map_err(PyErr::from)?;
+                            self.write_key(&key)?;
+                            self.walk(*item, &element, depth)?;
+                        }
+                        Ok(self.out.push_byte(b'}')?)
+                    }'''
+command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder.py -k "hook_that_resizes_the_dict" -q'''
+expect = "fail"
+
+[[check]]
+id = "encoder-json-value-position-without-the-fence"
+file = "clients/python/horsies/core/codec/encode_plan.py"
+find = '''            fences_json_value=any(
+                self._is_json_value_reference(node) for node in reachable
+            ),'''
+replace = '''            fences_json_value=False,'''
+command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder.py -k "subtype_value_that_the_fence_refuses" -q'''
+expect = "fail"
+
+[[check]]
+id = "encoder-plan-takes-a-node-without-a-codec"
+file = "clients/python/bridge/src/encode/plan.rs"
+find = '''            if codec.is_none() && !matches!(kind, Kind::JsonValue) {'''
+replace = '''            if false {'''
+command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder.py -k "node_without_a_codec_is_refused" -q'''
+expect = "fail"
+
+[[check]]
+id = "encoder-second-dump-inside-the-excluded-span"
+file = "clients/python/horsies/core/codec/encode_plan.py"
+find = '''            dumped_python = _dump(adapter, held, 'python', ())'''
+replace = '''            with within.excluded():
+                dumped_python = _dump(adapter, held, 'python', ())'''
+command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder.py -k "serializer_runs_outside_the_excluded_span" -q'''
+expect = "fail"
+
+[[check]]
+id = "encoder-position-text-without-a-total-bound"
+file = "clients/python/bridge/src/encode/walk.rs"
+find = '''        if whole > MAX_POSITION_CHARS {'''
+replace = '''        if false {'''
+command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder.py -k "position_over_the_total_bound" -q'''
+expect = "fail"
+
+[[check]]
+id = "encoder-field-name-without-a-segment-bound"
+file = "clients/python/bridge/src/encode/walk.rs"
+find = '''        if shown_chars + piece_chars > MAX_SEGMENT_CHARS {'''
+replace = '''        if false {'''
+command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder.py -k "field_name_over_the_segment_bound" -q'''
+expect = "fail"
+
+[[check]]
+id = "encoder-segment-cut-without-the-marker"
+file = "clients/python/bridge/src/encode/walk.rs"
+find = '''            shown.push_str(CUT_MARKER);
+            return shown;'''
+replace = '''            return shown;'''
+command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder.py -k "over_the_segment_bound_is_cut_with_the_marker" -q'''
+expect = "fail"
+
+[[check]]
+id = "encoder-segment-written-without-escapes"
+file = "clients/python/bridge/src/encode/walk.rs"
+find = '''        let piece = escaped_character(character);'''
+replace = '''        let piece = String::from(character);'''
+command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder.py -k "key_in_a_position_is_escaped" -q'''
+expect = "fail"
+
+[[check]]
+id = "encoder-isascii-of-a-subclass-runs-its-own-code"
+file = "clients/python/bridge/src/encode/walk.rs"
+find = '''            .call_method1("isascii", (text,))?'''
+replace = '''            .call_method1("__len__", (text,))
+            .and_then(|_| text.call_method0("isascii"))?'''
+command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder.py -k "str_subclass_cannot_run_its_own_isascii" -q'''
+expect = "fail"
+
+[[check]]
+id = "encoder-tagged-union-takes-the-variant-by-class"
+file = "clients/python/bridge/src/encode/walk.rs"
+find = '''            Some(named) if named.class.as_ptr() == class.as_ptr() => {'''
+replace = '''            Some(_) | None if true => {'''
+command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder.py -k "subclass_each_other or subclass_with_the_tag_of_its_parent" -q'''
+expect = "fail"
+
+[[check]]
+id = "encoder-fence-follows-a-cycle-of-definitions"
+file = "clients/python/horsies/core/codec/encode_plan.py"
+find = '''    if entered in visited:'''
+replace = '''    if False:'''
+command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder.py -k "fence_ends_on_data_that_holds_itself" -q'''
+expect = "fail"
+
+[[check]]
+id = "encoder-unit-reach-takes-every-definition"
+file = "clients/python/horsies/core/codec/encode_plan.py"
+find = '''        reachable = list(self._reachable(self._unit_body(schema)))'''
+replace = '''        reachable = list(self._reachable(unit_schema))'''
+command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder.py -k "unit_that_holds_no_json_value_does_not_refuse" -q'''
+expect = "fail"
 
 [[check]]
 id = "codec-record-class-compared-at-the-top-record"

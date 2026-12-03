@@ -114,7 +114,8 @@ async fn a_task_error_moves_its_envelope_into_the_command_of_its_sends() {
     let reported_text = result
         .task_error_envelope()
         .expect("a task error keeps its envelope")
-        .as_str()
+        .block(0)
+        .expect("an owned envelope is one block")
         .as_ptr();
     let command = result
         .task_error_command(

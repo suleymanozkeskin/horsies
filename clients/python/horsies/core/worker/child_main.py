@@ -115,6 +115,7 @@ from horsies.core.worker.run_return import (
     CoreStoppedBeforeStart,
     MarkerEnd,
     ResultEnvelope,
+    ResultText,
     RunCancelled,
     RunReturn,
     SetRunning,
@@ -659,14 +660,26 @@ def bounded_text(text: str, limit: int) -> str:
     return f'{safe[:limit]} [cut from {len(safe)} characters]'
 
 
+def envelope_bytes(text: ResultText) -> int:
+    """The size of the text of a result envelope in UTF-8 bytes. An ASCII
+    ``str`` has one byte per character, so its size is its length and nothing
+    is copied; any other ``str`` is encoded once to count its bytes. An
+    ``EncodedText`` holds its size."""
+    match text:
+        case str():
+            return len(text) if text.isascii() else len(text.encode('utf-8'))
+        case core.EncodedText():
+            return text.byte_count
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
 def bounded_envelope(task_name: str, result: ResultEnvelope) -> ResultEnvelope:
     """Make a result envelope safe to frame: an envelope too large to ever
     be stored (over ``MAX_BODY_BYTES``) becomes ``WORKER_SERIALIZATION_ERROR``.
-    Logs that case. An ASCII text has one byte per character, so its size
-    is its length and nothing is copied; any other text is encoded once to
-    count its bytes."""
-    text = result.text
-    size = len(text) if text.isascii() else len(text.encode('utf-8'))
+    Logs that case. The size is that of ``envelope_bytes``. The encoder of the
+    core stops at the bound itself, so its text is never over it."""
+    size = envelope_bytes(result.text)
     if size <= MAX_BODY_BYTES:
         return result
     message = (

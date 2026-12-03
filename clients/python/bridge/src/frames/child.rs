@@ -24,11 +24,12 @@ use horsies_core::frame_protocol::{
     RunEnd, RunRef, RunStuckFrame, SeatEnd, SharedResultFrame, ShortageErrno, SpanReadCounts,
     StopReason, StuckWork,
 };
-use pyo3::exceptions::PyValueError;
+use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyString;
 use uuid::Uuid;
 
+use crate::encode::EncodedText;
 use crate::operations::arguments::utc_instant;
 
 /// The RSS of a child in MiB, or `'UNREADABLE'`.
@@ -151,18 +152,40 @@ fn start_of_end(end: &RunEnd, started_at: AttemptStart) -> PyResult<AttemptStart
     }
 }
 
+/// Where the text of a result envelope lives: in a Python `str`, or in the
+/// output blocks of the encoder (`EncodedText`).
+enum EnvelopeSource {
+    Text(Py<PyString>),
+    Encoded(Py<EncodedText>),
+}
+
 /// The task produced a result envelope: a value or a task error.
 #[pyclass(module = "horsies._core", frozen)]
 pub struct TaskResult {
-    envelope: Py<PyString>,
+    envelope: EnvelopeSource,
 }
 
 #[pymethods]
 impl TaskResult {
+    /// `envelope`: a `str`, or the `EncodedText` that `encode_ok_value`
+    /// returned. Raises `TypeError` for any other type.
     #[new]
     #[pyo3(signature = (*, envelope))]
-    fn new(envelope: Py<PyString>) -> Self {
-        Self { envelope }
+    fn new(envelope: &Bound<'_, PyAny>) -> PyResult<Self> {
+        if let Ok(text) = envelope.cast::<PyString>() {
+            return Ok(Self {
+                envelope: EnvelopeSource::Text(text.clone().unbind()),
+            });
+        }
+        if let Ok(encoded) = envelope.cast::<EncodedText>() {
+            return Ok(Self {
+                envelope: EnvelopeSource::Encoded(encoded.clone().unbind()),
+            });
+        }
+        Err(PyTypeError::new_err(format!(
+            "envelope must be a str or an EncodedText, not {}",
+            envelope.get_type().name()?
+        )))
     }
 }
 
@@ -194,9 +217,36 @@ unsafe impl Send for HeldPythonText {}
 unsafe impl Sync for HeldPythonText {}
 
 impl HeldEnvelope for HeldPythonText {
-    fn as_str(&self) -> &str {
+    /// One block: the UTF-8 bytes of the `str`.
+    fn block_count(&self) -> usize {
+        1
+    }
+
+    fn block(&self, index: usize) -> Option<&[u8]> {
         // SAFETY: see the impls of `Send` and `Sync` above.
-        unsafe { &*self.text }
+        (index == 0).then(|| unsafe { &*self.text }.as_bytes())
+    }
+}
+
+/// The text of a result envelope, held in the blocks of the `EncodedText`
+/// that the encoder wrote: the frame copies no byte of it, and the writer
+/// writes the blocks in order.
+///
+/// Drop locality: as `HeldPythonText`. The last reference to a
+/// `HeldEncodedText` is dropped with the GIL held, because `owner` is a
+/// `Py` whose release needs it: the record of the frame owns the only `Arc`,
+/// and the writer borrows the frame for the call and never clones the `Arc`.
+struct HeldEncodedText {
+    owner: Py<EncodedText>,
+}
+
+impl HeldEnvelope for HeldEncodedText {
+    fn block_count(&self) -> usize {
+        self.owner.get().block_total()
+    }
+
+    fn block(&self, index: usize) -> Option<&[u8]> {
+        self.owner.get().block(index)
     }
 }
 
@@ -204,12 +254,21 @@ impl TaskResult {
     /// The envelope as a frame value, with no copy of its text. A `str`
     /// that UTF-8 cannot encode (a lone surrogate) raises `UnicodeEncodeError`.
     fn envelope_text(&self, py: Python<'_>) -> PyResult<ResultEnvelopeText> {
-        let owner = self.envelope.clone_ref(py);
-        let text: *const str = owner.bind(py).to_str()?;
-        Ok(ResultEnvelopeText::held(Arc::new(HeldPythonText {
-            _owner: owner,
-            text,
-        })))
+        match &self.envelope {
+            EnvelopeSource::Text(source) => {
+                let owner = source.clone_ref(py);
+                let text: *const str = owner.bind(py).to_str()?;
+                Ok(ResultEnvelopeText::held(Arc::new(HeldPythonText {
+                    _owner: owner,
+                    text,
+                })))
+            }
+            EnvelopeSource::Encoded(encoded) => {
+                Ok(ResultEnvelopeText::held(Arc::new(HeldEncodedText {
+                    owner: encoded.clone_ref(py),
+                })))
+            }
+        }
     }
 }
 

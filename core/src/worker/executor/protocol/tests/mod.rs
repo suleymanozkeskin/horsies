@@ -3,6 +3,7 @@
 
 mod field_checks;
 mod frame_steps;
+mod held_blocks;
 mod python_vectors;
 mod version_eight;
 mod version_five;

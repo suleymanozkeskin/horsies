@@ -25,7 +25,7 @@ fn the_child_host_writes_each_envelope_text() {
             },
         };
         match result_end(body_result) {
-            RunEnd::Result(envelope) => assert_eq!(envelope.as_str(), vector.text, "{name}"),
+            RunEnd::Result(envelope) => assert_eq!(envelope.to_text(), vector.text, "{name}"),
             other => panic!("{name}: the child host ended with {other:?}"),
         }
     }
@@ -62,7 +62,7 @@ fn the_child_host_writes_python_s_text_for_each_stored_options_refusal() {
         let vector = vector(name);
         let end = refusal_end(input_text(&vector, "task_name"), &refusal_of(&vector));
         match end {
-            RunEnd::Result(envelope) => assert_eq!(envelope.as_str(), vector.text, "{name}"),
+            RunEnd::Result(envelope) => assert_eq!(envelope.to_text(), vector.text, "{name}"),
             other => panic!("{name}: the child host ended with {other:?}"),
         }
     }

@@ -245,6 +245,8 @@ class TestRuntimeInventory:
             # The JSON text that the core writes from its model of a monitoring read.
             (_CODEC_MODULE, 'validate_core_model_json', 'validate_json'): 1,
             ('clients/python/horsies/core/codec/typed.py', '_validate_wire', 'validate_json'): 1,
+            # The adapter of a plan node answers the read of ``_validate_wire`` for a unit.
+            ('clients/python/horsies/core/codec/encode_plan.py', '_NodeAdapter.validate_json', 'validate_json'): 1,
         })
 
     def test_json_dumps_sites_are_frozen(self) -> None:

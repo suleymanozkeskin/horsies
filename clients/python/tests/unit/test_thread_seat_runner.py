@@ -72,7 +72,7 @@ from tests.fixtures.core_frames import (
     shared_run_frame,
     thread_work,
 )
-from tests.fixtures.run_return import STARTED, STARTED_AT
+from tests.fixtures.run_return import STARTED, STARTED_AT, text_of_envelope
 
 pytestmark = [pytest.mark.unit]
 
@@ -215,7 +215,7 @@ def _set_running(seat_return: SeatReturn) -> ResultEnvelope:
 
 
 def _result(envelope: ResultEnvelope, ok_type: Any) -> TaskOutcome[Any, TaskError]:
-    return decode_task_result(loads_json(envelope.text).unwrap(), ok_type)
+    return decode_task_result(loads_json(text_of_envelope(envelope.text)).unwrap(), ok_type)
 
 
 def _failed(outcome: TaskOutcome[Any, TaskError]) -> TaskError:

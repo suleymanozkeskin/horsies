@@ -557,7 +557,7 @@ assert isinstance(encoded, bytes), encoded
         ChildFrame::Result(result) => {
             assert_eq!(result.task_id.to_string(), TASK_ID);
             assert!(
-                matches!(&result.end, RunEnd::Result(envelope) if envelope.as_str() == r#"{"ok":true}"#)
+                matches!(&result.end, RunEnd::Result(envelope) if envelope.to_text() == r#"{"ok":true}"#)
             );
             assert!(matches!(result.rss, RssReading::Mb(rss) if rss.get() == 31.5));
             assert_eq!(result.task_loop, NoLeftWork::NoTaskLoop);

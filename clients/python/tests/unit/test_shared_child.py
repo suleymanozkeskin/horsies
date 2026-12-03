@@ -2210,7 +2210,7 @@ class TestFrameWriter:
         writer.close(RUN_TIMEOUT_S)
 
         match written:
-            case [SharedResultFrame(end=ResultEnvelope(text=text))]:
+            case [SharedResultFrame(end=ResultEnvelope(text=str() as text))]:
                 assert 'result of task fetch is 11 bytes' in text
                 assert 'WORKER_SERIALIZATION_ERROR' in text
             case _:
@@ -2233,6 +2233,7 @@ class TestBoundedResultFrame:
         bounded = bounded_result_frame('fetch', frame)
 
         assert isinstance(bounded, LeftoverCancelFrame)
+        assert isinstance(bounded.returned.text, str)
         assert 'result of task fetch is 11 bytes' in bounded.returned.text
         assert 'WORKER_SERIALIZATION_ERROR' in bounded.returned.text
 

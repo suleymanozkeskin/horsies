@@ -201,7 +201,7 @@ impl ReadWrite {
         let length = match self {
             Self::Success { envelope } => envelope.len(),
             Self::Undecodable { diagnosis } => diagnosis.len(),
-            Self::TaskError { envelope, .. } => envelope.as_str().len(),
+            Self::TaskError { envelope, .. } => envelope.byte_len(),
         };
         byte_size_of(length)
     }
@@ -1138,11 +1138,11 @@ fn read_result(
         payload_policy,
         &task.task_name,
         PayloadKind::Result,
-        envelope.as_str().len(),
+        envelope.byte_len(),
     );
     // The read borrows the envelope until the end of this statement; a task
     // error then takes the envelope along to its write.
-    let read = match read_task_result_text(envelope.as_str()) {
+    let read = match read_task_result_text(&envelope.to_text()) {
         Ok(TaskResultText::Ok(value)) => match ok_envelope(value.get()) {
             Ok(stored) => EnvelopeRead::Value(stored),
             Err(diagnosis) => EnvelopeRead::ValueNotStorable(diagnosis),

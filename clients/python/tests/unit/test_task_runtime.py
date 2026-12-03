@@ -81,7 +81,7 @@ from horsies.core.worker.run_return import (
 )
 from horsies.core.worker.task_loop import TaskLoop
 from tests.fixtures.core_frames import async_work, shared_run_frame, thread_work
-from tests.fixtures.run_return import envelope_of
+from tests.fixtures.run_return import envelope_of, text_of_envelope
 
 pytestmark = [pytest.mark.unit]
 
@@ -591,7 +591,7 @@ def _run_isolated(
 
 def _encoded(steps: object) -> str:
     assert isinstance(steps, EncodedResult), steps
-    return steps.envelope.text
+    return text_of_envelope(steps.envelope.text)
 
 
 class TestInjection:
