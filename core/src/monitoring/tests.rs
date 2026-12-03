@@ -864,7 +864,7 @@ struct TaskSeed {
     retry_count: i32,
     enqueued_seconds_ago: i64,
     started_seconds_ago: Option<i64>,
-    workflow_task: bool,
+    origin: TaskOrigin,
 }
 
 #[derive(Debug, Clone)]
@@ -930,7 +930,7 @@ impl TaskSeed {
             retry_count: 0,
             enqueued_seconds_ago: 60,
             started_seconds_ago: None,
-            workflow_task: false,
+            origin: TaskOrigin::Plain,
         }
     }
 
@@ -975,10 +975,7 @@ async fn seed_task(pool: &TestPool, seed: &TaskSeed) {
     .bind(seed.enqueued_seconds_ago)
     .bind(seed.started_seconds_ago)
     .bind(&seed.worker)
-    .bind(match seed.workflow_task {
-        true => "GRAPH_NODE",
-        false => "PLAIN",
-    })
+    .bind(seed.origin.as_str())
     .bind(seed.retry_count)
     .execute(pool)
     .await
@@ -1676,7 +1673,7 @@ async fn task_detail_uses_live_attempts_then_digest_verified_history() {
     // The second run: attempt 1 failed and was retried, and the failure of
     // this run writes attempt 2.
     let mut task = scope.running("detail_task");
-    task.workflow_task = true;
+    task.origin = TaskOrigin::GraphNode;
     task.error_code = Some("TASK_EXCEPTION".to_owned());
     task.retry_count = 1;
     seed_task(&pool, &task).await;

@@ -1573,7 +1573,7 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
 [[check]]
 id = "task-origin-stored-keys-form-check"
 file = "core/migrations/1032_task_origin.sql"
-find = '''    IF v_first.form_broken THEN'''
+find = '''    IF v_refused IS NOT NULL THEN'''
 replace = '''    IF FALSE THEN'''
 command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_stored_key_not_in_the_form_of_the_writers_stops_the_task_origin_migration --exact'
 expect = "fail"
@@ -1586,6 +1586,165 @@ file = "core/migrations/1032_task_origin.sql"
 find = '''    IF v_first.renamed ~ horsies_stored_old_engine_key_pattern()'''
 replace = '''    IF FALSE'''
 command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::an_old_engine_key_that_the_rewrite_leaves_stops_the_task_origin_migration --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+# ---- Task origin: a graph node task of 0.8.2 reads its context after the upgrade; the depth bound of the key walk ----
+# The first mutation leaves the old context keys in the input of a 0.8.2 graph node task: the claim after the
+# upgrade reads them, and the input build of a worker of this build refuses them. The second lowers the depth bound
+# of the key walk below a user value at its own bound. The Python mutation makes the worker of the child pop the old
+# context key: the new one goes into the task call.
+
+[[check]]
+id = "task-origin-0-8-2-graph-task-reads-its-context"
+file = "core/migrations/1032_task_origin.sql"
+find = '''    ALTER COLUMN input TYPE text USING horsies_stored_document_renamed(
+        horsies_stored_code_tags_renamed(input, 'horsies_tasks.input of the task ' || id::text),
+        'horsies_tasks.input of the task ' || id::text
+    ),'''
+replace = '''    ALTER COLUMN input TYPE text USING horsies_stored_code_tags_renamed(
+        input, 'horsies_tasks.input of the task ' || id::text
+    ),'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_graph_task_of_0_8_2_reads_its_context_after_the_upgrade --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-key-walk-reads-to-the-strict-read-bound"
+file = "core/migrations/1032_task_origin.sql"
+find = '''    IF p_depth > 300 THEN'''
+replace = '''    IF p_depth > 150 THEN'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_user_value_at_its_depth_bound_passes_the_key_walk_of_the_task_origin_migration --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-python-worker-reads-the-upgraded-graph-context"
+file = "clients/python/horsies/core/worker/child_runner.py"
+find = '''_ENGINE_KEY_WORKFLOW_CTX = '__h_graph_context__''''
+replace = '''_ENGINE_KEY_WORKFLOW_CTX = '__h_workflow_ctx__''''
+command = "cd clients/python && uv run pytest tests/unit/test_upgraded_graph_task_input.py -q"
+expect = "fail"
+timeout_minutes = 45
+
+# ---- Task origin: a rerun of a history row of a run-owned origin answers not eligible ----
+# Each history origin that the history CHECK admits and that is not PLAIN answers NOT_A_PLAIN_TASK. The first three
+# mutations make the rerun read refuse one such origin text (the answer would be SourceCorrupt); the fourth lets a
+# RUN_ACTION row pass the eligibility step (the answer would be InputUnavailable).
+
+[[check]]
+id = "task-origin-rerun-of-a-run-action-row-reads-its-origin"
+file = "core/src/core/history/rerun/steps.rs"
+find = '''            "RUN_ACTION" => Ok(Self::RunAction),'''
+replace = '''            "RUN_ACTIONS" => Ok(Self::RunAction),'''
+command = 'cargo test -p horsies-core --lib -- core::history::rerun::tests::a_history_row_of_a_run_action_answers_not_a_plain_task --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-rerun-of-a-run-reaction-row-reads-its-origin"
+file = "core/src/core/history/rerun/steps.rs"
+find = '''            "RUN_REACTION" => Ok(Self::RunReaction),'''
+replace = '''            "RUN_REACTIONS" => Ok(Self::RunReaction),'''
+command = 'cargo test -p horsies-core --lib -- core::history::rerun::tests::a_history_row_of_a_run_reaction_answers_not_a_plain_task --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-rerun-of-a-queued-step-row-reads-its-origin"
+file = "core/src/core/history/rerun/steps.rs"
+find = '''            "QUEUED_STEP" => Ok(Self::QueuedStep),'''
+replace = '''            "QUEUED_STEPS" => Ok(Self::QueuedStep),'''
+command = 'cargo test -p horsies-core --lib -- core::history::rerun::tests::a_history_row_of_a_queued_step_answers_not_a_plain_task --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-rerun-of-a-run-action-row-is-not-eligible"
+file = "core/src/core/history/rerun/steps.rs"
+find = '''        HistoryOrigin::Plain => {}
+        HistoryOrigin::GraphNode
+        | HistoryOrigin::RunAction
+        | HistoryOrigin::RunReaction'''
+replace = '''        HistoryOrigin::Plain | HistoryOrigin::RunAction => {}
+        HistoryOrigin::GraphNode
+        | HistoryOrigin::RunReaction'''
+command = 'cargo test -p horsies-core --lib -- core::history::rerun::tests::a_history_row_of_a_run_action_answers_not_a_plain_task --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+# ---- Task origin: the rows with no task of the monitoring reads give a text origin ----
+# Each mutation puts the boolean NULL back at the origin column of one row: the read of the function is refused
+# (SQLSTATE 42804). The last one takes the run link out of the rerun provenance table, which must name every column
+# of the live table.
+
+[[check]]
+id = "task-origin-monitoring-list-totals-row-has-a-text-origin"
+file = "core/migrations/1032_task_origin.sql"
+find = '''               NULL::text, NULL::integer, NULL::integer, NULL::text, NULL::text, NULL::character varying,'''
+replace = '''               NULL::text, NULL::integer, NULL::integer, NULL::boolean, NULL::text, NULL::character varying,'''
+command = 'cargo test -p horsies-core --lib -- monitoring::list_detail_spec_tests::a_claimed_task_counts_its_queue_time_up --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-monitoring-detail-absent-row-has-a-text-origin"
+file = "core/migrations/1032_task_origin.sql"
+find = '''    SELECT 'ABSENT'::text, p_task_id, NULL::character varying, NULL::character varying, NULL::integer, NULL::text,
+           NULL::text, NULL::integer,'''
+replace = '''    SELECT 'ABSENT'::text, p_task_id, NULL::character varying, NULL::character varying, NULL::integer, NULL::text,
+           NULL::boolean, NULL::integer,'''
+command = 'cargo test -p horsies-core --lib -- monitoring::list_detail_spec_tests::a_missing_task_is_not_found_and_a_v4_id_is_not_classified --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-monitoring-node-without-task-row-has-a-text-origin"
+file = "core/migrations/1032_task_origin.sql"
+find = '''               v_node.node_kind = 'CHILD_GRAPH', v_node.task_id, v_node.result,
+               NULL::text, NULL::uuid, NULL::character varying, NULL::character varying, NULL::integer, NULL::text,
+               NULL::text, NULL::integer,'''
+replace = '''               v_node.node_kind = 'CHILD_GRAPH', v_node.task_id, v_node.result,
+               NULL::text, NULL::uuid, NULL::character varying, NULL::character varying, NULL::integer, NULL::text,
+               NULL::boolean, NULL::integer,'''
+command = 'cargo test -p horsies-core --lib -- monitoring::workflow_schedule_spec_tests::a_node_whose_task_is_gone_still_resolves_without_a_leaf --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-rerun-provenance-names-the-run-link"
+file = "core/src/core/history/rerun/provenance.rs"
+find = '''    ("run_id", FieldProvenance::FreshRuntimeState),
+'''
+replace = ''''''
+command = 'cargo test -p horsies-core --lib -- core::history::rerun::tests::provenance_table_is_exhaustive_over_the_live_schema --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+# ---- Task origin: the task list route answers the origin under the key that the web UI reads ----
+
+[[check]]
+id = "task-origin-list-route-answers-the-origin-key"
+file = "core/src/monitoring/models.rs"
+find = '''    pub max_retries: i32,
+    pub task_origin: TaskOrigin,
+    pub error_code: Option<String>,'''
+replace = '''    pub max_retries: i32,
+    #[serde(rename = "origin")]
+    pub task_origin: TaskOrigin,
+    pub error_code: Option<String>,'''
+command = 'cargo test -p horsies-core --lib --features web -- web::tests::the_task_route_answers_the_task_origin --exact'
 expect = "fail"
 timeout_minutes = 45
 env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }

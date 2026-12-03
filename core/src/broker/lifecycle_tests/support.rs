@@ -1425,7 +1425,7 @@ pub(super) fn workflow_task_claimed_at(claimed_at: DateTime<Utc>) -> TaskSeed {
 
 /// The request of one 0004 claim pass of `WORKER` over `queue`, with no
 /// cap: one `ISOLATED` budget of 10 that every class routes to.
-pub(super) fn claim_request(queue: &str) -> crate::broker::claims::ClaimPassRequest {
+pub(crate) fn claim_request(queue: &str) -> crate::broker::claims::ClaimPassRequest {
     use crate::core::task::Execution;
     crate::broker::claims::ClaimPassRequest {
         worker_id: WORKER.to_owned(),

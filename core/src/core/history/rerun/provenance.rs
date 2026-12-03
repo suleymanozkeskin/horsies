@@ -11,8 +11,8 @@ pub enum FieldProvenance {
     FreshRuntimeState,
 }
 
-/// One entry per column of the `horsies_tasks` table (migrations 1000 and
-/// 1001).
+/// One entry per column of the `horsies_tasks` table (migrations 1000, 1001
+/// and 1032).
 pub const RERUN_FIELD_PROVENANCE: &[(&str, FieldProvenance)] = &[
     ("id", FieldProvenance::NewIdentity),
     ("created_at", FieldProvenance::NewIdentity),
@@ -61,6 +61,12 @@ pub const RERUN_FIELD_PROVENANCE: &[(&str, FieldProvenance)] = &[
     // insert (`horsies_insert_task_rows`), never the source's.
     ("attempt_claims", FieldProvenance::FreshRuntimeState),
     ("first_claimed_at", FieldProvenance::FreshRuntimeState),
+    // NULL at the insert (`horsies_insert_task_rows` writes none of the
+    // three), never the source's: a rerun row is `PLAIN`, which the run link
+    // CHECK keeps without a run, and it is not the task of a schedule slot.
+    ("run_id", FieldProvenance::FreshRuntimeState),
+    ("schedule_name", FieldProvenance::FreshRuntimeState),
+    ("scheduled_for", FieldProvenance::FreshRuntimeState),
 ];
 
 pub fn field_provenance(field: &str) -> Option<FieldProvenance> {

@@ -39,10 +39,14 @@
 --   writes, where the rewrite would leave an old code, stops the migration (22000). The send fingerprints are not
 --   rewritten.
 -- - Stored keys (the map of tools/run-tables-migration/edits.py, KEY_RENAMES; the functions of stored_keys.py): after
---   its codes, each live task input and each history result takes the new keys, with the rules and the form check of
---   migration 1030; a history result digest and a pending record digest follow as for the codes. A value that must
---   change and is not in the form of the writers, or an old engine key that the rewrite leaves, stops the migration
---   (22000) with the task.
+--   its codes, each live task input and each history result takes the new keys, with the rules of migration 1030; a
+--   history result digest and a pending record digest follow as for the codes. These are the only places of this
+--   migration that hold a renamed key: the engine keys (__h_workflow_ctx__, __h_workflow_meta__) are in the input of a
+--   graph node task, and the error keys and data keys are in an engine error of a task result (a history result, a
+--   dependency result in a task input). A rerun input holds neither: only a PLAIN record keeps one, and a user value
+--   holds no engine key and no code object at any depth (each client refuses them). A form check before the first write
+--   of a table stops the migration (22000) with each place and its row count when a value must change and is not in the
+--   form of the writers. An old engine key that the rewrite leaves stops the migration (22000) with the task.
 -- - Every function that reads the origin, the history run link, a renamed kind or the value WORKFLOW_TASK is created
 --   again from its newest text. A test of the old boolean names the origin that it means: a test that reads the node
 --   of the task is task_origin = 'GRAPH_NODE' (or <> 'GRAPH_NODE'); a test for a plain task (the rerun input, the
@@ -57,10 +61,12 @@
 -- Locks: ACCESS EXCLUSIVE on horsies_tasks, every history leaf, horsies_run_events, horsies_command_answers and
 -- horsies_runs (the foreign key) until the migration commits. One statement rewrites horsies_tasks and its indexes;
 -- one statement rewrites every history leaf and its indexes; the new CHECKs and the stored-code and stored-key
--- rewrites are part of the same pass. The UPDATEs write one row version per attempt row with a renamed code, per pending record whose
--- digest changes, per TASK_MOVED event with a renamed kind and per answer WORKFLOW_TASK; they take ROW EXCLUSIVE on
--- horsies_task_attempts and horsies_run_phase2_pending. The new CHECKs of horsies_run_events and
--- horsies_command_answers read every row of their table.
+-- rewrites are part of the same pass. The UPDATEs write one row version per attempt row with a renamed code, per
+-- pending record whose digest changes, per TASK_MOVED event with a renamed kind and per answer WORKFLOW_TASK; they take
+-- ROW EXCLUSIVE on horsies_task_attempts and horsies_run_phase2_pending. The new CHECKs of horsies_run_events and
+-- horsies_command_answers read every row of their table. The key form check reads every row of horsies_tasks and of
+-- the history once, before the locks of the rewrites, and takes ACCESS SHARE; it parses a text only when it holds an
+-- old engine or error key, or a code object.
 
 ------------------------------------------------------------------------------------------------------------------------
 -- Functions whose parameters or result columns change: dropped here, created again in the function section
@@ -860,9 +866,11 @@ $$;
 -- horsies_stored_document_renamed(p_document, p_subject): the stored document p_document (a task input or a task
 -- result) with its keys renamed by horsies_stored_document_keys_renamed. A text that holds no text of the key map is
 -- returned as it is. Fails closed with 22000 (data_exception), naming p_subject:
--- - when the document must change and is not in the form of the writers (the form check of migration 1030);
+-- - when the document must change and is not in the form of the writers. The form check below refuses such a
+--   document before the first write, so here it is a defect of that check;
 -- - when, after the rewrite, an old engine key opens a member (white space allowed), or the rewrite run again would
---   change the text or cannot read it (the end check of migration 1030, here for each row).
+--   change the text or cannot read it (the end check of migration 1030, here for each row: it finds a defect of the
+--   rewrite, so it stops at the first row).
 -- NULL gives NULL.
 CREATE FUNCTION horsies_stored_document_renamed(p_document text, p_subject text) RETURNS text
     LANGUAGE plpgsql IMMUTABLE
@@ -910,6 +918,51 @@ BEGIN
     RETURN convert_to(horsies_stored_document_renamed(v_text, p_subject), 'UTF8');
 END;
 $$;
+
+-- The form check, before the first write of horsies_tasks and of the history. The key rewrite rebuilds each object
+-- that it changes from its parsed members, and keeps every value text; it reads the form that every writer writes
+-- (compact JSON, keys in writer order). A stored text that does not read as JSON, or an object that must change and
+-- is not in that form, would be left or changed in another way: the check refuses the migration with 22000
+-- (data_exception) and each place with its row count, and nothing of this migration is written. The check reads each
+-- text after the code rewrite, as the rewrite statements below do: a data form names the new text of its code. It
+-- parses only a text that holds an old engine or error key, or a code object (the code rewrite can make a code object
+-- one of a data form); any other text holds nothing that the key rewrite changes.
+DO $stored_key_form_check$
+DECLARE
+    v_refused text;
+BEGIN
+    SELECT string_agg(format('%s (%s rows)', b.place, b.row_count), '; ' ORDER BY b.place COLLATE "C")
+    INTO v_refused
+    FROM (
+        SELECT 'horsies_tasks.input' AS place, count(*) AS row_count
+        FROM horsies_tasks AS t
+        WHERE CASE
+            WHEN horsies_stored_key_candidate(t.input) OR strpos(t.input, '"__builtin_task_code__"') > 0
+                THEN (horsies_stored_document_keys_renamed(
+                    horsies_stored_code_tags_renamed(t.input, 'horsies_tasks.input of the task ' || t.id::text)
+                )).form_broken
+            ELSE FALSE
+        END
+        UNION ALL
+        SELECT 'horsies_task_history.result_payload', count(*)
+        FROM horsies_task_history AS h, convert_from(h.result_payload, 'UTF8') AS r(payload)
+        WHERE CASE
+            WHEN horsies_stored_key_candidate(r.payload) OR strpos(r.payload, '"__builtin_task_code__"') > 0
+                THEN (horsies_stored_document_keys_renamed(
+                    horsies_stored_code_tags_renamed(
+                        r.payload, 'horsies_task_history.result_payload of the task ' || h.task_id::text
+                    )
+                )).form_broken
+            ELSE FALSE
+        END
+    ) AS b
+    WHERE b.row_count > 0;
+    IF v_refused IS NOT NULL THEN
+        RAISE EXCEPTION 'stored values that the key rewrite cannot read in the form of the writers: %', v_refused
+            USING ERRCODE = 'data_exception';
+    END IF;
+END
+$stored_key_form_check$;
 
 ------------------------------------------------------------------------------------------------------------------------
 -- Task origin, run link, driver input and schedule slot (horsies_tasks)
@@ -989,10 +1042,12 @@ WHERE a.error_code = r.old_code;
 
 -- A pending record whose result is in history (recovery_source HISTORY) holds the digest of that history payload,
 -- and phase 2 compares the two (SOURCE_DIGEST_MISMATCH). A pending record whose digest is the digest of a history
--- payload that the code rewrite below changes takes the digest of the new payload. This statement reads the history
--- rows before the rewrite and computes the new digest with the functions of the rewrite, so after the rewrite the
--- pending digest and the history digest are equal. A pending digest that differs from the history digest stays: the
--- mismatch stays.
+-- payload that the code and key rewrite below changes takes the digest of the new payload. This statement reads the
+-- history rows before the rewrite and computes the new digest with the functions of the rewrite, so after the rewrite
+-- the pending digest and the history digest are equal. It runs before the rewrite because it matches the pending
+-- digest with the history digest of the old payload: after the rewrite the history holds the new digest, and a
+-- pending digest that differed from the old one could not be told from one that was equal. A pending digest that
+-- differs from the history digest stays: the mismatch stays.
 UPDATE horsies_run_phase2_pending AS p
 SET result_digest = c.new_digest
 FROM horsies_task_history AS h
@@ -1877,7 +1932,7 @@ BEGIN
         )
         SELECT 'TOTALS'::text, 0, %8$s,
                NULL::text, NULL::uuid, NULL::character varying, NULL::character varying, NULL::integer,
-               NULL::text, NULL::integer, NULL::integer, NULL::boolean, NULL::text, NULL::character varying,
+               NULL::text, NULL::integer, NULL::integer, NULL::text, NULL::text, NULL::character varying,
                NULL::character varying, NULL::timestamptz, NULL::timestamptz, NULL::timestamptz
         UNION ALL
         SELECT 'TASK'::text, (p.list_position - $12)::integer, NULL::text, NULL::bigint, NULL::bigint, NULL::text,
@@ -3708,7 +3763,7 @@ BEGIN
 
     RETURN QUERY
     SELECT 'ABSENT'::text, p_task_id, NULL::character varying, NULL::character varying, NULL::integer, NULL::text,
-           NULL::boolean, NULL::integer, NULL::integer, NULL::timestamptz, NULL::timestamptz, NULL::timestamptz,
+           NULL::text, NULL::integer, NULL::integer, NULL::timestamptz, NULL::timestamptz, NULL::timestamptz,
            NULL::timestamptz, NULL::timestamptz, NULL::character varying, NULL::character varying, NULL::integer,
            NULL::character varying, NULL::timestamptz, NULL::text, NULL::timestamptz, NULL::text, NULL::text,
            NULL::text, NULL::smallint, NULL::bytea, NULL::bytea, NULL::smallint, NULL::bytea, NULL::bytea,
@@ -5086,7 +5141,7 @@ BEGIN
         SELECT 'ABSENT'::text, NULL::integer, NULL::character varying, NULL::character varying, NULL::text,
                NULL::boolean, NULL::uuid, NULL::text,
                NULL::text, NULL::uuid, NULL::character varying, NULL::character varying, NULL::integer, NULL::text,
-               NULL::boolean, NULL::integer, NULL::integer, NULL::timestamptz, NULL::timestamptz, NULL::timestamptz,
+               NULL::text, NULL::integer, NULL::integer, NULL::timestamptz, NULL::timestamptz, NULL::timestamptz,
                NULL::timestamptz, NULL::timestamptz, NULL::character varying, NULL::character varying,
                NULL::integer, NULL::character varying, NULL::timestamptz, NULL::text, NULL::timestamptz, NULL::text,
                NULL::text, NULL::text, NULL::smallint, NULL::bytea, NULL::bytea, NULL::smallint, NULL::bytea,
@@ -5098,7 +5153,7 @@ BEGIN
         SELECT 'NODE'::text, v_node.node_index, v_node.node_id, v_node.task_name, v_node.status,
                v_node.node_kind = 'CHILD_GRAPH', v_node.task_id, v_node.result,
                NULL::text, NULL::uuid, NULL::character varying, NULL::character varying, NULL::integer, NULL::text,
-               NULL::boolean, NULL::integer, NULL::integer, NULL::timestamptz, NULL::timestamptz, NULL::timestamptz,
+               NULL::text, NULL::integer, NULL::integer, NULL::timestamptz, NULL::timestamptz, NULL::timestamptz,
                NULL::timestamptz, NULL::timestamptz, NULL::character varying, NULL::character varying,
                NULL::integer, NULL::character varying, NULL::timestamptz, NULL::text, NULL::timestamptz, NULL::text,
                NULL::text, NULL::text, NULL::smallint, NULL::bytea, NULL::bytea, NULL::smallint, NULL::bytea,

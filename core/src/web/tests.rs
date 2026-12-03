@@ -3012,9 +3012,11 @@ async fn the_task_route_answers_the_phase_record_of_each_attempt() {
     );
 }
 
-/// The task route answers the origin of the row under the key
-/// `task_origin`: `PLAIN` for a plain task and `GRAPH_NODE` for a graph
-/// node task. The old key `is_workflow_task` is gone.
+/// The task route and the task list route answer the origin of the row
+/// under the key `task_origin`: `PLAIN` for a plain task and `GRAPH_NODE`
+/// for a graph node task. The web UI reads this key (`TaskDetail` and
+/// `TaskSummary` of `webui/src/types/tasks.ts`). The old key
+/// `is_workflow_task` is gone.
 #[tokio::test]
 async fn the_task_route_answers_the_task_origin() {
     let state = migrated_state().await;
@@ -3062,6 +3064,12 @@ async fn the_task_route_answers_the_task_origin() {
         let status = response.status();
         answers.push((status, json(response).await));
     }
+    let list = router
+        .oneshot(request(Method::GET, "/api/tasks?task_name=web_origin_task"))
+        .await
+        .unwrap();
+    let list_status = list.status();
+    let list = json(list).await;
     sql::query("DELETE FROM horsies_tasks WHERE id = ANY($1)")
         .bind(vec![plain_task, graph_node_task])
         .execute(&pool)
@@ -3072,6 +3080,16 @@ async fn the_task_route_answers_the_task_origin() {
         assert_eq!(*status, StatusCode::OK, "{body}");
         assert_eq!(body["task_origin"], origin, "{body}");
         assert!(body.get("is_workflow_task").is_none(), "{body}");
+    }
+    assert_eq!(list_status, StatusCode::OK, "{list}");
+    let rows = list["rows"].as_array().expect("the rows of the task list");
+    for (task_id, origin) in [(plain_task, "PLAIN"), (graph_node_task, "GRAPH_NODE")] {
+        let row = rows
+            .iter()
+            .find(|row| row["task_id"] == task_id.to_string())
+            .unwrap_or_else(|| panic!("the task list holds {task_id}: {list}"));
+        assert_eq!(row["task_origin"], origin, "{row}");
+        assert!(row.get("is_workflow_task").is_none(), "{row}");
     }
 }
 

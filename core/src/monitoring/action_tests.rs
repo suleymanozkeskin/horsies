@@ -8,6 +8,7 @@ use crate::test_support::child_specs::TestChildSpecs;
 use crate::test_support::migrated_pool;
 use crate::test_support::sql::{self, TestPool, TestPoolOptions};
 use crate::test_support::terminal_writes::{self, TerminalFailure};
+use crate::worker::executor::protocol::TaskOrigin;
 use crate::{RunState, TaskStatus};
 
 use super::*;
@@ -17,7 +18,7 @@ struct TaskSeed {
     id: Uuid,
     status: TaskStatus,
     worker: Option<String>,
-    is_workflow_task: bool,
+    origin: TaskOrigin,
 }
 
 impl TaskSeed {
@@ -26,7 +27,7 @@ impl TaskSeed {
             id: Uuid::new_v4(),
             status: TaskStatus::Pending,
             worker: None,
-            is_workflow_task: false,
+            origin: TaskOrigin::Plain,
         }
     }
 
@@ -89,10 +90,7 @@ async fn seed_task(pool: &TestPool, seed: &TaskSeed) {
     .bind(format!("w3_task_{}", seed.id.simple()))
     .bind(seed.status.to_string())
     .bind(&seed.worker)
-    .bind(match seed.is_workflow_task {
-        true => "GRAPH_NODE",
-        false => "PLAIN",
-    })
+    .bind(seed.origin.as_str())
     .execute(pool)
     .await
     .expect("seed W3 task");
@@ -473,7 +471,7 @@ async fn task_cancel_live_miss_and_workflow_diagnoses_are_exact() {
     }
 
     let mut workflow_live = TaskSeed::pending();
-    workflow_live.is_workflow_task = true;
+    workflow_live.origin = TaskOrigin::GraphNode;
     seed_task(&pool, &workflow_live).await;
     let live_workflow = seed_workflow(&pool, RunState::Active).await;
     seed_workflow_task_link(&pool, live_workflow, workflow_live.id, "ENQUEUED").await;
@@ -498,7 +496,7 @@ async fn task_cancel_live_miss_and_workflow_diagnoses_are_exact() {
     );
 
     let mut workflow_history = TaskSeed::running();
-    workflow_history.is_workflow_task = true;
+    workflow_history.origin = TaskOrigin::GraphNode;
     seed_task(&pool, &workflow_history).await;
     let history_workflow = seed_workflow(&pool, RunState::Active).await;
     seed_workflow_task_link(&pool, history_workflow, workflow_history.id, "RUNNING").await;

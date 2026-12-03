@@ -59,9 +59,14 @@ there is no migration contract between pre-1.0 versions.
   live task input and of a history result (the engine keys of a graph node
   task input and the keys in them, the keys of a child failure, and the
   keys and values of the error data of an engine code), with the digests as
-  for the codes. A value that must change and is not in the compact form
-  that horsies writes, or an old engine key that the rewrite leaves, stops
-  the migration (SQLSTATE 22000) with the task and the place. **Breaking:**
+  for the codes. So a graph node task that 0.8.2 enqueued is read with its
+  context by a worker of this build. Before the first write, a value that
+  must change and is not in the compact form that horsies writes stops the
+  migration (SQLSTATE 22000) with each place and its row count; after the
+  rewrite, an old engine key that the rewrite leaves stops it (SQLSTATE
+  22000) with the task and the place. A rerun of a history row of origin
+  `RUN_ACTION`, `RUN_REACTION` or `QUEUED_STEP` answers not eligible with
+  `NOT_A_PLAIN_TASK`, as a `GRAPH_NODE` row does. **Breaking:**
   the error code of the two orphan cancels
   (`CANCEL_ORPHAN`, `CANCEL_ORPHAN_SWEEP`) is `RUN_CHECK_FAILED` (was
   `WORKFLOW_CHECK_FAILED`), in new rows and in the history rows of these

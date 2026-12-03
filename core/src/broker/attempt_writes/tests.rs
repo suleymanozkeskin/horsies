@@ -10,6 +10,7 @@ use crate::broker::pools::core_pool_for_test_url;
 use crate::core::lifecycle::{AfterFailure, AttemptWriteRefusal};
 use crate::db::StatementFailure;
 use crate::test_support::sql::{self, TestPool};
+use crate::worker::executor::protocol::TaskOrigin;
 
 const WORKER: &str = "attempt-writer";
 const QUEUE: &str = "attempt_writes";
@@ -26,16 +27,16 @@ async fn seed_running(
     retry_count: i32,
     max_retries: i32,
     good_until: Option<DateTime<Utc>>,
-    is_workflow_task: bool,
+    origin: TaskOrigin,
 ) -> Seeded {
     let task_id = Uuid::new_v4();
-    let fingerprint: Option<Vec<u8>> = match is_workflow_task {
-        true => None,
-        false => Some(vec![7_u8; 32]),
+    let fingerprint: Option<Vec<u8>> = match origin {
+        TaskOrigin::GraphNode => None,
+        TaskOrigin::Plain => Some(vec![7_u8; 32]),
     };
-    let fingerprint_version: Option<i16> = match is_workflow_task {
-        true => None,
-        false => Some(1),
+    let fingerprint_version: Option<i16> = match origin {
+        TaskOrigin::GraphNode => None,
+        TaskOrigin::Plain => Some(1),
     };
     let claimed_at: DateTime<Utc> = sql::query_scalar(
         "INSERT INTO horsies_tasks (
@@ -66,10 +67,7 @@ async fn seed_running(
     .bind(retry_count)
     .bind(max_retries)
     .bind(good_until)
-    .bind(match is_workflow_task {
-        true => "GRAPH_NODE",
-        false => "PLAIN",
-    })
+    .bind(origin.as_str())
     .fetch_one(pool)
     .await
     .expect("seed RUNNING task");
@@ -187,7 +185,7 @@ async fn cleanup(pool: &TestPool, task_id: Uuid) {
 #[tokio::test]
 async fn a_retry_writes_pending_and_an_attempt_that_will_retry() {
     let pool = crate::test_support::migrated_pool().await;
-    let seeded = seed_running(&pool, 1, 3, None, false).await;
+    let seeded = seed_running(&pool, 1, 3, None, TaskOrigin::Plain).await;
     let before = database_clock(&pool).await;
 
     let outcome = write_failed_attempt(&pool, &failure(&seeded, retry_after(1, 30.0)))
@@ -245,7 +243,7 @@ async fn a_retry_writes_pending_and_an_attempt_that_will_retry() {
 async fn a_retry_at_or_after_good_until_is_the_terminal_failure() {
     let pool = crate::test_support::migrated_pool().await;
     let good_until = Utc::now() + Duration::seconds(10);
-    let seeded = seed_running(&pool, 0, 3, Some(good_until), false).await;
+    let seeded = seed_running(&pool, 0, 3, Some(good_until), TaskOrigin::Plain).await;
 
     let outcome = write_failed_attempt(&pool, &failure(&seeded, retry_after(0, 60.0)))
         .await
@@ -271,7 +269,7 @@ async fn a_retry_at_or_after_good_until_is_the_terminal_failure() {
 #[tokio::test]
 async fn a_plain_failure_moves_the_row_with_its_attempt() {
     let pool = crate::test_support::migrated_pool().await;
-    let seeded = seed_running(&pool, 0, 0, None, false).await;
+    let seeded = seed_running(&pool, 0, 0, None, TaskOrigin::Plain).await;
 
     let outcome = write_failed_attempt(&pool, &failure(&seeded, RetryRequest::NoRetry))
         .await
@@ -306,7 +304,7 @@ async fn a_plain_failure_moves_the_row_with_its_attempt() {
 #[tokio::test]
 async fn a_changed_retry_count_is_part_of_the_fence() {
     let pool = crate::test_support::migrated_pool().await;
-    let seeded = seed_running(&pool, 1, 3, None, false).await;
+    let seeded = seed_running(&pool, 1, 3, None, TaskOrigin::Plain).await;
     let before = live_row(&pool, seeded.task_id).await;
 
     let outcome = write_failed_attempt(&pool, &failure(&seeded, retry_after(0, 1.0)))
@@ -324,7 +322,7 @@ async fn a_changed_retry_count_is_part_of_the_fence() {
 #[tokio::test]
 async fn a_stale_claim_generation_writes_no_failure() {
     let pool = crate::test_support::migrated_pool().await;
-    let seeded = seed_running(&pool, 0, 0, None, false).await;
+    let seeded = seed_running(&pool, 0, 0, None, TaskOrigin::Plain).await;
     let before = live_row(&pool, seeded.task_id).await;
     let stale = Seeded {
         task_id: seeded.task_id,
@@ -346,7 +344,7 @@ async fn a_stale_claim_generation_writes_no_failure() {
 #[tokio::test]
 async fn a_stale_claim_generation_writes_no_workflow_success() {
     let pool = crate::test_support::migrated_pool().await;
-    let seeded = seed_running(&pool, 0, 0, None, true).await;
+    let seeded = seed_running(&pool, 0, 0, None, TaskOrigin::GraphNode).await;
     let before = live_row(&pool, seeded.task_id).await;
 
     let outcome = write_workflow_success(
@@ -375,7 +373,7 @@ async fn a_stale_claim_generation_writes_no_workflow_success() {
 #[tokio::test]
 async fn a_plain_task_success_through_the_workflow_writer_is_refused() {
     let pool = crate::test_support::migrated_pool().await;
-    let seeded = seed_running(&pool, 0, 0, None, false).await;
+    let seeded = seed_running(&pool, 0, 0, None, TaskOrigin::Plain).await;
     let before = live_row(&pool, seeded.task_id).await;
 
     let refused = write_workflow_success(

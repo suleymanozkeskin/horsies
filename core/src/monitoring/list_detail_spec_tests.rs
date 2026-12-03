@@ -419,7 +419,7 @@ async fn an_unknown_stored_status_in_history_is_a_contract_violation() {
 async fn the_task_detail_and_the_node_read_are_one_round_trip_each() {
     let database = SpecDatabase::create().await;
     let mut task = LiveTask::pending("alpha_task");
-    task.is_workflow_task = true;
+    task.origin = TaskOrigin::GraphNode;
     seed_live(&database.pool, &task).await;
     let run = RunSeed::running("alpha_flow");
     seed_run(&database.pool, &run).await;
@@ -531,7 +531,7 @@ async fn a_node_of_another_task_does_not_link_this_task() {
     let run = RunSeed::running("alpha_flow");
     seed_run(&database.pool, &run).await;
     let mut linked = LiveTask::pending("alpha_task");
-    linked.is_workflow_task = true;
+    linked.origin = TaskOrigin::GraphNode;
     let unrelated = LiveTask::pending("alpha_task");
     seed_live(&database.pool, &linked).await;
     seed_live(&database.pool, &unrelated).await;
@@ -620,7 +620,7 @@ async fn the_detail_reports_the_deadline_and_the_workflow_membership() {
     let database = SpecDatabase::create().await;
     let deadline = Utc::now() + Duration::hours(2);
     let mut task = LiveTask::pending("alpha_task");
-    task.is_workflow_task = true;
+    task.origin = TaskOrigin::GraphNode;
     task.good_until = Some(deadline);
     seed_live(&database.pool, &task).await;
 

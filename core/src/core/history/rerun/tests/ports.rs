@@ -15,7 +15,7 @@ use crate::test_support::sql;
 async fn a_refused_value_in_a_stored_envelope_fails_closed() {
     let pool = crate::test_support::migrated_pool().await;
     let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
-    let (source, _) = seed_source(&pool, TerminalSource::Failed, false, None).await;
+    let (source, _) = seed_source(&pool, TerminalSource::Failed, TaskOrigin::Plain, None).await;
     for (input, python_text) in [
         (
             "{\"x\":Infinity}",

@@ -168,13 +168,20 @@ FUNCTION_EDITS: Final[dict[str, FunctionEdits]] = {
         ),
     ),
     "horsies_monitoring_graph_node": FunctionEdits(
-        edits=(RESULT_COLUMN, column("d.status, d", ",")),
+        edits=(
+            RESULT_COLUMN,
+            column("d.status, d", ","),
+            # The ABSENT row and the NODE row of a node with no task; the NULL::boolean of node_is_subworkflow stays.
+            null_origin(", NULL::integer, NULL::integer, NULL::timestamptz", count=2),
+        ),
     ),
     "horsies_monitoring_task_detail": FunctionEdits(
         edits=(
             RESULT_COLUMN,
             column("t.status::text, t", ","),
             column("v_row.status::text, v_row", ","),
+            # The ABSENT row.
+            null_origin(", NULL::integer, NULL::integer, NULL::timestamptz"),
         ),
     ),
     "horsies_monitoring_task_list": FunctionEdits(
@@ -183,6 +190,8 @@ FUNCTION_EDITS: Final[dict[str, FunctionEdits]] = {
             column("t.max_retries, t", ","),
             column("h.max_retries, h", ","),
             column("p.max_retries, p", ","),
+            # The TOTALS row.
+            null_origin(", NULL::text, NULL::character varying,"),
         ),
     ),
     "horsies_render_history_reader": FunctionEdits(

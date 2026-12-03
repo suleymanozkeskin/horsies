@@ -8433,9 +8433,11 @@ async fn the_task_origin_migration_writes_the_new_keys_of_the_history_results_an
     database.drop().await;
 }
 
-/// A graph node task input whose context object must change and is not in
-/// the compact form of the writer (white space after a separator) stops the
-/// task origin migration with the task, and the migration rolls back.
+/// A graph node task input whose context object must change and a history
+/// result whose engine error data must change, each not in the compact form
+/// of the writer (white space after a separator), stop the task origin
+/// migration before its first write: the form check names each place with
+/// its row count, and the migration rolls back.
 #[tokio::test]
 async fn a_stored_key_not_in_the_form_of_the_writers_stops_the_task_origin_migration() {
     let database = database_before_the_run_tables_with(STORED_KEYS_BEFORE_THE_TASK_ORIGIN).await;
@@ -8443,7 +8445,13 @@ async fn a_stored_key_not_in_the_form_of_the_writers_stops_the_task_origin_migra
         .execute(
             r#"UPDATE horsies_tasks
                SET input = '{"__h_workflow_ctx__":{"workflow_id": "x","task_index":1}}'
-               WHERE task_name = 'keys.down'"#,
+               WHERE task_name = 'keys.down';
+               UPDATE horsies_task_history
+               SET result_payload = convert_to(
+                   '{"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":{"__builtin_task_code__":"WORKFLOW_ENQUEUE_FAILED"},"data":{"workflow_id": "x","task_index":0},"message":"m"}}',
+                   'UTF8'
+               )
+               WHERE task_name = 'keys.node.failed'"#,
         )
         .await;
 
@@ -8454,7 +8462,7 @@ async fn a_stored_key_not_in_the_form_of_the_writers_stops_the_task_origin_migra
     assert_eq!(
         refusal.message(),
         "stored values that the key rewrite cannot read in the form of the writers: \
-         horsies_tasks.input of the task 00000000-0000-4000-8000-00000000f402",
+         horsies_task_history.result_payload (1 rows); horsies_tasks.input (1 rows)",
     );
     database.drop().await;
 }
@@ -8483,6 +8491,209 @@ async fn an_old_engine_key_that_the_rewrite_leaves_stops_the_task_origin_migrati
         refusal.message(),
         "a stored key with its old text is left after the key rewrite: \
          horsies_task_history.result_payload of the task 00000000-0000-4000-8000-00000000f405",
+    );
+    database.drop().await;
+}
+
+/// A 0.8.2 graph run: node `n0` completed, node `n1` enqueued and reading
+/// the result of `n0` from its run context. The task of `n1` holds the
+/// input that the 0.8.2 enqueue writes: the 0.8.2 writer
+/// (`horsies_workflow_task_input`) writes it here.
+const A_GRAPH_TASK_OF_0_8_2: &str = r#"
+INSERT INTO horsies_workflows (
+    id, name, definition_key, status, on_error, output_task_index, success_policy, result, error,
+    parent_workflow_id, parent_task_index, root_workflow_id, depth, sent_at, created_at, started_at,
+    completed_at, updated_at, trace_carrier, trace_id, command_fingerprint_version, command_fingerprint
+) VALUES (
+    '00000000-0000-4000-8000-00000000f501', 'upgrade.run', NULL, 'RUNNING', 'fail', NULL, NULL, NULL, NULL,
+    NULL, NULL, '00000000-0000-4000-8000-00000000f501', 0, now(), now(), now(), NULL, now(), NULL, NULL, NULL, NULL
+);
+INSERT INTO horsies_workflow_tasks (
+    id, workflow_id, task_index, node_id, task_name, input, queue_name, priority, dependencies, args_from,
+    workflow_ctx_from, allow_failed_deps, join_type, min_success, task_options, max_retries, execution,
+    good_until, retention_class_key, downstream_subworkflow, status, task_id, is_subworkflow, sub_workflow_id,
+    sub_workflow_name, sub_definition_key, sub_workflow_params, sub_workflow_summary, result, error,
+    created_at, started_at, completed_at
+) VALUES (
+    '00000000-0000-4000-8000-00000000f510', '00000000-0000-4000-8000-00000000f501', 0, 'n0', 'upgrade.source',
+    '{}', 'default', 50, '{}', NULL, NULL, FALSE, 'all', NULL, NULL, 0, 'ISOLATED', NULL, 'forever', 'NONE',
+    'COMPLETED', NULL, FALSE, NULL, NULL, NULL, NULL, NULL, '{"__h_task_result__":true,"ok":"upstream","err":null}',
+    NULL, now(), now(), now()
+), (
+    '00000000-0000-4000-8000-00000000f511', '00000000-0000-4000-8000-00000000f501', 1, 'n1', 'upgrade.reads_context',
+    '{"value":5}', 'default', 50, '{0}', NULL, '{n0}', FALSE, 'all', NULL, NULL, 0, 'ISOLATED', NULL, 'forever',
+    'NONE', 'READY', NULL, FALSE, NULL, NULL, NULL, NULL, NULL, NULL, NULL, now(), NULL, NULL
+);
+-- The task of node n1, with the input that the 0.8.2 enqueue writes (horsies_workflow_task_input).
+INSERT INTO horsies_tasks (
+    id, task_name, queue_name, priority, input, task_options, execution, retention_class_key, sent_at,
+    created_at, command_fingerprint_version, command_fingerprint, idempotency_key_digest, status,
+    enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at, started_at, finalizing_at,
+    finalizing_by_worker_id, worker_pid, worker_hostname, worker_process_name, retry_count, max_retries,
+    next_retry_at, good_until, is_workflow_task, updated_at, retain_rerun_input, rerun_of_task_id,
+    rerun_root_task_id, trace_carrier, trace_id
+)
+SELECT '00000000-0000-4000-8000-00000000f502', n.task_name, n.queue_name, n.priority,
+       horsies_workflow_task_input(n), NULL, 'ISOLATED', 'forever', now(), now(), NULL, NULL, NULL, 'PENDING',
+       now(), NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0, 0, NULL, NULL, TRUE, now(), FALSE, NULL,
+       NULL, NULL, NULL
+FROM horsies_workflow_tasks AS n
+WHERE n.id = '00000000-0000-4000-8000-00000000f511';
+UPDATE horsies_workflow_tasks
+SET status = 'ENQUEUED', task_id = '00000000-0000-4000-8000-00000000f502'
+WHERE id = '00000000-0000-4000-8000-00000000f511';
+"#;
+
+/// The task of node `n1` of [`A_GRAPH_TASK_OF_0_8_2`].
+const GRAPH_TASK_OF_0_8_2: &str = "00000000-0000-4000-8000-00000000f502";
+
+/// The shared fixture `core/tests/fixtures/upgrade_from_0_8_2/graph_node_task_input.json`: the input of the task
+/// of [`A_GRAPH_TASK_OF_0_8_2`] as 0.8.2 stored it, and as a claim reads it after the upgrade. The Python worker
+/// test reads the same file.
+#[derive(serde::Deserialize)]
+struct UpgradedGraphTaskInput {
+    run_id: uuid::Uuid,
+    node_index: i64,
+    value: i64,
+    stored_by_0_8_2: String,
+    after_the_upgrade: String,
+}
+
+fn upgraded_graph_task_input() -> UpgradedGraphTaskInput {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/upgrade_from_0_8_2/graph_node_task_input.json");
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("read the fixture {}: {error}", path.display()));
+    serde_json::from_str(&text)
+        .unwrap_or_else(|error| panic!("parse the fixture {}: {error}", path.display()))
+}
+
+/// A graph node task that 0.8.2 enqueued holds the old context keys in its
+/// input, and the input build of a worker of this build (the Rust and the
+/// TypeScript worker) refuses them with `WORKER_SERIALIZATION_ERROR`. After
+/// `horsies upgrade` (migrations 1010 to 1032), the claim of a worker of
+/// this build reads the input with the new keys, and the input that the task
+/// gets holds the public context: `workflow_id` (the run) and `task_index`
+/// (the node).
+#[tokio::test]
+async fn a_graph_task_of_0_8_2_reads_its_context_after_the_upgrade() {
+    use crate::broker::claims::claim_pass;
+    use crate::broker::lifecycle_tests::support::claim_request;
+    use crate::core::TaskRegistry;
+    use crate::worker::execution::build_task_input;
+    use crate::worker::executor::protocol::TaskOrigin;
+
+    let vector = upgraded_graph_task_input();
+    let database = database_of_0_8_2_with(A_GRAPH_TASK_OF_0_8_2).await;
+    assert_eq!(
+        first_column_texts(
+            &database,
+            &format!("SELECT input FROM horsies_tasks WHERE id = '{GRAPH_TASK_OF_0_8_2}'"),
+        )
+        .await,
+        [vector.stored_by_0_8_2.clone()],
+    );
+    let refused = build_task_input(&vector.stored_by_0_8_2, true, &TaskRegistry::new())
+        .expect_err("a worker of this build does not read the old context keys");
+    assert_eq!(refused.error_code.to_string(), "WORKER_SERIALIZATION_ERROR");
+
+    let upgraded =
+        run_upgrade_on(database.url(), &tokio_util::sync::CancellationToken::new()).await;
+    assert!(
+        matches!(
+            upgraded,
+            Ok(crate::broker::release_line::UpgradeOutcome::FirstLineSettled { line })
+                if line == RELEASE_LINE
+        ),
+        "{upgraded:?}"
+    );
+    let pool = crate::broker::pools::core_pool_for_test_url(database.url());
+    let pass = claim_pass(&pool, StatementLog::Off, &claim_request("default")).await;
+    pool.close();
+    let pass = pass.expect("the claim pass of a worker of this build");
+    let claimed = pass
+        .claimed
+        .iter()
+        .find(|row| row.id.to_string() == GRAPH_TASK_OF_0_8_2)
+        .expect("the pass claims the task of the 0.8.2 node");
+    assert_eq!(claimed.task_origin, TaskOrigin::GraphNode);
+    assert_eq!(claimed.input, vector.after_the_upgrade);
+
+    let task_input = build_task_input(&claimed.input, true, &TaskRegistry::new())
+        .expect("a worker of this build reads the upgraded input");
+    let task_input: serde_json::Value =
+        serde_json::from_slice(&task_input).expect("the task input is JSON");
+    assert_eq!(
+        task_input["workflow_context"]["workflow_id"],
+        serde_json::json!(vector.run_id.to_string()),
+        "{task_input}"
+    );
+    assert_eq!(
+        task_input["workflow_context"]["task_index"],
+        serde_json::json!(vector.node_index),
+        "{task_input}"
+    );
+    assert_eq!(
+        task_input["value"],
+        serde_json::json!(vector.value),
+        "{task_input}"
+    );
+    database.drop().await;
+}
+
+/// The key walk of the task origin migration reads each member whose text
+/// holds an engine key prefix, a user value too. Its depth bound is the
+/// strict read bound of the core ([`MAX_JSON_DEPTH`]: the generator writes
+/// it into the migration), and that bound holds a user value at its own
+/// bound ([`MAX_VALUE_JSON_DEPTH`]) with the levels of the engine around it
+/// (a compile-time assert of `core/src/core/codec/user_value.rs`): such a
+/// value passes the migration with its text.
+///
+/// [`MAX_JSON_DEPTH`]: crate::core::codec::MAX_JSON_DEPTH
+/// [`MAX_VALUE_JSON_DEPTH`]: crate::core::codec::user_value::MAX_VALUE_JSON_DEPTH
+#[tokio::test]
+async fn a_user_value_at_its_depth_bound_passes_the_key_walk_of_the_task_origin_migration() {
+    use crate::core::codec::user_value::MAX_VALUE_JSON_DEPTH;
+    use crate::core::codec::MAX_JSON_DEPTH;
+
+    let (_, _, task_origin) = LATER_MIGRATION_FILES
+        .iter()
+        .find(|(version, _, _)| *version == TASK_ORIGIN_MIGRATION_VERSION)
+        .expect("the chain holds the task origin migration");
+    assert_eq!(
+        task_origin
+            .matches(&format!("    IF p_depth > {MAX_JSON_DEPTH} THEN\n"))
+            .count(),
+        1
+    );
+    assert_eq!(task_origin.matches("IF p_depth > ").count(), 1);
+
+    // A user string that starts with the engine key prefix, at the depth bound of a user value, beside a user key
+    // that holds an old engine key text (so the rewrite reads the input).
+    let input = format!(
+        r#"{{"deep":{}"__h_x"{},"y\"__h_workflow_ctx__":{{"workflow_id":"u"}}}}"#,
+        "[".repeat(MAX_VALUE_JSON_DEPTH),
+        "]".repeat(MAX_VALUE_JSON_DEPTH),
+    );
+    let database = database_before_the_run_tables_with(STORED_KEYS_BEFORE_THE_TASK_ORIGIN).await;
+    database
+        .execute(&format!(
+            "UPDATE horsies_tasks SET input = '{input}' WHERE task_name = 'keys.plain'"
+        ))
+        .await;
+
+    database
+        .advance_install(ClientFamily::Rust)
+        .await
+        .expect("apply the task origin migration over a user value at its depth bound");
+
+    assert_eq!(
+        first_column_texts(
+            &database,
+            "SELECT input FROM horsies_tasks WHERE task_name = 'keys.plain'",
+        )
+        .await,
+        [input],
     );
     database.drop().await;
 }
