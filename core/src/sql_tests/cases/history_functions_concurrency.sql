@@ -161,21 +161,21 @@ INSERT INTO fixture_ids VALUES
 INSERT INTO horsies_runs (
     id, name, definition_key, status, on_error, output_node_index, success_policy, result, error,
     parent_run_id, parent_node_index, root_run_id, depth, sent_at, created_at, started_at,
-    completed_at, updated_at
+    completed_at, updated_at, form, build_stage
 ) VALUES (
     (SELECT id FROM fixture_ids WHERE name = 'workflow'), 'fixture.workflow', NULL, 'ACTIVE', 'fail', NULL, NULL,
-    NULL, NULL, NULL, NULL, (SELECT id FROM fixture_ids WHERE name = 'workflow'), 0, now(), now(), now(), NULL, now()
+    NULL, NULL, NULL, NULL, (SELECT id FROM fixture_ids WHERE name = 'workflow'), 0, now(), now(), now(), NULL, now(), 'GRAPH', 'BUILT'
 );
 SELECT fixture_task((SELECT id FROM fixture_ids WHERE name = 'waiting'), 'RUNNING', 'forever', TRUE);
 INSERT INTO horsies_graph_nodes (
     downstream_child_graph, id, run_id, node_index, node_id, task_name, input, queue_name, priority,
     dependencies, args_from,
-    context_from, allow_failed_deps, join_type, min_success, task_options, max_retries, execution,
+    context_from, allow_failed_dependencies, join_type, min_success, task_options, max_retries, execution,
     good_until, retention_class_key, status, task_id, node_kind, child_run_id, child_workflow_name,
     child_builder_name, child_run_summary, result, error, created_at, started_at, completed_at
 ) VALUES (
     'NONE', (SELECT id FROM fixture_ids WHERE name = 'node'), (SELECT id FROM fixture_ids WHERE name = 'workflow'), 0,
-    'node_0', 'fixture.task', '{"x":1}', 'default', 50, '{}', NULL, NULL, FALSE, 'all', NULL, NULL, 3, 'ISOLATED',
+    'node_0', 'fixture.task', '{"x":1}', 'default', 50, '{}', NULL, NULL, 'NONE', 'all', NULL, NULL, 3, 'ISOLATED',
     NULL, 'forever', 'RUNNING', (SELECT id FROM fixture_ids WHERE name = 'waiting'), 'TASK', NULL, NULL, NULL, NULL,
     NULL, NULL, now(), now(), NULL
 );
@@ -210,13 +210,13 @@ SELECT fixture_task((SELECT id FROM fixture_ids WHERE name = 'during_row'), 'RUN
 INSERT INTO horsies_graph_nodes (
     downstream_child_graph, id, run_id, node_index, node_id, task_name, input, queue_name, priority,
     dependencies, args_from,
-    context_from, allow_failed_deps, join_type, min_success, task_options, max_retries, execution,
+    context_from, allow_failed_dependencies, join_type, min_success, task_options, max_retries, execution,
     good_until, retention_class_key, status, task_id, node_kind, child_run_id, child_workflow_name,
     child_builder_name, child_run_summary, result, error, created_at, started_at, completed_at
 )
 SELECT
     'NONE', (SELECT id FROM fixture_ids WHERE name = n.task || '_node'), (SELECT id FROM fixture_ids WHERE name = 'workflow'),
-    n.node_index, 'node_' || n.node_index, 'fixture.task', '{"x":1}', 'default', 50, '{}', NULL, NULL, FALSE, 'all',
+    n.node_index, 'node_' || n.node_index, 'fixture.task', '{"x":1}', 'default', 50, '{}', NULL, NULL, 'NONE', 'all',
     NULL, NULL, 3, 'ISOLATED', NULL, 'standard_1d', n.status, (SELECT id FROM fixture_ids WHERE name = n.task), 'TASK',
     NULL, NULL, NULL, NULL, NULL, NULL, now(), now(), NULL
 FROM (VALUES ('leaf_row', 1, 'RUNNING'), ('leaf_batch', 3, 'ENQUEUED'))

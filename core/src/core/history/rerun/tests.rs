@@ -212,9 +212,9 @@ async fn seed_source(
         sql::query(
             "INSERT INTO horsies_runs (
                  id, name, status, on_error, definition_key, depth,
-                 root_run_id, sent_at, created_at, started_at, updated_at
+                 root_run_id, sent_at, created_at, started_at, updated_at, form, build_stage
              ) VALUES ($1, 'p8_rerun', 'ACTIVE', 'fail', $2, 0, $1,
-                       NOW(), NOW(), NOW(), NOW())",
+                       NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')",
         )
         .bind(workflow_id)
         .bind(format!("test.p8.rerun.{workflow_id}"))
@@ -225,11 +225,11 @@ async fn seed_source(
             "INSERT INTO horsies_graph_nodes (
                  downstream_child_graph, id, run_id, node_index, node_id, task_name, input,
                  queue_name, priority, dependencies,
-                 allow_failed_deps, join_type, status, node_kind,
+                 allow_failed_dependencies, join_type, status, node_kind,
                  max_retries, execution, retention_class_key,
                  task_id, created_at
              ) VALUES ('NONE', $1, $2, 0, 'root', 'p8.rerun', $3, 'default',
-                       50, '{}', FALSE, 'all', 'RUNNING', 'TASK',
+                       50, '{}', 'NONE', 'all', 'RUNNING', 'TASK',
                        3, 'ISOLATED', 'forever', $4, NOW())",
         )
         .bind(Uuid::new_v4())

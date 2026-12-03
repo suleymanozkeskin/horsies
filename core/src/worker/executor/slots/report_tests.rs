@@ -531,9 +531,9 @@ async fn seed_workflow(pool: &TestPool, task_id: Uuid, queue: &str, node_status:
     sql::query(
         "INSERT INTO horsies_runs (
              id, name, definition_key, status, on_error, depth, root_run_id,
-             sent_at, created_at, started_at, updated_at
+             sent_at, created_at, started_at, updated_at, form, build_stage
          ) VALUES ($1, 'report_workflow', NULL, 'ACTIVE', 'fail', 0, $1,
-                   NOW(), NOW(), NOW(), NOW())",
+                   NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')",
     )
     .bind(workflow_id)
     .execute(pool)
@@ -542,11 +542,11 @@ async fn seed_workflow(pool: &TestPool, task_id: Uuid, queue: &str, node_status:
     sql::query(
         "INSERT INTO horsies_graph_nodes (
              downstream_child_graph, id, run_id, node_index, node_id, task_name, input,
-             queue_name, priority, dependencies, allow_failed_deps, join_type, max_retries,
+             queue_name, priority, dependencies, allow_failed_dependencies, join_type, max_retries,
              execution, retention_class_key, status, task_id, node_kind, created_at,
              started_at
          ) VALUES ('NONE', $1, $2, 0, 'only', $3, '{}', $4, 100,
-                   '{}', FALSE, 'all', 0, 'ISOLATED',
+                   '{}', 'NONE', 'all', 0, 'ISOLATED',
                    'forever', $5, $6, 'TASK', NOW(),
                    CASE WHEN $5 = 'RUNNING' THEN NOW() END)",
     )
@@ -840,11 +840,11 @@ async fn an_expired_workflow_task_fails_its_node_skips_its_dependent_and_fails_t
     sql::query(
         "INSERT INTO horsies_graph_nodes (
              downstream_child_graph, id, run_id, node_index, node_id, task_name, input,
-             queue_name, priority, dependencies, allow_failed_deps, join_type, max_retries,
+             queue_name, priority, dependencies, allow_failed_dependencies, join_type, max_retries,
              execution, retention_class_key, status, task_id, node_kind, created_at,
              started_at
          ) VALUES ('NONE', $1, $2, 1, 'dependent', $3, '{}', $4, 100,
-                   '{0}', FALSE, 'all', 0, 'ISOLATED',
+                   '{0}', 'NONE', 'all', 0, 'ISOLATED',
                    'forever', 'PENDING', NULL, 'TASK', NOW(), NULL)",
     )
     .bind(Uuid::new_v4())

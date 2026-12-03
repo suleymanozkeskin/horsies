@@ -1,4 +1,4 @@
-"""``horsies_finish_workflow_success`` against real PostgreSQL: each outcome.
+"""``horsies_finish_graph_node_task_success`` against real PostgreSQL: each outcome.
 
 The function is called through the worker's own client
 (``finish_workflow_success``), in autocommit, as phase 1 calls it, so every
@@ -114,9 +114,9 @@ async def _link_workflow_node(session: AsyncSession, task_id: str) -> None:
         text("""
             INSERT INTO horsies_runs
                 (id, name, status, on_error, depth, root_run_id,
-                 sent_at, created_at, started_at, updated_at)
+                 sent_at, created_at, started_at, updated_at, form, build_stage)
             VALUES (:wf, 'workflow_success_wf', 'ACTIVE', 'fail', 0, :wf,
-                    NOW(), NOW(), NOW(), NOW())
+                    NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')
         """),
         {'wf': workflow_id},
     )
@@ -125,11 +125,11 @@ async def _link_workflow_node(session: AsyncSession, task_id: str) -> None:
             INSERT INTO horsies_graph_nodes
                 (downstream_child_graph, id, run_id, node_index, node_id, task_name, input,
                  queue_name, priority, dependencies,
-                 allow_failed_deps, join_type, node_kind, status,
+                 allow_failed_dependencies, join_type, node_kind, status,
                  task_id, created_at,
                  max_retries, execution, retention_class_key)
             VALUES ('NONE', :id, :wf, 0, 'node-0', :task_name, '{}', :queue,
-                    100, '{}', FALSE, 'all', 'TASK', 'RUNNING',
+                    100, '{}', 'NONE', 'all', 'TASK', 'RUNNING',
                     CAST(:task_id AS uuid), NOW(),
                     0, 'ISOLATED', 'standard_30d')
         """),
@@ -176,7 +176,7 @@ async def _attempts(broker: PostgresBroker, task_id: str) -> tuple[TaskAttemptIn
 
 
 _DIRECT_SQL: Final = """
-    SELECT * FROM horsies_finish_workflow_success(
+    SELECT * FROM horsies_finish_graph_node_task_success(
         CAST(:id AS uuid), :worker,
         (SELECT claimed_at FROM horsies_tasks WHERE id = CAST(:id AS uuid)), :result,
         'NOT_OBSERVED', NULL

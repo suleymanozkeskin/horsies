@@ -123,7 +123,7 @@ class TestSyncWorkflowFacadesCallTheBlockingForms:
         threads: list[threading.Thread] = []
         broker = MagicMock()
         read = MagicMock(spec=core.WorkflowStatusRead)
-        read.status = 'RUNNING'
+        read.status = 'ACTIVE'
         broker._core_handle.workflow_status = _on_this_thread(threads, read)
         handle: WorkflowHandle[Any] = WorkflowHandle(
             workflow_id=WORKFLOW_KEY, broker=broker,

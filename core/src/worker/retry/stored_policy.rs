@@ -6,7 +6,7 @@
 //! pydantic's field errors as `validation_summary` writes them
 //! (`clients/python/horsies/core/codec/validation_errors.py:93-115`), or the error of
 //! the first model validator that refuses. The baseline SQL reads the policy of
-//! a workflow node by the same rule (`horsies_workflow_retry_policy_refusal`,
+//! a workflow node by the same rule (`horsies_run_retry_policy_refusal`,
 //! `baseline/0005_workflow_functions.sql`).
 //!
 //! A value is read as Python's `json.loads` gives it. A number with no

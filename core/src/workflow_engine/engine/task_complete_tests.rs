@@ -1,5 +1,5 @@
 //! Tests of `on_workflow_task_complete`: phase 2 of a finished workflow task
-//! through `horsies_workflow_node_finish` (database, needs
+//! through `horsies_run_node_finish` (database, needs
 //! `0005_workflow_functions.sql`). One test per outcome of its catalog that a
 //! seed can reach: `Applied`, `AppliedWorkflowEnded` (CANCELLED and FAILED),
 //! `AlreadyApplied`, `PendingAbsent`, `RecordKept` and `NodeFinish`. Two
@@ -35,9 +35,9 @@ async fn seed_chain(pool: &TestPool, workflow_id: Uuid, task_id: Uuid) {
     sql::query(
         "INSERT INTO horsies_runs (
              id, name, status, on_error, definition_key, depth, root_run_id,
-             sent_at, created_at, started_at, updated_at
+             sent_at, created_at, started_at, updated_at, form, build_stage
          ) VALUES ($1, 'task_complete', 'ACTIVE', 'fail', $2, 0, $1,
-                   NOW(), NOW(), NOW(), NOW())",
+                   NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')",
     )
     .bind(workflow_id)
     .bind(format!("tests.task_complete.{workflow_id}"))
@@ -65,12 +65,12 @@ async fn seed_chain(pool: &TestPool, workflow_id: Uuid, task_id: Uuid) {
     sql::query(
         "INSERT INTO horsies_graph_nodes (
              downstream_child_graph, id, run_id, node_index, node_id, task_name, input,
-             queue_name, priority, dependencies, allow_failed_deps, join_type, status,
+             queue_name, priority, dependencies, allow_failed_dependencies, join_type, status,
              node_kind, task_id, created_at, started_at, max_retries, execution,
              retention_class_key
          ) VALUES (
              'NONE', $1, $2, 0, 'node_0', 'task_complete_root', '{}', 'default', 100, '{}',
-             FALSE, 'all', 'RUNNING', 'TASK', $3, NOW(), NOW(), 0, 'ISOLATED', 'standard_30d'
+             'NONE', 'all', 'RUNNING', 'TASK', $3, NOW(), NOW(), 0, 'ISOLATED', 'standard_30d'
          )",
     )
     .bind(Uuid::new_v4())
@@ -82,11 +82,11 @@ async fn seed_chain(pool: &TestPool, workflow_id: Uuid, task_id: Uuid) {
     sql::query(
         "INSERT INTO horsies_graph_nodes (
              downstream_child_graph, id, run_id, node_index, node_id, task_name, input,
-             queue_name, priority, dependencies, allow_failed_deps, join_type, status,
+             queue_name, priority, dependencies, allow_failed_dependencies, join_type, status,
              node_kind, created_at, max_retries, execution, retention_class_key
          ) VALUES (
              'NONE', $1, $2, 1, 'node_1', 'task_complete_dependent', '{}', 'default', 100,
-             '{0}', FALSE, 'all', 'PENDING', 'TASK', NOW(), 0, 'ISOLATED', 'standard_30d'
+             '{0}', 'NONE', 'all', 'PENDING', 'TASK', NOW(), 0, 'ISOLATED', 'standard_30d'
          )",
     )
     .bind(Uuid::new_v4())
@@ -167,7 +167,7 @@ async fn a_node_of_a_live_workflow_completes_and_promotes_its_dependent() {
         ]
     );
     assert_eq!(pending_records(&pool, task_id).await, 0);
-    assert_eq!(workflow_status(&pool, workflow_id).await, "RUNNING");
+    assert_eq!(workflow_status(&pool, workflow_id).await, "ACTIVE");
 
     let replay = complete(&broker, task_id).await.expect("replay");
     assert_eq!(replay, WorkflowTaskCompletion::AlreadyApplied);
@@ -340,9 +340,9 @@ async fn seed_after_a_failed_node(pool: &TestPool, workflow_id: Uuid, task_id: U
     sql::query(
         "INSERT INTO horsies_runs (
              id, name, status, on_error, definition_key, depth, root_run_id,
-             sent_at, created_at, started_at, updated_at
+             sent_at, created_at, started_at, updated_at, form, build_stage
          ) VALUES ($1, 'task_complete_pause', 'ACTIVE', 'pause', $2, 0, $1,
-                   NOW(), NOW(), NOW(), NOW())",
+                   NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')",
     )
     .bind(workflow_id)
     .bind(format!("tests.task_complete.{workflow_id}"))
@@ -370,12 +370,12 @@ async fn seed_after_a_failed_node(pool: &TestPool, workflow_id: Uuid, task_id: U
     sql::query(
         "INSERT INTO horsies_graph_nodes (
              downstream_child_graph, id, run_id, node_index, node_id, task_name, input,
-             queue_name, priority, dependencies, allow_failed_deps, join_type, status,
+             queue_name, priority, dependencies, allow_failed_dependencies, join_type, status,
              node_kind, result, created_at, completed_at, max_retries, execution,
              retention_class_key
          ) VALUES (
              'NONE', $1, $2, 0, 'node_0', 'task_complete_prior', '{}', 'default', 100, '{}',
-             FALSE, 'all', 'FAILED', 'TASK', $3, NOW(), NOW(), 0, 'ISOLATED', 'standard_30d'
+             'NONE', 'all', 'FAILED', 'TASK', $3, NOW(), NOW(), 0, 'ISOLATED', 'standard_30d'
          )",
     )
     .bind(Uuid::new_v4())
@@ -387,12 +387,12 @@ async fn seed_after_a_failed_node(pool: &TestPool, workflow_id: Uuid, task_id: U
     sql::query(
         "INSERT INTO horsies_graph_nodes (
              downstream_child_graph, id, run_id, node_index, node_id, task_name, input,
-             queue_name, priority, dependencies, allow_failed_deps, join_type, status,
+             queue_name, priority, dependencies, allow_failed_dependencies, join_type, status,
              node_kind, task_id, created_at, started_at, max_retries, execution,
              retention_class_key
          ) VALUES (
              'NONE', $1, $2, 1, 'node_1', 'task_complete_current', '{}', 'default', 100, '{}',
-             FALSE, 'all', 'RUNNING', 'TASK', $3, NOW(), NOW(), 0, 'ISOLATED', 'standard_30d'
+             'NONE', 'all', 'RUNNING', 'TASK', $3, NOW(), NOW(), 0, 'ISOLATED', 'standard_30d'
          )",
     )
     .bind(Uuid::new_v4())
@@ -428,7 +428,7 @@ async fn fail_task(pool: &TestPool, task_id: Uuid, error: &TaskError) {
 
 /// The node that phase 2 writes FAILED pauses its workflow (`on_error`
 /// `pause`), and the workflow takes the error of that node, not the error of
-/// the node that failed before it (`horsies_workflow_record_failure`).
+/// the node that failed before it (`horsies_run_record_failure`).
 #[tokio::test]
 async fn a_pausing_workflow_records_the_error_of_the_node_that_phase_two_failed() {
     let broker = test_broker().await;

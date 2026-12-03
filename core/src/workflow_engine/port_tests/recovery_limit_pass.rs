@@ -297,7 +297,7 @@ async fn each_pass_counts_once_and_changes_nothing_else() {
     let reports = passes(&db.pool, &child_specs, LIMIT - 1).await;
 
     assert_eq!(failed_passes(&db.pool, workflow_id).await, Some(2));
-    assert_eq!(workflow_status(&db.pool, workflow_id).await, "RUNNING");
+    assert_eq!(workflow_status(&db.pool, workflow_id).await, "ACTIVE");
     assert_eq!(node_status(&db.pool, workflow_id, 0).await, "READY");
     for report in &reports {
         assert_eq!(report.metrics.case1.failures_counted, 1, "{report:?}");
@@ -332,7 +332,7 @@ async fn two_cases_of_one_workflow_count_once_in_one_pass() {
     assert_eq!(failed_passes(&db.pool, workflow_id).await, Some(1));
     assert_eq!(report.metrics.case0.errors, 1, "{report:?}");
     assert_eq!(report.metrics.case1.errors, 1, "{report:?}");
-    assert_eq!(workflow_status(&db.pool, workflow_id).await, "RUNNING");
+    assert_eq!(workflow_status(&db.pool, workflow_id).await, "ACTIVE");
     db.drop().await;
 }
 
@@ -373,7 +373,7 @@ async fn a_repair_before_the_limit_saves_the_workflow() {
 
     assert_eq!(report.total(), 1, "{report:?}");
     assert_eq!(node_status(&db.pool, workflow_id, 0).await, "ENQUEUED");
-    assert_eq!(workflow_status(&db.pool, workflow_id).await, "RUNNING");
+    assert_eq!(workflow_status(&db.pool, workflow_id).await, "ACTIVE");
     assert_eq!(failed_passes(&db.pool, workflow_id).await, None);
 
     seed_node(
@@ -536,7 +536,7 @@ async fn a_transient_raise_never_counts() {
             None,
             "{sqlstate}"
         );
-        assert_eq!(workflow_status(&db.pool, workflow_id).await, "RUNNING");
+        assert_eq!(workflow_status(&db.pool, workflow_id).await, "ACTIVE");
         for report in &reports {
             assert_eq!(report.metrics.case1.errors, 1, "{sqlstate}: {report:?}");
             assert_eq!(report.metrics.case1.failures_counted, 0, "{sqlstate}");
@@ -570,7 +570,7 @@ async fn a_connection_loss_counts_no_candidate_of_the_pass() {
     assert_eq!(report.metrics.case1.failures_counted, 0, "{report:?}");
     assert_eq!(failure_rows(&db.pool).await, 0);
     for workflow_id in [first, second] {
-        assert_eq!(workflow_status(&db.pool, workflow_id).await, "RUNNING");
+        assert_eq!(workflow_status(&db.pool, workflow_id).await, "ACTIVE");
         assert_eq!(node_status(&db.pool, workflow_id, 0).await, "READY");
     }
     db.drop().await;
@@ -861,7 +861,7 @@ async fn a_live_node_finishes_and_ends_the_workflow() {
 
     let reports = passes(&db.pool, &child_specs, LIMIT).await;
 
-    assert_eq!(workflow_status(&db.pool, workflow_id).await, "RUNNING");
+    assert_eq!(workflow_status(&db.pool, workflow_id).await, "ACTIVE");
     assert_eq!(node_status(&db.pool, workflow_id, 0).await, "FAILED");
     assert_eq!(node_status(&db.pool, workflow_id, 1).await, "RUNNING");
     let last = reports.last().expect("three reports");
@@ -1008,7 +1008,7 @@ async fn a_raised_completion_commits_its_count() {
     let _report = pass(&db.pool, &TestChildSpecs::empty()).await;
 
     assert_eq!(failed_passes(&db.pool, workflow_id).await, Some(1));
-    assert_eq!(workflow_status(&db.pool, workflow_id).await, "RUNNING");
+    assert_eq!(workflow_status(&db.pool, workflow_id).await, "ACTIVE");
     db.drop().await;
 }
 
@@ -1044,7 +1044,7 @@ async fn a_failed_count_write_changes_nothing_and_the_pass_goes_on() {
     assert_eq!(failure_rows(&db.pool).await, 0);
     assert_eq!(node_status(&db.pool, healthy, 0).await, "ENQUEUED");
     assert_eq!(node_status(&db.pool, poison, 0).await, "READY");
-    assert_eq!(workflow_status(&db.pool, poison).await, "RUNNING");
+    assert_eq!(workflow_status(&db.pool, poison).await, "ACTIVE");
     db.drop().await;
 }
 
@@ -1059,7 +1059,7 @@ async fn a_failed_limit_write_keeps_the_count_and_retries() {
     let reports = passes(&db.pool, &child_specs, LIMIT).await;
 
     assert_eq!(failed_passes(&db.pool, workflow_id).await, Some(3));
-    assert_eq!(workflow_status(&db.pool, workflow_id).await, "RUNNING");
+    assert_eq!(workflow_status(&db.pool, workflow_id).await, "ACTIVE");
     assert_eq!(node_status(&db.pool, workflow_id, 0).await, "READY");
     let last = reports.last().expect("three reports");
     assert_eq!(last.metrics.case1.limit_reached, 0, "{last:?}");
@@ -1159,7 +1159,7 @@ async fn a_transient_phase2_raise_stays_uncounted() {
     }
 
     assert_eq!(pending_attempts(&db.pool, task_id).await.0, 0);
-    assert_eq!(workflow_status(&db.pool, workflow_id).await, "RUNNING");
+    assert_eq!(workflow_status(&db.pool, workflow_id).await, "ACTIVE");
     db.drop().await;
 }
 
@@ -1177,7 +1177,7 @@ async fn a_failed_phase2_limit_write_keeps_the_row_under_the_bound() {
     }
 
     assert_eq!(pending_attempts(&db.pool, task_id).await.0, 2);
-    assert_eq!(workflow_status(&db.pool, workflow_id).await, "RUNNING");
+    assert_eq!(workflow_status(&db.pool, workflow_id).await, "ACTIVE");
 
     stop_refusing_updates(&db.pool, "horsies_runs").await;
     let _summary = phase2_pass(&db.pool).await;

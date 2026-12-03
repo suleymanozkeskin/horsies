@@ -182,7 +182,7 @@ pub(super) static MONITORING_WORKFLOW_RUNS: TypedStatement = TypedStatement::new
     "monitoring_workflow_runs",
     "SELECT row_position, workflow_id, workflow_name, definition_key, status, created_at,
             completed_at
-     FROM horsies_monitoring_workflow_runs($1, $2, $3)
+     FROM horsies_monitoring_runs($1, $2, $3)
      ORDER BY row_position",
     &[
         ParameterType::Text,
@@ -205,7 +205,7 @@ pub(super) static MONITORING_WORKFLOW_RUN: TypedStatement = TypedStatement::new(
             child_created_at, child_completed_at, event_id, event_kind, occurred_at,
             terminalization_kind, location, task_id, enqueued_at, claimed_at,
             attempt_archive_version, attempt_snapshot, attempt_snapshot_digest
-     FROM horsies_monitoring_workflow_run($1)
+     FROM horsies_monitoring_run($1)
      ORDER BY row_position NULLS FIRST",
     &[ParameterType::Uuid],
 );
@@ -221,7 +221,7 @@ pub(super) static MONITORING_WORKFLOW_NODE: TypedStatement = TypedStatement::new
             started_at, good_until, worker_hostname, execution, terminal_at, error_code,
             final_failed_reason, attempt_archive_version, attempt_snapshot,
             attempt_snapshot_digest, workflow_id, workflow_task_index, absence_reason, trace_id
-     FROM horsies_monitoring_workflow_node($1, $2)",
+     FROM horsies_monitoring_graph_node($1, $2)",
     &[ParameterType::Uuid, ParameterType::Int4],
 );
 
@@ -1234,8 +1234,8 @@ fn event_row(row: &Row, statement: &TypedStatement) -> Result<EventRow, RowDecod
     let task_id: Option<Uuid> = column(row, statement, "task_id")?;
     let move_kind: Option<String> = column(row, statement, "terminalization_kind")?;
     let kind = match (event_kind.as_str(), task_index, task_id, move_kind) {
-        ("WORKFLOW_PAUSED", None, None, None) => EventRowKind::WorkflowPaused,
-        ("WORKFLOW_RESUMED", None, None, None) => EventRowKind::WorkflowResumed,
+        ("RUN_PAUSED", None, None, None) => EventRowKind::WorkflowPaused,
+        ("RUN_RESUMED", None, None, None) => EventRowKind::WorkflowResumed,
         ("NODE_READY", Some(task_index), None, None) => EventRowKind::NodeReady { task_index },
         ("NODE_ENQUEUED", Some(task_index), None, None) => {
             EventRowKind::NodeEnqueued { task_index }
@@ -1776,7 +1776,7 @@ mod tests {
             workflow_id: Uuid::nil(),
             workflow_name: "flow".to_owned(),
             definition_key: None,
-            status: "RUNNING".to_owned(),
+            status: "ACTIVE".to_owned(),
             created_at: None,
             completed_at: None,
             wall_seconds: None,

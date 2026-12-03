@@ -310,7 +310,7 @@ mod tests {
             id,
             Ok(NodeFinished {
                 disposition: "APPLIED",
-                workflow_status: Some("RUNNING".to_owned()),
+                workflow_status: Some("ACTIVE".to_owned()),
                 parent_advances: vec![Uuid::from_u128(1)],
             }),
             None,

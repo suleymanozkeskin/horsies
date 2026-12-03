@@ -1,7 +1,7 @@
 //! The writer of CANCEL_ADMIN, `horsies_cancel_task` (Python
 //! `TestCancelTask`), the attempt that it records for a RUNNING task and the
 //! cancel notice to the worker (migration 1003), and the read of the
-//! cancelled runs of a worker, `horsies_cancelled_runs`.
+//! cancelled runs of a worker, `horsies_cancelled_claims`.
 
 use std::time::Duration;
 
@@ -19,14 +19,14 @@ const CANCEL_CHANNEL: &str = "horsies_task_cancel";
 /// How long a case waits for the notifications of a committed statement.
 const NOTIFY_WAIT: Duration = Duration::from_millis(500);
 
-/// The most pairs that one call of `horsies_cancelled_runs` takes.
+/// The most pairs that one call of `horsies_cancelled_claims` takes.
 const CANCELLED_RUNS_MAX_PAIRS: usize = 1000;
 
 /// The read of the cancelled runs of a worker. Parameters: `$1` task ids,
 /// `$2` claim generations.
 const CANCELLED_RUNS_SQL: &str = "
     SELECT task_id, claimed_at
-    FROM horsies_cancelled_runs(CAST($1 AS uuid[]), CAST($2 AS timestamptz[]))
+    FROM horsies_cancelled_claims(CAST($1 AS uuid[]), CAST($2 AS timestamptz[]))
 ";
 
 /// The due time and the start of the live row. Parameter `$1` is the task
@@ -110,7 +110,7 @@ async fn archive_of(session: &Session, task_id: Uuid) -> (AttemptArchive, String
     (archive, text)
 }
 
-/// The pairs that `horsies_cancelled_runs` returns for `pairs`.
+/// The pairs that `horsies_cancelled_claims` returns for `pairs`.
 async fn cancelled_runs(
     session: &Session,
     pairs: &[(Uuid, DateTime<Utc>)],

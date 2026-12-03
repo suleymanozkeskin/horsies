@@ -147,10 +147,10 @@ async fn seed_running_workflow_task(
         "INSERT INTO horsies_runs (
             id, name, status, on_error, output_node_index,
             definition_key, depth, root_run_id,
-            sent_at, created_at, started_at, updated_at
+            sent_at, created_at, started_at, updated_at, form, build_stage
          ) VALUES ($1, 'settle_phase2', 'ACTIVE', 'fail', NULL,
                    'test.settle.phase2.v1', 0, $1,
-                   NOW(), NOW(), NOW(), NOW())",
+                   NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')",
     )
     .bind(workflow_id)
     .execute(pool)
@@ -186,11 +186,11 @@ async fn seed_running_workflow_task(
     sql::query(
         "INSERT INTO horsies_graph_nodes (
             downstream_child_graph, id, run_id, node_index, node_id, task_name, input,
-            queue_name, priority, dependencies, allow_failed_deps, join_type, status,
+            queue_name, priority, dependencies, allow_failed_dependencies, join_type, status,
             node_kind, task_id, created_at, max_retries, execution, retention_class_key
         ) VALUES (
             'NONE', $1, $2, 0, 'root', 'settle_test', 'null',
-            'default', 100, '{}', FALSE, 'all', 'RUNNING',
+            'default', 100, '{}', 'NONE', 'all', 'RUNNING',
             'TASK', $3, NOW(), 0, 'ISOLATED', 'standard_30d'
         )",
     )

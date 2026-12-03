@@ -386,10 +386,10 @@ async fn the_node_status_check_accepts_each_status_of_the_enum_and_refuses_anoth
     let refused = sql::query(
         "INSERT INTO horsies_graph_nodes (
              downstream_child_graph, id, run_id, node_index, node_id, task_name, input,
-             queue_name, priority, dependencies, allow_failed_deps, join_type, status,
+             queue_name, priority, dependencies, allow_failed_dependencies, join_type, status,
              node_kind, max_retries, execution, retention_class_key, created_at
          ) VALUES (
-             'NONE', $1, $2, 99, 'node_99', 'port_task', '{}', 'default', 100, '{}', FALSE,
+             'NONE', $1, $2, 99, 'node_99', 'port_task', '{}', 'default', 100, '{}', 'NONE',
              'all', 'BOGUS', 'TASK', 0, 'ISOLATED', 'forever', NOW()
          )",
     )

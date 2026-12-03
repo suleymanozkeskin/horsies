@@ -72,7 +72,7 @@ def test_collect_reads_the_committed_notifications_up_to_the_marker(
                 _notify(writer, 'task_done', 'rolled back')
             with writer.transaction():
                 _notify(writer, 'task_queue_default', 'new')
-                _notify(writer, 'workflow_done', 'not listened')
+                _notify(writer, 'horsies_run_done', 'not listened')
             collected = collect_notifications(listener, sender)
             with writer.transaction():
                 _notify(writer, 'task_done', 'after the marker')
@@ -105,7 +105,7 @@ def _sent(task_id: str, workflow_id: str) -> tuple[Notification, ...]:
     return (
         Notification(channel='task_new', payload=task_id),
         Notification(channel='task_queue_default', payload='new'),
-        Notification(channel='horsies_workflow_status', payload=workflow_id),
+        Notification(channel='horsies_run_status', payload=workflow_id),
         Notification(channel='task_done', payload=task_id),
     )
 

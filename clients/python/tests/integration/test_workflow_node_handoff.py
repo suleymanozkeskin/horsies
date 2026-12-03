@@ -76,9 +76,9 @@ async def _seed_running_workflow_with_node(
         text("""
             INSERT INTO horsies_runs
                 (id, name, status, on_error, depth, root_run_id,
-                 sent_at, created_at, started_at, updated_at)
+                 sent_at, created_at, started_at, updated_at, form, build_stage)
             VALUES (:id, 'node_handoff_wf', 'ACTIVE', 'fail', 0, :id,
-                    NOW(), NOW(), NOW(), NOW())
+                    NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')
         """),
         {'id': workflow_id},
     )
@@ -87,11 +87,11 @@ async def _seed_running_workflow_with_node(
             INSERT INTO horsies_graph_nodes
                 (downstream_child_graph, id, run_id, node_index, node_id, task_name, input,
                  queue_name, priority, dependencies,
-                 allow_failed_deps, join_type, node_kind, status,
+                 allow_failed_dependencies, join_type, node_kind, status,
                  task_id, started_at, created_at,
                  max_retries, execution, retention_class_key)
             VALUES ('NONE', :id, :workflow_id, 0, 'node_0', 'node_handoff', '{}',
-                    'default', 100, '{}', FALSE, 'all', 'TASK',
+                    'default', 100, '{}', 'NONE', 'all', 'TASK',
                     :node_status, :task_id, :started_at, NOW(),
                     0, 'ISOLATED', 'standard_30d')
         """),

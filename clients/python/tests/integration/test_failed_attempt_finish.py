@@ -120,9 +120,9 @@ async def _link_workflow_node(session: AsyncSession, task_id: str) -> None:
         text("""
             INSERT INTO horsies_runs
                 (id, name, status, on_error, depth, root_run_id,
-                 sent_at, created_at, started_at, updated_at)
+                 sent_at, created_at, started_at, updated_at, form, build_stage)
             VALUES (:wf, 'failed_attempt_wf', 'ACTIVE', 'fail', 0, :wf,
-                    NOW(), NOW(), NOW(), NOW())
+                    NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')
         """),
         {'wf': workflow_id},
     )
@@ -131,11 +131,11 @@ async def _link_workflow_node(session: AsyncSession, task_id: str) -> None:
             INSERT INTO horsies_graph_nodes
                 (downstream_child_graph, id, run_id, node_index, node_id, task_name, input,
                  queue_name, priority, dependencies,
-                 allow_failed_deps, join_type, node_kind, status,
+                 allow_failed_dependencies, join_type, node_kind, status,
                  task_id, created_at,
                  max_retries, execution, retention_class_key)
             VALUES ('NONE', :id, :wf, 0, 'node-0', :task_name, '{}', :queue,
-                    100, '{}', FALSE, 'all', 'TASK', 'RUNNING',
+                    100, '{}', 'NONE', 'all', 'TASK', 'RUNNING',
                     CAST(:task_id AS uuid), NOW(),
                     0, 'ISOLATED', 'standard_30d')
         """),

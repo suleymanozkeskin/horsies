@@ -6692,24 +6692,21 @@ fn the_command_read_waits_for_a_found_commit_is_the_thirtieth_migration() {
     );
 }
 
-/// Migration 1030 is the newest link of the chain: it publishes no reader,
-/// declares no index step outside its transaction, admits no client family,
-/// and locks the six run tables (`Exclusive`: the renames and the CHECK on
-/// the run state take ACCESS EXCLUSIVE and the CHECK reads every run row).
-/// Its checksum is SHA-384 of its file. Its text names no schema and holds
-/// no transaction control. It renames the six run tables, drops and
-/// re-creates the functions that read them under their own names, and
-/// creates and drops no table. The file list of the harnesses ends with
-/// this file.
+/// Migration 1030 is the thirty-first link of the chain: it publishes no
+/// reader, declares no index step outside its transaction, admits no client
+/// family, and locks the six run tables (`Exclusive`: the renames and the
+/// CHECK on the run state take ACCESS EXCLUSIVE and the CHECK reads every
+/// run row). Its checksum is SHA-384 of its file. Its text names no schema
+/// and holds no transaction control. It renames the six run tables, drops
+/// and re-creates the functions that read them under their own names, and
+/// creates and drops no table. Migration 1031 follows it.
 #[test]
-fn the_run_tables_is_the_newest_migration() {
+fn the_run_tables_is_the_thirty_first_migration() {
     let chain = embedded_migrations();
-    let (version, name, text) = *LATER_MIGRATION_FILES
-        .last()
-        .expect("the chain has migrations after the baseline");
-    let migration = chain.last().expect("the chain is not empty");
-    assert_eq!(chain.len(), LATER_MIGRATION_FILES.len() + 1);
-    assert_eq!(chain.len() - 1, advance_self_healing_position() + 6);
+    let (version, name, text) = LATER_MIGRATION_FILES[29];
+    let position = advance_self_healing_position() + 6;
+    let migration = &chain[position];
+    assert_eq!(position, 30);
     assert_eq!(version, RUN_TABLES_MIGRATION_VERSION);
     assert_eq!(migration.version, 1030);
     assert_eq!(migration.description, "run tables");
@@ -6720,10 +6717,7 @@ fn the_run_tables_is_the_newest_migration() {
         ClientFamily::Rust,
         ClientFamily::TypeScript,
     ] {
-        assert_eq!(
-            family_row_at(chain, chain.len() - 1, own),
-            FamilyRow::NotWritten
-        );
+        assert_eq!(family_row_at(chain, position, own), FamilyRow::NotWritten);
     }
     assert_eq!(migration.readers, ReaderPublication::NotPublished);
     assert!(migration.exact_indexes.is_empty());
@@ -6733,7 +6727,6 @@ fn the_run_tables_is_the_newest_migration() {
         migration.checksum.as_slice(),
         Sha384::digest(text.as_bytes()).as_slice()
     );
-    assert_eq!(expected_schema_version(), RUN_TABLES_MIGRATION_VERSION);
     assert!(
         !text.contains("public."),
         "the migration names the public schema"
@@ -6777,11 +6770,404 @@ fn the_run_tables_is_the_newest_migration() {
     }
     let files = migration_sql_file_texts();
     assert_eq!(
+        files[BASELINE_SQL_FILE_TEXTS.len() + 29],
+        (version, name, text)
+    );
+}
+
+/// Migration 1031 is the newest link of the chain: it publishes no reader,
+/// declares no index step, admits no client family, locks no table
+/// (`Online`: a rename and a function change the catalog only), and its
+/// checksum is SHA-384 of its file. Its text names no schema and holds no
+/// transaction control. At the top level it renames one type
+/// (`horsies_workflow_step_row` to `horsies_run_advance_row`), renames
+/// functions, and creates functions again with `CREATE OR REPLACE`; it
+/// creates, drops and writes nothing else. Each renamed function is created
+/// again under its new name after the renames; no new name holds the word
+/// `workflow`; no function text of the file names an old notify channel.
+/// The file list of the harnesses ends with this file.
+#[test]
+fn the_run_function_names_is_the_newest_migration() {
+    let chain = embedded_migrations();
+    let (version, name, text) = *LATER_MIGRATION_FILES
+        .last()
+        .expect("the chain has migrations after the baseline");
+    let migration = chain.last().expect("the chain is not empty");
+    assert_eq!(chain.len(), LATER_MIGRATION_FILES.len() + 1);
+    assert_eq!(chain.len() - 1, advance_self_healing_position() + 7);
+    assert_eq!(version, RUN_FUNCTION_NAMES_MIGRATION_VERSION);
+    assert_eq!(migration.version, 1031);
+    assert_eq!(migration.description, "run function names");
+    assert_eq!(migration.locking, MigrationLocking::Online);
+    assert!(migration.admitted_families.is_empty());
+    for own in [
+        ClientFamily::Python,
+        ClientFamily::Rust,
+        ClientFamily::TypeScript,
+    ] {
+        assert_eq!(
+            family_row_at(chain, chain.len() - 1, own),
+            FamilyRow::NotWritten
+        );
+    }
+    assert_eq!(migration.readers, ReaderPublication::NotPublished);
+    assert!(migration.exact_indexes.is_empty());
+    assert!(migration.retired_indexes.is_empty());
+    assert_eq!(migration.script.sql(), text);
+    assert_eq!(
+        migration.checksum.as_slice(),
+        Sha384::digest(text.as_bytes()).as_slice()
+    );
+    assert_eq!(
+        expected_schema_version(),
+        RUN_FUNCTION_NAMES_MIGRATION_VERSION
+    );
+    assert!(
+        !text.contains("public."),
+        "the migration names the public schema"
+    );
+    let mut renamed: Vec<(&str, &str)> = Vec::new();
+    for statement in top_level_lines(text) {
+        let upper = statement.to_uppercase();
+        assert!(
+            !["BEGIN;", "COMMIT;", "ROLLBACK;", "START TRANSACTION;"].contains(&upper.as_str()),
+            "the migration holds transaction control: {statement}"
+        );
+        for refused in [
+            "CREATE INDEX",
+            "CREATE UNIQUE INDEX",
+            "CREATE TABLE",
+            "CREATE FUNCTION",
+            "CREATE TRIGGER",
+            "DROP ",
+            "ALTER TABLE",
+            "INSERT ",
+            "UPDATE ",
+            "DELETE ",
+        ] {
+            assert!(
+                !upper.starts_with(refused),
+                "the migration does more than rename and replace functions: {statement}"
+            );
+        }
+        if let Some(pair) = statement
+            .strip_prefix("ALTER FUNCTION ")
+            .and_then(|rest| rest.strip_suffix(';'))
+            .and_then(|rest| rest.split_once(" RENAME TO "))
+        {
+            renamed.push(pair);
+        }
+    }
+    assert_eq!(
+        top_level_lines(text)
+            .into_iter()
+            .filter(|line| line.starts_with("ALTER TYPE "))
+            .collect::<Vec<_>>(),
+        ["ALTER TYPE horsies_workflow_step_row RENAME TO horsies_run_advance_row;"]
+    );
+    assert!(!renamed.is_empty(), "the migration renames functions");
+    let created = function_names(text, "CREATE OR REPLACE FUNCTION ");
+    let first_create = text
+        .find("\nCREATE OR REPLACE FUNCTION ")
+        .expect("the migration creates functions");
+    let last_rename = text
+        .rfind("\nALTER FUNCTION ")
+        .expect("the migration renames functions");
+    assert!(
+        last_rename < first_create,
+        "every rename comes before the creates"
+    );
+    for (old, new) in &renamed {
+        assert!(
+            created.contains(new),
+            "{old} is renamed to {new}, which is not created again"
+        );
+        assert!(
+            !new.split('_')
+                .any(|word| matches!(word, "workflow" | "workflows" | "subworkflow")),
+            "the new name {new} holds the word workflow"
+        );
+    }
+    for old_channel in ["'workflow_done'", "'horsies_workflow_status'"] {
+        assert!(
+            !text.contains(old_channel),
+            "the migration sends on {old_channel}"
+        );
+    }
+    let files = migration_sql_file_texts();
+    assert_eq!(
         files.len(),
         BASELINE_SQL_FILE_TEXTS.len() + LATER_MIGRATION_FILES.len()
     );
     assert_eq!(files.last(), Some(&(version, name, text)));
 }
+/// The run rows that a database settled at the line before this build's
+/// holds: a top-level workflow in each of the seven stored states; eight
+/// nodes of the RUNNING workflow, one in each node state, node 1 with
+/// failed dependencies allowed and node 7 a sub-workflow node; two run
+/// events and three node events of it; a pending record and a quarantine
+/// record of node 5, a pending record of node 4; and a recovery failure.
+const RUN_ROWS_BEFORE_THE_RUN_TABLES: &str = "
+INSERT INTO horsies_workflows (
+    id, name, definition_key, status, on_error, output_task_index, success_policy, result, error,
+    parent_workflow_id, parent_task_index, root_workflow_id, depth, sent_at, created_at, started_at,
+    completed_at, updated_at, trace_carrier, trace_id, command_fingerprint_version, command_fingerprint
+)
+SELECT s.id::uuid, 'line2.' || lower(s.status), NULL, s.status, 'fail', NULL, NULL, NULL, NULL,
+       NULL, NULL, s.id::uuid, 0, now(), now(), now(),
+       CASE WHEN s.status IN ('COMPLETED', 'FAILED', 'CANCELLED', 'EXPIRED') THEN now() END, now(), NULL, NULL,
+       NULL, NULL
+FROM (VALUES
+    ('00000000-0000-4000-8000-00000000c001', 'PENDING'),
+    ('00000000-0000-4000-8000-00000000c002', 'RUNNING'),
+    ('00000000-0000-4000-8000-00000000c003', 'PAUSED'),
+    ('00000000-0000-4000-8000-00000000c004', 'COMPLETED'),
+    ('00000000-0000-4000-8000-00000000c005', 'FAILED'),
+    ('00000000-0000-4000-8000-00000000c006', 'CANCELLED'),
+    ('00000000-0000-4000-8000-00000000c007', 'EXPIRED')
+) AS s(id, status);
+INSERT INTO horsies_workflow_tasks (
+    id, workflow_id, task_index, node_id, task_name, input, queue_name, priority, dependencies, args_from,
+    workflow_ctx_from, allow_failed_deps, join_type, min_success, task_options, max_retries, execution,
+    good_until, retention_class_key, downstream_subworkflow, status, task_id, is_subworkflow, sub_workflow_id,
+    sub_workflow_name, sub_definition_key, sub_workflow_params, sub_workflow_summary, result, error,
+    created_at, started_at, completed_at
+)
+SELECT ('00000000-0000-4000-8000-00000000c1' || lpad(n.position::text, 2, '0'))::uuid,
+       '00000000-0000-4000-8000-00000000c002', n.position, 'n' || n.position, 'line2.task', '{}', 'default', 50,
+       '{}', NULL, NULL, n.position = 1, 'all', NULL, NULL,
+       CASE WHEN n.sub THEN NULL ELSE 0 END, CASE WHEN n.sub THEN NULL ELSE 'ISOLATED' END, NULL,
+       CASE WHEN n.sub THEN NULL ELSE 'forever' END, 'NONE', n.status, NULL, n.sub, NULL,
+       CASE WHEN n.sub THEN 'line2.child' END, NULL, CASE WHEN n.sub THEN 'NOT_GIVEN' END, NULL, NULL, NULL,
+       now(), NULL, NULL
+FROM (VALUES
+    (0, 'PENDING', FALSE), (1, 'READY', FALSE), (2, 'ENQUEUED', FALSE), (3, 'RUNNING', FALSE),
+    (4, 'COMPLETED', FALSE), (5, 'FAILED', FALSE), (6, 'SKIPPED', FALSE), (7, 'PENDING', TRUE)
+) AS n(position, status, sub);
+INSERT INTO horsies_workflow_events (
+    workflow_id, event_id, event_kind, occurred_at, workflow_node_row_id, task_id, history_class,
+    terminalization_kind
+) VALUES
+    ('00000000-0000-4000-8000-00000000c002', nextval('horsies_workflow_event_id'), 'WORKFLOW_PAUSED', now(),
+     NULL, NULL, NULL, NULL),
+    ('00000000-0000-4000-8000-00000000c002', nextval('horsies_workflow_event_id'), 'WORKFLOW_RESUMED', now(),
+     NULL, NULL, NULL, NULL),
+    ('00000000-0000-4000-8000-00000000c002', nextval('horsies_workflow_event_id'), 'NODE_READY', now(),
+     '00000000-0000-4000-8000-00000000c101', NULL, NULL, NULL),
+    ('00000000-0000-4000-8000-00000000c002', nextval('horsies_workflow_event_id'), 'NODE_ENQUEUED', now(),
+     '00000000-0000-4000-8000-00000000c102', NULL, NULL, NULL),
+    ('00000000-0000-4000-8000-00000000c002', nextval('horsies_workflow_event_id'), 'TASK_MOVED', now(),
+     '00000000-0000-4000-8000-00000000c104', '00000000-0000-4000-8000-00000000c204', 'forever',
+     'COMPLETE_LOCKED');
+INSERT INTO horsies_workflow_phase2_quarantine (
+    task_id, workflow_id, workflow_node_row_id, terminalization_kind, terminal_at, retention_class_key,
+    history_schema_version, result_envelope_version, result_payload, result_digest, quarantined_at
+) VALUES (
+    '00000000-0000-4000-8000-00000000c205', '00000000-0000-4000-8000-00000000c002',
+    '00000000-0000-4000-8000-00000000c105', 'FAIL_RUNNING', now(), 'forever', 1, 1, convert_to('{}', 'UTF8'),
+    sha256(convert_to('{}', 'UTF8')), now()
+);
+INSERT INTO horsies_workflow_phase2_pending (
+    task_id, workflow_id, workflow_node_row_id, terminalization_kind, recovery_source, history_class,
+    history_anchor, history_schema_version, result_digest, quarantine_task_id, created_at, attempt_count,
+    last_attempt_at, last_failure_class
+) VALUES
+    ('00000000-0000-4000-8000-00000000c204', '00000000-0000-4000-8000-00000000c002',
+     '00000000-0000-4000-8000-00000000c104', 'COMPLETE_LOCKED', 'HISTORY', 'forever', now(), 1,
+     sha256(convert_to('{}', 'UTF8')), NULL, now(), 0, NULL, NULL),
+    ('00000000-0000-4000-8000-00000000c205', '00000000-0000-4000-8000-00000000c002',
+     '00000000-0000-4000-8000-00000000c105', 'FAIL_RUNNING', 'QUARANTINE', NULL, NULL, 1,
+     sha256(convert_to('{}', 'UTF8')), '00000000-0000-4000-8000-00000000c205', now(), 0, NULL, NULL);
+INSERT INTO horsies_workflow_recovery_failures (
+    workflow_id, failed_passes, last_pass_id, first_failed_at, last_failed_at, last_case, last_task_index,
+    last_error_type
+) VALUES (
+    '00000000-0000-4000-8000-00000000c002', 1, '00000000-0000-4000-8000-00000000c301', now(), now(),
+    'pending_terminal_deps', 0, 'WorkflowNotFound'
+);
+";
+
+/// The value of the first column of each row of `query`, as text.
+async fn first_column_texts(database: &MigrationTestDatabase, query: &str) -> Vec<String> {
+    database
+        .client()
+        .query(query, &[])
+        .await
+        .unwrap_or_else(|error| panic!("{query}: {error}"))
+        .iter()
+        .map(|row| row.get(0))
+        .collect()
+}
+
+/// A database settled at the line before this build's that holds run rows
+/// gets the run-tables migration through an advance. Each run is a GRAPH
+/// run whose graph is built: PENDING and RUNNING become ACTIVE, and no run
+/// holds a blocked reason, a detail, an intended end, a run key, a start
+/// input or a concurrency scope. Each node keeps its state; the boolean
+/// failure tolerance maps true to ALL and false to NONE, and the node
+/// holds no new fact. The pause and the resume events become RUN_PAUSED
+/// and RUN_RESUMED with the run-level link kept; the node events keep no
+/// link. Each phase-2 record is of origin GRAPH_NODE with its node row.
+/// Every CHECK and foreign key of the six tables is validated, the link
+/// is a plain column under its ON DELETE CASCADE key, and the partial
+/// indexes keep their predicates.
+#[tokio::test]
+async fn a_database_before_the_run_tables_gets_its_rows_mapped_to_the_run_facts() {
+    let database = MigrationTestDatabase::create().await;
+    database
+        .install_first_migrations(
+            ClientFamily::Rust,
+            position_of_version(RUN_TABLES_MIGRATION_VERSION),
+        )
+        .await;
+    database.execute(RUN_ROWS_BEFORE_THE_RUN_TABLES).await;
+
+    database
+        .advance_install(ClientFamily::Rust)
+        .await
+        .expect("apply the run-tables migration over the run rows");
+
+    assert_eq!(
+        first_column_texts(
+            &database,
+            "SELECT name || ' ' || status || ' ' || form || ' ' || build_stage || ' '
+                 || num_nonnulls(blocked_reason, blocked_detail, intended_end, run_key, start_input,
+                                 start_input_digest, concurrency_scope)
+             FROM horsies_runs ORDER BY name",
+        )
+        .await,
+        [
+            "line2.cancelled CANCELLED GRAPH BUILT 0",
+            "line2.completed COMPLETED GRAPH BUILT 0",
+            "line2.expired EXPIRED GRAPH BUILT 0",
+            "line2.failed FAILED GRAPH BUILT 0",
+            "line2.paused PAUSED GRAPH BUILT 0",
+            "line2.pending ACTIVE GRAPH BUILT 0",
+            "line2.running ACTIVE GRAPH BUILT 0",
+        ],
+    );
+    assert_eq!(
+        first_column_texts(
+            &database,
+            "SELECT node_index || ' ' || status || ' ' || node_kind || ' ' || allow_failed_dependencies || ' '
+                 || num_nonnulls(allow_failed_dependency_indices, publish_status_key, sleep_duration,
+                                 sleep_until, signal_type, signal_timeout)
+             FROM horsies_graph_nodes ORDER BY node_index",
+        )
+        .await,
+        [
+            "0 PENDING TASK NONE 0",
+            "1 READY TASK ALL 0",
+            "2 ENQUEUED TASK NONE 0",
+            "3 RUNNING TASK NONE 0",
+            "4 COMPLETED TASK NONE 0",
+            "5 FAILED TASK NONE 0",
+            "6 SKIPPED TASK NONE 0",
+            "7 PENDING CHILD_GRAPH NONE 0",
+        ],
+    );
+    assert_eq!(
+        first_column_texts(
+            &database,
+            "SELECT event_kind || ' ' || (run_level_run_id IS NOT DISTINCT FROM run_id)::text || ' '
+                 || (run_level_run_id IS NULL)::text || ' '
+                 || num_nonnulls(blocked_reason, operator_reason, signal_dedup_key, status_key)
+             FROM horsies_run_events ORDER BY event_id",
+        )
+        .await,
+        [
+            "RUN_PAUSED true false 0",
+            "RUN_RESUMED true false 0",
+            "NODE_READY false true 0",
+            "NODE_ENQUEUED false true 0",
+            "TASK_MOVED false true 0",
+        ],
+    );
+    assert_eq!(
+        first_column_texts(
+            &database,
+            "SELECT 'pending ' || task_origin || ' ' || (graph_node_row_id IS NOT NULL)::text
+             FROM horsies_run_phase2_pending
+             UNION ALL
+             SELECT 'quarantine ' || task_origin || ' ' || (graph_node_row_id IS NOT NULL)::text
+             FROM horsies_run_phase2_quarantine
+             ORDER BY 1",
+        )
+        .await,
+        [
+            "pending GRAPH_NODE true",
+            "pending GRAPH_NODE true",
+            "quarantine GRAPH_NODE true",
+        ],
+    );
+    assert_eq!(
+        first_column_texts(
+            &database,
+            "SELECT conrelid::regclass::text || ' ' || conname FROM pg_constraint
+             WHERE conrelid IN (
+                 'horsies_runs'::regclass, 'horsies_graph_nodes'::regclass, 'horsies_run_events'::regclass,
+                 'horsies_run_phase2_pending'::regclass, 'horsies_run_phase2_quarantine'::regclass,
+                 'horsies_run_recovery_failures'::regclass
+             )
+               AND contype IN ('c', 'f') AND NOT convalidated
+             ORDER BY 1",
+        )
+        .await,
+        Vec::<String>::new(),
+        "every CHECK and foreign key of the run tables is validated",
+    );
+    assert_eq!(
+        first_column_texts(
+            &database,
+            "SELECT a.attgenerated::text || ' ' || pg_get_constraintdef(c.oid)
+             FROM pg_attribute AS a
+             JOIN pg_constraint AS c
+               ON c.conrelid = a.attrelid AND c.conname = 'horsies_run_events_run_fkey'
+             WHERE a.attrelid = 'horsies_run_events'::regclass AND a.attname = 'run_level_run_id'",
+        )
+        .await,
+        [" FOREIGN KEY (run_level_run_id) REFERENCES horsies_runs(id) ON DELETE CASCADE"],
+    );
+    assert_eq!(
+        first_column_texts(
+            &database,
+            "SELECT i.indexrelid::regclass::text || ' ' || pg_get_expr(i.indpred, i.indrelid)
+             FROM pg_index AS i
+             WHERE i.indexrelid IN (
+                 'idx_horsies_runs_active_graph_recovery_scan'::regclass,
+                 'horsies_run_events_run_idx'::regclass,
+                 'horsies_run_phase2_pending_run_idx'::regclass,
+                 'horsies_run_phase2_quarantine_run_idx'::regclass
+             )
+             ORDER BY 1",
+        )
+        .await,
+        [
+            "horsies_run_events_run_idx (run_level_run_id IS NOT NULL)",
+            "horsies_run_phase2_pending_run_idx (graph_node_row_id IS NULL)",
+            "horsies_run_phase2_quarantine_run_idx (graph_node_row_id IS NULL)",
+            "idx_horsies_runs_active_graph_recovery_scan ((status = 'ACTIVE'::text) AND (form = 'GRAPH'::text))",
+        ],
+    );
+    assert_eq!(
+        first_column_texts(
+            &database,
+            "SELECT conrelid::regclass::text || ' ' || confrelid::regclass::text FROM pg_constraint
+             WHERE contype = 'f'
+               AND conrelid IN ('horsies_run_phase2_pending'::regclass, 'horsies_run_phase2_quarantine'::regclass)
+             ORDER BY 1",
+        )
+        .await,
+        [
+            "horsies_run_phase2_pending horsies_graph_nodes",
+            "horsies_run_phase2_pending horsies_run_phase2_quarantine",
+            "horsies_run_phase2_quarantine horsies_graph_nodes",
+        ],
+        "a phase-2 record with no node row has no key to the run row",
+    );
+    database.drop().await;
+}
+
 /// A build whose chain ends before migration 1021 meets a database that
 /// applied migration 1021: the classification finds a version above its chain, which the stored
 /// release line decides.
@@ -7460,7 +7846,7 @@ INSERT INTO horsies_workflow_tasks (
 /// child gets migration 1001 from the install: the event table is empty (the
 /// migration writes no event for a run that began before it), and its CHECK
 /// and its two foreign keys are validated. A pause after the upgrade writes
-/// one WORKFLOW_PAUSED for the workflow, then one for its child.
+/// one RUN_PAUSED for the workflow, then one for its child.
 #[tokio::test]
 async fn a_0_8_0_database_with_workflows_gets_the_event_table_with_no_event() {
     let database = MigrationTestDatabase::create().await;
@@ -7503,7 +7889,7 @@ async fn a_0_8_0_database_with_workflows_gets_the_event_table_with_no_event() {
 
     database
         .execute(&format!(
-            "SELECT * FROM horsies_workflow_pause('00000000-0000-4000-8000-00000000b001', {})",
+            "SELECT * FROM horsies_run_pause('00000000-0000-4000-8000-00000000b001', {})",
             crate::broker::release_line::RELEASE_LINE.get()
         ))
         .await;
@@ -7523,11 +7909,11 @@ async fn a_0_8_0_database_with_workflows_gets_the_event_table_with_no_event() {
         vec![
             (
                 "00000000-0000-4000-8000-00000000b001".to_owned(),
-                "WORKFLOW_PAUSED".to_owned()
+                "RUN_PAUSED".to_owned()
             ),
             (
                 "00000000-0000-4000-8000-00000000b002".to_owned(),
-                "WORKFLOW_PAUSED".to_owned()
+                "RUN_PAUSED".to_owned()
             ),
         ]
     );
@@ -7838,7 +8224,7 @@ async fn a_1002_database_with_live_rows_gets_the_cancelled_attempt() {
         .query(
             "SELECT p.proname::text || '(' || pg_get_function_identity_arguments(p.oid) || ')'
              FROM pg_proc AS p
-             WHERE p.proname IN ('horsies_cancel_task', 'horsies_cancelled_runs')
+             WHERE p.proname IN ('horsies_cancel_task', 'horsies_cancelled_claims')
              ORDER BY p.proname",
             &[],
         )
@@ -7853,7 +8239,7 @@ async fn a_1002_database_with_live_rows_gets_the_cancelled_attempt() {
             // Migration 1012 adds the writer's release line.
             "horsies_cancel_task(p_task_id uuid, p_include_running boolean, p_release_line integer)"
                 .to_owned(),
-            "horsies_cancelled_runs(p_task_ids uuid[], p_claimed_ats timestamp with time zone[])"
+            "horsies_cancelled_claims(p_task_ids uuid[], p_claimed_ats timestamp with time zone[])"
                 .to_owned(),
         ]
     );
@@ -9587,6 +9973,7 @@ fn each_migration_declares_how_it_locks() {
             (1028, online),
             (1029, online),
             (1030, exclusive),
+            (1031, online),
         ]
     );
     assert_eq!(

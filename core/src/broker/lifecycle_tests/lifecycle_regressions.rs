@@ -132,7 +132,7 @@ async fn future_failure_on_non_retryable_running_task_is_terminal_failed() {
 async fn future_failure_retry_replays_committed_terminal_phase() {
     let pool = pool().await;
     let task_id = seed_task(&pool, &running(Origin::WorkflowNode)).await;
-    let workflow_id = link_workflow_task(&pool, task_id, "RUNNING", "RUNNING").await;
+    let workflow_id = link_workflow_task(&pool, task_id, "RUNNING", "ACTIVE").await;
     let command = crash_write(task_id, RetryRequest::NoRetry);
     let first = write_failed_attempt(&pool, &command)
         .await
@@ -256,7 +256,7 @@ async fn future_failure_on_retryable_running_task_respects_retry_policy() {
 async fn finalize_worker_failure_runs_phase2() {
     let pool = pool().await;
     let task_id = seed_task(&pool, &running(Origin::WorkflowNode)).await;
-    let workflow_id = link_workflow_task(&pool, task_id, "RUNNING", "RUNNING").await;
+    let workflow_id = link_workflow_task(&pool, task_id, "RUNNING", "ACTIVE").await;
 
     let outcome = write_failed_attempt(&pool, &worker_failure(task_id))
         .await
@@ -314,7 +314,7 @@ async fn plain_worker_failure_wakes_the_queue_in_its_write() {
 async fn finalizer_row_lock_wins_reaper_race() {
     let pool = pool().await;
     let task_id = seed_task(&pool, &running(Origin::WorkflowNode)).await;
-    let workflow_id = link_workflow_task(&pool, task_id, "RUNNING", "RUNNING").await;
+    let workflow_id = link_workflow_task(&pool, task_id, "RUNNING", "ACTIVE").await;
     set_started(&pool, task_id, Since::SecondsAgo(120.0)).await;
 
     let mut finalizer = pool.begin().await.expect("begin the finalizer");
@@ -337,7 +337,7 @@ async fn finalizer_row_lock_wins_reaper_race() {
     // The success takes the task lock again in the finalizer's session and
     // reads the row the finalizer holds.
     let outcome: String = sql::query_scalar(
-        "SELECT outcome FROM horsies_finish_workflow_success($1, $2, $3, $4, 'NOT_OBSERVED', NULL)",
+        "SELECT outcome FROM horsies_finish_graph_node_task_success($1, $2, $3, $4, 'NOT_OBSERVED', NULL)",
     )
     .bind(task_id)
     .bind(WORKER)
@@ -413,7 +413,7 @@ async fn pause_resets_retry_window_claimed_workflow_task() {
     .execute(&pool)
     .await
     .expect("open the retry window");
-    let workflow_id = link_workflow_task(&pool, task_id, "ENQUEUED", "RUNNING").await;
+    let workflow_id = link_workflow_task(&pool, task_id, "ENQUEUED", "ACTIVE").await;
 
     let paused = pause_workflow(
         &PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust),

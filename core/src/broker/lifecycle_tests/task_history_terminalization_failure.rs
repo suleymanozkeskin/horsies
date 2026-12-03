@@ -114,7 +114,7 @@ mod disposition_ladder {
         )
         .await;
         let workflow_id = Uuid::new_v4();
-        seed_workflow(&pool, workflow_id, "RUNNING").await;
+        seed_workflow(&pool, workflow_id, "ACTIVE").await;
         let node_row_id = seed_node(&pool, workflow_id, Some(task_id), "PENDING").await;
 
         fail(&pool, task_id).await;
@@ -156,7 +156,7 @@ mod deferred_result_fence {
                 },
             )
             .await;
-            let workflow_id = link_workflow_task(&pool, task_id, "PENDING", "RUNNING").await;
+            let workflow_id = link_workflow_task(&pool, task_id, "PENDING", "ACTIVE").await;
 
             let refused = move_to_history(&pool, task_id, "FAILED", kind, None).await;
 

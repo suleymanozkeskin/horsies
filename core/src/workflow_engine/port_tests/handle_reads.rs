@@ -549,7 +549,7 @@ async fn seed_linked_child(
 #[tokio::test]
 async fn a_started_sub_workflow_node_gives_its_child_id() {
     let pool = shared_pool().await;
-    let (parent, child) = seed_linked_child(&pool, "RUNNING", "RUNNING", None).await;
+    let (parent, child) = seed_linked_child(&pool, "RUNNING", "ACTIVE", None).await;
 
     let tasks = handle(&pool, parent).tasks().await.expect("tasks()");
 

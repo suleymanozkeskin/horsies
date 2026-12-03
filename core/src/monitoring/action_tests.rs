@@ -158,14 +158,14 @@ async fn seed_workflow(pool: &TestPool, status: RunState) -> Uuid {
         "INSERT INTO horsies_runs (
              id, name, status, on_error, definition_key, depth,
              root_run_id, sent_at, created_at, started_at,
-             completed_at, updated_at
+             completed_at, updated_at, form, build_stage
          ) VALUES (
              $1, $2, $3, 'fail', 'w3.definition.v1', 0, $1,
              NOW(), NOW() - INTERVAL '2 minutes',
              NOW() - INTERVAL '1 minute',
              CASE WHEN $3 IN ('COMPLETED', 'FAILED', 'CANCELLED', 'EXPIRED')
                   THEN NOW() END,
-             NOW()
+             NOW(), 'GRAPH', 'BUILT'
          )",
     )
     .bind(workflow_id)
@@ -189,11 +189,11 @@ async fn seed_workflow_task_link(pool: &TestPool, workflow_id: Uuid, task_id: Uu
     sql::query(
         "INSERT INTO horsies_graph_nodes (
             downstream_child_graph, id, run_id, node_index, node_id, task_name, input, queue_name, priority,
-            dependencies, allow_failed_deps, join_type, status, task_id, node_kind,
+            dependencies, allow_failed_dependencies, join_type, status, task_id, node_kind,
             created_at, started_at, max_retries, execution, retention_class_key
         ) VALUES (
             'NONE', $1, $2, 0, 'w3-node', 'w3_node_task', 'null', 'default', 100, ARRAY[]::integer[],
-            FALSE, 'all', $3, $4, 'TASK', NOW(),
+            'NONE', 'all', $3, $4, 'TASK', NOW(),
             CASE WHEN $3 = 'RUNNING' THEN NOW() - INTERVAL '30 seconds' END, 0, 'ISOLATED',
             'standard_30d'
         )",

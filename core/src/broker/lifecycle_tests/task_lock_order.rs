@@ -71,7 +71,7 @@ async fn stale_task(pool: &TestPool, origin: Origin) -> (Uuid, Option<Uuid>) {
     .await;
     set_started(pool, task_id, Since::SecondsAgo(120.0)).await;
     let workflow_id = match origin {
-        Origin::WorkflowNode => Some(link_workflow_task(pool, task_id, "RUNNING", "RUNNING").await),
+        Origin::WorkflowNode => Some(link_workflow_task(pool, task_id, "RUNNING", "ACTIVE").await),
         Origin::Send => None,
     };
     (task_id, workflow_id)
@@ -256,7 +256,7 @@ async fn the_stale_move_waits_for_a_workflow_success_that_holds_its_locks() {
     let mut holder = pool.begin().await.expect("begin the success");
     let holder_pid = backend_pid(&mut holder).await;
     let applied: String = sql::query_scalar(
-        "SELECT outcome FROM horsies_finish_workflow_success($1, $2, $3, $4, 'NOT_OBSERVED', NULL)",
+        "SELECT outcome FROM horsies_finish_graph_node_task_success($1, $2, $3, $4, 'NOT_OBSERVED', NULL)",
     )
     .bind(task_id)
     .bind(WORKER)
@@ -381,7 +381,7 @@ async fn the_row_lock_of_a_start_ends_before_its_miss_path() {
         },
     )
     .await;
-    let workflow_id = link_workflow_task(&pool, task_id, "ENQUEUED", "RUNNING").await;
+    let workflow_id = link_workflow_task(&pool, task_id, "ENQUEUED", "ACTIVE").await;
     let mut holder = pool.begin().await.expect("begin the holder");
     let holder_pid = backend_pid(&mut holder).await;
     sql::query(TASK_LOCK_SQL)

@@ -36,10 +36,10 @@ CREATE FUNCTION fixture_workflow(p_id uuid, p_status text) RETURNS void LANGUAGE
     INSERT INTO horsies_runs (
         id, name, definition_key, status, on_error, output_node_index, success_policy, result, error,
         parent_run_id, parent_node_index, root_run_id, depth, sent_at, created_at, started_at,
-        completed_at, updated_at
+        completed_at, updated_at, form, build_stage
     ) VALUES (
         p_id, 'fixture.workflow', NULL, p_status, 'fail', NULL, NULL, NULL, NULL,
-        NULL, NULL, p_id, 0, now(), now(), now(), NULL, now()
+        NULL, NULL, p_id, 0, now(), now(), now(), NULL, now(), 'GRAPH', 'BUILT'
     )
 $$;
 
@@ -47,13 +47,13 @@ CREATE FUNCTION fixture_node(p_id uuid, p_workflow uuid, p_index integer, p_stat
 RETURNS void LANGUAGE sql AS $$
     INSERT INTO horsies_graph_nodes (
         id, run_id, node_index, node_id, task_name, input, queue_name, priority, dependencies, args_from,
-        context_from, allow_failed_deps, join_type, min_success, task_options, max_retries, execution,
+        context_from, allow_failed_dependencies, join_type, min_success, task_options, max_retries, execution,
         good_until, retention_class_key, downstream_child_graph, status, task_id, node_kind, child_run_id,
         child_workflow_name, child_builder_name, child_input_given, child_run_summary, result, error,
         created_at, started_at, completed_at
     ) VALUES (
         p_id, p_workflow, p_index, 'node_' || p_index, 'fixture.task', '{"x":1}', 'default', 100, '{}', NULL,
-        NULL, FALSE, 'all', NULL, NULL, 1, 'ISOLATED',
+        NULL, 'NONE', 'all', NULL, NULL, 1, 'ISOLATED',
         NULL, 'forever', 'NONE', p_status, p_task, 'TASK', NULL, NULL,
         NULL, NULL, NULL, NULL, NULL, now(), NULL,
         NULL
@@ -95,7 +95,7 @@ SELECT expect_value(
 );
 
 -- Non-runnable lookup and the success completions.
-SELECT * FROM horsies_find_non_runnable_workflow_tasks(ARRAY['00000000-0000-7000-8000-000000000001'::uuid]);
+SELECT * FROM horsies_find_non_runnable_graph_node_tasks(ARRAY['00000000-0000-7000-8000-000000000001'::uuid]);
 UPDATE horsies_tasks SET status = 'RUNNING', claim_expires_at = NULL, started_at = now(),
     worker_pid = 1, worker_hostname = 'h', worker_process_name = 'p'
 WHERE id = '00000000-0000-7000-8000-000000000001';
@@ -219,7 +219,7 @@ SELECT fixture_node(
 );
 SELECT expect_value(
     'finish_workflow_success',
-    (SELECT outcome FROM horsies_finish_workflow_success(
+    (SELECT outcome FROM horsies_finish_graph_node_task_success(
         '00000000-0000-7000-8000-00000000000c', 'w1',
         (SELECT claimed_at FROM horsies_tasks WHERE id = '00000000-0000-7000-8000-00000000000c'), '{"ok":1}',
         'NOT_OBSERVED', NULL)),
@@ -291,7 +291,7 @@ SELECT fixture_node(
 );
 SELECT expect_value(
     'abandon_nodes_of_paused_workflows',
-    (SELECT count(*)::text FROM horsies_abandon_nodes_of_paused_workflows(
+    (SELECT count(*)::text FROM horsies_abandon_nodes_of_paused_runs(
         ARRAY['00000000-0000-7000-8000-0000000000a2'::uuid])),
     '1'
 );
@@ -303,7 +303,7 @@ SELECT fixture_node(
 );
 SELECT expect_value(
     'cancel_nodes_of_cancelled_workflow',
-    (SELECT count(*)::text FROM horsies_cancel_nodes_of_cancelled_workflow(
+    (SELECT count(*)::text FROM horsies_cancel_nodes_of_cancelled_run(
         ARRAY['00000000-0000-7000-8000-0000000000a3'::uuid])),
     '1'
 );

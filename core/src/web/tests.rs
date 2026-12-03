@@ -1238,7 +1238,7 @@ fn coalescer_pins_channel_topics_order_dedup_and_cap() {
         CHANNEL_TOPICS,
         [
             ("horsies_task_status", "tasks"),
-            ("horsies_workflow_status", "workflows"),
+            ("horsies_run_status", "workflows"),
             ("horsies_worker_state", "workers"),
         ]
     );
@@ -2210,7 +2210,7 @@ async fn broadcaster_subscribes_on_the_broker_listener_and_batches_real_notify_b
         ("horsies_task_status", "t1"),
         ("horsies_task_status", "t1"),
         ("horsies_task_status", "t2"),
-        ("horsies_workflow_status", "w1"),
+        ("horsies_run_status", "w1"),
         ("horsies_worker_state", "worker-1"),
     ] {
         sql::query("SELECT pg_notify($1, $2)")
@@ -2861,12 +2861,12 @@ async fn the_run_route_answers_the_run_its_failed_indices_and_its_edges() {
         "INSERT INTO horsies_runs (
             id, name, definition_key, status, on_error, output_node_index, success_policy,
             result, error, parent_run_id, parent_node_index, root_run_id, depth,
-            sent_at, created_at, started_at, completed_at, updated_at
+            sent_at, created_at, started_at, completed_at, updated_at, form, build_stage
         ) VALUES (
             $1, 'web_run_detail_flow', 'tests.alpha.v1', 'FAILED', 'fail', NULL, NULL,
             NULL, NULL, NULL, NULL, $1, 0,
             NOW() - interval '120 seconds', NOW() - interval '120 seconds',
-            NOW() - interval '120 seconds', NOW(), NOW()
+            NOW() - interval '120 seconds', NOW(), NOW(), 'GRAPH', 'BUILT'
         )",
     )
     .bind(run_id)
@@ -2877,14 +2877,14 @@ async fn the_run_route_answers_the_run_its_failed_indices_and_its_edges() {
         "INSERT INTO horsies_graph_nodes (
             downstream_child_graph,
             id, run_id, node_index, node_id, task_name, input, queue_name, priority,
-            dependencies, args_from, context_from, allow_failed_deps, join_type,
+            dependencies, args_from, context_from, allow_failed_dependencies, join_type,
             min_success, task_options, max_retries, execution, good_until,
             retention_class_key, status, task_id, node_kind, child_run_id,
             child_workflow_name, child_builder_name, child_run_summary, result, error,
             created_at, started_at, completed_at
         ) VALUES (
             'NONE', $1, $2, 0, NULL, 'web_run_detail_task', '{}', 'default', 100,
-            '{}'::integer[], NULL, NULL, FALSE, 'all',
+            '{}'::integer[], NULL, NULL, 'NONE', 'all',
             NULL, NULL, 0, 'ISOLATED', NULL,
             'forever', 'FAILED', NULL, 'TASK', NULL,
             NULL, NULL, NULL, NULL, NULL,
@@ -3130,10 +3130,10 @@ async fn seed_paused_parent_of_a_ready_child(pool: &TestPool, prefix: &str) -> U
         "INSERT INTO horsies_runs (
              id, name, status, on_error, definition_key, depth,
              root_run_id, sent_at, created_at, started_at,
-             completed_at, updated_at
+             completed_at, updated_at, form, build_stage
          ) VALUES (
              $1, $2, 'PAUSED', 'fail', 'web.resume.parent.v1', 0, $1,
-             NOW(), NOW(), NOW(), NULL, NOW()
+             NOW(), NOW(), NOW(), NULL, NOW(), 'GRAPH', 'BUILT'
          )",
     )
     .bind(workflow_id)
@@ -3144,7 +3144,7 @@ async fn seed_paused_parent_of_a_ready_child(pool: &TestPool, prefix: &str) -> U
     sql::query(
         "INSERT INTO horsies_graph_nodes (
              id, run_id, node_index, node_id, task_name, input, queue_name, priority,
-             dependencies, args_from, context_from, allow_failed_deps, join_type,
+             dependencies, args_from, context_from, allow_failed_dependencies, join_type,
              min_success, task_options, max_retries, execution, good_until,
              retention_class_key, status, task_id, node_kind, child_run_id,
              child_workflow_name, child_builder_name, child_input_given,
@@ -3152,7 +3152,7 @@ async fn seed_paused_parent_of_a_ready_child(pool: &TestPool, prefix: &str) -> U
              created_at, started_at, completed_at
          ) VALUES (
              $1, $2, 0, 'node_0', 'web_resume_child', '{}', 'default', 100,
-             '{}', NULL, NULL, FALSE, 'all',
+             '{}', NULL, NULL, 'NONE', 'all',
              NULL, NULL, NULL, NULL, NULL,
              NULL, 'READY', NULL, 'CHILD_GRAPH', NULL,
              'web_resume_child', 'web.resume.child.v1', 'NOT_GIVEN',
@@ -3973,7 +3973,7 @@ async fn the_workflow_list_route_refuses_an_unknown_query_parameter() {
     assert_unknown_parameter_refused_and_known_accepted(
         "/api/workflows",
         &["workflow_name", "status", "limit"],
-        "workflow_name=a&status=RUNNING&limit=10",
+        "workflow_name=a&status=ACTIVE&limit=10",
         StatusCode::SERVICE_UNAVAILABLE,
     )
     .await;

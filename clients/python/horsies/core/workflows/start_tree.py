@@ -1,7 +1,7 @@
 """The node rows of a workflow start: the client's part of the start tree.
 
 The core builds the tree (``CoreHandle.start_workflow_async``,
-``horsies_workflow_start``) from these rows and from the child spec source
+``horsies_run_start``) from these rows and from the child spec source
 of the broker, which builds each pre-built child.
 """
 

@@ -1,8 +1,8 @@
-"""Workflow pause: the workflow_done notification comes from the status trigger.
+"""Workflow pause: the horsies_run_done notification comes from the status trigger.
 
 Both pause paths (the handle's pause_workflow_async and the engine's on_error=pause)
 change each paused workflow from RUNNING to PAUSED in one transaction. The
-status trigger sends one workflow_done per paused workflow at commit; the
+status trigger sends one horsies_run_done per paused workflow at commit; the
 pause paths send no NOTIFY of their own. The handle's pause runs on a broker
 whose connections go through a proxy that refuses every client statement that
 names pg_notify, so a NOTIFY of the pause itself fails the pause.
@@ -40,7 +40,7 @@ async def workflow_done_listener() -> AsyncGenerator[psycopg.AsyncConnection, No
     connection = await psycopg.AsyncConnection.connect(
         to_psycopg_url(DB_URL), autocommit=True,
     )
-    await connection.execute('LISTEN workflow_done')
+    await connection.execute('LISTEN horsies_run_done')
     yield connection
     await connection.close()
 
@@ -78,10 +78,10 @@ async def _insert_running_workflow(
             INSERT INTO horsies_runs
                 (id, name, status, on_error, depth, root_run_id,
                  parent_run_id, parent_node_index,
-                 sent_at, created_at, started_at, updated_at)
+                 sent_at, created_at, started_at, updated_at, form, build_stage)
             VALUES
                 (:id, 'pause_notification', 'ACTIVE', :on_error, :depth,
-                 :root, :parent, :parent_index, NOW(), NOW(), NOW(), NOW())
+                 :root, :parent, :parent_index, NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')
         """),
         {
             'id': workflow_id,

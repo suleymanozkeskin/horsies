@@ -2,7 +2,7 @@
 //! worker claims it again: the row is CLAIMED by that worker once more, so
 //! only the claim generation tells the two dispatches apart. The post-claim
 //! workflow check (`PostgresBroker::filter_non_runnable_workflow_tasks`) and
-//! the pre-start stop (`horsies_workflow_task_stop_before_start`) fence on
+//! the pre-start stop (`horsies_run_task_stop_before_start`) fence on
 //! it.
 
 use chrono::{DateTime, Duration, Utc};
@@ -297,7 +297,7 @@ async fn t16_skips_tasks_whose_workflow_is_not_cancelled() {
     let pool = pool().await;
     let (_, reclaimed) = generations();
     let task_id = seed_task(&pool, &workflow_task_claimed_at(reclaimed)).await;
-    let workflow_id = link_workflow_task(&pool, task_id, "ENQUEUED", "RUNNING").await;
+    let workflow_id = link_workflow_task(&pool, task_id, "ENQUEUED", "ACTIVE").await;
 
     let outcomes = terminalize(
         &pool,

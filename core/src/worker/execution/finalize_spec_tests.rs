@@ -157,9 +157,9 @@ async fn seed_workflow_for(pool: &TestPool, task_id: Uuid, queue: &str) -> Uuid 
     sql::query(
         "INSERT INTO horsies_runs (
              id, name, definition_key, status, on_error, depth, root_run_id,
-             sent_at, created_at, started_at, updated_at
+             sent_at, created_at, started_at, updated_at, form, build_stage
          ) VALUES ($1, 'finalize_spec_workflow', NULL, 'ACTIVE', 'fail', 0, $1,
-                   NOW(), NOW(), NOW(), NOW())",
+                   NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')",
     )
     .bind(workflow_id)
     .execute(pool)
@@ -168,10 +168,10 @@ async fn seed_workflow_for(pool: &TestPool, task_id: Uuid, queue: &str) -> Uuid 
     sql::query(
         "INSERT INTO horsies_graph_nodes (
              downstream_child_graph, id, run_id, node_index, node_id, task_name, input, queue_name, priority,
-             dependencies, allow_failed_deps, join_type, max_retries, execution,
+             dependencies, allow_failed_dependencies, join_type, max_retries, execution,
              retention_class_key, status, task_id, node_kind, created_at, started_at
          ) VALUES ('NONE', $1, $2, 0, 'only', $3, '{}', $4, 100,
-                   '{}', FALSE, 'all', 0, 'ISOLATED',
+                   '{}', 'NONE', 'all', 0, 'ISOLATED',
                    'forever', 'RUNNING', $5, 'TASK', NOW(), NOW())",
     )
     .bind(Uuid::new_v4())
@@ -978,7 +978,7 @@ async fn phase_two_of_a_plain_task_wakes_its_queue_once() {
 }
 
 /// A workflow task with no phase-2 record is a replay: the node finish
-/// writes nothing and sends no wake (`horsies_workflow_node_apply`,
+/// writes nothing and sends no wake (`horsies_run_node_apply`,
 /// `0005_workflow_functions.sql:1914-1915`). The wake is the baseline's
 /// single source. Python's phase 2
 /// (`test_phase_two_wakes_the_queue_of_the_task_once[no_node]`) sends the
@@ -1012,7 +1012,7 @@ fn longest_queue() -> String {
 }
 
 /// The node finish sends its wake on the channel of the node row's queue,
-/// not on a queue that the caller names (`horsies_workflow_node_apply`,
+/// not on a queue that the caller names (`horsies_run_node_apply`,
 /// `0005_workflow_functions.sql:1919`, `:1972`). The schema bounds a node's
 /// queue at [`LONGEST_QUEUE_BYTES`], so `task_queue_<queue>` always fits
 /// PostgreSQL's channel limit and the server cannot refuse the wake for its
@@ -1037,10 +1037,10 @@ async fn the_node_finish_wakes_the_queue_of_the_node_row() {
     let refused = sql::query(
         "INSERT INTO horsies_graph_nodes (
              downstream_child_graph, id, run_id, node_index, node_id, task_name, input,
-             queue_name, priority, dependencies, allow_failed_deps, join_type, status,
+             queue_name, priority, dependencies, allow_failed_dependencies, join_type, status,
              node_kind, created_at, max_retries, execution, retention_class_key
          ) VALUES ('NONE', $1, $2, 1, 'node_1', $3, '{}', $4, 100, '{0}',
-                   FALSE, 'all', 'PENDING', 'TASK', NOW(), 0, 'ISOLATED', 'forever')",
+                   'NONE', 'all', 'PENDING', 'TASK', NOW(), 0, 'ISOLATED', 'forever')",
     )
     .bind(Uuid::new_v4())
     .bind(workflow_id)

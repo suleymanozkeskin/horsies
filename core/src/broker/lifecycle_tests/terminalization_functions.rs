@@ -3,7 +3,7 @@
 //! The rows that a matrix test of `broker/terminalization_matrix.rs` already
 //! checks in full are not repeated here. The rows run against the 0004
 //! writers that keep their kinds:
-//! `horsies_finish_workflow_success` writes `COMPLETE_LOCKED`,
+//! `horsies_finish_graph_node_task_success` writes `COMPLETE_LOCKED`,
 //! `horsies_finish_failed_attempt` writes `FAIL_RUNNING`,
 //! `horsies_finish_stale_attempt` (with no retry) writes `FAIL_STALE` and
 //! `horsies_cancel_task` writes `CANCEL_ADMIN`.
@@ -196,14 +196,14 @@ mod applied_transitions {
     }
 
     /// Python `TestAppliedTransitions::test_completion_clears_an_earlier_attempts_failure_summary`,
-    /// locked arm, on `horsies_finish_workflow_success` (kind
+    /// locked arm, on `horsies_finish_graph_node_task_success` (kind
     /// `COMPLETE_LOCKED`). The one-statement writer records the completion as
     /// attempt two; Python's locked writer wrote no attempt of its own.
     #[tokio::test]
     async fn completion_clears_an_earlier_attempts_failure_summary_workflow_success() {
         let pool = pool().await;
         let workflow_id = Uuid::new_v4();
-        seed_workflow(&pool, workflow_id, "RUNNING").await;
+        seed_workflow(&pool, workflow_id, "ACTIVE").await;
         let task_id = seed_task(
             &pool,
             &TaskSeed {
@@ -249,7 +249,7 @@ mod refusals {
         let pool = pool().await;
         let plain = seed_task(&pool, &TaskSeed::pending()).await;
         let workflow_id = Uuid::new_v4();
-        seed_workflow(&pool, workflow_id, "RUNNING").await;
+        seed_workflow(&pool, workflow_id, "ACTIVE").await;
         let workflow_task = seed_task(
             &pool,
             &TaskSeed {
@@ -1172,7 +1172,7 @@ mod cancel_owned_orphan {
     async fn a_terminal_link_still_leaves_the_backing_task_orphaned() {
         let pool = pool().await;
         let task_id = seed_task(&pool, &claimed_workflow_task()).await;
-        let workflow_id = link_workflow_task(&pool, task_id, "COMPLETED", "RUNNING").await;
+        let workflow_id = link_workflow_task(&pool, task_id, "COMPLETED", "ACTIVE").await;
 
         let outcomes = terminalize(&pool, &cancel_owned_orphan(task_id, owned_claim()))
             .await
@@ -1201,7 +1201,7 @@ mod cancel_owned_orphan {
     async fn a_stale_generation_is_a_lost_claim_even_with_a_live_link() {
         let pool = pool().await;
         let task_id = seed_task(&pool, &claimed_workflow_task()).await;
-        let workflow_id = link_workflow_task(&pool, task_id, "ENQUEUED", "RUNNING").await;
+        let workflow_id = link_workflow_task(&pool, task_id, "ENQUEUED", "ACTIVE").await;
 
         let outcomes = terminalize(
             &pool,
@@ -1311,7 +1311,7 @@ mod cancel_orphaned_tasks {
         )
         .await;
         let linked = seed_task(&pool, &claimed_workflow_task()).await;
-        let workflow_id = link_workflow_task(&pool, linked, "READY", "RUNNING").await;
+        let workflow_id = link_workflow_task(&pool, linked, "READY", "ACTIVE").await;
         let plain = seed_task(&pool, &TaskSeed::claimed()).await;
         let running = seed_task(
             &pool,
@@ -1819,7 +1819,7 @@ mod workflow_scoped_batches {
             link_workflow_task(&pool, eligible_enqueued, "ENQUEUED", "PAUSED").await;
         let wrong_workflow = seed_task(&pool, &claimed_workflow_task()).await;
         let wrong_workflow_id =
-            link_workflow_task(&pool, wrong_workflow, "RUNNING", "RUNNING").await;
+            link_workflow_task(&pool, wrong_workflow, "RUNNING", "ACTIVE").await;
         let wrong_link = seed_task(&pool, &claimed_workflow_task()).await;
         let wrong_link_workflow = link_workflow_task(&pool, wrong_link, "READY", "PAUSED").await;
         let wrong_task_source = seed_task(
@@ -1978,7 +1978,7 @@ mod workflow_scoped_batches {
         let pool = pool().await;
         let live_workflow_task = seed_task(&pool, &claimed_workflow_task()).await;
         let live_workflow_id =
-            link_workflow_task(&pool, live_workflow_task, "ENQUEUED", "RUNNING").await;
+            link_workflow_task(&pool, live_workflow_task, "ENQUEUED", "ACTIVE").await;
         let ready_link_task = seed_task(&pool, &claimed_workflow_task()).await;
         let ready_link_workflow =
             link_workflow_task(&pool, ready_link_task, "READY", "CANCELLED").await;
@@ -2194,7 +2194,7 @@ mod stale_end_after_a_later_attempt {
     async fn a_stale_workflow_success_is_a_lost_claim() {
         let pool = pool().await;
         let workflow_id = Uuid::new_v4();
-        seed_workflow(&pool, workflow_id, "RUNNING").await;
+        seed_workflow(&pool, workflow_id, "ACTIVE").await;
         let task_id = seed_task(&pool, &held_by_the_later_attempt(Origin::WorkflowNode)).await;
         let _node = seed_node(&pool, workflow_id, Some(task_id), "RUNNING").await;
         let later = FinishWorkflowSuccess {

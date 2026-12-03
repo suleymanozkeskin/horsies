@@ -432,7 +432,7 @@ async fn a_policy_parent_with_the_node_in_no_case_keeps_its_error() {
     Child::SkippedOutput
         .run(&pool, child_of(&pool, workflow_id, 0).await, &child_specs)
         .await;
-    assert_eq!(workflow_status(&pool, workflow_id).await, "RUNNING");
+    assert_eq!(workflow_status(&pool, workflow_id).await, "ACTIVE");
     let _spare = finish_node(
         &pool,
         workflow_id,

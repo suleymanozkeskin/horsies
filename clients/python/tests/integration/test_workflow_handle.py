@@ -552,9 +552,9 @@ class TestWorkflowHandleSubWorkflowFields:
                 INSERT INTO horsies_runs
                     (id, name, status, on_error, depth, parent_run_id,
                      parent_node_index, root_run_id, sent_at, created_at,
-                     updated_at)
+                     updated_at, form, build_stage)
                 VALUES (:child_id, 'child_wf', 'ACTIVE', 'fail', 1, :wf_id, 0,
-                        :wf_id, NOW(), NOW(), NOW())
+                        :wf_id, NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')
             """),
             {'child_id': child_wf_id, 'wf_id': handle.workflow_id},
         )
@@ -600,9 +600,9 @@ class TestWorkflowHandleSubWorkflowFields:
                 INSERT INTO horsies_runs
                     (id, name, status, on_error, depth, parent_run_id,
                      parent_node_index, root_run_id, sent_at, created_at,
-                     updated_at)
+                     updated_at, form, build_stage)
                 VALUES (:child_id, 'child_wf', 'COMPLETED', 'fail', 1, :wf_id, 0,
-                        :wf_id, NOW(), NOW(), NOW())
+                        :wf_id, NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')
             """),
             {'child_id': child_wf_id, 'wf_id': handle.workflow_id},
         )
@@ -669,9 +669,9 @@ class TestWorkflowHandleSubWorkflowFields:
                 INSERT INTO horsies_runs
                     (id, name, status, on_error, depth, parent_run_id,
                      parent_node_index, root_run_id, sent_at, created_at,
-                     updated_at)
+                     updated_at, form, build_stage)
                 VALUES (:child_id, 'child_wf', 'FAILED', 'fail', 1, :wf_id, 0,
-                        :wf_id, NOW(), NOW(), NOW())
+                        :wf_id, NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')
             """),
             {'child_id': child_wf_id, 'wf_id': handle.workflow_id},
         )
@@ -729,9 +729,9 @@ class TestWorkflowHandleSubWorkflowFields:
                 INSERT INTO horsies_runs
                     (id, name, status, on_error, depth, parent_run_id,
                      parent_node_index, root_run_id, sent_at, created_at,
-                     updated_at)
+                     updated_at, form, build_stage)
                 VALUES (:child_id, 'child_wf', 'COMPLETED', 'fail', 1, :wf_id, 0,
-                        :wf_id, NOW(), NOW(), NOW())
+                        :wf_id, NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')
             """),
             {'child_id': child_wf_id, 'wf_id': handle.workflow_id},
         )
@@ -818,10 +818,10 @@ class TestWorkflowHandleCancel:
                 INSERT INTO horsies_runs
                     (id, name, status, on_error, depth, parent_run_id,
                      parent_node_index, root_run_id, sent_at, created_at,
-                     started_at, updated_at)
+                     started_at, updated_at, form, build_stage)
                 VALUES
                     (:child_id, 'cancel_completed_at_child', 'PAUSED', 'fail', 1,
-                     :parent_id, 0, :parent_id, NOW(), NOW(), NOW(), NOW())
+                     :parent_id, 0, :parent_id, NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')
             """),
             {'child_id': child_workflow_id, 'parent_id': handle.workflow_id},
         )
@@ -918,7 +918,7 @@ class TestWorkflowHandleCancel:
     ) -> None:
         """N6 regression: cancel locks the workflow row before workflow_tasks.
 
-        The node finish (horsies_workflow_node_finish) locks the workflow
+        The node finish (horsies_run_node_finish) locks the workflow
         row, then the workflow_task row. A peer transaction holds locks in that order
         while cancel runs concurrently. With the correct cancel order,
         cancel waits on the workflow row holding no workflow_task locks,
@@ -996,11 +996,11 @@ class TestWorkflowHandleCancel:
                 INSERT INTO horsies_runs
                     (id, name, status, on_error, depth, parent_run_id,
                      parent_node_index, root_run_id, sent_at, created_at,
-                     started_at, updated_at)
+                     started_at, updated_at, form, build_stage)
                 VALUES
                     (:child_id, 'descendant_completed_at_child', 'ACTIVE',
                      'fail', 1, :parent_id, 0, :parent_id, NOW(), NOW(),
-                     NOW(), NOW())
+                     NOW(), NOW(), 'GRAPH', 'BUILT')
             """),
             {
                 'child_id': child_workflow_id,
@@ -1046,10 +1046,10 @@ class TestWorkflowHandleCancel:
                 INSERT INTO horsies_runs
                     (id, name, status, on_error, depth, parent_run_id,
                      parent_node_index, root_run_id, sent_at, created_at,
-                     started_at, updated_at)
+                     started_at, updated_at, form, build_stage)
                 VALUES
                     (:child_id, 'descendant_lock_child', 'ACTIVE', 'fail', 1,
-                     :parent_id, 0, :parent_id, NOW(), NOW(), NOW(), NOW())
+                     :parent_id, 0, :parent_id, NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')
             """),
             {
                 'child_id': child_workflow_id,
@@ -1061,13 +1061,13 @@ class TestWorkflowHandleCancel:
                 INSERT INTO horsies_graph_nodes
                     (downstream_child_graph, id, run_id, node_index, node_id, task_name,
                      input, queue_name, priority,
-                     dependencies, allow_failed_deps, join_type,
+                     dependencies, allow_failed_dependencies, join_type,
                      node_kind, status, created_at,
                      max_retries, execution, retention_class_key)
                 VALUES
                     ('NONE', :node_id, :child_id, 0, 'child_node',
                      'descendant_cancel_lock_order_a', '{}',
-                     'default', 100, '{}', FALSE, 'all', 'TASK',
+                     'default', 100, '{}', 'NONE', 'all', 'TASK',
                      'PENDING', NOW(),
                      0, 'ISOLATED', 'standard_30d')
             """),
@@ -1601,7 +1601,7 @@ class TestWorkflowHandleInfraErrors:
                 {'wf_id': handle.workflow_id},
             )
         ).scalar_one()
-        assert status == 'RUNNING'
+        assert status == 'ACTIVE'
 
     async def test_results_db_error_returns_err_db_operation_failed(
         self,
@@ -1696,7 +1696,7 @@ class TestListenerFallbackContract:
     The wait and its listener run in the core
     (``CoreHandle.wait_workflow_result_async``). On a broker whose listener
     connect is refused (``listener_refused_broker``) the wait cannot
-    subscribe on ``workflow_done``: it reads the workflow row again every
+    subscribe on ``horsies_run_done``: it reads the workflow row again every
     second. A programming error of the wait (a ``TypeError``) propagates
     through ``get_async``; it is never folded into an answer.
     """
@@ -1826,7 +1826,7 @@ def _expiry_error_json(older_than: timedelta) -> str:
 
 _EXPIRE_PAUSED_WORKFLOW_SQL = text("""
     SELECT outcome, observed_status, expired_task_ids
-    FROM horsies_workflow_expire_paused(
+    FROM horsies_run_expire_paused(
         CAST(:wf_id AS uuid), CAST(:age_us AS bigint), CAST(:error AS text)
     )
 """)
@@ -1841,7 +1841,7 @@ async def _expire_each_at_one_now(
     paused_for: dict[str, timedelta],
 ) -> tuple[list[str], dict[str, str]]:
     """Set ``updated_at`` of each workflow, then call
-    ``horsies_workflow_expire_paused`` for it with the age in microseconds,
+    ``horsies_run_expire_paused`` for it with the age in microseconds,
     as the core's paused expiry does, all in one transaction on one
     connection; then roll the transaction back.
 
@@ -1907,7 +1907,7 @@ class TestPausedExpiryAge:
     (``ReaperMixin._expire_paused_workflows``,
     ``CoreHandle.expire_paused_workflows_async``): it sends
     ``older_than // timedelta(microseconds=1)``, reads the candidates and calls
-    ``horsies_workflow_expire_paused`` for each, in autocommit.
+    ``horsies_run_expire_paused`` for each, in autocommit.
     """
 
 

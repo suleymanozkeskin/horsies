@@ -11,7 +11,7 @@ use crate::test_support::migrated_pool;
 
 const TASK_STATUS_CHANNEL: &str = "horsies_task_status";
 const TASK_DONE_CHANNEL: &str = "task_done";
-const WORKFLOW_STATUS_CHANNEL: &str = "horsies_workflow_status";
+const RUN_STATUS_CHANNEL: &str = "horsies_run_status";
 const WORKER_STATE_CHANNEL: &str = "horsies_worker_state";
 
 async fn next_notification(listener: &mut TestListener) -> tokio_postgres::Notification {
@@ -61,10 +61,10 @@ async fn seed_workflow(pool: &TestPool, workflow_id: Uuid) {
         "INSERT INTO horsies_runs (
             id, name, status, on_error, output_node_index,
             definition_key, depth, root_run_id,
-            sent_at, created_at, started_at, updated_at
+            sent_at, created_at, started_at, updated_at, form, build_stage
         ) VALUES (
             $1, 'w1_trigger_workflow', 'ACTIVE', 'fail', NULL,
-            'test.w1.v1', 0, $1, NOW(), NOW(), NOW(), NOW()
+            'test.w1.v1', 0, $1, NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT'
         )",
     )
     .bind(workflow_id)
@@ -269,13 +269,13 @@ async fn migration_0038_monitoring_triggers_deliver_each_channel() {
         .await
         .expect("connect workflow listener");
     workflow_listener
-        .listen(WORKFLOW_STATUS_CHANNEL)
+        .listen(RUN_STATUS_CHANNEL)
         .await
         .expect("listen workflow channel");
     seed_workflow(&pool, workflow_id).await;
     assert_notification(
         &mut workflow_listener,
-        WORKFLOW_STATUS_CHANNEL,
+        RUN_STATUS_CHANNEL,
         &workflow_id.to_string(),
     )
     .await;
@@ -286,7 +286,7 @@ async fn migration_0038_monitoring_triggers_deliver_each_channel() {
         .expect("update workflow status");
     assert_notification(
         &mut workflow_listener,
-        WORKFLOW_STATUS_CHANNEL,
+        RUN_STATUS_CHANNEL,
         &workflow_id.to_string(),
     )
     .await;

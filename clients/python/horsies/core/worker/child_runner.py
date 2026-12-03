@@ -844,7 +844,7 @@ def stopped_before_start_of(
     record: StopRecord,
 ) -> StoppedBeforeRunning | _WorkflowResumedBeforeStart:
     """The stop of a workflow task whose start missed
-    (``horsies_workflow_task_stop_before_start``), by the step that ran:
+    (``horsies_run_task_stop_before_start``), by the step that ran:
 
     - ``EXPIRED``: TASK_EXPIRED; phase 2 of the node is owed.
     - ``ABANDONED`` (PAUSED workflow), ``CANCELLED`` (CANCELLED workflow):
@@ -1050,7 +1050,7 @@ def _after_missed_start(
 
     - ``WORKFLOW_PAUSED``, ``WORKFLOW_CANCELLED``, ``WORKFLOW_EXPIRED``,
       ``NODE_NOT_LINKED``: the miss of a workflow task. One
-      ``horsies_workflow_task_stop_before_start``
+      ``horsies_run_task_stop_before_start``
       (``CoreChildHandle.stop_workflow_task_before_start``), fenced to the
       claim generation, which judges the task again under its own locks:
       the expiry, the abandon of a PAUSED workflow, the cancel of a

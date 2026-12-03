@@ -140,6 +140,11 @@
 //!   indexes; maps the run states `PENDING` and `RUNNING` to `ACTIVE`;
 //!   replaces the boolean `is_subworkflow` with the text `node_kind`; and
 //!   creates again every function that reads them.
+//!   Version 1031 (`1031_run_function_names.sql`) gives the SQL functions,
+//!   their row type and the notify channels their run names
+//!   (`horsies_workflow_<rest>` is `horsies_run_<rest>`; `workflow_done` is
+//!   `horsies_run_done`, `horsies_workflow_status` is `horsies_run_status`)
+//!   and creates again every function whose text names them.
 //!
 //! The released text of a migration never changes: a database that applied
 //! another text of it is refused ([`SchemaRefusal::MigrationEdited`]), so a
@@ -455,13 +460,17 @@ pub(crate) const COMMAND_READ_WAITS_FOR_A_FOUND_COMMIT_MIGRATION_VERSION: i64 = 
 /// tables, maps the run states to `ACTIVE` and stores the node kind
 /// (`core/migrations/1030_run_tables.sql`).
 pub(crate) const RUN_TABLES_MIGRATION_VERSION: i64 = 1030;
+/// Version of the migration that gives the SQL functions, their row type and
+/// the notify channels their run names
+/// (`core/migrations/1031_run_function_names.sql`).
+pub(crate) const RUN_FUNCTION_NAMES_MIGRATION_VERSION: i64 = 1031;
 
 /// The files of `core/migrations/`, one per migration after the baseline,
 /// in apply order: the version of the migration, the file name and the text.
 /// The core includes them by relative path and keeps no copy. A file added to
 /// the folder without a line here fails
 /// `later_migration_list_is_the_whole_folder`.
-pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 30] = [
+pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 31] = [
     (
         LIFECYCLE_RECORD_MIGRATION_VERSION,
         "1001_lifecycle_record.sql",
@@ -611,6 +620,11 @@ pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 30] = [
         RUN_TABLES_MIGRATION_VERSION,
         "1030_run_tables.sql",
         include_str!("../../migrations/1030_run_tables.sql"),
+    ),
+    (
+        RUN_FUNCTION_NAMES_MIGRATION_VERSION,
+        "1031_run_function_names.sql",
+        include_str!("../../migrations/1031_run_function_names.sql"),
     ),
 ];
 
@@ -962,7 +976,7 @@ struct MigrationSource {
 /// The embedded chain, in apply order: the baseline, then the migrations of
 /// [`LATER_MIGRATION_FILES`]. The Python client installs through the core,
 /// so both clients apply the same chain.
-const MIGRATION_SOURCES: [MigrationSource; 31] = [
+const MIGRATION_SOURCES: [MigrationSource; 32] = [
     // The baseline creates horsies_client_family with the CHECK
     // horsies_client_family_family_known: family IN ('PYTHON', 'RUST')
     // (baseline `0001_tables.sql`). Online: it runs on an empty database
@@ -1486,6 +1500,25 @@ const MIGRATION_SOURCES: [MigrationSource; 31] = [
         admitted_families: &[],
         readers: ReaderPublication::NotPublished,
         locking: MigrationLocking::Exclusive,
+        exact_indexes: &[],
+        retired_indexes: &[],
+    },
+    // The migration renames the row type of the advance and the functions
+    // whose name says "workflow" (and two whose "run" is a claim), and
+    // creates again every function whose text names a renamed function, the
+    // type or a renamed notify channel. It publishes no reader. Online: a
+    // rename and a function change the catalog only; no table is read or
+    // written.
+    MigrationSource {
+        version: LATER_MIGRATION_FILES[30].0,
+        description: "run function names",
+        script: SqlScript::new(
+            "migration_1031_run_function_names",
+            LATER_MIGRATION_FILES[30].2,
+        ),
+        admitted_families: &[],
+        readers: ReaderPublication::NotPublished,
+        locking: MigrationLocking::Online,
         exact_indexes: &[],
         retired_indexes: &[],
     },

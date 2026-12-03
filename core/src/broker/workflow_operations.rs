@@ -1,13 +1,13 @@
 //! Workflow operations of a client handle on its main core pool, one 0005
 //! function each (`core/baseline/0005_workflow_functions.sql`):
 //!
-//! - [`PostgresBroker::pause_workflow`]: `horsies_workflow_pause`, the pause of
+//! - [`PostgresBroker::pause_workflow`]: `horsies_run_pause`, the pause of
 //!   a RUNNING workflow and its RUNNING descendants.
-//! - [`PostgresBroker::cancel_workflow`]: `horsies_workflow_cancel`, the cancel
+//! - [`PostgresBroker::cancel_workflow`]: `horsies_run_cancel`, the cancel
 //!   of a workflow tree.
-//! - [`PostgresBroker::resume_client_workflow`]: `horsies_workflow_resume`, the
+//! - [`PostgresBroker::resume_client_workflow`]: `horsies_run_resume`, the
 //!   resume of a PAUSED tree, with its child starts from the client's source.
-//! - [`PostgresBroker::expire_paused_workflows`][]: `horsies_workflow_expire_paused`
+//! - [`PostgresBroker::expire_paused_workflows`][]: `horsies_run_expire_paused`
 //!   per candidate, the paused expiry of the reaper.
 //! - [`PostgresBroker::delete_expired_workflows`]: the workflow retention
 //!   delete of the reaper, in bounded batches (not a 0005 function: one
@@ -67,7 +67,7 @@ pub struct WorkflowRetentionFailed {
 }
 
 impl PostgresBroker {
-    /// Pause a workflow tree: `horsies_workflow_pause`, one statement in
+    /// Pause a workflow tree: `horsies_run_pause`, one statement in
     /// autocommit (Python `pause_workflow`,
     /// `clients/python/horsies/core/workflows/lifecycle.py`).
     ///
@@ -92,7 +92,7 @@ impl PostgresBroker {
         lifecycle::pause_workflow(self, workflow_id).await
     }
 
-    /// Cancel a workflow tree: `horsies_workflow_cancel`, one statement in
+    /// Cancel a workflow tree: `horsies_run_cancel`, one statement in
     /// autocommit (Python `WorkflowHandle.cancel_async`,
     /// `clients/python/horsies/core/models/workflow/handle.py`).
     ///
@@ -112,7 +112,7 @@ impl PostgresBroker {
 
     /// Resume a workflow tree of a client that builds its children through
     /// `source` (Python `resume_workflow`,
-    /// `clients/python/horsies/core/workflows/lifecycle.py`): `horsies_workflow_resume`
+    /// `clients/python/horsies/core/workflows/lifecycle.py`): `horsies_run_resume`
     /// in a transaction with the child starts it owes, then the parent
     /// advances after the commit, then the recovery pass of the tree.
     ///
@@ -145,7 +145,7 @@ impl PostgresBroker {
     /// Expire the PAUSED workflows older than `older_than`, at most
     /// `batch_size` per call (Python `expire_paused_workflows`,
     /// `clients/python/horsies/core/workflows/lifecycle.py`): one read of the
-    /// candidates, oldest first, then one `horsies_workflow_expire_paused` per
+    /// candidates, oldest first, then one `horsies_run_expire_paused` per
     /// candidate in autocommit, on the main core pool with the reserve. A
     /// resume that committed first wins.
     ///

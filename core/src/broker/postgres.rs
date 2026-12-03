@@ -2681,7 +2681,7 @@ impl PostgresBroker {
     /// The claimed tasks of a claim pass that must not be dispatched because
     /// their workflow is PAUSED or CANCELLED, after the settle wrote what
     /// each of them needs, through
-    /// `horsies_workflow_claimed_tasks_settle`
+    /// `horsies_run_claimed_tasks_settle`
     /// ([`crate::broker::workflow_claim_settle`]):
     /// - PAUSED: this worker's claim at its claim generation is abandoned,
     ///   and the node of an abandoned task goes back to READY with no task;
@@ -4352,7 +4352,7 @@ mod filter_non_runnable_tests {
 
     /// The bounded lookup of the interim function.
     const FIND_NON_RUNNABLE_WORKFLOW_TASKS_SQL: &str =
-        "SELECT id, status FROM horsies_find_non_runnable_workflow_tasks($1)";
+        "SELECT id, status FROM horsies_find_non_runnable_graph_node_tasks($1)";
 
     #[tokio::test]
     async fn bounded_lookup_preserves_rows_for_duplicates_missing_links_and_status_changes() {
@@ -4363,10 +4363,10 @@ mod filter_non_runnable_tests {
             .await
             .unwrap();
         let mut ids = Vec::new();
-        for status in ["PAUSED", "CANCELLED", "RUNNING"] {
+        for status in ["PAUSED", "CANCELLED", "ACTIVE"] {
             let workflow_id = Uuid::new_v4();
             sql::query(
-                "INSERT INTO horsies_runs(id,name,status,on_error,depth,root_run_id,sent_at,created_at,updated_at) VALUES($1,'lookup_test',$2,'fail',0,$1,NOW(),NOW(),NOW())",
+                "INSERT INTO horsies_runs(id,name,status,on_error,depth,root_run_id,sent_at,created_at,updated_at, form, build_stage) VALUES($1,'lookup_test',$2,'fail',0,$1,NOW(),NOW(),NOW(), 'GRAPH', 'BUILT')",
             )
             .bind(workflow_id)
             .bind(status)
@@ -4376,7 +4376,7 @@ mod filter_non_runnable_tests {
             for index in 0..2 {
                 let task_id = Uuid::new_v4();
                 ids.push(task_id);
-                sql::query("INSERT INTO horsies_graph_nodes(downstream_child_graph, id,run_id,node_index,node_id,task_name,input,queue_name,priority,dependencies,allow_failed_deps,join_type,status,node_kind,max_retries,execution,retention_class_key,task_id,created_at) VALUES('NONE', $1,$2,$3,$4,'lookup_test','null','default',100,'{}',FALSE,'all','ENQUEUED','TASK',0,'ISOLATED','forever',$5,NOW())")
+                sql::query("INSERT INTO horsies_graph_nodes(downstream_child_graph, id,run_id,node_index,node_id,task_name,input,queue_name,priority,dependencies,allow_failed_dependencies,join_type,status,node_kind,max_retries,execution,retention_class_key,task_id,created_at) VALUES('NONE', $1,$2,$3,$4,'lookup_test','null','default',100,'{}','NONE','all','ENQUEUED','TASK',0,'ISOLATED','forever',$5,NOW())")
                     .bind(Uuid::new_v4()).bind(workflow_id).bind(index)
                     .bind(format!("node_{index}")).bind(task_id)
                     .execute(&mut *tx).await.unwrap();
@@ -4462,9 +4462,9 @@ mod filter_non_runnable_tests {
             "INSERT INTO horsies_runs (
                 id, name, status, on_error, output_node_index,
                 definition_key, depth, root_run_id,
-                sent_at, created_at, started_at, updated_at
+                sent_at, created_at, started_at, updated_at, form, build_stage
             ) VALUES ($1, 'c15_wf', 'PAUSED', 'fail', NULL, 'test.c15.v1', 0, $1,
-                      NOW(), NOW(), NOW(), NOW())",
+                      NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')",
         )
         .bind(wf_id)
         .execute(&pool)
@@ -4474,11 +4474,11 @@ mod filter_non_runnable_tests {
         sql::query(
             "INSERT INTO horsies_graph_nodes (
                 downstream_child_graph, id, run_id, node_index, node_id, task_name, input,
-                queue_name, priority, dependencies, allow_failed_deps, join_type,
+                queue_name, priority, dependencies, allow_failed_dependencies, join_type,
                 status, node_kind, max_retries, execution, retention_class_key,
                 task_id, created_at
             ) VALUES ('NONE', $1, $2, 0, 'node_0', 'c15_task', 'null',
-                      'default', 100, '{}', FALSE, 'all',
+                      'default', 100, '{}', 'NONE', 'all',
                       'ENQUEUED', 'TASK', 3, 'ISOLATED', 'standard_30d',
                       $3, NOW())",
         )

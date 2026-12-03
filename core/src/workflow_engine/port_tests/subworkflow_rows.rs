@@ -326,7 +326,7 @@ async fn a_root_nesting_stops_at_the_depth_limit() {
     parent.output_index = Some(0);
     // The start builds the whole nesting in one statement: the depth-32
     // workflow fails its root node, and the start advances each parent node
-    // up to the root workflow before it commits (`horsies_workflow_start_advance`).
+    // up to the root workflow before it commits (`horsies_run_start_advance`).
     let root_id = start(&db.pool, &parent, &child_specs).await;
 
     let deepest = workflows_at_depth(&db.pool, MAX_SUBWORKFLOW_DEPTH).await;
@@ -582,7 +582,7 @@ async fn two_failed_children_keep_the_first_error_on_the_parent() {
     .await;
 
     let row = workflow(&pool, parent_id).await;
-    assert_eq!(row.status, "RUNNING");
+    assert_eq!(row.status, "ACTIVE");
     let error = row.error.expect("the parent stores the first error");
     assert!(error.contains(&child1.to_string()), "{error}");
     assert!(!error.contains(&child2.to_string()), "{error}");

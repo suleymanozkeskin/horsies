@@ -115,25 +115,25 @@ _WORKFLOW_SQL: Final[LiteralString] = """
     INSERT INTO horsies_runs (
         id, name, definition_key, status, on_error, output_node_index, success_policy, result,
         error, parent_run_id, parent_node_index, root_run_id, depth, sent_at,
-        created_at, started_at, completed_at, updated_at
+        created_at, started_at, completed_at, updated_at, form, build_stage
     ) VALUES (
         %(id)s, 'nightly_etl', 'etl.v1', 'ACTIVE', 'fail', 1, NULL, NULL,
         NULL, NULL, NULL, %(id)s, 0, %(at)s,
-        %(at)s, %(at)s, NULL, %(at)s
+        %(at)s, %(at)s, NULL, %(at)s, 'GRAPH', 'BUILT'
     )
 """
 
 _NODE_SQL: Final[LiteralString] = """
     INSERT INTO horsies_graph_nodes (downstream_child_graph,
         id, run_id, node_index, node_id, task_name, input, queue_name, priority,
-        dependencies, args_from, context_from, allow_failed_deps, join_type, min_success,
+        dependencies, args_from, context_from, allow_failed_dependencies, join_type, min_success,
         task_options, max_retries, execution, good_until, retention_class_key, status, task_id,
         node_kind, child_run_id, child_workflow_name, child_builder_name,
         child_input_given, child_run_summary, result, error, created_at, started_at,
         completed_at
     ) VALUES ('NONE',
         %(id)s, %(workflow_id)s, %(task_index)s, %(task_name)s, %(task_name)s, %(input)s,
-        'default', 50, %(dependencies)s::integer[], %(args_from)s::jsonb, NULL, FALSE, 'all', NULL,
+        'default', 50, %(dependencies)s::integer[], %(args_from)s::jsonb, NULL, 'NONE', 'all', NULL,
         NULL, 0, 'ISOLATED', %(good_until)s, 'forever', %(status)s, %(task_id)s,
         'TASK', NULL, NULL, NULL,
         NULL, NULL, %(result)s, NULL, %(created_at)s, %(started_at)s,

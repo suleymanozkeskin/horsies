@@ -1,5 +1,5 @@
 //! Port of Python `clients/python/tests/integration/test_workflow_success_finish.py`
-//! (`horsies_finish_workflow_success`).
+//! (`horsies_finish_graph_node_task_success`).
 //!
 //! The success goes through the worker's client (`finish_workflow_success`,
 //! called by `support::write_workflow_success`), one statement on a core pool
@@ -27,7 +27,7 @@ const OK_RESULT: &str = r#"{"__h_task_result__":true,"ok":7,"err":null}"#;
 
 /// The SQL of a direct call with the row's own claim generation (Python's
 /// `_DIRECT_SQL`).
-const DIRECT_SQL: &str = "SELECT * FROM horsies_finish_workflow_success(
+const DIRECT_SQL: &str = "SELECT * FROM horsies_finish_graph_node_task_success(
     $1, $2, (SELECT claimed_at FROM horsies_tasks WHERE id = $1), $3, 'NOT_OBSERVED', NULL
 )";
 
@@ -47,7 +47,7 @@ async fn seed(pool: &TestPool, retry_count: i32, origin: Origin) -> (Uuid, Optio
     )
     .await;
     let workflow_id = match origin {
-        Origin::WorkflowNode => Some(link_workflow_task(pool, task_id, "RUNNING", "RUNNING").await),
+        Origin::WorkflowNode => Some(link_workflow_task(pool, task_id, "RUNNING", "ACTIVE").await),
         Origin::Send => None,
     };
     (task_id, workflow_id)

@@ -682,7 +682,7 @@ class TestDiscardInheritedBroker:
 @pytest.mark.unit
 class TestStopBeforeStart:
     """A miss of a workflow task sends one
-    ``horsies_workflow_task_stop_before_start``; its step gives the stop of
+    ``horsies_run_task_stop_before_start``; its step gives the stop of
     the run."""
 
     def test_a_cancelled_workflow_stops_the_task_in_one_call(self) -> None:

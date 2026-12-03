@@ -553,6 +553,15 @@ _WORKFLOWS: Final = TableRules(
         ('trace_id', TRACE),
         ('command_fingerprint_version', EXACT),
         ('command_fingerprint', COMMAND_FINGERPRINT),
+        ('form', EXACT),
+        ('build_stage', EXACT),
+        ('blocked_reason', EXACT),
+        ('blocked_detail', EXACT),
+        ('intended_end', EXACT),
+        ('run_key', EXACT),
+        ('start_input', EXACT),
+        ('start_input_digest', EXACT),
+        ('concurrency_scope', EXACT),
     ),
     order_by=(
         'id',
@@ -583,7 +592,7 @@ _WORKFLOW_TASKS: Final = TableRules(
         ('dependencies', EXACT),
         ('args_from', JSON),
         ('context_from', EXACT),
-        ('allow_failed_deps', EXACT),
+        ('allow_failed_dependencies', EXACT),
         ('join_type', EXACT),
         ('min_success', EXACT),
         ('task_options', TASK_OPTIONS),
@@ -605,6 +614,12 @@ _WORKFLOW_TASKS: Final = TableRules(
         ('created_at', RUN_CLOCK),
         ('started_at', RUN_CLOCK),
         ('completed_at', RUN_CLOCK),
+        ('allow_failed_dependency_indices', EXACT),
+        ('publish_status_key', EXACT),
+        ('sleep_duration', EXACT),
+        ('sleep_until', ORDER),
+        ('signal_type', EXACT),
+        ('signal_timeout', EXACT),
     ),
     order_by=('run_id', 'node_index'),
     identity=('id',),
@@ -866,6 +881,7 @@ _PHASE2_QUARANTINE: Final = TableRules(
         ('result_payload', RESULT_ENVELOPE),
         ('result_digest', DigestOf(column='result_payload')),
         ('quarantined_at', RUN_CLOCK),
+        ('task_origin', EXACT),
     ),
     order_by=('task_id',),
     identity=('task_id',),
@@ -897,6 +913,7 @@ _PHASE2_PENDING: Final = TableRules(
         ('attempt_count', EXACT),
         ('last_attempt_at', RUN_CLOCK),
         ('last_failure_class', EXACT),
+        ('task_origin', EXACT),
     ),
     order_by=('task_id',),
     identity=('task_id',),
@@ -921,7 +938,11 @@ _WORKFLOW_EVENTS: Final = TableRules(
         ('task_id', TASK_ID),
         ('history_class', EXACT),
         ('terminalization_kind', EXACT),
-        ('run_workflow_id', WORKFLOW_ID),
+        ('run_level_run_id', WORKFLOW_ID),
+        ('blocked_reason', EXACT),
+        ('operator_reason', EXACT),
+        ('signal_dedup_key', EXACT),
+        ('status_key', EXACT),
     ),
     order_by=('run_id', 'event_kind', 'graph_node_row_id', 'task_id', 'occurred_at'),
     identity=('run_id', 'event_kind', 'graph_node_row_id', 'task_id'),
@@ -1080,8 +1101,8 @@ class NotificationPayload(Enum):
 TASK_CHANNELS: Final = ('task_new', 'task_done', 'horsies_task_status')
 """Channels whose payload is a task id (``0001_tables.sql`` triggers, ``0006_history_functions.sql`` moves)."""
 
-WORKFLOW_CHANNELS: Final = ('workflow_done', 'horsies_workflow_status')
-"""Channels whose payload is a workflow id."""
+RUN_CHANNELS: Final = ('horsies_run_done', 'horsies_run_status')
+"""Channels whose payload is a run id."""
 
 QUEUE_CHANNEL_PREFIX: Final = 'task_queue_'
 """The wake channel of a queue, ``task_queue_<queue>``; its payload is
@@ -1099,7 +1120,7 @@ def notification_payload(channel: str) -> NotificationPayload:
     match channel:
         case _ if channel in TASK_CHANNELS:
             return NotificationPayload.TASK_ID
-        case _ if channel in WORKFLOW_CHANNELS:
+        case _ if channel in RUN_CHANNELS:
             return NotificationPayload.WORKFLOW_ID
         case _ if channel.startswith(QUEUE_CHANNEL_PREFIX):
             return NotificationPayload.QUEUE_WAKE

@@ -437,7 +437,7 @@ async fn a_database_error_after_the_resume_commit_is_resume_recovery_failed() {
          AFTER UPDATE ON horsies_runs
          DEFERRABLE INITIALLY DEFERRED
          FOR EACH ROW
-         WHEN (OLD.status = 'PAUSED' AND NEW.status = 'RUNNING')
+         WHEN (OLD.status = 'PAUSED' AND NEW.status = 'ACTIVE')
          EXECUTE FUNCTION port_test_lose_search_path()",
     )
     .await;
@@ -450,7 +450,7 @@ async fn a_database_error_after_the_resume_commit_is_resume_recovery_failed() {
     assert_eq!(error.code(), WorkflowHandleErrorCode::ResumeRecoveryFailed);
     assert!(!error.retryable());
     assert_eq!(error.workflow_id(), workflow_id);
-    assert_eq!(workflow_status(&db.pool, workflow_id).await, "RUNNING");
+    assert_eq!(workflow_status(&db.pool, workflow_id).await, "ACTIVE");
     assert_eq!(node_status(&db.pool, workflow_id, 1).await, "ENQUEUED");
     db.drop().await;
 }
@@ -537,7 +537,7 @@ async fn a_failed_parent_advance_after_the_resume_commit_is_resume_recovery_fail
     assert!(message.contains(REFUSAL), "{message}");
     assert_eq!(workflow_status(&db.pool, child).await, "COMPLETED");
     assert_eq!(node_status(&db.pool, parent, 0).await, "RUNNING");
-    assert_eq!(workflow_status(&db.pool, parent).await, "RUNNING");
+    assert_eq!(workflow_status(&db.pool, parent).await, "ACTIVE");
     let refusals: i64 = sql::query_scalar(
         "SELECT CASE WHEN is_called THEN last_value ELSE 0 END
          FROM port_test_parent_advance_refusals",
@@ -565,7 +565,7 @@ fn sorted(mut ids: Vec<String>) -> Vec<String> {
 }
 
 /// `test_workflow_pause_notification.py::test_handle_pause_notifies_each_paused_workflow_through_the_trigger`:
-/// one `workflow_done` per paused workflow. (The Python test also checks that
+/// one `horsies_run_done` per paused workflow. (The Python test also checks that
 /// the pause path sends no `pg_notify` of its own; that is #551.)
 #[tokio::test]
 async fn a_handle_pause_notifies_each_paused_workflow_once() {
@@ -678,7 +678,7 @@ fn assert_refused_by_a_running_workflow(
         }] => {
             assert_eq!(*refused, task_id);
             assert_eq!(*observed_workflow, workflow_id);
-            assert_eq!(workflow_status, "RUNNING");
+            assert_eq!(workflow_status, "ACTIVE");
         }
         other => panic!("expected a workflow-status refusal, got {other:?}"),
     }
@@ -704,7 +704,7 @@ async fn the_claim_filter_dispatches_a_claim_whose_workflow_was_resumed() {
         (
             "ENQUEUED".to_owned(),
             Some(task_id),
-            "RUNNING".to_owned(),
+            "ACTIVE".to_owned(),
             Some("CLAIMED".to_owned()),
         )
     );
@@ -733,7 +733,7 @@ async fn the_batch_abandon_refuses_after_a_committed_resume() {
         (
             "ENQUEUED".to_owned(),
             Some(task_id),
-            "RUNNING".to_owned(),
+            "ACTIVE".to_owned(),
             Some("CLAIMED".to_owned()),
         )
     );

@@ -150,7 +150,7 @@ async fn a_permanent_refusal_and_a_broken_answer_are_refused() {
         }),
         BrokerError::ClaimContract("horsies_start_attempt returned 0 rows".to_owned()),
         BrokerError::TerminalizationContract(
-            "horsies_workflow_task_stop_before_start returned 0 rows".to_owned(),
+            "horsies_run_task_stop_before_start returned 0 rows".to_owned(),
         ),
         BrokerError::InvalidWorkflowNodeStatus,
     ] {

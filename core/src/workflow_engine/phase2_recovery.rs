@@ -3,9 +3,9 @@
 //! One pass reads the phase-2 records past the grace window and under the
 //! attempt bound, oldest first, and recovers each in its own transaction on
 //! the main core pool with the reserve ([`CheckoutClass::Reserved`]):
-//! `horsies_workflow_phase2_recover` with the child starts it owes. A record
+//! `horsies_run_phase2_recover` with the child starts it owes. A record
 //! whose recovery raises persistently is counted by
-//! `horsies_workflow_phase2_record_raise`; at the bound its node fails
+//! `horsies_run_phase2_record_raise`; at the bound its node fails
 //! closed with `WORKFLOW_RECOVERY_LIMIT_REACHED` (and its RUNNING workflow
 //! with it) and its evidence is quarantined.
 
@@ -32,7 +32,7 @@ use super::WorkflowError;
 
 /// The phase-2 records older than the grace window (`$1` milliseconds) and
 /// under the attempt bound (`$2`), oldest first, at most `$3`. The record
-/// kind is read by `horsies_workflow_phase2_recover`, not here.
+/// kind is read by `horsies_run_phase2_recover`, not here.
 static DISCOVER_PENDING: TypedStatement = TypedStatement::new(
     "phase2_discover_pending",
     "SELECT task_id
@@ -69,13 +69,13 @@ static RAISED_RECORD_CONTEXT: TypedStatement = TypedStatement::new(
     &[ParameterType::Uuid],
 );
 
-/// `horsies_workflow_phase2_record_raise(task_id, attempt_bound, limit_error,
+/// `horsies_run_phase2_record_raise(task_id, attempt_bound, limit_error,
 /// limit_node_result)`: counts one persistent raise of a record, in one
 /// statement in autocommit.
 static RECORD_RAISE: TypedStatement = TypedStatement::new(
-    "horsies_workflow_phase2_record_raise",
+    "horsies_run_phase2_record_raise",
     "SELECT outcome, attempt_count, limit_outcome, quarantine_verdict
-     FROM horsies_workflow_phase2_record_raise($1, $2, $3, $4)",
+     FROM horsies_run_phase2_record_raise($1, $2, $3, $4)",
     &[
         ParameterType::Uuid,
         ParameterType::Int4,
@@ -106,7 +106,7 @@ pub struct Phase2RecoverySummary {
     pub quarantine_refusals: Vec<String>,
 }
 
-/// What `horsies_workflow_phase2_record_raise` did with one raise.
+/// What `horsies_run_phase2_record_raise` did with one raise.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RaiseRecord {
     /// The record is gone; nothing written.
@@ -421,7 +421,7 @@ async fn advance_after_recovery(
 
 /// Counts one persistent raise of a record: the context read (the workflow
 /// and the node of the record, for the limit error), then
-/// `horsies_workflow_phase2_record_raise`, each one statement on the main
+/// `horsies_run_phase2_record_raise`, each one statement on the main
 /// core pool with the reserve.
 ///
 /// The limit error names `attempt_bound` passes: the function writes the
@@ -473,7 +473,7 @@ async fn record_raise(
     Ok(raise_record(rows)?)
 }
 
-/// Decodes the one row of `horsies_workflow_phase2_record_raise`. Pure.
+/// Decodes the one row of `horsies_run_phase2_record_raise`. Pure.
 pub(crate) fn raise_record(rows: Vec<Row>) -> Result<RaiseRecord, StepContractError> {
     let row = one_row(rows, &RECORD_RAISE)?;
     let outcome: String = column(&row, &RECORD_RAISE, "outcome")?;
@@ -549,7 +549,7 @@ fn count_raise(
         Ok(RaiseRecord::NotRecorded { attempt_count }) => tracing::warn!(
             task_id = %task_id,
             attempt_count,
-            "phase-2 recovery raise at the bound not recorded: the workflow is PENDING or PAUSED",
+            "phase-2 recovery raise at the bound not recorded: the workflow is PAUSED",
         ),
         Ok(RaiseRecord::PendingAbsent) => {}
         Err(error) => tracing::error!(
@@ -597,9 +597,9 @@ mod tests {
             "INSERT INTO horsies_runs (
                 id, name, status, on_error, output_node_index,
                 definition_key, depth, root_run_id,
-                sent_at, created_at, started_at, updated_at
+                sent_at, created_at, started_at, updated_at, form, build_stage
              ) VALUES ($1, 'p7_phase2', 'ACTIVE', 'fail', NULL,
-                       'test.p7.phase2.v1', 0, $1, NOW(), NOW(), NOW(), NOW())",
+                       'test.p7.phase2.v1', 0, $1, NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')",
         )
         .bind(workflow_id)
         .execute(pool)
@@ -625,10 +625,10 @@ mod tests {
         sql::query(
             "INSERT INTO horsies_graph_nodes (
                 downstream_child_graph, id, run_id, node_index, node_id, task_name, input, queue_name, priority,
-                dependencies, allow_failed_deps, join_type, status, node_kind, task_id,
+                dependencies, allow_failed_dependencies, join_type, status, node_kind, task_id,
                 created_at, max_retries, execution, retention_class_key
             ) VALUES (
-                'NONE', $1, $2, 0, 'root', 'p7_phase2_root', 'null', 'default', 100, '{}', FALSE,
+                'NONE', $1, $2, 0, 'root', 'p7_phase2_root', 'null', 'default', 100, '{}', 'NONE',
                 'all', 'RUNNING', 'TASK', $3, NOW(), 0, 'ISOLATED', 'standard_30d'
             )",
         )
@@ -642,11 +642,11 @@ mod tests {
             sql::query(
                 "INSERT INTO horsies_graph_nodes (
                     downstream_child_graph, id, run_id, node_index, node_id, task_name, input, queue_name,
-                    priority, dependencies, allow_failed_deps, join_type, status,
+                    priority, dependencies, allow_failed_dependencies, join_type, status,
                     node_kind, created_at, max_retries, execution, retention_class_key
                 ) VALUES (
                     'NONE', $1, $2, 1, 'dependent', 'p7_phase2_dependent', 'null', 'default', 100,
-                    '{0}', FALSE, 'all', 'PENDING', 'TASK', NOW(), 0, 'ISOLATED',
+                    '{0}', 'NONE', 'all', 'PENDING', 'TASK', NOW(), 0, 'ISOLATED',
                     'standard_30d'
                 )",
             )
@@ -968,7 +968,7 @@ mod tests {
 
     /// The supersede rule of `horsies_phase2_consume`: the record of a node of an ended workflow is
     /// deleted and the node is not written. The core's phase 2 writes the
-    /// node instead (`horsies_workflow_node_finish`;
+    /// node instead (`horsies_run_node_finish`;
     /// `engine/task_complete_tests.rs::a_node_of_an_ended_workflow_completes_and_enqueues_nothing`).
     #[tokio::test]
     async fn terminal_workflow_supersedes_pending_evidence_without_touching_the_node() {
@@ -1256,7 +1256,7 @@ mod tests {
     /// agree on schema version 2: the consumer refuses it
     /// (`SOURCE_VERSION_CONFLICT`), and the copy check accepts it. Two earlier
     /// passes retained the row; this pass reaches the bound of 3, the smallest
-    /// bound that `horsies_workflow_phase2_recover` takes (3..1000).
+    /// bound that `horsies_run_phase2_recover` takes (3..1000).
     #[tokio::test]
     async fn the_recovery_loop_quarantines_a_retaining_row_at_the_attempt_bound() {
         let pool = crate::test_support::migrated_pool().await;
@@ -1319,7 +1319,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // horsies_workflow_phase2_recover and horsies_workflow_phase2_record_raise
+    // horsies_run_phase2_recover and horsies_run_phase2_record_raise
     // -----------------------------------------------------------------------
 
     /// A trigger that raises with `sqlstate` when a node of `workflow_id` is
@@ -1503,53 +1503,52 @@ mod tests {
         cleanup_case(&pool, workflow_id, task_id).await;
     }
 
-    /// A raise that would reach the bound while the workflow is PENDING or
-    /// PAUSED is not recorded: nothing is written, and a pass after a resume
-    /// raises again.
+    /// A raise that would reach the bound while the workflow is PAUSED is
+    /// not recorded: nothing is written, and a pass after a resume raises
+    /// again.
     #[tokio::test]
-    async fn a_raise_at_the_bound_of_a_pending_or_paused_workflow_is_not_recorded() {
+    async fn a_raise_at_the_bound_of_a_paused_workflow_is_not_recorded() {
         let pool = crate::test_support::migrated_pool().await;
         let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
         let failure = CandidateFailure::Error(WorkflowError::Validation("raised".to_owned()));
-        for status in ["PENDING", "PAUSED"] {
-            let workflow_id = Uuid::new_v4();
-            let task_id = Uuid::new_v4();
-            lone_record(&pool, workflow_id, task_id, 2).await;
-            sql::query("UPDATE horsies_runs SET status = $2 WHERE id = $1")
-                .bind(workflow_id)
-                .bind(status)
-                .execute(&pool)
-                .await
-                .unwrap();
-            let source_before = recovery_source(&pool, task_id).await;
+        let status = "PAUSED";
+        let workflow_id = Uuid::new_v4();
+        let task_id = Uuid::new_v4();
+        lone_record(&pool, workflow_id, task_id, 2).await;
+        sql::query("UPDATE horsies_runs SET status = $2 WHERE id = $1")
+            .bind(workflow_id)
+            .bind(status)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let source_before = recovery_source(&pool, task_id).await;
 
-            let record = record_raise(&broker, task_id, 3, &failure)
-                .await
-                .expect("record the raise");
+        let record = record_raise(&broker, task_id, 3, &failure)
+            .await
+            .expect("record the raise");
 
-            assert_eq!(
-                record,
-                RaiseRecord::NotRecorded { attempt_count: 2 },
-                "{status}"
-            );
-            assert_eq!(
-                record_attempts(&pool, task_id).await,
-                (2, Some("RAISED".to_owned())),
-                "{status}"
-            );
-            assert_eq!(
-                recovery_source(&pool, task_id).await,
-                source_before,
-                "{status}"
-            );
-            assert_eq!(
-                record_node(&pool, workflow_id).await,
-                ("RUNNING".to_owned(), None),
-                "{status}"
-            );
-            assert_eq!(ended_workflow(&pool, workflow_id).await.0, status);
-            cleanup_case(&pool, workflow_id, task_id).await;
-        }
+        assert_eq!(
+            record,
+            RaiseRecord::NotRecorded { attempt_count: 2 },
+            "{status}"
+        );
+        assert_eq!(
+            record_attempts(&pool, task_id).await,
+            (2, Some("RAISED".to_owned())),
+            "{status}"
+        );
+        assert_eq!(
+            recovery_source(&pool, task_id).await,
+            source_before,
+            "{status}"
+        );
+        assert_eq!(
+            record_node(&pool, workflow_id).await,
+            ("RUNNING".to_owned(), None),
+            "{status}"
+        );
+        assert_eq!(ended_workflow(&pool, workflow_id).await.0, status);
+        cleanup_case(&pool, workflow_id, task_id).await;
     }
 
     /// Ends the workflow of a record with `status`, with a stored error and
@@ -1833,11 +1832,11 @@ mod tests {
         sql::query(
             "INSERT INTO horsies_graph_nodes (
                 downstream_child_graph, id, run_id, node_index, node_id, task_name, input,
-                queue_name, priority, dependencies, allow_failed_deps, join_type, status,
+                queue_name, priority, dependencies, allow_failed_dependencies, join_type, status,
                 node_kind, child_workflow_name, child_builder_name, child_input_given,
                 created_at
             ) VALUES (
-                'NONE', $1, $2, 1, 'child', 'p7_phase2_child', '{}', 'default', 100, '{0}', FALSE,
+                'NONE', $1, $2, 1, 'child', 'p7_phase2_child', '{}', 'default', 100, '{0}', 'NONE',
                 'all', 'PENDING', 'CHILD_GRAPH', 'p7_phase2_child', 'tests.p7.phase2.child.v1',
                 'NOT_GIVEN', NOW()
             )",

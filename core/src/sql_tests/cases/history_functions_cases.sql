@@ -144,10 +144,10 @@ CREATE FUNCTION fixture_workflow(p_id uuid) RETURNS void LANGUAGE sql AS $$
     INSERT INTO horsies_runs (
         id, name, definition_key, status, on_error, output_node_index, success_policy, result, error,
         parent_run_id, parent_node_index, root_run_id, depth, sent_at, created_at, started_at,
-        completed_at, updated_at
+        completed_at, updated_at, form, build_stage
     ) VALUES (
         p_id, 'fixture.workflow', NULL, 'ACTIVE', 'fail', NULL, NULL, NULL, NULL,
-        NULL, NULL, p_id, 0, now(), now(), now(), NULL, now()
+        NULL, NULL, p_id, 0, now(), now(), now(), NULL, now(), 'GRAPH', 'BUILT'
     )
 $$;
 
@@ -155,12 +155,12 @@ CREATE FUNCTION fixture_node(p_id uuid, p_workflow uuid, p_index integer, p_task
     INSERT INTO horsies_graph_nodes (
         downstream_child_graph, id, run_id, node_index, node_id, task_name, input, queue_name, priority,
         dependencies, args_from,
-        context_from, allow_failed_deps, join_type, min_success, task_options, max_retries, execution,
+        context_from, allow_failed_dependencies, join_type, min_success, task_options, max_retries, execution,
         good_until, retention_class_key, status, task_id, node_kind, child_run_id, child_workflow_name,
         child_builder_name, child_run_summary, result, error, created_at, started_at, completed_at
     ) VALUES (
         'NONE', p_id, p_workflow, p_index, 'node_' || p_index, 'fixture.task', '{"x":1}', 'default', 50, '{}', NULL,
-        NULL, FALSE, 'all', NULL, NULL, 3, 'ISOLATED',
+        NULL, 'NONE', 'all', NULL, NULL, 3, 'ISOLATED',
         NULL, 'forever', 'RUNNING', p_task, 'TASK', NULL, NULL,
         NULL, NULL, NULL, NULL, now(), now(), NULL
     )
@@ -1073,11 +1073,11 @@ SELECT fixture_node((SELECT id FROM ids WHERE name = 'pinned_node'), (SELECT id 
 INSERT INTO horsies_run_phase2_pending (
     task_id, run_id, graph_node_row_id, terminalization_kind, recovery_source, history_class,
     history_anchor, history_schema_version, result_digest, quarantine_task_id, created_at, attempt_count,
-    last_attempt_at, last_failure_class
+    last_attempt_at, last_failure_class, task_origin
 ) VALUES (
     (SELECT id FROM ids WHERE name = 'pinned_task'), (SELECT id FROM ids WHERE name = 'workflow'),
     (SELECT id FROM ids WHERE name = 'pinned_node'), 'FAIL_RUNNING', 'HISTORY', 'standard_1d',
-    '2021-01-15 10:00:00+00', 1, sha256('r'::bytea), NULL, now(), 0, NULL, NULL
+    '2021-01-15 10:00:00+00', 1, sha256('r'::bytea), NULL, now(), 0, NULL, NULL, 'GRAPH_NODE'
 );
 CREATE TEMP TABLE begin_pinned AS
     SELECT * FROM horsies_begin_leaf_detach('horsies_task_history_standard_1d_2021_01_15');

@@ -2,7 +2,7 @@
 
 pause_workflow_async / resume_workflow_async return ``HandleResult[bool]``. A database
 error is a ``WorkflowHandleError`` variant; any other exception propagates.
-The pause is one ``horsies_workflow_pause`` statement that the core runs;
+The pause is one ``horsies_run_pause`` statement that the core runs;
 its record decides the result, and a failure is the core's generated
 handle error class, returned as it is.
 The resume runs in the core too (``CoreHandle.resume_workflow_async``): its

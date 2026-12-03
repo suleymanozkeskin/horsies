@@ -220,8 +220,8 @@ async fn promoted_nodes_and_their_tasks_carry_the_transaction_time_and_each_inse
             "task_new",
             queue_channel.as_str(),
             "horsies_task_status",
-            "workflow_done",
-            "horsies_workflow_status",
+            "horsies_run_done",
+            "horsies_run_status",
         ],
     )
     .await;
@@ -349,7 +349,7 @@ async fn sole_waiter_on(pool: &TestPool, holder_pid: i32) -> i32 {
 /// A promotion whose caller does not hold the workflow row lock lets a
 /// pause land after its dependents read, and the promoted nodes stay
 /// READY with no task. Recovery case 0 runs
-/// `horsies_workflow_node_reevaluate`, which locks the workflow row
+/// `horsies_run_node_reevaluate`, which locks the workflow row
 /// `FOR UPDATE` before it reads or writes a node, so that interleaving
 /// cannot happen on the step path. The guarantee that replaces it: a pause
 /// that arrives during the step waits for the step's commit, the promoted
@@ -433,7 +433,7 @@ async fn a_pause_during_the_case_zero_step_applies_after_its_commit() {
             let _pause_pid = sole_waiter_on(&db.pool, step_pid).await;
             assert_eq!(
                 workflow_status(&db.pool, workflow_id).await,
-                "RUNNING",
+                "ACTIVE",
                 "the pause applied while the step held the workflow row"
             );
             holder.commit().await.expect("release the step");

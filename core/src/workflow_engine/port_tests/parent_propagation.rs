@@ -3,7 +3,7 @@
 //! in a phase 2 whose parent write fails once with a connection error.
 //!
 //! The core advances the parent after the commit that ends the child, one
-//! transaction per level (`horsies_workflow_child_finish`, from phase 2 and
+//! transaction per level (`horsies_run_child_finish`, from phase 2 and
 //! from recovery case 1.6).
 
 use uuid::Uuid;
@@ -173,7 +173,7 @@ async fn recovery_contains_a_failing_parent_advance_and_completes_the_next_paren
     assert_eq!(report.errors, 1, "{report:?}");
     assert_eq!(
         statuses(&db.pool, poison_parent).await,
-        ("RUNNING".to_owned(), "RUNNING".to_owned())
+        ("RUNNING".to_owned(), "ACTIVE".to_owned())
     );
     assert_eq!(statuses(&db.pool, ok_parent).await, completed_twice());
     db.drop().await;
