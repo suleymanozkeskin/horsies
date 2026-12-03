@@ -11,10 +11,11 @@ and there is no migration contract between pre-1.0 versions.
 - **Core: a history or heartbeat partition dropped outside the library is
   created again by the next coverage pass (migration 1030).** A leaf whose
   relation is gone while its catalog row records it as attached stopped
-  coverage until an operator deleted the catalog row: the class gained no
-  new partition, and a lost heartbeat partition stopped the heartbeat partitions after it
-  (a worker start with no heartbeat partition for the present hour was
-  refused). Now the coverage pass (worker start, reaper, schema install)
+  coverage until an operator deleted the catalog row: from the next pass on,
+  each terminal write of that class and day failed with `55H01`, the class
+  gained no new partition, and a lost heartbeat partition stopped the
+  heartbeat partitions after it (a worker start with no heartbeat partition
+  for the present hour was refused). Now the coverage pass (worker start, reaper, schema install)
   creates the partition again when it is inside the coverage horizon: under
   the leaf lock and the lock of the class partition, the catalog row moves to
   the new table `horsies_task_history_leaf_losses` (one row per loss, with
