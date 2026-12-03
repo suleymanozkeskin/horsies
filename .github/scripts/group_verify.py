@@ -2204,20 +2204,34 @@ def jobs_of_run(selection: ScopedJobs, only_faults: bool, has_fault_rows: bool) 
     return selection.jobs
 
 
+REVERT_CHECK_FILES = frozenset({'ci/revert-checks.toml', 'ci/revert-checks-merged.toml'})
+
+
+def changes_how_a_revert_check_runs(path: str) -> bool:
+    """True for a path under `.github/` or `ci/` other than the two
+    revert-check files: the workflows, the plan and run script, and the CI
+    scripts that a check command calls. Pure."""
+    return path.startswith(('.github/', 'ci/')) and path not in REVERT_CHECK_FILES
+
+
 def select_revert_checks(
     checks: Sequence[RevertCheck],
     basis: ScopeBasis,
     base_checks: Mapping[str, RevertCheck],
 ) -> list[RevertCheck]:
     """The checks to run, in file order. Scope `full` selects every check.
-    Scope `changed` selects a check whose `file` is a changed path, and a
-    check whose entry is new or differs from the entry of the same id in
-    `base_checks`. Pure."""
+    Scope `changed` selects every check when a changed path is under
+    `.github/` or `ci/` (other than the two revert-check files), because such
+    a change can change how a check runs. Otherwise it selects a check whose
+    `file` is a changed path, and a check whose entry is new or differs from
+    the entry of the same id in `base_checks`. Pure."""
     match basis:
         case EveryPath():
             return list(checks)
         case ChangedSince(paths=paths):
             changed = frozenset(paths)
+    if any(changes_how_a_revert_check_runs(path) for path in changed):
+        return list(checks)
     return [
         check
         for check in checks

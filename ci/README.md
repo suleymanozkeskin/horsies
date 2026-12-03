@@ -101,9 +101,14 @@ Reasons for the rules that the table does not show:
   `fault-unit`, and ignores the paths.
 - The `revert-plan` job always runs, unless `only_faults` is set.
 
-The revert checks follow their own rule. With `scope=changed`, a check is in
-scope when its `file` is a changed path, or when its entry is new or differs
-from the entry with the same `id` in `ci/revert-checks.toml` at the base. A
+The revert checks follow their own rule. With `scope=changed`, every check is
+in scope when a changed path is under `.github/` or `ci/` (other than
+`ci/revert-checks.toml` and `ci/revert-checks-merged.toml`), because such a
+change can change how a check runs. Otherwise a check is in scope when its
+`file` is a changed path, or when its entry is new or differs from the entry
+with the same `id` in `ci/revert-checks.toml` at the base. A check whose test
+changed but whose `file` did not is out of scope; the `scope=full` run of a
+milestone runs it. A
 base without the file has no entry, so every check is in scope. With
 `scope=full`, every check is in scope. A run of `scope=changed` plans only
 the checks in scope. The `summary` gate checks only those checks.

@@ -1612,6 +1612,21 @@ def test_a_revert_check_with_an_unchanged_entry_and_file_is_not_selected() -> No
     assert group_verify.select_revert_checks([check], _changed('core/a.rs'), {'a': check}) == []
 
 
+def test_a_change_under_github_or_ci_selects_every_revert_check() -> None:
+    checks = [_revert_entry('a', 'core/a.rs'), _revert_entry('b', 'core/b.rs')]
+    base = {check.id: check for check in checks}
+    for path in ('.github/workflows/group-verify-revert.yml', '.github/scripts/group_verify.py', 'ci/unit.sh'):
+        assert group_verify.select_revert_checks(checks, _changed(path), base) == checks
+
+
+def test_a_change_of_only_the_revert_check_files_selects_no_unchanged_check() -> None:
+    check = _revert_entry('a', 'core/a.rs')
+    chosen = group_verify.select_revert_checks(
+        [check], _changed('ci/revert-checks.toml', 'ci/revert-checks-merged.toml'), {'a': check}
+    )
+    assert chosen == []
+
+
 def test_scope_full_selects_every_revert_check() -> None:
     checks = [_revert_entry('a'), _revert_entry('b', 'core/b.rs')]
     assert group_verify.select_revert_checks(checks, group_verify.EveryPath(), {'a': checks[0]}) == checks
