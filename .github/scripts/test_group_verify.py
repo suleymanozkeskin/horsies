@@ -2356,3 +2356,81 @@ def test_fault_plan_needs_faketime_only_when_l19_is_selected(tmp_path: Path) -> 
     assert 'mapfile -t tier2_services' in build_step['run']
     assert 'grep -qx' not in build_step['run']
     assert 'NEEDS_FAKETIME' in build_step['run']
+
+
+# ---------------------------------------------------------------- stale functions
+
+OLD_FUNCTION_SQL = (
+    'CREATE OR REPLACE FUNCTION horsies.f(a int) RETURNS int AS $body$\n'
+    '  SELECT a + 1;\n$body$ LANGUAGE sql;\n'
+    'CREATE TABLE t (note text);\n'
+)
+NEWER_FUNCTION_SQL = (
+    'CREATE OR REPLACE FUNCTION f(a int) RETURNS int AS $$ SELECT a + 2; $$ LANGUAGE sql;\n'
+)
+
+
+def migration_repository(tmp_path: Path, files: dict[str, str]) -> Path:
+    folder = tmp_path / 'core' / 'migrations'
+    folder.mkdir(parents=True)
+    for name, text in files.items():
+        (folder / name).write_text(text, encoding='utf-8')
+    return tmp_path
+
+
+def migration_check(file: str, find: str) -> RevertCheck:
+    return RevertCheck('stale', Path(file), find, 'X', 'true', SHORT_TIMEOUT, {})
+
+
+def test_the_newest_definition_is_accepted(tmp_path: Path) -> None:
+    root = migration_repository(
+        tmp_path, {'1_a.sql': 'SELECT 1;', '2_b.sql': OLD_FUNCTION_SQL}
+    )
+    check = migration_check('core/migrations/2_b.sql', 'SELECT a + 1')
+    assert group_verify.match_failures(root, [check]) == []
+
+
+def test_an_older_definition_is_refused_and_names_the_newer_file(
+    tmp_path: Path,
+) -> None:
+    root = migration_repository(
+        tmp_path, {'1_a.sql': OLD_FUNCTION_SQL, '2_b.sql': NEWER_FUNCTION_SQL}
+    )
+    check = migration_check('core/migrations/1_a.sql', 'SELECT a + 1')
+    failures = group_verify.match_failures(root, [check])
+    assert len(failures) == 1
+    assert 'stale' in failures[0]
+    assert '`f`' in failures[0]
+    assert '2_b.sql' in failures[0]
+
+
+def test_a_function_renamed_and_created_again_is_refused(tmp_path: Path) -> None:
+    root = migration_repository(
+        tmp_path,
+        {
+            '1_a.sql': OLD_FUNCTION_SQL,
+            '2_b.sql': 'ALTER FUNCTION horsies.f(int) RENAME TO g;\n',
+            '3_c.sql': 'CREATE FUNCTION g(a int) RETURNS int AS $x$ SELECT 0; $x$ LANGUAGE sql;\n',
+        },
+    )
+    check = migration_check('core/migrations/1_a.sql', 'SELECT a + 1')
+    failures = group_verify.match_failures(root, [check])
+    assert len(failures) == 1
+    assert '`f`' in failures[0]
+    assert '3_c.sql' in failures[0]
+
+
+def test_a_find_outside_any_function_is_accepted(tmp_path: Path) -> None:
+    root = migration_repository(
+        tmp_path, {'1_a.sql': OLD_FUNCTION_SQL, '2_b.sql': NEWER_FUNCTION_SQL}
+    )
+    check = migration_check('core/migrations/1_a.sql', 'CREATE TABLE t')
+    assert group_verify.match_failures(root, [check]) == []
+
+
+def test_a_file_outside_the_migration_folder_is_untouched(tmp_path: Path) -> None:
+    root = migration_repository(tmp_path, {'2_b.sql': NEWER_FUNCTION_SQL})
+    (tmp_path / 'other').mkdir()
+    (tmp_path / 'other' / '1_a.sql').write_text(OLD_FUNCTION_SQL, encoding='utf-8')
+    check = migration_check('other/1_a.sql', 'SELECT a + 1')
+    assert group_verify.match_failures(root, [check]) == []

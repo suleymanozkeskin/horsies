@@ -12,6 +12,9 @@
         (default: the current directory) and requires that `find` matches
         exactly once. Each failing check prints `::error::<id>: <file>: <cause>`;
         every failure is printed and nothing is written to $GITHUB_OUTPUT.
+        A check of a migration under core/migrations also fails when its `find`
+        lies inside a SQL function body that a later migration creates again
+        (also under a new name after ALTER FUNCTION ... RENAME TO).
         The CI plan job runs without --matches: a failing plan there would
         skip every revert job, while a broken check otherwise fails only its
         own job.
@@ -104,6 +107,9 @@ REVERT_MATRIX_PARTS = 4
 MAX_CHECKS = MATRIX_JOB_BOUND * REVERT_MATRIX_PARTS
 MAX_CHECK_FILE_BYTES = 1024 * 1024
 MAX_MUTATED_FILE_BYTES = 8 * 1024 * 1024
+# Bounds of the migration reading in `stale_function_of`.
+MAX_MIGRATION_FILES = 4096
+MAX_FUNCTIONS_PER_MIGRATION = 4096
 MAX_COMMAND_CHARS = 4000
 MAX_ENV_ENTRIES = 16
 # Each of the two runs of a check gets this time. The workflow job timeout
@@ -2817,6 +2823,168 @@ def render_summary(
     return '\n'.join(lines) + '\n'
 
 
+# ---------------------------------------------------------------- stale functions
+
+MIGRATION_DIRECTORY = Path('core/migrations')
+MIGRATION_NUMBER = re.compile(r'^(\d+)_.*\.sql$')
+_NAME = r'(?:"?\w+"?\s*\.\s*)?"?(\w+)"?'
+CREATE_FUNCTION = re.compile(
+    rf'\bCREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+{_NAME}\s*\(', re.IGNORECASE
+)
+RENAME_FUNCTION = re.compile(
+    rf'\bALTER\s+FUNCTION\s+{_NAME}\s*\([^)]*\)\s+RENAME\s+TO\s+"?(\w+)"?',
+    re.IGNORECASE,
+)
+DOLLAR_QUOTE = re.compile(r'\$(?:[A-Za-z_]\w*)?\$')
+
+
+@dataclass(frozen=True)
+class FunctionBody:
+    """A function that a migration creates: its lowercase name without schema,
+    and the offsets of its body between the dollar quotes."""
+
+    name: str
+    start: int
+    end: int
+
+
+@dataclass(frozen=True)
+class RenamedFunction:
+    """An `ALTER FUNCTION ... RENAME TO ...` statement at offset `position`."""
+
+    old_name: str
+    new_name: str
+    position: int
+
+
+@dataclass(frozen=True)
+class NotStale:
+    """The `find` text is outside any function body, or in the newest definition."""
+
+
+@dataclass(frozen=True)
+class StaleFunction:
+    """A later migration creates `function_name` again, so a change of the
+    body in the checked migration has no effect on an installed database."""
+
+    function_name: str
+    newer_file: str
+
+
+@dataclass(frozen=True)
+class MigrationChainUnreadable:
+    """A later migration cannot be read; the check cannot be judged."""
+
+    file: str
+    cause: str
+
+
+StaleVerdict = NotStale | StaleFunction | MigrationChainUnreadable
+
+
+def function_bodies(text: str) -> list[FunctionBody]:
+    """The functions that `text` creates, in file order. A body is the text
+    between the dollar quotes (`$$` or `$tag$`) that follow the header. A
+    header without a closed body is skipped. Pure."""
+    bodies: list[FunctionBody] = []
+    position = 0
+    for _ in range(MAX_FUNCTIONS_PER_MIGRATION):
+        header = CREATE_FUNCTION.search(text, position)
+        if header is None:
+            break
+        opener = DOLLAR_QUOTE.search(text, header.end())
+        if opener is None:
+            break
+        start = opener.end()
+        end = text.find(opener.group(0), start)
+        if end == -1:
+            break
+        bodies.append(FunctionBody(header.group(1).lower(), start, end))
+        position = end + len(opener.group(0))
+    return bodies
+
+
+def renamed_functions(text: str) -> list[RenamedFunction]:
+    """The function renames of `text`, in file order. Pure."""
+    return [
+        RenamedFunction(match.group(1).lower(), match.group(2).lower(), match.start())
+        for match in RENAME_FUNCTION.finditer(text)
+    ]
+
+
+def migration_number(file_name: str) -> int | None:
+    """The numeric prefix of a migration file name, or None for another name."""
+    match = MIGRATION_NUMBER.match(file_name)
+    return None if match is None else int(match.group(1))
+
+
+def function_holding(bodies: Sequence[FunctionBody], start: int, end: int) -> str | None:
+    """The name of the function whose body holds the span, or None. Pure."""
+    for body in bodies:
+        if body.start <= start and end <= body.end:
+            return body.name
+    return None
+
+
+def names_after_migration(
+    names: frozenset[str], text: str
+) -> tuple[frozenset[str], str | None]:
+    """Follows `names` through one later migration, in statement order. Returns
+    the names after it and the name that the migration creates again (or None).
+    A rename replaces the old name by the new one. Pure."""
+    events: list[tuple[int, str, str]] = [
+        (body.start, 'create', body.name) for body in function_bodies(text)
+    ]
+    events += [
+        (rename.position, 'rename', f'{rename.old_name}\n{rename.new_name}')
+        for rename in renamed_functions(text)
+    ]
+    current = names
+    for _, kind, value in sorted(events):
+        match kind:
+            case 'create':
+                if value in current:
+                    return current, value
+            case _:
+                old_name, new_name = value.split('\n')
+                if old_name in current:
+                    current = (current - {old_name}) | {new_name}
+    return current, None
+
+
+def stale_function_of(
+    repository: Path, file: Path, original: str, start: int, end: int
+) -> StaleVerdict:
+    """Judges a `find` span of `original` (the text of `file`). Stale when the
+    span lies inside a function body that a later migration of the same folder
+    creates again, directly or after renames. A file outside core/migrations is
+    NotStale. Reads the later migrations; writes nothing."""
+    number = migration_number(file.name)
+    if file.parent != MIGRATION_DIRECTORY or number is None:
+        return NotStale()
+    holder = function_holding(function_bodies(original), start, end)
+    if holder is None:
+        return NotStale()
+    later = sorted(
+        (found, path.name)
+        for path in (repository / MIGRATION_DIRECTORY).glob('*.sql')
+        if (found := migration_number(path.name)) is not None and found > number
+    )[:MAX_MIGRATION_FILES]
+    names = frozenset({holder})
+    for _, name in later:
+        path = repository / MIGRATION_DIRECTORY / name
+        try:
+            if path.stat().st_size > MAX_MUTATED_FILE_BYTES:
+                return MigrationChainUnreadable(name, 'larger than the bound')
+            text = path.read_bytes().decode('utf-8')
+        except (OSError, UnicodeDecodeError) as error:
+            return MigrationChainUnreadable(name, str(error))
+        names, created = names_after_migration(names, text)
+        if created is not None:
+            return StaleFunction(holder, name)
+    return NotStale()
+
+
 # ---------------------------------------------------------------- commands
 
 
@@ -2829,9 +2997,30 @@ def match_failures(repository: Path, checks: Sequence[RevertCheck]) -> list[str]
             case Err(error=(_, cause)):
                 # `cause` already starts with `<file>: `.
                 failures.append(f'{check.id}: {cause}')
-            case Ok():
-                pass
+            case Ok(value=mutation):
+                failures.extend(_stale_failures(repository, check, mutation))
     return failures
+
+
+def _stale_failures(
+    repository: Path, check: RevertCheck, mutation: Mutation
+) -> list[str]:
+    """The failure line of `check` when its `find` lies in a function that a
+    later migration creates again, or when the later migrations cannot be read."""
+    start = match_starts(mutation.original, check.find)[0]
+    match stale_function_of(
+        repository, check.file, mutation.original, start, start + len(check.find)
+    ):
+        case NotStale():
+            return []
+        case StaleFunction(function_name=name, newer_file=newer):
+            return [
+                f'{check.id}: {check.file}: `find` lies in function `{name}`, '
+                f'which the newer migration {newer} creates again; '
+                'move the check to the newest definition'
+            ]
+        case MigrationChainUnreadable(file=name, cause=cause):
+            return [f'{check.id}: {check.file}: later migration {name} is unreadable: {cause}']
 
 
 def split_revert_ids(ids: Sequence[str]) -> tuple[tuple[str, ...], ...]:
