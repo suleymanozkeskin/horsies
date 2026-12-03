@@ -13,6 +13,25 @@ there is no migration contract between pre-1.0 versions.
 
 ## Unreleased
 
+- **Breaking: a run that is `PENDING` or `RUNNING` is now `ACTIVE`
+  (Python, Rust, TypeScript).** A run has one state while it is in
+  progress. The run state types hold `ACTIVE` in place of `PENDING` and
+  `RUNNING`: Python `WorkflowStatus.ACTIVE`; Rust `WorkflowStatus::Active`
+  (the core crate names the type `horsies_core::RunState`; the client
+  crate keeps the name `WorkflowStatus`); TypeScript
+  `WorkflowStatus.ACTIVE`. A handle status read, the status of a child
+  summary and the monitoring run reads give `ACTIVE`. A pause goes from
+  `ACTIVE` to `PAUSED`, and a resume from `PAUSED` to `ACTIVE`. The status
+  filter of the run list read (`list_workflow_runs(status=...)` in Python,
+  `WorkflowRunsQuery::with_status` in Rust, `WorkflowRunsQuery.status` in
+  TypeScript) matches the stored state: a filter of `PENDING` or `RUNNING`
+  now matches no run. Node and task states do not change. Upgrade: the
+  migration that maps each stored `PENDING` and `RUNNING` run to `ACTIVE`
+  runs in the advance to release line 3 (`horsies upgrade` with this
+  build). Breaking: an exhaustive `match` or `switch` on the run state
+  needs the `ACTIVE` arm in place of the two, and code that compares a
+  run state with `PENDING` or `RUNNING` compares with `ACTIVE`.
+
 - **Breaking: `RELEASE_LINE_ADVANCED` is removed; every call gives
   `RELEASE_LINE_NEWER` or `RELEASE_LINE_SUPERSEDED` (Python, Rust,
   TypeScript).** A send, a workflow start, a send in the caller's
