@@ -377,7 +377,7 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_leaflost15_" }
 
 [[check]]
 id = "missing-leaf-reader-refuses"
-file = "core/migrations/1031_history_readers_refuse_a_missing_leaf.sql"
+file = "core/migrations/1037_task_origin.sql"
 find = '''
     EXCEPTION WHEN undefined_table THEN
         RAISE EXCEPTION 'history leaf missing: %s probes a leaf whose relation does not exist'
@@ -395,7 +395,7 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_mlg1_" }
 
 [[check]]
 id = "missing-leaf-refusal-is-55h01"
-file = "core/migrations/1031_history_readers_refuse_a_missing_leaf.sql"
+file = "core/migrations/1037_task_origin.sql"
 find = "            USING ERRCODE = '55H01', DETAIL = SQLERRM,"
 replace = "            USING ERRCODE = 'P0001', DETAIL = SQLERRM,"
 command = 'cargo test -p horsies-core --lib -- sql_tests::history_maintenance_sql::history_maintenance_cases_pass'
@@ -403,11 +403,12 @@ expect = "fail"
 timeout_minutes = 45
 env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_mlg2_" }
 
-# The live probe in a block of its own: no SQL case meets a 42P01 of the live probe, so the pairing test of the
-# re-created renderer is the guard of this property.
+# The live probe in a block of its own: no SQL case meets a 42P01 of the live probe. The newest renderer is the text
+# of migration 1037, which generate.py makes from the renderer of migration 1031 with the task origin renames, so the
+# generator check is the guard of this property there (the pairing test of 1031 guards the 1031 text).
 [[check]]
 id = "missing-leaf-block-leaves-the-live-probe-out"
-file = "core/migrations/1031_history_readers_refuse_a_missing_leaf.sql"
+file = "core/migrations/1037_task_origin.sql"
 find = '''
 BEGIN%s%s
     %s
@@ -424,7 +425,7 @@ BEGIN
 END
 $reader$$function$,
 '''
-command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::migration_1031_changes_only_the_intended_lines_of_each_function'
+command = 'python3 tools/run-tables-migration/generate.py --check'
 expect = "fail"
 timeout_minutes = 45
 env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_mlg3_" }
@@ -775,9 +776,15 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_owedresume_" }
 
 [[check]]
 id = "child-start-defer-function-owed-only"
-file = "core/migrations/1032_workflow_child_starts_defer.sql"
-find = "          AND n.status = 'ENQUEUED'"
-replace = "          AND n.status IN ('ENQUEUED', 'READY')"
+file = "core/migrations/1036_run_function_names.sql"
+find = '''
+          AND n.status = 'ENQUEUED'
+          AND n.node_kind = 'CHILD_GRAPH'
+'''
+replace = '''
+          AND n.status IN ('ENQUEUED', 'READY')
+          AND n.node_kind = 'CHILD_GRAPH'
+'''
 command = 'cargo test -p horsies-core --lib -- workflow_engine::child_start::tests::the_deferral_writes_ready_only_for_an_owed_child_start --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -785,8 +792,8 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_owedsql_" }
 
 [[check]]
 id = "child-start-defer-function-subworkflow-only"
-file = "core/migrations/1032_workflow_child_starts_defer.sql"
-find = "          AND n.is_subworkflow"
+file = "core/migrations/1036_run_function_names.sql"
+find = "          AND n.node_kind = 'CHILD_GRAPH'"
 replace = "          AND TRUE"
 command = 'cargo test -p horsies-core --lib -- workflow_engine::child_start::tests::the_deferral_writes_ready_only_for_an_owed_child_start --exact'
 expect = "fail"
@@ -841,7 +848,7 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_capgrrel_" }
 
 [[check]]
 id = "capability-grace-start-clears-mark"
-file = "core/migrations/1033_no_capable_worker_grace.sql"
+file = "core/migrations/1037_task_origin.sql"
 find = '''
         worker_process_name = p_worker_process_name,
         no_capable_worker_since = NULL,
@@ -1463,8 +1470,8 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_runnames_" }
 [[check]]
 id = "run-names-trigger-sends-the-run-done-channel"
 file = "core/migrations/1036_run_function_names.sql"
-find = '''        PERFORM pg_notify('horsies_run_done', NEW.id::text);'''
-replace = '''        PERFORM pg_notify('workflow_done', NEW.id::text);'''
+find = '''        PERFORM horsies_owe_notice('horsies_run_done', NEW.id::text);'''
+replace = '''        PERFORM horsies_owe_notice('workflow_done', NEW.id::text);'''
 command = 'cargo test -p horsies-core --lib -- sql_tests::run_function_names_sql::the_core_listens_on_the_run_done_channel --exact'
 expect = "fail"
 timeout_minutes = 45
