@@ -3160,6 +3160,7 @@ export interface RecoveryConfigInput {
     readonly finalizationQuarantineAfterAttempts?: number;
     // (undocumented)
     readonly finalizingStaleThresholdMs?: number;
+    readonly noCapableWorkerGraceMs?: number;
     // (undocumented)
     readonly orphanTaskAuditIntervalMs?: number;
     // (undocumented)
@@ -3191,7 +3192,7 @@ export type RefusedCommandId = CommandId<never, TaskSendRefused>;
 export type RefusedRerunCommandId = CommandId<never, RerunRefused>;
 
 // @public (undocumented)
-export type ReleaseReason = "POOL_STOPPING" | "POOL_FAILED" | "QUEUE_FULL" | "NO_CHILD_OF_ITS_KIND" | "RUNNER_BEATS_FAILED_CLOSED" | "HELD_FOR_QUEUE_CAP" | "WORKFLOW_NOT_RUNNABLE" | "RETURNED_AS_ISOLATED" | "REGISTERED_ELSEWHERE";
+export type ReleaseReason = "POOL_STOPPING" | "POOL_FAILED" | "QUEUE_FULL" | "NO_CHILD_OF_ITS_KIND" | "RUNNER_BEATS_FAILED_CLOSED" | "HELD_FOR_QUEUE_CAP" | "WORKFLOW_NOT_RUNNABLE" | "RETURNED_AS_ISOLATED" | "REGISTERED_ELSEWHERE" | "AWAITING_CAPABLE_WORKER";
 
 // @public (undocumented)
 export type ReplaceReason = "CHILD_DIED" | "CHANNEL_LOST" | "PROTOCOL_VIOLATION" | "PROTOCOL_MISMATCH" | "KILLED_BY_PARENT" | "SLOT_DEFECT" | "SPAWNER_STOPPED" | "TASK_COUNT" | "MEMORY_LIMIT" | "SECOND_CANCEL" | "LOOP_BLOCKED" | "LEFTOVER_WORK" | "AT_DEADLINE" | "CORE_STOPPED" | "CLAIM_LOST";
