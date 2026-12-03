@@ -37,6 +37,7 @@ use crate::core::{
 };
 use crate::db::CheckoutClass;
 use crate::test_support::child_specs::TestChildSpecs;
+use crate::test_support::owed_notices::send_every_owed_notice;
 use crate::test_support::sql::{self, TestListener, TestPool, TestPoolOptions};
 use crate::test_support::terminal_writes::{self, TerminalFailure};
 use crate::test_support::{server_url, with_database, TestDatabase};
@@ -1665,11 +1666,15 @@ const NOTIFICATION_LIMIT: usize = 100;
 
 /// A connection that listens on `workflow_done` (Python's fixture of the same name).
 pub(super) struct WorkflowDoneListener {
+    pool: TestPool,
     listener: TestListener,
 }
 
 impl WorkflowDoneListener {
+    /// Listens after the notices that committed writes owe so far went
+    /// out: it reads only the notices of later writes.
     pub(super) async fn listen(pool: &TestPool) -> Self {
+        send_every_owed_notice(pool).await;
         let mut listener = TestListener::connect_with(pool)
             .await
             .expect("connect the workflow_done listener");
@@ -1677,12 +1682,17 @@ impl WorkflowDoneListener {
             .listen("workflow_done")
             .await
             .expect("LISTEN workflow_done");
-        Self { listener }
+        Self {
+            pool: pool.clone(),
+            listener,
+        }
     }
 
     /// The payloads that arrive within [`NOTIFICATION_WAIT`] of the last one,
-    /// at most [`NOTIFICATION_LIMIT`].
+    /// at most [`NOTIFICATION_LIMIT`], after the notices that committed
+    /// writes owe went out.
     pub(super) async fn received(&mut self) -> Vec<String> {
+        send_every_owed_notice(&self.pool).await;
         let mut payloads = Vec::new();
         while payloads.len() < NOTIFICATION_LIMIT {
             match tokio::time::timeout(NOTIFICATION_WAIT, self.listener.recv()).await {
@@ -1698,11 +1708,15 @@ impl WorkflowDoneListener {
 /// A connection that listens on several channels and keeps each
 /// notification as (channel, payload).
 pub(super) struct Notifications {
+    pool: TestPool,
     listener: TestListener,
 }
 
 impl Notifications {
+    /// Listens after the notices that committed writes owe so far went
+    /// out: it reads only the notices of later writes.
     pub(super) async fn listen(pool: &TestPool, channels: &[&str]) -> Self {
+        send_every_owed_notice(pool).await;
         let mut listener = TestListener::connect_with(pool)
             .await
             .expect("connect the notification listener");
@@ -1710,12 +1724,17 @@ impl Notifications {
             .listen_all(channels.iter().copied())
             .await
             .unwrap_or_else(|error| panic!("LISTEN {channels:?}: {error}"));
-        Self { listener }
+        Self {
+            pool: pool.clone(),
+            listener,
+        }
     }
 
     /// The (channel, payload) pairs that arrive within [`NOTIFICATION_WAIT`]
-    /// of the last one, at most [`NOTIFICATION_LIMIT`], sorted.
+    /// of the last one, at most [`NOTIFICATION_LIMIT`], sorted, after the
+    /// notices that committed writes owe went out.
     pub(super) async fn received(&mut self) -> Vec<(String, String)> {
+        send_every_owed_notice(&self.pool).await;
         let mut received = Vec::new();
         while received.len() < NOTIFICATION_LIMIT {
             match tokio::time::timeout(NOTIFICATION_WAIT, self.listener.recv()).await {

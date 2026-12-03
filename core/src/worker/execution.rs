@@ -586,8 +586,8 @@ pub(crate) async fn persist_terminal_state(
 /// tests that call the persist functions directly.
 #[cfg(test)]
 pub(crate) fn test_end_write_deadline(broker: &PostgresBroker) -> WorkDeadline {
-    match broker.core_pools_for_write() {
-        Ok((open, _write)) => open.main().end_write_deadline(),
+    match broker.core_pools_for_read() {
+        Ok(open) => open.main().end_write_deadline(),
         Err(error) => panic!("the test broker has no core pool: {error}"),
     }
 }
@@ -974,8 +974,8 @@ fn wake_queue_after(
     queue_name: String,
     delay: Duration,
 ) {
-    let open = match broker.core_pools_for_write() {
-        Ok((open, _write)) => open,
+    let open = match broker.core_pools_for_read() {
+        Ok(open) => open,
         Err(error) => {
             tracing::warn!(
                 task_id = %task_id,
@@ -1039,8 +1039,8 @@ pub(crate) fn end_write_deadline(
     task_id: Uuid,
     span_left: Duration,
 ) -> Result<WorkDeadline, FinalizeError> {
-    let (open, _write) = broker
-        .core_pools_for_write()
+    let open = broker
+        .core_pools_for_read()
         .map_err(|error| phase1_error(task_id, "end write", &error))?;
     Ok(open.main().end_write_deadline_within(span_left))
 }
@@ -1128,7 +1128,7 @@ pub(crate) async fn finalize_workflow_phase(
                 message: format!("capacity wake of queue {queue_name:?} failed: {error}"),
                 failure: WriteFailure::of_broker_error(&error),
             };
-            let (open, _write) = broker.core_pools_for_write().map_err(wake_error)?;
+            let (open, _notice) = broker.core_pools_for_notice().map_err(wake_error)?;
             send_phase2_wake(open.main(), broker.statement_log(), &wake)
                 .await
                 .map_err(|failure| wake_error(crate::broker::BrokerError::Statement(failure)))?;

@@ -37,6 +37,7 @@ use crate::core::lifecycle::{
 };
 use crate::db::{CheckoutClass, CorePool, StatementFailure, TypedStatement};
 use crate::test_support::history::{covered_beat_instant, SeedInstant};
+use crate::test_support::owed_notices::send_every_owed_notice;
 use crate::test_support::sql::{self, TestConnection, TestListener, TestPool, TestPoolOptions};
 
 /// The worker that holds the seeded claims.
@@ -1467,8 +1468,10 @@ pub(super) struct Wakes {
 }
 
 impl Wakes {
-    /// Listen on `channel`.
+    /// Listen on `channel`, after the notices that committed writes owe so
+    /// far went out: the listener reads only the wakes of later writes.
     pub(super) async fn listen(pool: &TestPool, channel: &str) -> Self {
+        send_every_owed_notice(pool).await;
         let mut listener = TestListener::connect_with(pool)
             .await
             .expect("connect the wake listener");
@@ -1480,8 +1483,11 @@ impl Wakes {
     }
 
     /// Every payload on the channel committed before a sentinel wake that
-    /// this call commits. Postgres delivers notifications in commit order.
+    /// this call commits. Postgres delivers notifications in commit order,
+    /// and the notices that committed writes owe go out before the
+    /// sentinel.
     pub(super) async fn payloads(&mut self, pool: &TestPool) -> Vec<String> {
+        send_every_owed_notice(pool).await;
         let sentinel = format!("sentinel:{}", Uuid::new_v4());
         sql::query("SELECT pg_notify($1, $2)")
             .bind(&self.channel)

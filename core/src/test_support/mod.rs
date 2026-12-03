@@ -1,6 +1,7 @@
 //! Test support of the library's tests: the test databases
 //! ([`database`]), the statements of the tests ([`sql`]), the core handle on
 //! one of them, the terminal writes of seeds ([`terminal_writes`]), the
+//! drains of the owed notices ([`owed_notices`]), the
 //! capture of the `tracing` events of a test ([`log_capture`]), and the
 //! child spec source of the workflow tests ([`child_specs`]), and the
 //! telemetry of a worker under test ([`telemetry`]). The test binary
@@ -13,6 +14,7 @@ pub(crate) mod commit_waits;
 mod database;
 pub(crate) mod history;
 mod log_capture;
+pub(crate) mod owed_notices;
 pub(crate) mod sql;
 pub(crate) mod start_stand_ins;
 pub(crate) mod telemetry;

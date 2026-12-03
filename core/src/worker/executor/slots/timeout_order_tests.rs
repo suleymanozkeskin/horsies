@@ -20,6 +20,7 @@ use crate::broker::PostgresBroker;
 use crate::core::config::payload::PayloadPolicy;
 use crate::core::history::archive::attempts::{decode_attempt_snapshot, AttemptRecord};
 use crate::core::history::archive::versions::{JSON_CONTENT_TYPE, JSON_UTF8_CODEC};
+use crate::test_support::owed_notices::send_every_owed_notice;
 use crate::test_support::sql::{self, TestListener, TestPool};
 use crate::worker::execution::{
     persist_unreported_attempt, FinalizeError, FinalizeOutcome, PhaseTwoForm,
@@ -372,8 +373,10 @@ const WAKE_WAIT: Duration = Duration::from_secs(5);
 /// The most wakes read before the sentinel wake.
 const WAKE_READ_LIMIT: u32 = 100;
 
-/// A listener on the wake channel of `queue`.
+/// A listener on the wake channel of `queue`, after the notices that
+/// committed writes owe so far went out.
 async fn listen_on_queue(pool: &TestPool, queue: &str) -> TestListener {
+    send_every_owed_notice(pool).await;
     let mut listener = TestListener::connect_with(pool)
         .await
         .expect("open a listener");
@@ -386,12 +389,14 @@ async fn listen_on_queue(pool: &TestPool, queue: &str) -> TestListener {
 
 /// Every payload on the channel of `queue` that committed before a sentinel
 /// wake that this call commits. PostgreSQL delivers notifications in commit
-/// order.
+/// order, and the notices that committed writes owe go out before the
+/// sentinel.
 async fn wakes_before_sentinel(
     listener: &mut TestListener,
     pool: &TestPool,
     queue: &str,
 ) -> Vec<String> {
+    send_every_owed_notice(pool).await;
     let sentinel = format!("sentinel:{}", Uuid::new_v4());
     sql::query("SELECT pg_notify($1, $2)")
         .bind(format!("task_queue_{queue}"))

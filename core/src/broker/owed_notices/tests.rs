@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use super::*;
 use crate::broker::pools::core_pool_for_test_url;
+use crate::test_support::owed_notices::pump_until_idle;
 use crate::test_support::sql::{self, TestPool};
 use crate::test_support::{connect, core_handle, listening_connection, migrated_pool};
 
@@ -35,10 +36,6 @@ const LOCK_OUTBOX_SQL: &str = "BEGIN; LOCK TABLE horsies_notice_outbox IN ACCESS
 
 /// The id of the open transaction, which the statement before gave one.
 const TRANSACTION_ID_SQL: &str = "SELECT pg_current_xact_id()::text::bigint";
-
-/// The longest a test waits for the pump to go idle: polls times interval.
-const IDLE_POLLS: u32 = 1_000;
-const IDLE_POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 /// The longest a test waits for a notice that a drain sends.
 const NOTICE_BOUND: Duration = Duration::from_secs(2);
@@ -88,21 +85,6 @@ async fn outbox_rows(pool: &TestPool) -> i64 {
         .fetch_one(pool)
         .await
         .expect("count the owed rows")
-}
-
-/// Waits until `pump` runs no drain and watches nothing.
-///
-/// # Panics
-///
-/// When it is still busy after [`IDLE_POLLS`] polls.
-async fn until_idle(pump: &NoticePump) {
-    for _ in 0..IDLE_POLLS {
-        if !pump.is_busy() {
-            return;
-        }
-        tokio::time::sleep(IDLE_POLL_INTERVAL).await;
-    }
-    panic!("the pump is still busy: {:?}", pump.counts());
 }
 
 /// The next notice on `receiver` within `bound`.
@@ -222,7 +204,7 @@ async fn a_poke_starts_a_run_that_sends_the_owed_notices() {
     NoticePump::poke(&owner);
     assert_eq!(next_notice(&mut receiver, NOTICE_BOUND).await, notice("1"));
     assert_eq!(next_notice(&mut receiver, NOTICE_BOUND).await, notice("2"));
-    until_idle(&owner.pump).await;
+    pump_until_idle(&owner.pump).await;
     assert_eq!(owner.pump.counts().runs, 1);
 }
 
@@ -240,7 +222,7 @@ async fn pokes_during_a_run_make_it_drain_once_more() {
         .batch_execute("ROLLBACK")
         .await
         .expect("release the outbox");
-    until_idle(&owner.pump).await;
+    pump_until_idle(&owner.pump).await;
     assert_eq!(owner.pump.counts().runs, 2);
 }
 
@@ -255,7 +237,7 @@ async fn the_end_of_a_write_sends_the_owed_notices() {
     let (open, write) = handle.pools_for_write().expect("the pools open");
     drop(write);
     assert_eq!(next_notice(&mut receiver, NOTICE_BOUND).await, notice("1"));
-    until_idle(open.notices()).await;
+    pump_until_idle(open.notices()).await;
     let _closed = handle.close().await;
 }
 
@@ -267,7 +249,7 @@ async fn the_close_of_a_handle_drains_the_owed_notices() {
     let handle = core_handle(pool.url());
     let (open, write) = handle.pools_for_write().expect("the pools open");
     drop(write);
-    until_idle(open.notices()).await;
+    pump_until_idle(open.notices()).await;
     owe(&pool, 2).await;
     assert_eq!(outbox_rows(&pool).await, 2);
     let _closed = handle.close().await;
@@ -343,7 +325,7 @@ async fn a_watched_commit_sends_its_notices_well_within_the_listener_poll() {
         notice("watched")
     );
     assert!(committed.elapsed() < WATCHED_NOTICE_BOUND);
-    until_idle(&owner.pump).await;
+    pump_until_idle(&owner.pump).await;
     let counts = owner.pump.counts();
     assert_eq!(counts.watches_committed, 1, "{counts:?}");
     assert_eq!(counts.runs, 1, "{counts:?}");
@@ -358,7 +340,7 @@ async fn an_aborted_watch_ends_with_no_drain() {
     let owner = owner(&pool);
     assert_eq!(NoticePump::watch(&owner, transaction), WatchStart::Watching);
     caller.batch_execute("ROLLBACK").await.expect("roll back");
-    until_idle(&owner.pump).await;
+    pump_until_idle(&owner.pump).await;
     let counts = owner.pump.counts();
     assert_eq!(counts.watches_ended_without_commit, 1, "{counts:?}");
     assert_eq!(counts.watches_committed, 0, "{counts:?}");

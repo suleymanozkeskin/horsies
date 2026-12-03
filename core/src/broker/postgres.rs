@@ -72,7 +72,7 @@ use crate::db::DEFAULT_SOCKET_SETTINGS;
 use crate::db::{LoopWork, PayloadEvent, PayloadFilter, WakeEvent, WakeSubscription};
 
 use crate::broker::pools::{
-    CloseOutcome, CoreHandle, OpenPools, PoolProfile, SessionPool, WriteInFlight,
+    CloseOutcome, CoreHandle, NoticeInFlight, OpenPools, PoolProfile, SessionPool, WriteInFlight,
 };
 use crate::db::{
     BoundStatement, CheckoutClass, IsolationLevel, NotSentCause, ParameterType, Row,
@@ -1858,6 +1858,19 @@ impl PostgresBroker {
         &self,
     ) -> Result<(std::sync::Arc<OpenPools>, WriteInFlight), BrokerError> {
         Ok(self.core.pools_for_write()?)
+    }
+
+    /// The open core pools for a statement that only sends notifications
+    /// with `pg_notify` (a queue wake, a worker pong), and its token:
+    /// [`PostgresBroker::close`] waits for the statement while the token
+    /// lives, and its end pokes no drain, as it owes no notice. An `Idle`
+    /// handle opens its pools first.
+    ///
+    /// Errors: [`BrokerError::PoolSettings`] when the pools cannot be built.
+    pub(crate) fn core_pools_for_notice(
+        &self,
+    ) -> Result<(std::sync::Arc<OpenPools>, NoticeInFlight), BrokerError> {
+        Ok(self.core.pools_for_notice()?)
     }
 
     /// Pokes the pump of the owed notices of the open core pools: a drain

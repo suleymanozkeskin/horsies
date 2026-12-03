@@ -457,7 +457,7 @@ async fn handle_worker_ping(
     let payload =
         serde_json::to_string(&pong).map_err(crate::broker::BrokerError::Serialization)?;
 
-    let (open, _write) = broker.core_pools_for_write()?;
+    let (open, _notice) = broker.core_pools_for_notice()?;
     let statement = &NOTIFY_WORKER_PONG;
     let bound = statement
         .bind()

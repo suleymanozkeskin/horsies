@@ -321,6 +321,14 @@ impl Drop for WriteInFlight {
     }
 }
 
+/// A statement in flight on an open handle that only sends notifications
+/// with `pg_notify` at its own commit (a queue wake, a worker pong): it owes
+/// no notice. [`CoreHandle::close`] waits for it as for a write, up to
+/// [`CLOSE_WRITE_BOUND`]. Dropping it ends the statement and pokes nothing.
+pub(crate) struct NoticeInFlight {
+    _token: TaskTrackerToken,
+}
+
 /// The stage of a broker's core pools.
 enum HandleState {
     /// No pools: none built yet, or closed. The next operation opens them.
@@ -442,6 +450,21 @@ impl CoreHandle {
             open: Arc::clone(&open),
         };
         Ok((open, write))
+    }
+
+    /// The open pools for a statement that only sends notifications
+    /// ([`NoticeInFlight`]), and the token that keeps it in the close's wait,
+    /// taken under the state lock as for a write. Errors as
+    /// [`CoreHandle::pools`].
+    pub(crate) fn pools_for_notice(
+        &self,
+    ) -> Result<(Arc<OpenPools>, NoticeInFlight), PoolSettingsError> {
+        let mut state = self.lock_state();
+        let open = self.open_in(&mut state)?;
+        let notice = NoticeInFlight {
+            _token: open.writes.token(),
+        };
+        Ok((open, notice))
     }
 
     /// Pokes the pump of the owed notices of the open pools: a drain run

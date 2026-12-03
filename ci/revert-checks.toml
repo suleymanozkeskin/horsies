@@ -1004,3 +1004,13 @@ replace = ''
 command = 'cargo test -p horsies-core --lib -- db::listener::tests::the_gap_notice_is_a_gap_for_every_subscriber_of_its_channel --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "owed-notices-notice-only-statement-pokes-nothing"
+file = "core/src/worker/execution.rs"
+find = '            let (open, _notice) = broker.core_pools_for_notice().map_err(wake_error)?;'
+replace = '            let (open, _notice) = broker.core_pools_for_write().map_err(wake_error)?;'
+command = 'cargo test -p horsies-core --lib -- broker::lifecycle_tests::autocommit_outcomes::a_dead_connection_fails_phase_two_as_retryable --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_owednotice_" }
