@@ -645,7 +645,7 @@ async fn refused_send_in(
     let send = checked("{}", SendKey::Unkeyed, EnqueueRetention::Forever)
         .send_in_statement(fixture.installation)
         .unwrap();
-    let refusal = send_in(transaction, &send)
+    let refusal = send_in(&fixture.broker, transaction, &send)
         .await
         .unwrap()
         .expect_err("the fence refuses the send");
