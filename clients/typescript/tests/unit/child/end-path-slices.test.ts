@@ -406,7 +406,7 @@ describe("a failure after the first slice", () => {
     const value: unknown[] = ints(15_000);
 
     value[12_000] = 1.5;
-    const end = await walkInSlices({ marks: new RecordingMarks(), port, kind: kindOf(h.array(h.int())), value, bound: BOUND });
+    const end = await walkInSlices({ marks: new RecordingMarks(), port, kind: kindOf(h.array(h.int())), value });
 
     assert.deepEqual(end, { kind: "stopped", cause: "OPERATOR" });
     assert.equal(port.works.length, 2);
@@ -417,7 +417,7 @@ describe("a failure after the first slice", () => {
     const value: unknown[] = ints(15_000);
 
     value[12_000] = 1.5;
-    const end = await walkInSlices({ marks: new RecordingMarks(), port, kind: kindOf(h.array(h.int())), value, bound: BOUND });
+    const end = await walkInSlices({ marks: new RecordingMarks(), port, kind: kindOf(h.array(h.int())), value });
 
     assert.equal(end.kind, "refused");
   });

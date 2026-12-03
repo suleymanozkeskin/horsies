@@ -191,9 +191,11 @@ export async function walkInSlices(walk: SlicedWalk): Promise<SlicedEnd> {
     const done = walk.marks.endPath(() => sliceDone(walk.port, steps, buffer));
 
     if (done.step.done && !done.step.value.ok) {
-      walk.port.work(done.slice.work);
+      const refusedProgress = walk.port.work(done.slice.work);
 
-      return { kind: "refused", refused: done.step.value.error };
+      return refusedProgress.kind === "stopped"
+        ? { kind: "stopped", cause: refusedProgress.cause }
+        : { kind: "refused", refused: done.step.value.error };
     }
 
     if (done.append.kind === "overBound") {
