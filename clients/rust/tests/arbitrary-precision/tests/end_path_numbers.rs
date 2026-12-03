@@ -71,3 +71,33 @@ fn a_float_outside_binary64_is_refused() {
         assert!(stored(parsed(text)).is_err(), "{text}");
     }
 }
+
+/// A float inside a `Value` is stored as the plain path stores the same
+/// `f64`: the notation of Python's `json.dumps`, whatever text the number
+/// carries under the flag.
+#[test]
+fn a_float_is_written_in_python_notation_as_the_plain_path_writes_it() {
+    let table = [
+        ("1e-05", "1e-05"),
+        ("0.00001", "1e-05"),
+        ("0.1", "0.1"),
+        ("1.0", "1.0"),
+        ("1E5", "100000.0"),
+        ("[0.00001,0.1,1.0]", "[1e-05,0.1,1.0]"),
+    ];
+    for (text, expected) in table {
+        assert_eq!(
+            stored(parsed(text)),
+            Ok(expected.as_bytes().to_vec()),
+            "{text}"
+        );
+    }
+    let plain = blocking_end_path(
+        Ok::<Vec<f64>, TaskError<Infallible>>(vec![0.00001, 0.1, 1.0]),
+        |value, path| (&OutputProbe::new(value)).encode_end(path),
+    );
+    match plain {
+        TaskResult::Ok(bytes) => assert_eq!(bytes, b"[1e-05,0.1,1.0]".to_vec()),
+        TaskResult::Err(error) => panic!("the plain path refused: {error:?}"),
+    }
+}

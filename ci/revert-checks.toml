@@ -1581,9 +1581,21 @@ timeout_minutes = 45
 [[check]]
 id = "rust-end-number-token-text-unchecked"
 file = "core/src/core/codec/strict.rs"
-find = '    check_number_token(text).map_err(ProbeStop::NumberToken)'
-replace = '''    let _unchecked = check_number_token(text);
-    Ok(())'''
+find = '        Err(refused) => Err(ProbeStop::NumberToken(refused)),'
+replace = '''        Err(_refused) => {
+            found = Some(NumberKind::Integer);
+            Ok(())
+        }'''
 command = 'cargo test -p horsies-core --lib -- core::codec::strict::tests::user_value_rules::a_number_token_opens_no_level_and_holds_a_number --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "rust-end-number-token-float-written-as-text"
+file = "core/src/core/codec/strict.rs"
+find = '''        NumberKind::Float(float) => serializer.serialize_f64(float),
+        NumberKind::Integer => {'''
+replace = '        NumberKind::Float(_) | NumberKind::Integer => {'
+command = 'cargo test -p horsies-core --lib -- core::codec::strict::tests::user_value_rules::a_float_token_is_written_in_python_notation --exact'
 expect = "fail"
 timeout_minutes = 45

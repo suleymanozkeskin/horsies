@@ -681,7 +681,7 @@ impl<S: ByteSource> Reader<S> {
         let literal = std::str::from_utf8(self.source.pinned_text())
             .map_err(|_| self.syntax(SyntaxReason::InvalidNumber))?;
         match check_number_token(literal) {
-            Ok(()) => Ok(()),
+            Ok(_kind) => Ok(()),
             Err(NumberTokenRefused::IntegerTooLong) => {
                 Err(StrictJsonError::IntegerTooLong { offset: start })
             }
@@ -707,32 +707,65 @@ pub(super) enum NumberTokenRefused {
     NotANumber,
 }
 
-/// The rules of a stored value for the text of one number token that has the
-/// JSON grammar: an integer (no fraction, no exponent) has at most
-/// [`MAX_INT_DIGITS`] digits, and a float is finite as a binary64. The reader
-/// of a text and the encode of a `serde_json::Number` (which
+/// What a number token that passed [`check_number_token`] is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum NumberKind {
+    /// No fraction and no exponent: the digits are exact.
+    Integer,
+    /// A fraction or an exponent: the finite binary64 that the text reads as.
+    Float(f64),
+}
+
+/// The text of one number token split by the JSON grammar.
+struct NumberParts<'text> {
+    /// The integer digits, without the sign.
+    integer: &'text str,
+    is_float: bool,
+}
+
+/// Split `literal` by `-? (0 | [1-9][0-9]*) (. [0-9]+)? ([eE] [+-]? [0-9]+)?`.
+/// `None` for any text that is not a number of that grammar. Pure.
+fn split_number_grammar(literal: &str) -> Option<NumberParts<'_>> {
+    let all_digits =
+        |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    let unsigned = literal.strip_prefix('-').unwrap_or(literal);
+    let (mantissa, exponent) = match unsigned.find(['e', 'E']) {
+        Some(at) => (&unsigned[..at], Some(&unsigned[at + 1..])),
+        None => (unsigned, None),
+    };
+    let (integer, fraction) = match mantissa.split_once('.') {
+        Some((integer, fraction)) => (integer, Some(fraction)),
+        None => (mantissa, None),
+    };
+    let integer_fits = integer == "0" || (all_digits(integer) && !integer.starts_with('0'));
+    let fraction_fits = fraction.is_none_or(all_digits);
+    let exponent_fits =
+        exponent.is_none_or(|digits| all_digits(digits.strip_prefix(['+', '-']).unwrap_or(digits)));
+    match integer_fits && fraction_fits && exponent_fits {
+        true => Some(NumberParts {
+            integer,
+            is_float: fraction.is_some() || exponent.is_some(),
+        }),
+        false => None,
+    }
+}
+
+/// The rules of a stored value for the text of one number token: the text
+/// has the JSON number grammar, an integer (no fraction, no exponent) has at
+/// most [`MAX_INT_DIGITS`] digits, and a float is finite as a binary64. The
+/// reader of a text and the encode of a `serde_json::Number` (which
 /// `arbitrary_precision` writes as its text) both call it, so that the rule
-/// has one place. Pure.
-pub(super) fn check_number_token(literal: &str) -> Result<(), NumberTokenRefused> {
-    let is_float = literal
-        .bytes()
-        .any(|byte| matches!(byte, b'.' | b'e' | b'E'));
-    match is_float {
-        false => {
-            let unsigned = literal.strip_prefix('-').unwrap_or(literal);
-            match (
-                unsigned.is_empty(),
-                unsigned.bytes().all(|byte| byte.is_ascii_digit()),
-            ) {
-                (false, true) if unsigned.len() > MAX_INT_DIGITS => {
-                    Err(NumberTokenRefused::IntegerTooLong)
-                }
-                (false, true) => Ok(()),
-                (true, _) | (_, false) => Err(NumberTokenRefused::NotANumber),
-            }
-        }
+/// has one place. Gives the kind of the number, with the float of a float
+/// token. Pure.
+pub(super) fn check_number_token(literal: &str) -> Result<NumberKind, NumberTokenRefused> {
+    let Some(parts) = split_number_grammar(literal) else {
+        return Err(NumberTokenRefused::NotANumber);
+    };
+    match parts.is_float {
+        false if parts.integer.len() > MAX_INT_DIGITS => Err(NumberTokenRefused::IntegerTooLong),
+        false => Ok(NumberKind::Integer),
         true => match literal.parse::<f64>() {
-            Ok(value) if value.is_finite() => Ok(()),
+            Ok(value) if value.is_finite() => Ok(NumberKind::Float(value)),
             Ok(_) => Err(NumberTokenRefused::NonFiniteFloat),
             Err(_) => Err(NumberTokenRefused::NotANumber),
         },
