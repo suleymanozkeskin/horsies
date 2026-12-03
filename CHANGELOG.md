@@ -8,6 +8,15 @@ and there is no migration contract between pre-1.0 versions.
 
 ## [Unreleased]
 
+- **Breaking: a run in progress is `ACTIVE` (TypeScript).** The run states
+  `PENDING` and `RUNNING` are one state, `ACTIVE`. `WorkflowStatus` and
+  `WORKFLOW_STATUSES` hold `ACTIVE`, `PAUSED`, `COMPLETED`, `FAILED`,
+  `CANCELLED` and `EXPIRED`. `handle.status()` gives `ACTIVE` for a run that
+  is not paused and not ended, and `pause()` acts on an `ACTIVE` run.
+  `WorkflowNodeStatus` and the task statuses are unchanged. Breaking: an
+  exhaustive `switch` on `WorkflowStatus` needs the new arm and loses the
+  two old ones.
+
 - **Breaking: the SQL functions, their row type and the notify channels of
   workflows take run names (migration 1031).** Each function
   `horsies_workflow_<rest>` is `horsies_run_<rest>` (for example
