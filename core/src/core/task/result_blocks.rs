@@ -60,7 +60,7 @@ pub const REFUSED_OUTCOME_ERROR: &str = "error";
 /// [`MAX_EXCEPTION_TEXT_BYTES`] and [`MAX_TRACEBACK_BYTES`]. The worst case
 /// is each text at its cut, each byte a control character that JSON writes
 /// as `\u00XX` (6 bytes), and the longest task name (255 characters):
-/// - Python: 176 KiB of cut text, about 1.03 MiB;
+/// - Python: 192 KiB of cut text, about 1.13 MiB;
 /// - TypeScript: 160 KiB, about 0.94 MiB;
 /// - Rust: 112 KiB, about 0.66 MiB.
 ///
@@ -74,8 +74,9 @@ use crate::core::task::exception_text::{MAX_EXCEPTION_TEXT_BYTES, MAX_TRACEBACK_
 
 /// What the over-bound end refused: an ok value, or an error envelope with
 /// its code. A reader of the stored error tells a value over the bound from
-/// an error over the bound, and the retry rule reads the stored code of the
-/// over-bound error, not this one, so it does not retry.
+/// an error over the bound. The retry rule reads the stored code of the
+/// over-bound error, not this one, so a run with this error is not retried
+/// for the refused code.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RefusedOutcome {
     /// An ok value above the bound.

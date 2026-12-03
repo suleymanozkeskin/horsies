@@ -611,8 +611,8 @@ fn error_end(task_name: &str, error: TaskError) -> RunEnd {
 /// The end of a body's task error: its envelope. An envelope above
 /// `bound_bytes` is the over-bound error for an error, which keeps the code of
 /// `error` in its data (`refused_error_code`). The retry rule reads the stored
-/// code, which is the over-bound code, so the run is not retried. Writes the
-/// whole envelope text before it checks its length.
+/// code, which is the over-bound code, so the run is not retried for the code
+/// of `error`. Writes the whole envelope text before it checks its length.
 pub(super) fn error_end_under(task_name: &str, error: TaskError, bound_bytes: u64) -> RunEnd {
     let code = error.error_code.to_string();
     let end = error_envelope(error);
