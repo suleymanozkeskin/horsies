@@ -182,7 +182,7 @@ When the body does not stop:
 - `isolated`: the body runs until it returns, or until its `timeout_ms` kill. With `cancel_grace_ms` on the task, the worker kills the child `cancel_grace_ms` after an operator cancel. After a lost claim the worker kills the child `cancel_grace_ms` after the cancel, or at once when the task declares no grace.
 - `shared_thread`: the body runs until it returns. After a lost claim the child takes no new task, and the worker kills it when no task in it has time left: at the latest at the `timeout_ms` of the tasks it holds.
 
-The encode of the value that an async body returns runs after the body returned. It is not task code: in a `shared_async` run it runs off the runtime worker thread, and the block limit of the child does not count it. The deadline still covers it.
+The encode of the value that an async body returns runs after the body returned. It is not task code: in a `shared_async` run it runs off the runtime worker thread, and the block limit of the child does not count it. In a `shared_async` run and in an `isolated` run the deadline stops at the return of the body, so the encode does not count toward `timeout_ms` (see [the end path of an `isolated` run](#the-deadline-and-the-end-path-of-an-isolated-run)).
 
 ### The deadline and the end path of an `isolated` run
 

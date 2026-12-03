@@ -1807,6 +1807,16 @@ timeout_minutes = 45
 env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_isolatch_" }
 
 [[check]]
+id = "isolated-blocking-latch-reports-to-the-parent"
+file = "core/src/worker/executor/child_host/end_path.rs"
+find = '''            Self::Signal => cancel.enter_end_path(),'''
+replace = '''            Self::Signal => EndPathEntry::Latched,'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::isolated_end_path_tests::a_blocking_latch_asked_from_another_thread'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_isolatch2_" }
+
+[[check]]
 id = "isolated-python-latch-goes-to-the-parent"
 file = "clients/python/horsies/core/worker/end_path.py"
 find = '''                self._report.latched()'''
