@@ -7908,12 +7908,14 @@ async fn guard_sqlstate(database: &MigrationTestDatabase) -> String {
     }
 }
 
-/// An upgrade (the advance to this build's line) from the last migration of
-/// the line before this build's, with readers of renderer version 2 that
-/// name a leaf: migration 1031 publishes the readers in its transaction, so
-/// right after the advance, before any coverage pass, each reader carries
-/// version 3, and a leaf dropped out of band then is refused with `55H01`,
-/// where the readers of version 2 failed with `42P01`.
+/// An upgrade from the last migration of the line before this build's through
+/// migration 1031, with readers of renderer version 2 that name a leaf:
+/// migration 1031 publishes the readers in its transaction, so right after
+/// it, before any coverage pass, each reader carries version 3, and a leaf
+/// dropped out of band then is refused with `55H01`, where the readers of
+/// version 2 failed with `42P01`. The upgrade stops at 1031: later
+/// migrations of the advance publish the readers again, and a test through
+/// them would not see a 1031 that publishes nothing.
 #[tokio::test]
 async fn an_upgrade_to_1031_publishes_readers_that_refuse_a_missing_leaf() {
     let database = MigrationTestDatabase::create().await;
@@ -7959,9 +7961,12 @@ async fn an_upgrade_to_1031_publishes_readers_that_refuse_a_missing_leaf() {
     assert_eq!(guard_sqlstate(&database).await, "42P01");
 
     database
-        .advance_install(ClientFamily::Rust)
-        .await
-        .expect("apply migration 1031 in the advance");
+        .apply_embedded(
+            ClientFamily::Rust,
+            position_of_version(RELEASE_LINE_START_MIGRATION_VERSION),
+            position_of_version(HISTORY_READERS_REFUSE_A_MISSING_LEAF_MIGRATION_VERSION) + 1,
+        )
+        .await;
 
     let after = reader_stamps(&database).await;
     assert!(
