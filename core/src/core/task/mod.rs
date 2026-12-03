@@ -20,9 +20,7 @@ pub use error::{
     StoredErrorRefused, SubWorkflowFailure, TaskError, TaskErrorCode, TaskErrorKind,
     UNDECLARED_LABEL,
 };
-pub use exception_text::{
-    cut_exception_text_head, EXCEPTION_CUT_MARK, MAX_EXCEPTION_TEXT_BYTES, MAX_TRACEBACK_BYTES,
-};
+pub use exception_text::{EXCEPTION_CUT_MARK, MAX_EXCEPTION_TEXT_BYTES, MAX_TRACEBACK_BYTES};
 pub use execution::{Execution, ExecutionClass, GraceUse, InvalidExecution, TimeoutUse};
 pub use fencing::{FencingToken, FencingTokenRefused, TaskAttempt, TaskAttemptRefused};
 pub use fn_trait::{AsyncTaskFn, BlockingTaskFn, RawTaskResult, RegisteredTask};

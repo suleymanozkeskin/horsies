@@ -334,7 +334,7 @@ fn the_over_bound_error_of_an_error_is_stored_under_the_serialization_code() {
 #[test]
 fn the_largest_panic_envelope_fits_the_least_stored_size() {
     use crate::core::task::exception_text::{
-        cut_exception_text_head, MAX_EXCEPTION_TEXT_BYTES, MAX_TRACEBACK_BYTES,
+        cut_exception_text_head, ExceptionTextBound, MAX_EXCEPTION_TEXT_BYTES, MAX_TRACEBACK_BYTES,
     };
     use crate::core::task::fn_trait::TaskModule;
     use crate::core::task::MIN_STORED_SIZE;
@@ -343,12 +343,9 @@ fn the_largest_panic_envelope_fits_the_least_stored_size() {
     let record = super::panic::PanicRecord {
         text: cut_exception_text_head(
             "\u{1}".repeat(MAX_EXCEPTION_TEXT_BYTES + 1),
-            MAX_EXCEPTION_TEXT_BYTES,
+            ExceptionTextBound::Text,
         ),
-        backtrace: super::panic::PanicBacktrace::Captured(cut_exception_text_head(
-            "\u{1}".repeat(MAX_TRACEBACK_BYTES + 1),
-            MAX_TRACEBACK_BYTES,
-        )),
+        backtrace: super::panic::backtrace_record("\u{1}".repeat(MAX_TRACEBACK_BYTES + 1)),
     };
     let error = super::panic::panic_error(longest_name, TaskModule::Path(longest_name), record);
 

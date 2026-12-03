@@ -19,9 +19,7 @@ use std::sync::Once;
 use std::task::{Context, Poll};
 
 use crate::core::task::error::{ExceptionRecord, OperationalCode, TaskError};
-use crate::core::task::exception_text::{
-    cut_exception_text_head as cut, MAX_EXCEPTION_TEXT_BYTES, MAX_TRACEBACK_BYTES,
-};
+use crate::core::task::exception_text::{cut_exception_text_head as cut, ExceptionTextBound};
 use crate::core::task::fn_trait::TaskModule;
 
 /// The `type` of the exception record of a panic, and its
@@ -48,6 +46,8 @@ pub(super) enum PanicBacktrace {
 pub(super) struct PanicRecord {
     /// The panic message, cut to [`MAX_EXCEPTION_TEXT_BYTES`] (the mark of the cut
     /// inside the bound).
+    ///
+    /// [`MAX_EXCEPTION_TEXT_BYTES`]: crate::core::task::MAX_EXCEPTION_TEXT_BYTES
     pub(super) text: String,
     pub(super) backtrace: PanicBacktrace,
 }
@@ -59,7 +59,7 @@ pub(super) fn install_panic_hook() {
         let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info: &PanicHookInfo<'_>| {
             let record = PanicRecord {
-                text: cut(payload_text(info.payload()), MAX_EXCEPTION_TEXT_BYTES),
+                text: cut(payload_text(info.payload()), ExceptionTextBound::Text),
                 backtrace: captured_backtrace(),
             };
             // A thread that is ending has no slot left: the catch site then
@@ -77,14 +77,21 @@ pub(super) fn install_panic_hook() {
 fn captured_backtrace() -> PanicBacktrace {
     let backtrace = Backtrace::capture();
     match backtrace.status() {
-        BacktraceStatus::Captured => {
-            PanicBacktrace::Captured(cut(backtrace.to_string(), MAX_TRACEBACK_BYTES))
-        }
+        BacktraceStatus::Captured => backtrace_record(backtrace.to_string()),
         BacktraceStatus::Disabled | BacktraceStatus::Unsupported => PanicBacktrace::NotCaptured,
         // `BacktraceStatus` is non-exhaustive; a status that a later
         // standard library adds has no text to keep.
         _ => PanicBacktrace::NotCaptured,
     }
+}
+
+/// The backtrace of a panic record for a captured backtrace with the text
+/// `text`: the text cut to [`MAX_TRACEBACK_BYTES`], the head kept, because a
+/// Rust backtrace prints the newest frame first. Pure.
+///
+/// [`MAX_TRACEBACK_BYTES`]: crate::core::task::MAX_TRACEBACK_BYTES
+pub(super) fn backtrace_record(text: String) -> PanicBacktrace {
+    PanicBacktrace::Captured(cut(text, ExceptionTextBound::Traceback))
 }
 
 /// The text of a panic payload: a `&str` or a `String`, else a fixed text.
@@ -113,7 +120,7 @@ fn take_record(payload: &(dyn std::any::Any + Send)) -> PanicRecord {
     match kept {
         Some(record) => record,
         None => PanicRecord {
-            text: cut(payload_text(payload), MAX_EXCEPTION_TEXT_BYTES),
+            text: cut(payload_text(payload), ExceptionTextBound::Text),
             backtrace: PanicBacktrace::NotCaptured,
         },
     }
@@ -188,6 +195,7 @@ pub(super) fn panic_error(task_name: &str, module: TaskModule, record: PanicReco
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::task::{EXCEPTION_CUT_MARK, MAX_EXCEPTION_TEXT_BYTES, MAX_TRACEBACK_BYTES};
 
     #[test]
     fn a_blocking_panic_keeps_its_text() {
@@ -277,17 +285,36 @@ mod tests {
             catch_body_panic(|| -> u8 { panic!("{}", "x".repeat(MAX_EXCEPTION_TEXT_BYTES + 1)) });
         let record = caught.expect_err("the body panics");
         assert_eq!(record.text.len(), MAX_EXCEPTION_TEXT_BYTES);
-        assert!(record.text.ends_with(crate::core::task::EXCEPTION_CUT_MARK));
+        assert!(record.text.ends_with(EXCEPTION_CUT_MARK));
     }
 
     #[test]
     fn a_long_text_is_cut_at_a_char_boundary() {
         let text = "é".repeat(MAX_EXCEPTION_TEXT_BYTES);
-        let kept = cut(text, MAX_EXCEPTION_TEXT_BYTES);
+        let kept = cut(text, ExceptionTextBound::Text);
         assert!(kept.len() <= MAX_EXCEPTION_TEXT_BYTES);
         let body = kept
-            .strip_suffix(crate::core::task::EXCEPTION_CUT_MARK)
+            .strip_suffix(EXCEPTION_CUT_MARK)
             .expect("a cut text ends with the mark");
         assert!(body.chars().all(|c| c == 'é'));
+    }
+
+    #[test]
+    fn a_backtrace_at_the_bound_is_kept_whole() {
+        let text = "0".repeat(MAX_TRACEBACK_BYTES);
+        assert_eq!(
+            backtrace_record(text.clone()),
+            PanicBacktrace::Captured(text)
+        );
+    }
+
+    #[test]
+    fn a_long_backtrace_keeps_its_head_with_the_mark_inside_the_bound() {
+        let text = "0".repeat(MAX_TRACEBACK_BYTES + 1);
+        let kept = format!(
+            "{}{EXCEPTION_CUT_MARK}",
+            "0".repeat(MAX_TRACEBACK_BYTES - EXCEPTION_CUT_MARK.len())
+        );
+        assert_eq!(backtrace_record(text), PanicBacktrace::Captured(kept));
     }
 }

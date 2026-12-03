@@ -32,18 +32,40 @@ const _MARK_FITS_EVERY_BOUND: () = assert!(
         && EXCEPTION_CUT_MARK.len() < MAX_TRACEBACK_BYTES
 );
 
-/// `text` cut to at most `limit` bytes of UTF-8, keeping its head.
+/// The bound of a cut text: one of the two bounds of this module.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ExceptionTextBound {
+    /// The `type`, `module`, `message` or `repr` of a record:
+    /// [`MAX_EXCEPTION_TEXT_BYTES`].
+    Text,
+    /// The `traceback` of a record: [`MAX_TRACEBACK_BYTES`].
+    Traceback,
+}
+
+impl ExceptionTextBound {
+    /// The bound in bytes of UTF-8, the mark of a cut included. Each bound
+    /// is larger than the mark (`_MARK_FITS_EVERY_BOUND`). Pure.
+    pub(crate) const fn bytes(self) -> usize {
+        match self {
+            Self::Text => MAX_EXCEPTION_TEXT_BYTES,
+            Self::Traceback => MAX_TRACEBACK_BYTES,
+        }
+    }
+}
+
+/// `text` cut to at most `bound` bytes of UTF-8, keeping its head.
 ///
-/// - A text of at most `limit` bytes is returned as it is.
+/// - A text of at most `bound` bytes is returned as it is.
 /// - A longer text is cut at a character boundary and ends with
-///   [`EXCEPTION_CUT_MARK`]; the result is at most `limit` bytes.
+///   [`EXCEPTION_CUT_MARK`]; the result is at most `bound` bytes.
 ///
-/// `limit` is one of the bounds of this module. Pure. Does not log.
-pub fn cut_exception_text_head(mut text: String, limit: usize) -> String {
+/// Pure. Does not log.
+pub(crate) fn cut_exception_text_head(mut text: String, bound: ExceptionTextBound) -> String {
+    let limit = bound.bytes();
     if text.len() <= limit {
         return text;
     }
-    let mut end = limit.saturating_sub(EXCEPTION_CUT_MARK.len());
+    let mut end = limit - EXCEPTION_CUT_MARK.len();
     while !text.is_char_boundary(end) {
         end -= 1;
     }
@@ -64,10 +86,16 @@ mod tests {
     }
 
     #[test]
+    fn each_bound_names_its_size() {
+        assert_eq!(ExceptionTextBound::Text.bytes(), MAX_EXCEPTION_TEXT_BYTES);
+        assert_eq!(ExceptionTextBound::Traceback.bytes(), MAX_TRACEBACK_BYTES);
+    }
+
+    #[test]
     fn a_text_at_the_bound_is_kept_whole() {
         let text = "x".repeat(MAX_EXCEPTION_TEXT_BYTES);
         assert_eq!(
-            cut_exception_text_head(text.clone(), MAX_EXCEPTION_TEXT_BYTES),
+            cut_exception_text_head(text.clone(), ExceptionTextBound::Text),
             text
         );
     }
@@ -75,7 +103,7 @@ mod tests {
     #[test]
     fn a_text_one_byte_over_the_bound_is_cut_with_the_mark_inside_the_bound() {
         let text = "x".repeat(MAX_EXCEPTION_TEXT_BYTES + 1);
-        let kept = cut_exception_text_head(text, MAX_EXCEPTION_TEXT_BYTES);
+        let kept = cut_exception_text_head(text, ExceptionTextBound::Text);
         assert_eq!(kept.len(), MAX_EXCEPTION_TEXT_BYTES);
         assert!(kept.ends_with(EXCEPTION_CUT_MARK));
         assert!(kept.starts_with("xxxx"));
@@ -84,7 +112,7 @@ mod tests {
     #[test]
     fn a_four_byte_character_across_the_cut_is_not_split() {
         let text = "😀".repeat(MAX_TRACEBACK_BYTES);
-        let kept = cut_exception_text_head(text, MAX_TRACEBACK_BYTES);
+        let kept = cut_exception_text_head(text, ExceptionTextBound::Traceback);
         assert!(kept.len() <= MAX_TRACEBACK_BYTES);
         let body = kept
             .strip_suffix(EXCEPTION_CUT_MARK)
