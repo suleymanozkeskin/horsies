@@ -260,6 +260,7 @@ fn dispatch_of(frame: &ChildFrame) -> Option<DispatchNumber> {
         | ChildFrame::LeftWorkEnded(_)
         | ChildFrame::LeftWorkStuck(_)
         | ChildFrame::RunCancelled(_)
+        | ChildFrame::IsolatedEndPath(_)
         | ChildFrame::LoopBlocked(_)
         | ChildFrame::HandlerStats(_) => None,
     }

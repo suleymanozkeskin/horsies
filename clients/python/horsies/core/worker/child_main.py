@@ -81,6 +81,7 @@ from horsies.core.worker.child_frames import (
     PROTOCOL_NUMBERS,
     AttemptStart,
     BodyReturnedFrame,
+    IsolatedEndPathFrame,
     BootFailedFrame,
     ChildFrame,
     LeftWorkEnd,
@@ -1007,6 +1008,24 @@ def _report_cancelled_run(
             assert_never(unreachable)
 
 
+class _SocketEndPathReport:
+    """The end path of one isolated run, told to the parent
+    (``IsolatedEndPathFrame``). The main thread of the child writes it, in the
+    steps of the run, so no frame of the end of the run can come before it."""
+
+    def __init__(self, sock: socket.socket, task_id: uuid.UUID) -> None:
+        self._sock = sock
+        self._task_id = task_id
+
+    def latched(self) -> None:
+        """The first frame: the work is 0, and the deadline no longer applies."""
+        _send_child_frame(self._sock, IsolatedEndPathFrame(task_id=self._task_id, work=0))
+
+    def work(self, work: int) -> None:
+        """A frame with the work of the encode so far."""
+        _send_child_frame(self._sock, IsolatedEndPathFrame(task_id=self._task_id, work=work))
+
+
 def _cancel_isolated_run(runs: IsolatedRuns, frame: core.CancelRunFrame) -> None:
     """Control thread: give the stop of ``frame`` (an operator cancel, or a
     lost claim) to the run of this isolated child. A cancel of a run that the child does not run now
@@ -1030,9 +1049,7 @@ def _cancel_isolated_run(runs: IsolatedRuns, frame: core.CancelRunFrame) -> None
         case CancelAfterBody():
             logger.info('Task %s was cancelled after its body ended', task_id)
         case CancelInEndPath():
-            raise AssertionError(
-                f'isolated task {task_id} is in an end path, which only a shared child has',
-            )
+            logger.info('Task %s was cancelled while its result is encoded', task_id)
         case CancelEarlierCause() | CancelAfterEnd() | NotThisRun():
             logger.debug('The cancel of task %s found no run to cancel', task_id)
         case _ as unreachable:
@@ -1497,7 +1514,7 @@ def _serve_next_frame(
             _refuse_run_on_a_child_to_retire(after_run, frame)
             # The run counts for the run lease until its report is sent.
             held.begin_run()
-            cancel = runs.begin(frame.task_id)
+            cancel = runs.begin(frame.task_id, _SocketEndPathReport(sock, frame.task_id))
             returned = _run_or_exit(runners.run_task, frame, init, task_loop, cancel)
             reported = _report_run(
                 sock,

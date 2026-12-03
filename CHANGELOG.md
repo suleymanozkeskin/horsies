@@ -8,6 +8,23 @@ and there is no migration contract between pre-1.0 versions.
 
 ## [Unreleased]
 
+- **Python, Rust and TypeScript: the deadline of an `ISOLATED` task stops at
+  the return of the body.** The child now sends a new frame, `isolated_end_path`
+  (protocol version 10), at the latch of the end path, before the encode of the
+  result starts. The worker then holds no deadline for the run: a result that
+  the body returned before `timeout_ms` is kept, and the encode does not count
+  toward `timeout_ms`. While the end path works, the child reports its work
+  count at most once per second. The worker kills the child, and the run ends
+  as `TASK_TIMEOUT`, when the count does not grow for one `SHARED_BACKSTOP_MARGIN`
+  (10 s), counted from the latest report or from the deadline when that is
+  later. An operator cancel or a lost claim during the end path still ends the
+  run as cancelled. A child that sends no such frame keeps the earlier rule: the
+  deadline applies. The stored result bytes do not change. A child and a worker
+  of different builds are a protocol mismatch, as for each earlier version. New
+  public names: `IsolatedEndPathFrame`, `ChildFrame::IsolatedEndPath`, the wire
+  kind `isolated_end_path`, and, in Python, `EndPathReport`, `NoEndPathReport`,
+  `IsolatedEndPath` and the `end_report` argument of `RunCancel`.
+
 - **TypeScript shared thread: a seat sends its result to the main thread as
   moved buffers, after the core's latch.** A seat isolate posted the whole
   stored text of a result as one string. The main thread received it with a
@@ -279,6 +296,7 @@ and there is no migration contract between pre-1.0 versions.
   (the wait ends when no byte arrives for 10 s). A worker and a child of
   different protocol versions refuse each other. The child side that sends
   `end_progress` is not part of this change.
+
 - **Breaking: `RELEASE_LINE_ADVANCED` is removed; every call gives
   `RELEASE_LINE_NEWER` or `RELEASE_LINE_SUPERSEDED` (Python, Rust,
   TypeScript).** A send, a workflow start, a send in the caller's

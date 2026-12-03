@@ -767,6 +767,55 @@ for build in (
 }
 
 #[test]
+fn the_isolated_end_path_frame_reaches_the_parent_with_its_count() {
+    Python::initialize();
+    let globals = Python::attach(|py| {
+        run_python(
+            py,
+            c"task_id = uuid.UUID('0190f2d8-7c1e-7a3b-9f00-000000000001')
+latch = core.encode_child_frame(core.IsolatedEndPathFrame(task_id=task_id, work=0))
+progress = core.encode_child_frame(core.IsolatedEndPathFrame(task_id=task_id, work=123456))
+",
+            &[],
+        )
+        .map(Bound::unbind)
+    })
+    .expect("the frames encode");
+    for (name, work) in [("latch", 0), ("progress", 123_456)] {
+        let bytes = Python::attach(|py| bytes_named(globals.bind(py), name));
+        match decoded_child(&bytes).expect("the parent decodes the frame") {
+            ChildFrame::IsolatedEndPath(end_path) => {
+                assert_eq!(end_path.work.get(), work);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[test]
+fn an_isolated_end_path_count_over_its_bound_is_a_value_error_of_the_child() {
+    Python::initialize();
+    Python::attach(|py| {
+        run_python(
+            py,
+            c"task_id = uuid.UUID('0190f2d8-7c1e-7a3b-9f00-000000000001')
+bound = core.protocol_numbers().end_work_bound
+core.IsolatedEndPathFrame(task_id=task_id, work=bound)
+try:
+    core.IsolatedEndPathFrame(task_id=task_id, work=bound + 1)
+except ValueError:
+    pass
+else:
+    raise AssertionError('a value outside its bound was accepted')
+",
+            &[],
+        )
+        .map(|_| ())
+    })
+    .expect("the checks pass");
+}
+
+#[test]
 fn a_value_outside_its_bound_is_a_value_error_of_the_child() {
     Python::initialize();
     Python::attach(|py| {

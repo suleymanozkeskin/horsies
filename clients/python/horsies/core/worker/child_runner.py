@@ -2327,6 +2327,23 @@ def _isolated_order(cancel: RunCancel) -> BodyEndOrder:
             assert_never(unreachable)
 
 
+def _isolated_body_end(
+    task_name: str,
+    task: Any,
+    out: Result[Any, TaskError],
+    cancel: RunCancel,
+) -> EncodedResult | BodyInterrupted:
+    """The end of the body of an isolated run: the encode in slices, after the
+    latch of ``cancel`` (``end_path.IsolatedEndPath``). Imported here: the end
+    path module imports this one."""
+    from horsies.core.worker.end_path import (
+        IsolatedEndPath,
+        encoded_body_end_in_thread_slices,
+    )
+
+    return encoded_body_end_in_thread_slices(task_name, task, out, IsolatedEndPath(cancel))
+
+
 def _isolated_steps(
     task_name: str,
     input_json: str,
@@ -2371,7 +2388,7 @@ def _isolated_steps(
             cancel,
         )
         logger.info(f'Task execution completed: {task_name} ({task_id})')
-        return encoded_body_end(task_name, task, out)
+        return _isolated_body_end(task_name, task, out, cancel)
 
     except BaseException as e:
         return _task_exception_response(task_name, e)

@@ -12,8 +12,10 @@
 //!   first out. A control frame of run R goes to the body lane in place of
 //!   this lane when a frame of R waits in the body lane or is in write, so
 //!   the frames of one run keep their order.
-//! - The progress slot: one `end_progress` entry for each run. A new entry
-//!   of a run replaces its old one, and it is never counted in the bound.
+//! - The progress slot: one `end_progress` entry for each run, and one
+//!   `isolated_end_path` entry for the one run of an isolated child. A new
+//!   entry of a run replaces its old one, and it is never counted in the
+//!   bound.
 //!
 //! After each frame it writes, and when it wakes, the writer thread writes
 //! every progress entry, then every control frame, then one frame of the
@@ -38,7 +40,7 @@ use tokio::sync::{oneshot, Notify};
 use super::link::write_frame;
 use crate::process_exit::ProcessExit;
 use crate::worker::executor::protocol::{
-    ChildFrame, DispatchNumber, EndProgressFrame, PARENT_GONE_EXIT_CODE,
+    ChildFrame, DispatchNumber, EndProgressFrame, IsolatedEndPathFrame, PARENT_GONE_EXIT_CODE,
 };
 
 const WRITER_THREAD_NAME: &str = "horsies-child-writer";
@@ -47,6 +49,8 @@ const WRITER_THREAD_NAME: &str = "horsies-child-writer";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FrameOf {
     Run(DispatchNumber),
+    /// The frames that end or report the run of an isolated child.
+    IsolatedRun,
     ChildWide,
 }
 
@@ -61,6 +65,7 @@ enum Routed {
         run: DispatchNumber,
     },
     Progress(EndProgressFrame),
+    IsolatedEndPath(IsolatedEndPathFrame),
 }
 
 /// What waits in the body lane.
@@ -77,6 +82,7 @@ fn route(frame: ChildFrame) -> Routed {
         Body(FrameOf),
         Control(DispatchNumber),
         Progress(EndProgressFrame),
+        IsolatedEndPath(IsolatedEndPathFrame),
     }
     let place = match &frame {
         ChildFrame::DeadlineFired(run)
@@ -87,13 +93,14 @@ fn route(frame: ChildFrame) -> Routed {
         ChildFrame::LeftoverCancel(left) => Place::Body(FrameOf::Run(left.run.dispatch)),
         ChildFrame::LeftoverStuck(left) => Place::Body(FrameOf::Run(left.run.dispatch)),
         ChildFrame::EndProgress(progress) => Place::Progress(*progress),
-        ChildFrame::Ready(_)
-        | ChildFrame::BootFailed(_)
-        | ChildFrame::Result(_)
+        ChildFrame::IsolatedEndPath(end_path) => Place::IsolatedEndPath(*end_path),
+        ChildFrame::Result(_)
         | ChildFrame::BodyReturned(_)
         | ChildFrame::LeftWorkEnded(_)
         | ChildFrame::LeftWorkStuck(_)
-        | ChildFrame::RunCancelled(_)
+        | ChildFrame::RunCancelled(_) => Place::Body(FrameOf::IsolatedRun),
+        ChildFrame::Ready(_)
+        | ChildFrame::BootFailed(_)
         | ChildFrame::LoopBlocked(_)
         | ChildFrame::HandlerStats(_) => Place::Body(FrameOf::ChildWide),
     };
@@ -104,6 +111,7 @@ fn route(frame: ChildFrame) -> Routed {
         },
         Place::Control(run) => Routed::Control { frame, run },
         Place::Progress(progress) => Routed::Progress(progress),
+        Place::IsolatedEndPath(end_path) => Routed::IsolatedEndPath(end_path),
     }
 }
 
@@ -135,6 +143,8 @@ struct WriterState {
     body: VecDeque<BodyQueued>,
     control: VecDeque<ChildFrame>,
     progress: BTreeMap<DispatchNumber, EndProgressFrame>,
+    /// The entry of the run of an isolated child, if one waits.
+    isolated_progress: Option<IsolatedEndPathFrame>,
     in_write: InWrite,
     life: WriterLife,
     /// The most frames the two lanes hold together.
@@ -180,6 +190,7 @@ impl WriterState {
             FrameOf::Run(dispatch) => {
                 let _stale = self.progress.remove(&dispatch);
             }
+            FrameOf::IsolatedRun => self.isolated_progress = None,
             FrameOf::ChildWide => {}
         }
     }
@@ -196,6 +207,13 @@ impl WriterState {
                 // A progress entry is set through `set_progress`; one that
                 // arrives as a frame takes the same path.
                 let _set = self.set_progress(progress);
+                Queued::Queued
+            }
+            Routed::IsolatedEndPath(end_path) => {
+                // As an entry of the slot: set through
+                // `set_isolated_progress`; one that arrives as a frame
+                // takes the same path.
+                let _set = self.set_isolated_progress(end_path);
                 Queued::Queued
             }
             Routed::Body { item, of } => match self.lanes_full() {
@@ -238,6 +256,16 @@ impl WriterState {
         }
     }
 
+    fn set_isolated_progress(&mut self, entry: IsolatedEndPathFrame) -> ProgressSet {
+        match self.life {
+            WriterLife::WriterEnded => ProgressSet::WriterGone,
+            WriterLife::Open | WriterLife::SendersGone => {
+                self.isolated_progress = Some(entry);
+                ProgressSet::Set
+            }
+        }
+    }
+
     /// Take the next thing to write: a progress entry, else a control frame,
     /// else one item of the body lane. A body frame is in write until the
     /// writer asks again.
@@ -245,6 +273,9 @@ impl WriterState {
         self.in_write = InWrite::Nothing;
         if let Some((_dispatch, progress)) = self.progress.pop_first() {
             return Some(Next::Frame(ChildFrame::EndProgress(progress)));
+        }
+        if let Some(entry) = self.isolated_progress.take() {
+            return Some(Next::Frame(ChildFrame::IsolatedEndPath(entry)));
         }
         if let Some(frame) = self.control.pop_front() {
             return Some(Next::Frame(frame));
@@ -464,6 +495,7 @@ impl FrameWriter {
                 body: VecDeque::new(),
                 control: VecDeque::new(),
                 progress: BTreeMap::new(),
+                isolated_progress: None,
                 in_write: InWrite::Nothing,
                 life: WriterLife::Open,
                 bound,
@@ -499,6 +531,15 @@ impl FrameWriter {
     /// entry. Never waits; the entry is outside the bound of the lanes.
     pub(super) fn set_progress(&self, progress: EndProgressFrame) -> ProgressSet {
         let set = self.shared.lock().set_progress(progress);
+        self.shared.after_queue();
+        set
+    }
+
+    /// Set the entry of the run of an isolated child, in place of its
+    /// entry. Never waits; the entry is outside the bound of the lanes. A
+    /// frame that ends the run, queued later, removes the entry.
+    pub(super) fn set_isolated_progress(&self, entry: IsolatedEndPathFrame) -> ProgressSet {
+        let set = self.shared.lock().set_isolated_progress(entry);
         self.shared.after_queue();
         set
     }

@@ -96,7 +96,9 @@ use tokio::task::JoinError;
 use uuid::Uuid;
 
 use super::body_scope::{BodyOutcome, OpenBody, SpanSource};
-use super::end_path::{AsyncProgress, BlockingLatch, EndPathEntry, ProgressTicker, ThreadEndPath};
+use super::end_path::{
+    AsyncProgress, BlockingLatch, EndPathEntry, IsolatedReports, ProgressTicker, ThreadEndPath,
+};
 use super::event_loop::{HostCulprit, HostLoopWatched, HostPass};
 use super::host_core::{end_after_core_stop, CoreStopEnd, CoreStopMoment, HostCoreState};
 use super::link::FrameWriter;
@@ -320,7 +322,7 @@ async fn serve_isolated_run(
     frames: &mut mpsc::Receiver<ParentFrame>,
 ) -> AfterIsolatedRun {
     let task_id = run.task_id;
-    let scope = RunScope::new(run.task_attempt());
+    let scope = RunScope::isolated(run.task_attempt(), context.writer.clone(), task_id);
     // The run counts for the run lease until it returned.
     let _held = context.held_runs.hold_one();
     let ran = run_isolated(context, run, &scope);
@@ -328,6 +330,7 @@ async fn serve_isolated_run(
     loop {
         tokio::select! {
             after = &mut ran => return after_isolated_run(after, AfterIsolatedRun::ReadOn),
+
             frame = frames.recv() => match frame {
                 Some(ParentFrame::CancelRun {
                     target: CancelTarget::Isolated { task_id: target },
@@ -503,7 +506,9 @@ pub(super) async fn run_isolated(
                         workflow,
                     },
                 );
-                let result = isolated_body(scope, &facts.task_name, *task, input, body).await;
+                let mut reports = IsolatedReports::to(&context.writer, facts.task_id, scope);
+                let result =
+                    isolated_body(scope, &facts.task_name, *task, input, body, &mut reports).await;
                 match scope.cancel_state() {
                     SignalState::NotFired | SignalState::EndPath => {
                         result_end(&facts.task_name, result)
@@ -551,14 +556,15 @@ pub(super) async fn isolated_body(
     task: RegisteredTask,
     input: Vec<u8>,
     body: OpenBody,
+    reports: &mut IsolatedReports<'_>,
 ) -> RawTaskResult {
     let span = body.span();
     let result = match task {
         RegisteredTask::Async { task, metadata } => joined_result(
             task_name,
             metadata.module,
-            scope
-                .spawn_body(task_name, async_body_in(task, input, span))
+            reports
+                .until(scope.spawn_body(task_name, async_body_in(task, input, span)))
                 .await,
         ),
         RegisteredTask::Blocking { task, metadata } => {
@@ -577,7 +583,7 @@ pub(super) async fn isolated_body(
                     BlockingLatch::Signal,
                 )
             });
-            match thread.await {
+            match reports.until(thread).await {
                 Ok(result) => result,
                 Err(error) => RawTaskResult::Err(TaskError::built_in(
                     OperationalCode::UnhandledException,

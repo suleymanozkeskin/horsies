@@ -14,6 +14,7 @@ use chrono::Utc;
 use uuid::Uuid;
 
 use super::super::end_path::BlockingLatch;
+use super::super::end_path::IsolatedReports;
 use super::super::in_process::run_isolated_in_process_scoped;
 use super::super::run::{run_blocking_body, RunFacts};
 use super::super::run_work::{CancelCause, RunCancelSignal, RunScope};
@@ -524,7 +525,15 @@ async fn isolated_run_with(
             let _fired = run_scope.fire_cancel(CancelCause::ClaimLost);
         }
     }
-    let result = isolated_body(&run_scope, &facts.task_name, task, b"{}".to_vec(), open).await;
+    let result = isolated_body(
+        &run_scope,
+        &facts.task_name,
+        task,
+        b"{}".to_vec(),
+        open,
+        &mut IsolatedReports::NoParent,
+    )
+    .await;
     (result, spans.calls(), seen(&seen_inside))
 }
 

@@ -18,11 +18,11 @@ use horsies_core::frame_protocol::{
     BlockedWhere, BodyEnd, BodyReturnedFrame, BootDetail, BootErrorName, BootFailedFrame,
     CancelledBody, CancelledLoop, ChildAfterFrame, ChildFrame, DispatchNumber, EndProgressFrame,
     EndWork, FailureDetail, HandlerCounts, HandlerCountsList, HandlerName, HandlerStatsFrame,
-    HeldEnvelope, LeftWorkEnd, LeftWorkEndedFrame, LeftWorkStuckFrame, LeftoverCancelFrame,
-    LeftoverName, LeftoverStuckFrame, LoopBlockedFrame, LoopCulprit, LoopHoldsTasks, NoLeftWork,
-    ProcessId, ReadyFrame, ReportedBootCause, ResultEnvelopeText, ResultFrame, RssMb, RssReading,
-    RunCancelledFrame, RunEnd, RunRef, RunStuckFrame, SeatEnd, SharedResultFrame, ShortageErrno,
-    SpanReadCounts, StopReason, StuckWork, END_WORK_BOUND,
+    HeldEnvelope, IsolatedEndPathFrame, LeftWorkEnd, LeftWorkEndedFrame, LeftWorkStuckFrame,
+    LeftoverCancelFrame, LeftoverName, LeftoverStuckFrame, LoopBlockedFrame, LoopCulprit,
+    LoopHoldsTasks, NoLeftWork, ProcessId, ReadyFrame, ReportedBootCause, ResultEnvelopeText,
+    ResultFrame, RssMb, RssReading, RunCancelledFrame, RunEnd, RunRef, RunStuckFrame, SeatEnd,
+    SharedResultFrame, ShortageErrno, SpanReadCounts, StopReason, StuckWork, END_WORK_BOUND,
 };
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -620,6 +620,11 @@ child_frame_class!(
     EndProgressFrameRecord as "EndProgressFrame"
 );
 child_frame_class!(
+    /// The body of an isolated run returned before its deadline, and its end
+    /// path works; the first frame is the latch of the run.
+    IsolatedEndPathFrameRecord as "IsolatedEndPathFrame"
+);
+child_frame_class!(
     /// The event loop of a shared async child has not turned for
     /// `blocked_ms`.
     LoopBlockedFrameRecord as "LoopBlockedFrame"
@@ -862,6 +867,25 @@ impl EndProgressFrameRecord {
 }
 
 #[pymethods]
+impl IsolatedEndPathFrameRecord {
+    #[new]
+    #[pyo3(signature = (*, task_id, work))]
+    fn new(task_id: Uuid, work: u64) -> PyResult<Self> {
+        let counted = EndWork::new(work).ok_or_else(|| {
+            PyValueError::new_err(format!(
+                "work must be from 0 to {END_WORK_BOUND}, not {work}"
+            ))
+        })?;
+        Ok(Self {
+            frame: ChildFrame::IsolatedEndPath(IsolatedEndPathFrame {
+                task_id,
+                work: counted,
+            }),
+        })
+    }
+}
+
+#[pymethods]
 impl SecondCancelFrameRecord {
     #[new]
     #[pyo3(signature = (*, dispatch, task_id))]
@@ -1050,7 +1074,7 @@ impl LoopBlockedFrameRecord {
     }
 }
 
-/// A child frame argument: one of the seventeen frame classes.
+/// A child frame argument: one of the eighteen frame classes.
 #[derive(FromPyObject)]
 pub enum ChildFrameArgument<'py> {
     Ready(Bound<'py, ReadyFrameRecord>),
@@ -1068,6 +1092,7 @@ pub enum ChildFrameArgument<'py> {
     LeftoverCancel(Bound<'py, LeftoverCancelFrameRecord>),
     LeftoverStuck(Bound<'py, LeftoverStuckFrameRecord>),
     EndProgress(Bound<'py, EndProgressFrameRecord>),
+    IsolatedEndPath(Bound<'py, IsolatedEndPathFrameRecord>),
     LoopBlocked(Bound<'py, LoopBlockedFrameRecord>),
     HandlerStats(Bound<'py, HandlerStatsFrameRecord>),
 }
@@ -1091,6 +1116,7 @@ impl ChildFrameArgument<'_> {
             Self::LeftoverCancel(record) => with_frame(record.get().frame()),
             Self::LeftoverStuck(record) => with_frame(record.get().frame()),
             Self::EndProgress(record) => with_frame(record.get().frame()),
+            Self::IsolatedEndPath(record) => with_frame(record.get().frame()),
             Self::LoopBlocked(record) => with_frame(record.get().frame()),
             Self::HandlerStats(record) => with_frame(record.get().frame()),
         }
@@ -1122,6 +1148,7 @@ pub fn add_child_frame_classes(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<LeftoverCancelFrameRecord>()?;
     module.add_class::<LeftoverStuckFrameRecord>()?;
     module.add_class::<EndProgressFrameRecord>()?;
+    module.add_class::<IsolatedEndPathFrameRecord>()?;
     module.add_class::<LoopBlockedFrameRecord>()?;
     module.add_class::<HandlerCountsRecord>()?;
     module.add_class::<HandlerStatsFrameRecord>()?;

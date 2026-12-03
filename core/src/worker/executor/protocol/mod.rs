@@ -14,7 +14,14 @@
 //! Nothing is pickled: each frame is built from a fixed set of fields, and a
 //! field outside that set makes the frame malformed.
 //!
-//! Version 9 ([`PROTOCOL_VERSION`]) keeps the framing and the content of
+//! Version 10 ([`PROTOCOL_VERSION`]) keeps the framing and the content of
+//! version 9, and adds the child frame `isolated_end_path` (`task_id` and
+//! `work`, no body): the body of an isolated run returned before its
+//! deadline, and its end path works. The child sends the first frame at the
+//! latch of the run, with `work` 0, before the end path starts; later frames
+//! come with a larger `work`. A child of version 9 is refused at boot.
+//!
+//! Version 9 kept the framing and the content of
 //! version 8, and adds the child frame `end_progress` (`dispatch`, `task_id`
 //! and `work`, no body): the end path of a run whose body returned before its
 //! deadline still works. `work` counts the bytes and the values that the
@@ -147,10 +154,10 @@ pub use child_frames::{
     decode_child_frame, encode_child_frame, BodyEnd, BodyReturnedFrame, BootFailedFrame,
     CancelledBody, CancelledLoop, ChildAfterFrame, ChildFrame, ChildFrameRefusal, EndProgressFrame,
     EndWork, HandlerCounts, HandlerCountsInvalid, HandlerCountsList, HandlerStatsFrame,
-    LeftWorkEnd, LeftWorkEndedFrame, LeftWorkStuckFrame, LeftoverCancelFrame, LeftoverStuckFrame,
-    LoopBlockedFrame, LoopCulprit, NoLeftWork, ReadyFrame, ReportedBootCause, ResultFrame,
-    RunCancelledFrame, RunEnd, RunRef, RunStuckFrame, SeatEnd, SharedResultFrame, ShortageErrno,
-    SpanReadCounts, StopReason,
+    IsolatedEndPathFrame, LeftWorkEnd, LeftWorkEndedFrame, LeftWorkStuckFrame, LeftoverCancelFrame,
+    LeftoverStuckFrame, LoopBlockedFrame, LoopCulprit, NoLeftWork, ReadyFrame, ReportedBootCause,
+    ResultFrame, RunCancelledFrame, RunEnd, RunRef, RunStuckFrame, SeatEnd, SharedResultFrame,
+    ShortageErrno, SpanReadCounts, StopReason,
 };
 pub use event_batch::{EventBatch, EventCountOutOfBounds, WireEvent, WireEventRefusal};
 pub use exit_codes::{
@@ -192,4 +199,4 @@ pub use values::{
 
 /// The version of the frame content. `init` and `ready` carry it; a child
 /// or a parent that reads another number stops with a named mismatch.
-pub const PROTOCOL_VERSION: u32 = 9;
+pub const PROTOCOL_VERSION: u32 = 10;

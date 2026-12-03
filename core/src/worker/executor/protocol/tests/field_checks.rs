@@ -633,7 +633,8 @@ fn every_boot_failed_field_is_checked() {
 #[test]
 fn a_number_that_is_not_finite_is_not_json() {
     let decoded = decode_child_frame(
-        br#"{"kind":"ready","protocol":9,"pid":1,"rss_mb":NaN}"#,
+        format!(r#"{{"kind":"ready","protocol":{PROTOCOL_VERSION},"pid":1,"rss_mb":NaN}}"#)
+            .as_bytes(),
         Vec::new(),
     );
     assert!(

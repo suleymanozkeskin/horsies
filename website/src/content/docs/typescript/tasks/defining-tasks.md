@@ -155,6 +155,10 @@ Rules of `SHARED_ASYNC`:
 - A result whose text is above `MAX_BODY_BYTES` ends the task with `WORKER_SERIALIZATION_ERROR`. The data of the error holds `task_name` and `result_bytes_above`.
 - On Node, the child names the run that blocks the loop, also after its first `await`. On Bun, a block after the body's first `await` names no run: each run of the child before its deadline takes the crash path.
 
+Rules of `ISOLATED`:
+
+- The deadline stops at the return of the body: a deadline that comes during the encode keeps the result. An `ISOLATED` child tells the worker when the body returned, before the encode. The worker then holds no deadline for the run: it kills the child, and the run ends `TASK_TIMEOUT`, when the encode reports no new work for 10 seconds, counted from that report or from the deadline when that is later. The child reports its work at most once per second. An operator cancel or a lost claim that comes during the encode stops it at the next slice, and the result is dropped. Do not change the value that the body returned after it returned: a list that changes length during the encode ends the task with `WORKER_SERIALIZATION_ERROR`.
+
 ### Custom Queues
 
 In the custom queue mode, every contract names one of `customQueues`. A contract with no `queue`, or with a queue that is not in the list, is refused at `Horsies.create`.
