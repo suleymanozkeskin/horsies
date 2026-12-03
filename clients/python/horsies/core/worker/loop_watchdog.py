@@ -49,7 +49,7 @@ import asyncio
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from typing import Any, Final, NoReturn, assert_never
@@ -314,7 +314,7 @@ class LoopWatchdog(ExcludedSpans):
                 assert_never(unreachable)
 
     @contextmanager
-    def excluded(self) -> Iterator[None]:
+    def excluded(self) -> Generator[None, None, None]:
         """A span of work of horsies on a result, with no task code in it
         (``ExcludedSpans``). Run it on the loop thread, with no ``await``
         inside. The span ends when the block ends, also by an exception."""
