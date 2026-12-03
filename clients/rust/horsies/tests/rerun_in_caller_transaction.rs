@@ -394,7 +394,7 @@ async fn a_live_source_is_refused_at_the_call_and_recorded_at_the_commit() {
         "SELECT outcome FROM horsies_enqueue_task(
              $1, 'rerun.live', 'default', 50, '{}', NULL, 'ISOLATED', 'forever', TRUE, 3, NULL,
              now(), 'NOW', NULL, NULL, 1::smallint, sha256('live'::bytea),
-             'FIRST_RUN', NULL, NULL, 'UNKEYED', NULL, NULL, NULL, 'FIRST', 'NO_CARRIER', NULL,
+             'ORIGINAL', NULL, NULL, 'UNKEYED', NULL, NULL, NULL, 'FIRST', 'NO_CARRIER', NULL,
              NULL, (SELECT settled_line FROM horsies_release_line WHERE only_row))",
     )
     .bind(live)

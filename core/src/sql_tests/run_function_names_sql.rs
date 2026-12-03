@@ -8,10 +8,13 @@
 //! - The channels that the core listens on are the channels that the run
 //!   status trigger sends: the done channel of the wait for a run end, and,
 //!   with the `web` feature, the channel of the run topic of the web events.
+//! - The lineage kind of a send that is not a rerun is `ORIGINAL`: the
+//!   enqueue refuses the old value `FIRST_RUN`.
 
 use std::collections::HashSet;
 use std::time::Duration;
 
+use tokio_postgres::error::SqlState;
 use uuid::Uuid;
 
 use super::baseline_sql::ACTIVE_RUN_SQL;
@@ -73,6 +76,12 @@ const NOTIFY_CHANNELS_SQL: &str = r"
     FROM pg_proc AS p, regexp_matches(p.prosrc, 'pg_notify\(\s*''([a-z_]+)''', 'g') AS channel
     WHERE p.pronamespace = 'public'::regnamespace
 ";
+
+/// An unkeyed first send of one new task (`$1`) with the lineage kind `$2`.
+const SEND_WITH_LINEAGE_SQL: &str = "SELECT outcome FROM horsies_enqueue_task(
+    $1::uuid, 'names.task', 'q_names', 100, '{}', NULL, 'ISOLATED', 'forever', TRUE, 3, NULL, now(), 'NOW', NULL,
+    NULL, 1::smallint, sha256('names'::bytea), $2::text, NULL, NULL, 'UNKEYED', NULL, NULL, NULL,
+    'FIRST', 'NO_CARRIER', NULL, NULL, build_release_line())";
 
 /// The first column of each row of `query`, as a set.
 async fn names(
@@ -204,4 +213,34 @@ async fn the_web_events_listen_on_the_run_status_channel() {
             (run_status_channel.to_owned(), id),
         ]
     );
+}
+
+/// The enqueue refuses the lineage kind `FIRST_RUN` as an unknown lineage
+/// kind, and inserts the send of the lineage kind `ORIGINAL`.
+#[tokio::test]
+async fn the_enqueue_refuses_first_run_and_takes_original() {
+    let database = BaselineDatabase::create(&[]).await;
+    let session = database.session().await;
+    let client = session.client();
+    let refused = client
+        .query_one(SEND_WITH_LINEAGE_SQL, &[&Uuid::new_v4(), &"FIRST_RUN"])
+        .await
+        .expect_err("the enqueue refuses the lineage kind FIRST_RUN");
+    assert_eq!(
+        refused.code(),
+        Some(&SqlState::INVALID_PARAMETER_VALUE),
+        "{}",
+        describe(&refused)
+    );
+    assert_eq!(
+        refused.as_db_error().map(|error| error.message()),
+        Some("horsies_enqueue_task: unknown lineage kind")
+    );
+    let sent = client
+        .query_one(SEND_WITH_LINEAGE_SQL, &[&Uuid::new_v4(), &"ORIGINAL"])
+        .await
+        .unwrap_or_else(|error| {
+            panic!("send with the lineage kind ORIGINAL: {}", describe(&error))
+        });
+    assert_eq!(sent.get::<_, String>(0), "INSERTED");
 }

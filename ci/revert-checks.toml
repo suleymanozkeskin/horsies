@@ -930,8 +930,8 @@ timeout_minutes = 45
 # ---- Run function names: no function, type, call or channel keeps a workflow name ----
 # Each mutation brings back one old name: a function that is not renamed, the old done channel in the run status
 # trigger, in the listener constant of the core and in the run topic of the web events, the old done channel in the
-# contract list, the scan of every replaced function text in the contract test, and a chain reader of the Python
-# tests that does not follow a rename.
+# contract list, the scan of every replaced function text in the contract test, a chain reader of the Python
+# tests that does not follow a rename, and the old lineage kind FIRST_RUN in the enqueue.
 
 [[check]]
 id = "run-names-an-unrenamed-function-remains"
@@ -1014,3 +1014,13 @@ replace = '''            continue'''
 command = "cd clients/python && uv run pytest tests/unit/test_chain_function_reader.py -q"
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "run-names-enqueue-takes-the-original-lineage"
+file = "core/migrations/1031_run_function_names.sql"
+find = '''        WHEN 'ORIGINAL' THEN'''
+replace = '''        WHEN 'FIRST_RUN' THEN'''
+command = 'cargo test -p horsies-core --lib -- sql_tests::run_function_names_sql::the_enqueue_refuses_first_run_and_takes_original --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_runnames_" }
