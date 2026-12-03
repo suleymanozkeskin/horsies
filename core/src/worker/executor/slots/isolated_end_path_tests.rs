@@ -266,23 +266,30 @@ fn cancelled_after_signal() -> AttemptEnd {
     })
 }
 
-/// The deadline of the run in the cancel test.
-const CANCEL_TEST_DEADLINE_MS: u64 = 300;
+/// The deadline of the run in the cancel test: far past the test.
+const CANCEL_TEST_DEADLINE_MS: u64 = 30_000;
 
-/// Route the operator cancel of `task` after the run read the latch frame.
-/// The latch is the only frame that moves the bound past the deadline, so a
-/// run that is still held after the deadline passed has read it; a run that
-/// had not read it would have ended at its deadline, and the check fails.
-async fn route_cancel_after_the_latch(live: &LiveDispatches, task: &ClaimedTask) {
+/// Route the operator cancel of `task` once `run_one` moved the run clock of
+/// the run to the end-path state (it read the latch frame): order, not time.
+/// `clock_moved` is the observation installed before the run was submitted.
+async fn route_cancel_after_the_latch(
+    live: &LiveDispatches,
+    task: &ClaimedTask,
+    clock_moved: &tokio::sync::Notify,
+) {
     until("the run of the task is held", STATE_WAIT, &[], || {
         live.held_task_ids().contains(&task.task_id)
     })
     .await;
-    tokio::time::sleep(Duration::from_millis(3 * CANCEL_TEST_DEADLINE_MS)).await;
-    assert!(
-        live.held_task_ids().contains(&task.task_id),
-        "the run ended at its deadline: the latch frame was not read"
-    );
+    if tokio::time::timeout(STATE_WAIT, clock_moved.notified())
+        .await
+        .is_err()
+    {
+        panic!(
+            "run_one of task {} did not move its run clock to the end path within {STATE_WAIT:?}: the latch frame was not read",
+            task.task_id
+        );
+    }
     assert_eq!(
         live.request_stop(task.task_id, claimed_at(), StopCause::OperatorCancel),
         StopRouting::Routed { log: task.log() }
@@ -314,12 +321,13 @@ async fn an_operator_cancel_during_the_end_path_ends_the_run_cancelled() {
     let (pool, _board) =
         start_isolated_with_live(&spawner, 1, isolated_config(shell(&script)), live.clone());
 
+    let clock_moved = super::end_path_clock_seen::install(first.task_id);
     let receiver = submit_isolated(
         &pool,
         &first,
         IsolatedDeadline::After(timeout_ms(CANCEL_TEST_DEADLINE_MS)),
     );
-    route_cancel_after_the_latch(&live, &first).await;
+    route_cancel_after_the_latch(&live, &first, &clock_moved).await;
 
     assert_eq!(answer_of(receiver).await, cancelled_after_signal());
     stop_pool(pool, spawner).await;

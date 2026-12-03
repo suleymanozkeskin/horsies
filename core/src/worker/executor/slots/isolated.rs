@@ -914,6 +914,8 @@ async fn run_one(
                                 ))
                             }
                         }
+                        #[cfg(test)]
+                        super::end_path_clock_seen::note(task_id);
                     }
                     RunWait::Answer(first) => break first,
                     RunWait::StopRequested(cause) => {
