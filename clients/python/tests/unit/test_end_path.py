@@ -316,8 +316,7 @@ class _Writer:
         self.at_slice.append(self._slices.count)
         self._slices.events.append(type(frame).__name__)
 
-    def send_result(self, task_name: str, frame: Any) -> None:
-        _ = task_name
+    def send_result(self, frame: Any) -> None:
         self.send(frame)
 
     def set_progress(self, frame: EndProgressFrame) -> None:
@@ -547,8 +546,7 @@ class _ThreadWriter:
             self.frames.append(frame)
             self.at_slice.append(self._slices.count)
 
-    def send_result(self, task_name: str, frame: Any) -> None:
-        _ = task_name
+    def send_result(self, frame: Any) -> None:
         self.send(frame)
 
     def set_progress(self, frame: EndProgressFrame) -> None:
@@ -1150,7 +1148,7 @@ class TestTheWriterLanes:
             started=StartNotReported(),
             rss=RssMb(1.0),
         )
-        writer.send_result('task', held)
+        writer.send_result(held)
         assert target.in_first.wait(10.0)
 
         for work in range(1, 3 * capacity):
@@ -1161,7 +1159,6 @@ class TestTheWriterLanes:
         waiting = (10, 11)
         for dispatch in waiting:
             writer.send_result(
-                'task',
                 SharedResultFrame(
                     dispatch=dispatch,
                     task_id=uuid.UUID(int=dispatch),
@@ -1180,7 +1177,7 @@ class TestTheWriterLanes:
             started=StartNotReported(),
             rss=RssMb(1.0),
         )
-        writer.send_result('task', queued_result)
+        writer.send_result(queued_result)
         writer.send(SecondCancelFrame(dispatch=2, task_id=uuid.UUID(int=2)))
 
         assert len(writer._body) + len(writer._control) <= capacity
@@ -1290,7 +1287,7 @@ class TestEveryOutcomeTakesTheLatch:
 
         _run_on_moved_loop(scenario)
 
-        assert ended == [child_runner.stopped_end_path_result(CancelCause.DEADLINE)]
+        assert ended == [child_runner.stopped_end_path_result('task', CancelCause.DEADLINE)]
 
     def test_an_error_result_latches_the_end_path(self) -> None:
         free = _body_cancel()

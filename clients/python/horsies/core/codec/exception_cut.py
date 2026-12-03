@@ -16,11 +16,17 @@ from __future__ import annotations
 from enum import Enum
 from typing import Final, assert_never
 
-from horsies._catalog.exception_bounds import EXCEPTION_CUT_MARK
+from horsies._catalog.exception_bounds import (
+    EXCEPTION_CUT_MARK,
+    MAX_EXCEPTION_TEXT_BYTES,
+    MAX_TRACEBACK_BYTES,
+)
 
 
 __all__ = [
+    'ExceptionTextBound',
     'KeptEnd',
+    'bound_bytes',
     'cut_exception_text',
 ]
 
@@ -32,6 +38,17 @@ _UTF8_ERRORS: Final = 'surrogatepass'
 _MARK_BYTES: Final = len(EXCEPTION_CUT_MARK.encode('utf-8'))
 
 
+class ExceptionTextBound(Enum):
+    """The bound of a cut text: one of the two bounds of ``exception_bounds``."""
+
+    TEXT = 'text'
+    """The ``type``, ``module``, ``message`` or ``repr`` of a record:
+    ``MAX_EXCEPTION_TEXT_BYTES``."""
+
+    TRACEBACK = 'traceback'
+    """The ``traceback`` of a record: ``MAX_TRACEBACK_BYTES``."""
+
+
 class KeptEnd(Enum):
     """Which end of a cut text stays."""
 
@@ -39,30 +56,41 @@ class KeptEnd(Enum):
     TAIL = 'tail'
 
 
+def bound_bytes(bound: ExceptionTextBound) -> int:
+    """The size of ``bound`` in UTF-8 bytes, the mark of a cut included. Each
+    bound is larger than the mark: the core asserts it where it defines
+    them. Pure."""
+    match bound:
+        case ExceptionTextBound.TEXT:
+            return MAX_EXCEPTION_TEXT_BYTES
+        case ExceptionTextBound.TRACEBACK:
+            return MAX_TRACEBACK_BYTES
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
 def _continues_a_character(byte: int) -> bool:
     return byte & _UTF8_CONTINUATION_MASK == _UTF8_CONTINUATION_TAG
 
 
-def cut_exception_text(text: str, bound_bytes: int, kept_end: KeptEnd) -> str:
-    """``text`` cut to at most ``bound_bytes`` bytes of UTF-8.
+def cut_exception_text(text: str, bound: ExceptionTextBound, kept_end: KeptEnd) -> str:
+    """``text`` cut to at most ``bound_bytes(bound)`` bytes of UTF-8.
 
     Outcomes:
 
-    - ``text`` itself when it is at most ``bound_bytes`` bytes;
+    - ``text`` itself when it is at most the bound;
     - the head of ``text`` and ``EXCEPTION_CUT_MARK`` for ``KeptEnd.HEAD``;
     - ``EXCEPTION_CUT_MARK`` and the tail of ``text`` for ``KeptEnd.TAIL``.
 
-    The cut is at a character boundary. Pure. Does not log. ``bound_bytes``
-    is one of the bounds of ``exception_bounds``, above the mark: a smaller
-    bound is a defect and fails an assert.
+    The cut is at a character boundary. Pure. Does not log.
     """
-    assert bound_bytes > _MARK_BYTES, 'the bound of a cut holds the mark and one byte'
-    if text.isascii() and len(text) <= bound_bytes:
+    limit_bytes = bound_bytes(bound)
+    if text.isascii() and len(text) <= limit_bytes:
         return text
     encoded = text.encode('utf-8', _UTF8_ERRORS)
-    if len(encoded) <= bound_bytes:
+    if len(encoded) <= limit_bytes:
         return text
-    kept_bytes = bound_bytes - _MARK_BYTES
+    kept_bytes = limit_bytes - _MARK_BYTES
     match kept_end:
         case KeptEnd.HEAD:
             end = kept_bytes

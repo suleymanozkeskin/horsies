@@ -340,7 +340,7 @@ class _RecordingWriter:
     def send(self, frame: ChildFrame) -> None:
         self.frames.append(frame)
 
-    def send_result(self, task_name: str, frame: FrameWithResult) -> None:
+    def send_result(self, frame: FrameWithResult) -> None:
         self.frames.append(frame)
 
     def set_progress(self, frame: EndProgressFrame) -> None:

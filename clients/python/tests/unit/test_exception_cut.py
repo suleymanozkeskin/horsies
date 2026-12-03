@@ -1,11 +1,12 @@
 """The cut of the texts of a stored exception record: the rule of the core,
 ``flatten_exception``, the library messages, the largest error envelope
-against ``MIN_STORED_SIZE``, and the code that an over-bound error envelope
-keeps."""
+against ``MIN_STORED_SIZE``, and the bound of every result envelope at the
+builder that knows its outcome, with the code that an over-bound error keeps."""
 
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 from typing import Any, Final
 
 import pytest
@@ -20,17 +21,27 @@ from horsies._catalog.exception_bounds import (
 from horsies.core.codec.error_payload import (
     bounded_exception_text,
     bounded_exception_type_name,
+    bounded_function_name,
     flatten_exception,
     serialize_error_payload,
 )
-from horsies.core.codec.exception_cut import KeptEnd, cut_exception_text
+from horsies.core.codec.exception_cut import (
+    ExceptionTextBound,
+    KeptEnd,
+    bound_bytes,
+    cut_exception_text,
+)
+from horsies.core.codec.json_io import SerializationError
 from horsies.core.models.tasks import OperationalCode, TaskError
-from horsies.core.worker import child_main
+from horsies.core.types.result import Err, Ok, Result
 from horsies.core.worker import child_runner
+from horsies.core.worker.child_frames import MAX_BODY_BYTES
 from horsies.core.worker.run_return import (
-    RefusedError,
-    RefusedValue,
+    EncodedResult,
+    NothingRaised,
     ResultEnvelope,
+    ResultFailed,
+    ResultSucceeded,
 )
 
 CONTROL: Final = '\x01'
@@ -40,9 +51,23 @@ LONGEST_TASK_NAME: Final = CONTROL * 255
 
 MARK_BYTES: Final = len(EXCEPTION_CUT_MARK.encode('utf-8'))
 
+LOWERED_BODY_BYTES: Final = 10
+"""The frame body bound of a test that puts an envelope above it."""
+
+TASK_NAME: Final = 'app.tasks.t'
+
 
 def utf8_length(text: str) -> int:
     return len(text.encode('utf-8', 'surrogatepass'))
+
+
+@pytest.mark.unit
+class TestBoundBytes:
+    def test_the_text_bound_is_the_exception_text_size(self) -> None:
+        assert bound_bytes(ExceptionTextBound.TEXT) == MAX_EXCEPTION_TEXT_BYTES
+
+    def test_the_traceback_bound_is_the_traceback_size(self) -> None:
+        assert bound_bytes(ExceptionTextBound.TRACEBACK) == MAX_TRACEBACK_BYTES
 
 
 @pytest.mark.unit
@@ -51,12 +76,12 @@ class TestCutExceptionText:
     def test_a_text_at_the_bound_is_kept_whole(self, kept_end: KeptEnd) -> None:
         text = 'é' * (MAX_EXCEPTION_TEXT_BYTES // 2)
 
-        assert cut_exception_text(text, MAX_EXCEPTION_TEXT_BYTES, kept_end) == text
+        assert cut_exception_text(text, ExceptionTextBound.TEXT, kept_end) == text
 
     def test_a_text_one_byte_over_the_bound_keeps_its_head_and_ends_with_the_mark(self) -> None:
         text = 'x' * (MAX_EXCEPTION_TEXT_BYTES + 1)
 
-        cut = cut_exception_text(text, MAX_EXCEPTION_TEXT_BYTES, KeptEnd.HEAD)
+        cut = cut_exception_text(text, ExceptionTextBound.TEXT, KeptEnd.HEAD)
 
         assert utf8_length(cut) == MAX_EXCEPTION_TEXT_BYTES
         assert cut == 'x' * (MAX_EXCEPTION_TEXT_BYTES - MARK_BYTES) + EXCEPTION_CUT_MARK
@@ -64,26 +89,29 @@ class TestCutExceptionText:
     def test_a_text_one_byte_over_the_bound_keeps_its_tail_and_starts_with_the_mark(self) -> None:
         text = 'a' + 'x' * MAX_TRACEBACK_BYTES
 
-        cut = cut_exception_text(text, MAX_TRACEBACK_BYTES, KeptEnd.TAIL)
+        cut = cut_exception_text(text, ExceptionTextBound.TRACEBACK, KeptEnd.TAIL)
 
         assert utf8_length(cut) == MAX_TRACEBACK_BYTES
         assert cut == EXCEPTION_CUT_MARK + 'x' * (MAX_TRACEBACK_BYTES - MARK_BYTES)
 
     def test_a_four_byte_character_across_the_cut_is_not_split(self) -> None:
-        text = '\U0001f600' * 4
-        bound = 8 + MARK_BYTES + 1
+        """The text is one byte over the bound, and the kept bytes end (head)
+        or start (tail) inside the second byte of a four-byte character."""
+        plain = 'x' * (MAX_EXCEPTION_TEXT_BYTES - MARK_BYTES - 2)
 
-        head = cut_exception_text(text, bound, KeptEnd.HEAD)
-        tail = cut_exception_text(text, bound, KeptEnd.TAIL)
+        head = cut_exception_text(plain + '\U0001f600' * 2, ExceptionTextBound.TEXT, KeptEnd.HEAD)
+        tail = cut_exception_text('\U0001f600' * 2 + plain, ExceptionTextBound.TEXT, KeptEnd.TAIL)
 
-        assert head == '\U0001f600' * 2 + EXCEPTION_CUT_MARK
-        assert tail == EXCEPTION_CUT_MARK + '\U0001f600' * 2
+        assert head == plain + EXCEPTION_CUT_MARK
+        assert tail == EXCEPTION_CUT_MARK + plain
 
     def test_a_lone_surrogate_counts_three_bytes(self) -> None:
-        text = '\udc80' * 4
-        bound = 6 + MARK_BYTES
+        text = '\udc80' * (MAX_EXCEPTION_TEXT_BYTES // 3 + 1)
+        kept = (MAX_EXCEPTION_TEXT_BYTES - MARK_BYTES) // 3
 
-        assert cut_exception_text(text, bound, KeptEnd.HEAD) == '\udc80' * 2 + EXCEPTION_CUT_MARK
+        cut = cut_exception_text(text, ExceptionTextBound.TEXT, KeptEnd.HEAD)
+
+        assert cut == '\udc80' * kept + EXCEPTION_CUT_MARK
 
 
 @pytest.mark.unit
@@ -168,10 +196,17 @@ class TestLibraryMessagesAreCut:
 @pytest.mark.unit
 def test_the_largest_python_error_envelope_fits_the_least_stored_size() -> None:
     """Each text at its cut, each byte a control character that JSON writes
-    as six bytes, and the longest task name."""
+    as six bytes, and the longest task name. The message is the one of a
+    task wrapper (``create_task_wrapper``), with a function name above its
+    cut."""
 
     class Worst(Exception):
         pass
+
+    def worst_function() -> None:
+        pass
+
+    worst_function.__name__ = CONTROL * (MAX_EXCEPTION_TEXT_BYTES + 1)
 
     Worst.__name__ = CONTROL * (MAX_EXCEPTION_TEXT_BYTES + 1)
     Worst.__module__ = CONTROL * (MAX_EXCEPTION_TEXT_BYTES + 1)
@@ -182,7 +217,7 @@ def test_the_largest_python_error_envelope_fits_the_least_stored_size() -> None:
         error: TaskError[Any] = TaskError(
             code=OperationalCode.UNHANDLED_EXCEPTION,
             message=(
-                f'Unhandled exception in task {LONGEST_TASK_NAME}: '
+                f'Unhandled exception in task {bounded_function_name(worst_function)}: '
                 f'{bounded_exception_type_name(exc)}: {bounded_exception_text(exc)}'
             ),
             data={
@@ -199,72 +234,144 @@ def test_the_largest_python_error_envelope_fits_the_least_stored_size() -> None:
 
 
 @pytest.mark.unit
-class TestAnOverBoundErrorKeepsItsCode:
+class TestEncodedResult:
+    def test_a_text_within_the_bound_keeps_its_outcome(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(child_runner, 'MAX_BODY_BYTES', LOWERED_BODY_BYTES)
+        outcome = ResultFailed('PAYMENT_DECLINED', NothingRaised())
+
+        encoded = child_runner.encoded_result(TASK_NAME, 'x' * LOWERED_BODY_BYTES, outcome)
+
+        assert encoded == EncodedResult(ResultEnvelope('x' * LOWERED_BODY_BYTES), outcome)
+
+    def test_an_ascii_text_is_counted_by_its_length(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(child_runner, 'MAX_BODY_BYTES', LOWERED_BODY_BYTES)
+
+        over = child_runner.encoded_result(
+            TASK_NAME, 'x' * (LOWERED_BODY_BYTES + 1), ResultSucceeded(),
+        )
+
+        assert over.envelope.text == core.result_over_bound_envelope_text(TASK_NAME)
+
+    def test_a_text_with_other_than_ascii_is_counted_in_bytes(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Five characters of two bytes are 10 bytes, at the bound; six are
+        12 bytes, above it, though 6 characters are under it."""
+        monkeypatch.setattr(child_runner, 'MAX_BODY_BYTES', LOWERED_BODY_BYTES)
+        at_the_bound = child_runner.encoded_result(TASK_NAME, '\u00e9' * 5, ResultSucceeded())
+
+        over = child_runner.encoded_result(TASK_NAME, '\u00e9' * 6, ResultSucceeded())
+
+        assert at_the_bound.envelope.text == '\u00e9' * 5
+        assert over.envelope.text == core.result_over_bound_envelope_text(TASK_NAME)
+
+    def test_a_value_above_the_real_bound_stores_the_text_of_the_core(self) -> None:
+        text = json.dumps(
+            {'__h_task_result__': True, 'ok': 'x' * MAX_BODY_BYTES, 'err': None},
+        )
+
+        encoded = child_runner.encoded_result(TASK_NAME, text, ResultSucceeded())
+
+        assert encoded == EncodedResult(
+            ResultEnvelope(core.result_over_bound_envelope_text(TASK_NAME)),
+            child_runner.OVER_BOUND_OUTCOME,
+        )
+
+
+@pytest.mark.unit
+class TestOverBoundResult:
     def test_a_built_in_code_is_named_in_the_data(self) -> None:
-        envelope = ResultEnvelope('x' * 11, RefusedError('UNHANDLED_EXCEPTION'))
+        encoded = child_runner.over_bound_result(
+            TASK_NAME, ResultFailed('UNHANDLED_EXCEPTION', NothingRaised()),
+        )
 
-        bounded = _bounded_under_ten_bytes(envelope)
-
-        assert isinstance(bounded.text, str)
-        data = json.loads(bounded.text)['err']['data']
+        data = _stored_error(encoded)['data']
         assert data['refused_outcome'] == 'error'
         assert data['refused_error_code'] == 'UNHANDLED_EXCEPTION'
 
     def test_a_custom_code_is_named_in_the_data(self) -> None:
-        envelope = ResultEnvelope('x' * 11, RefusedError('PAYMENT_DECLINED'))
+        encoded = child_runner.over_bound_result(
+            TASK_NAME, ResultFailed('PAYMENT_DECLINED', NothingRaised()),
+        )
 
-        bounded = _bounded_under_ten_bytes(envelope)
-
-        assert bounded.text == core.error_over_bound_envelope_text(
-            'app.tasks.t', 'PAYMENT_DECLINED',
+        assert encoded.envelope.text == core.error_over_bound_envelope_text(
+            TASK_NAME, 'PAYMENT_DECLINED',
         )
 
     def test_a_value_is_named_without_a_code(self) -> None:
-        bounded = _bounded_under_ten_bytes(ResultEnvelope('x' * 11, RefusedValue()))
+        encoded = child_runner.over_bound_result(TASK_NAME, ResultSucceeded())
 
-        assert isinstance(bounded.text, str)
-        data = json.loads(bounded.text)['err']['data']
+        data = _stored_error(encoded)['data']
         assert data['refused_outcome'] == 'value'
         assert 'refused_error_code' not in data
 
-    def test_the_stored_code_of_the_over_bound_error_is_the_serialization_error(self) -> None:
-        bounded = _bounded_under_ten_bytes(
-            ResultEnvelope('x' * 11, RefusedError('UNHANDLED_EXCEPTION')),
-        )
+    def test_the_outcome_is_the_stored_serialization_error(self) -> None:
+        refused = ResultFailed('UNHANDLED_EXCEPTION', NothingRaised())
 
-        assert isinstance(bounded.text, str)
-        stored = json.loads(bounded.text)['err']['error_code']
+        encoded = child_runner.over_bound_result(TASK_NAME, refused)
+
+        stored = _stored_error(encoded)['error_code']
         assert stored == {'__builtin_task_code__': 'WORKER_SERIALIZATION_ERROR'}
-        assert bounded.refused == RefusedError('WORKER_SERIALIZATION_ERROR')
+        assert encoded.outcome == ResultFailed('WORKER_SERIALIZATION_ERROR', NothingRaised())
 
 
 @pytest.mark.unit
-class TestTheBuildersOfAnEnvelopeNameWhatItHolds:
-    def test_an_error_built_by_the_run_names_its_code(self) -> None:
-        encoded = child_runner._encoded_error(  # pyright: ignore[reportPrivateUsage]
-            TaskError(code=OperationalCode.TASK_EXCEPTION, message='boom'),
+class TestEveryBuilderBoundsItsEnvelope:
+    def test_an_error_that_the_run_built_keeps_its_code(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(child_runner, 'MAX_BODY_BYTES', LOWERED_BODY_BYTES)
+
+        encoded = child_runner._serialization_error_response(  # pyright: ignore[reportPrivateUsage]
+            TASK_NAME, SerializationError('the value is not JSON'),
         )
 
-        assert encoded.envelope.refused == RefusedError('TASK_EXCEPTION')
-
-    def test_a_custom_code_is_named_by_its_text(self) -> None:
-        encoded = child_runner._encoded_error(  # pyright: ignore[reportPrivateUsage]
-            TaskError(code='PAYMENT_DECLINED', message='no'),
+        assert encoded == child_runner.over_bound_result(
+            TASK_NAME, ResultFailed('WORKER_SERIALIZATION_ERROR', NothingRaised()),
         )
 
-        assert encoded.envelope.refused == RefusedError('PAYMENT_DECLINED')
+    def test_a_task_s_own_error_keeps_its_code(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The encode of an error dumps its envelope (``dumps_json``) and
+        bounds the text."""
+        monkeypatch.setattr(child_runner, 'MAX_BODY_BYTES', LOWERED_BODY_BYTES)
+        out: Result[int, TaskError[Any]] = Err(
+            TaskError(code='PAYMENT_DECLINED', message='the card was declined'),
+        )
 
-    def test_the_over_bound_error_names_the_serialization_error(self) -> None:
-        encoded = child_runner._result_over_bound_response('app.tasks.t')  # pyright: ignore[reportPrivateUsage]
+        encoded = child_runner.encoded_body_end(
+            TASK_NAME, SimpleNamespace(task_ok_type=int), out,
+        )
 
-        assert encoded.envelope.refused == RefusedError('WORKER_SERIALIZATION_ERROR')
+        assert encoded == EncodedResult(
+            ResultEnvelope(core.error_over_bound_envelope_text(TASK_NAME, 'PAYMENT_DECLINED')),
+            child_runner.OVER_BOUND_OUTCOME,
+        )
+
+    def test_a_value_of_the_one_pass_encoder_is_named_as_a_value(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(child_runner, 'MAX_BODY_BYTES', LOWERED_BODY_BYTES)
+        out: Result[str, TaskError[Any]] = Ok('x' * LOWERED_BODY_BYTES)
+
+        encoded = child_runner.encoded_body_end(
+            TASK_NAME, SimpleNamespace(task_ok_type=str), out,
+        )
+
+        assert encoded == EncodedResult(
+            ResultEnvelope(core.result_over_bound_envelope_text(TASK_NAME)),
+            child_runner.OVER_BOUND_OUTCOME,
+        )
 
 
-def _bounded_under_ten_bytes(envelope: ResultEnvelope) -> ResultEnvelope:
-    """``bounded_envelope`` with the body bound lowered to ten bytes."""
-    patch = pytest.MonkeyPatch()
-    try:
-        patch.setattr(child_main, 'MAX_BODY_BYTES', 10)
-        return child_main.bounded_envelope('app.tasks.t', envelope)
-    finally:
-        patch.undo()
+def _stored_error(encoded: EncodedResult) -> dict[str, Any]:
+    """The ``err`` of the stored envelope text of ``encoded``."""
+    text = encoded.envelope.text
+    assert isinstance(text, str)
+    error: dict[str, Any] = json.loads(text)['err']
+    return error

@@ -16,15 +16,16 @@ pull in ``traceback`` formatting.
 from __future__ import annotations
 
 import traceback as tb
+from collections.abc import Callable
 from typing import Final
 
 from pydantic import ValidationError
 
-from horsies._catalog.exception_bounds import (
-    MAX_EXCEPTION_TEXT_BYTES,
-    MAX_TRACEBACK_BYTES,
+from horsies.core.codec.exception_cut import (
+    ExceptionTextBound,
+    KeptEnd,
+    cut_exception_text,
 )
-from horsies.core.codec.exception_cut import KeptEnd, cut_exception_text
 from horsies.core.codec.json_io import dumps_json
 from horsies.core.codec.validation_errors import exception_text, validation_summary
 from horsies.core.logging import get_logger
@@ -37,6 +38,7 @@ __all__ = [
     'MAX_EXCEPTION_CHAIN_LINKS',
     'bounded_exception_text',
     'bounded_exception_type_name',
+    'bounded_function_name',
     'flatten_exception',
     'serialize_error_payload',
 ]
@@ -126,26 +128,33 @@ def flatten_exception(exc: BaseException) -> ExceptionRecord:
     return ExceptionRecord(
         type=bounded_exception_type_name(exc),
         module=cut_exception_text(
-            type(exc).__module__, MAX_EXCEPTION_TEXT_BYTES, KeptEnd.HEAD,
+            type(exc).__module__, ExceptionTextBound.TEXT, KeptEnd.HEAD,
         ),
         message=bounded_exception_text(exc),
         repr=cut_exception_text(
-            _repr_without_input(exc), MAX_EXCEPTION_TEXT_BYTES, KeptEnd.HEAD,
+            _repr_without_input(exc), ExceptionTextBound.TEXT, KeptEnd.HEAD,
         ),
         traceback=cut_exception_text(
-            _traceback_without_input(exc), MAX_TRACEBACK_BYTES, KeptEnd.TAIL,
+            _traceback_without_input(exc), ExceptionTextBound.TRACEBACK, KeptEnd.TAIL,
         ),
     )
 
 
 def bounded_exception_type_name(exc: BaseException) -> str:
     """The class name of ``exc``, cut at ``MAX_EXCEPTION_TEXT_BYTES``. Pure."""
-    return cut_exception_text(type(exc).__name__, MAX_EXCEPTION_TEXT_BYTES, KeptEnd.HEAD)
+    return cut_exception_text(type(exc).__name__, ExceptionTextBound.TEXT, KeptEnd.HEAD)
 
 
 def bounded_exception_text(exc: BaseException) -> str:
     """``exception_text(exc)``, cut at ``MAX_EXCEPTION_TEXT_BYTES``. Pure."""
-    return cut_exception_text(exception_text(exc), MAX_EXCEPTION_TEXT_BYTES, KeptEnd.HEAD)
+    return cut_exception_text(exception_text(exc), ExceptionTextBound.TEXT, KeptEnd.HEAD)
+
+
+def bounded_function_name(function: Callable[..., object]) -> str:
+    """The ``__name__`` of ``function``, cut at ``MAX_EXCEPTION_TEXT_BYTES``:
+    the name in the message of an unhandled exception. Python puts no bound
+    on it. Pure."""
+    return cut_exception_text(function.__name__, ExceptionTextBound.TEXT, KeptEnd.HEAD)
 
 
 def _repr_without_input(exc: BaseException) -> str:

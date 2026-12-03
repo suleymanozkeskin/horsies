@@ -209,7 +209,7 @@ def _walk_slices(
                 while not walk.run.release(END_SLICE_VALUES):
                     yield
                 end_path.walk_stopped(cause)
-                return stopped_end_path_result(cause)
+                return stopped_end_path_result(walk.task_name, cause)
             case NotStopped():
                 pass
             case _ as unreachable:
@@ -246,7 +246,7 @@ def _opened(
     caller encodes it whole, with the deadline already off."""
     match end_path.latch():
         case AlreadyStopped(cause=cause):
-            return stopped_end_path_result(cause)
+            return stopped_end_path_result(task_name, cause)
         case Latched():
             pass
         case _ as unreachable:

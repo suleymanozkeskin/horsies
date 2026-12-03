@@ -60,6 +60,7 @@ from horsies.core.codec.typed import (
 from horsies.core.codec.error_payload import (
     bounded_exception_text,
     bounded_exception_type_name,
+    bounded_function_name,
 )
 from horsies.core.codec.signature_check import (
     SignatureValidationError,
@@ -2249,7 +2250,7 @@ def create_task_wrapper(
                     exception=exc,
                     code=cast('C | BuiltInTaskCode', mapped_code(resolved_code, code_type)),
                     message=(
-                        f'Unhandled exception in task {function.__name__}: '
+                        f'Unhandled exception in task {bounded_function_name(function)}: '
                         f'{bounded_exception_type_name(exc)}: {bounded_exception_text(exc)}'
                     ),
                     data={'exception_type': bounded_exception_type_name(exc)},
