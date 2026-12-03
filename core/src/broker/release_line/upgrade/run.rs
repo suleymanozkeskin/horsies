@@ -217,8 +217,8 @@ pub(crate) async fn run_upgrade<P: UpgradePort>(
     };
     match port.custom_codes().await.map_err(|f| failed(f, nothing))? {
         CustomCodeCheck::NoTableBeforeTheRunTables | CustomCodeCheck::NoneHeld => {}
-        CustomCodeCheck::Held(held) => {
-            return Err(UpgradeError::CustomCodesNamedAsBuiltIn { held });
+        CustomCodeCheck::Found(findings) => {
+            return Err(UpgradeError::CustomCodesNamedAsBuiltIn { findings });
         }
     }
     for _decision in 0..START_DECISIONS {

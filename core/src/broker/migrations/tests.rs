@@ -7260,10 +7260,12 @@ FROM horsies_workflow_phase2_quarantine AS q;
 /// a run error, a node result (inside the ok value), a node retry list, a
 /// task input, a task retry list, an attempt, a quarantine record, and in
 /// the history the code column, the result, an attempt archive of version 1
-/// and of version 2, and the retry list of a stored rerun input. Beside
+/// and of version 2, and the retry list of a stored rerun input; and an
+/// attempt archive of version 3, which the check does not read. Beside
 /// them: a built-in code object with an old text, a new code text in a
 /// message and as a plain value, a data key named error_code, and an
-/// escaped NUL in a stored JSON text.
+/// escaped NUL in a stored JSON text. The rows hold only the columns of
+/// migration 1009, the end of the chain of 0.8.2.
 const CUSTOM_CODES_BEFORE_THE_RUN_TABLES: &str = r#"
 INSERT INTO horsies_workflows (
     id, name, definition_key, status, on_error, output_task_index, success_policy, result, error,
@@ -7351,45 +7353,51 @@ FROM (VALUES
      convert_to('{"__h_task_result__":true,"ok":"RUN_FAILED","err":null}', 'UTF8'),
      1::smallint,
      convert_to('[[1,"FAILED",true,1,2,"CHILD_GRAPH_DEPTH_LIMIT_REACHED","m",null,"w","h",1,"p"],[2,"COMPLETED",false,1,2,null,null,null,"w","h",1,"p"]]', 'UTF8'),
+     'NEVER_ELIGIBLE', NULL::smallint, NULL::bytea),
+    ('00000000-0000-4000-8000-00000000d303', 'COMPLETED', 'COMPLETE_LOCKED', NULL,
+     convert_to('{"__h_task_result__":true,"ok":1,"err":null}', 'UTF8'),
+     3::smallint,
+     convert_to('{"attempts":[[1,"FAILED",true,1,2,"RUN_FAILED","m"]]}', 'UTF8'),
      'NEVER_ELIGIBLE', NULL::smallint, NULL::bytea)
 ) AS h(id, status, kind, error_code, payload, archive_version, snapshot, disposition, rerun_version, rerun);
 "#;
 
-/// Each place, code and row count that the custom-code check finds in
-/// [`CUSTOM_CODES_BEFORE_THE_RUN_TABLES`], in its order.
-const CUSTOM_CODES_HELD: [(&str, &str); 13] = [
-    ("horsies_task_attempts.error_code", "RUN_START_INCOMPLETE"),
-    (
-        "horsies_task_history.attempt_snapshot",
-        "CHILD_GRAPH_DEPTH_LIMIT_REACHED",
-    ),
-    (
-        "horsies_task_history.attempt_snapshot",
-        "RUN_OUTPUT_SKIPPED",
-    ),
-    (
-        "horsies_task_history.error_code",
-        "RUN_SUCCESS_CASE_NOT_MET",
-    ),
-    (
-        "horsies_task_history.rerun_input_inline",
-        "RUN_RECOVERY_LIMIT_REACHED",
-    ),
-    (
-        "horsies_task_history.result_payload",
-        "RUN_SUCCESS_CASE_NOT_MET",
-    ),
-    ("horsies_tasks.input", "RUN_CANCELLED"),
-    ("horsies_tasks.task_options", "CHILD_GRAPH_LOAD_FAILED"),
-    (
-        "horsies_workflow_phase2_quarantine.result_payload",
-        "RUN_NOT_FOUND",
-    ),
-    ("horsies_workflow_tasks.result", "CHILD_RUN_FAILED"),
-    ("horsies_workflow_tasks.task_options", "RUN_EXPIRED"),
-    ("horsies_workflows.error", "RUN_FAILED"),
-    ("horsies_workflows.result", "RUN_PAUSED"),
+/// Each finding of the custom-code check in
+/// [`CUSTOM_CODES_BEFORE_THE_RUN_TABLES`], in its order, as the refusal of
+/// the run-table migration and the error of `horsies upgrade` write it.
+const CUSTOM_CODES_FOUND: [&str; 14] = [
+    "RUN_START_INCOMPLETE in horsies_task_attempts.error_code (1 rows)",
+    "CHILD_GRAPH_DEPTH_LIMIT_REACHED in horsies_task_history.attempt_snapshot (1 rows)",
+    "RUN_OUTPUT_SKIPPED in horsies_task_history.attempt_snapshot (1 rows)",
+    "attempt archive version 3, which the check does not read, in \
+     horsies_task_history.attempt_snapshot (1 rows)",
+    "RUN_SUCCESS_CASE_NOT_MET in horsies_task_history.error_code (1 rows)",
+    "RUN_RECOVERY_LIMIT_REACHED in horsies_task_history.rerun_input_inline (1 rows)",
+    "RUN_SUCCESS_CASE_NOT_MET in horsies_task_history.result_payload (1 rows)",
+    "RUN_CANCELLED in horsies_tasks.input (1 rows)",
+    "CHILD_GRAPH_LOAD_FAILED in horsies_tasks.task_options (1 rows)",
+    "RUN_NOT_FOUND in horsies_workflow_phase2_quarantine.result_payload (1 rows)",
+    "CHILD_RUN_FAILED in horsies_workflow_tasks.result (1 rows)",
+    "RUN_EXPIRED in horsies_workflow_tasks.task_options (1 rows)",
+    "RUN_FAILED in horsies_workflows.error (1 rows)",
+    "RUN_PAUSED in horsies_workflows.result (1 rows)",
 ];
+
+/// The findings of an upgrade that the custom-code check ended, each as
+/// its error text. Panics on any other end.
+fn custom_code_findings_of(
+    ended: Result<
+        crate::broker::release_line::UpgradeOutcome,
+        crate::broker::release_line::UpgradeError,
+    >,
+) -> Vec<String> {
+    match ended {
+        Err(crate::broker::release_line::UpgradeError::CustomCodesNamedAsBuiltIn { findings }) => {
+            findings.iter().map(ToString::to_string).collect()
+        }
+        other => panic!("expected the custom-code refusal, got {other:?}"),
+    }
+}
 
 /// A database settled at the line before this build's, at the migration
 /// before the run tables, that holds `rows`.
@@ -7590,9 +7598,10 @@ async fn a_retry_list_not_in_the_compact_form_stops_the_run_tables_migration() {
 }
 
 /// A stored custom code with the new text of a renamed built-in code, at
-/// each place that the custom-code check reads, stops the run-table
-/// migration at its first step: the refusal names each code, its place
-/// and its row count, and the migration rolls back.
+/// each place that the custom-code check reads, and an attempt archive of a
+/// version that the check does not read, stop the run-table migration at
+/// its first step: the refusal names each code or archive version, its
+/// place and its row count, and the migration rolls back.
 #[tokio::test]
 async fn a_custom_code_named_as_a_built_in_code_stops_the_run_tables_migration() {
     let database = database_before_the_run_tables_with(CUSTOM_CODES_BEFORE_THE_RUN_TABLES).await;
@@ -7601,15 +7610,12 @@ async fn a_custom_code_named_as_a_built_in_code_stops_the_run_tables_migration()
 
     let refusal = run_tables_refusal(&database, stopped).await;
     assert_eq!(refusal.code(), &SqlState::CHECK_VIOLATION, "{refusal}");
-    let held: Vec<String> = CUSTOM_CODES_HELD
-        .iter()
-        .map(|(place, code)| format!("{code} in {place} (1 rows)"))
-        .collect();
     assert_eq!(
         refusal.message(),
         format!(
-            "custom error codes have the text of a built-in code of this release: {}",
-            held.join("; ")
+            "custom error codes have the text of a built-in code of this release, or the check \
+             cannot read their place: {}",
+            CUSTOM_CODES_FOUND.join("; ")
         ),
     );
     database.drop().await;
@@ -7617,8 +7623,9 @@ async fn a_custom_code_named_as_a_built_in_code_stops_the_run_tables_migration()
 
 /// `horsies upgrade` runs the custom-code check of the run-table migration
 /// read-only before any write: on a database that holds a custom code with
-/// the new text of a renamed built-in code at each place, the run ends with
-/// each code, its place and its row count, and the stored line and the
+/// the new text of a renamed built-in code at each place and an attempt
+/// archive of a version that the check does not read, the run ends with
+/// each finding, its place and its row count, and the stored line and the
 /// applied migrations stay as they were.
 #[tokio::test]
 async fn an_upgrade_over_a_custom_code_named_as_a_built_in_code_writes_nothing() {
@@ -7627,19 +7634,7 @@ async fn an_upgrade_over_a_custom_code_named_as_a_built_in_code_writes_nothing()
 
     let ended = run_upgrade_on(database.url(), &tokio_util::sync::CancellationToken::new()).await;
 
-    let held = match ended {
-        Err(crate::broker::release_line::UpgradeError::CustomCodesNamedAsBuiltIn { held }) => held,
-        other => panic!("expected the custom-code refusal, got {other:?}"),
-    };
-    assert_eq!(
-        held.iter()
-            .map(|code| (code.place.as_str(), code.code.as_str(), code.rows))
-            .collect::<Vec<_>>(),
-        CUSTOM_CODES_HELD
-            .iter()
-            .map(|(place, code)| (*place, *code, 1))
-            .collect::<Vec<_>>(),
-    );
+    assert_eq!(custom_code_findings_of(ended), CUSTOM_CODES_FOUND);
     assert_eq!(stored_release_line(&database).await, line_before);
     assert_eq!(
         bookkeeping_rows(&database).await,

@@ -13,7 +13,8 @@
 //!    any write. Then, on a database that still holds the workflow tables of
 //!    the names before the run-table migration, the custom-code check of
 //!    that migration runs read-only: a stored custom code with the text of a
-//!    renamed built-in code ends the run with
+//!    renamed built-in code, or an attempt archive of a version that the
+//!    check does not read, ends the run with
 //!    [`UpgradeError::CustomCodesNamedAsBuiltIn`] before any write.
 //! 2. Read the stored line and decide ([`start_step`]):
 //!    - no line (an empty database, a schema before the release line, or the
@@ -108,8 +109,13 @@ use crate::worker::liveness::{LIVENESS_PROBE_INTERVAL, OWNER_GONE_MARGIN};
 use crate::worker::recovery::owner_gone::owner_gone_span;
 use crate::SqlStateCode;
 
+mod custom_codes;
 pub(crate) mod database;
 pub(crate) mod run;
+
+pub use custom_codes::{
+    CustomCodeFinding, CustomCodeFindings, CustomCodePlace, HeldCustomCode, UnreadAttemptArchive,
+};
 #[cfg(test)]
 mod tests;
 
@@ -263,29 +269,18 @@ pub struct WaitedWorker {
     pub lock: LivenessLock,
 }
 
-/// A custom code of the stored rows whose text is the text of a built-in
-/// code of this build, at one place. Frozen.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct HeldCustomCode {
-    /// The table and column, by the names before the run-table migration.
-    pub place: String,
-    /// The text of the code.
-    pub code: String,
-    /// The number of rows at `place` that hold `code`; at least 1.
-    pub rows: u64,
-}
-
 /// The answer of the custom-code check of step 1 (`UpgradePort::custom_codes`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum CustomCodeCheck {
     /// The database holds no `horsies_workflows` table: no schema, or the
     /// run-table migration is applied. The check does not apply.
     NoTableBeforeTheRunTables,
-    /// No stored custom code has the text of a built-in code.
+    /// No stored custom code has the text of a built-in code, and every
+    /// attempt archive is of a version that the check reads.
     NoneHeld,
-    /// Each code with its place and row count; not empty, in place and code
-    /// order.
-    Held(Vec<HeldCustomCode>),
+    /// Each held code and each unread archive version, with its place and
+    /// row count, in the order of the query.
+    Found(CustomCodeFindings),
 }
 
 /// Whether a read returned every row it asked for.
@@ -462,16 +457,16 @@ pub enum UpgradeError {
         "the stored release line changed while horsies upgrade ran; run horsies upgrade again"
     )]
     LineChanged,
-    /// Stored custom codes have the text of a built-in code of this build:
-    /// after the run-table migration they would read as that built-in code.
-    /// Nothing was written. Retryable after no stored row holds such a
-    /// custom code.
+    /// The custom-code check found stored custom codes with the text of a
+    /// built-in code of this build (after the run-table migration they would
+    /// read as that built-in code), or attempt archives of a version that it
+    /// does not read. Nothing was written. Retryable after no stored row
+    /// holds such a custom code or such an archive.
     #[error(
-        "stored custom error codes have the text of a built-in code of this build: {}; nothing \
-         was written",
-        held_list(.held)
+        "stored custom error codes have the text of a built-in code of this build, or the check \
+         cannot read their place: {findings}; nothing was written"
     )]
-    CustomCodesNamedAsBuiltIn { held: Vec<HeldCustomCode> },
+    CustomCodesNamedAsBuiltIn { findings: CustomCodeFindings },
     /// The caller cancelled the run.
     #[error("horsies upgrade was interrupted: {at}")]
     Interrupted { at: AdvanceState },
@@ -540,14 +535,6 @@ impl fmt::Display for UpgradeOutcome {
             ),
         }
     }
-}
-
-fn held_list(held: &[HeldCustomCode]) -> String {
-    let entries: Vec<String> = held
-        .iter()
-        .map(|code| format!("{} in {} ({} rows)", code.code, code.place, code.rows))
-        .collect();
-    entries.join("; ")
 }
 
 fn worker_list(workers: &[String], reach: WorkerListReach) -> String {
