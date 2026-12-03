@@ -10,8 +10,8 @@ use tokio::time::timeout;
 use uuid::Uuid;
 
 use super::end_path::{
-    report_until_stopped, AsyncProgress, EndPathEntry, EndPathStep, ProgressReport,
-    ProgressSender, ProgressTicker,
+    report_until_stopped, AsyncProgress, EndPathEntry, EndPathStep, ProgressReport, ProgressSender,
+    ProgressTicker,
 };
 use super::frame_writer::ProgressSet;
 use super::link::FrameWriter;
