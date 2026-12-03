@@ -4121,7 +4121,7 @@ const FRAME_CLASSES: &[StubClass] = &[
         name: "ResultOverBound",
         doc: "The result is over the bound of a frame body. The encoder stopped when it passed the\nbound, so the size of the whole result is not known.",
         constructor: Constructor::NoConstructor,
-        properties: &[property("bytes_above", "int")],
+        properties: &[],
         methods: &[],
     },
     StubClass {

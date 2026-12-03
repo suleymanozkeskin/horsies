@@ -3819,8 +3819,6 @@ class ResultOverBound:
     """The result is over the bound of a frame body. The encoder stopped when it passed the
     bound, so the size of the whole result is not known.
     """
-    @property
-    def bytes_above(self) -> int: ...
 
 
 @final

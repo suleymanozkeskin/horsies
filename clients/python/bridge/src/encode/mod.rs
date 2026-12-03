@@ -119,13 +119,11 @@ pub struct UnitRaised {
 }
 
 /// The result is over the bound of a frame body. The encoder stopped when it
-/// passed the bound, so the size of the whole result is not known.
+/// passed the bound, so the size of the whole result is not known. It holds no
+/// number: the core writes the stored error with its own bound
+/// (`result_over_bound_envelope_text`).
 #[pyclass(module = "horsies._core", frozen)]
-pub struct ResultOverBound {
-    /// The bound that the encoded result passed.
-    #[pyo3(get)]
-    bytes_above: u64,
-}
+pub struct ResultOverBound;
 
 /// Build the plan from its description: a list of `(kind, args, codec)`
 /// nodes and the index of the root (`horsies.core.codec.encode_plan`).
@@ -156,10 +154,7 @@ fn stopped_object(py: Python<'_>, stop: Stop) -> PyResult<Py<PyAny>> {
             position: position.text(),
         }
         .into_py_any(py),
-        Stop::OverBound => ResultOverBound {
-            bytes_above: MAX_BODY_BYTES,
-        }
-        .into_py_any(py),
+        Stop::OverBound => ResultOverBound.into_py_any(py),
     }
 }
 
