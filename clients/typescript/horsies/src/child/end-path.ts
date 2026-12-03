@@ -293,11 +293,11 @@ async function transferredSlices(walk: TransferredWalk): Promise<SlicedEnd> {
         : { kind: "refused", refused: step.value.error };
     }
 
-    const pieces = splitPieces(slice.text);
-
-    for (const piece of pieces) {
-      if ((await walk.port.send(piece)).kind === "overBound") {
-        return { kind: "overBound" };
+    for (const text of slice.pieces) {
+      for (const piece of splitPieces(text)) {
+        if ((await walk.port.send(piece)).kind === "overBound") {
+          return { kind: "overBound" };
+        }
       }
     }
 

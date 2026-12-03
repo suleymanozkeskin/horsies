@@ -3352,8 +3352,10 @@ timeout_minutes = 45
 [[check]]
 id = "ts-end-path-sends-one-full-string-again"
 file = "clients/typescript/horsies/src/child/end-path.ts"
-find = '    for (const piece of splitPieces(text)) {'
-replace = '    for (const piece of [text]) {'
+find = '''  for (const text of texts) {
+    for (const piece of splitPieces(text)) {'''
+replace = '''  for (const text of texts) {
+    for (const piece of [text]) {'''
 command = 'cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test --timeout 600000 tests/unit/child/end-path-slices.test.ts -t "a 300 MiB string goes to the core in pieces"'
 expect = "fail"
 timeout_minutes = 45
