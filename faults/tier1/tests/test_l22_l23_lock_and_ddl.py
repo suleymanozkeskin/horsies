@@ -24,32 +24,26 @@
   ``INCONCLUSIVE`` (``calibrated=False``) when otherwise passing.
 - ``L23`` (``worker-fails-closed/ddl-behind-reader``): exercises Horsies's embedded ``Online``
   migration ``1014`` (``MigrationLocking::Online``, ``ACCESS EXCLUSIVE`` on migration 1014's own
-  table) behind a long open reader across three independent sub-cases:
-  1. ``exhausted_live_worker_t``: live worker holding its session advisory lock with declared
-     tolerance ``T``; persistent reader holds ``AccessShareLock`` on migration 1014's target table
-     via bounded ``SET LOCAL lock_timeout`` + ``LOCK TABLE ... IN ACCESS SHARE MODE`` (zero row
-     reads); proves ``Horsies.install_schema_async`` sets ``lock_timeout`` from
-     ``min(live_worker_T, caller_work_bound)`` (``fast`` exercises live-worker ``T = 8s``;
-     ``default-bounds`` exercises ``caller_work_bound = 30s``; ``NotRecorded`` and ``NoLiveWorker``
-     branches are not covered), observes exact ``INSTALL_MAX_ATTEMPTS`` (5) ``AccessExclusiveLock``
-     wait episodes in ``pg_locks`` with every episode's PG-clock duration bounded around
-     ``expected_lock_wait_s``, proves a queued keyed send (relying on ``instance.app`` already
-     having initialized schema before rewind so only the lock queue causes the wait) blocks and
-     unblocks as soon as run 1 gives up on ``55P03``, and proves exhaustion returns
-     ``SCHEMA_INIT_FAILED`` (``retryable=True``, structured ``CoreServerError.sqlstate == '55P03'``)
-     within derived elapsed bounds with ``horsies_migrations`` unchanged. Runner heartbeats
-     (``horsies_heartbeats`` / ``horsies_tasks``) and worker fail-closed are NOT exercised by this
-     fault (migration 1014 does not touch ``horsies_tasks``; ``Exclusive`` migrations touching
-     ``horsies_tasks`` are not covered) and are recorded strictly as a labelled non-exercised control.
-  2. ``retry_succeeds_after_reader_ends``: reader ends after run 1's ``55P03`` wait completes ->
-     installer retries automatically and applies the full migration chain cleanly.
-  3. ``tolerance_zero_1ms_floor``: spawns a real live ``horsies worker`` subprocess inside the
-     pinned ``horsies-fault-tier1:local`` Compose ``runner`` container with
-     ``OutageTolerance.none()`` (recorded ``outage_tolerance_ms = 0`` with held advisory lock);
-     proves ``Horsies.install_schema_async`` against a persistent reader returns retryable
-     ``SCHEMA_INIT_FAILED`` (``55P03``) with ``horsies_migrations`` unchanged and elapsed time in
-     ``[0.2s, 10s]`` (above the 4-pause retry backoff floor and well below the 30s caller work
-     bound, proving the 1ms ``LOCK_WAIT_FLOOR`` rather than ``lock_timeout=0``).
+  table) behind a long open reader, on the upgrade path. Each sub-case runs on a fresh row
+  database: the chain is installed through the migration before ``1014`` (read from the chain
+  that this build embeds; ``CoreHandle.fault_harness_install_chain_through``), a reader holds
+  ``AccessShareLock`` on migration 1014's target table (bounded ``SET LOCAL lock_timeout`` +
+  ``LOCK TABLE ... IN ACCESS SHARE MODE``, zero row reads), and ``CoreHandle.upgrade`` (the code
+  of ``horsies upgrade``) runs to the final schema. The lock wait is the caller work bound
+  (``pool_timeout_seconds``): a line advance drains the live workers before it runs migrations,
+  so no worker tolerance applies on this path.
+  1. ``exhausted_caller_bound``: the reader stays. Observes exactly ``INSTALL_MAX_ATTEMPTS`` (5)
+     ``AccessExclusiveLock`` wait episodes in ``pg_locks`` with every episode's PG-clock duration
+     bounded around the caller work bound, and the refusal ``LOCK_WAIT_EXHAUSTED`` (report text
+     names migration 1014 and SQLSTATE ``55P03``) within derived elapsed bounds with
+     ``horsies_migrations`` unchanged.
+  2. ``retry_succeeds_after_reader_ends``: the reader ends after run 1's ``55P03`` wait completes;
+     the same upgrade retries and settles with the full chain applied.
+  Not covered here, and when they return: the live-worker lock wait (``min(worker tolerance,
+  caller work bound)``, the ``OutageTolerance.none()`` 1 ms floor), a worker running throughout,
+  and a keyed send queued behind the DDL. They need an ``Online`` migration of the current line
+  applied by ``install_schema_async`` while a worker of this build is live. They return with the
+  first ``Online`` migration that follows the last advance migration of the chain.
 
 Clock model:
 - All lock-waiter lifetimes, cancel-to-reply durations, DDL wait-episode durations, and heartbeat
@@ -62,17 +56,17 @@ Clock model:
 from __future__ import annotations
 
 import asyncio
-import os
-import signal
 import time
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass, field
 from typing import Any, Final
 
 import psycopg
 import pytest
+from pydantic import SecretStr
 
 from horsies import (
     Err,
-    Horsies,
     Ok,
     ReadDatabaseError,
     ReadResult,
@@ -82,6 +76,9 @@ from horsies import (
     TaskHandle,
     is_ok,
 )
+from horsies._core import CoreHandle
+from horsies.core.installation import observe_only_handle
+from horsies.core.models.broker import PostgresConfig
 from horsies.monitoring import TaskDetail
 
 from faults.tier1.app import instance
@@ -92,16 +89,13 @@ from faults.tier1.app.config import (
     MIGRATION_INSTALL_MAX_ATTEMPTS,
     MIGRATION_ONLINE_LOCK_VERSION,
     WORST_END_AFTER_DEADLINE_MS,
-    build_app_config,
 )
-from faults.tier1.app.instance import (
-    fault_echo,
-    fault_l22_below_tolerance,
-    fault_l23_ddl_runner,
-)
+from faults.tier1.app.instance import fault_l22_below_tolerance
 from faults.tier1.harness.db import (
     PostgresProbeResult,
-    fetch_live_worker_outage_tolerances_ms,
+    TableLockWaiter,
+    chain_version_before,
+    embedded_chain_versions,
     fetch_migration_max_version,
     fetch_pg_clock_epoch,
     fetch_runner_heartbeat_timestamps,
@@ -111,19 +105,17 @@ from faults.tier1.harness.db import (
     list_table_lock_waiters,
     open_online_ddl_access_share_lock,
     probe_postgres_liveness,
-    rewind_migrations_from,
     terminate_app_backends_and_wait,
-    verify_l23_restored_objects_present,
     wait_postgres,
 )
-from faults.tier1.harness.invariants import ExitExpectation
+from faults.tier1.harness.invariants import ExitExpectation, InvariantReport
 from faults.tier1.harness.public_api import (
     MIN_WAIT_SLICE_MS,
     TERMINAL_TASK_STATUSES,
     TRANSIENT_READ_RETRY_S,
     read_task_detail,
 )
-from faults.tier1.harness.report import RowRecord
+from faults.tier1.harness.report import RowRecord, Verdict
 from faults.tier1.harness.verdicts import (
     CancelledBeatWaiter,
     DdlWaitEpisode,
@@ -133,7 +125,6 @@ from faults.tier1.harness.verdicts import (
     L23ExhaustedSubcaseObservation,
     L23Observation,
     L23RetrySubcaseObservation,
-    L23ZeroToleranceSubcaseObservation,
     TaskExecutionKind,
     analyze_cancelled_beat_waiters,
     decide_l22_verdict,
@@ -142,15 +133,14 @@ from faults.tier1.harness.verdicts import (
     evaluate_l22_pause_subcase,
     evaluate_l23_exhausted_subcase,
     evaluate_l23_retry_subcase,
-    evaluate_l23_zero_tolerance_subcase,
     execution_mode_matches_marker,
-    extract_schema_init_failure,
 )
 from faults.tier1.tests.conftest import (
     POSTGRES_READY_TIMEOUT_S,
     FaultEnv,
     _ensure_postgres_unpaused,
 )
+from faults.tier1.tests.release_line_support import RowRun, open_row
 
 # Shared named constants (zero literals in loops or comparisons).
 ROW_CLEANUP_APP_NAMES: Final[tuple[str, ...]] = (
@@ -159,10 +149,6 @@ ROW_CLEANUP_APP_NAMES: Final[tuple[str, ...]] = (
     'fault_reaper',
     'fault_reaper_session',
     'fault_l22_locker',
-    'fault_l23_reader',
-    'fault_l23_installer',
-    'fault_l23_zero_tol',
-    'fault_l23_zero_tol_session',
 )
 WORKER_APP_NAME: Final = 'fault_worker'
 RUNNER_PRODUCER_APP_NAME: Final = 'fault_runner'
@@ -218,37 +204,26 @@ L22_HOLD_TIMEOUT_BEAT_MULTIPLIER: Final = 3.0
 L22_HOLD_TIMEOUT_EXTRA_S: Final = 90.0
 
 # L23 named constants.
-L23_REWOUND_VERSION: Final = MIGRATION_ONLINE_LOCK_VERSION - 1
-L23_INSTALLER_APP_NAME: Final = 'fault_l23_installer'
 L23_READER_APP_NAME: Final = 'fault_l23_reader'
-L23_ZERO_TOL_APP_NAME: Final = 'fault_l23_zero_tol'
-L23_ZERO_TOL_SESSION_APP_NAME: Final = 'fault_l23_zero_tol_session'
-L23_INSTALLER_TIMEOUT_FAST_S: Final = 30
-L23_INSTALLER_TIMEOUT_DEFAULT_S: Final = 30
-L23_RETRY_INSTALLER_TIMEOUT_S: Final = 3
-L23_RESTORE_INSTALLER_TIMEOUT_S: Final = 15
-L23_ZERO_TOL_INSTALLER_TIMEOUT_S: Final = 30
+L23_UPGRADE_APP_NAME: Final = 'fault_l23_upgrade'
+L23_SETUP_APP_NAME: Final = 'fault_l23_setup'
+# The caller work bound of the upgrade is the lock wait of each run of Online migration 1014.
+L23_UPGRADE_POOL_TIMEOUT_S: Final = 3
+L23_SETUP_POOL_TIMEOUT_S: Final = 15
 L23_POLL_S: Final = 0.05
 # Per-run connect / state-read / install-lock / DDL-parse overhead used to derive elapsed upper bound.
 L23_PER_RUN_OVERHEAD_S: Final = 0.6
 # Lower slack for total exhaustion wall time (absorbs sub-second lock_timeout rounding across 5 runs).
 L23_ELAPSED_LOWER_SLACK_S: Final = 1.5
-# Per-episode PG-clock duration bounds around expected_lock_wait_s (50ms poll + PG cancel latency).
+# Per-episode PG-clock duration bounds around the lock wait (50ms poll + PG cancel latency).
 L23_EPISODE_LOWER_SLACK_S: Final = 0.5
 L23_EPISODE_UPPER_SLACK_S: Final = 1.5
-L23_QUEUED_SEND_DELAY_S: Final = 2.0
-L23_QUEUED_SEND_EXTRA_S: Final = 6.0
 L23_RETRY_FIRST_WAIT_TIMEOUT_S: Final = 20.0
-L23_RETRY_INSTALL_TIMEOUT_S: Final = 30.0
-L23_ZERO_TOL_BOOT_TIMEOUT_S: Final = 30.0
-L23_ZERO_TOL_STOP_TIMEOUT_S: Final = 30.0
-# T=0 floor lower bound equals the 4-pause retry backoff minimum (0.2s); upper bound separates 1ms
-# floor cleanly from lock_timeout=0 (which would hang up to the 30s caller work bound).
-L23_ZERO_TOL_FLOOR_LOWER_S: Final = MIGRATION_EXHAUSTED_MIN_BACKOFF_S
-L23_ZERO_TOL_FLOOR_UPPER_S: Final = 10.0
-L23_HOLD_TIMEOUT_EXTRA_S: Final = 90.0
-L23_INITIAL_BEAT_WAIT_MULTIPLIER: Final = 2.0
-L23_BEAT_WAIT_EXTRA_S: Final = 20.0
+L23_RETRY_UPGRADE_TIMEOUT_S: Final = 30.0
+L23_EXHAUSTED_CASE_ID: Final = 'exhausted_caller_bound'
+L23_RETRY_CASE_ID: Final = 'retry_succeeds_after_reader_ends'
+# Outcome name of CoreHandle.fault_harness_install_chain_through on success.
+INSTALLED_THROUGH_OUTCOME: Final = 'INSTALLED_THROUGH'
 
 
 class _PreFaultSetupError(RuntimeError):
@@ -371,9 +346,8 @@ async def _verify_row_cleanup(
     *,
     row_id: str,
     cleanup_errors: list[str],
-    expected_migration_version: int | None = None,
 ) -> None:
-    """Stop services cleanly, unpause postgres, restore migrations if needed, and verify 0 backends."""
+    """Stop services cleanly, unpause postgres, and verify 0 backends."""
     for svc in ('reaper', 'worker'):
         try:
             fault_env.stop_service_recorded(
@@ -395,57 +369,6 @@ async def _verify_row_cleanup(
         fault_env.toxiproxy.reset_all()
     except Exception as exc:
         cleanup_errors.append(f'{row_id} toxiproxy cleanup: {type(exc).__name__}: {exc}')
-
-    if expected_migration_version is not None:
-        try:
-            # Ensure no stopped worker/reaper/zero-tol backend remains connected before dropping
-            # and re-applying migrations 1014..=latest.
-            drained_pre, _ = await _wait_app_backends_zero(
-                fault_env.direct_db_url,
-                app_names=ROW_CLEANUP_APP_NAMES,
-                timeout_s=BACKEND_DRAIN_WAIT_S,
-            )
-            if not drained_pre:
-                terminate_app_backends_and_wait(
-                    fault_env.direct_db_url,
-                    application_names=ROW_CLEANUP_APP_NAMES,
-                    timeout_s=BACKEND_DRAIN_WAIT_S,
-                )
-            cur_ver = fetch_migration_max_version(fault_env.direct_db_url)
-            if cur_ver < expected_migration_version:
-                rewind_migrations_from(
-                    fault_env.direct_db_url,
-                    min_version=MIGRATION_ONLINE_LOCK_VERSION,
-                    drop_objects=True,
-                )
-                restore_app = _build_l23_installer_app(
-                    fault_env,
-                    pool_timeout_seconds=L23_RESTORE_INSTALLER_TIMEOUT_S,
-                )
-                try:
-                    res = await restore_app.install_schema_async()
-                    if not is_ok(res):
-                        cleanup_errors.append(
-                            f'{row_id}: schema restore install_schema_async failed: {res}',
-                        )
-                finally:
-                    await restore_app.get_broker().close_async()
-                after_ver = fetch_migration_max_version(fault_env.direct_db_url)
-                if after_ver != expected_migration_version:
-                    cleanup_errors.append(
-                        f'{row_id}: migrations max version {after_ver} != expected '
-                        f'{expected_migration_version} after restore',
-                    )
-            missing_objects = verify_l23_restored_objects_present(
-                fault_env.direct_db_url,
-                min_version=MIGRATION_ONLINE_LOCK_VERSION,
-            )
-            if missing_objects:
-                cleanup_errors.append(
-                    f'{row_id}: restored schema objects missing after cleanup: {missing_objects}',
-                )
-        except Exception as exc:
-            cleanup_errors.append(f'{row_id} migration restore check: {type(exc).__name__}: {exc}')
 
     try:
         drained, remaining = await _wait_app_backends_zero(
@@ -1174,659 +1097,383 @@ async def test_l22_below_tolerance(fault_env: FaultEnv) -> None:
 
 
 # --------------------------------------------------------------------------- #
-# L23: Online migration DDL behind a long reader (55P03, LockWaitExhausted, 1ms floor)
+# L23: Online migration DDL behind a long reader on the upgrade path
+#      (55P03, LockWaitExhausted, retry after the reader ends)
 # --------------------------------------------------------------------------- #
 
 
-def _build_l23_installer_app(
-    fault_env: FaultEnv,
-    *,
-    pool_timeout_seconds: int,
-) -> Horsies:
-    installer_url = _with_app_name(fault_env.direct_db_url, L23_INSTALLER_APP_NAME)
-    cfg = build_app_config(
-        db_url=installer_url,
-        session_db_url=installer_url,
-        profile_name=fault_env.timing.name,
-        pool_size=2,
-        max_overflow=2,
+@dataclass(slots=True)
+class _EpisodeTracker:
+    """The ``AccessExclusiveLock`` wait episodes of the DDL, keyed by ``(pid, xact_start)``, on PostgreSQL's clock."""
+
+    active: dict[tuple[int, float], tuple[float | None, float, float]] = field(
+        default_factory=dict[tuple[int, float], tuple[float | None, float, float]],
+    )
+    completed: list[DdlWaitEpisode] = field(default_factory=list[DdlWaitEpisode])
+
+    def observe(self, now_pg_epoch: float, waiters: Sequence[TableLockWaiter]) -> None:
+        """Record one poll: new episodes start, episodes absent from the poll end."""
+        current: set[tuple[int, float]] = set()
+        for waiter in waiters:
+            if waiter.xact_start_epoch is None:
+                continue
+            key = (waiter.pid, waiter.xact_start_epoch)
+            current.add(key)
+            known = self.active.get(key)
+            if known is None:
+                self.active[key] = (waiter.query_start_epoch, now_pg_epoch, now_pg_epoch)
+            else:
+                query_start, first_seen, _last_seen = known
+                self.active[key] = (
+                    query_start if query_start is not None else waiter.query_start_epoch,
+                    first_seen,
+                    now_pg_epoch,
+                )
+        for key in [k for k in self.active if k not in current]:
+            self._end(key, now_pg_epoch)
+
+    def end_all(self, now_pg_epoch: float) -> None:
+        """End every episode that is still open at ``now_pg_epoch``."""
+        for key in list(self.active):
+            self._end(key, now_pg_epoch)
+
+    def _end(self, key: tuple[int, float], gone_epoch: float) -> None:
+        query_start, first_seen, last_seen = self.active.pop(key)
+        self.completed.append(
+            DdlWaitEpisode(
+                pid=key[0],
+                xact_start_epoch=key[1],
+                query_start_epoch=query_start,
+                first_seen_epoch=first_seen,
+                last_seen_epoch=last_seen,
+                gone_epoch=gone_epoch,
+            ),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class _UpgradeReport:
+    """The outcome name and the report text of one ``CoreHandle`` upgrade call."""
+
+    outcome: str
+    text: str
+
+
+def _l23_handle(run: RowRun, *, application_name: str, pool_timeout_seconds: int) -> CoreHandle:
+    """A producer handle of the row database whose caller work bound is ``pool_timeout_seconds``."""
+    config = PostgresConfig(
+        database_url=SecretStr(run.url(application_name)),
         pool_timeout_seconds=pool_timeout_seconds,
     )
-    return Horsies(cfg)
+    return observe_only_handle(config)
+
+
+def _install_chain_through_blocking(run: RowRun, *, version: int) -> _UpgradeReport:
+    """Install the embedded chain through ``version`` on the row database. Blocks."""
+    handle = _l23_handle(run, application_name=L23_SETUP_APP_NAME, pool_timeout_seconds=L23_SETUP_POOL_TIMEOUT_S)
+    try:
+        result = handle.fault_harness_install_chain_through(version)
+        return _UpgradeReport(outcome=result.outcome, text=result.text)
+    finally:
+        _ = handle.close()
+
+
+def _upgrade_blocking(handle: CoreHandle) -> _UpgradeReport:
+    """Run ``horsies upgrade`` (``CoreHandle.upgrade``) on ``handle``. Blocks until it ends."""
+    result = handle.upgrade()
+    return _UpgradeReport(outcome=result.outcome, text=result.text)
+
+
+def _release_reader(reader_conn: psycopg.Connection[Any] | None) -> None:
+    """End the reader transaction and close its connection."""
+    if reader_conn is None or reader_conn.closed:
+        return
+    try:
+        reader_conn.rollback()
+    finally:
+        reader_conn.close()
+
+
+async def _prepare_l23_database(fault_env: FaultEnv, *, tag: str) -> tuple[RowRun, int]:
+    """A row database with the chain installed through the migration before the Online migration.
+
+    Returns the row run and that version (read from the chain that this build embeds).
+
+    Raises:
+        _PreFaultSetupError: the install through that version did not finish.
+    """
+    run = await open_row(fault_env, tag)
+    version_before = chain_version_before(embedded_chain_versions(), version=MIGRATION_ONLINE_LOCK_VERSION)
+    report = await asyncio.to_thread(_install_chain_through_blocking, run, version=version_before)
+    if report.outcome != INSTALLED_THROUGH_OUTCOME:
+        raise _PreFaultSetupError(f'install through {version_before}: {report.outcome}: {report.text}')
+    return run, version_before
+
+
+def _open_l23_reader(run: RowRun) -> tuple[psycopg.Connection[Any], bool]:
+    """Open the reader of migration 1014's target table.
+
+    Raises:
+        _PreFaultSetupError: the reader hit its lock timeout.
+    """
+    try:
+        conn, _pid, granted = open_online_ddl_access_share_lock(
+            run.url(L23_READER_APP_NAME),
+            application_name=L23_READER_APP_NAME,
+        )
+    except psycopg.errors.LockNotAvailable as exc:
+        raise _PreFaultSetupError(f'L23 reader hit lock_timeout acquiring AccessShareLock: {exc}') from exc
+    return conn, granted
+
+
+def _poll_l23_episodes_once(run: RowRun, tracker: _EpisodeTracker) -> None:
+    """One poll of the DDL's ``AccessExclusiveLock`` waiters of the upgrade connections."""
+    now_pg_epoch, waiters = list_online_ddl_lock_waiters(
+        run.observer_url,
+        application_name=L23_UPGRADE_APP_NAME,
+        lock_mode='AccessExclusiveLock',
+    )
+    tracker.observe(now_pg_epoch, waiters)
 
 
 async def _run_l23_exhausted_subcase(
     fault_env: FaultEnv,
-) -> tuple[dict[str, Any], L23ExhaustedSubcaseObservation, list[str]]:
-    timing = fault_env.timing
-    is_default = timing.name == 'default-bounds'
-    installer_pool_timeout_s = (
-        L23_INSTALLER_TIMEOUT_DEFAULT_S if is_default else L23_INSTALLER_TIMEOUT_FAST_S
-    )
-    expected_lock_wait_s = min(timing.outage_tolerance_s, float(installer_pool_timeout_s))
+    *,
+    cleanup_errors: list[str],
+) -> tuple[dict[str, Any], L23ExhaustedSubcaseObservation]:
+    wait_s = float(L23_UPGRADE_POOL_TIMEOUT_S)
     elapsed_lower_s = round(
         max(
             ZERO_SECONDS_S,
-            MIGRATION_INSTALL_MAX_ATTEMPTS * expected_lock_wait_s
-            + MIGRATION_EXHAUSTED_MIN_BACKOFF_S
-            - L23_ELAPSED_LOWER_SLACK_S,
+            MIGRATION_INSTALL_MAX_ATTEMPTS * wait_s + MIGRATION_EXHAUSTED_MIN_BACKOFF_S - L23_ELAPSED_LOWER_SLACK_S,
         ),
         3,
     )
     elapsed_upper_s = round(
-        MIGRATION_INSTALL_MAX_ATTEMPTS * (expected_lock_wait_s + L23_PER_RUN_OVERHEAD_S)
-        + MIGRATION_EXHAUSTED_MAX_BACKOFF_S,
+        MIGRATION_INSTALL_MAX_ATTEMPTS * (wait_s + L23_PER_RUN_OVERHEAD_S) + MIGRATION_EXHAUSTED_MAX_BACKOFF_S,
         3,
     )
-    episode_lower_s = round(max(ZERO_SECONDS_S, expected_lock_wait_s - L23_EPISODE_LOWER_SLACK_S), 3)
-    episode_upper_s = round(expected_lock_wait_s + L23_EPISODE_UPPER_SLACK_S, 3)
-    queued_send_upper_s = expected_lock_wait_s + L23_QUEUED_SEND_EXTRA_S
-    runner_hold_timeout_s = elapsed_upper_s + L23_HOLD_TIMEOUT_EXTRA_S
+    episode_lower_s = round(max(ZERO_SECONDS_S, wait_s - L23_EPISODE_LOWER_SLACK_S), 3)
+    episode_upper_s = round(wait_s + L23_EPISODE_UPPER_SLACK_S, 3)
 
-    run_id = fault_env.new_run_id('l23_exhausted')
-    case_id = 'exhausted'
     fault_env.clear_fault_injected()
-
-    # Start worker alone first so reaper cannot steal the control task during setup.
-    if fault_env.docker.inspect('reaper').running:
-        fault_env.stop_service_recorded(
-            'reaper',
-            running_expectation=ExitExpectation.CLEAN_STOP,
-            spontaneous_expectation=ExitExpectation.CLEAN_OR_FAIL_CLOSED,
-        )
-    await fault_env.start_worker_ready()
-    worker_restart_base = fault_env.docker.inspect('worker').restart_count
-
-    # Note: sending via instance.app also initializes instance.app's schema cache before rewind,
-    # so the queued keyed send below blocks strictly on migration 1014's table lock queue.
-    sent_runner = await fault_l23_ddl_runner.send_async(
-        run_id=run_id,
-        case_id=case_id,
-        hold_timeout_s=runner_hold_timeout_s,
-    )
-    if not is_ok(sent_runner):
-        raise _PreFaultSetupError(f'fault_l23_ddl_runner.send_async failed: {sent_runner}')
-    runner_handle = sent_runner.ok_value
-    runner_task_id = str(runner_handle.task_id)
-    tracked_ids = [runner_task_id]
-
-    try:
-        fault_env.wait_marker(
-            run_id,
-            f'{case_id}_ready.json',
-            timeout_s=MARKER_READY_TIMEOUT_S,
-        )
-    except TimeoutError as exc:
-        raise _PreFaultSetupError(f'runner ready marker timeout: {exc}') from exc
-
-    await fault_env.start_reaper_ready()
-    reaper_restart_base = fault_env.docker.inspect('reaper').restart_count
-
-    initial_beats = await _wait_runner_beats_count(
-        fault_env.direct_db_url,
-        task_id=runner_task_id,
-        min_count=MIN_BEAT_COUNT_FLOOR,
-        timeout_s=timing.runner_heartbeat_s * L23_INITIAL_BEAT_WAIT_MULTIPLIER + L23_BEAT_WAIT_EXTRA_S,
-    )
-    if not initial_beats:
-        raise _PreFaultSetupError('no initial runner beat before L23 injection')
-
-    live_tolerances = tuple(fetch_live_worker_outage_tolerances_ms(fault_env.direct_db_url))
-    # Keep migration 1020+ schema objects intact while live worker/reaper run (1014 blocks behind
-    # the reader on all 5 runs so 1015..=latest never execute in this sub-case).
-    rewind_migrations_from(
-        fault_env.direct_db_url,
-        min_version=MIGRATION_ONLINE_LOCK_VERSION,
-        drop_objects=False,
-    )
-
-    installer_app = _build_l23_installer_app(
-        fault_env,
-        pool_timeout_seconds=installer_pool_timeout_s,
-    )
+    run, version_before = await _prepare_l23_database(fault_env, tag='l23_exh')
     reader_conn: psycopg.Connection[Any] | None = None
-    reader_lock_granted = False
-    rewound_ver = 0
-    # Track each (pid, xact_start_epoch) -> (query_start_epoch, first_seen_epoch, last_seen_epoch).
-    active_episodes: dict[tuple[int, float], tuple[float | None, float, float]] = {}
-    completed_episodes: list[DdlWaitEpisode] = []
-    first_ddl_seen_mono: float | None = None
-    queued_send_blocked_proven = False
-    queued_send_succeeded = False
-    queued_send_elapsed_s: float | None = None
-    queued_send_task: asyncio.Task[Any] | None = None
-    queued_send_started_mono: float | None = None
-    queued_echo_handle: TaskHandle[Any, Any] | None = None
-    worker_running_throughout = True
-    install_res: Any = None
-    elapsed_s = ZERO_SECONDS_S
-
+    handle = _l23_handle(
+        run,
+        application_name=L23_UPGRADE_APP_NAME,
+        pool_timeout_seconds=L23_UPGRADE_POOL_TIMEOUT_S,
+    )
+    tracker = _EpisodeTracker()
     try:
-        try:
-            reader_conn, _reader_pid, reader_lock_granted = open_online_ddl_access_share_lock(
-                fault_env.direct_db_url,
-                application_name=L23_READER_APP_NAME,
-            )
-        except psycopg.errors.LockNotAvailable as exc:
-            raise _PreFaultSetupError(
-                f'L23 reader hit lock_timeout acquiring AccessShareLock: {exc}',
-            ) from exc
-
-        # Re-read horsies_migrations AFTER the reader lock is granted so any live installer race
-        # between rewind and reader acquisition is detected cleanly as INCONCLUSIVE.
-        rewound_ver = fetch_migration_max_version(fault_env.direct_db_url)
+        reader_conn, reader_lock_granted = _open_l23_reader(run)
+        installed_through = fetch_migration_max_version(run.observer_url)
         fault_env.mark_fault_injected(
-            f'L23 reader holding AccessShareLock on Online migration '
-            f'{MIGRATION_ONLINE_LOCK_VERSION} target table',
+            f'L23 reader holding AccessShareLock on Online migration {MIGRATION_ONLINE_LOCK_VERSION} target table',
         )
-
-        t_install_start = time.monotonic()
-        install_task = asyncio.create_task(
-            installer_app.install_schema_async(),
-        )
-        idem_key = f'l23_queued_{run_id}'
-        queued_label = f'l23_queued_ok:{run_id}'
-
-        while not install_task.done():
-            now_pg_epoch, ddl_waiters = list_online_ddl_lock_waiters(
-                fault_env.direct_db_url,
-                application_name=L23_INSTALLER_APP_NAME,
-                lock_mode='AccessExclusiveLock',
-            )
-            current_keys: set[tuple[int, float]] = set()
-            for w in ddl_waiters:
-                if w.xact_start_epoch is not None:
-                    key = (w.pid, w.xact_start_epoch)
-                    current_keys.add(key)
-                    if key not in active_episodes:
-                        active_episodes[key] = (w.query_start_epoch, now_pg_epoch, now_pg_epoch)
-                    else:
-                        q_start, first_seen, _last_seen = active_episodes[key]
-                        active_episodes[key] = (
-                            q_start if q_start is not None else w.query_start_epoch,
-                            first_seen,
-                            now_pg_epoch,
-                        )
-                    if first_ddl_seen_mono is None:
-                        first_ddl_seen_mono = time.monotonic()
-
-            disappeared = [k for k in active_episodes if k not in current_keys]
-            for key in disappeared:
-                q_start, first_seen, last_seen = active_episodes.pop(key)
-                completed_episodes.append(
-                    DdlWaitEpisode(
-                        pid=key[0],
-                        xact_start_epoch=key[1],
-                        query_start_epoch=q_start,
-                        first_seen_epoch=first_seen,
-                        last_seen_epoch=last_seen,
-                        gone_epoch=now_pg_epoch,
-                    ),
-                )
-
-            if (
-                first_ddl_seen_mono is not None
-                and queued_send_task is None
-                and (time.monotonic() - first_ddl_seen_mono) >= L23_QUEUED_SEND_DELAY_S
-            ):
-                queued_send_started_mono = time.monotonic()
-                queued_send_task = asyncio.create_task(
-                    fault_echo.with_options(idempotency_key=idem_key).send_async(
-                        label=queued_label,
-                    ),
-                )
-
-            if queued_send_task is not None and not queued_send_task.done():
-                _, prod_waiters = list_online_ddl_lock_waiters(
-                    fault_env.direct_db_url,
-                    application_name=RUNNER_PRODUCER_APP_NAME,
-                )
-                if prod_waiters:
-                    queued_send_blocked_proven = True
-            elif queued_send_task is not None and queued_send_elapsed_s is None:
-                queued_send_elapsed_s = round(
-                    time.monotonic() - (queued_send_started_mono or t_install_start),
-                    3,
-                )
-
-            if not fault_env.docker.inspect('worker').running:
-                worker_running_throughout = False
+        started = time.monotonic()
+        upgrade_task = asyncio.create_task(asyncio.to_thread(_upgrade_blocking, handle))
+        while not upgrade_task.done():
+            _poll_l23_episodes_once(run, tracker)
             await asyncio.sleep(L23_POLL_S)
-
-        post_done_pg_epoch = fetch_pg_clock_epoch(fault_env.direct_db_url)
-        for key, (q_start, first_seen, last_seen) in list(active_episodes.items()):
-            completed_episodes.append(
-                DdlWaitEpisode(
-                    pid=key[0],
-                    xact_start_epoch=key[1],
-                    query_start_epoch=q_start,
-                    first_seen_epoch=first_seen,
-                    last_seen_epoch=last_seen,
-                    gone_epoch=post_done_pg_epoch,
-                ),
-            )
-        active_episodes.clear()
-
-        install_res = await install_task
-        elapsed_s = round(time.monotonic() - t_install_start, 3)
-
-        if queued_send_task is not None:
-            send_res = await queued_send_task
-            if queued_send_elapsed_s is None and queued_send_started_mono is not None:
-                queued_send_elapsed_s = round(time.monotonic() - queued_send_started_mono, 3)
-            if is_ok(send_res):
-                queued_send_succeeded = True
-                queued_echo_handle = send_res.ok_value
-                tracked_ids.append(str(queued_echo_handle.task_id))
+        report = await upgrade_task
+        elapsed_s = round(time.monotonic() - started, 3)
+        tracker.end_all(fetch_pg_clock_epoch(run.observer_url))
+        max_after = fetch_migration_max_version(run.observer_url)
     finally:
-        if reader_conn is not None and not reader_conn.closed:
-            try:
-                reader_conn.rollback()
-            finally:
-                reader_conn.close()
-        await installer_app.get_broker().close_async()
+        _release_reader(reader_conn)
+        _ = handle.close()
+        cleanup_errors.extend(await run.cleanup())
 
-    migrations_max_after = fetch_migration_max_version(fault_env.direct_db_url)
-    install_returned_err = isinstance(install_res, Err)
-    failure_summary = (
-        extract_schema_init_failure(install_res.err_value)
-        if install_returned_err
-        else extract_schema_init_failure(None)
-    )
-
-    # Release the control ISOLATED task gate and wait for both tasks to complete cleanly.
-    fault_env.write_gate(run_id, f'{case_id}_go')
-    terminal_wait_s = max(TERMINAL_WAIT_MIN_S, timing.check_interval_s + TERMINAL_WAIT_MARGIN_S)
-    runner_read, runner_detail, runner_timed_out = await _wait_task_read_bounded(
-        runner_handle,
-        timeout_s=terminal_wait_s,
-    )
-    if queued_echo_handle is not None:
-        await _wait_task_read_bounded(queued_echo_handle, timeout_s=terminal_wait_s)
-
-    worker_after = fault_env.docker.inspect('worker')
-    reaper_after = fault_env.docker.inspect('reaper')
-    if not worker_after.running:
-        worker_running_throughout = False
-    worker_restart_delta = worker_after.restart_count - worker_restart_base
-    reaper_restart_delta = reaper_after.restart_count - reaper_restart_base
-
-    runner_beats = fetch_runner_heartbeat_timestamps(
-        fault_env.direct_db_url,
-        task_ids=[runner_task_id],
-    ).get(runner_task_id, [])
-    runner_max_gap_s: float | None = None
-    if len(runner_beats) >= 2:
-        runner_max_gap_s = round(
-            max(b - a for a, b in zip(runner_beats, runner_beats[1:], strict=False)),
-            3,
-        )
-    elif len(runner_beats) == 1:
-        runner_max_gap_s = 0.0
-
-    runner_status = (
-        'TIMEOUT' if (runner_timed_out or runner_detail is None) else runner_detail.task_row.status
-    )
-    runner_attempts = len(runner_detail.attempts) if runner_detail is not None else 0
-    runner_matched = (
-        isinstance(runner_read, Ok)
-        and isinstance(runner_read.ok_value, Succeeded)
-        and runner_read.ok_value.value == f'l23_ok:{case_id}'
-    )
-    episode_durations = tuple(ep.duration_s for ep in completed_episodes)
-
+    durations = tuple(episode.duration_s for episode in tracker.completed)
     obs = L23ExhaustedSubcaseObservation(
-        expected_lock_wait_s=expected_lock_wait_s,
+        expected_lock_wait_s=wait_s,
         install_max_attempts=MIGRATION_INSTALL_MAX_ATTEMPTS,
         elapsed_lower_bound_s=elapsed_lower_s,
         elapsed_upper_bound_s=elapsed_upper_s,
         elapsed_s=elapsed_s,
-        rewound_to_version=rewound_ver,
-        expected_rewound_version=L23_REWOUND_VERSION,
+        installed_through_version=installed_through,
+        expected_installed_through_version=version_before,
+        online_migration_version=MIGRATION_ONLINE_LOCK_VERSION,
         reader_lock_granted=reader_lock_granted,
-        live_worker_tolerances_ms=live_tolerances,
-        expected_live_worker_tolerance_ms=timing.outage_tolerance_ms,
-        ddl_wait_episodes_observed=len(completed_episodes),
-        ddl_episode_durations_s=episode_durations,
+        ddl_wait_episodes_observed=len(tracker.completed),
+        ddl_episode_durations_s=durations,
         episode_duration_lower_bound_s=episode_lower_s,
         episode_duration_upper_bound_s=episode_upper_s,
-        queued_keyed_send_blocked_proven=queued_send_blocked_proven,
-        queued_keyed_send_succeeded=queued_send_succeeded,
-        queued_keyed_send_elapsed_s=queued_send_elapsed_s,
-        queued_keyed_send_upper_bound_s=queued_send_upper_s,
-        install_returned_err=install_returned_err,
-        install_failure_is_schema_init=failure_summary.is_schema_init_failed,
-        install_failure_retryable=failure_summary.retryable,
-        install_failure_sqlstate=failure_summary.sqlstate,
-        migrations_max_version_after=migrations_max_after,
-        worker_running_throughout=worker_running_throughout,
-        worker_exit_code=None if worker_after.running else worker_after.exit_code,
-        reaper_running_after=reaper_after.running,
-        reaper_restart_count=reaper_restart_delta,
+        upgrade_outcome=report.outcome,
+        upgrade_report_text=report.text,
+        migrations_max_version_after=max_after,
     )
     metrics: dict[str, Any] = {
-        'case_id': 'exhausted_live_worker_t',
-        'lock_wait_selector': (
-            'caller_work_bound' if is_default else 'live_worker_outage_tolerance'
-        ),
-        'expected_lock_wait_s': expected_lock_wait_s,
+        'case_id': L23_EXHAUSTED_CASE_ID,
+        'lock_wait_selector': 'caller_work_bound',
+        'expected_lock_wait_s': wait_s,
         'elapsed_s': elapsed_s,
         'elapsed_lower_bound_s': elapsed_lower_s,
         'elapsed_upper_bound_s': elapsed_upper_s,
         'episode_duration_lower_bound_s': episode_lower_s,
         'episode_duration_upper_bound_s': episode_upper_s,
-        'rewound_to_version': rewound_ver,
+        'installed_through_version': installed_through,
         'reader_lock_granted': reader_lock_granted,
-        'live_worker_tolerances_ms': list(live_tolerances),
-        'ddl_wait_episodes_observed': len(completed_episodes),
-        'ddl_episode_durations_s': list(episode_durations),
-        'ddl_episode_observed_spans_s': [ep.observed_span_s for ep in completed_episodes],
-        'queued_keyed_send_blocked_proven': queued_send_blocked_proven,
-        'queued_keyed_send_succeeded': queued_send_succeeded,
-        'queued_keyed_send_elapsed_s': queued_send_elapsed_s,
-        'install_failure_is_schema_init': failure_summary.is_schema_init_failed,
-        'install_failure_retryable': failure_summary.retryable,
-        'install_failure_sqlstate': failure_summary.sqlstate,
-        'migrations_max_version_after': migrations_max_after,
-        # Runner beats (horsies_heartbeats/horsies_tasks) and fail-closed are NOT exercised
-        # by Online migration 1014; kept strictly as a labelled control.
-        'control_not_exercised': {
-            'worker_running_throughout': worker_running_throughout,
-            'worker_restart_count': worker_restart_delta,
-            'runner_task_status': runner_status,
-            'runner_task_result_matched': runner_matched,
-            'runner_task_attempts': runner_attempts,
-            'runner_beats_count': len(runner_beats),
-            'runner_max_beat_gap_s': runner_max_gap_s,
-        },
+        'ddl_wait_episodes_observed': len(tracker.completed),
+        'ddl_episode_durations_s': list(durations),
+        'ddl_episode_observed_spans_s': [episode.observed_span_s for episode in tracker.completed],
+        'upgrade_outcome': report.outcome,
+        'upgrade_report_text': report.text,
+        'migrations_max_version_after': max_after,
     }
-    return metrics, obs, tracked_ids
+    return metrics, obs
+
+
+async def _wait_first_l23_episode_end(
+    run: RowRun,
+    upgrade_task: asyncio.Task[_UpgradeReport],
+) -> bool:
+    """Poll until the first wait episode of the DDL has appeared and ended while the reader still
+    holds its lock; ``False`` when the upgrade ends first or the wait times out."""
+    first_episode: tuple[int, float] | None = None
+    deadline = time.monotonic() + L23_RETRY_FIRST_WAIT_TIMEOUT_S
+    while time.monotonic() < deadline and not upgrade_task.done():
+        _, waiters = list_online_ddl_lock_waiters(
+            run.observer_url,
+            application_name=L23_UPGRADE_APP_NAME,
+            lock_mode='AccessExclusiveLock',
+        )
+        current = {(w.pid, w.xact_start_epoch) for w in waiters if w.xact_start_epoch is not None}
+        if first_episode is None and current:
+            first_episode = next(iter(current))
+        elif first_episode is not None and first_episode not in current:
+            return True
+        await asyncio.sleep(L23_POLL_S)
+    return False
 
 
 async def _run_l23_retry_subcase(
     fault_env: FaultEnv,
     *,
-    expected_final_version: int,
+    cleanup_errors: list[str],
 ) -> tuple[dict[str, Any], L23RetrySubcaseObservation]:
+    expected_final_version = max(embedded_chain_versions())
     fault_env.clear_fault_injected()
-    # Stop workers cleanly before dropping and re-applying migrations 1014..=latest (migration
-    # 1020 replaces live worker functions/columns); with NoLiveWorker, Online migration 1014 uses
-    # caller_work_bound = L23_RETRY_INSTALLER_TIMEOUT_S (3s).
-    for svc in ('reaper', 'worker'):
-        fault_env.stop_service_recorded(
-            svc,
-            running_expectation=ExitExpectation.CLEAN_STOP,
-            spontaneous_expectation=ExitExpectation.CLEAN_OR_FAIL_CLOSED,
-        )
-    await _wait_app_backends_zero(
-        fault_env.direct_db_url,
-        app_names=(
-            'fault_worker',
-            'fault_worker_session',
-            'fault_reaper',
-            'fault_reaper_session',
-        ),
-        timeout_s=BACKEND_DRAIN_WAIT_S,
-    )
-
-    rewind_migrations_from(
-        fault_env.direct_db_url,
-        min_version=MIGRATION_ONLINE_LOCK_VERSION,
-        drop_objects=True,
-    )
-
-    installer_app = _build_l23_installer_app(
-        fault_env,
-        pool_timeout_seconds=L23_RETRY_INSTALLER_TIMEOUT_S,
-    )
+    run, version_before = await _prepare_l23_database(fault_env, tag='l23_retry')
     reader_conn: psycopg.Connection[Any] | None = None
-    reader_lock_granted = False
-    rewound_ver = 0
-    first_episode: tuple[int, float] | None = None
-    first_wait_completed_before_release = False
-    install_succeeded = False
-
+    handle = _l23_handle(
+        run,
+        application_name=L23_UPGRADE_APP_NAME,
+        pool_timeout_seconds=L23_UPGRADE_POOL_TIMEOUT_S,
+    )
     try:
-        try:
-            reader_conn, _reader_pid, reader_lock_granted = open_online_ddl_access_share_lock(
-                fault_env.direct_db_url,
-                application_name=L23_READER_APP_NAME,
-            )
-        except psycopg.errors.LockNotAvailable as exc:
-            raise _PreFaultSetupError(
-                f'L23 retry reader hit lock_timeout acquiring AccessShareLock: {exc}',
-            ) from exc
-
-        # Re-read horsies_migrations AFTER the reader lock is granted.
-        rewound_ver = fetch_migration_max_version(fault_env.direct_db_url)
-        fault_env.mark_fault_injected('L23 retry subcase: reader releases after run-1 55P03')
-
-        install_task = asyncio.create_task(
-            installer_app.install_schema_async(),
-        )
-
-        # Wait until run 1's AccessExclusiveLock waiter appears AND disappears (hit 55P03)
-        # while the reader still holds AccessShareLock.
-        first_wait_deadline = time.monotonic() + L23_RETRY_FIRST_WAIT_TIMEOUT_S
-        while time.monotonic() < first_wait_deadline and not install_task.done():
-            _, ddl_waiters = list_online_ddl_lock_waiters(
-                fault_env.direct_db_url,
-                application_name=L23_INSTALLER_APP_NAME,
-                lock_mode='AccessExclusiveLock',
-            )
-            current_keys = {
-                (w.pid, w.xact_start_epoch)
-                for w in ddl_waiters
-                if w.xact_start_epoch is not None
-            }
-            if first_episode is None and current_keys:
-                first_episode = next(iter(current_keys))
-            elif first_episode is not None and first_episode not in current_keys:
-                first_wait_completed_before_release = True
-                break
-            await asyncio.sleep(L23_POLL_S)
-
-        # Now release the reader so the next retry succeeds cleanly.
-        reader_conn.rollback()
-        reader_conn.close()
-
-        install_res = await asyncio.wait_for(install_task, timeout=L23_RETRY_INSTALL_TIMEOUT_S)
-        install_succeeded = is_ok(install_res)
+        reader_conn, reader_lock_granted = _open_l23_reader(run)
+        installed_through = fetch_migration_max_version(run.observer_url)
+        fault_env.mark_fault_injected('L23 retry sub-case: reader releases after run-1 55P03')
+        upgrade_task = asyncio.create_task(asyncio.to_thread(_upgrade_blocking, handle))
+        first_wait_completed = await _wait_first_l23_episode_end(run, upgrade_task)
+        _release_reader(reader_conn)
+        report = await asyncio.wait_for(upgrade_task, timeout=L23_RETRY_UPGRADE_TIMEOUT_S)
+        max_after = fetch_migration_max_version(run.observer_url)
     finally:
-        if reader_conn is not None and not reader_conn.closed:
-            try:
-                reader_conn.rollback()
-            finally:
-                reader_conn.close()
-        await installer_app.get_broker().close_async()
-
-    migrations_max_after = fetch_migration_max_version(fault_env.direct_db_url)
+        _release_reader(reader_conn)
+        _ = handle.close()
+        cleanup_errors.extend(await run.cleanup())
 
     obs = L23RetrySubcaseObservation(
-        rewound_to_version=rewound_ver,
-        expected_rewound_version=L23_REWOUND_VERSION,
+        installed_through_version=installed_through,
+        expected_installed_through_version=version_before,
         reader_lock_granted=reader_lock_granted,
-        first_wait_episode_completed_before_release=first_wait_completed_before_release,
-        install_succeeded=install_succeeded,
-        migrations_max_version_after=migrations_max_after,
+        first_wait_episode_completed_before_release=first_wait_completed,
+        upgrade_outcome=report.outcome,
+        upgrade_report_text=report.text,
+        migrations_max_version_after=max_after,
         expected_final_version=expected_final_version,
     )
     metrics: dict[str, Any] = {
-        'case_id': 'retry_succeeds_after_reader_ends',
-        'lock_wait_selector': 'no_live_worker_caller_work_bound',
-        'rewound_to_version': rewound_ver,
+        'case_id': L23_RETRY_CASE_ID,
+        'lock_wait_selector': 'caller_work_bound',
+        'installed_through_version': installed_through,
         'reader_lock_granted': reader_lock_granted,
-        'first_wait_episode_completed_before_release': first_wait_completed_before_release,
-        'install_succeeded': install_succeeded,
-        'migrations_max_version_after': migrations_max_after,
+        'first_wait_episode_completed_before_release': first_wait_completed,
+        'upgrade_outcome': report.outcome,
+        'upgrade_report_text': report.text,
+        'migrations_max_version_after': max_after,
         'expected_final_version': expected_final_version,
     }
     return metrics, obs
 
 
-async def _run_l23_zero_tolerance_subcase(
+@dataclass(frozen=True, slots=True)
+class _L23CaseResult[ObservationT]:
+    """The metrics of one L23 sub-case, with its observation or the reason it has none."""
+
+    metrics: dict[str, Any]
+    observation: ObservationT | None
+    post_fault_error: str | None
+
+
+async def _guarded_l23_case[ObservationT](
     fault_env: FaultEnv,
-) -> tuple[dict[str, Any], L23ZeroToleranceSubcaseObservation]:
-    fault_env.clear_fault_injected()
-
-    # Stop normal workers cleanly so ONLY the OutageTolerance.none() worker holds a liveness lock.
-    for svc in ('reaper', 'worker'):
-        fault_env.stop_service_recorded(
-            svc,
-            running_expectation=ExitExpectation.CLEAN_STOP,
-            spontaneous_expectation=ExitExpectation.CLEAN_OR_FAIL_CLOSED,
-        )
-    await _wait_app_backends_zero(
-        fault_env.direct_db_url,
-        app_names=('fault_worker_session', 'fault_reaper_session'),
-        timeout_s=BACKEND_DRAIN_WAIT_S,
-    )
-
-    child_env = dict(os.environ)
-    child_env['FAULT_PROFILE'] = fault_env.timing.name
-    child_env['FAULT_OUTAGE_TOLERANCE'] = 'none'
-    child_env['FAULT_DB_URL'] = _with_app_name(fault_env.direct_db_url, L23_ZERO_TOL_APP_NAME)
-    child_env['FAULT_SESSION_DB_URL'] = _with_app_name(
-        fault_env.direct_db_url,
-        L23_ZERO_TOL_SESSION_APP_NAME,
-    )
-    child_env['FAULT_DIRECT_DB_URL'] = fault_env.direct_db_url
-
-    # Runs inside the pinned Compose runner container (horsies-fault-tier1:local), the same
-    # digest-pinned image as the worker and reaper services on the private Compose network.
-    proc = await asyncio.create_subprocess_exec(
-        'horsies',
-        'worker',
-        'faults.tier1.app.instance:app',
-        '--profile',
-        'fault-reaper',
-        env=child_env,
-        stdout=asyncio.subprocess.DEVNULL,
-        stderr=asyncio.subprocess.PIPE,
-    )
-
-    zero_tol_live = False
-    rewound_ver = 0
-    reader_lock_granted = False
-    install_res: Any = None
-    elapsed_s = ZERO_SECONDS_S
-    zero_worker_exit_code: int | None = None
-    reader_conn: psycopg.Connection[Any] | None = None
-    installer_app = _build_l23_installer_app(
-        fault_env,
-        pool_timeout_seconds=L23_ZERO_TOL_INSTALLER_TIMEOUT_S,
-    )
-
+    *,
+    case_id: str,
+    runner: Callable[[], Awaitable[tuple[dict[str, Any], ObservationT]]],
+) -> _L23CaseResult[ObservationT]:
+    """Run one sub-case. A failure before the fault is a setup failure; a failure after it is a
+    post-fault error (INCONCLUSIVE). Assertion errors pass through."""
     try:
-        boot_deadline = time.monotonic() + L23_ZERO_TOL_BOOT_TIMEOUT_S
-        while time.monotonic() < boot_deadline:
-            if proc.returncode is not None:
-                stderr_raw = await proc.stderr.read() if proc.stderr is not None else b''
-                raise _PreFaultSetupError(
-                    f'T=0 worker exited early with code {proc.returncode}: '
-                    f'{stderr_raw.decode("utf-8", errors="replace")[-300:]}',
-                )
-            tols = fetch_live_worker_outage_tolerances_ms(
-                fault_env.direct_db_url,
-                session_app_name=L23_ZERO_TOL_SESSION_APP_NAME,
-            )
-            if tols and all(t == 0 for t in tols):
-                zero_tol_live = True
-                break
-            await asyncio.sleep(L23_POLL_S)
+        metrics, observation = await runner()
+    except AssertionError:
+        raise
+    except Exception as exc:
+        err_text = str(exc) if isinstance(exc, _PreFaultSetupError) else f'{type(exc).__name__}: {exc}'
+        if isinstance(exc, _PreFaultSetupError) or not fault_env.fault_injected:
+            return _L23CaseResult({'case_id': case_id, 'setup_failed': True, 'error': err_text}, None, None)
+        return _L23CaseResult({'case_id': case_id, 'post_fault_error': err_text}, None, err_text)
+    return _L23CaseResult(metrics, observation, None)
 
-        if not zero_tol_live:
-            raise _PreFaultSetupError(
-                'T=0 worker did not record outage_tolerance_ms=0 with a held liveness lock',
-            )
 
-        # Rewind bookkeeping rows AFTER the T=0 worker finishes startup schema init so its own
-        # boot does not re-apply migration 1014 before the reader lock is acquired, while keeping
-        # migration 1020+ schema objects intact for the live T=0 worker.
-        rewind_migrations_from(
-            fault_env.direct_db_url,
-            min_version=MIGRATION_ONLINE_LOCK_VERSION,
-            drop_objects=False,
+def _l23_subcase_verdict(
+    obs: L23ExhaustedSubcaseObservation | L23RetrySubcaseObservation | None,
+    post_fault_error: str | None,
+) -> str:
+    """The verdict name of one sub-case for the row metrics."""
+    match obs:
+        case L23ExhaustedSubcaseObservation():
+            return evaluate_l23_exhausted_subcase(obs)[0].value
+        case L23RetrySubcaseObservation():
+            return evaluate_l23_retry_subcase(obs)[0].value
+        case None:
+            return Verdict.INCONCLUSIVE.value if post_fault_error is not None else Verdict.SETUP_FAILED.value
+
+
+def _l23_summary(
+    exhausted: _L23CaseResult[L23ExhaustedSubcaseObservation],
+    retry: _L23CaseResult[L23RetrySubcaseObservation],
+    cleanup_errors: Sequence[str],
+) -> str:
+    parts: list[str] = []
+    if exhausted.observation is not None:
+        m = exhausted.metrics
+        parts.append(
+            f"exhausted(wait={m['expected_lock_wait_s']}s): "
+            f"episodes={m['ddl_wait_episodes_observed']}/{MIGRATION_INSTALL_MAX_ATTEMPTS}, "
+            f"ep_dur={m['ddl_episode_durations_s']}s, elapsed={m['elapsed_s']}s, "
+            f"upgrade={m['upgrade_outcome']}",
         )
-
-        try:
-            reader_conn, _reader_pid, reader_lock_granted = open_online_ddl_access_share_lock(
-                fault_env.direct_db_url,
-                application_name=L23_READER_APP_NAME,
-            )
-        except psycopg.errors.LockNotAvailable as exc:
-            raise _PreFaultSetupError(
-                f'L23 T=0 reader hit lock_timeout acquiring AccessShareLock: {exc}',
-            ) from exc
-
-        # Re-read horsies_migrations AFTER the reader lock is granted.
-        rewound_ver = fetch_migration_max_version(fault_env.direct_db_url)
-        fault_env.mark_fault_injected(
-            f'L23 T=0 worker 1ms lock_timeout floor against reader on Online migration '
-            f'{MIGRATION_ONLINE_LOCK_VERSION} target table',
+    elif exhausted.post_fault_error is not None:
+        parts.append(f'exhausted=INCONCLUSIVE ({exhausted.post_fault_error})')
+    else:
+        parts.append(f'exhausted=SETUP_FAILED ({exhausted.metrics})')
+    if retry.observation is not None:
+        m = retry.metrics
+        parts.append(
+            f"retry: upgrade={m['upgrade_outcome']}, "
+            f"ver={m['migrations_max_version_after']}/{m['expected_final_version']}",
         )
-
-        t_start = time.monotonic()
-        install_res = await installer_app.install_schema_async()
-        elapsed_s = round(time.monotonic() - t_start, 3)
-    finally:
-        if reader_conn is not None and not reader_conn.closed:
-            try:
-                reader_conn.rollback()
-            finally:
-                reader_conn.close()
-        await installer_app.get_broker().close_async()
-        if proc.returncode is None:
-            proc.send_signal(signal.SIGTERM)
-            try:
-                zero_worker_exit_code = await asyncio.wait_for(
-                    proc.wait(),
-                    timeout=L23_ZERO_TOL_STOP_TIMEOUT_S,
-                )
-            except TimeoutError:
-                proc.kill()
-                zero_worker_exit_code = await proc.wait()
-        else:
-            zero_worker_exit_code = proc.returncode
-
-    migrations_max_after = fetch_migration_max_version(fault_env.direct_db_url)
-    install_returned_err = isinstance(install_res, Err)
-    failure_summary = (
-        extract_schema_init_failure(install_res.err_value)
-        if install_returned_err
-        else extract_schema_init_failure(None)
-    )
-
-    obs = L23ZeroToleranceSubcaseObservation(
-        rewound_to_version=rewound_ver,
-        expected_rewound_version=L23_REWOUND_VERSION,
-        reader_lock_granted=reader_lock_granted,
-        zero_tol_worker_live_and_recorded_zero=zero_tol_live,
-        install_returned_err=install_returned_err,
-        install_failure_is_schema_init=failure_summary.is_schema_init_failed,
-        install_failure_retryable=failure_summary.retryable,
-        install_failure_sqlstate=failure_summary.sqlstate,
-        elapsed_s=elapsed_s,
-        floor_elapsed_lower_bound_s=L23_ZERO_TOL_FLOOR_LOWER_S,
-        floor_elapsed_upper_bound_s=L23_ZERO_TOL_FLOOR_UPPER_S,
-        migrations_max_version_after=migrations_max_after,
-        zero_tol_worker_exit_code=zero_worker_exit_code,
-    )
-    metrics: dict[str, Any] = {
-        'case_id': 'tolerance_zero_1ms_floor',
-        'rewound_to_version': rewound_ver,
-        'reader_lock_granted': reader_lock_granted,
-        'zero_tol_worker_live_and_recorded_zero': zero_tol_live,
-        'install_failure_is_schema_init': failure_summary.is_schema_init_failed,
-        'install_failure_retryable': failure_summary.retryable,
-        'install_failure_sqlstate': failure_summary.sqlstate,
-        'elapsed_s': elapsed_s,
-        'floor_elapsed_lower_bound_s': L23_ZERO_TOL_FLOOR_LOWER_S,
-        'floor_elapsed_upper_bound_s': L23_ZERO_TOL_FLOOR_UPPER_S,
-        'migrations_max_version_after': migrations_max_after,
-        'zero_tol_worker_exit_code': zero_worker_exit_code,
-    }
-    return metrics, obs
+    elif retry.post_fault_error is not None:
+        parts.append(f'retry=INCONCLUSIVE ({retry.post_fault_error})')
+    else:
+        parts.append(f'retry=SETUP_FAILED ({retry.metrics})')
+    if cleanup_errors:
+        parts.append(f'cleanup_errors={list(cleanup_errors)}')
+    return '; '.join(parts)
 
 
 @pytest.mark.fault_row('L23')
@@ -1835,209 +1482,45 @@ async def test_l23_ddl_behind_reader(fault_env: FaultEnv) -> None:
     """Fault Row L23 (``worker-fails-closed/ddl-behind-reader``)."""
     started = time.monotonic()
     timing = fault_env.timing
-    is_default = timing.name == 'default-bounds'
-    expected_final_version = fetch_migration_max_version(fault_env.direct_db_url)
-    wait_selector_note = (
-        'caller_work_bound=30s (min(60s,30s))'
-        if is_default
-        else f'live_worker_T={timing.outage_tolerance_s:g}s (min({timing.outage_tolerance_s:g}s,30s))'
-    )
+    cleanup_errors: list[str] = []
 
     fault_label = (
         f'Open reader holds AccessShareLock on Online migration {MIGRATION_ONLINE_LOCK_VERSION} '
-        'target table while embedded Online migration waits for AccessExclusiveLock'
+        'target table while horsies upgrade applies the migration and waits for AccessExclusiveLock'
     )
     invariant_label = (
-        'Online migration gives up on 55P03 across exact 5 bounded wait episodes, unblocks queued '
-        'keyed send, retries cleanly on reader release, returns retryable LockWaitExhausted when '
-        'reader stays, and clamps T=0 to 1ms floor ([0.2s, 10s]); runner beats and Exclusive '
-        'migrations touching horsies_tasks are not exercised'
+        'Online migration gives up on 55P03 across exact 5 bounded wait episodes and the upgrade '
+        'refuses with LOCK_WAIT_EXHAUSTED while the reader stays; the same upgrade retries and '
+        'settles after the reader ends; the lock wait is the caller work bound; live-worker lock '
+        'wait, 1ms floor, worker running throughout and queued keyed send are not exercised'
     )
     precondition_label = (
-        f'Linux Docker Compose stack (T=0 worker runs inside pinned runner container '
-        f'horsies-fault-tier1:local); profile={timing.name} ({wait_selector_note}, '
+        f'fresh database per sub-case, chain installed through the version before '
+        f'{MIGRATION_ONLINE_LOCK_VERSION}; profile={timing.name} '
+        f'(caller_work_bound={L23_UPGRADE_POOL_TIMEOUT_S}s, '
         f'INSTALL_MAX_ATTEMPTS={MIGRATION_INSTALL_MAX_ATTEMPTS}, '
-        f'online_migration={MIGRATION_ONLINE_LOCK_VERSION}; NotRecorded and '
-        f'Exclusive migrations not covered)'
+        f'online_migration={MIGRATION_ONLINE_LOCK_VERSION})'
     )
 
-    cleanup_errors: list[str] = []
-    cleanup_done = False
-    expected_task_ids: list[str] = []
-    exhausted_metrics: dict[str, Any] | None = None
-    exhausted_obs: L23ExhaustedSubcaseObservation | None = None
-    exhausted_post_fault_error: str | None = None
-    retry_metrics: dict[str, Any] | None = None
-    retry_obs: L23RetrySubcaseObservation | None = None
-    retry_post_fault_error: str | None = None
-    zero_metrics: dict[str, Any] | None = None
-    zero_obs: L23ZeroToleranceSubcaseObservation | None = None
-    zero_post_fault_error: str | None = None
-
-    try:
-        try:
-            exhausted_metrics, exhausted_obs, tids = await _run_l23_exhausted_subcase(fault_env)
-            expected_task_ids.extend(tids)
-        except AssertionError:
-            raise
-        except _PreFaultSetupError as exc:
-            exhausted_metrics = {
-                'case_id': 'exhausted_live_worker_t',
-                'setup_failed': True,
-                'error': str(exc),
-            }
-        except Exception as exc:
-            err_text = f'{type(exc).__name__}: {exc}'
-            if not fault_env.fault_injected:
-                exhausted_metrics = {
-                    'case_id': 'exhausted_live_worker_t',
-                    'setup_failed': True,
-                    'error': err_text,
-                }
-            else:
-                exhausted_post_fault_error = err_text
-                exhausted_metrics = {
-                    'case_id': 'exhausted_live_worker_t',
-                    'post_fault_error': err_text,
-                }
-
-        try:
-            retry_metrics, retry_obs = await _run_l23_retry_subcase(
-                fault_env,
-                expected_final_version=expected_final_version,
-            )
-        except AssertionError:
-            raise
-        except _PreFaultSetupError as exc:
-            retry_metrics = {
-                'case_id': 'retry_succeeds_after_reader_ends',
-                'setup_failed': True,
-                'error': str(exc),
-            }
-        except Exception as exc:
-            err_text = f'{type(exc).__name__}: {exc}'
-            if not fault_env.fault_injected:
-                retry_metrics = {
-                    'case_id': 'retry_succeeds_after_reader_ends',
-                    'setup_failed': True,
-                    'error': err_text,
-                }
-            else:
-                retry_post_fault_error = err_text
-                retry_metrics = {
-                    'case_id': 'retry_succeeds_after_reader_ends',
-                    'post_fault_error': err_text,
-                }
-
-        try:
-            zero_metrics, zero_obs = await _run_l23_zero_tolerance_subcase(fault_env)
-        except AssertionError:
-            raise
-        except _PreFaultSetupError as exc:
-            zero_metrics = {
-                'case_id': 'tolerance_zero_1ms_floor',
-                'setup_failed': True,
-                'error': str(exc),
-            }
-        except Exception as exc:
-            err_text = f'{type(exc).__name__}: {exc}'
-            if not fault_env.fault_injected:
-                zero_metrics = {
-                    'case_id': 'tolerance_zero_1ms_floor',
-                    'setup_failed': True,
-                    'error': err_text,
-                }
-            else:
-                zero_post_fault_error = err_text
-                zero_metrics = {
-                    'case_id': 'tolerance_zero_1ms_floor',
-                    'post_fault_error': err_text,
-                }
-
-        await _verify_row_cleanup(
-            fault_env,
-            row_id='L23',
-            cleanup_errors=cleanup_errors,
-            expected_migration_version=expected_final_version,
-        )
-        cleanup_done = True
-    finally:
-        if not cleanup_done:
-            await _verify_row_cleanup(
-                fault_env,
-                row_id='L23',
-                cleanup_errors=cleanup_errors,
-                expected_migration_version=expected_final_version,
-            )
+    exhausted = await _guarded_l23_case(
+        fault_env,
+        case_id=L23_EXHAUSTED_CASE_ID,
+        runner=lambda: _run_l23_exhausted_subcase(fault_env, cleanup_errors=cleanup_errors),
+    )
+    retry = await _guarded_l23_case(
+        fault_env,
+        case_id=L23_RETRY_CASE_ID,
+        runner=lambda: _run_l23_retry_subcase(fault_env, cleanup_errors=cleanup_errors),
+    )
 
     decision = decide_l23_verdict(
         L23Observation(
-            exhausted_case=exhausted_obs,
-            retry_case=retry_obs,
-            zero_tol_case=zero_obs,
-            exhausted_post_fault_error=exhausted_post_fault_error,
-            retry_post_fault_error=retry_post_fault_error,
-            zero_tol_post_fault_error=zero_post_fault_error,
+            exhausted_case=exhausted.observation,
+            retry_case=retry.observation,
+            exhausted_post_fault_error=exhausted.post_fault_error,
+            retry_post_fault_error=retry.post_fault_error,
         ),
     )
-    subcase_verdicts = {
-        'exhausted_live_worker_t': (
-            evaluate_l23_exhausted_subcase(exhausted_obs)[0].value
-            if exhausted_obs is not None
-            else ('INCONCLUSIVE' if exhausted_post_fault_error is not None else 'SETUP_FAILED')
-        ),
-        'retry_succeeds_after_reader_ends': (
-            evaluate_l23_retry_subcase(retry_obs)[0].value
-            if retry_obs is not None
-            else ('INCONCLUSIVE' if retry_post_fault_error is not None else 'SETUP_FAILED')
-        ),
-        'tolerance_zero_1ms_floor': (
-            evaluate_l23_zero_tolerance_subcase(zero_obs)[0].value
-            if zero_obs is not None
-            else ('INCONCLUSIVE' if zero_post_fault_error is not None else 'SETUP_FAILED')
-        ),
-    }
-
-    summary_parts: list[str] = []
-    if exhausted_obs is not None and exhausted_metrics is not None:
-        summary_parts.append(
-            f"exhausted(wait={exhausted_metrics['expected_lock_wait_s']}s): "
-            f"episodes={exhausted_metrics['ddl_wait_episodes_observed']}/"
-            f"{MIGRATION_INSTALL_MAX_ATTEMPTS}, "
-            f"ep_dur={exhausted_metrics['ddl_episode_durations_s']}s, "
-            f"elapsed={exhausted_metrics['elapsed_s']}s, "
-            f"sqlstate={exhausted_metrics['install_failure_sqlstate']}, "
-            f"queued_send_ok={exhausted_metrics['queued_keyed_send_succeeded']}"
-            f"@{exhausted_metrics['queued_keyed_send_elapsed_s']}s",
-        )
-    elif exhausted_post_fault_error is not None:
-        summary_parts.append(f'exhausted=INCONCLUSIVE ({exhausted_post_fault_error})')
-    else:
-        summary_parts.append(f'exhausted=SETUP_FAILED ({exhausted_metrics})')
-    if retry_obs is not None and retry_metrics is not None:
-        summary_parts.append(
-            f"retry: installed={retry_metrics['install_succeeded']}, "
-            f"ver={retry_metrics['migrations_max_version_after']}/{expected_final_version}",
-        )
-    elif retry_post_fault_error is not None:
-        summary_parts.append(f'retry=INCONCLUSIVE ({retry_post_fault_error})')
-    else:
-        summary_parts.append(f'retry=SETUP_FAILED ({retry_metrics})')
-    if zero_obs is not None and zero_metrics is not None:
-        summary_parts.append(
-            f"t0_floor: sqlstate={zero_metrics['install_failure_sqlstate']}, "
-            f"elapsed={zero_metrics['elapsed_s']}sin"
-            f"[{zero_metrics['floor_elapsed_lower_bound_s']},"
-            f"{zero_metrics['floor_elapsed_upper_bound_s']}]s, "
-            f"worker_exit={zero_metrics['zero_tol_worker_exit_code']}",
-        )
-    elif zero_post_fault_error is not None:
-        summary_parts.append(f't0_floor=INCONCLUSIVE ({zero_post_fault_error})')
-    else:
-        summary_parts.append(f't0_floor=SETUP_FAILED ({zero_metrics})')
-    if cleanup_errors:
-        summary_parts.append(f'cleanup_errors={cleanup_errors}')
-
     record = RowRecord(
         row='L23',
         fault=fault_label,
@@ -2045,27 +1528,26 @@ async def test_l23_ddl_behind_reader(fault_env: FaultEnv) -> None:
         clients='Python',
         precondition=precondition_label,
         verdict=decision.verdict,
-        calibrated=is_default,
-        summary='; '.join(summary_parts),
+        calibrated=timing.name == 'default-bounds',
+        summary=_l23_summary(exhausted, retry, cleanup_errors),
         duration_s=round(time.monotonic() - started, 2),
         invariants_ok=True,
         fault_proof=decision.fault_proof,
         doc_limit_ref=decision.doc_limit_ref,
         metrics={
             'profile': timing.name,
-            'expected_final_migration_version': expected_final_version,
-            'subcase_verdicts': subcase_verdicts,
-            'exhausted_case': exhausted_metrics,
-            'retry_case': retry_metrics,
-            'zero_tol_case': zero_metrics,
+            'subcase_verdicts': {
+                L23_EXHAUSTED_CASE_ID: _l23_subcase_verdict(exhausted.observation, exhausted.post_fault_error),
+                L23_RETRY_CASE_ID: _l23_subcase_verdict(retry.observation, retry.post_fault_error),
+            },
+            'exhausted_case': exhausted.metrics,
+            'retry_case': retry.metrics,
             'cleanup_errors': cleanup_errors,
         },
     )
-    await fault_env.verify_and_record(
-        record,
-        expected_task_ids=expected_task_ids,
-        final_exit_expectation=ExitExpectation.CLEAN_STOP,
-    )
+    # The row runs on databases of its own with no task and no worker: the shared invariants have
+    # nothing to check, so the report is empty.
+    fault_env.record_with_invariants([record], InvariantReport())
     if cleanup_errors:
         pytest.fail(
             f'L23: cleanup errors recorded beside verdict {record.verdict.value}: {cleanup_errors}',

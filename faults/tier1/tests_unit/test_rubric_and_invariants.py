@@ -2824,17 +2824,9 @@ def test_black_box_static_guard_forbids_log_strings_and_custom_decoders() -> Non
         text = path.read_text(encoding='utf-8')
         for token in forbidden_everywhere:
             if token == 'horsies_schedule_state' and path.name == 'db.py':
-                # Allowed only inside the TRUNCATE list and the rewind column drops
-                # (DDL of the migrations that the L22/L23 rewind replays); never a row query.
+                # Allowed only inside the TRUNCATE list; never a row query.
                 non_truncate = text.split('def fetch_live_finalizing_at_set', 1)[-1]
-                rewind_start = non_truncate.find('REWIND_DROP_COLUMNS')
-                rewind_end = non_truncate.find('\n)\n', rewind_start)
-                outside_rewind = (
-                    non_truncate[:rewind_start] + non_truncate[rewind_end:]
-                    if rewind_start != -1 and rewind_end != -1
-                    else non_truncate
-                )
-                assert token not in outside_rewind, f'{path.name} must not query {token!r}'
+                assert token not in non_truncate, f'{path.name} must not query {token!r}'
                 assert not re.search(
                     r'\b(?:FROM|JOIN|UPDATE|INTO)\s+horsies_schedule_state\b',
                     text,
@@ -5634,45 +5626,6 @@ def test_l22_align_before_next_beat_if_needed_helper(monkeypatch: pytest.MonkeyP
     assert slept == []
 
 
-def test_extract_schema_init_failure_structured_sqlstate_only() -> None:
-    from types import SimpleNamespace
-
-    from faults.tier1.harness.verdicts import extract_schema_init_failure
-
-    ok_55p03 = SimpleNamespace(
-        code=SimpleNamespace(value='SCHEMA_INIT_FAILED'),
-        retryable=True,
-        failure_cause=lambda: SimpleNamespace(sqlstate='55P03'),
-    )
-    res = extract_schema_init_failure(ok_55p03)
-    assert res.is_schema_init_failed is True
-    assert res.retryable is True
-    assert res.sqlstate == '55P03'
-
-    # Error message containing '55P03' without structured sqlstate must NOT match.
-    text_only = SimpleNamespace(
-        code=SimpleNamespace(value='SCHEMA_INIT_FAILED'),
-        retryable=True,
-        message='SQLSTATE 55P03 lock not available',
-        failure_cause=lambda: RuntimeError('55P03'),
-    )
-    res_text = extract_schema_init_failure(text_only)
-    assert res_text.is_schema_init_failed is True
-    assert res_text.sqlstate is None
-
-    wrong_sqlstate = SimpleNamespace(
-        code=SimpleNamespace(value='SCHEMA_INIT_FAILED'),
-        retryable=True,
-        failure_cause=lambda: SimpleNamespace(sqlstate='57014'),
-    )
-    assert extract_schema_init_failure(wrong_sqlstate).sqlstate == '57014'
-
-    none_res = extract_schema_init_failure(None)
-    assert none_res.is_schema_init_failed is False
-    assert none_res.retryable is False
-    assert none_res.sqlstate is None
-
-
 def test_l22_l23_constants_pinned_to_core(monkeypatch: pytest.MonkeyPatch) -> None:
     from pathlib import Path
 
@@ -5917,100 +5870,70 @@ def test_decide_l22_verdict_all_paths(
         assert 'below_tolerance:' in dec.fault_proof
 
 
-def _sample_l23_base() -> tuple[Any, Any, Any]:
+def _sample_l23_base() -> tuple[Any, Any]:
     from faults.tier1.harness.verdicts import (
         L23ExhaustedSubcaseObservation,
         L23RetrySubcaseObservation,
-        L23ZeroToleranceSubcaseObservation,
     )
 
     exhausted_ok = L23ExhaustedSubcaseObservation(
-        expected_lock_wait_s=8.0,
+        expected_lock_wait_s=3.0,
         install_max_attempts=5,
-        elapsed_lower_bound_s=38.7,
-        elapsed_upper_bound_s=46.2,
-        elapsed_s=41.5,
-        rewound_to_version=1013,
-        expected_rewound_version=1013,
+        elapsed_lower_bound_s=13.7,
+        elapsed_upper_bound_s=21.2,
+        elapsed_s=17.3,
+        installed_through_version=1013,
+        expected_installed_through_version=1013,
+        online_migration_version=1014,
         reader_lock_granted=True,
-        live_worker_tolerances_ms=(8_000, 8_000),
-        expected_live_worker_tolerance_ms=8_000,
         ddl_wait_episodes_observed=5,
-        ddl_episode_durations_s=(8.02, 8.05, 8.01, 8.03, 8.04),
-        episode_duration_lower_bound_s=7.5,
-        episode_duration_upper_bound_s=9.5,
-        queued_keyed_send_blocked_proven=True,
-        queued_keyed_send_succeeded=True,
-        queued_keyed_send_elapsed_s=8.1,
-        queued_keyed_send_upper_bound_s=14.0,
-        install_returned_err=True,
-        install_failure_is_schema_init=True,
-        install_failure_retryable=True,
-        install_failure_sqlstate='55P03',
+        ddl_episode_durations_s=(3.02, 3.05, 3.01, 3.03, 3.04),
+        episode_duration_lower_bound_s=2.5,
+        episode_duration_upper_bound_s=4.5,
+        upgrade_outcome='LOCK_WAIT_EXHAUSTED',
+        upgrade_report_text=(
+            'horsies upgrade: LOCK_WAIT_EXHAUSTED: schema migration 1014 waited for a lock longer than '
+            '3000 ms on every run of the install: statement `migration_1014_key_horizon` was refused: '
+            'ERROR 55P03: canceling statement due to lock timeout; run horsies upgrade again'
+        ),
         migrations_max_version_after=1013,
-        worker_running_throughout=True,
-        worker_exit_code=None,
-        reaper_running_after=True,
-        reaper_restart_count=0,
     )
     retry_ok = L23RetrySubcaseObservation(
-        rewound_to_version=1013,
-        expected_rewound_version=1013,
+        installed_through_version=1013,
+        expected_installed_through_version=1013,
         reader_lock_granted=True,
         first_wait_episode_completed_before_release=True,
-        install_succeeded=True,
-        migrations_max_version_after=1020,
-        expected_final_version=1020,
+        upgrade_outcome='SETTLED',
+        upgrade_report_text='horsies upgrade: SETTLED: the database advanced from release line 2 to 3',
+        migrations_max_version_after=1030,
+        expected_final_version=1030,
     )
-    zero_ok = L23ZeroToleranceSubcaseObservation(
-        rewound_to_version=1013,
-        expected_rewound_version=1013,
-        reader_lock_granted=True,
-        zero_tol_worker_live_and_recorded_zero=True,
-        install_returned_err=True,
-        install_failure_is_schema_init=True,
-        install_failure_retryable=True,
-        install_failure_sqlstate='55P03',
-        elapsed_s=1.4,
-        floor_elapsed_lower_bound_s=0.2,
-        floor_elapsed_upper_bound_s=10.0,
-        migrations_max_version_after=1013,
-        zero_tol_worker_exit_code=0,
-    )
-    return exhausted_ok, retry_ok, zero_ok
+    return exhausted_ok, retry_ok
 
 
 @pytest.mark.parametrize(
-    ('case_id', 'ex_patch', 'ret_patch', 'zero_patch', 'expected'),
+    ('case_id', 'ex_patch', 'ret_patch', 'expected'),
     [
-        ('green', {}, {}, {}, Verdict.GREEN),
-        ('all_none_setup_failed', None, None, None, Verdict.SETUP_FAILED),
-        ('retry_none_setup_failed', {}, None, {}, Verdict.SETUP_FAILED),
-        ('ex_rewind_failed', {'rewound_to_version': 1020}, {}, {}, Verdict.INCONCLUSIVE),
-        ('ex_reader_not_granted', {'reader_lock_granted': False}, {}, {}, Verdict.INCONCLUSIVE),
-        ('ex_wrong_live_tolerance', {'live_worker_tolerances_ms': (0,)}, {}, {}, Verdict.INCONCLUSIVE),
-        ('ex_zero_wait_episodes', {'ddl_wait_episodes_observed': 0}, {}, {}, Verdict.INCONCLUSIVE),
-        ('ex_queued_send_not_blocked', {'queued_keyed_send_blocked_proven': False}, {}, {}, Verdict.INCONCLUSIVE),
-        ('ex_external_sigkill_137', {'worker_running_throughout': False, 'worker_exit_code': 137}, {}, {}, Verdict.INCONCLUSIVE),
-        ('ret_first_wait_not_done', {}, {'first_wait_episode_completed_before_release': False}, {}, Verdict.INCONCLUSIVE),
-        ('zero_worker_not_live', {}, {}, {'zero_tol_worker_live_and_recorded_zero': False}, Verdict.INCONCLUSIVE),
-        ('ex_red_beats_zero_inconclusive', {'install_failure_sqlstate': '57014'}, {}, {'reader_lock_granted': False}, Verdict.RED),
-        ('ex_red_wrong_sqlstate_57014', {'install_failure_sqlstate': '57014'}, {}, {}, Verdict.RED),
-        ('ex_red_not_retryable', {'install_failure_retryable': False}, {}, {}, Verdict.RED),
-        ('ex_red_too_few_episodes', {'ddl_wait_episodes_observed': 3}, {}, {}, Verdict.RED),
-        ('ex_red_too_many_episodes', {'ddl_wait_episodes_observed': 6}, {}, {}, Verdict.RED),
-        ('ex_red_episode_duration_below_lower', {'ddl_episode_durations_s': (6.0, 8.0, 8.0, 8.0, 8.0)}, {}, {}, Verdict.RED),
-        ('ex_red_episode_duration_above_upper', {'ddl_episode_durations_s': (8.0, 8.0, 11.0, 8.0, 8.0)}, {}, {}, Verdict.RED),
-        ('ex_red_episode_duration_count_mismatch', {'ddl_episode_durations_s': (8.0, 8.0, 8.0, 8.0)}, {}, {}, Verdict.RED),
-        ('ex_red_elapsed_below_lower', {'elapsed_s': 20.0}, {}, {}, Verdict.RED),
-        ('ex_red_elapsed_above_upper', {'elapsed_s': 60.0}, {}, {}, Verdict.RED),
-        ('ex_red_queued_send_failed', {'queued_keyed_send_succeeded': False}, {}, {}, Verdict.RED),
-        ('ret_red_did_not_install', {}, {'install_succeeded': False}, {}, Verdict.RED),
-        ('ret_red_wrong_final_version', {}, {'migrations_max_version_after': 1013}, {}, Verdict.RED),
-        ('zero_red_sqlstate_57014_lock_timeout_zero', {}, {}, {'install_failure_sqlstate': '57014'}, Verdict.RED),
-        ('zero_red_below_floor_lower_bound', {}, {}, {'elapsed_s': 0.05}, Verdict.RED),
-        ('zero_red_exceeded_floor_bound', {}, {}, {'elapsed_s': 25.0}, Verdict.RED),
-        ('zero_red_worker_nonzero_exit', {}, {}, {'zero_tol_worker_exit_code': 1}, Verdict.RED),
+        ('green', {}, {}, Verdict.GREEN),
+        ('all_none_setup_failed', None, None, Verdict.SETUP_FAILED),
+        ('retry_none_setup_failed', {}, None, Verdict.SETUP_FAILED),
+        ('ex_install_through_failed', {'installed_through_version': 1020}, {}, Verdict.INCONCLUSIVE),
+        ('ex_reader_not_granted', {'reader_lock_granted': False}, {}, Verdict.INCONCLUSIVE),
+        ('ex_zero_wait_episodes', {'ddl_wait_episodes_observed': 0}, {}, Verdict.INCONCLUSIVE),
+        ('ret_first_wait_not_done', {}, {'first_wait_episode_completed_before_release': False}, Verdict.INCONCLUSIVE),
+        ('ex_red_wrong_outcome', {'upgrade_outcome': 'SETTLED'}, {}, Verdict.RED),
+        ('ex_red_report_without_sqlstate', {'upgrade_report_text': 'schema migration 1014 waited for a lock'}, {}, Verdict.RED),
+        ('ex_red_report_names_other_migration', {'online_migration_version': 1015}, {}, Verdict.RED),
+        ('ex_red_too_few_episodes', {'ddl_wait_episodes_observed': 3}, {}, Verdict.RED),
+        ('ex_red_too_many_episodes', {'ddl_wait_episodes_observed': 6}, {}, Verdict.RED),
+        ('ex_red_episode_duration_below_lower', {'ddl_episode_durations_s': (1.0, 3.0, 3.0, 3.0, 3.0)}, {}, Verdict.RED),
+        ('ex_red_episode_duration_above_upper', {'ddl_episode_durations_s': (3.0, 3.0, 6.0, 3.0, 3.0)}, {}, Verdict.RED),
+        ('ex_red_episode_duration_count_mismatch', {'ddl_episode_durations_s': (3.0, 3.0, 3.0, 3.0)}, {}, Verdict.RED),
+        ('ex_red_elapsed_below_lower', {'elapsed_s': 5.0}, {}, Verdict.RED),
+        ('ex_red_elapsed_above_upper', {'elapsed_s': 60.0}, {}, Verdict.RED),
+        ('ex_red_migration_applied', {'migrations_max_version_after': 1014}, {}, Verdict.RED),
+        ('ret_red_not_settled', {}, {'upgrade_outcome': 'LOCK_WAIT_EXHAUSTED'}, Verdict.RED),
+        ('ret_red_wrong_final_version', {}, {'migrations_max_version_after': 1013}, Verdict.RED),
     ],
     ids=lambda val: val if isinstance(val, str) else '',
 )
@@ -6018,23 +5941,41 @@ def test_decide_l23_verdict_all_paths(
     case_id: str,
     ex_patch: dict[str, Any] | None,
     ret_patch: dict[str, Any] | None,
-    zero_patch: dict[str, Any] | None,
     expected: Verdict,
 ) -> None:
     from faults.tier1.harness.verdicts import L23Observation, decide_l23_verdict
 
-    ex_ok, ret_ok, zero_ok = _sample_l23_base()
+    ex_ok, ret_ok = _sample_l23_base()
     dec = decide_l23_verdict(
         L23Observation(
             exhausted_case=None if ex_patch is None else replace(ex_ok, **ex_patch),
             retry_case=None if ret_patch is None else replace(ret_ok, **ret_patch),
-            zero_tol_case=None if zero_patch is None else replace(zero_ok, **zero_patch),
         ),
     )
     assert dec.verdict is expected, f'{case_id}: got {dec}'
     if expected in (Verdict.GREEN, Verdict.RED):
         assert dec.fault_proof is not None
         assert 'ddl_behind_reader:' in dec.fault_proof
+
+
+def test_l23_chain_version_before_reads_the_chain() -> None:
+    from faults.tier1.harness.db import chain_version_before
+
+    chain = (1011, 1012, 1013, 1014, 1015)
+    assert chain_version_before(chain, version=1014) == 1013
+    assert chain_version_before(reversed(chain), version=1014) == 1013
+    assert chain_version_before((1010, 1012, 1014), version=1014) == 1012
+    with pytest.raises(ValueError, match='no migration before 1011'):
+        chain_version_before(chain, version=1011)
+
+
+def test_l23_embedded_chain_has_the_version_before_the_online_migration() -> None:
+    from faults.tier1.app.config import MIGRATION_ONLINE_LOCK_VERSION
+    from faults.tier1.harness.db import chain_version_before, embedded_chain_versions
+
+    chain = embedded_chain_versions()
+    assert MIGRATION_ONLINE_LOCK_VERSION in chain
+    assert chain_version_before(chain, version=MIGRATION_ONLINE_LOCK_VERSION) < MIGRATION_ONLINE_LOCK_VERSION
 
 
 def test_l22_l23_manifest_entries_registered() -> None:
@@ -6094,12 +6035,11 @@ def test_l22_and_l23_post_fault_operational_errors_map_to_inconclusive() -> None
         ),
     ).verdict is Verdict.RED
 
-    ex_ok, ret_ok, zero_ok = _sample_l23_base()
+    ex_ok, ret_ok = _sample_l23_base()
     assert decide_l23_verdict(
         L23Observation(
             exhausted_case=None,
             retry_case=ret_ok,
-            zero_tol_case=zero_ok,
             exhausted_post_fault_error='RuntimeError: pg clock',
         ),
     ).verdict is Verdict.INCONCLUSIVE
@@ -6107,207 +6047,17 @@ def test_l22_and_l23_post_fault_operational_errors_map_to_inconclusive() -> None
         L23Observation(
             exhausted_case=ex_ok,
             retry_case=None,
-            zero_tol_case=zero_ok,
             retry_post_fault_error='psycopg.OperationalError: dropped',
-        ),
-    ).verdict is Verdict.INCONCLUSIVE
-    assert decide_l23_verdict(
-        L23Observation(
-            exhausted_case=ex_ok,
-            retry_case=ret_ok,
-            zero_tol_case=None,
-            zero_tol_post_fault_error='OSError: proc',
         ),
     ).verdict is Verdict.INCONCLUSIVE
     # Sibling RED still beats post-fault INCONCLUSIVE.
     assert decide_l23_verdict(
         L23Observation(
-            exhausted_case=replace(ex_ok, install_failure_sqlstate='57014'),
+            exhausted_case=replace(ex_ok, upgrade_outcome='SETTLED'),
             retry_case=None,
-            zero_tol_case=zero_ok,
             retry_post_fault_error='RuntimeError',
         ),
     ).verdict is Verdict.RED
-
-
-def test_l23_rewind_drop_lists_cover_all_non_idempotent_migrations_from_1014() -> None:
-    from faults.tier1.app.config import MIGRATION_ONLINE_LOCK_VERSION
-    from faults.tier1.harness.db import (
-        RESTORE_VERIFY_INDEXES,
-        REWIND_DROP_COLUMNS,
-        REWIND_DROP_FUNCTIONS,
-        REWIND_DROP_TABLES,
-        REWIND_RESTORE_PREDECESSOR_FUNCTION_STUBS,
-    )
-
-    migrations_dir = REPO_ROOT / 'core' / 'migrations'
-    assert migrations_dir.is_dir()
-    floor = _rewind_floor_of(migrations_dir)
-
-    listed_tables = {name for _ver, name in REWIND_DROP_TABLES}
-    listed_columns = {(tbl, col) for _ver, tbl, col in REWIND_DROP_COLUMNS}
-    listed_funcs = {name for _ver, name in REWIND_DROP_FUNCTIONS}
-    listed_indexes = {name for _ver, name in RESTORE_VERIFY_INDEXES}
-    listed_stubs = {
-        (ver, name, ', '.join(p.strip() for p in args.split(',') if p.strip()))
-        for ver, name, args in REWIND_RESTORE_PREDECESSOR_FUNCTION_STUBS
-    }
-    created_funcs_in_window: set[str] = set()
-
-    for path in sorted(migrations_dir.glob('*.sql')):
-        prefix = path.name.split('_', 1)[0]
-        if (
-            not prefix.isdigit()
-            or int(prefix) < MIGRATION_ONLINE_LOCK_VERSION
-            or int(prefix) > floor
-        ):
-            continue
-        ver = int(prefix)
-        sql_text = path.read_text(encoding='utf-8')
-        for match in re.finditer(
-            r'^\s*CREATE\s+TABLE\s+(?!IF\s+NOT\s+EXISTS\b)([a-zA-Z_][a-zA-Z0-9_]*)',
-            sql_text,
-            re.IGNORECASE | re.MULTILINE,
-        ):
-            table_name = match.group(1)
-            assert table_name in listed_tables, (
-                f'{path.name} creates table {table_name!r} without IF NOT EXISTS; '
-                'add it to REWIND_DROP_TABLES in faults/tier1/harness/db.py'
-            )
-        for match in re.finditer(
-            r'^\s*DROP\s+FUNCTION\s+(?!IF\s+EXISTS\b)([a-zA-Z_][a-zA-Z0-9_]*)\s*\(([^)]*)\)',
-            sql_text,
-            re.IGNORECASE | re.MULTILINE,
-        ):
-            func_name = match.group(1)
-            norm_args = ', '.join(p.strip() for p in match.group(2).split(',') if p.strip())
-            if func_name not in created_funcs_in_window:
-                assert (ver, func_name, norm_args) in listed_stubs, (
-                    f'{path.name} drops pre-{MIGRATION_ONLINE_LOCK_VERSION} function '
-                    f'{func_name}({norm_args}) without IF EXISTS; add it to '
-                    'REWIND_RESTORE_PREDECESSOR_FUNCTION_STUBS in faults/tier1/harness/db.py'
-                )
-        for match in re.finditer(
-            r'^\s*CREATE\s+FUNCTION\s+([a-zA-Z_][a-zA-Z0-9_]*)',
-            sql_text,
-            re.IGNORECASE | re.MULTILINE,
-        ):
-            func_name = match.group(1)
-            assert func_name in listed_funcs, (
-                f'{path.name} creates function {func_name!r} without OR REPLACE; '
-                'add it to REWIND_DROP_FUNCTIONS in faults/tier1/harness/db.py'
-            )
-            created_funcs_in_window.add(func_name)
-        for match in re.finditer(
-            r'^\s*CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?(?!IF\s+NOT\s+EXISTS\b)'
-            r'([a-zA-Z_][a-zA-Z0-9_]*)\s+ON\s+([a-zA-Z_][a-zA-Z0-9_]*)',
-            sql_text,
-            re.IGNORECASE | re.MULTILINE,
-        ):
-            idx_name, idx_table = match.group(1), match.group(2)
-            assert idx_name in listed_indexes, (
-                f'{path.name} creates index {idx_name!r} without IF NOT EXISTS; '
-                'add it to RESTORE_VERIFY_INDEXES in faults/tier1/harness/db.py'
-            )
-            assert idx_table in listed_tables, (
-                f'{path.name} creates index {idx_name!r} on table {idx_table!r} not in '
-                'REWIND_DROP_TABLES; add explicit DROP INDEX handling in rewind_migrations_from'
-            )
-        for match in re.finditer(
-            r'^\s*CREATE\s+TRIGGER\s+([a-zA-Z_][a-zA-Z0-9_]*)',
-            sql_text,
-            re.IGNORECASE | re.MULTILINE,
-        ):
-            raise AssertionError(
-                f'{path.name} creates trigger {match.group(1)!r} without OR REPLACE; '
-                'add explicit DROP TRIGGER handling in rewind_migrations_from',
-            )
-        for match in re.finditer(
-            r'^\s*CREATE\s+TYPE\s+([a-zA-Z_][a-zA-Z0-9_]*)',
-            sql_text,
-            re.IGNORECASE | re.MULTILINE,
-        ):
-            raise AssertionError(
-                f'{path.name} creates type {match.group(1)!r}; '
-                'add explicit DROP TYPE handling in rewind_migrations_from',
-            )
-        for alter_match in re.finditer(
-            r'^\s*ALTER\s+TABLE\s+([a-zA-Z_][a-zA-Z0-9_]*)\b([^;]*);',
-            sql_text,
-            re.IGNORECASE | re.MULTILINE,
-        ):
-            alter_table = alter_match.group(1)
-            alter_body = alter_match.group(2)
-            for col_match in re.finditer(
-                r'\bADD\s+(?:COLUMN\s+)?(?!IF\s+NOT\s+EXISTS\b)(?!CONSTRAINT\b)([a-zA-Z_][a-zA-Z0-9_]*)',
-                alter_body,
-                re.IGNORECASE,
-            ):
-                col_name = col_match.group(1)
-                assert (alter_table, col_name) in listed_columns, (
-                    f'{path.name} adds column {alter_table}.{col_name} without IF NOT EXISTS; '
-                    'add it to REWIND_DROP_COLUMNS in faults/tier1/harness/db.py'
-                )
-
-
-def _rewind_floor_of(migrations_dir: Path) -> int:
-    """The L23 rewind floor of the migration files in ``migrations_dir``."""
-    from faults.tier1.app.config import MIGRATION_ONLINE_LOCK_VERSION
-    from faults.tier1.harness.db import rewind_floor_version
-
-    migrations = [
-        (int(path.name.split('_', 1)[0]), path.read_text(encoding='utf-8'))
-        for path in sorted(migrations_dir.glob('*.sql'))
-        if path.name.split('_', 1)[0].isdigit()
-    ]
-    return rewind_floor_version(migrations, first_version=MIGRATION_ONLINE_LOCK_VERSION)
-
-
-def test_l23_rewind_lists_name_no_migration_after_the_floor() -> None:
-    from faults.tier1.app.config import MIGRATION_ONLINE_LOCK_VERSION
-    from faults.tier1.harness.db import (
-        RESTORE_VERIFY_INDEXES,
-        REWIND_DROP_COLUMNS,
-        REWIND_DROP_FUNCTIONS,
-        REWIND_DROP_TABLES,
-        REWIND_RESTORE_PREDECESSOR_FUNCTION_STUBS,
-        RENAME_STATEMENT_RE,
-    )
-
-    migrations_dir = REPO_ROOT / 'core' / 'migrations'
-    floor = _rewind_floor_of(migrations_dir)
-    assert floor >= MIGRATION_ONLINE_LOCK_VERSION
-    listed_versions = [
-        *(ver for ver, _name in REWIND_DROP_TABLES),
-        *(ver for ver, _tbl, _col in REWIND_DROP_COLUMNS),
-        *(ver for ver, _name in REWIND_DROP_FUNCTIONS),
-        *(ver for ver, _name, _args in REWIND_RESTORE_PREDECESSOR_FUNCTION_STUBS),
-        *(ver for ver, _name in RESTORE_VERIFY_INDEXES),
-    ]
-    assert all(MIGRATION_ONLINE_LOCK_VERSION <= ver <= floor for ver in listed_versions)
-    # The floor is the version before the first migration that renames an object; every later
-    # migration is applied forward only.
-    renaming = [
-        int(path.name.split('_', 1)[0])
-        for path in sorted(migrations_dir.glob('*.sql'))
-        if path.name.split('_', 1)[0].isdigit()
-        and int(path.name.split('_', 1)[0]) >= MIGRATION_ONLINE_LOCK_VERSION
-        and RENAME_STATEMENT_RE.search(path.read_text(encoding='utf-8')) is not None
-    ]
-    assert all(version > floor for version in renaming)
-
-
-def test_rewind_floor_is_the_version_before_the_first_rename() -> None:
-    from faults.tier1.harness.db import rewind_floor_version
-
-    chain = [(1013, 'x'), (1014, 'CREATE TABLE a (id int);'), (1015, 'ALTER TABLE a RENAME TO b;')]
-    assert rewind_floor_version(chain, first_version=1014) == 1014
-    assert rewind_floor_version(chain[:2], first_version=1014) == 1014
-    assert rewind_floor_version(chain[:1], first_version=1014) == 1013
-    commented = [(1014, '-- ALTER TABLE a RENAME TO b;\nSELECT 1;'), (1015, 'SELECT 2;')]
-    assert rewind_floor_version(commented, first_version=1014) == 1015
-    multiline = [(1014, 'SELECT 1;'), (1015, 'ALTER TABLE a\n    RENAME COLUMN c TO d;')]
-    assert rewind_floor_version(multiline, first_version=1014) == 1014
 
 
 def test_parse_cgroup_memory_snapshot_safety_sole_worker_and_bounds() -> None:

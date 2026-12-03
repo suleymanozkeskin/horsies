@@ -15,7 +15,7 @@ from __future__ import annotations
 import asyncio
 import re
 import time
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Final
@@ -504,280 +504,23 @@ def fetch_migration_max_version(db_url: str) -> int:
             return int(row[0]) if row is not None and row[0] is not None else 0
 
 
-# A statement that renames a table, an index or a sequence. A rename cannot be undone by a drop
-# list, so the L23 rewind never reaches the migration that holds one.
-RENAME_STATEMENT_RE: Final = re.compile(
-    r'^\s*ALTER\s+(?:TABLE|INDEX|SEQUENCE)\s+(?:IF\s+EXISTS\s+)?[a-zA-Z_][a-zA-Z0-9_]*\s+RENAME\b',
-    re.IGNORECASE | re.MULTILINE,
-)
+def chain_version_before(chain_versions: Iterable[int], *, version: int) -> int:
+    """The newest version of ``chain_versions`` older than ``version``. Pure.
 
-
-def rewind_floor_version(
-    migrations: Sequence[tuple[int, str]],
-    *,
-    first_version: int,
-) -> int:
-    """Return the newest migration version that the L23 rewind may reach. Pure.
-
-    ``migrations`` is ``(version, text)`` of every migration of the chain. The floor is the
-    version just before the first migration at or after ``first_version`` that renames a table,
-    an index or a sequence. A chain with no such migration has its newest version as floor.
+    Raises:
+        ValueError: the chain holds no version older than ``version``.
     """
-    ordered = sorted(migrations)
-    floor = first_version - 1
-    for version, text in ordered:
-        if version < first_version:
-            continue
-        if RENAME_STATEMENT_RE.search(text) is not None:
-            return floor
-        floor = version
-    return floor
+    older = [v for v in chain_versions if v < version]
+    if not older:
+        raise ValueError(f'the embedded chain holds no migration before {version}')
+    return max(older)
 
 
-def l23_rewind_floor() -> int:
-    """Return the L23 rewind floor of the chain that this build embeds (``horsies._core``)."""
+def embedded_chain_versions() -> tuple[int, ...]:
+    """The migration versions of the chain that this build embeds (``horsies._core``)."""
     from horsies import _core
-    from faults.tier1.app.config import MIGRATION_ONLINE_LOCK_VERSION
 
-    texts: dict[int, str] = {}
-    for version, _name, text in _core.migration_sql_files():
-        texts[version] = texts.get(version, '') + text
-    return rewind_floor_version(list(texts.items()), first_version=MIGRATION_ONLINE_LOCK_VERSION)
-
-
-REWIND_DROP_TABLES: Final[tuple[tuple[int, str], ...]] = (
-    (1019, 'horsies_command_answers'),
-    (1020, 'horsies_worker_capabilities'),
-)
-REWIND_DROP_COLUMNS: Final[tuple[tuple[int, str, str], ...]] = (
-    (1020, 'horsies_worker_liveness', 'capability_hash'),
-    (1020, 'horsies_worker_liveness', 'draining'),
-    (1020, 'horsies_worker_liveness', 'lock_free_seen_at'),
-    (1021, 'horsies_command_answers', 'answer_detail'),
-    (1021, 'horsies_command_answers', 'source_task_id'),
-    (1024, 'horsies_release_line', 'holder_free_seen_at'),
-    (1024, 'horsies_release_line', 'migration_failed_at'),
-    (1024, 'horsies_release_line', 'migration_failed_version'),
-    (1024, 'horsies_release_line', 'migration_failed_sqlstate'),
-    (1024, 'horsies_release_line', 'migration_failure'),
-    (1028, 'horsies_schedule_state', 'refused_slot_at'),
-    (1028, 'horsies_schedule_state', 'refused_fires'),
-)
-REWIND_DROP_FUNCTIONS: Final[tuple[tuple[int, str], ...]] = (
-    (1016, 'horsies_release_unstarted_attempt'),
-    (1017, 'horsies_workflow_settle_ended_node'),
-    (1018, 'horsies_charge_refused_start'),
-    (1019, 'horsies_send_in'),
-    (1019, 'horsies_command_result'),
-    (1019, 'horsies_command_answer_cleanup'),
-    (1020, 'horsies_take_worker_liveness'),
-    (1020, 'horsies_mark_worker_draining'),
-    (1020, 'horsies_claim_plan'),
-    (1020, 'horsies_claim_candidates'),
-    (1020, 'horsies_claim'),
-    (1020, 'horsies_release_unregistered_claims'),
-    (1021, 'horsies_rerun_in_read'),
-    (1021, 'horsies_rerun_in'),
-    (1021, 'horsies_rerun_in_refusal'),
-    (1021, 'horsies_rerun_command_result'),
-    (1024, 'horsies_release_line_records'),
-    (1024, 'horsies_withdraw_abandoned_line_advance'),
-    (1024, 'horsies_record_line_migration_failure'),
-    # 1026 drops the 1020 forms of the three claim functions without IF EXISTS and creates them
-    # again; a rewind from 1014 re-creates the 1020 forms through migration 1020, so no stub is needed.
-    (1026, 'horsies_claim_plan'),
-    (1026, 'horsies_claim_candidates'),
-    (1026, 'horsies_claim'),
-    (1027, 'horsies_commit_waits_for_replication'),
-)
-# Pre-1014 function overloads dropped without IF EXISTS by migrations >= 1014.
-# Re-created as minimal no-op stubs during full object rewind (only while no workers are running)
-# so re-applying the embedded chain drops and replaces them cleanly; verify_l23_restored_objects_present
-# confirms none of these stub overloads remain after restoration.
-REWIND_RESTORE_PREDECESSOR_FUNCTION_STUBS: Final[tuple[tuple[int, str, str], ...]] = (
-    (1020, 'horsies_take_worker_liveness', 'text, integer, bigint, bigint, bigint'),
-    (
-        1020,
-        'horsies_claim',
-        'text, jsonb, jsonb, jsonb, boolean, jsonb, jsonb, integer, integer, integer, integer, bigint, jsonb',
-    ),
-    (
-        1020,
-        'horsies_claim_candidates',
-        'integer, jsonb, jsonb, jsonb, jsonb, jsonb, jsonb, integer, text, bigint',
-    ),
-    (
-        1020,
-        'horsies_claim_plan',
-        'integer, jsonb, jsonb, jsonb, jsonb, jsonb, jsonb, integer',
-    ),
-)
-# Indexes introduced at version >= 1014 (verified back in PostgreSQL catalogs after restore).
-RESTORE_VERIFY_INDEXES: Final[tuple[tuple[int, str], ...]] = (
-    (1019, 'horsies_command_answers_expiry_idx'),
-)
-
-
-def verify_l23_restored_objects_present(db_url: str, *, min_version: int) -> list[str]:
-    """Read PostgreSQL catalogs to confirm every rewound table, column, index, and function was restored."""
-    missing: list[str] = []
-    with psycopg.connect(db_url, autocommit=True) as conn:
-        with conn.cursor() as cur:
-            for ver, table_name in REWIND_DROP_TABLES:
-                if ver < min_version:
-                    continue
-                cur.execute(
-                    """
-                    SELECT 1
-                    FROM pg_class c
-                    JOIN pg_namespace n ON n.oid = c.relnamespace
-                    WHERE n.nspname = current_schema()
-                      AND c.relname = %s
-                      AND c.relkind IN ('r', 'p')
-                    """,
-                    (table_name,),
-                )
-                if cur.fetchone() is None:
-                    missing.append(f'table:{table_name}')
-
-            for ver, table_name, col_name in REWIND_DROP_COLUMNS:
-                if ver < min_version:
-                    continue
-                cur.execute(
-                    """
-                    SELECT 1
-                    FROM pg_attribute a
-                    WHERE a.attrelid = to_regclass(%s)
-                      AND a.attname = %s
-                      AND NOT a.attisdropped
-                    """,
-                    (table_name, col_name),
-                )
-                if cur.fetchone() is None:
-                    missing.append(f'column:{table_name}.{col_name}')
-
-            for ver, index_name in RESTORE_VERIFY_INDEXES:
-                if ver < min_version:
-                    continue
-                cur.execute(
-                    """
-                    SELECT 1
-                    FROM pg_class c
-                    JOIN pg_namespace n ON n.oid = c.relnamespace
-                    WHERE n.nspname = current_schema()
-                      AND c.relname = %s
-                      AND c.relkind IN ('i', 'I')
-                    """,
-                    (index_name,),
-                )
-                if cur.fetchone() is None:
-                    missing.append(f'index:{index_name}')
-
-            for ver, func_name in REWIND_DROP_FUNCTIONS:
-                if ver < min_version:
-                    continue
-                cur.execute(
-                    """
-                    SELECT 1
-                    FROM pg_proc p
-                    JOIN pg_namespace n ON n.oid = p.pronamespace
-                    WHERE n.nspname = current_schema()
-                      AND p.proname = %s
-                    """,
-                    (func_name,),
-                )
-                if cur.fetchone() is None:
-                    missing.append(f'function:{func_name}')
-
-            for ver, func_name, args_sql in REWIND_RESTORE_PREDECESSOR_FUNCTION_STUBS:
-                if ver < min_version:
-                    continue
-                sig = f'{func_name}({args_sql})'
-                cur.execute('SELECT to_regprocedure(%s) IS NOT NULL', (sig,))
-                row = cur.fetchone()
-                if row is not None and bool(row[0]):
-                    missing.append(f'stale_stub:{sig}')
-    return missing
-
-
-def rewind_migrations_from(
-    db_url: str,
-    *,
-    min_version: int,
-    drop_objects: bool = True,
-) -> list[int]:
-    """Rewind ``horsies_migrations`` rows with ``version >= min_version`` for L23 setup.
-
-    When ``drop_objects=True`` (used only while no live workers are connected, e.g. L23 retry
-    and cleanup), drops every non-idempotent table, column, and function introduced at
-    ``version >= min_version`` and installs minimal stubs for pre-``min_version`` overloads that
-    later migrations drop without ``IF EXISTS``, so re-applying the embedded chain via
-    ``Horsies.install_schema_async()`` runs cleanly end-to-end.
-
-    When ``drop_objects=False`` (used while live workers remain running and migration 1014 is
-    blocked behind an ``AccessShareLock`` reader so later migrations never execute), deletes only
-    the ``horsies_migrations`` bookkeeping rows so live workers keep calling current functions
-    without interruption. A unit test pins all rewind lists against ``core/migrations/*.sql``.
-
-    Errors: ``RuntimeError`` (a harness defect, nothing changed) when ``drop_objects`` is set and
-    the database holds a migration above ``l23_rewind_floor()``. The lists name only migrations
-    up to the floor.
-    """
-    if drop_objects:
-        newest = fetch_migration_max_version(db_url)
-        floor = l23_rewind_floor()
-        if newest > floor:
-            raise RuntimeError(
-                f'L23 rewind refused: the database holds migration {newest}, above the rewind '
-                f'floor {floor} (a migration after the floor renames objects; the rewind lists '
-                'cannot undo it). Build the row database at the floor first.',
-            )
-    with psycopg.connect(db_url, autocommit=False) as conn:
-        with conn.cursor() as cur:
-            if drop_objects:
-                for ver, func_name in REWIND_DROP_FUNCTIONS:
-                    if ver < min_version:
-                        continue
-                    cur.execute(
-                        """
-                        SELECT pg_get_function_identity_arguments(p.oid)
-                        FROM pg_proc p
-                        JOIN pg_namespace n ON n.oid = p.pronamespace
-                        WHERE n.nspname = current_schema()
-                          AND p.proname = %s
-                        """,
-                        (func_name,),
-                    )
-                    for (identity_args,) in cur.fetchall():
-                        cur.execute(f'DROP FUNCTION IF EXISTS {func_name}({identity_args})')
-                for ver, table_name, col_name in REWIND_DROP_COLUMNS:
-                    if ver < min_version:
-                        continue
-                    cur.execute(
-                        f'ALTER TABLE {table_name} DROP COLUMN IF EXISTS {col_name}',
-                    )
-                for ver, table_name in REWIND_DROP_TABLES:
-                    if ver < min_version:
-                        continue
-                    cur.execute(f'DROP TABLE IF EXISTS {table_name} CASCADE')
-                for ver, func_name, args_sql in REWIND_RESTORE_PREDECESSOR_FUNCTION_STUBS:
-                    if ver < min_version:
-                        continue
-                    cur.execute(
-                        f'CREATE OR REPLACE FUNCTION {func_name}({args_sql}) '
-                        'RETURNS void LANGUAGE plpgsql AS $$ BEGIN RETURN; END; $$',
-                    )
-            cur.execute(
-                """
-                DELETE FROM horsies_migrations
-                WHERE version >= %s
-                RETURNING version
-                """,
-                (min_version,),
-            )
-            rewound = sorted(int(r[0]) for r in cur.fetchall())
-        conn.commit()
-    return rewound
+    return tuple(sorted({version for version, _name, _text in _core.migration_sql_files()}))
 
 
 def list_live_worker_liveness_rows(db_url: str) -> list[tuple[str, str]]:
