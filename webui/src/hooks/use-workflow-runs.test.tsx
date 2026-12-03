@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { LiveProvider } from '@/events/live-provider';
 import { useWorkflowRuns } from '@/hooks/use-workflow-runs';
-import type { WorkflowRunSummary } from '@/types/workflows';
+import type { CoreRunState, WorkflowRunSummary } from '@/types/workflows';
 
 /**
  * The name and status filters are part of the run query's key, so changing one
@@ -64,9 +64,9 @@ describe('useWorkflowRuns', () => {
     stubFetch(url => (url.includes('status=') ? 'pending' : [run('run-1')]));
 
     const { result, rerender } = renderHook(
-      ({ status }: { status: string | null }) =>
+      ({ status }: { status: CoreRunState | null }) =>
         useWorkflowRuns(null, status),
-      { wrapper, initialProps: { status: null as string | null } }
+      { wrapper, initialProps: { status: null as CoreRunState | null } }
     );
 
     await waitFor(() => expect(result.current.runs).toHaveLength(1));

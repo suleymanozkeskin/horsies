@@ -9,7 +9,7 @@ import { useTask } from '@/hooks/use-task';
 import { useWorkflowRun } from '@/hooks/use-workflow-run';
 import { useWorkflowTask } from '@/hooks/use-workflow-task';
 import { assertNever } from '@/lib/exhaustive';
-import type { TaskRow, WorkflowNode, WorkflowNodeDetail } from '@/types/workflows';
+import type { TaskRow, WorkflowNode, WorkflowNodeDetail, WorkflowRunState } from '@/types/workflows';
 
 import { ChainBadge, NodeTimingSection } from './node-timing';
 import { residualState } from './residual';
@@ -18,7 +18,7 @@ import { chainMembership, longestChain, type ChainMembership } from './run-timin
 interface NodeDetailContentProps {
   workflowId: string;
   /** Status of the run this node belongs to — decides the residual badge. */
-  runStatus: string;
+  runStatus: WorkflowRunState | null;
   node: WorkflowNode;
   onOpenSubworkflow: (subWorkflowId: string, label: string) => void;
 }

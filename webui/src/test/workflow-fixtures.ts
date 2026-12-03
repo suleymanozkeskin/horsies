@@ -8,7 +8,7 @@ import type {
   TerminalNodeStatus,
   TimingSegment,
 } from '@/types/timing';
-import type { WorkflowEdge, WorkflowNode, WorkflowRunDetail } from '@/types/workflows';
+import type { WorkflowEdge, WorkflowNode, WorkflowRunDetail, WorkflowRunState } from '@/types/workflows';
 
 import { TIMING_EXAMPLES } from './timing-examples';
 
@@ -62,7 +62,7 @@ export function workflowNode(
 }
 
 export function workflowRun(
-  status: string,
+  status: WorkflowRunState,
   nodes: WorkflowNode[],
   timing: RunTiming
 ): WorkflowRunDetail {
