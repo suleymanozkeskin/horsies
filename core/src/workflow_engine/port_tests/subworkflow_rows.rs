@@ -496,7 +496,7 @@ async fn a_failure_while_the_child_start_writes_a_nested_node_rolls_the_step_bac
     execute(
         &db.pool,
         "CREATE TRIGGER port_test_refuse_nested_nodes BEFORE INSERT ON horsies_graph_nodes
-         FOR EACH ROW WHEN (NEW.is_subworkflow) EXECUTE FUNCTION port_test_refuse_nested_nodes()",
+         FOR EACH ROW WHEN (NEW.node_kind = 'CHILD_GRAPH') EXECUTE FUNCTION port_test_refuse_nested_nodes()",
     )
     .await;
 
