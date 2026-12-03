@@ -84,7 +84,7 @@ async fn seed_running_workflow_task(transaction: &mut TestTransaction<'_>, task_
              status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
              started_at, finalizing_at, finalizing_by_worker_id,
              worker_pid, worker_hostname, worker_process_name,
-             retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+             retry_count, max_retries, next_retry_at, good_until, task_origin,
              updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
          ) VALUES (
              $1, 'port.phase2', 'default', 100, '{}', NULL, 'ISOLATED',
@@ -93,7 +93,7 @@ async fn seed_running_workflow_task(transaction: &mut TestTransaction<'_>, task_
              'RUNNING', NOW(), NOW(), $3, NULL,
              NOW(), NULL, NULL,
              9, 'port-host', 'port-process',
-             0, 0, NULL, NULL, TRUE,
+             0, 0, NULL, NULL, 'GRAPH_NODE',
              NOW(), FALSE, NULL, NULL
          )",
     )

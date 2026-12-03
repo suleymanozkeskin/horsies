@@ -193,7 +193,7 @@ async fn a_refused_timeout_fails_in_one_claim_and_is_not_claimed_again() {
         "the body of the refused task did not run"
     );
     let ended = assert_refused_in_one_claim(&suite, &client, handle.task_id()).await;
-    assert!(!ended.is_workflow_task);
+    assert_eq!(ended.task_origin, "PLAIN");
     assert_not_claimed_again(&suite, &client, handle.task_id(), &ended).await;
 }
 
@@ -238,7 +238,7 @@ async fn a_refused_timeout_fails_its_workflow_node() {
         nodes[0].result
     );
     let ended = assert_refused_in_one_claim(&suite, &client, task_id).await;
-    assert!(ended.is_workflow_task);
+    assert_eq!(ended.task_origin, "GRAPH_NODE");
     assert_not_claimed_again(&suite, &client, task_id, &ended).await;
     assert_eq!(
         rows::workflow_nodes(&client, workflow_id).await,

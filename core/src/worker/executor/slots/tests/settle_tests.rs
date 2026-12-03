@@ -13,6 +13,7 @@
 //! - After the write for a lost child, a phase-2 error that can clear is
 //!   tried again until the node finishes.
 
+use crate::worker::executor::protocol::TaskOrigin;
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
@@ -81,7 +82,7 @@ async fn seed_claimed(pool: &TestPool, task_id: Uuid, owner: &str, claimed_at: D
             claimed_at, claimed_by_worker_id, claim_expires_at, started_at,
             finalizing_at, finalizing_by_worker_id, worker_pid, worker_hostname,
             worker_process_name, retry_count, max_retries, next_retry_at, good_until,
-            is_workflow_task, updated_at, retain_rerun_input, rerun_of_task_id,
+            task_origin, updated_at, retain_rerun_input, rerun_of_task_id,
             rerun_root_task_id
         ) VALUES (
             $1, 'settle_test', 'default', 100, '{}', NULL, 'ISOLATED',
@@ -90,7 +91,7 @@ async fn seed_claimed(pool: &TestPool, task_id: Uuid, owner: &str, claimed_at: D
             $2, $3, NOW() + interval '1 minute', NULL,
             NULL, NULL, NULL, NULL,
             NULL, 0, 2, NULL, NULL,
-            FALSE, NOW(), FALSE, NULL,
+            'PLAIN', NOW(), FALSE, NULL,
             NULL
         )",
     )
@@ -112,7 +113,7 @@ async fn seed_running(pool: &TestPool, task_id: Uuid, owner: &str, claimed_at: D
             claimed_at, claimed_by_worker_id, claim_expires_at, started_at,
             finalizing_at, finalizing_by_worker_id, worker_pid, worker_hostname,
             worker_process_name, retry_count, max_retries, next_retry_at, good_until,
-            is_workflow_task, updated_at, retain_rerun_input, rerun_of_task_id,
+            task_origin, updated_at, retain_rerun_input, rerun_of_task_id,
             rerun_root_task_id
         ) VALUES (
             $1, 'settle_test', 'default', 100, '{}', NULL, 'ISOLATED',
@@ -121,7 +122,7 @@ async fn seed_running(pool: &TestPool, task_id: Uuid, owner: &str, claimed_at: D
             $2, $3, NULL, NOW(),
             NULL, NULL, 1, 'host',
             'worker', 0, 2, NULL, NULL,
-            FALSE, NOW(), FALSE, NULL,
+            'PLAIN', NOW(), FALSE, NULL,
             NULL
         )",
     )
@@ -164,7 +165,7 @@ async fn seed_running_workflow_task(
             claimed_at, claimed_by_worker_id, claim_expires_at, started_at,
             finalizing_at, finalizing_by_worker_id, worker_pid, worker_hostname,
             worker_process_name, retry_count, max_retries, next_retry_at, good_until,
-            is_workflow_task, updated_at, retain_rerun_input, rerun_of_task_id,
+            task_origin, updated_at, retain_rerun_input, rerun_of_task_id,
             rerun_root_task_id
         ) VALUES (
             $1, 'settle_test', 'default', 100, '{}', NULL, 'ISOLATED',
@@ -173,7 +174,7 @@ async fn seed_running_workflow_task(
             $2, $3, NULL, NOW(),
             NULL, NULL, 1, 'host',
             'worker', 0, 0, NULL, NULL,
-            TRUE, NOW(), FALSE, NULL,
+            'GRAPH_NODE', NOW(), FALSE, NULL,
             NULL
         )",
     )
@@ -568,7 +569,7 @@ async fn a_lost_child_fails_its_running_task_as_crashed() {
 async fn a_phase_two_error_after_a_lost_child_write_is_tried_again() {
     let pool = crate::test_support::migrated_pool().await;
     let claimed = ClaimedTask {
-        kind: TaskKind::WorkflowTask,
+        task_origin: TaskOrigin::GraphNode,
         ..claimed_now()
     };
     seed_running_workflow_task(&pool, claimed.task_id, WORKER, claimed.claimed_at).await;
@@ -702,7 +703,7 @@ async fn a_phase_two_that_cannot_reach_the_database_is_tried_five_more_times() {
             task_id: Uuid::new_v4(),
             log: crate::worker::executor::slots::AttemptLog::FIRST_UNTRACED,
             queue_name: "default".to_owned(),
-            is_workflow_task: true,
+            task_origin: TaskOrigin::GraphNode,
             capacity_notified: true,
             phase_two: PhaseTwoForm::NotKnown,
         },

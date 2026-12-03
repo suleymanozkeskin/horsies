@@ -342,7 +342,7 @@ fn python_timedelta_text(total_micros: u64) -> String {
 ///
 /// The function moves the workflow RUNNING -> PAUSED, then its RUNNING descendants level by level in
 /// `(depth, id)` order; it abandons every CLAIMED task behind an ENQUEUED or RUNNING node of the paused tree
-/// (`PAUSE_ABANDON_WORKFLOW`) and puts the nodes of the abandoned tasks back to READY with no task, so a
+/// (`PAUSE_ABANDON_SWEEP`) and puts the nodes of the abandoned tasks back to READY with no task, so a
 /// resume enqueues new task rows for them. Tasks that already run go on; their results do not enqueue
 /// new work until a resume. The status trigger sends one `horsies_run_done` per paused workflow at commit.
 ///
@@ -962,12 +962,12 @@ mod p7_lifecycle_tests {
         sql::query(
             "INSERT INTO horsies_tasks (
                 id, task_name, queue_name, priority, input, status, sent_at, enqueued_at,
-                claimed_at, claimed_by_worker_id, max_retries, retry_count, is_workflow_task,
+                claimed_at, claimed_by_worker_id, max_retries, retry_count, task_origin,
                 command_fingerprint_version, command_fingerprint, retention_class_key,
                 retain_rerun_input, created_at, updated_at, execution, claim_expires_at
             ) VALUES (
                 $1, 'p7_lifecycle_task', 'default', 100, 'null', 'CLAIMED', NOW(), NOW(),
-                NOW(), 'p7-worker', 0, 0, TRUE, NULL, NULL, 'forever', FALSE, NOW(), NOW(),
+                NOW(), 'p7-worker', 0, 0, 'GRAPH_NODE', NULL, NULL, 'forever', FALSE, NOW(), NOW(),
                 'ISOLATED', NOW() + interval '1 hour'
             )",
         )
@@ -1084,7 +1084,7 @@ mod p7_lifecycle_tests {
         .unwrap();
         assert_eq!(
             archived,
-            ("CANCELLED".to_owned(), "PAUSE_ABANDON_WORKFLOW".to_owned())
+            ("CANCELLED".to_owned(), "PAUSE_ABANDON_SWEEP".to_owned())
         );
 
         assert!(resume_client_workflow(
@@ -1158,7 +1158,7 @@ mod p7_lifecycle_tests {
             archived,
             (
                 "CANCELLED".to_owned(),
-                "WORKFLOW_CANCEL_WORKFLOW".to_owned(),
+                "RUN_CANCEL_SWEEP".to_owned(),
             )
         );
     }

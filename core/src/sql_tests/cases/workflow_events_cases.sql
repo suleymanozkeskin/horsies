@@ -203,12 +203,12 @@ SELECT we_event('00000000-0000-7000-8000-00000000f001', 'TASK_MOVED',
     we_node_id('00000000-0000-7000-8000-00000000f001', 0), gen_random_uuid(), 'forever', 'COMPLETE_LOCKED');
 SELECT we_event('00000000-0000-7000-8000-00000000f001', 'TASK_MOVED',
     we_node_id('00000000-0000-7000-8000-00000000f001', 1), gen_random_uuid(), 'standard_30d',
-    'WORKFLOW_CANCEL_WORKFLOW');
+    'RUN_CANCEL_SWEEP');
 SELECT we_check(
     'CHECK: the legal shapes are accepted; the run-level link holds the run of a run-level event only',
     we_events('00000000-0000-7000-8000-00000000f001')
         = 'RUN_PAUSED,RUN_RESUMED,NODE_READY@0,NODE_ENQUEUED@1,TASK_MOVED@0/COMPLETE_LOCKED,'
-          'TASK_MOVED@1/WORKFLOW_CANCEL_WORKFLOW'
+          'TASK_MOVED@1/RUN_CANCEL_SWEEP'
     AND (SELECT bool_and(
                  (e.run_level_run_id IS NOT DISTINCT FROM e.run_id)
                  = (e.event_kind IN ('RUN_PAUSED', 'RUN_RESUMED'))
@@ -345,7 +345,7 @@ BEGIN
         (SELECT outcome FROM horsies_run_cancel(v_wf, build_release_line())) = 'CANCELLED');
     PERFORM we_check('cancel: one TASK_MOVED of the cancelled task; the SKIPPED nodes write no event',
         (wft_node(v_wf, 0)).status = 'SKIPPED' AND (wft_node(v_wf, 1)).status = 'SKIPPED'
-        AND we_events(v_wf) = 'TASK_MOVED@0/WORKFLOW_CANCEL_WORKFLOW' AND we_locates(v_task));
+        AND we_events(v_wf) = 'TASK_MOVED@0/RUN_CANCEL_SWEEP' AND we_locates(v_task));
 END $$;
 
 -- Moves with no event: an orphan with no node, a plain task. An orphan whose node is terminal has its event.
@@ -380,14 +380,14 @@ BEGIN
         created_at, command_fingerprint_version, command_fingerprint, idempotency_key_digest, status, enqueued_at,
         claimed_at, claimed_by_worker_id, claim_expires_at, started_at, finalizing_at, finalizing_by_worker_id,
         worker_pid, worker_hostname, worker_process_name, retry_count, max_retries, next_retry_at, good_until,
-        is_workflow_task, updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id, trace_carrier,
+        task_origin, updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id, trace_carrier,
         trace_id, attempt_claims, first_claimed_at
     ) VALUES (
         v_plain, 'we.plain', 'q_we', 100, '{}', NULL, 'ISOLATED', 'forever', now(),
         now(), 1, sha256('we.plain'::bytea), NULL, 'PENDING', now(),
         NULL, NULL, NULL, NULL, NULL, NULL,
         NULL, NULL, NULL, 0, 0, NULL, NULL,
-        FALSE, now(), FALSE, NULL, NULL, NULL,
+        'PLAIN', now(), FALSE, NULL, NULL, NULL,
         NULL, 0, NULL
     );
     PERFORM we_check('plain move: the cancel of a plain task applies',
@@ -506,7 +506,7 @@ BEGIN
                 AND abandoned_task_ids = ARRAY[v_task]
          FROM horsies_run_pause(v_wf, build_release_line())));
     PERFORM we_check('pause: RUN_PAUSED, the TASK_MOVED of the abandoned claim, then NODE_READY of its node',
-        we_events(v_wf) = 'RUN_PAUSED,TASK_MOVED@1/PAUSE_ABANDON_WORKFLOW,NODE_READY@1' AND we_locates(v_task));
+        we_events(v_wf) = 'RUN_PAUSED,TASK_MOVED@1/PAUSE_ABANDON_SWEEP,NODE_READY@1' AND we_locates(v_task));
     PERFORM we_check('pause: one RUN_PAUSED for the paused child, after the one of its parent',
         we_events(v_child) = 'RUN_PAUSED'
         AND (SELECT max(e.event_id) FILTER (WHERE e.run_id = v_wf AND e.event_kind = 'RUN_PAUSED')
@@ -519,7 +519,7 @@ BEGIN
     PERFORM we_check('resume: one RUN_RESUMED per resumed workflow; the new task of the READY node writes none',
         (wft_workflow(v_wf)).status = 'ACTIVE' AND (wft_workflow(v_child)).status = 'ACTIVE'
         AND (wft_node(v_wf, 1)).status = 'ENQUEUED' AND wft_task_of(v_wf, 1) IS NOT NULL
-        AND we_events(v_wf) = 'RUN_PAUSED,TASK_MOVED@1/PAUSE_ABANDON_WORKFLOW,NODE_READY@1,RUN_RESUMED'
+        AND we_events(v_wf) = 'RUN_PAUSED,TASK_MOVED@1/PAUSE_ABANDON_SWEEP,NODE_READY@1,RUN_RESUMED'
         AND we_events(v_child) = 'RUN_PAUSED,RUN_RESUMED');
 END $$;
 
@@ -624,7 +624,7 @@ BEGIN
     PERFORM wft_claim(wft_task_of(v_wf, 0), now() - interval '1 second');
     PERFORM * FROM horsies_run_pause(v_wf, build_release_line());
     PERFORM we_check('cascade: the pause writes a run event and two events of node 0',
-        we_events(v_wf) = 'RUN_PAUSED,TASK_MOVED@0/PAUSE_ABANDON_WORKFLOW,NODE_READY@0');
+        we_events(v_wf) = 'RUN_PAUSED,TASK_MOVED@0/PAUSE_ABANDON_SWEEP,NODE_READY@0');
     DELETE FROM horsies_graph_nodes WHERE run_id = v_wf AND node_index = 0;
     PERFORM we_check('cascade: a deleted node deletes its events; the run event stays',
         we_events(v_wf) = 'RUN_PAUSED');

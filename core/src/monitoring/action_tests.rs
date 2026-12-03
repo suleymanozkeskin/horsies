@@ -68,7 +68,7 @@ async fn seed_task(pool: &TestPool, seed: &TaskSeed) {
     sql::query(
         "INSERT INTO horsies_tasks (
             id, task_name, queue_name, priority, input, status, sent_at, enqueued_at,
-            started_at, claimed_at, claimed_by_worker_id, claim_expires_at, is_workflow_task,
+            started_at, claimed_at, claimed_by_worker_id, claim_expires_at, task_origin,
             retry_count, max_retries, command_fingerprint_version, command_fingerprint,
             retention_class_key, retain_rerun_input, created_at, updated_at, execution,
             worker_pid, worker_hostname, worker_process_name
@@ -77,8 +77,8 @@ async fn seed_task(pool: &TestPool, seed: &TaskSeed) {
             CASE WHEN $3 = 'RUNNING' THEN NOW() - INTERVAL '30 seconds' END,
             CASE WHEN $4::text IS NOT NULL THEN NOW() - INTERVAL '40 seconds' END, $4,
             CASE WHEN $3 = 'CLAIMED' THEN NOW() + INTERVAL '1 minute' END, $5, 0, 3,
-            CASE WHEN $5 THEN NULL ELSE 1 END,
-            CASE WHEN $5 THEN NULL ELSE decode(repeat('0c', 32), 'hex') END, 'forever', FALSE,
+            CASE WHEN $5 = 'GRAPH_NODE' THEN NULL ELSE 1 END,
+            CASE WHEN $5 = 'GRAPH_NODE' THEN NULL ELSE decode(repeat('0c', 32), 'hex') END, 'forever', FALSE,
             NOW(), NOW(), 'ISOLATED',
             CASE WHEN $3 = 'RUNNING' THEN 4242 END,
             CASE WHEN $3 = 'RUNNING' THEN 'w3-host' END,
@@ -89,7 +89,10 @@ async fn seed_task(pool: &TestPool, seed: &TaskSeed) {
     .bind(format!("w3_task_{}", seed.id.simple()))
     .bind(seed.status.to_string())
     .bind(&seed.worker)
-    .bind(seed.is_workflow_task)
+    .bind(match seed.is_workflow_task {
+        true => "GRAPH_NODE",
+        false => "PLAIN",
+    })
     .execute(pool)
     .await
     .expect("seed W3 task");
@@ -601,12 +604,12 @@ async fn seed_baseline_pending_task(pool: &TestPool) -> Uuid {
              id, task_name, queue_name, priority, input, task_options, execution,
              retention_class_key, sent_at, created_at, command_fingerprint_version,
              command_fingerprint, status, enqueued_at, retry_count, max_retries,
-             is_workflow_task, updated_at, retain_rerun_input
+             task_origin, updated_at, retain_rerun_input
          ) VALUES (
              $1, $2, 'default', 100, '{}', NULL, 'ISOLATED',
              'forever', NOW(), NOW(), 1,
              decode(repeat('0c', 32), 'hex'), 'PENDING', NOW(), 0, 0,
-             FALSE, NOW(), FALSE
+             'PLAIN', NOW(), FALSE
          )",
     )
     .bind(task_id)

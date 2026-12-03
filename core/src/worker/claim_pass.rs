@@ -57,6 +57,7 @@ use crate::broker::{BrokerError, PostgresBroker};
 use crate::core::task::Execution;
 use crate::telemetry::labels::ReleaseReason;
 use crate::telemetry::worker::WorkerTelemetry;
+use crate::worker::executor::protocol::TaskOrigin;
 use crate::worker::executor::slots::dispatch::attempt_of;
 use crate::worker::metrics_endpoint::WorkerEndpoint;
 use crate::worker::stop_bounds::ClaimPassBound;
@@ -504,7 +505,7 @@ async fn return_unregistered_rows<S: ClaimPassSteps, T: StepTurn>(
 }
 
 /// Drop the rows of paused or cancelled workflows; `telemetry` gets one
-/// `ClaimReleased` per dropped row. Only workflow tasks can belong to one,
+/// `ClaimReleased` per dropped row. Only graph node tasks can belong to one,
 /// so a pass with none runs no statement. `turn` moves before the statement.
 async fn drop_non_runnable<S: ClaimPassSteps, T: StepTurn>(
     steps: &S,
@@ -512,7 +513,11 @@ async fn drop_non_runnable<S: ClaimPassSteps, T: StepTurn>(
     telemetry: &WorkerTelemetry,
     turn: &T,
 ) -> Result<Vec<ClaimedRow>, BrokerError> {
-    match rows.iter().any(|row| row.is_workflow_task) {
+    let any_graph_node = rows.iter().any(|row| match row.task_origin {
+        TaskOrigin::GraphNode => true,
+        TaskOrigin::Plain => false,
+    });
+    match any_graph_node {
         false => Ok(rows),
         true => {
             let claims: Vec<(Uuid, DateTime<Utc>)> =

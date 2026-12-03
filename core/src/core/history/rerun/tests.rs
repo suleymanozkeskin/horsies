@@ -171,7 +171,7 @@ async fn seed_source(
         "INSERT INTO horsies_tasks (
              id, task_name, queue_name, priority, input, task_options, execution,
              status, sent_at, enqueued_at, started_at, claimed_at,
-             claimed_by_worker_id, claim_expires_at, good_until, is_workflow_task,
+             claimed_by_worker_id, claim_expires_at, good_until, task_origin,
              worker_pid, worker_hostname, worker_process_name,
              retry_count, max_retries,
              command_fingerprint_version, command_fingerprint,
@@ -185,8 +185,8 @@ async fn seed_source(
              CASE WHEN $4 = 'RUNNING' THEN 81 END,
              CASE WHEN $4 = 'RUNNING' THEN 'p8-host' END,
              CASE WHEN $4 = 'RUNNING' THEN 'p8-process' END,
-             0, 3, CASE WHEN $9 THEN NULL ELSE 1 END,
-             CASE WHEN $9 THEN NULL ELSE $10 END, $11, $12, $13, TRUE,
+             0, 3, CASE WHEN $9 = 'GRAPH_NODE' THEN NULL ELSE 1 END,
+             CASE WHEN $9 = 'GRAPH_NODE' THEN NULL ELSE $10 END, $11, $12, $13, TRUE,
              NOW(), NOW()
          )",
     )
@@ -198,7 +198,10 @@ async fn seed_source(
     .bind(claimed_at)
     .bind(worker)
     .bind(good_until)
-    .bind(workflow_task)
+    .bind(match workflow_task {
+        true => "GRAPH_NODE",
+        false => "PLAIN",
+    })
     .bind(vec![9_u8; 32])
     .bind(SOURCE_CLASS)
     .bind(rerun_root.map(|_| Uuid::new_v4()))
@@ -647,7 +650,7 @@ async fn eligibility_live_absence_and_purged_floor_are_typed_before_input() {
         .unwrap(),
         RerunOutcome::NotEligible {
             source_task_id: workflow_task,
-            reason: NotEligibleReason::WorkflowTask,
+            reason: NotEligibleReason::NotAPlainTask,
         }
     );
     let deadline = crate::test_support::test_deadline();
@@ -658,10 +661,10 @@ async fn eligibility_live_absence_and_purged_floor_are_typed_before_input() {
             id, task_name, queue_name, priority, input, status, sent_at, enqueued_at,
             retry_count, max_retries, command_fingerprint_version, command_fingerprint,
             retention_class_key, retain_rerun_input, created_at, updated_at, execution,
-            is_workflow_task
+            task_origin
         ) VALUES (
             $1, 'p8.live', 'default', 50, 'null', 'PENDING', NOW(), NOW(), 0, 0, 1, $2,
-            'forever', FALSE, NOW(), NOW(), 'ISOLATED', FALSE
+            'forever', FALSE, NOW(), NOW(), 'ISOLATED', 'PLAIN'
         )",
     )
     .bind(live)
@@ -1615,7 +1618,7 @@ fn public_facade_exports_the_complete_typed_surface() {
         source_task_id: Uuid::nil(),
     };
     let _: crate::NotEligibleReason = crate::NotEligibleReason::CompletedSource;
-    let _: crate::NotEligibleReason = crate::NotEligibleReason::WorkflowTask;
+    let _: crate::NotEligibleReason = crate::NotEligibleReason::NotAPlainTask;
     let _: Option<crate::RawResultRecord> = None;
 
     fn exhaustive(outcome: &crate::RerunOutcome) {

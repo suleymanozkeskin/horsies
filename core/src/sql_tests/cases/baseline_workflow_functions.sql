@@ -27,7 +27,7 @@ BEGIN
                       'start: dependent PENDING with no task');
     SELECT * INTO v_task FROM horsies_tasks WHERE id = wft_task_of(v_wf, 0);
     PERFORM wft_check(
-        v_task.status = 'PENDING' AND v_task.is_workflow_task AND v_task.command_fingerprint IS NULL
+        v_task.status = 'PENDING' AND v_task.task_origin = 'GRAPH_NODE' AND v_task.command_fingerprint IS NULL
         AND v_task.command_fingerprint_version IS NULL AND NOT v_task.retain_rerun_input
         AND v_task.sent_at = '2030-01-01 00:00:00+00' AND v_task.max_retries = 2
         AND v_task.execution = 'SHARED_ASYNC' AND v_task.retention_class_key = 'forever'
@@ -1941,7 +1941,7 @@ BEGIN
     SELECT * INTO v_three FROM horsies_tasks WHERE id = wft_task_of(v_wf, 3);
     PERFORM wft_check(v_two.id < v_three.id, 'node task insert: ids are minted in index order');
     PERFORM wft_check(
-        v_two.status = 'PENDING' AND v_two.is_workflow_task AND v_two.command_fingerprint IS NULL
+        v_two.status = 'PENDING' AND v_two.task_origin = 'GRAPH_NODE' AND v_two.command_fingerprint IS NULL
         AND v_two.command_fingerprint_version IS NULL AND v_two.idempotency_key_digest IS NULL
         AND v_two.rerun_of_task_id IS NULL AND v_two.rerun_root_task_id IS NULL AND NOT v_two.retain_rerun_input
         AND v_two.retry_count = 0 AND v_two.max_retries = 2 AND v_two.execution = 'SHARED_ASYNC'
@@ -1974,7 +1974,7 @@ BEGIN
             p_ids uuid[], p_task_names text[], p_queue_names text[], p_priorities integer[], p_inputs text[],
             p_task_options text[], p_executions text[], p_retention_class_keys text[], p_retain_rerun_inputs boolean[],
             p_max_retries integer[], p_good_untils timestamp with time zone[], p_sent_ats timestamp with time zone[],
-            p_enqueued_ats timestamp with time zone[], p_is_workflow_tasks boolean[],
+            p_enqueued_ats timestamp with time zone[], p_task_origins text[],
             p_fingerprint_versions smallint[], p_fingerprints bytea[], p_key_digests bytea[],
             p_rerun_of_task_ids uuid[], p_rerun_root_task_ids uuid[], p_trace_carriers text[], p_trace_ids bytea[],
             p_row_time timestamp with time zone, p_conflict_lock text
@@ -2305,11 +2305,11 @@ BEGIN
     PERFORM wft_check((SELECT status FROM horsies_tasks WHERE id = v_paused_lost) = 'CLAIMED'
                       AND (wft_node(v_paused, 1)).status = 'ENQUEUED' AND wft_task_of(v_paused, 1) = v_paused_lost,
                       'settle: a claim of another generation is blocked and not written');
-    PERFORM wft_check(wft_moved(v_cancelled_task) = 'CANCELLED:WORKFLOW_CANCEL_CLAIM_BATCH'
+    PERFORM wft_check(wft_moved(v_cancelled_task) = 'CANCELLED:RUN_CANCEL_CLAIM_BATCH'
                       AND (wft_node(v_cancelled, 0)).status = 'SKIPPED'
                       AND (wft_node(v_cancelled, 0)).completed_at IS NOT NULL,
                       'settle: a claimed task of a CANCELLED workflow is cancelled and its node SKIPPED');
-    PERFORM wft_check(wft_moved(v_expired_task) = 'CANCELLED:WORKFLOW_CANCEL_CLAIM_BATCH'
+    PERFORM wft_check(wft_moved(v_expired_task) = 'CANCELLED:RUN_CANCEL_CLAIM_BATCH'
                       AND (wft_node(v_expired, 0)).status = 'SKIPPED'
                       AND (wft_node(v_expired, 0)).completed_at IS NOT NULL,
                       'settle: a claimed task of an EXPIRED workflow is cancelled and its node SKIPPED');
@@ -2424,13 +2424,13 @@ BEGIN
     UPDATE horsies_runs SET status = 'CANCELLED', completed_at = now() WHERE id = v_wf;
     SELECT * INTO v_row FROM horsies_run_task_stop_before_start(v_held, 'worker-1', v_claimed, '{}', TRUE);
     PERFORM wft_check(v_row.outcome = 'CANCELLED' AND v_row.move_outcome = 'APPLIED'
-                      AND wft_moved(v_held) = 'CANCELLED:WORKFLOW_CANCEL_CLAIM'
+                      AND wft_moved(v_held) = 'CANCELLED:RUN_CANCEL_CLAIM'
                       AND (wft_node(v_wf, 0)).status = 'SKIPPED' AND (wft_node(v_wf, 0)).completed_at IS NOT NULL,
                       'stop before start: CANCELLED cancels the claim and skips the node');
     -- A row requeued to PENDING since the claim: the cancel's carve-out still cancels it.
     SELECT * INTO v_row FROM horsies_run_task_stop_before_start(v_requeued, 'worker-1', v_claimed, '{}', TRUE);
     PERFORM wft_check(v_row.outcome = 'CANCELLED' AND v_row.move_outcome = 'APPLIED'
-                      AND wft_moved(v_requeued) = 'CANCELLED:WORKFLOW_CANCEL_CLAIM'
+                      AND wft_moved(v_requeued) = 'CANCELLED:RUN_CANCEL_CLAIM'
                       AND (wft_node(v_wf, 1)).status = 'SKIPPED',
                       'stop before start: CANCELLED also cancels a row requeued to PENDING');
 END $$;
@@ -2470,7 +2470,7 @@ BEGIN
     PERFORM wft_check((wft_workflow(v_wf)).status = 'EXPIRED' AND (wft_workflow(v_wf)).error = v_error
                       AND (wft_workflow(v_wf)).completed_at IS NOT NULL,
                       'expire paused: the workflow is EXPIRED with the error and completed_at');
-    PERFORM wft_check(wft_moved(v_pending_task) = 'CANCELLED:WORKFLOW_CANCEL_WORKFLOW'
+    PERFORM wft_check(wft_moved(v_pending_task) = 'CANCELLED:RUN_CANCEL_SWEEP'
                       AND (wft_node(v_wf, 1)).status = 'SKIPPED' AND (wft_node(v_wf, 3)).status = 'SKIPPED'
                       AND (wft_node(v_wf, 3)).completed_at IS NOT NULL AND (wft_node(v_wf, 4)).status = 'SKIPPED',
                       'expire paused: unstarted nodes SKIPPED with completed_at, the moved task''s node too');
@@ -2645,7 +2645,7 @@ BEGIN
                       'case 0 root: a PENDING node with no dependencies is APPLIED, ENQUEUED (join all, 0 of 0)');
     PERFORM wft_check(EXISTS (SELECT 1 FROM horsies_tasks t
                               WHERE t.id = (wft_node(v_wf, 1)).task_id AND t.status = 'PENDING'
-                                AND t.is_workflow_task AND t.id <> v_lost_task),
+                                AND t.task_origin = 'GRAPH_NODE' AND t.id <> v_lost_task),
                       'case 0 root: the promotion mints the task row of the node');
     SELECT * INTO v_row FROM horsies_run_node_reevaluate(v_wf, 1) WHERE row_kind = 'OUTCOME';
     PERFORM wft_check(v_row.disposition = 'STALE' AND v_row.detail = 'ENQUEUED',

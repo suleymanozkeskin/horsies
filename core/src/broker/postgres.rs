@@ -3956,7 +3956,7 @@ mod fused_finalize_tests {
                 status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
                 started_at, finalizing_at, finalizing_by_worker_id,
                 worker_pid, worker_hostname, worker_process_name,
-                retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+                retry_count, max_retries, next_retry_at, good_until, task_origin,
                 updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
             ) VALUES (
                 $1, 'fused_task', 'default', 100, 'null', NULL, 'ISOLATED',
@@ -3965,7 +3965,7 @@ mod fused_finalize_tests {
                 $2, NOW(), CASE WHEN $3 IS NOT NULL THEN NOW() END, $3, CASE WHEN $2 = 'CLAIMED' THEN NOW() + interval '1 minute' END,
                 NOW(), NULL, NULL,
                 123, 'host1', 'worker-123',
-                $4, 3, NULL, NULL, FALSE,
+                $4, 3, NULL, NULL, 'PLAIN',
                 NOW(), FALSE, NULL, NULL
             )",
         )
@@ -4154,7 +4154,7 @@ mod prestart_expiry_tests {
                 status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
                 started_at, finalizing_at, finalizing_by_worker_id,
                 worker_pid, worker_hostname, worker_process_name,
-                retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+                retry_count, max_retries, next_retry_at, good_until, task_origin,
                 updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
             ) VALUES (
                 $1, 'hb_task', 'default', 100, 'null', NULL, 'ISOLATED',
@@ -4163,7 +4163,7 @@ mod prestart_expiry_tests {
                 'CLAIMED', NOW(), NOW(), $2, NOW() + interval '1 minute',
                 NULL, NULL, NULL,
                 NULL, NULL, NULL,
-                0, 3, NULL, NULL, FALSE,
+                0, 3, NULL, NULL, 'PLAIN',
                 NOW(), FALSE, NULL, NULL
             )",
         )
@@ -4358,7 +4358,7 @@ mod filter_non_runnable_tests {
                             status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
                             started_at, finalizing_at, finalizing_by_worker_id,
                             worker_pid, worker_hostname, worker_process_name,
-                            retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+                            retry_count, max_retries, next_retry_at, good_until, task_origin,
                             updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
                         ) VALUES (
                             $1, 'lookup_test', 'default', 100, 'null', NULL, 'ISOLATED',
@@ -4367,7 +4367,7 @@ mod filter_non_runnable_tests {
                             'PENDING', NOW(), NULL, NULL, NULL,
                             NULL, NULL, NULL,
                             NULL, NULL, NULL,
-                            0, 3, NULL, NULL, FALSE,
+                            0, 3, NULL, NULL, 'PLAIN',
                             NOW(), FALSE, NULL, NULL
                         )")
                         .bind(task_id).execute(&mut *tx).await.unwrap();
@@ -4467,7 +4467,7 @@ mod filter_non_runnable_tests {
                 status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
                 started_at, finalizing_at, finalizing_by_worker_id,
                 worker_pid, worker_hostname, worker_process_name,
-                retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+                retry_count, max_retries, next_retry_at, good_until, task_origin,
                 updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
             ) VALUES (
                 $1, 'c15_task', 'default', 100, 'null', NULL, 'ISOLATED',
@@ -4476,7 +4476,7 @@ mod filter_non_runnable_tests {
                 'CLAIMED', NOW(), NOW(), 'w1', NOW() + interval '1 minute',
                 NULL, NULL, NULL,
                 NULL, NULL, NULL,
-                0, 3, NULL, NULL, TRUE,
+                0, 3, NULL, NULL, 'GRAPH_NODE',
                 NOW(), FALSE, NULL, NULL
             )",
         )
@@ -4575,7 +4575,7 @@ mod terminal_at_stamp_tests {
                 status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
                 started_at, finalizing_at, finalizing_by_worker_id,
                 worker_pid, worker_hostname, worker_process_name,
-                retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+                retry_count, max_retries, next_retry_at, good_until, task_origin,
                 updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
             ) VALUES (
                 $1, 'terminal_at_task', 'default', 100, 'null', NULL, 'ISOLATED',
@@ -4584,7 +4584,7 @@ mod terminal_at_stamp_tests {
                 $2, NOW(), CASE WHEN $3 IS NOT NULL THEN NOW() END, $3, CASE WHEN $2 = 'CLAIMED' THEN NOW() + interval '1 minute' END,
                 NOW(), NULL, NULL,
                 CASE WHEN $2 = 'RUNNING' THEN 4242 END, CASE WHEN $2 = 'RUNNING' THEN 'test-host' END, CASE WHEN $2 = 'RUNNING' THEN 'test-process' END,
-                0, 3, NULL, NOW() + $4 * INTERVAL '1 second', FALSE,
+                0, 3, NULL, NOW() + $4 * INTERVAL '1 second', 'PLAIN',
                 NOW(), FALSE, NULL, NULL
             )",
         )
@@ -5470,7 +5470,7 @@ mod stale_and_expired_list_tests {
                  id, task_name, queue_name, priority, input, task_options, execution,
                  retention_class_key, sent_at, created_at, command_fingerprint_version,
                  command_fingerprint, status, enqueued_at, claimed_at, started_at, good_until,
-                 retry_count, max_retries, is_workflow_task, updated_at, retain_rerun_input
+                 retry_count, max_retries, task_origin, updated_at, retain_rerun_input
              ) VALUES (
                  $1, $2, 'default', 100, '{}', NULL, 'ISOLATED',
                  'forever', NOW(), NOW(), 1,
@@ -5478,7 +5478,7 @@ mod stale_and_expired_list_tests {
                  CASE WHEN $3 = 'RUNNING' THEN NOW() - INTERVAL '10 minutes' END,
                  CASE WHEN $3 = 'RUNNING' THEN NOW() - INTERVAL '10 minutes' END,
                  NOW() - $4 * INTERVAL '1 minute',
-                 0, 0, FALSE, NOW(), FALSE
+                 0, 0, 'PLAIN', NOW(), FALSE
              )",
         )
         .bind(task_id)
@@ -6391,7 +6391,7 @@ mod task_info_code_tests {
             rerun_of_task_id: None,
             rerun_root_task_id: None,
             workflow_id: None,
-            is_workflow_task: false,
+            task_origin: "PLAIN".to_owned(),
             rerun_input_disposition: "NOT_REQUESTED".to_owned(),
             rerun_input_version: None,
             rerun_input_codec: None,

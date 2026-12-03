@@ -583,7 +583,7 @@ nothing):
 | `sourceLive` | `taskId` | The source is live: its own lifecycle owns its retry |
 | `sourceAbsent` | `taskId`, `reason: TaskAbsenceReason` | No live or history record has the id |
 | `sourceCorrupt` | `taskId`, `detail` | The history row of the source does not decode |
-| `notEligible` | `taskId`, `reason` (`COMPLETED_SOURCE`, `WORKFLOW_TASK`) | The source completed, or it is a workflow task |
+| `notEligible` | `taskId`, `reason` (`COMPLETED_SOURCE`, `NOT_A_PLAIN_TASK`) | The source completed, or it is not a plain task |
 | `inputUnavailable` | `taskId`, `disposition` | The source stores no input, for example `DECLINED_BY_POLICY` |
 | `inputCorrupt` | `taskId`, `detail` | The stored input or its options fail their checks |
 | `keyConflict` | `taskId`, `ownerTaskId` | The idempotency key holds another command; `ownerTaskId` holds it |

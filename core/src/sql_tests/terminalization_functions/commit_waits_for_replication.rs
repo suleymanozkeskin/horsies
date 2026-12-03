@@ -254,7 +254,7 @@ fn pending_plain_task() -> Seed {
         status: "PENDING",
         worker_id: None,
         claimed_at: None,
-        is_workflow_task: false,
+        task_origin: "PLAIN",
     }
 }
 
@@ -293,7 +293,7 @@ async fn the_helper_writes_one_wal_record_and_takes_the_transaction_id() {
 #[tokio::test]
 async fn a_success_batch_sent_again_commits_with_a_wait() {
     let session = covered().await;
-    let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", false)).await;
+    let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", "PLAIN")).await;
     succeeded(&session, task_id).await;
 
     let replay = success_batch_writes(&session, task_id, WORKER).await;
@@ -306,7 +306,7 @@ async fn a_success_batch_sent_again_commits_with_a_wait() {
 #[tokio::test]
 async fn a_failed_attempt_sent_again_commits_with_a_wait() {
     let session = covered().await;
-    let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", false)).await;
+    let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", "PLAIN")).await;
     let first = fail_locked(&session, task_id, None).await;
     assert!(
         matches!(first, TerminalizationOutcome::Applied { .. }),
@@ -360,7 +360,7 @@ async fn a_workflow_success_sent_again_commits_with_a_wait() {
 #[tokio::test]
 async fn a_lost_claim_on_a_live_row_commits_with_a_wait() {
     let session = covered().await;
-    let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", false)).await;
+    let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", "PLAIN")).await;
 
     let refused = success_batch_writes(&session, task_id, OTHER_WORKER).await;
 
@@ -436,7 +436,7 @@ async fn a_send_repeated_while_its_task_is_live_commits_with_a_wait() {
 #[tokio::test]
 async fn a_send_repeated_after_its_task_ended_commits_with_a_wait() {
     let session = covered().await;
-    let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", false)).await;
+    let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", "PLAIN")).await;
     let task_sent_at: DateTime<Utc> = session
         .client()
         .query_one(SENT_AT_SQL, &[&task_id])
@@ -533,7 +533,7 @@ async fn key_replay_answer(session: &Session) -> Uuid {
 
 /// A task whose end is committed: its row is in history.
 async fn history_task(session: &Session) -> Uuid {
-    let task_id = seed(session, &Seed::claimed_by_this_worker("RUNNING", false)).await;
+    let task_id = seed(session, &Seed::claimed_by_this_worker("RUNNING", "PLAIN")).await;
     succeeded(session, task_id).await;
     task_id
 }

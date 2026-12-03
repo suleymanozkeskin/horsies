@@ -116,7 +116,7 @@ async def _seed_orphan_task_plan_fixture(
             text('''
                 INSERT INTO horsies_tasks (
                     id, task_name, queue_name, priority, input, status, sent_at,
-                    enqueued_at, is_workflow_task, retry_count, max_retries,
+                    enqueued_at, task_origin, retry_count, max_retries,
                     command_fingerprint_version, command_fingerprint,
                     retention_class_key, retain_rerun_input, created_at, updated_at,
                     execution
@@ -127,7 +127,7 @@ async def _seed_orphan_task_plan_fixture(
                            + item * interval '1 millisecond',
                     TIMESTAMPTZ '2026-02-01 00:00:00+00'
                            + item * interval '1 millisecond',
-                    TRUE, 0, 0, NULL, NULL, 'standard_30d', FALSE,
+                    'GRAPH_NODE', 0, 0, NULL, NULL, 'standard_30d', FALSE,
                     TIMESTAMPTZ '2026-02-01 00:00:00+00'
                            + item * interval '1 millisecond',
                     NOW(), 'ISOLATED'
@@ -182,7 +182,7 @@ async def _insert_new_orphan_task(
             text('''
                 INSERT INTO horsies_tasks (
                     id, task_name, queue_name, priority, input, status, sent_at,
-                    enqueued_at, is_workflow_task, retry_count, max_retries,
+                    enqueued_at, task_origin, retry_count, max_retries,
                     command_fingerprint_version, command_fingerprint,
                     retention_class_key, retain_rerun_input, created_at, updated_at,
                     execution
@@ -193,7 +193,7 @@ async def _insert_new_orphan_task(
                         + :item * interval '1 second',
                     TIMESTAMPTZ '2026-03-01 00:00:00+00'
                         + :item * interval '1 second',
-                    TRUE, 0, 0, NULL, NULL, 'standard_30d', FALSE,
+                    'GRAPH_NODE', 0, 0, NULL, NULL, 'standard_30d', FALSE,
                     TIMESTAMPTZ '2026-03-01 00:00:00+00'
                         + :item * interval '1 second',
                     NOW(), 'ISOLATED'

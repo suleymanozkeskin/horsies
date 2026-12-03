@@ -603,7 +603,7 @@ async fn seed_plan_population(pool: &TestPool) {
                 status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
                 started_at, finalizing_at, finalizing_by_worker_id,
                 worker_pid, worker_hostname, worker_process_name,
-                retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+                retry_count, max_retries, next_retry_at, good_until, task_origin,
                 updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
             )
             SELECT gen_random_uuid(), {task_name}, 'default', 100, '{{}}', NULL,
@@ -612,7 +612,7 @@ async fn seed_plan_population(pool: &TestPool) {
                    '{status}', NOW() - make_interval(secs => g), {claimed_at}, NULL, NULL,
                    {started_at}, NULL, NULL,
                    NULL, NULL, NULL,
-                   0, 0, NULL, NULL, FALSE,
+                   0, 0, NULL, NULL, 'PLAIN',
                    NOW(), FALSE, NULL, NULL
             FROM generate_series(1, $1) AS g"
         ))
@@ -709,7 +709,7 @@ async fn seed_history_population(pool: &TestPool) {
             status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
             started_at, finalizing_at, finalizing_by_worker_id,
             worker_pid, worker_hostname, worker_process_name,
-            retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+            retry_count, max_retries, next_retry_at, good_until, task_origin,
             updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
         )
         SELECT gen_random_uuid(), 'history_task_' || g, 'default', 100, '{}', NULL,
@@ -719,7 +719,7 @@ async fn seed_history_population(pool: &TestPool) {
                'RUNNING', NOW() - make_interval(secs => 600 + g), NOW(), 'spec-worker', NULL,
                NOW() - make_interval(secs => 30), NULL, NULL,
                NULL, NULL, NULL,
-               0, 3, NULL, NULL, FALSE,
+               0, 3, NULL, NULL, 'PLAIN',
                NOW(), FALSE, NULL, NULL
         FROM generate_series(1, 600) AS g",
     )

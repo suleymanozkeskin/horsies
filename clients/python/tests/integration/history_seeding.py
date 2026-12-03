@@ -235,7 +235,7 @@ async def cover_history_instant(
 ITEST_TASK_ROWS_VIEW_DDL = text(
     """
     CREATE OR REPLACE VIEW itest_task_rows AS
-    SELECT id, task_name, queue_name, priority, status, is_workflow_task,
+    SELECT id, task_name, queue_name, priority, status, task_origin,
            NULL::text AS error_code, NULL::text AS failed_reason,
            NULL::timestamptz AS failed_at, NULL::timestamptz AS completed_at,
            NULL::timestamptz AS terminal_at,
@@ -251,7 +251,7 @@ ITEST_TASK_ROWS_VIEW_DDL = text(
     FROM horsies_tasks
     UNION ALL
     SELECT task_id AS id, task_name, queue_name, priority, status,
-           is_workflow_task,
+           task_origin,
            error_code,
            final_failed_reason AS failed_reason,
            CASE WHEN status <> 'COMPLETED' THEN terminal_at END AS failed_at,
@@ -406,7 +406,7 @@ async def force_terminal(
                 result_envelope_version,
                 result_payload, result_digest,
                 error_code, final_failed_reason,
-                is_workflow_task, history_schema_version,
+                task_origin, history_schema_version,
                 attempt_archive_version, attempt_snapshot,
                 attempt_snapshot_digest, rerun_input_disposition
             )
@@ -427,7 +427,7 @@ async def force_terminal(
                    CASE WHEN CAST(:payload AS bytea) IS NOT NULL
                         THEN sha256(CAST(:payload AS bytea)) END,
                    :error_code, :failed_reason,
-                   is_workflow_task, 1,
+                   task_origin, 1,
                    :snapshot_version, :snapshot_payload,
                    :snapshot_digest, 'NEVER_ELIGIBLE'
             FROM horsies_tasks WHERE id = CAST(:id AS uuid)

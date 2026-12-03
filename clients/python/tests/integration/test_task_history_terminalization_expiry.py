@@ -290,7 +290,7 @@ class TestDiscoveryBatch:
                 class_key=CLASS_KEY,
                 status='PENDING',
                 worker=None,
-                is_workflow_task=True,
+                task_origin='GRAPH_NODE',
                 good_until_offset=timedelta(minutes=-10),
             )
             _ = await link_workflow_node(

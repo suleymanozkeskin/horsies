@@ -23,7 +23,7 @@ pub const RERUN_FIELD_PROVENANCE: &[(&str, FieldProvenance)] = &[
     ("queue_name", FieldProvenance::ReplayedFromSource),
     ("priority", FieldProvenance::ReplayedFromSource),
     ("max_retries", FieldProvenance::ReplayedFromSource),
-    ("is_workflow_task", FieldProvenance::ReplayedFromSource),
+    ("task_origin", FieldProvenance::ReplayedFromSource),
     ("input", FieldProvenance::ReplayedViaEnvelope),
     ("task_options", FieldProvenance::ReplayedViaEnvelope),
     ("rerun_of_task_id", FieldProvenance::Lineage),

@@ -595,7 +595,7 @@ pub(super) async fn seed_node_task(
              claimed_at, claimed_by_worker_id, claim_expires_at, started_at,
              finalizing_at, finalizing_by_worker_id, worker_pid, worker_hostname,
              worker_process_name, retry_count, max_retries, next_retry_at, good_until,
-             is_workflow_task, updated_at, retain_rerun_input, rerun_of_task_id,
+             task_origin, updated_at, retain_rerun_input, rerun_of_task_id,
              rerun_root_task_id
          ) VALUES (
              $1, 'port_task', 'default', 100, '{}', NULL, 'ISOLATED', 'forever',
@@ -608,7 +608,7 @@ pub(super) async fn seed_node_task(
              CASE WHEN $2 = 'RUNNING' THEN $4 END,
              CASE WHEN $2 = 'RUNNING' THEN $5 END,
              CASE WHEN $2 = 'RUNNING' THEN $6 END,
-             0, 0, NULL, NULL, TRUE, NOW(), FALSE, NULL, NULL
+             0, 0, NULL, NULL, 'GRAPH_NODE', NOW(), FALSE, NULL, NULL
          )
          RETURNING claimed_at",
     )

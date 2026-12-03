@@ -152,7 +152,7 @@ fn guard_of(evidence: &GuardEvidence) -> &'static str {
             Some(_) => GuardKind::WorkflowLinkState.as_str(),
         },
         GuardEvidence::ForeignTerminalization(_) => GuardKind::ForeignTerminalization.as_str(),
-        GuardEvidence::WorkflowTask(_) => GuardKind::WorkflowTask.as_str(),
+        GuardEvidence::WorkflowTask(_) => GuardKind::NotAPlainTask.as_str(),
     }
 }
 

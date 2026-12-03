@@ -67,7 +67,7 @@ fn history_source() -> Vec<StatementValue> {
         StatementValue::Int4(50),
         StatementValue::Int4(3),
         StatementValue::Text("FAILED".to_owned()),
-        StatementValue::Bool(false),
+        StatementValue::Text("PLAIN".to_owned()),
         StatementValue::Uuid(ROOT),
         StatementValue::Int2(snapshot.version),
         StatementValue::Bytea(snapshot.payload),
@@ -213,11 +213,11 @@ fn each_refusal_of_the_source_is_recorded_with_its_detail() {
         (
             with(
                 history_source(),
-                "is_workflow_task",
-                StatementValue::Bool(true),
+                "task_origin",
+                StatementValue::Text("GRAPH_NODE".to_owned()),
             ),
             "NOT_ELIGIBLE",
-            Some("WORKFLOW_TASK"),
+            Some("NOT_A_PLAIN_TASK"),
         ),
         (
             with(

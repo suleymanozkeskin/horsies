@@ -97,7 +97,7 @@ async fn paused_sweep_judges_from_the_capture_not_a_reread() {
             .await
             .expect("history row")
             .terminalization_kind,
-        "PAUSE_ABANDON_WORKFLOW"
+        "PAUSE_ABANDON_SWEEP"
     );
     cleanup_tasks(&pool, &[task_id]).await;
     cleanup_workflows(&pool, &[workflow_id]).await;

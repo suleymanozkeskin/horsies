@@ -145,6 +145,11 @@
 //!   (`horsies_workflow_<rest>` is `horsies_run_<rest>`; `workflow_done` is
 //!   `horsies_run_done`, `horsies_workflow_status` is `horsies_run_status`)
 //!   and creates again every function whose text names them.
+//!   Version 1032 (`1032_task_origin.sql`) replaces the boolean
+//!   `is_workflow_task` of the live and history task rows with the text
+//!   `task_origin`, adds the run link, the schedule slot pair and the CHECKs
+//!   by origin, renames four terminalization kinds and the rerun answer
+//!   `WORKFLOW_TASK`, and creates again every function that reads them.
 //!
 //! The released text of a migration never changes: a database that applied
 //! another text of it is refused ([`SchemaRefusal::MigrationEdited`]), so a
@@ -464,13 +469,16 @@ pub(crate) const RUN_TABLES_MIGRATION_VERSION: i64 = 1030;
 /// the notify channels their run names
 /// (`core/migrations/1031_run_function_names.sql`).
 pub(crate) const RUN_FUNCTION_NAMES_MIGRATION_VERSION: i64 = 1031;
+/// Version of the migration that stores the closed task origin in place of
+/// the boolean `is_workflow_task` (`core/migrations/1032_task_origin.sql`).
+pub(crate) const TASK_ORIGIN_MIGRATION_VERSION: i64 = 1032;
 
 /// The files of `core/migrations/`, one per migration after the baseline,
 /// in apply order: the version of the migration, the file name and the text.
 /// The core includes them by relative path and keeps no copy. A file added to
 /// the folder without a line here fails
 /// `later_migration_list_is_the_whole_folder`.
-pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 31] = [
+pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 32] = [
     (
         LIFECYCLE_RECORD_MIGRATION_VERSION,
         "1001_lifecycle_record.sql",
@@ -625,6 +633,11 @@ pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 31] = [
         RUN_FUNCTION_NAMES_MIGRATION_VERSION,
         "1031_run_function_names.sql",
         include_str!("../../migrations/1031_run_function_names.sql"),
+    ),
+    (
+        TASK_ORIGIN_MIGRATION_VERSION,
+        "1032_task_origin.sql",
+        include_str!("../../migrations/1032_task_origin.sql"),
     ),
 ];
 
@@ -914,10 +927,11 @@ pub(crate) fn schema_end_before_the_line(
 enum ReaderPublication {
     /// Migration 1000 creates the leaf catalog, the static forever leaf and
     /// the publication function; its transaction publishes the readers, so a
-    /// recorded version 1000 always has them.
+    /// recorded version 1000 always has them. Migration 1032 changes the
+    /// columns that the provenance reader returns and drops it; its
+    /// transaction publishes the readers again.
     PublishedWithMigration,
-    /// The migration does not change what the readers read: every
-    /// migration after the baseline so far.
+    /// The migration does not change what the readers read.
     NotPublished,
 }
 
@@ -976,7 +990,7 @@ struct MigrationSource {
 /// The embedded chain, in apply order: the baseline, then the migrations of
 /// [`LATER_MIGRATION_FILES`]. The Python client installs through the core,
 /// so both clients apply the same chain.
-const MIGRATION_SOURCES: [MigrationSource; 32] = [
+const MIGRATION_SOURCES: [MigrationSource; 33] = [
     // The baseline creates horsies_client_family with the CHECK
     // horsies_client_family_family_known: family IN ('PYTHON', 'RUST')
     // (baseline `0001_tables.sql`). Online: it runs on an empty database
@@ -1519,6 +1533,21 @@ const MIGRATION_SOURCES: [MigrationSource; 32] = [
         admitted_families: &[],
         readers: ReaderPublication::NotPublished,
         locking: MigrationLocking::Online,
+        exact_indexes: &[],
+        retired_indexes: &[],
+    },
+    // The migration rewrites horsies_tasks and every history leaf (the
+    // origin type change), reads every row for the new CHECKs and the foreign
+    // key, and builds two indexes inside its transaction under the same lock.
+    // Its transaction publishes the history readers again: the provenance
+    // reader returns the origin.
+    MigrationSource {
+        version: LATER_MIGRATION_FILES[31].0,
+        description: "task origin",
+        script: SqlScript::new("migration_1032_task_origin", LATER_MIGRATION_FILES[31].2),
+        admitted_families: &[],
+        readers: ReaderPublication::PublishedWithMigration,
+        locking: MigrationLocking::Exclusive,
         exact_indexes: &[],
         retired_indexes: &[],
     },

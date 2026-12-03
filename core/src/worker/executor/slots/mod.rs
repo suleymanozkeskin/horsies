@@ -121,7 +121,7 @@ pub use budgets::{FreeCapacity, PoolService, SharedSlotService};
 pub use crate::broker::OrphanSelfHeal;
 pub use dispatch::{
     AttemptEnd, AttemptLog, CancelledEnd, Claimed, ClaimedTask, ExecutionClass, LoopKillCode,
-    NotRunCause, RetryFacts, Settlement, TaskKind, TerminalState, TimeoutSeen, WrittenEnd,
+    NotRunCause, RetryFacts, Settlement, TaskOrigin, TerminalState, TimeoutSeen, WrittenEnd,
 };
 #[cfg(test)]
 pub use dispatch::{CancelEnd, TimeoutCancel};

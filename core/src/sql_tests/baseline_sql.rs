@@ -28,7 +28,7 @@ use crate::broker::migrations::{
     RELEASE_LINE_MIGRATION_VERSION, RELEASE_UNSTARTED_ATTEMPT_MIGRATION_VERSION,
     RERUN_IN_MIGRATION_VERSION, RERUN_IN_VALIDATE_MIGRATION_VERSION,
     RETRY_POLICY_KEYS_AND_CUSTOM_CATEGORY_MIGRATION_VERSION, RUN_CLAIM_STATES_MIGRATION_VERSION,
-    RUN_FUNCTION_NAMES_MIGRATION_VERSION, RUN_TABLES_MIGRATION_VERSION,
+    RUN_FUNCTION_NAMES_MIGRATION_VERSION, RUN_TABLES_MIGRATION_VERSION, TASK_ORIGIN_MIGRATION_VERSION,
     SCHEDULE_REFUSED_FIRES_MIGRATION_VERSION, SEND_IN_MIGRATION_VERSION,
     START_COMMAND_FINGERPRINT_MIGRATION_VERSION, START_REFUSAL_MIGRATION_VERSION,
     SUB_WORKFLOW_FAILED_CODE_MIGRATION_VERSION,
@@ -749,6 +749,16 @@ const LATER_MIGRATION_OBJECTS: [MigrationObjects; LATER_MIGRATION_FILES.len()] =
             "horsies_workflow_unreadable_result_cause",
         ],
     },
+    // The task origin: each function whose result columns or parameters
+    // change is dropped and created again under its name, so it is in
+    // neither list.
+    MigrationObjects {
+        version: TASK_ORIGIN_MIGRATION_VERSION,
+        added_tables: &[],
+        dropped_tables: &[],
+        added_functions: &[],
+        dropped_functions: &[],
+    },
 ];
 
 /// The kind of object that [`chain_names`] collects.
@@ -891,7 +901,7 @@ const TASK_ROW_SQL: &str = "
         sent_at, created_at, command_fingerprint_version, command_fingerprint, idempotency_key_digest,
         status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at, started_at,
         finalizing_at, finalizing_by_worker_id, worker_pid, worker_hostname, worker_process_name,
-        retry_count, max_retries, next_retry_at, good_until, is_workflow_task, updated_at,
+        retry_count, max_retries, next_retry_at, good_until, task_origin, updated_at,
         retain_rerun_input, rerun_of_task_id, rerun_root_task_id
     ) VALUES (
         $1, 'notify.task', 'default', 100, '{}', NULL, 'ISOLATED', 'forever',
@@ -905,7 +915,7 @@ const TASK_ROW_SQL: &str = "
         CASE WHEN CAST($2 AS varchar) = 'RUNNING' THEN 1 END,
         CASE WHEN CAST($2 AS varchar) = 'RUNNING' THEN 'host' END,
         CASE WHEN CAST($2 AS varchar) = 'RUNNING' THEN 'proc' END,
-        0, 0, NULL, NULL, FALSE, now(), FALSE, NULL, NULL
+        0, 0, NULL, NULL, 'PLAIN', now(), FALSE, NULL, NULL
     )
 ";
 

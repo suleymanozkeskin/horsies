@@ -54,7 +54,7 @@ async def seed(
         retry_count: int = 0,
         max_retries: int = 0,
         good_until: datetime | None = None,
-        is_workflow_task: bool = False,
+        task_origin: str = 'PLAIN',
         status: str = 'RUNNING',
     ) -> _Seeded:
         task_id = str(uuid.uuid4())
@@ -72,7 +72,7 @@ async def seed(
                             id, task_name, queue_name, priority, input, status,
                             sent_at, created_at, updated_at, retry_count, max_retries,
                             started_at, good_until, claimed_by_worker_id, claimed_at,
-                            is_workflow_task, worker_hostname, worker_pid,
+                            task_origin, worker_hostname, worker_pid,
                             worker_process_name, retention_class_key,
                             command_fingerprint_version, command_fingerprint,
                             retain_rerun_input, execution, enqueued_at,
@@ -83,10 +83,10 @@ async def seed(
                             :retry_count, :max_retries,
                             CASE WHEN CAST(:status AS varchar) = 'RUNNING'
                               THEN NOW() END,
-                            :good_until, :worker, :claimed_at, :is_workflow_task,
+                            :good_until, :worker, :claimed_at, :task_origin,
                             'host-1', 4242, 'child-1', 'standard_30d',
-                            CASE WHEN CAST(:is_workflow_task AS boolean) THEN NULL ELSE 1 END,
-                            CASE WHEN CAST(:is_workflow_task AS boolean) THEN NULL ELSE :command_fingerprint END,
+                            CASE WHEN CAST(:task_origin AS text) = 'GRAPH_NODE' THEN NULL ELSE 1 END,
+                            CASE WHEN CAST(:task_origin AS text) = 'GRAPH_NODE' THEN NULL ELSE :command_fingerprint END,
                             FALSE, 'ISOLATED', NOW(),
                             CASE WHEN CAST(:status AS varchar) = 'CLAIMED' THEN NOW() + INTERVAL '5 minutes' END
                         )
@@ -103,10 +103,10 @@ async def seed(
                     'command_fingerprint': fingerprint,
                     'worker': WORKER,
                     'claimed_at': claimed_at,
-                    'is_workflow_task': is_workflow_task,
+                    'task_origin': task_origin,
                 },
             )
-            if is_workflow_task:
+            if task_origin == 'GRAPH_NODE':
                 await _link_workflow_node(session, task_id)
             await session.commit()
         return _Seeded(task_id=task_id, claimed_at=claimed_at)

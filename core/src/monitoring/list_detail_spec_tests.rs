@@ -6,6 +6,7 @@
 //! version on `program/0.8.0`. Each database test runs on a database of its
 //! own ([`SpecDatabase`]).
 
+use crate::worker::executor::protocol::TaskOrigin;
 use chrono::{DateTime, Duration, Utc};
 use uuid::Uuid;
 
@@ -625,7 +626,7 @@ async fn the_detail_reports_the_deadline_and_the_workflow_membership() {
 
     let detail = detail_of(&database.broker(), task.id).await;
 
-    assert!(detail.is_workflow_task);
+    assert_eq!(detail.task_origin, TaskOrigin::GraphNode);
     let stored = detail.task_row.good_until.expect("the deadline is read");
     assert!(
         (stored - deadline).num_milliseconds().abs() < 1_000,

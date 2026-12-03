@@ -106,7 +106,7 @@ async fn tasks(
             id, task_name, queue_name, priority, input, execution, retention_class_key,
             sent_at, created_at, command_fingerprint_version, command_fingerprint,
             status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
-            started_at, retry_count, max_retries, is_workflow_task, updated_at,
+            started_at, retry_count, max_retries, task_origin, updated_at,
             retain_rerun_input
         )
         SELECT gen_random_uuid(), 'fleet_task', $1::text, 100, 'null', $2::text, 'forever',
@@ -116,7 +116,7 @@ async fn tasks(
                $4::text,
                CASE WHEN $3::text = 'CLAIMED' THEN now() + interval '60 s' END,
                CASE WHEN $3::text = 'RUNNING' THEN now() END,
-               0, 0, FALSE, now(), FALSE
+               0, 0, 'PLAIN', now(), FALSE
         FROM generate_series(1, $5::bigint) AS g",
     )
     .bind(queue)

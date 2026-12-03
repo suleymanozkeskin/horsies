@@ -31,6 +31,7 @@ use crate::core::history::reads::detail::TaskAbsenceReason;
 use crate::core::python_text::python_repr;
 use crate::core::task::BuiltInTaskCode;
 use crate::core::types::status::TaskStatus;
+use crate::worker::executor::protocol::TaskOrigin;
 use crate::worker::retry::{read_stored_options, StoredOptions, StoredRetry};
 
 use super::caller::{
@@ -54,7 +55,7 @@ pub(super) const RERUN_READ_COLUMNS: [CallerColumn; 19] = [
     column("priority", CallerType::Int4),
     column("max_retries", CallerType::Int4),
     column("status", CallerType::Text),
-    column("is_workflow_task", CallerType::Bool),
+    column("task_origin", CallerType::Text),
     column("rerun_root_task_id", CallerType::Uuid),
     column("attempt_archive_version", CallerType::Int2),
     column("attempt_snapshot", CallerType::Bytea),
@@ -288,7 +289,7 @@ struct RerunSource {
     priority: i32,
     max_retries: i32,
     status: TaskStatus,
-    is_workflow_task: bool,
+    task_origin: TaskOrigin,
     rerun_root_task_id: Option<Uuid>,
     rerun_input_disposition: String,
     rerun_input_version: Option<i16>,
@@ -533,6 +534,16 @@ fn history_source(
             }));
         }
     }
+    let task_origin_text = required(text(row, read, "task_origin")?, read, "task_origin")?;
+    let task_origin = match TaskOrigin::parse(&task_origin_text) {
+        Ok(task_origin) => task_origin,
+        Err(refusal) => {
+            return Ok(SourceRead::Refused(RerunRefusal::SourceCorrupt {
+                task_id: source_task_id,
+                detail: format!("history row {task_id}: {refusal}"),
+            }));
+        }
+    };
     Ok(SourceRead::History(RerunSource {
         task_id,
         task_name: required(text(row, read, "task_name")?, read, "task_name")?,
@@ -540,11 +551,7 @@ fn history_source(
         priority: required(int4(row, read, "priority")?, read, "priority")?,
         max_retries: required(int4(row, read, "max_retries")?, read, "max_retries")?,
         status,
-        is_workflow_task: required(
-            boolean(row, read, "is_workflow_task")?,
-            read,
-            "is_workflow_task",
-        )?,
+        task_origin,
         rerun_root_task_id: uuid(row, read, "rerun_root_task_id")?,
         rerun_input_disposition: required(
             text(row, read, "rerun_input_disposition")?,
@@ -669,11 +676,14 @@ fn decide_history_source(
     codes: &RegisteredTaskCodes,
 ) -> SourceDecision {
     let source_task_id = command.source_task_id();
-    if source.is_workflow_task {
-        return SourceDecision::Refused(RerunRefusal::NotEligible {
-            task_id: source_task_id,
-            reason: NotEligibleReason::WorkflowTask,
-        });
+    match source.task_origin {
+        TaskOrigin::Plain => {}
+        TaskOrigin::GraphNode => {
+            return SourceDecision::Refused(RerunRefusal::NotEligible {
+                task_id: source_task_id,
+                reason: NotEligibleReason::NotAPlainTask,
+            });
+        }
     }
     if source.status == TaskStatus::Completed {
         return SourceDecision::Refused(RerunRefusal::NotEligible {

@@ -11,6 +11,7 @@ use super::timing_models::{AttemptPhasesInfo, NodeTimingInfo, RunTimingInfo};
 use crate::broker::{SlotHealth, SnapshotProfile, WorkerPong};
 use crate::core::history::reads::detail::TaskAbsenceReason;
 use crate::core::task::Execution;
+use crate::worker::executor::protocol::TaskOrigin;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -210,7 +211,7 @@ pub struct TaskSummary {
     pub priority: i32,
     pub retry_count: i32,
     pub max_retries: i32,
-    pub is_workflow_task: bool,
+    pub task_origin: TaskOrigin,
     pub error_code: Option<String>,
     pub error_category: Option<String>,
     pub worker_hostname: Option<String>,
@@ -245,7 +246,7 @@ pub struct TaskDetail {
     pub task_name: String,
     pub queue: String,
     pub priority: i32,
-    pub is_workflow_task: bool,
+    pub task_origin: TaskOrigin,
     pub error_category: Option<String>,
     pub attempts: Vec<TaskAttemptDetail>,
     pub workflow_id: Option<Uuid>,

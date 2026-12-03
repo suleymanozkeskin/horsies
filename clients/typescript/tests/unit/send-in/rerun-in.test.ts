@@ -469,12 +469,12 @@ describe("the answer of a rerun command", () => {
 
   test("commandRefused gives the recorded refusal with its source", async () => {
     const { core } = fakeSendInCore({
-      rerun: { read: { kind: "read", result: { kind: "commandRefused", refusal: { kind: "notEligible", sourceTaskId: SOURCE_TASK_ID, reason: "WORKFLOW_TASK" } } } },
+      rerun: { read: { kind: "read", result: { kind: "commandRefused", refusal: { kind: "notEligible", sourceTaskId: SOURCE_TASK_ID, reason: "NOT_A_PLAIN_TASK" } } } },
     });
 
     assert.deepEqual(await readCommandResult(core, access, commandId), {
       ok: true,
-      value: { kind: "commandRefused", refusal: { kind: "notEligible", sourceTaskId: SOURCE_TASK_ID, reason: "WORKFLOW_TASK" } },
+      value: { kind: "commandRefused", refusal: { kind: "notEligible", sourceTaskId: SOURCE_TASK_ID, reason: "NOT_A_PLAIN_TASK" } },
     });
   });
 

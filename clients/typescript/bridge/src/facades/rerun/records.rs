@@ -45,7 +45,7 @@ pub enum AbsenceReasonName {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotEligibleName {
     CompletedSource,
-    WorkflowTask,
+    NotAPlainTask,
 }
 
 /// The outcome of one rerun. Task ids are lower-case hyphenated text.
@@ -174,7 +174,7 @@ pub(crate) fn absence_reason_name(reason: TaskAbsenceReason) -> AbsenceReasonNam
 pub(crate) fn not_eligible_name(reason: NotEligibleReason) -> NotEligibleName {
     match reason {
         NotEligibleReason::CompletedSource => NotEligibleName::CompletedSource,
-        NotEligibleReason::WorkflowTask => NotEligibleName::WorkflowTask,
+        NotEligibleReason::NotAPlainTask => NotEligibleName::NotAPlainTask,
     }
 }
 
@@ -460,11 +460,11 @@ mod tests {
             (
                 RerunOutcome::NotEligible {
                     source_task_id: SOURCE,
-                    reason: NotEligibleReason::WorkflowTask,
+                    reason: NotEligibleReason::NotAPlainTask,
                 },
                 RerunOutcomeRecord::NotEligible {
                     source_task_id: SOURCE_TEXT.to_owned(),
-                    reason: NotEligibleName::WorkflowTask,
+                    reason: NotEligibleName::NotAPlainTask,
                 },
             ),
             (

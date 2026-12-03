@@ -218,14 +218,14 @@ fn the_reaper_counts_its_failures_only_with_telemetry_on() {
 
 /// A plain task of `execution` at attempt 3, on queue `default`.
 fn claimed_task(execution: Execution) -> crate::worker::executor::slots::ClaimedTask {
-    use crate::worker::executor::slots::{ClaimedTask, RetryFacts, TaskKind};
+    use crate::worker::executor::slots::{ClaimedTask, RetryFacts, TaskOrigin};
     ClaimedTask {
         task_id: uuid::Uuid::from_u128(7),
         task_name: "app.tasks.send_email".to_owned(),
         queue_name: "default".to_owned(),
         claimed_at: Utc::now(),
         execution,
-        kind: TaskKind::Plain,
+        task_origin: TaskOrigin::Plain,
         retry: RetryFacts {
             retry_count: 2,
             max_retries: 3,
@@ -525,11 +525,11 @@ fn each_end_of_a_run_gives_one_attempt_ended_with_its_outcome_and_code() {
 const STORED_CARRIER: &str =
     r#"{"traceparent":"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"}"#;
 
-/// A task of the class `SHARED_THREAD` of `kind`, whose send stored
+/// A task of the class `SHARED_THREAD` and the origin `task_origin`, whose send stored
 /// [`STORED_CARRIER`].
-fn traced_task(kind: crate::worker::executor::slots::TaskKind) -> ClaimedTask {
+fn traced_task(task_origin: crate::worker::executor::slots::TaskOrigin) -> ClaimedTask {
     ClaimedTask {
-        kind,
+        task_origin,
         trace: RunTrace::Carrier {
             text: TraceCarrierText::new(STORED_CARRIER.to_owned()).unwrap(),
         },
@@ -546,14 +546,14 @@ fn traced_task(kind: crate::worker::executor::slots::TaskKind) -> ClaimedTask {
 /// worker.
 #[test]
 fn an_end_that_the_worker_decided_carries_the_facts_of_its_span() {
-    use crate::worker::executor::slots::TaskKind;
+    use crate::worker::executor::slots::TaskOrigin;
     let cases = [
-        (TaskKind::Plain, WorkflowPlace::NotInWorkflow),
-        (TaskKind::WorkflowTask, WorkflowPlace::WorkflowNotKnown),
+        (TaskOrigin::Plain, WorkflowPlace::NotInWorkflow),
+        (TaskOrigin::GraphNode, WorkflowPlace::WorkflowNotKnown),
     ];
-    for (kind, workflow) in cases {
+    for (task_origin, workflow) in cases {
         let mut watched = declaring_telemetry();
-        let task = traced_task(kind);
+        let task = traced_task(task_origin);
         let placed = placed_after(ClaimRead::now());
 
         let _noted = watched.telemetry.attempt_ended(

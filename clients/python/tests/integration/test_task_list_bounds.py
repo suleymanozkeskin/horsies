@@ -32,7 +32,7 @@ _SEED_TASKS: Final[LiteralString] = """
         command_fingerprint, idempotency_key_digest, status, enqueued_at, claimed_at,
         claimed_by_worker_id, claim_expires_at, started_at, finalizing_at,
         finalizing_by_worker_id, worker_pid, worker_hostname, worker_process_name,
-        retry_count, max_retries, next_retry_at, good_until, is_workflow_task, updated_at,
+        retry_count, max_retries, next_retry_at, good_until, task_origin, updated_at,
         retain_rerun_input, rerun_of_task_id, rerun_root_task_id
     )
     SELECT horsies_uuidv7(), 'bound_task', 'default', 100, '{}', NULL, 'ISOLATED',
@@ -46,7 +46,7 @@ _SEED_TASKS: Final[LiteralString] = """
            CASE WHEN :status = 'RUNNING' THEN 'host-a' END,
            CASE WHEN :status = 'RUNNING' THEN 'child-1' END, 0, 0, NULL,
            CASE WHEN :status = 'PENDING' THEN date_trunc('second', now()) - interval '5 minutes' END,
-           FALSE, now() - interval '1 hour', FALSE, NULL, NULL
+           'PLAIN', now() - interval '1 hour', FALSE, NULL, NULL
     FROM generate_series(1, CAST(:count AS integer)) AS n
     RETURNING id
 """

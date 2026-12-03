@@ -7,6 +7,7 @@ use uuid::Uuid;
 
 use crate::broker::terminalization::on_test_pool::terminalize;
 use crate::broker::PostgresBroker;
+use crate::worker::executor::protocol::TaskOrigin;
 use crate::core::lifecycle::{TerminalizationCommand, TerminalizationOutcome, WorkerOwned};
 use crate::test_support::history::{covered_history_instant, stored_class_key, SeedInstant};
 use crate::test_support::migrated_pool;
@@ -294,7 +295,7 @@ fn every_w2_model_serializes_the_contract_field_set() {
         priority: 100,
         retry_count: 0,
         max_retries: 0,
-        is_workflow_task: false,
+        task_origin: TaskOrigin::Plain,
         error_code: None,
         error_category: None,
         worker_hostname: None,
@@ -562,7 +563,7 @@ fn every_w2_model_serializes_the_contract_field_set() {
                 "priority",
                 "retry_count",
                 "max_retries",
-                "is_workflow_task",
+                "task_origin",
                 "error_code",
                 "error_category",
                 "worker_hostname",
@@ -588,7 +589,7 @@ fn every_w2_model_serializes_the_contract_field_set() {
                 task_name: "t".to_owned(),
                 queue: "q".to_owned(),
                 priority: 100,
-                is_workflow_task: false,
+                task_origin: TaskOrigin::Plain,
                 error_category: None,
                 attempts: vec![attempt],
                 workflow_id: None,
@@ -599,7 +600,7 @@ fn every_w2_model_serializes_the_contract_field_set() {
                 "task_name",
                 "queue",
                 "priority",
-                "is_workflow_task",
+                "task_origin",
                 "error_category",
                 "attempts",
                 "workflow_id",
@@ -949,7 +950,7 @@ async fn seed_task(pool: &TestPool, seed: &TaskSeed) {
     sql::query(
         "INSERT INTO horsies_tasks (
             id, task_name, queue_name, priority, input, status, sent_at, enqueued_at,
-            started_at, claimed_at, claimed_by_worker_id, is_workflow_task, retry_count,
+            started_at, claimed_at, claimed_by_worker_id, task_origin, retry_count,
             max_retries, command_fingerprint_version, command_fingerprint, retention_class_key,
             retain_rerun_input, created_at, updated_at, execution, claim_expires_at,
             worker_pid, worker_hostname, worker_process_name
@@ -958,8 +959,8 @@ async fn seed_task(pool: &TestPool, seed: &TaskSeed) {
             CASE WHEN $6::bigint IS NULL THEN NULL
                   ELSE NOW() - make_interval(secs => $6) END,
             CASE WHEN $7::text IS NULL THEN NULL ELSE NOW() END, $7, $8, $9, 3,
-            CASE WHEN $8 THEN NULL ELSE 1 END,
-            CASE WHEN $8 THEN NULL ELSE decode(repeat('0a', 32), 'hex') END, 'forever', FALSE,
+            CASE WHEN $8 = 'GRAPH_NODE' THEN NULL ELSE 1 END,
+            CASE WHEN $8 = 'GRAPH_NODE' THEN NULL ELSE decode(repeat('0a', 32), 'hex') END, 'forever', FALSE,
             NOW(), NOW(), 'ISOLATED',
             CASE WHEN $4 = 'CLAIMED' THEN NOW() + interval '1 hour' END,
             CASE WHEN $4 = 'RUNNING' THEN 4242 END,
@@ -974,7 +975,10 @@ async fn seed_task(pool: &TestPool, seed: &TaskSeed) {
     .bind(seed.enqueued_seconds_ago)
     .bind(seed.started_seconds_ago)
     .bind(&seed.worker)
-    .bind(seed.workflow_task)
+    .bind(match seed.workflow_task {
+        true => "GRAPH_NODE",
+        false => "PLAIN",
+    })
     .bind(seed.retry_count)
     .execute(pool)
     .await
@@ -1064,14 +1068,14 @@ async fn live_and_history_aggregates_merge_before_caps() {
     sql::query(
         "INSERT INTO horsies_tasks (
              id, task_name, queue_name, priority, input, execution, status,
-             sent_at, enqueued_at, is_workflow_task,
+             sent_at, enqueued_at, task_origin,
              retry_count, max_retries,
              command_fingerprint_version, command_fingerprint,
              retention_class_key, retain_rerun_input, created_at, updated_at
          )
          SELECT gen_random_uuid(), $1 || lpad((g % 50)::text, 3, '0'),
                 $2, 100, 'null', 'ISOLATED', 'PENDING', NOW(),
-                NOW() - make_interval(secs => g), FALSE, 0, 3,
+                NOW() - make_interval(secs => g), 'PLAIN', 0, 3,
                 1, decode(repeat('0b', 32), 'hex'),
                 'forever', FALSE, NOW(), NOW()
          FROM generate_series(1, 100) AS g",

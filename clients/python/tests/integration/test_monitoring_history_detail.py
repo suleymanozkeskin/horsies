@@ -95,7 +95,7 @@ class TestTaskDetailFromHistory:
                         session,
                         status=TaskStatus.COMPLETED,
                         result_json='{"ok": 1}',
-                        is_workflow_task=True,
+                        task_origin='GRAPH_NODE',
                         workflow_id=workflow_id,
                     )
                     _ = await session.execute(

@@ -75,7 +75,7 @@ CREATE FUNCTION test_live_task(
     p_queue text,
     p_worker text,
     p_retry_count integer,
-    p_is_workflow_task boolean
+    p_task_origin text
 ) RETURNS void
     LANGUAGE sql AS $$
     INSERT INTO horsies_tasks (
@@ -83,12 +83,12 @@ CREATE FUNCTION test_live_task(
         created_at, command_fingerprint_version, command_fingerprint, idempotency_key_digest, status, enqueued_at,
         claimed_at, claimed_by_worker_id, claim_expires_at, started_at, finalizing_at, finalizing_by_worker_id,
         worker_pid, worker_hostname, worker_process_name, retry_count, max_retries, next_retry_at, good_until,
-        is_workflow_task, updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
+        task_origin, updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
     ) VALUES (
         p_id, p_task_name, p_queue, 50, '{}', NULL, 'SHARED_ASYNC', 'forever', test_base() - interval '2 hours',
         test_base() - interval '2 hours',
-        CASE WHEN p_is_workflow_task THEN NULL ELSE 1 END,
-        CASE WHEN p_is_workflow_task THEN NULL ELSE sha256('fixture'::bytea) END,
+        CASE WHEN p_task_origin = 'GRAPH_NODE' THEN NULL ELSE 1 END,
+        CASE WHEN p_task_origin = 'GRAPH_NODE' THEN NULL ELSE sha256('fixture'::bytea) END,
         NULL, p_status, test_base() - interval '2 hours',
         CASE WHEN p_worker IS NULL THEN NULL ELSE test_base() - interval '119 minutes' END,
         p_worker,
@@ -99,7 +99,7 @@ CREATE FUNCTION test_live_task(
         CASE WHEN p_worker IS NULL THEN NULL ELSE 'host-' || p_worker END,
         CASE WHEN p_worker IS NULL THEN NULL ELSE 'proc-live' END,
         p_retry_count, 3, NULL, test_base() + interval '1 day',
-        p_is_workflow_task, test_base(), FALSE, NULL, NULL
+        p_task_origin, test_base(), FALSE, NULL, NULL
     )
 $$;
 
@@ -119,7 +119,7 @@ CREATE FUNCTION test_history_task(
     LANGUAGE sql AS $$
     INSERT INTO horsies_task_history (
         task_id, task_name, queue_name, priority, command_fingerprint_version, command_fingerprint,
-        retention_class_key, is_workflow_task, workflow_id, rerun_of_task_id, rerun_root_task_id, sent_at,
+        retention_class_key, task_origin, run_id, rerun_of_task_id, rerun_root_task_id, sent_at,
         created_at, enqueued_at, claimed_at, started_at, good_until, terminal_at, status, terminalization_kind,
         retry_count, max_retries, last_claimed_worker_id, last_worker_hostname, last_worker_pid,
         last_worker_process_name, error_code, final_failed_reason, result_envelope_version, result_payload,
@@ -129,7 +129,7 @@ CREATE FUNCTION test_history_task(
         p_id, p_task_name, p_queue, 50,
         CASE WHEN p_workflow_id IS NULL THEN 1 END,
         CASE WHEN p_workflow_id IS NULL THEN sha256('fixture'::bytea) END,
-        'forever', p_workflow_id IS NOT NULL, p_workflow_id, NULL, NULL, p_terminal_at - interval '10 minutes',
+        'forever', CASE WHEN p_workflow_id IS NULL THEN 'PLAIN' ELSE 'GRAPH_NODE' END, p_workflow_id, NULL, NULL, p_terminal_at - interval '10 minutes',
         p_terminal_at - interval '10 minutes', p_terminal_at - interval '10 minutes',
         CASE WHEN p_worker IS NULL THEN NULL ELSE p_terminal_at - interval '9 minutes' END,
         CASE WHEN p_worker IS NULL THEN NULL ELSE p_terminal_at - interval '8 minutes' END,
@@ -217,10 +217,10 @@ CREATE FUNCTION test_schedule(p_name text, p_next_run_at timestamptz, p_run_coun
 $$;
 
 -- Tasks. L* live, H* history. Task names Zeta and gamma tie in the breakdown; in byte order Zeta comes first.
-SELECT test_live_task('00000000-0000-4000-8000-0000000000a1', 'PENDING', 'alpha', 'default', NULL, 1, TRUE);
-SELECT test_live_task('00000000-0000-4000-8000-0000000000a2', 'CLAIMED', 'alpha', 'fast', 'w-1', 1, FALSE);
-SELECT test_live_task('00000000-0000-4000-8000-0000000000a3', 'RUNNING', 'beta', 'default', 'w-2', 0, FALSE);
-SELECT test_live_task('00000000-0000-4000-8000-0000000000a4', 'RUNNING', 'Zeta', 'fast', 'w-1', 2, FALSE);
+SELECT test_live_task('00000000-0000-4000-8000-0000000000a1', 'PENDING', 'alpha', 'default', NULL, 1, 'GRAPH_NODE');
+SELECT test_live_task('00000000-0000-4000-8000-0000000000a2', 'CLAIMED', 'alpha', 'fast', 'w-1', 1, 'PLAIN');
+SELECT test_live_task('00000000-0000-4000-8000-0000000000a3', 'RUNNING', 'beta', 'default', 'w-2', 0, 'PLAIN');
+SELECT test_live_task('00000000-0000-4000-8000-0000000000a4', 'RUNNING', 'Zeta', 'fast', 'w-1', 2, 'PLAIN');
 INSERT INTO horsies_task_attempts (
     task_id, attempt, outcome, will_retry, started_at, finished_at, error_code, error_message, failed_reason,
     worker_id, worker_hostname, worker_pid, worker_process_name
@@ -794,7 +794,7 @@ SELECT test_check(
 
 COMMIT;
 BEGIN;
-SELECT test_live_task('00000000-0000-4000-8000-0000000000d1', 'CLAIMED', 'alpha', 'default', 'unknown', 0, FALSE);
+SELECT test_live_task('00000000-0000-4000-8000-0000000000d1', 'CLAIMED', 'alpha', 'default', 'unknown', 0, 'PLAIN');
 SELECT test_check(
     'breakdown: a VALUE group ''unknown'' comes before the UNCLAIMED group of the same total',
     test_breakdown('worker', '{PENDING,CLAIMED}', '{}', '{}', '{}', '{}', '{}', FALSE, 500) = ARRAY[

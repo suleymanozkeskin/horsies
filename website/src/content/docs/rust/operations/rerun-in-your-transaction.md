@@ -151,7 +151,7 @@ Every variant carries `source_task_id`, the source of the rerun.
 | `SourceLive { source_task_id }` | The source has not ended | `WhenCauseClears`: a new rerun (a new command id) after the source ends; under `REPEATABLE READ` or `SERIALIZABLE`, in a new transaction. The recorded answer of this command stays `SourceLive` | Yes |
 | `SourceAbsent { source_task_id, reason }` | No record has the source; `reason` is a `TaskAbsenceReason` | `Never` | Yes |
 | `SourceCorrupt { source_task_id, detail }` | The source history row does not decode | `Never` | Yes |
-| `NotEligible { source_task_id, reason }` | `NotEligibleReason::CompletedSource` or `WorkflowTask` | `Never` | Yes |
+| `NotEligible { source_task_id, reason }` | `NotEligibleReason::CompletedSource` or `NotAPlainTask` | `Never` | Yes |
 | `InputUnavailable { source_task_id, disposition }` | The source stores no input; `disposition` is an `InputDisposition`: `OverBound`, `DeclinedByPolicy` or `NeverEligible` | `Never` | Yes |
 | `InputCorrupt { source_task_id, detail }` | The stored input fails its integrity or shape check | `Never` | Yes |
 | `KeyConflict { source_task_id, owner_task_id }` | Another command holds the idempotency key; `owner_task_id` is its task | `Never` | Yes |
@@ -250,7 +250,7 @@ The new task does not take the policy of its source.
 | `SourceLive { source_task_id }` | The source has not ended |
 | `SourceAbsent { source_task_id, reason }` | No record has the id; `reason` is a `TaskAbsenceReason` |
 | `SourceCorrupt { source_task_id, detail }` | The source history row does not decode |
-| `NotEligible { source_task_id, reason }` | `NotEligibleReason::CompletedSource` or `WorkflowTask` |
+| `NotEligible { source_task_id, reason }` | `NotEligibleReason::CompletedSource` or `NotAPlainTask` |
 | `InputUnavailable { source_task_id, disposition }` | The source stores no input; `disposition` is the stored reason, for example `DECLINED_BY_POLICY` or `OVER_BOUND` |
 | `InputCorrupt { source_task_id, detail }` | The stored input fails its integrity or shape check |
 

@@ -259,7 +259,7 @@
     "queue": "emails",
     "priority": 100,
     "error_category": "timeout",
-    "is_workflow_task": false,
+    "task_origin": "PLAIN",
     "workflow_id": null,
     "workflow_node_index": null,
     "attempts": [
@@ -316,7 +316,7 @@
         "worker_hostname": "host-1",
         "error_code": null,
         "error_category": null,
-        "is_workflow_task": true
+        "task_origin": "GRAPH_NODE"
       }
     ],
     "total": 1
@@ -357,7 +357,7 @@
     "worker_hostname": null,
     "error_code": null,
     "error_category": null,
-    "is_workflow_task": false
+    "task_origin": "PLAIN"
   },
   "WorkerExecutionClassLoad": {
     "worker_id": "worker-a",

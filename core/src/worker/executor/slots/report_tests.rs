@@ -451,31 +451,31 @@ enum Deadline {
 #[derive(Debug, Clone, Copy)]
 struct Seed {
     held: Held,
-    kind: TaskKind,
+    task_origin: TaskOrigin,
     deadline: Deadline,
 }
 
 const RUNNING_PLAIN: Seed = Seed {
     held: Held::Running,
-    kind: TaskKind::Plain,
+    task_origin: TaskOrigin::Plain,
     deadline: Deadline::NotSet,
 };
 
 const RUNNING_WORKFLOW_TASK: Seed = Seed {
     held: Held::Running,
-    kind: TaskKind::WorkflowTask,
+    task_origin: TaskOrigin::GraphNode,
     deadline: Deadline::NotSet,
 };
 
 const CLAIMED_WORKFLOW_TASK_PAST_ITS_DEADLINE: Seed = Seed {
     held: Held::Claimed,
-    kind: TaskKind::WorkflowTask,
+    task_origin: TaskOrigin::GraphNode,
     deadline: Deadline::Passed,
 };
 
 const CLAIMED_WORKFLOW_TASK: Seed = Seed {
     held: Held::Claimed,
-    kind: TaskKind::WorkflowTask,
+    task_origin: TaskOrigin::GraphNode,
     deadline: Deadline::NotSet,
 };
 
@@ -493,7 +493,7 @@ async fn seed_task(pool: &TestPool, queue: &str, seed: Seed) -> (Uuid, DateTime<
             status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
             started_at, finalizing_at, finalizing_by_worker_id,
             worker_pid, worker_hostname, worker_process_name,
-            retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+            retry_count, max_retries, next_retry_at, good_until, task_origin,
             updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
          ) VALUES (
             $1, $2, $3, 100, '{}', NULL, 'ISOLATED',
@@ -515,7 +515,7 @@ async fn seed_task(pool: &TestPool, queue: &str, seed: Seed) -> (Uuid, DateTime<
     .bind(TASK_NAME)
     .bind(queue)
     .bind(seed.held.as_sql())
-    .bind(seed.kind.is_workflow_task())
+    .bind(seed.task_origin.as_str())
     .bind(WORKER)
     .bind(seed.deadline == Deadline::Passed)
     .fetch_one(pool)
@@ -563,14 +563,14 @@ async fn seed_workflow(pool: &TestPool, task_id: Uuid, queue: &str, node_status:
 }
 
 /// The claimed task of a seeded row, as the claim returns it.
-fn claimed(task_id: Uuid, queue: &str, generation: DateTime<Utc>, kind: TaskKind) -> ClaimedTask {
+fn claimed(task_id: Uuid, queue: &str, generation: DateTime<Utc>, task_origin: TaskOrigin) -> ClaimedTask {
     ClaimedTask {
         task_id,
         task_name: TASK_NAME.to_owned(),
         queue_name: queue.to_owned(),
         claimed_at: generation,
         execution: ExecutionClass::Isolated,
-        kind,
+        task_origin,
         retry: RetryFacts {
             retry_count: 0,
             max_retries: 0,
@@ -762,7 +762,7 @@ async fn an_undecodable_result_fails_the_task_as_a_serialization_error_with_no_r
 
     let settled = writer(&pool)
         .settle(
-            &claimed(task_id, &queue, generation, TaskKind::Plain),
+            &claimed(task_id, &queue, generation, TaskOrigin::Plain),
             reported_result(envelope),
         )
         .await;
@@ -812,7 +812,7 @@ async fn an_expired_workflow_task_replays_its_phase_two() {
 
     let settled = writer(&pool)
         .settle(
-            &claimed(task_id, &queue, generation, TaskKind::WorkflowTask),
+            &claimed(task_id, &queue, generation, TaskOrigin::GraphNode),
             stopped(StopReason::TaskExpired),
         )
         .await;
@@ -862,7 +862,7 @@ async fn an_expired_workflow_task_fails_its_node_skips_its_dependent_and_fails_t
 
     let settled = writer(&pool)
         .settle(
-            &claimed(task_id, &queue, generation, TaskKind::WorkflowTask),
+            &claimed(task_id, &queue, generation, TaskOrigin::GraphNode),
             stopped(StopReason::TaskExpired),
         )
         .await;
@@ -911,7 +911,7 @@ async fn a_plain_success_completes_in_the_fused_write_and_wakes_its_queue() {
 
     let settled = writer(&pool)
         .settle(
-            &claimed(task_id, &queue, generation, TaskKind::Plain),
+            &claimed(task_id, &queue, generation, TaskOrigin::Plain),
             reported_result(ok_envelope(42)),
         )
         .await;
@@ -944,7 +944,7 @@ async fn a_workflow_success_completes_in_the_locked_write_and_finishes_its_node(
 
     let settled = writer(&pool)
         .settle(
-            &claimed(task_id, &queue, generation, TaskKind::WorkflowTask),
+            &claimed(task_id, &queue, generation, TaskOrigin::GraphNode),
             reported_result(ok_envelope(7)),
         )
         .await;
@@ -1037,17 +1037,17 @@ async fn a_reported_end_on_a_later_claim_of_the_row_writes_nothing() {
     for (case, seed, end) in row_ending_reports() {
         let queue = test_queue();
         let (task_id, generation) = seed_task(&pool, &queue, seed).await;
-        match seed.kind {
-            TaskKind::WorkflowTask => {
+        match seed.task_origin {
+            TaskOrigin::GraphNode => {
                 workflows.push(seed_workflow(&pool, task_id, &queue, "RUNNING").await);
             }
-            TaskKind::Plain => {}
+            TaskOrigin::Plain => {}
         }
         let before = live_snapshot(&pool, task_id).await;
         let dispatched = generation - chrono::Duration::microseconds(1);
 
         let settled = writer(&pool)
-            .settle(&claimed(task_id, &queue, dispatched, seed.kind), end)
+            .settle(&claimed(task_id, &queue, dispatched, seed.task_origin), end)
             .await;
 
         assert_eq!(settled, Settlement::NotHeld, "{case}");
@@ -1082,7 +1082,7 @@ async fn the_stops_that_the_child_wrote_owe_nothing_for_a_workflow_task() {
 
         let settled = writer(&pool)
             .settle(
-                &claimed(task_id, &queue, generation, TaskKind::WorkflowTask),
+                &claimed(task_id, &queue, generation, TaskOrigin::GraphNode),
                 stopped(reason),
             )
             .await;
@@ -1103,7 +1103,7 @@ async fn settle_on_a_running_row(end: AttemptEnd) -> (HistoryFacts, Vec<AttemptR
     let (task_id, generation) = seed_task(&pool, &queue, RUNNING_PLAIN).await;
 
     let settled = writer(&pool)
-        .settle(&claimed(task_id, &queue, generation, TaskKind::Plain), end)
+        .settle(&claimed(task_id, &queue, generation, TaskOrigin::Plain), end)
         .await;
 
     let facts = history_facts(&pool, task_id).await;
@@ -1176,7 +1176,7 @@ async fn a_task_of_a_child_killed_at_fail_closed_is_recorded_as_crashed_by_the_w
 
     let settled = writer(&pool)
         .settle(
-            &claimed(task_id, &queue, generation, TaskKind::Plain),
+            &claimed(task_id, &queue, generation, TaskOrigin::Plain),
             AttemptEnd::of_lost_child(&killed_at_fail_closed),
         )
         .await;
@@ -1322,7 +1322,7 @@ async fn a_crash_write_sent_again_stores_python_s_retry_text() {
     let end = AttemptEnd::of_lost_child(&child_died_with_exit_code_9());
 
     let settled = writer(&pool)
-        .settle(&claimed(task_id, &queue, generation, TaskKind::Plain), end)
+        .settle(&claimed(task_id, &queue, generation, TaskOrigin::Plain), end)
         .await;
 
     let facts = history_facts(&pool, task_id).await;
@@ -1457,11 +1457,11 @@ async fn a_placed_end_records_the_claim_generation_plus_the_slot_wait() {
     ] {
         let queue = test_queue();
         let (task_id, generation) = seed_task(&pool, &queue, seed).await;
-        let workflow_id = match seed.kind {
-            TaskKind::WorkflowTask => Some(seed_workflow(&pool, task_id, &queue, "RUNNING").await),
-            TaskKind::Plain => None,
+        let workflow_id = match seed.task_origin {
+            TaskOrigin::GraphNode => Some(seed_workflow(&pool, task_id, &queue, "RUNNING").await),
+            TaskOrigin::Plain => None,
         };
-        let claimed_task = claimed(task_id, &queue, generation, seed.kind);
+        let claimed_task = claimed(task_id, &queue, generation, seed.task_origin);
         let writer = writer(&pool);
         let read = writer.read_end(&claimed_task, end);
 
@@ -1502,7 +1502,7 @@ async fn a_settled_end_records_no_placement() {
 
     let settled = writer(&pool)
         .settle(
-            &claimed(task_id, &queue, generation, TaskKind::Plain),
+            &claimed(task_id, &queue, generation, TaskOrigin::Plain),
             reported_result(ok_envelope(42)),
         )
         .await;

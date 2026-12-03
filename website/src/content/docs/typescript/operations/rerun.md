@@ -247,7 +247,7 @@ A rerun whose statements ran in the horsies database is never `commandPending`. 
 | `"sourceLive"` | `sourceTaskId` | The source has not ended: its own lifecycle owns its retry |
 | `"sourceAbsent"` | `sourceTaskId`, `reason` | No record has the id. `reason` is a `TaskAbsenceReason` |
 | `"sourceCorrupt"` | `sourceTaskId`, `detail` | The source history row does not decode |
-| `"notEligible"` | `sourceTaskId`, `reason` | `reason` is `"COMPLETED_SOURCE"` or `"WORKFLOW_TASK"` |
+| `"notEligible"` | `sourceTaskId`, `reason` | `reason` is `"COMPLETED_SOURCE"` or `"NOT_A_PLAIN_TASK"` |
 | `"inputUnavailable"` | `sourceTaskId`, `disposition` | The source stores no input; `disposition` is an `InputDisposition`: `OVER_BOUND`, `DECLINED_BY_POLICY` or `NEVER_ELIGIBLE` |
 | `"inputCorrupt"` | `sourceTaskId`, `detail` | The stored input or its options fail their checks |
 | `"keyConflict"` | `sourceTaskId`, `ownerTaskId` | The idempotency key holds another command, the source's own included |
@@ -324,7 +324,7 @@ The new task does not take the policy of its source.
 | `"sourceLive"` | `sourceTaskId` | The source has not ended: its own lifecycle owns its retry |
 | `"sourceAbsent"` | `sourceTaskId`, `reason` | No record has the id. `reason` is a `TaskAbsenceReason`: `PREDATES_RETAINED_HISTORY`, `WITHIN_RETAINED_HISTORY` or `NOT_CLASSIFIED` |
 | `"sourceCorrupt"` | `sourceTaskId`, `detail` | The source history row does not decode; a repeat gives the same answer |
-| `"notEligible"` | `sourceTaskId`, `reason` | `reason` is `"COMPLETED_SOURCE"` or `"WORKFLOW_TASK"` |
+| `"notEligible"` | `sourceTaskId`, `reason` | `reason` is `"COMPLETED_SOURCE"` or `"NOT_A_PLAIN_TASK"` |
 | `"inputUnavailable"` | `sourceTaskId`, `disposition` | The source stores no input; `disposition` is the stored reason, for example `DECLINED_BY_POLICY` |
 | `"inputCorrupt"` | `sourceTaskId`, `detail` | The stored input or its options fail their checks |
 

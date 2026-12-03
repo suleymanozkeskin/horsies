@@ -45,7 +45,7 @@ async fn seed_running(
             status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
             started_at, finalizing_at, finalizing_by_worker_id,
             worker_pid, worker_hostname, worker_process_name,
-            retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+            retry_count, max_retries, next_retry_at, good_until, task_origin,
             updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
          ) VALUES (
             $1, 'attempt_task', $2, 100, '{}', NULL, 'SHARED_ASYNC',
@@ -66,7 +66,7 @@ async fn seed_running(
     .bind(retry_count)
     .bind(max_retries)
     .bind(good_until)
-    .bind(is_workflow_task)
+    .bind(match is_workflow_task { true => "GRAPH_NODE", false => "PLAIN" })
     .fetch_one(pool)
     .await
     .expect("seed RUNNING task");

@@ -173,7 +173,7 @@ pub enum DeclaredCodes<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NotEligibleReason {
     CompletedSource,
-    WorkflowTask,
+    NotAPlainTask,
 }
 
 impl NotEligibleReason {
@@ -182,7 +182,7 @@ impl NotEligibleReason {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::CompletedSource => "COMPLETED_SOURCE",
-            Self::WorkflowTask => "WORKFLOW_TASK",
+            Self::NotAPlainTask => "NOT_A_PLAIN_TASK",
         }
     }
 
@@ -191,7 +191,7 @@ impl NotEligibleReason {
     pub fn parse(text: &str) -> Option<Self> {
         match text {
             "COMPLETED_SOURCE" => Some(Self::CompletedSource),
-            "WORKFLOW_TASK" => Some(Self::WorkflowTask),
+            "NOT_A_PLAIN_TASK" => Some(Self::NotAPlainTask),
             _ => None,
         }
     }
@@ -368,7 +368,7 @@ impl RerunError {
 pub(super) static RERUN_SOURCE_READ: TypedStatement = TypedStatement::new(
     "rerun_source_read",
     "SELECT class_registered, client_family, location, absence_reason, task_id, task_name, \
-            queue_name, priority, max_retries, status, is_workflow_task, rerun_root_task_id, \
+            queue_name, priority, max_retries, status, task_origin, rerun_root_task_id, \
             attempt_archive_version, attempt_snapshot, attempt_snapshot_digest, \
             rerun_input_disposition, rerun_input_version, rerun_input_digest, \
             rerun_input_inline \

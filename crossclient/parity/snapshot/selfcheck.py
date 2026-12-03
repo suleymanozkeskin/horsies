@@ -210,13 +210,13 @@ _MOVED_TASK_SQL: Final[LiteralString] = """
         created_at, command_fingerprint_version, command_fingerprint, idempotency_key_digest, status, enqueued_at,
         claimed_at, claimed_by_worker_id, claim_expires_at, started_at, finalizing_at, finalizing_by_worker_id,
         worker_pid, worker_hostname, worker_process_name, retry_count, max_retries, next_retry_at, good_until,
-        is_workflow_task, updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
+        task_origin, updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
     )
     SELECT ids.id, 'report.build', 'default', 50, '{"day":1}', NULL, 'ISOLATED', %(class_key)s, now(),
         now(), 1, sha256(convert_to(ids.id::text, 'UTF8')), NULL, 'RUNNING', now(),
         now(), 'worker-' || md5(ids.id::text), NULL, now(), NULL, NULL,
         7, 'host-a', 'proc-a', 0, 1, NULL, NULL,
-        FALSE, now(), TRUE, NULL, NULL
+        'PLAIN', now(), TRUE, NULL, NULL
     FROM (SELECT horsies_uuidv7() AS id) ids
     RETURNING id, claimed_by_worker_id
 """

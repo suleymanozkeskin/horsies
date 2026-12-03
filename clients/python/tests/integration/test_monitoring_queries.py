@@ -199,7 +199,7 @@ def make_task(
     priority: int = 100,
     retry_count: int = 0,
     max_retries: int = 0,
-    is_workflow_task: bool = False,
+    task_origin: str = 'PLAIN',
     error_code: str | None = None,
     failed_reason: str | None = None,
     worker_id: str | None = None,
@@ -241,7 +241,7 @@ def make_task(
         priority=priority,
         retry_count=retry_count,
         max_retries=max_retries,
-        is_workflow_task=is_workflow_task,
+        task_origin=task_origin,
         enqueued_at=enqueued,
         claimed_at=claimed_at,
         started_at=started_at,
@@ -2099,7 +2099,7 @@ class TestGetTaskDetail:
     ) -> None:
         """The detail panel needs these to link out instead of offering actions."""
         run = make_workflow()
-        task = make_task(is_workflow_task=True)
+        task = make_task(task_origin='GRAPH_NODE')
         await insert_rows(session, run)
         await insert_rows(session, task)
         await insert_rows(
@@ -2112,7 +2112,7 @@ class TestGetTaskDetail:
         assert is_ok(result)
         detail = result.ok_value
         assert isinstance(detail, TaskDetail)
-        assert detail.is_workflow_task is True
+        assert detail.task_origin == 'GRAPH_NODE'
         assert detail.workflow_id == run.id
         assert detail.workflow_node_index == 3
 
@@ -2121,7 +2121,7 @@ class TestGetTaskDetail:
     ) -> None:
         """The hop matches on task_id, not on membership in some workflow."""
         run = make_workflow()
-        linked = make_task(is_workflow_task=True)
+        linked = make_task(task_origin='GRAPH_NODE')
         unrelated = make_task()
         await insert_rows(session, run)
         await insert_rows(session, linked, unrelated)
@@ -2142,7 +2142,7 @@ class TestGetTaskDetail:
         self, app: Horsies, session: AsyncSession
     ) -> None:
         expiry = datetime.now(UTC) + timedelta(hours=2)
-        task = make_task(is_workflow_task=True, good_until=expiry)
+        task = make_task(task_origin='GRAPH_NODE', good_until=expiry)
         await insert_rows(session, task)
 
         result = await get_task_detail(app, uuid.UUID(task.id))
@@ -2150,7 +2150,7 @@ class TestGetTaskDetail:
         assert is_ok(result)
         detail = result.ok_value
         assert isinstance(detail, TaskDetail)
-        assert detail.is_workflow_task is True
+        assert detail.task_origin == 'GRAPH_NODE'
         assert detail.task_row.good_until is not None
         assert abs((detail.task_row.good_until - expiry).total_seconds()) < 1
 
@@ -2698,7 +2698,7 @@ class TestGetWorkflowNode:
         self, app: Horsies, session: AsyncSession
     ) -> None:
         run = make_workflow()
-        task = make_task(status=TaskStatus.FAILED, is_workflow_task=True)
+        task = make_task(status=TaskStatus.FAILED, task_origin='GRAPH_NODE')
         await insert_rows(
             session,
             run,
@@ -2730,7 +2730,7 @@ class TestGetWorkflowNode:
         self, app: Horsies, session: AsyncSession
     ) -> None:
         run = make_workflow()
-        task = make_task(status=TaskStatus.FAILED, is_workflow_task=True)
+        task = make_task(status=TaskStatus.FAILED, task_origin='GRAPH_NODE')
         await insert_rows(
             session,
             run,

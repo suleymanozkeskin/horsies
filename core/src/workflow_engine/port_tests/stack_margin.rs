@@ -16,6 +16,7 @@
 //! operation and the operation that it starts to stderr; the test repeats
 //! those lines.
 
+use crate::worker::executor::protocol::TaskOrigin;
 use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
@@ -270,7 +271,7 @@ async fn finish_through_the_worker(
                 task_id: task.task_id,
                 log: crate::worker::executor::slots::AttemptLog::FIRST_UNTRACED,
                 queue_name: task.queue_name.clone(),
-                is_workflow_task: true,
+                task_origin: TaskOrigin::GraphNode,
                 capacity_notified: done.capacity_notified,
                 phase_two: done.phase_two,
             },

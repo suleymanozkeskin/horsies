@@ -7,7 +7,7 @@ use std::num::{NonZeroU32, NonZeroU64};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::bounds::{
@@ -86,18 +86,54 @@ impl ChildLogLevel {
     }
 }
 
-/// Whether a claimed task is a node of a workflow: its phase 2 finishes the
-/// node. The run frames do not carry it: the start statement
-/// (`horsies_start_attempt`) reads it from the locked row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TaskKind {
+/// Where a claimed task comes from: a plain task, or a node of a graph.
+/// A graph node task finishes its node in phase 2. The run frames do not
+/// carry it: the start statement (`horsies_start_attempt`) reads it from
+/// the locked row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum TaskOrigin {
     Plain,
-    WorkflowTask,
+    GraphNode,
 }
 
-impl TaskKind {
-    pub fn is_workflow_task(self) -> bool {
-        matches!(self, Self::WorkflowTask)
+/// The stored text of a task origin is not one this worker decodes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnknownTaskOrigin {
+    pub text: String,
+}
+
+impl std::fmt::Display for UnknownTaskOrigin {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "task_origin '{}' is not PLAIN or GRAPH_NODE",
+            self.text,
+        )
+    }
+}
+
+impl std::error::Error for UnknownTaskOrigin {}
+
+impl TaskOrigin {
+    /// The text stored in `horsies_tasks.task_origin`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Plain => "PLAIN",
+            Self::GraphNode => "GRAPH_NODE",
+        }
+    }
+
+    /// Decodes the stored text. Any other text is an error that names it.
+    pub fn parse(text: &str) -> Result<Self, UnknownTaskOrigin> {
+        match text {
+            "PLAIN" => Ok(Self::Plain),
+            "GRAPH_NODE" => Ok(Self::GraphNode),
+            other => Err(UnknownTaskOrigin {
+                text: other.to_owned(),
+            }),
+        }
     }
 }
 

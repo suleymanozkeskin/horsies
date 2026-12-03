@@ -1938,12 +1938,12 @@ async fn class_report_answers_with_streams_and_budgets() {
     sql::query(
         "INSERT INTO horsies_tasks (
             id, task_name, queue_name, priority, input, status, sent_at, enqueued_at,
-            is_workflow_task, retry_count, max_retries, command_fingerprint_version,
+            task_origin, retry_count, max_retries, command_fingerprint_version,
             command_fingerprint, retention_class_key, retain_rerun_input, created_at,
             updated_at, execution
         ) VALUES (
             $1, 'class_report_task', $2, 100, 'null', 'PENDING', NOW(), NOW() - interval '5 seconds',
-            FALSE, 0, 3, 1, decode(repeat('0d', 32), 'hex'), 'forever', FALSE, NOW(),
+            'PLAIN', 0, 3, 1, decode(repeat('0d', 32), 'hex'), 'forever', FALSE, NOW(),
             NOW(), 'ISOLATED'
         )",
     )
@@ -2052,11 +2052,11 @@ async fn seed_pending(pool: &TestPool, prefix: &str) -> Uuid {
     sql::query(
         "INSERT INTO horsies_tasks (
             id, task_name, queue_name, priority, input, status, sent_at, enqueued_at,
-            is_workflow_task, retry_count, max_retries, command_fingerprint_version,
+            task_origin, retry_count, max_retries, command_fingerprint_version,
             command_fingerprint, retention_class_key, retain_rerun_input, created_at,
             updated_at, execution
         ) VALUES (
-            $1, $2, 'default', 100, 'null', 'PENDING', NOW(), NOW(), FALSE, 0, 3, 1,
+            $1, $2, 'default', 100, 'null', 'PENDING', NOW(), NOW(), 'PLAIN', 0, 3, 1,
             decode(repeat('0d', 32), 'hex'), 'forever', FALSE, NOW(), NOW(), 'ISOLATED'
         )",
     )
@@ -2949,7 +2949,7 @@ async fn the_task_route_answers_the_phase_record_of_each_attempt() {
             status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
             started_at, finalizing_at, finalizing_by_worker_id,
             worker_pid, worker_hostname, worker_process_name,
-            retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+            retry_count, max_retries, next_retry_at, good_until, task_origin,
             updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
         ) VALUES (
             $1, 'web_phases_task', 'default', 100, '{}', NULL, 'ISOLATED',
@@ -2958,7 +2958,7 @@ async fn the_task_route_answers_the_phase_record_of_each_attempt() {
             'RUNNING', NOW() - interval '60 seconds', NOW(), 'web-phases-worker', NULL,
             NOW() - interval '30 seconds', NULL, NULL,
             4242, 'web-phases-host', 'web-phases-process',
-            0, 0, NULL, NULL, FALSE,
+            0, 0, NULL, NULL, 'PLAIN',
             NOW(), FALSE, NULL, NULL
         )",
     )
@@ -3029,7 +3029,7 @@ async fn a_cancel_of_stored_data_that_does_not_parse_is_a_server_error() {
             status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
             started_at, finalizing_at, finalizing_by_worker_id,
             worker_pid, worker_hostname, worker_process_name,
-            retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+            retry_count, max_retries, next_retry_at, good_until, task_origin,
             updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
         ) VALUES (
             $1, 'web_stored_data_task', 'default', 100, '{}', NULL, 'ISOLATED',
@@ -3038,7 +3038,7 @@ async fn a_cancel_of_stored_data_that_does_not_parse_is_a_server_error() {
             'RUNNING', NOW() - interval '60 seconds', NOW(), 'web-stored-worker', NULL,
             NOW() - interval '30 seconds', NULL, NULL,
             4242, 'web-stored-host', 'web-stored-process',
-            0, 0, NULL, NULL, FALSE,
+            0, 0, NULL, NULL, 'PLAIN',
             NOW(), FALSE, NULL, NULL
         )",
     )

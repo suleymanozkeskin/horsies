@@ -15,6 +15,9 @@ import { POLL_INTERVAL_MS, pause } from "./process.ts";
 /** A time that a row may not hold, in microseconds since 1970. */
 export type RowTime = { readonly kind: "set"; readonly epochMicros: bigint } | { readonly kind: "notSet" };
 
+/** What created a task row: a sent task, or the task of a workflow node. */
+export type TaskOrigin = "PLAIN" | "GRAPH_NODE";
+
 /** One task as the tests read it, from whichever table holds it. */
 export type TaskRow = {
   readonly taskId: string;
@@ -32,7 +35,7 @@ export type TaskRow = {
   readonly startedAt: RowTime;
   /** The time of the terminal status; only a history row has one. */
   readonly terminalAt: RowTime;
-  readonly isWorkflowTask: boolean;
+  readonly taskOrigin: TaskOrigin;
 };
 
 /** The SQL text of a time column as microseconds since 1970, as text. Pure. */
@@ -42,16 +45,16 @@ export const MICROS = (column: string): string => `floor(extract(epoch FROM ${co
 const TASK_ROWS = `(SELECT id::text AS task_id, task_name::text, queue_name::text, priority::text, status::text,
   retry_count::text, max_retries::text, NULL::text AS error_code, claimed_by_worker_id::text AS worker_id,
   ${MICROS("claimed_at")} AS claimed_at, ${MICROS("started_at")} AS started_at, NULL::text AS terminal_at,
-  is_workflow_task::text
+  task_origin::text
   FROM horsies_tasks
   UNION ALL
   SELECT task_id::text, task_name::text, queue_name::text, priority::text, status::text, retry_count::text,
   max_retries::text, error_code::text, last_claimed_worker_id::text AS worker_id, ${MICROS("claimed_at")},
-  ${MICROS("started_at")}, ${MICROS("terminal_at")}, is_workflow_task::text
+  ${MICROS("started_at")}, ${MICROS("terminal_at")}, task_origin::text
   FROM horsies_task_history) AS task_rows`;
 
 const TASK_COLUMNS =
-  "task_id, task_name, queue_name, priority, status, retry_count, max_retries, error_code, worker_id, claimed_at, started_at, terminal_at, is_workflow_task";
+  "task_id, task_name, queue_name, priority, status, retry_count, max_retries, error_code, worker_id, claimed_at, started_at, terminal_at, task_origin";
 
 /** A change of the stored options of a task: a key set to a number, or a key removed. */
 export type OptionsChange = { readonly kind: "set"; readonly key: string; readonly value: number } | { readonly kind: "remove"; readonly key: string };
@@ -217,6 +220,17 @@ function storedObject(text: string, taskId: TaskId): Record<string, unknown> {
   return { ...parsed };
 }
 
+/** The origin that a row stores. A value that is not one of the two the core writes fails the test. */
+function taskOriginOf(stored: string): TaskOrigin {
+  switch (stored) {
+    case "PLAIN":
+    case "GRAPH_NODE":
+      return stored;
+    default:
+      return assert.fail(`a task row has the task origin ${stored}, which is not PLAIN or GRAPH_NODE`);
+  }
+}
+
 function taskRowOf(row: readonly (string | null)[]): TaskRow {
   const text = (index: number): string => {
     const value = row[index];
@@ -243,7 +257,7 @@ function taskRowOf(row: readonly (string | null)[]): TaskRow {
     claimedAt: rowTime(optional(9)),
     startedAt: rowTime(optional(10)),
     terminalAt: rowTime(optional(11)),
-    isWorkflowTask: text(12) === "true",
+    taskOrigin: taskOriginOf(text(12)),
   };
 }
 

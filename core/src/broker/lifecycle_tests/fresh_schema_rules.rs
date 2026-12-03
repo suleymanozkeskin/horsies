@@ -38,7 +38,7 @@ enum RerunInput {
 struct HistoryRow {
     status: &'static str,
     kind: &'static str,
-    is_workflow_task: bool,
+    task_origin: &'static str,
     result: Option<&'static [u8]>,
     rerun_input: RerunInput,
 }
@@ -73,7 +73,7 @@ async fn insert_history_row(
         "INSERT INTO horsies_task_history (
             task_id, task_name, queue_name, priority,
             command_fingerprint_version, command_fingerprint,
-            retention_class_key, is_workflow_task, workflow_id,
+            retention_class_key, task_origin, run_id,
             rerun_of_task_id, rerun_root_task_id,
             sent_at, created_at, enqueued_at, claimed_at, started_at, good_until,
             terminal_at, status, terminalization_kind, retry_count, max_retries,
@@ -99,7 +99,7 @@ async fn insert_history_row(
         )",
     )
     .bind(Uuid::new_v4())
-    .bind(row.is_workflow_task)
+    .bind(row.task_origin)
     .bind(row.status)
     .bind(row.kind)
     .bind(row.result)
@@ -176,7 +176,7 @@ async fn insert_live_row(
             status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
             started_at, finalizing_at, finalizing_by_worker_id,
             worker_pid, worker_hostname, worker_process_name,
-            retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+            retry_count, max_retries, next_retry_at, good_until, task_origin,
             updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
         ) VALUES (
             $1, 'fresh.schema', 'default', 100, '{}', NULL, 'ISOLATED',
@@ -186,7 +186,7 @@ async fn insert_live_row(
             CASE WHEN $2 = 'CLAIMED' THEN NOW() + interval '5 minutes' END,
             CASE WHEN $2 = 'RUNNING' THEN NOW() END, NULL, NULL,
             NULL, NULL, NULL,
-            0, 0, NULL, NULL, FALSE,
+            0, 0, NULL, NULL, 'PLAIN',
             NOW(), FALSE, NULL, NULL
         )",
     )
@@ -267,16 +267,16 @@ async fn a_claimed_or_running_row_with_its_claim_generation_is_accepted() {
 async fn completed_and_workflow_history_rows_refuse_rerun_input() {
     let pool = pool().await;
     let mut connection = pool.acquire().await.expect("acquire");
-    for (status, kind, is_workflow_task) in [
-        ("COMPLETED", "COMPLETE_LOCKED", false),
-        ("FAILED", "FAIL_RUNNING", true),
+    for (status, kind, task_origin) in [
+        ("COMPLETED", "COMPLETE_LOCKED", "PLAIN"),
+        ("FAILED", "FAIL_RUNNING", "GRAPH_NODE"),
     ] {
         let refused = insert_history_row(
             &mut connection,
             HistoryRow {
                 status,
                 kind,
-                is_workflow_task,
+                task_origin,
                 result: Some(b"{}".as_slice()),
                 rerun_input: RerunInput::Inline,
             },
@@ -295,7 +295,7 @@ async fn completed_and_workflow_history_rows_refuse_rerun_input() {
         HistoryRow {
             status: "FAILED",
             kind: "FAIL_RUNNING",
-            is_workflow_task: false,
+            task_origin: "PLAIN",
             result: None,
             rerun_input: RerunInput::Inline,
         },
@@ -321,7 +321,7 @@ async fn an_administrative_cancel_refuses_a_stored_result() {
         HistoryRow {
             status: "CANCELLED",
             kind: "CANCEL_ADMIN",
-            is_workflow_task: false,
+            task_origin: "PLAIN",
             result: Some(b"{\"old\":\"success\"}".as_slice()),
             rerun_input: RerunInput::NeverEligible,
         },

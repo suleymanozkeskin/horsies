@@ -91,4 +91,4 @@ class RerunEnqueuePolicy:
 
 class NotEligibleReason(Enum):
     COMPLETED_SOURCE = 'COMPLETED_SOURCE'
-    WORKFLOW_TASK = 'WORKFLOW_TASK'
+    NOT_A_PLAIN_TASK = 'NOT_A_PLAIN_TASK'

@@ -142,6 +142,8 @@ pub use crate::broker::claims::{
     StartWindow, UnheldBudget, WindowedStart, WorkflowNodeIndex, MAX_RELEASED_CLAIMS,
     MAX_WORKFLOW_NODE_INDEX,
 };
+/// The origin of a claimed task row ([`ClaimedRow::task_origin`]).
+pub use crate::worker::executor::protocol::{TaskOrigin, UnknownTaskOrigin};
 pub use crate::broker::expiry_and_orphans::{
     OrphanAuditPage, PendingExpiryFailed, PendingExpiryPass, TaskRowEnd, ORPHAN_AUDIT_PAGE_ROWS,
     PENDING_EXPIRY_BATCH_ROWS, PENDING_EXPIRY_MAX_BATCHES_PER_PASS,

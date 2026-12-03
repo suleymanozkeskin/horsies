@@ -965,10 +965,10 @@ fn writes_phase2_record(kind: TerminalizationKind) -> bool {
         | TerminalizationKind::CancelOrphanSweep
         | TerminalizationKind::PauseAbandonClaim
         | TerminalizationKind::PauseAbandonClaimBatch
-        | TerminalizationKind::PauseAbandonWorkflow
-        | TerminalizationKind::WorkflowCancelClaim
-        | TerminalizationKind::WorkflowCancelClaimBatch
-        | TerminalizationKind::WorkflowCancelWorkflow => false,
+        | TerminalizationKind::PauseAbandonSweep
+        | TerminalizationKind::RunCancelClaim
+        | TerminalizationKind::RunCancelClaimBatch
+        | TerminalizationKind::RunCancelSweep => false,
     }
 }
 

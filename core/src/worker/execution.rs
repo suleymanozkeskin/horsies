@@ -66,6 +66,7 @@ use crate::workflow_engine::steps::{
     NodeFinishDisposition, OwedParentAdvances,
 };
 
+use crate::worker::executor::protocol::TaskOrigin;
 use crate::worker::executor::slots::AttemptLog;
 #[cfg(test)]
 use crate::worker::executor::slots::{ClaimedTask, RetryFacts};
@@ -127,7 +128,7 @@ pub(crate) struct Phase2Work {
     /// The log fields of the attempt whose phase 1 owes this phase 2.
     pub log: AttemptLog,
     pub queue_name: String,
-    pub is_workflow_task: bool,
+    pub task_origin: TaskOrigin,
     /// Phase 1 already woke queue capacity; Phase 2 skips its notify.
     pub capacity_notified: bool,
     /// The form of the phase-2 statement of a workflow task.
@@ -502,7 +503,7 @@ pub(crate) async fn persist_terminal_state(
     payload_policy: &PayloadPolicy,
 ) -> Result<FinalizeOutcome, FinalizeError> {
     let task_id = task.task_id;
-    let is_workflow_task = task.kind.is_workflow_task();
+    let task_origin = task.task_origin;
     let fence = OwnedClaim {
         worker_id: worker_id.to_owned(),
         claimed_at: task.claimed_at,
@@ -524,7 +525,7 @@ pub(crate) async fn persist_terminal_state(
                 task.log(),
                 result_bytes,
                 fence,
-                is_workflow_task,
+                task_origin,
                 AttemptPlacement::NotObserved,
                 test_end_write_deadline(broker),
             )
@@ -574,7 +575,7 @@ pub(crate) async fn persist_terminal_state(
                 broker,
                 &command,
                 task.log(),
-                is_workflow_task,
+                task_origin,
                 test_end_write_deadline(broker),
             )
             .await
@@ -630,7 +631,7 @@ pub(crate) async fn persist_ok_result(
     log: AttemptLog,
     result_bytes: &[u8],
     fence: OwnedClaim,
-    is_workflow_task: bool,
+    task_origin: TaskOrigin,
     placement: AttemptPlacement,
     deadline: WorkDeadline,
 ) -> Result<FinalizeOutcome, FinalizeError> {
@@ -645,7 +646,7 @@ pub(crate) async fn persist_ok_result(
                 task_id,
                 log,
                 fence,
-                is_workflow_task,
+                task_origin,
                 &parse_error.to_string(),
                 placement,
                 deadline,
@@ -655,8 +656,8 @@ pub(crate) async fn persist_ok_result(
     };
     let result_json = serde_json::to_string(&TaskResult::Ok(raw))
         .map_err(|error| envelope_error(task_id, &error))?;
-    match is_workflow_task {
-        true => {
+    match task_origin {
+        TaskOrigin::GraphNode => {
             persist_workflow_success(
                 broker,
                 task_id,
@@ -667,7 +668,9 @@ pub(crate) async fn persist_ok_result(
             )
             .await
         }
-        false => persist_plain_success(broker, task_id, fence, result_json, placement).await,
+        TaskOrigin::Plain => {
+            persist_plain_success(broker, task_id, fence, result_json, placement).await
+        }
     }
 }
 
@@ -763,7 +766,7 @@ pub(crate) async fn persist_undecodable_result(
     task_id: Uuid,
     log: AttemptLog,
     fence: OwnedClaim,
-    is_workflow_task: bool,
+    task_origin: TaskOrigin,
     diagnosis: &str,
     placement: AttemptPlacement,
     deadline: WorkDeadline,
@@ -786,7 +789,7 @@ pub(crate) async fn persist_undecodable_result(
         },
         placement,
     };
-    persist_failed_attempt(broker, &command, log, is_workflow_task, deadline).await
+    persist_failed_attempt(broker, &command, log, task_origin, deadline).await
 }
 
 /// Write a failed attempt in one statement and map its outcome to what is
@@ -799,7 +802,7 @@ pub(crate) async fn persist_failed_attempt(
     broker: &PostgresBroker,
     command: &FinishFailedAttempt,
     log: AttemptLog,
-    is_workflow_task: bool,
+    task_origin: TaskOrigin,
     deadline: WorkDeadline,
 ) -> Result<FinalizeOutcome, FinalizeError> {
     let (open, _write) = broker
@@ -808,7 +811,7 @@ pub(crate) async fn persist_failed_attempt(
     let outcome = finish_failed_attempt(open.main(), broker.statement_log(), command, deadline)
         .await
         .map_err(|error| phase1_error(command.task_id, "failed attempt", &error))?;
-    after_failed_attempt(broker, command, log, is_workflow_task, outcome).await
+    after_failed_attempt(broker, command, log, task_origin, outcome).await
 }
 
 /// Write the failed attempt of a start that the database refused for good,
@@ -825,7 +828,7 @@ pub(crate) async fn persist_refused_start(
     command: &FinishFailedAttempt,
     holder: &ClaimHolder,
     log: AttemptLog,
-    is_workflow_task: bool,
+    task_origin: TaskOrigin,
     deadline: WorkDeadline,
 ) -> Result<FinalizeOutcome, FinalizeError> {
     let (open, _write) = broker
@@ -840,7 +843,7 @@ pub(crate) async fn persist_refused_start(
     )
     .await
     .map_err(|error| phase1_error(command.task_id, "refused start", &error))?;
-    after_failed_attempt(broker, command, log, is_workflow_task, outcome).await
+    after_failed_attempt(broker, command, log, task_origin, outcome).await
 }
 
 /// What the write of an attempt whose child ended without a report did.
@@ -864,7 +867,7 @@ pub(crate) async fn persist_unreported_attempt(
     broker: &PostgresBroker,
     command: &FinishFailedAttempt,
     log: AttemptLog,
-    is_workflow_task: bool,
+    task_origin: TaskOrigin,
     deadline: WorkDeadline,
 ) -> Result<UnreportedAttemptWrite, FinalizeError> {
     let (open, _write) = broker
@@ -876,7 +879,7 @@ pub(crate) async fn persist_unreported_attempt(
     match outcome {
         UnreportedAttemptOutcome::Released(_) => Ok(UnreportedAttemptWrite::ClaimReleased),
         UnreportedAttemptOutcome::Failed(failed) => {
-            after_failed_attempt(broker, command, log, is_workflow_task, failed)
+            after_failed_attempt(broker, command, log, task_origin, failed)
                 .await
                 .map(UnreportedAttemptWrite::Written)
         }
@@ -888,7 +891,7 @@ async fn after_failed_attempt(
     broker: &PostgresBroker,
     command: &FinishFailedAttempt,
     log: AttemptLog,
-    is_workflow_task: bool,
+    task_origin: TaskOrigin,
     outcome: FailedAttemptOutcome,
 ) -> Result<FinalizeOutcome, FinalizeError> {
     match outcome {
@@ -924,7 +927,7 @@ async fn after_failed_attempt(
             })
         }
         FailedAttemptOutcome::Refused(AttemptWriteRefusal::AlreadyApplied { .. }) => {
-            replay_of_committed_write(broker, command.task_id, is_workflow_task).await
+            replay_of_committed_write(broker, command.task_id, task_origin).await
         }
         FailedAttemptOutcome::Refused(
             AttemptWriteRefusal::LostClaim { .. }
@@ -1013,17 +1016,17 @@ fn wake_queue_after(
 async fn replay_of_committed_write(
     broker: &PostgresBroker,
     task_id: Uuid,
-    is_workflow_task: bool,
+    task_origin: TaskOrigin,
 ) -> Result<FinalizeOutcome, FinalizeError> {
-    match is_workflow_task {
-        true => match load_pending_phase_two(broker, task_id).await? {
+    match task_origin {
+        TaskOrigin::GraphNode => match load_pending_phase_two(broker, task_id).await? {
             PendingPhaseTwo::Owed => Ok(FinalizeOutcome::Terminal {
                 capacity_notified: false,
                 phase_two: PhaseTwoForm::NotKnown,
             }),
             PendingPhaseTwo::Consumed => Ok(FinalizeOutcome::Finalized),
         },
-        false => Ok(FinalizeOutcome::Finalized),
+        TaskOrigin::Plain => Ok(FinalizeOutcome::Finalized),
     }
 }
 
@@ -1097,14 +1100,14 @@ pub(crate) async fn finalize_workflow_phase(
     task_id: Uuid,
     log: AttemptLog,
     queue_name: &str,
-    is_workflow_task: bool,
+    task_origin: TaskOrigin,
     capacity_notified: bool,
     phase_two: PhaseTwoForm,
 ) -> Result<OwedParentAdvances, FinalizeError> {
-    // Workflow membership is carried on the task row (is_workflow_task), set at
+    // Workflow membership is carried on the task row (task_origin), set at
     // insert time — no per-task JOIN to horsies_graph_nodes needed here.
-    match is_workflow_task {
-        true => {
+    match task_origin {
+        TaskOrigin::GraphNode => {
             Box::pin(finish_workflow_node(
                 broker,
                 build,
@@ -1115,7 +1118,7 @@ pub(crate) async fn finalize_workflow_phase(
             ))
             .await
         }
-        false => {
+        TaskOrigin::Plain => {
             // Skipped when phase 1's statement already sent the wake in the
             // same commit as the transition: no statement, no checkout.
             let wake = match capacity_notified {
@@ -1519,7 +1522,7 @@ async fn retry_phase2(
             work.task_id,
             log,
             &work.queue_name,
-            work.is_workflow_task,
+            work.task_origin,
             work.capacity_notified,
             work.phase_two,
         ))

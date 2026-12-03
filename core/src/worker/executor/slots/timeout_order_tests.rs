@@ -157,7 +157,7 @@ const SEED_COLUMNS: &str = "id, task_name, queue_name, priority, input, task_opt
     status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
     started_at, finalizing_at, finalizing_by_worker_id,
     worker_pid, worker_hostname, worker_process_name,
-    retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+    retry_count, max_retries, next_retry_at, good_until, task_origin,
     updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id";
 
 /// A plain ISOLATED row in `state`, held by `worker` when it is held.
@@ -179,7 +179,7 @@ async fn seed(
              date_trunc('milliseconds', NOW()) - interval '30 minutes', $3, NULL,
              NOW() - interval '30 minutes', NULL, NULL,
              4242, 'slots-host', 'slots-process',
-             0, 0, NULL, NULL, FALSE,
+             0, 0, NULL, NULL, 'PLAIN',
              NOW(), FALSE, NULL, NULL"
         }
         RowState::Claimed => {
@@ -190,7 +190,7 @@ async fn seed(
              NOW() + interval '1 minute',
              NULL, NULL, NULL,
              NULL, NULL, NULL,
-             0, 0, NULL, NULL, FALSE,
+             0, 0, NULL, NULL, 'PLAIN',
              NOW(), FALSE, NULL, NULL"
         }
         RowState::Pending => {
@@ -200,7 +200,7 @@ async fn seed(
              'PENDING', NOW(), NULL, NULL, NULL,
              NULL, NULL, NULL,
              NULL, NULL, NULL,
-             0, 0, NULL, NULL, FALSE,
+             0, 0, NULL, NULL, 'PLAIN',
              NOW(), FALSE, NULL, NULL"
         }
     };
@@ -569,7 +569,7 @@ async fn a_replayed_timeout_write_of_a_workflow_task_owes_phase_two_and_adds_no_
     let queue = test_queue();
     let (task_id, generation, workflow_id) = seed_workflow_task(&pool, &queue).await;
     let task = ClaimedTask {
-        kind: TaskKind::WorkflowTask,
+        task_origin: TaskOrigin::GraphNode,
         ..claimed(task_id, &queue, generation)
     };
     let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
@@ -620,7 +620,7 @@ async fn a_timeout_of_a_workflow_task_fails_it_then_phase_two_runs() {
     let queue = test_queue();
     let (task_id, generation, workflow_id) = seed_workflow_task(&pool, &queue).await;
     let task = ClaimedTask {
-        kind: TaskKind::WorkflowTask,
+        task_origin: TaskOrigin::GraphNode,
         ..claimed(task_id, &queue, generation)
     };
 

@@ -208,9 +208,9 @@ pub(super) async fn seed_task(pool: &TestPool, seed: &TaskSeed) -> Uuid {
         Origin::Send => (Some(1), Some(vec![7_u8; 32])),
         Origin::WorkflowNode => (None, None),
     };
-    let is_workflow_task = match seed.origin {
-        Origin::Send => false,
-        Origin::WorkflowNode => true,
+    let task_origin = match seed.origin {
+        Origin::Send => "PLAIN",
+        Origin::WorkflowNode => "GRAPH_NODE",
     };
     sql::query(
         "INSERT INTO horsies_tasks (
@@ -220,7 +220,7 @@ pub(super) async fn seed_task(pool: &TestPool, seed: &TaskSeed) -> Uuid {
             status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
             started_at, finalizing_at, finalizing_by_worker_id,
             worker_pid, worker_hostname, worker_process_name,
-            retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+            retry_count, max_retries, next_retry_at, good_until, task_origin,
             updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
         ) VALUES (
             $1, 'lifecycle.test', $2, 100, $14, $3, $13,
@@ -246,7 +246,7 @@ pub(super) async fn seed_task(pool: &TestPool, seed: &TaskSeed) -> Uuid {
     .bind(seed.holder.worker_id())
     .bind(seed.retry_count)
     .bind(seed.max_retries)
-    .bind(is_workflow_task)
+    .bind(task_origin)
     .bind(seed.retain_rerun_input)
     .bind(seed.execution)
     .bind(seed.input)
@@ -397,7 +397,7 @@ pub(super) async fn copy_live_row_to_history(
         "INSERT INTO horsies_task_history (
             task_id, task_name, queue_name, priority,
             command_fingerprint_version, command_fingerprint,
-            retention_class_key, is_workflow_task, workflow_id,
+            retention_class_key, task_origin, run_id,
             rerun_of_task_id, rerun_root_task_id,
             sent_at, created_at, enqueued_at, claimed_at, started_at, good_until,
             terminal_at, status, terminalization_kind, retry_count, max_retries,
@@ -410,7 +410,7 @@ pub(super) async fn copy_live_row_to_history(
         )
         SELECT id, task_name, queue_name, priority,
                command_fingerprint_version, command_fingerprint,
-               retention_class_key, is_workflow_task, NULL,
+               retention_class_key, task_origin, NULL,
                rerun_of_task_id, rerun_root_task_id,
                sent_at, created_at, enqueued_at, claimed_at, started_at, good_until,
                CASE WHEN $7 = 'NOW' THEN NOW() END, $2, $3, retry_count, max_retries,
@@ -478,7 +478,7 @@ pub(super) struct HistoryImage {
     pub(super) terminalization_kind: String,
     pub(super) error_code: Option<String>,
     pub(super) final_failed_reason: Option<String>,
-    pub(super) workflow_id: Option<Uuid>,
+    pub(super) run_id: Option<Uuid>,
     pub(super) claimed_at: Option<DateTime<Utc>>,
     pub(super) last_claimed_worker_id: Option<String>,
     pub(super) result_payload: Option<Vec<u8>>,
@@ -492,7 +492,7 @@ impl sql::FromTestRow for HistoryImage {
             terminalization_kind: sql::named(row, "terminalization_kind")?,
             error_code: sql::named(row, "error_code")?,
             final_failed_reason: sql::named(row, "final_failed_reason")?,
-            workflow_id: sql::named(row, "workflow_id")?,
+            run_id: sql::named(row, "run_id")?,
             claimed_at: sql::named(row, "claimed_at")?,
             last_claimed_worker_id: sql::named(row, "last_claimed_worker_id")?,
             result_payload: sql::named(row, "result_payload")?,
@@ -505,7 +505,7 @@ impl sql::FromTestRow for HistoryImage {
 pub(super) async fn history_row(pool: &TestPool, task_id: Uuid) -> Option<HistoryImage> {
     sql::query_as(
         "SELECT status::text AS status, terminalization_kind::text AS terminalization_kind,
-                error_code, final_failed_reason, workflow_id, claimed_at,
+                error_code, final_failed_reason, run_id, claimed_at,
                 last_claimed_worker_id::text AS last_claimed_worker_id,
                 result_payload, rerun_input_disposition::text AS rerun_input_disposition
          FROM horsies_task_history WHERE task_id = $1",

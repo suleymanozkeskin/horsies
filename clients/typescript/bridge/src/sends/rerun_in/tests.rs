@@ -299,11 +299,11 @@ fn each_refusal_has_its_record_with_its_source() {
         (
             RerunRefused::NotEligible {
                 source_task_id: source,
-                reason: NotEligibleReason::WorkflowTask,
+                reason: NotEligibleReason::NotAPlainTask,
             },
             RerunRefusedRecord::NotEligible {
                 source_task_id: text(),
-                reason: NotEligibleName::WorkflowTask,
+                reason: NotEligibleName::NotAPlainTask,
             },
         ),
         (

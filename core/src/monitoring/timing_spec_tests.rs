@@ -97,7 +97,7 @@ fn bulk_run_sql(run_id: Uuid) -> String {
             status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
             started_at, finalizing_at, finalizing_by_worker_id,
             worker_pid, worker_hostname, worker_process_name,
-            retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+            retry_count, max_retries, next_retry_at, good_until, task_origin,
             updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id,
             trace_carrier, trace_id, attempt_claims, first_claimed_at
         )
@@ -107,7 +107,7 @@ fn bulk_run_sql(run_id: Uuid) -> String {
                'PENDING', NOW() - interval '300 seconds', NULL, NULL, NULL,
                NULL, NULL, NULL,
                NULL, NULL, NULL,
-               1, 3, NULL, NULL, TRUE,
+               1, 3, NULL, NULL, 'GRAPH_NODE',
                NOW(), FALSE, NULL, NULL,
                NULL, NULL, 0, NULL
         FROM generate_series(0, {last}) AS i;

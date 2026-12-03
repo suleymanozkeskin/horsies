@@ -1461,7 +1461,7 @@ mod tests {
                 id, task_name, queue_name, priority, input, execution, retention_class_key,
                 sent_at, created_at, command_fingerprint_version, command_fingerprint,
                 status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
-                started_at, retry_count, max_retries, is_workflow_task, updated_at,
+                started_at, retry_count, max_retries, task_origin, updated_at,
                 retain_rerun_input
             ) VALUES (
                 gen_random_uuid(), 'snapshot_gauge_task', 'default', 100, 'null', 'ISOLATED',
@@ -1470,7 +1470,7 @@ mod tests {
                 CASE WHEN $1::text = 'CLAIMED'
                      THEN now() + make_interval(secs => $3::double precision) END,
                 CASE WHEN $1::text = 'RUNNING' THEN now() END,
-                0, 0, FALSE, now(), FALSE
+                0, 0, 'PLAIN', now(), FALSE
             )",
         )
         .bind(status)

@@ -80,6 +80,7 @@ mod p7_maintenance_tests {
     };
     use crate::test_support::sql::{self, TestPool};
     use crate::test_support::terminal_writes;
+    use crate::worker::executor::protocol::TaskOrigin;
     use chrono::Timelike;
     use uuid::Uuid;
 
@@ -109,7 +110,7 @@ mod p7_maintenance_tests {
                  status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
                  started_at, finalizing_at, finalizing_by_worker_id,
                  worker_pid, worker_hostname, worker_process_name,
-                 retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+                 retry_count, max_retries, next_retry_at, good_until, task_origin,
                  updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
              ) VALUES (
                  $1, 'p7_retention_task', 'default', 100, 'null', NULL, 'ISOLATED',
@@ -118,7 +119,7 @@ mod p7_maintenance_tests {
                  'RUNNING', NOW(), NOW(), 'p7-retention-worker', NULL,
                  NOW(), NULL, NULL,
                  4242, 'p7-host', 'p7-process',
-                 0, 0, NULL, NULL, TRUE,
+                 0, 0, NULL, NULL, 'GRAPH_NODE',
                  NOW(), FALSE, NULL, NULL
              )",
         )
@@ -410,7 +411,7 @@ mod p7_maintenance_tests {
                  status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
                  started_at, finalizing_at, finalizing_by_worker_id,
                  worker_pid, worker_hostname, worker_process_name,
-                 retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+                 retry_count, max_retries, next_retry_at, good_until, task_origin,
                  updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
              ) VALUES (
                  $1, 'reaper_order', 'default', 100, '{}', NULL, 'ISOLATED',
@@ -420,7 +421,7 @@ mod p7_maintenance_tests {
                  'gone-worker', NOW() + interval '1 hour',
                  NULL, NULL, NULL,
                  NULL, NULL, NULL,
-                 0, 0, NULL, NOW() - interval '1 minute', FALSE,
+                 0, 0, NULL, NOW() - interval '1 minute', 'PLAIN',
                  NOW(), FALSE, NULL, NULL
              )",
         )
@@ -2607,7 +2608,7 @@ mod tests {
         status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
         started_at, finalizing_at, finalizing_by_worker_id,
         worker_pid, worker_hostname, worker_process_name,
-        retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+        retry_count, max_retries, next_retry_at, good_until, task_origin,
         updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id";
 
     /// One RUNNING and one CLAIMED row of `worker_id`, with fresh beats and
@@ -2621,7 +2622,7 @@ mod tests {
             'RUNNING', NOW(), NOW() - interval '1 second', $2, NULL,
             NOW(), NULL, NULL,
             7, 'host-a', 'worker-7',
-            0, 0, NULL, NULL, FALSE,
+            0, 0, NULL, NULL, 'PLAIN',
             NOW(), FALSE, NULL, NULL";
         let claimed_values = "$1, 'reaper_test', 'default', 100, '{}', NULL, 'ISOLATED',
             'standard_30d', NOW(), NOW(),
@@ -2629,7 +2630,7 @@ mod tests {
             'CLAIMED', NOW(), NOW() - interval '1 second', $2, NOW() + interval '1 minute',
             NULL, NULL, NULL,
             NULL, NULL, NULL,
-            0, 0, NULL, NULL, FALSE,
+            0, 0, NULL, NULL, 'PLAIN',
             NOW(), FALSE, NULL, NULL";
         for (values, task_id) in [(running_values, running), (claimed_values, claimed)] {
             let statement =
@@ -2797,7 +2798,7 @@ mod tests {
                 status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
                 started_at, finalizing_at, finalizing_by_worker_id,
                 worker_pid, worker_hostname, worker_process_name,
-                retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+                retry_count, max_retries, next_retry_at, good_until, task_origin,
                 updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
             ) VALUES (
                 $1, 'reaper_test', 'default', 100, '{{}}', NULL, 'ISOLATED',
@@ -2806,7 +2807,7 @@ mod tests {
                 'RUNNING', NOW() - INTERVAL '1 hour', NOW() - INTERVAL '1 hour', 'worker-1', NULL,
                 NOW() - INTERVAL '1 hour', {finalizing_at_sql}, NULL,
                 4242, 'reaper-host', 'reaper-process',
-                0, 0, NULL, NULL, FALSE,
+                0, 0, NULL, NULL, 'PLAIN',
                 NOW(), FALSE, NULL, NULL
             )"
         );
@@ -2976,7 +2977,7 @@ mod tests {
                 status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
                 started_at, finalizing_at, finalizing_by_worker_id,
                 worker_pid, worker_hostname, worker_process_name,
-                retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+                retry_count, max_retries, next_retry_at, good_until, task_origin,
                 updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
             ) VALUES (
                 $1, 'ret_task', 'default', 100, 'null', NULL, 'ISOLATED',
@@ -2985,7 +2986,7 @@ mod tests {
                 'RUNNING', NOW() - INTERVAL '2 hours', NOW() - INTERVAL '2 hours', NULL, NULL,
                 NOW() - INTERVAL '2 hours', NULL, NULL,
                 NULL, NULL, NULL,
-                0, 0, NULL, NULL, FALSE,
+                0, 0, NULL, NULL, 'PLAIN',
                 NOW() - INTERVAL '2 hours', FALSE, NULL, NULL
             )",
         )
@@ -3453,17 +3454,17 @@ mod tests {
         pool: &TestPool,
         task_id: Uuid,
         status: &str,
-        is_workflow_task: bool,
+        task_origin: TaskOrigin,
         max_retries: i32,
         task_options: Option<&str>,
     ) {
-        let fingerprint: Option<Vec<u8>> = match is_workflow_task {
-            true => None,
-            false => Some(vec![9_u8; 32]),
+        let fingerprint: Option<Vec<u8>> = match task_origin {
+            TaskOrigin::GraphNode => None,
+            TaskOrigin::Plain => Some(vec![9_u8; 32]),
         };
-        let fingerprint_version: Option<i16> = match is_workflow_task {
-            true => None,
-            false => Some(1),
+        let fingerprint_version: Option<i16> = match task_origin {
+            TaskOrigin::GraphNode => None,
+            TaskOrigin::Plain => Some(1),
         };
         sql::query(
             "INSERT INTO horsies_tasks (
@@ -3473,7 +3474,7 @@ mod tests {
                 status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
                 started_at, finalizing_at, finalizing_by_worker_id,
                 worker_pid, worker_hostname, worker_process_name,
-                retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+                retry_count, max_retries, next_retry_at, good_until, task_origin,
                 updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
              ) VALUES (
                 $1, 'reaper_test', 'default', 100, '{}', $2, 'ISOLATED',
@@ -3495,7 +3496,7 @@ mod tests {
         .bind(fingerprint)
         .bind(status)
         .bind(max_retries)
-        .bind(is_workflow_task)
+        .bind(task_origin.as_str())
         .execute(pool)
         .await
         .expect("seed baseline task");
@@ -3512,13 +3513,13 @@ mod tests {
         let beating = Uuid::new_v4();
         let orphan = Uuid::new_v4();
         let marked = Uuid::new_v4();
-        for (task_id, is_workflow_task) in [
-            (silent, false),
-            (beating, false),
-            (orphan, true),
-            (marked, false),
+        for (task_id, task_origin) in [
+            (silent, TaskOrigin::Plain),
+            (beating, TaskOrigin::Plain),
+            (orphan, TaskOrigin::GraphNode),
+            (marked, TaskOrigin::Plain),
         ] {
-            seed_baseline_task(&pool, task_id, "CLAIMED", is_workflow_task, 0, None).await;
+            seed_baseline_task(&pool, task_id, "CLAIMED", task_origin, 0, None).await;
         }
         sql::query(
             "INSERT INTO horsies_heartbeats (task_id, role, sent_at, sender_id, hostname, pid)
@@ -3585,7 +3586,7 @@ mod tests {
             }
         })
         .to_string();
-        seed_baseline_task(&pool, task_id, "RUNNING", false, 1, Some(&task_options)).await;
+        seed_baseline_task(&pool, task_id, "RUNNING", TaskOrigin::Plain, 1, Some(&task_options)).await;
 
         let processed = mark_stale_running_as_failed(&pool, 1.0, 300.0, STALE_RUNNING_SCAN_LIMIT)
             .await

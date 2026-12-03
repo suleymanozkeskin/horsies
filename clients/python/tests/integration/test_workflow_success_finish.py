@@ -52,7 +52,7 @@ async def seed(
     async def make(
         *,
         retry_count: int = 0,
-        is_workflow_task: bool = True,
+        task_origin: str = 'GRAPH_NODE',
         status: str = 'RUNNING',
     ) -> _Seeded:
         task_id = str(uuid.uuid4())
@@ -68,7 +68,7 @@ async def seed(
                             id, task_name, queue_name, priority, input, status,
                             sent_at, created_at, updated_at, retry_count, max_retries,
                             started_at, claimed_by_worker_id, claimed_at,
-                            is_workflow_task, worker_hostname, worker_pid,
+                            task_origin, worker_hostname, worker_pid,
                             worker_process_name, retention_class_key,
                             command_fingerprint_version, command_fingerprint,
                             retain_rerun_input, execution, enqueued_at,
@@ -79,10 +79,10 @@ async def seed(
                             :retry_count, 3,
                             CASE WHEN CAST(:status AS varchar) = 'RUNNING'
                               THEN NOW() END,
-                            :worker, :claimed_at, :is_workflow_task, 'host-1', 4242,
+                            :worker, :claimed_at, :task_origin, 'host-1', 4242,
                             'child-1', 'standard_30d',
-                            CASE WHEN CAST(:is_workflow_task AS boolean) THEN NULL ELSE 1 END,
-                            CASE WHEN CAST(:is_workflow_task AS boolean) THEN NULL ELSE :command_fingerprint END,
+                            CASE WHEN CAST(:task_origin AS text) = 'GRAPH_NODE' THEN NULL ELSE 1 END,
+                            CASE WHEN CAST(:task_origin AS text) = 'GRAPH_NODE' THEN NULL ELSE :command_fingerprint END,
                             FALSE, 'ISOLATED', NOW(),
                             CASE WHEN CAST(:status AS varchar) = 'CLAIMED' THEN NOW() + INTERVAL '5 minutes' END
                         )
@@ -97,10 +97,10 @@ async def seed(
                     'command_fingerprint': fingerprint,
                     'worker': WORKER,
                     'claimed_at': claimed_at,
-                    'is_workflow_task': is_workflow_task,
+                    'task_origin': task_origin,
                 },
             )
-            if is_workflow_task:
+            if task_origin == 'GRAPH_NODE':
                 await _link_workflow_node(session, task_id)
             await session.commit()
         return _Seeded(task_id=task_id, claimed_at=claimed_at)
@@ -189,10 +189,10 @@ class TestRefusedCall:
     """A call the function cannot serve raises and writes nothing."""
 
     @pytest.mark.parametrize(
-        ('is_workflow_task', 'result', 'sqlstate', 'message'),
+        ('task_origin', 'result', 'sqlstate', 'message'),
         [
-            (False, OK_RESULT, '22023', 'is not a workflow task'),
-            (True, None, '23502', 'a workflow task success needs a result payload'),
+            ('PLAIN', OK_RESULT, '22023', 'is not a workflow task'),
+            ('GRAPH_NODE', None, '23502', 'a workflow task success needs a result payload'),
         ],
         ids=['plain_task', 'no_result'],
     )
@@ -201,7 +201,7 @@ class TestRefusedCall:
         engine: AsyncEngine,
         broker: PostgresBroker,
         seed: Any,
-        is_workflow_task: bool,
+        task_origin: str,
         result: str | None,
         sqlstate: str,
         message: str,
@@ -209,7 +209,7 @@ class TestRefusedCall:
         """The function's own refusal, by its SQLSTATE and its message: the
         move would refuse a NULL result too, after the locks and the
         attempt row."""
-        seeded = await seed(is_workflow_task=is_workflow_task)
+        seeded = await seed(task_origin=task_origin)
         before = await _live_row(engine, seeded.task_id)
 
         with pytest.raises(DBAPIError) as raised:

@@ -385,7 +385,7 @@ The constructor raises `ValueError` for a period that is not whole days or is ou
 | `RerunSourceLive` | `source_task_id` | Source live |
 | `RerunSourceAbsent` | `source_task_id`, `reason: TaskAbsenceReason` | Source absent |
 | `RerunSourceCorrupt` | `source_task_id`, `detail: str` (at most 1024 bytes, control characters escaped) | Source corrupt |
-| `RerunNotEligible` | `source_task_id`, `reason: NotEligibleReason` (`COMPLETED_SOURCE`, `WORKFLOW_TASK`) | Not eligible |
+| `RerunNotEligible` | `source_task_id`, `reason: NotEligibleReason` (`COMPLETED_SOURCE`, `NOT_A_PLAIN_TASK`) | Not eligible |
 | `RerunInputUnavailable` | `source_task_id`, `disposition: InputDisposition` (`OVER_BOUND`, `DECLINED_BY_POLICY`, `NEVER_ELIGIBLE`) | Input unavailable |
 | `RerunInputCorrupt` | `source_task_id`, `detail: str` (bounded as `RerunSourceCorrupt`) | Input corrupt |
 | `RerunRetentionClassNotRegistered` | `source_task_id`, `class_key: str` | None: nothing is recorded, so there is no answer to read |

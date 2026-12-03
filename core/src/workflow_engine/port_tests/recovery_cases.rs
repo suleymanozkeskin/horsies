@@ -808,7 +808,7 @@ async fn assert_one_pass_skips_the_draining_node(
 }
 
 /// The draining hole, claim-time path: the claim-time check cancels the
-/// retry of a draining node (`WORKFLOW_CANCEL_CLAIM_BATCH`) and skips only a
+/// retry of a draining node (`RUN_CANCEL_CLAIM_BATCH`) and skips only a
 /// PENDING, READY or ENQUEUED node, so the RUNNING node stays RUNNING. One
 /// global pass writes it SKIPPED at the task's terminal time.
 #[tokio::test]
@@ -828,14 +828,14 @@ async fn a_draining_node_whose_retry_the_claim_check_cancels_is_skipped_by_one_p
         &db.pool,
         workflow_id,
         task_id,
-        "WORKFLOW_CANCEL_CLAIM_BATCH",
+        "RUN_CANCEL_CLAIM_BATCH",
     )
     .await;
     db.drop().await;
 }
 
 /// The draining hole, stop-before-start path: the stop of the claimed retry
-/// before its start cancels it (`WORKFLOW_CANCEL_CLAIM`) and skips only an
+/// before its start cancels it (`RUN_CANCEL_CLAIM`) and skips only an
 /// ENQUEUED or READY node. One global pass writes the RUNNING node SKIPPED at
 /// the task's terminal time.
 #[tokio::test]
@@ -863,7 +863,7 @@ async fn a_draining_node_whose_retry_the_stop_before_start_cancels_is_skipped_by
         &db.pool,
         workflow_id,
         task_id,
-        "WORKFLOW_CANCEL_CLAIM",
+        "RUN_CANCEL_CLAIM",
     )
     .await;
     db.drop().await;
@@ -1396,7 +1396,7 @@ async fn the_parent_advance_and_the_settle_give_one_row_for_a_cancelled_parent()
 // ---------------------------------------------------------------------------
 
 /// The claim-time check blocks the claimed retry of a draining node of an
-/// EXPIRED workflow: the task is cancelled (`WORKFLOW_CANCEL_CLAIM_BATCH`)
+/// EXPIRED workflow: the task is cancelled (`RUN_CANCEL_CLAIM_BATCH`)
 /// and is not dispatched, and one pass writes the RUNNING node SKIPPED at the
 /// task's terminal time.
 #[tokio::test]
@@ -1420,14 +1420,14 @@ async fn a_retry_of_a_draining_node_of_an_expired_workflow_is_blocked_at_the_cla
         &db.pool,
         workflow_id,
         task_id,
-        "WORKFLOW_CANCEL_CLAIM_BATCH",
+        "RUN_CANCEL_CLAIM_BATCH",
     )
     .await;
     db.drop().await;
 }
 
 /// The stop before start cancels the claimed retry of a draining node of an
-/// EXPIRED workflow (`WORKFLOW_CANCEL_CLAIM`), and one pass writes the
+/// EXPIRED workflow (`RUN_CANCEL_CLAIM`), and one pass writes the
 /// RUNNING node SKIPPED at the task's terminal time.
 #[tokio::test]
 async fn a_retry_of_a_draining_node_of_an_expired_workflow_is_cancelled_before_its_start() {
@@ -1458,7 +1458,7 @@ async fn a_retry_of_a_draining_node_of_an_expired_workflow_is_cancelled_before_i
         &db.pool,
         workflow_id,
         task_id,
-        "WORKFLOW_CANCEL_CLAIM",
+        "RUN_CANCEL_CLAIM",
     )
     .await;
     db.drop().await;

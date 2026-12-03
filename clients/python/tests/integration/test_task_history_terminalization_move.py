@@ -383,7 +383,7 @@ class TestMoveInvariants:
                 connection,
                 class_key=CLASS_KEY,
                 worker=WORKER,
-                is_workflow_task=True,
+                task_origin='GRAPH_NODE',
             )
             await link_workflow_node(
                 connection,

@@ -8,6 +8,7 @@ use crate::core::history::archive::versions::{JSON_CONTENT_TYPE, JSON_UTF8_CODEC
 use crate::core::history::errors::HistoryError;
 use crate::core::history::names::TASK_DETAIL_FUNCTION;
 use crate::core::types::status::TaskStatus;
+use crate::worker::executor::protocol::TaskOrigin;
 #[cfg(test)]
 use crate::test_support::sql::{self, CallError, TestConnection};
 
@@ -46,7 +47,7 @@ pub struct HistoryTaskDetail {
     pub rerun_of_task_id: Option<Uuid>,
     pub rerun_root_task_id: Option<Uuid>,
     pub workflow_id: Option<Uuid>,
-    pub is_workflow_task: bool,
+    pub task_origin: TaskOrigin,
     pub rerun_input_disposition: String,
     pub rerun_input_version: Option<i16>,
     /// Implied by `rerun_input_version`; `None` when no envelope is stored.
@@ -136,7 +137,7 @@ pub(crate) struct HistoryDetailWireRow {
     pub(crate) rerun_of_task_id: Option<Uuid>,
     pub(crate) rerun_root_task_id: Option<Uuid>,
     pub(crate) workflow_id: Option<Uuid>,
-    pub(crate) is_workflow_task: bool,
+    pub(crate) task_origin: String,
     pub(crate) rerun_input_disposition: String,
     pub(crate) rerun_input_version: Option<i16>,
     pub(crate) rerun_input_digest: Option<Vec<u8>>,
@@ -231,6 +232,9 @@ pub(crate) fn history_detail_from_wire(
         &row.attempt_snapshot,
         &row.attempt_snapshot_digest,
     )?;
+    let task_origin = TaskOrigin::parse(&row.task_origin).map_err(|refusal| {
+        HistoryError::contract(format!("history row {}: {refusal}", row.task_id))
+    })?;
     let rerun_input_descriptor =
         |version: Option<i16>, value: &str| version.map(|_| value.to_owned());
     Ok(HistoryTaskDetail {
@@ -263,7 +267,7 @@ pub(crate) fn history_detail_from_wire(
         rerun_of_task_id: row.rerun_of_task_id,
         rerun_root_task_id: row.rerun_root_task_id,
         workflow_id: row.workflow_id,
-        is_workflow_task: row.is_workflow_task,
+        task_origin,
         rerun_input_disposition: row.rerun_input_disposition,
         rerun_input_version: row.rerun_input_version,
         rerun_input_codec: rerun_input_descriptor(row.rerun_input_version, JSON_UTF8_CODEC),

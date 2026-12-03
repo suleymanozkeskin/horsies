@@ -132,6 +132,7 @@ BASELINE_COLUMNS_BY_SOURCE: Final = (
     ('migration 1030: horsies_run_events', 4),
     ('migration 1030: horsies_run_phase2_pending', 1),
     ('migration 1030: horsies_run_phase2_quarantine', 1),
+    ('migration 1032: horsies_tasks', 3),
     ('tableoid of the two partitioned parents', 2),
 )
 """The columns that the baseline catalog has a rule for, by the migration

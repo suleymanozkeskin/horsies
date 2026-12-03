@@ -221,7 +221,7 @@ async fn child_prestart_fences_on_claim_generation_paused() {
 async fn child_prestart_fences_on_claim_generation_cancelled() {
     child_prestart_fences(PrestartCase {
         workflow_status: "CANCELLED",
-        kind: "WORKFLOW_CANCEL_CLAIM",
+        kind: "RUN_CANCEL_CLAIM",
         fresh_node_status: "SKIPPED",
         fresh_node_link: NodeLink::Linked,
     })
