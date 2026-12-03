@@ -116,21 +116,6 @@ there is no migration contract between pre-1.0 versions.
     and `B | A` have separate adapters. No registered task reached this
     path.
 
-- **Rust: the encode of a returned result no longer holds a runtime thread
-  of a shared async child.** After an async body returned, the child
-  encoded the value, read it back, and wrapped it in the result envelope on
-  a runtime worker thread. For a large result that work held the thread: the
-  poll watch could report it as `TASK_BLOCKED_LOOP`, and the timers and
-  deadlines of the other runs on that thread waited for it. Now the encode
-  of `async_task_fn!` and `#[horsies::task]` bodies, and the envelope of
-  the result, run under `block_in_place` on a multi-thread runtime: the
-  worker hands its other tasks to another thread, and the poll watch does
-  not time the poll in which the result is encoded. The rest of that poll
-  is timed again. A body that is polled on a current-thread runtime (a unit
-  test) runs the encode in place. Blocking bodies are unchanged: they run
-  on a thread of their own. The stored text and the deadline rule are
-  unchanged: the deadline still covers the encode.
-
 - **Python: the end of a shared async task no longer counts toward the
   loop block limit, and the writer thread writes a result frame without
   the GIL.** The watchdog of a shared async child charged the time that
