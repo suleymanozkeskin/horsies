@@ -335,7 +335,8 @@ A TypeScript `SHARED_ASYNC` or `ISOLATED` child writes the text of a result into
 
 - the returned value;
 - the text written so far, in the blocks;
-- the text of the slice that runs, as JavaScript strings: about 1 MiB of characters, and the text of the last value that the slice wrote. A value with a read-back gives its whole text to its slice. One string is at most 1 MiB of characters, or one escaped chunk of a long string (at most 6 characters for each of its 1 MiB characters);
+- the text of the slice that runs, as JavaScript strings: about 1 MiB of characters, and the text of the last value that the slice wrote. A value with a read-back gives its whole text to its slice. One string is at most 1 MiB of characters, one escaped chunk of a long string (at most 6 characters for each of its 1 MiB characters), or the text of one `Decimal`;
+- for a value of a union kind or a `checked` kind, until the value is written: its text in the pieces of a trial sink, which the writer fills first and then moves into the slice;
 - the pieces of one of those strings, each of at most 1 MiB of UTF-8, before they go to the addon;
 - a Rust copy of one piece: the addon transcodes the piece into a Rust string, and then copies its bytes into the blocks;
 - for a value with a read-back (a `conversion`, a `checked` rule, a `lazy` kind, an object with a default function), until its read-back ends: its text two times in pieces (as written, and as written again from the value that was read), its parsed tree, and the two values that its decodes give.

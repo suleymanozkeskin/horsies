@@ -5,7 +5,7 @@
 // A fragment is never cut: the open piece closes before a fragment that would take it over `pieceCharacters`. A
 // string longer than `pieceCharacters` is written in chunks of at most `pieceCharacters` characters
 // (`appendStringText`), and each chunk escapes to at most 6 characters per character, so the longest fragment of a
-// string is `6 x pieceCharacters` characters.
+// string is `6 x pieceCharacters + 2` characters (a whole short string adds its 2 quotes).
 
 import { ok, type Result } from "../wire/result.ts";
 import { END_SLICE_BYTES } from "./end-path-bounds.ts";
