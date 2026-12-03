@@ -2725,8 +2725,12 @@ expect = "fail"
 [[check]]
 id = "end-path-ts-refusal-drops-the-stop-answer"
 file = "clients/typescript/horsies/src/child/end-path.ts"
-find = '''refusedProgress.kind === "stopped"'''
-replace = '''refusedProgress.kind === "never"'''
+find = '''      const refusedProgress = walk.port.work(done.slice.work);
+
+      return refusedProgress.kind === "stopped"'''
+replace = '''      const refusedProgress = walk.port.work(done.slice.work);
+
+      return refusedProgress.kind === "never"'''
 command = '''cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/child/end-path-slices.test.ts -t "a refusal in a slice that the core stopped"'''
 expect = "fail"
 
@@ -3348,8 +3352,8 @@ timeout_minutes = 45
 [[check]]
 id = "ts-bridge-piece-past-the-bound-is-kept"
 file = "clients/typescript/bridge/src/child/body.rs"
-find = '        ResultOutput::Writing(blocks) => blocks.append(text.as_bytes()).err(),'
-replace = '        ResultOutput::Writing(blocks) => blocks.append(text.as_bytes()).err().and(None::<ResultOverBound>),'
+find = '        ResultOutput::Writing(blocks) => blocks.append(bytes).err(),'
+replace = '        ResultOutput::Writing(blocks) => blocks.append(bytes).err().and(None::<ResultOverBound>),'
 command = 'cargo test -p horsies-typescript --lib -- child::body::tests::a_piece_past_the_bound_ends_the_run_over_bound --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -3372,3 +3376,40 @@ command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::res
 expect = "fail"
 timeout_minutes = 45
 
+# ---- TypeScript shared thread: the seat sends its result by transfer, after the core's latch ----
+
+[[check]]
+id = "ts-seat-sends-the-result-as-one-piece"
+file = "clients/typescript/horsies/src/codec/end-path-bounds.ts"
+find = 'export const END_SLICE_BYTES = 1_048_576;'
+replace = 'export const END_SLICE_BYTES = 1_073_741_824;'
+command = 'cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/seats/end-path-transfer.test.ts -t "each append to the core is its own macrotask"'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "ts-seat-encodes-before-the-latch-answer"
+file = "clients/typescript/horsies/src/child/body.ts"
+find = 'return await afterLatch(run, result, await port.latch(), (read) => walkTransferred('
+replace = 'return await afterLatch(run, result, { kind: "latched" }, (read) => walkTransferred('
+command = 'cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/seats/end-path-transfer.test.ts -t "latch"'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "ts-seat-pool-decodes-the-piece-for-the-core"
+file = "clients/typescript/horsies/src/seats/pool.ts"
+find = 'this.#deps.endPath.append(runKey, new Uint8Array(bytes))'
+replace = 'this.#deps.endPath.append(runKey, new TextEncoder().encode(new TextDecoder().decode(bytes)))'
+command = 'cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/seats/pool.test.ts -t "the pool hands a piece to the core as bytes"'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "ts-seat-walk-drains-the-pieces-after-a-user-throw"
+file = "clients/typescript/horsies/src/child/end-path.ts"
+find = '    await drainAfterUserThrow(walk.port, thrown instanceof Error ? thrown.message : String(thrown));'
+replace = '    void drainAfterUserThrow;'
+command = 'cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/seats/end-path-transfer.test.ts -t "a user throw in the middle of the walk"'
+expect = "fail"
+timeout_minutes = 45

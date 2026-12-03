@@ -136,8 +136,15 @@ Each seat isolate runs the app's entry file from its first line, as each child d
 - Each isolate has its own globals. An OpenTelemetry SDK that the entry file sets before `cli.run`, or that a provider sets, reaches each seat. See [Tracing Setup](/horsies/typescript/observability/tracing-setup/#shared-thread-seats).
 - A throw outside every run, or `process.exit` in a seat, ends that isolate. Its run ends `WORKER_CRASHED`, and a new isolate takes the seat. The retry policy of the task decides the retry.
 - The main thread does not watch the event loop of a seat. A blocked seat names no culprit.
-- The main thread copies the stored text of a result from the seat into the core. That copy does not count toward the block limit of the main thread.
-- The structured clone that receives a result message from a seat runs in Node on the main thread before any JavaScript. It is not marked, so its time counts toward the block limit of the main thread. A result so large that this clone runs for 5 s or more needs `ISOLATED` execution.
+- The result of a task goes from the seat to the core in this order:
+  1. The seat asks the main thread for the core's latch and waits for the answer. When the deadline or a stop came first, the seat drops the value and encodes nothing.
+  2. The seat walks the value in slices and sends the text as `ArrayBuffer` pieces of at most 1 MiB, in the transfer list of the post. The buffers move: nothing is copied, and no string of the result crosses.
+  3. At most 2 pieces of one run are in transit. The seat waits for an acknowledgement before it sends the next piece.
+  4. The main thread appends one piece to the core for each turn of its loop. It passes the piece as bytes and decodes nothing; the addon takes a piece that ends inside a multi-byte character, a seat never cuts one, and the core checks the UTF-8 of the whole text when the run ends. That copy does not count toward the block limit of the main thread. A result over the bound of a frame body ends the run with `WORKER_SERIALIZATION_ERROR`, written by the core.
+  5. The seat sends its result message after the last acknowledgement.
+- The seat posts the work of its end path at most twice per second. A long unit of the result kind then keeps the run alive in the worker.
+- The deadline stops at the latch. After the latch, an operator cancel or a lost claim stops the walk at its next slice, and the pieces that were sent are dropped.
+- A result so large that one slice or one call of a `conversion` or `checked` kind holds the seat for a long time blocks that seat only. The main thread does not watch the loop of a seat.
 
 ## The Seat Relay
 

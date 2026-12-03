@@ -137,17 +137,6 @@ describe("the latch", () => {
     }
   });
 
-  test("a run that is not sliced takes the whole path: one bracket", async () => {
-    const port = new FakePort();
-
-    port.latchAnswer = { kind: "notSliced" };
-    const run = await adapterRun(listBody(ints(3)), "{}", undefined, undefined, sliced(port));
-
-    assert.deepEqual(run.outcome, { kind: "value", json: "[0,1,2]" });
-    assert.deepEqual(run.marks.spans, ["endPathEnter", "endPathLeave"]);
-    assert.deepEqual(port.works, []);
-  });
-
   test("an err result latches and encodes its data in one bracket", async () => {
     const port = new FakePort();
 
@@ -417,7 +406,7 @@ describe("a failure after the first slice", () => {
     const value: unknown[] = ints(15_000);
 
     value[12_000] = 1.5;
-    const end = await walkInSlices({ marks: new RecordingMarks(), port, kind: kindOf(h.array(h.int())), value, bound: BOUND });
+    const end = await walkInSlices({ marks: new RecordingMarks(), port, kind: kindOf(h.array(h.int())), value });
 
     assert.deepEqual(end, { kind: "stopped", cause: "OPERATOR" });
     assert.equal(port.works.length, 2);
@@ -428,7 +417,7 @@ describe("a failure after the first slice", () => {
     const value: unknown[] = ints(15_000);
 
     value[12_000] = 1.5;
-    const end = await walkInSlices({ marks: new RecordingMarks(), port, kind: kindOf(h.array(h.int())), value, bound: BOUND });
+    const end = await walkInSlices({ marks: new RecordingMarks(), port, kind: kindOf(h.array(h.int())), value });
 
     assert.equal(end.kind, "refused");
   });
@@ -442,8 +431,6 @@ describe("the port on the addon", () => {
     assert.deepEqual(port.latch(), { kind: "latched" });
     native.latch = { kind: "alreadyStopped", cause: "OPERATOR" };
     assert.deepEqual(port.latch(), { kind: "alreadyStopped", cause: "OPERATOR" });
-    native.latch = { kind: "notAnAsyncRun" };
-    assert.deepEqual(port.latch(), { kind: "notSliced" });
     native.latch = { kind: "unknownRun" };
     assert.throws(() => port.latch(), /does not know a run/u);
     assert.deepEqual(port.work(5), { kind: "continue" });
@@ -460,9 +447,22 @@ describe("the port on the addon", () => {
     assert.deepEqual(native.appended, [[7n, "[1,"]]);
     native.append = "overBound";
     assert.deepEqual(port.append("2]"), { kind: "overBound" });
-    native.append = "notAnAsyncRun";
-    assert.throws(() => port.append("3"), /notAnAsyncRun/u);
     native.append = "unknownRun";
     assert.throws(() => port.append("4"), /unknownRun/u);
+  });
+
+  test("the fake native keeps the bytes of a piece and checks the UTF-8 of the whole text at the settle", () => {
+    const native = new FakeChildNative();
+    const euro = new TextEncoder().encode("\u20ac");
+
+    // A 3-byte character cut after its first byte, and after its second.
+    native.appendResultBytes(7n, euro.slice(0, 1));
+    native.appendResultBytes(7n, euro.slice(1, 2));
+    native.appendResultBytes(7n, euro.slice(2));
+    native.settleBodyBlocks(7n);
+    assert.deepEqual(native.values, [[7n, "\u20ac"]]);
+
+    native.appendResultBytes(8n, euro.slice(0, 2));
+    assert.throws(() => native.settleBodyBlocks(8n), /encoded data was not valid/u);
   });
 });

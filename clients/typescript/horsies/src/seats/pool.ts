@@ -17,6 +17,15 @@
 //   free isolate while no isolate ended.
 // - The relay of each isolate takes its in-flight bound from the child's task-send pool (the start facts), so the
 //   operations of one isolate that wait for I/O at once are at most the connections of the pool that serves them.
+// - The end path of a run's `ok` value runs in the isolate and goes through the pool:
+//   - `latch`: the pool asks the core's latch (`endPath.latch`) and answers `latchAnswer`. The isolate encodes only after
+//     `latched`.
+//   - `piece`: an `ArrayBuffer` of result text that moved from the isolate. The pool holds at most `END_PIECES_IN_FLIGHT`
+//     per run, and appends one piece to the core for each turn of its loop (`endPath.turn`, then `endPath.append` in
+//     the loop watch's end-path bracket), then answers `pieceAck`. The bytes go to the core as a `Uint8Array`: the main thread decodes nothing, and the core checks the UTF-8 of the whole text at the settle.
+//   - `work`: the pool adds the work to the run's count and answers `workAck` with the run's stop.
+//   - `result` with `blocks`: the isolate sent it after the last `pieceAck`; the pool settles the run with the core's
+//     blocks. A `result` with a piece still in transit is a defect.
 // - A cancel writes the cause into the cell of the run's seat, then posts `cancel`. A cancel of a run that is not on a
 //   seat and not waiting is left: the run ended and the cancel crossed it.
 // - An isolate that ends during a run: the run ends `WORKER_CRASHED` (`isolate-end.ts`), the seat body observer of the
@@ -35,7 +44,7 @@
 // - The pool never calls `worker.terminate()`: the normal stop is the cancel signal, then the end of the child.
 
 import type { BodyEnd } from "../child/body-observer.ts";
-import type { CancelCauseName, ChildPost } from "../native/child/addon.ts";
+import type { BodyReturnedRecord, CancelCauseName, ChildPost, EndPathStepRecord, ResultBytesAppend } from "../native/child/addon.ts";
 import type { NotMadeSpan } from "../native/logging/addon.ts";
 import type { SeatBounds } from "../native/seats/addon.ts";
 import { CHILD_HOOK_FAILED_EXIT_CODE } from "../_catalog/exit_codes.ts";
@@ -46,6 +55,7 @@ import type { ChildMemory } from "./memory-watch.ts";
 import { clearCancel, newCancelCells, requestCancel } from "./cancel-cells.ts";
 import { type IsolateEnd, isolateEndOutcome, isolateEndRecord } from "./isolate-end.ts";
 import {
+  END_PIECES_IN_FLIGHT,
   type MainToSeat,
   parseSeatToMain,
   SEAT_PROTOCOL_VERSION,
@@ -97,8 +107,22 @@ export interface SeatHost {
   readonly timer: (milliseconds: number, callback: () => void) => () => void;
 }
 
+/** The calls on the core that the end path of a seat's run makes on the main thread. */
+export interface SeatEndPathCalls {
+  /** The core's latch of the run (`bodyReturned`). */
+  readonly latch: (runKey: bigint) => BodyReturnedRecord;
+  /** Copy one piece of the run's result text into the core's blocks, inside the loop watch's end-path bracket. */
+  readonly append: (runKey: bigint, piece: Uint8Array) => ResultBytesAppend;
+  /** Add `units` of work to the run's count and read its stop (`endPathWork`). */
+  readonly work: (runKey: bigint, units: number) => EndPathStepRecord;
+  /** One macrotask of the main loop: the pool appends one piece for each. */
+  readonly turn: () => Promise<void>;
+}
+
 /** What the pool does that has effects. */
 export interface SeatPoolDeps extends SeatHost {
+  /** The calls of the end path of a run, on the core. */
+  readonly endPath: SeatEndPathCalls;
   /** Settle the run `runKey` of `taskName` with `outcome` (the settle call of the core's seat thread). */
   readonly settle: (runKey: bigint, taskName: string, outcome: SeatOutcome) => void;
   /** Report a run whose isolate ended before its result, for its span: the seat body observer's `isolateEnded`. It never throws. */
@@ -189,6 +213,9 @@ type SeatState =
   | { readonly kind: "settled"; readonly isolate: StartedIsolate; readonly post: SeatRunPost; readonly settledAt: Temporal.Instant }
   | { readonly kind: "ended" };
 
+/** The pieces of one run's result text that moved to the main thread and wait for their append, in arrival order. */
+type RunPieces = { readonly queue: ArrayBuffer[]; draining: boolean };
+
 /** The size of a pool, from the start facts of its child: the seats, and the connections of its task-send pool. */
 export type SeatPoolSize = { readonly seats: number; readonly taskSendPool: number };
 
@@ -218,6 +245,8 @@ export class SeatPool {
   readonly #cells: Int32Array;
   readonly #seats: SeatState[];
   readonly #waiting: WaitingRun[] = [];
+  /** The pieces in transit, by run key. A piece holds UTF-8 bytes; it may end inside a multi-byte character. */
+  readonly #pieces = new Map<bigint, RunPieces>();
   readonly #boot: PromiseWithResolvers<void>;
   #booting: number;
   #stage: PoolStage = "serving";
@@ -431,6 +460,18 @@ export class SeatPool {
         this.#onResult(seat, state, message.runKey, message.outcome);
 
         return;
+      case "latch":
+        this.#onLatch(seat, isolate, state, message.runKey);
+
+        return;
+      case "piece":
+        this.#onPiece(seat, isolate, state, message.runKey, message.bytes);
+
+        return;
+      case "work":
+        this.#onWork(seat, isolate, state, message.runKey, message.units);
+
+        return;
       case "op":
         this.#serve(isolate, message.requestId, message.request);
 
@@ -510,24 +551,147 @@ export class SeatPool {
     }
   }
 
-  #onResult(seat: number, state: SeatState, runKey: bigint, outcome: SeatOutcome): void {
+  /** The run `runKey` on `seat`, which `state` must hold as running: another run is a defect of the isolate. */
+  #runningRun(seat: number, state: SeatState, runKey: bigint, what: string): Extract<SeatState, { readonly kind: "running" }> {
     if (state.kind !== "running" || state.run.post.runKey !== runKey) {
-      throw poolDefect(`the seat isolate ${String(seat)} sent the result of the run ${String(runKey)}, which does not run there`);
+      throw poolDefect(`the seat isolate ${String(seat)} sent ${what} of the run ${String(runKey)}, which does not run there`);
     }
 
-    const post = state.run.post;
+    return state;
+  }
+
+  /** The isolate asks the core's latch of its run: the answer goes back as `latchAnswer`. */
+  #onLatch(seat: number, isolate: StartedIsolate, state: SeatState, runKey: bigint): void {
+    this.#runningRun(seat, state, runKey, "the latch");
+
+    const answer = this.#deps.endPath.latch(runKey);
+
+    switch (answer.kind) {
+      case "latched":
+        isolate.post({ kind: "latchAnswer", protocol: SEAT_PROTOCOL_VERSION, runKey, answer: { kind: "latched" } });
+
+        return;
+      case "alreadyStopped":
+        isolate.post({ kind: "latchAnswer", protocol: SEAT_PROTOCOL_VERSION, runKey, answer: { kind: "alreadyStopped", cause: answer.cause } });
+
+        return;
+      case "unknownRun":
+        throw poolDefect(`the core does not know the run ${String(runKey)}, whose body returned in the seat isolate ${String(seat)}`);
+      default:
+        unreachable(answer, "SeatPool.onLatch");
+    }
+  }
+
+  /** A piece of the run's result text arrived: it waits for its turn, then goes to the core. */
+  #onPiece(seat: number, isolate: StartedIsolate, state: SeatState, runKey: bigint, bytes: ArrayBuffer): void {
+    this.#runningRun(seat, state, runKey, "a piece");
+
+    const pieces = this.#pieces.get(runKey) ?? { queue: [], draining: false };
+
+    if (pieces.queue.length >= END_PIECES_IN_FLIGHT) {
+      throw poolDefect(`the seat isolate ${String(seat)} has more than ${String(END_PIECES_IN_FLIGHT)} pieces of the run ${String(runKey)} in transit`);
+    }
+
+    pieces.queue.push(bytes);
+    this.#pieces.set(runKey, pieces);
+
+    if (!pieces.draining) {
+      this.#appendLater(seat, isolate, runKey, pieces);
+    }
+  }
+
+  /** Append one waiting piece in a later macrotask of the main loop. */
+  #appendLater(seat: number, isolate: StartedIsolate, runKey: bigint, pieces: RunPieces): void {
+    pieces.draining = true;
+    void this.#deps.endPath.turn().then(() => {
+      this.#guarded(() => {
+        this.#appendOne(seat, isolate, runKey, pieces);
+      });
+    });
+  }
+
+  /** Append the first waiting piece of the run, answer `pieceAck`, and schedule the next piece. A run that ended is left. */
+  #appendOne(seat: number, isolate: StartedIsolate, runKey: bigint, pieces: RunPieces): void {
+    const state = this.#currentState(seat, isolate);
+
+    if (this.#pieces.get(runKey) !== pieces || state === undefined || state.kind !== "running" || state.run.post.runKey !== runKey) {
+      return;
+    }
+
+    const bytes = pieces.queue.shift();
+
+    if (bytes === undefined) {
+      pieces.draining = false;
+
+      return;
+    }
+
+    const answer = this.#deps.endPath.append(runKey, new Uint8Array(bytes));
+
+    switch (answer) {
+      case "appended":
+      case "overBound":
+        isolate.post({ kind: "pieceAck", protocol: SEAT_PROTOCOL_VERSION, runKey, answer });
+
+        break;
+      case "pieceTooLarge":
+        throw poolDefect(`the seat isolate ${String(seat)} sent a piece of the run ${String(runKey)} over the piece bound`);
+      case "unknownRun":
+        throw poolDefect(`the core does not know the run ${String(runKey)}, whose piece the seat isolate ${String(seat)} sent`);
+      default:
+        unreachable(answer, "SeatPool.appendOne");
+    }
+
+    if (pieces.queue.length > 0) {
+      this.#appendLater(seat, isolate, runKey, pieces);
+    } else {
+      pieces.draining = false;
+    }
+  }
+
+  /** The work of the run's end path: it goes to the core's count, and the run's stop goes back as `workAck`. */
+  #onWork(seat: number, isolate: StartedIsolate, state: SeatState, runKey: bigint, units: number): void {
+    this.#runningRun(seat, state, runKey, "the work of the end path");
+
+    const step = this.#deps.endPath.work(runKey, units);
+
+    switch (step.kind) {
+      case "continue":
+        isolate.post({ kind: "workAck", protocol: SEAT_PROTOCOL_VERSION, runKey, progress: { kind: "continue" } });
+
+        return;
+      case "stopped":
+        isolate.post({ kind: "workAck", protocol: SEAT_PROTOCOL_VERSION, runKey, progress: { kind: "stopped", cause: step.cause } });
+
+        return;
+      case "unknownRun":
+        throw poolDefect(`the core does not know the run ${String(runKey)}, whose work the seat isolate ${String(seat)} sent`);
+      default:
+        unreachable(step, "SeatPool.onWork");
+    }
+  }
+
+  #onResult(seat: number, state: SeatState, runKey: bigint, outcome: SeatOutcome): void {
+    const running = this.#runningRun(seat, state, runKey, "the result");
+
+    if ((this.#pieces.get(runKey)?.queue.length ?? 0) > 0) {
+      throw poolDefect(`the seat isolate ${String(seat)} sent the result of the run ${String(runKey)} with a piece still in transit`);
+    }
+
+    const post = running.run.post;
     const settledAt = this.#deps.now();
 
+    this.#pieces.delete(runKey);
     this.#deps.settle(runKey, post.taskName, outcome);
 
     switch (post.facts.kind) {
       case "recorded":
-        this.#seats[seat] = { kind: "settled", isolate: state.isolate, post, settledAt };
+        this.#seats[seat] = { kind: "settled", isolate: running.isolate, post, settledAt };
 
         return;
       case "notRecorded":
-        this.#seats[seat] = { kind: "free", isolate: state.isolate };
-        this.#postVerdict(state.isolate, runKey, verdictOf(state.run.cancel, outcome), settledAt);
+        this.#seats[seat] = { kind: "free", isolate: running.isolate };
+        this.#postVerdict(running.isolate, runKey, verdictOf(running.run.cancel, outcome), settledAt);
         this.#nextWaiting(seat);
 
         return;
@@ -587,6 +751,7 @@ export class SeatPool {
       case "running": {
         const post = state.run.post;
 
+        this.#pieces.delete(post.runKey);
         this.#deps.writeLine(
           `horsies child: ${ended}, during the run of task ${post.taskName} (task ${post.taskId}, attempt ${String(post.attempt)}); the run ends WORKER_CRASHED and a new isolate takes the seat`,
         );
@@ -758,7 +923,7 @@ function cancelVerdict(cause: CancelCauseName): BodyEnd {
 
 function outcomeVerdict(outcome: SeatOutcome): BodyEnd {
   switch (outcome.kind) {
-    case "value":
+    case "blocks":
       return { kind: "returned" };
     case "error":
       return { kind: "failed", code: outcome.parts.code.code };

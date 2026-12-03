@@ -13,7 +13,7 @@ import { seatResourceLimits, workerIsolates } from "../../../horsies/src/seats/n
 import type { SeatOutcome } from "../../../horsies/src/seats/protocol.ts";
 import type { CoreDefect } from "../../../horsies/src/thrown-errors.ts";
 import { TASK_ID } from "../app/support.ts";
-import { TEST_SEAT_BOUNDS, testPoolSize, UNREAD_MEMORY } from "./support.ts";
+import { FakeEndPathCalls, TEST_SEAT_BOUNDS, testPoolSize, UNREAD_MEMORY } from "./support.ts";
 
 /** `test` on Node; a skipped case on Bun, whose worker threads end at a throw that a listener of the thread handles. */
 const nodeOnly = "bun" in process.versions ? test.skip : test;
@@ -29,6 +29,7 @@ function runPost(runKey: bigint, taskName: string): SeatRunPost {
 
 /** The settles of a pool of fixture isolates. */
 class Settles {
+  readonly endPath = new FakeEndPathCalls();
   readonly outcomes = new Map<bigint, SeatOutcome>();
   readonly lines: string[] = [];
   readonly defects: CoreDefect[] = [];
@@ -64,6 +65,7 @@ describe("the seat pool with worker threads", () => {
 
   before(async () => {
     const started = startSeatPool(testPoolSize(2), {
+      endPath: settles.endPath,
       start: workerIsolates(ENTRY, seatResourceLimits(getHeapStatistics().heap_size_limit)),
       memory: UNREAD_MEMORY,
       bounds: () => TEST_SEAT_BOUNDS,
@@ -106,7 +108,8 @@ describe("the seat pool with worker threads", () => {
   test("both isolates boot, and a run settles with its result", async () => {
     assert.deepEqual(pool.stages(), ["free", "free"]);
     pool.run(runPost(1n, "probe"));
-    assert.deepEqual(await settles.of(1n), { kind: "value", json: "0" });
+    assert.deepEqual(await settles.of(1n), { kind: "blocks" });
+    assert.equal(settles.endPath.textOf(1n), "0");
   });
 
   test("process.exit in an isolate ends its run WORKER_CRASHED, and a new isolate takes the next run", async () => {
@@ -121,14 +124,15 @@ describe("the seat pool with worker threads", () => {
     );
     pool.run(runPost(3n, "probe"));
     pool.run(runPost(4n, "probe"));
-    assert.deepEqual(await settles.of(3n), { kind: "value", json: "0" });
-    assert.deepEqual(await settles.of(4n), { kind: "value", json: "0" });
+    assert.deepEqual(await settles.of(3n), { kind: "blocks" });
+    assert.deepEqual(await settles.of(4n), { kind: "blocks" });
     assert.deepEqual(settles.ends, []);
   });
 
   nodeOnly("a late throw in code of a run is logged, and the run keeps its value", async () => {
     pool.run(runPost(5n, "throw_later"));
-    assert.deepEqual(await settles.of(5n), { kind: "value", json: "5" });
+    assert.deepEqual(await settles.of(5n), { kind: "blocks" });
+    assert.equal(settles.endPath.textOf(5n), "5");
     assert.ok(settles.lines.some((line) => line.includes("a callback threw in the run of task throw_later")));
     assert.deepEqual(settles.defects, []);
   });

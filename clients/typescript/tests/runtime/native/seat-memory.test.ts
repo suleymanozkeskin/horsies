@@ -14,6 +14,7 @@ import { fileURLToPath } from "node:url";
 import { startSeatPool } from "../../../horsies/src/seats/pool.ts";
 import { workerIsolates } from "../../../horsies/src/seats/node-isolates.ts";
 import type { SeatOutcome } from "../../../horsies/src/seats/protocol.ts";
+import { FakeEndPathCalls } from "../../unit/seats/support.ts";
 
 /** The memory cap of the isolate of this case. */
 const SMALL_CAP_MB = 32;
@@ -50,6 +51,7 @@ describe("the memory cap of a seat isolate", () => {
     const ends: number[] = [];
 
     const started = startSeatPool({ seats: 1, taskSendPool: 2 }, {
+      endPath: new FakeEndPathCalls(),
       start: workerIsolates(ENTRY, { maxOldGenerationSizeMb: SMALL_CAP_MB }),
       memory: {
         residentBytes: () => assert.fail("the pool reads no resident memory"),

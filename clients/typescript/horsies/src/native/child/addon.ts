@@ -99,13 +99,11 @@ export type RunCancelStateRecord =
  * How the latch of the end path of a run answered at the return of its body:
  * - `latched`: the body returned first; the deadline no longer applies, a stop still does;
  * - `alreadyStopped`: a stop came first with `cause`; the end path does not run;
- * - `notAnAsyncRun`: a blocking run; its end path does not go through this call;
  * - `unknownRun`: the run was settled before.
  */
 export type BodyReturnedRecord =
   | { readonly kind: "latched" }
   | { readonly kind: "alreadyStopped"; readonly cause: CancelCauseName }
-  | { readonly kind: "notAnAsyncRun" }
   | { readonly kind: "unknownRun" };
 
 /**
@@ -113,16 +111,17 @@ export type BodyReturnedRecord =
  * - `appended`: the piece is in the run's result blocks in the core;
  * - `overBound`: the result text passed the bound of a frame body; the piece and what came before are dropped, and
  *   `settleBodyBlocks` ends the run with the core's over-bound error;
- * - `notAnAsyncRun`: a blocking run; its result does not go through this call;
  * - `unknownRun`: the run was settled before.
  */
-export type ResultAppend = "appended" | "overBound" | "notAnAsyncRun" | "unknownRun";
+export type ResultAppend = "appended" | "overBound" | "unknownRun";
+
+/** What the append of one piece of result bytes found: `pieceTooLarge` appended nothing. */
+export type ResultBytesAppend = "appended" | "overBound" | "unknownRun" | "pieceTooLarge";
 
 /** What one slice of end-path work found: the run goes on, or a stop with `cause` ended it. */
 export type EndPathStepRecord =
   | { readonly kind: "continue" }
   | { readonly kind: "stopped"; readonly cause: CancelCauseName }
-  | { readonly kind: "notAnAsyncRun" }
   | { readonly kind: "unknownRun" };
 
 /** How a registration of spawned work ended. Nothing was registered unless `registered`. */
@@ -233,6 +232,7 @@ export interface ChildAddon {
   settleBodyError(runKey: bigint, error: NativeTaskError): NativeEnvelope<BodySettle>;
   settleBodyBlocks(runKey: bigint): NativeEnvelope<BodySettle>;
   appendResultPiece(runKey: bigint, text: string): NativeEnvelope<ResultAppend>;
+  appendResultBytes(runKey: bigint, piece: Uint8Array): NativeEnvelope<ResultBytesAppend>;
   runCancelStateOf(runKey: bigint): NativeEnvelope<RunCancelStateRecord>;
   bodyReturned(runKey: bigint): NativeEnvelope<BodyReturnedRecord>;
   endPathWork(runKey: bigint, work: number): NativeEnvelope<EndPathStepRecord>;

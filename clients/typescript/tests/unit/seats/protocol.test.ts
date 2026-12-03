@@ -39,7 +39,7 @@ describe("the messages of a seat isolate", () => {
   const messages: readonly SeatToMain[] = [
     { kind: "ready", protocol: SEAT_PROTOCOL_VERSION, seatIndex: 3 },
     { kind: "bootFailed", protocol: SEAT_PROTOCOL_VERSION, seatIndex: 0, hookName: "provide #1 openPool", cause: "Error: refused" },
-    { kind: "result", protocol: SEAT_PROTOCOL_VERSION, runKey: 7n, outcome: { kind: "value", json: "42" } },
+    { kind: "result", protocol: SEAT_PROTOCOL_VERSION, runKey: 7n, outcome: { kind: "blocks" } },
     {
       kind: "result",
       protocol: SEAT_PROTOCOL_VERSION,
@@ -73,6 +73,9 @@ describe("the messages of a seat isolate", () => {
       request: { area: "facades", operation: { part: "database", call: { method: "installSchema", args: [] } } },
     },
     { kind: "defect", protocol: SEAT_PROTOCOL_VERSION, code: "CLIENT_DEFECT", name: "ClientDefect", message: "seat run: a rule" },
+    { kind: "latch", protocol: SEAT_PROTOCOL_VERSION, runKey: 9n },
+    { kind: "piece", protocol: SEAT_PROTOCOL_VERSION, runKey: 9n, bytes: new TextEncoder().encode("[1,2]").buffer },
+    { kind: "work", protocol: SEAT_PROTOCOL_VERSION, runKey: 9n, units: 4_096 },
     { kind: "log", protocol: SEAT_PROTOCOL_VERSION, line: "horsies child: a callback threw" },
     { kind: "flushed", protocol: SEAT_PROTOCOL_VERSION },
     { kind: "spanNotMade", protocol: SEAT_PROTOCOL_VERSION, span: { kind: "seatAttempt", taskId: "t-1" }, cause: "TypeError: x" },
@@ -85,6 +88,21 @@ describe("the messages of a seat isolate", () => {
     });
   }
 
+  test("a piece that is not an ArrayBuffer, and work that is not a whole number, are defects", () => {
+    assert.throws(() => parseSeatToMain({ kind: "piece", protocol: SEAT_PROTOCOL_VERSION, runKey: 1n, bytes: "[1]" }), /bytes/);
+    assert.throws(() => parseSeatToMain({ kind: "piece", protocol: SEAT_PROTOCOL_VERSION, runKey: 1n, bytes: new Uint8Array(1) }), /bytes/);
+    assert.throws(() => parseSeatToMain({ kind: "work", protocol: SEAT_PROTOCOL_VERSION, runKey: 1n, units: 1.5 }), /units/);
+    assert.throws(() => parseSeatToMain({ kind: "work", protocol: SEAT_PROTOCOL_VERSION, runKey: 1n, units: -1 }), /units/);
+  });
+
+  test("a piece moves its buffer: the clone holds the bytes, and the sender's buffer is empty", () => {
+    const bytes = new TextEncoder().encode("[1,2]").buffer;
+    const moved = parseSeatToMain(structuredClone({ kind: "piece", protocol: SEAT_PROTOCOL_VERSION, runKey: 1n, bytes }, { transfer: [bytes] }));
+
+    assert.equal(bytes.byteLength, 0);
+    assert.equal(moved.kind === "piece" ? new TextDecoder().decode(moved.bytes) : "", "[1,2]");
+  });
+
   test("an unknown kind is a defect", () => {
     assert.throws(() => parseSeatToMain({ kind: "hello", protocol: SEAT_PROTOCOL_VERSION }), ClientDefect);
   });
@@ -94,7 +112,7 @@ describe("the messages of a seat isolate", () => {
   });
 
   test("a field of another type is a defect", () => {
-    assert.throws(() => parseSeatToMain({ kind: "result", protocol: 1, runKey: 7, outcome: { kind: "value", json: "1" } }), /runKey/);
+    assert.throws(() => parseSeatToMain({ kind: "result", protocol: SEAT_PROTOCOL_VERSION, runKey: 7, outcome: { kind: "blocks" } }), /runKey/);
     assert.throws(() => parseSeatToMain({ kind: "result", protocol: 1, runKey: 7n, outcome: { kind: "maybe" } }), /outcome/);
     assert.throws(
       () => parseSeatToMain({ kind: "op", protocol: 1, requestId: 1, request: { area: "web", operation: {} } }),
@@ -123,6 +141,12 @@ describe("the messages of the main thread", () => {
     replyMessage(1, { kind: "reply", reply: { area: "sends", reply: { kind: "prepareSend", prepared: PREPARED } } }),
     replyMessage(2, { kind: "refused", refusal: { code: "RUNTIME_START_FAILED", cause: "no addon file" } }),
     { kind: "flush", protocol: SEAT_PROTOCOL_VERSION },
+    { kind: "latchAnswer", protocol: SEAT_PROTOCOL_VERSION, runKey: 5n, answer: { kind: "latched" } },
+    { kind: "latchAnswer", protocol: SEAT_PROTOCOL_VERSION, runKey: 5n, answer: { kind: "alreadyStopped", cause: "OPERATOR" } },
+    { kind: "pieceAck", protocol: SEAT_PROTOCOL_VERSION, runKey: 5n, answer: "appended" },
+    { kind: "pieceAck", protocol: SEAT_PROTOCOL_VERSION, runKey: 5n, answer: "overBound" },
+    { kind: "workAck", protocol: SEAT_PROTOCOL_VERSION, runKey: 5n, progress: { kind: "continue" } },
+    { kind: "workAck", protocol: SEAT_PROTOCOL_VERSION, runKey: 5n, progress: { kind: "stopped", cause: "CLAIM_LOST" } },
   ];
 
   for (const message of messages) {
@@ -145,6 +169,12 @@ describe("the messages of the main thread", () => {
       () => parseSeatToMain({ kind: "defect", protocol: SEAT_PROTOCOL_VERSION, code: "CORE_STOPPED", name: "x", message: "y" }),
       /no defect code/,
     );
+  });
+
+  test("an answer of the end path outside its type is a defect", () => {
+    assert.throws(() => parseMainToSeat({ kind: "latchAnswer", protocol: SEAT_PROTOCOL_VERSION, runKey: 1n, answer: { kind: "maybe" } }), /latch/);
+    assert.throws(() => parseMainToSeat({ kind: "pieceAck", protocol: SEAT_PROTOCOL_VERSION, runKey: 1n, answer: "unknownRun" }), /answer to a piece/);
+    assert.throws(() => parseMainToSeat({ kind: "workAck", protocol: SEAT_PROTOCOL_VERSION, runKey: 1n, progress: { kind: "stopped", cause: "LEFT_WORK" } }), /LEFT_WORK/);
   });
 
   test("a cancel cause outside the three causes and a defect code as a refusal are defects", () => {

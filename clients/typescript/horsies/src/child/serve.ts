@@ -30,6 +30,7 @@ import type {
   StartHookEnd,
   TaskContextUse,
 } from "../native/child/addon.ts";
+import type { ResultBytesAppend } from "../native/child/addon.ts";
 import type { NativeTaskError, TaskErrorBuild, TaskErrorParts } from "../native/sends/addon.ts";
 import { thrownFacts } from "../native/call/thrown-facts.ts";
 import type { SeatOutcome } from "../seats/protocol.ts";
@@ -52,6 +53,7 @@ export interface ServeNative extends RunNative, EndPathNative {
   settleBodyValue(runKey: bigint, json: string): BodySettle;
   settleBodyError(runKey: bigint, error: NativeTaskError): BodySettle;
   settleBodyBlocks(runKey: bigint): BodySettle;
+  appendResultBytes(runKey: bigint, piece: Uint8Array): ResultBytesAppend;
   buildTaskError(parts: TaskErrorParts): TaskErrorBuild;
 }
 
