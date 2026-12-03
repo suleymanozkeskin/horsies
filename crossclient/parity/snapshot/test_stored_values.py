@@ -432,7 +432,7 @@ PARENT_B: Final = '0191aaaa-bbbb-7ccc-8ddd-eeeeffff0002'
 def _parent_and_child(parent: str, child: str, named: str) -> list[RawRow]:
     error = json.dumps(
         {
-            'error_code': 'SUB_WORKFLOW_FAILED',
+            'error_code': 'CHILD_RUN_FAILED',
             'message': f'Subworkflow {named} failed',
             'sub_workflow_id': child,
         }
@@ -442,7 +442,7 @@ def _parent_and_child(parent: str, child: str, named: str) -> list[RawRow]:
             '__h_task_result__': True,
             'ok': None,
             'err': {
-                'error_code': 'SUB_WORKFLOW_FAILED',
+                'error_code': 'CHILD_RUN_FAILED',
                 'message': f'Subworkflow {named} failed with status FAILED',
                 'sub_workflow_id': child,
             },
@@ -581,7 +581,7 @@ def _crash_error(run: Run) -> dict[str, object]:
 
 def _skipped_error(named: str) -> dict[str, object]:
     return {
-        'error_code': 'WORKFLOW_OUTPUT_SKIPPED',
+        'error_code': 'RUN_OUTPUT_SKIPPED',
         'message': f'Workflow {named} is COMPLETED and has no output',
         'data': {'workflow_id': named, 'output_task_index': 1},
     }
@@ -589,7 +589,7 @@ def _skipped_error(named: str) -> dict[str, object]:
 
 def _child_failed_error(named: str) -> dict[str, object]:
     return {
-        'error_code': 'SUB_WORKFLOW_FAILED',
+        'error_code': 'CHILD_RUN_FAILED',
         'message': f'Subworkflow {named} failed with status FAILED',
         'sub_workflow_id': named,
         'sub_workflow_summary': {

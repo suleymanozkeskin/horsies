@@ -13,7 +13,7 @@ class OperationalCode(StrEnum):
 
     Typical caller behavior: log, retry conditionally, inspect infra/runtime failure.
 
-    `WORKFLOW_START_INCOMPLETE` is held by both catalogs.
+    `RUN_START_INCOMPLETE` is held by both catalogs.
     """
 
     UNHANDLED_EXCEPTION = 'UNHANDLED_EXCEPTION'
@@ -32,16 +32,16 @@ class OperationalCode(StrEnum):
 
     RESULT_DESERIALIZATION_ERROR = 'RESULT_DESERIALIZATION_ERROR'
 
-    WORKFLOW_ENQUEUE_FAILED = 'WORKFLOW_ENQUEUE_FAILED'
+    RUN_ENQUEUE_FAILED = 'RUN_ENQUEUE_FAILED'
 
-    SUBWORKFLOW_LOAD_FAILED = 'SUBWORKFLOW_LOAD_FAILED'
+    CHILD_GRAPH_LOAD_FAILED = 'CHILD_GRAPH_LOAD_FAILED'
 
-    WORKFLOW_RECOVERY_LIMIT_REACHED = 'WORKFLOW_RECOVERY_LIMIT_REACHED'
+    RUN_RECOVERY_LIMIT_REACHED = 'RUN_RECOVERY_LIMIT_REACHED'
     """Workflow recovery failed with a persistent error in `workflow_recovery_failure_limit` reaper
     passes, so the workflow failed closed.
     """
 
-    SUBWORKFLOW_DEPTH_LIMIT_REACHED = 'SUBWORKFLOW_DEPTH_LIMIT_REACHED'
+    CHILD_GRAPH_DEPTH_LIMIT_REACHED = 'CHILD_GRAPH_DEPTH_LIMIT_REACHED'
     """A child workflow would pass the depth limit (32), so it did not start and its sub-workflow node failed."""
 
     TASK_BLOCKED_LOOP = 'TASK_BLOCKED_LOOP'
@@ -56,7 +56,7 @@ class OperationalCode(StrEnum):
     names this code.
     """
 
-    WORKFLOW_START_INCOMPLETE = 'WORKFLOW_START_INCOMPLETE'
+    RUN_START_INCOMPLETE = 'RUN_START_INCOMPLETE'
     """A RUNNING workflow has no node rows: its start did not finish. Recovery fails it with this code."""
 
     START_REFUSED = 'START_REFUSED'
@@ -74,7 +74,7 @@ class ContractCode(StrEnum):
 
     RETURN_TYPE_MISMATCH = 'RETURN_TYPE_MISMATCH'
 
-    WORKFLOW_CONTEXT_MISSING_ID = 'WORKFLOW_CONTEXT_MISSING_ID'
+    RUN_CONTEXT_MISSING_ID = 'RUN_CONTEXT_MISSING_ID'
     """A workflow context read was asked for a node that has no `node_id`."""
 
     NODE_NOT_IN_CONTEXT = 'NODE_NOT_IN_CONTEXT'
@@ -100,7 +100,7 @@ class RetrievalCode(StrEnum):
 
     TASK_NOT_FOUND = 'TASK_NOT_FOUND'
 
-    WORKFLOW_NOT_FOUND = 'WORKFLOW_NOT_FOUND'
+    RUN_NOT_FOUND = 'RUN_NOT_FOUND'
 
     NODE_NOT_FOUND = 'NODE_NOT_FOUND'
     """The workflow exists and has no node of the id that a node result read asked for. The same
@@ -148,19 +148,19 @@ class OutcomeCode(StrEnum):
 
     TASK_TIMEOUT = 'TASK_TIMEOUT'
 
-    WORKFLOW_PAUSED = 'WORKFLOW_PAUSED'
+    RUN_PAUSED = 'RUN_PAUSED'
 
-    WORKFLOW_EXPIRED = 'WORKFLOW_EXPIRED'
+    RUN_EXPIRED = 'RUN_EXPIRED'
 
-    WORKFLOW_FAILED = 'WORKFLOW_FAILED'
+    RUN_FAILED = 'RUN_FAILED'
 
-    WORKFLOW_CANCELLED = 'WORKFLOW_CANCELLED'
+    RUN_CANCELLED = 'RUN_CANCELLED'
 
     UPSTREAM_SKIPPED = 'UPSTREAM_SKIPPED'
 
-    SUB_WORKFLOW_FAILED = 'SUB_WORKFLOW_FAILED'
+    CHILD_RUN_FAILED = 'CHILD_RUN_FAILED'
 
-    WORKFLOW_SUCCESS_CASE_NOT_MET = 'WORKFLOW_SUCCESS_CASE_NOT_MET'
+    RUN_SUCCESS_CASE_NOT_MET = 'RUN_SUCCESS_CASE_NOT_MET'
 
-    WORKFLOW_OUTPUT_SKIPPED = 'WORKFLOW_OUTPUT_SKIPPED'
+    RUN_OUTPUT_SKIPPED = 'RUN_OUTPUT_SKIPPED'
     """A COMPLETED workflow has no output: its output node is SKIPPED."""

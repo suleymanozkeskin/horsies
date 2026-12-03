@@ -221,7 +221,7 @@ END $$;
 DO $$
 DECLARE
     v_wf uuid := '00000000-0000-7000-8000-000000000121';
-    v_error text := horsies_task_error_envelope('WORKFLOW_ENQUEUE_FAILED', 'build failed', NULL, NULL, NULL);
+    v_error text := horsies_task_error_envelope('RUN_ENQUEUE_FAILED', 'build failed', NULL, NULL, NULL);
 BEGIN
     PERFORM * FROM wft_start(
         jsonb_build_array(jsonb_build_object('id', v_wf, 'on_error', 'fail')),
@@ -243,7 +243,7 @@ END $$;
 DO $$
 DECLARE
     v_wf uuid := '00000000-0000-7000-8000-000000000131';
-    v_error text := horsies_task_error_envelope('WORKFLOW_ENQUEUE_FAILED', 'build failed', NULL, NULL, NULL);
+    v_error text := horsies_task_error_envelope('RUN_ENQUEUE_FAILED', 'build failed', NULL, NULL, NULL);
 BEGIN
     PERFORM * FROM wft_start(
         jsonb_build_array(jsonb_build_object('id', v_wf, 'on_error', 'pause')),
@@ -264,7 +264,7 @@ DO $$
 DECLARE
     v_wf uuid := '00000000-0000-7000-8000-000000000141';
     v_child uuid := '00000000-0000-7000-8000-000000000142';
-    v_error text := horsies_task_error_envelope('WORKFLOW_ENQUEUE_FAILED', 'grandchild build failed', NULL, NULL, NULL);
+    v_error text := horsies_task_error_envelope('RUN_ENQUEUE_FAILED', 'grandchild build failed', NULL, NULL, NULL);
 BEGIN
     PERFORM * FROM wft_start(
         jsonb_build_array(
@@ -280,10 +280,10 @@ BEGIN
                       'start, child that ends at once: child FAILED');
     PERFORM wft_check((wft_node(v_wf, 0)).status = 'FAILED'
                       AND ((wft_node(v_wf, 0)).result::json -> 'err' -> 'error_code' ->> '__builtin_task_code__')
-                          = 'SUB_WORKFLOW_FAILED'
+                          = 'CHILD_RUN_FAILED'
                       AND ((wft_node(v_wf, 0)).result::json -> 'err' ->> 'sub_workflow_id') = v_child::text
                       AND ((wft_node(v_wf, 0)).child_run_summary::json ->> 'failed_nodes') = '1',
-                      'start, child that ends at once: parent node FAILED with SUB_WORKFLOW_FAILED and summary');
+                      'start, child that ends at once: parent node FAILED with CHILD_RUN_FAILED and summary');
     PERFORM wft_check((wft_node(v_wf, 1)).status = 'ENQUEUED' AND wft_task_of(v_wf, 1) IS NOT NULL,
                       'start, child that ends at once: parent dependent promoted in the same statement');
 END $$;
@@ -292,7 +292,7 @@ DO $$
 DECLARE
     v_wf uuid := '00000000-0000-7000-8000-000000000151';
     v_child uuid := '00000000-0000-7000-8000-000000000152';
-    v_error text := horsies_task_error_envelope('WORKFLOW_ENQUEUE_FAILED', 'build failed', NULL, NULL, NULL);
+    v_error text := horsies_task_error_envelope('RUN_ENQUEUE_FAILED', 'build failed', NULL, NULL, NULL);
 BEGIN
     -- A failed record of the top workflow and one of a pre-built child.
     PERFORM * FROM wft_start(
@@ -320,7 +320,7 @@ DECLARE
     v_wf uuid := '00000000-0000-7000-8000-000000000161';
     v_child uuid := '00000000-0000-7000-8000-000000000162';
     v_grandchild uuid := '00000000-0000-7000-8000-000000000163';
-    v_error text := horsies_task_error_envelope('WORKFLOW_ENQUEUE_FAILED', 'build failed', NULL, NULL, NULL);
+    v_error text := horsies_task_error_envelope('RUN_ENQUEUE_FAILED', 'build failed', NULL, NULL, NULL);
 BEGIN
     -- Three levels: the record at depth 2 ends the grandchild, whose advance ends the child, whose advance fails the
     -- top node and ends the top workflow.
@@ -349,7 +349,7 @@ DO $$
 DECLARE
     v_wf uuid := '00000000-0000-7000-8000-000000000171';
     v_child uuid := '00000000-0000-7000-8000-000000000172';
-    v_error text := horsies_task_error_envelope('WORKFLOW_ENQUEUE_FAILED', 'build failed', NULL, NULL, NULL);
+    v_error text := horsies_task_error_envelope('RUN_ENQUEUE_FAILED', 'build failed', NULL, NULL, NULL);
 BEGIN
     -- on_error pause; a task root, and a sub-workflow root whose child (on_error fail) ends at once: its advance
     -- pauses the top workflow before the promotion.
@@ -376,7 +376,7 @@ DECLARE
     v_wf uuid := '00000000-0000-7000-8000-000000000181';
     v_child uuid := '00000000-0000-7000-8000-000000000182';
     v_grandchild uuid := '00000000-0000-7000-8000-000000000183';
-    v_error text := horsies_task_error_envelope('WORKFLOW_ENQUEUE_FAILED', 'build failed', NULL, NULL, NULL);
+    v_error text := horsies_task_error_envelope('RUN_ENQUEUE_FAILED', 'build failed', NULL, NULL, NULL);
     v_row horsies_run_advance_row;
 BEGIN
     -- on_error pause; root 0 has a failed record, root 1 a pre-built child with a pre-built grandchild and a failed
@@ -419,7 +419,7 @@ DECLARE
     v_wf uuid := '00000000-0000-7000-8000-000000000191';
     v_child uuid := '00000000-0000-7000-8000-000000000192';
     v_grandchild uuid := '00000000-0000-7000-8000-000000000193';
-    v_error text := horsies_task_error_envelope('WORKFLOW_ENQUEUE_FAILED', 'build failed', NULL, NULL, NULL);
+    v_error text := horsies_task_error_envelope('RUN_ENQUEUE_FAILED', 'build failed', NULL, NULL, NULL);
 BEGIN
     -- A TREE child start: the child (on_error pause) has a failed record at root 0 and a pre-built grandchild at
     -- root 1.
@@ -471,7 +471,7 @@ DO $$
 DECLARE
     v_wf uuid := '00000000-0000-7000-8000-0000000001b1';
     v_child uuid := '00000000-0000-7000-8000-0000000001b2';
-    v_error text := horsies_task_error_envelope('WORKFLOW_ENQUEUE_FAILED', 'build failed', NULL, NULL, NULL);
+    v_error text := horsies_task_error_envelope('RUN_ENQUEUE_FAILED', 'build failed', NULL, NULL, NULL);
 BEGIN
     -- on_error pause; root 0 has a pre-built child (a task root and its dependent), root 1 a failed record. The roots
     -- go in index order: the child and the task row of its root go in before root 1 fails and pauses the tree.
@@ -502,7 +502,7 @@ DECLARE
     v_wf uuid := '00000000-0000-7000-8000-0000000001c1';
     v_failing uuid := '00000000-0000-7000-8000-0000000001c2';
     v_later uuid := '00000000-0000-7000-8000-0000000001c3';
-    v_error text := horsies_task_error_envelope('WORKFLOW_ENQUEUE_FAILED', 'build failed', NULL, NULL, NULL);
+    v_error text := horsies_task_error_envelope('RUN_ENQUEUE_FAILED', 'build failed', NULL, NULL, NULL);
 BEGIN
     -- on_error pause; root 0 has a pre-built child (on_error fail) whose only root has a failed record, root 1 a
     -- pre-built child. Child 0 ends FAILED, its advance fails root 0 and pauses the workflow before root 1 is taken.
@@ -527,7 +527,7 @@ BEGIN
                       'start, root order: root 1 stays READY and its child is not written');
     PERFORM wft_check(((wft_workflow(v_wf)).error::json ->> 'message') = format('Subworkflow %s failed', v_failing)
                       AND ((wft_workflow(v_wf)).error::json -> 'error_code' ->> '__builtin_task_code__')
-                          = 'SUB_WORKFLOW_FAILED'
+                          = 'CHILD_RUN_FAILED'
                       AND ((wft_workflow(v_wf)).error::json ->> 'sub_workflow_id') = v_failing::text,
                       'paused parent of a failed child: the workflow error is "Subworkflow <id> failed", as Python');
     PERFORM wft_check(((wft_node(v_wf, 0)).result::json -> 'err' ->> 'message')
@@ -538,7 +538,7 @@ END $$;
 DO $$
 DECLARE
     v_wf uuid := '00000000-0000-7000-8000-0000000001d1';
-    v_error text := horsies_task_error_envelope('WORKFLOW_ENQUEUE_FAILED', 'build failed', NULL, NULL, NULL);
+    v_error text := horsies_task_error_envelope('RUN_ENQUEUE_FAILED', 'build failed', NULL, NULL, NULL);
 BEGIN
     -- on_error pause; roots 0 and 1 both have a failed record. Root 0 fails and pauses the workflow; root 1 is not
     -- taken.
@@ -697,7 +697,7 @@ BEGIN
     PERFORM wft_finish(v_wf, 0, wft_ok('1'));
     PERFORM wft_check((wft_node(v_wf, 1)).status = 'FAILED'
                       AND ((wft_node(v_wf, 1)).result::json -> 'err' -> 'error_code' ->> '__builtin_task_code__')
-                          = 'WORKFLOW_ENQUEUE_FAILED'
+                          = 'RUN_ENQUEUE_FAILED'
                       AND (wft_node(v_wf, 1)).task_id IS NULL,
                       'args_from key conflict (fail): node FAILED alone with no task');
     PERFORM wft_check((wft_node(v_wf, 2)).status = 'ENQUEUED' AND wft_task_of(v_wf, 2) IS NOT NULL,
@@ -705,7 +705,7 @@ BEGIN
     PERFORM wft_check((wft_node(v_wf, 3)).status = 'ENQUEUED',
                       'args_from key conflict (fail): the failed node is a source in the same step');
     PERFORM wft_check(((wft_workflow(v_wf)).error::json -> 'error_code' ->> '__builtin_task_code__')
-                      = 'WORKFLOW_ENQUEUE_FAILED', 'args_from key conflict (fail): workflow error');
+                      = 'RUN_ENQUEUE_FAILED', 'args_from key conflict (fail): workflow error');
 END $$;
 
 DO $$
@@ -1148,8 +1148,8 @@ BEGIN
                       = v_wf, 'depth limit: the resume that ends a child names it for the parent advance');
     PERFORM wft_check((wft_node(v_wf, 0)).status = 'FAILED'
                       AND ((wft_node(v_wf, 0)).result::json -> 'err' -> 'error_code' ->> '__builtin_task_code__')
-                          = 'SUBWORKFLOW_DEPTH_LIMIT_REACHED',
-                      'depth limit: a sub-workflow node at depth 32 fails with SUBWORKFLOW_DEPTH_LIMIT_REACHED');
+                          = 'CHILD_GRAPH_DEPTH_LIMIT_REACHED',
+                      'depth limit: a sub-workflow node at depth 32 fails with CHILD_GRAPH_DEPTH_LIMIT_REACHED');
     PERFORM wft_check((wft_workflow(v_wf)).status = 'FAILED', 'depth limit: the workflow fails closed');
 END $$;
 
@@ -1277,8 +1277,8 @@ BEGIN
     PERFORM wft_finish(v_skip, 2, wft_ok('3'));
     PERFORM wft_check((wft_workflow(v_skip)).status = 'COMPLETED'
                       AND ((wft_workflow(v_skip)).result::json -> 'err' -> 'error_code' ->> '__builtin_task_code__')
-                          = 'WORKFLOW_OUTPUT_SKIPPED',
-                      'output node SKIPPED under a met policy: WORKFLOW_OUTPUT_SKIPPED');
+                          = 'RUN_OUTPUT_SKIPPED',
+                      'output node SKIPPED under a met policy: RUN_OUTPUT_SKIPPED');
 END $$;
 
 DO $$
@@ -1297,8 +1297,8 @@ BEGIN
     PERFORM wft_finish(v_unmet, 0, wft_err('USER'));
     PERFORM wft_check((wft_workflow(v_unmet)).status = 'FAILED'
                       AND ((wft_workflow(v_unmet)).error::json -> 'error_code' ->> '__builtin_task_code__')
-                          = 'WORKFLOW_SUCCESS_CASE_NOT_MET',
-                      'policy: no failed required node gives WORKFLOW_SUCCESS_CASE_NOT_MET');
+                          = 'RUN_SUCCESS_CASE_NOT_MET',
+                      'policy: no failed required node gives RUN_SUCCESS_CASE_NOT_MET');
     PERFORM * FROM wft_start1(v_required, 'fail', '[{"idx":0},{"idx":1}]', NULL,
                               '{"cases":[{"required_indices":[1]}]}');
     PERFORM wft_finish(v_required, 0, wft_err('FIRST'));
@@ -1396,10 +1396,10 @@ BEGIN
              'an unknown case key is accepted'),
             ('{"cases": [{"required_indices": [0e0]}]}', 'COMPLETED', NULL,
              'jsonb stores 0e0 as the index 0'),
-            ('{"cases": []}', 'FAILED', 'WORKFLOW_SUCCESS_CASE_NOT_MET', 'a policy with no case is not met'),
-            ('{"cases": [{"required_indices": []}]}', 'FAILED', 'WORKFLOW_SUCCESS_CASE_NOT_MET',
+            ('{"cases": []}', 'FAILED', 'RUN_SUCCESS_CASE_NOT_MET', 'a policy with no case is not met'),
+            ('{"cases": [{"required_indices": []}]}', 'FAILED', 'RUN_SUCCESS_CASE_NOT_MET',
              'a case with no required node is skipped'),
-            ('{"cases": [{"required_indices": [0, 3000000000]}]}', 'FAILED', 'WORKFLOW_SUCCESS_CASE_NOT_MET',
+            ('{"cases": [{"required_indices": [0, 3000000000]}]}', 'FAILED', 'RUN_SUCCESS_CASE_NOT_MET',
              'an index above the integer range names no node'),
             ('{"cases": [{"required_indices": [3000000000]}, {"required_indices": [0]}]}', 'COMPLETED', NULL,
              'a case with an index above the integer range is not met; another case is'),
@@ -1428,8 +1428,8 @@ DECLARE
     v_task uuid;
     v_pass integer;
     v_row record;
-    v_limit_error text := horsies_task_error_object('WORKFLOW_ENQUEUE_FAILED', 'limit', NULL);
-    v_limit_node text := horsies_task_error_envelope('WORKFLOW_ENQUEUE_FAILED', 'limit node', NULL, NULL, NULL);
+    v_limit_error text := horsies_task_error_object('RUN_ENQUEUE_FAILED', 'limit', NULL);
+    v_limit_node text := horsies_task_error_envelope('RUN_ENQUEUE_FAILED', 'limit node', NULL, NULL, NULL);
 BEGIN
     -- The phase-2 step of the last node reads a policy that does not parse: each pass raises and writes nothing,
     -- the caller counts the raise, and the recovery limit fails the workflow closed.
@@ -1546,10 +1546,10 @@ BEGIN
     PERFORM * FROM horsies_run_child_finish(v_child);
     PERFORM wft_check((wft_node(v_wf, 0)).status = 'FAILED'
                       AND ((wft_node(v_wf, 0)).result::json -> 'err' -> 'error_code' ->> '__builtin_task_code__')
-                          = 'SUB_WORKFLOW_FAILED'
+                          = 'CHILD_RUN_FAILED'
                       AND ((wft_node(v_wf, 0)).result::json -> 'err' -> 'sub_workflow_summary' ->> 'error_summary')
                           = 'boom',
-                      'child finish: a FAILED child gives SUB_WORKFLOW_FAILED with the summary');
+                      'child finish: a FAILED child gives CHILD_RUN_FAILED with the summary');
     PERFORM wft_check((wft_workflow(v_wf)).status = 'FAILED', 'child finish: the parent completes FAILED');
 END $$;
 
@@ -1741,8 +1741,8 @@ DECLARE
     v_wf uuid := '00000000-0000-7000-8000-000000000711';
     v_task uuid;
     v_row record;
-    v_limit_error text := horsies_task_error_object('WORKFLOW_ENQUEUE_FAILED', 'limit', NULL);
-    v_limit_node text := horsies_task_error_envelope('WORKFLOW_ENQUEUE_FAILED', 'limit node', NULL, NULL, NULL);
+    v_limit_error text := horsies_task_error_object('RUN_ENQUEUE_FAILED', 'limit', NULL);
+    v_limit_node text := horsies_task_error_envelope('RUN_ENQUEUE_FAILED', 'limit node', NULL, NULL, NULL);
 BEGIN
     PERFORM * FROM wft_start1(v_wf, 'fail', '[{"idx":0},{"idx":1,"deps":[0]}]');
     v_task := wft_task_of(v_wf, 0);
@@ -2061,7 +2061,7 @@ BEGIN
     PERFORM wft_check(v_row.disposition = 'STALE' AND v_row.detail = 'RUNNING'
                       AND NOT EXISTS (SELECT 1 FROM horsies_runs WHERE id = '00000000-0000-7000-8000-000000000924'),
                       'child start: a node that has its child already is STALE, nothing written');
-    SELECT * INTO v_row FROM wft_child_fail(v_wf, 2, horsies_task_error_envelope('WORKFLOW_ENQUEUE_FAILED', 'x',
+    SELECT * INTO v_row FROM wft_child_fail(v_wf, 2, horsies_task_error_envelope('RUN_ENQUEUE_FAILED', 'x',
                                                                                  NULL, NULL, NULL))
     WHERE row_kind = 'OUTCOME';
     PERFORM wft_check(v_row.disposition = 'STALE' AND (wft_node(v_wf, 2)).status = 'PENDING',
@@ -2075,7 +2075,7 @@ DECLARE
     v_child uuid := '00000000-0000-7000-8000-000000000933';
     v_owed bigint;
     v_row horsies_run_advance_row;
-    v_error text := horsies_task_error_envelope('SUBWORKFLOW_DEPTH_LIMIT_REACHED', 'deep', NULL, NULL, NULL);
+    v_error text := horsies_task_error_envelope('CHILD_GRAPH_DEPTH_LIMIT_REACHED', 'deep', NULL, NULL, NULL);
 BEGIN
     -- The start of the top workflow pre-builds the parent and owes the child start of the parent's sub-workflow
     -- root (no pre-built child, no failed record).
@@ -2102,7 +2102,7 @@ BEGIN
                       'child start TREE: a child whose root failed ends at once');
     PERFORM wft_check((wft_node(v_parent, 0)).status = 'FAILED' AND (wft_node(v_parent, 0)).child_run_id = v_child
                       AND ((wft_node(v_parent, 0)).result::json -> 'err' -> 'error_code' ->> '__builtin_task_code__')
-                          = 'SUB_WORKFLOW_FAILED',
+                          = 'CHILD_RUN_FAILED',
                       'child start TREE: the child that ended advances the node in the same statement');
     PERFORM wft_check(v_row.disposition = 'STARTED' AND v_row.workflow_status = 'FAILED'
                       AND v_row.advance_child_workflow_id = v_parent AND (wft_node(v_top, 0)).status = 'RUNNING',
@@ -2114,7 +2114,7 @@ DECLARE
     v_wf uuid := '00000000-0000-7000-8000-000000000941';
     v_child uuid := '00000000-0000-7000-8000-000000000942';
     v_rows bigint;
-    v_error text := horsies_task_error_envelope('WORKFLOW_ENQUEUE_FAILED', 'grandchild build failed', NULL, NULL, NULL);
+    v_error text := horsies_task_error_envelope('RUN_ENQUEUE_FAILED', 'grandchild build failed', NULL, NULL, NULL);
 BEGIN
     PERFORM * FROM wft_start1(v_wf, 'fail', '[{"idx":0,"sub":true}]');
     -- Child: root 0 (sub) fails; node 1 (sub, allow_failed_deps) depends on it and is promoted: a child start owed
@@ -2138,7 +2138,7 @@ DO $$
 DECLARE
     v_wf uuid := '00000000-0000-7000-8000-000000000951';
     v_child uuid := '00000000-0000-7000-8000-000000000952';
-    v_error text := horsies_task_error_envelope('WORKFLOW_ENQUEUE_FAILED', 'grandchild build failed', NULL, NULL, NULL);
+    v_error text := horsies_task_error_envelope('RUN_ENQUEUE_FAILED', 'grandchild build failed', NULL, NULL, NULL);
 BEGIN
     PERFORM * FROM wft_start1(v_wf, 'fail', '[{"idx":0,"sub":true}]');
     PERFORM * FROM wft_child_start(v_wf, 0,
@@ -2160,7 +2160,7 @@ DECLARE
     v_wf uuid := '00000000-0000-7000-8000-000000000961';
     v_row horsies_run_advance_row;
     v_owed bigint;
-    v_error text := horsies_task_error_envelope('WORKFLOW_ENQUEUE_FAILED', 'build failed',
+    v_error text := horsies_task_error_envelope('RUN_ENQUEUE_FAILED', 'build failed',
                                                 '{"workflow_id":"x","task_index":1}', NULL, NULL);
 BEGIN
     PERFORM * FROM wft_start1(v_wf, 'fail', '[
@@ -2188,7 +2188,7 @@ DO $$
 DECLARE
     v_wf uuid := '00000000-0000-7000-8000-000000000971';
     v_row horsies_run_advance_row;
-    v_error text := horsies_task_error_envelope('WORKFLOW_ENQUEUE_FAILED', 'build failed', NULL, NULL, NULL);
+    v_error text := horsies_task_error_envelope('RUN_ENQUEUE_FAILED', 'build failed', NULL, NULL, NULL);
 BEGIN
     PERFORM * FROM wft_start1(v_wf, 'pause', '[
         {"idx":0},{"idx":1,"deps":[0],"sub":true},{"idx":2,"deps":[0],"sub":true},{"idx":3,"deps":[0]}
@@ -2218,7 +2218,7 @@ END $$;
 DO $$
 DECLARE
     v_wf uuid := '00000000-0000-7000-8000-000000000981';
-    v_error text := horsies_task_error_envelope('WORKFLOW_ENQUEUE_FAILED', 'build failed', NULL, NULL, NULL);
+    v_error text := horsies_task_error_envelope('RUN_ENQUEUE_FAILED', 'build failed', NULL, NULL, NULL);
 BEGIN
     PERFORM * FROM wft_start1(v_wf, 'fail', '[{"idx":0,"sub":true}]');
     PERFORM wft_refused(format($q$SELECT * FROM horsies_run_child_start(%L, 0, 'OTHER', NULL, NULL,
@@ -2339,7 +2339,7 @@ DECLARE
     v_claimed timestamptz := now() - interval '1 second';
     v_task uuid;
     v_row record;
-    v_expired text := horsies_task_error_envelope('WORKFLOW_ENQUEUE_FAILED', 'stands in for TASK_EXPIRED', NULL, NULL,
+    v_expired text := horsies_task_error_envelope('RUN_ENQUEUE_FAILED', 'stands in for TASK_EXPIRED', NULL, NULL,
                                                   NULL);
 BEGIN
     PERFORM * FROM wft_start1(v_wf, 'fail', '[{"idx":0},{"idx":1},{"idx":2},{"idx":3},{"idx":4,"deps":[0]}]');
@@ -2442,7 +2442,7 @@ DECLARE
     v_wf uuid := '00000000-0000-7000-8000-000000000c01';
     v_child uuid := '00000000-0000-7000-8000-000000000c02';
     v_young uuid := '00000000-0000-7000-8000-000000000c03';
-    v_error text := horsies_task_error_object('WORKFLOW_ENQUEUE_FAILED', 'stands in for WORKFLOW_EXPIRED', NULL);
+    v_error text := horsies_task_error_object('RUN_ENQUEUE_FAILED', 'stands in for RUN_EXPIRED', NULL);
     v_pending_task uuid;
     v_running_task uuid;
     v_row record;
@@ -2506,7 +2506,7 @@ DO $$
 DECLARE
     v_older uuid := '00000000-0000-7000-8000-000000000c04';
     v_younger uuid := '00000000-0000-7000-8000-000000000c05';
-    v_error text := horsies_task_error_object('WORKFLOW_ENQUEUE_FAILED', 'stands in for WORKFLOW_EXPIRED', NULL);
+    v_error text := horsies_task_error_object('RUN_ENQUEUE_FAILED', 'stands in for RUN_EXPIRED', NULL);
     v_row record;
 BEGIN
     PERFORM * FROM wft_start1(v_older, 'fail', '[{"idx":0}]');
@@ -2532,7 +2532,7 @@ DO $$
 DECLARE
     v_kept uuid := '00000000-0000-7000-8000-000000000c06';
     v_expired uuid := '00000000-0000-7000-8000-000000000c07';
-    v_error text := horsies_task_error_object('WORKFLOW_ENQUEUE_FAILED', 'stands in for WORKFLOW_EXPIRED', NULL);
+    v_error text := horsies_task_error_object('RUN_ENQUEUE_FAILED', 'stands in for RUN_EXPIRED', NULL);
     v_one_day_us constant bigint := 86400000000;
     v_session_zone text := current_setting('TimeZone');
     v_change timestamp := (now() - interval '12 hours') AT TIME ZONE 'UTC';
@@ -2705,7 +2705,7 @@ DECLARE
     v_child uuid := '00000000-0000-7000-8000-000000000d05';
     v_token uuid := '00000000-0000-7000-8000-000000000dee';
     v_other uuid := '00000000-0000-7000-8000-000000000def';
-    v_error text := horsies_task_error_object('WORKFLOW_ENQUEUE_FAILED', 'stands in for WORKFLOW_START_INCOMPLETE',
+    v_error text := horsies_task_error_object('RUN_ENQUEUE_FAILED', 'stands in for RUN_START_INCOMPLETE',
                                               NULL);
     v_page record;
     v_row record;
@@ -2843,7 +2843,7 @@ BEGIN
     v_result := (wft_node(v_wf, 1)).result::json;
     PERFORM wft_check(
         (wft_node(v_wf, 1)).status = 'FAILED'
-        AND (v_result -> 'err' -> 'error_code' ->> '__builtin_task_code__') = 'WORKFLOW_RECOVERY_LIMIT_REACHED'
+        AND (v_result -> 'err' -> 'error_code' ->> '__builtin_task_code__') = 'RUN_RECOVERY_LIMIT_REACHED'
         AND (v_result -> 'err' ->> 'message')
             = 'Workflow recovery raised a persistent error in 4 passes. Last case: pending_terminal_deps. Last raise: '
               || 'KeyError: boom'

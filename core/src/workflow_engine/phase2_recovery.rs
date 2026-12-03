@@ -6,7 +6,7 @@
 //! `horsies_run_phase2_recover` with the child starts it owes. A record
 //! whose recovery raises persistently is counted by
 //! `horsies_run_phase2_record_raise`; at the bound its node fails
-//! closed with `WORKFLOW_RECOVERY_LIMIT_REACHED` (and its RUNNING workflow
+//! closed with `RUN_RECOVERY_LIMIT_REACHED` (and its RUNNING workflow
 //! with it) and its evidence is quarantined.
 
 use uuid::Uuid;
@@ -1423,7 +1423,7 @@ mod tests {
     }
 
     /// A persistent raise at the bound fails the RUNNING workflow closed with
-    /// `WORKFLOW_RECOVERY_LIMIT_REACHED`, fails the record's node, adds the
+    /// `RUN_RECOVERY_LIMIT_REACHED`, fails the record's node, adds the
     /// attempt and quarantines the evidence.
     #[tokio::test]
     async fn a_raise_at_the_bound_fails_the_workflow_closed_and_quarantines() {
@@ -1458,10 +1458,7 @@ mod tests {
         let error: crate::core::TaskError =
             serde_json::from_str(&error_json.expect("the limit stores the workflow error"))
                 .unwrap();
-        assert_eq!(
-            error.error_code.to_string(),
-            "WORKFLOW_RECOVERY_LIMIT_REACHED"
-        );
+        assert_eq!(error.error_code.to_string(), "RUN_RECOVERY_LIMIT_REACHED");
         assert_eq!(
             error
                 .data_value()
@@ -1663,7 +1660,7 @@ mod tests {
             assert_eq!(node_status, "FAILED", "{status}");
             assert_eq!(
                 limit_code_of(node_result),
-                "WORKFLOW_RECOVERY_LIMIT_REACHED",
+                "RUN_RECOVERY_LIMIT_REACHED",
                 "{status}"
             );
             assert_eq!(record_attempts(&pool, task_id).await.0, 3, "{status}");
@@ -1775,10 +1772,7 @@ mod tests {
         );
         let (node_status, node_result) = record_node(&pool, workflow_id).await;
         assert_eq!(node_status, "FAILED");
-        assert_eq!(
-            limit_code_of(node_result),
-            "WORKFLOW_RECOVERY_LIMIT_REACHED"
-        );
+        assert_eq!(limit_code_of(node_result), "RUN_RECOVERY_LIMIT_REACHED");
         assert_eq!(ended_workflow(&pool, workflow_id).await.0, "CANCELLED");
         assert_eq!(
             (
@@ -1864,7 +1858,7 @@ mod tests {
         let crate::core::TaskResult::Err(error) = stored else {
             panic!("the failed node stores an error");
         };
-        assert_eq!(error.error_code.to_string(), "SUBWORKFLOW_LOAD_FAILED");
+        assert_eq!(error.error_code.to_string(), "CHILD_GRAPH_LOAD_FAILED");
         cleanup_case(&pool, workflow_id, task_id).await;
     }
 

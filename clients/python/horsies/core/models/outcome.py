@@ -103,8 +103,8 @@ class ReadTaskNotFound:
 class ReadWorkflowNotFound:
     """No workflow has the id of the handle."""
 
-    code: ClassVar[Literal[RetrievalCode.WORKFLOW_NOT_FOUND]] = (
-        RetrievalCode.WORKFLOW_NOT_FOUND
+    code: ClassVar[Literal[RetrievalCode.RUN_NOT_FOUND]] = (
+        RetrievalCode.RUN_NOT_FOUND
     )
     message: str
 
@@ -243,8 +243,8 @@ class ReadNoTypeAvailable:
 class ReadWorkflowContextMissingId:
     """``result_for`` got a node with no ``node_id``. Nothing was read."""
 
-    code: ClassVar[Literal[ContractCode.WORKFLOW_CONTEXT_MISSING_ID]] = (
-        ContractCode.WORKFLOW_CONTEXT_MISSING_ID
+    code: ClassVar[Literal[ContractCode.RUN_CONTEXT_MISSING_ID]] = (
+        ContractCode.RUN_CONTEXT_MISSING_ID
     )
     message: str
 

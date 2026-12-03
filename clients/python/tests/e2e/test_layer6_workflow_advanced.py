@@ -738,9 +738,9 @@ async def test_on_error_pause_stops_workflow(broker: PostgresBroker) -> None:
         assert db_tasks[1]['status'] == 'FAILED', f"B should be FAILED, got {db_tasks[1]['status']}"
         assert db_tasks[2]['status'] == 'PENDING', f"C should still be PENDING (paused before enqueue), got {db_tasks[2]['status']}"
 
-        # handle.get() should return WORKFLOW_PAUSED error
+        # handle.get() should return RUN_PAUSED error
         result = await asyncio.to_thread(handle.get, wait_ms=1000)
-        assert_failed(result, expected_code='WORKFLOW_PAUSED')
+        assert_failed(result, expected_code='RUN_PAUSED')
 
 
 @pytest.mark.e2e

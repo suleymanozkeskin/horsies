@@ -33,7 +33,7 @@ pytestmark = [pytest.mark.integration]
 
 def _broken_build_def(suffix: str) -> type[WorkflowDefinition[int]]:
     """A child definition whose build_with raises: a SubWorkflowNode for it
-    fails in the child start with WORKFLOW_ENQUEUE_FAILED."""
+    fails in the child start with RUN_ENQUEUE_FAILED."""
 
     class BrokenBuild(WorkflowDefinition[int]):
         name = f'broken_build_wf_{suffix}'

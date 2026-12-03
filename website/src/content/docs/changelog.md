@@ -82,6 +82,59 @@ there is no migration contract between pre-1.0 versions.
   or the lineage kind. It runs in the advance to release line 3, with
   migration 1030; it reads and writes no table row.
 
+- **Breaking: 14 built-in error codes that name the run take run names,
+  and the advance to release line 3 rewrites the stored codes (Python,
+  Rust, TypeScript).** The new texts: `WORKFLOW_ENQUEUE_FAILED` is
+  `RUN_ENQUEUE_FAILED`, `SUBWORKFLOW_LOAD_FAILED` is
+  `CHILD_GRAPH_LOAD_FAILED`, `WORKFLOW_RECOVERY_LIMIT_REACHED` is
+  `RUN_RECOVERY_LIMIT_REACHED`, `SUBWORKFLOW_DEPTH_LIMIT_REACHED` is
+  `CHILD_GRAPH_DEPTH_LIMIT_REACHED`, `WORKFLOW_START_INCOMPLETE` is
+  `RUN_START_INCOMPLETE`, `WORKFLOW_CONTEXT_MISSING_ID` is
+  `RUN_CONTEXT_MISSING_ID`, `WORKFLOW_NOT_FOUND` (the retrieval code) is
+  `RUN_NOT_FOUND`, `WORKFLOW_PAUSED` is `RUN_PAUSED`, `WORKFLOW_EXPIRED` is
+  `RUN_EXPIRED`, `WORKFLOW_FAILED` is `RUN_FAILED`, `WORKFLOW_CANCELLED` is
+  `RUN_CANCELLED`, `SUB_WORKFLOW_FAILED` is `CHILD_RUN_FAILED`,
+  `WORKFLOW_SUCCESS_CASE_NOT_MET` is `RUN_SUCCESS_CASE_NOT_MET`, and
+  `WORKFLOW_OUTPUT_SKIPPED` is `RUN_OUTPUT_SKIPPED`. The catalog members
+  take the same names (Python and TypeScript `RUN_ENQUEUE_FAILED`, ...;
+  Rust `RunEnqueueFailed`, ...). The start-miss reasons of a paused,
+  cancelled or expired run are `RUN_PAUSED`, `RUN_CANCELLED` and
+  `RUN_EXPIRED`. The handle error code `WORKFLOW_NOT_FOUND` and the
+  monitoring event kinds do not change. Upgrade: the run-table migration
+  writes the new text of each stored built-in code of a run result, a run
+  error, a node result, a node `retry_for` list and a phase-2 quarantine
+  record, and the digests of the quarantine record and of the pending
+  record that names it, in the same statements. Before any write,
+  `horsies upgrade` reads the stored custom codes, and the migration does
+  the same as its first step: a stored custom code whose text is one of the
+  14 new texts (an error code, an attempt code, a history code, a `retry_for`
+  element) ends the run with `CUSTOM_CODES_NAMED_AS_BUILT_IN`, which names
+  each code, its place and its row count; nothing is written. A keyed send,
+  or a send with a given task id, sent before the upgrade with a
+  `retry_for` that names one of the 14 codes, and sent again after it,
+  answers `KEY_CONFLICT` or `PAYLOAD_MISMATCH`: its fingerprint holds the
+  old text, and nothing runs twice. Breaking: code that matches an error
+  code by its text, and a `retry_for` list, take the new texts.
+
+- **Breaking: a run that is `PENDING` or `RUNNING` is now `ACTIVE`
+  (Python, Rust, TypeScript).** A run has one state while it is in
+  progress. The run state types hold `ACTIVE` in place of `PENDING` and
+  `RUNNING`: Python `WorkflowStatus.ACTIVE`; Rust `WorkflowStatus::Active`
+  (the core crate names the type `horsies_core::RunState`; the client
+  crate keeps the name `WorkflowStatus`); TypeScript
+  `WorkflowStatus.ACTIVE`. A handle status read, the status of a child
+  summary and the monitoring run reads give `ACTIVE`. A pause goes from
+  `ACTIVE` to `PAUSED`, and a resume from `PAUSED` to `ACTIVE`. The status
+  filter of the run list read (`list_workflow_runs(status=...)` in Python,
+  `WorkflowRunsQuery::with_status` in Rust, `WorkflowRunsQuery.status` in
+  TypeScript) matches the stored state: a filter of `PENDING` or `RUNNING`
+  now matches no run. Node and task states do not change. Upgrade: the
+  migration that maps each stored `PENDING` and `RUNNING` run to `ACTIVE`
+  runs in the advance to release line 3 (`horsies upgrade` with this
+  build). Breaking: an exhaustive `match` or `switch` on the run state
+  needs the `ACTIVE` arm in place of the two, and code that compares a
+  run state with `PENDING` or `RUNNING` compares with `ACTIVE`.
+
 - **Breaking: `RELEASE_LINE_ADVANCED` is removed; every call gives
   `RELEASE_LINE_NEWER` or `RELEASE_LINE_SUPERSEDED` (Python, Rust,
   TypeScript).** A send, a workflow start, a send in the caller's

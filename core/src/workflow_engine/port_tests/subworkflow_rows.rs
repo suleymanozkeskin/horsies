@@ -337,7 +337,7 @@ async fn a_root_nesting_stops_at_the_depth_limit() {
     );
     assert_eq!(
         failed_node_code(&db.pool, deepest[0], 0).await.as_deref(),
-        Some("SUBWORKFLOW_DEPTH_LIMIT_REACHED")
+        Some("CHILD_GRAPH_DEPTH_LIMIT_REACHED")
     );
     assert_eq!(workflow_status(&db.pool, root_id).await, "FAILED");
     db.drop().await;
@@ -378,14 +378,14 @@ async fn a_dependent_nesting_stops_at_the_depth_limit() {
     );
     assert_eq!(
         failed_node_code(&db.pool, deepest[0], 1).await.as_deref(),
-        Some("SUBWORKFLOW_DEPTH_LIMIT_REACHED")
+        Some("CHILD_GRAPH_DEPTH_LIMIT_REACHED")
     );
     db.drop().await;
 }
 
 /// `TestSubworkflowIntegration.test_child_task_prepare_failure_does_not_commit_partial_child`:
 /// a later child node that cannot be prepared (no resolved queue) fails the
-/// parent node with `WORKFLOW_ENQUEUE_FAILED` naming that node, and no child
+/// parent node with `RUN_ENQUEUE_FAILED` naming that node, and no child
 /// row is kept.
 #[tokio::test]
 async fn a_child_node_that_cannot_be_prepared_fails_the_parent_node_and_keeps_no_child() {
@@ -433,7 +433,7 @@ async fn a_child_node_that_cannot_be_prepared_fails_the_parent_node_and_keeps_no
     assert_eq!(sub.status, "FAILED");
     assert_eq!(sub.sub_workflow_id, None);
     let error = stored_result_error(&sub.result.expect("the node stores its failure"));
-    assert_eq!(code(&error).as_deref(), Some("WORKFLOW_ENQUEUE_FAILED"));
+    assert_eq!(code(&error).as_deref(), Some("RUN_ENQUEUE_FAILED"));
     assert!(
         error
             .message

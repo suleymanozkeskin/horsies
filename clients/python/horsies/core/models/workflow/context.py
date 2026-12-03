@@ -196,11 +196,11 @@ class WorkflowContextMissingId(RuntimeError):
     node has no ``node_id``.
 
     Attributes:
-        code: ``ContractCode.WORKFLOW_CONTEXT_MISSING_ID``.
+        code: ``ContractCode.RUN_CONTEXT_MISSING_ID``.
     """
 
-    code: ClassVar[Literal[ContractCode.WORKFLOW_CONTEXT_MISSING_ID]] = (
-        ContractCode.WORKFLOW_CONTEXT_MISSING_ID
+    code: ClassVar[Literal[ContractCode.RUN_CONTEXT_MISSING_ID]] = (
+        ContractCode.RUN_CONTEXT_MISSING_ID
     )
 
 

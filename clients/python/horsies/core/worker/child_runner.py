@@ -680,9 +680,9 @@ type StartMissReason = Literal[
     'DEADLINE_PASSED',
     'NOT_HELD',
     'LEASE_EXPIRED',
-    'WORKFLOW_PAUSED',
-    'WORKFLOW_CANCELLED',
-    'WORKFLOW_EXPIRED',
+    'RUN_PAUSED',
+    'RUN_CANCELLED',
+    'RUN_EXPIRED',
     'NODE_NOT_LINKED',
 ]
 """Why ``horsies_start_attempt`` did not start the row: the first guard that
@@ -692,7 +692,7 @@ failed, in the function's order (``AttemptMissed.reason``).
   ``good_until`` passed: the expiry applies.
 - ``NOT_HELD``: absent, or the status, owner or claim generation differs.
 - ``LEASE_EXPIRED``: the claim lease passed.
-- ``WORKFLOW_PAUSED``, ``WORKFLOW_CANCELLED``, ``WORKFLOW_EXPIRED``: the
+- ``RUN_PAUSED``, ``RUN_CANCELLED``, ``RUN_EXPIRED``: the
   workflow of the task.
 - ``NODE_NOT_LINKED``: a workflow task whose node is absent or not in a
   runnable status.
@@ -1048,7 +1048,7 @@ def _after_missed_start(
     which ends by the end of the start attempt that began at
     ``attempt_began`` (``attempt_elapsed_ms``).
 
-    - ``WORKFLOW_PAUSED``, ``WORKFLOW_CANCELLED``, ``WORKFLOW_EXPIRED``,
+    - ``RUN_PAUSED``, ``RUN_CANCELLED``, ``RUN_EXPIRED``,
       ``NODE_NOT_LINKED``: the miss of a workflow task. One
       ``horsies_run_task_stop_before_start``
       (``CoreChildHandle.stop_workflow_task_before_start``), fenced to the
@@ -1072,7 +1072,7 @@ def _after_missed_start(
         ``start_ended_by``.
     """
     match reason:
-        case 'WORKFLOW_PAUSED' | 'WORKFLOW_CANCELLED' | 'WORKFLOW_EXPIRED' | 'NODE_NOT_LINKED':
+        case 'RUN_PAUSED' | 'RUN_CANCELLED' | 'RUN_EXPIRED' | 'NODE_NOT_LINKED':
             logger.info(
                 f'Blocking task {task_id} execution before start - the start '
                 f'missed with {reason}'

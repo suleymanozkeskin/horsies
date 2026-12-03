@@ -62,9 +62,9 @@ class TestTaggedSerialization:
         'code',
         [
             OperationalCode.WORKER_CRASHED,
-            ContractCode.WORKFLOW_CONTEXT_MISSING_ID,
+            ContractCode.RUN_CONTEXT_MISSING_ID,
             RetrievalCode.WAIT_TIMEOUT,
-            OutcomeCode.WORKFLOW_PAUSED,
+            OutcomeCode.RUN_PAUSED,
         ],
         ids=lambda c: f'{type(c).__name__}.{c.name}',
     )
@@ -85,14 +85,14 @@ class TestTaggedSerialization:
         All serialization paths are safe: model_dump(), model_dump(mode='json'),
         model_dump_json(), and json.dumps(model_dump()).
         """
-        te = TaskError(code=OutcomeCode.WORKFLOW_PAUSED, message='test')
+        te = TaskError(code=OutcomeCode.RUN_PAUSED, message='test')
         python_dict = te.model_dump()
-        assert python_dict['code'] == {'__builtin_task_code__': 'WORKFLOW_PAUSED'}
+        assert python_dict['code'] == {'__builtin_task_code__': 'RUN_PAUSED'}
 
         # json.dumps(model_dump()) → model_validate_json() is safe
         via_json_dumps = json.dumps(python_dict)
         restored = TaskError.model_validate_json(via_json_dumps)
-        assert restored.code is OutcomeCode.WORKFLOW_PAUSED
+        assert restored.code is OutcomeCode.RUN_PAUSED
 
     def test_model_dump_python_mode_custom_code_stays_plain(self) -> None:
         """Custom codes stay as plain strings in python-mode dump."""
@@ -117,8 +117,8 @@ class TestRoundTripCoercion:
             OperationalCode.TASK_EXCEPTION,
             ContractCode.NO_TYPE_AVAILABLE,
             RetrievalCode.RESULT_NOT_READY,
-            OutcomeCode.WORKFLOW_PAUSED,
-            OutcomeCode.SUB_WORKFLOW_FAILED,
+            OutcomeCode.RUN_PAUSED,
+            OutcomeCode.CHILD_RUN_FAILED,
         ],
         ids=lambda c: f'{type(c).__name__}.{c.name}',
     )
@@ -201,7 +201,7 @@ class TestStrictConstruction:
 
     def test_reserved_string_rejected(self) -> None:
         with pytest.raises(ValueError, match='reserved built-in error code'):
-            TaskError(code='WORKFLOW_PAUSED')
+            TaskError(code='RUN_PAUSED')
 
     def test_reserved_string_rejected_operational(self) -> None:
         with pytest.raises(ValueError, match='reserved built-in error code'):
@@ -231,8 +231,8 @@ class TestStrictConstruction:
             TaskError(code=code)
 
     def test_enum_member_accepted(self) -> None:
-        te = TaskError(code=OutcomeCode.WORKFLOW_PAUSED, message='ok')
-        assert te.code is OutcomeCode.WORKFLOW_PAUSED
+        te = TaskError(code=OutcomeCode.RUN_PAUSED, message='ok')
+        assert te.code is OutcomeCode.RUN_PAUSED
 
     def test_custom_string_accepted(self) -> None:
         te = TaskError(code='MY_CUSTOM_CODE', message='ok')
@@ -303,13 +303,13 @@ class TestNestedModelRoundTrip:
 
         original = Payload(
             error=TaskError(
-                code=OutcomeCode.WORKFLOW_PAUSED, message='paused',
+                code=OutcomeCode.RUN_PAUSED, message='paused',
             ),
         )
         data = original.model_dump(mode='json')
         restored = Payload.model_validate(data)
 
-        assert restored.error.code is OutcomeCode.WORKFLOW_PAUSED
+        assert restored.error.code is OutcomeCode.RUN_PAUSED
 
     def test_nested_taskerror_roundtrips_via_model_validate_json(self) -> None:
         class Payload(BaseModel):
@@ -367,10 +367,10 @@ class TestMatchBehavior:
     """Verify match/case works for both member-level and family-level matching."""
 
     def test_member_level_match(self) -> None:
-        te = TaskError(code=OutcomeCode.WORKFLOW_PAUSED, message='paused')
+        te = TaskError(code=OutcomeCode.RUN_PAUSED, message='paused')
         matched = False
         match te.code:
-            case OutcomeCode.WORKFLOW_PAUSED:
+            case OutcomeCode.RUN_PAUSED:
                 matched = True
             case _:
                 pass

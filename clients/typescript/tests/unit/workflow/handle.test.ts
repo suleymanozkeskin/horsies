@@ -112,14 +112,14 @@ describe("WorkflowHandle.get", () => {
     assert(stored.ok && stored.value.kind === "failed");
     assert.deepEqual([stored.value.error.kind, stored.value.error.code], ["custom", "ANY_CODE"]);
     assert(none.ok && none.value.kind === "failed");
-    assert.deepEqual([none.value.error.kind, none.value.error.code], ["builtIn", "WORKFLOW_CANCELLED"]);
+    assert.deepEqual([none.value.error.kind, none.value.error.code], ["builtIn", "RUN_CANCELLED"]);
   });
 
-  test("a paused workflow: WORKFLOW_PAUSED", async () => {
+  test("a paused workflow: RUN_PAUSED", async () => {
     const read = await handle({ wait: { kind: "paused" } }).handle.get();
 
     assert(read.ok && read.value.kind === "failed");
-    assert.deepEqual([read.value.error.kind, read.value.error.code], ["builtIn", "WORKFLOW_PAUSED"]);
+    assert.deepEqual([read.value.error.kind, read.value.error.code], ["builtIn", "RUN_PAUSED"]);
   });
 
   const errors: readonly (readonly [string, CoreScript, string])[] = [
@@ -304,7 +304,7 @@ describe("WorkflowHandle.resultFor", () => {
   test("an id that no workflow has: workflowNotFound", async () => {
     assert.deepEqual(await handle({ nodeResult: { kind: "workflowAbsent" } }).handle.resultFor("count"), {
       ok: false,
-      error: { kind: "workflowNotFound", code: "WORKFLOW_NOT_FOUND" },
+      error: { kind: "workflowNotFound", code: "RUN_NOT_FOUND" },
     });
   });
 
@@ -424,7 +424,7 @@ describe("the other handle methods", () => {
     assert(!(await failed.cancel()).ok);
   });
 
-  test("results: one entry per node with an id, an unreadable text as unreadable; no workflow: WORKFLOW_NOT_FOUND", async () => {
+  test("results: one entry per node with an id, an unreadable text as unreadable; no workflow: RUN_NOT_FOUND", async () => {
     const results = await handle({
       nodeResults: {
         kind: "nodes",
@@ -443,7 +443,7 @@ describe("the other handle methods", () => {
 
     const absent = await handle({ nodeResults: { kind: "workflowAbsent" } }).handle.results();
 
-    assert(!absent.ok && absent.error.code === "WORKFLOW_NOT_FOUND");
+    assert(!absent.ok && absent.error.code === "RUN_NOT_FOUND");
   });
 
   test("tasks: the nodes; a stored status that is not a node status: STORED_DATA_INVALID", async () => {

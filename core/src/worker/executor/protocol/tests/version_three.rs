@@ -923,7 +923,7 @@ fn largest_attempt_ended(text: &str) -> crate::events::AnyEvent {
         [
             "DecidedByWorker",
             "NEIGHBOUR_BLOCKED_LOOP",
-            "WORKFLOW_RECOVERY_LIMIT_REACHED",
+            "RUN_RECOVERY_LIMIT_REACHED",
             ["Carrier", text],
             i64::MAX,
             "SHARED_THREAD",

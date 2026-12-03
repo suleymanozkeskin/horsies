@@ -2225,7 +2225,7 @@ def create_task_wrapper(
             case WorkflowContextMissingId():
                 return Err(TaskError(
                     exception=exc,
-                    code=ContractCode.WORKFLOW_CONTEXT_MISSING_ID,
+                    code=ContractCode.RUN_CONTEXT_MISSING_ID,
                     message=str(exc),
                     data={'task_name': task_name},
                 ))

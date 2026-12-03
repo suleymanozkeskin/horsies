@@ -1873,7 +1873,7 @@ BEGIN
 END
 $$;
 
--- horsies_requeue_stale_claims: newest text core/migrations/1030_run_tables.sql:1322
+-- horsies_requeue_stale_claims: newest text core/migrations/1030_run_tables.sql:1688
 CREATE OR REPLACE FUNCTION horsies_requeue_stale_claims(
     p_evidence text,
     p_stale_after_ms integer,
@@ -1978,7 +1978,7 @@ BEGIN
 END
 $$;
 
--- horsies_cancel_owned_orphan: newest text core/migrations/1030_run_tables.sql:1427
+-- horsies_cancel_owned_orphan: newest text core/migrations/1030_run_tables.sql:1793
 CREATE OR REPLACE FUNCTION horsies_cancel_owned_orphan(
     p_task_id uuid,
     p_worker_id text,
@@ -2061,7 +2061,7 @@ BEGIN
 END
 $$;
 
--- horsies_cancel_orphaned_tasks: newest text core/migrations/1030_run_tables.sql:1510
+-- horsies_cancel_orphaned_tasks: newest text core/migrations/1030_run_tables.sql:1876
 CREATE OR REPLACE FUNCTION horsies_cancel_orphaned_tasks(p_batch_size integer) RETURNS TABLE(
     task_id uuid,
     ordinality bigint,
@@ -2209,7 +2209,7 @@ BEGIN
 END
 $$;
 
--- horsies_move_task_to_history: newest text core/migrations/1030_run_tables.sql:3480
+-- horsies_move_task_to_history: newest text core/migrations/1030_run_tables.sql:3846
 CREATE OR REPLACE FUNCTION horsies_move_task_to_history(p_task horsies_tasks, p_terminal_status text, p_terminalization_kind text, p_terminal_at timestamp with time zone, p_result text, p_error_code text, p_failed_reason text) RETURNS void
     LANGUAGE plpgsql
     AS $$
@@ -2448,7 +2448,7 @@ BEGIN
 END
 $$;
 
--- horsies_move_tasks_to_history: newest text core/migrations/1030_run_tables.sql:3719
+-- horsies_move_tasks_to_history: newest text core/migrations/1030_run_tables.sql:4085
 CREATE OR REPLACE FUNCTION horsies_move_tasks_to_history(p_task_ids uuid[], p_terminal_status text, p_terminalization_kind text, p_terminal_at timestamp with time zone, p_result text, p_error_code text, p_failed_reason text) RETURNS void
     LANGUAGE plpgsql
     AS $$
@@ -2677,7 +2677,7 @@ BEGIN
 END
 $$;
 
--- horsies_monitoring_task_detail: newest text core/migrations/1030_run_tables.sql:3948
+-- horsies_monitoring_task_detail: newest text core/migrations/1030_run_tables.sql:4314
 CREATE OR REPLACE FUNCTION horsies_monitoring_task_detail(
     p_task_id uuid,
     p_with_result boolean,
@@ -2788,7 +2788,7 @@ BEGIN
 END;
 $$;
 
--- horsies_start_attempt: newest text core/migrations/1030_run_tables.sql:5200
+-- horsies_start_attempt: newest text core/migrations/1030_run_tables.sql:5604
 CREATE OR REPLACE FUNCTION horsies_start_attempt(
     p_task_id uuid,
     p_worker_id text,
@@ -2864,17 +2864,17 @@ BEGIN
         FOR UPDATE OF n;
         IF FOUND AND v_link.workflow_status = 'PAUSED' THEN
             RETURN QUERY
-            SELECT 'MISSED'::text, 'WORKFLOW_PAUSED'::text, NULL::timestamptz, NULL::uuid, NULL::integer, NULL::uuid;
+            SELECT 'MISSED'::text, 'RUN_PAUSED'::text, NULL::timestamptz, NULL::uuid, NULL::integer, NULL::uuid;
             RETURN;
         END IF;
         IF FOUND AND v_link.workflow_status = 'CANCELLED' THEN
             RETURN QUERY
-            SELECT 'MISSED'::text, 'WORKFLOW_CANCELLED'::text, NULL::timestamptz, NULL::uuid, NULL::integer, NULL::uuid;
+            SELECT 'MISSED'::text, 'RUN_CANCELLED'::text, NULL::timestamptz, NULL::uuid, NULL::integer, NULL::uuid;
             RETURN;
         END IF;
         IF FOUND AND v_link.workflow_status = 'EXPIRED' THEN
             RETURN QUERY
-            SELECT 'MISSED'::text, 'WORKFLOW_EXPIRED'::text, NULL::timestamptz, NULL::uuid, NULL::integer, NULL::uuid;
+            SELECT 'MISSED'::text, 'RUN_EXPIRED'::text, NULL::timestamptz, NULL::uuid, NULL::integer, NULL::uuid;
             RETURN;
         END IF;
         IF NOT FOUND OR v_link.node_status NOT IN ('ENQUEUED', 'READY', 'PENDING', 'RUNNING') THEN
@@ -3312,7 +3312,7 @@ BEGIN
 END
 $$;
 
--- horsies_claim_states: newest text core/migrations/1031_run_function_names.sql:1388
+-- horsies_claim_states: newest text core/migrations/1031_run_function_names.sql:1350
 CREATE OR REPLACE FUNCTION horsies_claim_states(
     p_worker_id text,
     p_task_ids uuid[],
@@ -3418,7 +3418,7 @@ BEGIN
 END
 $$;
 
--- horsies_finish_failed_attempt: newest text core/migrations/1031_run_function_names.sql:1494
+-- horsies_finish_failed_attempt: newest text core/migrations/1031_run_function_names.sql:1456
 CREATE OR REPLACE FUNCTION horsies_finish_failed_attempt(
     p_task_id uuid,
     p_worker_id text,
@@ -3680,7 +3680,7 @@ BEGIN
 END
 $$;
 
--- horsies_enqueue_task: newest text core/migrations/1031_run_function_names.sql:1904
+-- horsies_enqueue_task: newest text core/migrations/1031_run_function_names.sql:1866
 CREATE OR REPLACE FUNCTION horsies_enqueue_task(
     p_task_id uuid,
     p_task_name text,
@@ -3891,7 +3891,7 @@ BEGIN
 END
 $$;
 
--- horsies_abandon_nodes_of_paused_runs: newest text core/migrations/1031_run_function_names.sql:2128
+-- horsies_abandon_nodes_of_paused_runs: newest text core/migrations/1031_run_function_names.sql:2090
 CREATE OR REPLACE FUNCTION horsies_abandon_nodes_of_paused_runs(p_workflow_ids uuid[]) RETURNS SETOF horsies_terminalization_outcome
     LANGUAGE plpgsql
     AS $$
@@ -3945,7 +3945,7 @@ BEGIN
 END
 $$;
 
--- horsies_cancel_nodes_of_cancelled_run: newest text core/migrations/1031_run_function_names.sql:2182
+-- horsies_cancel_nodes_of_cancelled_run: newest text core/migrations/1031_run_function_names.sql:2144
 CREATE OR REPLACE FUNCTION horsies_cancel_nodes_of_cancelled_run(p_workflow_ids uuid[]) RETURNS SETOF horsies_terminalization_outcome
     LANGUAGE plpgsql
     AS $$
@@ -4002,7 +4002,7 @@ BEGIN
 END
 $$;
 
--- horsies_run_node_tasks_insert: newest text core/migrations/1031_run_function_names.sql:2354
+-- horsies_run_node_tasks_insert: newest text core/migrations/1031_run_function_names.sql:2316
 CREATE OR REPLACE FUNCTION horsies_run_node_tasks_insert(
     p_workflow_id uuid, p_task_indexes integer[], p_row_time timestamp with time zone
 ) RETURNS integer
@@ -4090,7 +4090,7 @@ BEGIN
 END;
 $$;
 
--- horsies_monitoring_graph_node: newest text core/migrations/1031_run_function_names.sql:3811
+-- horsies_monitoring_graph_node: newest text core/migrations/1031_run_function_names.sql:3773
 CREATE OR REPLACE FUNCTION horsies_monitoring_graph_node(
     p_workflow_id uuid,
     p_task_index integer

@@ -213,7 +213,7 @@ def _depth_limit_finding(node_name: str, child_depth: int) -> WorkflowValidation
         ],
         help_text=(
             'nest fewer levels; at run time this node fails with '
-            'SUBWORKFLOW_DEPTH_LIMIT_REACHED'
+            'CHILD_GRAPH_DEPTH_LIMIT_REACHED'
         ),
     )
 

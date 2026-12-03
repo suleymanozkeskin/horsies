@@ -9,7 +9,7 @@ other target may have failed and `prewarm_search` (declared optional) probably
 did too.
 
 The second is chosen so that *both* publishes fail. No SuccessCase can be
-satisfied, and the run fails with `WORKFLOW_SUCCESS_CASE_NOT_MET` — which is a
+satisfied, and the run fails with `RUN_SUCCESS_CASE_NOT_MET` — which is a
 different and more useful answer than "a task failed". The campaign id is not
 rigged: the scenario searches for an id whose draws already reject at both
 targets.
@@ -120,6 +120,6 @@ def run() -> int:
     bullet(f'{WEB_BASE_URL}/?status=EXPIRED  the tail that was never claimed')
     bullet('  EXPIRED is not FAILED — the deadline passed before execution started')
     bullet(f'{WEB_BASE_URL}/workflows  compare the two campaign runs')
-    bullet('  the failing one reports WORKFLOW_SUCCESS_CASE_NOT_MET, not a task error')
+    bullet('  the failing one reports RUN_SUCCESS_CASE_NOT_MET, not a task error')
     bullet('  prewarm_search fails in both and changes nothing — no case requires it')
     return 0

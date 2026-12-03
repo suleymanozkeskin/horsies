@@ -1177,7 +1177,7 @@ SELECT lc_expect(
     'start: a paused workflow',
     (SELECT concat_ws('|', outcome, miss_reason) FROM horsies_start_attempt(
         '00000000-0000-7000-8000-000000000d13', 'w1', now() - interval '1 second', 42, 'h', 'p')),
-    'MISSED|WORKFLOW_PAUSED'
+    'MISSED|RUN_PAUSED'
 );
 SELECT lc_expect(
     'start: a paused workflow leaves the row and the node as they were',
@@ -1193,7 +1193,7 @@ SELECT lc_expect(
     'start: a cancelled workflow',
     (SELECT concat_ws('|', outcome, miss_reason) FROM horsies_start_attempt(
         '00000000-0000-7000-8000-000000000d14', 'w1', now() - interval '1 second', 42, 'h', 'p')),
-    'MISSED|WORKFLOW_CANCELLED'
+    'MISSED|RUN_CANCELLED'
 );
 SELECT lc_task('00000000-0000-7000-8000-000000000d15', 'CLAIMED', 'w1', TRUE);
 SELECT lc_node('00000000-0000-7000-8000-000000000f15', '00000000-0000-7000-8000-000000000e01', 2, 'COMPLETED',

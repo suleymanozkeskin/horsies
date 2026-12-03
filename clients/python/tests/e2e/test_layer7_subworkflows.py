@@ -134,7 +134,7 @@ def _assert_subworkflow_error(
 ) -> SubWorkflowFailure:
     err = outcome_error(outcome)
     assert isinstance(err, SubWorkflowFailure), f'expected SubWorkflowFailure, got {err}'
-    assert err.code == OutcomeCode.SUB_WORKFLOW_FAILED
+    assert err.code == OutcomeCode.CHILD_RUN_FAILED
     if child_id is not None:
         assert err.sub_workflow_id == child_id
     assert err.sub_workflow_summary.status == WorkflowStatus.FAILED
@@ -474,7 +474,7 @@ async def test_subworkflow_failure_pause_policy_preserves_error_after_resume(
         assert paused, 'workflow should auto-pause after child workflow failure'
 
         paused_result = await asyncio.to_thread(handle.get, wait_ms=1000)
-        assert_failed(paused_result, expected_code='WORKFLOW_PAUSED')
+        assert_failed(paused_result, expected_code='RUN_PAUSED')
 
         task_rows = await _workflow_task_rows(broker, str(handle.workflow_id))
         parent_task = task_rows[0]
@@ -1413,7 +1413,7 @@ async def test_subworkflow_pause_running_child(
             current_resources(broker).session_factory, str(handle.workflow_id),
         ) == 'PAUSED'
         assert await get_workflow_status(current_resources(broker).session_factory, child_id) == 'PAUSED'
-        assert_failed(await asyncio.to_thread(handle.get, wait_ms=1000), expected_code='WORKFLOW_PAUSED')
+        assert_failed(await asyncio.to_thread(handle.get, wait_ms=1000), expected_code='RUN_PAUSED')
 
 
 async def test_subworkflow_pause_resume_completes(

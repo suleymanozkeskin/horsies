@@ -470,7 +470,7 @@ fn the_arguments_hold_one_aligned_element_per_row() {
 
 /// A sub-workflow root whose child has no registration under its key gets
 /// no pre-built child: a failed-node record carries its error envelope
-/// (`SUBWORKFLOW_LOAD_FAILED`, Python's message with the workflow name and
+/// (`CHILD_GRAPH_LOAD_FAILED`, Python's message with the workflow name and
 /// the definition key in `data`, `core/workflows/engine.py:577-581`), and the
 /// start runs in a transaction.
 #[test]
@@ -489,7 +489,7 @@ fn a_subworkflow_root_whose_child_is_not_registered_gets_a_failed_record() {
     let crate::core::TaskResult::Err(error) = stored else {
         panic!("a failed record stores an error");
     };
-    assert_eq!(error.error_code.to_string(), "SUBWORKFLOW_LOAD_FAILED");
+    assert_eq!(error.error_code.to_string(), "CHILD_GRAPH_LOAD_FAILED");
     assert_eq!(
         error.message.as_deref(),
         Some("Failed to load subworkflow definition for orphan_parent:0")
@@ -501,7 +501,7 @@ fn a_subworkflow_root_whose_child_is_not_registered_gets_a_failed_record() {
 }
 
 /// A sub-workflow root whose registered builder fails gets a failed-node
-/// record with `WORKFLOW_ENQUEUE_FAILED`: the Python class of the builder's
+/// record with `RUN_ENQUEUE_FAILED`: the Python class of the builder's
 /// error, its text, and the workflow by name in the message; the workflow id
 /// and the node in `data` (Python `core/workflows/engine.py:1196-1211`).
 #[test]
@@ -525,7 +525,7 @@ fn a_subworkflow_root_whose_builder_fails_gets_a_failed_record() {
     let crate::core::TaskResult::Err(error) = stored else {
         panic!("a failed record stores an error");
     };
-    assert_eq!(error.error_code.to_string(), "WORKFLOW_ENQUEUE_FAILED");
+    assert_eq!(error.error_code.to_string(), "RUN_ENQUEUE_FAILED");
     assert_eq!(
         error.message.as_deref(),
         Some(
@@ -540,7 +540,7 @@ fn a_subworkflow_root_whose_builder_fails_gets_a_failed_record() {
 }
 
 /// Params that the client's params type does not decode as a whole:
-/// `WORKFLOW_ENQUEUE_FAILED` with Python's prefix and suffix around the
+/// `RUN_ENQUEUE_FAILED` with Python's prefix and suffix around the
 /// decode's text, cut at 200 characters, with no exception class; the
 /// workflow id and the node in `data`.
 #[test]
@@ -551,7 +551,7 @@ fn a_params_decode_failure_keeps_the_decode_text_without_a_class() {
     let kept: String = decode_text.chars().take(BUILD_FAILURE_TEXT_CHARS).collect();
     let expected = format!("Subworkflow build failed: {kept} (workflow parent:2)");
 
-    assert_eq!(error.error_code.to_string(), "WORKFLOW_ENQUEUE_FAILED");
+    assert_eq!(error.error_code.to_string(), "RUN_ENQUEUE_FAILED");
     assert_eq!(error.message.as_deref(), Some(expected.as_str()));
     assert_eq!(
         error.data_value(),
@@ -577,7 +577,7 @@ const CLIENT_CHILD_KEY: &str = "tests.start_statement.client_child.v1";
 const CLIENT_MISSING_KEY: &str = "tests.start_statement.client_missing.v1";
 /// The envelope that the scripted client stores for a child it cannot load.
 const CLIENT_FAILURE_RESULT: &str =
-    r#"{"err":{"error_code":"SUBWORKFLOW_LOAD_FAILED","message":"scripted"}}"#;
+    r#"{"err":{"error_code":"CHILD_GRAPH_LOAD_FAILED","message":"scripted"}}"#;
 
 /// The spec data of a workflow `name` with the nodes `nodes` (JSON values)
 /// and the queue classes `classes`.

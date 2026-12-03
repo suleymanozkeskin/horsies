@@ -491,10 +491,10 @@ pub(crate) async fn build_child<'a>(
 /// - an `args_from` value that is not a JSON integer
 ///   ([`read_args_from`]): `args_from has non-int values for subworkflow
 ///   task <index>`;
-/// - an `args_from` key that names a static member: `WORKFLOW_ENQUEUE_FAILED`
+/// - an `args_from` key that names a static member: `RUN_ENQUEUE_FAILED`
 ///   (Python `core/workflows/engine.py:1111-1123`);
 /// - a merged input from which the builder input cannot be made
-///   ([`ChildSpecError::of_stored_input`], `WORKFLOW_ENQUEUE_FAILED`).
+///   ([`ChildSpecError::of_stored_input`], `RUN_ENQUEUE_FAILED`).
 ///
 /// Python decodes the static members against the builder before it reads
 /// `args_from`; here the builder decodes after this merge, so a node whose
@@ -694,7 +694,7 @@ pub fn params_refused_error(
 
 /// The error of the sub-workflow node `task_index` of the workflow
 /// `workflow_id` (named `workflow_name`) whose registered child gave no spec:
-/// `WORKFLOW_ENQUEUE_FAILED`,
+/// `RUN_ENQUEUE_FAILED`,
 /// `Subworkflow build failed: <class>: <text, 200 characters> (workflow <name>:<index>)`,
 /// with the workflow id and the node in `data` (Python
 /// `core/workflows/engine.py:1196-1211`, `_fail_enqueued_task` at `:507-512`).
@@ -716,7 +716,7 @@ pub fn build_failed_error(
 /// The error of the sub-workflow node `task_index` of the workflow
 /// `workflow_id` (named `workflow_name`) whose builder input does not decode
 /// as the params type of the client's builder as a whole (a parameter with
-/// no member, for one): `WORKFLOW_ENQUEUE_FAILED`,
+/// no member, for one): `RUN_ENQUEUE_FAILED`,
 /// `Subworkflow build failed: <decode text, 200 characters> (workflow <name>:<index>)`,
 /// with the workflow id and the node in `data`. Python gives the class of
 /// the exception that `build_with` raised (`TypeError: `) before the text; a
@@ -731,7 +731,7 @@ pub fn params_decode_failed_error(
     child_build_failure(workflow_id, workflow_name, task_index, &text)
 }
 
-/// `WORKFLOW_ENQUEUE_FAILED` of the sub-workflow node `task_index` of the
+/// `RUN_ENQUEUE_FAILED` of the sub-workflow node `task_index` of the
 /// workflow `workflow_id` (named `workflow_name`):
 /// `Subworkflow build failed: <failure> (workflow <name>:<index>)`, with the
 /// workflow id and the node in `data` (Python `_fail_enqueued_task`,
@@ -750,7 +750,7 @@ fn child_build_failure(
             }),
         )),
         ..TaskError::built_in(
-            OperationalCode::WorkflowEnqueueFailed,
+            OperationalCode::RunEnqueueFailed,
             format!("Subworkflow build failed: {failure} (workflow {workflow_name}:{task_index})"),
         )
     }
@@ -789,7 +789,7 @@ pub fn subworkflow_load_failed_error(
             &serde_json::json!({ "definition_key": definition_key }),
         )),
         ..TaskError::built_in(
-            OperationalCode::SubworkflowLoadFailed,
+            OperationalCode::ChildGraphLoadFailed,
             format!(
                 "Failed to load subworkflow definition for {parent_workflow_name}:{task_index}"
             ),

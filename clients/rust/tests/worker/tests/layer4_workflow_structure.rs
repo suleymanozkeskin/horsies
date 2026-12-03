@@ -328,7 +328,7 @@ async fn test_workflow_cancellation() {
             node.status
         );
     }
-    assert_eq!(failed_code(&handle).await, "WORKFLOW_CANCELLED");
+    assert_eq!(failed_code(&handle).await, "RUN_CANCELLED");
 }
 
 /// The reaper interval of the suite's instance: the worker runs a reaper

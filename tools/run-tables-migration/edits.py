@@ -66,9 +66,32 @@ COLUMN_RENAMES: Final[dict[str, str]] = {
 
 IDENTIFIER_RENAMES: Final[dict[str, str]] = {**TABLE_RENAMES, **COLUMN_RENAMES}
 
+# The built-in task codes that name the run, and the start-miss reasons of a paused, cancelled or expired run.
+# A function writes each as a whole quoted literal. `WORKFLOW_PAUSED` is also the kind of a pause event, and that
+# kind takes the same new text. This is the one map of the old and the new code texts: generate.py renames the
+# literals of the function texts with it, stored_codes.py makes the custom-code check and the rename function of
+# the stored codes from it, and a later rewrite of stored rows reads the same map.
+CODE_RENAMES: Final[dict[str, str]] = {
+    "WORKFLOW_ENQUEUE_FAILED": "RUN_ENQUEUE_FAILED",
+    "SUBWORKFLOW_LOAD_FAILED": "CHILD_GRAPH_LOAD_FAILED",
+    "WORKFLOW_RECOVERY_LIMIT_REACHED": "RUN_RECOVERY_LIMIT_REACHED",
+    "SUBWORKFLOW_DEPTH_LIMIT_REACHED": "CHILD_GRAPH_DEPTH_LIMIT_REACHED",
+    "WORKFLOW_START_INCOMPLETE": "RUN_START_INCOMPLETE",
+    "WORKFLOW_CONTEXT_MISSING_ID": "RUN_CONTEXT_MISSING_ID",
+    "WORKFLOW_NOT_FOUND": "RUN_NOT_FOUND",
+    "WORKFLOW_PAUSED": "RUN_PAUSED",
+    "WORKFLOW_EXPIRED": "RUN_EXPIRED",
+    "WORKFLOW_FAILED": "RUN_FAILED",
+    "WORKFLOW_CANCELLED": "RUN_CANCELLED",
+    "SUB_WORKFLOW_FAILED": "CHILD_RUN_FAILED",
+    "WORKFLOW_SUCCESS_CASE_NOT_MET": "RUN_SUCCESS_CASE_NOT_MET",
+    "WORKFLOW_OUTPUT_SKIPPED": "RUN_OUTPUT_SKIPPED",
+}
+
 # Whole quoted literals.
 LITERAL_RENAMES: Final[dict[str, str]] = {
     "horsies_workflow_event_id": "horsies_run_event_id",
+    **CODE_RENAMES,
 }
 
 # Code tokens that no re-created text may hold, unless a `Keep` names them.
@@ -134,6 +157,9 @@ def run_state(old: str, new: str, count: int = 1) -> Edit:
 
 
 FUNCTION_EDITS: Final[dict[str, FunctionEdits]] = {
+    "horsies_task_error_envelope": FunctionEdits(
+        edits=(Edit("set together, only for SUB_WORKFLOW_FAILED'", "set together, only for CHILD_RUN_FAILED'"),),
+    ),
     # The run status is text now; RETURN QUERY needs the declared result type.
     "horsies_find_non_runnable_workflow_tasks": FunctionEdits(
         edits=(Edit("    SELECT n.id, w.status\n", "    SELECT n.id, w.status::character varying\n"),),
@@ -320,7 +346,7 @@ FUNCTION_EDITS: Final[dict[str, FunctionEdits]] = {
         edits=(
             run_state("w.status = 'RUNNING'", "w.status = 'ACTIVE'"),
             run_state("move_descendants(p_workflow_id, 'RUNNING', 'PAUSED')", "move_descendants(p_workflow_id, 'ACTIVE', 'PAUSED')"),
-            *run_level_event("    ", "WORKFLOW_PAUSED", "RUN_PAUSED"),
+            *run_level_event("    ", "RUN_PAUSED", "RUN_PAUSED"),  # the code rename wrote the kind
         ),
     ),
     "horsies_workflow_resume": FunctionEdits(
@@ -334,7 +360,7 @@ FUNCTION_EDITS: Final[dict[str, FunctionEdits]] = {
         edits=(
             run_state("AND status = 'RUNNING';", "AND status = 'ACTIVE';", 2),
             run_state("move_descendants(p_workflow_id, 'RUNNING', 'PAUSED')", "move_descendants(p_workflow_id, 'ACTIVE', 'PAUSED')"),
-            *run_level_event("                ", "WORKFLOW_PAUSED", "RUN_PAUSED"),
+            *run_level_event("                ", "RUN_PAUSED", "RUN_PAUSED"),  # the code rename wrote the kind
         ),
     ),
     "horsies_workflow_phase2_record_raise": FunctionEdits(

@@ -1373,7 +1373,7 @@ class TestCreateTaskWrapperExecution:
             wrapper(x=1)
 
     def test_workflow_context_missing_id_error(self) -> None:
-        """WorkflowContextMissingId produces WORKFLOW_CONTEXT_MISSING_ID."""
+        """WorkflowContextMissingId produces RUN_CONTEXT_MISSING_ID."""
         def ctx_fn(*, x: int) -> Result[int, TaskError]:
             raise WorkflowContextMissingId('missing node id')
 
@@ -1383,7 +1383,7 @@ class TestCreateTaskWrapperExecution:
         result = wrapper(x=1)
 
         assert isinstance(result, Err)
-        assert result.err_value.code == ContractCode.WORKFLOW_CONTEXT_MISSING_ID
+        assert result.err_value.code == ContractCode.RUN_CONTEXT_MISSING_ID
 
     def test_generic_exception_uses_exception_mapper(self) -> None:
         """Unhandled exception resolved via exception_mapper chain."""

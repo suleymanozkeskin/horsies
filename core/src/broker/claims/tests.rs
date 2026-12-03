@@ -579,9 +579,9 @@ fn each_miss_reason_decodes() {
         ("DEADLINE_PASSED", StartMiss::DeadlinePassed),
         ("NOT_HELD", StartMiss::NotHeld),
         ("LEASE_EXPIRED", StartMiss::LeaseExpired),
-        ("WORKFLOW_PAUSED", StartMiss::WorkflowPaused),
-        ("WORKFLOW_CANCELLED", StartMiss::WorkflowCancelled),
-        ("WORKFLOW_EXPIRED", StartMiss::WorkflowExpired),
+        ("RUN_PAUSED", StartMiss::RunPaused),
+        ("RUN_CANCELLED", StartMiss::RunCancelled),
+        ("RUN_EXPIRED", StartMiss::RunExpired),
         ("NODE_NOT_LINKED", StartMiss::NodeNotLinked),
     ] {
         assert_eq!(
@@ -868,9 +868,9 @@ fn each_miss_reason_reads_back_from_its_text() {
         StartMiss::DeadlinePassed,
         StartMiss::NotHeld,
         StartMiss::LeaseExpired,
-        StartMiss::WorkflowPaused,
-        StartMiss::WorkflowCancelled,
-        StartMiss::WorkflowExpired,
+        StartMiss::RunPaused,
+        StartMiss::RunCancelled,
+        StartMiss::RunExpired,
         StartMiss::NodeNotLinked,
     ] {
         assert_eq!(StartMiss::from_wire(miss.as_str()), Some(miss));

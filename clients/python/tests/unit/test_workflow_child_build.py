@@ -176,7 +176,7 @@ class TestBuildChild:
     def test_a_definition_that_does_not_load_fails_the_node(self) -> None:
         error = _failure(_build(_broker(), _node(sub_definition_key='unknown.v1'), {}))
 
-        assert error.code is OperationalCode.SUBWORKFLOW_LOAD_FAILED
+        assert error.code is OperationalCode.CHILD_GRAPH_LOAD_FAILED
         assert error.message == 'Failed to load subworkflow definition for parent:3'
         assert error.data == {'definition_key': 'unknown.v1'}
 
@@ -240,7 +240,7 @@ class TestBuildChild:
             _build(_broker(), _node(node_input='{"value": 1}', args_from='{"value": 0}'), {}),
         )
 
-        assert error.code is OperationalCode.WORKFLOW_ENQUEUE_FAILED
+        assert error.code is OperationalCode.RUN_ENQUEUE_FAILED
         assert error.message == (
             "args_from key 'value' conflicts with static kwarg (subworkflow task 3)"
         )
@@ -275,7 +275,7 @@ class TestBuildChild:
             _build(_broker(), _node(sub_definition_key=BrokenChild.definition_key), {}),
         )
 
-        assert error.code is OperationalCode.WORKFLOW_ENQUEUE_FAILED
+        assert error.code is OperationalCode.RUN_ENQUEUE_FAILED
         assert error.message == (
             'Subworkflow build failed: RuntimeError: cannot build (workflow parent:3)'
         )
@@ -287,7 +287,7 @@ class TestBuildChild:
         ):
             error = _failure(_build(_broker(), _node(), {}))
 
-        assert error.code is OperationalCode.WORKFLOW_ENQUEUE_FAILED
+        assert error.code is OperationalCode.RUN_ENQUEUE_FAILED
         assert error.message == 'Invalid child task node args for child_build.value: positional args'
 
     def test_a_child_task_whose_queue_the_app_refuses_fails_the_node(self) -> None:
@@ -299,7 +299,7 @@ class TestBuildChild:
             built_spec.return_value = ValueChild.build_with(APP)
             error = _failure(_build(custom, _node(), {}))
 
-        assert error.code is OperationalCode.WORKFLOW_ENQUEUE_FAILED
+        assert error.code is OperationalCode.RUN_ENQUEUE_FAILED
         assert (error.message or '').startswith('Invalid queue/priority for child task child_build.value: ')
 
 
@@ -346,7 +346,7 @@ class TestBuildChildSpec:
         assert answer.message == 'Failed to load subworkflow definition for parent:3'
         envelope = json.loads(answer.failure_result)
         assert envelope['err']['error_code'] == {
-            '__builtin_task_code__': OperationalCode.SUBWORKFLOW_LOAD_FAILED.value,
+            '__builtin_task_code__': OperationalCode.CHILD_GRAPH_LOAD_FAILED.value,
         }
         assert envelope['err']['data'] == {'definition_key': 'child_build.missing.v1'}
 
@@ -395,7 +395,7 @@ class TestBuildChildSpec:
         assert 'does not encode as spec data' in answer.message
         envelope = json.loads(answer.failure_result)
         assert envelope['err']['error_code'] == {
-            '__builtin_task_code__': OperationalCode.WORKFLOW_ENQUEUE_FAILED.value,
+            '__builtin_task_code__': OperationalCode.RUN_ENQUEUE_FAILED.value,
         }
         assert envelope['err']['data'] == {
             'workflow_id': str(_request().parent_workflow_id),

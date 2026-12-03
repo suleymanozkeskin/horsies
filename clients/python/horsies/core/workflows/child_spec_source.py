@@ -10,7 +10,7 @@ node rows of the child. It answers:
 
 - ``ChildSpecBuilt``: the child's spec as workflow spec data;
 - ``ChildSpecRefused``: the node fails with the stored error, as the Python
-  build fails it; also ``WORKFLOW_ENQUEUE_FAILED`` when the child's spec
+  build fails it; also ``RUN_ENQUEUE_FAILED`` when the child's spec
   data does not encode (a text with a lone surrogate).
 
 An exception of the source, such as ``SerializationError`` for task options
@@ -114,7 +114,7 @@ def build_child_spec(
                         node.workflow_id,
                         node.task_index,
                         f'Child workflow {spec.name} does not encode as spec data: {refused}',
-                        OperationalCode.WORKFLOW_ENQUEUE_FAILED,
+                        OperationalCode.RUN_ENQUEUE_FAILED,
                     ))
                 case _ as unreachable:
                     assert_never(unreachable)

@@ -14,7 +14,7 @@ failed. No case requires `prewarm_search`, so its failure changes nothing — it
 fails about half the time and the result stays the same. It is listed as
 `optional` to record that intent; the field has no runtime effect. When *both*
 publishes fail, no case is satisfied and the workflow fails with
-`WORKFLOW_SUCCESS_CASE_NOT_MET`, which is a different and more informative
+`RUN_SUCCESS_CASE_NOT_MET`, which is a different and more informative
 outcome than "a task failed".
 
 `join='any'` decides when to move. `warm_cache_edge` fires on the first publish
