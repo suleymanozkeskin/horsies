@@ -1420,9 +1420,14 @@ async fn a_failed_unit_after_the_commit_leaves_its_nodes_ready_for_recovery() {
         vec![count - 1, count]
     );
 
-    let report = recover_workflow_tree(&broker, &children_with_child(), workflow_id)
-        .await
-        .expect("the recovery pass of the tree");
+    let report = recover_workflow_tree(
+        &broker,
+        &children_with_child(),
+        workflow_id,
+        DriveBudget::OneUnitDeadline,
+    )
+    .await
+    .expect("the recovery pass of the tree");
 
     assert_eq!(report.case1_5_subworkflow_started, 2);
     for index in 1..=count {
@@ -1877,6 +1882,55 @@ async fn a_workflow_recovery_drive_stops_at_its_budget_and_leaves_the_rest_ready
     assert_eq!(report.case1_6_subworkflow_completed, 1, "{report:?}");
     assert_eq!(node(&pool, parent, 0).await.0, "COMPLETED");
     assert_started_then_left_ready(&pool, parent, BUDGET_FAN_OUT, 2).await;
+}
+
+/// A resume of a paused parent whose sub-workflow node has an ended child,
+/// and whose advance promotes more sub-workflow nodes than one unit takes:
+/// the tree recovery pass of the resume (case 1.6) owes the child starts,
+/// and the resume returns after its last unit, with no time budget on the
+/// units. No node is left READY with no child.
+#[tokio::test]
+async fn a_resume_starts_every_owed_child_start_before_it_returns() {
+    let pool = crate::test_support::migrated_pool().await;
+    let broker = budget_worker_broker(&pool).await;
+    let parent = Uuid::new_v4();
+    let ended_child = Uuid::new_v4();
+    seed_workflow(&pool, parent, "PAUSED", None, None).await;
+    seed_workflow(
+        &pool,
+        ended_child,
+        "COMPLETED",
+        Some(parent),
+        Some(r#"{"__h_task_result__":true,"ok":1,"err":null}"#),
+    )
+    .await;
+    seed_subworkflow_node(
+        &pool,
+        parent,
+        0,
+        "RUNNING",
+        "{}",
+        Some(ended_child),
+        CHILD_KEY,
+    )
+    .await;
+    for index in 1..=BUDGET_FAN_OUT {
+        seed_subworkflow_node(&pool, parent, index, "PENDING", "{0}", None, CHILD_KEY).await;
+    }
+
+    let resumed = resume_client_workflow(&broker, parent, &budget_slow_builds())
+        .await
+        .expect("resume");
+
+    assert!(resumed);
+    assert_eq!(node(&pool, parent, 0).await.0, "COMPLETED");
+    assert_eq!(
+        ready_unstarted_nodes(&pool, parent).await,
+        Vec::<i32>::new()
+    );
+    for index in 1..=BUDGET_FAN_OUT {
+        assert_child_started(&pool, parent, index, 0).await;
+    }
 }
 
 /// An ENQUEUED task node at `index` of `workflow_id`, with its start time

@@ -496,6 +496,7 @@ pub(crate) async fn resume_with(
         broker,
         build,
         workflow_id,
+        DriveBudget::UnitCountOnly,
     ))
     .await
     .map_err(|error| {
@@ -1225,6 +1226,7 @@ mod p7_lifecycle_tests {
             &crate::broker::PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust),
             &TestChildSpecs::empty(),
             parent_id,
+            DriveBudget::OneUnitDeadline,
         )
         .await
         .unwrap();
@@ -1341,6 +1343,7 @@ mod p7_lifecycle_tests {
             &crate::broker::PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust),
             &TestChildSpecs::empty(),
             parent_id,
+            DriveBudget::OneUnitDeadline,
         )
         .await
         .unwrap();

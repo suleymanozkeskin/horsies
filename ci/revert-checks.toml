@@ -943,6 +943,22 @@ timeout_minutes = 45
 env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_owedbudget_" }
 
 [[check]]
+id = "child-start-resume-tree-pass-has-no-time-budget"
+file = "core/src/workflow_engine/lifecycle.rs"
+find = '''        build,
+        workflow_id,
+        DriveBudget::UnitCountOnly,
+    ))'''
+replace = '''        build,
+        workflow_id,
+        DriveBudget::OneUnitDeadline,
+    ))'''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::child_start::tests::a_resume_starts_every_owed_child_start_before_it_returns --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_owedresume_" }
+
+[[check]]
 id = "child-start-defer-function-owed-only"
 file = "core/migrations/1030_workflow_child_starts_defer.sql"
 find = "          AND n.status = 'ENQUEUED'"
