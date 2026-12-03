@@ -733,6 +733,7 @@ migration 1004 EXCLUSIVE
 migration 1005 EXCLUSIVE
 migration 1006 EXCLUSIVE
 migration 1012 EXCLUSIVE
+protocol notify <every channel> payload empty: the gap notice of the channel
 protocol notify horsies_task_cancel payload task_id claim_generation_epoch_microseconds
 protocol notify horsies_task_status payload task_id
 protocol notify horsies_worker_state payload worker_id

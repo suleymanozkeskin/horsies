@@ -414,10 +414,14 @@ fn every_failed_rule_is_reported() {
 /// 1034) owes it to the drain, which sends it after the commit.
 const NOTICE_CALLS: [&str; 2] = ["pg_notify(", "horsies_owe_notice("];
 
+/// The `pg_notify` call of the drain `horsies_send_owed_notices` (migration
+/// 1034) that sends the gap notice of each overflowed channel.
+const DRAIN_GAP_SEND: &str = "pg_notify(v_gap.channel,";
+
 /// The `pg_notify` calls of the drain `horsies_send_owed_notices` (migration
 /// 1034). They send again the channels of the owed rows and of the
 /// overflowed channels, so they name no channel of their own.
-const DRAIN_SENDS: [&str; 2] = ["pg_notify(v_notice.channel,", "pg_notify(v_gap.channel,"];
+const DRAIN_SENDS: [&str; 2] = ["pg_notify(v_notice.channel,", DRAIN_GAP_SEND];
 
 /// The first notice call in `text`: its position and the call.
 fn next_notice_call(text: &str) -> Option<(usize, &'static str)> {
@@ -522,10 +526,40 @@ fn the_scanner_reads_an_owed_notice_and_skips_the_definition_and_the_drain() {
     );
 }
 
+/// The gap notice item names the empty payload. The listener of the core
+/// reads that payload as a gap (`GAP_NOTICE_PAYLOAD`), and the one gap send
+/// of the drain ([`DRAIN_GAP_SEND`]) sends it as its payload literal.
+#[test]
+fn the_gap_notice_item_is_the_gap_payload_of_the_listener_and_of_the_drain() {
+    assert!(horsies_core::db::GAP_NOTICE_PAYLOAD.is_empty());
+    assert!(
+        GAP_NOTICE_PROTOCOL.contains(" payload empty: "),
+        "{GAP_NOTICE_PROTOCOL}"
+    );
+    let rendered: Vec<String> = protocol_items().iter().map(ContractItem::render).collect();
+    assert!(rendered.contains(&format!("protocol {GAP_NOTICE_PROTOCOL}")));
+    let payloads: Vec<&str> = horsies_core::migration_sql_file_texts()
+        .into_iter()
+        .flat_map(|(_, _, text)| {
+            text.match_indices(DRAIN_GAP_SEND)
+                .map(move |(at, send)| &text[at + send.len()..])
+        })
+        .map(|arguments| {
+            let literal = arguments
+                .trim_start()
+                .strip_prefix('\'')
+                .expect("the gap send has a literal payload");
+            &literal[..literal.find('\'').expect("a closed literal")]
+        })
+        .collect();
+    assert_eq!(payloads, vec![horsies_core::db::GAP_NOTICE_PAYLOAD]);
+}
+
 #[test]
 fn the_protocol_items_hold_every_channel_and_envelope() {
     let rendered: Vec<String> = protocol_items().iter().map(ContractItem::render).collect();
-    assert_eq!(rendered.len(), NOTIFY_DECLARATIONS.len() + 5);
+    // The channels, the gap notice of every channel, and the five envelopes.
+    assert_eq!(rendered.len(), NOTIFY_DECLARATIONS.len() + 1 + 5);
     assert!(rendered.contains(
         &"protocol notify task_queue_<queue_name> payload one of capacity,class,new".to_owned()
     ));

@@ -925,7 +925,8 @@ pub struct NotifyDeclaration {
 }
 
 /// Every channel that a `pg_notify` of the migration chain sends. A core test
-/// checks that the list and the chain name the same channels.
+/// checks that the list and the chain name the same channels. Each channel
+/// also carries the gap notice ([`GAP_NOTICE_PROTOCOL`]).
 pub const NOTIFY_DECLARATIONS: [NotifyDeclaration; 8] = [
     NotifyDeclaration {
         channel: NotifyChannel::Exact("task_new"),
@@ -976,20 +977,33 @@ fn notify_item(declaration: &NotifyDeclaration) -> ProtocolItem {
     ProtocolItem(format!("notify {channel} payload {payload}"))
 }
 
+/// The protocol text of the gap notice. Each channel of
+/// [`NOTIFY_DECLARATIONS`] also carries the empty payload: the drain of the
+/// owed notices (`horsies_send_owed_notices`, migration 1034) sends it once
+/// on each channel whose owed notices overflowed the outbox, and every
+/// reader of the channel reads it as a gap of the channel, whatever payload
+/// the channel declares. A core test ties the text to the gap payload of the
+/// listener and to the gap send of the drain.
+pub const GAP_NOTICE_PROTOCOL: &str =
+    "notify <every channel> payload empty: the gap notice of the channel";
+
 /// The stored envelope facts, committed in `core/contract/stored_envelopes.txt`
 /// (one `protocol` text per line). A core test checks that the file lists the
 /// versions the core reads.
 const STORED_ENVELOPES: &str = include_str!("../../../core/contract/stored_envelopes.txt");
 
 /// The protocol items of this build: the NOTIFY channels with their payloads
-/// ([`NOTIFY_DECLARATIONS`]) and the stored envelope facts
+/// ([`NOTIFY_DECLARATIONS`]), the gap notice of every channel
+/// ([`GAP_NOTICE_PROTOCOL`]) and the stored envelope facts
 /// ([`STORED_ENVELOPES`]). Pure.
 pub fn protocol_items() -> Vec<ContractItem> {
     let notifications = NOTIFY_DECLARATIONS.iter().map(notify_item);
+    let gap_notice = std::iter::once(ProtocolItem(GAP_NOTICE_PROTOCOL.to_owned()));
     let envelopes = STORED_ENVELOPES
         .lines()
         .map(|text| ProtocolItem(text.to_owned()));
     notifications
+        .chain(gap_notice)
         .chain(envelopes)
         .map(ContractItem::Protocol)
         .collect()
