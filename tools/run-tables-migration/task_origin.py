@@ -8,6 +8,8 @@
     or `task_origin <> 'PLAIN'` for its negation.
 - Each result column `is_workflow_task boolean` is `task_origin text`; the parameter `p_is_workflow_tasks boolean[]`
   of `horsies_insert_task_rows` is `p_task_origins text[]`. Other parameters and result columns keep their names.
+  A result row with no task gives `NULL::text` at the origin column (`null_origin`), as `RETURN QUERY` needs the
+  declared type.
 - The history run link (`workflow_id` of `horsies_task_history`) is `run_id`: on `GRAPH_NODE` copied from the node, on
   every other origin copied from the live run link.
 - The phase-2 records copy the origin of the task.
@@ -46,6 +48,17 @@ PLAIN: Final = "task_origin = 'PLAIN'"
 NOT_PLAIN: Final = "task_origin <> 'PLAIN'"
 
 RESULT_COLUMN: Final = Edit("    is_workflow_task boolean,\n", "    task_origin text,\n")
+
+
+def null_origin(after: str, count: int = 1) -> Edit:
+    """The NULL at the origin column of a result row, `NULL::boolean<after>`, is `NULL::text<after>`."""
+    return Edit(f"NULL::boolean{after}", f"NULL::text{after}", count=count)
+
+
+# The columns after the origin column of the two finish results: queue_name, task_name, node_has_dependents and
+# downstream_subworkflow.
+FINISH_ORIGIN_NULL: Final = ", NULL::text, NULL::text, NULL::boolean, NULL::text"
+FINISH_ORIGIN_NULL_WITH_QUEUE: Final = ", v_ctx.queue_name::text, NULL::text, NULL::boolean, NULL::text"
 
 
 def column(prefix: str, after: str) -> Edit:
@@ -96,6 +109,7 @@ FUNCTION_EDITS: Final[dict[str, FunctionEdits]] = {
             RESULT_COLUMN,
             column("t", ", t.claimed_at"),
             column("u.execution, u", ","),
+            null_origin(", NULL::timestamptz, NULL::integer, NULL::integer, NULL::integer, NULL::timestamptz,"),
         ),
     ),
     "horsies_finish_failed_attempt": FunctionEdits(
@@ -105,6 +119,8 @@ FUNCTION_EDITS: Final[dict[str, FunctionEdits]] = {
             Edit("IF NOT v_ctx.is_workflow_task AND p_wake THEN", f"IF v_ctx.{PLAIN} AND p_wake THEN"),
             column("        v_ctx", ", v_ctx.queue_name::text"),
             Edit("CASE WHEN v_ctx.is_workflow_task THEN", f"CASE WHEN v_ctx.{GRAPH_NODE} THEN", count=2),
+            null_origin(FINISH_ORIGIN_NULL),
+            null_origin(FINISH_ORIGIN_NULL_WITH_QUEUE, count=2),
         ),
     ),
     "horsies_finish_graph_node_task_success": FunctionEdits(
@@ -119,6 +135,8 @@ FUNCTION_EDITS: Final[dict[str, FunctionEdits]] = {
             column("t.good_until, t", ",\n"),
             column("        v_ctx", ", v_ctx.queue_name::text"),
             Edit("CASE WHEN v_ctx.is_workflow_task THEN", f"CASE WHEN v_ctx.{GRAPH_NODE} THEN", count=2),
+            null_origin(FINISH_ORIGIN_NULL, count=3),
+            null_origin(FINISH_ORIGIN_NULL_WITH_QUEUE),
         ),
     ),
     "horsies_insert_task_rows": FunctionEdits(
@@ -177,12 +195,17 @@ FUNCTION_EDITS: Final[dict[str, FunctionEdits]] = {
         ),
     ),
     "horsies_rerun_in_read": FunctionEdits(
-        edits=(RESULT_COLUMN, column("s.status, s", ",")),
+        edits=(
+            RESULT_COLUMN,
+            column("s.status, s", ","),
+            null_origin(", NULL::uuid, NULL::smallint, NULL::bytea, NULL::bytea, NULL::text,", count=2),
+        ),
     ),
     "horsies_rerun_source_read": FunctionEdits(
         edits=(
             Edit("is_workflow_task boolean", "task_origin text"),
             column("v_row.terminal_at, v_row", ","),
+            null_origin(", NULL::uuid, NULL::smallint, NULL::bytea, NULL::bytea, NULL::text,", count=2),
         ),
     ),
     "horsies_start_attempt": FunctionEdits(

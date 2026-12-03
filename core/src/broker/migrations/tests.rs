@@ -6921,7 +6921,9 @@ fn the_run_function_names_is_the_thirty_second_migration() {
 /// transaction control; at the top level it creates, drops, inserts and
 /// deletes no table. Each function that it drops is created again in its
 /// function section, except the staged provenance reader, which the reader
-/// publication creates. The file list of the harnesses ends with this file.
+/// publication creates, and the nine functions of the stored-code rewrite,
+/// which it creates (`CREATE FUNCTION`) and drops. The file list of the
+/// harnesses ends with this file.
 #[test]
 fn the_task_origin_is_the_newest_migration() {
     let chain = embedded_migrations();
@@ -6974,10 +6976,29 @@ fn the_task_origin_is_the_newest_migration() {
         }
     }
     let created = function_names(text, "CREATE OR REPLACE FUNCTION ");
-    let dropped: Vec<&str> = function_names(text, "DROP FUNCTION ")
+    let mut rewrite_functions = function_names(text, "CREATE FUNCTION ");
+    rewrite_functions.sort_unstable();
+    assert_eq!(
+        rewrite_functions,
+        [
+            "horsies_stored_archive_codes_renamed",
+            "horsies_stored_code_payload_renamed",
+            "horsies_stored_code_renames",
+            "horsies_stored_code_tags_renamed",
+            "horsies_stored_code_words_in",
+            "horsies_stored_digest_renamed",
+            "horsies_stored_history_code_renamed",
+            "horsies_stored_rerun_codes_renamed",
+            "horsies_stored_retry_codes_renamed",
+        ]
+    );
+    let all_dropped = function_names(text, "DROP FUNCTION ");
+    let (mut dropped_rewrite, dropped): (Vec<&str>, Vec<&str>) = all_dropped
         .into_iter()
         .filter(|name| !name.starts_with("IF EXISTS "))
-        .collect();
+        .partition(|name| rewrite_functions.contains(name));
+    dropped_rewrite.sort_unstable();
+    assert_eq!(dropped_rewrite, rewrite_functions);
     assert_eq!(dropped.len(), 11, "{dropped:?}");
     for name in &dropped {
         assert!(

@@ -918,7 +918,7 @@ BEGIN
         RETURN QUERY SELECT
             v_registered, v_family, 'ABSENT'::text, horsies_task_absence_reason(p_source_task_id),
             NULL::uuid, NULL::text, NULL::text, NULL::integer, NULL::integer, NULL::text, NULL::text,
-            NULL::timestamptz, NULL::boolean, NULL::uuid, NULL::smallint, NULL::bytea, NULL::bytea, NULL::text,
+            NULL::timestamptz, NULL::text, NULL::uuid, NULL::smallint, NULL::bytea, NULL::bytea, NULL::text,
             NULL::smallint, NULL::bytea, NULL::bytea;
         RETURN;
     END IF;
@@ -927,7 +927,7 @@ BEGIN
         RETURN QUERY SELECT
             v_registered, v_family, v_location, NULL::text,
             NULL::uuid, NULL::text, NULL::text, NULL::integer, NULL::integer, NULL::text, NULL::text,
-            NULL::timestamptz, NULL::boolean, NULL::uuid, NULL::smallint, NULL::bytea, NULL::bytea, NULL::text,
+            NULL::timestamptz, NULL::text, NULL::uuid, NULL::smallint, NULL::bytea, NULL::bytea, NULL::text,
             NULL::smallint, NULL::bytea, NULL::bytea;
         RETURN;
     END IF;
@@ -1621,7 +1621,7 @@ BEGIN
             END::text,
             NULL::uuid, v_line.state::text, v_line.settled_line, v_line.target_line,
             NULL::boolean, NULL::text, NULL::text, NULL::text, NULL::uuid, NULL::text, NULL::text, NULL::integer,
-            NULL::integer, NULL::text, NULL::boolean, NULL::uuid, NULL::smallint, NULL::bytea, NULL::bytea, NULL::text,
+            NULL::integer, NULL::text, NULL::text, NULL::uuid, NULL::smallint, NULL::bytea, NULL::bytea, NULL::text,
             NULL::smallint, NULL::bytea, NULL::bytea;
         RETURN;
     END IF;
@@ -1636,7 +1636,7 @@ BEGIN
         RETURN QUERY SELECT 'OTHER_INSTALLATION'::text, v_stored_installation, NULL::text, NULL::integer,
             NULL::integer,
             NULL::boolean, NULL::text, NULL::text, NULL::text, NULL::uuid, NULL::text, NULL::text, NULL::integer,
-            NULL::integer, NULL::text, NULL::boolean, NULL::uuid, NULL::smallint, NULL::bytea, NULL::bytea, NULL::text,
+            NULL::integer, NULL::text, NULL::text, NULL::uuid, NULL::smallint, NULL::bytea, NULL::bytea, NULL::text,
             NULL::smallint, NULL::bytea, NULL::bytea;
         RETURN;
     END IF;
@@ -1791,7 +1791,7 @@ BEGIN
     IF v_taken < v_planned THEN
         RETURN QUERY
         SELECT 'SHORT'::text, NULL::uuid, NULL::text, NULL::text, NULL::text, NULL::text, NULL::text,
-               NULL::boolean, NULL::timestamptz, NULL::integer, NULL::integer, NULL::integer, NULL::timestamptz,
+               NULL::text, NULL::timestamptz, NULL::integer, NULL::integer, NULL::integer, NULL::timestamptz,
                NULL::text, NULL::bytea, v_planned - v_taken;
     END IF;
 END;
@@ -3547,7 +3547,7 @@ BEGIN
         SELECT m.task_id, m.ordinality, m.outcome, m.terminal_at, m.terminalization_kind, m.observed_status,
                m.observed_worker_id::text, m.observed_claimed_at, m.guard_kind, m.observed_guard,
                NULL::text, NULL::integer, NULL::timestamptz, NULL::timestamptz,
-               NULL::boolean, NULL::text, NULL::text, NULL::boolean, NULL::text
+               NULL::text, NULL::text, NULL::text, NULL::boolean, NULL::text
         FROM horsies_terminalization_miss(
             p_task_id, 'FAIL_STALE',
             CASE p_evidence WHEN 'OWNER_GONE' THEN 'OWNER_AND_GENERATION' ELSE 'NONE' END,
@@ -3588,7 +3588,7 @@ BEGIN
                 'evaluated_at', v_ctx.evaluated_at
             ),
             NULL::text, NULL::integer, NULL::timestamptz, NULL::timestamptz,
-            NULL::boolean, NULL::text, NULL::text, NULL::boolean, NULL::text;
+            NULL::text, NULL::text, NULL::text, NULL::boolean, NULL::text;
         RETURN;
     END IF;
 
@@ -3601,7 +3601,7 @@ BEGIN
                 'retry_count', v_ctx.retry_count
             ),
             NULL::text, NULL::integer, NULL::timestamptz, NULL::timestamptz,
-            NULL::boolean, NULL::text, NULL::text, NULL::boolean, NULL::text;
+            NULL::text, NULL::text, NULL::text, NULL::boolean, NULL::text;
         RETURN;
     END IF;
 
@@ -3677,7 +3677,7 @@ BEGIN
             p_task_id, NULL::bigint, 'RETRY_SCHEDULED'::text, NULL::timestamptz, NULL::text,
             'RUNNING'::text, v_ctx.claimed_by_worker_id::text, v_ctx.claimed_at, NULL::text, NULL::jsonb,
             NULL::text, v_ctx.retry_count + 1, v_next_retry_at, NULL::timestamptz,
-            NULL::boolean, v_ctx.queue_name::text, NULL::text, NULL::boolean, NULL::text;
+            NULL::text, v_ctx.queue_name::text, NULL::text, NULL::boolean, NULL::text;
         RETURN;
     END IF;
 
@@ -3932,7 +3932,7 @@ BEGIN
             p_task_id, NULL::bigint, 'RELEASED'::text, NULL::timestamptz, NULL::text,
             'CLAIMED'::text, v_ctx.claimed_by_worker_id::text, v_ctx.claimed_at, NULL::text, NULL::jsonb,
             NULL::text, NULL::integer, NULL::timestamptz, NULL::timestamptz,
-            NULL::boolean, v_ctx.queue_name::text, NULL::text, NULL::boolean, NULL::text;
+            NULL::text, v_ctx.queue_name::text, NULL::text, NULL::boolean, NULL::text;
         RETURN;
     END IF;
 
@@ -3962,7 +3962,7 @@ BEGIN
         SELECT m.task_id, m.ordinality, m.outcome, m.terminal_at, m.terminalization_kind, m.observed_status,
                m.observed_worker_id::text, m.observed_claimed_at, m.guard_kind, m.observed_guard,
                NULL::text, NULL::integer, NULL::timestamptz, NULL::timestamptz,
-               NULL::boolean, NULL::text, NULL::text, NULL::boolean, NULL::text
+               NULL::text, NULL::text, NULL::text, NULL::boolean, NULL::text
         FROM horsies_terminalization_miss(
             p_task_id, 'FAIL_RUNNING', 'OWNER_AND_GENERATION', p_worker_id, p_claimed_at
         ) AS m;
@@ -4042,7 +4042,7 @@ BEGIN
             p_task_id, NULL::bigint, 'RETRY_SCHEDULED'::text, NULL::timestamptz, NULL::text,
             v_ctx.status::text, v_ctx.claimed_by_worker_id::text, v_ctx.claimed_at, NULL::text, NULL::jsonb,
             NULL::text, v_ctx.retry_count + 1, v_next_retry_at, NULL::timestamptz,
-            NULL::boolean, v_ctx.queue_name::text, NULL::text, NULL::boolean, NULL::text;
+            NULL::text, v_ctx.queue_name::text, NULL::text, NULL::boolean, NULL::text;
         RETURN;
     END IF;
 

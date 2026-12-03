@@ -1403,3 +1403,43 @@ command = 'cargo test -p horsies-core --lib -- broker::terminalization_matrix::c
 expect = "fail"
 timeout_minutes = 45
 env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-claim-short-row-has-a-text-origin"
+file = "core/migrations/1032_task_origin.sql"
+find = '''        SELECT 'SHORT'::text, NULL::uuid, NULL::text, NULL::text, NULL::text, NULL::text, NULL::text,
+               NULL::text, NULL::timestamptz,'''
+replace = '''        SELECT 'SHORT'::text, NULL::uuid, NULL::text, NULL::text, NULL::text, NULL::text, NULL::text,
+               NULL::boolean, NULL::timestamptz,'''
+command = 'cargo test -p horsies-core --lib -- sql_tests::baseline_lifecycle_functions::two_session_case --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-failed-attempt-retry-row-has-a-text-origin"
+file = "core/migrations/1032_task_origin.sql"
+find = '''            v_ctx.status::text, v_ctx.claimed_by_worker_id::text, v_ctx.claimed_at, NULL::text, NULL::jsonb,
+            NULL::text, v_ctx.retry_count + 1, v_next_retry_at, NULL::timestamptz,
+            NULL::text, v_ctx.queue_name::text,'''
+replace = '''            v_ctx.status::text, v_ctx.claimed_by_worker_id::text, v_ctx.claimed_at, NULL::text, NULL::jsonb,
+            NULL::text, v_ctx.retry_count + 1, v_next_retry_at, NULL::timestamptz,
+            NULL::boolean, v_ctx.queue_name::text,'''
+command = 'cargo test -p horsies-core --lib -- sql_tests::baseline_lifecycle_functions::single_session_cases --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-absent-rerun-source-row-has-a-text-origin"
+file = "core/migrations/1032_task_origin.sql"
+find = '''            v_registered, v_family, 'ABSENT'::text, horsies_task_absence_reason(p_source_task_id),
+            NULL::uuid, NULL::text, NULL::text, NULL::integer, NULL::integer, NULL::text, NULL::text,
+            NULL::timestamptz, NULL::text,'''
+replace = '''            v_registered, v_family, 'ABSENT'::text, horsies_task_absence_reason(p_source_task_id),
+            NULL::uuid, NULL::text, NULL::text, NULL::integer, NULL::integer, NULL::text, NULL::text,
+            NULL::timestamptz, NULL::boolean,'''
+command = 'cargo test -p horsies-core --lib -- sql_tests::history_functions_sql::history_function_cases_pass --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
