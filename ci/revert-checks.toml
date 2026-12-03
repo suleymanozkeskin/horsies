@@ -452,8 +452,8 @@ timeout_minutes = 45
 [[check]]
 id = "end-path-attribute-async-call"
 file = "clients/rust/macros/src/codegen.rs"
-find = '::horsies::__private::async_end_path(#call.await)'
-replace = '::horsies::__private::body_result(#call.await)'
+find = '::horsies::__private::async_end_path('
+replace = '::horsies::__private::blocking_end_path('
 command = 'cargo test -p horsies --lib -- task::end_path_tests::the_encode_of_an_async_task_attribute_runs_off_the_runtime_worker --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -461,21 +461,17 @@ timeout_minutes = 45
 [[check]]
 id = "end-path-macro-async-call"
 file = "clients/rust/horsies/src/task/macros.rs"
-find = '$crate::__private::async_end_path($function(decoded).await)'
-replace = '$crate::__private::body_result($function(decoded).await)'
+find = '$crate::__private::async_end_path('
+replace = '$crate::__private::blocking_end_path('
 command = 'cargo test -p horsies --lib -- task::end_path_tests::the_encode_of_an_async_task_fn_runs_off_the_runtime_worker --exact'
 expect = "fail"
 timeout_minutes = 45
 
 [[check]]
 id = "end-path-blocking-body-keeps-its-thread"
-file = "clients/rust/horsies/src/task/body.rs"
-find = '''{
-    body_result(returned)
-}'''
-replace = '''{
-    horsies_core::in_end_path(|| body_result(returned))
-}'''
+file = "clients/rust/horsies/src/task/end_path.rs"
+find = 'Latch::Latched(path) => end_result(returned, path, encode),'
+replace = 'Latch::Latched(path) => horsies_core::in_end_path(|| end_result(returned, path, encode)),'
 command = 'cargo test -p horsies --lib -- task::end_path_tests::the_encode_of_a_blocking_task_fn_does_not_hand_over_the_worker task::end_path_tests::the_encode_of_a_blocking_task_attribute_does_not_hand_over_the_worker'
 expect = "fail"
 timeout_minutes = 45
@@ -483,8 +479,8 @@ timeout_minutes = 45
 [[check]]
 id = "end-path-attribute-blocking-call"
 file = "clients/rust/macros/src/codegen.rs"
-find = '::horsies::__private::blocking_end_path(#call)'
-replace = '::horsies::__private::async_end_path(#call)'
+find = '::horsies::__private::blocking_end_path('
+replace = '::horsies::__private::async_end_path('
 command = 'cargo test -p horsies --lib -- task::end_path_tests::the_encode_of_a_blocking_task_attribute_does_not_hand_over_the_worker --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -492,8 +488,8 @@ timeout_minutes = 45
 [[check]]
 id = "end-path-macro-blocking-call"
 file = "clients/rust/horsies/src/task/macros.rs"
-find = '$crate::__private::blocking_end_path($function(decoded))'
-replace = '$crate::__private::async_end_path($function(decoded))'
+find = '$crate::__private::blocking_end_path('
+replace = '$crate::__private::async_end_path('
 command = 'cargo test -p horsies --lib -- task::end_path_tests::the_encode_of_a_blocking_task_fn_does_not_hand_over_the_worker --exact'
 expect = "fail"
 timeout_minutes = 45
