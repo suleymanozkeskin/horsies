@@ -1731,7 +1731,7 @@ find = '''    if (buffer.spent()) {
 
     if (value.length !== length) {'''
 replace = '''    if (value.length !== length) {'''
-command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/codec/end-path-writer.test.ts -t "25,000 ints yield twice"'''
+command = '''cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/codec/end-path-writer.test.ts -t "25,000 ints yield twice"'''
 expect = "fail"
 
 [[check]]
@@ -1739,7 +1739,7 @@ id = "end-path-ts-string-in-one-piece"
 file = "clients/typescript/horsies/src/codec/end-path-writer.ts"
 find = '''  if (!isString(value) || value.length <= END_SLICE_BYTES) {'''
 replace = '''  if (!isString(value) || value.length <= Number.MAX_SAFE_INTEGER) {'''
-command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/codec/end-path-writer.test.ts -t "a string of 3 MiB writes the text of JSON.stringify"'''
+command = '''cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/codec/end-path-writer.test.ts -t "a string of 3 MiB writes the text of JSON.stringify"'''
 expect = "fail"
 
 [[check]]
@@ -1756,7 +1756,7 @@ replace = '''    case "taskOutcome":
       return { position: "unit", kind };
     case "conversion":
       return { position: "plainLeaf", kind };'''
-command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/codec/end-path-writer.test.ts -t "a conversion is read back"'''
+command = '''cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/codec/end-path-writer.test.ts -t "a conversion is read back"'''
 expect = "fail"
 
 [[check]]
@@ -1766,7 +1766,7 @@ find = '''    if (progress.kind === "stopped") {
       return { kind: "stopped", cause: progress.cause };'''
 replace = '''    if (progress.kind === "stopped" && progress.cause === undefined) {
       return { kind: "stopped", cause: progress.cause };'''
-command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/child/end-path-slices.test.ts -t "a stop at the second slice ends the walk"'''
+command = '''cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/child/end-path-slices.test.ts -t "a stop at the second slice ends the walk"'''
 expect = "fail"
 
 [[check]]
@@ -1774,15 +1774,101 @@ id = "end-path-ts-one-bracket-for-all-slices"
 file = "clients/typescript/horsies/src/child/end-path.ts"
 find = '    const done = walk.marks.endPath(() => sliceDone(walk.port, steps, buffer));'
 replace = '    const done = sliceDone(walk.port, steps, buffer);'
-command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/child/end-path-slices.test.ts -t "a root checked unit of more than one slice"'''
+command = '''cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/child/end-path-slices.test.ts -t "a root checked unit of more than one slice"'''
 expect = "fail"
 
 [[check]]
 id = "end-path-ts-unit-passes-add-no-work"
 file = "clients/typescript/horsies/src/codec/end-path-writer.ts"
-find = '''      buffer.addWork(characters);'''
-replace = '''      void characters;'''
-command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/child/end-path-slices.test.ts -t "a root checked unit of more than one slice"'''
+find = '''    buffer.addWork(characters);'''
+replace = '''    void characters;'''
+command = '''cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/child/end-path-slices.test.ts -t "a root checked unit of more than one slice"'''
+expect = "fail"
+
+[[check]]
+id = "end-path-ts-array-open-costs-no-credit"
+file = "clients/typescript/horsies/src/codec/end-path-writer.ts"
+find = '''  buffer.writeOpening("[");'''
+replace = '''  buffer.writeFraming("[");'''
+command = '''cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/codec/end-path-writer.test.ts -t "200,000 empty arrays yield"'''
+expect = "fail"
+
+[[check]]
+id = "end-path-ts-record-open-costs-no-credit"
+file = "clients/typescript/horsies/src/codec/end-path-writer.ts"
+find = '''  buffer.writeOpening("{");
+
+  for (const [index, key] of keys.entries()) {'''
+replace = '''  buffer.writeFraming("{");
+
+  for (const [index, key] of keys.entries()) {'''
+command = '''cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/codec/end-path-writer.test.ts -t "200,000 empty records yield"'''
+expect = "fail"
+
+[[check]]
+id = "end-path-ts-object-open-costs-no-credit"
+file = "clients/typescript/horsies/src/codec/end-path-writer.ts"
+find = '''  buffer.writeOpening("{");
+  let first = true;'''
+replace = '''  buffer.writeFraming("{");
+  let first = true;'''
+command = '''cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/codec/end-path-writer.test.ts -t "200,000 objects with no member yield"'''
+expect = "fail"
+
+[[check]]
+id = "end-path-ts-absent-member-costs-no-credit"
+file = "clients/typescript/horsies/src/codec/end-path-writer.ts"
+find = '''    buffer.spendExamined();
+'''
+replace = ''''''
+command = '''cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/codec/end-path-writer.test.ts -t "200,000 objects of 50 absent optional members yield"'''
+expect = "fail"
+
+[[check]]
+id = "end-path-ts-read-back-parse-has-no-value-cap"
+file = "clients/typescript/horsies/src/codec/number-text.ts"
+find = '''sliceValues >= END_SLICE_VALUES || '''
+replace = ''''''
+command = '''cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/codec/end-path-writer.test.ts -t "25,000 integers"'''
+expect = "fail"
+
+[[check]]
+id = "end-path-ts-read-back-string-scans-in-one-chunk"
+file = "clients/typescript/horsies/src/codec/number-text.ts"
+find = '''Math.max(1, END_SLICE_BYTES - (reader.at - sliceStart))'''
+replace = '''Number.POSITIVE_INFINITY'''
+command = '''cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/codec/end-path-writer.test.ts -t "a string literal of 3 MiB yields inside the string"'''
+expect = "fail"
+
+[[check]]
+id = "end-path-ts-refusal-drops-the-stop-answer"
+file = "clients/typescript/horsies/src/child/end-path.ts"
+find = '''refusedProgress.kind === "stopped"'''
+replace = '''refusedProgress.kind === "never"'''
+command = '''cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/child/end-path-slices.test.ts -t "a refusal in a slice that the core stopped"'''
+expect = "fail"
+
+[[check]]
+id = "end-path-ts-read-back-parse-of-a-small-unit-has-no-slices"
+file = "clients/typescript/horsies/src/codec/end-path-writer.ts"
+find = '''  const tree = yield* readTreeInSlices(json, (characters) => {
+    buffer.addWork(characters);
+  });'''
+replace = '''  const treeSteps = readTreeInSlices(json, (characters) => {
+    buffer.addWork(characters);
+  });
+  let treeStep = treeSteps.next();
+
+  while (treeStep.done !== true) {
+    if (large) {
+      yield;
+    }
+
+    treeStep = treeSteps.next();
+  }
+
+  const tree = treeStep.value;'''
+command = '''cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/codec/end-path-writer.test.ts -t "a dense unit under 1 MiB yields"'''
 expect = "fail"
 
 [[check]]

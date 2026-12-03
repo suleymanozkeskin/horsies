@@ -110,8 +110,10 @@ and there is no migration contract between pre-1.0 versions.
   Now the child asks the core whether the body returned first (`bodyReturned`).
   If a deadline, an operator cancel or a lost claim came first, the child does
   not walk the result. Otherwise it writes the result in slices of at most
-  10,000 values (a value that needs a read-back counts as 50), or 1 MiB of
-  text for a long string, and the loop turns once after each slice. Each slice
+  10,000 values (an array, a record and an object count as one value each,
+  each declared member of an object counts as one value present or absent, and
+  a value that needs a read-back counts as 50), or 1 MiB of text for a long
+  string, and the loop turns once after each slice. Each slice
   is one end-path mark, closed before the loop turns, and one `endPathWork`
   call that adds the slice's work to the run's count and returns an operator
   cancel or a lost claim: the walk stops at the next slice. A deadline after
