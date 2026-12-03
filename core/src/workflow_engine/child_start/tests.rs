@@ -997,14 +997,6 @@ async fn phase_two_commits_the_child_of_the_node_it_promotes() {
 
     assert_eq!(committed.disposition, NodeFinishDisposition::Applied);
     assert!(committed.parent_advances.is_empty());
-    assert!(
-        matches!(
-            committed.deferred_child_starts,
-            DeferredChildStartsOutcome::NoneDeferred
-        ),
-        "{:?}",
-        committed.deferred_child_starts
-    );
     assert_eq!(node(&pool, workflow_id, 0).await.0, "COMPLETED");
     assert_child_started(&pool, workflow_id, 1, 0).await;
 }
@@ -1318,14 +1310,6 @@ async fn a_step_past_one_unit_commits_each_chunk_before_the_next_builds() {
         .expect("phase 2");
 
     assert_eq!(committed.disposition, NodeFinishDisposition::Applied);
-    assert!(
-        matches!(
-            committed.deferred_child_starts,
-            DeferredChildStartsOutcome::AllRan { units: 1 }
-        ),
-        "{:?}",
-        committed.deferred_child_starts
-    );
     let unit = i64::from(unit_count());
     let mut expected = vec![0_i64; MAX_CHILD_STARTS_PER_UNIT];
     expected.extend([unit, unit]);
@@ -1365,22 +1349,15 @@ async fn a_step_whose_builds_outlast_one_unit_starts_every_child() {
         .expect("phase 2 within the bound of each unit");
 
     assert_eq!(committed.disposition, NodeFinishDisposition::Applied);
-    assert!(
-        matches!(
-            committed.deferred_child_starts,
-            DeferredChildStartsOutcome::AllRan { units } if units >= 1
-        ),
-        "{:?}",
-        committed.deferred_child_starts
-    );
     for index in 1..=4 {
         assert_child_started(&pool, workflow_id, index, 0).await;
     }
 }
 
 /// A unit after the commit that fails leaves its nodes READY with no child;
-/// the step and the first unit's children stay committed, and the recovery
-/// pass of the tree starts the rest.
+/// the step and the first unit's children stay committed. A drive of those
+/// nodes whose unit fails again ends `LeftReady` with the failure, and the
+/// recovery pass of the tree starts them.
 #[tokio::test]
 async fn a_failed_unit_after_the_commit_leaves_its_nodes_ready_for_recovery() {
     let broker = test_broker().await;
@@ -1398,21 +1375,40 @@ async fn a_failed_unit_after_the_commit_leaves_its_nodes_ready_for_recovery() {
         .expect("the step and its first unit commit");
 
     assert_eq!(committed.disposition, NodeFinishDisposition::Applied);
+    assert_eq!(node(&pool, workflow_id, 0).await.0, "COMPLETED");
+    for index in 1..=unit_count() {
+        assert_child_started(&pool, workflow_id, index, 0).await;
+    }
+    assert_eq!(
+        ready_unstarted_nodes(&pool, workflow_id).await,
+        vec![count - 1, count]
+    );
+    let mut left = DeferredChildStarts::default();
+    left.add(DeferredWorkflowNodes {
+        workflow_id,
+        task_indexes: vec![count - 1, count],
+    });
+
+    let drive = start_deferred_child_starts(
+        &broker,
+        CheckoutClass::Batch,
+        left,
+        &children,
+        MAX_DEFERRED_CHILD_START_UNITS,
+    )
+    .await;
+
     assert!(
         matches!(
-            &committed.deferred_child_starts,
+            &drive.outcome,
             DeferredChildStartsOutcome::LeftReady {
                 nodes: 2,
                 cause: LeftReadyCause::UnitFailed(error),
             } if matches!(**error, WorkflowError::ChildSpecSource(_))
         ),
         "{:?}",
-        committed.deferred_child_starts
+        drive.outcome
     );
-    assert_eq!(node(&pool, workflow_id, 0).await.0, "COMPLETED");
-    for index in 1..=unit_count() {
-        assert_child_started(&pool, workflow_id, index, 0).await;
-    }
     assert_eq!(
         ready_unstarted_nodes(&pool, workflow_id).await,
         vec![count - 1, count]
@@ -1550,8 +1546,9 @@ async fn a_deferred_chunk_of_a_missing_workflow_is_done() {
     );
 }
 
-/// A drive at its bound of units ends with the rest READY with no child;
-/// a drive with nothing deferred runs no unit.
+/// A drive at its bound of units ends with the rest READY with no child,
+/// and a later drive starts them; a drive with nothing deferred runs no
+/// unit.
 #[tokio::test]
 async fn a_drive_at_its_unit_bound_leaves_the_rest_ready() {
     let broker = test_broker().await;
@@ -1590,6 +1587,30 @@ async fn a_drive_at_its_unit_bound_leaves_the_rest_ready() {
     );
     assert_child_started(&pool, first, 1, 0).await;
     assert_eq!(ready_unstarted_nodes(&pool, second).await, vec![1]);
+    let mut rest = DeferredChildStarts::default();
+    rest.add(DeferredWorkflowNodes {
+        workflow_id: second,
+        task_indexes: vec![1],
+    });
+
+    let later = start_deferred_child_starts(
+        &broker,
+        CheckoutClass::Batch,
+        rest,
+        &children_with_child(),
+        MAX_DEFERRED_CHILD_START_UNITS,
+    )
+    .await;
+
+    assert!(
+        matches!(
+            later.outcome,
+            DeferredChildStartsOutcome::AllRan { units: 1 }
+        ),
+        "{:?}",
+        later.outcome
+    );
+    assert_child_started(&pool, second, 1, 0).await;
 
     let nothing = start_deferred_child_starts(
         &broker,

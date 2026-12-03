@@ -464,8 +464,9 @@ impl OwedParentAdvances {
 }
 
 /// A step that committed in its transaction, then the units after the
-/// commit that started the child starts it deferred.
-#[derive(Debug)]
+/// commit that started the child starts it deferred
+/// ([`start_deferred_child_starts`]; their outcome is logged).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CommittedStep<D> {
     /// The disposition of the step's `OUTCOME` row.
     pub(crate) disposition: D,
@@ -474,8 +475,6 @@ pub(crate) struct CommittedStep<D> {
     /// The advances that the step, its child starts and the committed units
     /// after it owe after their commits.
     pub(crate) parent_advances: OwedParentAdvances,
-    /// What the units after the commit did with the deferred child starts.
-    pub(crate) deferred_child_starts: DeferredChildStartsOutcome,
 }
 
 /// One unit that committed: the `OUTCOME` row of its statement, the
@@ -969,8 +968,8 @@ pub(crate) async fn checkout(
 /// the deferral of the rest back to READY with no child, then `COMMIT`. The
 /// write token of the broker handle is held until the transaction ends.
 /// After the commit, the deferred child starts run in units of their own
-/// ([`start_deferred_child_starts`]); what they leave is in
-/// [`CommittedStep::deferred_child_starts`], not an error.
+/// ([`start_deferred_child_starts`]); what they leave is logged, not an
+/// error.
 ///
 /// Errors (nothing committed, except after a `COMMIT` with a lost reply):
 /// - [`WorkflowError::Broker`] for a failed checkout, `BEGIN`, step, child
@@ -1080,13 +1079,44 @@ async fn after_unit<D: StepDisposition>(
         MAX_DEFERRED_CHILD_START_UNITS,
     ))
     .await;
+    log_drive_outcome(&drive.outcome);
     let mut parent_advances = unit.parent_advances;
     parent_advances.extend(drive.parent_advances);
     CommittedStep {
         disposition: unit.disposition,
         detail: unit.detail,
         parent_advances,
-        deferred_child_starts: drive.outcome,
+    }
+}
+
+/// Logs what the units after a commit did with the deferred child starts.
+/// Nodes left READY with no child are a warning: workflow recovery (case
+/// 1.5) or a resume starts them.
+fn log_drive_outcome(outcome: &DeferredChildStartsOutcome) {
+    match outcome {
+        DeferredChildStartsOutcome::NoneDeferred => {}
+        DeferredChildStartsOutcome::AllRan { units } => tracing::debug!(
+            units = *units,
+            "deferred child starts ran in units after the commit",
+        ),
+        DeferredChildStartsOutcome::LeftReady {
+            nodes,
+            cause: LeftReadyCause::UnitFailed(error),
+        } => tracing::warn!(
+            nodes = *nodes,
+            error = %error,
+            "a unit of deferred child starts failed; the nodes left are READY with no child, \
+             and workflow recovery or a resume starts them",
+        ),
+        DeferredChildStartsOutcome::LeftReady {
+            nodes,
+            cause: LeftReadyCause::DriveBound { bound },
+        } => tracing::warn!(
+            nodes = *nodes,
+            bound = *bound,
+            "the units of deferred child starts reached their bound; the nodes left are READY \
+             with no child, and workflow recovery starts them",
+        ),
     }
 }
 
@@ -1102,8 +1132,8 @@ async fn after_unit<D: StepDisposition>(
 ///
 /// A chunk that answers `STALE` (another unit took its nodes), `NOT_RUNNING`
 /// (a pause or an end owns them) or `NOT_FOUND` is done: this drive owes
-/// nothing for it. A unit that fails ends the drive; the failure is logged
-/// and is in the outcome ([`DeferredChildStartsOutcome::LeftReady`]): the
+/// nothing for it. A unit that fails ends the drive; the failure is in the
+/// outcome ([`DeferredChildStartsOutcome::LeftReady`]), not an error: the
 /// step committed, and the nodes left are READY with no child.
 ///
 /// Returns the advances that the committed units owe, and the outcome.
@@ -1165,22 +1195,18 @@ pub(crate) async fn start_deferred_child_starts(
     }
 }
 
-/// A drive that ended with the nodes of `left` not started by it. Logs the
-/// cause.
+/// A drive that ended with the nodes of `left` not started by it.
 fn drive_left_ready(
     parent_advances: OwedParentAdvances,
     left: &DeferredChildStarts,
     cause: LeftReadyCause,
 ) -> DeferredDrive {
-    let nodes = left.node_count();
-    tracing::warn!(
-        nodes,
-        cause = ?cause,
-        "deferred child starts left READY with no child; workflow recovery or a resume starts them",
-    );
     DeferredDrive {
         parent_advances,
-        outcome: DeferredChildStartsOutcome::LeftReady { nodes, cause },
+        outcome: DeferredChildStartsOutcome::LeftReady {
+            nodes: left.node_count(),
+            cause,
+        },
     }
 }
 

@@ -333,11 +333,7 @@ pub(crate) async fn run_child_starts(
     let mut pending = VecDeque::from(owed);
     let mut parent_advances = OwedParentAdvances::default();
     let mut taken: usize = 0;
-    loop {
-        match unit_room(taken, deadline.left(), deadline.bound()) {
-            UnitRoom::Take => {}
-            UnitRoom::CountReached | UnitRoom::TimeShareUsed => break,
-        }
+    while let UnitRoom::Take = unit_room(taken, deadline.left(), deadline.bound()) {
         let Some(owed_start) = pending.pop_front() else {
             break;
         };
