@@ -8,7 +8,8 @@ import { describe, test } from "node:test";
 import { jsonTextCheckedByCore, writtenJsonPieces } from "../../../horsies/src/codec/json-text.ts";
 import { readTree, readTreeInSlices, readTreeOfPieces } from "../../../horsies/src/codec/number-text.ts";
 import { ROOT_PATH } from "../../../horsies/src/codec/refusal.ts";
-import { appendStringText, TextSink } from "../../../horsies/src/codec/text-sink.ts";
+import { appendStringText, MIN_PIECE_CHARACTERS, TextSink } from "../../../horsies/src/codec/text-sink.ts";
+import { ClientDefect } from "../../../horsies/src/thrown-errors.ts";
 import { writeValue } from "../../../horsies/src/codec/writer.ts";
 import { h } from "../../../horsies/src/wire/builders.ts";
 import { checkedKind } from "../../../horsies/src/wire/kinds.ts";
@@ -30,6 +31,14 @@ describe("a text sink", () => {
     assert.deepEqual(sink.takePieces(), ["[123,", "4567,", "1234567890", "]"]);
     assert.equal(sink.length, 0);
     assert.deepEqual(sink.takePieces(), []);
+  });
+
+  test("a piece bound under one surrogate pair is a defect of the package", () => {
+    for (const pieceCharacters of [0, 1]) {
+      assert.throws(() => new TextSink(pieceCharacters), ClientDefect, String(pieceCharacters));
+    }
+
+    assert.equal(new TextSink(MIN_PIECE_CHARACTERS).pieceCharacters, MIN_PIECE_CHARACTERS);
   });
 
   test("a long string goes in chunks of at most the piece bound, with the text of JSON.stringify", () => {

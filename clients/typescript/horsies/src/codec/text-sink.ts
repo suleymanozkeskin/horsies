@@ -7,10 +7,17 @@
 // (`appendStringText`), and each chunk escapes to at most 6 characters per character, so the longest fragment of a
 // string is `6 x pieceCharacters + 2` characters (a whole short string adds its 2 quotes).
 
+import { ClientDefect } from "../thrown-errors.ts";
 import { ok, type Result } from "../wire/result.ts";
 import { END_SLICE_BYTES } from "./end-path-bounds.ts";
 import { pieceEnd } from "./end-path-pieces.ts";
 import { type ScalarRefused, stringText } from "./scalar-text.ts";
+
+/**
+ * The fewest characters at which a piece closes: one surrogate pair, which a chunk of a long string never cuts. Under
+ * it, a chunk would pass the bound, or make no progress at 0.
+ */
+export const MIN_PIECE_CHARACTERS = 2;
 
 /** The text that one call builds, in pieces. Never shared between calls. Effects: its own fields. */
 export class TextSink {
@@ -19,8 +26,19 @@ export class TextSink {
   #open = "";
   #length = 0;
 
-  /** A sink whose pieces close at `pieceCharacters` characters. */
+  /**
+   * A sink whose pieces close at `pieceCharacters` characters.
+   *
+   * Throws a `ClientDefect` for a `pieceCharacters` under `MIN_PIECE_CHARACTERS`.
+   */
   constructor(pieceCharacters: number = END_SLICE_BYTES) {
+    if (pieceCharacters < MIN_PIECE_CHARACTERS) {
+      throw new ClientDefect({
+        subject: "TextSink",
+        rule: `a piece bound of ${String(pieceCharacters)} characters is under ${String(MIN_PIECE_CHARACTERS)}`,
+      });
+    }
+
     this.#pieceCharacters = pieceCharacters;
   }
 
