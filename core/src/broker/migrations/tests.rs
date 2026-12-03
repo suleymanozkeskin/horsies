@@ -12887,6 +12887,17 @@ fn an_exclusive_lock_or_a_contract_change_runs_only_in_an_advance() {
     }
 }
 
+/// Every migration after [`TASK_ORIGIN_MIGRATION_VERSION`], the last one
+/// before the first build of line 3, runs at every stage.
+#[test]
+fn every_migration_after_the_first_build_of_the_line_runs_at_any_stage() {
+    let late_advance_versions: Vec<i64> = advance_migration_versions()
+        .into_iter()
+        .filter(|version| *version > TASK_ORIGIN_MIGRATION_VERSION)
+        .collect();
+    assert_eq!(late_advance_versions, Vec::<i64>::new());
+}
+
 #[test]
 fn only_a_line_settled_at_the_own_line_refuses_a_migration_of_an_advance() {
     let line = |value: u16| ReleaseLine::from_stored(i32::from(value)).expect("a line");
