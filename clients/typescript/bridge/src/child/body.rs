@@ -68,8 +68,9 @@ use horsies_core::core::task::{ResultBlocks, ResultOverBound};
 use horsies_core::frame_protocol::MAX_SEATS_PER_SHARED_ASYNC_CHILD;
 use horsies_core::{
     current_run, end_path_step, enter_end_path, run_cancel_signal, run_cancel_state,
-    run_task_attempt, CancelCause, EndPathEntry, EndPathStep, HostWork, HostWorkRefused, RunCancelSignal, RunCancelState, RunHandle,
-    TaskAttempt, WorkStopCause, HOST_LOOP_TURN_TICK, MAX_RUN_WORK,
+    run_task_attempt, CancelCause, EndPathEntry, EndPathStep, HostWork, HostWorkRefused,
+    RunCancelSignal, RunCancelState, RunHandle, TaskAttempt, WorkStopCause, HOST_LOOP_TURN_TICK,
+    MAX_RUN_WORK,
 };
 use napi::bindgen_prelude::{BigInt, Function, Uint8Array};
 use napi::threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode};
@@ -382,6 +383,7 @@ enum RunForm {
 
 /// What the waiting thread of a blocking run takes from the calls of the
 /// JavaScript thread.
+#[derive(Debug)]
 enum BlockingMessage {
     /// The run's result: the wait ends with it.
     Settled(RawTaskResult),
@@ -392,6 +394,7 @@ enum BlockingMessage {
 
 /// One question about the end path of a blocking run, with the channel of
 /// its answer.
+#[derive(Debug)]
 enum BlockingEndPathCall {
     /// The latch of the end path.
     Latch(SyncSender<EndPathEntry>),
@@ -1137,7 +1140,7 @@ fn written_result(run_key: u64) -> RawTaskResult {
 /// blocking. Effects: the run's result blocks.
 fn append_piece(run_key: u64, text: &str) -> ResultAppend {
     match end_path_run(run_key) {
-        EndPathRun::Async(_handle) | EndPathRun::Blocking(_) => {
+        EndPathRun::Async(_) | EndPathRun::Blocking(_) => {
             let mut outputs = lock(&OUTPUTS);
             let output = outputs
                 .entry(run_key)
@@ -1155,7 +1158,7 @@ fn append_piece_bytes(run_key: u64, bytes: &[u8]) -> ResultBytesAppend {
         return ResultBytesAppend::PieceTooLarge;
     }
     match end_path_run(run_key) {
-        EndPathRun::Async(_handle) | EndPathRun::Blocking(_) => {
+        EndPathRun::Async(_) | EndPathRun::Blocking(_) => {
             let mut outputs = lock(&OUTPUTS);
             let output = outputs
                 .entry(run_key)
@@ -1584,7 +1587,9 @@ mod tests {
         assert_eq!(blocking_latch(&waiting), BodyReturnedRecord::Latched);
         assert_eq!(blocking_work(&waiting, 7), EndPathStepRecord::Continue);
         drop(waiting);
-        seat_thread.join().expect("the seat thread ends without a panic");
+        seat_thread
+            .join()
+            .expect("the seat thread ends without a panic");
     }
 
     /// A run whose wait ended has no seat thread to answer: the calls say so.
