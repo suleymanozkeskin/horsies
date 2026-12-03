@@ -1918,10 +1918,8 @@ mod tests {
         assert!(outputs.is_empty());
     }
 
-    /// A piece of a run that settled is refused, and no blocks are made for
-    /// it: the settle removed the run's entry and its blocks, and the run
-    /// table decides, so a work place that a spawned piece keeps alive does
-    /// not take pieces.
+    /// A piece of a run whose blocks the settle removed, with no run in the
+    /// run table, is `UnknownRun`, and nothing is kept for it.
     #[test]
     fn a_piece_after_the_settle_is_refused_and_keeps_nothing() {
         let mut outputs = HashMap::new();
