@@ -916,6 +916,9 @@ expect = "fail"
 timeout_minutes = 45
 env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_leaflost3_" }
 
+# Only the third SQL case (the in-horizon leaf) proves the publication: it publishes the readers between the drop and
+# the recreation. In the other cases the readers compare as current without a new publication, because the recreated
+# leaf has the old name and bounds. Do not remove that case.
 [[check]]
 id = "lost-leaf-recreated-history-published"
 file = "core/migrations/1030_history_leaf_losses.sql"
@@ -1031,3 +1034,91 @@ replace = "            recreated_lost_leaves: Vec::new(),"
 command = "cargo test -p horsies-python --lib -- operations::coverage::tests::each_end_of_a_pass_has_its_own_record"
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "recreated-leaf-not-counted-as-created"
+file = "core/src/core/history/maintenance/coverage.rs"
+find = '''
+            Ok(LeafCreation::RecreatedAfterLoss { leaf_name, .. }) => {
+                warn_recreated_lost_leaf(&leaf.class_key, &leaf_name);
+'''
+replace = '''
+            Ok(LeafCreation::RecreatedAfterLoss { leaf_name, .. }) => {
+                repair.created_history += 1;
+                warn_recreated_lost_leaf(&leaf.class_key, &leaf_name);
+'''
+command = 'cargo test -p horsies-core --lib -- core::history::partitions::tests::coverage_ports::an_in_horizon_loss_is_created_again_at_worker_startup --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_leaflost13_" }
+
+# Two guards hold the property "only CATALOG_WITHOUT_RELATION is repaired": the entry condition and the v_lost
+# condition. One edit that removes one guard changes no outcome, so this mutation removes both.
+[[check]]
+id = "lost-leaf-only-the-lost-state-is-repaired"
+file = "core/migrations/1030_history_leaf_losses.sql"
+find = '''
+    IF v_state.state NOT IN ('ABSENT', 'INDEX_DAMAGED')
+       AND v_state.conflict_kind IS DISTINCT FROM 'CATALOG_WITHOUT_RELATION' THEN
+        RETURN QUERY SELECT CASE v_state.state WHEN 'CONFORMANT' THEN 'ALREADY_CONFORMANT' ELSE v_state.state END,
+            v_state.conflict_kind;
+        RETURN;
+    END IF;
+    IF NOT pg_try_advisory_xact_lock(horsies_task_history_leaf_lock_key(p_class_key, p_lower_anchor)) THEN
+        RETURN QUERY SELECT 'BUSY'::text, NULL::text;
+        RETURN;
+    END IF;
+
+    BEGIN
+        SELECT * INTO STRICT v_state
+        FROM horsies_history_leaf_state(p_leaf_kind, p_class_key, p_parent_name, p_leaf_name, 'AT', p_lower_anchor,
+                                        p_upper_anchor);
+        IF v_state.state = 'ABSENT' OR v_state.conflict_kind IS NOT DISTINCT FROM 'CATALOG_WITHOUT_RELATION' THEN
+            EXECUTE format('LOCK TABLE ONLY %I IN ACCESS EXCLUSIVE MODE NOWAIT', p_parent_name);
+        ELSIF v_state.state = 'INDEX_DAMAGED' THEN
+            EXECUTE format('LOCK TABLE ONLY %I IN ACCESS EXCLUSIVE MODE NOWAIT', p_leaf_name);
+        END IF;
+        SELECT * INTO STRICT v_state
+        FROM horsies_history_leaf_state(p_leaf_kind, p_class_key, p_parent_name, p_leaf_name, 'AT', p_lower_anchor,
+                                        p_upper_anchor);
+        -- The relation is gone, so each canonical index name that a relation holds belongs to another relation: the
+        -- index loop below could not create the index. Such a leaf is a conflict and stays as it is.
+        v_lost := v_state.conflict_kind IS NOT DISTINCT FROM 'CATALOG_WITHOUT_RELATION'
+            AND NOT EXISTS (
+                SELECT 1 FROM horsies_history_leaf_indexes(p_leaf_kind, p_leaf_name) AS i WHERE i.holder <> 'NONE'
+            );
+'''
+replace = '''
+    IF v_state.state NOT IN ('ABSENT', 'INDEX_DAMAGED', 'CATALOG_CONFLICT') THEN
+        RETURN QUERY SELECT CASE v_state.state WHEN 'CONFORMANT' THEN 'ALREADY_CONFORMANT' ELSE v_state.state END,
+            v_state.conflict_kind;
+        RETURN;
+    END IF;
+    IF NOT pg_try_advisory_xact_lock(horsies_task_history_leaf_lock_key(p_class_key, p_lower_anchor)) THEN
+        RETURN QUERY SELECT 'BUSY'::text, NULL::text;
+        RETURN;
+    END IF;
+
+    BEGIN
+        SELECT * INTO STRICT v_state
+        FROM horsies_history_leaf_state(p_leaf_kind, p_class_key, p_parent_name, p_leaf_name, 'AT', p_lower_anchor,
+                                        p_upper_anchor);
+        IF v_state.state = 'ABSENT' OR v_state.conflict_kind IS NOT DISTINCT FROM 'CATALOG_WITHOUT_RELATION' THEN
+            EXECUTE format('LOCK TABLE ONLY %I IN ACCESS EXCLUSIVE MODE NOWAIT', p_parent_name);
+        ELSIF v_state.state = 'INDEX_DAMAGED' THEN
+            EXECUTE format('LOCK TABLE ONLY %I IN ACCESS EXCLUSIVE MODE NOWAIT', p_leaf_name);
+        END IF;
+        SELECT * INTO STRICT v_state
+        FROM horsies_history_leaf_state(p_leaf_kind, p_class_key, p_parent_name, p_leaf_name, 'AT', p_lower_anchor,
+                                        p_upper_anchor);
+        -- The relation is gone, so each canonical index name that a relation holds belongs to another relation: the
+        -- index loop below could not create the index. Such a leaf is a conflict and stays as it is.
+        v_lost := v_state.state = 'CATALOG_CONFLICT'
+            AND NOT EXISTS (
+                SELECT 1 FROM horsies_history_leaf_indexes(p_leaf_kind, p_leaf_name) AS i WHERE i.holder <> 'NONE'
+            );
+'''
+command = 'cargo test -p horsies-core --lib -- sql_tests::history_maintenance_sql::history_maintenance_cases_pass'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_leaflost14_" }

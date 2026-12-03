@@ -295,6 +295,8 @@ _PUBLISH_READERS_SQL: Final[LiteralString] = """
 """
 
 _REGISTERED_OUTCOMES: Final = frozenset({'REGISTERED', 'VERIFIED', 'HORIZON_UPDATED'})
+# Seeding starts on fresh databases and never meets a lost leaf, so RECREATED_AFTER_LOSS
+# is left out on purpose: it must fail closed here.
 _COVERED_OUTCOMES: Final = frozenset({'CREATED', 'ALREADY_CONFORMANT', 'INDEX_REPAIRED'})
 _PUBLICATION_OUTCOMES: Final = frozenset({'PUBLISHED', 'ALREADY_CURRENT'})
 

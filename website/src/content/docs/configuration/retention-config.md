@@ -301,10 +301,21 @@ reported and left for an operator:
 - a relation that is not attached, or has another range;
 - an index name of the partition held by another relation.
 
-A terminal write whose partition is missing fails with SQLSTATE `55H01`
-and is retried. It succeeds after the pass creates the partition. The
-reaper runs the pass every `partition_maintenance_interval_seconds`, and
-each worker start runs it too.
+The reaper runs the pass every `partition_maintenance_interval_seconds`
+(900 s by default), and each worker start runs it too.
+
+When an in-horizon partition is dropped out of band, the gap lasts until
+the next pass:
+
+- Each terminal write of every class fails with SQLSTATE `42P01` at the
+  duplicate guard. The failure is not retried.
+- A repeat send also probes history, so it fails the same way.
+- SQLSTATE `55H01` occurs only when a reader publication ran between the
+  drop and the recreation. Then only the class and day of the partition
+  fail with `55H01`, until the next pass.
+
+The pass ends the gap. Issue #2903 tracks the fix for the gap before the
+pass.
 
 To remove partitions on purpose, delete the catalog rows first, let the
 readers republish, and drop the relations last. A partition removed in

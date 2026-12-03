@@ -11,9 +11,8 @@ and there is no migration contract between pre-1.0 versions.
 - **Core: a history or heartbeat partition dropped outside the library is
   created again by the next coverage pass (migration 1030).** A leaf whose
   relation is gone while its catalog row records it as attached stopped
-  coverage until an operator deleted the catalog row: each terminal write of
-  that class and day failed with `55H01`, the class gained no new partition,
-  and a lost heartbeat partition stopped the heartbeat partitions after it
+  coverage until an operator deleted the catalog row: the class gained no
+  new partition, and a lost heartbeat partition stopped the heartbeat partitions after it
   (a worker start with no heartbeat partition for the present hour was
   refused). Now the coverage pass (worker start, reaper, schema install)
   creates the partition again when it is inside the coverage horizon: under
@@ -35,6 +34,14 @@ and there is no migration contract between pre-1.0 versions.
   under `absent_leaves`. Migration 1030 is `Online`. A build before it that
   meets a lost partition after the migration refuses the outcome and commits
   nothing; a build with it creates the partition again.
+  When an in-horizon partition is dropped, until the next coverage pass (up
+  to `partition_maintenance_interval_seconds`, 900 s by default), each
+  terminal write of every class fails with SQLSTATE `42P01` at the duplicate
+  guard, and the failure is not retried; a repeat send also probes history.
+  `55H01` occurs only when a reader publication ran between the drop and the
+  recreation: then only the class and day of the partition fail, with
+  `55H01`, until the next pass. This change ends the class part of the gap
+  at the next pass. The fix for the gap itself is tracked in issue #2903.
 
 - **Breaking: `RELEASE_LINE_ADVANCED` is removed; every call gives
   `RELEASE_LINE_NEWER` or `RELEASE_LINE_SUPERSEDED` (Python, Rust,
