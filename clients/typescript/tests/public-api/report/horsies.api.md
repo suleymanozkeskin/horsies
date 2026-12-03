@@ -560,7 +560,7 @@ export interface BuildReturnWithoutOutput extends BuildReturn {
 }
 
 // @public
-export const BUILT_IN_TASK_CODES: readonly ["UNHANDLED_EXCEPTION", "TASK_EXCEPTION", "WORKER_CRASHED", "DATABASE_ERROR", "WORKER_RESOLUTION_ERROR", "WORKER_SERIALIZATION_ERROR", "RESULT_DESERIALIZATION_ERROR", "WORKFLOW_ENQUEUE_FAILED", "SUBWORKFLOW_LOAD_FAILED", "WORKFLOW_RECOVERY_LIMIT_REACHED", "SUBWORKFLOW_DEPTH_LIMIT_REACHED", "TASK_BLOCKED_LOOP", "NEIGHBOUR_BLOCKED_LOOP", "WORKFLOW_START_INCOMPLETE", "START_REFUSED", "RETURN_TYPE_MISMATCH", "WORKFLOW_CONTEXT_MISSING_ID", "NODE_NOT_IN_CONTEXT", "NO_TYPE_AVAILABLE", "WAIT_TIMEOUT", "TASK_NOT_FOUND", "WORKFLOW_NOT_FOUND", "NODE_NOT_FOUND", "RESULT_NOT_AVAILABLE", "RESULT_NOT_READY", "ASYNC_CONTEXT", "INVALID_INPUT", "WAIT_INSIDE_TASK", "UNKNOWN_CUSTOM_CODE", "TASK_CANCELLED", "TASK_EXPIRED", "TASK_TIMEOUT", "WORKFLOW_PAUSED", "WORKFLOW_EXPIRED", "WORKFLOW_FAILED", "WORKFLOW_CANCELLED", "UPSTREAM_SKIPPED", "SUB_WORKFLOW_FAILED", "WORKFLOW_SUCCESS_CASE_NOT_MET", "WORKFLOW_OUTPUT_SKIPPED"];
+export const BUILT_IN_TASK_CODES: readonly ["UNHANDLED_EXCEPTION", "TASK_EXCEPTION", "WORKER_CRASHED", "DATABASE_ERROR", "WORKER_RESOLUTION_ERROR", "WORKER_SERIALIZATION_ERROR", "RESULT_DESERIALIZATION_ERROR", "RUN_ENQUEUE_FAILED", "CHILD_GRAPH_LOAD_FAILED", "RUN_RECOVERY_LIMIT_REACHED", "CHILD_GRAPH_DEPTH_LIMIT_REACHED", "TASK_BLOCKED_LOOP", "NEIGHBOUR_BLOCKED_LOOP", "RUN_START_INCOMPLETE", "START_REFUSED", "RETURN_TYPE_MISMATCH", "GRAPH_CONTEXT_MISSING_ID", "NODE_NOT_IN_CONTEXT", "NO_TYPE_AVAILABLE", "WAIT_TIMEOUT", "TASK_NOT_FOUND", "RUN_NOT_FOUND", "NODE_NOT_FOUND", "RESULT_NOT_AVAILABLE", "RESULT_NOT_READY", "ASYNC_CONTEXT", "INVALID_INPUT", "WAIT_INSIDE_TASK", "UNKNOWN_CUSTOM_CODE", "TASK_CANCELLED", "TASK_EXPIRED", "TASK_TIMEOUT", "RUN_PAUSED", "RUN_EXPIRED", "RUN_FAILED", "RUN_CANCELLED", "UPSTREAM_SKIPPED", "CHILD_RUN_FAILED", "RUN_SUCCESS_CASE_NOT_MET", "RUN_OUTPUT_SKIPPED"];
 
 // @public (undocumented)
 export type BuiltInTaskCode = OperationalCode | ContractCode | RetrievalCode | OutcomeCode;
@@ -1012,7 +1012,7 @@ export type ContextUseOf<C extends boolean> = [C] extends [true] ? "takesContext
 // @public (undocumented)
 export const ContractCode: {
     readonly RETURN_TYPE_MISMATCH: "RETURN_TYPE_MISMATCH";
-    readonly WORKFLOW_CONTEXT_MISSING_ID: "WORKFLOW_CONTEXT_MISSING_ID";
+    readonly GRAPH_CONTEXT_MISSING_ID: "GRAPH_CONTEXT_MISSING_ID";
     readonly NODE_NOT_IN_CONTEXT: "NODE_NOT_IN_CONTEXT";
     readonly NO_TYPE_AVAILABLE: "NO_TYPE_AVAILABLE";
 };
@@ -2756,13 +2756,13 @@ export const OperationalCode: {
     readonly WORKER_RESOLUTION_ERROR: "WORKER_RESOLUTION_ERROR";
     readonly WORKER_SERIALIZATION_ERROR: "WORKER_SERIALIZATION_ERROR";
     readonly RESULT_DESERIALIZATION_ERROR: "RESULT_DESERIALIZATION_ERROR";
-    readonly WORKFLOW_ENQUEUE_FAILED: "WORKFLOW_ENQUEUE_FAILED";
-    readonly SUBWORKFLOW_LOAD_FAILED: "SUBWORKFLOW_LOAD_FAILED";
-    readonly WORKFLOW_RECOVERY_LIMIT_REACHED: "WORKFLOW_RECOVERY_LIMIT_REACHED";
-    readonly SUBWORKFLOW_DEPTH_LIMIT_REACHED: "SUBWORKFLOW_DEPTH_LIMIT_REACHED";
+    readonly RUN_ENQUEUE_FAILED: "RUN_ENQUEUE_FAILED";
+    readonly CHILD_GRAPH_LOAD_FAILED: "CHILD_GRAPH_LOAD_FAILED";
+    readonly RUN_RECOVERY_LIMIT_REACHED: "RUN_RECOVERY_LIMIT_REACHED";
+    readonly CHILD_GRAPH_DEPTH_LIMIT_REACHED: "CHILD_GRAPH_DEPTH_LIMIT_REACHED";
     readonly TASK_BLOCKED_LOOP: "TASK_BLOCKED_LOOP";
     readonly NEIGHBOUR_BLOCKED_LOOP: "NEIGHBOUR_BLOCKED_LOOP";
-    readonly WORKFLOW_START_INCOMPLETE: "WORKFLOW_START_INCOMPLETE";
+    readonly RUN_START_INCOMPLETE: "RUN_START_INCOMPLETE";
     readonly START_REFUSED: "START_REFUSED";
 };
 
@@ -2789,14 +2789,14 @@ export const OutcomeCode: {
     readonly TASK_CANCELLED: "TASK_CANCELLED";
     readonly TASK_EXPIRED: "TASK_EXPIRED";
     readonly TASK_TIMEOUT: "TASK_TIMEOUT";
-    readonly WORKFLOW_PAUSED: "WORKFLOW_PAUSED";
-    readonly WORKFLOW_EXPIRED: "WORKFLOW_EXPIRED";
-    readonly WORKFLOW_FAILED: "WORKFLOW_FAILED";
-    readonly WORKFLOW_CANCELLED: "WORKFLOW_CANCELLED";
+    readonly RUN_PAUSED: "RUN_PAUSED";
+    readonly RUN_EXPIRED: "RUN_EXPIRED";
+    readonly RUN_FAILED: "RUN_FAILED";
+    readonly RUN_CANCELLED: "RUN_CANCELLED";
     readonly UPSTREAM_SKIPPED: "UPSTREAM_SKIPPED";
-    readonly SUB_WORKFLOW_FAILED: "SUB_WORKFLOW_FAILED";
-    readonly WORKFLOW_SUCCESS_CASE_NOT_MET: "WORKFLOW_SUCCESS_CASE_NOT_MET";
-    readonly WORKFLOW_OUTPUT_SKIPPED: "WORKFLOW_OUTPUT_SKIPPED";
+    readonly CHILD_RUN_FAILED: "CHILD_RUN_FAILED";
+    readonly RUN_SUCCESS_CASE_NOT_MET: "RUN_SUCCESS_CASE_NOT_MET";
+    readonly RUN_OUTPUT_SKIPPED: "RUN_OUTPUT_SKIPPED";
 };
 
 // @public (undocumented)
@@ -3124,7 +3124,7 @@ export interface ReadErrorCodes {
     // (undocumented)
     readonly waitTimeout: "WAIT_TIMEOUT";
     // (undocumented)
-    readonly workflowNotFound: "WORKFLOW_NOT_FOUND";
+    readonly workflowNotFound: "RUN_NOT_FOUND";
 }
 
 // @public
@@ -3621,7 +3621,7 @@ export interface RerunNotEligible {
 }
 
 // @public
-export type RerunNotEligibleReason = "COMPLETED_SOURCE" | "WORKFLOW_TASK";
+export type RerunNotEligibleReason = "COMPLETED_SOURCE" | "NOT_A_PLAIN_TASK";
 
 // @public
 export type RerunOutcome = RerunEnqueued | RerunSourceLive | RerunSourceAbsent | RerunSourceCorrupt | RerunNotEligible | RerunInputUnavailable | RerunInputCorrupt | RerunKeyConflict | RerunKeyReplay;
@@ -3867,7 +3867,7 @@ export type RetriesLeft = number & {
 export const RetrievalCode: {
     readonly WAIT_TIMEOUT: "WAIT_TIMEOUT";
     readonly TASK_NOT_FOUND: "TASK_NOT_FOUND";
-    readonly WORKFLOW_NOT_FOUND: "WORKFLOW_NOT_FOUND";
+    readonly RUN_NOT_FOUND: "RUN_NOT_FOUND";
     readonly NODE_NOT_FOUND: "NODE_NOT_FOUND";
     readonly RESULT_NOT_AVAILABLE: "RESULT_NOT_AVAILABLE";
     readonly RESULT_NOT_READY: "RESULT_NOT_READY";
@@ -4922,13 +4922,13 @@ export interface TaskDetail {
     // (undocumented)
     readonly errorCategory: string | null;
     // (undocumented)
-    readonly isWorkflowTask: boolean;
-    // (undocumented)
     readonly priority: number;
     // (undocumented)
     readonly queue: string;
     // (undocumented)
     readonly taskName: string;
+    // (undocumented)
+    readonly taskOrigin: TaskOrigin;
     // (undocumented)
     readonly taskRow: TaskRowInfo;
     // (undocumented)
@@ -5112,6 +5112,9 @@ export type TaskNodeOptions<Id extends string, J extends JoinType, C extends Con
 } : {
     readonly workflowContextFrom?: never;
 });
+
+// @public (undocumented)
+export type TaskOrigin = "PLAIN" | "GRAPH_NODE";
 
 // @public
 export type TaskOutcome<O, E extends string = string> = {
@@ -5631,8 +5634,6 @@ export interface TaskSummary {
     // (undocumented)
     readonly failedAt: Temporal.Instant | null;
     // (undocumented)
-    readonly isWorkflowTask: boolean;
-    // (undocumented)
     readonly maxRetries: number;
     // (undocumented)
     readonly priority: number;
@@ -5650,6 +5651,8 @@ export interface TaskSummary {
     readonly taskId: string;
     // (undocumented)
     readonly taskName: string;
+    // (undocumented)
+    readonly taskOrigin: TaskOrigin;
     // (undocumented)
     readonly workerHostname: string | null;
     // (undocumented)
@@ -6641,8 +6644,7 @@ export interface WorkflowStartValidationFailed {
 
 // @public (undocumented)
 export const WorkflowStatus: {
-    readonly PENDING: "PENDING";
-    readonly RUNNING: "RUNNING";
+    readonly ACTIVE: "ACTIVE";
     readonly COMPLETED: "COMPLETED";
     readonly FAILED: "FAILED";
     readonly PAUSED: "PAUSED";
