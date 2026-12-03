@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use super::event_loop::{HostCulprit, HostLoopWatched};
 use super::link::{read_frame, start_control_thread, FrameWriter, QueuedFrames, ReadEnd};
-use super::run::{refusal_end, result_end};
+use super::run::{error_end_under, refusal_end, result_end};
 use super::seats::{
     end_seat_run, end_seat_run_blocking, BodyStart, DeadlineFire, GateCancel, GateEnd,
     InFlightRuns, PollWatch, RunGate,
@@ -239,6 +239,7 @@ fn a_value_within_the_envelope_of_the_frame_bound_is_refused_by_its_length() {
         serde_json::json!({
             "task_name": RESULT_TASK_NAME,
             "result_bytes_above": MAX_RESULT_VALUE_BYTES,
+            "refused_outcome": "value",
         })
     );
     assert_eq!(
@@ -264,9 +265,103 @@ fn an_over_bound_outcome_is_a_serialization_error_with_the_task_name_of_the_host
         serde_json::json!({
             "task_name": RESULT_TASK_NAME,
             "result_bytes_above": MAX_RESULT_VALUE_BYTES,
+            "refused_outcome": "value",
         })
     );
     assert_eq!(message, result_over_bound_message());
+}
+
+/// An error envelope above the bound is the over-bound error for an error:
+/// it keeps the code of the refused error in its data, for a built-in code
+/// and for a custom code, and it names an error, not a value.
+#[test]
+fn an_error_above_the_bound_keeps_its_code_in_the_over_bound_data() {
+    let custom = TaskError::custom("PAYMENT_DECLINED", "x".repeat(4096)).expect("a custom code");
+    let built_in = TaskError::built_in(OperationalCode::UnhandledException, "x".repeat(4096));
+    for (error, code) in [
+        (built_in, "UNHANDLED_EXCEPTION"),
+        (custom, "PAYMENT_DECLINED"),
+    ] {
+        let envelope = envelope_of(error_end_under(RESULT_TASK_NAME, error, 1024));
+
+        let (data, message) = over_bound_parts(&envelope);
+
+        assert_eq!(
+            data,
+            serde_json::json!({
+                "task_name": RESULT_TASK_NAME,
+                "result_bytes_above": MAX_RESULT_VALUE_BYTES,
+                "refused_outcome": "error",
+                "refused_error_code": code,
+            })
+        );
+        assert_eq!(message, result_over_bound_message());
+    }
+}
+
+/// An error envelope at the bound is stored as it is.
+#[test]
+fn an_error_within_the_bound_is_stored_whole() {
+    let error = TaskError::built_in(OperationalCode::TaskException, "boom");
+    let whole = envelope_of(error_end_under(RESULT_TASK_NAME, error.clone(), u64::MAX));
+    let at_the_bound = u64::try_from(whole.len()).expect("a length fits u64");
+
+    let kept = envelope_of(error_end_under(RESULT_TASK_NAME, error, at_the_bound));
+
+    assert_eq!(kept, whole);
+}
+
+/// The error envelope of a run is above its bound, and only for an error: the
+/// stored code of the over-bound error is `WORKER_SERIALIZATION_ERROR`, so
+/// no retry rule that lists the refused code applies.
+#[test]
+fn the_over_bound_error_of_an_error_is_stored_under_the_serialization_code() {
+    let error = TaskError::built_in(OperationalCode::UnhandledException, "x".repeat(4096));
+    let envelope = envelope_of(error_end_under(RESULT_TASK_NAME, error, 1024));
+    let parsed: TaskResult<serde_json::Value> = serde_json::from_str(&envelope).unwrap();
+    match parsed {
+        TaskResult::Err(stored) => {
+            assert_eq!(stored.error_code.to_string(), "WORKER_SERIALIZATION_ERROR");
+        }
+        TaskResult::Ok(_) => panic!("expected an error envelope"),
+    }
+}
+
+/// The largest error envelope that the Rust client writes fits
+/// `MIN_STORED_SIZE`: each text of a panic at its cut, each byte a control
+/// character that JSON writes as `\u00XX` (6 bytes), and the longest task
+/// name and module.
+#[test]
+fn the_largest_panic_envelope_fits_the_least_stored_size() {
+    use crate::core::task::exception_text::{
+        cut_exception_text_head, MAX_EXCEPTION_TEXT_BYTES, MAX_TRACEBACK_BYTES,
+    };
+    use crate::core::task::fn_trait::TaskModule;
+    use crate::core::task::MIN_STORED_SIZE;
+
+    let longest_name: &'static str = Box::leak("\u{1}".repeat(255).into_boxed_str());
+    let record = super::panic::PanicRecord {
+        text: cut_exception_text_head(
+            "\u{1}".repeat(MAX_EXCEPTION_TEXT_BYTES + 1),
+            MAX_EXCEPTION_TEXT_BYTES,
+        ),
+        backtrace: super::panic::PanicBacktrace::Captured(cut_exception_text_head(
+            "\u{1}".repeat(MAX_TRACEBACK_BYTES + 1),
+            MAX_TRACEBACK_BYTES,
+        )),
+    };
+    let error = super::panic::panic_error(longest_name, TaskModule::Path(longest_name), record);
+
+    let envelope = crate::core::codec::task_result_to_json_string(
+        &TaskResult::<serde_json::Value>::Err(error),
+    )
+    .expect("a task error encodes");
+
+    assert!(
+        u64::try_from(envelope.len()).expect("a length fits u64") <= MIN_STORED_SIZE,
+        "{} bytes",
+        envelope.len()
+    );
 }
 
 #[test]

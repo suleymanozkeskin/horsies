@@ -34,7 +34,9 @@ use crate::core::task::execution::{MAX_CANCEL_GRACE_MS, MIN_CANCEL_GRACE_MS};
 use crate::core::task::fencing::TaskAttempt;
 use crate::core::task::fn_trait::{RawTaskResult, RegisteredTask, TaskModule};
 use crate::core::task::result::TaskResult;
-use crate::core::task::result_blocks::{result_over_bound_envelope_text, ResultBlocks};
+use crate::core::task::result_blocks::{
+    result_over_bound_envelope_text, RefusedOutcome, ResultBlocks,
+};
 use crate::db::WorkDeadline;
 use crate::events::{AttemptNumber, MaxRetries, QueueName};
 use crate::worker::execution::{build_task_input, mark_task_finalizing, FinalizingMark};
@@ -554,73 +556,92 @@ pub(super) fn prepare(app: &ChildApp, task_name: &str, input: &TaskInputText) ->
     }
 }
 
-/// Whether `bytes` of text are above the bound of a frame body.
-fn exceeds_body_bound(bytes: usize) -> bool {
-    u64::try_from(bytes).unwrap_or(u64::MAX) > MAX_BODY_BYTES
+/// Whether `bytes` of text are above `bound_bytes`.
+fn exceeds_bound(bytes: usize, bound_bytes: u64) -> bool {
+    u64::try_from(bytes).unwrap_or(u64::MAX) > bound_bytes
 }
 
 /// The end of a run whose result is above the bound of a result:
 /// `WORKER_SERIALIZATION_ERROR`, with the text of
 /// [`result_over_bound_envelope_text`]: the message of
-/// [`result_over_bound_message`], and `data` with the `task_name` and
+/// [`result_over_bound_message`], and `data` with the `task_name`,
 /// `result_bytes_above` ([`MAX_RESULT_VALUE_BYTES`], the bound of this host,
-/// a lower bound of the size of the result, not its size). Nothing that a
-/// client gives changes the text or the number. Pure.
+/// a lower bound of the size of the result, not its size) and what was
+/// refused (`refused`). Nothing that a client gives changes the text or the
+/// number. Pure.
 ///
 /// [`MAX_RESULT_VALUE_BYTES`]: crate::core::task::MAX_RESULT_VALUE_BYTES
 /// [`result_over_bound_message`]: crate::core::task::result_over_bound_message
-fn result_over_bound_end(task_name: &str) -> RunEnd {
+fn result_over_bound_end(task_name: &str, refused: &RefusedOutcome) -> RunEnd {
     RunEnd::Result(ResultEnvelopeText::new(result_over_bound_envelope_text(
-        task_name,
+        task_name, refused,
     )))
 }
 
 /// The end of a body's ok value: the envelope in blocks. A value above
-/// [`MAX_RESULT_VALUE_BYTES`] is the over-bound error, refused by its length
-/// before a byte is read; a value that is not JSON is
+/// [`MAX_RESULT_VALUE_BYTES`] is the over-bound error for a value, refused by
+/// its length before a byte is read; a value that is not JSON is
 /// `WORKER_SERIALIZATION_ERROR`.
 ///
 /// [`MAX_RESULT_VALUE_BYTES`]: crate::core::task::MAX_RESULT_VALUE_BYTES
 fn ok_value_end(task_name: &str, output: ResultBlocks) -> RunEnd {
     if output.is_above_the_result_bound() {
-        return result_over_bound_end(task_name);
+        return result_over_bound_end(task_name, &RefusedOutcome::Value);
     }
     match output.check_json() {
         Ok(()) => RunEnd::Result(ResultEnvelopeText::held(Arc::new(OkEnvelopeBlocks::of(
             output,
         )))),
-        Err(error) => error_envelope(TaskError::built_in(
-            OperationalCode::WorkerSerializationError,
-            format!("failed to parse task result JSON: {error}"),
-        )),
+        Err(error) => error_end(
+            task_name,
+            TaskError::built_in(
+                OperationalCode::WorkerSerializationError,
+                format!("failed to parse task result JSON: {error}"),
+            ),
+        ),
+    }
+}
+
+/// The end of a body's task error: its envelope, under the bound of a frame
+/// body ([`error_end_under`]).
+fn error_end(task_name: &str, error: TaskError) -> RunEnd {
+    error_end_under(task_name, error, MAX_BODY_BYTES)
+}
+
+/// The end of a body's task error: its envelope. An envelope above
+/// `bound_bytes` is the over-bound error for an error, which keeps the code of
+/// `error` in its data (`refused_error_code`). The retry rule reads the stored
+/// code, which is the over-bound code, so the run is not retried. Writes the
+/// whole envelope text before it checks its length.
+pub(super) fn error_end_under(task_name: &str, error: TaskError, bound_bytes: u64) -> RunEnd {
+    let code = error.error_code.to_string();
+    let end = error_envelope(error);
+    match &end {
+        RunEnd::Result(envelope) if exceeds_bound(envelope.byte_len(), bound_bytes) => {
+            result_over_bound_end(task_name, &RefusedOutcome::Error { code })
+        }
+        RunEnd::Result(_) | RunEnd::StoppedBeforeRunning(_) | RunEnd::WorkerFailure(_) => end,
     }
 }
 
 /// The end of a body's result of task `task_name`: the envelope. An ok value
 /// that is not JSON is `WORKER_SERIALIZATION_ERROR` (the child checks its own
 /// result before it sends it). An ok value above [`MAX_RESULT_VALUE_BYTES`]
-/// (checked by its length before it is read), a result that the body ended
-/// at the bound of its blocks ([`RawTaskResult::OverBound`]), and an error
-/// envelope above the frame body bound are the over-bound error
-/// ([`result_over_bound_end`]), with `task_name` from here. An ok value is
-/// not copied: the envelope holds the blocks that the body returned. An ok
-/// envelope is never above the frame body bound: its value is at most
+/// (checked by its length before it is read) and a result that the body ended
+/// at the bound of its blocks ([`RawTaskResult::OverBound`]) are the
+/// over-bound error for a value ([`result_over_bound_end`]); an error
+/// envelope above the frame body bound is the over-bound error for an error
+/// ([`error_end`]). `task_name` is from here. An ok value is not copied: the
+/// envelope holds the blocks that the body returned. An ok envelope is never
+/// above the frame body bound: its value is at most
 /// [`MAX_RESULT_VALUE_BYTES`].
 ///
 /// [`MAX_RESULT_VALUE_BYTES`]: crate::core::task::MAX_RESULT_VALUE_BYTES
 pub(super) fn result_end(task_name: &str, result: RawTaskResult) -> RunEnd {
-    let end = match result {
+    match result {
         RawTaskResult::Ok(blocks) => ok_value_end(task_name, blocks),
-        RawTaskResult::OverBound(_over) => result_over_bound_end(task_name),
-        RawTaskResult::Err(error) => error_envelope(error),
-    };
-    let envelope_bytes = match &end {
-        RunEnd::Result(envelope) => Some(envelope.byte_len()),
-        RunEnd::StoppedBeforeRunning(_) | RunEnd::WorkerFailure(_) => None,
-    };
-    match envelope_bytes {
-        Some(bytes) if exceeds_body_bound(bytes) => result_over_bound_end(task_name),
-        Some(_) | None => end,
+        RawTaskResult::OverBound(_over) => result_over_bound_end(task_name, &RefusedOutcome::Value),
+        RawTaskResult::Err(error) => error_end(task_name, error),
     }
 }
 

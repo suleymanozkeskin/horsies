@@ -7,6 +7,9 @@
 //! fails when a core value changes and the module is not written again.
 
 use horsies_core::core::config::broker::{BROKER_MAX_OVERFLOW_DEFAULT, BROKER_POOL_SIZE_DEFAULT};
+use horsies_core::core::task::{
+    EXCEPTION_CUT_MARK, MAX_EXCEPTION_TEXT_BYTES, MAX_TRACEBACK_BYTES, MIN_STORED_SIZE,
+};
 use horsies_core::core::workflow::spec::MAX_WORKFLOW_NODES;
 use horsies_core::frame_protocol::{
     BAD_ARGUMENTS_EXIT_CODE, BAD_PARENT_FRAME_EXIT_CODE, BOOT_FAILED_EXIT_CODE,
@@ -383,8 +386,43 @@ pub const WORKFLOW_BOUNDS: ConstantModule = ConstantModule {
     constants: &WORKFLOW_BOUND_CONSTANTS,
 };
 
+const EXCEPTION_CUT_CONSTANTS: [CoreConstant; 4] = [
+    CoreConstant {
+        name: "MAX_EXCEPTION_TEXT_BYTES",
+        doc: "The most UTF-8 bytes of the `type`, `module`, `message` and `repr` of a stored\n\
+              exception record, the mark of a cut included.",
+        value: CoreValue::Integer(MAX_EXCEPTION_TEXT_BYTES as i64),
+    },
+    CoreConstant {
+        name: "MAX_TRACEBACK_BYTES",
+        doc: "The most UTF-8 bytes of the `traceback` of a stored exception record, the\n\
+              mark of a cut included.",
+        value: CoreValue::Integer(MAX_TRACEBACK_BYTES as i64),
+    },
+    CoreConstant {
+        name: "EXCEPTION_CUT_MARK",
+        doc: "The text that marks a cut: before the kept tail of a text, or after its kept\n\
+              head. Its bytes count inside the bound of the cut.",
+        value: CoreValue::Text(EXCEPTION_CUT_MARK),
+    },
+    CoreConstant {
+        name: "MIN_STORED_SIZE",
+        doc: "The least bound of a stored result envelope, in bytes. It holds the largest\n\
+              error envelope that the library writes under the cuts.",
+        value: CoreValue::Integer(MIN_STORED_SIZE as i64),
+    },
+];
+
+/// The cuts of the texts of an exception record, and the least stored size.
+pub const EXCEPTION_BOUNDS: ConstantModule = ConstantModule {
+    file: "exception_bounds.py",
+    doc: "The cuts of the texts of a stored exception record and the least stored size of\n\
+          horsies-core, generated from its Rust constants.",
+    constants: &EXCEPTION_CUT_CONSTANTS,
+};
+
 /// Every generated module of core constants, in file order.
-pub const CONSTANT_MODULES: [ConstantModule; 9] = [
+pub const CONSTANT_MODULES: [ConstantModule; 10] = [
     MONITORING_BOUNDS,
     BROKER_BOUNDS,
     BROKER_POOL_DEFAULTS,
@@ -394,6 +432,7 @@ pub const CONSTANT_MODULES: [ConstantModule; 9] = [
     QUEUE_DEFAULTS,
     SCHEDULE_DEFAULTS,
     WORKFLOW_BOUNDS,
+    EXCEPTION_BOUNDS,
 ];
 
 /// The text of one module of core constants.
@@ -611,6 +650,25 @@ mod tests {
         assert_eq!(MAX_WORKFLOW_NODES, 10_000);
         assert_eq!(MAX_SUBWORKFLOW_DEPTH, 32);
         assert_eq!(MAX_CHECK_SUBWORKFLOW_BUILDS, 320_000);
+    }
+
+    #[test]
+    fn the_exception_bounds_hold_the_core_values() {
+        let rendered = render_constant_module(&EXCEPTION_BOUNDS);
+        for (name, value) in [
+            ("MAX_EXCEPTION_TEXT_BYTES", MAX_EXCEPTION_TEXT_BYTES as i64),
+            ("MAX_TRACEBACK_BYTES", MAX_TRACEBACK_BYTES as i64),
+            ("MIN_STORED_SIZE", MIN_STORED_SIZE as i64),
+        ] {
+            assert!(
+                rendered.contains(&format!("\n{name}: Final = {value}\n")),
+                "{name}"
+            );
+        }
+        assert!(rendered.contains(&format!(
+            "\nEXCEPTION_CUT_MARK: Final = {}\n",
+            string_literal(EXCEPTION_CUT_MARK)
+        )));
     }
 
     #[test]

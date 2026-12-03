@@ -40,6 +40,51 @@ pub const RESULT_OVER_BOUND_TASK_NAME_KEY: &str = "task_name";
 /// its size.
 pub const RESULT_OVER_BOUND_BYTES_KEY: &str = "result_bytes_above";
 
+/// The key of the over-bound error data that holds what the end refused:
+/// [`REFUSED_OUTCOME_VALUE`] or [`REFUSED_OUTCOME_ERROR`].
+pub const REFUSED_OUTCOME_KEY: &str = "refused_outcome";
+
+/// The key of the over-bound error data that holds the stored code of the
+/// refused error. Present only when [`REFUSED_OUTCOME_KEY`] is
+/// [`REFUSED_OUTCOME_ERROR`].
+pub const REFUSED_ERROR_CODE_KEY: &str = "refused_error_code";
+
+/// The value of [`REFUSED_OUTCOME_KEY`] for an ok value above the bound.
+pub const REFUSED_OUTCOME_VALUE: &str = "value";
+
+/// The value of [`REFUSED_OUTCOME_KEY`] for an error envelope above the bound.
+pub const REFUSED_OUTCOME_ERROR: &str = "error";
+
+/// The least bound of a stored result envelope, in bytes: 2 MiB. It holds
+/// the largest error envelope that the library writes under the cuts of
+/// [`MAX_EXCEPTION_TEXT_BYTES`] and [`MAX_TRACEBACK_BYTES`]. The worst case
+/// is each text at its cut, each byte a control character that JSON writes
+/// as `\u00XX` (6 bytes), and the longest task name (255 characters):
+/// - Python: 176 KiB of cut text, about 1.03 MiB;
+/// - TypeScript: 160 KiB, about 0.94 MiB;
+/// - Rust: 112 KiB, about 0.66 MiB.
+///
+/// The next power of two in MiB is 2 MiB. Each client has a test that builds
+/// its worst envelope and asserts that it fits.
+pub const MIN_STORED_SIZE: u64 = 2 * 1024 * 1024;
+
+// The bounds of the cuts, for the links of the doc comment above.
+#[cfg(doc)]
+use crate::core::task::exception_text::{MAX_EXCEPTION_TEXT_BYTES, MAX_TRACEBACK_BYTES};
+
+/// What the over-bound end refused: an ok value, or an error envelope with
+/// its code. A reader of the stored error tells a value over the bound from
+/// an error over the bound, and the retry rule reads the stored code of the
+/// over-bound error, not this one, so it does not retry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RefusedOutcome {
+    /// An ok value above the bound.
+    Value,
+    /// An error envelope above the bound. `code` is the text of the stored
+    /// code of the refused error: a built-in name, or a custom code.
+    Error { code: String },
+}
+
 /// The message of the over-bound error of a result: it names
 /// [`MAX_RESULT_VALUE_BYTES`]. Pure.
 pub fn result_over_bound_message() -> String {
@@ -48,10 +93,11 @@ pub fn result_over_bound_message() -> String {
 
 /// The task error of a result above [`MAX_RESULT_VALUE_BYTES`]:
 /// `WORKER_SERIALIZATION_ERROR` with [`result_over_bound_message`], and `data`
-/// with the `task_name` and `result_bytes_above` ([`MAX_RESULT_VALUE_BYTES`], a
-/// lower bound of the size of the result, not its size). The one writer of
-/// its message and data. Pure.
-fn result_over_bound_error(task_name: &str) -> TaskError {
+/// with the `task_name`, `result_bytes_above` ([`MAX_RESULT_VALUE_BYTES`], a
+/// lower bound of the size of the result, not its size), `refused_outcome`,
+/// and `refused_error_code` for a refused error only. The one writer of its
+/// message and data. Pure.
+fn result_over_bound_error(task_name: &str, refused: &RefusedOutcome) -> TaskError {
     let mut error = TaskError::built_in(
         OperationalCode::WorkerSerializationError,
         result_over_bound_message(),
@@ -65,6 +111,24 @@ fn result_over_bound_error(task_name: &str) -> TaskError {
         RESULT_OVER_BOUND_BYTES_KEY.to_owned(),
         serde_json::Value::from(MAX_RESULT_VALUE_BYTES),
     );
+    match refused {
+        RefusedOutcome::Value => {
+            let _no_earlier_outcome = data.insert(
+                REFUSED_OUTCOME_KEY.to_owned(),
+                serde_json::Value::from(REFUSED_OUTCOME_VALUE),
+            );
+        }
+        RefusedOutcome::Error { code } => {
+            let _no_earlier_outcome = data.insert(
+                REFUSED_OUTCOME_KEY.to_owned(),
+                serde_json::Value::from(REFUSED_OUTCOME_ERROR),
+            );
+            let _no_earlier_code = data.insert(
+                REFUSED_ERROR_CODE_KEY.to_owned(),
+                serde_json::Value::from(code.as_str()),
+            );
+        }
+    }
     error.data = Some(JsonText::of_engine_value(&serde_json::Value::Object(data)));
     error
 }
@@ -72,13 +136,13 @@ fn result_over_bound_error(task_name: &str) -> TaskError {
 /// The text of the stored envelope of a result of task `task_name` above
 /// [`MAX_RESULT_VALUE_BYTES`]: the text that the child host stores for it,
 /// and the text that a client that frames its own result (the Python child)
-/// sends for it. Nothing that a client gives changes the text or the number.
-/// Pure.
-pub fn result_over_bound_envelope_text(task_name: &str) -> String {
+/// sends for it. `refused` says what was refused. Nothing else that a client
+/// gives changes the text or the number. Pure.
+pub fn result_over_bound_envelope_text(task_name: &str, refused: &RefusedOutcome) -> String {
     // The codec's encoder writes each float of `data` as Python's
     // `json.dumps` does.
     task_result_to_json_string(&TaskResult::<serde_json::Value>::Err(
-        result_over_bound_error(task_name),
+        result_over_bound_error(task_name, refused),
     ))
     .expect("a task error holds only JSON values, so its envelope encodes")
 }
