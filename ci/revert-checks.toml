@@ -3391,7 +3391,7 @@ timeout_minutes = 45
 id = "ts-bridge-piece-before-the-latch-makes-blocks"
 file = "clients/typescript/bridge/src/child/body.rs"
 find = '            None => ResultAppend::NotLatched,'
-replace = '            None => append_to(outputs.entry(run_key).or_insert_with(|| ResultOutput::Writing(ResultBlocks::new())), text),'
+replace = '            None => append_bytes_to(outputs.entry(run_key).or_insert_with(|| ResultOutput::Writing(ResultBlocks::new())), bytes),'
 command = 'cargo test -p horsies-typescript --lib -- child::body::tests::a_piece_before_the_latch_is_refused_and_keeps_nothing --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -3400,7 +3400,7 @@ timeout_minutes = 45
 id = "ts-bridge-piece-after-the-settle-makes-blocks"
 file = "clients/typescript/bridge/src/child/body.rs"
 find = '        None => ResultAppend::UnknownRun,'
-replace = '        None => append_to(outputs.entry(run_key).or_insert_with(|| ResultOutput::Writing(ResultBlocks::new())), text),'
+replace = '        None => append_bytes_to(outputs.entry(run_key).or_insert_with(|| ResultOutput::Writing(ResultBlocks::new())), bytes),'
 command = 'cargo test -p horsies-typescript --lib -- child::body::tests::a_piece_after_the_settle_is_refused_and_keeps_nothing --exact'
 expect = "fail"
 timeout_minutes = 45
