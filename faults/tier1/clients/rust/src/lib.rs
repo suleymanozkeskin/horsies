@@ -1415,6 +1415,7 @@ fn send_in_error_kind<D, I>(error: &TaskSendInError<D, I>) -> (TxErrorKind, Opti
         | TaskSendInError::ReleaseLineNewer { .. }
         | TaskSendInError::ReleaseLineSuperseded { .. }
         | TaskSendInError::ReleaseLineNotYetAdvanced { .. }
+        | TaskSendInError::ReleaseLineMigrationFailed { .. }
         | TaskSendInError::TransactionOnOtherDatabase { .. }
         | TaskSendInError::Refused { .. }
         | TaskSendInError::HorsiesSchemaMissing { .. }
@@ -1436,6 +1437,7 @@ fn rerun_in_error_kind<D, I>(error: &RerunInError<D, I>) -> (TxErrorKind, Option
         | RerunInError::ReleaseLineNewer { .. }
         | RerunInError::ReleaseLineSuperseded { .. }
         | RerunInError::ReleaseLineNotYetAdvanced { .. }
+        | RerunInError::ReleaseLineMigrationFailed { .. }
         | RerunInError::TransactionOnOtherDatabase { .. }
         | RerunInError::Refused { .. }
         | RerunInError::ClientFamilyMismatch { .. }
