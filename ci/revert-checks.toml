@@ -999,8 +999,8 @@ timeout_minutes = 45
 [[check]]
 id = "run-names-contract-scan-moves-a-renamed-text"
 file = "tools/contract-check/src/tests.rs"
-find = '''                    let _replaced = live.insert(new.to_owned(), body);'''
-replace = '''                    let _replaced = body;'''
+find = '''                    let _replaced = live.insert(renamed, body);'''
+replace = '''                    let _replaced = (renamed, body);'''
 command = 'cargo test -p horsies-contract-check --lib -- tests::the_function_scan_follows_creates_renames_and_drops --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -1021,6 +1021,16 @@ file = "core/migrations/1031_run_function_names.sql"
 find = '''        WHEN 'ORIGINAL' THEN'''
 replace = '''        WHEN 'FIRST_RUN' THEN'''
 command = 'cargo test -p horsies-core --lib -- sql_tests::run_function_names_sql::the_enqueue_refuses_first_run_and_takes_original --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_runnames_" }
+
+[[check]]
+id = "run-names-a-contract-change-runs-only-in-an-advance"
+file = "core/src/broker/migrations.rs"
+find = '''        (MigrationLocking::Online, ContractChange::NeedsAdvance) => AdvanceRule::OnlyInAnAdvance,'''
+replace = '''        (MigrationLocking::Online, ContractChange::NeedsAdvance) => AdvanceRule::AnyStage,'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_needs_advance_migration_at_the_own_settled_line_is_a_release_defect --exact'
 expect = "fail"
 timeout_minutes = 45
 env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_runnames_" }
