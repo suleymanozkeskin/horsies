@@ -6,7 +6,7 @@
 
 import assert from "node:assert/strict";
 
-import { TaskId, WorkflowId } from "#horsies";
+import { TaskId, WORKFLOW_STATUSES, WorkflowId, type WorkflowStatus } from "#horsies";
 import { POLL_INTERVAL_MS, pause } from "./process.ts";
 import { MICROS, pollUntil, type RowTime, rowTime, setTime, sqlText, type TaskRows } from "./rows.ts";
 
@@ -51,18 +51,32 @@ const NODE_COLUMNS = `node_index::text, node_id::text, task_name::text, status::
 const WORKFLOW_COLUMNS = `id::text, name::text, status::text, result, error, parent_run_id::text, parent_node_index::text,
   depth::text, root_run_id::text`;
 
+/** The status of a workflow that has a row, or `absent` when it has none. */
+export type WorkflowStatusRead = WorkflowStatus | "absent";
+
+/** The status that `text` names; fails the test when `text` is no workflow status. Pure. */
+function workflowStatusOf(text: string): WorkflowStatus {
+  const found = WORKFLOW_STATUSES.find((status) => status === text);
+
+  assert.ok(found !== undefined, `the stored workflow status ${text} is not a WorkflowStatus`);
+
+  return found;
+}
+
 /** The status of workflow `workflowId`, or `absent` when it has no row. */
-export async function workflowStatus(rows: TaskRows, workflowId: string): Promise<string> {
+export async function workflowStatus(rows: TaskRows, workflowId: string): Promise<WorkflowStatusRead> {
   const read = await rows.query(
     `read the status of workflow ${workflowId}`,
     `SELECT status::text FROM horsies_runs WHERE id = ${sqlText(workflowId)}`,
   );
 
-  return read.rows[0]?.[0] ?? "absent";
+  const text = read.rows[0]?.[0];
+
+  return text === undefined || text === null ? "absent" : workflowStatusOf(text);
 }
 
 /** Wait until workflow `workflowId` has `status`. Fails the test when `limitMs` passes first. */
-export async function waitForWorkflowStatus(rows: TaskRows, workflowId: string, status: string, limitMs: number): Promise<void> {
+export async function waitForWorkflowStatus(rows: TaskRows, workflowId: string, status: WorkflowStatus, limitMs: number): Promise<void> {
   await pollUntil(limitMs, `workflow ${workflowId} reaches ${status}`, async () => (await workflowStatus(rows, workflowId)) === status);
 }
 
