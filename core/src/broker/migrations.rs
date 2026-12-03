@@ -1078,11 +1078,9 @@ pub(crate) enum ContractChange {
     /// values. It runs only inside a release line advance. The migrations of
     /// 0.8.1 and 0.8.2 (1001 to 1009) were released as stop-all upgrades, the
     /// form of an advance before the release line existed. A migration of a
-    /// new release line that comes before the first build of that line (1030
-    /// to 1034, from [`RELEASE_LINE_START_MIGRATION_VERSION`], which a line 2
-    /// build of the program applied in place) is `NeedsAdvance` too: it runs
-    /// in the advance to its line. A later migration of the line is `Online`
-    /// and `Compatible`, or the line changes.
+    /// new release line that no deploy point of the line before holds (1030
+    /// to 1034, from [`RELEASE_LINE_START_MIGRATION_VERSION`]) is
+    /// `NeedsAdvance` too: it runs in the advance to its line.
     NeedsAdvance,
 }
 
