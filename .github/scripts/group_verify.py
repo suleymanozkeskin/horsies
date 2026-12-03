@@ -2879,29 +2879,50 @@ class MigrationChainUnreadable:
     cause: str
 
 
-StaleVerdict = NotStale | StaleFunction | MigrationChainUnreadable
+@dataclass(frozen=True)
+class MigrationChainOverBound:
+    """A bound of the migration reading is hit in `file`; the check cannot be
+    judged. `bound_name` is the name of the constant."""
+
+    file: str
+    bound_name: str
 
 
-def function_bodies(text: str) -> list[FunctionBody]:
+@dataclass(frozen=True)
+class OverBound:
+    """A parser bound is hit. `bound_name` is the name of the constant."""
+
+    bound_name: str
+
+
+StaleVerdict = (
+    NotStale | StaleFunction | MigrationChainUnreadable | MigrationChainOverBound
+)
+
+
+def function_bodies(text: str) -> Result[list[FunctionBody], OverBound]:
     """The functions that `text` creates, in file order. A body is the text
     between the dollar quotes (`$$` or `$tag$`) that follow the header. A
-    header without a closed body is skipped. Pure."""
+    header without a closed body ends the list. More than
+    MAX_FUNCTIONS_PER_MIGRATION functions is OverBound. Pure."""
     bodies: list[FunctionBody] = []
     position = 0
-    for _ in range(MAX_FUNCTIONS_PER_MIGRATION):
+    for _ in range(MAX_FUNCTIONS_PER_MIGRATION + 1):
         header = CREATE_FUNCTION.search(text, position)
         if header is None:
-            break
+            return Ok(bodies)
         opener = DOLLAR_QUOTE.search(text, header.end())
         if opener is None:
-            break
+            return Ok(bodies)
         start = opener.end()
         end = text.find(opener.group(0), start)
         if end == -1:
-            break
+            return Ok(bodies)
+        if len(bodies) == MAX_FUNCTIONS_PER_MIGRATION:
+            return Err(OverBound('MAX_FUNCTIONS_PER_MIGRATION'))
         bodies.append(FunctionBody(header.group(1).lower(), start, end))
         position = end + len(opener.group(0))
-    return bodies
+    return Err(OverBound('MAX_FUNCTIONS_PER_MIGRATION'))
 
 
 def renamed_functions(text: str) -> list[RenamedFunction]:
@@ -2928,28 +2949,29 @@ def function_holding(bodies: Sequence[FunctionBody], start: int, end: int) -> st
 
 def names_after_migration(
     names: frozenset[str], text: str
-) -> tuple[frozenset[str], str | None]:
+) -> Result[tuple[frozenset[str], str | None], OverBound]:
     """Follows `names` through one later migration, in statement order. Returns
     the names after it and the name that the migration creates again (or None).
     A rename replaces the old name by the new one. Pure."""
-    events: list[tuple[int, str, str]] = [
-        (body.start, 'create', body.name) for body in function_bodies(text)
+    match function_bodies(text):
+        case Err(error=over):
+            return Err(over)
+        case Ok(value=bodies):
+            pass
+    events: list[tuple[int, FunctionBody | RenamedFunction]] = [
+        (body.start, body) for body in bodies
     ]
-    events += [
-        (rename.position, 'rename', f'{rename.old_name}\n{rename.new_name}')
-        for rename in renamed_functions(text)
-    ]
+    events += [(rename.position, rename) for rename in renamed_functions(text)]
     current = names
-    for _, kind, value in sorted(events):
-        match kind:
-            case 'create':
-                if value in current:
-                    return current, value
-            case _:
-                old_name, new_name = value.split('\n')
+    for _, event in sorted(events, key=lambda event: event[0]):
+        match event:
+            case FunctionBody(name=name):
+                if name in current:
+                    return Ok((current, name))
+            case RenamedFunction(old_name=old_name, new_name=new_name):
                 if old_name in current:
                     current = (current - {old_name}) | {new_name}
-    return current, None
+    return Ok((current, None))
 
 
 def stale_function_of(
@@ -2962,14 +2984,21 @@ def stale_function_of(
     number = migration_number(file.name)
     if file.parent != MIGRATION_DIRECTORY or number is None:
         return NotStale()
-    holder = function_holding(function_bodies(original), start, end)
+    match function_bodies(original):
+        case Err(error=over):
+            return MigrationChainOverBound(file.name, over.bound_name)
+        case Ok(value=bodies):
+            pass
+    holder = function_holding(bodies, start, end)
     if holder is None:
         return NotStale()
     later = sorted(
         (found, path.name)
         for path in (repository / MIGRATION_DIRECTORY).glob('*.sql')
         if (found := migration_number(path.name)) is not None and found > number
-    )[:MAX_MIGRATION_FILES]
+    )
+    if len(later) > MAX_MIGRATION_FILES:
+        return MigrationChainOverBound(file.name, 'MAX_MIGRATION_FILES')
     names = frozenset({holder})
     for _, name in later:
         path = repository / MIGRATION_DIRECTORY / name
@@ -2979,7 +3008,11 @@ def stale_function_of(
             text = path.read_bytes().decode('utf-8')
         except (OSError, UnicodeDecodeError) as error:
             return MigrationChainUnreadable(name, str(error))
-        names, created = names_after_migration(names, text)
+        match names_after_migration(names, text):
+            case Err(error=over):
+                return MigrationChainOverBound(name, over.bound_name)
+            case Ok(value=(names, created)):
+                pass
         if created is not None:
             return StaleFunction(holder, name)
     return NotStale()
@@ -3019,6 +3052,8 @@ def _stale_failures(
                 f'which the newer migration {newer} creates again; '
                 'move the check to the newest definition'
             ]
+        case MigrationChainOverBound(file=name, bound_name=bound_name):
+            return [f'{check.id}: {check.file}: {name} is over the bound {bound_name}']
         case MigrationChainUnreadable(file=name, cause=cause):
             return [f'{check.id}: {check.file}: later migration {name} is unreadable: {cause}']
 

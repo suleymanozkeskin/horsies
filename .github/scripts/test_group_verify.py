@@ -2434,3 +2434,31 @@ def test_a_file_outside_the_migration_folder_is_untouched(tmp_path: Path) -> Non
     (tmp_path / 'other' / '1_a.sql').write_text(OLD_FUNCTION_SQL, encoding='utf-8')
     check = migration_check('other/1_a.sql', 'SELECT a + 1')
     assert group_verify.match_failures(root, [check]) == []
+
+
+def test_a_bound_that_is_hit_fails_the_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = migration_repository(
+        tmp_path, {'1_a.sql': OLD_FUNCTION_SQL, '2_b.sql': NEWER_FUNCTION_SQL * 3}
+    )
+    monkeypatch.setattr(group_verify, 'MAX_FUNCTIONS_PER_MIGRATION', 2)
+    check = migration_check('core/migrations/1_a.sql', 'SELECT a + 1')
+    failures = group_verify.match_failures(root, [check])
+    assert len(failures) == 1
+    assert 'MAX_FUNCTIONS_PER_MIGRATION' in failures[0]
+    assert '2_b.sql' in failures[0]
+
+
+def test_too_many_later_migrations_fail_the_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = migration_repository(
+        tmp_path,
+        {'1_a.sql': OLD_FUNCTION_SQL, '2_b.sql': 'SELECT 1;', '3_c.sql': 'SELECT 2;'},
+    )
+    monkeypatch.setattr(group_verify, 'MAX_MIGRATION_FILES', 1)
+    check = migration_check('core/migrations/1_a.sql', 'SELECT a + 1')
+    failures = group_verify.match_failures(root, [check])
+    assert len(failures) == 1
+    assert 'MAX_MIGRATION_FILES' in failures[0]
