@@ -229,7 +229,7 @@ fn a_result_above_the_frame_bound_is_a_serialization_error_with_result_bytes_abo
 
 /// A body that ended its output at the bound ([`RawTaskResult::OverBound`])
 /// ends the run with the same error as a result that is read to be above it:
-/// the task name comes from the host.
+/// the task name comes from the host, and the bound is the one the builder hit.
 #[test]
 fn an_over_bound_outcome_is_a_serialization_error_with_the_task_name_of_the_host() {
     let mut output = ResultBlocks::with_bound(4);
@@ -248,7 +248,7 @@ fn an_over_bound_outcome_is_a_serialization_error_with_the_task_name_of_the_host
                 data,
                 serde_json::json!({
                     "task_name": RESULT_TASK_NAME,
-                    "result_bytes_above": MAX_BODY_BYTES,
+                    "result_bytes_above": 4,
                 })
             );
         }

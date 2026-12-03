@@ -564,7 +564,7 @@ fn exceeds_body_bound(bytes: usize) -> bool {
 fn result_over_bound_end(task_name: &str, over: ResultOverBound) -> RunEnd {
     let mut error = TaskError::built_in(
         OperationalCode::WorkerSerializationError,
-        format!("the result is above the {MAX_BODY_BYTES} byte bound of a frame body"),
+        format!("the result is above the {} byte bound", over.bytes_above),
     );
     error.data = Some(JsonText::of_engine_value(&serde_json::json!({
         "task_name": task_name,

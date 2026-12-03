@@ -2218,3 +2218,12 @@ replace = '  for (const piece of [slice.text]) {'
 command = 'cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/child/end-path-slices.test.ts -t "a 300 MiB string goes to the core in pieces"'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "result-blocks-over-bound-reports-the-default-bound"
+file = "core/src/core/task/result_blocks.rs"
+find = '            bytes_above: u64::try_from(self.bound).unwrap_or(u64::MAX),'
+replace = '            bytes_above: MAX_BODY_BYTES,'
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::result_blocks_tests::an_append_above_the_bound_is_refused_and_appends_nothing --exact'
+expect = "fail"
+timeout_minutes = 45
