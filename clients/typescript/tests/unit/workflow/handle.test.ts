@@ -426,7 +426,7 @@ describe("the other handle methods", () => {
   test("status, pause, resume and cancel give the core's answer; a failed one gives the handle class", async () => {
     const { handle: wf } = handle();
 
-    assert.deepEqual(await wf.status(), { ok: true, value: "RUNNING" });
+    assert.deepEqual(await wf.status(), { ok: true, value: "ACTIVE" });
     assert.deepEqual(await wf.pause(), { ok: true, value: true });
     assert.deepEqual(await wf.resume(), { ok: true, value: true });
     assert.deepEqual(await wf.cancel(), { ok: true, value: undefined });
@@ -512,7 +512,7 @@ describe("the seat operations", () => {
 
     const core = relayedWorkflowCore(relay);
 
-    assert.deepEqual(await core.status(WORKFLOW_ID), { kind: "status", status: "RUNNING" });
+    assert.deepEqual(await core.status(WORKFLOW_ID), { kind: "status", status: "ACTIVE" });
     assert.deepEqual(await core.nodeResults(WORKFLOW_ID), { kind: "nodes", nodes: [] });
     assert.deepEqual(await core.nodes(WORKFLOW_ID), { kind: "nodes", nodes: [] });
     assert.deepEqual(await core.cancel(WORKFLOW_ID), { kind: "done" });
