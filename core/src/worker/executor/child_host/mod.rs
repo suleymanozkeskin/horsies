@@ -139,6 +139,7 @@ pub use host_link::{
 };
 pub use producer::{child_producer, ChildProducer};
 pub use role::{process_role, thread_role, wait_inside_task_message, ProcessRole, ThreadRole};
+pub use run::frame_body_over_bound_envelope_text;
 pub use run_work::{
     current_run, end_path_step, enter_end_path, in_end_path, run_cancel_signal, run_cancel_state,
     run_fencing_token, run_task_attempt, spawn_in_run, with_test_blocking_run_scope,

@@ -58,7 +58,7 @@ from horsies.core.worker.child_frames import (
     encode_child_frame,
 )
 from horsies.core.worker.child_main import write_child_frame
-from horsies.core.worker.run_return import ResultEnvelope
+from horsies.core.worker.run_return import NothingRaised, ResultEnvelope, ResultFailed
 from tests.fixtures.run_return import STARTED_AT
 
 pytestmark = [
@@ -848,12 +848,25 @@ def test_a_result_at_the_bound_is_written() -> None:
     assert written.byte_count == MAX_BODY_BYTES
 
 
-def test_the_over_bound_response_names_the_bound() -> None:
+def test_the_over_bound_response_is_the_text_of_the_core() -> None:
     response = child_runner._result_over_bound_response('t')  # pyright: ignore[reportPrivateUsage]
 
-    assert isinstance(response.envelope.text, str)
-    assert f'"result_bytes_above":{MAX_BODY_BYTES}' in response.envelope.text
-    assert SERIALIZATION_ERROR in response.envelope.text
+    assert response.envelope.text == core.result_over_bound_envelope_text('t')
+    assert response.outcome == ResultFailed(SERIALIZATION_ERROR, NothingRaised())
+
+
+def test_a_value_above_the_bound_stores_the_text_of_the_core() -> None:
+    """The value is one byte over the bound (a 1 GiB string), so the walk
+    stops at the real bound; no bound is lowered."""
+    big = 'x' * (MAX_BODY_BYTES + 1)
+
+    encoded = child_runner._one_pass_envelope(  # pyright: ignore[reportPrivateUsage]
+        'app.tasks.work', str, big, Ok(big), NO_EXCLUDED_SPANS,
+    )
+
+    assert isinstance(encoded, child_runner.EncodedResult)
+    assert encoded.envelope.text == core.result_over_bound_envelope_text('app.tasks.work')
+    assert encoded.outcome == ResultFailed(SERIALIZATION_ERROR, NothingRaised())
 
 
 # ---- 14. Tagged unions ----

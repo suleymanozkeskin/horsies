@@ -63,7 +63,6 @@ from types import ModuleType
 from typing import TYPE_CHECKING, Final, NoReturn, assert_never
 
 from horsies import _core as core
-from horsies.core.codec.error_payload import serialize_error_payload
 from horsies.core.logging import get_logger
 from horsies.core.models.boot_failure import (
     AppLoadFailed,
@@ -73,7 +72,6 @@ from horsies.core.models.boot_failure import (
     ThreadStartRefusedError,
     shortage_or,
 )
-from horsies.core.models.tasks import OperationalCode, TaskError
 from horsies.core.telemetry.attempt_span import flush_attempt_spans_at_stop
 from horsies.core.types.result import Err, Ok, Result
 from horsies.core.worker.child_frames import (
@@ -682,17 +680,8 @@ def bounded_envelope(task_name: str, result: ResultEnvelope) -> ResultEnvelope:
     size = envelope_bytes(result.text)
     if size <= MAX_BODY_BYTES:
         return result
-    message = (
-        f'result of task {task_name} is {size} bytes, above the '
-        f'{MAX_BODY_BYTES} byte bound'
-    )
-    logger.error(message)
-    failure = TaskError(
-        code=OperationalCode.WORKER_SERIALIZATION_ERROR,
-        message=message,
-        data={'task_name': task_name, 'result_bytes': size},
-    )
-    return ResultEnvelope(serialize_error_payload(failure))
+    logger.error(f'result of task {task_name} is {size} bytes, above the frame body bound')
+    return ResultEnvelope(core.result_over_bound_envelope_text(task_name))
 
 
 def bounded_end(task_name: str, end: RunEnd) -> RunEnd:

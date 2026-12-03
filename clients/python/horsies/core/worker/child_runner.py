@@ -104,7 +104,6 @@ from horsies.core.worker.stored_timeout import (
     TimeoutValueInvalid,
 )
 from horsies.core.worker.child_frames import (
-    MAX_BODY_BYTES,
     PROTOCOL_NUMBERS,
     RunTrace,
     run_trace_of,
@@ -1847,19 +1846,17 @@ def _encode_task_outcome(
 
 def _result_over_bound_response(task_name: str) -> EncodedResult:
     """The result of a task whose encoded result passed the bound of a frame
-    body (``MAX_BODY_BYTES``): ``WORKER_SERIALIZATION_ERROR``. The encoder
-    stops at the bound, so the size of the whole result is not known; the
-    error data names the bound that the result is above. Logs it."""
-    message = (
-        f'result of task {task_name} is above the '
-        f'{MAX_BODY_BYTES} byte bound'
+    body (``MAX_BODY_BYTES``): ``WORKER_SERIALIZATION_ERROR``, written by the
+    core (``result_over_bound_envelope_text``), the text that every client
+    stores for it. Logs it."""
+    logger.error(f'result of task {task_name} is above the frame body bound')
+    return EncodedResult(
+        ResultEnvelope(core.result_over_bound_envelope_text(task_name)),
+        ResultFailed(
+            error_code_text(OperationalCode.WORKER_SERIALIZATION_ERROR),
+            NothingRaised(),
+        ),
     )
-    logger.error(message)
-    return _encoded_error(TaskError(
-        code=OperationalCode.WORKER_SERIALIZATION_ERROR,
-        message=message,
-        data={'task_name': task_name, 'result_bytes_above': MAX_BODY_BYTES},
-    ))
 
 
 @dataclass(frozen=True, slots=True)
