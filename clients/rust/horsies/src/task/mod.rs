@@ -6,6 +6,9 @@
 
 pub(crate) mod body;
 mod custom_code;
+pub(crate) mod end_path;
+#[cfg(test)]
+mod end_path_encode_tests;
 #[cfg(test)]
 mod end_path_tests;
 mod error;

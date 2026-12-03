@@ -621,8 +621,8 @@ timeout_minutes = 45
 [[check]]
 id = "end-path-attribute-async-call"
 file = "clients/rust/macros/src/codegen.rs"
-find = '::horsies::__private::async_end_path(#call.await)'
-replace = '::horsies::__private::body_result(#call.await)'
+find = '::horsies::__private::async_end_path('
+replace = '::horsies::__private::blocking_end_path('
 command = 'cargo test -p horsies --lib -- task::end_path_tests::the_encode_of_an_async_task_attribute_runs_off_the_runtime_worker --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -630,21 +630,17 @@ timeout_minutes = 45
 [[check]]
 id = "end-path-macro-async-call"
 file = "clients/rust/horsies/src/task/macros.rs"
-find = '$crate::__private::async_end_path($function(decoded).await)'
-replace = '$crate::__private::body_result($function(decoded).await)'
+find = '$crate::__private::async_end_path('
+replace = '$crate::__private::blocking_end_path('
 command = 'cargo test -p horsies --lib -- task::end_path_tests::the_encode_of_an_async_task_fn_runs_off_the_runtime_worker --exact'
 expect = "fail"
 timeout_minutes = 45
 
 [[check]]
 id = "end-path-blocking-body-keeps-its-thread"
-file = "clients/rust/horsies/src/task/body.rs"
-find = '''{
-    body_result(returned)
-}'''
-replace = '''{
-    horsies_core::in_end_path(|| body_result(returned))
-}'''
+file = "clients/rust/horsies/src/task/end_path.rs"
+find = 'Latch::Latched(path) => end_result(returned, path, encode),'
+replace = 'Latch::Latched(path) => horsies_core::in_end_path(|| end_result(returned, path, encode)),'
 command = 'cargo test -p horsies --lib -- task::end_path_tests::the_encode_of_a_blocking_task_fn_does_not_hand_over_the_worker task::end_path_tests::the_encode_of_a_blocking_task_attribute_does_not_hand_over_the_worker'
 expect = "fail"
 timeout_minutes = 45
@@ -652,8 +648,8 @@ timeout_minutes = 45
 [[check]]
 id = "end-path-attribute-blocking-call"
 file = "clients/rust/macros/src/codegen.rs"
-find = '::horsies::__private::blocking_end_path(#call)'
-replace = '::horsies::__private::async_end_path(#call)'
+find = '::horsies::__private::blocking_end_path('
+replace = '::horsies::__private::async_end_path('
 command = 'cargo test -p horsies --lib -- task::end_path_tests::the_encode_of_a_blocking_task_attribute_does_not_hand_over_the_worker --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -661,8 +657,8 @@ timeout_minutes = 45
 [[check]]
 id = "end-path-macro-blocking-call"
 file = "clients/rust/horsies/src/task/macros.rs"
-find = '$crate::__private::blocking_end_path($function(decoded))'
-replace = '$crate::__private::async_end_path($function(decoded))'
+find = '$crate::__private::blocking_end_path('
+replace = '$crate::__private::async_end_path('
 command = 'cargo test -p horsies --lib -- task::end_path_tests::the_encode_of_a_blocking_task_fn_does_not_hand_over_the_worker --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -2850,5 +2846,112 @@ file = "core/src/worker/executor/child_host/result_blocks.rs"
 find = '''                block.reserve_exact(wanted.saturating_sub(block.len()));'''
 replace = '''                let _unused = wanted;'''
 command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::result_blocks_tests::an_append_never_grows_a_block_past_the_block_size --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "rust-end-a-derived-vec-is-plain"
+file = "clients/rust/horsies/src/task/end_path.rs"
+find = '''impl<T: PlainOutput> sealed::Sealed for Vec<T> {}
+impl<T: PlainOutput> PlainOutput for Vec<T> {}'''
+replace = '''impl<T: Serialize> sealed::Sealed for Vec<T> {}
+impl<T: Serialize> PlainOutput for Vec<T> {}'''
+command = 'cargo test -p horsies --lib -- task::end_path_encode_tests::selection::a_plain_type_skips_the_decode_and_a_derived_struct_keeps_it --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "rust-end-engine-key-check-dropped"
+file = "core/src/core/codec/strict.rs"
+find = '                Err(ProbeStop::EngineKey) => Err(user.refuse(ValueRuleRefused::EngineKey)),'
+replace = '                Err(ProbeStop::EngineKey) => Ok(()),'
+command = 'cargo test -p horsies --lib -- task::end_path_encode_tests::rules_while_writing::an_engine_key_in_a_plain_map_is_refused --exact && cargo test -p horsies-core --lib -- core::codec::strict::tests::user_value_rules::an_engine_key_is_refused_in_a_map_a_struct_and_a_variant --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "rust-end-depth-check-dropped"
+file = "core/src/core/codec/strict.rs"
+find = '                match open_levels > MAX_VALUE_JSON_DEPTH {'
+replace = '                match open_levels > usize::MAX {'
+command = 'cargo test -p horsies --lib -- task::end_path_encode_tests::rules_while_writing::a_value_nested_201_levels_is_refused_and_200_is_written --exact && cargo test -p horsies-core --lib -- core::codec::strict::tests::user_value_rules::the_depth_bound_is_the_bound_of_a_user_value --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "rust-end-output-writer-ignores-the-stop"
+file = "clients/rust/horsies/src/task/end_path.rs"
+find = '''                self.end = Some(WriteEnd::Stopped { cause });
+                Err(io::Error::other("a stop ended the end path"))'''
+replace = '''                let _ignored = cause;
+                Ok(buffer.len())'''
+command = 'cargo test -p horsies --lib -- task::end_path_encode_tests::bound_and_work::a_slow_serialize_adds_work_per_write_and_a_stop_ends_it_at_the_next_write --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "rust-end-block-reader-adds-no-work"
+file = "clients/rust/horsies/src/task/end_path.rs"
+find = '        let added = u64::try_from(count).unwrap_or(u64::MAX);'
+replace = '        let added = 0_u64;'
+command = 'cargo test -p horsies --lib -- task::end_path_encode_tests::bound_and_work::each_pass_of_a_read_back_adds_the_length_of_the_text --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "rust-end-block-reader-ignores-the-stop"
+file = "clients/rust/horsies/src/task/end_path.rs"
+find = '''                self.stopped = Some(cause);
+                Err(io::Error::other("a stop ended the end path"))'''
+replace = '''                let _ignored = cause;
+                Ok(count)'''
+command = 'cargo test -p horsies --lib -- task::end_path_encode_tests::bound_and_work::a_stop_in_each_pass_ends_the_pass_at_its_next_block --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "rust-end-already-stopped-still-encodes"
+file = "clients/rust/horsies/src/task/end_path.rs"
+find = '        Ok(EndPathEntry::AlreadyStopped { cause }) => Latch::Stopped(cause),'
+replace = '        Ok(EndPathEntry::AlreadyStopped { cause: _ }) => Latch::Latched(EndPath::without_run()),'
+command = 'cargo test -p horsies --lib -- task::end_path_encode_tests::latch::a_run_that_was_stopped_first_encodes_nothing --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "rust-end-reader-check-skips-the-utf8-order"
+file = "core/src/core/codec/strict_read.rs"
+find = '    source.read_to_end();'
+replace = '    let _skipped = &source;'
+command = 'cargo test -p horsies-core --lib -- core::codec::strict_read::tests::the_check_over_a_reader_refuses_a_text_that_is_not_utf8_before_the_grammar --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "rust-end-bytes-open-no-level"
+file = "core/src/core/codec/strict.rs"
+find = '''        let _inside = self.1.opened::<Self::Error>(1)?;
+        self.0.serialize_bytes(v)'''
+replace = '        self.0.serialize_bytes(v)'
+command = 'cargo test -p horsies-core --lib -- core::codec::strict::tests::user_value_rules::bytes_are_one_level_like_the_text --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "rust-end-number-token-opens-a-level"
+file = "core/src/core/codec/strict.rs"
+find = '        match name == NUMBER_TOKEN {'
+replace = '        match name == NUMBER_TOKEN && false {'
+command = 'cargo test -p horsies-core --lib -- core::codec::strict::tests::user_value_rules::a_number_token_opens_no_level_and_holds_a_number --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "rust-end-number-token-text-unchecked"
+file = "core/src/core/codec/strict.rs"
+find = '    check_number_token(text).map_err(ProbeStop::NumberToken)'
+replace = '''    let _unchecked = check_number_token(text);
+    Ok(())'''
+command = 'cargo test -p horsies-core --lib -- core::codec::strict::tests::user_value_rules::a_number_token_opens_no_level_and_holds_a_number --exact'
 expect = "fail"
 timeout_minutes = 45

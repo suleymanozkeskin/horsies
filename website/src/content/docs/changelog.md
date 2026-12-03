@@ -13,6 +13,25 @@ there is no migration contract between pre-1.0 versions.
 
 ## Unreleased
 
+- **Rust: a plain result is encoded once, and each pass of the end path
+  counts its work and reads the stop.** The output types `bool`, the integer
+  types up to 64 bits, `f32`, `f64`, `String`, `()`, `serde_json::Value`,
+  and `Option`, `Vec`, `Box` and `BTreeMap<String, _>` of these are encoded in
+  one pass, with the rules of a stored value (at most 200 levels, no engine
+  key) checked while the value is written. They are not decoded and not
+  encoded a second time. Any other output type, such as a struct of your own,
+  keeps the read-back: the encode, the rule check, the decode and a second
+  encode compared byte for byte with the first, in that order. The rule check
+  and the decode read the text in blocks of at most 64 KiB, and the second
+  encode compares each byte as it is written. Each write and each block adds
+  its bytes to the work count of the run and reads the run's stop, so an
+  operator cancel or a lost claim ends the end path at its next write or
+  block, and the parent keeps a run whose count grows. When the latch finds
+  that a stop came first, the body's value is not encoded. A result above
+  `MAX_BODY_BYTES` ends the encode at the bound. New public names:
+  `check_json_reader_with`, `ReaderCheckError`, `to_json_writer_strict`,
+  `to_json_writer_user_value`, `UserValueEncodeError`, `ValueRuleRefused`.
+
 - **Rust: the end path of a run has one decision point and reports its
   progress.** When a body returns, the child latches the run in one atomic
   step. If the body returned first, the deadline no longer applies to the
