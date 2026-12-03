@@ -192,8 +192,16 @@ class FixtureIsolate {
         this.post({ kind: "workAck", protocol: SEAT_PROTOCOL_VERSION, runKey: message.runKey, progress: { kind: "continue" } });
 
         return;
-      default:
+      case "bootFailed":
+      case "defect":
+      case "flushed":
+      case "log":
+      case "ready":
+      case "result":
+      case "spanNotMade":
         this.#messages.push(message);
+
+        return;
     }
   }
 }

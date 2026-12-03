@@ -164,7 +164,14 @@ class Stub {
         this.workTimes.push(this.now);
 
         return;
-      default:
+      case "bootFailed":
+      case "defect":
+      case "flushed":
+      case "log":
+      case "op":
+      case "ready":
+      case "result":
+      case "spanNotMade":
         return;
     }
   }

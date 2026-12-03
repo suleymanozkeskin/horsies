@@ -162,7 +162,14 @@ export class FakeIsolatePort implements IsolatePort {
         });
 
         return;
-      default:
+      case "bootFailed":
+      case "defect":
+      case "flushed":
+      case "log":
+      case "op":
+      case "ready":
+      case "result":
+      case "spanNotMade":
         return;
     }
   }
