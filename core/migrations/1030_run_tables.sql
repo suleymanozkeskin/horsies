@@ -287,7 +287,8 @@ ALTER TABLE horsies_runs
         )
     ),
     -- RUN_KEY_MAX_BYTES (1,280) bounds the run key and the concurrency scope value, each a key of an index with the
-    -- run name (character varying(255)): the entry stays below the B-tree entry limit of 2,704 bytes.
+    -- run name (character varying(255): up to 1,020 bytes in UTF-8). With the tuple and length headers the entry is
+    -- about 2,320 bytes, below the B-tree entry limit of 2,704 bytes.
     ADD CONSTRAINT horsies_runs_run_key_length CHECK (octet_length(run_key) <= 1280),
     ADD CONSTRAINT horsies_runs_concurrency_scope_length CHECK (octet_length(concurrency_scope) <= 1280),
     ADD CONSTRAINT horsies_runs_start_input_pair CHECK (
@@ -295,9 +296,10 @@ ALTER TABLE horsies_runs
         OR (start_input IS NOT NULL AND start_input_digest IS NOT NULL AND octet_length(start_input_digest) = 32)
     );
 
--- horsies_workflow_recovery_audit_page and the fleet gauge of ACTIVE runs. Graph recovery reads GRAPH runs only.
+-- horsies_workflow_recovery_audit_page and the fleet gauge of ACTIVE runs. Graph recovery reads GRAPH runs only. The
+-- audit page reads build_stage of each run, so the index holds it.
 CREATE INDEX idx_horsies_runs_active_graph_recovery_scan
-    ON horsies_runs USING btree (created_at, id) INCLUDE (name)
+    ON horsies_runs USING btree (created_at, id) INCLUDE (name, build_stage)
     WHERE status = 'ACTIVE' AND form = 'GRAPH';
 
 ------------------------------------------------------------------------------------------------------------------------
@@ -399,20 +401,33 @@ ALTER TABLE horsies_graph_nodes
             AND priority IS NULL
             AND task_options IS NULL
             AND task_id IS NULL
+            AND args_from IS NULL
+            AND context_from IS NULL
         )
     ),
-    -- A sleep has a duration or an instant, never both.
+    -- A sleep has a duration or an instant, never both. A duration and a signal timeout are above zero; the core
+    -- holds the lower bound of each (the timer pass interval).
     ADD CONSTRAINT horsies_graph_nodes_sleep_facts_by_kind CHECK (
-        (node_kind = 'SLEEP' AND num_nonnulls(sleep_duration, sleep_until) = 1)
+        (
+            node_kind = 'SLEEP'
+            AND num_nonnulls(sleep_duration, sleep_until) = 1
+            AND (sleep_duration IS NULL OR sleep_duration > interval '0')
+        )
         OR (node_kind <> 'SLEEP' AND sleep_duration IS NULL AND sleep_until IS NULL)
     ),
     ADD CONSTRAINT horsies_graph_nodes_signal_facts_by_kind CHECK (
-        (node_kind = 'SIGNAL_WAIT' AND signal_type IS NOT NULL AND signal_timeout IS NOT NULL)
+        (
+            node_kind = 'SIGNAL_WAIT'
+            AND signal_type IS NOT NULL
+            AND signal_timeout IS NOT NULL
+            AND signal_timeout > interval '0'
+        )
         OR (node_kind <> 'SIGNAL_WAIT' AND signal_type IS NULL AND signal_timeout IS NULL)
     ),
-    -- The status key that the node's output is published to: only a node kind with an output holds one.
+    -- The status key that the node's output is published to: only a node kind with an output holds one (a SLEEP node
+    -- has no output).
     ADD CONSTRAINT horsies_graph_nodes_publish_status_key_by_kind CHECK (
-        publish_status_key IS NULL OR node_kind IN ('TASK', 'CHILD_GRAPH')
+        publish_status_key IS NULL OR node_kind IN ('TASK', 'CHILD_GRAPH', 'SIGNAL_WAIT')
     ),
     -- allow_failed_dependencies: NONE (a failed dependency skips the node), ALL (every failed dependency is given to
     -- the node), ONLY (the failed dependencies whose node_index the list holds are given to the node).
@@ -423,8 +438,10 @@ ALTER TABLE horsies_graph_nodes
         (
             allow_failed_dependencies = 'ONLY'
             AND allow_failed_dependency_indices IS NOT NULL
+            AND array_ndims(allow_failed_dependency_indices) = 1
             AND cardinality(allow_failed_dependency_indices) >= 1
             AND array_position(allow_failed_dependency_indices, NULL) IS NULL
+            AND allow_failed_dependency_indices <@ dependencies
         )
         OR (allow_failed_dependencies <> 'ONLY' AND allow_failed_dependency_indices IS NULL)
     ),

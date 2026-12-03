@@ -130,7 +130,7 @@ END $$;
 
 SELECT mt_check('events: the run events have no node; the abandoned task is HISTORY and the new task is LIVE',
     mt_rows('00000000-0000-7000-8000-00000000e020')
-        = 'RUN,NODE,NODE,EVENT:WORKFLOW_PAUSED@-,EVENT:TASK_MOVED@1,EVENT:NODE_READY@1,EVENT:WORKFLOW_RESUMED@-,'
+        = 'RUN,NODE,NODE,EVENT:RUN_PAUSED@-,EVENT:TASK_MOVED@1,EVENT:NODE_READY@1,EVENT:RUN_RESUMED@-,'
           'TASK:LIVE,TASK:LIVE,TASK:HISTORY');
 
 -- A pre-built child run: the sub-workflow node is RUNNING with its child.

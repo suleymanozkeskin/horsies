@@ -249,6 +249,16 @@ jobs:
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: group-verify-step.sh typescript-codegen cargo run -p horsies-typescript-codegen -- check clients/typescript/horsies
 
+      # The function section of migration 1030 is made from the newest text of
+      # each function in the chain. A merge that adds or replaces a function
+      # text before 1030 makes the section stale; the check names the file.
+      - name: Check the generated function section of the run table migration
+        id: run-tables-migration
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: group-verify-step.sh run-tables-migration python3 tools/run-tables-migration/generate.py --check
+
       # The base of a manual run is the merge base with origin/main, as in the
       # contract-check job of tests.yml.
       - name: Check the contract
