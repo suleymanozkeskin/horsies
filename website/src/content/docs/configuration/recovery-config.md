@@ -35,6 +35,7 @@ The settings are the `recovery` section of the app config. The API is on the cli
 | `terminate_orphaned_workflow_tasks` | `bool` | `True` | Terminate claimed tasks whose workflow node linkage no longer exists |
 | `finalization_quarantine_after_attempts` | `int` | 25 | Recovery passes an unresolvable crashed-worker progression row may retain before its evidence moves to the quarantine table and discovery stops retrying it (3–1,000) |
 | `workflow_recovery_failure_limit` | `int` | 25 | Reaper passes in which the recovery of a workflow may raise a persistent error before the workflow fails closed (3–1,000) |
+| `no_capable_worker_grace_ms` | `int` | 900,000 | How long a claimed task that no live worker can run waits for one before it fails with `WORKER_RESOLUTION_ERROR` (0–86,400,000). `0` fails it at its first such claim. See [Waiting for a Capable Worker](#waiting-for-a-capable-worker) |
 
 All time values for thresholds and intervals are in milliseconds. Retention windows are in hours; the sweep interval is in seconds.
 
@@ -54,6 +55,12 @@ Retention and partition-coverage fields moved to
 What the reaper does with a stale CLAIMED or RUNNING task, and what a worker does when it cannot write
 its runner heartbeats, is on [Heartbeats & Recovery](/horsies/workers/heartbeats-recovery/#recovery-actions).
 The thresholds that decide it are in [Fields](#fields).
+
+### Waiting for a Capable Worker
+
+A claim selects rows by queue, execution class and due time, not by task name. A worker can run a task when it is not stopping, registers the task name, claims the task's queue and serves its class. When a worker claims a task that no live worker can run, it sends the task back to its queue with no attempt charged, for `no_capable_worker_grace_ms` (default 15 minutes) from the first such return. Each wait of the task grows with the time it waited, up to 30 seconds. When a worker that can run the task goes live, the task goes to that worker. After the grace, the claiming worker runs the task and it fails with `WORKER_RESOLUTION_ERROR`. The start of the task ends its wait, so a retry gets a full grace.
+
+The grace covers a deploy in which producers or schedules send a new task name before the first worker that registers it is live. The worker that returns the task applies its own grace. In that deploy, the returning workers are the old workers, so the setting of the old workers decides the grace, and a worker of a release before this setting has no grace. The rules, the costs, the warning and the metric are in [Task Names in a Rolling Deploy](/horsies/operations/deploying-code-changes/#task-names-in-a-rolling-deploy).
 
 ### Workflow Progression After a Crash
 

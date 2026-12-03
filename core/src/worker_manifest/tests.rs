@@ -167,6 +167,7 @@ fn recovery_section() -> Value {
         "crashed_worker_recovery_grace_ms": 0,
         "finalization_quarantine_after_attempts": 25,
         "workflow_recovery_failure_limit": 30,
+        "no_capable_worker_grace_ms": 120_000,
         "check_interval_ms": 30_000,
         "orphan_task_audit_interval_ms": 60_000,
         "runner_heartbeat_interval_ms": 20_000,
@@ -839,6 +840,7 @@ fn the_recovery_section_maps_to_the_config_field_by_field() {
     assert_eq!(config.crashed_worker_recovery_grace_ms, 0);
     assert_eq!(config.finalization_quarantine_after_attempts, 25);
     assert_eq!(config.workflow_recovery_failure_limit, 30);
+    assert_eq!(config.no_capable_worker_grace_ms.get(), 120_000);
     assert_eq!(config.check_interval_ms, 30_000);
     assert_eq!(config.orphan_task_audit_interval_ms, 60_000);
     assert_eq!(config.runner_heartbeat_interval_ms, 20_000);
@@ -1057,6 +1059,30 @@ fn a_profile_set_with_an_unknown_field_is_refused() {
         .expect_err("an unknown field is refused");
 
     assert!(refused.field_path.starts_with("small"), "{refused}");
+}
+
+/// The grace of a row that no worker can run maps from 0 to one day; a
+/// grace above one day is refused with its path.
+#[test]
+fn the_no_capable_worker_grace_maps_inside_its_bounds_and_refuses_above() {
+    let mut document = manifest(&json!({"batch": full_profile()}), &named("batch"));
+    for grace_ms in [0_u32, 86_400_000] {
+        document["recovery"]["no_capable_worker_grace_ms"] = json!(grace_ms);
+        assert_eq!(
+            parsed(&document)
+                .recovery
+                .to_config()
+                .no_capable_worker_grace_ms
+                .get(),
+            grace_ms,
+        );
+    }
+    document["recovery"]["no_capable_worker_grace_ms"] = json!(86_400_001);
+    let path = refused_path(&document);
+    assert!(
+        path.starts_with("recovery.no_capable_worker_grace_ms"),
+        "{path}"
+    );
 }
 
 /// The outage tolerance section maps to the config in both variants, and

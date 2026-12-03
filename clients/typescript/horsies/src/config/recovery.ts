@@ -3,6 +3,7 @@
 // recovery config (`HRS-204`).
 
 import { HorsiesErrorCode } from "../_catalog/error_codes.ts";
+import { NO_CAPABLE_WORKER_GRACE_MS_MAX, NO_CAPABLE_WORKER_GRACE_MS_MIN } from "../_catalog/worker_manifest.ts";
 import {
   accepted,
   type Checked,
@@ -28,6 +29,13 @@ export interface RecoveryConfigInput {
   readonly crashedWorkerRecoveryGraceMs?: number;
   readonly finalizationQuarantineAfterAttempts?: number;
   readonly workflowRecoveryFailureLimit?: number;
+  /**
+   * How long a claimed task that no live worker can run waits for one, in milliseconds (0 to 86,400,000; the core's
+   * default is 900,000). A worker can run a task when it is not stopping, registers the task name, claims the task's
+   * queue and serves its execution class. After the grace, counted from the first return of the task that found no
+   * such worker, the task fails with `WORKER_RESOLUTION_ERROR`. `0` fails it at its first such claim.
+   */
+  readonly noCapableWorkerGraceMs?: number;
   readonly checkIntervalMs?: number;
   readonly runnerHeartbeatIntervalMs?: number;
   readonly claimerHeartbeatIntervalMs?: number;
@@ -39,6 +47,13 @@ const RECOVERY_U32 = u32Field(HorsiesErrorCode.CONFIG_INVALID_RECOVERY);
 
 /** A `u64` field of the recovery config. */
 const RECOVERY_U64 = u64Field(HorsiesErrorCode.CONFIG_INVALID_RECOVERY);
+
+/** The grace of a task that no live worker can run, in milliseconds (`NoCapableWorkerGraceMs` of the core). */
+const NO_CAPABLE_WORKER_GRACE_MS: IntegerBound = Object.freeze({
+  min: NO_CAPABLE_WORKER_GRACE_MS_MIN,
+  max: NO_CAPABLE_WORKER_GRACE_MS_MAX,
+  code: HorsiesErrorCode.CONFIG_INVALID_RECOVERY,
+});
 
 /** The core's `recovery` object of `input`. Pure. */
 export function recoveryJson(input: RecoveryConfigInput, path: string): Checked<ConfigJson> {
@@ -85,6 +100,11 @@ export function recoveryJson(input: RecoveryConfigInput, path: string): Checked<
       "workflow_recovery_failure_limit",
       input.workflowRecoveryFailureLimit,
       integer("workflowRecoveryFailureLimit", RECOVERY_U32),
+    ),
+    optionalEntry(
+      "no_capable_worker_grace_ms",
+      input.noCapableWorkerGraceMs,
+      integer("noCapableWorkerGraceMs", NO_CAPABLE_WORKER_GRACE_MS),
     ),
     optionalEntry("check_interval_ms", input.checkIntervalMs, integer("checkIntervalMs", RECOVERY_U64)),
     optionalEntry(

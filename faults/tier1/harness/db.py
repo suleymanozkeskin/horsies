@@ -521,6 +521,7 @@ REWIND_DROP_COLUMNS: Final[tuple[tuple[int, str, str], ...]] = (
     (1024, 'horsies_release_line', 'migration_failure'),
     (1028, 'horsies_schedule_state', 'refused_slot_at'),
     (1028, 'horsies_schedule_state', 'refused_fires'),
+    (1030, 'horsies_tasks', 'no_capable_worker_since'),
 )
 REWIND_DROP_FUNCTIONS: Final[tuple[tuple[int, str], ...]] = (
     (1016, 'horsies_release_unstarted_attempt'),
@@ -548,6 +549,9 @@ REWIND_DROP_FUNCTIONS: Final[tuple[tuple[int, str], ...]] = (
     (1026, 'horsies_claim_candidates'),
     (1026, 'horsies_claim'),
     (1027, 'horsies_commit_waits_for_replication'),
+    # 1030 drops the 1020 form of the return of unregistered claims without IF EXISTS and creates it
+    # again; a rewind from 1014 re-creates the 1020 form through migration 1020, so no stub is needed.
+    (1030, 'horsies_release_unregistered_claims'),
 )
 # Pre-1014 function overloads dropped without IF EXISTS by migrations >= 1014.
 # Re-created as minimal no-op stubs during full object rewind (only while no workers are running)

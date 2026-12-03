@@ -280,6 +280,7 @@ A left-out field has the core's default. A refused payload field has the code `H
 | `crashedWorkerRecoveryGraceMs` | `crashed_worker_recovery_grace_ms` |
 | `finalizationQuarantineAfterAttempts` | `phase2_quarantine_after_attempts` |
 | `workflowRecoveryFailureLimit` | `workflow_recovery_failure_limit` |
+| `noCapableWorkerGraceMs` | `no_capable_worker_grace_ms` |
 | `checkIntervalMs` | `check_interval_ms` |
 | `runnerHeartbeatIntervalMs` | `runner_heartbeat_interval_ms` |
 | `claimerHeartbeatIntervalMs` | `claimer_heartbeat_interval_ms` |

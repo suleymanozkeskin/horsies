@@ -99,6 +99,7 @@ describe("parseAppConfig", () => {
       [{ claim: { kind: "hardCap", leaseMs: -1 } }, "HRS-202", "claim.leaseMs"],
       [{ maxClaimRenewAgeMs: -1 }, "HRS-202", "maxClaimRenewAgeMs"],
       [{ recovery: { checkIntervalMs: -1 } }, "HRS-204", "recovery.checkIntervalMs"],
+      [{ recovery: { noCapableWorkerGraceMs: 86_400_001 } }, "HRS-204", "recovery.noCapableWorkerGraceMs"],
       [{ resilience: { databaseRetryMaxMs: -1 } }, "HRS-208", "resilience.databaseRetryMaxMs"],
       [
         { database: { databaseUrl: { kind: "value", value: DATABASE_URL }, poolRecycle: { kind: "after", seconds: -1 } } },

@@ -25,8 +25,9 @@ const LIVENESS_LOCK_SQL: &str = "SELECT outcome, state, settled_line, target_lin
 
 /// What a worker can run, published with each take of its liveness lock:
 /// a worker that claims a row of a task name that it does not register
-/// returns the row to the queue only while a live worker of a capability
-/// that fits the row exists (`horsies_release_unregistered_claims`).
+/// returns the row to the queue for that worker while a live worker of a
+/// capability that fits the row exists, and else only while the grace of
+/// the row runs (`horsies_release_unregistered_claims`).
 /// Resolved once, before the worker starts; frozen after.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct WorkerCapability {

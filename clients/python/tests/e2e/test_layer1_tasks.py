@@ -870,7 +870,9 @@ async def test_retry_succeeds_within_good_until(
 
 @pytest.mark.e2e
 def test_worker_resolution_error(broker: PostgresBroker, app: Horsies) -> None:
-    """L1.7.1: Unknown task_name returns WORKER_RESOLUTION_ERROR."""
+    """L1.7.1: Unknown task_name returns WORKER_RESOLUTION_ERROR. The default
+    instance sets no_capable_worker_grace_ms to 0, so the task fails at its
+    first claim."""
     task_id = broker.enqueue(
         task_name='nonexistent_task_xyz',
         queue_name='default',

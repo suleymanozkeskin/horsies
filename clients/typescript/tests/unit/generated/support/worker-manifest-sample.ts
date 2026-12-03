@@ -75,6 +75,7 @@ export const MANIFEST: WorkerManifest = {
     crashed_worker_recovery_grace_ms: 0,
     finalization_quarantine_after_attempts: 3,
     workflow_recovery_failure_limit: 10,
+    no_capable_worker_grace_ms: 900_000,
     check_interval_ms: 30_000,
     orphan_task_audit_interval_ms: 600_000,
     runner_heartbeat_interval_ms: 30_000,

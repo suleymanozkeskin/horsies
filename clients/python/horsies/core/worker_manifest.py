@@ -496,6 +496,7 @@ def recovery_manifest(config: RecoveryConfig) -> wire.RecoveryManifest:
         crashed_worker_recovery_grace_ms=config.crashed_worker_recovery_grace_ms,
         finalization_quarantine_after_attempts=config.finalization_quarantine_after_attempts,
         workflow_recovery_failure_limit=config.workflow_recovery_failure_limit,
+        no_capable_worker_grace_ms=config.no_capable_worker_grace_ms,
         check_interval_ms=config.check_interval_ms,
         orphan_task_audit_interval_ms=config.orphan_task_audit_interval_ms,
         runner_heartbeat_interval_ms=config.runner_heartbeat_interval_ms,

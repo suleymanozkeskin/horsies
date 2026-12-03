@@ -218,6 +218,7 @@ column horsies_tasks.input text NOT NULL NO DEFAULT
 column horsies_tasks.is_workflow_task boolean NOT NULL NO DEFAULT
 column horsies_tasks.max_retries integer NOT NULL NO DEFAULT
 column horsies_tasks.next_retry_at timestamp with time zone NULL NO DEFAULT
+column horsies_tasks.no_capable_worker_since timestamp with time zone NULL NO DEFAULT
 column horsies_tasks.priority integer NOT NULL NO DEFAULT
 column horsies_tasks.queue_name character varying(100) NOT NULL NO DEFAULT
 column horsies_tasks.rerun_of_task_id uuid NULL NO DEFAULT
@@ -594,7 +595,7 @@ function horsies_release_line_fence_answer(p_line integer) -> text
 function horsies_release_line_records() -> TABLE(holder_free_seen_at timestamp with time zone, migration_failed_at timestamp with time zone, migration_failed_version bigint, migration_failed_sqlstate text, migration_failure text)
 function horsies_release_line_stage() -> TABLE(state text, settled_line integer, target_line integer)
 function horsies_release_line_state() -> TABLE(state text, settled_line integer, settled_at timestamp with time zone, target_line integer, requested_at timestamp with time zone, requested_by text, migrating_at timestamp with time zone, advance_holder text)
-function horsies_release_unregistered_claims(p_task_ids uuid[], p_claimed_ats timestamp with time zone[], p_worker_id text, p_reclaim_delays_s double precision[]) -> TABLE(ordinality bigint, task_id uuid, outcome text)
+function horsies_release_unregistered_claims(p_task_ids uuid[], p_claimed_ats timestamp with time zone[], p_worker_id text, p_reclaim_delays_s double precision[], p_no_capable_worker_grace_ms bigint, p_awaiting_delay_cap_ms bigint) -> TABLE(ordinality bigint, task_id uuid, outcome text, awaiting_since timestamp with time zone)
 function horsies_release_unstarted_attempt(p_task_id uuid, p_claimed_at timestamp with time zone, p_worker_id text, p_reclaim_delay_s double precision) -> TABLE(outcome text)
 function horsies_render_history_reader(p_reader text) -> text
 function horsies_request_line_advance(p_from_line integer, p_to_line integer, p_requested_by text) -> TABLE(outcome text, state text, settled_line integer, target_line integer)

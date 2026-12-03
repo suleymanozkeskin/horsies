@@ -989,6 +989,7 @@ mod tests {
                 "STALE_THRESHOLD_MS",
                 "RECOVERY_GRACE_MS",
                 "RECOVERY_PASS_LIMIT",
+                "NO_CAPABLE_WORKER_GRACE_MS",
                 "CHECK_INTERVAL_MS",
                 "AUDIT_INTERVAL_MS",
                 "HEARTBEAT_INTERVAL_MS",

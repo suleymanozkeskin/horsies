@@ -15,9 +15,10 @@
 //!   no task code, CLAIMED or RUNNING with no finalizing marker, which no
 //!   claim takes again before its reclaim wait.
 //! - [`release_unregistered_claims`], with
-//!   `horsies_release_unregistered_claims` of migration 1020: the return of
+//!   `horsies_release_unregistered_claims` of migration 1030: the return of
 //!   claims of task names that the worker does not register, while a live
-//!   worker that can run them exists.
+//!   worker that can run them exists, or while the grace of a row that no
+//!   live worker can run runs.
 //!
 //! And one read with no 0004 function:
 //! - [`count_queue_starts`]: the start check of soft-cap mode, the count of
@@ -46,6 +47,7 @@ use crate::broker::child_writes::connection_for;
 use crate::broker::core_rows::{column, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::core::config::bounded::BoundedU32;
+use crate::core::config::recovery::NoCapableWorkerGraceMs;
 use crate::core::config::worker_profile::{
     MAX_ISOLATED_CHILDREN, MAX_SEATS_PER_SHARED_ASYNC_CHILD, MAX_SEATS_PER_SHARED_THREAD_CHILD,
     MAX_SHARED_ASYNC_CHILDREN, MAX_SHARED_THREAD_CHILDREN,
@@ -58,6 +60,7 @@ use crate::db::{
 };
 use crate::events::{Priority, RunTrace, TraceCarrierText};
 use crate::telemetry::trace_carrier::{StoredTraceId, TRACE_ID_BYTES};
+use crate::worker::claim_skips::SKIP_SPAN;
 use crate::worker::retry::RECLAIM_FLOOR;
 
 /// The most rows one release statement takes (the bound of
@@ -121,16 +124,20 @@ static RELEASE_CLAIMS: TypedStatement = TypedStatement::new(
     ],
 );
 
-/// `horsies_release_unregistered_claims`. Parameters in order: task ids,
-/// claim generations, worker id, reclaim delays in seconds.
+/// `horsies_release_unregistered_claims` (migration 1030). Parameters in
+/// order: task ids, claim generations, worker id, reclaim delays in seconds,
+/// the grace of a row that no live worker can run in milliseconds, the cap
+/// of the wait of such a row in milliseconds.
 static RELEASE_UNREGISTERED_CLAIMS: TypedStatement = TypedStatement::new(
     "release_unregistered_claims",
-    "SELECT * FROM horsies_release_unregistered_claims($1, $2, $3, $4)",
+    "SELECT * FROM horsies_release_unregistered_claims($1, $2, $3, $4, $5, $6)",
     &[
         ParameterType::UuidArray,
         ParameterType::TimestamptzArray,
         ParameterType::Text,
         ParameterType::Float8Array,
+        ParameterType::Int8,
+        ParameterType::Int8,
     ],
 );
 
@@ -139,6 +146,25 @@ static RELEASE_UNREGISTERED_CLAIMS: TypedStatement = TypedStatement::new(
 /// row. The rows of one return come back spread over this span, not at one
 /// instant, so they do not reach the next claims as one block.
 pub(crate) const UNREGISTERED_RECLAIM_JITTER: Duration = Duration::from_secs(1);
+
+/// The longest wait of a row that the return of an unregistered claim sent
+/// back to wait for a worker that can run it (`AWAITING_CAPABLE_WORKER`).
+/// Each wait of such a row is as long as the time that it waited so far, at
+/// least its reclaim delay, and at most this cap: [`SKIP_SPAN`]. A worker that
+/// can run the row publishes that at its liveness take, before its first
+/// claim; the row then waits at most the rest of its current wait. A longer
+/// cap would save no claim of the workers that skip the name (each claims
+/// it at most once per [`SKIP_SPAN`]) and would make the row later.
+pub(crate) const AWAITING_RETURN_DELAY_CAP: Duration = SKIP_SPAN;
+
+/// [`AWAITING_RETURN_DELAY_CAP`] in milliseconds, the unit of the return
+/// statement (1 to 86,400,000 there).
+const AWAITING_RETURN_DELAY_CAP_MS: i64 = {
+    let millis = AWAITING_RETURN_DELAY_CAP.as_millis();
+    assert!(millis >= 1);
+    assert!(millis <= 86_400_000);
+    millis as i64
+};
 
 /// `horsies_release_unstarted_attempt`. Parameters in order: task id, claim
 /// generation, worker id, reclaim delay in seconds.
@@ -1447,7 +1473,7 @@ fn decode_release(
     task_ids: &[Uuid],
     rows: Vec<(i64, Uuid, String)>,
 ) -> Result<Vec<(Uuid, ReleaseOutcome)>, String> {
-    decode_by_position(task_ids, rows, |outcome| match outcome {
+    decode_by_position(task_ids, rows, |outcome: String| match outcome.as_str() {
         "RELEASED" => Ok(ReleaseOutcome::Released),
         "NOT_HELD" => Ok(ReleaseOutcome::NotHeld),
         other => Err(format!("unknown release outcome {other:?}")),
@@ -1455,12 +1481,12 @@ fn decode_release(
 }
 
 /// One outcome per input row, in the input order, each decoded from its
-/// text by `decode`: rows of `(ordinality, task id, outcome)` that answer
-/// each input row exactly once. Pure.
-fn decode_by_position<T: Copy>(
+/// wire answer by `decode`: rows of `(ordinality, task id, answer)` that
+/// answer each input row exactly once. Pure.
+fn decode_by_position<W, T: Copy>(
     task_ids: &[Uuid],
-    rows: Vec<(i64, Uuid, String)>,
-    decode: impl Fn(&str) -> Result<T, String>,
+    rows: Vec<(i64, Uuid, W)>,
+    decode: impl Fn(W) -> Result<T, String>,
 ) -> Result<Vec<(Uuid, T)>, String> {
     let mut by_position: Vec<Option<T>> = vec![None; task_ids.len()];
     for (ordinality, task_id, outcome) in rows {
@@ -1475,7 +1501,7 @@ fn decode_by_position<T: Copy>(
                 task_ids[position]
             ));
         }
-        let decoded = decode(outcome.as_str())?;
+        let decoded = decode(outcome)?;
         if by_position[position].replace(decoded).is_some() {
             return Err(format!("ordinality {ordinality} answered twice"));
         }
@@ -1515,12 +1541,14 @@ pub(crate) fn unregistered_reclaim_delay_seconds(jitter_fraction: f64) -> f64 {
 
 /// The return of claims of task names that the worker does not register:
 /// each row with its wait before the next claim, in seconds, in the order
-/// of the batch.
+/// of the batch, and the grace of a row that no live worker can run (the
+/// worker's `no_capable_worker_grace_ms`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReturnUnregistered {
     pub worker_id: String,
     pub batch: ReleaseBatch,
     pub reclaim_delays_s: Vec<f64>,
+    pub no_capable_worker_grace: NoCapableWorkerGraceMs,
 }
 
 /// What the return of an unregistered claim did with one row.
@@ -1529,10 +1557,18 @@ pub enum UnregisteredReturn {
     /// `RELEASED`: a live, not draining worker that registers the name,
     /// claims the queue and serves the class exists (or one whose lock is
     /// free within its regain bound): the row is PENDING again, not claimed
-    /// before its wait, with no attempt charged.
+    /// before its wait, with no attempt charged, and its wait for a capable
+    /// worker (if any) ended.
     Released,
-    /// `NO_CAPABLE_WORKER`: no worker can run the row; this worker keeps the
-    /// claim and dispatches it, and the child fails it as before.
+    /// `AWAITING_CAPABLE_WORKER`: no worker can run the row, and its grace
+    /// runs: the row is PENDING again, not claimed before its wait (which
+    /// grows with the time waited, up to [`AWAITING_RETURN_DELAY_CAP`]), with
+    /// no attempt charged. `since` is the database time of the first return
+    /// of its current wait that found no such worker.
+    AwaitingCapableWorker { since: DateTime<Utc> },
+    /// `NO_CAPABLE_WORKER`: no worker can run the row, and the grace is 0 or
+    /// passed; this worker keeps the claim and dispatches it, and the child
+    /// fails it as before.
     NoCapableWorker,
     /// `NOT_HELD`: the row is absent, or is not CLAIMED by this worker at
     /// this claim generation. It was not touched.
@@ -1541,14 +1577,16 @@ pub enum UnregisteredReturn {
 
 /// Return claims of unregistered task names:
 /// `horsies_release_unregistered_claims` on `pool`, as a per-task write with
-/// the bounds of the pool and the connection. Writes no attempt row.
+/// the bounds of the pool and the connection, with the grace of the command
+/// and the cap [`AWAITING_RETURN_DELAY_CAP`]. Writes no attempt row.
 /// Returns one outcome per input row, in the input order.
 ///
 /// Errors: [`BrokerError::Statement`]; [`BrokerError::RowDecode`];
 /// [`BrokerError::ClaimContract`] when the rows do not answer each input
-/// row exactly once, or the batch and the delays differ in length. After
-/// `OutcomeUnknown` the rows may be returned; the same return sent again
-/// answers `NotHeld` for each returned row.
+/// row exactly once, an awaiting row has no time or another row has one, or
+/// the batch and the delays differ in length. After `OutcomeUnknown` the rows
+/// may be returned; the same return sent again answers `NotHeld` for each
+/// returned row.
 pub(crate) async fn release_unregistered_claims(
     pool: &CorePool,
     log: StatementLog,
@@ -1561,6 +1599,8 @@ pub(crate) async fn release_unregistered_claims(
             command.reclaim_delays_s.len(),
         )));
     }
+    let grace_ms = i64::from(command.no_capable_worker_grace.get());
+    let cap_ms = AWAITING_RETURN_DELAY_CAP_MS;
     let statement = &RELEASE_UNREGISTERED_CLAIMS;
     let bound = statement
         .bind()
@@ -1568,6 +1608,8 @@ pub(crate) async fn release_unregistered_claims(
         .value(&command.batch.claimed_ats)
         .value(&command.worker_id)
         .value(&command.reclaim_delays_s)
+        .value(&grace_ms)
+        .value(&cap_ms)
         .finish();
     log.log(statement);
     let rows = pool
@@ -1575,28 +1617,58 @@ pub(crate) async fn release_unregistered_claims(
         .await?;
     let wire = rows
         .iter()
-        .map(|row| -> Result<(i64, Uuid, String), BrokerError> {
-            Ok((
-                column::<i64>(row, statement, "ordinality")?,
-                column::<Uuid>(row, statement, "task_id")?,
-                column::<String>(row, statement, "outcome")?,
-            ))
-        })
+        .map(
+            |row| -> Result<(i64, Uuid, UnregisteredWire), BrokerError> {
+                Ok((
+                    column::<i64>(row, statement, "ordinality")?,
+                    column::<Uuid>(row, statement, "task_id")?,
+                    UnregisteredWire {
+                        outcome: column::<String>(row, statement, "outcome")?,
+                        awaiting_since: column::<Option<DateTime<Utc>>>(
+                            row,
+                            statement,
+                            "awaiting_since",
+                        )?,
+                    },
+                ))
+            },
+        )
         .collect::<Result<Vec<_>, BrokerError>>()?;
     decode_unregistered_return(&command.batch.task_ids, wire).map_err(BrokerError::ClaimContract)
 }
 
+/// One row of the return of unregistered claims as the statement answers
+/// it: the outcome text and the start of the wait, which only
+/// `AWAITING_CAPABLE_WORKER` carries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct UnregisteredWire {
+    outcome: String,
+    awaiting_since: Option<DateTime<Utc>>,
+}
+
 /// One outcome per input row of a return of unregistered claims, in the
-/// input order. Pure.
+/// input order. An awaiting row without its time, or a time on another
+/// outcome, breaks the contract. Pure.
 fn decode_unregistered_return(
     task_ids: &[Uuid],
-    rows: Vec<(i64, Uuid, String)>,
+    rows: Vec<(i64, Uuid, UnregisteredWire)>,
 ) -> Result<Vec<(Uuid, UnregisteredReturn)>, String> {
-    decode_by_position(task_ids, rows, |outcome| match outcome {
-        "RELEASED" => Ok(UnregisteredReturn::Released),
-        "NO_CAPABLE_WORKER" => Ok(UnregisteredReturn::NoCapableWorker),
-        "NOT_HELD" => Ok(UnregisteredReturn::NotHeld),
-        other => Err(format!("unknown unregistered return outcome {other:?}")),
+    decode_by_position(task_ids, rows, |wire: UnregisteredWire| {
+        match (wire.outcome.as_str(), wire.awaiting_since) {
+            ("RELEASED", None) => Ok(UnregisteredReturn::Released),
+            ("AWAITING_CAPABLE_WORKER", Some(since)) => {
+                Ok(UnregisteredReturn::AwaitingCapableWorker { since })
+            }
+            ("NO_CAPABLE_WORKER", None) => Ok(UnregisteredReturn::NoCapableWorker),
+            ("NOT_HELD", None) => Ok(UnregisteredReturn::NotHeld),
+            ("AWAITING_CAPABLE_WORKER", None) => {
+                Err("an AWAITING_CAPABLE_WORKER answer carries no awaiting_since".to_owned())
+            }
+            (outcome @ ("RELEASED" | "NO_CAPABLE_WORKER" | "NOT_HELD"), Some(since)) => {
+                Err(format!("a {outcome} answer carries awaiting_since {since}"))
+            }
+            (other, _) => Err(format!("unknown unregistered return outcome {other:?}")),
+        }
     })
 }
 

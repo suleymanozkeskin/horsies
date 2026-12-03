@@ -511,8 +511,8 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_d4ref_" }
 [[check]]
 id = "claim-lost-event-contract-version"
 file = "core/src/events/mod.rs"
-find = '''pub const EVENT_CONTRACT_VERSION: u32 = 15;'''
-replace = '''pub const EVENT_CONTRACT_VERSION: u32 = 14;'''
+find = '''pub const EVENT_CONTRACT_VERSION: u32 = 16;'''
+replace = '''pub const EVENT_CONTRACT_VERSION: u32 = 15;'''
 command = '''cargo test -p horsies-core --lib -- events::tests::the_contract_is_the_snapshot_of_its_version --exact'''
 expect = "fail"
 
@@ -863,3 +863,273 @@ command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/
 expect = "fail"
 timeout_minutes = 45
 env = { PYTHONPATH = "." }
+
+# ---- Capability grace: a claimed row that no live worker can run waits for one for a declared grace ----
+
+[[check]]
+id = "capability-grace-awaiting-branch"
+file = "core/migrations/1030_no_capable_worker_grace.sql"
+find = '''
+                   p_no_capable_worker_grace_ms > 0
+                   AND (g.no_capable_worker_since IS NULL OR v_now - g.no_capable_worker_since < v_grace)
+'''
+replace = '''
+                   false
+'''
+command = 'cargo test -p horsies-core --lib -- broker::lifecycle_tests::unregistered_claims::in_its_grace_a_row_that_no_worker_can_run_waits_with_a_growing_wait --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_capgrace_" }
+
+[[check]]
+id = "capability-grace-ends"
+file = "core/migrations/1030_no_capable_worker_grace.sql"
+find = '''
+                   AND (g.no_capable_worker_since IS NULL OR v_now - g.no_capable_worker_since < v_grace)
+'''
+replace = '''
+                   AND true
+'''
+command = 'cargo test -p horsies-core --lib -- broker::lifecycle_tests::unregistered_claims::after_its_grace_a_row_that_no_worker_can_run_keeps_its_claim --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_capgrend_" }
+
+[[check]]
+id = "capability-grace-released-clears-mark"
+file = "core/migrations/1030_no_capable_worker_grace.sql"
+find = '''
+        next_retry_at = v_now + make_interval(secs => r.delay_s),
+        no_capable_worker_since = NULL,
+'''
+replace = '''
+        next_retry_at = v_now + make_interval(secs => r.delay_s),
+'''
+command = 'cargo test -p horsies-core --lib -- broker::lifecycle_tests::unregistered_claims::a_capable_worker_ends_the_wait_and_clears_the_mark --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_capgrrel_" }
+
+[[check]]
+id = "capability-grace-start-clears-mark"
+file = "core/migrations/1030_no_capable_worker_grace.sql"
+find = '''
+        worker_process_name = p_worker_process_name,
+        no_capable_worker_since = NULL,
+'''
+replace = '''
+        worker_process_name = p_worker_process_name,
+'''
+command = 'cargo test -p horsies-core --lib -- broker::lifecycle_tests::unregistered_claims::the_start_clears_the_mark --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_capgrstart_" }
+
+[[check]]
+id = "capability-grace-keeps-the-mark"
+file = "core/migrations/1030_no_capable_worker_grace.sql"
+find = '''
+        no_capable_worker_since = COALESCE(t.no_capable_worker_since, v_now),
+'''
+replace = '''
+        no_capable_worker_since = v_now,
+'''
+command = 'cargo test -p horsies-core --lib -- broker::lifecycle_tests::unregistered_claims::in_its_grace_a_row_that_no_worker_can_run_waits_with_a_growing_wait --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_capgrmark_" }
+
+[[check]]
+id = "capability-grace-wait-grows"
+file = "core/migrations/1030_no_capable_worker_grace.sql"
+find = '''
+            GREATEST(make_interval(secs => r.delay_s), v_now - COALESCE(t.no_capable_worker_since, v_now))
+'''
+replace = '''
+            make_interval(secs => r.delay_s)
+'''
+command = 'cargo test -p horsies-core --lib -- broker::lifecycle_tests::unregistered_claims::in_its_grace_a_row_that_no_worker_can_run_waits_with_a_growing_wait --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_capgrgrow_" }
+
+[[check]]
+id = "capability-grace-wait-cap"
+file = "core/migrations/1030_no_capable_worker_grace.sql"
+find = '''
+        next_retry_at = v_now + LEAST(
+            v_cap,
+'''
+replace = '''
+        next_retry_at = v_now + GREATEST(
+            v_cap - v_cap,
+'''
+command = 'cargo test -p horsies-core --lib -- broker::lifecycle_tests::unregistered_claims::in_its_grace_a_row_that_no_worker_can_run_waits_with_a_growing_wait --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_capgrcap_" }
+
+[[check]]
+id = "capability-grace-claim-steps-send-grace"
+file = "core/src/worker/claim_pass.rs"
+find = '''
+                no_capable_worker_grace: self.no_capable_worker_grace,
+'''
+replace = '''
+                no_capable_worker_grace: NoCapableWorkerGraceMs::SMALLEST,
+'''
+command = 'cargo test -p horsies-core --lib -- broker::lifecycle_tests::unregistered_claims::the_claim_steps_send_their_grace --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_capgrsteps_" }
+
+[[check]]
+id = "capability-grace-awaiting-row-not-dispatched"
+file = "core/src/worker/claim_pass.rs"
+find = '''
+            UnregisteredRowFate::Returned
+        }
+        UnregisteredReturn::NoCapableWorker => {
+'''
+replace = '''
+            UnregisteredRowFate::Dispatched
+        }
+        UnregisteredReturn::NoCapableWorker => {
+'''
+command = 'cargo test -p horsies-core --lib -- worker::claim_pass::tests::an_awaiting_row_is_returned_released_once_and_learned --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "capability-grace-answers-merge-by-rank"
+file = "core/src/worker/claim_pass.rs"
+find = '''
+        Some(earlier) => earlier.merged(answer),
+'''
+replace = '''
+        Some(_earlier) => answer,
+'''
+command = 'cargo test -p horsies-core --lib -- worker::claim_pass::tests::the_answers_of_one_name_merge_by_their_rank --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "capability-grace-awaiting-name-skipped"
+file = "core/src/worker/claim_skips.rs"
+find = '''
+                NameAnswer::RunsElsewhere | NameAnswer::AwaitingCapableWorker(_) => {
+'''
+replace = '''
+                NameAnswer::AwaitingCapableWorker(_) => {}
+                NameAnswer::RunsElsewhere => {
+'''
+command = 'cargo test -p horsies-core --lib -- worker::claim_skips::tests::a_name_that_waits_for_a_capable_worker_is_skipped_for_its_span --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "capability-grace-config-maximum"
+file = "core/src/core/config/recovery.rs"
+find = '''
+pub const MAX_NO_CAPABLE_WORKER_GRACE_MS: u32 = 86_400_000;
+'''
+replace = '''
+pub const MAX_NO_CAPABLE_WORKER_GRACE_MS: u32 = 86_400_001;
+'''
+command = 'cargo test -p horsies-core --lib -- core::config::recovery::tests::no_capable_worker_grace_default_and_bounds_are_exact --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "capability-grace-config-default"
+file = "core/src/core/config/recovery.rs"
+find = '''
+    NoCapableWorkerGraceMs::from_constant(900_000);
+'''
+replace = '''
+    NoCapableWorkerGraceMs::from_constant(0);
+'''
+command = 'cargo test -p horsies-core --lib -- core::config::recovery::tests::no_capable_worker_grace_default_and_bounds_are_exact --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "capability-grace-release-reason-label"
+file = "core/src/telemetry/labels.rs"
+find = '''
+            Self::AwaitingCapableWorker => 9,
+'''
+replace = '''
+            Self::AwaitingCapableWorker => 8,
+'''
+command = 'cargo test -p horsies-core --lib -- worker::claim_pass::tests::an_awaiting_row_is_returned_released_once_and_learned --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "capability-grace-decode-awaiting-needs-time"
+file = "core/src/broker/claims.rs"
+find = '''
+            ("AWAITING_CAPABLE_WORKER", None) => {
+                Err("an AWAITING_CAPABLE_WORKER answer carries no awaiting_since".to_owned())
+            }
+'''
+replace = '''
+            ("AWAITING_CAPABLE_WORKER", None) => Ok(UnregisteredReturn::NoCapableWorker),
+'''
+command = 'cargo test -p horsies-core --lib -- broker::claims::tests::unregistered_return_rows_that_break_the_contract_fail_closed --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "capability-grace-warns-once-per-name"
+file = "core/src/worker/name_waits.rs"
+find = '''
+                    true => {}
+                    false => self.start(name, wait, now, now_utc, &mut learned),
+'''
+replace = '''
+                    true | false => self.start(name, wait, now, now_utc, &mut learned),
+'''
+command = 'cargo test -p horsies-core --lib -- worker::name_waits::tests::a_name_reports_its_wait_once_when_it_starts --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "capability-grace-wait-ends-on-answer"
+file = "core/src/worker/name_waits.rs"
+find = '''
+                    let _ended = self.until.remove(name);
+'''
+replace = '''
+                    let _ended = self.until.get(name);
+'''
+command = 'cargo test -p horsies-core --lib -- worker::name_waits::tests::a_name_that_runs_elsewhere_or_nowhere_ends_its_wait --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "capability-grace-warning-grace-left"
+file = "core/src/worker/name_waits.rs"
+find = '''
+        let grace_left = self.grace.saturating_sub(waited);
+'''
+replace = '''
+        let grace_left = self.grace.saturating_sub(waited * 0);
+'''
+command = 'cargo test -p horsies-core --lib -- worker::name_waits::tests::the_grace_left_is_the_grace_minus_the_time_since_the_mark --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "capability-grace-held-until-grace-end"
+file = "core/src/worker/name_waits.rs"
+find = '''
+                let _previous = self.until.insert(name.to_owned(), now + grace_left);
+'''
+replace = '''
+                let _previous = self.until.insert(name.to_owned(), now + grace_left * 2);
+'''
+command = 'cargo test -p horsies-core --lib -- worker::name_waits::tests::a_held_name_leaves_at_the_end_of_its_grace --exact'
+expect = "fail"
+timeout_minutes = 45

@@ -156,8 +156,8 @@ pub use config_sections::{
     ManifestBoundRefused, PayloadField, RecoveryField, ResilienceField, RetentionField,
 };
 pub use sections::{
-    AuditIntervalMs, CheckIntervalMs, ClaimedStaleThresholdMs, DeleteBatchSize,
-    HeartbeatIntervalMs, HeartbeatLeafHorizonHours, HeldResultsBudgetChoice,
+    AuditIntervalMs, CapableWorkerGraceMs, CheckIntervalMs, ClaimedStaleThresholdMs,
+    DeleteBatchSize, HeartbeatIntervalMs, HeartbeatLeafHorizonHours, HeldResultsBudgetChoice,
     HistoryLeafHorizonDays, MaintenanceIntervalSeconds, OutageToleranceManifest, PausedAgeMicros,
     PausedWorkflowExpiry, PayloadBytes, PayloadLimit, PayloadManifest, PollIntervalMs,
     QueueRetention, RecoveryGraceMs, RecoveryManifest, RecoveryPassLimit, ResilienceManifest,

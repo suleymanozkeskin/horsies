@@ -1,33 +1,43 @@
 //! The return of claims of task names that the claiming worker does not
-//! register (`horsies_release_unregistered_claims`, migration 1020), the
-//! drain flag (`horsies_mark_worker_draining`) and the sweep of ended
-//! workers that keeps a worker in its grace, run against the test database.
+//! register (`horsies_release_unregistered_claims`, migrations 1020 and
+//! 1030), the drain flag (`horsies_mark_worker_draining`) and the sweep of
+//! ended workers that keeps a worker in its grace, run against the test
+//! database.
 //!
 //! One case per outcome: a live worker that can run the row (`RELEASED`,
-//! then that worker claims it), no such worker (`NO_CAPABLE_WORKER`), only
-//! a draining one, one of another queue or class, a free lock within and
-//! past the regain bound, and a lost claim (`NOT_HELD`). Then the claim of
-//! a worker that skips a task name, and the sweep that marks an ended
-//! worker before it deletes its row.
+//! then that worker claims it), no such worker with no grace
+//! (`NO_CAPABLE_WORKER`), only a draining one, one of another queue or
+//! class, a free lock within and past the regain bound, and a lost claim
+//! (`NOT_HELD`). Then the grace of a row that no worker can run
+//! (`AWAITING_CAPABLE_WORKER`, its mark and its growing wait, the end of the
+//! grace, the clear of the mark by a capable worker and by the start). Then
+//! the claim of a worker that skips a task name, and the sweep that marks an
+//! ended worker before it deletes its row.
 //!
 //! The cases on the shared database use task names and queues of their own,
 //! so the liveness rows of other tests never fit their rows. The cases with
 //! a free lock run on a database of their own: the sweep of ended workers of
 //! another test would delete their liveness row.
 
+use std::sync::Arc;
+
+use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use super::support::*;
 use crate::broker::claims::{
-    claim_pass, release_unregistered_claims, ClaimTake, ReleaseBatch, ReturnUnregistered,
-    SkippedTaskNames, UnregisteredReturn,
+    claim_pass, release_unregistered_claims, start_attempt, ClaimTake, ReleaseBatch,
+    ReturnUnregistered, SkippedTaskNames, StartAttempt, StartOutcome, UnregisteredReturn,
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::core_pool_for_test_url;
 use crate::broker::release_line::RELEASE_LINE;
 use crate::broker::stale_recovery::{mark_worker_draining, DrainMark};
+use crate::broker::PostgresBroker;
+use crate::core::config::recovery::NoCapableWorkerGraceMs;
 use crate::test_support::sql::{self, TestConnection, TestPool};
 use crate::test_support::TestDatabase;
+use crate::worker::claim_pass::{BrokerClaimSteps, ClaimPassSteps};
 use crate::worker::recovery::forget_ended_workers;
 
 /// The regain bound that each test worker records, in milliseconds.
@@ -99,13 +109,33 @@ async fn claimed_row(
     task_id
 }
 
+/// No grace: a row that no worker can run keeps its claim at its first
+/// return, as before migration 1030.
+const NO_GRACE: NoCapableWorkerGraceMs = NoCapableWorkerGraceMs::SMALLEST;
+
+/// The grace of the cases of a row that waits for a capable worker: one
+/// minute, so the cap of the wait (30 s) is inside it.
+const ONE_MINUTE_GRACE: NoCapableWorkerGraceMs = NoCapableWorkerGraceMs::from_constant(60_000);
+
 /// The answer of the return of `task_id` at `generation()` for `WORKER`,
-/// with `delay_s` before its next claim.
+/// with `delay_s` before its next claim and no grace.
 async fn returned(pool: &TestPool, task_id: Uuid, delay_s: f64) -> UnregisteredReturn {
+    returned_in_grace(pool, task_id, delay_s, NO_GRACE).await
+}
+
+/// The answer of the return of `task_id` at `generation()` for `WORKER`,
+/// with `delay_s` before its next claim and `grace`.
+async fn returned_in_grace(
+    pool: &TestPool,
+    task_id: Uuid,
+    delay_s: f64,
+    grace: NoCapableWorkerGraceMs,
+) -> UnregisteredReturn {
     let command = ReturnUnregistered {
         worker_id: WORKER.to_owned(),
         batch: ReleaseBatch::new(&[(task_id, generation())]).expect("one claim"),
         reclaim_delays_s: vec![delay_s],
+        no_capable_worker_grace: grace,
     };
     let answers = release_unregistered_claims(
         &core_pool_for_test_url(pool.url()),
@@ -129,6 +159,49 @@ async fn row_state(pool: &TestPool, task_id: Uuid) -> (String, Option<String>, O
     .fetch_one(pool)
     .await
     .expect("read the task row")
+}
+
+/// The `no_capable_worker_since` of `task_id`: `None` when the row is in no
+/// wait for a capable worker.
+async fn awaiting_mark(pool: &TestPool, task_id: Uuid) -> Option<DateTime<Utc>> {
+    sql::query_scalar("SELECT no_capable_worker_since FROM horsies_tasks WHERE id = $1")
+        .bind(task_id)
+        .fetch_one(pool)
+        .await
+        .expect("read the mark of the task row")
+}
+
+/// Move the mark of `task_id` to `seconds` before now.
+async fn age_awaiting_mark(pool: &TestPool, task_id: Uuid, seconds: f64) -> DateTime<Utc> {
+    sql::query_scalar(
+        "UPDATE horsies_tasks
+         SET no_capable_worker_since = clock_timestamp() - make_interval(secs => $2::float8)
+         WHERE id = $1
+         RETURNING no_capable_worker_since",
+    )
+    .bind(task_id)
+    .bind(seconds)
+    .fetch_one(pool)
+    .await
+    .expect("age the mark of the task row")
+}
+
+/// Claim the PENDING row `task_id` again for `WORKER` at `generation()`, as
+/// a claim pass of that worker would.
+async fn claim_again(pool: &TestPool, task_id: Uuid) {
+    let _claimed_again = sql::query(
+        "UPDATE horsies_tasks
+         SET status = 'CLAIMED', claimed_by_worker_id = $2, claimed_at = $3,
+             claim_expires_at = NOW() + interval '5 minutes', next_retry_at = NULL
+         WHERE id = $1 AND status = 'PENDING'",
+    )
+    .bind(task_id)
+    .bind(WORKER)
+    .bind(generation())
+    .execute(pool)
+    .await
+    .expect("claim the row again");
+    assert_eq!(row_state(pool, task_id).await.0, "CLAIMED");
 }
 
 /// Whether the liveness row of `worker_id` holds a free-lock mark.
@@ -239,10 +312,11 @@ async fn a_returned_row_is_not_claimed_before_its_wait() {
     cleanup_tasks(&pool, &[task_id]).await;
 }
 
-/// With no worker that registers the name, the claim stays: the caller
-/// dispatches the row and the child fails it as before.
+/// With no worker that registers the name and a grace of 0, the claim
+/// stays at the first return: the caller dispatches the row and the child
+/// fails it as before. The row gets no mark.
 #[tokio::test]
-async fn with_no_worker_that_registers_the_name_the_claim_stays() {
+async fn with_no_worker_that_registers_the_name_and_no_grace_the_claim_stays() {
     const QUEUE: &str = "unregistered_claims_none";
     let pool = pool().await;
     let task_id = claimed_row(&pool, QUEUE, &own_task_name(), "ISOLATED").await;
@@ -256,6 +330,207 @@ async fn with_no_worker_that_registers_the_name_the_claim_stays() {
         (status.as_str(), owner.as_deref(), wait),
         ("CLAIMED", Some(WORKER), None)
     );
+    assert_eq!(awaiting_mark(&pool, task_id).await, None);
+    cleanup_tasks(&pool, &[task_id]).await;
+}
+
+/// In its grace, a row that no worker can run goes back to its queue:
+/// PENDING, no owner, no attempt charged, its mark set at the first return
+/// and answered. A later return keeps the mark, and the wait grows with the
+/// time waited, up to the cap of 30 s.
+#[tokio::test]
+async fn in_its_grace_a_row_that_no_worker_can_run_waits_with_a_growing_wait() {
+    const QUEUE: &str = "unregistered_claims_awaiting";
+    let pool = pool().await;
+    let task_id = claimed_row(&pool, QUEUE, &own_task_name(), "ISOLATED").await;
+    let before: (i32, Option<i32>) =
+        sql::query_as("SELECT retry_count, attempt_claims FROM horsies_tasks WHERE id = $1")
+            .bind(task_id)
+            .fetch_one(&pool)
+            .await
+            .expect("read the counts of the row");
+
+    let first = returned_in_grace(&pool, task_id, 1.0, ONE_MINUTE_GRACE).await;
+    let mark = awaiting_mark(&pool, task_id)
+        .await
+        .expect("the first return sets the mark");
+    assert_eq!(
+        first,
+        UnregisteredReturn::AwaitingCapableWorker { since: mark }
+    );
+    let (status, owner, wait) = row_state(&pool, task_id).await;
+    assert_eq!((status.as_str(), owner), ("PENDING", None));
+    assert!(
+        wait.is_some_and(|seconds| (0.0..=1.0).contains(&seconds)),
+        "{wait:?}"
+    );
+    let after: (i32, Option<i32>) =
+        sql::query_as("SELECT retry_count, attempt_claims FROM horsies_tasks WHERE id = $1")
+            .bind(task_id)
+            .fetch_one(&pool)
+            .await
+            .expect("read the counts of the row");
+    assert_eq!(after, before);
+    let attempts: i64 =
+        sql::query_scalar("SELECT count(*) FROM horsies_task_attempts WHERE task_id = $1")
+            .bind(task_id)
+            .fetch_one(&pool)
+            .await
+            .expect("count the attempts");
+    assert_eq!(attempts, 0);
+
+    for (waited_s, lowest_wait_s, highest_wait_s) in [(10.0, 9.0, 10.5), (50.0, 29.0, 30.0)] {
+        let aged = age_awaiting_mark(&pool, task_id, waited_s).await;
+        claim_again(&pool, task_id).await;
+        assert_eq!(
+            returned_in_grace(&pool, task_id, 1.0, ONE_MINUTE_GRACE).await,
+            UnregisteredReturn::AwaitingCapableWorker { since: aged },
+            "{waited_s} s waited"
+        );
+        assert_eq!(awaiting_mark(&pool, task_id).await, Some(aged));
+        let wait = row_state(&pool, task_id).await.2.expect("a wait is set");
+        assert!(
+            (lowest_wait_s..=highest_wait_s).contains(&wait),
+            "{waited_s} s waited: {wait}"
+        );
+    }
+    cleanup_tasks(&pool, &[task_id]).await;
+}
+
+/// After its grace, a row that no worker can run keeps its claim, as with no
+/// grace: the caller dispatches it and the child fails it.
+#[tokio::test]
+async fn after_its_grace_a_row_that_no_worker_can_run_keeps_its_claim() {
+    const QUEUE: &str = "unregistered_claims_grace_end";
+    let pool = pool().await;
+    let task_id = claimed_row(&pool, QUEUE, &own_task_name(), "ISOLATED").await;
+    assert!(matches!(
+        returned_in_grace(&pool, task_id, 1.0, ONE_MINUTE_GRACE).await,
+        UnregisteredReturn::AwaitingCapableWorker { .. }
+    ));
+    let aged = age_awaiting_mark(&pool, task_id, 61.0).await;
+    claim_again(&pool, task_id).await;
+
+    assert_eq!(
+        returned_in_grace(&pool, task_id, 1.0, ONE_MINUTE_GRACE).await,
+        UnregisteredReturn::NoCapableWorker
+    );
+    let (status, owner, wait) = row_state(&pool, task_id).await;
+    assert_eq!(
+        (status.as_str(), owner.as_deref(), wait),
+        ("CLAIMED", Some(WORKER), None)
+    );
+    assert_eq!(awaiting_mark(&pool, task_id).await, Some(aged));
+    cleanup_tasks(&pool, &[task_id]).await;
+}
+
+/// A return that finds a capable worker for a row that waits ends the wait:
+/// `RELEASED`, and the mark is cleared.
+#[tokio::test]
+async fn a_capable_worker_ends_the_wait_and_clears_the_mark() {
+    const QUEUE: &str = "unregistered_claims_wait_ends";
+    let pool = pool().await;
+    let name = own_task_name();
+    let task_id = claimed_row(&pool, QUEUE, &name, "ISOLATED").await;
+    assert!(matches!(
+        returned_in_grace(&pool, task_id, 0.0, ONE_MINUTE_GRACE).await,
+        UnregisteredReturn::AwaitingCapableWorker { .. }
+    ));
+    let capable = format!("capable-{}", Uuid::new_v4());
+    let session = live_worker(
+        pool.url(),
+        &capable,
+        &Capability {
+            task_names: &[&name],
+            queues: &[QUEUE],
+            classes: &["ISOLATED"],
+        },
+    )
+    .await;
+    claim_again(&pool, task_id).await;
+
+    assert_eq!(
+        returned_in_grace(&pool, task_id, 0.0, ONE_MINUTE_GRACE).await,
+        UnregisteredReturn::Released
+    );
+    assert_eq!(row_state(&pool, task_id).await.0, "PENDING");
+    assert_eq!(awaiting_mark(&pool, task_id).await, None);
+    session.close().await;
+    cleanup_tasks(&pool, &[task_id]).await;
+}
+
+/// The claim steps of a worker send the grace that they were built with: a
+/// row that no worker can run waits with a grace of one minute and keeps its
+/// claim with a grace of 0.
+#[tokio::test]
+async fn the_claim_steps_send_their_grace() {
+    const QUEUE: &str = "unregistered_claims_steps";
+    let pool = pool().await;
+    let app_config = crate::AppConfig::from_database_url(
+        pool.url().to_owned(),
+        crate::OutageTolerance::none(),
+        crate::test_support::TEST_KEY_HORIZON,
+    );
+    let broker = Arc::new(
+        PostgresBroker::connect_worker_with(&app_config.database, crate::ClientFamily::Rust)
+            .await
+            .expect("connect the worker broker to the test server"),
+    );
+    for (grace, waits) in [(ONE_MINUTE_GRACE, true), (NO_GRACE, false)] {
+        let task_id = claimed_row(&pool, QUEUE, &own_task_name(), "ISOLATED").await;
+        let steps = BrokerClaimSteps::new(Arc::clone(&broker), WORKER.to_owned(), grace);
+
+        let outcomes = steps
+            .return_unregistered(&[(task_id, generation())])
+            .await
+            .expect("return the unregistered claim through the claim steps");
+
+        assert_eq!(outcomes.len(), 1);
+        assert_eq!(outcomes[0].0, task_id);
+        match (outcomes[0].1, waits) {
+            (UnregisteredReturn::AwaitingCapableWorker { .. }, true)
+            | (UnregisteredReturn::NoCapableWorker, false) => {}
+            (other, _) => panic!("grace {} ms answered {other:?}", grace.get()),
+        }
+        cleanup_tasks(&pool, &[task_id]).await;
+    }
+}
+
+/// The start of a row that waited clears its mark: a later wait of the row
+/// (a retry) gets a full grace.
+#[tokio::test]
+async fn the_start_clears_the_mark() {
+    const QUEUE: &str = "unregistered_claims_start";
+    let pool = pool().await;
+    ensure_recent_heartbeat_leaves(&pool).await;
+    let task_id = claimed_row(&pool, QUEUE, &own_task_name(), "ISOLATED").await;
+    assert!(matches!(
+        returned_in_grace(&pool, task_id, 0.0, ONE_MINUTE_GRACE).await,
+        UnregisteredReturn::AwaitingCapableWorker { .. }
+    ));
+    claim_again(&pool, task_id).await;
+
+    let outcome = start_attempt(
+        &core_pool_for_test_url(pool.url()),
+        StatementLog::Off,
+        &StartAttempt {
+            task_id,
+            fence: owned_claim(),
+            worker_pid: 4242,
+            worker_hostname: "lifecycle-host".to_owned(),
+            worker_process_name: "lifecycle-process".to_owned(),
+        },
+        crate::db::WorkDeadline::start_attempt(),
+    )
+    .await
+    .expect("start");
+
+    assert!(
+        matches!(outcome, StartOutcome::Started { .. }),
+        "{outcome:?}"
+    );
+    assert_eq!(row_state(&pool, task_id).await.0, "RUNNING");
+    assert_eq!(awaiting_mark(&pool, task_id).await, None);
     cleanup_tasks(&pool, &[task_id]).await;
 }
 
@@ -474,17 +749,35 @@ async fn a_take_again_clears_the_mark_and_keeps_the_drain_flag() {
 }
 
 /// The return refuses (22023) a delay that is negative, infinite or NaN,
-/// arrays of different lengths and a NULL argument, and changes nothing.
+/// arrays of different lengths, a grace outside 0 to one day, a cap of the
+/// wait outside 1 ms to one day and a NULL argument, and changes nothing.
 #[tokio::test]
 async fn the_return_refuses_a_bad_delay_and_arrays_of_different_lengths() {
     const QUEUE: &str = "unregistered_claims_refused";
     let pool = pool().await;
     let task_id = claimed_row(&pool, QUEUE, &own_task_name(), "ISOLATED").await;
-    let cases: [(&str, &str); 4] = [
-        ("a negative delay", "ARRAY[-1.0]::float8[]"),
-        ("an infinite delay", "ARRAY['Infinity']::float8[]"),
-        ("a NaN delay", "ARRAY['NaN']::float8[]"),
-        ("no delay for the row", "ARRAY[]::float8[]"),
+    let cases: [(&str, &str); 12] = [
+        ("a negative delay", "ARRAY[-1.0]::float8[], 60000, 30000"),
+        (
+            "an infinite delay",
+            "ARRAY['Infinity']::float8[], 60000, 30000",
+        ),
+        ("a NaN delay", "ARRAY['NaN']::float8[], 60000, 30000"),
+        ("no delay for the row", "ARRAY[]::float8[], 60000, 30000"),
+        ("a negative grace", "ARRAY[1.0]::float8[], -1, 30000"),
+        (
+            "a grace above one day",
+            "ARRAY[1.0]::float8[], 86400001, 30000",
+        ),
+        ("a NULL grace", "ARRAY[1.0]::float8[], NULL, 30000"),
+        ("a cap of 0", "ARRAY[1.0]::float8[], 60000, 0"),
+        ("a negative cap", "ARRAY[1.0]::float8[], 60000, -1"),
+        (
+            "a cap above one day",
+            "ARRAY[1.0]::float8[], 60000, 86400001",
+        ),
+        ("a NULL cap", "ARRAY[1.0]::float8[], 60000, NULL"),
+        ("a NULL delay array", "NULL, 60000, 30000"),
     ];
     for (name, delays) in cases {
         let statement = format!(
@@ -502,7 +795,7 @@ async fn the_return_refuses_a_bad_delay_and_arrays_of_different_lengths() {
     }
     let no_worker = sql::query_scalar::<String>(
         "SELECT outcome FROM horsies_release_unregistered_claims(
-            ARRAY[$1]::uuid[], ARRAY[$2]::timestamptz[], NULL, ARRAY[1.0]::float8[])",
+            ARRAY[$1]::uuid[], ARRAY[$2]::timestamptz[], NULL, ARRAY[1.0]::float8[], 60000, 30000)",
     )
     .bind(task_id)
     .bind(generation())
@@ -511,6 +804,7 @@ async fn the_return_refuses_a_bad_delay_and_arrays_of_different_lengths() {
     .expect_err("a NULL worker id");
     assert_eq!(no_worker.sqlstate(), Some("22023"), "{no_worker:?}");
     assert_eq!(row_state(&pool, task_id).await.0, "CLAIMED");
+    assert_eq!(awaiting_mark(&pool, task_id).await, None);
     cleanup_tasks(&pool, &[task_id]).await;
 }
 

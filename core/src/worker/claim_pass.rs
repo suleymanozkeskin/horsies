@@ -15,9 +15,11 @@
 //!    their claim generations. A row that a live, not draining worker can
 //!    run (it registers the name, claims the queue and serves the class)
 //!    goes back to the queue with a short random wait before its next claim
-//!    and no attempt charged. A row that no worker can run stays claimed and
-//!    is dispatched: the child fails it with `WORKER_RESOLUTION_ERROR`. The
-//!    pass gives one [`NameAnswer`] per such task name, from which the
+//!    and no attempt charged. A row that no worker can run goes back the
+//!    same way while its grace runs (`no_capable_worker_grace_ms`), with a
+//!    wait that grows with the time waited. After the grace it stays claimed
+//!    and is dispatched: the child fails it with `WORKER_RESOLUTION_ERROR`.
+//!    The pass gives one [`NameAnswer`] per such task name, from which the
 //!    worker learns the names to skip in its next claims
 //!    ([`crate::worker::claim_skips`]). When the return statement fails, the
 //!    registered rows are still dispatched and the unregistered claims stay
@@ -54,6 +56,7 @@ use crate::broker::claims::{
     ReleaseOutcome, ReleasePlacement, ReturnUnregistered, UnregisteredReturn, MAX_RELEASED_CLAIMS,
 };
 use crate::broker::{BrokerError, PostgresBroker};
+use crate::core::config::recovery::NoCapableWorkerGraceMs;
 use crate::core::task::Execution;
 use crate::telemetry::labels::ReleaseReason;
 use crate::telemetry::worker::WorkerTelemetry;
@@ -142,14 +145,61 @@ pub enum ClaimBatchLimit {
 
 /// What one claim pass learned about a task name that this worker does not
 /// register, from the return of unregistered claims.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NameAnswer {
     /// At least one row of the name went back to the queue because another
     /// worker can run it (`RELEASED`).
     RunsElsewhere,
-    /// No row of the name went back: no worker can run them
-    /// (`NO_CAPABLE_WORKER`); they are dispatched here and fail.
+    /// No row of the name went back for another worker, and at least one
+    /// went back to wait for a worker that can run it
+    /// (`AWAITING_CAPABLE_WORKER`). The wait is the one of the row that
+    /// waits longest.
+    AwaitingCapableWorker(NameWait),
+    /// No row of the name went back: no worker can run them and their grace
+    /// passed (`NO_CAPABLE_WORKER`); they are dispatched here and fail.
     RunsNowhere,
+}
+
+/// The wait of one row that went back to wait for a capable worker: its
+/// queue and its mark (`no_capable_worker_since`, database time).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NameWait {
+    pub queue: String,
+    pub since: DateTime<Utc>,
+}
+
+impl NameWait {
+    /// The wait with the earlier mark; `self` when both marks are equal.
+    /// Pure.
+    pub fn earlier(self, other: NameWait) -> NameWait {
+        match other.since < self.since {
+            true => other,
+            false => self,
+        }
+    }
+}
+
+impl NameAnswer {
+    /// The answer for a name of which one pass returned rows with the
+    /// answers `self` and `other`: a row that runs elsewhere decides it,
+    /// then a row that waits, then a row that runs nowhere. Two waits merge
+    /// to the one with the earlier mark. Pure.
+    pub fn merged(self, other: NameAnswer) -> NameAnswer {
+        match (self, other) {
+            (NameAnswer::RunsElsewhere, _) | (_, NameAnswer::RunsElsewhere) => {
+                NameAnswer::RunsElsewhere
+            }
+            (
+                NameAnswer::AwaitingCapableWorker(first),
+                NameAnswer::AwaitingCapableWorker(second),
+            ) => NameAnswer::AwaitingCapableWorker(first.earlier(second)),
+            (NameAnswer::AwaitingCapableWorker(wait), NameAnswer::RunsNowhere)
+            | (NameAnswer::RunsNowhere, NameAnswer::AwaitingCapableWorker(wait)) => {
+                NameAnswer::AwaitingCapableWorker(wait)
+            }
+            (NameAnswer::RunsNowhere, NameAnswer::RunsNowhere) => NameAnswer::RunsNowhere,
+        }
+    }
 }
 
 /// What one claim pass did.
@@ -163,8 +213,9 @@ pub struct ClaimPassCounts {
     /// no slot.
     pub dropped: usize,
     /// Rows of those that went back to the queue because this worker does
-    /// not register their task name and another worker can run them. Each
-    /// waits before its next claim, so no pass runs again for them.
+    /// not register their task name and another worker can run them, or no
+    /// worker can run them and their grace runs. Each waits before its next
+    /// claim, so no pass runs again for them.
     pub returned_unregistered: usize,
     /// Whether the claim took every row of its plan.
     pub take: ClaimTake,
@@ -299,9 +350,10 @@ pub trait ClaimPassSteps: Send + Sync {
     ) -> impl Future<Output = Result<Vec<(Uuid, ReleaseOutcome)>, BrokerError>> + Send;
 
     /// Return the claims of task names that this worker does not register
-    /// while a worker that can run them lives, each with a random wait
-    /// before its next claim, fenced to their claim generations. One outcome
-    /// per claim, in input order.
+    /// while a worker that can run them lives, or while the grace of a row
+    /// that no worker can run runs, each with a random wait before its next
+    /// claim, fenced to their claim generations. One outcome per claim, in
+    /// input order.
     fn return_unregistered(
         &self,
         claims: &[(Uuid, DateTime<Utc>)],
@@ -315,8 +367,9 @@ pub trait ClaimPassSteps: Send + Sync {
 /// the queue: a row of a paused or cancelled workflow
 /// (`WorkflowNotRunnable`), a row returned as `ISOLATED`
 /// (`ReturnedAsIsolated`), a row of a task name that another worker
-/// registers (`RegisteredElsewhere`). A row whose claim was lost before its
-/// return gets no release.
+/// registers (`RegisteredElsewhere`), a row of a task name that no worker
+/// registers while its grace runs (`AwaitingCapableWorker`). A row whose
+/// claim was lost before its return gets no release.
 ///
 /// `stop` is read after each step: once it is cancelled, the pass ends with
 /// [`ClaimPassEnd::CutAtStop`] and runs no later step. So a stop waits for
@@ -403,11 +456,12 @@ enum UnregisteredStep {
 }
 
 /// Send each row of a task name that `registered` does not hold to the
-/// return of unregistered claims, in one statement. A returned row
-/// (`Released`) is not dispatched and gets one `ClaimReleased`
-/// (`RegisteredElsewhere`) in `telemetry`; a row whose claim was lost is not
-/// dispatched; a row that no worker can run stays, in its place, for the
-/// dispatch that fails it. A pass with no such row runs no statement. A
+/// return of unregistered claims, in one statement. A returned row is not
+/// dispatched and gets one `ClaimReleased` in `telemetry`:
+/// `RegisteredElsewhere` for `Released`, `AwaitingCapableWorker` for a row
+/// that waits for a capable worker; a row whose claim was lost is not
+/// dispatched; a row that no worker can run after its grace stays, in its
+/// place, for the dispatch that fails it. A pass with no such row runs no statement. A
 /// failed statement keeps the registered rows for dispatch and logs the
 /// unregistered claims that stay. `turn` moves before the statement.
 async fn return_unregistered_rows<S: ClaimPassSteps, T: StepTurn>(
@@ -455,45 +509,13 @@ async fn return_unregistered_rows<S: ClaimPassSteps, T: StepTurn>(
     for row in rows {
         match outcomes.get(&row.id) {
             None => kept.push(row),
-            Some(UnregisteredReturn::Released) => {
-                returned += 1;
-                let _previous = answers.insert(row.task_name.clone(), NameAnswer::RunsElsewhere);
-                telemetry.released(
-                    row.id,
-                    &row.task_name,
-                    &row.queue_name,
-                    ReleaseReason::RegisteredElsewhere,
-                );
-                tracing::debug!(
-                    task_id = %row.id,
-                    attempt = attempt_of(row.retry_count).get(),
-                    trace_id = row.trace_id.log_field(),
-                    "Task {} ({}) is not registered on this worker; another worker can run it, so \
-                     it went back to queue {} with a wait before its next claim",
-                    row.id,
-                    row.task_name,
-                    row.queue_name,
-                );
+            Some(outcome) => {
+                match settle_unregistered_row(&row, *outcome, &mut answers, telemetry) {
+                    UnregisteredRowFate::Dispatched => kept.push(row),
+                    UnregisteredRowFate::Returned => returned += 1,
+                    UnregisteredRowFate::Lost => {}
+                }
             }
-            Some(UnregisteredReturn::NoCapableWorker) => {
-                let _first = answers
-                    .entry(row.task_name.clone())
-                    .or_insert(NameAnswer::RunsNowhere);
-                tracing::warn!(
-                    task_id = %row.id,
-                    attempt = attempt_of(row.retry_count).get(),
-                    trace_id = row.trace_id.log_field(),
-                    "Task {} ({}) is not registered on this worker, and no live worker that is \
-                     not draining registers it, claims queue {} and serves class {}; it runs \
-                     here and fails with WORKER_RESOLUTION_ERROR",
-                    row.id,
-                    row.task_name,
-                    row.queue_name,
-                    row.execution.as_str(),
-                );
-                kept.push(row);
-            }
-            Some(UnregisteredReturn::NotHeld) => {}
         }
     }
     UnregisteredStep::Ran {
@@ -501,6 +523,112 @@ async fn return_unregistered_rows<S: ClaimPassSteps, T: StepTurn>(
         returned,
         learned: answers.into_iter().collect(),
     }
+}
+
+/// What the pass does with one row that the return of unregistered claims
+/// answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UnregisteredRowFate {
+    /// The row stays claimed by this worker and is dispatched.
+    Dispatched,
+    /// The row went back to its queue.
+    Returned,
+    /// The claim was lost before the return: neither returned nor
+    /// dispatched.
+    Lost,
+}
+
+/// Apply the answer `outcome` for `row`: learn the answer for its task name
+/// in `answers`, give a returned row one `ClaimReleased` in `telemetry`, and
+/// log. A row that waits for a capable worker logs at debug level: the
+/// worker warns once per task name when the name starts to wait
+/// ([`crate::worker::name_waits`]).
+fn settle_unregistered_row(
+    row: &ClaimedRow,
+    outcome: UnregisteredReturn,
+    answers: &mut HashMap<String, NameAnswer>,
+    telemetry: &WorkerTelemetry,
+) -> UnregisteredRowFate {
+    match outcome {
+        UnregisteredReturn::Released => {
+            learn(answers, &row.task_name, NameAnswer::RunsElsewhere);
+            telemetry.released(
+                row.id,
+                &row.task_name,
+                &row.queue_name,
+                ReleaseReason::RegisteredElsewhere,
+            );
+            tracing::debug!(
+                task_id = %row.id,
+                attempt = attempt_of(row.retry_count).get(),
+                trace_id = row.trace_id.log_field(),
+                "Task {} ({}) is not registered on this worker; another worker can run it, so \
+                 it went back to queue {} with a wait before its next claim",
+                row.id,
+                row.task_name,
+                row.queue_name,
+            );
+            UnregisteredRowFate::Returned
+        }
+        UnregisteredReturn::AwaitingCapableWorker { since } => {
+            let wait = NameWait {
+                queue: row.queue_name.clone(),
+                since,
+            };
+            learn(
+                answers,
+                &row.task_name,
+                NameAnswer::AwaitingCapableWorker(wait),
+            );
+            telemetry.released(
+                row.id,
+                &row.task_name,
+                &row.queue_name,
+                ReleaseReason::AwaitingCapableWorker,
+            );
+            tracing::debug!(
+                task_id = %row.id,
+                attempt = attempt_of(row.retry_count).get(),
+                trace_id = row.trace_id.log_field(),
+                awaiting_since = %since,
+                "Task {} ({}) went back to queue {} to wait for a worker that registers it, \
+                 claims the queue and serves class {} (waiting since {since})",
+                row.id,
+                row.task_name,
+                row.queue_name,
+                row.execution.as_str(),
+            );
+            UnregisteredRowFate::Returned
+        }
+        UnregisteredReturn::NoCapableWorker => {
+            learn(answers, &row.task_name, NameAnswer::RunsNowhere);
+            tracing::warn!(
+                task_id = %row.id,
+                attempt = attempt_of(row.retry_count).get(),
+                trace_id = row.trace_id.log_field(),
+                "Task {} ({}) is not registered on this worker, no live worker that is not \
+                 draining registers it, claims queue {} and serves class {}, and its \
+                 no_capable_worker_grace_ms passed; it runs here and fails with \
+                 WORKER_RESOLUTION_ERROR",
+                row.id,
+                row.task_name,
+                row.queue_name,
+                row.execution.as_str(),
+            );
+            UnregisteredRowFate::Dispatched
+        }
+        UnregisteredReturn::NotHeld => UnregisteredRowFate::Lost,
+    }
+}
+
+/// Record `answer` for `task_name` in the answers of one pass, merged with
+/// the answer of an earlier row of the name ([`NameAnswer::merged`]).
+fn learn(answers: &mut HashMap<String, NameAnswer>, task_name: &str, answer: NameAnswer) {
+    let merged = match answers.remove(task_name) {
+        Some(earlier) => earlier.merged(answer),
+        None => answer,
+    };
+    let _previous = answers.insert(task_name.to_owned(), merged);
 }
 
 /// Drop the rows of paused or cancelled workflows; `telemetry` gets one
@@ -594,15 +722,26 @@ async fn return_rows_of_another_class<S: ClaimPassSteps, T: StepTurn>(
 }
 
 /// The claim pass steps of a worker: the 0004 claim and release on the
-/// worker pool of its broker, and the existing workflow filter.
+/// worker pool of its broker, the existing workflow filter, and the grace of
+/// a row that no worker can run (`no_capable_worker_grace_ms` of the worker
+/// config).
 pub struct BrokerClaimSteps {
     broker: Arc<PostgresBroker>,
     worker_id: String,
+    no_capable_worker_grace: NoCapableWorkerGraceMs,
 }
 
 impl BrokerClaimSteps {
-    pub fn new(broker: Arc<PostgresBroker>, worker_id: String) -> BrokerClaimSteps {
-        BrokerClaimSteps { broker, worker_id }
+    pub fn new(
+        broker: Arc<PostgresBroker>,
+        worker_id: String,
+        no_capable_worker_grace: NoCapableWorkerGraceMs,
+    ) -> BrokerClaimSteps {
+        BrokerClaimSteps {
+            broker,
+            worker_id,
+            no_capable_worker_grace,
+        }
     }
 }
 
@@ -646,6 +785,7 @@ impl ClaimPassSteps for BrokerClaimSteps {
                 worker_id: self.worker_id.clone(),
                 batch,
                 reclaim_delays_s,
+                no_capable_worker_grace: self.no_capable_worker_grace,
             };
             outcomes.extend(
                 release_unregistered_claims(open.main(), self.broker.statement_log(), &command)

@@ -1,7 +1,7 @@
 ---
 title: Database Schema
 section: shared
-summary: PostgreSQL tables for live tasks, the task-history archive, workflows, heartbeats, worker states, and schedules (migration chain 1000 to 1029).
+summary: PostgreSQL tables for live tasks, the task-history archive, workflows, heartbeats, worker states, and schedules (migration chain 1000 to 1030).
 related: [../../configuration/broker-config]
 tags: [internals, database, schema, PostgreSQL, task-history]
 ---
@@ -43,6 +43,7 @@ install into an empty database runs migrations 1000 through 1012 in one transact
 | 1027 | `core/migrations/1027_commit_waits_for_replication.sql` | Each answer that reports an earlier commit and writes no row commits with a wait for synchronous replication: `horsies_commit_waits_for_replication` (new) writes one WAL record, a transactional logical decoding message with the prefix `horsies`, which takes the transaction id. PostgreSQL waits for the synchronous standbys at a commit only when the transaction wrote WAL, and WAL is one sequence, so that wait covers the earlier commit. It is called by `horsies_terminalization_miss` and `horsies_cancel_task` (a task with no live row), `horsies_workflow_node_apply` (no phase-2 record), `horsies_enqueue_task` (a repeated send found in history), `horsies_insert_task_rows` (an id that a live row holds), `horsies_command_result` and `horsies_rerun_command_result` (every answer; both are `VOLATILE` now), `horsies_settle_first_line` (`LINE_RECORDED` before the lock), `horsies_workflow_pause` and `horsies_workflow_resume` (the refusal that reports the status) |
 | 1028 | `core/migrations/1028_schedule_refused_fires.sql` | `horsies_schedule_state` gets the nullable columns `refused_slot_at` (the `next_run_at` of the slot whose fires the database refused last) and `refused_fires` (how many fires of that slot were refused). The scheduler moves a row past a slot at the third refused fire |
 | 1029 | `core/migrations/1029_command_read_waits_for_a_found_commit.sql` | `horsies_command_result` and `horsies_rerun_command_result` call `horsies_commit_waits_for_replication` only in the answers that found a commit (`ANSWER`, `TASK`), after the read that found it. `NOT_RECORDED` reports no commit: it takes no transaction id and writes no WAL. Both stay `VOLATILE`. Replaced in place, same arguments and results |
+| 1030 | `core/migrations/1030_no_capable_worker_grace.sql` | `horsies_tasks` gets the nullable column `no_capable_worker_since`. `horsies_release_unregistered_claims` takes the grace (`p_no_capable_worker_grace_ms`, 0 to 86,400,000) and the cap of the wait (`p_awaiting_delay_cap_ms`), and answers `AWAITING_CAPABLE_WORKER` with `awaiting_since` for a row that no live worker can run while the grace from its first such return runs: the row goes back to its queue with a wait that grows with the time waited, up to the cap. After the grace the answer is `NO_CAPABLE_WORKER`, as before. `horsies_start_attempt` clears the column. Dropped and created again with two more arguments and one more result column; the start is replaced in place |
 
 The files of migration 1000:
 
@@ -288,6 +289,7 @@ Live task storage.
 | `trace_carrier`, `trace_id` | `text`, `bytea` | The trace carrier of the send span, as one JSON text, and its 16-byte trace id; both set or both empty. Empty for a send with no trace, a carrier over a bound, and a schedule run. A workflow task copies the pair of its workflow. See [The Trace Carrier](/horsies/observability/tracing/#the-trace-carrier) |
 | `attempt_claims` | `integer` | Claims of the current attempt (`retry_count + 1`). 0 before its first claim; each claim adds 1; a release and a stale claim requeue keep it; a retry sets 0. NULL: the attempt began before migration 1001, so its claims are not counted (a claim keeps NULL) |
 | `first_claimed_at` | `timestamptz` | Time of the first claim of the current attempt. NULL when `attempt_claims` is 0 or NULL |
+| `no_capable_worker_since` | `timestamptz` | The first return of an unregistered claim, in the current wait of the row, that found no live worker that is not draining and can run it (it registers the task name, claims the queue and serves the class). A return that finds such a worker, and the start of the row, clear it. NULL: the row waits for no such worker (migration 1030) |
 
 The `CHECK` `horsies_tasks_attempt_claims_shape` admits three pairs: both NULL; `attempt_claims` 0 with no
 `first_claimed_at` on a `PENDING` row; `attempt_claims` 1 or more with `first_claimed_at` set.
