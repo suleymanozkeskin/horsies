@@ -240,6 +240,40 @@ fn lock(placer: &Mutex<Placer>) -> MutexGuard<'_, Placer> {
 }
 
 impl SharedPoolShared {
+    /// The state of a pool with no slot task: its slots are started by
+    /// [`SharedPool`], or driven by a test.
+    pub(super) fn build(
+        config: SharedPoolConfig,
+        board: Arc<PoolBoard>,
+        spawner: SpawnerHandle,
+        source: Arc<dyn ChildSource>,
+        live: LiveDispatches,
+    ) -> Arc<Self> {
+        let (kind, class, seats) = shared_kind_of(&config.init);
+        let indices = board.slots_of(class);
+        let count = indices.len();
+        Arc::new(Self {
+            config,
+            kind,
+            class,
+            seats,
+            source,
+            spawner,
+            live,
+            first: indices.start,
+            board,
+            placer: Mutex::new(Placer {
+                queue: VecDeque::new(),
+                loads: vec![SlotLoad::no_run(); count],
+                lingering: BTreeMap::new(),
+                next_lingering: 1,
+                last_dispatch: 0,
+            }),
+            wakes: (0..count).map(|_| Notify::new()).collect(),
+            drain_kills: DrainKills::default(),
+        })
+    }
+
     /// Publish the load of slot `local`: whether its child takes new tasks,
     /// and the tasks of its runs. Wake the slot that placement picks for the
     /// next task.
@@ -406,29 +440,8 @@ impl SharedPool {
         source: Arc<dyn ChildSource>,
         live: LiveDispatches,
     ) -> Self {
-        let (kind, class, seats) = shared_kind_of(&config.init);
-        let indices = board.slots_of(class);
-        let count = indices.len();
-        let shared = Arc::new(SharedPoolShared {
-            config,
-            kind,
-            class,
-            seats,
-            source,
-            spawner,
-            live,
-            first: indices.start,
-            board,
-            placer: Mutex::new(Placer {
-                queue: VecDeque::new(),
-                loads: vec![SlotLoad::no_run(); count],
-                lingering: BTreeMap::new(),
-                next_lingering: 1,
-                last_dispatch: 0,
-            }),
-            wakes: (0..count).map(|_| Notify::new()).collect(),
-            drain_kills: DrainKills::default(),
-        });
+        let shared = SharedPoolShared::build(config, board, spawner, source, live);
+        let count = shared.wakes.len();
         let mut slots = JoinSet::new();
         for local in 0..count {
             slots.spawn(run_shared_slot(Arc::clone(&shared), local));

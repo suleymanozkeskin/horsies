@@ -26,11 +26,12 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use super::exit::{ChildExit, ExitState};
+use super::reception::Reception;
 use super::spawner::{wait_for_exit, ChildId, KillOutcome, SpawnedChild, SpawnerHandle};
 use crate::worker::executor::protocol::{
-    decode_child_frame, encode_parent_frame, ChildFrame, ChildFrameRefusal, EncodedFrame,
-    FrameEncodeError, FrameOverBound, FrameReader, MalformedFrame, ParentFrame, ProcessId,
-    ReceivedProtocol, RunLease,
+    decode_child_frame, encode_parent_frame, ChildFrame, ChildFrameRefusal, DispatchNumber,
+    EncodedFrame, FrameEncodeError, FrameOverBound, FrameReader, MalformedFrame, ParentFrame,
+    ProcessId, ReceivedProtocol, RunLease, RunRef,
 };
 
 /// After an EOF, the wait for the child's exit before it is killed.
@@ -141,15 +142,25 @@ pub enum SendFailure {
     TimedOut,
 }
 
-/// How many frames a child may write ahead of the parent: `seats * 4 + 2`
-/// (Python `core/worker/shared_child.py`). A child past it is a protocol
-/// violation.
+/// The frames that one seat of a child holds in the mailbox at most: the 4
+/// frames of the stop and the end of its run, and one `end_progress` frame
+/// (the inbox keeps one per run: [`enqueue`]).
+const MAILBOX_FRAMES_PER_SEAT: usize = 5;
+/// The frames of the child as a whole that the mailbox holds besides those of
+/// its seats.
+const MAILBOX_FRAMES_PER_CHILD: usize = 2;
+
+/// How many frames a child may write ahead of the parent: `seats * 5 + 2`.
+/// A child past it is a protocol violation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MailboxBound(NonZeroUsize);
 
 impl MailboxBound {
     pub fn for_seats(seats: NonZeroUsize) -> Self {
-        let frames = seats.get().saturating_mul(4).saturating_add(2);
+        let frames = seats
+            .get()
+            .saturating_mul(MAILBOX_FRAMES_PER_SEAT)
+            .saturating_add(MAILBOX_FRAMES_PER_CHILD);
         Self(NonZeroUsize::MIN.saturating_add(frames - 1))
     }
 
@@ -180,16 +191,24 @@ enum Violation {
     OverBound(FrameOverBound),
     Malformed(MalformedFrame),
     ProtocolMismatch(ReceivedProtocol),
-    MailboxFull { bound: usize },
+    MailboxFull {
+        bound: usize,
+    },
+    /// An `end_progress` frame of a run whose count is not larger than the
+    /// count of the frame queued before it.
+    EndProgressNotGrowing {
+        run: RunRef,
+    },
 }
 
 impl Violation {
     fn loss_cause(&self) -> LossCause {
         match self {
             Self::ProtocolMismatch(received) => LossCause::ProtocolMismatch(*received),
-            Self::OverBound(_) | Self::Malformed(_) | Self::MailboxFull { .. } => {
-                LossCause::ProtocolViolation
-            }
+            Self::OverBound(_)
+            | Self::Malformed(_)
+            | Self::MailboxFull { .. }
+            | Self::EndProgressNotGrowing { .. } => LossCause::ProtocolViolation,
         }
     }
 }
@@ -206,6 +225,93 @@ struct Inbox {
     phase: ReaderPhase,
     bytes_received: u64,
     partial: PartialFrame,
+    reception: Reception,
+}
+
+/// What the inbox did with a decoded frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Enqueued {
+    Queued,
+    /// An `end_progress` frame that took the place of the queued one of its
+    /// run: only the count changed.
+    Merged,
+    /// The inbox holds its bound; the frame was not queued.
+    Full,
+    /// An `end_progress` frame whose count is not larger than the count of
+    /// the queued frame of its run; the frame was not queued.
+    ProgressNotGrowing(RunRef),
+}
+
+/// The run that a frame is about, when it is about one run.
+fn dispatch_of(frame: &ChildFrame) -> Option<DispatchNumber> {
+    match frame {
+        ChildFrame::SharedResult(result) => Some(result.run.dispatch),
+        ChildFrame::DeadlineFired(run)
+        | ChildFrame::SecondCancel(run)
+        | ChildFrame::CancelFired(run) => Some(run.dispatch),
+        ChildFrame::RunStuck(stuck) => Some(stuck.run.dispatch),
+        ChildFrame::LeftoverCancel(cancel) => Some(cancel.run.dispatch),
+        ChildFrame::LeftoverStuck(stuck) => Some(stuck.run.dispatch),
+        ChildFrame::EndProgress(progress) => Some(progress.run.dispatch),
+        ChildFrame::Ready(_)
+        | ChildFrame::BootFailed(_)
+        | ChildFrame::Result(_)
+        | ChildFrame::BodyReturned(_)
+        | ChildFrame::LeftWorkEnded(_)
+        | ChildFrame::LeftWorkStuck(_)
+        | ChildFrame::RunCancelled(_)
+        | ChildFrame::LoopBlocked(_)
+        | ChildFrame::HandlerStats(_) => None,
+    }
+}
+
+/// Queue `frame` at the back when the inbox is below its bound.
+fn push_within_bound(
+    frames: &mut VecDeque<ChildFrame>,
+    frame: ChildFrame,
+    bound: MailboxBound,
+) -> Enqueued {
+    match frames.len() >= bound.get() {
+        true => Enqueued::Full,
+        false => {
+            frames.push_back(frame);
+            Enqueued::Queued
+        }
+    }
+}
+
+/// Queue a decoded frame. An `end_progress` frame whose run has an
+/// `end_progress` frame as its last queued frame takes the place of that
+/// frame, with the larger count: the frame keeps its place, so the frames of
+/// the run keep their order, and a run holds one progress frame at most. A
+/// count that is not larger is refused. Every other frame, and an
+/// `end_progress` frame behind another frame of its run, is queued at the
+/// back while the inbox is below its bound.
+pub(super) fn enqueue(
+    frames: &mut VecDeque<ChildFrame>,
+    frame: ChildFrame,
+    bound: MailboxBound,
+) -> Enqueued {
+    let new = match frame {
+        ChildFrame::EndProgress(new) => new,
+        other => return push_within_bound(frames, other, bound),
+    };
+    let last_of_run = frames
+        .iter_mut()
+        .rev()
+        .find(|queued| dispatch_of(queued) == Some(new.run.dispatch));
+    match last_of_run {
+        Some(ChildFrame::EndProgress(queued)) if queued.run == new.run => {
+            match new.work > queued.work {
+                true => {
+                    queued.work = new.work;
+                    Enqueued::Merged
+                }
+                false => Enqueued::ProgressNotGrowing(new.run),
+            }
+        }
+        Some(_) | None => push_within_bound(frames, ChildFrame::EndProgress(new), bound),
+    }
 }
 
 struct InboxShared {
@@ -242,6 +348,7 @@ fn partial_of(reader: &FrameReader) -> PartialFrame {
 /// the inbox. Each pass of the outer loop is one read of the socket.
 async fn read_frames(mut stream: OwnedReadHalf, shared: Arc<InboxShared>, bound: MailboxBound) {
     let mut reader = FrameReader::new();
+    let mut last_read_at = Instant::now();
     loop {
         loop {
             let raw = match reader.next_frame() {
@@ -266,33 +373,39 @@ async fn read_frames(mut stream: OwnedReadHalf, shared: Arc<InboxShared>, bound:
                     )
                 }
             };
-            let full = {
+            let enqueued = {
                 let mut inbox = shared.lock();
-                match inbox.frames.len() >= bound.get() {
-                    true => true,
-                    false => {
-                        inbox.frames.push_back(frame);
-                        false
-                    }
-                }
+                inbox.reception.note_frame(Instant::now());
+                enqueue(&mut inbox.frames, frame, bound)
             };
-            match full {
-                true => {
+            match enqueued {
+                Enqueued::Queued | Enqueued::Merged => shared.notify.notify_one(),
+                Enqueued::Full => {
                     return shared.end(
                         ReaderEnd::Violation(Violation::MailboxFull { bound: bound.get() }),
                         &reader,
                     )
                 }
-                false => shared.notify.notify_one(),
+                Enqueued::ProgressNotGrowing(run) => {
+                    return shared.end(
+                        ReaderEnd::Violation(Violation::EndProgressNotGrowing { run }),
+                        &reader,
+                    )
+                }
             }
+        }
+        if reader.has_partial_frame() {
+            shared.lock().reception.note_partial_left(last_read_at);
         }
         match stream.read(reader.read_space()).await {
             Ok(0) => return shared.end(ReaderEnd::Eof, &reader),
             Ok(count) => {
                 reader.arrived(count);
+                last_read_at = Instant::now();
                 let mut inbox = shared.lock();
                 inbox.bytes_received = reader.bytes_received();
                 inbox.partial = partial_of(&reader);
+                inbox.reception.note_bytes(last_read_at);
             }
             Err(error) => match error.kind() {
                 io::ErrorKind::Interrupted => {}
@@ -436,6 +549,7 @@ impl ChildChannel {
                 phase: ReaderPhase::Reading,
                 bytes_received: 0,
                 partial: PartialFrame::NoneAtHand,
+                reception: Reception::starting(Instant::now()),
             }),
             notify: Notify::new(),
         });
@@ -495,6 +609,12 @@ impl ChildChannel {
 
     pub fn has_exited(&self) -> bool {
         *self.exit.borrow() != ExitState::Running
+    }
+
+    /// How the reception of frames stands now: the count of complete frames
+    /// and the partial frame, if one is being read.
+    pub fn reception(&self) -> Reception {
+        self.shared.lock().reception
     }
 
     /// Whether the reader ended: EOF, a failed read, or a violation. A child
@@ -776,7 +896,7 @@ impl ChildChannel {
 
     /// Write raw bytes to the child, for tests of the reader rules.
     #[cfg(test)]
-    pub(super) async fn send_raw(&mut self, bytes: &[u8]) -> io::Result<()> {
+    pub(crate) async fn send_raw(&mut self, bytes: &[u8]) -> io::Result<()> {
         self.writer.lock().await.write_all(bytes).await
     }
 }
