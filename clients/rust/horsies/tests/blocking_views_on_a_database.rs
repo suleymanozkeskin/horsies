@@ -1198,7 +1198,7 @@ async fn blocking_handle_reads_of_a_running_workflow() {
 
 /// `pause` and `resume`: a pause of a RUNNING workflow answers `true` and
 /// a second pause `false`; `get` of the PAUSED workflow is
-/// `WORKFLOW_PAUSED`; a resume answers `true`, the workflow is RUNNING
+/// `RUN_PAUSED`; a resume answers `true`, the workflow is RUNNING
 /// again, and a second resume answers `false`.
 #[tokio::test]
 async fn blocking_pause_and_resume_move_the_workflow_between_running_and_paused() {
@@ -1217,8 +1217,8 @@ async fn blocking_pause_and_resume_move_the_workflow_between_running_and_paused(
         let paused_again = view.pause();
         assert!(matches!(paused_again, Ok(false)), "{paused_again:?}");
         match view.get(wait_of(ENDED_WAIT)) {
-            Ok(TaskOutcome::Failed(error)) => assert_eq!(error.code().as_str(), "WORKFLOW_PAUSED"),
-            other => panic!("expected WORKFLOW_PAUSED, got {other:?}"),
+            Ok(TaskOutcome::Failed(error)) => assert_eq!(error.code().as_str(), "RUN_PAUSED"),
+            other => panic!("expected RUN_PAUSED, got {other:?}"),
         }
         let resumed = view.resume();
         assert!(matches!(resumed, Ok(true)), "{resumed:?}");
@@ -1232,7 +1232,7 @@ async fn blocking_pause_and_resume_move_the_workflow_between_running_and_paused(
     database.drop().await;
 }
 
-/// `cancel`: the workflow is CANCELLED and `get` is `WORKFLOW_CANCELLED`; a
+/// `cancel`: the workflow is CANCELLED and `get` is `RUN_CANCELLED`; a
 /// pause of it answers `false`, and a cancel again leaves it as it is.
 #[tokio::test]
 async fn a_blocking_cancel_ends_the_workflow_as_cancelled() {
@@ -1252,9 +1252,9 @@ async fn a_blocking_cancel_ends_the_workflow_as_cancelled() {
         );
         match view.get(wait_of(ENDED_WAIT)) {
             Ok(TaskOutcome::Failed(error)) => {
-                assert_eq!(error.code().as_str(), "WORKFLOW_CANCELLED");
+                assert_eq!(error.code().as_str(), "RUN_CANCELLED");
             }
-            other => panic!("expected WORKFLOW_CANCELLED, got {other:?}"),
+            other => panic!("expected RUN_CANCELLED, got {other:?}"),
         }
         let paused = view.pause();
         assert!(matches!(paused, Ok(false)), "{paused:?}");
@@ -1316,7 +1316,7 @@ async fn blocking_handle_reads_of_a_completed_workflow_answer_its_result() {
 }
 
 /// A workflow id that no row holds: every handle method is
-/// `WORKFLOW_NOT_FOUND`, and `get` too.
+/// `WORKFLOW_NOT_FOUND`, and `get` and `result_for` are `RUN_NOT_FOUND`.
 #[tokio::test]
 async fn blocking_handle_methods_of_an_unknown_workflow_are_workflow_not_found() {
     let (database, worker) = covered_database().await;
@@ -1337,13 +1337,13 @@ async fn blocking_handle_methods_of_an_unknown_workflow_are_workflow_not_found()
             Err(WorkflowReadError::WorkflowNotFound {
                 workflow_id: missing,
             }) => assert_eq!(missing, workflow_id),
-            other => panic!("expected WORKFLOW_NOT_FOUND, got {other:?}"),
+            other => panic!("expected RUN_NOT_FOUND, got {other:?}"),
         }
         match view.result_for::<u32, Infallible>(&NodeKey::new(ANSWER_NODE)) {
             Err(WorkflowReadError::WorkflowNotFound {
                 workflow_id: missing,
             }) => assert_eq!(missing, workflow_id),
-            other => panic!("expected WORKFLOW_NOT_FOUND, got {other:?}"),
+            other => panic!("expected RUN_NOT_FOUND, got {other:?}"),
         }
     })
     .await;

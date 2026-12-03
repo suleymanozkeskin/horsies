@@ -909,7 +909,7 @@ async def test_workflow_cancellation(broker: PostgresBroker) -> None:
             ), f"Task {task['task_index']} has unexpected status: {task['status']}"
 
         result = await asyncio.to_thread(handle.get, wait_ms=2000)
-        assert_failed(result, 'WORKFLOW_CANCELLED')
+        assert_failed(result, 'RUN_CANCELLED')
 
 
 # =============================================================================

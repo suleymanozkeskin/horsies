@@ -58,7 +58,7 @@ The cause object follows the same rule. Where the library catches a pydantic `Va
 | `ReadUnknownCustomCode` | `RetrievalCode.UNKNOWN_CUSTOM_CODE` | The stored error has a custom code that the declared `Enum` of the task does not name. `custom_code` holds the stored text | Yes |
 | `ReadDatabaseError` | `OperationalCode.DATABASE_ERROR` | The database, the connection or the core call failed. A later read may succeed | No |
 | `ReadNoTypeAvailable` | `ContractCode.NO_TYPE_AVAILABLE` | The task succeeded, and this process has no declared type to read the value: the handle was built by id, or the task is not registered here | Yes |
-| `ReadWorkflowContextMissingId` | `ContractCode.WORKFLOW_CONTEXT_MISSING_ID` | `result_for()` got a node with no `node_id`. Nothing was read | – |
+| `ReadGraphContextMissingId` | `ContractCode.WORKFLOW_CONTEXT_MISSING_ID` | `result_for()` got a node with no `node_id`. Nothing was read | – |
 
 A failed task decodes without a declared type, so `ReadNoTypeAvailable` comes only for a task that succeeded. A process that does not import the task code still reads failed tasks.
 

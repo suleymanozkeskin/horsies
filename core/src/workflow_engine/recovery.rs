@@ -2115,7 +2115,7 @@ pub(crate) async fn complete_in_tree(
 }
 
 /// Case 4 of the tree pass: each RUNNING workflow of the tree with no node goes FAILED with
-/// `WORKFLOW_START_INCOMPLETE`, one statement in autocommit, then the parent advance it owes. A failure is
+/// `RUN_START_INCOMPLETE`, one statement in autocommit, then the parent advance it owes. A failure is
 /// logged and counted as an error of the case.
 async fn recover_tree_case4<F: PassFence>(
     pass: &PassContext<'_, F>,
@@ -2224,11 +2224,11 @@ async fn fail_tree_orphan(
 /// The stored error of a RUNNING workflow with no node rows (recovery case 4): its start did not finish.
 ///
 /// Python 0.7.0 stored `{"error_code": "E400", ...}` (`core/workflows/recovery.py` of the `v0.7.0` package), which
-/// is not a catalog error; the core stores the catalog code `WORKFLOW_START_INCOMPLETE` (approved rule), with
+/// is not a catalog error; the core stores the catalog code `RUN_START_INCOMPLETE` (approved rule), with
 /// the message of 0.7.0.
 fn orphaned_workflow_error(workflow_id: Uuid, name: &str) -> Result<String, serde_json::Error> {
     serde_json::to_string(&TaskError {
-        error_code: OperationalCode::WorkflowStartIncomplete.into(),
+        error_code: OperationalCode::RunStartIncomplete.into(),
         message: Some(format!(
             "Orphaned workflow '{name}': no workflow_tasks found. \
              Workflow task insertion did not complete."
@@ -2697,7 +2697,7 @@ mod cap_tests {
         let workflow_id = Uuid::new_v4();
         let stored = orphaned_workflow_error(workflow_id, "orphan").unwrap();
         let error: TaskError = serde_json::from_str(&stored).unwrap();
-        assert_eq!(error.error_code.to_string(), "WORKFLOW_START_INCOMPLETE");
+        assert_eq!(error.error_code.to_string(), "RUN_START_INCOMPLETE");
         assert_eq!(
             error.message.as_deref(),
             Some(
@@ -2736,7 +2736,7 @@ mod cap_tests {
                 .unwrap();
         assert_eq!(status, "FAILED");
         let error: TaskError = serde_json::from_str(&error).unwrap();
-        assert_eq!(error.error_code.to_string(), "WORKFLOW_START_INCOMPLETE");
+        assert_eq!(error.error_code.to_string(), "RUN_START_INCOMPLETE");
     }
 
     #[tokio::test]
@@ -4068,7 +4068,7 @@ mod cap_tests {
         let crate::core::TaskResult::Err(error) = stored else {
             panic!("the failed node must store an error");
         };
-        assert_eq!(error.error_code.to_string(), "WORKFLOW_ENQUEUE_FAILED");
+        assert_eq!(error.error_code.to_string(), "RUN_ENQUEUE_FAILED");
         assert_eq!(
             error.message.as_deref(),
             Some("args_from key 'x' conflicts with static kwarg (task 1)")

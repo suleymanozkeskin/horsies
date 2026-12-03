@@ -176,7 +176,7 @@ describe("layer 7: sub-workflows", () => {
     const handle = await startedHandle("failure_pause_policy", suite.app.start(parents.failurePausePolicy, {}));
 
     await waitForWorkflowStatus(suite.rows, handle.workflowId, "PAUSED", WORKFLOW_WAIT_MS);
-    assert.equal(await workflowCode(handle), "WORKFLOW_PAUSED");
+    assert.equal(await workflowCode(handle), "RUN_PAUSED");
 
     const node = nodeById(await workflowNodes(suite.rows, handle.workflowId), "e2e_sub_pause_child");
     const childId = childIdOf(node);
@@ -210,7 +210,7 @@ describe("layer 7: sub-workflows", () => {
     const childId = childIdOf(nodeById(nodes, parents.FAILURE_PROBE_CHILD));
 
     assert.deepEqual(await workflowValue(handle), {
-      argsCode: "SUB_WORKFLOW_FAILED",
+      argsCode: "CHILD_RUN_FAILED",
       argsChildId: childId,
       ctxChildId: childId,
       summaryStatus: "FAILED",
@@ -484,7 +484,7 @@ describe("layer 7: sub-workflows", () => {
     await waitForWorkflowStatus(suite.rows, leafId, "CANCELLED", WORKFLOW_WAIT_MS);
   });
 
-  e2eTest("a pause of a workflow pauses its running child; get gives WORKFLOW_PAUSED", "default", async (suite) => {
+  e2eTest("a pause of a workflow pauses its running child; get gives RUN_PAUSED", "default", async (suite) => {
     await suite.worker("isolated-1");
 
     const handle = await startedHandle("pause_running_child", suite.app.start(parents.pauseRunningChild, {}));
@@ -493,7 +493,7 @@ describe("layer 7: sub-workflows", () => {
     assert.equal(await handleCall("pause", handle.pause()), true);
     assert.equal(await workflowStatus(suite.rows, handle.workflowId), "PAUSED");
     assert.equal(await workflowStatus(suite.rows, childId), "PAUSED");
-    assert.equal(await workflowCode(handle), "WORKFLOW_PAUSED");
+    assert.equal(await workflowCode(handle), "RUN_PAUSED");
   });
 
   e2eTest("a resume after a pause runs the workflow and its child to completion", "default", async (suite) => {

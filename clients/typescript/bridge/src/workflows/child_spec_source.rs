@@ -6,14 +6,14 @@
 //! One build, in order (the Rust client's `child_spec_answer`):
 //! 1. A node with no definition key, or with a key that the app does not
 //!    list (the keys are given at the registration), fails with
-//!    `SUBWORKFLOW_LOAD_FAILED`; no input is read and no call goes into
+//!    `CHILD_GRAPH_LOAD_FAILED`; no input is read and no call goes into
 //!    JavaScript. Both clients look the definition up before the input.
 //! 2. The core merges the node input with its `args_from` envelopes
 //!    (`merged_child_input`). A node failure of the merge fails the node; a
 //!    refusal of the merge is `Raised`.
 //! 3. The merged text passes the core's strict JSON check
 //!    (`check_json_text`), because the package's reader trusts only checked
-//!    text. A refused text fails the node with `WORKFLOW_ENQUEUE_FAILED`.
+//!    text. A refused text fails the node with `RUN_ENQUEUE_FAILED`.
 //! 4. The call into JavaScript in the take form: the wait for the
 //!    JavaScript thread to take the call is at most [`CHILD_SPEC_WAIT_BOUND`].
 //!    Past the bound the answer is `NotRun` (retryable): the step rolls back
@@ -294,7 +294,7 @@ fn build_step(request: &ChildSpecRequest, listed: &ListedKeys) -> BuildStep {
 }
 
 /// `Ok` for a merged input text that passes the core's strict JSON check;
-/// else the node error `WORKFLOW_ENQUEUE_FAILED` with the refusal. Pure.
+/// else the node error `RUN_ENQUEUE_FAILED` with the refusal. Pure.
 fn strict_input(request: &ChildSpecRequest, text: &str) -> Result<(), TaskError> {
     check_json_text(text).map_err(|refused| {
         params_decode_failed_error(
@@ -603,10 +603,10 @@ mod tests {
         let (message, failure_result) = failed_node(answer);
         assert_eq!(
             message,
-            "[SUBWORKFLOW_LOAD_FAILED] Failed to load subworkflow definition for nightly:2"
+            "[CHILD_GRAPH_LOAD_FAILED] Failed to load subworkflow definition for nightly:2"
         );
         assert!(
-            failure_result.contains("SUBWORKFLOW_LOAD_FAILED"),
+            failure_result.contains("CHILD_GRAPH_LOAD_FAILED"),
             "{failure_result}"
         );
     }
@@ -622,7 +622,7 @@ mod tests {
         };
         let (message, failure_result) = failed_node(answer);
         assert!(
-            message.starts_with("[SUBWORKFLOW_LOAD_FAILED]"),
+            message.starts_with("[CHILD_GRAPH_LOAD_FAILED]"),
             "{message}"
         );
         assert!(
@@ -722,7 +722,7 @@ mod tests {
             strict_input(&request, r#"{"day":1,"day":2}"#).expect_err("a repeated key is refused");
         let (message, _envelope) = failed_node(node_fails(&request, error));
         assert!(
-            message.starts_with("[WORKFLOW_ENQUEUE_FAILED] Subworkflow build failed: "),
+            message.starts_with("[RUN_ENQUEUE_FAILED] Subworkflow build failed: "),
             "{message}"
         );
         assert!(message.contains("repeats the key"), "{message}");
@@ -754,7 +754,7 @@ mod tests {
     fn a_workflow_that_the_app_does_not_list_fails_to_load() {
         let (message, failure_result) = failed_node(answered(ChildSpecAnswer::NotListed));
         assert!(
-            message.starts_with("[SUBWORKFLOW_LOAD_FAILED]"),
+            message.starts_with("[CHILD_GRAPH_LOAD_FAILED]"),
             "{message}"
         );
         assert!(
@@ -783,7 +783,7 @@ mod tests {
         }));
         assert_eq!(
             message,
-            "[WORKFLOW_ENQUEUE_FAILED] Subworkflow build failed: the param limit has no member \
+            "[RUN_ENQUEUE_FAILED] Subworkflow build failed: the param limit has no member \
              (workflow nightly:2)"
         );
     }
@@ -798,7 +798,7 @@ mod tests {
         }));
         assert_eq!(
             message,
-            "[WORKFLOW_ENQUEUE_FAILED] Subworkflow build failed: WorkflowValidationError: \
+            "[RUN_ENQUEUE_FAILED] Subworkflow build failed: WorkflowValidationError: \
              error[HRS-001]: the workflow has no name (workflow nightly:2)"
         );
     }
@@ -811,7 +811,7 @@ mod tests {
         }));
         assert_eq!(
             message,
-            "[WORKFLOW_ENQUEUE_FAILED] Subworkflow build failed: HorsiesError: error: TypeError: \
+            "[RUN_ENQUEUE_FAILED] Subworkflow build failed: HorsiesError: error: TypeError: \
              x is not a function (workflow nightly:2)"
         );
     }

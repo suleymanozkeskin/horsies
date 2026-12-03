@@ -275,7 +275,7 @@ async fn an_args_from_key_that_names_an_input_member_fails_the_node() {
     let error = super::support::stored_result_error(
         &conflicted.result.expect("the node stores its failure"),
     );
-    assert_eq!(code(&error).as_deref(), Some("WORKFLOW_ENQUEUE_FAILED"));
+    assert_eq!(code(&error).as_deref(), Some("RUN_ENQUEUE_FAILED"));
     assert!(
         error
             .message
@@ -330,7 +330,7 @@ async fn a_child_builder_failure_at_promotion_fails_the_node() {
     assert_eq!(failed.sub_workflow_id, None);
     let error =
         super::support::stored_result_error(&failed.result.expect("the node stores its failure"));
-    assert_eq!(code(&error).as_deref(), Some("WORKFLOW_ENQUEUE_FAILED"));
+    assert_eq!(code(&error).as_deref(), Some("RUN_ENQUEUE_FAILED"));
     assert!(
         error
             .message
@@ -631,7 +631,7 @@ async fn a_skipped_required_node_gives_workflow_success_case_not_met() {
     assert_eq!(workflow_status(&pool, workflow_id).await, "FAILED");
     assert_eq!(
         workflow_error_code(&pool, workflow_id).await.as_deref(),
-        Some("WORKFLOW_SUCCESS_CASE_NOT_MET")
+        Some("RUN_SUCCESS_CASE_NOT_MET")
     );
 }
 

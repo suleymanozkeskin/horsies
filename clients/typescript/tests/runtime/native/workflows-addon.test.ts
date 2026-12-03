@@ -312,7 +312,7 @@ describe("the child spec source and the core's strict check, with a database", (
   test("a child whose definition key the app does not list fails to load and never calls the build", async () => {
     const { text, calls } = await startedChildResult('{"n":1}', []);
 
-    assert.match(text, /"error_code":\{"__builtin_task_code__":"SUBWORKFLOW_LOAD_FAILED"\}/u);
+    assert.match(text, /"error_code":\{"__builtin_task_code__":"CHILD_GRAPH_LOAD_FAILED"\}/u);
     assert.equal(calls, 0);
   });
 });

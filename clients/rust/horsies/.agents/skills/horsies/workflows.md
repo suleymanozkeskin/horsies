@@ -435,7 +435,7 @@ with the error's id.
 - `get` reads custom codes as checked text (`CustomCode`), because a workflow
   holds the codes of many tasks. A FAILED, CANCELLED or EXPIRED workflow
   is `Failed` with its stored error, or the code of its status. A PAUSED
-  workflow is `Failed` with `WORKFLOW_PAUSED`; a resume can continue it.
+  workflow is `Failed` with `RUN_PAUSED`; a resume can continue it.
 - A workflow with no output node declares `type Output = NoWorkflowOutput`.
   `get` gives `Succeeded(NoWorkflowOutput)` or the stored error; the node
   outcomes are not in it. `results()`, `nodes()` and `result_for()` give the
@@ -452,7 +452,7 @@ with the error's id.
 | `WorkflowReadError` | Code | When |
 |---|---|---|
 | `WaitTimeout { workflow_id }` | `WAIT_TIMEOUT` | The workflow had not ended when the limit passed |
-| `WorkflowNotFound { workflow_id }` | `WORKFLOW_NOT_FOUND` | No workflow has the id |
+| `WorkflowNotFound { workflow_id }` | `RUN_NOT_FOUND` | No workflow has the id |
 | `NodeNotFound { workflow_id, node_id }` | `NODE_NOT_FOUND` | `result_for`: the workflow has no node of the id. The same id gives the same error on every read |
 | `ResultNotReady { workflow_id, node_id }` | `RESULT_NOT_READY` | `result_for`: the node exists and stores no result yet |
 | `ResultDeserializationError { workflow_id, cause }` | `RESULT_DESERIALIZATION_ERROR` | The stored value does not read with the handle's types |

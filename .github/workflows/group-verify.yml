@@ -319,6 +319,16 @@ jobs:
           PYTHONDONTWRITEBYTECODE: '1'
         run: group-verify-step.sh run-tables-migration python3 tools/run-tables-migration/generate.py --check
 
+      # The stored-code section of migration 1030 (the custom-code check and
+      # the rename function of the stored built-in codes) is made from the one
+      # map of old and new code texts; the check names the file when they differ.
+      - name: Check the generated stored-code section of the run table migration
+        id: run-tables-stored-codes
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: group-verify-step.sh run-tables-stored-codes python3 tools/run-tables-migration/stored_codes.py --check
+
       # The base of a manual run is the merge base with origin/main, as in the
       # contract-check job of tests.yml.
       - name: Check the contract

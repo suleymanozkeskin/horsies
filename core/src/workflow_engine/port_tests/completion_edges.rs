@@ -694,7 +694,7 @@ async fn a_child_end_under_a_paused_parent_writes_the_node_and_promotes_nothing(
 
 /// `TestEvaluateWorkflowSuccess::test_empty_required_indices_skipped`: a case
 /// that requires no node is never met. With no other case the workflow
-/// fails with `WORKFLOW_SUCCESS_CASE_NOT_MET`.
+/// fails with `RUN_SUCCESS_CASE_NOT_MET`.
 #[tokio::test]
 async fn a_case_that_requires_no_node_is_never_met() {
     let pool = shared_pool().await;
@@ -715,10 +715,7 @@ async fn a_case_that_requires_no_node_is_never_met() {
     let row = workflow(&pool, workflow_id).await;
     assert_eq!(row.status, "FAILED");
     let error = stored_error(row.error.as_deref().expect("the workflow stores its error"));
-    assert_eq!(
-        code(&error).as_deref(),
-        Some("WORKFLOW_SUCCESS_CASE_NOT_MET")
-    );
+    assert_eq!(code(&error).as_deref(), Some("RUN_SUCCESS_CASE_NOT_MET"));
 }
 
 /// `TestDecodeErrOnly::test_returns_none_on_ok_only_envelope`: a first

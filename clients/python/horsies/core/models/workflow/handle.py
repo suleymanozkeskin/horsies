@@ -41,6 +41,7 @@ from horsies.core.models.outcome import (
     ReadAsyncContext,
     ReadDatabaseError,
     ReadError,
+    ReadGraphContextMissingId,
     ReadInvalidInput,
     ReadNoTypeAvailable,
     ReadNodeNotFound,
@@ -50,7 +51,6 @@ from horsies.core.models.outcome import (
     ReadUnknownCustomCode,
     ReadWaitInsideTask,
     ReadWaitTimeout,
-    ReadWorkflowContextMissingId,
     ReadWorkflowNotFound,
     Succeeded,
     TaskOutcome,
@@ -186,11 +186,11 @@ def _terminal_outcome_code(status: _TerminalErrorStatus) -> OutcomeCode:
     """The ``OutcomeCode`` of a terminal error status without a stored error."""
     match status:
         case WorkflowStatus.FAILED:
-            return OutcomeCode.WORKFLOW_FAILED
+            return OutcomeCode.RUN_FAILED
         case WorkflowStatus.CANCELLED:
-            return OutcomeCode.WORKFLOW_CANCELLED
+            return OutcomeCode.RUN_CANCELLED
         case WorkflowStatus.EXPIRED:
-            return OutcomeCode.WORKFLOW_EXPIRED
+            return OutcomeCode.RUN_EXPIRED
         case _ as unreachable:
             assert_never(unreachable)
 
@@ -219,7 +219,7 @@ def _decode_stored_workflow_error(
     Outcomes:
         - An error object that decodes: ``Ok(Failed(task_error))``.
         - The plain expiry text that 0.5.0 and 0.5.1 stored for an
-          ``EXPIRED`` workflow: ``Ok(Failed(WORKFLOW_EXPIRED))``.
+          ``EXPIRED`` workflow: ``Ok(Failed(RUN_EXPIRED))``.
         - Text that is not JSON (an empty text included: no library writer
           stores one), JSON that is not an object, or an object that does
           not decode: ``Err(ReadResultDeserializationError)``, with the cause in
@@ -240,7 +240,7 @@ def _decode_stored_workflow_error(
             # readability of already-expired workflows without treating
             # arbitrary corrupt JSON as a valid terminal error.
             return Ok(Failed(TaskError(
-                code=OutcomeCode.WORKFLOW_EXPIRED,
+                code=OutcomeCode.RUN_EXPIRED,
                 message=stored_error,
             )))
         logger.warning(
@@ -750,7 +750,7 @@ class WorkflowHandle(Generic[OutT]):
             and ``result_for()`` give the values of the nodes.
             ``Ok(Failed(task_error))``: the workflow failed, was cancelled,
             expired or is paused; a COMPLETED workflow whose output task is
-            SKIPPED gives ``OutcomeCode.WORKFLOW_OUTPUT_SKIPPED`` .
+            SKIPPED gives ``OutcomeCode.RUN_OUTPUT_SKIPPED`` .
             ``Err(read_error)``: the checks before any wait come in this
             order: ``ReadInvalidInput`` for a wait_ms that is not None or an
             int from 0 to MAX_TASK_TIMEOUT_MS; ``ReadWaitInsideTask`` in a process
@@ -872,7 +872,7 @@ class WorkflowHandle(Generic[OutT]):
                 )
             case WorkflowPausedRead():
                 return Ok(Failed(TaskError(
-                    code=OutcomeCode.WORKFLOW_PAUSED,
+                    code=OutcomeCode.RUN_PAUSED,
                     message='Workflow is paused awaiting intervention',
                 )))
             case WaitTimedOut():
@@ -943,7 +943,7 @@ class WorkflowHandle(Generic[OutT]):
             - If the workflow has no node of the node id:
               ``Err(ReadNodeNotFound)``
             - If the node exists and has not completed: ``Err(ReadResultNotReady)``
-            - If node has no node_id: ``Err(ReadWorkflowContextMissingId)``
+            - If node has no node_id: ``Err(ReadGraphContextMissingId)``
             - If the stored result does not read:
               ``Err(ReadResultDeserializationError)``
 
@@ -1000,9 +1000,9 @@ class WorkflowHandle(Generic[OutT]):
 
     def _node_result_key(
         self, node: TaskNode[Any, Any] | NodeKey[Any, Any],
-    ) -> Result[tuple[UUID, str], ReadWorkflowContextMissingId]:
+    ) -> Result[tuple[UUID, str], ReadGraphContextMissingId]:
         """The workflow id and the node id of a result read, or the refusal
-        of the read before any read: ``ReadWorkflowContextMissingId`` for a node
+        of the read before any read: ``ReadGraphContextMissingId`` for a node
         with no node_id. Pure.
         """
         node_id: str | None
@@ -1012,7 +1012,7 @@ class WorkflowHandle(Generic[OutT]):
             node_id = node.node_id
 
         if node_id is None:
-            return Err(ReadWorkflowContextMissingId(message=(
+            return Err(ReadGraphContextMissingId(message=(
                 'TaskNode node_id is not set. Ensure WorkflowSpec assigns '
                 'node_id or provide an explicit node_id.'
             )))

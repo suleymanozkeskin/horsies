@@ -187,7 +187,7 @@ ORIGIN_REJECT_RATE: Final[float] = 0.35
 """Publish targets fail independently; the SuccessPolicy treats either one
 landing as success. The `flash-sale` scenario runs a second sale with a
 campaign id engineered to miss both, which reports
-WORKFLOW_SUCCESS_CASE_NOT_MET."""
+RUN_SUCCESS_CASE_NOT_MET."""
 
 SEARCH_PREWARM_FAIL_RATE: Final[float] = 0.50
 """No case of the SuccessPolicy requires `prewarm_search`, so this rate never

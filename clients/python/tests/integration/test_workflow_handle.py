@@ -25,10 +25,10 @@ from horsies.core.models.schema_mode import SchemaMode
 from horsies.core.models.outcome import (
     Failed,
     ReadDatabaseError,
+    ReadGraphContextMissingId,
     ReadNodeNotFound,
     ReadResultNotReady,
     ReadWaitTimeout,
-    ReadWorkflowContextMissingId,
     ReadWorkflowNotFound,
     Succeeded,
 )
@@ -259,7 +259,7 @@ class TestWorkflowHandleGet:
         broker: PostgresBroker,
         app: Horsies,
     ) -> None:
-        """get_async() returns WORKFLOW_CANCELLED error after cancellation."""
+        """get_async() returns RUN_CANCELLED error after cancellation."""
         task_a = make_simple_task(app, 'get_cancelled_a')
         task_b = make_simple_task(app, 'get_cancelled_b')
 
@@ -278,7 +278,7 @@ class TestWorkflowHandleGet:
         result = await handle.get_async(wait_ms=1000)
         match result:
             case Ok(Failed(error=error)):
-                assert error.code is OutcomeCode.WORKFLOW_CANCELLED
+                assert error.code is OutcomeCode.RUN_CANCELLED
             case _:
                 pytest.fail(f'expected a failed outcome, got {result!r}')
 
@@ -366,7 +366,7 @@ class TestWorkflowHandleResults:
         broker: PostgresBroker,
         app: Horsies,
     ) -> None:
-        """result_for_async() returns WORKFLOW_CONTEXT_MISSING_ID when node_id is None."""
+        """result_for_async() returns GRAPH_CONTEXT_MISSING_ID when node_id is None."""
         task_a = make_simple_task(app, 'result_for_no_id_a')
 
         node_a = TaskNode(function=task_a, kwargs={'value': 1})
@@ -383,10 +383,10 @@ class TestWorkflowHandleResults:
 
         result = await handle.result_for_async(orphan_node)
         match result:
-            case Err(ReadWorkflowContextMissingId(message=message)):
+            case Err(ReadGraphContextMissingId(message=message)):
                 assert 'node_id is not set' in message
             case _:
-                pytest.fail(f'expected Err(ReadWorkflowContextMissingId), got {result!r}')
+                pytest.fail(f'expected Err(ReadGraphContextMissingId), got {result!r}')
 
     async def test_results_empty_when_no_tasks_completed(
         self,
@@ -1813,7 +1813,7 @@ def _expiry_error_json(older_than: timedelta) -> str:
     match dumps_json(
         encode_task_error(
             TaskError(
-                code=OutcomeCode.WORKFLOW_EXPIRED,
+                code=OutcomeCode.RUN_EXPIRED,
                 message=f'paused_workflow_cancel_after elapsed: {older_than}',
             ),
         ),

@@ -297,7 +297,7 @@ describe("layer 4: workflow structure", () => {
     assert.equal(aggregate.completedAt.kind, "set", "the skip records its time");
   });
 
-  e2eTest("a cancel of a running workflow skips its waiting nodes; get gives WORKFLOW_CANCELLED", "default", async (suite) => {
+  e2eTest("a cancel of a running workflow skips its waiting nodes; get gives RUN_CANCELLED", "default", async (suite) => {
     await suite.worker("isolated-1");
 
     const handle = await startedHandle("slow_linear", suite.app.start(structure.slowLinear, {}));
@@ -312,7 +312,7 @@ describe("layer 4: workflow structure", () => {
       assert.ok(["SKIPPED", "COMPLETED", "RUNNING"].includes(node.status), `node ${String(node.nodeId)} is ${node.status}`);
     }
 
-    assert.equal(await workflowCode(handle), "WORKFLOW_CANCELLED");
+    assert.equal(await workflowCode(handle), "RUN_CANCELLED");
   });
 
   e2eTest(

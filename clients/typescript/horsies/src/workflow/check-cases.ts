@@ -269,7 +269,7 @@ function decideNesting(steps: readonly NestingStep[], step: NestingStep, path: s
               HorsiesErrorCode.WORKFLOW_SUBWORKFLOW_DEPTH_LIMIT,
               path,
               `the child workflow would have depth ${walked.length}; the limit is ${MAX_SUBWORKFLOW_DEPTH}`,
-              ["nest fewer levels; at run time this node fails with SUBWORKFLOW_DEPTH_LIMIT_REACHED"],
+              ["nest fewer levels; at run time this node fails with CHILD_GRAPH_DEPTH_LIMIT_REACHED"],
             ),
           ]
         : [],

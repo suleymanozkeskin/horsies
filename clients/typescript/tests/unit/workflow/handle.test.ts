@@ -112,14 +112,32 @@ describe("WorkflowHandle.get", () => {
     assert(stored.ok && stored.value.kind === "failed");
     assert.deepEqual([stored.value.error.kind, stored.value.error.code], ["custom", "ANY_CODE"]);
     assert(none.ok && none.value.kind === "failed");
-    assert.deepEqual([none.value.error.kind, none.value.error.code], ["builtIn", "WORKFLOW_CANCELLED"]);
+    assert.deepEqual([none.value.error.kind, none.value.error.code], ["builtIn", "RUN_CANCELLED"]);
   });
 
-  test("a paused workflow: WORKFLOW_PAUSED", async () => {
+  const endedStatuses = [
+    ["FAILED", "RUN_FAILED", "Workflow failed"],
+    ["CANCELLED", "RUN_CANCELLED", "Workflow cancelled"],
+    ["EXPIRED", "RUN_EXPIRED", "Workflow expired"],
+  ] as const;
+
+  for (const [status, code, message] of endedStatuses) {
+    test(`an end ${status} with no stored error: the built-in code ${code}`, async () => {
+      const read = await handle({ wait: { kind: "endedWithError", status, error: { kind: "none" } } }).handle.get();
+
+      assert(read.ok && read.value.kind === "failed");
+      assert.deepEqual(
+        [read.value.error.kind, read.value.error.code, read.value.error.message],
+        ["builtIn", code, message],
+      );
+    });
+  }
+
+  test("a paused workflow: RUN_PAUSED", async () => {
     const read = await handle({ wait: { kind: "paused" } }).handle.get();
 
     assert(read.ok && read.value.kind === "failed");
-    assert.deepEqual([read.value.error.kind, read.value.error.code], ["builtIn", "WORKFLOW_PAUSED"]);
+    assert.deepEqual([read.value.error.kind, read.value.error.code], ["builtIn", "RUN_PAUSED"]);
   });
 
   const errors: readonly (readonly [string, CoreScript, string])[] = [
@@ -304,7 +322,7 @@ describe("WorkflowHandle.resultFor", () => {
   test("an id that no workflow has: workflowNotFound", async () => {
     assert.deepEqual(await handle({ nodeResult: { kind: "workflowAbsent" } }).handle.resultFor("count"), {
       ok: false,
-      error: { kind: "workflowNotFound", code: "WORKFLOW_NOT_FOUND" },
+      error: { kind: "workflowNotFound", code: "RUN_NOT_FOUND" },
     });
   });
 

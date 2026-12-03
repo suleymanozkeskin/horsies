@@ -2266,8 +2266,8 @@ const RECORD_CLASSES: &[StubClass] = &[
             property("task_id", "uuid.UUID"),
             property(
                 "reason",
-                "Literal['DEADLINE_PASSED', 'NOT_HELD', 'LEASE_EXPIRED', 'WORKFLOW_PAUSED', \
-                 'WORKFLOW_CANCELLED', 'WORKFLOW_EXPIRED', 'NODE_NOT_LINKED']",
+                "Literal['DEADLINE_PASSED', 'NOT_HELD', 'LEASE_EXPIRED', 'RUN_PAUSED', \
+                 'RUN_CANCELLED', 'RUN_EXPIRED', 'NODE_NOT_LINKED']",
             ),
         ],
         methods: &[],

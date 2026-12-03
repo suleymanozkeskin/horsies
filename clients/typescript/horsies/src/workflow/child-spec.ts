@@ -2,7 +2,7 @@
 // a workflow step. The addon merges the node's input and runs the strict JSON check on it; this side finds the child by
 // its definition key, decodes the params, runs the build, runs the checks and converts the spec.
 //
-// A build that throws, or whose spec fails a check, fails its node (`WORKFLOW_ENQUEUE_FAILED`) and the step goes on,
+// A build that throws, or whose spec fails a check, fails its node (`RUN_ENQUEUE_FAILED`) and the step goes on,
 // as the Rust client does. This function never throws for user code: a throw here is a defect of the package.
 
 import type { ChildSpecAnswer, ChildSpecCall } from "../native/workflows/addon.ts";

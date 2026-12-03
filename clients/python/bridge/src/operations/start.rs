@@ -96,7 +96,7 @@ impl<'py> IntoPyObject<'py> for StartedWorkflow {
 
 /// The start wrote nothing. `reason` is the first reason that holds, in the
 /// function's order: `DEADLINE_PASSED`, `NOT_HELD`, `LEASE_EXPIRED`,
-/// `WORKFLOW_PAUSED`, `WORKFLOW_CANCELLED`, `WORKFLOW_EXPIRED` or
+/// `RUN_PAUSED`, `RUN_CANCELLED`, `RUN_EXPIRED` or
 /// `NODE_NOT_LINKED` (Python `StartMiss`). The path after the miss is the
 /// caller's.
 #[pyclass(module = "horsies._core", frozen, get_all)]

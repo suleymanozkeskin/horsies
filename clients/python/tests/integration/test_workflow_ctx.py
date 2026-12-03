@@ -695,7 +695,7 @@ class TestWorkflowCtx:
 
         match decode_task_result(loads_json(result_json).unwrap(), Any):
             case Failed(error=error):
-                assert error.code == 'WORKFLOW_CONTEXT_MISSING_ID'
+                assert error.code == 'GRAPH_CONTEXT_MISSING_ID'
             case outcome:
                 pytest.fail(f'expected a failed outcome, got {outcome!r}')
 

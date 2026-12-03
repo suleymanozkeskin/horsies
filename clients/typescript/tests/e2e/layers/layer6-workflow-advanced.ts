@@ -148,7 +148,7 @@ describe("layer 6: workflow advanced", () => {
     ]);
   });
 
-  e2eTest("a cancel of a paused workflow skips the node that waited; get gives WORKFLOW_CANCELLED", "default", async (suite) => {
+  e2eTest("a cancel of a paused workflow skips the node that waited; get gives RUN_CANCELLED", "default", async (suite) => {
     await suite.worker("isolated-1");
 
     const handle = await startedHandle("pausable", suite.app.start(advanced.pausable, {}));
@@ -160,7 +160,7 @@ describe("layer 6: workflow advanced", () => {
     const nodes = await endedNodes(suite.rows, handle.workflowId, "CANCELLED", WORKFLOW_WAIT_MS);
 
     assert.equal(nodeById(nodes, "d").status, "SKIPPED");
-    assert.equal(await workflowCode(handle), "WORKFLOW_CANCELLED");
+    assert.equal(await workflowCode(handle), "RUN_CANCELLED");
   });
 
   e2eTest("a second pause of a PAUSED workflow returns false", "default", async (suite) => {
@@ -182,14 +182,14 @@ describe("layer 6: workflow advanced", () => {
     assert.equal(await handleCall("resume", handle.resume()), false);
   });
 
-  e2eTest("under onError pause, a failed node pauses the workflow before the node after it; get gives WORKFLOW_PAUSED", "default", async (suite) => {
+  e2eTest("under onError pause, a failed node pauses the workflow before the node after it; get gives RUN_PAUSED", "default", async (suite) => {
     await suite.worker("isolated-1");
 
     const handle = await startedHandle("pause_on_error", suite.app.start(advanced.pauseOnError, {}));
 
     await waitForWorkflowStatus(suite.rows, handle.workflowId, "PAUSED", WORKFLOW_WAIT_MS);
     assert.deepEqual(statusesOf(await workflowNodes(suite.rows, handle.workflowId)), ["COMPLETED", "FAILED", "PENDING"]);
-    assert.equal(await workflowCode(handle), "WORKFLOW_PAUSED");
+    assert.equal(await workflowCode(handle), "RUN_PAUSED");
   });
 
   e2eTest("a resume after the pause of onError skips the failed node's dependent and the workflow fails", "default", async (suite) => {

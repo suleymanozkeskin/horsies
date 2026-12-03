@@ -688,7 +688,7 @@ class TestStopBeforeStart:
 
     def test_a_cancelled_workflow_stops_the_task_in_one_call(self) -> None:
         handle = _FakeChildHandle(
-            starts=[_missed('WORKFLOW_CANCELLED')],
+            starts=[_missed('RUN_CANCELLED')],
             stops=[_stopped('CANCELLED', 'APPLIED')],
         )
 
@@ -699,7 +699,7 @@ class TestStopBeforeStart:
 
     def test_a_paused_workflow_stops_the_task_in_one_call(self) -> None:
         handle = _FakeChildHandle(
-            starts=[_missed('WORKFLOW_PAUSED')],
+            starts=[_missed('RUN_PAUSED')],
             stops=[_stopped('ABANDONED', 'APPLIED')],
         )
 
@@ -734,7 +734,7 @@ class TestStopBeforeStart:
 
     @pytest.mark.parametrize(
         'reason',
-        ['WORKFLOW_PAUSED', 'WORKFLOW_CANCELLED', 'WORKFLOW_EXPIRED', 'NODE_NOT_LINKED'],
+        ['RUN_PAUSED', 'RUN_CANCELLED', 'RUN_EXPIRED', 'NODE_NOT_LINKED'],
     )
     def test_each_stop_carries_the_claim_generation_fence(self, reason: str) -> None:
         """The stop fences on (worker_id, claimed_at). Without the pair, a row
@@ -781,7 +781,7 @@ class TestStopBeforeStart:
         claim holds is left to it. Either way the task of this child stops."""
         for outcome in ('ABANDONED', 'CANCELLED'):
             handle = _FakeChildHandle(
-                starts=[_missed('WORKFLOW_CANCELLED')],
+                starts=[_missed('RUN_CANCELLED')],
                 stops=[_stopped(outcome, move_outcome)],
             )
 
@@ -789,7 +789,7 @@ class TestStopBeforeStart:
 
     def test_an_expiry_found_by_the_stop_expires_the_task(self) -> None:
         handle = _FakeChildHandle(
-            starts=[_missed('WORKFLOW_PAUSED')],
+            starts=[_missed('RUN_PAUSED')],
             stops=[_stopped('EXPIRED', 'APPLIED')],
         )
 
@@ -797,7 +797,7 @@ class TestStopBeforeStart:
 
     def test_a_claim_that_the_stop_finds_not_held_is_lost(self) -> None:
         handle = _FakeChildHandle(
-            starts=[_missed('WORKFLOW_CANCELLED')],
+            starts=[_missed('RUN_CANCELLED')],
             stops=[_stopped('NOT_HELD', 'LOST_CLAIM')],
         )
 
@@ -807,7 +807,7 @@ class TestStopBeforeStart:
         from horsies.core.worker.child_runner import _WorkflowResumedBeforeStart
 
         handle = _FakeChildHandle(
-            starts=[_missed('WORKFLOW_PAUSED')],
+            starts=[_missed('RUN_PAUSED')],
             stops=[_record(core.ResumedBeforeStart, task_id=uuid.UUID(TASK_ID))],
         )
 
@@ -815,7 +815,7 @@ class TestStopBeforeStart:
 
     def test_a_failed_stop_is_unconfirmed(self) -> None:
         handle = _FakeChildHandle(
-            starts=[_missed('WORKFLOW_PAUSED')],
+            starts=[_missed('RUN_PAUSED')],
             stops=[
                 _record(
                     core.StopBeforeStartFailed,
@@ -833,7 +833,7 @@ class TestStopBeforeStart:
         worker charges the attempt from CLAIMED, so the next claim does not
         meet the refusal again with no bound."""
         handle = _FakeChildHandle(
-            starts=[_missed('WORKFLOW_PAUSED')],
+            starts=[_missed('RUN_PAUSED')],
             stops=[
                 _record(
                     core.StopBeforeStartFailed,
@@ -2084,7 +2084,7 @@ class TestStartAttempt:
 
         resumed = _record(core.ResumedBeforeStart, task_id=uuid.UUID(TASK_ID))
         handle = _FakeChildHandle(
-            starts=[_missed('WORKFLOW_PAUSED'), _missed('WORKFLOW_PAUSED')],
+            starts=[_missed('RUN_PAUSED'), _missed('RUN_PAUSED')],
             stops=[resumed, resumed],
         )
 

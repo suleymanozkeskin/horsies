@@ -3,7 +3,7 @@
 // - `prepareClientSpec` is pure: the core's parse of a spec data text. It starts no core.
 // - `registerChildSpecSource` sets the child spec source of a core handle, once, with the definition keys of the
 //   workflows that the app lists. The core calls the source inside a workflow step; a node whose key is not listed
-//   fails with `SUBWORKFLOW_LOAD_FAILED` before its input is read; else the source calls the package's build function
+//   fails with `CHILD_GRAPH_LOAD_FAILED` before its input is read; else the source calls the package's build function
 //   on the JavaScript thread: it waits up to the core's `LOOP_BLOCK_LIMIT` for that thread to take the call, then for
 //   the answer with no bound.
 // - `startWorkflow` and the handle operations run on a core handle: they start the core of the process at the first
@@ -68,10 +68,10 @@ export type BuildRefusalCode = { readonly kind: "catalog"; readonly code: string
  * The answer of the package's build function to one `ChildSpecCall`. The function never throws; a throw is a defect
  * of the package.
  * - `built`: the spec data text of the child;
- * - `notListed`: the app lists no workflow with the definition key (the node stores `SUBWORKFLOW_LOAD_FAILED`);
+ * - `notListed`: the app lists no workflow with the definition key (the node stores `CHILD_GRAPH_LOAD_FAILED`);
  * - `memberRefused`: a member of the input does not decode, or no param takes it (`WORKER_SERIALIZATION_ERROR`);
- * - `paramsUndecodable`: the input does not decode as the params as a whole (`WORKFLOW_ENQUEUE_FAILED`);
- * - `buildFailed`: the build threw, returned a thenable, or its spec failed a check (`WORKFLOW_ENQUEUE_FAILED`).
+ * - `paramsUndecodable`: the input does not decode as the params as a whole (`RUN_ENQUEUE_FAILED`);
+ * - `buildFailed`: the build threw, returned a thenable, or its spec failed a check (`RUN_ENQUEUE_FAILED`).
  */
 export type ChildSpecAnswer =
   | { readonly kind: "built"; readonly specData: string }

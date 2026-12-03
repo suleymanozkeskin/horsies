@@ -93,9 +93,9 @@ fn a_result_of_another_type_is_unreadable() {
 #[test]
 fn an_ended_workflow_without_a_stored_error_has_the_code_of_its_status() {
     for (status, code) in [
-        (TerminalErrorStatus::Failed, "WORKFLOW_FAILED"),
-        (TerminalErrorStatus::Cancelled, "WORKFLOW_CANCELLED"),
-        (TerminalErrorStatus::Expired, "WORKFLOW_EXPIRED"),
+        (TerminalErrorStatus::Failed, "RUN_FAILED"),
+        (TerminalErrorStatus::Cancelled, "RUN_CANCELLED"),
+        (TerminalErrorStatus::Expired, "RUN_EXPIRED"),
     ] {
         let end = WorkflowEnd::Ended {
             status,
@@ -136,7 +136,7 @@ fn a_stored_error_that_does_not_read_is_unreadable() {
 #[test]
 fn a_paused_workflow_is_the_paused_outcome() {
     let outcome = end_outcome::<u32>(workflow(), WorkflowEnd::Paused).unwrap();
-    assert_eq!(code_text(&outcome), "WORKFLOW_PAUSED");
+    assert_eq!(code_text(&outcome), "RUN_PAUSED");
 }
 
 /// The result that migrations before 1009 stored for a workflow with no
@@ -227,7 +227,7 @@ fn each_read_failure_has_python_s_code() {
             WorkflowReadError::WorkflowNotFound {
                 workflow_id: workflow(),
             },
-            RetrievalCode::WorkflowNotFound.into(),
+            RetrievalCode::RunNotFound.into(),
         ),
         (
             WorkflowReadError::NodeNotFound {

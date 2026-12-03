@@ -938,12 +938,12 @@ pub enum StartMiss {
     /// The claim of this generation expired.
     LeaseExpired,
     /// The workflow of the task is PAUSED.
-    WorkflowPaused,
+    RunPaused,
     /// The workflow of the task is CANCELLED.
-    WorkflowCancelled,
+    RunCancelled,
     /// The workflow of the task is EXPIRED (a paused workflow that passed its
     /// age policy).
-    WorkflowExpired,
+    RunExpired,
     /// No live node links the workflow task.
     NodeNotLinked,
 }
@@ -955,9 +955,9 @@ impl StartMiss {
             StartMiss::DeadlinePassed => "DEADLINE_PASSED",
             StartMiss::NotHeld => "NOT_HELD",
             StartMiss::LeaseExpired => "LEASE_EXPIRED",
-            StartMiss::WorkflowPaused => "WORKFLOW_PAUSED",
-            StartMiss::WorkflowCancelled => "WORKFLOW_CANCELLED",
-            StartMiss::WorkflowExpired => "WORKFLOW_EXPIRED",
+            StartMiss::RunPaused => "RUN_PAUSED",
+            StartMiss::RunCancelled => "RUN_CANCELLED",
+            StartMiss::RunExpired => "RUN_EXPIRED",
             StartMiss::NodeNotLinked => "NODE_NOT_LINKED",
         }
     }
@@ -967,9 +967,9 @@ impl StartMiss {
             "DEADLINE_PASSED" => Some(StartMiss::DeadlinePassed),
             "NOT_HELD" => Some(StartMiss::NotHeld),
             "LEASE_EXPIRED" => Some(StartMiss::LeaseExpired),
-            "WORKFLOW_PAUSED" => Some(StartMiss::WorkflowPaused),
-            "WORKFLOW_CANCELLED" => Some(StartMiss::WorkflowCancelled),
-            "WORKFLOW_EXPIRED" => Some(StartMiss::WorkflowExpired),
+            "RUN_PAUSED" => Some(StartMiss::RunPaused),
+            "RUN_CANCELLED" => Some(StartMiss::RunCancelled),
+            "RUN_EXPIRED" => Some(StartMiss::RunExpired),
             "NODE_NOT_LINKED" => Some(StartMiss::NodeNotLinked),
             _ => None,
         }

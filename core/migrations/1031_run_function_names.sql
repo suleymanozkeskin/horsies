@@ -1115,44 +1115,6 @@ BEGIN
 END
 $$;
 
--- horsies_task_error_envelope: newest text core/migrations/1007_sub_workflow_failed_code.sql:40
-CREATE OR REPLACE FUNCTION horsies_task_error_envelope(
-    p_error_code text,
-    p_message text,
-    p_data text,
-    p_sub_workflow_id uuid,
-    p_sub_workflow_summary text
-) RETURNS text
-    LANGUAGE plpgsql IMMUTABLE
-AS $$
-BEGIN
-    PERFORM horsies_run_require(
-        p_error_code IN (
-            'UPSTREAM_SKIPPED', 'WORKFLOW_OUTPUT_SKIPPED', 'WORKFLOW_SUCCESS_CASE_NOT_MET',
-            'RESULT_DESERIALIZATION_ERROR', 'SUB_WORKFLOW_FAILED', 'SUBWORKFLOW_DEPTH_LIMIT_REACHED',
-            'WORKFLOW_ENQUEUE_FAILED', 'WORKFLOW_RECOVERY_LIMIT_REACHED', 'WORKER_SERIALIZATION_ERROR'
-        ),
-        format('engine error code %L is not in the engine catalog', p_error_code)
-    );
-    PERFORM horsies_run_require(p_message IS NOT NULL, 'engine error message is NULL');
-    PERFORM horsies_run_require(
-        (p_sub_workflow_id IS NULL) = (p_sub_workflow_summary IS NULL)
-        AND ((p_sub_workflow_id IS NOT NULL) = (p_error_code = 'SUB_WORKFLOW_FAILED')),
-        'sub_workflow_id and sub_workflow_summary are set together, only for SUB_WORKFLOW_FAILED'
-    );
-    RETURN '{"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":{"__builtin_task_code__":'
-        || to_json(p_error_code)::text
-        || '},"data":' || coalesce(p_data, 'null')
-        || ',"message":' || to_json(p_message)::text
-        || CASE
-            WHEN p_sub_workflow_id IS NULL THEN ''
-            ELSE ',"sub_workflow_id":' || to_json(p_sub_workflow_id::text)::text
-                || ',"sub_workflow_summary":' || p_sub_workflow_summary
-        END
-        || '}}';
-END;
-$$;
-
 -- horsies_workflow_retry_interval_entries: newest text core/migrations/1008_retry_policy_keys_and_custom_category.sql:40
 CREATE OR REPLACE FUNCTION horsies_run_retry_interval_entries(p_intervals json) RETURNS text[]
     LANGUAGE plpgsql IMMUTABLE
@@ -2111,7 +2073,7 @@ BEGIN
 END
 $$;
 
--- horsies_notify_workflow_status_change: newest text core/migrations/1030_run_tables.sql:603
+-- horsies_notify_workflow_status_change: newest text core/migrations/1030_run_tables.sql:996
 CREATE OR REPLACE FUNCTION horsies_notify_run_status_change() RETURNS trigger
     LANGUAGE plpgsql
 AS $$
@@ -2124,7 +2086,7 @@ BEGIN
 END;
 $$;
 
--- horsies_abandon_nodes_of_paused_workflows: newest text core/migrations/1030_run_tables.sql:616
+-- horsies_abandon_nodes_of_paused_workflows: newest text core/migrations/1030_run_tables.sql:1009
 CREATE OR REPLACE FUNCTION horsies_abandon_nodes_of_paused_runs(p_workflow_ids uuid[]) RETURNS SETOF horsies_terminalization_outcome
     LANGUAGE plpgsql
     AS $$
@@ -2178,7 +2140,7 @@ BEGIN
 END
 $$;
 
--- horsies_cancel_nodes_of_cancelled_workflow: newest text core/migrations/1030_run_tables.sql:891
+-- horsies_cancel_nodes_of_cancelled_workflow: newest text core/migrations/1030_run_tables.sql:1284
 CREATE OR REPLACE FUNCTION horsies_cancel_nodes_of_cancelled_run(p_workflow_ids uuid[]) RETURNS SETOF horsies_terminalization_outcome
     LANGUAGE plpgsql
     AS $$
@@ -2235,7 +2197,7 @@ BEGIN
 END
 $$;
 
--- horsies_find_non_runnable_workflow_tasks: newest text core/migrations/1030_run_tables.sql:948
+-- horsies_find_non_runnable_workflow_tasks: newest text core/migrations/1030_run_tables.sql:1341
 CREATE OR REPLACE FUNCTION horsies_find_non_runnable_graph_node_tasks(p_task_ids uuid[]) RETURNS TABLE(id uuid, status character varying)
     LANGUAGE plpgsql STABLE
     SET plan_cache_mode TO 'force_generic_plan'
@@ -2265,7 +2227,7 @@ BEGIN
 END
 $$;
 
--- horsies_node_downstream_subworkflow: newest text core/migrations/1030_run_tables.sql:1313
+-- horsies_node_downstream_subworkflow: newest text core/migrations/1030_run_tables.sql:1706
 CREATE OR REPLACE FUNCTION horsies_node_downstream_child_graph(p_task_id uuid) RETURNS text
     LANGUAGE sql STABLE
     AS $$
@@ -2274,7 +2236,7 @@ CREATE OR REPLACE FUNCTION horsies_node_downstream_child_graph(p_task_id uuid) R
     WHERE n.task_id = p_task_id
 $$;
 
--- horsies_workflow_task_input: newest text core/migrations/1030_run_tables.sql:1658
+-- horsies_workflow_task_input: newest text core/migrations/1030_run_tables.sql:2051
 CREATE OR REPLACE FUNCTION horsies_run_task_input(p_node horsies_graph_nodes) RETURNS text
     LANGUAGE plpgsql STABLE
     SET plan_cache_mode TO 'force_generic_plan'
@@ -2350,7 +2312,7 @@ BEGIN
 END;
 $$;
 
--- horsies_workflow_node_tasks_insert: newest text core/migrations/1030_run_tables.sql:1734
+-- horsies_workflow_node_tasks_insert: newest text core/migrations/1030_run_tables.sql:2127
 CREATE OR REPLACE FUNCTION horsies_run_node_tasks_insert(
     p_workflow_id uuid, p_task_indexes integer[], p_row_time timestamp with time zone
 ) RETURNS integer
@@ -2438,7 +2400,7 @@ BEGIN
 END;
 $$;
 
--- horsies_workflow_move_descendants: newest text core/migrations/1030_run_tables.sql:1822
+-- horsies_workflow_move_descendants: newest text core/migrations/1030_run_tables.sql:2215
 CREATE OR REPLACE FUNCTION horsies_run_move_descendants(p_workflow_id uuid, p_from_status text, p_to_status text)
     RETURNS uuid[]
     LANGUAGE plpgsql
@@ -2486,7 +2448,7 @@ BEGIN
 END;
 $$;
 
--- horsies_workflow_task_node_refusal: newest text core/migrations/1030_run_tables.sql:1870
+-- horsies_workflow_task_node_refusal: newest text core/migrations/1030_run_tables.sql:2263
 CREATE OR REPLACE FUNCTION horsies_run_task_node_refusal(
     p_node horsies_graph_nodes, OUT error_code text, OUT message text
 )
@@ -2543,20 +2505,20 @@ BEGIN
     ORDER BY e.entry_position
     LIMIT 1;
     IF v_key IS NOT NULL THEN
-        error_code := 'WORKFLOW_ENQUEUE_FAILED';
+        error_code := 'RUN_ENQUEUE_FAILED';
         message := format('args_from key ''%s'' conflicts with static kwarg (%s)', v_key, v_node);
     END IF;
 END;
 $$;
 
--- horsies_workflow_unbuildable_nodes: newest text core/migrations/1030_run_tables.sql:1933
+-- horsies_workflow_unbuildable_nodes: newest text core/migrations/1030_run_tables.sql:2326
 CREATE OR REPLACE FUNCTION horsies_run_unbuildable_nodes(p_workflow_id uuid, p_task_indexes integer[])
     RETURNS TABLE (task_index integer, error_result text)
     LANGUAGE sql STABLE
 AS $$
     SELECT n.node_index,
            horsies_task_error_envelope(
-               CASE WHEN n.node_kind = 'CHILD_GRAPH' THEN 'SUBWORKFLOW_DEPTH_LIMIT_REACHED' ELSE r.error_code END,
+               CASE WHEN n.node_kind = 'CHILD_GRAPH' THEN 'CHILD_GRAPH_DEPTH_LIMIT_REACHED' ELSE r.error_code END,
                CASE
                    WHEN n.node_kind = 'CHILD_GRAPH' THEN format(
                        'Subworkflow not started: the child workflow would have depth %s, and the limit is 32 '
@@ -2581,7 +2543,7 @@ AS $$
     ORDER BY n.node_index
 $$;
 
--- horsies_workflow_fail_unbuildable: newest text core/migrations/1030_run_tables.sql:1965
+-- horsies_workflow_fail_unbuildable: newest text core/migrations/1030_run_tables.sql:2358
 CREATE OR REPLACE FUNCTION horsies_run_fail_unbuildable(p_workflow_id uuid, p_task_indexes integer[], p_on_error text)
     RETURNS integer[]
     LANGUAGE plpgsql
@@ -2609,7 +2571,7 @@ BEGIN
 END;
 $$;
 
--- horsies_workflow_child_start_rows: newest text core/migrations/1030_run_tables.sql:1993
+-- horsies_workflow_child_start_rows: newest text core/migrations/1030_run_tables.sql:2386
 CREATE OR REPLACE FUNCTION horsies_run_child_start_rows(p_workflow_id uuid, p_task_indexes integer[])
     RETURNS SETOF horsies_run_advance_row
     LANGUAGE sql STABLE
@@ -2642,7 +2604,7 @@ AS $$
       AND n.child_run_id IS NULL
 $$;
 
--- horsies_workflow_explicit_output: newest text core/migrations/1030_run_tables.sql:2026
+-- horsies_workflow_explicit_output: newest text core/migrations/1030_run_tables.sql:2419
 CREATE OR REPLACE FUNCTION horsies_run_explicit_output(p_workflow_id uuid, p_output_task_index integer) RETURNS text
     LANGUAGE plpgsql STABLE
     SET plan_cache_mode TO 'force_generic_plan'
@@ -2660,7 +2622,7 @@ BEGIN
     CASE v_node.status
         WHEN 'SKIPPED' THEN
             RETURN horsies_task_error_envelope(
-                'WORKFLOW_OUTPUT_SKIPPED',
+                'RUN_OUTPUT_SKIPPED',
                 format('Workflow %s is COMPLETED and has no output: its output node %L is SKIPPED',
                        p_workflow_id, v_node.node_id),
                 horsies_run_output_error_data(p_workflow_id, v_node.node_id, p_output_task_index, v_node.task_name),
@@ -2684,7 +2646,7 @@ BEGIN
 END;
 $$;
 
--- horsies_workflow_failure_error: newest text core/migrations/1030_run_tables.sql:2068
+-- horsies_workflow_failure_error: newest text core/migrations/1030_run_tables.sql:2461
 CREATE OR REPLACE FUNCTION horsies_run_failure_error(p_workflow_id uuid, p_success_policy jsonb) RETURNS text
     LANGUAGE plpgsql STABLE
     SET plan_cache_mode TO 'force_generic_plan'
@@ -2712,12 +2674,12 @@ BEGIN
     LIMIT 1;
     RETURN coalesce(
         v_error,
-        horsies_task_error_object('WORKFLOW_SUCCESS_CASE_NOT_MET', 'No success case was satisfied', NULL)
+        horsies_task_error_object('RUN_SUCCESS_CASE_NOT_MET', 'No success case was satisfied', NULL)
     );
 END;
 $$;
 
--- horsies_workflow_promote_and_complete: newest text core/migrations/1030_run_tables.sql:2101
+-- horsies_workflow_promote_and_complete: newest text core/migrations/1030_run_tables.sql:2494
 CREATE OR REPLACE FUNCTION horsies_run_promote_and_complete(p_workflow_id uuid, p_task_index integer, p_dependents text)
     RETURNS SETOF horsies_run_advance_row
     LANGUAGE plpgsql
@@ -2735,7 +2697,7 @@ BEGIN
 END;
 $$;
 
--- horsies_workflow_progress: newest text core/migrations/1030_run_tables.sql:2119
+-- horsies_workflow_progress: newest text core/migrations/1030_run_tables.sql:2512
 CREATE OR REPLACE FUNCTION horsies_run_progress(p_workflow_id uuid, p_task_index integer, p_dependents text)
     RETURNS SETOF horsies_run_advance_row
     LANGUAGE plpgsql
@@ -2756,7 +2718,7 @@ BEGIN
 END;
 $$;
 
--- horsies_workflow_outcome_row: newest text core/migrations/1030_run_tables.sql:2140
+-- horsies_workflow_outcome_row: newest text core/migrations/1030_run_tables.sql:2533
 CREATE OR REPLACE FUNCTION horsies_run_outcome_row(
     p_disposition text, p_workflow_id uuid, p_ended_check boolean, p_detail text
 ) RETURNS horsies_run_advance_row
@@ -2773,7 +2735,7 @@ AS $$
     LEFT JOIN horsies_runs w ON w.id = p_workflow_id
 $$;
 
--- horsies_workflow_child_finish: newest text core/migrations/1030_run_tables.sql:2157
+-- horsies_workflow_child_finish: newest text core/migrations/1030_run_tables.sql:2550
 CREATE OR REPLACE FUNCTION horsies_run_child_finish(p_child_workflow_id uuid) RETURNS SETOF horsies_run_advance_row
     LANGUAGE plpgsql
     SET plan_cache_mode TO 'force_generic_plan'
@@ -2825,7 +2787,7 @@ BEGIN
 END;
 $$;
 
--- horsies_workflow_phase2_source: newest text core/migrations/1030_run_tables.sql:2209
+-- horsies_workflow_phase2_source: newest text core/migrations/1030_run_tables.sql:2602
 CREATE OR REPLACE FUNCTION horsies_run_phase2_source(
     p_pending horsies_run_phase2_pending, OUT failure text, OUT payload bytea
 )
@@ -2862,7 +2824,7 @@ BEGIN
 END;
 $$;
 
--- horsies_workflow_node_finish: newest text core/migrations/1030_run_tables.sql:2246
+-- horsies_workflow_node_finish: newest text core/migrations/1030_run_tables.sql:2639
 CREATE OR REPLACE FUNCTION horsies_run_node_finish(p_task_id uuid, p_wake boolean, p_dependents text)
     RETURNS SETOF horsies_run_advance_row
     LANGUAGE plpgsql
@@ -2896,7 +2858,7 @@ BEGIN
 END;
 $$;
 
--- horsies_workflow_apply_recovery_limit: newest text core/migrations/1030_run_tables.sql:2280
+-- horsies_workflow_apply_recovery_limit: newest text core/migrations/1030_run_tables.sql:2673
 CREATE OR REPLACE FUNCTION horsies_run_apply_recovery_limit(
     p_workflow_id uuid, p_task_index integer, p_limit_error text, p_limit_node_result text
 ) RETURNS text
@@ -2936,7 +2898,7 @@ BEGIN
 END;
 $$;
 
--- horsies_workflow_phase2_recover: newest text core/migrations/1030_run_tables.sql:2320
+-- horsies_workflow_phase2_recover: newest text core/migrations/1030_run_tables.sql:2713
 CREATE OR REPLACE FUNCTION horsies_run_phase2_recover(p_task_id uuid, p_attempt_bound integer)
     RETURNS SETOF horsies_run_advance_row
     LANGUAGE plpgsql
@@ -2975,7 +2937,7 @@ BEGIN
 END;
 $$;
 
--- horsies_workflow_start_nodes: newest text core/migrations/1030_run_tables.sql:2359
+-- horsies_workflow_start_nodes: newest text core/migrations/1030_run_tables.sql:2752
 CREATE OR REPLACE FUNCTION horsies_run_start_nodes(
     p_level uuid[],
     p_node_workflow_ids uuid[], p_node_task_indexes integer[], p_node_ids text[], p_node_task_names text[],
@@ -3049,7 +3011,7 @@ BEGIN
 END;
 $$;
 
--- horsies_workflow_start_failed_node: newest text core/migrations/1030_run_tables.sql:2433
+-- horsies_workflow_start_failed_node: newest text core/migrations/1030_run_tables.sql:2826
 CREATE OR REPLACE FUNCTION horsies_run_start_failed_node(p_workflow_id uuid, p_task_index integer, p_result text)
     RETURNS SETOF horsies_run_advance_row
     LANGUAGE plpgsql
@@ -3071,7 +3033,7 @@ BEGIN
 END;
 $$;
 
--- horsies_workflow_start_advance: newest text core/migrations/1030_run_tables.sql:2455
+-- horsies_workflow_start_advance: newest text core/migrations/1030_run_tables.sql:2848
 CREATE OR REPLACE FUNCTION horsies_run_start_advance(p_workflow_id uuid, p_top_workflow_id uuid)
     RETURNS SETOF horsies_run_advance_row
     LANGUAGE plpgsql
@@ -3110,7 +3072,7 @@ BEGIN
 END;
 $$;
 
--- horsies_workflow_start_tree: newest text core/migrations/1030_run_tables.sql:2494
+-- horsies_workflow_start_tree: newest text core/migrations/1030_run_tables.sql:2887
 CREATE OR REPLACE FUNCTION horsies_run_start_tree(
     p_workflow_id uuid, p_level integer, p_top_workflow_id uuid,
     p_workflow_ids uuid[], p_names text[], p_definition_keys text[], p_on_errors text[],
@@ -3204,7 +3166,7 @@ BEGIN
 END;
 $$;
 
--- horsies_workflow_tree_check: newest text core/migrations/1030_run_tables.sql:2588
+-- horsies_workflow_tree_check: newest text core/migrations/1030_run_tables.sql:2981
 CREATE OR REPLACE FUNCTION horsies_run_tree_check(
     p_top_parent_workflow_id uuid,
     p_top_parent_task_index integer,
@@ -3316,7 +3278,7 @@ BEGIN
 END;
 $$;
 
--- horsies_workflow_expire_paused: newest text core/migrations/1030_run_tables.sql:2700
+-- horsies_workflow_expire_paused: newest text core/migrations/1030_run_tables.sql:3093
 CREATE OR REPLACE FUNCTION horsies_run_expire_paused(p_workflow_id uuid, p_older_than_us bigint, p_error text)
     RETURNS TABLE (outcome text, observed_status text, expired_task_ids uuid[])
     LANGUAGE plpgsql
@@ -3369,7 +3331,7 @@ BEGIN
 END;
 $$;
 
--- horsies_workflow_node_reevaluate: newest text core/migrations/1030_run_tables.sql:2753
+-- horsies_workflow_node_reevaluate: newest text core/migrations/1030_run_tables.sql:3146
 CREATE OR REPLACE FUNCTION horsies_run_node_reevaluate(p_workflow_id uuid, p_task_index integer)
     RETURNS SETOF horsies_run_advance_row
     LANGUAGE plpgsql
@@ -3407,7 +3369,7 @@ BEGIN
 END;
 $$;
 
--- horsies_workflow_nodes_enqueue_ready: newest text core/migrations/1030_run_tables.sql:2791
+-- horsies_workflow_nodes_enqueue_ready: newest text core/migrations/1030_run_tables.sql:3184
 CREATE OR REPLACE FUNCTION horsies_run_nodes_enqueue_ready(p_workflow_id uuid, p_task_indexes integer[])
     RETURNS SETOF horsies_run_advance_row
     LANGUAGE plpgsql
@@ -3451,7 +3413,7 @@ BEGIN
 END;
 $$;
 
--- horsies_workflow_recovery_audit_page: newest text core/migrations/1030_run_tables.sql:2835
+-- horsies_workflow_recovery_audit_page: newest text core/migrations/1030_run_tables.sql:3228
 CREATE OR REPLACE FUNCTION horsies_run_recovery_audit_page(p_max_rows integer, p_claim_token uuid, p_claim_ttl_ms integer)
     RETURNS TABLE (
         outcome text, scanned_count bigint, completion_ids uuid[], orphan_ids uuid[], orphan_names text[],
@@ -3609,7 +3571,7 @@ BEGIN
 END;
 $$;
 
--- horsies_workflow_recover_completion: newest text core/migrations/1030_run_tables.sql:2993
+-- horsies_workflow_recover_completion: newest text core/migrations/1030_run_tables.sql:3386
 CREATE OR REPLACE FUNCTION horsies_run_recover_completion(p_workflow_id uuid, p_claim_token uuid, p_claim_ttl_ms integer)
     RETURNS TABLE (outcome text, workflow_status text, advance_child_workflow_id uuid)
     LANGUAGE plpgsql
@@ -3633,7 +3595,7 @@ BEGIN
 END;
 $$;
 
--- horsies_workflow_fail_orphaned: newest text core/migrations/1030_run_tables.sql:3017
+-- horsies_workflow_fail_orphaned: newest text core/migrations/1030_run_tables.sql:3410
 CREATE OR REPLACE FUNCTION horsies_run_fail_orphaned(
     p_workflow_id uuid, p_claim_token uuid, p_claim_ttl_ms integer, p_error text
 ) RETURNS TABLE (outcome text, workflow_status text, advance_child_workflow_id uuid)
@@ -3669,7 +3631,7 @@ BEGIN
 END;
 $$;
 
--- horsies_workflow_recovery_record_raise: newest text core/migrations/1030_run_tables.sql:3053
+-- horsies_workflow_recovery_record_raise: newest text core/migrations/1030_run_tables.sql:3446
 CREATE OR REPLACE FUNCTION horsies_run_recovery_record_raise(
     p_workflow_id uuid,
     p_pass_id uuid,
@@ -3740,7 +3702,7 @@ BEGIN
     END IF;
 
     v_node_result := horsies_task_error_envelope(
-        'WORKFLOW_RECOVERY_LIMIT_REACHED',
+        'RUN_RECOVERY_LIMIT_REACHED',
         format('Workflow recovery raised a persistent error in %s passes. Last case: %s. Last raise: %s: %s',
                v_failed_passes, p_case, p_error_type, p_error_detail),
         '{"workflow_id":' || to_json(p_workflow_id::text)::text
@@ -3763,7 +3725,7 @@ BEGIN
 END;
 $$;
 
--- horsies_monitoring_workflow_runs: newest text core/migrations/1030_run_tables.sql:3337
+-- horsies_monitoring_workflow_runs: newest text core/migrations/1030_run_tables.sql:3730
 CREATE OR REPLACE FUNCTION horsies_monitoring_runs(
     p_name text,
     p_status text,
@@ -3807,7 +3769,7 @@ BEGIN
 END;
 $$;
 
--- horsies_monitoring_workflow_node: newest text core/migrations/1030_run_tables.sql:3381
+-- horsies_monitoring_workflow_node: newest text core/migrations/1030_run_tables.sql:3774
 CREATE OR REPLACE FUNCTION horsies_monitoring_graph_node(
     p_workflow_id uuid,
     p_task_index integer
@@ -3906,7 +3868,7 @@ BEGIN
 END;
 $$;
 
--- horsies_workflow_record_failure: newest text core/migrations/1030_run_tables.sql:4059
+-- horsies_workflow_record_failure: newest text core/migrations/1030_run_tables.sql:4452
 CREATE OR REPLACE FUNCTION horsies_run_record_failure(p_workflow_id uuid, p_error text) RETURNS boolean
     LANGUAGE plpgsql
     SET plan_cache_mode TO 'force_generic_plan'
@@ -3948,7 +3910,7 @@ BEGIN
 END;
 $$;
 
--- horsies_workflow_promote_level: newest text core/migrations/1030_run_tables.sql:4101
+-- horsies_workflow_promote_level: newest text core/migrations/1030_run_tables.sql:4494
 CREATE OR REPLACE FUNCTION horsies_run_promote_level(
     p_workflow_id uuid, p_sources integer[], p_candidates integer[],
     OUT skipped integer[], OUT enqueued integer[]
@@ -4027,7 +3989,7 @@ BEGIN
 END;
 $$;
 
--- horsies_workflow_promote: newest text core/migrations/1030_run_tables.sql:4180
+-- horsies_workflow_promote: newest text core/migrations/1030_run_tables.sql:4573
 CREATE OR REPLACE FUNCTION horsies_run_promote(
     p_workflow_id uuid,
     p_source_indexes integer[],
@@ -4128,7 +4090,7 @@ BEGIN
 END;
 $$;
 
--- horsies_monitoring_workflow_run: newest text core/migrations/1030_run_tables.sql:4281
+-- horsies_monitoring_workflow_run: newest text core/migrations/1030_run_tables.sql:4674
 CREATE OR REPLACE FUNCTION horsies_monitoring_run(p_workflow_id uuid)
 RETURNS TABLE (
     row_kind text,
@@ -4307,7 +4269,7 @@ BEGIN
 END;
 $$;
 
--- horsies_workflow_start_top_row: newest text core/migrations/1030_run_tables.sql:4460
+-- horsies_workflow_start_top_row: newest text core/migrations/1030_run_tables.sql:4853
 CREATE OR REPLACE FUNCTION horsies_run_start_top_row(
     p_workflow_ids uuid[], p_names text[], p_definition_keys text[], p_on_errors text[],
     p_output_task_indexes integer[], p_success_policies text[], p_parent_workflow_ids uuid[],
@@ -4337,7 +4299,7 @@ BEGIN
 END;
 $$;
 
--- horsies_workflow_start_child_row: newest text core/migrations/1030_run_tables.sql:4490
+-- horsies_workflow_start_child_row: newest text core/migrations/1030_run_tables.sql:4883
 CREATE OR REPLACE FUNCTION horsies_run_start_child_row(
     p_position integer, p_workflow_ids uuid[], p_names text[], p_definition_keys text[], p_on_errors text[],
     p_output_task_indexes integer[], p_success_policies text[], p_parent_workflow_ids uuid[],
@@ -4374,7 +4336,7 @@ BEGIN
 END;
 $$;
 
--- horsies_workflow_child_start: newest text core/migrations/1030_run_tables.sql:4527
+-- horsies_workflow_child_start: newest text core/migrations/1030_run_tables.sql:4920
 CREATE OR REPLACE FUNCTION horsies_run_child_start(
     p_parent_workflow_id uuid,
     p_parent_task_index integer,
@@ -4541,7 +4503,45 @@ BEGIN
 END;
 $$;
 
--- horsies_workflow_try_complete: newest text core/migrations/1030_run_tables.sql:4694
+-- horsies_task_error_envelope: newest text core/migrations/1030_run_tables.sql:5087
+CREATE OR REPLACE FUNCTION horsies_task_error_envelope(
+    p_error_code text,
+    p_message text,
+    p_data text,
+    p_sub_workflow_id uuid,
+    p_sub_workflow_summary text
+) RETURNS text
+    LANGUAGE plpgsql IMMUTABLE
+AS $$
+BEGIN
+    PERFORM horsies_run_require(
+        p_error_code IN (
+            'UPSTREAM_SKIPPED', 'RUN_OUTPUT_SKIPPED', 'RUN_SUCCESS_CASE_NOT_MET',
+            'RESULT_DESERIALIZATION_ERROR', 'CHILD_RUN_FAILED', 'CHILD_GRAPH_DEPTH_LIMIT_REACHED',
+            'RUN_ENQUEUE_FAILED', 'RUN_RECOVERY_LIMIT_REACHED', 'WORKER_SERIALIZATION_ERROR'
+        ),
+        format('engine error code %L is not in the engine catalog', p_error_code)
+    );
+    PERFORM horsies_run_require(p_message IS NOT NULL, 'engine error message is NULL');
+    PERFORM horsies_run_require(
+        (p_sub_workflow_id IS NULL) = (p_sub_workflow_summary IS NULL)
+        AND ((p_sub_workflow_id IS NOT NULL) = (p_error_code = 'CHILD_RUN_FAILED')),
+        'sub_workflow_id and sub_workflow_summary are set together, only for CHILD_RUN_FAILED'
+    );
+    RETURN '{"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":{"__builtin_task_code__":'
+        || to_json(p_error_code)::text
+        || '},"data":' || coalesce(p_data, 'null')
+        || ',"message":' || to_json(p_message)::text
+        || CASE
+            WHEN p_sub_workflow_id IS NULL THEN ''
+            ELSE ',"sub_workflow_id":' || to_json(p_sub_workflow_id::text)::text
+                || ',"sub_workflow_summary":' || p_sub_workflow_summary
+        END
+        || '}}';
+END;
+$$;
+
+-- horsies_workflow_try_complete: newest text core/migrations/1030_run_tables.sql:5125
 CREATE OR REPLACE FUNCTION horsies_run_try_complete(p_workflow_id uuid) RETURNS text
     LANGUAGE plpgsql
     SET plan_cache_mode TO 'force_generic_plan'
@@ -4608,7 +4608,7 @@ BEGIN
 END;
 $$;
 
--- horsies_workflow_child_node_result: newest text core/migrations/1030_run_tables.sql:4761
+-- horsies_workflow_child_node_result: newest text core/migrations/1030_run_tables.sql:5192
 CREATE OR REPLACE FUNCTION horsies_run_child_node_result(
     p_child_workflow_id uuid,
     OUT node_status text, OUT node_result text, OUT summary text, OUT failure_error text
@@ -4654,12 +4654,12 @@ BEGIN
     IF v_child.status <> 'COMPLETED' THEN
         node_status := 'FAILED';
         node_result := horsies_task_error_envelope(
-            'SUB_WORKFLOW_FAILED',
+            'CHILD_RUN_FAILED',
             format('Subworkflow %s failed with status %s', p_child_workflow_id, v_child.status),
             NULL, p_child_workflow_id, summary
         );
         failure_error := (horsies_task_error_envelope(
-            'SUB_WORKFLOW_FAILED', format('Subworkflow %s failed', p_child_workflow_id), NULL, p_child_workflow_id,
+            'CHILD_RUN_FAILED', format('Subworkflow %s failed', p_child_workflow_id), NULL, p_child_workflow_id,
             summary
         )::json -> 'err')::text;
         RETURN;
@@ -4684,7 +4684,7 @@ BEGIN
 END;
 $$;
 
--- horsies_workflow_start: newest text core/migrations/1030_run_tables.sql:4837
+-- horsies_workflow_start: newest text core/migrations/1030_run_tables.sql:5268
 CREATE OR REPLACE FUNCTION horsies_run_start(
     p_workflow_ids uuid[],
     p_names text[],
@@ -4804,7 +4804,7 @@ BEGIN
 END;
 $$;
 
--- horsies_workflow_cancel: newest text core/migrations/1030_run_tables.sql:4957
+-- horsies_workflow_cancel: newest text core/migrations/1030_run_tables.sql:5388
 CREATE OR REPLACE FUNCTION horsies_run_cancel(p_workflow_id uuid, p_release_line integer)
     RETURNS TABLE (outcome text, observed_status text, cancelled_workflow_ids uuid[], cancelled_task_ids uuid[])
     LANGUAGE plpgsql
@@ -4875,7 +4875,7 @@ BEGIN
 END;
 $$;
 
--- horsies_workflow_settle_ended_node: newest text core/migrations/1030_run_tables.sql:5028
+-- horsies_workflow_settle_ended_node: newest text core/migrations/1030_run_tables.sql:5459
 CREATE OR REPLACE FUNCTION horsies_run_settle_ended_node(
     p_workflow_id uuid,
     p_task_index integer
@@ -4981,7 +4981,7 @@ BEGIN
 END
 $$;
 
--- horsies_workflow_phase2_record_raise: newest text core/migrations/1030_run_tables.sql:5134
+-- horsies_workflow_phase2_record_raise: newest text core/migrations/1030_run_tables.sql:5565
 CREATE OR REPLACE FUNCTION horsies_run_phase2_record_raise(
     p_task_id uuid, p_attempt_bound integer, p_limit_error text, p_limit_node_result text
 ) RETURNS TABLE (outcome text, attempt_count integer, limit_outcome text, quarantine_verdict text)
@@ -5047,7 +5047,7 @@ BEGIN
 END;
 $$;
 
--- horsies_workflow_claimed_tasks_settle: newest text core/migrations/1030_run_tables.sql:5322
+-- horsies_workflow_claimed_tasks_settle: newest text core/migrations/1030_run_tables.sql:5753
 CREATE OR REPLACE FUNCTION horsies_run_claimed_tasks_settle(
     p_task_ids uuid[], p_claimed_ats timestamp with time zone[], p_worker_id text
 ) RETURNS TABLE (task_id uuid, disposition text)
@@ -5165,7 +5165,7 @@ BEGIN
 END;
 $$;
 
--- horsies_workflow_task_stop_before_start: newest text core/migrations/1030_run_tables.sql:5440
+-- horsies_workflow_task_stop_before_start: newest text core/migrations/1030_run_tables.sql:5871
 CREATE OR REPLACE FUNCTION horsies_run_task_stop_before_start(
     p_task_id uuid,
     p_worker_id text,
@@ -5270,7 +5270,7 @@ BEGIN
 END;
 $$;
 
--- horsies_workflow_node_apply: newest text core/migrations/1030_run_tables.sql:5545
+-- horsies_workflow_node_apply: newest text core/migrations/1030_run_tables.sql:5976
 CREATE OR REPLACE FUNCTION horsies_run_node_apply(p_task_id uuid, p_wake boolean)
     RETURNS TABLE (disposition text, workflow_id uuid, task_index integer, workflow_status text, node_status text)
     LANGUAGE plpgsql
@@ -5342,7 +5342,7 @@ BEGIN
 END;
 $$;
 
--- horsies_workflow_pause: newest text core/migrations/1030_run_tables.sql:5617
+-- horsies_workflow_pause: newest text core/migrations/1030_run_tables.sql:6048
 CREATE OR REPLACE FUNCTION horsies_run_pause(p_workflow_id uuid, p_release_line integer)
     RETURNS TABLE (outcome text, observed_status text, paused_workflow_ids uuid[], abandoned_task_ids uuid[])
     LANGUAGE plpgsql
@@ -5393,7 +5393,7 @@ BEGIN
 END;
 $$;
 
--- horsies_workflow_resume: newest text core/migrations/1030_run_tables.sql:5668
+-- horsies_workflow_resume: newest text core/migrations/1030_run_tables.sql:6099
 CREATE OR REPLACE FUNCTION horsies_run_resume(p_workflow_id uuid, p_release_line integer) RETURNS SETOF horsies_run_advance_row
     LANGUAGE plpgsql
     SET plan_cache_mode TO 'force_generic_plan'

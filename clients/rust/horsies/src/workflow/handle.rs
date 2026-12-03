@@ -45,7 +45,7 @@ pub enum WorkflowReadError {
     /// passed. A later read may find it ended.
     #[error("timed out waiting for workflow {workflow_id}; it may still run")]
     WaitTimeout { workflow_id: Uuid },
-    /// `WORKFLOW_NOT_FOUND`: no workflow has the id.
+    /// `RUN_NOT_FOUND`: no workflow has the id.
     #[error("workflow {workflow_id} not found")]
     WorkflowNotFound { workflow_id: Uuid },
     /// `NODE_NOT_FOUND`: the workflow exists and has no node of this id.
@@ -100,7 +100,7 @@ impl WorkflowReadError {
     pub fn code(&self) -> BuiltInTaskCode {
         match self {
             Self::WaitTimeout { .. } => RetrievalCode::WaitTimeout.into(),
-            Self::WorkflowNotFound { .. } => RetrievalCode::WorkflowNotFound.into(),
+            Self::WorkflowNotFound { .. } => RetrievalCode::RunNotFound.into(),
             Self::NodeNotFound { .. } => RetrievalCode::NodeNotFound.into(),
             Self::ResultNotReady { .. } => RetrievalCode::ResultNotReady.into(),
             Self::ResultDeserializationError { .. } => {
@@ -457,7 +457,7 @@ where
     /// The inner value is the workflow's outcome: its output read as `T`
     /// (`NoWorkflowOutput` for a workflow with no output node), or its
     /// error: the stored error of a FAILED, CANCELLED or EXPIRED workflow,
-    /// the code of its status when it stored none, and `WORKFLOW_PAUSED` for
+    /// the code of its status when it stored none, and `RUN_PAUSED` for
     /// a PAUSED workflow, which a resume can continue.
     ///
     /// The limit is the first check: a `Within` limit above
@@ -525,7 +525,7 @@ where
         |cause: String| WorkflowReadError::ResultDeserializationError { workflow_id, cause };
     match end {
         WorkflowEnd::Paused => Ok(TaskOutcome::Failed(TaskError::built_in(
-            OutcomeCode::WorkflowPaused,
+            OutcomeCode::RunPaused,
             "workflow is paused awaiting intervention",
         ))),
         WorkflowEnd::Ended { status, error } => match error.as_deref() {
@@ -642,9 +642,9 @@ fn stored_summary(text: &str) -> Result<SubWorkflowSummary, String> {
 /// `_terminal_outcome_code`).
 fn status_code(status: TerminalErrorStatus) -> OutcomeCode {
     match status {
-        TerminalErrorStatus::Failed => OutcomeCode::WorkflowFailed,
-        TerminalErrorStatus::Cancelled => OutcomeCode::WorkflowCancelled,
-        TerminalErrorStatus::Expired => OutcomeCode::WorkflowExpired,
+        TerminalErrorStatus::Failed => OutcomeCode::RunFailed,
+        TerminalErrorStatus::Cancelled => OutcomeCode::RunCancelled,
+        TerminalErrorStatus::Expired => OutcomeCode::RunExpired,
     }
 }
 

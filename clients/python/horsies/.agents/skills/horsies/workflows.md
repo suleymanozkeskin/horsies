@@ -184,7 +184,7 @@ def summarize_rows(
 ```
 
 - The key's type argument (`list[int]`) is not checked against the node. Keep it equal to the node's `TaskNode[T]`.
-- The node must be in `workflow_context_from`. A node with an id that is not in the context raises `NodeNotInContext` (`ContractCode.NODE_NOT_IN_CONTEXT`); a node with no `node_id` raises `WorkflowContextMissingId` (`ContractCode.WORKFLOW_CONTEXT_MISSING_ID`).
+- The node must be in `workflow_context_from`. A node with an id that is not in the context raises `NodeNotInContext` (`ContractCode.NODE_NOT_IN_CONTEXT`); a node with no `node_id` raises `GraphContextMissingId` (`ContractCode.GRAPH_CONTEXT_MISSING_ID`).
 - `NodeKey("fetch")` for an id that no node has also raises `NodeNotInContext`. Keep the id in one shared constant.
 
 ## SubWorkflowNode
@@ -213,8 +213,8 @@ Differences from `TaskNode`:
 - The node follows the child's output: child COMPLETED with a `Succeeded` output → node COMPLETED with that output; child COMPLETED with a `Failed` output → node FAILED with that error (see SuccessPolicy / SuccessCase); child FAILED → node FAILED with `SubWorkflowFailure`.
 - Outputless child (`WorkflowDefinition[NoWorkflowOutput]`, no `config.output`): the parent node completes with `Succeeded(NoWorkflowOutput())`. `NoWorkflowOutput` is not `None`: a child whose output node returns `None` gives `Succeeded(None)`. A task parameter that receives the node is `TaskOutcome[NoWorkflowOutput, TaskError]`. A top-level `handle.get()` of an outputless workflow gives the same `Succeeded(NoWorkflowOutput())`.
 - A raise in the child start stops in the reaper's recovery, and the recovery limit bounds it (see Failure Semantics).
-- An exception in `build_with()` fails the node with `WORKFLOW_ENQUEUE_FAILED`. The child start parses the task options of each child root and of each child task with `good_until`. Options that do not parse (the `task_options_json` of the task function changed after registration) are a defect: the child start raises `SerializationError` and its transaction rolls back, as in the workflow start transaction.
-- The child start encodes and serializes the kwargs of each child node. Spec construction in `build_with()` already encoded and decoded them (a value that does not fit is `WORKFLOW_KWARGS_NOT_SERIALIZABLE`, and the node fails with `WORKFLOW_ENQUEUE_FAILED`), so a refusal at the child start is a defect: it raises `SerializationError` and the transaction rolls back.
+- An exception in `build_with()` fails the node with `RUN_ENQUEUE_FAILED`. The child start parses the task options of each child root and of each child task with `good_until`. Options that do not parse (the `task_options_json` of the task function changed after registration) are a defect: the child start raises `SerializationError` and its transaction rolls back, as in the workflow start transaction.
+- The child start encodes and serializes the kwargs of each child node. Spec construction in `build_with()` already encoded and decoded them (a value that does not fit is `WORKFLOW_KWARGS_NOT_SERIALIZABLE`, and the node fails with `RUN_ENQUEUE_FAILED`), so a refusal at the child start is a defect: it raises `SerializationError` and the transaction rolls back.
 
 ## NodeFactory / `.node()` — Two-Step Builder
 
@@ -335,7 +335,7 @@ All handle methods (`status`, `get`, `result_for`, `cancel`, `pause`, `resume`, 
 | `status`, `cancel`, `pause`, `resume`, `results`, `nodes` | `HandleResult[T]` = `Result[T, WorkflowHandleError]` | `Err(WorkflowHandleError)` |
 | `get`, `result_for` | `ReadResult[T, TaskError]` = `Ok[Succeeded[T]] \| Ok[Failed[TaskError]] \| Err[ReadError]` | `Err(ReadError)`: the read gave no outcome |
 
-The `*_async` forms have the same return types. Read `get` and `result_for` with one `match`. `Ok(Failed(task_error))` holds the error of the workflow or of the node: `task_error.code` names it (for example `WORKFLOW_FAILED`, `WORKFLOW_PAUSED`). `Err(read_error)` is a read that gave no outcome. `ReadError` is a closed union of frozen classes, one per catalog code, each with `code` and `message`.
+The `*_async` forms have the same return types. Read `get` and `result_for` with one `match`. `Ok(Failed(task_error))` holds the error of the workflow or of the node: `task_error.code` names it (for example `RUN_FAILED`, `RUN_PAUSED`). `Err(read_error)` is a read that gave no outcome. `ReadError` is a closed union of frozen classes, one per catalog code, each with `code` and `message`.
 
 ```python
 from horsies import Err, Failed, Ok, Succeeded, WorkflowHandle
@@ -400,18 +400,18 @@ appearing during a pause are expected, not a fault.
 ### `get()` semantics
 
 - Polls via PostgreSQL `LISTEN` on `horsies_run_done` channel, with 1-second polling fallback.
-- `COMPLETED` → returns `Ok(Succeeded(value))` with the output node's value. With no `output` it returns `Ok(Succeeded(NoWorkflowOutput()))`; `results()`, `nodes()` and `result_for(node)` give the node values. With a success case that does not require the output node: a `SKIPPED` output node → `Ok(Failed(task_error))` with `OutcomeCode.WORKFLOW_OUTPUT_SKIPPED`, and a `FAILED` output node → `Ok(Failed(task_error))` with that node's error. A `COMPLETED` row whose result is NULL or empty → `Err(ReadResultDeserializationError(...))`: the library always stores a result with `COMPLETED`.
-- `FAILED` / `CANCELLED` → returns `Ok(Failed(task_error))`: the stored error, or `OutcomeCode.WORKFLOW_FAILED` / `WORKFLOW_CANCELLED` when the error is NULL (no error is stored). An empty stored error → `Err(ReadResultDeserializationError(...))`.
-- `EXPIRED` → returns `Ok(Failed(task_error))` with `OutcomeCode.WORKFLOW_EXPIRED`. The error `data` holds the policy name and the age.
+- `COMPLETED` → returns `Ok(Succeeded(value))` with the output node's value. With no `output` it returns `Ok(Succeeded(NoWorkflowOutput()))`; `results()`, `nodes()` and `result_for(node)` give the node values. With a success case that does not require the output node: a `SKIPPED` output node → `Ok(Failed(task_error))` with `OutcomeCode.RUN_OUTPUT_SKIPPED`, and a `FAILED` output node → `Ok(Failed(task_error))` with that node's error. A `COMPLETED` row whose result is NULL or empty → `Err(ReadResultDeserializationError(...))`: the library always stores a result with `COMPLETED`.
+- `FAILED` / `CANCELLED` → returns `Ok(Failed(task_error))`: the stored error, or `OutcomeCode.RUN_FAILED` / `RUN_CANCELLED` when the error is NULL (no error is stored). An empty stored error → `Err(ReadResultDeserializationError(...))`.
+- `EXPIRED` → returns `Ok(Failed(task_error))` with `OutcomeCode.RUN_EXPIRED`. The error `data` holds the policy name and the age.
 - A stored error that is not JSON, is JSON but not an object, or does not decode as a `TaskError` → `Err(ReadResultDeserializationError(...))`, with the cause in the message. Any other exception in the decode is a defect and propagates.
 - The workflow row is removed after `get()` read its terminal status, also `COMPLETED` (retention) → `Err(ReadWorkflowNotFound(...))`.
 - A status read that fails: no workflow has the id → `Err(ReadWorkflowNotFound(...))`; a database failure or a stored status that does not parse → `Err(ReadDatabaseError(...))`.
-- `PAUSED` → returns immediately with `Ok(Failed(task_error))` with `OutcomeCode.WORKFLOW_PAUSED`.
+- `PAUSED` → returns immediately with `Ok(Failed(task_error))` with `OutcomeCode.RUN_PAUSED`.
 - Timeout → returns `Err(ReadWaitTimeout(...))`. The workflow can still end; a later `get()` can read its outcome.
 
 ### `result_for()` semantics
 
-Non-blocking single DB query. Returns `Err(ReadWorkflowNotFound(...))` if no workflow has the id of the handle, `Err(ReadNodeNotFound(...))` if the workflow has no node of the node id (the same id gives the same error on every read), and `Err(ReadResultNotReady(...))` if the node exists and has no result yet. A node of a source that this process does not register reads its stored error as a `Failed` outcome; a stored value needs the registered type, so it is `Err(ReadResultDeserializationError(...))`. Always call `handle.get()` first to wait for completion. A node with no `node_id` returns `Err(ReadWorkflowContextMissingId(...))`.
+Non-blocking single DB query. Returns `Err(ReadWorkflowNotFound(...))` if no workflow has the id of the handle, `Err(ReadNodeNotFound(...))` if the workflow has no node of the node id (the same id gives the same error on every read), and `Err(ReadResultNotReady(...))` if the node exists and has no result yet. A node of a source that this process does not register reads its stored error as a `Failed` outcome; a stored value needs the registered type, so it is `Err(ReadResultDeserializationError(...))`. Always call `handle.get()` first to wait for completion. A node with no `node_id` returns `Err(ReadGraphContextMissingId(...))`.
 
 ### WorkflowHandleError / WorkflowHandleErrorCode
 
@@ -497,7 +497,7 @@ class WorkflowNodeInfo:
 1. Task fails → workflow immediately becomes `PAUSED`.
 2. No new `PENDING → READY` or `READY → ENQUEUED` transitions.
 3. Already-running tasks may complete (cooperative stop, no force-kill).
-4. `handle.get()` returns immediately with `Ok(Failed(task_error))`, with the code `WORKFLOW_PAUSED`.
+4. `handle.get()` returns immediately with `Ok(Failed(task_error))`, with the code `RUN_PAUSED`.
 5. Only `handle.resume()` or `handle.cancel()` can un-pause.
 6. Cascades: pause propagates to all running child workflows (BFS). Resume propagates similarly.
 
@@ -521,16 +521,16 @@ policy = SuccessPolicy(
 - `required` and `optional` take any node: `TaskNode` or `SubWorkflowNode`.
 - `optional` is declarative: it records which nodes may fail, and it has no runtime effect. A node that no case requires does not change the result, with or without `optional`.
 - Without policy: any task failure → `FAILED`.
-- No case satisfied: `WORKFLOW_SUCCESS_CASE_NOT_MET` error.
+- No case satisfied: `RUN_SUCCESS_CASE_NOT_MET` error.
 - A case does not have to require the output node. The workflow is then `COMPLETED`, and its output node can end `SKIPPED` or `FAILED`.
-  - For a `SKIPPED` output node, `get()` returns `Ok(Failed(task_error))` with `WORKFLOW_OUTPUT_SKIPPED`. The workflow succeeded and has no output; no stored data is corrupt. `data` holds `workflow_id`, `output_node_id`, `output_task_index` and `output_task_name`.
+  - For a `SKIPPED` output node, `get()` returns `Ok(Failed(task_error))` with `RUN_OUTPUT_SKIPPED`. The workflow succeeded and has no output; no stored data is corrupt. `data` holds `workflow_id`, `output_node_id`, `output_task_index` and `output_task_name`.
   - For a `FAILED` output node, `get()` returns `Ok(Failed(task_error))` with that node's error.
 - A node is `COMPLETED` only when its result is a success. A `SubWorkflowNode` of a child that is `COMPLETED` with a `Failed` output is `FAILED` and holds the child's error.
   - `on_error` runs. A dependent with `allow_failed_dependencies=False` is `SKIPPED`; with `allow_failed_dependencies=True` it receives `Failed(error)`. `join="any"` and `join="quorum"` do not count the node. A `SuccessCase` that requires the node is not met.
   - `result_for()` returns `Ok(Failed(error))`. `results()` and `tasks()` hold `Failed(error)`. Without a success policy the parent is `FAILED`, and its `get()` returns `Ok(Failed(error))`.
   - `SubWorkflowSummary.status` is `COMPLETED` on this `FAILED` node. `SubWorkflowSummary.output` is `None`.
   - A parent can complete when the node is in `optional` or in no case. `OnError.FAIL` stores the node's error on the workflow, and the workflow stays `RUNNING`; the success case then decides. A `COMPLETED` parent keeps that error in its error column, as for a failed `TaskNode`. `OnError.PAUSE` pauses the parent.
-  - The next level sees a parent that is `FAILED` as a failed child, with `SUB_WORKFLOW_FAILED`. A parent that is `COMPLETED` with this node as its output stores the error, so the next level is `FAILED` with the same error.
+  - The next level sees a parent that is `FAILED` as a failed child, with `CHILD_RUN_FAILED`. A parent that is `COMPLETED` with this node as its output stores the error, so the next level is `FAILED` with the same error.
 - A `COMPLETED` child whose stored result is not a well-formed result envelope, or that stores no result, makes a `FAILED` node. The node holds an error envelope with `RESULT_DESERIALIZATION_ERROR` that names the child and the cause, so each reader and the parent's `get()` report that code in `Failed(task_error)`. The stored text stays on the child workflow row.
 
 ## WorkflowContext
@@ -621,13 +621,13 @@ Accessed via `workflow_context.summary_for(subworkflow_node)`.
 
 ### Recovery limit
 
-A recovery repair that raises rolls back, and the next reaper pass runs it again. A workflow fails closed after `RecoveryConfig.workflow_recovery_failure_limit` passes (default 25, 3–1000) with a persistent raise, with `WORKFLOW_RECOVERY_LIMIT_REACHED`.
+A recovery repair that raises rolls back, and the next reaper pass runs it again. A workflow fails closed after `RecoveryConfig.workflow_recovery_failure_limit` passes (default 25, 3–1000) with a persistent raise, with `RUN_RECOVERY_LIMIT_REACHED`.
 
 - Transient: `OperationalError`, `InterfaceError`, a pool timeout, a disconnect, and the error after a lost connection. It does not count, so a database outage cannot fail a workflow.
 - Persistent: a defect, stored data that the engine cannot use, and a SQL error outside `OperationalError`. It counts once per pass, for the workflow.
 - The count is stored in `horsies_run_recovery_failures`, so a restart keeps it. A reaper pass in which a repair of the workflow finished and no repair of it raised a persistent error resets the count, so a raise after a repair counts from one. A pass that does not select the workflow, or whose repairs of it raised only transient errors, keeps the count.
 - At the limit: the node that raised goes `FAILED`, other `PENDING` and `READY` nodes go `SKIPPED`, and a stored first error stays. Live nodes finish, and the workflow goes `FAILED` at the last one. A `success_policy` that nodes met can then end it `COMPLETED`. With no live node it goes `FAILED` at once, with no `success_policy` evaluation.
-- A child at the limit fails its parent node with `SUB_WORKFLOW_FAILED`.
+- A child at the limit fails its parent node with `CHILD_RUN_FAILED`.
 - A phase-2 row whose progression raises counts toward `finalization_quarantine_after_attempts`. At that bound the row moves to quarantine and the workflow fails the same way.
 
 ### SKIPPED cascade
@@ -729,12 +729,12 @@ node_b = TaskNode(function=process, waits_for=[node_a], args_from={"data": node_
 ## Known Constraints
 
 - The DAG of a workflow is fixed when it starts. A `SubWorkflowNode` builds its child DAG from upstream results when the node becomes ready (`build_with()` with `args_from`).
-- A child workflow has at most depth 32 (a top-level workflow has depth 0). A deeper child is not started: its `SubWorkflowNode` fails with `SUBWORKFLOW_DEPTH_LIMIT_REACHED`, and `on_error` applies.
+- A child workflow has at most depth 32 (a top-level workflow has depth 0). A deeper child is not started: its `SubWorkflowNode` fails with `CHILD_GRAPH_DEPTH_LIMIT_REACHED`, and `on_error` applies.
 - A `WorkflowSpec` holds at most 10,000 nodes; more raises HRS-038 when the spec is built. Split larger work into `SubWorkflowNode`s.
 - `workflow_context_from` scope is per-task, does not propagate downstream.
 - A start with an existing `workflow_id` must send the same start command; another command is `WorkflowStartCommandConflict`. Runs started before this release are not checked. The protection ends when retention deletes the workflow row.
 - WorkflowSpec and all nodes are frozen after construction. Reusing node objects across specs is safe (they are copied internally).
-- `PAUSED` is not terminal. `handle.get()` returns immediately with `Ok(Failed(task_error))` with `WORKFLOW_PAUSED`; does not wait for resume.
+- `PAUSED` is not terminal. `handle.get()` returns immediately with `Ok(Failed(task_error))` with `RUN_PAUSED`; does not wait for resume.
 
 ## All Public Imports
 
@@ -768,6 +768,6 @@ from horsies import (
     TaskOutcome, Succeeded, Failed, ReadResult, ReadError,
     ReadWaitTimeout, ReadWorkflowNotFound, ReadNodeNotFound, ReadResultNotReady, ReadResultDeserializationError,
     ReadDatabaseError, ReadNoTypeAvailable, ReadAsyncContext, ReadWaitInsideTask, ReadInvalidInput,
-    ReadWorkflowContextMissingId,
+    ReadGraphContextMissingId,
 )
 ```

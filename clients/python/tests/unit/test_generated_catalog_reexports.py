@@ -140,13 +140,13 @@ REEXPORTS: Final[tuple[tuple[type[enum.Enum], type[enum.Enum], tuple[str, ...]],
             'WORKER_RESOLUTION_ERROR',
             'WORKER_SERIALIZATION_ERROR',
             'RESULT_DESERIALIZATION_ERROR',
-            'WORKFLOW_ENQUEUE_FAILED',
-            'SUBWORKFLOW_LOAD_FAILED',
-            'WORKFLOW_RECOVERY_LIMIT_REACHED',
-            'SUBWORKFLOW_DEPTH_LIMIT_REACHED',
+            'RUN_ENQUEUE_FAILED',
+            'CHILD_GRAPH_LOAD_FAILED',
+            'RUN_RECOVERY_LIMIT_REACHED',
+            'CHILD_GRAPH_DEPTH_LIMIT_REACHED',
             'TASK_BLOCKED_LOOP',
             'NEIGHBOUR_BLOCKED_LOOP',
-            'WORKFLOW_START_INCOMPLETE',
+            'RUN_START_INCOMPLETE',
             'START_REFUSED',
         ),
     ),
@@ -155,7 +155,7 @@ REEXPORTS: Final[tuple[tuple[type[enum.Enum], type[enum.Enum], tuple[str, ...]],
         horsies._catalog.task_codes.ContractCode,
         (
             'RETURN_TYPE_MISMATCH',
-            'WORKFLOW_CONTEXT_MISSING_ID',
+            'GRAPH_CONTEXT_MISSING_ID',
             'NODE_NOT_IN_CONTEXT',
             'NO_TYPE_AVAILABLE',
         ),
@@ -166,7 +166,7 @@ REEXPORTS: Final[tuple[tuple[type[enum.Enum], type[enum.Enum], tuple[str, ...]],
         (
             'WAIT_TIMEOUT',
             'TASK_NOT_FOUND',
-            'WORKFLOW_NOT_FOUND',
+            'RUN_NOT_FOUND',
             'NODE_NOT_FOUND',
             'RESULT_NOT_AVAILABLE',
             'RESULT_NOT_READY',
@@ -183,14 +183,14 @@ REEXPORTS: Final[tuple[tuple[type[enum.Enum], type[enum.Enum], tuple[str, ...]],
             'TASK_CANCELLED',
             'TASK_EXPIRED',
             'TASK_TIMEOUT',
-            'WORKFLOW_PAUSED',
-            'WORKFLOW_EXPIRED',
-            'WORKFLOW_FAILED',
-            'WORKFLOW_CANCELLED',
+            'RUN_PAUSED',
+            'RUN_EXPIRED',
+            'RUN_FAILED',
+            'RUN_CANCELLED',
             'UPSTREAM_SKIPPED',
-            'SUB_WORKFLOW_FAILED',
-            'WORKFLOW_SUCCESS_CASE_NOT_MET',
-            'WORKFLOW_OUTPUT_SKIPPED',
+            'CHILD_RUN_FAILED',
+            'RUN_SUCCESS_CASE_NOT_MET',
+            'RUN_OUTPUT_SKIPPED',
         ),
     ),
     (
@@ -349,7 +349,7 @@ def test_is_terminal_holds_exactly_for_the_terminal_members(
 
 def test_the_built_in_registry_holds_every_generated_member() -> None:
     # `BUILTIN_CODE_REGISTRY` is built from the four re-exported families;
-    # `WORKFLOW_START_INCOMPLETE` is a built-in name, so a custom code cannot
+    # `RUN_START_INCOMPLETE` is a built-in name, so a custom code cannot
     # take it.
     families = (
         tasks.OperationalCode,
@@ -360,8 +360,8 @@ def test_the_built_in_registry_holds_every_generated_member() -> None:
     expected = {member.value: member for family in families for member in family}
     assert tasks.BUILTIN_CODE_REGISTRY == expected
     assert (
-        tasks.BUILTIN_CODE_REGISTRY['WORKFLOW_START_INCOMPLETE']
-        is tasks.OperationalCode.WORKFLOW_START_INCOMPLETE
+        tasks.BUILTIN_CODE_REGISTRY['RUN_START_INCOMPLETE']
+        is tasks.OperationalCode.RUN_START_INCOMPLETE
     )
     with pytest.raises(ValueError, match='reserved built-in error code'):
-        tasks.TaskError(code='WORKFLOW_START_INCOMPLETE')
+        tasks.TaskError(code='RUN_START_INCOMPLETE')

@@ -31,7 +31,7 @@ from horsies.core.models.workflow.typing_utils import (
 from horsies.core.models.workflow.context import (
     SubWorkflowSummary,
     WorkflowMetadata,
-    WorkflowContextMissingId,
+    GraphContextMissingId,
     NodeNotInContext,
     WorkflowContext,
 )
@@ -85,7 +85,7 @@ __all__ = [
     # context
     'SubWorkflowSummary',
     'WorkflowMetadata',
-    'WorkflowContextMissingId',
+    'GraphContextMissingId',
     'NodeNotInContext',
     'WorkflowContext',
     # handle

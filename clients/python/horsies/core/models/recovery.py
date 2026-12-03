@@ -246,7 +246,7 @@ class RecoveryConfig(BaseModel):
         description=(
             'Reaper passes in which the recovery of a workflow may raise a '
             'persistent error before the workflow fails with '
-            'WORKFLOW_RECOVERY_LIMIT_REACHED. A connection, lock or timeout '
+            'RUN_RECOVERY_LIMIT_REACHED. A connection, lock or timeout '
             'error does not count, so a database outage cannot fail a '
             'workflow. At the default check interval, the default limit is '
             'reached 24 intervals after the first pass, about 720 seconds. '

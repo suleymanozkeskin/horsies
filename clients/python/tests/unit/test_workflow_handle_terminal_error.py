@@ -79,9 +79,9 @@ class TestNoStoredError:
     @pytest.mark.parametrize(
         ('status', 'code'),
         [
-            (WorkflowStatus.FAILED, OutcomeCode.WORKFLOW_FAILED),
-            (WorkflowStatus.CANCELLED, OutcomeCode.WORKFLOW_CANCELLED),
-            (WorkflowStatus.EXPIRED, OutcomeCode.WORKFLOW_EXPIRED),
+            (WorkflowStatus.FAILED, OutcomeCode.RUN_FAILED),
+            (WorkflowStatus.CANCELLED, OutcomeCode.RUN_CANCELLED),
+            (WorkflowStatus.EXPIRED, OutcomeCode.RUN_EXPIRED),
         ],
         ids=['FAILED', 'CANCELLED', 'EXPIRED'],
     )
@@ -158,7 +158,7 @@ class TestLegacyExpiryText:
         result = await handle.get_async(wait_ms=0)
 
         error = _failed_error(result)
-        assert error.code is OutcomeCode.WORKFLOW_EXPIRED
+        assert error.code is OutcomeCode.RUN_EXPIRED
         assert error.message == LEGACY_EXPIRY_TEXT
 
 

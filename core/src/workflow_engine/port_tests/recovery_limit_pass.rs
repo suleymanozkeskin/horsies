@@ -411,7 +411,7 @@ async fn a_recovered_node_beside_a_raising_node_keeps_the_count() {
     assert_eq!(node_status(&db.pool, workflow_id, 0).await, "FAILED");
     assert_eq!(
         workflow_error_code(&db.pool, workflow_id).await.as_deref(),
-        Some("WORKFLOW_RECOVERY_LIMIT_REACHED")
+        Some("RUN_RECOVERY_LIMIT_REACHED")
     );
     db.drop().await;
 }
@@ -696,7 +696,7 @@ async fn the_limit_bounds_case_1_and_get_returns_the_limit_error() {
     {
         TaskResult::Err(error) => assert_eq!(
             code(&error).as_deref(),
-            Some("WORKFLOW_RECOVERY_LIMIT_REACHED"),
+            Some("RUN_RECOVERY_LIMIT_REACHED"),
             "{error:?}"
         ),
         TaskResult::Ok(value) => panic!("get() of a failed workflow returned ok {value}"),
@@ -729,10 +729,7 @@ async fn the_limit_bounds_case_1_5() {
             .error
             .expect("the limit stores its error"),
     );
-    assert_eq!(
-        code(&error).as_deref(),
-        Some("WORKFLOW_RECOVERY_LIMIT_REACHED")
-    );
+    assert_eq!(code(&error).as_deref(), Some("RUN_RECOVERY_LIMIT_REACHED"));
     let data = error
         .data_value()
         .expect("the limit error carries its facts");
@@ -822,7 +819,7 @@ async fn the_limit_bounds_a_missing_output_node_row() {
     assert_eq!(workflow_status(&db.pool, workflow_id).await, "FAILED");
     assert_eq!(
         workflow_error_code(&db.pool, workflow_id).await.as_deref(),
-        Some("WORKFLOW_RECOVERY_LIMIT_REACHED")
+        Some("RUN_RECOVERY_LIMIT_REACHED")
     );
     db.drop().await;
 }
@@ -875,7 +872,7 @@ async fn a_live_node_finishes_and_ends_the_workflow() {
     assert_eq!(workflow_status(&db.pool, workflow_id).await, "FAILED");
     assert_eq!(
         workflow_error_code(&db.pool, workflow_id).await.as_deref(),
-        Some("WORKFLOW_RECOVERY_LIMIT_REACHED")
+        Some("RUN_RECOVERY_LIMIT_REACHED")
     );
     assert_eq!(pass(&db.pool, &child_specs).await.over_failure_limit, 0);
     db.drop().await;
@@ -928,7 +925,7 @@ async fn a_child_at_the_limit_fails_the_parent_node() {
         .result
         .expect("the parent node stores its child's failure");
     let error = stored_result_error(&stored);
-    assert_eq!(code(&error).as_deref(), Some("SUB_WORKFLOW_FAILED"));
+    assert_eq!(code(&error).as_deref(), Some("CHILD_RUN_FAILED"));
     assert!(stored.contains(LIMIT_MESSAGE), "{stored}");
     db.drop().await;
 }
@@ -1134,7 +1131,7 @@ async fn a_raised_phase2_row_is_counted_and_fails_the_workflow_at_the_bound() {
     assert_eq!(failure_class.as_deref(), Some("RAISED"));
     assert_eq!(
         workflow_error_code(&db.pool, workflow_id).await.as_deref(),
-        Some("WORKFLOW_RECOVERY_LIMIT_REACHED")
+        Some("RUN_RECOVERY_LIMIT_REACHED")
     );
     assert_eq!(phase2_pass(&db.pool).await.considered, 0);
     db.drop().await;

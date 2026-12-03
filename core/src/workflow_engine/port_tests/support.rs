@@ -937,7 +937,7 @@ pub(super) fn result_of_end(
 ) -> TaskResult<serde_json::Value> {
     match wait {
         WorkflowWait::NotFound => TaskResult::Err(TaskError::built_in(
-            RetrievalCode::WorkflowNotFound,
+            RetrievalCode::RunNotFound,
             format!("workflow {workflow_id} not found"),
         )),
         WorkflowWait::TimedOut => TaskResult::Err(TaskError::built_in(
@@ -945,7 +945,7 @@ pub(super) fn result_of_end(
             format!("workflow {workflow_id} is not terminal"),
         )),
         WorkflowWait::Ended(WorkflowEnd::Paused) => TaskResult::Err(TaskError::built_in(
-            OutcomeCode::WorkflowPaused,
+            OutcomeCode::RunPaused,
             "workflow is paused awaiting intervention",
         )),
         WorkflowWait::Ended(WorkflowEnd::Ended {
@@ -969,9 +969,9 @@ pub(super) fn result_of_end(
 /// The code of an ended status with no stored error.
 fn ended_code(status: TerminalErrorStatus) -> OutcomeCode {
     match status {
-        TerminalErrorStatus::Failed => OutcomeCode::WorkflowFailed,
-        TerminalErrorStatus::Cancelled => OutcomeCode::WorkflowCancelled,
-        TerminalErrorStatus::Expired => OutcomeCode::WorkflowExpired,
+        TerminalErrorStatus::Failed => OutcomeCode::RunFailed,
+        TerminalErrorStatus::Cancelled => OutcomeCode::RunCancelled,
+        TerminalErrorStatus::Expired => OutcomeCode::RunExpired,
     }
 }
 
