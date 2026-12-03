@@ -1839,8 +1839,12 @@ expect = "fail"
 [[check]]
 id = "end-path-ts-refusal-drops-the-stop-answer"
 file = "clients/typescript/horsies/src/child/end-path.ts"
-find = '''refusedProgress.kind === "stopped"'''
-replace = '''refusedProgress.kind === "never"'''
+find = '''      const refusedProgress = walk.port.work(done.slice.work);
+
+      return refusedProgress.kind === "stopped"'''
+replace = '''      const refusedProgress = walk.port.work(done.slice.work);
+
+      return refusedProgress.kind === "never"'''
 command = '''cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/child/end-path-slices.test.ts -t "a refusal in a slice that the core stopped"'''
 expect = "fail"
 
