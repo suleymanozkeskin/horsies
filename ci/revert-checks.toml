@@ -1733,6 +1733,7 @@ find = '''    if (buffer.spent()) {
 replace = '''    if (value.length !== length) {'''
 command = '''cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/codec/end-path-writer.test.ts -t "25,000 ints yield twice"'''
 expect = "fail"
+timeout_minutes = 45
 
 [[check]]
 id = "end-path-ts-string-in-one-piece"
@@ -1741,6 +1742,7 @@ find = '''  if (!isString(value) || value.length <= END_SLICE_BYTES) {'''
 replace = '''  if (!isString(value) || value.length <= Number.MAX_SAFE_INTEGER) {'''
 command = '''cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/codec/end-path-writer.test.ts -t "a string of 3 MiB writes the text of JSON.stringify"'''
 expect = "fail"
+timeout_minutes = 45
 
 [[check]]
 id = "end-path-ts-conversion-skips-read-back"
@@ -1758,6 +1760,7 @@ replace = '''    case "taskOutcome":
       return { position: "plainLeaf", kind };'''
 command = '''cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/codec/end-path-writer.test.ts -t "a conversion is read back"'''
 expect = "fail"
+timeout_minutes = 45
 
 [[check]]
 id = "end-path-ts-no-stop-check"
@@ -1768,6 +1771,7 @@ replace = '''    if (progress.kind === "stopped" && progress.cause === undefined
       return { kind: "stopped", cause: progress.cause };'''
 command = '''cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/child/end-path-slices.test.ts -t "a stop at the second slice ends the walk"'''
 expect = "fail"
+timeout_minutes = 45
 
 [[check]]
 id = "end-path-ts-one-bracket-for-all-slices"
@@ -1776,6 +1780,7 @@ find = '    const done = walk.marks.endPath(() => sliceDone(walk.port, steps, bu
 replace = '    const done = sliceDone(walk.port, steps, buffer);'
 command = '''cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/child/end-path-slices.test.ts -t "a root checked unit of more than one slice"'''
 expect = "fail"
+timeout_minutes = 45
 
 [[check]]
 id = "end-path-ts-unit-passes-add-no-work"
@@ -1784,6 +1789,7 @@ find = '''    buffer.addWork(characters);'''
 replace = '''    void characters;'''
 command = '''cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/child/end-path-slices.test.ts -t "a root checked unit of more than one slice"'''
 expect = "fail"
+timeout_minutes = 45
 
 [[check]]
 id = "end-path-ts-array-open-costs-no-credit"
@@ -1792,6 +1798,7 @@ find = '''  buffer.writeOpening("[");'''
 replace = '''  buffer.writeFraming("[");'''
 command = '''cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/codec/end-path-writer.test.ts -t "200,000 empty arrays yield"'''
 expect = "fail"
+timeout_minutes = 45
 
 [[check]]
 id = "end-path-ts-record-open-costs-no-credit"
@@ -1804,6 +1811,7 @@ replace = '''  buffer.writeFraming("{");
   for (const [index, key] of keys.entries()) {'''
 command = '''cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/codec/end-path-writer.test.ts -t "200,000 empty records yield"'''
 expect = "fail"
+timeout_minutes = 45
 
 [[check]]
 id = "end-path-ts-object-open-costs-no-credit"
@@ -1814,6 +1822,7 @@ replace = '''  buffer.writeFraming("{");
   let first = true;'''
 command = '''cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/codec/end-path-writer.test.ts -t "200,000 objects with no member yield"'''
 expect = "fail"
+timeout_minutes = 45
 
 [[check]]
 id = "end-path-ts-absent-member-costs-no-credit"
@@ -1823,6 +1832,7 @@ find = '''    buffer.spendExamined();
 replace = ''''''
 command = '''cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/codec/end-path-writer.test.ts -t "200,000 objects of 50 absent optional members yield"'''
 expect = "fail"
+timeout_minutes = 45
 
 [[check]]
 id = "end-path-ts-read-back-parse-has-no-value-cap"
@@ -1831,14 +1841,16 @@ find = '''sliceValues >= END_SLICE_VALUES || '''
 replace = ''''''
 command = '''cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/codec/end-path-writer.test.ts -t "25,000 integers"'''
 expect = "fail"
+timeout_minutes = 45
 
 [[check]]
 id = "end-path-ts-read-back-string-scans-in-one-chunk"
 file = "clients/typescript/horsies/src/codec/number-text.ts"
-find = '''Math.max(1, END_SLICE_BYTES - (reader.at - sliceStart))'''
+find = '''Math.max(1, END_SLICE_BYTES - (reader.offset() - sliceStart))'''
 replace = '''Number.POSITIVE_INFINITY'''
 command = '''cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/codec/end-path-writer.test.ts -t "a string literal of 3 MiB yields inside the string"'''
 expect = "fail"
+timeout_minutes = 45
 
 [[check]]
 id = "end-path-ts-refusal-drops-the-stop-answer"
@@ -1847,14 +1859,15 @@ find = '''refusedProgress.kind === "stopped"'''
 replace = '''refusedProgress.kind === "never"'''
 command = '''cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/child/end-path-slices.test.ts -t "a refusal in a slice that the core stopped"'''
 expect = "fail"
+timeout_minutes = 45
 
 [[check]]
 id = "end-path-ts-read-back-parse-of-a-small-unit-has-no-slices"
 file = "clients/typescript/horsies/src/codec/end-path-writer.ts"
-find = '''  const tree = yield* readTreeInSlices(json, (characters) => {
+find = '''  const tree = yield* readTreeInSlices(writtenPiecesOf(text.pieces), (characters) => {
     buffer.addWork(characters);
   });'''
-replace = '''  const treeSteps = readTreeInSlices(json, (characters) => {
+replace = '''  const treeSteps = readTreeInSlices(writtenPiecesOf(text.pieces), (characters) => {
     buffer.addWork(characters);
   });
   let treeStep = treeSteps.next();
@@ -1870,6 +1883,7 @@ replace = '''  const treeSteps = readTreeInSlices(json, (characters) => {
   const tree = treeStep.value;'''
 command = '''cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/codec/end-path-writer.test.ts -t "a dense unit under 1 MiB yields"'''
 expect = "fail"
+timeout_minutes = 45
 
 [[check]]
 id = "slot-count-that-does-not-grow-is-merged-not-refused"
@@ -1947,9 +1961,9 @@ timeout_minutes = 45
 [[check]]
 id = "end-path-result-over-the-bound-is-read-first"
 file = "core/src/worker/executor/child_host/run.rs"
-find = '    if let Err(over) = output.refuse_above_bound() {'
-replace = '    if let Err(over) = Ok::<(), ResultOverBound>(()) {'
-command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::tests::a_result_above_the_frame_bound_is_a_serialization_error_with_result_bytes_above --exact'
+find = '    if output.is_above_the_result_bound() {'
+replace = '    if false && output.is_above_the_result_bound() {'
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::tests::a_value_within_the_envelope_of_the_frame_bound_is_refused_by_its_length --exact'
 expect = "fail"
 timeout_minutes = 45
 [[check]]
@@ -2125,9 +2139,9 @@ timeout_minutes = 45
 
 [[check]]
 id = "end-path-ok-envelope-suffix-differs-from-the-stored-form"
-file = "core/src/worker/executor/child_host/result_blocks.rs"
-find = '''const OK_ENVELOPE_SUFFIX: &[u8] = br#","err":null}"#;'''
-replace = '''const OK_ENVELOPE_SUFFIX: &[u8] = br#", "err":null}"#;'''
+file = "core/src/core/task/result_blocks.rs"
+find = '''pub(crate) const OK_ENVELOPE_SUFFIX: &[u8] = br#","err":null}"#;'''
+replace = '''pub(crate) const OK_ENVELOPE_SUFFIX: &[u8] = br#", "err":null}"#;'''
 command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::stored_form_vector_tests::the_frame_bytes_from_blocks_equal_the_bytes_from_the_stored_text --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -2146,10 +2160,12 @@ timeout_minutes = 45
 [[check]]
 id = "end-path-result-over-the-bound-names-no-task"
 file = "core/src/worker/executor/child_host/run.rs"
-find = '''        "task_name": task_name,
-        "result_bytes_above": over.bytes_above,'''
-replace = '        "result_bytes_above": over.bytes_above,'
-command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::tests::a_result_above_the_frame_bound_is_a_serialization_error_with_result_bytes_above --exact'
+find = '''    let _no_earlier_name = data.insert(
+        RESULT_OVER_BOUND_TASK_NAME_KEY.to_owned(),
+        serde_json::Value::from(task_name),
+    );'''
+replace = '    let _no_earlier_name = task_name;'
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::tests::a_value_within_the_envelope_of_the_frame_bound_is_refused_by_its_length --exact'
 expect = "fail"
 timeout_minutes = 45
 
@@ -2336,8 +2352,8 @@ timeout_minutes = 45
 [[check]]
 id = "end-path-over-bound-outcome-takes-the-task-name-of-no-host"
 file = "core/src/worker/executor/child_host/run.rs"
-find = '        RawTaskResult::OverBound(over) => result_over_bound_end(task_name, over),'
-replace = '        RawTaskResult::OverBound(over) => result_over_bound_end("", over),'
+find = '        RawTaskResult::OverBound(_over) => result_over_bound_end(task_name),'
+replace = '        RawTaskResult::OverBound(_over) => result_over_bound_end(""),'
 command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::tests::an_over_bound_outcome_is_a_serialization_error_with_the_task_name_of_the_host --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -2354,18 +2370,150 @@ timeout_minutes = 45
 [[check]]
 id = "ts-end-path-sends-one-full-string-again"
 file = "clients/typescript/horsies/src/child/end-path.ts"
-find = '  for (const piece of splitPieces(slice.text)) {'
-replace = '  for (const piece of [slice.text]) {'
-command = 'cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/child/end-path-slices.test.ts -t "a 300 MiB string goes to the core in pieces"'
+find = '    for (const piece of splitPieces(text)) {'
+replace = '    for (const piece of [text]) {'
+command = 'cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test --timeout 600000 tests/unit/child/end-path-slices.test.ts -t "a 300 MiB string goes to the core in pieces"'
 expect = "fail"
 timeout_minutes = 45
 
 [[check]]
-id = "result-blocks-over-bound-reports-the-default-bound"
+id = "end-path-over-bound-reports-the-frame-bound"
+file = "core/src/worker/executor/child_host/run.rs"
+find = '        serde_json::Value::from(MAX_RESULT_VALUE_BYTES),'
+replace = '        serde_json::Value::from(MAX_BODY_BYTES),'
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::tests::an_over_bound_outcome_is_a_serialization_error_with_the_task_name_of_the_host --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "result-value-bound-keeps-the-ok-envelope"
 file = "core/src/core/task/result_blocks.rs"
-find = '            bytes_above: u64::try_from(self.bound).unwrap_or(u64::MAX),'
-replace = '            bytes_above: MAX_BODY_BYTES,'
-command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::result_blocks_tests::an_append_above_the_bound_is_refused_and_appends_nothing --exact'
+find = '    MAX_BODY_BYTES - (OK_ENVELOPE_PREFIX.len() + OK_ENVELOPE_SUFFIX.len()) as u64;'
+replace = '    MAX_BODY_BYTES;'
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::result_blocks_tests::the_default_bound_is_the_frame_bound_less_the_ok_envelope --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "result-over-bound-message-names-no-bound"
+file = "core/src/core/task/result_blocks.rs"
+find = '    format!("the result is above the {MAX_RESULT_VALUE_BYTES} byte bound")'
+replace = '    "the result is above the bound".to_owned()'
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::tests::a_value_within_the_envelope_of_the_frame_bound_is_refused_by_its_length --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "ts-bridge-piece-before-the-latch-makes-blocks"
+file = "clients/typescript/bridge/src/child/body.rs"
+find = '            None => ResultAppend::NotLatched,'
+replace = '            None => append_to(outputs.entry(run_key).or_insert_with(|| ResultOutput::Writing(ResultBlocks::new())), text),'
+command = 'cargo test -p horsies-typescript --lib -- child::body::tests::a_piece_before_the_latch_is_refused_and_keeps_nothing --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "ts-bridge-piece-after-the-settle-makes-blocks"
+file = "clients/typescript/bridge/src/child/body.rs"
+find = '        None => ResultAppend::UnknownRun,'
+replace = '        None => append_to(outputs.entry(run_key).or_insert_with(|| ResultOutput::Writing(ResultBlocks::new())), text),'
+command = 'cargo test -p horsies-typescript --lib -- child::body::tests::a_piece_after_the_settle_is_refused_and_keeps_nothing --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "ts-bridge-latch-opens-no-blocks"
+file = "clients/typescript/bridge/src/child/body.rs"
+find = '''            let _opened_or_kept = outputs
+                .entry(run_key)
+                .or_insert_with(|| ResultOutput::Writing(ResultBlocks::new()));'''
+replace = '            let _opened_or_kept = outputs.get(&run_key);'
+command = 'cargo test -p horsies-typescript --lib -- child::body::tests::a_latch_opens_the_blocks_and_a_second_latch_keeps_them --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "ts-bridge-second-latch-drops-the-written-blocks"
+file = "clients/typescript/bridge/src/child/body.rs"
+find = '''            let _opened_or_kept = outputs
+                .entry(run_key)
+                .or_insert_with(|| ResultOutput::Writing(ResultBlocks::new()));'''
+replace = '            let _opened_or_kept = outputs.insert(run_key, ResultOutput::Writing(ResultBlocks::new()));'
+command = 'cargo test -p horsies-typescript --lib -- child::body::tests::a_latch_opens_the_blocks_and_a_second_latch_keeps_them --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "ts-end-path-unit-text-joined"
+file = "clients/typescript/horsies/src/codec/end-path-writer.ts"
+find = '  const pieces = sink.takePieces();'
+replace = '  const pieces = [sink.takePieces().join("")];'
+command = 'cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/codec/end-path-writer.test.ts -t "each pass over a unit of 3 MiB is a slice of its own"'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "ts-split-pieces-gives-a-lone-high-surrogate"
+file = "clients/typescript/horsies/src/codec/end-path-pieces.ts"
+find = '    return end - 1 > start ? end - 1 : end + 1;'
+replace = '    return end - 1 > start ? end - 1 : end;'
+command = 'cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/codec/end-path-writer.test.ts -t "splitPieces: a bound of 4 to 7 bytes"'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "ts-split-pieces-takes-a-bound-under-four"
+file = "clients/typescript/horsies/src/codec/end-path-pieces.ts"
+find = '  if (maxBytes < MIN_PIECE_BYTES) {'
+replace = '  if (maxBytes < 0) {'
+command = 'cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/codec/end-path-writer.test.ts -t "splitPieces: a bound under 4 bytes"'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "ts-over-bound-run-observed-as-returned"
+file = "clients/typescript/horsies/src/child/body.ts"
+find = '''    case "blocks":
+      return { kind: "returned" };
+    case "overBound":
+      return { kind: "failed", code: "WORKER_SERIALIZATION_ERROR" };'''
+replace = '''    case "blocks":
+    case "overBound":
+      return { kind: "returned" };'''
+command = 'cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/child/serve.test.ts -t "an over-bound run settles with its blocks"'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "ts-serve-settles-an-over-bound-run-with-a-value"
+file = "clients/typescript/horsies/src/child/serve.ts"
+find = '''      case "blocks":
+      case "overBound":'''
+replace = '''      case "overBound":
+        settledOnce(serve.native.settleBodyValue(runKey, outcome.kind));
+
+        return;
+      case "blocks":'''
+command = 'cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/child/serve.test.ts -t "an over-bound run settles with its blocks"'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "ts-test-run-keeps-a-text-over-the-bound"
+file = "clients/typescript/horsies/src/testing/run.ts"
+find = '        if (bytes > this.#bound) {'
+replace = '        if (bytes > Number.MAX_SAFE_INTEGER) {'
+command = 'cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/testing/run.test.ts -t "a result above the bound of the blocks ends with the core"'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "ts-reader-cuts-a-number-at-a-piece-edge"
+file = "clients/typescript/horsies/src/codec/number-text.ts"
+find = '''    this.#ensureNumberText();
+    NUMBER_TEXT.lastIndex = this.at;'''
+replace = '''    NUMBER_TEXT.lastIndex = this.at;'''
+command = 'cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/codec/text-sink.test.ts -t "a text cut at every pair of places reads as the joined text"'
 expect = "fail"
 timeout_minutes = 45
 

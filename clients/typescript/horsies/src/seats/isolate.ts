@@ -336,8 +336,9 @@ function seatOutcomeOf(outcome: StoredBodyOutcome): SeatOutcome {
     case "error":
       return { kind: "error", parts: outcome.parts };
     case "blocks":
-      // A seat isolate runs the whole end path: only a child with the core's latch writes result blocks.
-      throw new ClientDefect({ subject: "seat run", rule: "a seat isolate ended a body with result blocks" });
+    case "overBound":
+      // A seat isolate runs the whole end path: only a sliced end path writes result blocks or ends over the bound.
+      throw new ClientDefect({ subject: "seat run", rule: `a seat isolate ended a body with the outcome ${outcome.kind}` });
     default:
       return unreachable(outcome, "seatOutcomeOf");
   }

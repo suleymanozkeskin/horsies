@@ -1,5 +1,5 @@
 //! The output of a task body as an append-only sequence of blocks, bounded by
-//! the size of a frame body.
+//! the most bytes of a value in an ok result envelope.
 //!
 //! A task body of a client writes its result text into [`ResultBlocks`]. The
 //! child host wraps the blocks in the result envelope and writes them to the
@@ -17,23 +17,47 @@ use crate::worker::executor::protocol::MAX_BODY_BYTES;
 /// append starts a new block. A full block is never written again.
 pub(crate) const RESULT_BLOCK_BYTES: usize = 1 << 20;
 
-/// The output would pass the bound of its blocks. `bytes_above` is the bound
-/// that was hit (the bound of a frame body for the default builder): a lower
-/// bound of the size of the output, not its size.
-///
-/// The child host turns it into the `WORKER_SERIALIZATION_ERROR` of the run;
-/// a client only passes it on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("the output is above the {bytes_above} byte bound")]
-pub struct ResultOverBound {
-    pub(crate) bytes_above: u64,
+/// The text of an ok result envelope before the value.
+pub(crate) const OK_ENVELOPE_PREFIX: &[u8] = br#"{"__h_task_result__":true,"ok":"#;
+
+/// The text of an ok result envelope after the value.
+pub(crate) const OK_ENVELOPE_SUFFIX: &[u8] = br#","err":null}"#;
+
+/// The most bytes of the value text of an ok result: the bound of a frame
+/// body less the ok envelope around the value (43 bytes). A value text above
+/// it ends the run with the over-bound error, which names this bound.
+pub const MAX_RESULT_VALUE_BYTES: u64 =
+    MAX_BODY_BYTES - (OK_ENVELOPE_PREFIX.len() + OK_ENVELOPE_SUFFIX.len()) as u64;
+
+/// The key of the over-bound error data that holds the name of the task.
+pub const RESULT_OVER_BOUND_TASK_NAME_KEY: &str = "task_name";
+
+/// The key of the over-bound error data that holds the bound that the value
+/// text is above ([`MAX_RESULT_VALUE_BYTES`]): a lower bound of its size, not
+/// its size.
+pub const RESULT_OVER_BOUND_BYTES_KEY: &str = "result_bytes_above";
+
+/// The message of the over-bound error of a result: it names
+/// [`MAX_RESULT_VALUE_BYTES`]. Pure.
+pub fn result_over_bound_message() -> String {
+    format!("the result is above the {MAX_RESULT_VALUE_BYTES} byte bound")
 }
 
-impl ResultOverBound {
-    /// The output is above the bound of a frame body: the default bound.
-    pub(crate) const OF_FRAME_BODY: Self = Self {
-        bytes_above: MAX_BODY_BYTES,
-    };
+/// The output would pass the bound of its blocks. It carries no number: the
+/// child host writes the run's `WORKER_SERIALIZATION_ERROR` with its own
+/// bound, [`MAX_RESULT_VALUE_BYTES`], so the bound of a client's blocks
+/// cannot change what is stored. Only an append of [`ResultBlocks`] makes
+/// one; a client passes it on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the output is above the bound of its result blocks")]
+pub struct ResultOverBound {
+    _made_by_an_append: (),
+}
+
+/// The bound of the blocks of a result: [`MAX_RESULT_VALUE_BYTES`] as a
+/// `usize`. Pure.
+fn result_value_bound() -> usize {
+    usize::try_from(MAX_RESULT_VALUE_BYTES).unwrap_or(usize::MAX)
 }
 
 /// The bytes of one JSON value, in blocks. Appended to, never changed.
@@ -45,13 +69,17 @@ pub struct ResultBlocks {
 }
 
 impl ResultBlocks {
-    /// No byte yet; bounded by `MAX_BODY_BYTES`.
+    /// No byte yet; bounded by [`MAX_RESULT_VALUE_BYTES`].
     pub fn new() -> Self {
-        Self::with_bound(usize::try_from(MAX_BODY_BYTES).unwrap_or(usize::MAX))
+        Self::with_bound(result_value_bound())
     }
 
-    /// No byte yet; at most `bound` bytes. The over-bound outcome reports
-    /// `bound`. For tests.
+    /// No byte yet; at most `bound` bytes. The child host checks
+    /// [`MAX_RESULT_VALUE_BYTES`] itself and reports that bound, so `bound`
+    /// changes only where an append is refused. Tests of the clients use a
+    /// small bound (a test of another crate has no other way to reach the
+    /// refusal), and the Rust client's check of a send input uses
+    /// `usize::MAX`.
     #[doc(hidden)]
     pub fn with_bound(bound: usize) -> Self {
         Self {
@@ -62,13 +90,14 @@ impl ResultBlocks {
     }
 
     /// The blocks of the bytes `bytes`: one block, which owns them. No byte is
-    /// copied. The bound is checked by [`Self::refuse_above_bound`].
+    /// copied. The child host checks the length against
+    /// [`MAX_RESULT_VALUE_BYTES`] before it reads a byte.
     pub fn from_vec(bytes: Vec<u8>) -> Self {
         let len = bytes.len();
         Self {
             blocks: vec![bytes],
             len,
-            bound: usize::try_from(MAX_BODY_BYTES).unwrap_or(usize::MAX),
+            bound: result_value_bound(),
         }
     }
 
@@ -82,18 +111,12 @@ impl ResultBlocks {
         self.len == 0
     }
 
-    /// The outcome of a refused append: this builder's own bound.
-    fn over_bound(&self) -> ResultOverBound {
-        ResultOverBound {
-            bytes_above: u64::try_from(self.bound).unwrap_or(u64::MAX),
-        }
-    }
-
-    /// `Err` when the bytes are above the bound. Reads no byte.
-    pub(crate) fn refuse_above_bound(&self) -> Result<(), ResultOverBound> {
-        match self.len > self.bound {
-            true => Err(self.over_bound()),
-            false => Ok(()),
+    /// Whether the bytes are above [`MAX_RESULT_VALUE_BYTES`], the bound of
+    /// the child host, whatever the bound of these blocks. Reads no byte.
+    pub(crate) fn is_above_the_result_bound(&self) -> bool {
+        match u64::try_from(self.len) {
+            Ok(len) => len > MAX_RESULT_VALUE_BYTES,
+            Err(_beyond_u64) => true,
         }
     }
 
@@ -104,7 +127,11 @@ impl ResultBlocks {
         let total = self.len.checked_add(bytes.len());
         match total {
             Some(total) if total <= self.bound => {}
-            Some(_) | None => return Err(self.over_bound()),
+            Some(_) | None => {
+                return Err(ResultOverBound {
+                    _made_by_an_append: (),
+                })
+            }
         }
         while !bytes.is_empty() {
             let room = match self.blocks.last() {

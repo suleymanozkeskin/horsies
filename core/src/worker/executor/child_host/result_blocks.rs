@@ -4,13 +4,8 @@
 
 use std::ops::Range;
 
-use crate::core::task::result_blocks::ResultBlocks;
+use crate::core::task::result_blocks::{ResultBlocks, OK_ENVELOPE_PREFIX, OK_ENVELOPE_SUFFIX};
 use crate::worker::executor::protocol::HeldEnvelope;
-
-/// The text of an ok envelope before the value.
-const OK_ENVELOPE_PREFIX: &[u8] = br#"{"__h_task_result__":true,"ok":"#;
-/// The text of an ok envelope after the value.
-const OK_ENVELOPE_SUFFIX: &[u8] = br#","err":null}"#;
 
 /// The blocks of an ok envelope: the prefix, the value of the task in the
 /// blocks where it lies, and the suffix.

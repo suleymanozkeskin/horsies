@@ -10,7 +10,8 @@
 //    body observer. Its second argument is one frozen object: the own members of the run's runtime and the
 //    contract's `ok` and `err`. A returned Promise is awaited.
 // 3. The outcome:
-//    - `ok(value)`: the value encodes with the output kind and reads back; a refusal is `WORKER_SERIALIZATION_ERROR`;
+//    - `ok(value)`: the value encodes with the output kind and reads back; a refusal is `WORKER_SERIALIZATION_ERROR`. On
+//      a sliced end path, a text above the bound of the result blocks is `overBound`: the core writes its error;
 //    - `err({ code, message, data })`: the stored error with the custom code;
 //    - a thrown value (or a rejection): the observer's `thrown`, then the exception map: the first entry whose class
 //      the value is an instance of gives its custom code, else `UNHANDLED_EXCEPTION`; the message
@@ -46,14 +47,19 @@ import { type EndPathHost, type EndPathPort, walkInSlices } from "./end-path.ts"
 import { workflowInputOf } from "./workflow-input.ts";
 
 /**
- * The stored outcome of a body: the text of its value, the parts of its task error and the text of its data, or the
- * value's text in the run's result blocks of the core. `blocks` is the outcome of a sliced end path: the pieces of the
- * text went to the core as the walk wrote them, and the core holds the text, or its over-bound ending (the core
- * builds that error; this package does not).
+ * The stored outcome of a body:
+ * - `value`: the text of its value, from the `whole` host;
+ * - `blocks`: the pieces of the value's text went through the port of a sliced end path as the walk wrote them (in a
+ *   child, the core holds them in the run's result blocks);
+ * - `overBound`: the port kept out a piece because the text passed the bound of a result. The run ends with
+ *   `WORKER_SERIALIZATION_ERROR`, which the core builds (a test run reads the core's text from the catalog); this
+ *   package writes no error text for it;
+ * - `error`: the parts of its task error and the text of its data.
  */
 export type StoredBodyOutcome =
   | { readonly kind: "value"; readonly json: JsonText }
   | { readonly kind: "blocks" }
+  | { readonly kind: "overBound" }
   | { readonly kind: "error"; readonly parts: TaskErrorParts; readonly data: JsonText };
 
 /** Where the input and the runtime of a run come from. */
@@ -226,9 +232,24 @@ function bodyEnd(run: BodyRun, finished: Ended): BodyEnd {
     case "requested":
       return endOfCancelCause(state.cause);
     case "notRequested":
-      return outcome.kind === "error" ? { kind: "failed", code: outcome.parts.code.code } : { kind: "returned" };
+      return endOfOutcome(outcome);
     default:
       return unreachable(state, "bodyEnd");
+  }
+}
+
+/** How a body that no stop ended ended, by its outcome: the over-bound ending fails with the core's code. Pure. */
+function endOfOutcome(outcome: StoredBodyOutcome): BodyEnd {
+  switch (outcome.kind) {
+    case "value":
+    case "blocks":
+      return { kind: "returned" };
+    case "overBound":
+      return { kind: "failed", code: "WORKER_SERIALIZATION_ERROR" };
+    case "error":
+      return { kind: "failed", code: outcome.parts.code.code };
+    default:
+      return unreachable(outcome, "endOfOutcome");
   }
 }
 
@@ -323,8 +344,9 @@ async function slicedOutcome(
 
       switch (end.kind) {
         case "written":
-        case "overBound":
           return notStopped({ kind: "blocks" });
+        case "overBound":
+          return notStopped({ kind: "overBound" });
         case "refused":
           return notStopped(walkRefusedOutcome(taskName, end.refused));
         case "stopped":

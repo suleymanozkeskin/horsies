@@ -32,9 +32,17 @@ import { MAX_VALUE_JSON_DEPTH } from "../_catalog/codec_bounds.ts";
 import { isEngineKey } from "./engine-keys.ts";
 import { issuesText } from "./conversion.ts";
 import { readEnvelopeSlots } from "./envelope.ts";
-import type { JsonText } from "./json-text.ts";
+import type { JsonPieces, JsonText } from "./json-text.ts";
 import { decodeJsonNode } from "./json-value.ts";
-import { IntegralFloat, isTreeArray, isTreeObject, readTree, type TreeObject, type TreeValue } from "./number-text.ts";
+import {
+  IntegralFloat,
+  isTreeArray,
+  isTreeObject,
+  readTree,
+  readTreeOfPieces,
+  type TreeObject,
+  type TreeValue,
+} from "./number-text.ts";
 import {
   decodeRefused,
   type DecodeRefusalKind,
@@ -81,6 +89,11 @@ const PARAMETERS_DEPTH = -1;
  */
 export function decodeValue(kind: Kind, text: JsonText, form: DecodeForm): Decoded {
   return decodeNode(kind, readTree(text), ROOT_PATH, TOP_DEPTH, form);
+}
+
+/** The value of the text in `text` under `kind`, read across its pieces. Pure; see `decodeValue`. */
+export function decodeValueOfPieces(kind: Kind, text: JsonPieces, form: DecodeForm): Decoded {
+  return decodeNode(kind, readTreeOfPieces(text), ROOT_PATH, TOP_DEPTH, form);
 }
 
 /**

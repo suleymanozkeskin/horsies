@@ -23,3 +23,11 @@ export const DATA_REFUSED_STRICT_JSON_CAUSE = "StrictJsonError";
 export const DATA_REFUSED_VALUE_VALIDATION_CAUSE = "ValueValidationError";
 
 export const DATA_REFUSED_SERIALIZATION_CAUSE = "SerializationError";
+
+export const MAX_RESULT_VALUE_BYTES = 1_073_741_780;
+
+export const RESULT_OVER_BOUND_MESSAGE = "the result is above the 1073741780 byte bound";
+
+export const RESULT_OVER_BOUND_TASK_NAME_KEY = "task_name";
+
+export const RESULT_OVER_BOUND_BYTES_KEY = "result_bytes_above";

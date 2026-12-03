@@ -19,7 +19,8 @@ import {
   entryPath,
   itemPath,
 } from "./refusal.ts";
-import { bigintText, floatText, type ScalarRefused, stringText } from "./scalar-text.ts";
+import { bigintText, floatText, type ScalarRefused } from "./scalar-text.ts";
+import { appendStringText, TextSink } from "./text-sink.ts";
 import { isArray, isPlainObject, setOwn } from "./values.ts";
 
 /** A JSON value: a `bigint` holds an integer outside the safe range of a `number`. */
@@ -42,31 +43,32 @@ const WRITTEN: Written = Object.freeze(ok<true>(true));
  */
 type EngineKeys = "refused" | "kept";
 
-/** The state of one walk: the text built so far and its rules. */
-type JsonWalk = { text: string; readonly levelLimit: number; readonly engineKeys: EngineKeys };
+/** The state of one walk: the sink of its text and its rules. */
+type JsonWalk = { readonly sink: TextSink; readonly levelLimit: number; readonly engineKeys: EngineKeys };
 
-/** The stored text of a JSON value at `depth` (the arrays and objects around it), with at most `levelLimit` levels. */
-export function jsonValueText(
+/**
+ * Write the stored text of a JSON value at `depth` (the arrays and objects around it), with at most `levelLimit`
+ * levels, into `sink`. On a refusal the sink holds a part of the text, and the caller drops it. Effects: `sink`.
+ */
+export function writeJsonValue(
   value: unknown,
   path: string,
   depth: number,
   levelLimit: number,
-): Result<string, EncodeRefused> {
-  const walk: JsonWalk = { text: "", levelLimit, engineKeys: "refused" };
-  const written = writeJson(value, path, depth, walk);
-
-  return written.ok ? ok(walk.text) : written;
+  sink: TextSink,
+): Result<true, EncodeRefused> {
+  return writeJson(value, path, depth, { sink, levelLimit, engineKeys: "refused" });
 }
 
 /**
- * The text of a JSON value that keeps a key that only the engine writes, with at most `levelLimit` levels. The other
- * rules of `jsonValueText` hold. Pure.
+ * The text of a JSON value that keeps a key that only the engine writes, with at most `levelLimit` levels, as one
+ * string. The other rules of `writeJsonValue` hold. Pure.
  */
 export function engineKeysKeptText(value: unknown, path: string, levelLimit: number): Result<string, EncodeRefused> {
-  const walk: JsonWalk = { text: "", levelLimit, engineKeys: "kept" };
-  const written = writeJson(value, path, 0, walk);
+  const sink = new TextSink();
+  const written = writeJson(value, path, 0, { sink, levelLimit, engineKeys: "kept" });
 
-  return written.ok ? ok(walk.text) : written;
+  return written.ok ? ok(sink.takePieces().join("")) : written;
 }
 
 function refuse(kind: EncodeRefusalKind, path: string, detail: string): Written {
@@ -74,9 +76,15 @@ function refuse(kind: EncodeRefusalKind, path: string, detail: string): Written 
 }
 
 function append(walk: JsonWalk, text: string): Written {
-  walk.text += text;
+  walk.sink.append(text);
 
   return WRITTEN;
+}
+
+function appendString(walk: JsonWalk, value: string, path: string): Written {
+  const written = appendStringText(walk.sink, value);
+
+  return written.ok ? WRITTEN : refuse(written.error.kind, path, written.error.detail);
 }
 
 function appendScalar(walk: JsonWalk, text: Result<string, ScalarRefused>, path: string): Written {
@@ -90,7 +98,7 @@ function writeJson(value: unknown, path: string, depth: number, walk: JsonWalk):
     case "boolean":
       return append(walk, String(value));
     case "string":
-      return appendScalar(walk, stringText(value), path);
+      return appendString(walk, value, path);
     case "bigint":
       return appendScalar(walk, bigintText(value), path);
     case "number":
@@ -121,10 +129,10 @@ function writeJsonContainer(value: unknown, path: string, depth: number, walk: J
 }
 
 function writeJsonArray(items: readonly unknown[], path: string, level: number, walk: JsonWalk): Written {
-  walk.text += "[";
+  walk.sink.append("[");
 
   for (let index = 0; index < items.length; index += 1) {
-    walk.text += index > 0 ? "," : "";
+    walk.sink.append(index > 0 ? "," : "");
     const written = writeJson(items[index], itemPath(path, index), level, walk);
 
     if (!written.ok) {
@@ -141,7 +149,7 @@ function writeJsonObject(
   level: number,
   walk: JsonWalk,
 ): Written {
-  walk.text += "{";
+  walk.sink.append("{");
   let first = true;
 
   for (const key of Object.keys(object)) {
@@ -155,9 +163,9 @@ function writeJsonObject(
       }
     }
 
-    walk.text += first ? "" : ",";
+    walk.sink.append(first ? "" : ",");
     first = false;
-    const keyWritten = appendScalar(walk, stringText(key), at);
+    const keyWritten = appendString(walk, key, at);
     const written = keyWritten.ok ? writeJsonEntry(object[key], at, level, walk) : keyWritten;
 
     if (!written.ok) {
@@ -181,7 +189,7 @@ function engineKey(walk: JsonWalk, path: string): Written {
 }
 
 function writeJsonEntry(value: unknown, path: string, level: number, walk: JsonWalk): Written {
-  walk.text += ":";
+  walk.sink.append(":");
 
   return writeJson(value, path, level, walk);
 }

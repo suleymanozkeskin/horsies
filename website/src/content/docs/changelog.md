@@ -16,21 +16,50 @@ there is no migration contract between pre-1.0 versions.
 - **Rust and TypeScript: the text of a result goes into result blocks in the
   core, and the core writes the over-bound error.** A task body gave the core
   its result as one `Vec<u8>`. Now `RawTaskResult` is an enum: `Ok` holds the
-  text in `ResultBlocks` (an append-only sequence of blocks of 1 MiB, bounded
-  by `MAX_BODY_BYTES`), `OverBound` holds `ResultOverBound` (the text passed
-  the bound), and `Err` holds the task error. The Rust client writes its
-  output into the blocks as the encode runs, so no buffer doubles: the peak
-  memory of a plain 64 MiB `String` is its text plus one block. The
-  TypeScript child copies each slice of the result into the blocks in pieces
-  of at most 1 MiB, with one copy for each piece, and no longer joins the
-  pieces into one string. A result that passes `MAX_BODY_BYTES` stops the
-  encode at the bound. The core ends the run with `WORKER_SERIALIZATION_ERROR`
-  and the error data `task_name` and `result_bytes_above`; a client does not
-  build this error. The Rust error data no longer holds `expected_type`. New
-  public names: `ResultBlocks`, `ResultOverBound`, the variants of
-  `RawTaskResult`, and, in the TypeScript addon, `appendResultPiece`,
-  `settleBodyBlocks` and `ResultAppend`. The answer `latched` of
-  `bodyReturned` no longer holds `resultBytesBound`.
+  text in `ResultBlocks` (an append-only sequence of blocks of 1 MiB),
+  `OverBound` holds `ResultOverBound` (the text passed the bound of its
+  blocks), and `Err` holds the task error. The bound of the value text of a
+  result is `MAX_RESULT_VALUE_BYTES`: `MAX_BODY_BYTES` less the 43 bytes of
+  the ok result envelope, 1,073,741,780 bytes. The core checks the length of
+  a value text against this bound before it reads a byte of it, so the bound
+  of the blocks of a client does not change the outcome. A value text above
+  the bound ends the task with `WORKER_SERIALIZATION_ERROR`, the message
+  `the result is above the 1073741780 byte bound`, and the error data
+  `task_name` and `result_bytes_above` (the value of
+  `MAX_RESULT_VALUE_BYTES`). The core builds this error; no client builds
+  its text. The data of this error no longer holds `expected_type` for a Rust
+  task. What holds on each path:
+  - Rust: the encode writes into the blocks as it runs, so no buffer
+    doubles. The peak memory of a plain 64 MiB `String` is its text plus one
+    block.
+  - TypeScript, a task in a `SHARED_ASYNC` or `ISOLATED` child: the text of
+    each slice of the encode goes into the blocks in pieces of at most 1 MiB.
+    The addon transcodes each piece into a Rust string, and copies its bytes
+    into the blocks. A value with a read-back (a `conversion`, a `checked`
+    rule, a `lazy` kind, an object with a default) is written, parsed and
+    compared in pieces too. No step joins the text into one JavaScript
+    string, so the JavaScript string limit (V8: 2^29 - 24 UTF-16 code units)
+    does not change the outcome.
+  - TypeScript, `implementation.run`: the same walk in pieces, with the
+    pieces kept in JavaScript under `MAX_RESULT_VALUE_BYTES`. A value text
+    above the bound ends with the core's error. Its message and its data
+    keys come from the core through the generated catalog.
+  - TypeScript, a run of a blocking body of the core (a `SHARED_THREAD`
+    task in a seat isolate, and a blocking run on the main thread of a
+    child): the encode still writes the whole text into one string, and the
+    addon copies it into the blocks. A text above the JavaScript string
+    limit makes that encode throw a `RangeError`, which ends the task as an
+    exception that the body threw (`UNHANDLED_EXCEPTION`, or the code that
+    the task maps the exception to).
+
+  New public names: `ResultBlocks`, `ResultOverBound`, the variants of
+  `RawTaskResult`, `MAX_RESULT_VALUE_BYTES`, `RESULT_OVER_BOUND_TASK_NAME_KEY`,
+  `RESULT_OVER_BOUND_BYTES_KEY`, `result_over_bound_message`, and, in the
+  TypeScript addon, `appendResultPiece`, `settleBodyBlocks` and
+  `ResultAppend`. The answer `latched` of `bodyReturned` opens the result
+  blocks of the run and no longer holds `resultBytesBound`. A piece of a run
+  whose latch has not answered `latched` is `notLatched`, a piece of a run
+  that settled is `unknownRun`, and the core keeps neither.
 
 - **Rust: a plain result is encoded once, and each pass of the end path
   counts its work and reads the stop.** The output types `bool`, the integer
@@ -47,7 +76,7 @@ there is no migration contract between pre-1.0 versions.
   operator cancel or a lost claim ends the end path at its next write or
   block, and the parent keeps a run whose count grows. When the latch finds
   that a stop came first, the body's value is not encoded. A result above
-  `MAX_BODY_BYTES` ends the encode at the bound. New public names:
+  `MAX_RESULT_VALUE_BYTES` ends the encode at the bound. New public names:
   `check_json_reader_with`, `ReaderCheckError`, `to_json_writer_strict`,
   `to_json_writer_user_value`, `UserValueEncodeError`, `ValueRuleRefused`.
 
@@ -66,11 +95,13 @@ there is no migration contract between pre-1.0 versions.
 
 - **Rust and TypeScript: a result above the frame body bound ends
   `WORKER_SERIALIZATION_ERROR`.** A result above `MAX_BODY_BYTES` (1 GiB
-  less one byte) ended as a worker failure. Now the task ends with
-  `WORKER_SERIALIZATION_ERROR`, and its error data holds `task_name` and
-  `result_bytes_above`, the bound that the result is above. The value is a
-  lower bound of the size of the result, not its size. A result above the
-  bound is refused before it is read.
+  less one byte) ended as a worker failure. Now a result whose value text is
+  above `MAX_RESULT_VALUE_BYTES` (`MAX_BODY_BYTES` less the 43 bytes of the
+  ok result envelope) ends the task with `WORKER_SERIALIZATION_ERROR`, and
+  its error data holds `task_name` and `result_bytes_above`, the bound that
+  the value text is above. The value is a lower bound of the size of the
+  result, not its size. A value text above the bound is refused by its
+  length before it is read.
 
 - **Rust: the encode of a returned result no longer holds a runtime thread
   of a shared async child.** After an async body returned, the child
@@ -127,13 +158,13 @@ there is no migration contract between pre-1.0 versions.
   writes in their stored form (null, boolean, string, int, and a nullable,
   array, record or object of them). A `conversion`, a `checked` rule and an
   object with a default stay read back. An optional member that the value
-  leaves out adds no work. A result whose text passes the frame bound ends the
-  task with `WORKER_SERIALIZATION_ERROR`, with the data `task_name` and
-  `result_bytes_above`, and a list that changes length during the walk ends it
-  the same way. The text of the result and the stored forms are unchanged.
-  The child keeps the text of the result in pieces of at most 1 MiB and joins
-  them for the settle call. Sending the pieces to the core waits for the
-  core's byte-slice block type. New public names: `bodyReturned`,
+  leaves out adds no work. A result whose value text passes
+  `MAX_RESULT_VALUE_BYTES` ends the task with `WORKER_SERIALIZATION_ERROR`,
+  with the data `task_name` and `result_bytes_above`, and a list that changes
+  length during the walk ends it with `WORKER_SERIALIZATION_ERROR` too. The
+  text of the result and the stored forms are unchanged. The child sends the
+  text of the result to the result blocks of the core in pieces of at most
+  1 MiB, and never joins it. New public names: `bodyReturned`,
   `endPathWork`, `BodyReturnedRecord`, `EndPathStepRecord`.
 
 - **Core: the worker protocol version is 9; a child reports the progress of

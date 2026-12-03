@@ -189,8 +189,8 @@ describe("the user-code bracket of the codec", () => {
       return ok(stored);
     }, (value) => ok(value));
 
-    withUserCodeScope(scope, () => decodeValue(kind, jsonTextCheckedByCore("4"), "worker"));
-    withUserCodeScope(scope, () => decodeValue(kind, jsonTextCheckedByCore("4"), "stored"));
+    void withUserCodeScope(scope, () => decodeValue(kind, jsonTextCheckedByCore("4"), "worker"));
+    void withUserCodeScope(scope, () => decodeValue(kind, jsonTextCheckedByCore("4"), "stored"));
     assert.deepEqual(scope.events, ["enter", "decode", "leave", "enter", "decode", "leave"]);
   });
 
@@ -203,9 +203,9 @@ describe("the user-code bracket of the codec", () => {
       return ok(true);
     });
 
-    withUserCodeScope(scope, () => decodeValue(kind, jsonTextCheckedByCore("4"), "stored"));
+    void withUserCodeScope(scope, () => decodeValue(kind, jsonTextCheckedByCore("4"), "stored"));
     assert.deepEqual(scope.events, []);
-    withUserCodeScope(scope, () => decodeValue(kind, jsonTextCheckedByCore("4"), "worker"));
+    void withUserCodeScope(scope, () => decodeValue(kind, jsonTextCheckedByCore("4"), "worker"));
     assert.deepEqual(scope.events, ["enter", "check", "leave"]);
   });
 
@@ -220,7 +220,7 @@ describe("the user-code bracket of the codec", () => {
       }),
     });
 
-    withUserCodeScope(scope, () => decodeValue(kindOf(wire), jsonTextCheckedByCore("{}"), "worker"));
+    void withUserCodeScope(scope, () => decodeValue(kindOf(wire), jsonTextCheckedByCore("{}"), "worker"));
     assert.deepEqual(scope.events, ["enter", "compute", "leave"]);
   });
 
@@ -248,12 +248,12 @@ describe("the user-code bracket of the codec", () => {
 
     const outer = conversionKind(INT_KIND, (stored) => ok(stored), (value) => {
       scope.events.push("outer");
-      encodeValue(inner, 1);
+      void encodeValue(inner, 1);
 
       return ok(value);
     });
 
-    withUserCodeScope(scope, () => encodeValue(outer, 4));
+    void withUserCodeScope(scope, () => encodeValue(outer, 4));
     assert.deepEqual(scope.events, ["enter", "outer", "enter", "inner", "leave", "leave"]);
   });
 
@@ -464,7 +464,7 @@ describe("the end path on the span stack of the core", () => {
       return ok(value);
     });
 
-    marks.endPath(() => encodeWithReadBack(kind, 4));
+    void marks.endPath(() => encodeWithReadBack(kind, 4));
     assert.equal(model.depth, 0);
     // The read-back encodes the value, decodes it, and encodes the read value again.
     assert.equal(conversionCalls, 2);
@@ -484,7 +484,7 @@ describe("the end path on the span stack of the core", () => {
 
     marks.endPath(() => {
       model.busy(4000);
-      encodeValue(kind, 4);
+      void encodeValue(kind, 4);
       model.busy(4000);
     });
     assert.equal(model.charged, 1000);
@@ -502,13 +502,13 @@ describe("the end path on the span stack of the core", () => {
 
     const outer = conversionKind(INT_KIND, (stored) => ok(stored), (value) => {
       model.busy(1000);
-      encodeValue(inner, 1);
+      void encodeValue(inner, 1);
       model.busy(3000);
 
       return ok(value);
     });
 
-    marks.endPath(() => encodeValue(outer, 4));
+    void marks.endPath(() => encodeValue(outer, 4));
     assert.equal(model.charged, 6000);
   });
 
@@ -527,7 +527,7 @@ describe("the end path on the span stack of the core", () => {
     const marks = loopMarksOf(model);
     const kind = checkedKind(INT_KIND, () => err({ issues: [] }));
 
-    marks.endPath(() => encodeValue(kind, 4));
+    void marks.endPath(() => encodeValue(kind, 4));
     assert.equal(model.depth, 0);
   });
 });

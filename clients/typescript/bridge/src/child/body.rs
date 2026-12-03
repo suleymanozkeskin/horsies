@@ -28,11 +28,18 @@
 //! - `bodyReturned` is the latch of an async run's end path, and
 //!   `endPathWork` adds the work of one slice of it to the run's count and
 //!   reads the run's stop. Both answer a blocking run with `notAnAsyncRun`.
-//! - `appendResultPiece` copies one piece of the result text (at most one
-//!   slice of bytes) into the run's result blocks, which the core holds;
-//!   `settleBodyBlocks` ends the run with them. A piece that would pass the
-//!   bound of a frame body is kept out, and the run ends with the core's
-//!   over-bound error: the addon names no task and writes no error text.
+//! - `appendResultPiece` puts one piece of the result text (at most one
+//!   slice of bytes) into the run's result blocks, which the core holds:
+//!   Node-API transcodes the JavaScript string into a Rust `String` (one
+//!   copy), and the append copies its bytes into the blocks (a second copy).
+//!   Node-API writes a string only into one buffer of its own, with a
+//!   terminating zero, so a piece cannot be transcoded into the place in the
+//!   blocks where it starts. `settleBodyBlocks` ends the run with the blocks.
+//!   A latch that answers `latched` opens the run's blocks; a piece of a run
+//!   that has not latched, or that settled, is refused and nothing is kept.
+//!   A piece that would pass the bound of a result is kept out, and the run
+//!   ends with the core's over-bound error: the addon names no task and
+//!   writes no error text.
 //! - `registerSpawn` adds a piece of host-held work to an async run
 //!   (`runtime.spawn`) and `endSpawn` ends it. A round's stop request of a
 //!   piece is posted as `stopWork`. The run's work place (its handle) stays
@@ -408,11 +415,13 @@ static RUNS: LazyLock<Mutex<HashMap<u64, RunEntry>>> = LazyLock::new(|| Mutex::n
 enum ResultOutput {
     /// The pieces so far, in blocks.
     Writing(ResultBlocks),
-    /// A piece passed the bound of a frame body; nothing is kept.
+    /// A piece passed the bound of the blocks; nothing is kept.
     OverBound(ResultOverBound),
 }
 
-/// The result text of the async runs that are in their end path, by run key.
+/// The result text of the async runs that latched their end path and have
+/// not settled, by run key. The latch adds the entry and the settle removes
+/// it, so a run has an entry exactly while its pieces may come.
 static OUTPUTS: LazyLock<Mutex<HashMap<u64, ResultOutput>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
@@ -871,22 +880,74 @@ enum EndPathRun {
     Unknown,
 }
 
-/// The run `run_key` as the end-path calls see it.
+/// Whether a run in the table is async or blocking.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RunFormKind {
+    Async,
+    Blocking,
+}
+
+/// The form of the run `run_key` in the run table; `None` when no run waits
+/// under the key (never entered, or settled). A settled run has no entry,
+/// also while a spawned piece keeps its work place.
+fn run_form(run_key: u64) -> Option<RunFormKind> {
+    lock(&RUNS).get(&run_key).map(|entry| match entry.form {
+        RunForm::Async { .. } => RunFormKind::Async,
+        RunForm::Blocking { .. } => RunFormKind::Blocking,
+    })
+}
+
+/// The run `run_key` as the end-path calls see it: the run table decides,
+/// so a settled run is unknown also while its work place stays.
+///
+/// Panics: an async run in the table has no work place. The body call adds
+/// both before the post and the settle removes the entry first, so the
+/// place outlives the entry; another order is a defect of this module.
 fn end_path_run(run_key: u64) -> EndPathRun {
-    if let Some(entry) = lock(&PLACES).get(&run_key) {
-        return EndPathRun::Async(entry.handle.clone());
+    match run_form(run_key) {
+        Some(RunFormKind::Async) => match lock(&PLACES).get(&run_key) {
+            Some(place) => EndPathRun::Async(place.handle.clone()),
+            None => panic!("the async run {run_key} is in the run table with no work place"),
+        },
+        Some(RunFormKind::Blocking) => EndPathRun::Blocking,
+        None => EndPathRun::Unknown,
     }
-    match lock(&RUNS).get(&run_key) {
-        Some(RunEntry {
-            form: RunForm::Blocking { .. },
-            ..
-        }) => EndPathRun::Blocking,
-        Some(RunEntry {
-            form: RunForm::Async { .. },
-            ..
-        })
-        | None => EndPathRun::Unknown,
+}
+
+/// The answer of the latch of the run `run_key`, as the core gave it.
+fn latch_answer(run_key: u64) -> BodyReturnedRecord {
+    match end_path_run(run_key) {
+        EndPathRun::Async(handle) => match handle.enter_end_path() {
+            EndPathEntry::Latched => BodyReturnedRecord::Latched,
+            EndPathEntry::AlreadyStopped { cause } => BodyReturnedRecord::AlreadyStopped {
+                cause: CancelCauseName::of(cause),
+            },
+        },
+        EndPathRun::Blocking => BodyReturnedRecord::NotAnAsyncRun,
+        EndPathRun::Unknown => BodyReturnedRecord::UnknownRun,
     }
+}
+
+/// `answer`, the latch answer of the run `run_key`, after its effect on
+/// `outputs`: `Latched` opens the run's result blocks, and a second latch
+/// keeps the blocks that are there. Every other answer opens nothing.
+/// Effects: `outputs`.
+fn with_blocks_opened(
+    answer: BodyReturnedRecord,
+    outputs: &mut HashMap<u64, ResultOutput>,
+    run_key: u64,
+) -> BodyReturnedRecord {
+    match answer {
+        BodyReturnedRecord::Latched => {
+            let _opened_or_kept = outputs
+                .entry(run_key)
+                .or_insert_with(|| ResultOutput::Writing(ResultBlocks::new()));
+        }
+        BodyReturnedRecord::AlreadyStopped { .. }
+        | BodyReturnedRecord::NotAnAsyncRun
+        | BodyReturnedRecord::UnknownRun => {}
+    }
+    answer
 }
 
 /// How the latch of the end path of a run answered.
@@ -906,13 +967,14 @@ pub enum BodyReturnedRecord {
     /// The run is a blocking run: its end path does not go through this
     /// call.
     NotAnAsyncRun,
-    /// No run waits under the key: it was settled before.
+    /// No run waits under the key: it was never entered, or it settled.
     UnknownRun,
 }
 
 /// The body of the async run `runKey` returned: the latch of its end path,
 /// one atomic step. Effects: the run's state moves from running to end path;
-/// a second call answers `latched` again.
+/// `latched` opens the run's result blocks; a second call answers `latched`
+/// again and keeps the blocks.
 #[napi(ts_return_type = "NativeEnvelope<BodyReturnedRecord>")]
 #[allow(
     clippy::needless_pass_by_value,
@@ -921,16 +983,10 @@ pub enum BodyReturnedRecord {
 pub fn body_returned(run_key: BigInt) -> Envelope<BodyReturnedRecord> {
     sync_call("body_returned", || {
         match u64_of_bigint("runKey", &run_key) {
-            Ok(run_key) => Envelope::Value(match end_path_run(run_key) {
-                EndPathRun::Async(handle) => match handle.enter_end_path() {
-                    EndPathEntry::Latched => BodyReturnedRecord::Latched,
-                    EndPathEntry::AlreadyStopped { cause } => BodyReturnedRecord::AlreadyStopped {
-                        cause: CancelCauseName::of(cause),
-                    },
-                },
-                EndPathRun::Blocking => BodyReturnedRecord::NotAnAsyncRun,
-                EndPathRun::Unknown => BodyReturnedRecord::UnknownRun,
-            }),
+            Ok(run_key) => {
+                let answer = latch_answer(run_key);
+                Envelope::Value(with_blocks_opened(answer, &mut lock(&OUTPUTS), run_key))
+            }
             Err(refusal) => Envelope::Thrown(refusal.into()),
         }
     })
@@ -952,7 +1008,7 @@ pub enum EndPathStepRecord {
     /// The run is a blocking run: its end path does not go through this
     /// call.
     NotAnAsyncRun,
-    /// No run waits under the key: it was settled before.
+    /// No run waits under the key: it was never entered, or it settled.
     UnknownRun,
 }
 
@@ -988,14 +1044,18 @@ pub fn end_path_work(run_key: BigInt, work: u32) -> Envelope<EndPathStepRecord> 
 pub enum ResultAppend {
     /// The piece is in the run's result blocks.
     Appended,
-    /// The result text passed the bound of a frame body. The piece and what
-    /// was written before it are dropped; the caller writes no more and
-    /// settles the run with `settleBodyBlocks`, which ends it with the core's
+    /// The result text passed the bound of a result. The piece and what was
+    /// written before it are dropped; the caller writes no more and settles
+    /// the run with `settleBodyBlocks`, which ends it with the core's
     /// over-bound error.
     OverBound,
+    /// The run is an async run whose latch has not answered `latched`: it
+    /// has no result blocks yet. Nothing is kept.
+    NotLatched,
     /// The run is a blocking run: its result does not go through this call.
     NotAnAsyncRun,
-    /// No run waits under the key: it was settled before.
+    /// No run waits under the key: it was never entered, or it settled.
+    /// Nothing is kept.
     UnknownRun,
 }
 
@@ -1016,8 +1076,9 @@ fn append_to(output: &mut ResultOutput, text: &str) -> ResultAppend {
 }
 
 /// The result of the run `run_key` from its written pieces: the blocks, or
-/// the over-bound ending. A run that wrote no piece has empty blocks, which
-/// the core refuses as text that is not JSON. Removes the run's output.
+/// the over-bound ending. A run with no blocks (its latch did not answer
+/// `latched`) ends with empty blocks, which the core refuses as text that is
+/// not JSON. Removes the run's output.
 fn written_result(run_key: u64) -> RawTaskResult {
     match lock(&OUTPUTS).remove(&run_key) {
         Some(ResultOutput::Writing(blocks)) => RawTaskResult::Ok(blocks),
@@ -1026,9 +1087,37 @@ fn written_result(run_key: u64) -> RawTaskResult {
     }
 }
 
+/// Append `text` to the result blocks of the run `run_key`, whose form in
+/// the run table is `form`: only an async run in the table whose latch
+/// answered `latched` has blocks in `outputs`. Effects: the run's blocks in
+/// `outputs`; a refused piece adds no entry.
+fn append_to_run(
+    form: Option<RunFormKind>,
+    outputs: &mut HashMap<u64, ResultOutput>,
+    run_key: u64,
+    text: &str,
+) -> ResultAppend {
+    match form {
+        Some(RunFormKind::Async) => match outputs.get_mut(&run_key) {
+            Some(output) => append_to(output, text),
+            None => ResultAppend::NotLatched,
+        },
+        Some(RunFormKind::Blocking) => ResultAppend::NotAnAsyncRun,
+        None => ResultAppend::UnknownRun,
+    }
+}
+
+/// Append `text` to the result blocks of the run `run_key`. Effects: the
+/// run's result blocks.
+fn append_piece(run_key: u64, text: &str) -> ResultAppend {
+    let form = run_form(run_key);
+    append_to_run(form, &mut lock(&OUTPUTS), run_key, text)
+}
+
 /// One piece of the result text of the async run `runKey`, of at most one
-/// slice of bytes: it goes into the run's result blocks with one copy.
-/// Effects: the run's result blocks.
+/// slice of bytes, after the latch of its end path. Node-API transcodes the
+/// string into a Rust `String`, and the append copies its bytes into the
+/// run's result blocks. Effects: the run's result blocks.
 #[napi(ts_return_type = "NativeEnvelope<ResultAppend>")]
 #[allow(
     clippy::needless_pass_by_value,
@@ -1037,17 +1126,7 @@ fn written_result(run_key: u64) -> RawTaskResult {
 pub fn append_result_piece(run_key: BigInt, text: String) -> Envelope<ResultAppend> {
     sync_call("append_result_piece", || {
         match u64_of_bigint("runKey", &run_key) {
-            Ok(run_key) => Envelope::Value(match end_path_run(run_key) {
-                EndPathRun::Async(_handle) => {
-                    let mut outputs = lock(&OUTPUTS);
-                    let output = outputs
-                        .entry(run_key)
-                        .or_insert_with(|| ResultOutput::Writing(ResultBlocks::new()));
-                    append_to(output, &text)
-                }
-                EndPathRun::Blocking => ResultAppend::NotAnAsyncRun,
-                EndPathRun::Unknown => ResultAppend::UnknownRun,
-            }),
+            Ok(run_key) => Envelope::Value(append_piece(run_key, &text)),
             Err(refusal) => Envelope::Thrown(refusal.into()),
         }
     })
@@ -1426,6 +1505,80 @@ mod tests {
             written_result(run_key),
             RawTaskResult::OverBound(_)
         ));
+    }
+
+    /// The latch opens the blocks of a run, a second latch keeps what was
+    /// written, and a stop that came first opens nothing.
+    #[test]
+    fn a_latch_opens_the_blocks_and_a_second_latch_keeps_them() {
+        let mut outputs = HashMap::new();
+        let run_key = next_key();
+        assert_eq!(
+            with_blocks_opened(BodyReturnedRecord::Latched, &mut outputs, run_key),
+            BodyReturnedRecord::Latched
+        );
+        assert_eq!(
+            append_to_run(Some(RunFormKind::Async), &mut outputs, run_key, "[1]"),
+            ResultAppend::Appended
+        );
+        assert_eq!(
+            with_blocks_opened(BodyReturnedRecord::Latched, &mut outputs, run_key),
+            BodyReturnedRecord::Latched
+        );
+        assert!(matches!(
+            outputs.get(&run_key),
+            Some(ResultOutput::Writing(blocks)) if blocks.len() == 3
+        ));
+
+        let stopped_key = next_key();
+        assert_eq!(
+            with_blocks_opened(
+                BodyReturnedRecord::AlreadyStopped {
+                    cause: CancelCauseName::Operator
+                },
+                &mut outputs,
+                stopped_key
+            ),
+            BodyReturnedRecord::AlreadyStopped {
+                cause: CancelCauseName::Operator
+            }
+        );
+        assert!(!outputs.contains_key(&stopped_key));
+    }
+
+    /// A piece of an async run whose latch has not answered `latched` is
+    /// refused, and no blocks are made for it.
+    #[test]
+    fn a_piece_before_the_latch_is_refused_and_keeps_nothing() {
+        let mut outputs = HashMap::new();
+        let run_key = next_key();
+        assert_eq!(
+            append_to_run(Some(RunFormKind::Async), &mut outputs, run_key, "[1]"),
+            ResultAppend::NotLatched
+        );
+        assert!(outputs.is_empty());
+    }
+
+    /// A piece of a run that settled is refused, and no blocks are made for
+    /// it: the settle removed the run's entry and its blocks, and the run
+    /// table decides, so a work place that a spawned piece keeps alive does
+    /// not take pieces.
+    #[test]
+    fn a_piece_after_the_settle_is_refused_and_keeps_nothing() {
+        let mut outputs = HashMap::new();
+        let run_key = next_key();
+        assert_eq!(
+            with_blocks_opened(BodyReturnedRecord::Latched, &mut outputs, run_key),
+            BodyReturnedRecord::Latched
+        );
+        let _settled_with = outputs.remove(&run_key);
+        assert_eq!(run_form(run_key), None);
+        assert_eq!(
+            append_to_run(run_form(run_key), &mut outputs, run_key, "[1]"),
+            ResultAppend::UnknownRun
+        );
+        assert!(outputs.is_empty());
+        assert!(matches!(end_path_run(run_key), EndPathRun::Unknown));
     }
 
     /// A settle that is not the blocks drops what was written in pieces.

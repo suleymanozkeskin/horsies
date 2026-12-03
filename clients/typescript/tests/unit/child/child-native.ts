@@ -129,31 +129,78 @@ export class FakeChildNative implements ChildNative {
     return this.step;
   }
 
-  /** The answer of each `appendResultPiece`. */
+  /**
+   * The answer of each `appendResultPiece` that a test forces. At `appended` the fake answers as the core does: it
+   * keeps the piece in the run's blocks while their bytes stay within `blocksBound`, and answers `overBound` (and drops
+   * the run's pieces) once a piece would pass it.
+   */
   append: ResultAppend = "appended";
+  /** The most bytes of the blocks of one run. */
+  blocksBound = Number.POSITIVE_INFINITY;
   /** The run key and text of each `appendResultPiece` call, in order. */
   readonly appended: Array<[bigint, string]> = [];
   /** The run key of each `settleBodyBlocks` call, in order. */
   readonly blocksSettled: bigint[] = [];
+  /** The run key of each `settleBodyBlocks` call of a run whose blocks passed the bound, in order. */
+  readonly overBoundSettled: bigint[] = [];
+  /** The pieces that the blocks of each run keep, and their bytes, while the run writes within the bound. */
+  readonly #blocks = new Map<bigint, { readonly pieces: string[]; bytes: number }>();
+  /** The runs whose blocks passed the bound. */
+  readonly #overBound = new Set<bigint>();
 
   appendResultPiece(runKey: bigint, text: string): ResultAppend {
     this.calls.push("appendResultPiece");
     this.appended.push([runKey, text]);
 
-    return this.append;
+    if (this.append !== "appended") {
+      if (this.append === "overBound") {
+        this.#overBound.add(runKey);
+        this.#blocks.delete(runKey);
+      }
+
+      return this.append;
+    }
+
+    if (this.#overBound.has(runKey)) {
+      return "overBound";
+    }
+
+    const blocks = this.#blocks.get(runKey) ?? { pieces: [], bytes: 0 };
+    const bytes = blocks.bytes + Buffer.byteLength(text, "utf8");
+
+    if (bytes > this.blocksBound) {
+      this.#overBound.add(runKey);
+      this.#blocks.delete(runKey);
+
+      return "overBound";
+    }
+
+    blocks.pieces.push(text);
+    blocks.bytes = bytes;
+    this.#blocks.set(runKey, blocks);
+
+    return "appended";
   }
 
   /**
-   * The core's blocks of the run, as its text: the pieces of the run, joined. The settle records it as the text of a
-   * value, as `settleBodyValue` does, so a test reads the text of a run in one place.
+   * The core's blocks of the run, as its text: the kept pieces of the run, joined. The settle records it as the text of
+   * a value, as `settleBodyValue` does, so a test reads the text of a run in one place. A run whose blocks passed the
+   * bound records no text: the core ends it with its own error (`overBoundSettled`).
    */
   settleBodyBlocks(runKey: bigint): BodySettle {
     this.blocksSettled.push(runKey);
 
-    const text = this.appended
-      .filter(([key]) => key === runKey)
-      .map(([, piece]) => piece)
-      .join("");
+    const blocks = this.#blocks.get(runKey);
+
+    this.#blocks.delete(runKey);
+
+    if (this.#overBound.delete(runKey)) {
+      this.overBoundSettled.push(runKey);
+
+      return this.settle;
+    }
+
+    const text = (blocks?.pieces ?? []).join("");
 
     this.values.push([runKey, text]);
     this.onSettleValue(text);

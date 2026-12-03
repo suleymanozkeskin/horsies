@@ -97,10 +97,11 @@ export type RunCancelStateRecord =
 
 /**
  * How the latch of the end path of a run answered at the return of its body:
- * - `latched`: the body returned first; the deadline no longer applies, a stop still does;
+ * - `latched`: the body returned first; the deadline no longer applies, a stop still does; the run's result blocks
+ *   open;
  * - `alreadyStopped`: a stop came first with `cause`; the end path does not run;
  * - `notAnAsyncRun`: a blocking run; its end path does not go through this call;
- * - `unknownRun`: the run was settled before.
+ * - `unknownRun`: no run waits under the key: it was never entered, or it settled.
  */
 export type BodyReturnedRecord =
   | { readonly kind: "latched" }
@@ -111,12 +112,13 @@ export type BodyReturnedRecord =
 /**
  * What the append of one piece of result text found:
  * - `appended`: the piece is in the run's result blocks in the core;
- * - `overBound`: the result text passed the bound of a frame body; the piece and what came before are dropped, and
+ * - `overBound`: the result text passed the bound of a result; the piece and what came before are dropped, and
  *   `settleBodyBlocks` ends the run with the core's over-bound error;
+ * - `notLatched`: an async run whose latch has not answered `latched`: it has no result blocks; nothing is kept;
  * - `notAnAsyncRun`: a blocking run; its result does not go through this call;
- * - `unknownRun`: the run was settled before.
+ * - `unknownRun`: no run waits under the key: it was never entered, or it settled; nothing is kept.
  */
-export type ResultAppend = "appended" | "overBound" | "notAnAsyncRun" | "unknownRun";
+export type ResultAppend = "appended" | "overBound" | "notLatched" | "notAnAsyncRun" | "unknownRun";
 
 /** What one slice of end-path work found: the run goes on, or a stop with `cause` ended it. */
 export type EndPathStepRecord =

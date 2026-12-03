@@ -6,9 +6,9 @@ import { describe, test } from "node:test";
 
 import { END_SLICE_BYTES, END_SLICE_UNIT_WEIGHT, END_SLICE_VALUES } from "../../../horsies/src/codec/end-path-bounds.ts";
 import { readBackOf } from "../../../horsies/src/codec/end-path-plan.ts";
-import { splitPieces } from "../../../horsies/src/codec/end-path-pieces.ts";
+import { pieceEnd, splitPieces } from "../../../horsies/src/codec/end-path-pieces.ts";
 import { walkResult, type Walked } from "../../../horsies/src/codec/end-path-writer.ts";
-import { jsonTextCheckedByCore } from "../../../horsies/src/codec/json-text.ts";
+import { jsonTextCheckedByCore, piecesOfJsonText } from "../../../horsies/src/codec/json-text.ts";
 import { readTree, readTreeInSlices } from "../../../horsies/src/codec/number-text.ts";
 import { encodeWithReadBack } from "../../../horsies/src/codec/read-back.ts";
 import { SliceBuffer } from "../../../horsies/src/codec/slice-buffer.ts";
@@ -19,7 +19,14 @@ import { err, ok } from "../../../horsies/src/wire/result.ts";
 import { kindOf } from "../../../horsies/src/wire/wire-type.ts";
 
 /** What a walk gave: its text, its refusal, the number of yields, and the work of each slice. */
-type WalkRun = { readonly walked: Walked; readonly text: string; readonly yields: number; readonly works: number[] };
+/** A walk: its end, its text, its yields, the work of each slice, and the most characters of one piece it gave. */
+type WalkRun = {
+  readonly walked: Walked;
+  readonly text: string;
+  readonly yields: number;
+  readonly works: number[];
+  readonly longestPiece: number;
+};
 
 /** Walk `value` under `kind` and take each slice, as the driver does. */
 function walk<V>(kind: Kind, value: V): WalkRun {
@@ -28,16 +35,18 @@ function walk<V>(kind: Kind, value: V): WalkRun {
   const texts: string[] = [];
   const works: number[] = [];
   let yields = 0;
+  let longestPiece = 0;
 
   for (;;) {
     const step = steps.next();
     const slice = buffer.take();
 
-    texts.push(slice.text);
+    texts.push(slice.pieces.join(""));
     works.push(slice.work);
+    longestPiece = slice.pieces.reduce((longest, piece) => Math.max(longest, piece.length), longestPiece);
 
     if (step.done) {
-      return { walked: step.value, text: texts.join(""), yields, works };
+      return { walked: step.value, text: texts.join(""), yields, works, longestPiece };
     }
 
     yields += 1;
@@ -214,10 +223,10 @@ describe("the sliced walker yields when its slice is spent", () => {
 
     assert.equal(steps.next().done, false);
     record["late"] = 1;
-    const chunks = [buffer.take().text];
+    const chunks = [buffer.take().pieces.join("")];
 
     for (let step = steps.next(); ; step = steps.next()) {
-      chunks.push(buffer.take().text);
+      chunks.push(buffer.take().pieces.join(""));
 
       if (step.done) {
         break;
@@ -332,6 +341,33 @@ describe("long strings and large units go in pieces", () => {
     }
   });
 
+  test("splitPieces: a bound of 4 to 7 bytes never cuts a pair, also where a piece of one character is the first half of one", () => {
+    for (const text of ["\u{1F600}\u{1F600}\u{1F600}\u{1F600}\u20ac\u20ac", "x\u{1F600}\u{1F600}\u20acy\u{1F600}", "\u20ac\u{1F600}"]) {
+      for (let maxBytes = 4; maxBytes <= 7; maxBytes += 1) {
+        const pieces = splitPieces(text, maxBytes);
+
+        assert.equal(pieces.join(""), text, `${String(maxBytes)}`);
+
+        for (const piece of pieces) {
+          assert(piece.length > 0);
+          assert(Buffer.byteLength(piece, "utf8") <= maxBytes, `${String(maxBytes)}: ${String(Buffer.byteLength(piece, "utf8"))}`);
+          assert(piece.isWellFormed(), `${String(maxBytes)}: a piece cut a surrogate pair`);
+        }
+      }
+    }
+  });
+
+  test("splitPieces: a bound under 4 bytes is a defect, as no pair would fit", () => {
+    assert.throws(() => splitPieces("x", 3), /under 4/u);
+  });
+
+  test("pieceEnd: a piece of one character that is the first half of a pair takes the pair", () => {
+    const text = "\u{1F600}x";
+
+    assert.equal(pieceEnd(text, 0, 1), 2);
+    assert.equal(pieceEnd(`x${text}`, 0, 2), 1);
+  });
+
   test("splitPieces: an ASCII text gives pieces of END_SLICE_BYTES characters", () => {
     const pieces = splitPieces("a".repeat(2 * END_SLICE_BYTES + 1));
 
@@ -364,7 +400,7 @@ describe("the sliced reader gives the tree of readTree", () => {
   for (const [index, source] of texts.entries()) {
     test(`text ${String(index)}`, () => {
       const json = jsonTextCheckedByCore(source);
-      const steps = readTreeInSlices(json, () => undefined);
+      const steps = readTreeInSlices(piecesOfJsonText(json), () => undefined);
       let step = steps.next();
 
       while (step.done !== true) {
@@ -381,7 +417,7 @@ describe("the sliced reader gives the tree of readTree", () => {
     let work = 0;
     let yields = 0;
 
-    const steps = readTreeInSlices(json, (characters) => {
+    const steps = readTreeInSlices(piecesOfJsonText(json), (characters) => {
       work += characters;
     });
 
@@ -400,7 +436,7 @@ describe("the sliced reader gives the tree of readTree", () => {
   test("25,000 integers (under 1 MiB) yield on the value bound", () => {
     const source = JSON.stringify(Array.from({ length: 25_000 }, () => 0));
     let yields = 0;
-    const steps = readTreeInSlices(jsonTextCheckedByCore(source), () => undefined);
+    const steps = readTreeInSlices(piecesOfJsonText(jsonTextCheckedByCore(source)), () => undefined);
     let step = steps.next();
 
     assert(source.length < END_SLICE_BYTES);
@@ -419,7 +455,7 @@ describe("the sliced reader gives the tree of readTree", () => {
     let work = 0;
     let yields = 0;
 
-    const steps = readTreeInSlices(json, (characters) => {
+    const steps = readTreeInSlices(piecesOfJsonText(json), (characters) => {
       work += characters;
     });
 
@@ -441,7 +477,7 @@ describe("the sliced reader gives the tree of readTree", () => {
     const json = jsonTextCheckedByCore(source);
     let yields = 0;
 
-    const steps = readTreeInSlices(json, () => undefined);
+    const steps = readTreeInSlices(piecesOfJsonText(json), () => undefined);
 
     let step = steps.next();
 
@@ -456,7 +492,7 @@ describe("the sliced reader gives the tree of readTree", () => {
 
   test("a text nested past the bound is refused as readTree refuses it", () => {
     const source = "[".repeat(400) + "]".repeat(400);
-    const steps = readTreeInSlices(jsonTextCheckedByCore(source), () => undefined);
+    const steps = readTreeInSlices(piecesOfJsonText(jsonTextCheckedByCore(source)), () => undefined);
 
     assert.throws(() => steps.next(), /more than 300 levels/u);
     assert.throws(() => readTree(jsonTextCheckedByCore(source)), /more than 300 levels/u);
@@ -473,7 +509,7 @@ describe("the slices of a long string and of a large unit", () => {
     const lengths: number[] = [];
 
     for (let step = steps.next(); ; step = steps.next()) {
-      lengths.push(buffer.take().text.length);
+      lengths.push(buffer.take().pieces.join("").length);
 
       if (step.done === true) {
         break;
@@ -500,6 +536,9 @@ describe("the slices of a long string and of a large unit", () => {
     assert(run.walked.ok);
     // The write, the parse (at least 3 parts and one after it), two decodes, the second write, the comparison (3 parts).
     assert(run.yields >= 11, `yields ${String(run.yields)}`);
+    // The text of the unit leaves the walker in the pieces of its sink: no piece holds its whole text.
+    assert(run.longestPiece <= END_SLICE_BYTES, `longest piece ${String(run.longestPiece)}`);
+    assert.equal(run.text, JSON.stringify(big));
   });
 });
 

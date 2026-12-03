@@ -10,7 +10,9 @@
 // in one step, so a key is never written twice.
 //
 // Positions (`end-path-plan.ts`): plain leaves and walked containers are written by the walker; every other kind is a
-// unit: one call of the writer for the value, then the read-back of its text (`readBackUnit`).
+// unit: one call of the writer for the value into a `TextSink`, then the read-back of its text (`readBackUnit`). The
+// text of a unit stays in pieces: the read-back parses the pieces in place, writes the read value into a second sink,
+// and compares the two texts piece by piece. No step joins the text of a unit into one string.
 
 import { unreachable } from "../wire/unreachable.ts";
 import type { ArrayKind, Kind, NullableKind, ObjectKind, RecordKind } from "../wire/kinds.ts";
@@ -37,7 +39,8 @@ import {
 import type { SliceBuffer } from "./slice-buffer.ts";
 import { stringText } from "./scalar-text.ts";
 import { isArray, isPlainObject, isString } from "./values.ts";
-import { enter, notContainer, type Sink, writeKey, writtenTextOf, writeValue } from "./writer.ts";
+import { TextSink } from "./text-sink.ts";
+import { enter, notContainer, writeKey, writtenPiecesOf, writeValue } from "./writer.ts";
 
 /** A list that changed its length between two slices. `detail` names the rule, never a value. */
 export type ChangedWhileEncoding = {
@@ -103,14 +106,16 @@ function* walkNode(buffer: SliceBuffer, kind: Kind, value: unknown, path: string
 
 /** A value that one call of the writer writes: its text, at `credits`. */
 function walkWhole(buffer: SliceBuffer, kind: Kind, value: unknown, path: string, depth: number, credits: number): Walked {
-  const sink: Sink = { text: "" };
+  const sink = new TextSink();
   const written = writeValue(kind, value, path, depth, sink);
 
   if (!written.ok) {
     return written;
   }
 
-  buffer.write(sink.text, credits, 1);
+  const length = sink.length;
+
+  buffer.writePieces(sink.takePieces(), length, credits, 1);
 
   return WALKED;
 }
@@ -225,14 +230,20 @@ function* walkRecord(buffer: SliceBuffer, kind: RecordKind, value: unknown, path
       yield;
     }
 
-    const keySink: Sink = { text: "" };
+    const keySink = new TextSink();
     const keyWritten = writeKey(key, at, keySink);
 
     if (!keyWritten.ok) {
       return keyWritten;
     }
 
-    buffer.writeFraming(`${index > 0 ? "," : ""}${keySink.text}:`);
+    buffer.writeFraming(index > 0 ? "," : "");
+
+    for (const piece of keySink.takePieces()) {
+      buffer.writeFraming(piece);
+    }
+
+    buffer.writeFraming(":");
     const written = yield* walkNode(buffer, kind.value, value[key], at, level.value);
 
     if (!written.ok) {
@@ -300,52 +311,58 @@ function* walkObject(buffer: SliceBuffer, kind: ObjectKind, value: unknown, path
   return WALKED;
 }
 
-/** A unit: one call of the writer, then the read-back of its own text. */
+/** A unit: one call of the writer into a sink, then the read-back of its own text in pieces. */
 function* walkUnit(buffer: SliceBuffer, kind: Kind, value: unknown, path: string, depth: number): Generator<void, Walked> {
-  const sink: Sink = { text: "" };
+  const sink = new TextSink();
   const written = writeValue(kind, value, path, depth, sink);
 
   if (!written.ok) {
     return written;
   }
 
-  if (sink.text.length > END_SLICE_BYTES) {
+  const length = sink.length;
+  const pieces = sink.takePieces();
+
+  if (length > END_SLICE_BYTES) {
     // The pass that wrote the text is a slice of its own.
-    buffer.addWork(sink.text.length);
+    buffer.addWork(length);
     yield;
   }
 
-  const readBack = yield* readBackUnit(buffer, kind, sink.text, path, depth);
+  const readBack = yield* readBackUnit(buffer, kind, { pieces, length }, path, depth);
 
   if (!readBack.ok) {
     return readBack;
   }
 
-  buffer.write(sink.text, END_SLICE_UNIT_WEIGHT, 1);
+  buffer.writePieces(pieces, length, END_SLICE_UNIT_WEIGHT, 1);
 
   return WALKED;
 }
 
 type ReadBackEnd = Result<true, ReadBackRefused | ReadBackChanged>;
 
+/** The text of a unit that the writer built: its pieces, and its characters in all. */
+type UnitText = { readonly pieces: readonly string[]; readonly length: number };
+
 /**
- * The read-back of one unit on its own text: parse it, decode it in the worker form and in the stored form, write the
- * stored value again, and compare the two texts. A text of more than `END_SLICE_BYTES` is parsed and compared in
- * slices, and the walker yields between the passes, so each pass adds its work before the loop turns; a decode and
- * a write of the unit are one call each. Every pass adds the characters it handled to the work of the slice.
+ * The read-back of one unit on its own text: parse its pieces, decode the tree in the worker form and in the stored
+ * form, write the stored value again into a second sink, and compare the two texts piece by piece. A text of more than
+ * `END_SLICE_BYTES` is parsed and compared in slices, and the walker yields between the passes, so each pass adds its
+ * work before the loop turns; a decode and a write of the unit are one call each. Every pass adds the characters it
+ * handled to the work of the slice.
  */
 function* readBackUnit(
   buffer: SliceBuffer,
   kind: Kind,
-  text: string,
+  text: UnitText,
   path: string,
   depth: number,
 ): Generator<void, ReadBackEnd> {
-  const json = writtenTextOf([text]);
   const large = text.length > END_SLICE_BYTES;
 
   // Our own parse follows both slice bounds at any size; it yields only when one is reached.
-  const tree = yield* readTreeInSlices(json, (characters) => {
+  const tree = yield* readTreeInSlices(writtenPiecesOf(text.pieces), (characters) => {
     buffer.addWork(characters);
   });
 
@@ -377,7 +394,7 @@ function* readBackUnit(
     yield;
   }
 
-  const again: Sink = { text: "" };
+  const again = new TextSink();
   const rewritten = writeValue(kind, stored.value, path, depth, again);
 
   buffer.addWork(text.length);
@@ -390,32 +407,104 @@ function* readBackUnit(
     yield;
   }
 
-  const same = large ? yield* equalInSlices(buffer, text, again.text) : text === again.text;
+  const compared = yield* comparePieces(buffer, text.pieces, again.takePieces(), large);
 
-  return same
-    ? ok(true)
-    : err(readBackChanged(`the read value writes another text; first difference at offset ${firstDifference(text, again.text)}`, path));
+  switch (compared.kind) {
+    case "same":
+      return ok(true);
+    case "differs":
+      return err(readBackChanged(`the read value writes another text; first difference at offset ${compared.offset}`, path));
+    default:
+      return unreachable(compared, "readBackUnit");
+  }
 }
 
-/** Whether two texts are equal, compared in chunks of `END_SLICE_BYTES` with a yield between two chunks. */
-function* equalInSlices(buffer: SliceBuffer, first: string, second: string): Generator<void, boolean> {
-  if (first.length !== second.length) {
-    return false;
+/** How two texts in pieces compare: the same, or different from `offset` on. */
+type Compared = { readonly kind: "same" } | { readonly kind: "differs"; readonly offset: number };
+
+const SAME: Compared = Object.freeze({ kind: "same" });
+
+/** A place in a text in pieces. Effects: its own fields. */
+class PieceCursor {
+  readonly #pieces: readonly string[];
+  #index = 0;
+  #at = 0;
+
+  constructor(pieces: readonly string[]) {
+    this.#pieces = pieces;
+    this.#settle();
   }
 
-  for (let start = 0; start < first.length; start += END_SLICE_BYTES) {
-    const end = Math.min(start + END_SLICE_BYTES, first.length);
+  /** The characters left in the piece at the place; 0 only at the end of the text. */
+  available(): number {
+    const piece = this.#pieces[this.#index];
 
-    if (first.slice(start, end) !== second.slice(start, end)) {
-      return false;
+    return piece === undefined ? 0 : piece.length - this.#at;
+  }
+
+  /** The next `count` characters, all in the piece at the place (`count` is at most `available()`). */
+  take(count: number): string {
+    const piece = this.#pieces[this.#index] ?? "";
+    const text = piece.slice(this.#at, this.#at + count);
+
+    this.#at += count;
+    this.#settle();
+
+    return text;
+  }
+
+  /** Move past the end of each piece that has no character left. Bounded by the count of pieces. */
+  #settle(): void {
+    while (this.#index < this.#pieces.length && this.#at >= (this.#pieces[this.#index]?.length ?? 0)) {
+      this.#index += 1;
+      this.#at = 0;
+    }
+  }
+}
+
+/**
+ * Compare two texts in pieces, in chunks of at most `END_SLICE_BYTES` characters, with no join. When `large`, each
+ * chunk adds its characters to the work of the slice, and the walker yields between two chunks.
+ */
+function* comparePieces(
+  buffer: SliceBuffer,
+  first: readonly string[],
+  second: readonly string[],
+  large: boolean,
+): Generator<void, Compared> {
+  const left = new PieceCursor(first);
+  const right = new PieceCursor(second);
+  let offset = 0;
+  let inChunk = 0;
+
+  for (;;) {
+    const span = Math.min(left.available(), right.available(), END_SLICE_BYTES - inChunk);
+
+    if (span > 0) {
+      const leftText = left.take(span);
+      const rightText = right.take(span);
+
+      if (leftText !== rightText) {
+        return { kind: "differs", offset: offset + firstDifference(leftText, rightText) };
+      }
+
+      offset += span;
+      inChunk += span;
+      continue;
     }
 
-    buffer.addWork(end - start);
+    if (large) {
+      buffer.addWork(inChunk);
+    }
 
-    if (end < first.length) {
+    if (left.available() === 0 || right.available() === 0) {
+      return left.available() === right.available() ? SAME : { kind: "differs", offset };
+    }
+
+    inChunk = 0;
+
+    if (large) {
       yield;
     }
   }
-
-  return true;
 }
