@@ -16,6 +16,7 @@
 //!   the transaction rolls back on the holder session, which keeps the
 //!   advance holder lock.
 
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
@@ -27,18 +28,18 @@ use super::run::{
     UpgradePort,
 };
 use super::{
-    drain_observation_slack, AdvanceState, AdvanceWithdrawn, BeginAnswer, FinishEnd, FinishError,
-    HolderTake, LinelessRead, LivenessLock, MigrationFailure, MigrationFailureRecord, RecordAnswer,
-    RequestAnswer, UpgradeError, UpgradeOutcome, WaitedRead, WaitedRecord, WaitedWorker,
-    WithdrawError, WorkerListReach, LINELESS_WORKER_BATCH, RECORDED_BOUND_CEILING,
-    UPGRADE_SESSIONS, WAITED_WORKER_BATCH,
+    drain_observation_slack, AdvanceState, AdvanceWithdrawn, BeginAnswer, CustomCodeCheck,
+    FinishEnd, FinishError, HeldCustomCode, HolderTake, LinelessRead, LivenessLock,
+    MigrationFailure, MigrationFailureRecord, RecordAnswer, RequestAnswer, UpgradeError,
+    UpgradeOutcome, WaitedRead, WaitedRecord, WaitedWorker, WithdrawError, WorkerListReach,
+    LINELESS_WORKER_BATCH, RECORDED_BOUND_CEILING, UPGRADE_SESSIONS, WAITED_WORKER_BATCH,
 };
 use crate::broker::client_family::ClientFamily;
 use crate::broker::core_rows::{column, one_row, query_in, query_on, RowDecodeError, StatementLog};
 use crate::broker::migrations::{
     exclusive_lock_wait, install_schema_on, is_lock_wait_cause, AdvanceSettle, InstallLineRule,
-    InstallLockPlan, InstallRan, MigrationLockWait, SchemaInstallError, SETTLE_LINE_ADVANCE,
-    SET_LOCAL_LOCK_TIMEOUT,
+    InstallLockPlan, InstallRan, MigrationLockWait, SchemaInstallError, LATER_MIGRATION_FILES,
+    RUN_TABLES_MIGRATION_VERSION, SETTLE_LINE_ADVANCE, SET_LOCAL_LOCK_TIMEOUT,
 };
 use crate::broker::release_line::boot::{WithdrawAnswer, WITHDRAW_LINE_ADVANCE};
 use crate::broker::release_line::{
@@ -73,6 +74,72 @@ static READ_ADVANCE_REQUESTER: TypedStatement = TypedStatement::new(
     "SELECT requested_by FROM horsies_release_line_state()",
     &[],
 );
+
+/// Whether the database holds `horsies_workflows`: a schema before the
+/// run-table migration, on which the custom-code check applies.
+static WORKFLOW_TABLE_PRESENT: TypedStatement = TypedStatement::new(
+    "workflow_table_present",
+    "SELECT to_regclass('horsies_workflows') IS NOT NULL AS present",
+    &[],
+);
+
+/// The line that opens the custom-code query in the run-table migration.
+pub(crate) const CUSTOM_CODE_QUERY_BEGIN: &str = "-- BEGIN CUSTOM CODE QUERY\n";
+
+/// The line that closes the custom-code query in the run-table migration.
+pub(crate) const CUSTOM_CODE_QUERY_END: &str = "-- END CUSTOM CODE QUERY\n";
+
+/// The marker lines of the custom-code query are not in a migration text,
+/// or not in order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CustomCodeQueryMissing;
+
+/// The text between the two custom-code query marker lines of `migration`:
+/// one read-only `SELECT` with the columns `place`, `code` and `row_count`.
+/// Pure.
+///
+/// Errors: [`CustomCodeQueryMissing`] when a marker line is absent, or the
+/// end marker comes first.
+pub(crate) fn custom_code_query_of(migration: &str) -> Result<&str, CustomCodeQueryMissing> {
+    let start = migration
+        .find(CUSTOM_CODE_QUERY_BEGIN)
+        .ok_or(CustomCodeQueryMissing)?
+        + CUSTOM_CODE_QUERY_BEGIN.len();
+    let length = migration[start..]
+        .find(CUSTOM_CODE_QUERY_END)
+        .ok_or(CustomCodeQueryMissing)?;
+    Ok(&migration[start..start + length])
+}
+
+/// The text of the run-table migration that this build embeds.
+fn run_tables_migration_text() -> &'static str {
+    let found = LATER_MIGRATION_FILES
+        .iter()
+        .find(|(version, _, _)| *version == RUN_TABLES_MIGRATION_VERSION);
+    match found {
+        Some((_, _, text)) => text,
+        None => panic!(
+            "the migration list holds no migration {RUN_TABLES_MIGRATION_VERSION}, the run-table \
+             migration"
+        ),
+    }
+}
+
+/// The custom-code check of the run-table migration, read-only: each place,
+/// code and row count of a stored custom code with the text of a built-in
+/// code. Its text is the text between the query marker lines of that
+/// migration, so the check of `horsies upgrade` and the first step of the
+/// migration are one query.
+static CUSTOM_CODES_NAMED_AS_BUILT_IN: LazyLock<TypedStatement> = LazyLock::new(|| {
+    let text = run_tables_migration_text();
+    match custom_code_query_of(text) {
+        Ok(query) => TypedStatement::new("custom_codes_named_as_built_in", query, &[]),
+        Err(CustomCodeQueryMissing) => panic!(
+            "migration {RUN_TABLES_MIGRATION_VERSION} holds no custom-code query between the \
+             lines {CUSTOM_CODE_QUERY_BEGIN:?} and {CUSTOM_CODE_QUERY_END:?}"
+        ),
+    }
+});
 
 /// The worker ids of the liveness rows whose advisory lock a session holds,
 /// in worker id order, at most `$1`. It reads no column of the release
@@ -540,6 +607,22 @@ pub(crate) async fn read_lineless_workers_on(
     })
 }
 
+/// One row of the custom-code check.
+fn held_custom_code(row: &Row, statement: &TypedStatement) -> Result<HeldCustomCode, PortFailure> {
+    let place: String = column(row, statement, "place").map_err(row_decode)?;
+    let code: String = column(row, statement, "code").map_err(row_decode)?;
+    let row_count: i64 = column(row, statement, "row_count").map_err(row_decode)?;
+    match u64::try_from(row_count) {
+        Ok(rows) if rows >= 1 => Ok(HeldCustomCode { place, code, rows }),
+        _ => Err(shape(
+            statement,
+            format!(
+                "row_count {row_count} at {place} for {code}; a held code counts 1 row or more"
+            ),
+        )),
+    }
+}
+
 fn shape(statement: &TypedStatement, reason: String) -> PortFailure {
     PortFailure::RowDecode(RowDecodeError::Shape {
         statement: statement.name(),
@@ -674,6 +757,33 @@ impl UpgradePort for DatabaseUpgrade<'_> {
                 LineReadError::Statement(failure) => unavailable(failure),
                 LineReadError::RowDecode(error) => row_decode(error),
             })
+    }
+
+    async fn custom_codes(&mut self) -> Result<CustomCodeCheck, PortFailure> {
+        let statement = &WORKFLOW_TABLE_PRESENT;
+        let rows = self
+            .rows(&statement.bind().finish())
+            .await
+            .map_err(unavailable)?;
+        let row = one_row(rows, statement).map_err(row_decode)?;
+        let present: bool = column(&row, statement, "present").map_err(row_decode)?;
+        match present {
+            false => return Ok(CustomCodeCheck::NoTableBeforeTheRunTables),
+            true => {}
+        }
+        let statement: &TypedStatement = &CUSTOM_CODES_NAMED_AS_BUILT_IN;
+        let rows = self
+            .rows(&statement.bind().finish())
+            .await
+            .map_err(unavailable)?;
+        let held = rows
+            .iter()
+            .map(|row| held_custom_code(row, statement))
+            .collect::<Result<Vec<HeldCustomCode>, PortFailure>>()?;
+        match held.is_empty() {
+            true => Ok(CustomCodeCheck::NoneHeld),
+            false => Ok(CustomCodeCheck::Held(held)),
+        }
     }
 
     async fn lineless_workers(

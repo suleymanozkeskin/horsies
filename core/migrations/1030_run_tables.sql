@@ -26,6 +26,12 @@
 -- - Every function whose body names a renamed table or column, reads a run state or reads is_subworkflow is created
 --   again from its newest text (the section at the end, made by tools/run-tables-migration/generate.py). The names,
 --   parameters and result columns of the functions stay.
+-- - Stored built-in codes: the built-in codes of tools/run-tables-migration/edits.py (CODE_RENAMES) take their new
+--   text. The first step refuses the migration when a stored custom code has a new text (the custom-code check).
+--   Each stored code of a run, a node and a quarantine record gets its new text at its place: in the code object
+--   of a result or an error, and in each element of a retry_for list. The digest of a rewritten quarantine record
+--   and of the pending record that names it are computed again. A check at the end refuses a code object or a
+--   retry_for element with an old text that is left. The send and start fingerprints are not computed again.
 --
 -- Rules of the file, as migration 1000: no database default (every insert names every value), objects in the current
 -- schema, no transaction control.
@@ -35,7 +41,274 @@
 -- statement. The changes from character varying to text, the dropped generation expression and the new columns do
 -- not rewrite a table: a new column with a constant default stores the default in the catalog, and the default is
 -- dropped in the same migration. The state UPDATE writes one row version per PENDING or RUNNING run; the event kind
--- UPDATE writes one row version per WORKFLOW_PAUSED or WORKFLOW_RESUMED event.
+-- UPDATE writes one row version per WORKFLOW_PAUSED or WORKFLOW_RESUMED event. The code rewrite of the node result and
+-- task options is part of the rewrite of horsies_graph_nodes. The code UPDATE of the runs writes one row version per
+-- run with a renamed code; the quarantine UPDATE one per rewritten record, and the pending UPDATE one per record that
+-- names it. The custom-code check reads every row of the six tables, of horsies_tasks, of horsies_task_attempts and
+-- of horsies_task_history once, and locks nothing.
+
+------------------------------------------------------------------------------------------------------------------------
+-- Stored built-in codes: the custom-code check and the rewrite functions
+------------------------------------------------------------------------------------------------------------------------
+
+-- BEGIN STORED CODES made by tools/run-tables-migration/stored_codes.py
+-- The custom-code check, the first step of this migration. A custom code is any text that is not a built-in or a
+-- reserved code. A stored custom code whose text is the new text of a renamed built-in code would read as that
+-- built-in code after this migration. The check reads each code at its place, never by a text search: the plain
+-- error_code of each task result envelope and of each run error, the flat code columns, each retry_for element,
+-- and the code of each attempt of an attempt archive (versions 1 and 2, the versions of the writers). On a hit it
+-- raises 23514 with each code, its place and its row count, and nothing of this migration is written.
+-- `horsies upgrade` runs the same query read-only before the first pending migration; it reads the query between
+-- the two query marker lines.
+DO $custom_code_check$
+DECLARE
+    v_held text;
+BEGIN
+    SELECT string_agg(
+        format('%s in %s (%s rows)', held.code, held.place, held.row_count), '; '
+        ORDER BY held.place COLLATE "C", held.code COLLATE "C"
+    )
+    INTO v_held
+    FROM (
+-- BEGIN CUSTOM CODE QUERY
+WITH built_in(code) AS (
+    VALUES
+        ('RUN_ENQUEUE_FAILED'),
+        ('CHILD_GRAPH_LOAD_FAILED'),
+        ('RUN_RECOVERY_LIMIT_REACHED'),
+        ('CHILD_GRAPH_DEPTH_LIMIT_REACHED'),
+        ('RUN_START_INCOMPLETE'),
+        ('RUN_CONTEXT_MISSING_ID'),
+        ('RUN_NOT_FOUND'),
+        ('RUN_PAUSED'),
+        ('RUN_EXPIRED'),
+        ('RUN_FAILED'),
+        ('RUN_CANCELLED'),
+        ('CHILD_RUN_FAILED'),
+        ('RUN_SUCCESS_CASE_NOT_MET'),
+        ('RUN_OUTPUT_SKIPPED')
+),
+held(place, row_key, code) AS (
+    SELECT p.place, w.id::text, p.code
+    FROM horsies_workflows AS w
+    CROSS JOIN LATERAL (
+        SELECT 'horsies_workflows.result', c #>> '{}'
+        FROM jsonb_path_query(
+            replace(w.result, '\u0000', '\ufffd')::jsonb,
+            'lax $.** ? (@."__h_task_result__" == true).err.error_code ? (@.type() == "string")'
+        ) AS c
+        WHERE strpos(w.result, '"RUN_') > 0
+           OR strpos(w.result, '"CHILD_') > 0
+        UNION ALL
+        SELECT 'horsies_workflows.error', c #>> '{}'
+        FROM jsonb_path_query(
+            replace(w.error, '\u0000', '\ufffd')::jsonb,
+            'lax $.error_code ? (@.type() == "string")'
+        ) AS c
+        WHERE strpos(w.error, '"RUN_') > 0
+           OR strpos(w.error, '"CHILD_') > 0
+    ) AS p(place, code)
+    UNION ALL
+    SELECT p.place, t.id::text, p.code
+    FROM horsies_workflow_tasks AS t
+    CROSS JOIN LATERAL (
+        SELECT 'horsies_workflow_tasks.result', c #>> '{}'
+        FROM jsonb_path_query(
+            replace(t.result, '\u0000', '\ufffd')::jsonb,
+            'lax $.** ? (@."__h_task_result__" == true).err.error_code ? (@.type() == "string")'
+        ) AS c
+        WHERE strpos(t.result, '"RUN_') > 0
+           OR strpos(t.result, '"CHILD_') > 0
+        UNION ALL
+        SELECT 'horsies_workflow_tasks.task_options', c #>> '{}'
+        FROM jsonb_path_query(
+            replace(t.task_options, '\u0000', '\ufffd')::jsonb,
+            'lax $.retry_policy.retry_for[*] ? (@.type() == "string")'
+        ) AS c
+        WHERE strpos(t.task_options, '"RUN_') > 0
+           OR strpos(t.task_options, '"CHILD_') > 0
+    ) AS p(place, code)
+    UNION ALL
+    SELECT p.place, t.id::text, p.code
+    FROM horsies_tasks AS t
+    CROSS JOIN LATERAL (
+        SELECT 'horsies_tasks.input', c #>> '{}'
+        FROM jsonb_path_query(
+            replace(t.input, '\u0000', '\ufffd')::jsonb,
+            'lax $.** ? (@."__h_task_result__" == true).err.error_code ? (@.type() == "string")'
+        ) AS c
+        WHERE strpos(t.input, '"RUN_') > 0
+           OR strpos(t.input, '"CHILD_') > 0
+        UNION ALL
+        SELECT 'horsies_tasks.task_options', c #>> '{}'
+        FROM jsonb_path_query(
+            replace(t.task_options, '\u0000', '\ufffd')::jsonb,
+            'lax $.retry_policy.retry_for[*] ? (@.type() == "string")'
+        ) AS c
+        WHERE strpos(t.task_options, '"RUN_') > 0
+           OR strpos(t.task_options, '"CHILD_') > 0
+    ) AS p(place, code)
+    UNION ALL
+    SELECT 'horsies_task_attempts.error_code', a.task_id::text || ' ' || a.attempt::text, a.error_code
+    FROM horsies_task_attempts AS a
+    WHERE a.error_code IN (SELECT b.code FROM built_in AS b)
+    UNION ALL
+    SELECT 'horsies_workflow_phase2_quarantine.result_payload', q.task_id::text, c #>> '{}'
+    FROM horsies_workflow_phase2_quarantine AS q
+    CROSS JOIN LATERAL jsonb_path_query(
+        replace(convert_from(q.result_payload, 'UTF8'), '\u0000', '\ufffd')::jsonb,
+        'lax $.** ? (@."__h_task_result__" == true).err.error_code ? (@.type() == "string")'
+    ) AS c
+    WHERE position('"RUN_'::bytea IN q.result_payload) > 0
+       OR position('"CHILD_'::bytea IN q.result_payload) > 0
+    UNION ALL
+    SELECT p.place, h.task_id::text, p.code
+    FROM horsies_task_history AS h
+    CROSS JOIN LATERAL (
+        SELECT 'horsies_task_history.error_code', h.error_code
+        WHERE h.error_code IN (SELECT b.code FROM built_in AS b)
+        UNION ALL
+        SELECT 'horsies_task_history.result_payload', c #>> '{}'
+        FROM jsonb_path_query(
+            replace(convert_from(h.result_payload, 'UTF8'), '\u0000', '\ufffd')::jsonb,
+            'lax $.** ? (@."__h_task_result__" == true).err.error_code ? (@.type() == "string")'
+        ) AS c
+        WHERE position('"RUN_'::bytea IN h.result_payload) > 0
+           OR position('"CHILD_'::bytea IN h.result_payload) > 0
+        UNION ALL
+        SELECT 'horsies_task_history.attempt_snapshot', c #>> '{}'
+        FROM jsonb_path_query(
+            replace(convert_from(h.attempt_snapshot, 'UTF8'), '\u0000', '\ufffd')::jsonb,
+            CASE h.attempt_archive_version
+                WHEN 1 THEN 'lax $[*][5] ? (@.type() == "string")'
+                WHEN 2 THEN 'lax $[0][*][5] ? (@.type() == "string")'
+            END::jsonpath
+        ) AS c
+        WHERE position('"RUN_'::bytea IN h.attempt_snapshot) > 0
+           OR position('"CHILD_'::bytea IN h.attempt_snapshot) > 0
+        UNION ALL
+        SELECT 'horsies_task_history.rerun_input_inline', c #>> '{}'
+        FROM jsonb_path_query(
+            replace(convert_from(h.rerun_input_inline, 'UTF8'), '\u0000', '\ufffd')::jsonb,
+            'lax $.options.retry_policy.retry_for[*] ? (@.type() == "string")'
+        ) AS c
+        WHERE position('"RUN_'::bytea IN h.rerun_input_inline) > 0
+           OR position('"CHILD_'::bytea IN h.rerun_input_inline) > 0
+    ) AS p(place, code)
+)
+SELECT held.place, held.code, count(DISTINCT held.row_key) AS row_count
+FROM held
+JOIN built_in USING (code)
+GROUP BY held.place, held.code
+ORDER BY held.place COLLATE "C", held.code COLLATE "C"
+-- END CUSTOM CODE QUERY
+    ) AS held;
+    IF v_held IS NOT NULL THEN
+        RAISE EXCEPTION 'custom error codes have the text of a built-in code of this release: %', v_held
+            USING ERRCODE = 'check_violation';
+    END IF;
+END
+$custom_code_check$;
+
+-- horsies_stored_code_renames(): the built-in codes whose text this migration changes, with the old and the new
+-- text. The rewrite statements below read it; the migration drops it at its end.
+CREATE FUNCTION horsies_stored_code_renames() RETURNS TABLE(old_code text, new_code text)
+    LANGUAGE sql IMMUTABLE
+AS $$
+    VALUES
+        ('WORKFLOW_ENQUEUE_FAILED', 'RUN_ENQUEUE_FAILED'),
+        ('SUBWORKFLOW_LOAD_FAILED', 'CHILD_GRAPH_LOAD_FAILED'),
+        ('WORKFLOW_RECOVERY_LIMIT_REACHED', 'RUN_RECOVERY_LIMIT_REACHED'),
+        ('SUBWORKFLOW_DEPTH_LIMIT_REACHED', 'CHILD_GRAPH_DEPTH_LIMIT_REACHED'),
+        ('WORKFLOW_START_INCOMPLETE', 'RUN_START_INCOMPLETE'),
+        ('WORKFLOW_CONTEXT_MISSING_ID', 'RUN_CONTEXT_MISSING_ID'),
+        ('WORKFLOW_NOT_FOUND', 'RUN_NOT_FOUND'),
+        ('WORKFLOW_PAUSED', 'RUN_PAUSED'),
+        ('WORKFLOW_EXPIRED', 'RUN_EXPIRED'),
+        ('WORKFLOW_FAILED', 'RUN_FAILED'),
+        ('WORKFLOW_CANCELLED', 'RUN_CANCELLED'),
+        ('SUB_WORKFLOW_FAILED', 'CHILD_RUN_FAILED'),
+        ('WORKFLOW_SUCCESS_CASE_NOT_MET', 'RUN_SUCCESS_CASE_NOT_MET'),
+        ('WORKFLOW_OUTPUT_SKIPPED', 'RUN_OUTPUT_SKIPPED')
+$$;
+-- END STORED CODES made by tools/run-tables-migration/stored_codes.py
+
+-- horsies_stored_code_tags_renamed(p_text): p_text with each code object of a renamed built-in code, in the form that
+-- every writer writes ({"__builtin_task_code__":"<old text>"}, no white space), replaced by the object of its new
+-- text. Every other byte stays. The object is anchored at its "{": a user value cannot hold the key
+-- __builtin_task_code__ (each client refuses it), and a quote that follows "{" opens a key or closes a string that
+-- ends in "{", and then the next byte is never "_". NULL gives NULL. Dropped at the end of this migration.
+CREATE FUNCTION horsies_stored_code_tags_renamed(p_text text) RETURNS text
+    LANGUAGE plpgsql IMMUTABLE STRICT
+AS $$
+DECLARE
+    v_text text := p_text;
+    v_code record;
+BEGIN
+    IF strpos(p_text, '{"__builtin_task_code__":"') = 0 THEN
+        RETURN p_text;
+    END IF;
+    FOR v_code IN SELECT r.old_code, r.new_code FROM horsies_stored_code_renames() AS r LOOP
+        v_text := replace(
+            v_text,
+            '{"__builtin_task_code__":"' || v_code.old_code || '"}',
+            '{"__builtin_task_code__":"' || v_code.new_code || '"}'
+        );
+    END LOOP;
+    RETURN v_text;
+END;
+$$;
+
+-- horsies_stored_retry_codes_renamed(p_options, p_subject): the task options text p_options with each element of its
+-- retry_policy.retry_for list that is a renamed built-in code replaced by the new text. The list is built again
+-- element by element. Every other byte stays. Fails closed with 22000 (data_exception), naming p_subject and the list,
+-- when the list holds a renamed code and is not in the form that every writer writes (the rebuild with no change
+-- differs from the stored list), or when the text holds the list after "retry_for": more than once. NULL gives NULL.
+-- Dropped at the end of this migration.
+CREATE FUNCTION horsies_stored_retry_codes_renamed(p_options text, p_subject text) RETURNS text
+    LANGUAGE plpgsql IMMUTABLE
+AS $$
+DECLARE
+    v_list json;
+    v_stored text;
+    v_kept text;
+    v_renamed text;
+    v_has_renamed boolean;
+    v_needle text;
+BEGIN
+    IF p_options IS NULL OR NOT EXISTS (
+        SELECT 1 FROM horsies_stored_code_renames() AS r WHERE strpos(p_options, '"' || r.old_code || '"') > 0
+    ) THEN
+        RETURN p_options;
+    END IF;
+    v_list := p_options::json -> 'retry_policy' -> 'retry_for';
+    IF v_list IS NULL OR json_typeof(v_list) <> 'array' THEN
+        RETURN p_options;
+    END IF;
+    v_stored := v_list::text;
+    SELECT
+        '[' || COALESCE(string_agg(e.value::text, ',' ORDER BY e.position), '') || ']',
+        '[' || COALESCE(
+            string_agg(COALESCE(to_json(r.new_code)::text, e.value::text), ',' ORDER BY e.position), ''
+        ) || ']',
+        COALESCE(bool_or(r.new_code IS NOT NULL), FALSE)
+    INTO v_kept, v_renamed, v_has_renamed
+    FROM json_array_elements(v_list) WITH ORDINALITY AS e(value, position)
+    LEFT JOIN horsies_stored_code_renames() AS r
+        ON json_typeof(e.value) = 'string' AND to_json(r.old_code)::text = e.value::text;
+    IF NOT v_has_renamed THEN
+        RETURN p_options;
+    END IF;
+    v_needle := '"retry_for":' || v_stored;
+    IF v_kept <> v_stored
+       OR (length(p_options) - length(replace(p_options, v_needle, ''))) / length(v_needle) <> 1 THEN
+        RAISE EXCEPTION 'the retry_for list of % is not in the compact form that the code rewrite reads: %',
+            p_subject, v_stored
+            USING ERRCODE = 'data_exception';
+    END IF;
+    RETURN replace(p_options, v_needle, '"retry_for":' || v_renamed);
+END;
+$$;
 
 ------------------------------------------------------------------------------------------------------------------------
 -- Notify triggers of the run table
@@ -219,6 +492,13 @@ ALTER TABLE horsies_runs
     ALTER COLUMN status TYPE text,
     ALTER COLUMN on_error TYPE text;
 UPDATE horsies_runs SET status = 'ACTIVE' WHERE status IN ('PENDING', 'RUNNING');
+-- The stored codes of a run: result (the output node's result copy, or the RUN_OUTPUT_SKIPPED error) and error (the
+-- error of the run).
+UPDATE horsies_runs
+SET result = horsies_stored_code_tags_renamed(result),
+    error = horsies_stored_code_tags_renamed(error)
+WHERE horsies_stored_code_tags_renamed(result) IS DISTINCT FROM result
+   OR horsies_stored_code_tags_renamed(error) IS DISTINCT FROM error;
 ALTER TABLE horsies_runs
     ADD CONSTRAINT horsies_runs_status_known CHECK (
         status IN (
@@ -307,7 +587,8 @@ CREATE INDEX idx_horsies_runs_active_graph_recovery_scan
 ------------------------------------------------------------------------------------------------------------------------
 
 -- The four CHECKs read is_subworkflow as a boolean: they go before its type change and come back on node_kind. One
--- statement changes both boolean columns, so the table is rewritten once.
+-- statement changes both boolean columns and the stored codes of the node (result: the task result copy, the child
+-- result copy or an engine error; task_options: the retry_for list), so the table is rewritten once.
 ALTER TABLE horsies_graph_nodes
     DROP CONSTRAINT horsies_workflow_tasks_task_node_fields,
     DROP CONSTRAINT horsies_workflow_tasks_subworkflow_fields,
@@ -316,6 +597,9 @@ ALTER TABLE horsies_graph_nodes
 ALTER TABLE horsies_graph_nodes
     ALTER COLUMN status TYPE text,
     ALTER COLUMN join_type TYPE text,
+    ALTER COLUMN result TYPE text USING horsies_stored_code_tags_renamed(result),
+    ALTER COLUMN task_options TYPE text
+        USING horsies_stored_retry_codes_renamed(task_options, 'the node ' || id::text),
     ALTER COLUMN is_subworkflow TYPE text USING CASE WHEN is_subworkflow THEN 'CHILD_GRAPH' ELSE 'TASK' END,
     ALTER COLUMN allow_failed_deps TYPE text USING CASE WHEN allow_failed_deps THEN 'ALL' ELSE 'NONE' END;
 ALTER TABLE horsies_graph_nodes RENAME COLUMN is_subworkflow TO node_kind;
@@ -592,6 +876,88 @@ CREATE INDEX horsies_run_phase2_pending_run_idx
 CREATE INDEX horsies_run_phase2_quarantine_run_idx
     ON horsies_run_phase2_quarantine USING btree (run_id)
     WHERE graph_node_row_id IS NULL;
+
+-- The stored codes of a quarantine record: its result gets the new code texts and its digest again. Phase 2 compares
+-- the digest of a pending record with the digest of the quarantine record that it names (SOURCE_DIGEST_MISMATCH),
+-- so in the same statement a pending record that names a rewritten record and holds its old digest takes the new
+-- digest. A pending digest that differs from the old one stays: the mismatch stays. The digest of a pending record
+-- whose result is in the history changes with the history.
+WITH rewritten AS (
+    UPDATE horsies_run_phase2_quarantine AS q
+    SET result_payload = c.new_payload,
+        result_digest = sha256(c.new_payload)
+    FROM (
+        SELECT r.task_id, r.result_digest AS old_digest,
+               convert_to(horsies_stored_code_tags_renamed(convert_from(r.result_payload, 'UTF8')), 'UTF8')
+                   AS new_payload
+        FROM horsies_run_phase2_quarantine AS r
+        WHERE position('{"__builtin_task_code__":"'::bytea IN r.result_payload) > 0
+    ) AS c
+    WHERE q.task_id = c.task_id
+      AND q.result_payload <> c.new_payload
+    RETURNING q.task_id, c.old_digest, q.result_digest AS new_digest
+)
+UPDATE horsies_run_phase2_pending AS p
+SET result_digest = rewritten.new_digest
+FROM rewritten
+WHERE p.quarantine_task_id = rewritten.task_id
+  AND p.result_digest = rewritten.old_digest;
+
+------------------------------------------------------------------------------------------------------------------------
+-- Stored built-in codes: the end check
+------------------------------------------------------------------------------------------------------------------------
+
+-- No place that this migration rewrites holds a renamed code by its old text. The match of a code object allows white
+-- space between its parts, so it also finds an object that a writer wrote in another form, which the rewrite left;
+-- then the migration fails (fails closed) with each place and its row count.
+DO $stored_code_end_check$
+DECLARE
+    v_object text;
+    v_quoted text;
+    v_left text;
+BEGIN
+    SELECT '\{\s*"__builtin_task_code__"\s*:\s*"(' || string_agg(r.old_code, '|') || ')"',
+           '"(' || string_agg(r.old_code, '|') || ')"'
+    INTO v_object, v_quoted
+    FROM horsies_stored_code_renames() AS r;
+    SELECT string_agg(format('%s (%s rows)', l.place, l.row_count), '; ' ORDER BY l.place COLLATE "C")
+    INTO v_left
+    FROM (
+        SELECT 'horsies_runs.result' AS place, count(*) AS row_count FROM horsies_runs WHERE result ~ v_object
+        UNION ALL
+        SELECT 'horsies_runs.error', count(*) FROM horsies_runs WHERE error ~ v_object
+        UNION ALL
+        SELECT 'horsies_graph_nodes.result', count(*) FROM horsies_graph_nodes WHERE result ~ v_object
+        UNION ALL
+        SELECT 'horsies_graph_nodes.task_options', count(*)
+        FROM horsies_graph_nodes AS n
+        WHERE n.task_options ~ v_quoted
+          AND EXISTS (
+              SELECT 1
+              FROM json_array_elements(
+                  CASE
+                      WHEN json_typeof(n.task_options::json -> 'retry_policy' -> 'retry_for') = 'array'
+                          THEN n.task_options::json -> 'retry_policy' -> 'retry_for'
+                  END
+              ) AS e(value)
+              JOIN horsies_stored_code_renames() AS r ON to_json(r.old_code)::text = e.value::text
+          )
+        UNION ALL
+        SELECT 'horsies_run_phase2_quarantine.result_payload', count(*)
+        FROM horsies_run_phase2_quarantine
+        WHERE convert_from(result_payload, 'UTF8') ~ v_object
+    ) AS l
+    WHERE l.row_count > 0;
+    IF v_left IS NOT NULL THEN
+        RAISE EXCEPTION 'a stored built-in code with its old text is left after the code rewrite: %', v_left
+            USING ERRCODE = 'data_exception';
+    END IF;
+END
+$stored_code_end_check$;
+
+DROP FUNCTION horsies_stored_retry_codes_renamed(text, text);
+DROP FUNCTION horsies_stored_code_tags_renamed(text);
+DROP FUNCTION horsies_stored_code_renames();
 
 ------------------------------------------------------------------------------------------------------------------------
 -- Functions created again

@@ -10,7 +10,11 @@
 //!    [`UpgradeError::AdvanceInProgress`]. A database with no line table has
 //!    no key function and no request; the run takes the holder lock when a
 //!    later read finds a stored line (another build installed it), before
-//!    any write.
+//!    any write. Then, on a database that still holds the workflow tables of
+//!    the names before the run-table migration, the custom-code check of
+//!    that migration runs read-only: a stored custom code with the text of a
+//!    renamed built-in code ends the run with
+//!    [`UpgradeError::CustomCodesNamedAsBuiltIn`] before any write.
 //! 2. Read the stored line and decide ([`start_step`]):
 //!    - no line (an empty database, a schema before the release line, or the
 //!      table with no row): when a live worker exists (a liveness row whose
@@ -259,6 +263,31 @@ pub struct WaitedWorker {
     pub lock: LivenessLock,
 }
 
+/// A custom code of the stored rows whose text is the text of a built-in
+/// code of this build, at one place. Frozen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeldCustomCode {
+    /// The table and column, by the names before the run-table migration.
+    pub place: String,
+    /// The text of the code.
+    pub code: String,
+    /// The number of rows at `place` that hold `code`; at least 1.
+    pub rows: u64,
+}
+
+/// The answer of the custom-code check of step 1 (`UpgradePort::custom_codes`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum CustomCodeCheck {
+    /// The database holds no `horsies_workflows` table: no schema, or the
+    /// run-table migration is applied. The check does not apply.
+    NoTableBeforeTheRunTables,
+    /// No stored custom code has the text of a built-in code.
+    NoneHeld,
+    /// Each code with its place and row count; not empty, in place and code
+    /// order.
+    Held(Vec<HeldCustomCode>),
+}
+
 /// Whether a read returned every row it asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WorkerListReach {
@@ -433,6 +462,16 @@ pub enum UpgradeError {
         "the stored release line changed while horsies upgrade ran; run horsies upgrade again"
     )]
     LineChanged,
+    /// Stored custom codes have the text of a built-in code of this build:
+    /// after the run-table migration they would read as that built-in code.
+    /// Nothing was written. Retryable after no stored row holds such a
+    /// custom code.
+    #[error(
+        "stored custom error codes have the text of a built-in code of this build: {}; nothing \
+         was written",
+        held_list(.held)
+    )]
+    CustomCodesNamedAsBuiltIn { held: Vec<HeldCustomCode> },
     /// The caller cancelled the run.
     #[error("horsies upgrade was interrupted: {at}")]
     Interrupted { at: AdvanceState },
@@ -464,6 +503,7 @@ impl UpgradeError {
             Self::LockWaitExhausted { .. } => "LOCK_WAIT_EXHAUSTED",
             Self::InstallFailed { .. } => "INSTALL_FAILED",
             Self::LineChanged => "LINE_CHANGED",
+            Self::CustomCodesNamedAsBuiltIn { .. } => "CUSTOM_CODES_NAMED_AS_BUILT_IN",
             Self::Interrupted { .. } => "INTERRUPTED",
             Self::DatabaseUnavailable { .. } => "DATABASE_UNAVAILABLE",
             Self::RowDecode(_) => "ROW_DECODE",
@@ -500,6 +540,14 @@ impl fmt::Display for UpgradeOutcome {
             ),
         }
     }
+}
+
+fn held_list(held: &[HeldCustomCode]) -> String {
+    let entries: Vec<String> = held
+        .iter()
+        .map(|code| format!("{} in {} ({} rows)", code.code, code.place, code.rows))
+        .collect();
+    entries.join("; ")
 }
 
 fn worker_list(workers: &[String], reach: WorkerListReach) -> String {

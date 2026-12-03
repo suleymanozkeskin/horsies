@@ -926,3 +926,80 @@ replace = '''coalesce(array_agg(k.id ORDER BY k.created_at, k.id) FILTER (WHERE 
 command = 'cargo test -p horsies-core --lib -- workflow_engine::recovery::cap_tests::recovery_case_4_of_the_audit_skips_a_run_that_awaits_its_build_and_a_durable_run --exact'
 expect = "fail"
 timeout_minutes = 45
+
+# ---- Run tables: the stored built-in codes take their new texts; custom codes with a new text stop the advance ----
+# Each mutation removes one rule of the stored-code rewrite: the rewrite of the run codes, the rewrite of a node
+# retry list, the pending digest that follows its rewritten quarantine record, the end check of a code object in
+# another form, the compact-form rule of a retry list, the custom-code check of the migration, and the custom-code
+# check of `horsies upgrade`.
+
+[[check]]
+id = "run-tables-stored-codes-of-the-runs"
+file = "core/migrations/1030_run_tables.sql"
+find = '''SET result = horsies_stored_code_tags_renamed(result),
+    error = horsies_stored_code_tags_renamed(error)
+'''
+replace = '''SET result = result,
+    error = error
+'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::the_run_tables_migration_writes_the_new_code_texts_of_the_runs --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "run-tables-stored-codes-of-a-node-retry-list"
+file = "core/migrations/1030_run_tables.sql"
+find = '''        USING horsies_stored_retry_codes_renamed(task_options, 'the node ' || id::text),'''
+replace = '''        USING task_options,'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::the_run_tables_migration_writes_the_new_code_texts_of_the_nodes --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "run-tables-stored-codes-pending-digest-follows-the-quarantine"
+file = "core/migrations/1030_run_tables.sql"
+find = '''SET result_digest = rewritten.new_digest
+'''
+replace = '''SET result_digest = rewritten.old_digest
+'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::the_run_tables_migration_writes_the_new_code_texts_of_a_quarantine_record_and_its_digests --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "run-tables-stored-codes-end-check-finds-another-form"
+file = "core/migrations/1030_run_tables.sql"
+find = '''    SELECT '\{\s*"__builtin_task_code__"\s*:\s*"(' || string_agg(r.old_code, '|') || ')"','''
+replace = '''    SELECT '\{"__builtin_task_code__":"(' || string_agg(r.old_code, '|') || ')"','''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::an_old_code_text_that_the_rewrite_leaves_stops_the_run_tables_migration --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "run-tables-stored-codes-retry-list-in-the-compact-form"
+file = "core/migrations/1030_run_tables.sql"
+find = '''       OR (length(p_options) - length(replace(p_options, v_needle, ''))) / length(v_needle) <> 1 THEN'''
+replace = '''       OR (length(p_options) - length(replace(p_options, v_needle, ''))) / length(v_needle) > 1 THEN'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_retry_list_not_in_the_compact_form_stops_the_run_tables_migration --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "run-tables-custom-code-check-of-the-migration"
+file = "core/migrations/1030_run_tables.sql"
+find = '''    IF v_held IS NOT NULL THEN'''
+replace = '''    IF FALSE AND v_held IS NOT NULL THEN'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_custom_code_named_as_a_built_in_code_stops_the_run_tables_migration --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "upgrade-custom-code-check-before-any-write"
+file = "core/src/broker/release_line/upgrade/run.rs"
+find = '''        CustomCodeCheck::Held(held) => {
+            return Err(UpgradeError::CustomCodesNamedAsBuiltIn { held });
+        }'''
+replace = '''        CustomCodeCheck::Held(_held) => {}'''
+command = 'cargo test -p horsies-core --lib -- broker::release_line::upgrade::tests::a_custom_code_named_as_a_built_in_code_ends_the_run_before_any_write broker::migrations::tests::an_upgrade_over_a_custom_code_named_as_a_built_in_code_writes_nothing'
+expect = "fail"
+timeout_minutes = 45

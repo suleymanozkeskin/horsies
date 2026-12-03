@@ -68,7 +68,9 @@ IDENTIFIER_RENAMES: Final[dict[str, str]] = {**TABLE_RENAMES, **COLUMN_RENAMES}
 
 # The built-in task codes that name the run, and the start-miss reasons of a paused, cancelled or expired run.
 # A function writes each as a whole quoted literal. `WORKFLOW_PAUSED` is also the kind of a pause event, and that
-# kind takes the same new text.
+# kind takes the same new text. This is the one map of the old and the new code texts: generate.py renames the
+# literals of the function texts with it, stored_codes.py makes the custom-code check and the rename function of
+# the stored codes from it, and a later rewrite of stored rows reads the same map.
 CODE_RENAMES: Final[dict[str, str]] = {
     "WORKFLOW_ENQUEUE_FAILED": "RUN_ENQUEUE_FAILED",
     "SUBWORKFLOW_LOAD_FAILED": "CHILD_GRAPH_LOAD_FAILED",
