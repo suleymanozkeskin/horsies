@@ -29,6 +29,7 @@ use crate::broker::postgres::PostgresBroker;
 use crate::core::config::retention::PausedWorkflowAge;
 use crate::core::workflow::handle_types::HandleResult;
 use crate::db::{CheckoutClass, ParameterType, TypedStatement};
+use crate::worker::recovery::fence::{Fenced, PassFence, PassUnit, Unfenced};
 use crate::worker::recovery::DELETE_EXPIRED_WORKFLOWS_SQL;
 use crate::workflow_engine::child_spec::ChildSpecSource;
 use crate::workflow_engine::error::WorkflowError;
@@ -190,10 +191,29 @@ impl PostgresBroker {
         &self,
         pass: WorkflowRetentionPass,
     ) -> Result<u64, WorkflowRetentionFailed> {
+        self.delete_expired_workflows_under(pass, &Unfenced)
+            .await
+            .map(Fenced::ran)
+    }
+
+    /// [`Self::delete_expired_workflows`] under `fence`: the client family
+    /// check is a unit for a caller, and each batch a unit of the worker
+    /// parent, that `fence` admits. A refused unit stops the pass; the
+    /// batches before it stay committed.
+    ///
+    /// Errors: as [`Self::delete_expired_workflows`].
+    pub(crate) async fn delete_expired_workflows_under<F: PassFence>(
+        &self,
+        pass: WorkflowRetentionPass,
+        fence: &F,
+    ) -> Result<Fenced<u64, F::Refusal>, WorkflowRetentionFailed> {
         let not_started = |error: BrokerError| WorkflowRetentionFailed {
             deleted_before: 0,
             error,
         };
+        if let Err(refusal) = fence.admit(PassUnit::CallerWork) {
+            return Ok(Fenced::Stopped(refusal));
+        }
         self.ensure_client_family_for_write()
             .await
             .map_err(not_started)?;
@@ -203,6 +223,9 @@ impl PostgresBroker {
         let started = tokio::time::Instant::now();
         let mut deleted: u64 = 0;
         loop {
+            if let Err(refusal) = fence.admit(PassUnit::WorkerParentWork) {
+                return Ok(Fenced::Stopped(refusal));
+            }
             let bound = DELETE_EXPIRED_WORKFLOWS
                 .bind()
                 .value(&hours)
@@ -223,14 +246,14 @@ impl PostgresBroker {
                 })?;
             deleted += batch;
             if batch == 0 {
-                return Ok(deleted);
+                return Ok(Fenced::Ran(deleted));
             }
             if started.elapsed() >= pass.budget {
                 tracing::info!(
                     total_deleted = deleted,
                     "retention pass time budget reached; remaining backlog resumes next pass",
                 );
-                return Ok(deleted);
+                return Ok(Fenced::Ran(deleted));
             }
         }
     }

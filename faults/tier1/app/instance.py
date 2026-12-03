@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import hashlib
 import json
+import logging
 import os
 import socket
 import threading
@@ -48,6 +49,33 @@ DIRECT_DB_URL: Final = os.environ.get(
     ),
 )
 
+RECOVERY_LOG_LEVEL_ENV: Final = 'FAULT_RECOVERY_LOG_LEVEL'
+"""The level of the ``horsies.worker`` logger of this process. The reaper loop
+logs on it; each interval in which another worker holds the reaper gate is a
+DEBUG record. Unset: the logger follows ``--log-level``."""
+
+RECOVERY_LOG_LEVELS: Final = {'DEBUG': logging.DEBUG, 'INFO': logging.INFO}
+
+
+def apply_recovery_log_level() -> None:
+    """Set the ``horsies.worker`` logger to ``FAULT_RECOVERY_LOG_LEVEL``
+    before the core starts; the core reads the levels at its start.
+
+    Raises ``ValueError`` for a value outside ``RECOVERY_LOG_LEVELS``: a
+    misconfigured container fails at import, not with a silent level.
+    """
+    match os.environ.get(RECOVERY_LOG_LEVEL_ENV):
+        case None:
+            return
+        case value if value in RECOVERY_LOG_LEVELS:
+            logging.getLogger('horsies.worker').setLevel(RECOVERY_LOG_LEVELS[value])
+        case value:
+            raise ValueError(
+                f'{RECOVERY_LOG_LEVEL_ENV}={value!r} is not one of {sorted(RECOVERY_LOG_LEVELS)}'
+            )
+
+
+apply_recovery_log_level()
 config = build_app_config()
 app = Horsies(config)
 

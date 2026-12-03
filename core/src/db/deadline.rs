@@ -67,6 +67,9 @@ pub(crate) enum DeadlineClass {
     ExplicitRead,
     /// A partition DDL unit ([`PartitionDdlBound`]).
     PartitionDdl,
+    /// One keep-alive statement on the transaction of the cluster-wide
+    /// reaper gate: its declared bound (`E` of the gate timing).
+    GateKeepalive,
 }
 
 /// The longest share of one step of a unit: a checkout or a statement.
@@ -147,7 +150,7 @@ pub(crate) enum PartitionDdlBound {
 
 impl PartitionDdlBound {
     /// The time of the unit. Pure.
-    fn unit(self) -> Duration {
+    pub(crate) fn unit(self) -> Duration {
         match self {
             PartitionDdlBound::ServerStatementTimeout(timeout) => {
                 timeout.saturating_add(WORST_END_AFTER_DEADLINE)
@@ -300,6 +303,12 @@ impl WorkDeadline {
         WorkDeadline::after(DeadlineClass::PartitionDdl, bound.unit())
     }
 
+    /// One keep-alive statement on the transaction of the cluster-wide
+    /// reaper gate that starts now: `bound`.
+    pub(crate) fn gate_keepalive(bound: Duration) -> WorkDeadline {
+        WorkDeadline::after(DeadlineClass::GateKeepalive, bound)
+    }
+
     /// The class of the work, for tests that pin which constructor a site uses.
     #[cfg(test)]
     pub(crate) fn class(self) -> DeadlineClass {
@@ -414,6 +423,11 @@ mod tests {
                 }),
                 DeadlineClass::PartitionDdl,
                 Duration::from_secs(9),
+            ),
+            (
+                WorkDeadline::gate_keepalive(Duration::from_secs(5)),
+                DeadlineClass::GateKeepalive,
+                Duration::from_secs(5),
             ),
         ];
         for (deadline, class, bound) in cases {

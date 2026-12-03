@@ -89,6 +89,9 @@ services:
       FAULT_SESSION_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults?application_name=fault_reaper_session
       FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults?application_name=fault_ext_reaper
       FAULT_SHARED_DIR: /fault-shared
+      # The reaper loop's records at DEBUG, so a run of intervals in which
+      # another worker holds the reaper gate shows in the reaper's log.
+      FAULT_RECOVERY_LOG_LEVEL: DEBUG
     volumes:
       - fault_shared:/fault-shared
     command:
@@ -251,6 +254,8 @@ services:
       FAULT_SESSION_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults_rust?application_name=fault_reaper_rust_session
       FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults_rust?application_name=fault_ext_reaper_rust
       FAULT_SHARED_DIR: /fault-shared
+      # The reaper loop's records at DEBUG, as for the Python reaper.
+      RUST_LOG: info,horsies_core::worker::recovery=debug
     volumes:
       - fault_shared:/fault-shared
     command:

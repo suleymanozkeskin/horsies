@@ -1,4 +1,3 @@
-use std::future::Future;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
@@ -7,13 +6,13 @@ use tokio::sync::RwLock;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use crate::broker::core_rows::{one_row, query_in, scalar, StatementLog};
+use crate::broker::core_rows::StatementLog;
 use crate::broker::expiry_and_orphans::{
-    cancel_orphan_page, expire_pending_pass, OrphanAuditPage, PendingExpiryFailed,
+    cancel_orphan_page, expire_pending_pass_under, OrphanAuditPage, PendingExpiryFailed,
     PendingExpiryPass, PENDING_EXPIRY_MAX_BATCHES_PER_PASS,
 };
 use crate::broker::stale_recovery::{
-    finish_stale_attempt, requeue_stale_claimed_pass, scan_stale_running, wake_retried_queue,
+    finish_stale_attempt, requeue_stale_claimed_pass_under, scan_stale_running, wake_retried_queue,
     FinishStaleAttempt, RecoveredTask, RecoveryBatch, StaleCandidate, StaleClaimsRequeuePass,
     StaleEvidence, StaleRetry, StaleRunningPass, StaleRunningThresholds, ThresholdMs,
     ThresholdOutOfRange, STALE_CLAIMED_REQUEUE_MAX_BATCHES_PER_PASS, STALE_RUNNING_SCAN_BATCH,
@@ -35,10 +34,7 @@ use crate::core::history::maintenance::pruning::PruneReach;
 use crate::core::lifecycle::StaleAttemptOutcome;
 use crate::core::python_text::python_isoformat_utc;
 use crate::core::{OperationalCode, TaskError, TaskErrorKind, TaskResult};
-use crate::db::{
-    CheckoutClass, CorePool, IsolationLevel, ParameterType, RollbackOutcome, Transaction,
-    TypedStatement, WorkDeadline,
-};
+use crate::db::{CheckoutClass, CorePool, ParameterType, TypedStatement};
 use crate::log_targets::STALE_RUNNING_PASS;
 use crate::telemetry::labels::{RecoveryAction, RecoveryStep};
 use crate::telemetry::worker::WorkerTelemetry;
@@ -51,12 +47,21 @@ use crate::worker::retry::{admit_retry, read_stored_options, RetryAdmission};
 use crate::workflow_engine::child_spec::ChildSpecSource;
 
 pub(crate) mod failure_log;
+pub(crate) mod fence;
+pub(crate) mod gate;
 mod maintenance_due;
 pub(crate) mod owner_gone;
 
 use failure_log::RecoveryFailures;
+use fence::{stopped_in, Fenced, PassEnd, PassFence, PassPlace, PassUnit, Unfenced};
+use gate::{
+    advisory_key_reaper, gate_mode, run_under_gate, BusyEvent, BusyRun, GateMode, GateTiming,
+    GatedPass, IntervalGate,
+};
 use maintenance_due::MaintenanceDue;
-pub(crate) use owner_gone::{forget_ended_workers, owner_gone_step, UnheldOwners};
+#[cfg(test)]
+pub(crate) use owner_gone::owner_gone_step;
+pub(crate) use owner_gone::{forget_ended_workers, owner_gone_step_under, UnheldOwners};
 
 #[cfg(test)]
 mod p7_maintenance_tests {
@@ -962,7 +967,10 @@ pub fn new_reaper_health() -> ReaperHealth {
 /// writes without a second check. With telemetry on, each failed step adds
 /// 1 to `horsies.recovery.pass.failures{step}`, and each task row that a
 /// recovery step changed is told to `telemetry` (`TaskRecovered`,
-/// `horsies.recovery.tasks{action}`).
+/// `horsies.recovery.tasks{action}`). A pass that loses the cluster-wide
+/// gate adds 1 to `horsies.recovery.gate.lost`, and a run of intervals in
+/// which another session holds the gate past its report bound adds 1 to
+/// `horsies.recovery.gate.busy_past_bound` ([`gate`]).
 #[allow(clippy::needless_pass_by_value)]
 pub fn spawn_reaper(
     broker: Arc<PostgresBroker>,
@@ -975,21 +983,16 @@ pub fn spawn_reaper(
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         let check_interval = Duration::from_millis(config.check_interval_ms);
-        // The first pass runs at start and includes the retention cleanup
-        // (Python `_ReaperPassState(next_retention_cleanup_at=time.monotonic())`).
-        let mut next_retention_cleanup = tokio::time::Instant::now();
-        let mut next_partition_maintenance = MaintenanceDue::now();
-        let mut orphan_state = OrphanSweepState::default();
-        // When this reaper first read each worker's liveness lock free; it
-        // lives as long as the loop.
-        let mut unheld_owners = UnheldOwners::default();
-        // The failures in a row of each step, for the failure log; they live
-        // as long as the loop.
-        let mut failures = RecoveryFailures::new(telemetry.recovery_failures());
-        // The fleet check runs after each pass, from one check interval after
-        // the start on.
-        let mut coverage_log =
-            ClassCoverageLog::for_reaper_start(tokio::time::Instant::now(), check_interval);
+        let reaper = ReaperLoop {
+            broker: &broker,
+            child_specs: child_specs.as_ref(),
+            config: &config,
+            retention: &retention,
+            health: &health,
+            telemetry: &telemetry,
+            check_interval,
+        };
+        let mut state = ReaperLoopState::at_start(&telemetry, check_interval);
 
         tracing::info!(
             auto_requeue_claimed = config.requeue_stale_claimed,
@@ -1002,51 +1005,7 @@ pub fn spawn_reaper(
         // The first pass runs at start, then one per check interval (Python
         // `_reaper_loop`: pass, then wait).
         while !cancel.is_cancelled() {
-            // Cluster-wide gate: only one worker runs a pass per interval.
-            // The passes are safe to run concurrently (SKIP LOCKED), but
-            // redundant across a cluster; the gate elides the duplicate work.
-            let pass = async {
-                run_reaper_pass(
-                    &broker,
-                    child_specs.as_ref(),
-                    &config,
-                    &retention,
-                    &health,
-                    &mut next_retention_cleanup,
-                    &mut next_partition_maintenance,
-                    &mut orphan_state,
-                    &mut unheld_owners,
-                    &mut failures,
-                    &telemetry,
-                )
-                .await;
-                check_class_coverage(&broker, &mut coverage_log).await;
-            };
-            let gated = match broker.core_pools_for_read() {
-                Ok(open) => {
-                    run_under_gate(
-                        open.main(),
-                        broker.statement_log(),
-                        advisory_key_reaper(),
-                        pass,
-                    )
-                    .await
-                }
-                Err(error) => {
-                    tracing::warn!(
-                        %error,
-                        "periodic-pass gate connection unavailable: {error}; skipping interval",
-                    );
-                    GatedPass::Unavailable
-                }
-            };
-            match gated {
-                GatedPass::Busy => {
-                    tracing::debug!("reaper pass skipped: another worker holds the gate");
-                }
-                GatedPass::Held | GatedPass::Ungated | GatedPass::Unavailable => {}
-            }
-
+            reaper_interval(&reaper, &mut state).await;
             tokio::select! {
                 _ = cancel.cancelled() => break,
                 _ = tokio::time::sleep(check_interval) => {}
@@ -1055,167 +1014,213 @@ pub fn spawn_reaper(
     })
 }
 
-/// How one interval of a periodic pass ran under its cluster-wide gate.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum GatedPass {
-    /// The gate was held for the pass; its transaction ended after the pass.
-    Held,
-    /// Another worker holds the gate this interval: the pass did not run.
-    Busy,
-    /// The gate could not be taken (no connection, or its statement failed):
-    /// the pass did not run. The cause is logged.
-    Unavailable,
-    /// The pool has fewer than [`GATED_PASS_MIN_CONNECTIONS`] connections:
-    /// the pass ran with no gate.
-    Ungated,
+/// The facts of a reaper loop that every pass reads.
+struct ReaperLoop<'a> {
+    broker: &'a PostgresBroker,
+    child_specs: &'a dyn ChildSpecSource,
+    config: &'a RecoveryConfig,
+    retention: &'a RetentionConfig,
+    health: &'a ReaperHealth,
+    telemetry: &'a WorkerTelemetry,
+    check_interval: Duration,
 }
 
-/// The fewest connections of the pool with which a pass takes its gate: the
-/// gate transaction holds one connection while the pass body checks out
-/// another (Python `_reaper_gate_enabled`, `parent_pool_size >= 2`).
-const GATED_PASS_MIN_CONNECTIONS: u32 = 2;
-
-/// `pg_try_advisory_xact_lock` on a periodic-pass gate key (Python
-/// `REAPER_GATE_TRY_LOCK_SQL`).
-static GATE_TRY_LOCK: TypedStatement = TypedStatement::new(
-    "reaper_gate_try_lock",
-    "SELECT pg_try_advisory_xact_lock($1)",
-    &[ParameterType::Int8],
-);
-
-/// Derive a fixed 64-bit advisory key from a label (first 8 bytes of SHA-256).
-fn advisory_key_from(label: &[u8]) -> i64 {
-    use sha2::{Digest, Sha256};
-    let mut hasher = Sha256::new();
-    hasher.update(label);
-    let digest = hasher.finalize();
-    let mut bytes = [0u8; 8];
-    bytes.copy_from_slice(&digest[..8]);
-    i64::from_be_bytes(bytes)
+/// What a reaper loop keeps from one interval to the next.
+struct ReaperLoopState {
+    pass: PassState,
+    busy: BusyRun,
 }
 
-/// Fixed advisory key for the cluster-wide reaper gate (distinct from the claim
-/// key). Parity with horsies PR #101 7a3eb0d6.
-fn advisory_key_reaper() -> i64 {
-    advisory_key_from(b"horsies:reaper:v1")
+/// What the passes of a reaper loop keep from one pass to the next.
+struct PassState {
+    next_retention_cleanup: tokio::time::Instant,
+    next_partition_maintenance: MaintenanceDue,
+    orphan_state: OrphanSweepState,
+    /// When this reaper first read each worker's liveness lock free.
+    unheld_owners: UnheldOwners,
+    /// The failures in a row of each step, for the failure log.
+    failures: RecoveryFailures,
+    class_coverage_log: ClassCoverageLog,
 }
 
-/// Run `pass` under a periodic-pass gate: a transaction-scoped advisory lock
-/// on `key`, held by an otherwise idle transaction on a connection of `pool`
-/// for the duration of the pass. The gate's connection is reserved work
-/// ([`CheckoutClass::Reserved`]).
-///
-/// Xact scoping keeps acquire and release on one server backend under
-/// PgBouncer transaction pooling (a session-level lock would not survive
-/// between round-trips there). The lock ends with the gate transaction: at
-/// its commit after the pass, at its rollback when another worker holds the
-/// gate, and when the server closes a discarded connection.
-///
-/// A pool of fewer than [`GATED_PASS_MIN_CONNECTIONS`] connections runs the
-/// pass ungated: the gate would hold its only connection while the pass body
-/// waits for a second one. SKIP LOCKED keeps an ungated pass correct (just
-/// possibly duplicated). Parity with horsies PR #101 4a7344ec.
-///
-/// `pass` runs only for [`GatedPass::Held`] and [`GatedPass::Ungated`]. A
-/// failure to take the gate is logged as a warning, and the interval is
-/// skipped.
-async fn run_under_gate(
-    pool: &CorePool,
-    log: StatementLog,
-    key: i64,
-    pass: impl Future<Output = ()>,
-) -> GatedPass {
-    if pool.sizing().size() < GATED_PASS_MIN_CONNECTIONS {
-        pass.await;
-        return GatedPass::Ungated;
+impl ReaperLoopState {
+    /// The state of a reaper loop that starts now: the first pass runs the
+    /// retention cleanup and the partition maintenance (Python
+    /// `_ReaperPassState(next_retention_cleanup_at=time.monotonic())`), and
+    /// the fleet check runs after each pass from one check interval after
+    /// the start on.
+    fn at_start(telemetry: &WorkerTelemetry, check_interval: Duration) -> ReaperLoopState {
+        let now = tokio::time::Instant::now();
+        ReaperLoopState {
+            pass: PassState {
+                next_retention_cleanup: now,
+                next_partition_maintenance: MaintenanceDue::now(),
+                orphan_state: OrphanSweepState::default(),
+                unheld_owners: UnheldOwners::default(),
+                failures: RecoveryFailures::new(telemetry.recovery_failures()),
+                class_coverage_log: ClassCoverageLog::for_reaper_start(now, check_interval),
+            },
+            busy: BusyRun::Free,
+        }
     }
-    // One unit takes the gate: the checkout, BEGIN, the try-lock, and the
-    // rollback when the gate is busy.
-    let deadline = pool.worker_parent_work_deadline();
-    let mut connection = match pool
-        .checkout_before(CheckoutClass::Reserved, deadline)
-        .await
-    {
-        Ok(connection) => connection,
+}
+
+/// One interval of the reaper loop: the pass under the cluster-wide gate
+/// (or with no gate on a pool of one connection), then the report of the
+/// gate. The gate serializes the passes of the cluster: two passes do not
+/// run at the same time. It does not give one pass per interval; each
+/// worker tries again one interval after its own pass. The passes are safe
+/// to run concurrently (each statement judges its rows again under its
+/// locks); the gate removes the overlap of passes whose phases are close.
+async fn reaper_interval(reaper: &ReaperLoop<'_>, state: &mut ReaperLoopState) {
+    let open = match reaper.broker.core_pools_for_read() {
+        Ok(open) => open,
         Err(error) => {
+            // The gate was not tried: the run of busy intervals is unchanged.
             tracing::warn!(
                 %error,
                 "periodic-pass gate connection unavailable: {error}; skipping interval",
             );
-            return GatedPass::Unavailable;
+            return;
         }
     };
-    let mut gate = match connection
-        .begin(IsolationLevel::ServerDefault, deadline)
-        .await
-    {
-        Ok(gate) => gate,
-        Err(error) => {
-            tracing::warn!(
-                %error,
-                "periodic-pass gate connection unavailable: {error}; skipping interval",
-            );
-            return GatedPass::Unavailable;
+    let pool = open.main();
+    let timing = GateTiming::of_pool(pool, reaper.check_interval);
+    let gated = match gate_mode(pool) {
+        GateMode::Ungated => {
+            reaper_pass(reaper, &mut state.pass, &Unfenced)
+                .await
+                .completed();
+            GatedPass::Ungated
+        }
+        GateMode::Gated => {
+            let pass_state = &mut state.pass;
+            run_under_gate(
+                pool,
+                reaper.broker.statement_log(),
+                advisory_key_reaper(),
+                timing,
+                move |lease| async move { reaper_pass(reaper, pass_state, &*lease).await },
+            )
+            .await
         }
     };
-    match try_gate_lock(&mut gate, log, key, deadline).await {
-        Ok(true) => {}
-        Ok(false) => {
-            end_gate(gate, deadline).await;
-            return GatedPass::Busy;
-        }
-        Err(error) => {
-            tracing::warn!(
-                %error,
-                "periodic-pass advisory gate failed: {error}; skipping interval",
-            );
-            end_gate(gate, deadline).await;
-            return GatedPass::Unavailable;
-        }
-    }
-    pass.await;
-    // The pass held the gate for as long as it ran. The release is a unit of
-    // its own on the held connection: its deadline starts now.
-    let deadline = pool.worker_parent_work_deadline();
-    if let Err(error) = gate.commit(deadline).await {
-        tracing::warn!(
-            %error,
-            "periodic-pass gate commit failed: {error}; lock frees when the connection closes",
-        );
-    }
-    GatedPass::Held
+    report_gated_pass(reaper.telemetry, &gated);
+    state.busy = report_busy_run(
+        reaper.telemetry,
+        state.busy,
+        IntervalGate::of(&gated),
+        timing.report_after(),
+    );
 }
 
-/// One `pg_try_advisory_xact_lock` on `key` in the gate transaction, within
-/// the `deadline` of the unit that takes the gate: whether this transaction
-/// now holds the gate.
+/// Logs how one interval ran under the gate: a busy gate at DEBUG, a lost
+/// gate once at WARN with one count of `horsies.recovery.gate.lost`.
+fn report_gated_pass(telemetry: &WorkerTelemetry, gated: &GatedPass) {
+    match gated {
+        GatedPass::Busy => {
+            tracing::debug!("reaper pass skipped: another worker holds the gate");
+        }
+        GatedPass::Lost { loss, end } => {
+            telemetry.gate_lost();
+            match end {
+                PassEnd::Completed => tracing::warn!(
+                    %loss,
+                    "reaper gate lost during a pass ({loss}); the pass completed",
+                ),
+                PassEnd::StoppedAt { place, .. } => tracing::warn!(
+                    %loss,
+                    %place,
+                    "reaper gate lost during a pass ({loss}); the pass stopped before {place}",
+                ),
+            }
+        }
+        GatedPass::Held | GatedPass::Ungated | GatedPass::Unavailable => {}
+    }
+}
+
+/// The run of busy intervals after an interval that ended with `interval`,
+/// with the report bound `bound` (`T + I`). A run past the bound is logged
+/// once at INFO with one count of `horsies.recovery.gate.busy_past_bound`,
+/// and its end at INFO. The holder of a long pass logs it at WARN itself,
+/// so `N - 1` busy workers do not each raise a WARN for one healthy pass.
+fn report_busy_run(
+    telemetry: &WorkerTelemetry,
+    run: BusyRun,
+    interval: IntervalGate,
+    bound: Duration,
+) -> BusyRun {
+    let (run, event) = run.after_interval(interval, tokio::time::Instant::now(), bound);
+    match event {
+        BusyEvent::Nothing => {}
+        BusyEvent::PastBound { busy_for } => {
+            telemetry.gate_busy_past_bound();
+            tracing::info!(
+                busy_for_ms = u64::try_from(busy_for.as_millis()).unwrap_or(u64::MAX),
+                bound_ms = u64::try_from(bound.as_millis()).unwrap_or(u64::MAX),
+                "the reaper gate has been held by another session for {busy_for:?}, past \
+                 {bound:?}: this worker runs no reaper pass while it stays held",
+            );
+        }
+        BusyEvent::FreeAgain { busy_for } => tracing::info!(
+            busy_for_ms = u64::try_from(busy_for.as_millis()).unwrap_or(u64::MAX),
+            "the reaper gate is free again after {busy_for:?}",
+        ),
+    }
+    run
+}
+
+/// One reaper pass under `fence`: the recovery steps, then the fleet check
+/// of the class coverage.
+async fn reaper_pass<F: PassFence>(
+    reaper: &ReaperLoop<'_>,
+    state: &mut PassState,
+    fence: &F,
+) -> PassEnd<F::Refusal> {
+    let pass = async {
+        run_recovery_steps(reaper, state, fence).await?;
+        class_coverage_part(reaper, state, fence).await
+    };
+    match pass.await {
+        Ok(()) => PassEnd::Completed,
+        Err(end) => end,
+    }
+}
+
+/// The recovery steps of one reaper pass: the owner-gone step, then
+/// Python's order: stale-CLAIMED requeue, orphan audit, stale-RUNNING
+/// recovery, PENDING expiry, workflow recovery, then periodic retention
+/// cleanup (with the liveness rows of ended workers) and partition
+/// maintenance.
 ///
-/// Errors: the statement's [`BrokerError::Statement`], or
-/// [`BrokerError::RowDecode`] for a reply that is not one boolean.
-async fn try_gate_lock(
-    gate: &mut Transaction<'_>,
-    log: StatementLog,
-    key: i64,
-    deadline: WorkDeadline,
-) -> Result<bool, BrokerError> {
-    let statement = &GATE_TRY_LOCK;
-    let rows = query_in(gate, log, &statement.bind().value(&key).finish(), deadline).await?;
-    let acquired: bool = scalar(&one_row(rows, statement)?, statement)?;
-    Ok(acquired)
+/// No step stops for the life of the process: a step that keeps failing
+/// runs again on later passes, its health keeps reporting the failure, and
+/// its log follows `failure_log` (the first failure, one line per
+/// `RECOVERY_FAILURE_LOG_EVERY` failures in a row, the recovery).
+///
+/// Errors: the end of a pass whose fence refused a unit; the parts after it
+/// did not run.
+async fn run_recovery_steps<F: PassFence>(
+    reaper: &ReaperLoop<'_>,
+    state: &mut PassState,
+    fence: &F,
+) -> Result<(), PassEnd<F::Refusal>> {
+    owner_gone_part(reaper, state, fence).await?;
+    stale_claimed_part(reaper, state, fence).await?;
+    orphan_audit_part(reaper, state, fence).await?;
+    stale_running_part(reaper, state, fence).await?;
+    pending_expiry_part(reaper, state, fence).await?;
+    workflow_recovery_part(reaper, state, fence).await?;
+    phase2_recovery_part(reaper, state, fence).await?;
+    retention_part(reaper, state, fence).await?;
+    paused_workflow_expiry_part(reaper, state, fence).await?;
+    partition_maintenance_part(reaper, state, fence).await
 }
 
-/// Ends a gate transaction that does not hold the gate, or whose lock
-/// statement failed, within the `deadline` of the unit that took it. A
-/// failed rollback discards the connection; the server ends the transaction
-/// when the socket closes.
-async fn end_gate(gate: Transaction<'_>, deadline: WorkDeadline) {
-    let _ended: RollbackOutcome = gate.rollback(deadline).await;
-}
-
-/// Run one reaper pass: the owner-gone step, then Python's order:
-/// stale-CLAIMED requeue, orphan audit, stale-RUNNING recovery, PENDING
-/// expiry, workflow recovery, then periodic retention cleanup (with the
-/// liveness rows of ended workers) and partition maintenance.
+/// The recovery steps of one reaper pass with no gate, on the state that
+/// the caller keeps in its own variables; the state goes back to them
+/// after the steps. For the tests of the steps.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 async fn run_reaper_pass(
     broker: &PostgresBroker,
@@ -1230,26 +1235,77 @@ async fn run_reaper_pass(
     failures: &mut RecoveryFailures,
     telemetry: &WorkerTelemetry,
 ) {
-    // The tasks of workers whose liveness lock stays free, on the main core
-    // pool with the reserve. It runs when either recovery of task rows is on.
-    if config.fail_stale_running || config.requeue_stale_claimed {
-        let step = match broker.core_pools_for_write() {
-            Ok((open, _write)) => {
-                owner_gone_step(
-                    open.main(),
-                    broker.statement_log(),
-                    config,
-                    unheld_owners,
-                    OWNER_GONE_MARGIN,
-                    telemetry,
-                )
-                .await
-            }
-            Err(error) => Err(error),
-        };
-        match step {
-            Ok(step) if step.gone_owners > 0 => {
-                failures.succeeded(RecoveryStep::OwnerGone);
+    let reaper = ReaperLoop {
+        broker,
+        child_specs,
+        config,
+        retention,
+        health,
+        telemetry,
+        check_interval: Duration::from_millis(config.check_interval_ms),
+    };
+    let mut state = PassState {
+        next_retention_cleanup: *next_retention_cleanup,
+        next_partition_maintenance: *next_partition_maintenance,
+        orphan_state: std::mem::take(orphan_state),
+        unheld_owners: std::mem::take(unheld_owners),
+        failures: std::mem::replace(
+            failures,
+            RecoveryFailures::new(crate::telemetry::registry::OptionalCounter::NotRecorded),
+        ),
+        class_coverage_log: ClassCoverageLog::for_reaper_start(
+            tokio::time::Instant::now(),
+            reaper.check_interval,
+        ),
+    };
+    let steps: Result<(), PassEnd<std::convert::Infallible>> =
+        run_recovery_steps(&reaper, &mut state, &Unfenced).await;
+    match steps {
+        Ok(()) => {}
+        Err(end) => end.completed(),
+    }
+    *next_retention_cleanup = state.next_retention_cleanup;
+    *next_partition_maintenance = state.next_partition_maintenance;
+    *orphan_state = state.orphan_state;
+    *unheld_owners = state.unheld_owners;
+    *failures = state.failures;
+}
+
+/// The tasks of workers whose liveness lock stays free, on the main core
+/// pool with the reserve. It runs when either recovery of task rows is on.
+///
+/// Errors: the end of the pass when the fence refused a unit.
+async fn owner_gone_part<F: PassFence>(
+    reaper: &ReaperLoop<'_>,
+    state: &mut PassState,
+    fence: &F,
+) -> Result<(), PassEnd<F::Refusal>> {
+    let config = reaper.config;
+    if !(config.fail_stale_running || config.requeue_stale_claimed) {
+        return Ok(());
+    }
+    let place = PassPlace::Step(RecoveryStep::OwnerGone);
+    fence.enter(place);
+    let step = match reaper.broker.core_pools_for_write() {
+        Ok((open, _write)) => {
+            owner_gone_step_under(
+                open.main(),
+                reaper.broker.statement_log(),
+                config,
+                &mut state.unheld_owners,
+                OWNER_GONE_MARGIN,
+                reaper.telemetry,
+                fence,
+            )
+            .await
+        }
+        Err(error) => Err(error),
+    };
+    match step {
+        Ok(fenced) => {
+            let step = stopped_in(place, fenced)?;
+            state.failures.succeeded(RecoveryStep::OwnerGone);
+            if step.gone_owners > 0 {
                 tracing::warn!(
                     target: STALE_RUNNING_PASS,
                     gone_owners = step.gone_owners,
@@ -1258,157 +1314,232 @@ async fn run_reaper_pass(
                     "reaper recovered the tasks of workers whose liveness lock stayed free",
                 );
             }
-            Ok(_) => failures.succeeded(RecoveryStep::OwnerGone),
-            Err(error) => failures.failed(RecoveryStep::OwnerGone, &error),
         }
+        Err(error) => state.failures.failed(RecoveryStep::OwnerGone, &error),
     }
+    Ok(())
+}
 
-    // The order: requeue stale CLAIMED rows,
-    // audit orphaned workflow tasks, fail stale RUNNING rows, expire PENDING
-    // rows, then the workflow and maintenance steps. No step stops for the
-    // life of the process: a step that keeps failing runs again on later
-    // passes, its health keeps reporting the failure, and its log follows
-    // `failure_log` (the first failure, one line per
-    // `RECOVERY_FAILURE_LOG_EVERY` failures in a row, the recovery).
-    // The stale CLAIMED requeue runs on the main core pool with the reserve.
-    if config.requeue_stale_claimed {
-        match ThresholdMs::from_millis(config.claimed_stale_threshold_ms) {
-            Ok(threshold) => {
-                let requeued = match broker.core_pools_for_write() {
-                    Ok((open, _write)) => {
-                        requeue_stale_claimed(
-                            open.main(),
-                            broker.statement_log(),
-                            threshold,
-                            telemetry,
-                        )
-                        .await
-                    }
-                    Err(error) => Err(error),
-                };
-                match requeued {
-                    Ok(count) if count > 0 => {
-                        failures.succeeded(RecoveryStep::StaleClaimedRequeue);
-                        tracing::info!(count, "reaper requeued stale CLAIMED tasks");
-                    }
-                    Ok(_) => failures.succeeded(RecoveryStep::StaleClaimedRequeue),
-                    Err(error) => failures.failed(RecoveryStep::StaleClaimedRequeue, &error),
-                }
-            }
-            Err(error) => failures.failed(
-                RecoveryStep::StaleClaimedRequeue,
+/// The requeue of stale CLAIMED rows, on the main core pool with the
+/// reserve.
+///
+/// Errors: the end of the pass when the fence refused a unit.
+async fn stale_claimed_part<F: PassFence>(
+    reaper: &ReaperLoop<'_>,
+    state: &mut PassState,
+    fence: &F,
+) -> Result<(), PassEnd<F::Refusal>> {
+    if !reaper.config.requeue_stale_claimed {
+        return Ok(());
+    }
+    let step = RecoveryStep::StaleClaimedRequeue;
+    let place = PassPlace::Step(step);
+    fence.enter(place);
+    let threshold = match ThresholdMs::from_millis(reaper.config.claimed_stale_threshold_ms) {
+        Ok(threshold) => threshold,
+        Err(error) => {
+            state.failures.failed(
+                step,
                 &format_args!("the stale CLAIMED threshold is out of range: {error}"),
-            ),
+            );
+            return Ok(());
         }
+    };
+    let requeued = match reaper.broker.core_pools_for_write() {
+        Ok((open, _write)) => {
+            requeue_stale_claimed_under(
+                open.main(),
+                reaper.broker.statement_log(),
+                threshold,
+                reaper.telemetry,
+                fence,
+            )
+            .await
+        }
+        Err(error) => Err(error),
+    };
+    match requeued {
+        Ok(fenced) => {
+            let count = stopped_in(place, fenced)?;
+            state.failures.succeeded(step);
+            if count > 0 {
+                tracing::info!(count, "reaper requeued stale CLAIMED tasks");
+            }
+        }
+        Err(error) => state.failures.failed(step, &error),
     }
+    Ok(())
+}
 
-    // Cancel orphaned workflow tasks (no live workflow_task linkage). These
-    // cannot reach RUNNING, so the requeue above skips them and they would
-    // otherwise stay CLAIMED forever; cancelling frees claim budget and lets
-    // retention sweep them.
-    if config.terminate_orphaned_workflow_tasks {
-        let now = tokio::time::Instant::now();
-        if orphan_state.schedule_if_due(
-            now,
-            Duration::from_millis(config.orphan_task_audit_interval_ms),
-        ) {
-            let started = std::time::Instant::now();
-            // One page on the main core pool with the reserve, in one
-            // transaction with its cursor counts.
-            let page = match broker.core_pools_for_write() {
-                Ok((open, _write)) => {
-                    let told = |cancelled: &[RecoveredTask]| {
-                        telemetry.tasks_recovered(cancelled, RecoveryAction::OrphanCancelled);
-                    };
-                    cancel_orphan_page(open.main(), broker.statement_log(), told).await
-                }
-                Err(error) => Err(error),
+/// Cancel orphaned workflow tasks (no live workflow_task linkage). These
+/// cannot reach RUNNING, so the requeue skips them and they would otherwise
+/// stay CLAIMED forever; cancelling frees claim budget and lets retention
+/// sweep them. One page on the main core pool with the reserve, in one
+/// transaction with its cursor counts: one unit.
+///
+/// Errors: the end of the pass when the fence refused the page.
+async fn orphan_audit_part<F: PassFence>(
+    reaper: &ReaperLoop<'_>,
+    state: &mut PassState,
+    fence: &F,
+) -> Result<(), PassEnd<F::Refusal>> {
+    let config = reaper.config;
+    if !config.terminate_orphaned_workflow_tasks {
+        return Ok(());
+    }
+    let place = PassPlace::Step(RecoveryStep::OrphanTaskAudit);
+    fence.enter(place);
+    let now = tokio::time::Instant::now();
+    let interval = Duration::from_millis(config.orphan_task_audit_interval_ms);
+    if !state.orphan_state.schedule_if_due(now, interval) {
+        return Ok(());
+    }
+    stopped_in(place, admitted(fence, PassUnit::WorkerParentWork))?;
+    let started = std::time::Instant::now();
+    let page = match reaper.broker.core_pools_for_write() {
+        Ok((open, _write)) => {
+            let told = |cancelled: &[RecoveredTask]| {
+                reaper
+                    .telemetry
+                    .tasks_recovered(cancelled, RecoveryAction::OrphanCancelled);
             };
-            match page.map(|page| OrphanTaskAuditReport::ready(page, started)) {
-                Ok(report) => {
-                    failures.succeeded(RecoveryStep::OrphanTaskAudit);
-                    if report.cancelled > 0 {
-                        tracing::warn!(
-                            count = report.cancelled,
-                            "reaper cancelled orphaned workflow task(s) (no live \
-                         workflow_task linkage)",
-                        );
-                    }
-                    health.write().await.orphan_task_recovery = Some(
-                        serde_json::to_value(report).unwrap_or_else(|error| {
-                            serde_json::json!({"state": "error", "error": error.to_string()})
-                        }),
+            cancel_orphan_page(open.main(), reaper.broker.statement_log(), told).await
+        }
+        Err(error) => Err(error),
+    };
+    report_orphan_page(reaper.health, &mut state.failures, page, started).await;
+    Ok(())
+}
+
+/// The fence's answer for one unit as a run that ends there: `Ran` when the
+/// unit is admitted. Reads the monotonic clock.
+fn admitted<F: PassFence>(fence: &F, unit: PassUnit) -> Fenced<(), F::Refusal> {
+    match fence.admit(unit) {
+        Ok(()) => Fenced::Ran(()),
+        Err(refusal) => Fenced::Stopped(refusal),
+    }
+}
+
+/// The health and the log of one orphan audit page.
+async fn report_orphan_page(
+    health: &ReaperHealth,
+    failures: &mut RecoveryFailures,
+    page: Result<OrphanAuditPage, BrokerError>,
+    started: std::time::Instant,
+) {
+    match page.map(|page| OrphanTaskAuditReport::ready(page, started)) {
+        Ok(report) => {
+            failures.succeeded(RecoveryStep::OrphanTaskAudit);
+            if report.cancelled > 0 {
+                tracing::warn!(
+                    count = report.cancelled,
+                    "reaper cancelled orphaned workflow task(s) (no live \
+                     workflow_task linkage)",
+                );
+            }
+            health.write().await.orphan_task_recovery =
+                Some(serde_json::to_value(report).unwrap_or_else(
+                    |error| serde_json::json!({"state": "error", "error": error.to_string()}),
+                ));
+        }
+        Err(error) => {
+            let (kind, snapshot) = orphan_audit_failure_snapshot(&error, started);
+            health.write().await.orphan_task_recovery = Some(snapshot);
+            match kind {
+                // Another worker holds the audit lock: the audit did
+                // not run, so its failures in a row do not change.
+                OrphanAuditFailureKind::Refusal => {
+                    tracing::warn!(
+                        %error,
+                        "Reaper orphan workflow-task audit lock was busy: {error}; the \
+                         next scheduled audit will retry",
                     );
                 }
-                Err(error) => {
-                    let (kind, snapshot) = orphan_audit_failure_snapshot(&error, started);
-                    health.write().await.orphan_task_recovery = Some(snapshot);
-                    match kind {
-                        // Another worker holds the audit lock: the audit did
-                        // not run, so its failures in a row do not change.
-                        OrphanAuditFailureKind::Refusal => {
-                            tracing::warn!(
-                                %error,
-                                "Reaper orphan workflow-task audit lock was busy: {error}; the \
-                                 next scheduled audit will retry",
-                            );
-                        }
-                        OrphanAuditFailureKind::Transient => failures.failed(
-                            RecoveryStep::OrphanTaskAudit,
-                            &format_args!("transient: {error}"),
-                        ),
-                        // The audit never stops on a live worker.
-                        OrphanAuditFailureKind::Permanent => {
-                            failures.failed(RecoveryStep::OrphanTaskAudit, &error);
-                        }
-                    }
+                OrphanAuditFailureKind::Transient => failures.failed(
+                    RecoveryStep::OrphanTaskAudit,
+                    &format_args!("transient: {error}"),
+                ),
+                // The audit never stops on a live worker.
+                OrphanAuditFailureKind::Permanent => {
+                    failures.failed(RecoveryStep::OrphanTaskAudit, &error);
                 }
             }
         }
     }
+}
 
-    // Stale RUNNING recovery on the main core pool with the reserve: one
-    // scan, then one statement per candidate.
-    if config.fail_stale_running {
-        match stale_running_thresholds(config) {
-            Ok(thresholds) => {
-                let recovered = match broker.core_pools_for_write() {
-                    Ok((open, _write)) => {
-                        mark_stale_running_as_failed(
-                            open.main(),
-                            broker.statement_log(),
-                            thresholds,
-                            STALE_RUNNING_SCAN_BATCH,
-                            telemetry,
-                        )
-                        .await
-                    }
-                    Err(error) => Err(error),
-                };
-                match recovered {
-                    Ok(count) if count > 0 => {
-                        failures.succeeded(RecoveryStep::StaleRunningRecovery);
-                        tracing::warn!(count, "reaper marked stale RUNNING tasks as FAILED");
-                    }
-                    Ok(_) => failures.succeeded(RecoveryStep::StaleRunningRecovery),
-                    Err(error) => failures.failed(RecoveryStep::StaleRunningRecovery, &error),
-                }
-            }
-            Err(error) => failures.failed(
-                RecoveryStep::StaleRunningRecovery,
+/// Stale RUNNING recovery on the main core pool with the reserve: one
+/// scan, then one statement per candidate.
+///
+/// Errors: the end of the pass when the fence refused a unit.
+async fn stale_running_part<F: PassFence>(
+    reaper: &ReaperLoop<'_>,
+    state: &mut PassState,
+    fence: &F,
+) -> Result<(), PassEnd<F::Refusal>> {
+    if !reaper.config.fail_stale_running {
+        return Ok(());
+    }
+    let step = RecoveryStep::StaleRunningRecovery;
+    let place = PassPlace::Step(step);
+    fence.enter(place);
+    let thresholds = match stale_running_thresholds(reaper.config) {
+        Ok(thresholds) => thresholds,
+        Err(error) => {
+            state.failures.failed(
+                step,
                 &format_args!("the stale RUNNING thresholds are out of range: {error}"),
-            ),
+            );
+            return Ok(());
         }
+    };
+    let recovered = match reaper.broker.core_pools_for_write() {
+        Ok((open, _write)) => {
+            mark_stale_running_under(
+                open.main(),
+                reaper.broker.statement_log(),
+                thresholds,
+                STALE_RUNNING_SCAN_BATCH,
+                reaper.telemetry,
+                fence,
+            )
+            .await
+        }
+        Err(error) => Err(error),
+    };
+    match recovered {
+        Ok(fenced) => {
+            let count = stopped_in(place, fenced)?;
+            state.failures.succeeded(step);
+            if count > 0 {
+                tracing::warn!(count, "reaper marked stale RUNNING tasks as FAILED");
+            }
+        }
+        Err(error) => state.failures.failed(step, &error),
     }
+    Ok(())
+}
 
-    // Expire unclaimed PENDING tasks whose good_until has passed, on the
-    // main core pool with the reserve.
-    let expired = match broker.core_pools_for_write() {
+/// Expire unclaimed PENDING tasks whose good_until has passed, on the main
+/// core pool with the reserve.
+///
+/// Errors: the end of the pass when the fence refused a batch.
+async fn pending_expiry_part<F: PassFence>(
+    reaper: &ReaperLoop<'_>,
+    state: &mut PassState,
+    fence: &F,
+) -> Result<(), PassEnd<F::Refusal>> {
+    let step = RecoveryStep::PendingExpiry;
+    let place = PassPlace::Step(step);
+    fence.enter(place);
+    let expired = match reaper.broker.core_pools_for_write() {
         Ok((open, _write)) => {
             let told = |expired: &[RecoveredTask]| {
-                telemetry.tasks_recovered(expired, RecoveryAction::PendingExpired);
+                reaper
+                    .telemetry
+                    .tasks_recovered(expired, RecoveryAction::PendingExpired);
             };
-            expire_pending_pass(open.main(), broker.statement_log(), told).await
+            expire_pending_pass_under(open.main(), reaper.broker.statement_log(), told, fence).await
         }
         Err(error) => Err(PendingExpiryFailed {
             expired_before: 0,
@@ -1416,59 +1547,90 @@ async fn run_reaper_pass(
         }),
     };
     match expired {
-        Ok(PendingExpiryPass::Drained { expired: count }) if count > 0 => {
-            failures.succeeded(RecoveryStep::PendingExpiry);
-            tracing::info!(count, "reaper expired unclaimed PENDING tasks");
-        }
-        Ok(PendingExpiryPass::Drained { .. }) => failures.succeeded(RecoveryStep::PendingExpiry),
-        Ok(PendingExpiryPass::BoundReached { expired: count }) => {
-            failures.succeeded(RecoveryStep::PendingExpiry);
-            tracing::warn!(
-                expired = count,
-                batches = PENDING_EXPIRY_MAX_BATCHES_PER_PASS,
-                "pending expiry reached its per-pass bound; the next pass goes on",
-            );
-        }
-        Err(failed) => failures.failed(RecoveryStep::PendingExpiry, &failed),
+        Ok(fenced) => match stopped_in(place, fenced)? {
+            PendingExpiryPass::Drained { expired: count } => {
+                state.failures.succeeded(step);
+                if count > 0 {
+                    tracing::info!(count, "reaper expired unclaimed PENDING tasks");
+                }
+            }
+            PendingExpiryPass::BoundReached { expired: count } => {
+                state.failures.succeeded(step);
+                tracing::warn!(
+                    expired = count,
+                    batches = PENDING_EXPIRY_MAX_BATCHES_PER_PASS,
+                    "pending expiry reached its per-pass bound; the next pass goes on",
+                );
+            }
+        },
+        Err(failed) => state.failures.failed(step, &failed),
     }
+    Ok(())
+}
 
-    // Exact outbox recovery. Each candidate owns its transaction; retaining
-    // dispositions remain visible and count toward bounded quarantine.
-    // The children of the sub-workflow nodes that a step starts come from
-    // the worker's child spec source.
-    let workflow_recovery =
-        crate::workflow_engine::recovery::recover_stuck_workflows_observed_with(
-            broker,
-            child_specs,
-            config.workflow_recovery_failure_limit,
-        )
-        .await;
-    let workflow_health = match workflow_recovery {
-        Ok(report) => {
-            failures.succeeded(RecoveryStep::WorkflowRecovery);
+/// Exact outbox recovery. Each candidate owns its transaction; retaining
+/// dispositions remain visible and count toward bounded quarantine. The
+/// children of the sub-workflow nodes that a step starts come from the
+/// worker's child spec source.
+///
+/// Errors: the end of the pass when the fence refused a unit.
+async fn workflow_recovery_part<F: PassFence>(
+    reaper: &ReaperLoop<'_>,
+    state: &mut PassState,
+    fence: &F,
+) -> Result<(), PassEnd<F::Refusal>> {
+    let step = RecoveryStep::WorkflowRecovery;
+    let place = PassPlace::Step(step);
+    fence.enter(place);
+    let recovery = crate::workflow_engine::recovery::recover_stuck_workflows_under(
+        reaper.broker,
+        reaper.child_specs,
+        reaper.config.workflow_recovery_failure_limit,
+        fence,
+    )
+    .await;
+    let workflow_health = match recovery {
+        Ok(fenced) => {
+            let report = stopped_in(place, fenced)?;
+            state.failures.succeeded(step);
             serde_json::to_value(report).unwrap_or_else(
                 |error| serde_json::json!({"state": "error", "error": error.to_string()}),
             )
         }
         Err(failure) => {
-            failures.failed(RecoveryStep::WorkflowRecovery, &failure.error);
+            state.failures.failed(step, &failure.error);
             failure.into_health_snapshot()
         }
     };
-    health.write().await.workflow_recovery = Some(workflow_health);
+    reaper.health.write().await.workflow_recovery = Some(workflow_health);
+    Ok(())
+}
 
-    // Discovery and each record run on the main core pool with the reserve.
-    let phase2 = crate::workflow_engine::phase2_recovery::drive_phase2_recovery_with(
-        broker,
-        child_specs,
-        config.crashed_worker_recovery_grace_ms,
+/// The recovery of pending phase-2 workflow work: discovery and each record
+/// run on the main core pool with the reserve.
+///
+/// Errors: the end of the pass when the fence refused a unit.
+async fn phase2_recovery_part<F: PassFence>(
+    reaper: &ReaperLoop<'_>,
+    state: &mut PassState,
+    fence: &F,
+) -> Result<(), PassEnd<F::Refusal>> {
+    let step = RecoveryStep::Phase2Recovery;
+    let place = PassPlace::Step(step);
+    fence.enter(place);
+    let phase2 = crate::workflow_engine::phase2_recovery::drive_phase2_recovery_under(
+        reaper.broker,
+        reaper.child_specs,
+        reaper.config.crashed_worker_recovery_grace_ms,
         crate::workflow_engine::recovery::GLOBAL_SCAN_ROW_CAP,
-        config.finalization_quarantine_after_attempts,
+        reaper.config.finalization_quarantine_after_attempts,
+        fence,
     )
     .await;
     let phase2_health = match phase2 {
-        Ok(summary) => {
-            failures.succeeded(RecoveryStep::Phase2Recovery);
+        Ok(fenced) => {
+            let summary = stopped_in(place, fenced)?;
+            state.failures.succeeded(step);
             if summary.applied > 0 || summary.retained > 0 || summary.failed > 0 {
                 tracing::info!(?summary, "phase-2 recovery pass completed");
             }
@@ -1477,149 +1639,289 @@ async fn run_reaper_pass(
             )
         }
         Err(error) => {
-            failures.failed(RecoveryStep::Phase2Recovery, &error);
+            state.failures.failed(step, &error);
             serde_json::json!({"state": "error", "error": error.to_string()})
         }
     };
-    health.write().await.phase2_recovery = Some(phase2_health);
+    reaper.health.write().await.phase2_recovery = Some(phase2_health);
+    Ok(())
+}
 
-    // Retention cleanup (runs every retention_sweep_interval_seconds), then the
-    // liveness rows of ended workers, on the main core pool with the reserve.
-    if tokio::time::Instant::now() >= *next_retention_cleanup {
-        run_retention_cleanup(broker, retention, failures).await;
-        let forgotten = match broker.core_pools_for_write() {
-            Ok((open, _write)) => forget_ended_workers(open.main(), broker.statement_log()).await,
-            Err(error) => Err(error),
-        };
-        match forgotten {
-            Ok(0) => failures.succeeded(RecoveryStep::EndedWorkerRows),
-            Ok(count) => {
-                failures.succeeded(RecoveryStep::EndedWorkerRows);
-                tracing::info!(count, "reaper deleted the liveness rows of ended workers");
-            }
-            Err(error) => failures.failed(RecoveryStep::EndedWorkerRows, &error),
-        }
-        *next_retention_cleanup = tokio::time::Instant::now()
-            + Duration::from_secs(retention.retention_sweep_interval_seconds);
+/// Retention cleanup (runs every `retention_sweep_interval_seconds`), then
+/// the liveness rows of ended workers, on the main core pool with the
+/// reserve.
+///
+/// Errors: the end of the pass when the fence refused a unit; the next
+/// retention cleanup stays due.
+async fn retention_part<F: PassFence>(
+    reaper: &ReaperLoop<'_>,
+    state: &mut PassState,
+    fence: &F,
+) -> Result<(), PassEnd<F::Refusal>> {
+    if tokio::time::Instant::now() < state.next_retention_cleanup {
+        return Ok(());
     }
+    let place = PassPlace::Step(RecoveryStep::RetentionCleanup);
+    fence.enter(place);
+    let cleaned =
+        run_retention_cleanup_under(reaper.broker, reaper.retention, &mut state.failures, fence)
+            .await;
+    stopped_in(place, cleaned)?;
+    let place = PassPlace::Step(RecoveryStep::EndedWorkerRows);
+    fence.enter(place);
+    stopped_in(place, admitted(fence, PassUnit::WorkerParentWork))?;
+    let forgotten = match reaper.broker.core_pools_for_write() {
+        Ok((open, _write)) => {
+            forget_ended_workers(open.main(), reaper.broker.statement_log()).await
+        }
+        Err(error) => Err(error),
+    };
+    match forgotten {
+        Ok(0) => state.failures.succeeded(RecoveryStep::EndedWorkerRows),
+        Ok(count) => {
+            state.failures.succeeded(RecoveryStep::EndedWorkerRows);
+            tracing::info!(count, "reaper deleted the liveness rows of ended workers");
+        }
+        Err(error) => state.failures.failed(RecoveryStep::EndedWorkerRows, &error),
+    }
+    state.next_retention_cleanup = tokio::time::Instant::now()
+        + Duration::from_secs(reaper.retention.retention_sweep_interval_seconds);
+    Ok(())
+}
 
-    if let Some(age) = retention.paused_workflow_cancel_after {
-        match crate::workflow_engine::lifecycle::expire_paused_workflows(broker, age, 50).await {
-            Ok(count) if count > 0 => {
-                failures.succeeded(RecoveryStep::PausedWorkflowExpiry);
+/// The batch of one paused-workflow expiry pass.
+const PAUSED_WORKFLOW_EXPIRY_BATCH: i64 = 50;
+
+/// The cancel of paused workflows past their declared age policy.
+///
+/// Errors: the end of the pass when the fence refused a unit.
+async fn paused_workflow_expiry_part<F: PassFence>(
+    reaper: &ReaperLoop<'_>,
+    state: &mut PassState,
+    fence: &F,
+) -> Result<(), PassEnd<F::Refusal>> {
+    let Some(age) = reaper.retention.paused_workflow_cancel_after else {
+        return Ok(());
+    };
+    let step = RecoveryStep::PausedWorkflowExpiry;
+    let place = PassPlace::Step(step);
+    fence.enter(place);
+    let expired = crate::workflow_engine::lifecycle::expire_paused_workflows_under(
+        reaper.broker,
+        age,
+        PAUSED_WORKFLOW_EXPIRY_BATCH,
+        fence,
+    )
+    .await;
+    match expired {
+        Ok(fenced) => {
+            let count = stopped_in(place, fenced)?;
+            state.failures.succeeded(step);
+            if count > 0 {
                 tracing::info!(
                     count,
                     "expired paused workflows past the declared age policy"
                 );
             }
-            Ok(_) => failures.succeeded(RecoveryStep::PausedWorkflowExpiry),
-            Err(error) => failures.failed(RecoveryStep::PausedWorkflowExpiry, &error),
+        }
+        Err(error) => state.failures.failed(step, &error),
+    }
+    Ok(())
+}
+
+/// The partition maintenance, when due: the coverage pass, the pruning
+/// pass, then the cleanup of expired key reservations and command answers.
+/// Coverage and pruning are independently contained: either half runs and
+/// publishes health even when the other refuses.
+///
+/// Errors: the end of the pass when the fence refused a unit; the
+/// maintenance stays due.
+async fn partition_maintenance_part<F: PassFence>(
+    reaper: &ReaperLoop<'_>,
+    state: &mut PassState,
+    fence: &F,
+) -> Result<(), PassEnd<F::Refusal>> {
+    if !state.next_partition_maintenance.is_due() {
+        return Ok(());
+    }
+    partition_coverage_part(reaper, state, fence).await?;
+    let place = PassPlace::Step(RecoveryStep::PartitionPruning);
+    fence.enter(place);
+    let prune = stopped_in(
+        place,
+        match reaper.broker.prune_expired_partitions_under(fence).await {
+            Ok(fenced) => fenced.map(Ok),
+            Err(error) => Fenced::Ran(Err(error)),
+        },
+    )?;
+    let place = PassPlace::Step(RecoveryStep::KeyReservationCleanup);
+    fence.enter(place);
+    // Expired key reservations and expired command answers are removed
+    // after pruning, in bounded batches; the rest waits for the next pass.
+    // Each table is one unit; the step fails when either does.
+    let cleanup_batch =
+        i32::try_from(reaper.retention.retention_delete_batch_size).unwrap_or(i32::MAX);
+    stopped_in(place, admitted(fence, PassUnit::WorkerParentWork))?;
+    let key_reservations = cleanup_expired_key_reservations(reaper.broker, cleanup_batch).await;
+    stopped_in(place, admitted(fence, PassUnit::WorkerParentWork))?;
+    let command_answers = cleanup_expired_command_answers(reaper.broker, cleanup_batch).await;
+    match (&key_reservations, &command_answers) {
+        (Ok(_), Ok(_)) => state
+            .failures
+            .succeeded(RecoveryStep::KeyReservationCleanup),
+        (Err(error), _) | (Ok(_), Err(error)) => {
+            state
+                .failures
+                .failed(RecoveryStep::KeyReservationCleanup, error);
         }
     }
+    let pruning_health = pruning_health(
+        &mut state.failures,
+        prune,
+        &cleanup_pass_health(&key_reservations),
+        &cleanup_pass_health(&command_answers),
+    );
+    reaper.health.write().await.partition_pruning = Some(pruning_health);
+    state.next_partition_maintenance = MaintenanceDue::after(Duration::from_secs(
+        reaper.retention.partition_maintenance_interval_seconds,
+    ));
+    Ok(())
+}
 
-    if next_partition_maintenance.is_due() {
-        let declared = retention.registrable_periods();
-        let coverage = match CoverageRequest::new(
-            retention.history_leaf_horizon_days,
-            retention.heartbeat_leaf_horizon_hours,
-            &declared,
-        ) {
-            Ok(request) => {
-                broker
-                    .ensure_partition_coverage(&request, CoverageSerialization::PerLeafLocks)
-                    .await
-            }
-            Err(refused) => Err(CoveragePassError::History(refused)),
-        };
-        let coverage_health = match coverage {
-            Ok(CoverageOutcome::Ensured(ensured)) => {
-                failures.succeeded(RecoveryStep::PartitionCoverage);
-                serde_json::json!({
-                    "state": "ensured",
-                    "created_history_leaves": ensured.created_history_leaves,
-                    "created_heartbeat_leaves": ensured.created_heartbeat_leaves,
-                    "republished": ensured.republished,
-                    "heartbeat_covered_now": ensured.heartbeat_covered_now,
-                    "history_covered_through": ensured.history_covered_through,
-                    "heartbeats_covered_through": ensured.heartbeats_covered_through,
-                    "absent_leaves": ensured.absent_leaves,
-                })
-            }
-            Ok(CoverageOutcome::Failed(failed)) => {
-                failures.failed(
-                    RecoveryStep::PartitionCoverage,
-                    &format_args!(
-                        "the coverage pass stopped at {}: {}",
-                        failed.stage.as_str(),
-                        failed.refusal,
-                    ),
-                );
-                serde_json::json!({
-                    "state": "failed",
-                    "stage": failed.stage.as_str(),
-                    "class_key": failed.class_key,
-                    "refusal": failed.refusal,
-                    "heartbeat_covered_now": failed.heartbeat_covered_now,
-                    "absent_leaves": failed.absent_leaves,
-                })
-            }
-            Err(error) => {
-                failures.failed(RecoveryStep::PartitionCoverage, &error);
-                serde_json::json!({"state": "error", "error": error.to_string()})
-            }
-        };
-        health.write().await.partition_coverage = Some(coverage_health);
-
-        // Coverage and pruning are independently contained: either half runs
-        // and publishes health even when the other refuses.
-        let prune = broker.prune_expired_partitions().await;
-        // Expired key reservations and expired command answers are removed
-        // after pruning, in bounded batches; the rest waits for the next
-        // pass. Each table is its own unit; the step fails when either does.
-        let cleanup_batch =
-            i32::try_from(retention.retention_delete_batch_size).unwrap_or(i32::MAX);
-        let key_reservation_pass = cleanup_expired_key_reservations(broker, cleanup_batch).await;
-        let command_answer_pass = cleanup_expired_command_answers(broker, cleanup_batch).await;
-        match (&key_reservation_pass, &command_answer_pass) {
-            (Ok(_), Ok(_)) => failures.succeeded(RecoveryStep::KeyReservationCleanup),
-            (Err(error), _) | (Ok(_), Err(error)) => {
-                failures.failed(RecoveryStep::KeyReservationCleanup, error);
+/// The coverage pass of the partition maintenance, with its health.
+///
+/// Errors: the end of the pass when the fence refused a unit.
+async fn partition_coverage_part<F: PassFence>(
+    reaper: &ReaperLoop<'_>,
+    state: &mut PassState,
+    fence: &F,
+) -> Result<(), PassEnd<F::Refusal>> {
+    let place = PassPlace::Step(RecoveryStep::PartitionCoverage);
+    fence.enter(place);
+    let retention = reaper.retention;
+    let declared = retention.registrable_periods();
+    let coverage = match CoverageRequest::new(
+        retention.history_leaf_horizon_days,
+        retention.heartbeat_leaf_horizon_hours,
+        &declared,
+    ) {
+        Ok(request) => {
+            match reaper
+                .broker
+                .ensure_partition_coverage_under(
+                    &request,
+                    CoverageSerialization::PerLeafLocks,
+                    fence,
+                )
+                .await
+            {
+                Ok(fenced) => Ok(stopped_in(place, fenced)?),
+                Err(error) => Err(error),
             }
         }
-        let key_reservations = cleanup_pass_health(&key_reservation_pass);
-        let command_answers = cleanup_pass_health(&command_answer_pass);
-        let pruning_health = match prune {
-            Ok(prune) => {
-                failures.succeeded(RecoveryStep::PartitionPruning);
-                serde_json::json!({
-                    "finalized": prune.finalized_leaves.len(),
-                    "detached": prune.detached_count(),
-                    "dropped": prune.dropped_count(),
-                    "refusals": prune.refusals,
-                    "errors": prune.errors,
-                    "reach": match prune.reach {
-                        PruneReach::WithinBounds => "within_bounds",
-                        PruneReach::Truncated => "truncated",
-                    },
-                    "key_reservations": key_reservations,
-                    "command_answers": command_answers,
-                })
-            }
-            Err(error) => {
-                failures.failed(RecoveryStep::PartitionPruning, &error);
-                serde_json::json!({
-                    "state": "error",
-                    "error": error.to_string(),
-                    "key_reservations": key_reservations,
-                    "command_answers": command_answers,
-                })
-            }
-        };
-        health.write().await.partition_pruning = Some(pruning_health);
-        *next_partition_maintenance = MaintenanceDue::after(Duration::from_secs(
-            retention.partition_maintenance_interval_seconds,
-        ));
+        Err(refused) => Err(CoveragePassError::History(refused)),
+    };
+    let coverage_health = coverage_health(&mut state.failures, coverage);
+    reaper.health.write().await.partition_coverage = Some(coverage_health);
+    Ok(())
+}
+
+/// The health of one coverage pass, with its success or failure counted in
+/// `failures`.
+fn coverage_health(
+    failures: &mut RecoveryFailures,
+    coverage: Result<CoverageOutcome, CoveragePassError>,
+) -> serde_json::Value {
+    match coverage {
+        Ok(CoverageOutcome::Ensured(ensured)) => {
+            failures.succeeded(RecoveryStep::PartitionCoverage);
+            serde_json::json!({
+                "state": "ensured",
+                "created_history_leaves": ensured.created_history_leaves,
+                "created_heartbeat_leaves": ensured.created_heartbeat_leaves,
+                "republished": ensured.republished,
+                "heartbeat_covered_now": ensured.heartbeat_covered_now,
+                "history_covered_through": ensured.history_covered_through,
+                "heartbeats_covered_through": ensured.heartbeats_covered_through,
+                "absent_leaves": ensured.absent_leaves,
+            })
+        }
+        Ok(CoverageOutcome::Failed(failed)) => {
+            failures.failed(
+                RecoveryStep::PartitionCoverage,
+                &format_args!(
+                    "the coverage pass stopped at {}: {}",
+                    failed.stage.as_str(),
+                    failed.refusal,
+                ),
+            );
+            serde_json::json!({
+                "state": "failed",
+                "stage": failed.stage.as_str(),
+                "class_key": failed.class_key,
+                "refusal": failed.refusal,
+                "heartbeat_covered_now": failed.heartbeat_covered_now,
+                "absent_leaves": failed.absent_leaves,
+            })
+        }
+        Err(error) => {
+            failures.failed(RecoveryStep::PartitionCoverage, &error);
+            serde_json::json!({"state": "error", "error": error.to_string()})
+        }
     }
+}
+
+/// The health of one pruning pass with the health of its two cleanups, with
+/// its success or failure counted in `failures`.
+fn pruning_health(
+    failures: &mut RecoveryFailures,
+    prune: Result<crate::PrunePass, crate::PrunePassError>,
+    key_reservations: &serde_json::Value,
+    command_answers: &serde_json::Value,
+) -> serde_json::Value {
+    match prune {
+        Ok(prune) => {
+            failures.succeeded(RecoveryStep::PartitionPruning);
+            serde_json::json!({
+                "finalized": prune.finalized_leaves.len(),
+                "detached": prune.detached_count(),
+                "dropped": prune.dropped_count(),
+                "refusals": prune.refusals,
+                "errors": prune.errors,
+                "reach": match prune.reach {
+                    PruneReach::WithinBounds => "within_bounds",
+                    PruneReach::Truncated => "truncated",
+                },
+                "key_reservations": key_reservations,
+                "command_answers": command_answers,
+            })
+        }
+        Err(error) => {
+            failures.failed(RecoveryStep::PartitionPruning, &error);
+            serde_json::json!({
+                "state": "error",
+                "error": error.to_string(),
+                "key_reservations": key_reservations,
+                "command_answers": command_answers,
+            })
+        }
+    }
+}
+
+/// The fleet check of the class coverage after the steps: one read for a
+/// caller on the main core pool, when its log is due.
+///
+/// Errors: the end of the pass when the fence refused the read.
+async fn class_coverage_part<F: PassFence>(
+    reaper: &ReaperLoop<'_>,
+    state: &mut PassState,
+    fence: &F,
+) -> Result<(), PassEnd<F::Refusal>> {
+    let place = PassPlace::ClassCoverageCheck;
+    fence.enter(place);
+    stopped_in(place, admitted(fence, PassUnit::CallerWork))?;
+    check_class_coverage(reaper.broker, &mut state.class_coverage_log).await;
+    Ok(())
 }
 
 /// Why an expired-row cleanup of a maintenance pass (the key reservations,
@@ -1722,6 +2024,7 @@ async fn cleanup_expired_command_answers(
 ///
 /// Errors: the scan's [`crate::broker::BrokerError::Statement`] or
 /// [`crate::broker::BrokerError::RowDecode`]; nothing was written.
+#[cfg_attr(not(test), allow(dead_code))]
 pub async fn mark_stale_running_as_failed(
     pool: &CorePool,
     log: StatementLog,
@@ -1729,7 +2032,29 @@ pub async fn mark_stale_running_as_failed(
     batch: RecoveryBatch,
     telemetry: &WorkerTelemetry,
 ) -> Result<u64, crate::broker::BrokerError> {
-    let pass = stale_running_pass(pool, log, thresholds, batch, telemetry).await?;
+    mark_stale_running_under(pool, log, thresholds, batch, telemetry, &Unfenced)
+        .await
+        .map(Fenced::ran)
+}
+
+/// [`mark_stale_running_as_failed`] under `fence`: the scan and each
+/// candidate are admitted as units of the worker parent. A refused unit
+/// stops the pass; the candidates before it stay recovered.
+///
+/// Errors: as [`mark_stale_running_as_failed`].
+pub(crate) async fn mark_stale_running_under<F: PassFence>(
+    pool: &CorePool,
+    log: StatementLog,
+    thresholds: StaleRunningThresholds,
+    batch: RecoveryBatch,
+    telemetry: &WorkerTelemetry,
+    fence: &F,
+) -> Result<Fenced<u64, F::Refusal>, crate::broker::BrokerError> {
+    let pass =
+        match stale_running_pass_under(pool, log, thresholds, batch, telemetry, fence).await? {
+            Fenced::Ran(pass) => pass,
+            Fenced::Stopped(refusal) => return Ok(Fenced::Stopped(refusal)),
+        };
     match pass {
         StaleRunningPass::Complete { .. } => {}
         StaleRunningPass::ScanFull { scan_batch, .. } => tracing::warn!(
@@ -1739,7 +2064,7 @@ pub async fn mark_stale_running_as_failed(
              rest is recovered next pass",
         ),
     }
-    Ok(pass.recovered())
+    Ok(Fenced::Ran(pass.recovered()))
 }
 
 /// One stale RUNNING pass, as [`mark_stale_running_as_failed`] describes,
@@ -1756,9 +2081,33 @@ pub(crate) async fn stale_running_pass(
     batch: RecoveryBatch,
     telemetry: &WorkerTelemetry,
 ) -> Result<StaleRunningPass, crate::broker::BrokerError> {
+    stale_running_pass_under(pool, log, thresholds, batch, telemetry, &Unfenced)
+        .await
+        .map(Fenced::ran)
+}
+
+/// [`stale_running_pass`] under `fence`: the scan and each candidate are
+/// admitted as units of the worker parent. A refused unit stops the pass;
+/// the candidates before it stay recovered.
+///
+/// Errors: as [`stale_running_pass`].
+pub(crate) async fn stale_running_pass_under<F: PassFence>(
+    pool: &CorePool,
+    log: StatementLog,
+    thresholds: StaleRunningThresholds,
+    batch: RecoveryBatch,
+    telemetry: &WorkerTelemetry,
+    fence: &F,
+) -> Result<Fenced<StaleRunningPass, F::Refusal>, crate::broker::BrokerError> {
+    if let Err(refusal) = fence.admit(PassUnit::WorkerParentWork) {
+        return Ok(Fenced::Stopped(refusal));
+    }
     let candidates = scan_stale_running(pool, log, thresholds, batch).await?;
     let mut recovered: u64 = 0;
     for candidate in &candidates {
+        if let Err(refusal) = fence.admit(PassUnit::WorkerParentWork) {
+            return Ok(Fenced::Stopped(refusal));
+        }
         let attempt = candidate_log(candidate);
         let command = match stale_attempt_command(candidate, thresholds) {
             Ok(command) => command,
@@ -1778,18 +2127,20 @@ pub(crate) async fn stale_running_pass(
             }
         };
         match finish_stale_attempt(pool, log, &command).await {
-            Ok(outcome) => match after_stale_attempt(pool, log, &command, attempt, outcome).await {
-                StaleRecovery::Recovered(action) => {
-                    recovered += 1;
-                    telemetry.task_recovered(
-                        candidate.task_id,
-                        &candidate.task_name,
-                        &candidate.queue_name,
-                        action,
-                    );
+            Ok(outcome) => {
+                match after_stale_attempt(pool, log, &command, attempt, outcome, fence).await {
+                    StaleRecovery::Recovered(action) => {
+                        recovered += 1;
+                        telemetry.task_recovered(
+                            candidate.task_id,
+                            &candidate.task_name,
+                            &candidate.queue_name,
+                            action,
+                        );
+                    }
+                    StaleRecovery::NotRecovered => {}
                 }
-                StaleRecovery::NotRecovered => {}
-            },
+            }
             Err(error) => {
                 tracing::error!(
                     target: STALE_RUNNING_PASS,
@@ -1803,7 +2154,11 @@ pub(crate) async fn stale_running_pass(
             }
         }
     }
-    Ok(stale_running_end(candidates.len(), batch, recovered))
+    Ok(Fenced::Ran(stale_running_end(
+        candidates.len(),
+        batch,
+        recovered,
+    )))
 }
 
 /// The log fields of the attempt that a stale candidate runs: its retry
@@ -1906,14 +2261,16 @@ fn stale_retry(candidate: &StaleCandidate, error_code: &str) -> StaleRetry {
 }
 
 /// Log what the statement reported, naming the attempt of `command` with
-/// `attempt`, and wake the queue of a scheduled retry. A failed wake is
-/// logged: the retried row is PENDING, and the queue's poll finds it.
-async fn after_stale_attempt(
+/// `attempt`, and wake the queue of a scheduled retry, a unit of the worker
+/// parent that `fence` admits. A failed wake is logged, and a refused wake
+/// is not sent: the retried row is PENDING, and the queue's poll finds it.
+async fn after_stale_attempt<F: PassFence>(
     pool: &CorePool,
     log: StatementLog,
     command: &FinishStaleAttempt,
     attempt: AttemptLog,
     outcome: StaleAttemptOutcome,
+    fence: &F,
 ) -> StaleRecovery {
     match outcome {
         StaleAttemptOutcome::FailureApplied { retry, after, .. } => {
@@ -1943,6 +2300,16 @@ async fn after_stale_attempt(
                 %next_retry_at,
                 "stale RUNNING task scheduled for retry",
             );
+            if fence.admit(PassUnit::WorkerParentWork).is_err() {
+                tracing::debug!(
+                    target: STALE_RUNNING_PASS,
+                    task_id = %command.task_id,
+                    "the fence of the reaper pass refused the wake of stale retry {}; the \
+                     queue's poll finds the row",
+                    command.task_id,
+                );
+                return StaleRecovery::Recovered(RecoveryAction::RunningRetried);
+            }
             if let Err(error) = wake_retried_queue(pool, log, &queue_name, command.task_id).await {
                 tracing::warn!(
                     target: STALE_RUNNING_PASS,
@@ -2201,25 +2568,44 @@ fn elapsed_millis(started: std::time::Instant) -> u64 {
 ///
 /// Errors: the failed batch's [`crate::broker::BrokerError`]; the batches
 /// before it stay committed, and their rows were told.
+#[cfg_attr(not(test), allow(dead_code))]
 pub async fn requeue_stale_claimed(
     pool: &CorePool,
     log: StatementLog,
     stale_after: ThresholdMs,
     telemetry: &WorkerTelemetry,
 ) -> Result<u64, crate::broker::BrokerError> {
+    requeue_stale_claimed_under(pool, log, stale_after, telemetry, &Unfenced)
+        .await
+        .map(Fenced::ran)
+}
+
+/// [`requeue_stale_claimed`] under `fence`: each batch is admitted as a unit
+/// of the worker parent. A refused batch stops the pass; the batches before
+/// it stay committed, and their rows were told.
+///
+/// Errors: as [`requeue_stale_claimed`].
+pub(crate) async fn requeue_stale_claimed_under<F: PassFence>(
+    pool: &CorePool,
+    log: StatementLog,
+    stale_after: ThresholdMs,
+    telemetry: &WorkerTelemetry,
+    fence: &F,
+) -> Result<Fenced<u64, F::Refusal>, crate::broker::BrokerError> {
     let told = |requeued: &[RecoveredTask]| {
         telemetry.tasks_recovered(requeued, RecoveryAction::ClaimRequeued);
     };
-    match requeue_stale_claimed_pass(pool, log, stale_after, told).await {
-        Ok(StaleClaimsRequeuePass::Drained { requeued }) => Ok(requeued),
-        Ok(StaleClaimsRequeuePass::BoundReached { requeued }) => {
+    match requeue_stale_claimed_pass_under(pool, log, stale_after, told, fence).await {
+        Ok(Fenced::Ran(StaleClaimsRequeuePass::Drained { requeued })) => Ok(Fenced::Ran(requeued)),
+        Ok(Fenced::Ran(StaleClaimsRequeuePass::BoundReached { requeued })) => {
             tracing::warn!(
                 requeued,
                 batches = STALE_CLAIMED_REQUEUE_MAX_BATCHES_PER_PASS,
                 "stale CLAIMED requeue reached its per-pass bound; the next pass goes on",
             );
-            Ok(requeued)
+            Ok(Fenced::Ran(requeued))
         }
+        Ok(Fenced::Stopped(refusal)) => Ok(Fenced::Stopped(refusal)),
         Err(failed) => Err(failed.error),
     }
 }
@@ -2275,16 +2661,20 @@ fn retention_setting(
 /// left) or `deadline` has passed after a batch. The first batch always
 /// runs. Holds a write token, so [`PostgresBroker::close`] waits for it.
 ///
+/// Each batch is a unit of the worker parent that `fence` admits; a refused
+/// batch stops the step, and the batches before it stay committed.
+///
 /// Returns: the count of snapshots deleted.
 ///
 /// Errors: [`RetentionCleanupFailed::WorkerStates`] with the count of the
 /// batches that committed before the failure.
-async fn delete_expired_worker_states(
+async fn delete_expired_worker_states<F: PassFence>(
     broker: &PostgresBroker,
     retention_hours: NonZeroU32,
     batch_size: NonZeroU32,
     deadline: tokio::time::Instant,
-) -> Result<u64, RetentionCleanupFailed> {
+    fence: &F,
+) -> Result<Fenced<u64, F::Refusal>, RetentionCleanupFailed> {
     let failed = |deleted_before: u64, error: BrokerError| RetentionCleanupFailed::WorkerStates {
         deleted_before,
         error,
@@ -2297,6 +2687,9 @@ async fn delete_expired_worker_states(
     let full_batch = u64::from(batch_size.get());
     let mut deleted: u64 = 0;
     loop {
+        if let Err(refusal) = fence.admit(PassUnit::WorkerParentWork) {
+            return Ok(Fenced::Stopped(refusal));
+        }
         let bound = DELETE_EXPIRED_WORKER_STATES
             .bind()
             .value(&hours)
@@ -2314,14 +2707,14 @@ async fn delete_expired_worker_states(
             .map_err(|failure| failed(deleted, BrokerError::from(failure)))?;
         deleted += batch;
         if batch < full_batch {
-            return Ok(deleted);
+            return Ok(Fenced::Ran(deleted));
         }
         if tokio::time::Instant::now() >= deadline {
             tracing::info!(
                 total_deleted = deleted,
                 "retention pass time budget reached; remaining backlog resumes next pass",
             );
-            return Ok(deleted);
+            return Ok(Fenced::Ran(deleted));
         }
     }
 }
@@ -2330,52 +2723,62 @@ async fn delete_expired_worker_states(
 /// snapshots, then the workflows with their node rows. Each step is gated by
 /// its config (`None` = disabled). A failed step ends the pass.
 ///
+/// Under `fence`, each batch is admitted as a unit of the worker parent; a
+/// refused batch stops the pass.
+///
 /// Errors: [`RetentionCleanupFailed`].
-async fn retention_pass(
+async fn retention_pass<F: PassFence>(
     broker: &PostgresBroker,
     config: &RetentionConfig,
     deadline: tokio::time::Instant,
-) -> Result<RetentionDeleted, RetentionCleanupFailed> {
+    fence: &F,
+) -> Result<Fenced<RetentionDeleted, F::Refusal>, RetentionCleanupFailed> {
     let worker_states = match config.worker_state_retention_hours {
         None => 0,
-        Some(hours) => {
-            delete_expired_worker_states(
-                broker,
-                retention_setting(hours, "worker_state_retention_hours")?,
-                retention_setting(
-                    config.retention_delete_batch_size,
-                    "retention_delete_batch_size",
-                )?,
-                deadline,
-            )
-            .await?
-        }
+        Some(hours) => match delete_expired_worker_states(
+            broker,
+            retention_setting(hours, "worker_state_retention_hours")?,
+            retention_setting(
+                config.retention_delete_batch_size,
+                "retention_delete_batch_size",
+            )?,
+            deadline,
+            fence,
+        )
+        .await?
+        {
+            Fenced::Ran(deleted) => deleted,
+            Fenced::Stopped(refusal) => return Ok(Fenced::Stopped(refusal)),
+        },
     };
     // Workflows and their node rows go together in one workflow-batched
     // statement. Terminal tasks already moved to partitioned history and are
     // never row-deleted here. The step's budget is what is left of the pass
     // budget; its first batch always runs.
     let workflows = match config.terminal_record_retention_hours {
-        None => 0,
+        None => Fenced::Ran(0),
         Some(hours) => broker
-            .delete_expired_workflows(WorkflowRetentionPass {
-                retention_hours: retention_setting(hours, "terminal_record_retention_hours")?,
-                batch_size: retention_setting(
-                    config.retention_delete_batch_size,
-                    "retention_delete_batch_size",
-                )?,
-                budget: deadline.saturating_duration_since(tokio::time::Instant::now()),
-            })
+            .delete_expired_workflows_under(
+                WorkflowRetentionPass {
+                    retention_hours: retention_setting(hours, "terminal_record_retention_hours")?,
+                    batch_size: retention_setting(
+                        config.retention_delete_batch_size,
+                        "retention_delete_batch_size",
+                    )?,
+                    budget: deadline.saturating_duration_since(tokio::time::Instant::now()),
+                },
+                fence,
+            )
             .await
             .map_err(|failed| RetentionCleanupFailed::Workflows {
                 deleted_before: failed.deleted_before,
                 error: failed.error,
             })?,
     };
-    Ok(RetentionDeleted {
+    Ok(workflows.map(|workflows| RetentionDeleted {
         worker_states,
         workflows,
-    })
+    }))
 }
 
 /// Run retention cleanup for relational monitoring and workflow records.
@@ -2390,16 +2793,32 @@ async fn retention_pass(
 /// pass.
 ///
 /// Called by the reaper loop every `retention_sweep_interval_seconds`.
+#[cfg_attr(not(test), allow(dead_code))]
 pub async fn run_retention_cleanup(
     broker: &PostgresBroker,
     config: &RetentionConfig,
     failures: &mut RecoveryFailures,
 ) {
+    run_retention_cleanup_under(broker, config, failures, &Unfenced)
+        .await
+        .ran();
+}
+
+/// [`run_retention_cleanup`] under `fence`: each batch is admitted as a unit
+/// of the worker parent. A refused batch stops the cleanup with no outcome
+/// in `failures`; the batches before it stay committed.
+pub(crate) async fn run_retention_cleanup_under<F: PassFence>(
+    broker: &PostgresBroker,
+    config: &RetentionConfig,
+    failures: &mut RecoveryFailures,
+    fence: &F,
+) -> Fenced<(), F::Refusal> {
     // Shared wall-clock budget across the statements. A backlog that
     // outlives the budget resumes next pass.
     let deadline = tokio::time::Instant::now() + RETENTION_PASS_TIME_BUDGET;
-    match retention_pass(broker, config, deadline).await {
-        Ok(deleted) => {
+    match retention_pass(broker, config, deadline, fence).await {
+        Ok(Fenced::Stopped(refusal)) => Fenced::Stopped(refusal),
+        Ok(Fenced::Ran(deleted)) => {
             failures.succeeded(RecoveryStep::RetentionCleanup);
             if deleted.worker_states + deleted.workflows > 0 {
                 tracing::info!(
@@ -2408,8 +2827,12 @@ pub async fn run_retention_cleanup(
                     "retention cleanup completed",
                 );
             }
+            Fenced::Ran(())
         }
-        Err(error) => failures.failed(RecoveryStep::RetentionCleanup, &error),
+        Err(error) => {
+            failures.failed(RecoveryStep::RetentionCleanup, &error);
+            Fenced::Ran(())
+        }
     }
 }
 
@@ -2420,8 +2843,11 @@ mod tests {
     use crate::core::history::maintenance::coverage::{
         ensure_startup_coverage_in_pool, StartupCoverageOutcome,
     };
-    use crate::telemetry::registry::OptionalCounter;
+    use crate::db::IsolationLevel;
+    use crate::telemetry::registry::{OptionalCounter, SampleValue};
     use crate::test_support::sql::{self, TestPool, TestPoolOptions};
+    use crate::test_support::telemetry::WatchedTelemetry;
+    use crate::test_support::LogCapture;
     use uuid::Uuid;
 
     /// The scan limit of a reaper pass, as the test helper takes it.
@@ -2462,27 +2888,25 @@ mod tests {
         let lazy = TestPoolOptions::new().connect_lazy(&crate::test_support::server_url());
 
         let single = crate::broker::pools::session_core_pool_for_test_url(lazy.url(), 1);
-        let mut ran = false;
-        let gated = run_under_gate(&single, StatementLog::Off, advisory_key_reaper(), async {
-            ran = true;
-        })
-        .await;
-        assert_eq!(gated, GatedPass::Ungated);
-        assert!(ran, "an ungated pass runs");
+        assert_eq!(gate_mode(&single), GateMode::Ungated);
+        let two = crate::broker::pools::session_core_pool_for_test_url(lazy.url(), 2);
+        assert_eq!(gate_mode(&two), GateMode::Gated);
 
-        let unavailable = crate::broker::pools::session_core_pool_for_test_url(lazy.url(), 2);
-        unavailable.close();
+        two.close();
         let mut ran = false;
+        let ran_ref = &mut ran;
         let gated = run_under_gate(
-            &unavailable,
+            &two,
             StatementLog::Off,
             advisory_key_reaper(),
-            async {
-                ran = true;
+            GateTiming::of_pool(&two, Duration::from_secs(1)),
+            move |_lease| async move {
+                *ran_ref = true;
+                PassEnd::Completed
             },
         )
         .await;
-        assert_eq!(gated, GatedPass::Unavailable);
+        assert!(matches!(gated, GatedPass::Unavailable), "{gated:?}");
         assert!(!ran, "a pass whose gate cannot be taken does not run");
     }
 
@@ -2500,15 +2924,261 @@ mod tests {
 
         let core = crate::broker::pools::session_core_pool_for_test_url(pool.url(), 2);
         let mut ran = false;
-        let gated = run_under_gate(&core, StatementLog::Off, advisory_key_reaper(), async {
-            ran = true;
-        })
+        let ran_ref = &mut ran;
+        let gated = run_under_gate(
+            &core,
+            StatementLog::Off,
+            advisory_key_reaper(),
+            GateTiming::of_pool(&core, Duration::from_secs(1)),
+            move |_lease| async move {
+                *ran_ref = true;
+                PassEnd::Completed
+            },
+        )
         .await;
         holder.rollback().await.expect("release the gate");
         core.close();
 
-        assert_eq!(gated, GatedPass::Busy);
+        assert!(matches!(gated, GatedPass::Busy), "{gated:?}");
         assert!(!ran, "a pass whose gate another worker holds does not run");
+    }
+
+    /// A pass that lost its gate is logged once at WARN with where it
+    /// stopped, and counted once in `horsies.recovery.gate.lost`; a busy
+    /// interval is logged at DEBUG only.
+    #[tokio::test]
+    async fn a_lost_gate_logs_one_warning_and_counts_once() {
+        let capture = LogCapture::new();
+        let _default = capture.set_default();
+        let watched = WatchedTelemetry::new();
+        report_gated_pass(
+            &watched.telemetry,
+            &GatedPass::Lost {
+                loss: gate::GateLoss::LeaseEnded,
+                end: PassEnd::StoppedAt {
+                    place: PassPlace::Step(RecoveryStep::PendingExpiry),
+                    refusal: gate::FenceRefusal::LeaseEnded,
+                },
+            },
+        );
+        report_gated_pass(&watched.telemetry, &GatedPass::Busy);
+        let events = capture.events();
+        let warnings: Vec<_> = events
+            .iter()
+            .filter(|event| event.level == tracing::Level::WARN)
+            .collect();
+        assert_eq!(warnings.len(), 1, "{events:?}");
+        assert!(
+            warnings[0]
+                .message
+                .contains("reaper gate lost during a pass"),
+            "{warnings:?}",
+        );
+        assert_eq!(warnings[0].field("place"), Some("step pending_expiry"));
+        assert!(
+            events
+                .iter()
+                .any(|event| event.level == tracing::Level::DEBUG
+                    && event.message.contains("another worker holds the gate")),
+            "{events:?}",
+        );
+        assert_eq!(
+            watched.series(crate::telemetry::catalog::MetricId::RecoveryGateLost),
+            vec![(Vec::new(), SampleValue::Counter(1))],
+        );
+    }
+
+    /// A run of busy intervals past its bound is logged once at INFO and
+    /// counted once in `horsies.recovery.gate.busy_past_bound`, and its end
+    /// once at INFO; a busy worker raises no WARN for the pass of another.
+    #[tokio::test]
+    async fn a_busy_run_past_its_bound_logs_info_once_and_counts_once() {
+        let capture = LogCapture::new();
+        let _default = capture.set_default();
+        let watched = WatchedTelemetry::new();
+        let bound = Duration::ZERO;
+        let mut run = BusyRun::Free;
+        for interval in [
+            IntervalGate::Busy,
+            IntervalGate::Busy,
+            IntervalGate::Busy,
+            IntervalGate::Ran,
+        ] {
+            run = report_busy_run(&watched.telemetry, run, interval, bound);
+        }
+        let events = capture.events();
+        assert!(
+            events
+                .iter()
+                .all(|event| event.level != tracing::Level::WARN),
+            "{events:?}",
+        );
+        let infos: Vec<&str> = events
+            .iter()
+            .filter(|event| event.level == tracing::Level::INFO)
+            .map(|event| event.message.as_str())
+            .collect();
+        assert_eq!(infos.len(), 2, "{infos:?}");
+        assert!(infos[0].contains("held by another session"), "{infos:?}");
+        assert!(infos[1].contains("is free again"), "{infos:?}");
+        assert_eq!(
+            watched.series(crate::telemetry::catalog::MetricId::RecoveryGateBusyPastBound),
+            vec![(Vec::new(), SampleValue::Counter(1))],
+        );
+    }
+
+    /// A fence that refuses every unit.
+    struct RefuseEvery;
+
+    impl PassFence for RefuseEvery {
+        type Refusal = ();
+
+        fn enter(&self, _place: PassPlace) {}
+
+        fn admit(&self, _unit: PassUnit) -> Result<(), ()> {
+            Err(())
+        }
+    }
+
+    /// A pass whose fence refuses its first unit stops in its first step
+    /// and runs no unit: a stale RUNNING task stays RUNNING.
+    #[tokio::test]
+    async fn a_pass_whose_fence_refuses_its_first_unit_runs_no_unit() {
+        let seed = test_pool().await;
+        let task_id = Uuid::new_v4();
+        insert_stale_running_task(&seed, task_id, "NULL").await;
+        let broker = PostgresBroker::from_test_url(seed.url(), crate::ClientFamily::Rust);
+        let recovery = RecoveryConfig {
+            requeue_stale_claimed: false,
+            terminate_orphaned_workflow_tasks: false,
+            fail_stale_running: true,
+            ..RecoveryConfig::default()
+        };
+        let health = new_reaper_health();
+        let child_specs = crate::test_support::child_specs::no_child_specs();
+        let retention = RetentionConfig::default();
+        let reaper = ReaperLoop {
+            broker: &broker,
+            child_specs: child_specs.as_ref(),
+            config: &recovery,
+            retention: &retention,
+            health: &health,
+            telemetry: &WorkerTelemetry::Off,
+            check_interval: Duration::from_secs(1),
+        };
+        let mut state = ReaperLoopState::at_start(&WorkerTelemetry::Off, Duration::from_secs(1));
+        let end = reaper_pass(&reaper, &mut state.pass, &RefuseEvery).await;
+        assert_eq!(
+            end,
+            PassEnd::StoppedAt {
+                place: PassPlace::Step(RecoveryStep::OwnerGone),
+                refusal: (),
+            },
+        );
+        assert_eq!(task_status(&seed, task_id).await, "RUNNING");
+    }
+
+    /// A holder of the reaper gate that stops sending (a stopped process)
+    /// holds the gate only for the idle bound `T` that its try-lock set: the
+    /// server ends its session, and the reaper of a peer that checks every
+    /// `I` takes the gate within `T + I` and recovers a stale RUNNING task.
+    #[tokio::test]
+    async fn a_peer_reaper_recovers_within_the_idle_bound_of_a_frozen_holder() {
+        const FROZEN_HOLDER_IDLE_BOUND: Duration = Duration::from_secs(3);
+        const PEER_CHECK_INTERVAL_MS: u64 = 500;
+        /// The time of the first held pass of the peer, after it took the
+        /// gate.
+        const PEER_PASS_BOUND: Duration = Duration::from_secs(20);
+        const STATUS_POLL_INTERVAL: Duration = Duration::from_millis(100);
+        let seed = test_pool().await;
+        let task_id = Uuid::new_v4();
+        insert_stale_running_task(&seed, task_id, "NULL").await;
+
+        let holder_pool = crate::broker::pools::session_core_pool_for_test_url(seed.url(), 2);
+        let deadline = holder_pool.worker_parent_work_deadline();
+        let mut connection = holder_pool
+            .checkout_before(CheckoutClass::Reserved, deadline)
+            .await
+            .expect("check out the holder's connection");
+        let mut holder = connection
+            .begin(IsolationLevel::ServerDefault, deadline)
+            .await
+            .expect("begin the holder's gate transaction");
+        let taken = gate::try_gate_lock(
+            &mut holder,
+            StatementLog::Off,
+            advisory_key_reaper(),
+            FROZEN_HOLDER_IDLE_BOUND,
+            deadline,
+        )
+        .await
+        .expect("take the gate");
+        assert!(taken, "setup: the frozen holder takes the gate");
+        let frozen_since = tokio::time::Instant::now();
+
+        let mut config = crate::core::config::PostgresConfig::from_database_url(
+            crate::test_support::database_of_this_test().await.url(),
+        );
+        config.pool_size = 3;
+        config.max_overflow = 0;
+        let broker = PostgresBroker::connect_worker_with(&config, crate::ClientFamily::Rust)
+            .await
+            .expect("connect the broker of the peer");
+        let recovery = RecoveryConfig {
+            requeue_stale_claimed: false,
+            terminate_orphaned_workflow_tasks: false,
+            fail_stale_running: true,
+            check_interval_ms: PEER_CHECK_INTERVAL_MS,
+            ..RecoveryConfig::default()
+        };
+        let cancel = CancellationToken::new();
+        let reaper = spawn_reaper(
+            Arc::new(broker),
+            crate::test_support::child_specs::no_child_specs(),
+            recovery,
+            RetentionConfig::default(),
+            new_reaper_health(),
+            WorkerTelemetry::Off,
+            cancel.clone(),
+        );
+        let stall_bound = FROZEN_HOLDER_IDLE_BOUND + Duration::from_millis(PEER_CHECK_INTERVAL_MS);
+        let recovered = tokio::time::timeout(stall_bound + PEER_PASS_BOUND, async {
+            while !failed_stale(&seed, task_id).await {
+                tokio::time::sleep(STATUS_POLL_INTERVAL).await;
+            }
+            frozen_since.elapsed()
+        })
+        .await;
+        cancel.cancel();
+        reaper.await.expect("the reaper loop ends");
+        let commit = holder
+            .commit(holder_pool.worker_parent_work_deadline())
+            .await;
+        drop(connection);
+        holder_pool.close();
+
+        let recovered_after = recovered.expect("the peer recovers the stale task");
+        assert!(
+            recovered_after >= FROZEN_HOLDER_IDLE_BOUND,
+            "the peer ran a pass after {recovered_after:?}, while the frozen holder held the gate",
+        );
+        assert!(
+            commit.is_err(),
+            "the server ended the frozen holder's session"
+        );
+    }
+
+    /// Whether the stale RUNNING task `task_id` was failed as stale: its
+    /// terminal row is in the history.
+    async fn failed_stale(pool: &TestPool, task_id: Uuid) -> bool {
+        sql::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM horsies_task_history
+             WHERE task_id = $1 AND status = 'FAILED' AND terminalization_kind = 'FAIL_STALE')",
+        )
+        .bind(task_id)
+        .fetch_one(pool)
+        .await
+        .expect("read the history row of the task")
     }
 
     /// #772: the reaper's gate and pass run on the reserve of the worker
@@ -2551,36 +3221,45 @@ mod tests {
             ..RecoveryConfig::default()
         };
         let health = new_reaper_health();
-        let mut next_retention_cleanup = tokio::time::Instant::now() + Duration::from_secs(60);
-        let mut next_partition_maintenance = MaintenanceDue::after(Duration::from_secs(60));
-        let mut orphan_state = OrphanSweepState::default();
+        let child_specs = crate::test_support::child_specs::no_child_specs();
+        let retention = RetentionConfig::default();
+        let reaper = ReaperLoop {
+            broker: &broker,
+            child_specs: child_specs.as_ref(),
+            config: &recovery,
+            retention: &retention,
+            health: &health,
+            telemetry: &WorkerTelemetry::Off,
+            check_interval: Duration::from_secs(1),
+        };
+        let mut state = PassState {
+            next_retention_cleanup: tokio::time::Instant::now() + Duration::from_secs(60),
+            next_partition_maintenance: MaintenanceDue::after(Duration::from_secs(60)),
+            orphan_state: OrphanSweepState::default(),
+            unheld_owners: UnheldOwners::default(),
+            failures: RecoveryFailures::new(OptionalCounter::NotRecorded),
+            class_coverage_log: ClassCoverageLog::for_reaper_start(
+                tokio::time::Instant::now(),
+                Duration::from_secs(60),
+            ),
+        };
+        let (reaper_ref, state_ref) = (&reaper, &mut state);
         let pass = tokio::time::timeout(
             Duration::from_secs(30),
             run_under_gate(
                 open.main(),
                 StatementLog::Off,
                 advisory_key_reaper(),
-                run_reaper_pass(
-                    &broker,
-                    crate::test_support::child_specs::no_child_specs().as_ref(),
-                    &recovery,
-                    &RetentionConfig::default(),
-                    &health,
-                    &mut next_retention_cleanup,
-                    &mut next_partition_maintenance,
-                    &mut orphan_state,
-                    &mut UnheldOwners::default(),
-                    &mut RecoveryFailures::new(OptionalCounter::NotRecorded),
-                    &WorkerTelemetry::Off,
-                ),
+                GateTiming::of_pool(open.main(), Duration::from_secs(1)),
+                move |lease| async move { reaper_pass(reaper_ref, state_ref, &*lease).await },
             ),
         )
         .await;
         drop(held);
-        assert_eq!(
-            pass.expect("the reaper pass completes on the reserve"),
-            GatedPass::Held,
-            "the reserve takes the reaper gate",
+        let gated = pass.expect("the reaper pass completes on the reserve");
+        assert!(
+            matches!(gated, GatedPass::Held),
+            "the reserve takes the reaper gate: {gated:?}",
         );
 
         let failed: i64 = sql::query_scalar(

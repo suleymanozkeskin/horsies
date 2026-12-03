@@ -23,10 +23,11 @@ use crate::broker::postgres::PostgresBroker;
 use crate::core::config::retention::RetentionConfig;
 use crate::core::history::errors::HistoryError;
 use crate::core::history::maintenance::coverage::{
-    run_coverage_pass, run_startup_coverage_pass, CoverageOutcome, CoverageRequest,
+    run_coverage_pass_under, run_startup_coverage_pass, CoverageOutcome, CoverageRequest,
     CoverageSerialization, StartupCoverageOutcome,
 };
 use crate::core::history::maintenance::pruning::{self, PrunePass};
+use crate::worker::recovery::fence::{Fenced, PassFence, PassUnit, Unfenced};
 
 /// The coverage request of the schema install of a handle whose client set
 /// none ([`PostgresBroker::with_install_coverage`]): the request of the
@@ -113,15 +114,40 @@ impl PostgresBroker {
     ///
     /// Errors: [`PrunePassError`].
     pub async fn prune_expired_partitions(&self) -> Result<PrunePass, PrunePassError> {
+        self.prune_expired_partitions_under(&Unfenced)
+            .await
+            .map(Fenced::ran)
+    }
+
+    /// [`PostgresBroker::prune_expired_partitions`] under `fence`: the fence
+    /// admits each unit of the pass before it starts, the family check
+    /// ([`PassUnit::CallerWork`]) first. When it refuses a unit, the pass
+    /// stops there and the result is [`Fenced::Stopped`]: the units before
+    /// the refusal keep their effects, the pass is not reported, and no
+    /// connection stays held.
+    ///
+    /// Errors: as [`PostgresBroker::prune_expired_partitions`].
+    pub(crate) async fn prune_expired_partitions_under<F: PassFence>(
+        &self,
+        fence: &F,
+    ) -> Result<Fenced<PrunePass, F::Refusal>, PrunePassError> {
+        match fence.admit(PassUnit::CallerWork) {
+            Ok(()) => {}
+            Err(refusal) => return Ok(Fenced::Stopped(refusal)),
+        }
         self.ensure_client_family_for_write()
             .await
             .map_err(PrunePassError::Broker)?;
         let (open, _write) = self
             .core_pools_for_write()
             .map_err(PrunePassError::Broker)?;
-        pruning::prune_expired_partitions(open.pools().session_work(), self.statement_log())
-            .await
-            .map_err(PrunePassError::History)
+        pruning::prune_expired_partitions_under(
+            open.pools().session_work(),
+            self.statement_log(),
+            fence,
+        )
+        .await
+        .map_err(PrunePassError::History)
     }
 
     /// One coverage pass on the session-work core pool (Python
@@ -136,17 +162,41 @@ impl PostgresBroker {
         request: &CoverageRequest,
         serialization: CoverageSerialization,
     ) -> Result<CoverageOutcome, CoveragePassError> {
+        self.ensure_partition_coverage_under(request, serialization, &Unfenced)
+            .await
+            .map(Fenced::ran)
+    }
+
+    /// [`PostgresBroker::ensure_partition_coverage`] under `fence`: the
+    /// fence admits each unit of the pass before it starts, the family
+    /// check ([`PassUnit::CallerWork`]) first. When it refuses a unit, the
+    /// pass stops there and the result is [`Fenced::Stopped`]: the leaf
+    /// transactions before the refusal stay committed, a held coverage gate
+    /// is released, and no connection stays held.
+    ///
+    /// Errors: as [`PostgresBroker::ensure_partition_coverage`].
+    pub(crate) async fn ensure_partition_coverage_under<F: PassFence>(
+        &self,
+        request: &CoverageRequest,
+        serialization: CoverageSerialization,
+        fence: &F,
+    ) -> Result<Fenced<CoverageOutcome, F::Refusal>, CoveragePassError> {
+        match fence.admit(PassUnit::CallerWork) {
+            Ok(()) => {}
+            Err(refusal) => return Ok(Fenced::Stopped(refusal)),
+        }
         self.ensure_client_family_for_write()
             .await
             .map_err(CoveragePassError::Broker)?;
         let (open, _write) = self
             .core_pools_for_write()
             .map_err(CoveragePassError::Broker)?;
-        run_coverage_pass(
+        run_coverage_pass_under(
             open.pools().session_work(),
             self.statement_log(),
             request,
             serialization,
+            fence,
         )
         .await
         .map_err(CoveragePassError::History)

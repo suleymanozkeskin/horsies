@@ -18,6 +18,8 @@
 //! stays terminal, and the next pass selects the pair as case 1.6, which counts a persistent failure on the
 //! parent workflow (Python `_propagation_candidate`).
 
+#[cfg(test)]
+use std::convert::Infallible;
 use std::time::Instant;
 
 use uuid::Uuid;
@@ -28,6 +30,7 @@ use crate::core::{OperationalCode, TaskError};
 use crate::db::{CheckoutClass, IsolationLevel, ParameterType, Row, TypedStatement};
 use crate::workflow_engine::child_spec::ChildSpecSource;
 
+use crate::worker::recovery::fence::{Fenced, PassFence, PassUnit, Unfenced};
 use crate::workflow_engine::error::WorkflowError;
 use crate::workflow_engine::recovery_limit::{
     count_over_failure_limit, reset_recovered_counts, run_catching_panic, run_recovery_candidate,
@@ -727,14 +730,41 @@ pub(crate) async fn recover_stuck_workflows_observed_with(
     build: &dyn ChildSpecSource,
     failure_limit: u32,
 ) -> Result<RecoveryReport, RecoveryPassFailure> {
+    Box::pin(recover_stuck_workflows_under(
+        broker,
+        build,
+        failure_limit,
+        &Unfenced,
+    ))
+    .await
+    .map(Fenced::ran)
+}
+
+/// [`recover_stuck_workflows_observed_with`] under `fence`. Admits [`PassUnit::WorkerParentWork`] before each
+/// unit: each discovery read, each candidate, each parent advance that a candidate owes (one admit for the
+/// whole advance chain), the audit page, the release of the audit claim, the reset of the counts, the count
+/// over the limit, and each case 5 read and candidate.
+///
+/// After a refusal, [`Fenced::Stopped`] carries it: the units before it keep their effects, the refused unit and
+/// the rest of the pass did not run, and the partial report is dropped. An audit claim that the pass held stays
+/// until its expiry.
+///
+/// Errors: as [`recover_stuck_workflows_observed_with`].
+pub(crate) async fn recover_stuck_workflows_under<F: PassFence>(
+    broker: &PostgresBroker,
+    build: &dyn ChildSpecSource,
+    failure_limit: u32,
+    fence: &F,
+) -> Result<Fenced<RecoveryReport, F::Refusal>, RecoveryPassFailure> {
     let counting = CountFailures::new_pass(failure_limit);
-    Box::pin(recover_stuck_workflows_in_scope(
+    Box::pin(recover_stuck_workflows_in_scope_under(
         broker,
         build,
         RecoveryScope::Global {
             max_rows: GLOBAL_SCAN_ROW_CAP,
         },
         RecoveryFailurePolicy::Count(&counting),
+        fence,
     ))
     .await
 }
@@ -760,92 +790,139 @@ pub(crate) async fn recover_workflow_tree(
         .map(|row| column::<Uuid>(row, &WORKFLOW_TREE_IDS, "id"))
         .collect::<Result<Vec<Uuid>, RowDecodeError>>()
         .map_err(StepContractError::from)?;
-    Box::pin(recover_stuck_workflows_in_scope(
+    Box::pin(recover_stuck_workflows_in_scope_under(
         broker,
         build,
         RecoveryScope::WorkflowTree(&workflow_ids),
         RecoveryFailurePolicy::LogOnly,
+        &Unfenced,
     ))
     .await
+    .map(Fenced::ran)
     .map_err(|failure| failure.error)
 }
 
-/// Each case future is on the heap, as each candidate step and parent advance inside a case is: inline, a
-/// debug build needs more than a 2 MiB thread stack for one pass (see the module docs of `steps`).
+/// Why a case of a fenced pass stopped.
+#[derive(Debug)]
+enum CaseStop<R> {
+    /// A statement or a row failed; the pass ends with its partial report.
+    Failed(WorkflowError),
+    /// The fence refused the next unit; the pass ends at once.
+    Refused(R),
+}
+
+impl<R> From<WorkflowError> for CaseStop<R> {
+    fn from(error: WorkflowError) -> Self {
+        Self::Failed(error)
+    }
+}
+
+impl<R> From<BrokerError> for CaseStop<R> {
+    fn from(error: BrokerError) -> Self {
+        Self::Failed(WorkflowError::Broker(error))
+    }
+}
+
+/// The failure of a case under a fence that refuses nothing, for the tests of this module.
+#[cfg(test)]
+impl CaseStop<Infallible> {
+    /// The failure of a case under a fence that refuses nothing. Pure.
+    fn into_failure(self) -> WorkflowError {
+        match self {
+            Self::Failed(error) => error,
+            Self::Refused(never) => match never {},
+        }
+    }
+}
+
+/// Asks the fence of the pass to admit the next unit of worker parent work.
+///
+/// Errors: [`CaseStop::Refused`] when the fence refuses; the caller must not run the unit.
+fn admit_unit<F: PassFence>(pass: &PassContext<'_, F>) -> Result<(), CaseStop<F::Refusal>> {
+    pass.fence
+        .admit(PassUnit::WorkerParentWork)
+        .map_err(CaseStop::Refused)
+}
+
+/// [`recover_stuck_workflows_in_scope_under`] with no fence, for the tests of this module.
+#[cfg(test)]
 async fn recover_stuck_workflows_in_scope(
     broker: &PostgresBroker,
     build: &dyn ChildSpecSource,
     scope: RecoveryScope<'_>,
     failure_policy: RecoveryFailurePolicy<'_>,
 ) -> Result<RecoveryReport, RecoveryPassFailure> {
+    Box::pin(recover_stuck_workflows_in_scope_under(
+        broker,
+        build,
+        scope,
+        failure_policy,
+        &Unfenced,
+    ))
+    .await
+    .map(Fenced::ran)
+}
+
+/// The pass of `scope` under `fence`: [`recover_stuck_workflows_under`] for the global scope, the tree pass for a
+/// tree. Each case future is on the heap, as each candidate step and parent advance inside a case is: inline,
+/// a debug build needs more than a 2 MiB thread stack for one pass (see the module docs of `steps`).
+///
+/// A refusal ends the pass with [`Fenced::Stopped`]; a failure keeps the partial report.
+async fn recover_stuck_workflows_in_scope_under<F: PassFence>(
+    broker: &PostgresBroker,
+    build: &dyn ChildSpecSource,
+    scope: RecoveryScope<'_>,
+    failure_policy: RecoveryFailurePolicy<'_>,
+    fence: &F,
+) -> Result<Fenced<RecoveryReport, F::Refusal>, RecoveryPassFailure> {
     let mut report = RecoveryReport::default();
     let pass = PassContext {
         broker,
         build,
         scope,
         failure_policy,
+        fence,
     };
+    match Box::pin(run_pass_steps(&pass, &mut report)).await {
+        Ok(()) => Ok(Fenced::Ran(report)),
+        Err(CaseStop::Refused(refusal)) => Ok(Fenced::Stopped(refusal)),
+        Err(CaseStop::Failed(error)) => Err(RecoveryPassFailure { report, error }),
+    }
+}
 
-    if let Err(error) = Box::pin(recover_case0(&pass, &mut report)).await {
-        return Err(RecoveryPassFailure { report, error });
-    }
-    if let Err(error) = Box::pin(recover_ready_nodes(&pass, ReadyCase::TaskNode, &mut report)).await
-    {
-        return Err(RecoveryPassFailure { report, error });
-    }
-    if let Err(error) = Box::pin(recover_ready_nodes(
-        &pass,
+/// The cases of a pass in order: 0, 1, 1.5, 1.6, then 2/3 and 4, the count of the failures, and case 5 (global
+/// scope only).
+///
+/// Errors: [`CaseStop::Failed`] for the first case that fails; the cases before it ran. [`CaseStop::Refused`] for
+/// the first refused unit.
+async fn run_pass_steps<F: PassFence>(
+    pass: &PassContext<'_, F>,
+    report: &mut RecoveryReport,
+) -> Result<(), CaseStop<F::Refusal>> {
+    Box::pin(recover_case0(pass, report)).await?;
+    Box::pin(recover_ready_nodes(pass, ReadyCase::TaskNode, report)).await?;
+    Box::pin(recover_ready_nodes(
+        pass,
         ReadyCase::SubWorkflowNode,
-        &mut report,
+        report,
     ))
-    .await
-    {
-        return Err(RecoveryPassFailure { report, error });
-    }
-    if let Err(error) = Box::pin(recover_case1_6(&pass, &mut report)).await {
-        return Err(RecoveryPassFailure { report, error });
-    }
-    let end_states = match scope {
+    .await?;
+    Box::pin(recover_case1_6(pass, report)).await?;
+    match pass.scope {
         RecoveryScope::Global { max_rows } => {
-            Box::pin(recover_global_workflow_end_states(
-                &pass,
-                max_rows,
-                &mut report,
-            ))
-            .await
+            Box::pin(recover_global_workflow_end_states(pass, max_rows, report)).await?;
         }
         RecoveryScope::WorkflowTree(ids) => {
-            match Box::pin(recover_tree_case2_3(&pass, ids, &mut report)).await {
-                Ok(()) => Box::pin(recover_tree_case4(&pass, ids, &mut report)).await,
-                Err(error) => Err(error),
-            }
+            Box::pin(recover_tree_case2_3(pass, ids, report)).await?;
+            Box::pin(recover_tree_case4(pass, ids, report)).await?;
         }
-    };
-    if let Err(error) = end_states {
-        return Err(RecoveryPassFailure { report, error });
     }
-    match failure_policy {
-        RecoveryFailurePolicy::Count(counting) => {
-            // The reset runs before the count, so a workflow that this pass recovered is not over the limit.
-            reset_counts_of_recovered(broker, counting, &mut report).await;
-            match count_over_failure_limit(broker, counting.limit).await {
-                Ok(count) => report.over_failure_limit = count,
-                Err(error) => {
-                    report.errors += 1;
-                    report.pass_errors += 1;
-                    return Err(RecoveryPassFailure { report, error });
-                }
-            }
-        }
-        RecoveryFailurePolicy::LogOnly => {}
-    }
+    count_failures_of_pass(pass, report).await?;
     // Case 5 runs after the count: it never writes a RUNNING workflow, so its failure leaves the count of the
     // workflows over the limit in the report.
-    match scope {
+    match pass.scope {
         RecoveryScope::Global { max_rows } => {
-            if let Err(error) = Box::pin(recover_case5(&pass, max_rows, &mut report)).await {
-                return Err(RecoveryPassFailure { report, error });
-            }
+            Box::pin(recover_case5(pass, max_rows, report)).await?;
         }
         // A cancelled or expired tree is never resumed: the tree pass has no case 5.
         RecoveryScope::WorkflowTree(_) => {}
@@ -864,19 +941,50 @@ async fn recover_stuck_workflows_in_scope(
             "workflow recovery complete",
         );
     }
+    Ok(())
+}
 
-    Ok(report)
+/// The reset of the counts of the recovered workflows, then the count of the workflows over the limit, under
+/// [`RecoveryFailurePolicy::Count`]; nothing under [`RecoveryFailurePolicy::LogOnly`]. The reset runs before the
+/// count, so a workflow that this pass recovered is not over the limit.
+///
+/// Errors: [`CaseStop::Failed`] when the count failed (one error of the pass); [`CaseStop::Refused`] when the
+/// fence refuses the reset or the count. A failed reset is not an error here: see [`reset_counts_of_recovered`].
+async fn count_failures_of_pass<F: PassFence>(
+    pass: &PassContext<'_, F>,
+    report: &mut RecoveryReport,
+) -> Result<(), CaseStop<F::Refusal>> {
+    let counting = match pass.failure_policy {
+        RecoveryFailurePolicy::Count(counting) => counting,
+        RecoveryFailurePolicy::LogOnly => return Ok(()),
+    };
+    reset_counts_of_recovered(pass, counting, report).await?;
+    admit_unit(pass)?;
+    match count_over_failure_limit(pass.broker, counting.limit).await {
+        Ok(count) => {
+            report.over_failure_limit = count;
+            Ok(())
+        }
+        Err(error) => {
+            report.errors += 1;
+            report.pass_errors += 1;
+            Err(CaseStop::Failed(error))
+        }
+    }
 }
 
 /// The reset of the counts at the end of a counting pass ([`reset_recovered_counts`]), with one log record per
 /// reset count. A failed reset is logged with its cause and is one error of the pass (`errors`, `pass_errors`);
 /// the pass goes on, and its counts stay.
-async fn reset_counts_of_recovered(
-    broker: &PostgresBroker,
+///
+/// Errors: [`CaseStop::Refused`] when the fence refuses the reset; nothing was reset.
+async fn reset_counts_of_recovered<F: PassFence>(
+    pass: &PassContext<'_, F>,
     counting: &CountFailures,
     report: &mut RecoveryReport,
-) {
-    match reset_recovered_counts(broker, counting).await {
+) -> Result<(), CaseStop<F::Refusal>> {
+    admit_unit(pass)?;
+    match reset_recovered_counts(pass.broker, counting).await {
         Ok(CountReset::NothingRecovered) => {}
         Ok(CountReset::Ran { reset }) => {
             for count in reset {
@@ -898,18 +1006,27 @@ async fn reset_counts_of_recovered(
             report.pass_errors += 1;
         }
     }
+    Ok(())
 }
 
 /// The facts every case of one pass reads.
-#[derive(Clone, Copy)]
-struct PassContext<'a> {
+struct PassContext<'a, F> {
     broker: &'a PostgresBroker,
     build: &'a dyn ChildSpecSource,
     scope: RecoveryScope<'a>,
     failure_policy: RecoveryFailurePolicy<'a>,
+    fence: &'a F,
 }
 
-impl PassContext<'_> {
+impl<F> Clone for PassContext<'_, F> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<F> Copy for PassContext<'_, F> {}
+
+impl<F> PassContext<'_, F> {
     /// The row cap of a case query: `max_rows` for the global pass, none for a tree.
     fn row_cap(&self) -> Option<i64> {
         match self.scope {
@@ -921,8 +1038,8 @@ impl PassContext<'_> {
 
 /// Runs the discovery statement of a case on the reserve: the global statement with the row cap, or the tree
 /// statement with the tree's ids and no cap.
-async fn discover(
-    pass: &PassContext<'_>,
+async fn discover<F: PassFence>(
+    pass: &PassContext<'_, F>,
     global: &'static TypedStatement,
     tree: &'static TypedStatement,
 ) -> Result<Vec<Row>, BrokerError> {
@@ -952,14 +1069,20 @@ async fn discover(
 /// panic is logged and counted nowhere: the child stays terminal and its parent node live, so recovery case 1.6
 /// selects the pair next pass and counts a persistent failure on the parent (Python `_propagation_candidate`
 /// with `LogFailuresOnly`).
-async fn advance_after_candidate(
-    pass: &PassContext<'_>,
+///
+/// Admits once before the advance chain; the chain runs its own units, which the fence does not see.
+///
+/// Errors: [`CaseStop::Refused`] when the fence refuses the advance; the child stays terminal and recovery case
+/// 1.6 advances its parent in a later pass.
+async fn advance_after_candidate<F: PassFence>(
+    pass: &PassContext<'_, F>,
     workflow_id: Uuid,
     owed: OwedParentAdvances,
-) {
+) -> Result<(), CaseStop<F::Refusal>> {
     if owed.is_empty() {
-        return;
+        return Ok(());
     }
+    admit_unit(pass)?;
     let advanced = run_catching_panic(async {
         Box::pin(advance_parents(
             pass.broker,
@@ -983,6 +1106,7 @@ async fn advance_after_candidate(
             failure.detail(),
         );
     }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -991,10 +1115,11 @@ async fn advance_after_candidate(
 
 /// Case 0: each PENDING node whose dependencies are all terminal, as its own transaction:
 /// `horsies_workflow_node_reevaluate` with its owed child starts.
-async fn recover_case0(
-    pass: &PassContext<'_>,
+async fn recover_case0<F: PassFence>(
+    pass: &PassContext<'_, F>,
     report: &mut RecoveryReport,
-) -> Result<(), WorkflowError> {
+) -> Result<(), CaseStop<F::Refusal>> {
+    admit_unit(pass)?;
     let started = Instant::now();
     let rows = match discover(pass, &CASE0_GLOBAL, &CASE0_TREE).await {
         Ok(rows) => rows,
@@ -1014,7 +1139,7 @@ async fn recover_case0(
         Err(error) => {
             record_discovery_error(&mut report.metrics.case0, started);
             report.errors += 1;
-            return Err(error);
+            return Err(error.into());
         }
     };
     let mut metrics = RecoveryCaseMetrics {
@@ -1024,6 +1149,7 @@ async fn recover_case0(
     };
 
     for row in candidates {
+        admit_unit(pass)?;
         let case = RecoveryCase::PendingTerminalDeps {
             task_index: row.task_index,
         };
@@ -1070,7 +1196,7 @@ async fn recover_case0(
                     row.workflow_id,
                     committed.parent_advances,
                 ))
-                .await;
+                .await?;
             }
             CandidateOutcome::Failed(record) => {
                 report.errors += 1;
@@ -1126,11 +1252,12 @@ impl ReadyCase {
 /// `horsies_workflow_nodes_enqueue_ready` with the node's index, then the child start it owes (case 1.5). A
 /// node whose build fails is written FAILED by the step and its workflow's `on_error` applies (Python
 /// `enqueue_workflow_task` and `enqueue_subworkflow_task`).
-async fn recover_ready_nodes(
-    pass: &PassContext<'_>,
+async fn recover_ready_nodes<F: PassFence>(
+    pass: &PassContext<'_, F>,
     ready: ReadyCase,
     report: &mut RecoveryReport,
-) -> Result<(), WorkflowError> {
+) -> Result<(), CaseStop<F::Refusal>> {
+    admit_unit(pass)?;
     let started = Instant::now();
     let (global, tree) = ready.statements();
     let rows = match discover(pass, global, tree).await {
@@ -1151,7 +1278,7 @@ async fn recover_ready_nodes(
         Err(error) => {
             record_discovery_error(ready.metrics(report), started);
             report.errors += 1;
-            return Err(error);
+            return Err(error.into());
         }
     };
     let mut metrics = RecoveryCaseMetrics {
@@ -1161,6 +1288,7 @@ async fn recover_ready_nodes(
     };
 
     for row in candidates {
+        admit_unit(pass)?;
         let task_indexes = vec![row.task_index];
         let candidate = Box::pin(async {
             run_in_transaction::<EnqueueReadyDisposition>(
@@ -1204,7 +1332,7 @@ async fn recover_ready_nodes(
                     row.workflow_id,
                     committed.parent_advances,
                 ))
-                .await;
+                .await?;
             }
             CandidateOutcome::Failed(record) => {
                 report.errors += 1;
@@ -1219,10 +1347,11 @@ async fn recover_ready_nodes(
 
 /// Case 1.6: each RUNNING parent node of a terminal child, as its own transaction:
 /// `horsies_workflow_child_finish` with its owed child starts. A failure counts on the parent workflow.
-async fn recover_case1_6(
-    pass: &PassContext<'_>,
+async fn recover_case1_6<F: PassFence>(
+    pass: &PassContext<'_, F>,
     report: &mut RecoveryReport,
-) -> Result<(), WorkflowError> {
+) -> Result<(), CaseStop<F::Refusal>> {
+    admit_unit(pass)?;
     let started = Instant::now();
     let rows = match discover(pass, &CASE1_6_GLOBAL, &CASE1_6_TREE).await {
         Ok(rows) => rows,
@@ -1243,7 +1372,7 @@ async fn recover_case1_6(
         Err(error) => {
             record_discovery_error(&mut report.metrics.case1_6, started);
             report.errors += 1;
-            return Err(error);
+            return Err(error.into());
         }
     };
     let mut metrics = RecoveryCaseMetrics {
@@ -1253,6 +1382,7 @@ async fn recover_case1_6(
     };
 
     for row in candidates {
+        admit_unit(pass)?;
         let case = RecoveryCase::CompletedChildParentNotUpdated {
             parent_task_index: row.task_index,
         };
@@ -1296,7 +1426,7 @@ async fn recover_case1_6(
                     row.workflow_id,
                     committed.parent_advances,
                 ))
-                .await;
+                .await?;
             }
             CandidateOutcome::Failed(record) => {
                 report.errors += 1;
@@ -1317,11 +1447,12 @@ async fn recover_case1_6(
 /// next pass selects it again.
 ///
 /// Errors: the discovery statement failed, or a row of it does not decode.
-async fn recover_case5(
-    pass: &PassContext<'_>,
+async fn recover_case5<F: PassFence>(
+    pass: &PassContext<'_, F>,
     max_rows: i64,
     report: &mut RecoveryReport,
-) -> Result<(), WorkflowError> {
+) -> Result<(), CaseStop<F::Refusal>> {
+    admit_unit(pass)?;
     let started = Instant::now();
     let rows = match run_alone(
         pass.broker,
@@ -1347,7 +1478,7 @@ async fn recover_case5(
         Err(error) => {
             record_discovery_error(&mut report.metrics.case5, started);
             report.errors += 1;
-            return Err(error);
+            return Err(error.into());
         }
     };
     let mut metrics = RecoveryCaseMetrics {
@@ -1357,6 +1488,7 @@ async fn recover_case5(
     };
 
     for row in candidates {
+        admit_unit(pass)?;
         let outcome = run_recovery_candidate(
             pass.broker,
             RecoveryFailurePolicy::LogOnly,
@@ -1473,11 +1605,12 @@ fn decode_rows<T>(
 /// its parent advance as its own step. The claim is released at the end while this pass still owns it.
 ///
 /// Errors: the audit statement failed (both case metrics note it).
-async fn recover_global_workflow_end_states(
-    pass: &PassContext<'_>,
+async fn recover_global_workflow_end_states<F: PassFence>(
+    pass: &PassContext<'_, F>,
     max_rows: i64,
     report: &mut RecoveryReport,
-) -> Result<(), WorkflowError> {
+) -> Result<(), CaseStop<F::Refusal>> {
+    admit_unit(pass)?;
     let started = Instant::now();
     let requested_claim_token = Uuid::new_v4();
     let audited = audit_page(pass.broker, max_rows, requested_claim_token).await;
@@ -1495,7 +1628,7 @@ async fn recover_global_workflow_end_states(
             report.metrics.case2_3.errors += 1;
             report.metrics.case4.errors += 1;
             report.errors += 1;
-            return Err(error);
+            return Err(error.into());
         }
     };
 
@@ -1535,7 +1668,7 @@ async fn recover_global_workflow_end_states(
             claim_token,
             report,
         ))
-        .await
+        .await?
         {
             ClaimHold::Held => {}
             ClaimHold::Lost => {
@@ -1553,7 +1686,7 @@ async fn recover_global_workflow_end_states(
                 claim_token,
                 report,
             ))
-            .await
+            .await?
             {
                 ClaimHold::Held => {}
                 ClaimHold::Lost => {
@@ -1564,6 +1697,7 @@ async fn recover_global_workflow_end_states(
         }
     }
     if owns_claim {
+        admit_unit(pass)?;
         let released = run_alone(
             pass.broker,
             CheckoutClass::Reserved,
@@ -1593,12 +1727,15 @@ enum ClaimHold {
 /// Cases 2/3 of one audit candidate: `horsies_workflow_recover_completion`, one statement in autocommit, then
 /// the parent advance it owes. A failure of the statement counts toward the limit on the workflow
 /// (`terminal_workflow_running`).
-async fn recover_completion_candidate(
-    pass: &PassContext<'_>,
+///
+/// Errors: [`CaseStop::Refused`] when the fence refuses the statement or the advance.
+async fn recover_completion_candidate<F: PassFence>(
+    pass: &PassContext<'_, F>,
     workflow_id: Uuid,
     claim_token: Uuid,
     report: &mut RecoveryReport,
-) -> ClaimHold {
+) -> Result<ClaimHold, CaseStop<F::Refusal>> {
+    admit_unit(pass)?;
     let candidate = async {
         let rows = run_alone(
             pass.broker,
@@ -1633,21 +1770,21 @@ async fn recover_completion_candidate(
                 workflow_id,
                 OwedParentAdvances::of(advance),
             ))
-            .await;
-            ClaimHold::Held
+            .await?;
+            Ok(ClaimHold::Held)
         }
         CandidateOutcome::Finished(AuditAction::Unchanged) => {
             report.metrics.case2_3.refusals += 1;
-            ClaimHold::Held
+            Ok(ClaimHold::Held)
         }
         CandidateOutcome::Finished(AuditAction::ClaimLost) => {
             report.metrics.case2_3.refusals += 1;
-            ClaimHold::Lost
+            Ok(ClaimHold::Lost)
         }
         CandidateOutcome::Failed(record) => {
             report.errors += 1;
             report.metrics.case2_3.note_failure(record);
-            ClaimHold::Held
+            Ok(ClaimHold::Held)
         }
     }
 }
@@ -1655,13 +1792,16 @@ async fn recover_completion_candidate(
 /// Case 4 of one audit candidate: `horsies_workflow_fail_orphaned`, one statement in autocommit, then the
 /// parent advance it owes. A failure is logged and counted as an error of the case, not toward the limit
 /// (Python `_recover_global_orphan_candidate`).
-async fn recover_orphan_candidate(
-    pass: &PassContext<'_>,
+///
+/// Errors: [`CaseStop::Refused`] when the fence refuses the statement or the advance.
+async fn recover_orphan_candidate<F: PassFence>(
+    pass: &PassContext<'_, F>,
     workflow_id: Uuid,
     name: &str,
     claim_token: Uuid,
     report: &mut RecoveryReport,
-) -> ClaimHold {
+) -> Result<ClaimHold, CaseStop<F::Refusal>> {
+    admit_unit(pass)?;
     let failed = async {
         let error = orphaned_workflow_error(workflow_id, name)?;
         let rows = run_alone(
@@ -1691,16 +1831,16 @@ async fn recover_orphan_candidate(
                 workflow_id,
                 OwedParentAdvances::of(advance),
             ))
-            .await;
-            ClaimHold::Held
+            .await?;
+            Ok(ClaimHold::Held)
         }
         Ok(AuditAction::Unchanged) => {
             report.metrics.case4.refusals += 1;
-            ClaimHold::Held
+            Ok(ClaimHold::Held)
         }
         Ok(AuditAction::ClaimLost) => {
             report.metrics.case4.refusals += 1;
-            ClaimHold::Lost
+            Ok(ClaimHold::Lost)
         }
         Err(error) => {
             tracing::error!(
@@ -1711,7 +1851,7 @@ async fn recover_orphan_candidate(
             );
             report.errors += 1;
             report.metrics.case4.errors += 1;
-            ClaimHold::Held
+            Ok(ClaimHold::Held)
         }
     }
 }
@@ -1790,11 +1930,12 @@ fn audit_action(
 /// transaction: the workflow row lock, then the completion check (`horsies_workflow_try_complete`), then the
 /// parent advance it owes. The tree pass holds no audit claim, so it does not use
 /// `horsies_workflow_recover_completion` (Python's tree pass calls `check_workflow_completion` the same way).
-async fn recover_tree_case2_3(
-    pass: &PassContext<'_>,
+async fn recover_tree_case2_3<F: PassFence>(
+    pass: &PassContext<'_, F>,
     workflow_ids: &[Uuid],
     report: &mut RecoveryReport,
-) -> Result<(), WorkflowError> {
+) -> Result<(), CaseStop<F::Refusal>> {
+    admit_unit(pass)?;
     let started = Instant::now();
     let ids = workflow_ids.to_vec();
     let cap: Option<i64> = None;
@@ -1821,13 +1962,14 @@ async fn recover_tree_case2_3(
         Err(error) => {
             record_discovery_error(&mut report.metrics.case2_3, started);
             report.errors += 1;
-            return Err(error);
+            return Err(error.into());
         }
     };
     report.metrics.case2_3.rows_selected = saturated_row_count(candidates.len());
     report.metrics.case2_3.candidates_returned = report.metrics.case2_3.rows_selected;
 
     for row in candidates {
+        admit_unit(pass)?;
         let outcome = run_recovery_candidate(
             pass.broker,
             pass.failure_policy,
@@ -1848,7 +1990,7 @@ async fn recover_tree_case2_3(
                     row.workflow_id,
                     OwedParentAdvances::of(advance),
                 ))
-                .await;
+                .await?;
             }
             CandidateOutcome::Finished(TreeCompletion::Unchanged) => {
                 report.metrics.case2_3.refusals += 1;
@@ -1941,11 +2083,12 @@ pub(crate) async fn complete_in_tree(
 /// Case 4 of the tree pass: each RUNNING workflow of the tree with no node goes FAILED with
 /// `WORKFLOW_START_INCOMPLETE`, one statement in autocommit, then the parent advance it owes. A failure is
 /// logged and counted as an error of the case.
-async fn recover_tree_case4(
-    pass: &PassContext<'_>,
+async fn recover_tree_case4<F: PassFence>(
+    pass: &PassContext<'_, F>,
     workflow_ids: &[Uuid],
     report: &mut RecoveryReport,
-) -> Result<(), WorkflowError> {
+) -> Result<(), CaseStop<F::Refusal>> {
+    admit_unit(pass)?;
     let started = Instant::now();
     let ids = workflow_ids.to_vec();
     let cap: Option<i64> = None;
@@ -1973,13 +2116,14 @@ async fn recover_tree_case4(
         Err(error) => {
             record_discovery_error(&mut report.metrics.case4, started);
             report.errors += 1;
-            return Err(error);
+            return Err(error.into());
         }
     };
     report.metrics.case4.rows_selected = saturated_row_count(candidates.len());
     report.metrics.case4.candidates_returned = report.metrics.case4.rows_selected;
 
     for row in candidates {
+        admit_unit(pass)?;
         match fail_tree_orphan(pass.broker, row.workflow_id, &row.name).await {
             Ok(Some(advance)) => {
                 report.case4_orphaned_failed += 1;
@@ -1993,7 +2137,7 @@ async fn recover_tree_case4(
                     row.workflow_id,
                     OwedParentAdvances::of(advance),
                 ))
-                .await;
+                .await?;
             }
             Ok(None) => report.metrics.case4.refusals += 1,
             Err(error) => {
@@ -2081,9 +2225,12 @@ pub(crate) async fn settle_ended_nodes_with_cap(
         build: &child_specs,
         scope: RecoveryScope::Global { max_rows },
         failure_policy: RecoveryFailurePolicy::LogOnly,
+        fence: &Unfenced,
     };
     let mut report = RecoveryReport::default();
-    recover_case5(&pass, max_rows, &mut report).await?;
+    recover_case5(&pass, max_rows, &mut report)
+        .await
+        .map_err(CaseStop::into_failure)?;
     Ok(report)
 }
 
@@ -2145,8 +2292,11 @@ async fn audit_end_states(
         build: child_specs,
         scope: RecoveryScope::Global { max_rows },
         failure_policy,
+        fence: &Unfenced,
     };
-    recover_global_workflow_end_states(&pass, max_rows, report).await
+    recover_global_workflow_end_states(&pass, max_rows, report)
+        .await
+        .map_err(CaseStop::into_failure)
 }
 
 #[cfg(test)]

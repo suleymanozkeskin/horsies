@@ -7,6 +7,7 @@ use crate::test_support::child_specs::TestChildSpecs;
 use uuid::Uuid;
 
 use crate::db::{CheckoutClass, ParameterType, Row, TypedStatement};
+use crate::worker::recovery::fence::{Fenced, PassFence, PassUnit, Unfenced};
 use crate::workflow_engine::child_spec::ChildSpecSource;
 use crate::workflow_engine::error::WorkflowError;
 use crate::workflow_engine::steps::{
@@ -237,6 +238,25 @@ pub async fn expire_paused_workflows(
     older_than: PausedWorkflowAge,
     batch_size: i64,
 ) -> Result<u64, WorkflowError> {
+    expire_paused_workflows_under(broker, older_than, batch_size, &Unfenced)
+        .await
+        .map(Fenced::ran)
+}
+
+/// [`expire_paused_workflows`] under `fence`. Admits [`PassUnit::WorkerParentWork`] before the candidate read
+/// and before each candidate's statement.
+///
+/// After a refusal, [`Fenced::Stopped`] carries it: the candidates before it are expired and keep their
+/// effects, and the refused candidate and the rest wait for the next call. The count of the expired workflows
+/// is dropped.
+///
+/// Errors: as [`expire_paused_workflows`].
+pub(crate) async fn expire_paused_workflows_under<F: PassFence>(
+    broker: &PostgresBroker,
+    older_than: PausedWorkflowAge,
+    batch_size: i64,
+    fence: &F,
+) -> Result<Fenced<u64, F::Refusal>, WorkflowError> {
     if batch_size <= 0 {
         return Err(WorkflowError::Validation(format!(
             "paused expiry requires a positive batch size, got {batch_size}"
@@ -244,6 +264,9 @@ pub async fn expire_paused_workflows(
     }
     let older_than_us = older_than.micros();
     let error_json = paused_expiry_error(older_than)?;
+    if let Err(refusal) = fence.admit(PassUnit::WorkerParentWork) {
+        return Ok(Fenced::Stopped(refusal));
+    }
     let candidates = run_alone(
         broker,
         CheckoutClass::Reserved,
@@ -261,6 +284,9 @@ pub async fn expire_paused_workflows(
         .map_err(StepContractError::from)?;
     let mut expired = 0_u64;
     for workflow_id in workflow_ids {
+        if let Err(refusal) = fence.admit(PassUnit::WorkerParentWork) {
+            return Ok(Fenced::Stopped(refusal));
+        }
         let rows = run_alone(
             broker,
             CheckoutClass::Reserved,
@@ -284,7 +310,7 @@ pub async fn expire_paused_workflows(
             PausedExpiry::NotExpired | PausedExpiry::NotFound => {}
         }
     }
-    Ok(expired)
+    Ok(Fenced::Ran(expired))
 }
 
 /// The stored error of a workflow that the age policy expired: `WORKFLOW_EXPIRED`, the policy name and the
