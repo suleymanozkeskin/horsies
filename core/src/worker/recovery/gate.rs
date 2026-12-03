@@ -16,11 +16,18 @@
 //!    for `T`, and the next try of another worker takes the gate.
 //! 2. The keeper sends `SELECT 1` on the gate transaction every `K` while
 //!    the pass runs, so a live holder never stays idle for `T`.
-//! 3. The lease: each keep-alive reply moves the lease end to its send
-//!    instant plus `T - M`. The pass admits a unit only when the unit's own
-//!    bound ends before the lease end ([`GateLease`] as a [`PassFence`]).
-//!    A failed keep-alive marks the lease lost, and the pass stops at its
-//!    next unit.
+//! 3. The lease: the try-lock is the first keep-alive, and it and each
+//!    keep-alive run within `E`. Each reply moves the lease end to the send
+//!    instant of its statement plus `T - M`. The pass admits a unit only
+//!    when the unit's own bound ends before the lease end ([`GateLease`] as
+//!    a [`PassFence`]). A failed keep-alive marks the lease lost, and the
+//!    pass stops at its next unit.
+//!
+//! A `T` above the largest `idle_in_transaction_session_timeout` that the
+//! server accepts ([`SERVER_IDLE_BOUND_MAX`]) cannot be set. The pass then
+//! runs with no gate ([`UngatedCause::IdleBoundOutOfRange`]): a worker pool
+//! keeps `T` in range for every accepted configuration, so only a pool with
+//! no worker loops, whose `D` is `pool_timeout_seconds`, can reach it.
 //!
 //! The fence is best effort; correctness does not depend on it (each
 //! recovery statement judges its rows again under its own locks, and the
@@ -29,9 +36,18 @@
 //!   run after it, next to the new holder.
 //! - A freeze between the deadline check of a statement and its write to
 //!   the socket lets that one statement out late.
-//! - A unit that the pass does not ask the fence about runs unfenced: the
-//!   failure count of a failed workflow recovery candidate, and each link
-//!   of a parent advance after the first.
+//! - Two units run with no admission of their own:
+//!   - The failure count of a workflow recovery candidate that failed
+//!     (`record_candidate_failure`): one statement after the candidate, under
+//!     the admission of the candidate. It ends at most `D` after the bound
+//!     of the candidate: `D` past the lease, and `D - M` past the server
+//!     bound. The count is written on the workflow row under its row lock,
+//!     so a count of a new holder waits for it.
+//!   - Each link of a parent advance after the first: the advance is
+//!     admitted once, then runs up to `MAX_PARENT_ADVANCES` (33) links, each
+//!     a transaction of its own within `D`. The advance is the same function
+//!     that the completion of a task runs on every worker with no gate, so a
+//!     link next to the pass of a new holder is its normal case.
 //! - The admission and the start of a unit are not one instant: the task
 //!   can start the unit up to `S` after its admission.
 //! - A gate session that ends for another cause (a server restart, a cut
@@ -70,6 +86,11 @@ pub(crate) const GATE_IDLE_MARGIN: Duration = Duration::from_secs(5);
 /// keeper runs in the task of the pass and is polled at each await of the
 /// pass; the pass has no blocking section of seconds.
 pub(crate) const GATE_CLIENT_SLACK: Duration = Duration::from_secs(1);
+
+/// The largest idle bound that the server accepts: the largest value of
+/// `idle_in_transaction_session_timeout`, an integer of milliseconds
+/// (`INT_MAX`). A larger value fails the try-lock with 22023.
+pub(crate) const SERVER_IDLE_BOUND_MAX: Duration = Duration::from_millis(2_147_483_647);
 
 /// The fewest connections of the pool with which a pass takes its gate: the
 /// gate transaction holds one connection while the pass body checks out
@@ -118,7 +139,9 @@ pub(super) fn advisory_key_reaper() -> i64 {
 ///   session of a live holder is idle for less than `K + 2E`.
 /// - `U`: the fence admits a unit while `now + U <= s_k + T - M`, and `now`
 ///   reaches `s_k + K + 2E` before the next reply. The longest unit of the
-///   pass must fit after that.
+///   pass must fit after that. Every unit of the pass is bounded by `D` or
+///   by a fixed term on top of it, so `U` is `D + 8 s` (a partition leaf
+///   creation) on a worker pool; `pool_timeout_seconds` is not a term.
 /// - `M` ([`GATE_IDLE_MARGIN`]): the lease ends `M` before the server can
 ///   end the gate, so a statement of an admitted unit reaches the server
 ///   before the gate ends when its transit is under `M`.
@@ -126,7 +149,9 @@ pub(super) fn advisory_key_reaper() -> i64 {
 ///
 /// `E` is `min(D, K)`: a keep-alive is one `SELECT 1` and needs no unit of
 /// the runner heartbeat interval `D`. A keep-alive slower than `E` loses
-/// the gate.
+/// the gate. The try-lock also runs within `E`, so the first lease window
+/// holds the same bound as the later ones; a try-lock slower than `E`
+/// skips the interval.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct GateTiming {
     /// `K`.
@@ -146,7 +171,7 @@ pub(crate) struct GateTiming {
 impl GateTiming {
     /// The timing of a reaper loop with `check_interval` on `pool`, the pool
     /// of its gate: `D` is the unit bound of the worker parent on the pool,
-    /// and `U` the longest unit of a pass on it ([`longest_pass_unit`]).
+    /// and `U` the longest unit of a pass on it ([`PassUnitBounds::longest`]).
     pub(crate) fn of_pool(pool: &CorePool, check_interval: Duration) -> GateTiming {
         let unit_bound = pool.worker_parent_work_bound();
         GateTiming {
@@ -154,7 +179,6 @@ impl GateTiming {
             keepalive_bound: unit_bound.min(GATE_KEEPALIVE_INTERVAL),
             unit_bounds: PassUnitBounds {
                 worker_parent_work: unit_bound,
-                caller_work: pool.caller_work_bound(),
                 leaf_creation: pool
                     .leaf_creation_bound(LEAF_CREATE_LOCK_WAIT, LEAF_CREATE_LOCK_STEPS),
                 detach_statement: detach_statement_bound(),
@@ -187,18 +211,77 @@ impl GateTiming {
     pub(crate) fn report_after(self) -> Duration {
         self.idle_bound().saturating_add(self.check_interval)
     }
+
+    /// This timing, when the server accepts its idle bound `T`. Pure.
+    ///
+    /// Errors: [`IdleBoundOutOfRange`] when `T` is above
+    /// [`SERVER_IDLE_BOUND_MAX`].
+    pub(crate) fn for_server(self) -> Result<ServerGateTiming, IdleBoundOutOfRange> {
+        ServerIdleBound::of(self.idle_bound()).map(|_in_range| ServerGateTiming(self))
+    }
+}
+
+/// A gate timing whose idle bound `T` the server accepts. Only
+/// [`GateTiming::for_server`] builds it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ServerGateTiming(GateTiming);
+
+impl ServerGateTiming {
+    /// The timing. Pure.
+    pub(crate) fn timing(self) -> GateTiming {
+        self.0
+    }
+
+    /// The idle bound `T` that the try-lock sets. Pure.
+    pub(crate) fn idle_bound(self) -> ServerIdleBound {
+        ServerIdleBound(self.0.idle_bound())
+    }
+}
+
+/// An idle bound of a gate transaction that the server accepts: at most
+/// [`SERVER_IDLE_BOUND_MAX`]. Only [`ServerIdleBound::of`] and
+/// [`ServerGateTiming::idle_bound`] build it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ServerIdleBound(Duration);
+
+impl ServerIdleBound {
+    /// `bound`, when the server accepts it. Pure.
+    ///
+    /// Errors: [`IdleBoundOutOfRange`] when `bound` is above
+    /// [`SERVER_IDLE_BOUND_MAX`].
+    pub(crate) fn of(bound: Duration) -> Result<ServerIdleBound, IdleBoundOutOfRange> {
+        match bound <= SERVER_IDLE_BOUND_MAX {
+            true => Ok(ServerIdleBound(bound)),
+            false => Err(IdleBoundOutOfRange { idle_bound: bound }),
+        }
+    }
+
+    /// The text of the setting: whole milliseconds, as `"<n>ms"`. Pure.
+    fn setting(self) -> String {
+        format!("{}ms", self.0.as_millis())
+    }
+}
+
+/// An idle bound `T` that the server does not accept as
+/// `idle_in_transaction_session_timeout`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "the idle bound {idle_bound:?} of the reaper gate is above {max:?}, the largest \
+     idle_in_transaction_session_timeout that the server accepts",
+    max = SERVER_IDLE_BOUND_MAX
+)]
+pub(crate) struct IdleBoundOutOfRange {
+    pub(crate) idle_bound: Duration,
 }
 
 /// The bound of each class of unit of a pass on one pool. The main pool and
-/// the session-work pool of a worker carry the same declared values: the
-/// runner heartbeat interval and `pool_timeout_seconds`.
+/// the session-work pool of a worker carry the same declared value: the
+/// runner heartbeat interval.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PassUnitBounds {
-    /// A unit of the worker parent (`D`): every recovery statement.
+    /// A unit of the worker parent (`D`): every recovery statement, the
+    /// client family read and the class coverage read of the reaper.
     pub(crate) worker_parent_work: Duration,
-    /// A unit for a caller (`pool_timeout_seconds`): the class coverage read
-    /// and the client family read of the partition maintenance.
-    pub(crate) caller_work: Duration,
     /// One attempt of a partition leaf creation: its lock waits and `D`.
     pub(crate) leaf_creation: Duration,
     /// The detach statement of a partition leaf: its server statement
@@ -211,7 +294,6 @@ impl PassUnitBounds {
     pub(crate) fn of(self, unit: PassUnit) -> Duration {
         match unit {
             PassUnit::WorkerParentWork => self.worker_parent_work,
-            PassUnit::CallerWork => self.caller_work,
             PassUnit::LeafCreation => self.leaf_creation,
             PassUnit::DetachStatement => self.detach_statement,
         }
@@ -220,7 +302,6 @@ impl PassUnitBounds {
     /// `U`: the longest bound of a unit of the pass. Pure.
     pub(crate) fn longest(self) -> Duration {
         self.worker_parent_work
-            .max(self.caller_work)
             .max(self.leaf_creation)
             .max(self.detach_statement)
     }
@@ -306,12 +387,18 @@ impl GateLease {
         self.record().place
     }
 
-    /// Whether a pass that ended with `end` kept its gate.
-    fn outcome(&self, end: PassEnd<FenceRefusal>) -> Result<(), GateLoss> {
+    /// Whether a pass that ended with `end` at `now` kept its gate. A lease
+    /// that ended before `now` is lost, as for a refused unit: the holder
+    /// was frozen after its last unit, and the server may have ended the
+    /// gate. Pure.
+    fn outcome(&self, end: PassEnd<FenceRefusal>, now: Instant) -> Result<(), GateLoss> {
         match (&self.record().state, end) {
             (LeaseState::Lost(failure), _) => Err(GateLoss::KeepaliveFailed(Arc::clone(failure))),
-            (LeaseState::HeldUntil(_), PassEnd::Completed) => Ok(()),
             (LeaseState::HeldUntil(_), PassEnd::StoppedAt { .. }) => Err(GateLoss::LeaseEnded),
+            (LeaseState::HeldUntil(lease_end), PassEnd::Completed) if *lease_end < now => {
+                Err(GateLoss::LeaseEnded)
+            }
+            (LeaseState::HeldUntil(_), PassEnd::Completed) => Ok(()),
         }
     }
 }
@@ -339,8 +426,9 @@ pub(crate) enum GateLoss {
     /// A keep-alive failed with this failure; the gate transaction was
     /// discarded.
     KeepaliveFailed(Arc<StatementFailure>),
-    /// The fence refused a unit because the lease ended with no keep-alive
-    /// reply; the gate transaction was discarded.
+    /// The lease ended with no keep-alive reply: the fence refused a unit, or
+    /// the pass completed after the lease end. The gate transaction was
+    /// discarded.
     LeaseEnded,
 }
 
@@ -365,8 +453,7 @@ pub(crate) enum GatedPass {
     /// The gate could not be taken (no connection, or its statement failed):
     /// the pass did not run. The cause is logged.
     Unavailable,
-    /// The pool has fewer than [`GATED_PASS_MIN_CONNECTIONS`] connections:
-    /// the pass ran with no gate.
+    /// The pass ran with no gate ([`GateMode::Ungated`]).
     Ungated,
     /// The pass lost its gate; it ended with `end`, and its gate transaction
     /// was discarded, so the server ends it.
@@ -379,56 +466,77 @@ pub(crate) enum GatedPass {
 /// Whether a pass on a pool takes the gate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum GateMode {
-    /// The pass takes the gate first.
-    Gated,
-    /// The pool has fewer than [`GATED_PASS_MIN_CONNECTIONS`] connections:
-    /// the gate would hold its only connection while the pass body waits for
-    /// a second one. SKIP LOCKED keeps an ungated pass correct (just possibly
-    /// duplicated). Parity with horsies PR #101 4a7344ec.
-    Ungated,
+    /// The pass takes the gate first, with this timing.
+    Gated(ServerGateTiming),
+    /// The pass runs with no gate. SKIP LOCKED keeps an ungated pass correct
+    /// (just possibly duplicated): the gate only removes the overlap of
+    /// passes.
+    Ungated(UngatedCause),
 }
 
-/// The gate mode of a pass on `pool`. Pure.
-pub(crate) fn gate_mode(pool: &CorePool) -> GateMode {
-    match pool.sizing().size() < GATED_PASS_MIN_CONNECTIONS {
-        true => GateMode::Ungated,
-        false => GateMode::Gated,
+/// Why a pass runs with no gate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UngatedCause {
+    /// The pool has fewer than [`GATED_PASS_MIN_CONNECTIONS`] connections:
+    /// the gate would hold its only connection while the pass body waits for
+    /// a second one. Parity with horsies PR #101 4a7344ec.
+    SingleConnection,
+    /// The server does not accept the idle bound `T` of the pool: a pool
+    /// with no worker loops, whose `D` is a large `pool_timeout_seconds`.
+    IdleBoundOutOfRange(IdleBoundOutOfRange),
+}
+
+/// The gate mode of a pass on `pool` with `timing`. Pure.
+pub(crate) fn gate_mode(pool: &CorePool, timing: GateTiming) -> GateMode {
+    match (
+        pool.sizing().size() < GATED_PASS_MIN_CONNECTIONS,
+        timing.for_server(),
+    ) {
+        (true, _) => GateMode::Ungated(UngatedCause::SingleConnection),
+        (false, Err(out_of_range)) => {
+            GateMode::Ungated(UngatedCause::IdleBoundOutOfRange(out_of_range))
+        }
+        (false, Ok(server_timing)) => GateMode::Gated(server_timing),
     }
 }
 
 /// Run the pass that `pass` builds under the gate `key`: a
 /// transaction-scoped advisory lock held by its own transaction on a
 /// connection of `pool`, checked out as reserved work
-/// ([`CheckoutClass::Reserved`]). The caller has checked [`gate_mode`].
+/// ([`CheckoutClass::Reserved`]). The caller has checked [`gate_mode`]:
+/// `server_timing` is its timing.
 ///
 /// Xact scoping keeps acquire and release on one server backend under
 /// PgBouncer transaction pooling. The lock ends with the gate transaction:
 /// at its commit after a pass that kept the gate, at its rollback when the
 /// gate is busy, and when the server closes a discarded connection.
 ///
-/// While the pass runs, the keeper of `timing` sends the keep-alives on the
+/// While the pass runs, the keeper of `server_timing` sends the keep-alives on the
 /// gate transaction; the pass gets the lease as its fence. The pass and the
 /// keeper run in this task (`select!` on the pass first): when the pass
 /// ends, the keeper is dropped, and a keep-alive in flight discards the gate
 /// connection, which ends the gate on the server.
 ///
 /// `pass` is called only when the gate is taken. A failure to take the gate
-/// is logged as a warning, and the interval is skipped
-/// ([`GatedPass::Unavailable`]). A pass that ends with a lost lease returns
-/// [`GatedPass::Lost`]; the caller reports it.
+/// (the checkout and `BEGIN` within `D`, the try-lock within `E`) is logged
+/// as a warning, and the interval is skipped ([`GatedPass::Unavailable`]).
+/// A pass that ends with a lost lease returns [`GatedPass::Lost`]; the
+/// caller reports it.
 pub(crate) async fn run_under_gate<P, Fut>(
     pool: &CorePool,
     log: StatementLog,
     key: i64,
-    timing: GateTiming,
+    server_timing: ServerGateTiming,
     pass: P,
 ) -> GatedPass
 where
     P: FnOnce(Arc<GateLease>) -> Fut,
     Fut: Future<Output = PassEnd<FenceRefusal>>,
 {
-    // One unit takes the gate: the checkout, BEGIN, the try-lock, and the
-    // rollback when the gate is busy.
+    let timing = server_timing.timing();
+    // One unit takes the gate: the checkout, BEGIN, and the rollback when
+    // the gate is busy. The try-lock is the first keep-alive: it runs within
+    // `E`, so its reply starts the lease with the bound of a keep-alive.
     let deadline = pool.worker_parent_work_deadline();
     let mut connection = match pool
         .checkout_before(CheckoutClass::Reserved, deadline)
@@ -445,7 +553,16 @@ where
         Err(error) => return unavailable(&error),
     };
     let sent = Instant::now();
-    match try_gate_lock(&mut gate, log, key, timing.idle_bound(), deadline).await {
+    let try_lock_deadline = WorkDeadline::gate_keepalive(timing.keepalive_bound);
+    match try_gate_lock(
+        &mut gate,
+        log,
+        key,
+        server_timing.idle_bound(),
+        try_lock_deadline,
+    )
+    .await
+    {
         Ok(true) => {}
         Ok(false) => {
             end_gate(gate, deadline).await;
@@ -473,7 +590,7 @@ where
             never = keeper => match never {},
         }
     };
-    match lease.outcome(end) {
+    match lease.outcome(end, Instant::now()) {
         Ok(()) => {
             release_kept_gate(gate, pool).await;
             GatedPass::Held
@@ -496,9 +613,9 @@ fn unavailable(error: &dyn std::fmt::Display) -> GatedPass {
     GatedPass::Unavailable
 }
 
-/// One try of the gate `key` in the gate transaction, within the `deadline`
-/// of the unit that takes the gate, which also sets the idle bound of the
-/// transaction to `idle_bound`: whether this transaction now holds the gate.
+/// One try of the gate `key` in the gate transaction, within `deadline`,
+/// which also sets the idle bound of the transaction to `idle_bound`:
+/// whether this transaction now holds the gate.
 ///
 /// Errors: the statement's [`BrokerError::Statement`], or
 /// [`BrokerError::RowDecode`] for a reply that is not one row with the
@@ -507,11 +624,11 @@ pub(super) async fn try_gate_lock(
     gate: &mut Transaction<'_>,
     log: StatementLog,
     key: i64,
-    idle_bound: Duration,
+    idle_bound: ServerIdleBound,
     deadline: WorkDeadline,
 ) -> Result<bool, BrokerError> {
     let statement = &GATE_TRY_LOCK;
-    let idle_bound_ms = format!("{}ms", idle_bound.as_millis());
+    let idle_bound_ms = idle_bound.setting();
     let bound = statement.bind().value(&key).value(&idle_bound_ms).finish();
     let rows = query_in(gate, log, &bound, deadline).await?;
     let acquired: bool = column(&one_row(rows, statement)?, statement, "acquired")?;

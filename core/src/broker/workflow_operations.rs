@@ -24,6 +24,7 @@ use std::time::Duration;
 
 use uuid::Uuid;
 
+use crate::broker::core_rows::ReadUnit;
 use crate::broker::error::BrokerError;
 use crate::broker::postgres::PostgresBroker;
 use crate::core::config::retention::PausedWorkflowAge;
@@ -193,14 +194,18 @@ impl PostgresBroker {
         &self,
         pass: WorkflowRetentionPass,
     ) -> Result<u64, WorkflowRetentionFailed> {
-        self.delete_expired_workflows_under(pass, &Unfenced)
+        self.ensure_client_family_for_write()
+            .await
+            .map_err(retention_not_started)?;
+        self.delete_after_family_check(pass, &Unfenced)
             .await
             .map(Fenced::ran)
     }
 
-    /// [`Self::delete_expired_workflows`] under `fence`: the client family
-    /// check is a unit for a caller, and each batch a unit of the worker
-    /// parent, that `fence` admits. A refused unit stops the pass; the
+    /// [`Self::delete_expired_workflows`] as a pass of the reaper under
+    /// `fence`: the client family check is a read of the reaper
+    /// ([`ReadUnit::Reaper`]), and it and each batch are units of the worker
+    /// parent that `fence` admits. A refused unit stops the pass; the
     /// batches before it stay committed.
     ///
     /// Errors: as [`Self::delete_expired_workflows`].
@@ -209,17 +214,25 @@ impl PostgresBroker {
         pass: WorkflowRetentionPass,
         fence: &F,
     ) -> Result<Fenced<u64, F::Refusal>, WorkflowRetentionFailed> {
-        let not_started = |error: BrokerError| WorkflowRetentionFailed {
-            deleted_before: 0,
-            error,
-        };
-        if let Err(refusal) = fence.admit(PassUnit::CallerWork) {
+        if let Err(refusal) = fence.admit(PassUnit::WorkerParentWork) {
             return Ok(Fenced::Stopped(refusal));
         }
-        self.ensure_client_family_for_write()
+        self.ensure_client_family_for_write_in(ReadUnit::Reaper)
             .await
-            .map_err(not_started)?;
-        let (open, _write) = self.core_pools_for_write().map_err(not_started)?;
+            .map_err(retention_not_started)?;
+        self.delete_after_family_check(pass, fence).await
+    }
+
+    /// The batches of a workflow retention pass under `fence`, after its
+    /// caller checked the client family.
+    ///
+    /// Errors: as [`Self::delete_expired_workflows`].
+    async fn delete_after_family_check<F: PassFence>(
+        &self,
+        pass: WorkflowRetentionPass,
+        fence: &F,
+    ) -> Result<Fenced<u64, F::Refusal>, WorkflowRetentionFailed> {
+        let (open, _write) = self.core_pools_for_write().map_err(retention_not_started)?;
         let hours = pass.retention_hours.get().to_string();
         let batch_size = i64::from(pass.batch_size.get());
         let started = tokio::time::Instant::now();
@@ -258,5 +271,14 @@ impl PostgresBroker {
                 return Ok(Fenced::Ran(deleted));
             }
         }
+    }
+}
+
+/// The failure of a workflow retention pass that deleted nothing: its family
+/// check, or the open of its pools, failed with `error`. Pure.
+fn retention_not_started(error: BrokerError) -> WorkflowRetentionFailed {
+    WorkflowRetentionFailed {
+        deleted_before: 0,
+        error,
     }
 }

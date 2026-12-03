@@ -23,7 +23,7 @@ use crate::core::{EnqueueRetention, PostgresConfig, ResultSlot, TaskInfo};
 
 use crate::broker::core_rows::{
     column, expired_list_row, listed_worker_state_row, one_row, read_rows, scalar, stale_list_row,
-    stored_worker_state, task_attempt_row, task_info_row, RowDecodeError, StatementLog,
+    stored_worker_state, task_attempt_row, task_info_row, ReadUnit, RowDecodeError, StatementLog,
 };
 use crate::broker::enqueue_task::{
     decode_enqueue_outcome, enqueue_result, EnqueueKey, EnqueueStart, EnqueueTaskOutcome, SendKind,
@@ -1569,9 +1569,22 @@ impl PostgresBroker {
     ///   `BrokerError::PoolSettings` or `BrokerError::RowDecode`.
     ///
     /// Only a pass is kept, so the next write checks again after a refusal.
-    /// One statement, once.
+    /// One statement, once, as a read for a caller ([`ReadUnit::Caller`]).
     pub async fn ensure_client_family_for_write(&self) -> Result<(), BrokerError> {
-        match self.check_client_family_for_write().await {
+        self.ensure_client_family_for_write_in(ReadUnit::Caller)
+            .await
+    }
+
+    /// [`PostgresBroker::ensure_client_family_for_write`], with its read, when
+    /// it runs, as a read of `unit`: [`ReadUnit::Reaper`] for a pass of the
+    /// reaper, whose units are bounded by the runner heartbeat interval.
+    ///
+    /// Errors: as [`PostgresBroker::ensure_client_family_for_write`].
+    pub(crate) async fn ensure_client_family_for_write_in(
+        &self,
+        unit: ReadUnit,
+    ) -> Result<(), BrokerError> {
+        match self.check_client_family_for_write(unit).await {
             Ok(()) => Ok(()),
             Err(FamilyCheckError::Mismatch(mismatch)) => Err(mismatch.into()),
             Err(FamilyCheckError::UnknownStoredFamily(unknown)) => Err(unknown.into()),
@@ -1580,13 +1593,14 @@ impl PostgresBroker {
     }
 
     /// The check of [`PostgresBroker::ensure_client_family_for_write`], with
-    /// its closed error. A pass is kept for the life of the handle; a
-    /// mismatch, an unknown stored family or a failed read is not.
-    async fn check_client_family_for_write(&self) -> Result<(), FamilyCheckError> {
+    /// its closed error and its read as a read of `unit`. A pass is kept for
+    /// the life of the handle; a mismatch, an unknown stored family or a
+    /// failed read is not.
+    async fn check_client_family_for_write(&self, unit: ReadUnit) -> Result<(), FamilyCheckError> {
         self.client_family_admitted
             .get_or_try_init(|| async {
                 let stored = self
-                    .read_client_family()
+                    .read_client_family(unit)
                     .await
                     .map_err(FamilyCheckError::ReadFailed)?;
                 let recorded =
@@ -1598,9 +1612,11 @@ impl PostgresBroker {
     }
 
     /// Reads the stored text of the family row on the main core pool (`None`:
-    /// no row). Checkout and bound as [`PostgresBroker::query_main`]. Writes
-    /// nothing.
-    async fn read_client_family(&self) -> Result<Option<String>, FamilyCheckFailure> {
+    /// no row), with the checkout and the deadline of `unit`. Writes nothing.
+    async fn read_client_family(
+        &self,
+        unit: ReadUnit,
+    ) -> Result<Option<String>, FamilyCheckFailure> {
         let open = self
             .core
             .pools()
@@ -1610,9 +1626,9 @@ impl PostgresBroker {
         let rows = open
             .main()
             .query(
-                CheckoutClass::Batch,
+                unit.checkout_class(),
                 &statement,
-                open.main().caller_work_deadline(),
+                unit.deadline(open.main()),
             )
             .await
             .map_err(FamilyCheckFailure::Statement)?;
@@ -2024,7 +2040,7 @@ impl PostgresBroker {
         policy: RerunEnqueuePolicy,
         codes: &RegisteredTaskCodes,
     ) -> Result<RerunOutcome, RerunError> {
-        self.check_client_family_for_write()
+        self.check_client_family_for_write(ReadUnit::Caller)
             .await
             .map_err(rerun_family_error)?;
         let (open, _write) = self.core.pools_for_write()?;

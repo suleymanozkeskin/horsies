@@ -18,6 +18,7 @@
 //! client family once per handle before its first write, and holds a write
 //! token, so [`PostgresBroker::close`] waits for it.
 
+use crate::broker::core_rows::ReadUnit;
 use crate::broker::error::BrokerError;
 use crate::broker::postgres::PostgresBroker;
 use crate::core::config::retention::RetentionConfig;
@@ -114,16 +115,20 @@ impl PostgresBroker {
     ///
     /// Errors: [`PrunePassError`].
     pub async fn prune_expired_partitions(&self) -> Result<PrunePass, PrunePassError> {
-        self.prune_expired_partitions_under(&Unfenced)
+        self.ensure_client_family_for_write()
+            .await
+            .map_err(PrunePassError::Broker)?;
+        self.prune_after_family_check(&Unfenced)
             .await
             .map(Fenced::ran)
     }
 
-    /// [`PostgresBroker::prune_expired_partitions`] under `fence`: the fence
-    /// admits each unit of the pass before it starts, the family check
-    /// ([`PassUnit::CallerWork`]) first. When it refuses a unit, the pass
-    /// stops there and the result is [`Fenced::Stopped`]: the units before
-    /// the refusal keep their effects, the pass is not reported, and no
+    /// [`PostgresBroker::prune_expired_partitions`] as a pass of the reaper
+    /// under `fence`: the family check is a read of the reaper
+    /// ([`ReadUnit::Reaper`]), and the fence admits it and each later unit
+    /// of the pass before it starts. When it refuses a unit, the pass stops
+    /// there and the result is [`Fenced::Stopped`]: the units before the
+    /// refusal keep their effects, the pass is not reported, and no
     /// connection stays held.
     ///
     /// Errors: as [`PostgresBroker::prune_expired_partitions`].
@@ -131,13 +136,24 @@ impl PostgresBroker {
         &self,
         fence: &F,
     ) -> Result<Fenced<PrunePass, F::Refusal>, PrunePassError> {
-        match fence.admit(PassUnit::CallerWork) {
+        match fence.admit(PassUnit::WorkerParentWork) {
             Ok(()) => {}
             Err(refusal) => return Ok(Fenced::Stopped(refusal)),
         }
-        self.ensure_client_family_for_write()
+        self.ensure_client_family_for_write_in(ReadUnit::Reaper)
             .await
             .map_err(PrunePassError::Broker)?;
+        self.prune_after_family_check(fence).await
+    }
+
+    /// The pruning pass under `fence`, after its caller checked the client
+    /// family.
+    ///
+    /// Errors: as [`PostgresBroker::prune_expired_partitions`].
+    async fn prune_after_family_check<F: PassFence>(
+        &self,
+        fence: &F,
+    ) -> Result<Fenced<PrunePass, F::Refusal>, PrunePassError> {
         let (open, _write) = self
             .core_pools_for_write()
             .map_err(PrunePassError::Broker)?;
@@ -162,17 +178,21 @@ impl PostgresBroker {
         request: &CoverageRequest,
         serialization: CoverageSerialization,
     ) -> Result<CoverageOutcome, CoveragePassError> {
-        self.ensure_partition_coverage_under(request, serialization, &Unfenced)
+        self.ensure_client_family_for_write()
+            .await
+            .map_err(CoveragePassError::Broker)?;
+        self.cover_after_family_check(request, serialization, &Unfenced)
             .await
             .map(Fenced::ran)
     }
 
-    /// [`PostgresBroker::ensure_partition_coverage`] under `fence`: the
-    /// fence admits each unit of the pass before it starts, the family
-    /// check ([`PassUnit::CallerWork`]) first. When it refuses a unit, the
-    /// pass stops there and the result is [`Fenced::Stopped`]: the leaf
-    /// transactions before the refusal stay committed, a held coverage gate
-    /// is released, and no connection stays held.
+    /// [`PostgresBroker::ensure_partition_coverage`] as a pass of the reaper
+    /// under `fence`: the family check is a read of the reaper
+    /// ([`ReadUnit::Reaper`]), and the fence admits it and each later unit
+    /// of the pass before it starts. When it refuses a unit, the pass stops
+    /// there and the result is [`Fenced::Stopped`]: the leaf transactions
+    /// before the refusal stay committed, a held coverage gate is released,
+    /// and no connection stays held.
     ///
     /// Errors: as [`PostgresBroker::ensure_partition_coverage`].
     pub(crate) async fn ensure_partition_coverage_under<F: PassFence>(
@@ -181,13 +201,27 @@ impl PostgresBroker {
         serialization: CoverageSerialization,
         fence: &F,
     ) -> Result<Fenced<CoverageOutcome, F::Refusal>, CoveragePassError> {
-        match fence.admit(PassUnit::CallerWork) {
+        match fence.admit(PassUnit::WorkerParentWork) {
             Ok(()) => {}
             Err(refusal) => return Ok(Fenced::Stopped(refusal)),
         }
-        self.ensure_client_family_for_write()
+        self.ensure_client_family_for_write_in(ReadUnit::Reaper)
             .await
             .map_err(CoveragePassError::Broker)?;
+        self.cover_after_family_check(request, serialization, fence)
+            .await
+    }
+
+    /// The coverage pass of `request` under `fence`, after its caller
+    /// checked the client family.
+    ///
+    /// Errors: as [`PostgresBroker::ensure_partition_coverage`].
+    async fn cover_after_family_check<F: PassFence>(
+        &self,
+        request: &CoverageRequest,
+        serialization: CoverageSerialization,
+        fence: &F,
+    ) -> Result<Fenced<CoverageOutcome, F::Refusal>, CoveragePassError> {
         let (open, _write) = self
             .core_pools_for_write()
             .map_err(CoveragePassError::Broker)?;

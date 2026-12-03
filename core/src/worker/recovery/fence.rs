@@ -44,11 +44,9 @@ pub(crate) trait PassFence: Sync {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PassUnit {
     /// A unit of the worker parent (`CorePool::worker_parent_work_deadline`):
-    /// every recovery and maintenance statement but the ones below.
+    /// every recovery and maintenance statement, the client family read and
+    /// the class coverage read of the reaper, but the ones below.
     WorkerParentWork,
-    /// A unit for a caller (`CorePool::caller_work_deadline`): the class
-    /// coverage read.
-    CallerWork,
     /// One attempt of a partition leaf creation
     /// (`CorePool::leaf_creation_deadline`).
     LeafCreation,

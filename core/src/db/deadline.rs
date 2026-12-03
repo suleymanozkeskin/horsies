@@ -67,8 +67,9 @@ pub(crate) enum DeadlineClass {
     ExplicitRead,
     /// A partition DDL unit ([`PartitionDdlBound`]).
     PartitionDdl,
-    /// One keep-alive statement on the transaction of the cluster-wide
-    /// reaper gate: its declared bound (`E` of the gate timing).
+    /// One statement that keeps the lease of the cluster-wide reaper gate:
+    /// the try-lock of the gate, or a keep-alive on its transaction. Its
+    /// declared bound (`E` of the gate timing).
     GateKeepalive,
 }
 
@@ -303,8 +304,8 @@ impl WorkDeadline {
         WorkDeadline::after(DeadlineClass::PartitionDdl, bound.unit())
     }
 
-    /// One keep-alive statement on the transaction of the cluster-wide
-    /// reaper gate that starts now: `bound`.
+    /// One statement that keeps the lease of the cluster-wide reaper gate
+    /// (the try-lock, or a keep-alive) that starts now: `bound`.
     pub(crate) fn gate_keepalive(bound: Duration) -> WorkDeadline {
         WorkDeadline::after(DeadlineClass::GateKeepalive, bound)
     }

@@ -54,14 +54,62 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
-id = "reaper-longest-unit-includes-caller-work"
+id = "reaper-longest-unit-includes-leaf-creation"
 file = "core/src/worker/recovery/gate.rs"
-find = '''            .max(self.caller_work)
+find = '''            .max(self.leaf_creation)
 '''
 replace = ''
 command = 'cargo test -p horsies-core --lib -- worker::recovery::gate::tests::the_longest_unit_is_the_longest_of_each_class --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "reaper-idle-bound-excludes-pool-timeout"
+file = "core/src/worker/recovery/gate.rs"
+find = '''                detach_statement: detach_statement_bound(),
+'''
+replace = '''                detach_statement: detach_statement_bound().max(pool.caller_work_bound()),
+'''
+command = 'cargo test -p horsies-core --lib -- worker::recovery::gate::tests::the_idle_bound_of_a_worker_pool_does_not_follow_pool_timeout_seconds --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "reaper-lost-lease-stays-lost"
+file = "core/src/worker/recovery/gate.rs"
+find = '''            LeaseState::Lost(_) => {}
+'''
+replace = '''            LeaseState::Lost(_) => record.state = LeaseState::HeldUntil(end),
+'''
+command = 'cargo test -p horsies-core --lib -- worker::recovery::gate::tests::a_lost_lease_admits_no_unit_and_stays_lost --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "reaper-lease-ended-before-completion-is-lost"
+file = "core/src/worker/recovery/gate.rs"
+find = '''            (LeaseState::HeldUntil(lease_end), PassEnd::Completed) if *lease_end < now => {
+                Err(GateLoss::LeaseEnded)
+            }
+'''
+replace = ''
+command = 'cargo test -p horsies-core --lib -- worker::recovery::gate::tests::a_pass_that_completes_after_its_lease_ended_lost_its_gate --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "reaper-idle-bound-out-of-range-warns-once"
+file = "core/src/worker/recovery.rs"
+find = '''            IdleBoundNotice::Logged
+        }
+'''
+replace = '''            IdleBoundNotice::NotLogged
+        }
+'''
+command = 'cargo test -p horsies-core --lib -- worker::recovery::tests::an_idle_bound_out_of_range_runs_the_reaper_ungated_with_one_warning --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_rgrange_" }
 
 [[check]]
 id = "reaper-long-pass-warns-once"

@@ -56,7 +56,7 @@ use failure_log::RecoveryFailures;
 use fence::{stopped_in, Fenced, PassEnd, PassFence, PassPlace, PassUnit, Unfenced};
 use gate::{
     advisory_key_reaper, gate_mode, run_under_gate, BusyEvent, BusyRun, GateMode, GateTiming,
-    GatedPass, IntervalGate,
+    GatedPass, IntervalGate, UngatedCause,
 };
 use maintenance_due::MaintenanceDue;
 #[cfg(test)]
@@ -970,7 +970,10 @@ pub fn new_reaper_health() -> ReaperHealth {
 /// `horsies.recovery.tasks{action}`). A pass that loses the cluster-wide
 /// gate adds 1 to `horsies.recovery.gate.lost`, and a run of intervals in
 /// which another session holds the gate past its report bound adds 1 to
-/// `horsies.recovery.gate.busy_past_bound` ([`gate`]).
+/// `horsies.recovery.gate.busy_past_bound` ([`gate`]). When the server does
+/// not accept the idle bound of the gate (a pool with no worker loops and a
+/// large `pool_timeout_seconds`), the passes run with no gate, with one WARN
+/// at the first interval.
 #[allow(clippy::needless_pass_by_value)]
 pub fn spawn_reaper(
     broker: Arc<PostgresBroker>,
@@ -1029,6 +1032,15 @@ struct ReaperLoop<'a> {
 struct ReaperLoopState {
     pass: PassState,
     busy: BusyRun,
+    idle_bound_notice: IdleBoundNotice,
+}
+
+/// Whether a reaper loop logged that the server does not accept the idle
+/// bound of its gate. The loop logs it once, at its first interval.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IdleBoundNotice {
+    NotLogged,
+    Logged,
 }
 
 /// What the passes of a reaper loop keep from one pass to the next.
@@ -1061,14 +1073,16 @@ impl ReaperLoopState {
                 class_coverage_log: ClassCoverageLog::for_reaper_start(now, check_interval),
             },
             busy: BusyRun::Free,
+            idle_bound_notice: IdleBoundNotice::NotLogged,
         }
     }
 }
 
 /// One interval of the reaper loop: the pass under the cluster-wide gate
-/// (or with no gate on a pool of one connection), then the report of the
-/// gate. The gate serializes the passes of the cluster: two passes do not
-/// run at the same time. It does not give one pass per interval; each
+/// (or with no gate on a pool of one connection, or when the server does
+/// not accept the idle bound of the gate), then the report of the gate.
+/// The gate serializes the passes of the cluster: two passes do not run at
+/// the same time. It does not give one pass per interval; each
 /// worker tries again one interval after its own pass. The passes are safe
 /// to run concurrently (each statement judges its rows again under its
 /// locks); the gate removes the overlap of passes whose phases are close.
@@ -1086,20 +1100,21 @@ async fn reaper_interval(reaper: &ReaperLoop<'_>, state: &mut ReaperLoopState) {
     };
     let pool = open.main();
     let timing = GateTiming::of_pool(pool, reaper.check_interval);
-    let gated = match gate_mode(pool) {
-        GateMode::Ungated => {
+    let gated = match gate_mode(pool, timing) {
+        GateMode::Ungated(cause) => {
+            state.idle_bound_notice = report_ungated(state.idle_bound_notice, cause);
             reaper_pass(reaper, &mut state.pass, &Unfenced)
                 .await
                 .completed();
             GatedPass::Ungated
         }
-        GateMode::Gated => {
+        GateMode::Gated(server_timing) => {
             let pass_state = &mut state.pass;
             run_under_gate(
                 pool,
                 reaper.broker.statement_log(),
                 advisory_key_reaper(),
-                timing,
+                server_timing,
                 move |lease| async move { reaper_pass(reaper, pass_state, &*lease).await },
             )
             .await
@@ -1112,6 +1127,26 @@ async fn reaper_interval(reaper: &ReaperLoop<'_>, state: &mut ReaperLoopState) {
         IntervalGate::of(&gated),
         timing.report_after(),
     );
+}
+
+/// Logs why a reaper loop runs its pass with no gate, after `notice`: an
+/// idle bound that the server does not accept once per loop at WARN, at its
+/// first interval; a pool of one connection logs nothing. The pass still
+/// runs: the gate only removes the overlap of passes.
+fn report_ungated(notice: IdleBoundNotice, cause: UngatedCause) -> IdleBoundNotice {
+    match (notice, cause) {
+        (IdleBoundNotice::NotLogged, UngatedCause::IdleBoundOutOfRange(out_of_range)) => {
+            tracing::warn!(
+                idle_bound_ms =
+                    u64::try_from(out_of_range.idle_bound.as_millis()).unwrap_or(u64::MAX),
+                "{out_of_range}: the reaper passes of this worker run with no cluster-wide gate, \
+                 so they can overlap the passes of other workers",
+            );
+            IdleBoundNotice::Logged
+        }
+        (IdleBoundNotice::Logged, UngatedCause::IdleBoundOutOfRange(_))
+        | (_, UngatedCause::SingleConnection) => notice,
+    }
 }
 
 /// Logs how one interval ran under the gate: a busy gate at DEBUG, a lost
@@ -1908,8 +1943,9 @@ fn pruning_health(
     }
 }
 
-/// The fleet check of the class coverage after the steps: one read for a
-/// caller on the main core pool, when its log is due.
+/// The fleet check of the class coverage after the steps: one read of the
+/// reaper on the main core pool, a unit of the worker parent, when its log
+/// is due.
 ///
 /// Errors: the end of the pass when the fence refused the read.
 async fn class_coverage_part<F: PassFence>(
@@ -1919,7 +1955,7 @@ async fn class_coverage_part<F: PassFence>(
 ) -> Result<(), PassEnd<F::Refusal>> {
     let place = PassPlace::ClassCoverageCheck;
     fence.enter(place);
-    stopped_in(place, admitted(fence, PassUnit::CallerWork))?;
+    stopped_in(place, admitted(fence, PassUnit::WorkerParentWork))?;
     check_class_coverage(reaper.broker, &mut state.class_coverage_log).await;
     Ok(())
 }
@@ -2888,9 +2924,17 @@ mod tests {
         let lazy = TestPoolOptions::new().connect_lazy(&crate::test_support::server_url());
 
         let single = crate::broker::pools::session_core_pool_for_test_url(lazy.url(), 1);
-        assert_eq!(gate_mode(&single), GateMode::Ungated);
+        let single_timing = GateTiming::of_pool(&single, Duration::from_secs(1));
+        assert_eq!(
+            gate_mode(&single, single_timing),
+            GateMode::Ungated(UngatedCause::SingleConnection),
+        );
         let two = crate::broker::pools::session_core_pool_for_test_url(lazy.url(), 2);
-        assert_eq!(gate_mode(&two), GateMode::Gated);
+        let two_timing = GateTiming::of_pool(&two, Duration::from_secs(1));
+        let server_timing = two_timing
+            .for_server()
+            .expect("the server accepts the idle bound of the default pool");
+        assert_eq!(gate_mode(&two, two_timing), GateMode::Gated(server_timing));
 
         two.close();
         let mut ran = false;
@@ -2899,7 +2943,7 @@ mod tests {
             &two,
             StatementLog::Off,
             advisory_key_reaper(),
-            GateTiming::of_pool(&two, Duration::from_secs(1)),
+            server_timing,
             move |_lease| async move {
                 *ran_ref = true;
                 PassEnd::Completed
@@ -2929,7 +2973,9 @@ mod tests {
             &core,
             StatementLog::Off,
             advisory_key_reaper(),
-            GateTiming::of_pool(&core, Duration::from_secs(1)),
+            GateTiming::of_pool(&core, Duration::from_secs(1))
+                .for_server()
+                .expect("the server accepts the idle bound of the default pool"),
             move |_lease| async move {
                 *ran_ref = true;
                 PassEnd::Completed
@@ -3040,8 +3086,10 @@ mod tests {
         }
     }
 
-    /// A pass whose fence refuses its first unit stops in its first step
-    /// and runs no unit: a stale RUNNING task stays RUNNING.
+    /// A pass whose fence refuses its first unit stops in its first step.
+    /// The stop place is the proof that no unit ran before the refusal: a
+    /// unit that only reads leaves no other trace. The stale RUNNING task
+    /// also stays RUNNING.
     #[tokio::test]
     async fn a_pass_whose_fence_refuses_its_first_unit_runs_no_unit() {
         let seed = test_pool().await;
@@ -3082,6 +3130,8 @@ mod tests {
     /// holds the gate only for the idle bound `T` that its try-lock set: the
     /// server ends its session, and the reaper of a peer that checks every
     /// `I` takes the gate within `T + I` and recovers a stale RUNNING task.
+    /// Each interval of the peer that found the gate busy is logged at DEBUG
+    /// by the reaper loop.
     #[tokio::test]
     async fn a_peer_reaper_recovers_within_the_idle_bound_of_a_frozen_holder() {
         const FROZEN_HOLDER_IDLE_BOUND: Duration = Duration::from_secs(3);
@@ -3108,7 +3158,7 @@ mod tests {
             &mut holder,
             StatementLog::Off,
             advisory_key_reaper(),
-            FROZEN_HOLDER_IDLE_BOUND,
+            gate::ServerIdleBound::of(FROZEN_HOLDER_IDLE_BOUND).expect("the server accepts 3 s"),
             deadline,
         )
         .await
@@ -3131,6 +3181,8 @@ mod tests {
             check_interval_ms: PEER_CHECK_INTERVAL_MS,
             ..RecoveryConfig::default()
         };
+        let capture = LogCapture::new();
+        let _default = capture.set_default();
         let cancel = CancellationToken::new();
         let reaper = spawn_reaper(
             Arc::new(broker),
@@ -3166,6 +3218,84 @@ mod tests {
             commit.is_err(),
             "the server ended the frozen holder's session"
         );
+        assert!(
+            capture
+                .events()
+                .iter()
+                .any(|event| event.level == tracing::Level::DEBUG
+                    && event.message.contains("another worker holds the gate")),
+            "the reaper loop logs a busy interval at DEBUG",
+        );
+    }
+
+    /// A reaper on a pool whose idle bound the server does not accept (no
+    /// worker loops, the largest `pool_timeout_seconds`) runs its passes
+    /// with no gate: the first pass recovers a stale RUNNING task, and the
+    /// loop logs one WARN over two intervals.
+    #[tokio::test]
+    async fn an_idle_bound_out_of_range_runs_the_reaper_ungated_with_one_warning() {
+        /// The time of the two intervals.
+        const INTERVALS_BOUND: Duration = Duration::from_secs(60);
+        let seed = test_pool().await;
+        let task_id = Uuid::new_v4();
+        insert_stale_running_task(&seed, task_id, "NULL").await;
+        let mut config = crate::core::config::PostgresConfig::from_database_url(
+            crate::test_support::database_of_this_test().await.url(),
+        );
+        config.pool_size = 3;
+        config.max_overflow = 0;
+        config.pool_timeout_seconds = u32::MAX;
+        let broker = PostgresBroker::connect_worker_with(&config, crate::ClientFamily::Rust)
+            .await
+            .expect("connect the broker of a worker with no loops");
+        let recovery = RecoveryConfig {
+            requeue_stale_claimed: false,
+            terminate_orphaned_workflow_tasks: false,
+            fail_stale_running: true,
+            ..RecoveryConfig::default()
+        };
+        let health = new_reaper_health();
+        let child_specs = crate::test_support::child_specs::no_child_specs();
+        let retention = RetentionConfig::default();
+        let reaper = ReaperLoop {
+            broker: &broker,
+            child_specs: child_specs.as_ref(),
+            config: &recovery,
+            retention: &retention,
+            health: &health,
+            telemetry: &WorkerTelemetry::Off,
+            check_interval: Duration::from_secs(1),
+        };
+        let mut state = ReaperLoopState::at_start(&WorkerTelemetry::Off, Duration::from_secs(1));
+        let capture = LogCapture::new();
+        let _default = capture.set_default();
+        tokio::time::timeout(INTERVALS_BOUND, async {
+            reaper_interval(&reaper, &mut state).await;
+            reaper_interval(&reaper, &mut state).await;
+        })
+        .await
+        .expect("two ungated intervals end");
+
+        assert!(
+            failed_stale(&seed, task_id).await,
+            "the ungated pass recovered the stale task",
+        );
+        let warnings: Vec<_> = capture
+            .events()
+            .into_iter()
+            .filter(|event| {
+                event.level == tracing::Level::WARN
+                    && event.message.contains("run with no cluster-wide gate")
+            })
+            .collect();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(
+            warnings[0]
+                .message
+                .contains("idle_in_transaction_session_timeout"),
+            "{warnings:?}",
+        );
+        assert_eq!(state.idle_bound_notice, IdleBoundNotice::Logged);
     }
 
     /// Whether the stale RUNNING task `task_id` was failed as stale: its
@@ -3250,7 +3380,9 @@ mod tests {
                 open.main(),
                 StatementLog::Off,
                 advisory_key_reaper(),
-                GateTiming::of_pool(open.main(), Duration::from_secs(1)),
+                GateTiming::of_pool(open.main(), Duration::from_secs(1))
+                    .for_server()
+                    .expect("the server accepts the idle bound of the default pool"),
                 move |lease| async move { reaper_pass(reaper_ref, state_ref, &*lease).await },
             ),
         )
