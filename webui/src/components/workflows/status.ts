@@ -1,4 +1,8 @@
-import type { WorkflowRunState, WorkflowStatus } from '@/types/workflows';
+import {
+  CORE_RUN_STATES,
+  type CoreRunState,
+  type WorkflowStatus,
+} from '@/types/workflows';
 
 /** Node statuses in display order: the order of the status counts of a run. */
 export const NODE_STATUS_ORDER: WorkflowStatus[] = [
@@ -14,17 +18,23 @@ export const NODE_STATUS_ORDER: WorkflowStatus[] = [
   'EXPIRED',
 ];
 
-/** Run-level statuses offered as run-list filters, in display order. */
-export const RUN_STATUS_FILTERS: WorkflowRunState[] = [
-  'ACTIVE',
-  'RUNNING_IF_NOT_COMPLETE_ACTIONS',
-  'BLOCKED',
-  'PAUSED',
-  'COMPLETED',
-  'FAILED',
-  'CANCELLED',
-  'EXPIRED',
-];
+/** Run states offered as run-list filters, in display order: the core states. */
+export const RUN_STATUS_FILTERS: readonly CoreRunState[] = CORE_RUN_STATES;
+
+/** The outcome of reading a run-list filter value from the select. */
+export type RunStatusFilterParse =
+  | { kind: 'any' }
+  | { kind: 'state'; state: CoreRunState }
+  | { kind: 'unknown'; value: string };
+
+/** Parses the select value: `null` is "any status"; a non-filter text is `unknown`. */
+export function parseRunStatusFilter(value: string | null): RunStatusFilterParse {
+  if (value === null) {
+    return { kind: 'any' };
+  }
+  const state = RUN_STATUS_FILTERS.find(candidate => candidate === value);
+  return state === undefined ? { kind: 'unknown', value } : { kind: 'state', state };
+}
 
 /** The number of nodes in one status. */
 export interface StatusCount {

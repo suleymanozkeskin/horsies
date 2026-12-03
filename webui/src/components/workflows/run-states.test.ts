@@ -5,11 +5,27 @@ import { statusColorVar } from '@/lib/status-utils';
 import { TASK_ORIGINS } from '@/types/tasks';
 import { WORKFLOW_RUN_STATES } from '@/types/workflows';
 
-import { RUN_STATUS_FILTERS } from './status';
+import { parseRunStatusFilter, RUN_STATUS_FILTERS } from './status';
 
 describe('run states', () => {
-  it('offers every run state as a filter entry, once', () => {
-    expect([...RUN_STATUS_FILTERS].sort()).toEqual([...WORKFLOW_RUN_STATES].sort());
+  it('offers exactly the core run states as filter entries, once', () => {
+    expect([...RUN_STATUS_FILTERS]).toEqual([
+      'ACTIVE',
+      'PAUSED',
+      'COMPLETED',
+      'FAILED',
+      'CANCELLED',
+      'EXPIRED',
+    ]);
+  });
+
+  it.each([
+    ['any status', null, { kind: 'any' }],
+    ['a core state', 'PAUSED', { kind: 'state', state: 'PAUSED' }],
+    ['a state the core does not accept yet', 'BLOCKED', { kind: 'unknown', value: 'BLOCKED' }],
+    ['an unknown text', 'bogus', { kind: 'unknown', value: 'bogus' }],
+  ])('parses the filter value: %s', (_label, value, expected) => {
+    expect(parseRunStatusFilter(value)).toEqual(expected);
   });
 
   it('gives each run state a mark color of its own, apart from the default', () => {

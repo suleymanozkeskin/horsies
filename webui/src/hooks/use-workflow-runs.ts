@@ -4,7 +4,7 @@ import { fallbackInterval, useLiveMode } from '@/events/live-provider';
 import { runPollRate } from '@/lib/run-state';
 import { queryKeys } from '@/lib/query-keys';
 import { getWorkflowNames, listWorkflowRuns } from '@/services/workflows-api';
-import type { WorkflowRunSummary } from '@/types/workflows';
+import type { CoreRunState, WorkflowRunSummary } from '@/types/workflows';
 
 const POLL_WHILE_ACTIVE_MS = 5_000;
 const POLL_WHILE_HELD_MS = 15_000;
@@ -36,7 +36,7 @@ export function useWorkflowNames(): { names: string[] } {
 
 export function useWorkflowRuns(
   name: string | null,
-  status: string | null
+  status: CoreRunState | null
 ): { runs: WorkflowRunSummary[]; isLoading: boolean; isError: boolean } {
   const mode = useLiveMode();
   const { data, isLoading, isError } = useQuery({
