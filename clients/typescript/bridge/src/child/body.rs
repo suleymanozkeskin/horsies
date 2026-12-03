@@ -709,9 +709,9 @@ fn blocking_settled(
                     (BlockingWatch::Fired, _) => BlockingWatch::Fired,
                 };
             }
-            Err(RecvTimeoutError::Disconnected) => panic!(
-                "the run of task {task_name} left the run table with no settle call"
-            ),
+            Err(RecvTimeoutError::Disconnected) => {
+                panic!("the run of task {task_name} left the run table with no settle call")
+            }
         }
     }
 }
