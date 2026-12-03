@@ -335,6 +335,13 @@ pub(super) fn blocking_task(task: impl BlockingTaskFn) -> RegisteredTask {
     }
 }
 
+/// Read and drop frames until the stream ends or fails.
+fn drain_until_end_of_stream(socket: &UnixStream) {
+    let mut reader = FrameReader::new();
+    let mut stream = socket;
+    while read_frame(&mut stream, &mut reader).is_ok() {}
+}
+
 /// The child frames that the serve loop writes, read on a thread of their
 /// own.
 pub(super) struct ChildFrames {
@@ -351,6 +358,9 @@ impl ChildFrames {
                 let frame = decode_child_frame(&raw.meta, raw.body)
                     .expect("the child writes frames that decode");
                 if sender.blocking_send(frame).is_err() {
+                    // The receiver is gone (a panicking test): keep the
+                    // socket open, so the core's writer sees no closed peer.
+                    drain_until_end_of_stream(&socket);
                     return;
                 }
             }
