@@ -2001,8 +2001,26 @@ timeout_minutes = 45
 [[check]]
 id = "end-path-thread-ticker-reports-after-a-stop"
 file = "core/src/worker/executor/child_host/end_path.rs"
-find = '''                    SignalState::Fired { .. } => return,'''
-replace = '''                    SignalState::Fired { .. } => {
+find = '''            _cause = signal.fired_cause() => return,
+            _tick_time = ticks.tick() => {
+                // The gate of a thread run latches the end path, not its
+                // signal: the signal is not fired until a stop reaches it,
+                // and no progress frame follows a stop.
+                match signal.state() {
+                    SignalState::NotFired | SignalState::EndPath => {
+                        let _report = sender.report(&writer, signal.end_work());
+                    }
+                    SignalState::Fired { .. } => return,'''
+replace = '''            _cause = std::future::pending::<super::run_work::CancelCause>() => return,
+            _tick_time = ticks.tick() => {
+                // The gate of a thread run latches the end path, not its
+                // signal: the signal is not fired until a stop reaches it,
+                // and no progress frame follows a stop.
+                match signal.state() {
+                    SignalState::NotFired | SignalState::EndPath => {
+                        let _report = sender.report(&writer, signal.end_work());
+                    }
+                    SignalState::Fired { .. } => {
                         let _report = sender.report(&writer, signal.end_work());
                     }'''
 command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::end_path_latch_tests::the_ticker_of_a_thread_run_sets_no_entry_after_a_stop_reached_the_end_path --exact'
