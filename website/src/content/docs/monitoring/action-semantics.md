@@ -264,7 +264,7 @@ A draining node ends when its task ends:
   writes the node `SKIPPED`, with the task's end time as its `completed_at`,
   within one reaper pass (`check_interval_ms`).
 - A task whose result phase-2 recovery cannot apply up to its attempt bound
-  writes the node `FAILED` with `WORKFLOW_RECOVERY_LIMIT_REACHED`. The run
+  writes the node `FAILED` with `RUN_RECOVERY_LIMIT_REACHED`. The run
   keeps its status.
 - A sub-workflow node of a cancelled run ends when its child workflow ends.
   A `CANCELLED` or `EXPIRED` child writes it `SKIPPED`. A `COMPLETED` or

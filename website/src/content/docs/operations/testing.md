@@ -130,7 +130,7 @@ def test_workflow_context() -> None:
 | `results_by_node_id` | `dict[str, TaskOutcome[Any, TaskError]]` | Upstream outcomes (`Succeeded(value)` or `Failed(task_error)`), keyed by `node_id` |
 | `summaries_by_node_id` | `dict[str, SubWorkflowSummary[Any]] \| None` | Subworkflow summaries, keyed by `node_id`. Default `None` |
 
-`result_for(node)` raises `NodeNotInContext` (code `ContractCode.NODE_NOT_IN_CONTEXT`) for a node whose id is not in `results_by_node_id`, and `WorkflowContextMissingId` (code `ContractCode.WORKFLOW_CONTEXT_MISSING_ID`) for a node with no `node_id`.
+`result_for(node)` raises `NodeNotInContext` (code `ContractCode.NODE_NOT_IN_CONTEXT`) for a node whose id is not in `results_by_node_id`, and `WorkflowContextMissingId` (code `ContractCode.GRAPH_CONTEXT_MISSING_ID`) for a node with no `node_id`.
 
 ### Pass a Task Runtime
 

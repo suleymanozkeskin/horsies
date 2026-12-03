@@ -34,13 +34,13 @@ Errors from task execution, broker, and worker internals.
 | `WORKER_RESOLUTION_ERROR` | Failed to resolve task by name | No |
 | `WORKER_SERIALIZATION_ERROR` | Failed to serialize/deserialize task data: the stored arguments, a stored timeout (or the stored cancel grace of a `SHARED_ASYNC` row) that the worker cannot use, a stored `retry_policy` that does not validate as `RetryPolicy` (this failure does not retry), or an `args_from` result whose stored error holds a custom code that the upstream task does not declare. No user code ran. A stored-data cause does not clear on a retry | Yes, if in `retry_for` |
 | `RESULT_DESERIALIZATION_ERROR` | A stored result or a stored workflow error is corrupt or could not be deserialized | No |
-| `WORKFLOW_ENQUEUE_FAILED` | Workflow node failed after it went to ENQUEUED, while its task was built or enqueued | No |
-| `SUBWORKFLOW_LOAD_FAILED` | Subworkflow definition could not be loaded | No |
-| `WORKFLOW_RECOVERY_LIMIT_REACHED` | Workflow recovery raised a persistent error in `workflow_recovery_failure_limit` reaper passes, so the workflow failed closed | No |
-| `SUBWORKFLOW_DEPTH_LIMIT_REACHED` | The engine did not start a child workflow, because its depth would pass 32 | No |
+| `RUN_ENQUEUE_FAILED` | Workflow node failed after it went to ENQUEUED, while its task was built or enqueued | No |
+| `CHILD_GRAPH_LOAD_FAILED` | Subworkflow definition could not be loaded | No |
+| `RUN_RECOVERY_LIMIT_REACHED` | Workflow recovery raised a persistent error in `workflow_recovery_failure_limit` reaper passes, so the workflow failed closed | No |
+| `CHILD_GRAPH_DEPTH_LIMIT_REACHED` | The engine did not start a child workflow, because its depth would pass 32 | No |
 | `TASK_BLOCKED_LOOP` | The task held the event loop of its shared async child for the block limit (5 s) or longer, before its `timeout_ms`. The worker killed the child. The encode of a returned result does not count toward the limit. The retry runs in an isolated child. See [Shared Async Tasks](/horsies/workers/shared-async-tasks/#a-blocked-event-loop) | Yes, if in `retry_for` |
 | `NEIGHBOUR_BLOCKED_LOOP` | Another task held the event loop of this task's shared async child for the block limit (5 s) or longer, before this task's `timeout_ms`. The worker killed the child, with this task in it. The encode of a returned result does not count toward the limit. See [Shared Async Tasks](/horsies/workers/shared-async-tasks/#a-blocked-event-loop) | Yes, if in `retry_for` |
-| `WORKFLOW_START_INCOMPLETE` | A RUNNING workflow has no node rows: its start did not finish. Recovery fails the workflow with this code | No |
+| `RUN_START_INCOMPLETE` | An ACTIVE workflow has no node rows: its start did not finish. Recovery fails the workflow with this code | No |
 | `START_REFUSED` | The database ran the start of the attempt and refused it with a permanent SQLSTATE, or its answer did not decode. No task code ran; the worker charges the attempt. A start that never reached the server (a failed connection or login, a closed pool) or that a read-only server refused is not charged | Yes, if in `retry_for` |
 
 #### ContractCode
@@ -52,7 +52,7 @@ Errors from type/schema validation and structural contracts.
 | ---- | ----------- | ----------- |
 | `RETURN_TYPE_MISMATCH` | The task returned a value that does not fit its declared type, or something that is not a task result (in Python: not an `Ok` or an `Err`), including `None` | Yes, if in `retry_for` |
 | `NO_TYPE_AVAILABLE` | A successful result could not be decoded because the caller does not have the task's or workflow's declared success type locally registered | No |
-| `WORKFLOW_CONTEXT_MISSING_ID` | A workflow context read got a node that has no `node_id` | No |
+| `GRAPH_CONTEXT_MISSING_ID` | A workflow context read got a node that has no `node_id` | No |
 | `NODE_NOT_IN_CONTEXT` | A workflow context read got a node that has an id, but the context holds no entry for it: the node is not in `workflow_context_from`, or its dependency did not finish | No |
 
 A return that is not a task result has `variant` `'not_a_task_result'`, an empty `validation_errors` and a count of 0. It no longer goes through `exception_mapper` or `default_unhandled_error_code`, so it is not retried unless a policy lists `RETURN_TYPE_MISMATCH`.
@@ -68,7 +68,7 @@ Codes of the read errors of `handle.get()` / `get_async()`, `result_for()` and t
 | ---- | ----------- | ----------- |
 | `WAIT_TIMEOUT` | `get()` timed out; task may still be running | No |
 | `TASK_NOT_FOUND` | Task ID doesn't exist in database | No |
-| `WORKFLOW_NOT_FOUND` | Workflow ID doesn't exist in database, or retention removed the workflow after `get()` read its terminal status | No |
+| `RUN_NOT_FOUND` | Workflow ID doesn't exist in database, or retention removed the workflow after `get()` read its terminal status | No |
 | `NODE_NOT_FOUND` | The workflow exists and has no node of the id that `result_for()` asked for | No |
 | `RESULT_NOT_AVAILABLE` | Result cache was never set | No |
 | `RESULT_NOT_READY` | Result not yet available; the task or the workflow node is still running | No |
@@ -87,23 +87,23 @@ Terminal outcome codes for tasks and workflows.
 | `TASK_CANCELLED` | Task was cancelled before completion | No |
 | `TASK_EXPIRED` | Task's `good_until` deadline passed before execution started (PENDING or CLAIMED) | No |
 | `TASK_TIMEOUT` | Task exceeded its `timeout_ms` execution limit: the worker killed its child process, or, for a `SHARED_ASYNC` task on a shared async child, cancelled it and ended its work. `data` has `task_id` and `timeout_ms`; a `SHARED_ASYNC` task on a shared async child also has `cancel_end`: `RETURNED_AFTER_SIGNAL`, `DROPPED_AFTER_GRACE` or `KILLED_WITH_CHILD` ([The Timeout](/horsies/workers/shared-async-tasks/#the-timeout)) | Yes, if in `retry_for` |
-| `WORKFLOW_PAUSED` | Workflow was paused | No |
-| `WORKFLOW_EXPIRED` | A paused workflow passed `paused_workflow_cancel_after` and expired; `data` holds the policy name and the age | No |
-| `WORKFLOW_FAILED` | Workflow failed | No |
-| `WORKFLOW_CANCELLED` | Workflow was cancelled | No |
+| `RUN_PAUSED` | Workflow was paused | No |
+| `RUN_EXPIRED` | A paused workflow passed `paused_workflow_cancel_after` and expired; `data` holds the policy name and the age | No |
+| `RUN_FAILED` | Workflow failed | No |
+| `RUN_CANCELLED` | Workflow was cancelled | No |
 | `UPSTREAM_SKIPPED` | Upstream task in workflow was skipped | No |
-| `SUB_WORKFLOW_FAILED` | Subworkflow failed | No |
-| `WORKFLOW_SUCCESS_CASE_NOT_MET` | Workflow success condition was not satisfied | No |
-| `WORKFLOW_OUTPUT_SKIPPED` | A `COMPLETED` workflow has no output: its output node is SKIPPED, and a success case does not require that node; `data` names the workflow and the node | No |
+| `CHILD_RUN_FAILED` | Subworkflow failed | No |
+| `RUN_SUCCESS_CASE_NOT_MET` | Workflow success condition was not satisfied | No |
+| `RUN_OUTPUT_SKIPPED` | A `COMPLETED` workflow has no output: its output node is SKIPPED, and a success case does not require that node; `data` names the workflow and the node | No |
 
 #### Workflow Errors
 
 Workflow-specific error codes are distributed across the four families above:
 
-- **OperationalCode**: `WORKFLOW_ENQUEUE_FAILED`, `SUBWORKFLOW_LOAD_FAILED`, `WORKFLOW_RECOVERY_LIMIT_REACHED`, `SUBWORKFLOW_DEPTH_LIMIT_REACHED`
-- **ContractCode**: `WORKFLOW_CONTEXT_MISSING_ID`, `NODE_NOT_IN_CONTEXT`
-- **RetrievalCode**: `WORKFLOW_NOT_FOUND`, `NODE_NOT_FOUND`
-- **OutcomeCode**: `WORKFLOW_PAUSED`, `WORKFLOW_EXPIRED`, `WORKFLOW_FAILED`, `WORKFLOW_CANCELLED`, `UPSTREAM_SKIPPED`, `SUB_WORKFLOW_FAILED`, `WORKFLOW_SUCCESS_CASE_NOT_MET`, `WORKFLOW_OUTPUT_SKIPPED`
+- **OperationalCode**: `RUN_ENQUEUE_FAILED`, `CHILD_GRAPH_LOAD_FAILED`, `RUN_RECOVERY_LIMIT_REACHED`, `CHILD_GRAPH_DEPTH_LIMIT_REACHED`
+- **ContractCode**: `GRAPH_CONTEXT_MISSING_ID`, `NODE_NOT_IN_CONTEXT`
+- **RetrievalCode**: `RUN_NOT_FOUND`, `NODE_NOT_FOUND`
+- **OutcomeCode**: `RUN_PAUSED`, `RUN_EXPIRED`, `RUN_FAILED`, `RUN_CANCELLED`, `UPSTREAM_SKIPPED`, `CHILD_RUN_FAILED`, `RUN_SUCCESS_CASE_NOT_MET`, `RUN_OUTPUT_SKIPPED`
 
 ### Reserved Codes
 

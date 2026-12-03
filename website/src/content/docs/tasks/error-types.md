@@ -47,7 +47,7 @@ The cause object follows the same rule. Where the library catches a pydantic `Va
 | ----- | ------ | ---- | ---------------------- |
 | `ReadWaitTimeout` | `RetrievalCode.WAIT_TIMEOUT` | The task or the workflow did not end before the wait limit. It may still run | No |
 | `ReadTaskNotFound` | `RetrievalCode.TASK_NOT_FOUND` | Neither the live table nor the task history holds the task. A handle built by id can race the commit of its send | No |
-| `ReadWorkflowNotFound` | `RetrievalCode.WORKFLOW_NOT_FOUND` | No workflow has the id of the handle | – |
+| `ReadWorkflowNotFound` | `RetrievalCode.RUN_NOT_FOUND` | No workflow has the id of the handle | – |
 | `ReadNodeNotFound` | `RetrievalCode.NODE_NOT_FOUND` | `result_for()`: the workflow has no node of the id | – |
 | `ReadResultNotAvailable` | `RetrievalCode.RESULT_NOT_AVAILABLE` | The task reached a terminal status and stored no result, or the handle has no broker | Yes |
 | `ReadResultNotReady` | `RetrievalCode.RESULT_NOT_READY` | `result_for()`: the node exists and stores no result yet | – |
@@ -58,7 +58,7 @@ The cause object follows the same rule. Where the library catches a pydantic `Va
 | `ReadUnknownCustomCode` | `RetrievalCode.UNKNOWN_CUSTOM_CODE` | The stored error has a custom code that the declared `Enum` of the task does not name. `custom_code` holds the stored text | Yes |
 | `ReadDatabaseError` | `OperationalCode.DATABASE_ERROR` | The database, the connection or the core call failed. A later read may succeed | No |
 | `ReadNoTypeAvailable` | `ContractCode.NO_TYPE_AVAILABLE` | The task succeeded, and this process has no declared type to read the value: the handle was built by id, or the task is not registered here | Yes |
-| `ReadGraphContextMissingId` | `ContractCode.WORKFLOW_CONTEXT_MISSING_ID` | `result_for()` got a node with no `node_id`. Nothing was read | – |
+| `ReadGraphContextMissingId` | `ContractCode.GRAPH_CONTEXT_MISSING_ID` | `result_for()` got a node with no `node_id`. Nothing was read | – |
 
 A failed task decodes without a declared type, so `ReadNoTypeAvailable` comes only for a task that succeeded. A process that does not import the task code still reads failed tasks.
 

@@ -3,7 +3,7 @@ title: Deploying Code Changes
 section: shared
 summary: What happens to stored task rows and workflows when task signatures, task names, return types or models change, and the order of a safe deploy.
 related: [code-change-examples, ../workers/worker-architecture, ../tasks/errors, ../internals/serialization, ../concepts/workflows/subworkflows, ../concepts/workflows/workflow-api]
-tags: [operations, deploy, rolling-deploy, rename, model-change, WORKER_SERIALIZATION_ERROR, WORKER_RESOLUTION_ERROR, SUBWORKFLOW_LOAD_FAILED, RESULT_DESERIALIZATION_ERROR]
+tags: [operations, deploy, rolling-deploy, rename, model-change, WORKER_SERIALIZATION_ERROR, WORKER_RESOLUTION_ERROR, CHILD_GRAPH_LOAD_FAILED, RESULT_DESERIALIZATION_ERROR]
 ---
 
 # Deploying Code Changes
@@ -42,7 +42,7 @@ The Python code of the steps below is on [Code Change Examples](/horsies/operati
 | A parameter changed type, and the stored value does not fit the new type | `WORKER_SERIALIZATION_ERROR` | The result of the task. The task function does not run |
 | A required parameter was added. The row has no value for it | `UNHANDLED_EXCEPTION` | The result of the task. Python raises `TypeError` at the call. This is the default `default_unhandled_error_code` |
 | The task name is not registered in the claiming worker, and no live worker that registers it can claim the row (see [Task Names in a Rolling Deploy](#task-names-in-a-rolling-deploy)) | `WORKER_RESOLUTION_ERROR` | The result of the task. The message names the task |
-| A subworkflow `definition_key` is not registered | `SUBWORKFLOW_LOAD_FAILED` | The subworkflow node ends `FAILED`, and failure handling of the parent runs |
+| A subworkflow `definition_key` is not registered | `CHILD_GRAPH_LOAD_FAILED` | The subworkflow node ends `FAILED`, and failure handling of the parent runs |
 | The kwargs of a subworkflow node do not fit the current `build_with` signature | `WORKER_SERIALIZATION_ERROR` | The subworkflow node ends `FAILED` |
 | The return type of an upstream task changed, and a stored result does not fit | `RESULT_DESERIALIZATION_ERROR` | A failed outcome with this error replaces the stored result in downstream nodes, in `WorkflowContext` and in the result maps of a handle. `get()` and `result_for()` of a handle return this error as a read error (Python: `Err(ReadResultDeserializationError(...))`) |
 | An upstream task name was removed or renamed | `RESULT_DESERIALIZATION_ERROR` | Same place. The error data has `stage: 'source_not_registered'` |

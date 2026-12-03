@@ -18,10 +18,10 @@ The API is on the client pages: [Workflow API](/horsies/concepts/workflows/workf
 ## Workflow Status Lifecycle
 
 ```
-PENDING → RUNNING → COMPLETED
-                  ↘ FAILED
-                  ↘ PAUSED (if on_error=OnError.PAUSE) → EXPIRED (paused past the declared age policy)
-                  ↘ CANCELLED (manual)
+ACTIVE → COMPLETED
+       ↘ FAILED
+       ↘ PAUSED (if on_error=OnError.PAUSE) → EXPIRED (paused past the declared age policy)
+       ↘ CANCELLED (manual)
 ```
 
 **Terminal workflow statuses:** `COMPLETED`, `FAILED`, `CANCELLED`, `EXPIRED`. (`PAUSED` is non-terminal.)
@@ -46,8 +46,7 @@ PENDING → READY → ENQUEUED → RUNNING → COMPLETED
 <!-- members: WorkflowStatus -->
 | Enum | Value | Terminal |
 |------|-------|----------|
-| `PENDING` | `"PENDING"` | No |
-| `RUNNING` | `"RUNNING"` | No |
+| `ACTIVE` | `"ACTIVE"` | No |
 | `COMPLETED` | `"COMPLETED"` | Yes |
 | `FAILED` | `"FAILED"` | Yes |
 | `PAUSED` | `"PAUSED"` | No |
@@ -100,7 +99,7 @@ When a task is terminal but its result is missing, recovery synthesizes errors:
 
 ### Recovery limit
 
-A recovery repair that raises rolls back, and the next reaper pass runs it again. After `workflow_recovery_failure_limit` passes with a persistent raise (default 25), the workflow fails closed with `WORKFLOW_RECOVERY_LIMIT_REACHED`:
+A recovery repair that raises rolls back, and the next reaper pass runs it again. After `workflow_recovery_failure_limit` passes with a persistent raise (default 25), the workflow fails closed with `RUN_RECOVERY_LIMIT_REACHED`:
 
 - The node that raised goes `FAILED`. Other `PENDING` and `READY` nodes go `SKIPPED`.
 - Live nodes finish, and the workflow goes `FAILED` when the last one ends. If no node is live, it goes `FAILED` at once.
@@ -117,7 +116,7 @@ See [Workflow recovery limit](/horsies/configuration/recovery-config/#workflow-r
 A workflow is marked **FAILED** if **any task fails** (when `on_error=OnError.FAIL`, the default).
 
 The failure flow:
-1. Task fails → workflow stores error, but status remains `RUNNING`
+1. Task fails → workflow stores error, but status remains `ACTIVE`
 2. DAG continues resolving (dependents may be SKIPPED or run with `allow_failed_dependencies`)
 3. Once all tasks reach terminal state → workflow marked `FAILED`
 
@@ -173,7 +172,7 @@ Set `allow_failed_dependencies=True` on the downstream task. It will run and rec
 - `WorkflowHandle.get()` returns the workflow-level outcome (output value or error, not a status enum). A read that gives no outcome, for example a wait timeout, returns a read error.
 - A FAILED workflow stores no output. This is also true when its output node ran with `allow_failed_dependencies=True` and succeeded. Read that node's result with `WorkflowHandle.result_for()`.
 - A COMPLETED workflow can have a SKIPPED or FAILED output node. See [Output Node Under a Success Policy](#output-node-under-a-success-policy).
-- `WorkflowHandle.result_for()` is non-blocking. It returns the read error `RESULT_NOT_READY` if the node exists and has not completed, `NODE_NOT_FOUND` if the workflow has no node of the id, and `WORKFLOW_NOT_FOUND` if no workflow has the id.
+- `WorkflowHandle.result_for()` is non-blocking. It returns the read error `RESULT_NOT_READY` if the node exists and has not completed, `NODE_NOT_FOUND` if the workflow has no node of the id, and `RUN_NOT_FOUND` if no workflow has the id.
 
 ### Upstream Failure and args_from
 
@@ -211,9 +210,9 @@ When a task fails with `on_error=OnError.PAUSE`:
   task row. Seeing history records appear when a workflow is paused is
   expected, not a fault.
 
-**The run keeps a record of each pause.** The pause writes one `WORKFLOW_PAUSED` event for the workflow and one
+**The run keeps a record of each pause.** The pause writes one `RUN_PAUSED` event for the workflow and one
 for each descendant that it pauses (table `horsies_workflow_events`). An abandoned claim writes `TASK_MOVED` with
-the locator of its history record, and its node writes `NODE_READY`. A resume writes one `WORKFLOW_RESUMED` event
+the locator of its history record, and its node writes `NODE_READY`. A resume writes one `RUN_RESUMED` event
 for each workflow that it resumes. A pause that a cancel or a paused expiry ends has no end event: the completion
 time of the run ends it. See [horsies_workflow_events](/horsies/internals/database-schema/#horsies_workflow_events).
 
@@ -242,7 +241,7 @@ A paused workflow resumes on an explicit resume of its workflow handle. The Pyth
 **Resume behavior:**
 
 1. **Guard**: Only works if workflow status is `PAUSED`. Returns `False` (no-op) for other states.
-2. **Transition**: Sets workflow status from `PAUSED` → `RUNNING`
+2. **Transition**: Sets workflow status from `PAUSED` → `ACTIVE`
 3. **Re-evaluate PENDING tasks**: Checks if dependencies are terminal, marks READY if so
 4. **Enqueue READY tasks**: All READY tasks are enqueued with their dependency results
 5. **Commit, then recovery pass**: Steps 2–4 commit in one transaction. A recovery pass for the workflow tree then runs in a second transaction. It completes the propagation for a task that finished while the resume transaction ran.
@@ -250,7 +249,7 @@ A paused workflow resumes on an explicit resume of its workflow handle. The Pyth
 **Resume failures:**
 
 - A database error before the commit returns `Err(WorkflowHandleDatabaseOperationFailed)`: the transaction rolled back, or its commit outcome is unknown.
-- A database error in the recovery pass returns `Err(WorkflowHandleResumeRecoveryFailed)`: the workflow is `RUNNING`, and the worker reaper runs the same pass over all workflows. A repeated `resume()` returns `Ok(False)`.
+- A database error in the recovery pass returns `Err(WorkflowHandleResumeRecoveryFailed)`: the workflow is `ACTIVE`, and the worker reaper runs the same pass over all workflows. A repeated `resume()` returns `Ok(False)`.
 - Any other exception propagates.
 
 **What resume does NOT do:**
@@ -431,7 +430,7 @@ To create nodes from runtime data, use a `SubWorkflowNode`. Its `build_with()` r
 | Quorum join (N of M succeed) | Yes | `join="quorum"` with `min_success` |
 | Partial success workflow | Yes | Via `success_policy` with success cases |
 | Dynamic task generation | Yes, through subworkflows | `build_with()` builds the child DAG when the node becomes ready |
-| Nested subworkflows | Yes, to depth 32 | A deeper child fails its `SubWorkflowNode` with `SUBWORKFLOW_DEPTH_LIMIT_REACHED` |
+| Nested subworkflows | Yes, to depth 32 | A deeper child fails its `SubWorkflowNode` with `CHILD_GRAPH_DEPTH_LIMIT_REACHED` |
 | Nodes per workflow | Up to 10,000 | Split more nodes into `SubWorkflowNode`s; each child workflow has its own limit |
 
 ## Retry Policies in Workflows
@@ -462,14 +461,14 @@ A success policy holds success cases. Each case lists the nodes that it requires
 3. **SKIPPED counts as not satisfied**: A SKIPPED task does not satisfy a required condition.
 4. **`optional` is declarative**: It records which nodes may fail, and it has no runtime effect. A node that no case requires does not change the result, with or without `optional`. Spec validation checks that each node in `optional` is in the workflow.
 5. **Default behavior**: If `success_policy` is None, any task failure → FAILED (unchanged).
-6. **Stored policy that does not parse**: The start stores the policy as node indices. If the stored value is not that form (for example a row written by hand), the completion step fails with SQLSTATE `XX001` (`data_corrupted`), writes nothing, and does not fall back to the default rule. The [recovery limit](#recovery-limit) then fails the workflow closed with `WORKFLOW_RECOVERY_LIMIT_REACHED`.
+6. **Stored policy that does not parse**: The start stores the policy as node indices. If the stored value is not that form (for example a row written by hand), the completion step fails with SQLSTATE `XX001` (`data_corrupted`), writes nothing, and does not fall back to the default rule. The [recovery limit](#recovery-limit) then fails the workflow closed with `RUN_RECOVERY_LIMIT_REACHED`.
 
 ### Error Handling with Success Policy
 
 When no success case is satisfied:
 
 1. If a **required** task from any case FAILED, the workflow error contains that task's error.
-2. If no required task FAILED (all SKIPPED), the error is `WORKFLOW_SUCCESS_CASE_NOT_MET`.
+2. If no required task FAILED (all SKIPPED), the error is `RUN_SUCCESS_CASE_NOT_MET`.
 
 ### Output Node Under a Success Policy
 
@@ -480,9 +479,9 @@ A success case does not have to require the output node. The workflow is then CO
 |-------------|-----------------|-----------------------------------|
 | COMPLETED | The node's result | `Succeeded` with the node's value |
 | FAILED | The node's error | `Failed` with the node's error |
-| SKIPPED | An error with `WORKFLOW_OUTPUT_SKIPPED` | `Failed` with `OutcomeCode.WORKFLOW_OUTPUT_SKIPPED` |
+| SKIPPED | An error with `RUN_OUTPUT_SKIPPED` | `Failed` with `OutcomeCode.RUN_OUTPUT_SKIPPED` |
 
-`WORKFLOW_OUTPUT_SKIPPED` means that the workflow succeeded and has no output. It does not mean that stored data is corrupt. `data` holds `run_id`, `output_node_id`, `output_node_index` and `output_task_name`.
+`RUN_OUTPUT_SKIPPED` means that the workflow succeeded and has no output. It does not mean that stored data is corrupt. `data` holds `run_id`, `output_node_id`, `output_node_index` and `output_task_name`.
 
 The Python example is in [Output Node Under a Success Policy](/horsies/concepts/workflows/workflow-examples/#output-node-under-a-success-policy).
 
@@ -505,7 +504,7 @@ A child workflow with no output node is not affected: its `SubWorkflowNode` is C
 
 If the node is also the parent's output node, the parent stores the same error, and its `get()` gives it as a `Failed` outcome. A `SubWorkflowNode` of that parent is FAILED in the same way, and `data` still names the workflow that holds the SKIPPED output node.
 
-**Nesting without a success policy.** The parent is FAILED, so the next level sees a failed child: its node holds a `SubWorkflowFailure` with `SUB_WORKFLOW_FAILED`. The message of the first error is in `SubWorkflowSummary.error_summary`.
+**Nesting without a success policy.** The parent is FAILED, so the next level sees a failed child: its node holds a `SubWorkflowFailure` with `CHILD_RUN_FAILED`. The message of the first error is in `SubWorkflowSummary.error_summary`.
 
 **A child result that does not parse.** A COMPLETED child whose stored result is not a well-formed result envelope, or that stores no result, also makes a FAILED node. The node holds an error envelope with `RESULT_DESERIALIZATION_ERROR` that names the child and the cause, so each reader of the node, the parent's `get()` and the next level report that code. The stored text stays in the `result` column of the child workflow.
 
@@ -539,7 +538,7 @@ Tasks can access upstream results via `WorkflowContext` using the type-safe `res
 
 **Important:** `workflow_context_from` is **per-task**. The context is built fresh for each task that opts in, and does **not** persist or propagate to downstream tasks.
 
-**Scope:** Inside a task function, only results from nodes listed in `workflow_context_from` are accessible via `workflow_context.result_for()`. Accessing a node that has an id but is not in the list (or whose dependency did not finish) raises `NodeNotInContext`, with the code `ContractCode.NODE_NOT_IN_CONTEXT` and the message `"TaskNode id '{id}' not in workflow context"`. A node with no `node_id` raises `WorkflowContextMissingId`, with the code `ContractCode.WORKFLOW_CONTEXT_MISSING_ID`. Both are `RuntimeError` subclasses that carry `code`.
+**Scope:** Inside a task function, only results from nodes listed in `workflow_context_from` are accessible via `workflow_context.result_for()`. Accessing a node that has an id but is not in the list (or whose dependency did not finish) raises `NodeNotInContext`, with the code `ContractCode.NODE_NOT_IN_CONTEXT` and the message `"TaskNode id '{id}' not in workflow context"`. A node with no `node_id` raises `WorkflowContextMissingId`, with the code `ContractCode.GRAPH_CONTEXT_MISSING_ID`. Both are `RuntimeError` subclasses that carry `code`.
 
 This is distinct from `WorkflowHandle.result_for()`, which queries the database for any node in the workflow and returns the read error `RESULT_NOT_READY` if the task hasn't completed.
 

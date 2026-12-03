@@ -278,7 +278,7 @@ async fn start_report(rt: TaskRuntime, region: String) -> Result<Uuid, TaskError
 | `results()` | `HandleResult<BTreeMap<String, NodeResult>>`: the stored result of each node that has one, by node id. A node stored without a node id is left out |
 | `tasks()` | `HandleResult<Vec<WorkflowNodeInfo>>`: every node in index order |
 | `cancel()` | `HandleResult<()>`: cancels the workflow and its descendants. A workflow that ended is left as it is |
-| `pause()` | `HandleResult<bool>`: `true` when a RUNNING workflow paused, `false` when it is not RUNNING |
+| `pause()` | `HandleResult<bool>`: `true` when an ACTIVE workflow paused, `false` when it is not ACTIVE |
 | `resume()` | `HandleResult<bool>`: `true` when a PAUSED workflow resumed, `false` when it is not PAUSED. The children that the resume owes build from the app's registered definitions |
 
 `HandleResult<T>` is `Result<T, WorkflowHandleError>`. Clones of a handle share one workflow.
@@ -287,7 +287,7 @@ async fn start_report(rt: TaskRuntime, region: String) -> Result<Uuid, TaskError
 
 - reads custom codes as checked text (`CustomCode`), because a workflow holds the codes of many tasks;
 - returns `Failed` with the stored error of a FAILED, CANCELLED or EXPIRED workflow, or with the code of its status when it stored none;
-- returns `Failed` with `WORKFLOW_PAUSED` for a PAUSED workflow, which a resume can continue;
+- returns `Failed` with `RUN_PAUSED` for a PAUSED workflow, which a resume can continue;
 - checks the limit first: a `WaitLimit::Within` limit above `MAX_WAIT_LIMIT_MS` (4,294,967,295 ms) is `InvalidInput`, before any statement;
 - in a worker child, is refused with `WaitInsideTask` before any statement.
 
@@ -313,7 +313,7 @@ A workflow with no output node declares `type Output = NoWorkflowOutput`. Its ha
 | Variant | Code | When |
 |---------|------|------|
 | `WaitTimeout { workflow_id }` | `WAIT_TIMEOUT` | The workflow had not ended when the limit passed. A later read may find it ended |
-| `WorkflowNotFound { workflow_id }` | `WORKFLOW_NOT_FOUND` | No workflow has the id |
+| `WorkflowNotFound { workflow_id }` | `RUN_NOT_FOUND` | No workflow has the id |
 | `NodeNotFound { workflow_id, node_id }` | `NODE_NOT_FOUND` | `result_for`: the workflow has no node of the id. The same id gives the same error on every read |
 | `ResultNotReady { workflow_id, node_id }` | `RESULT_NOT_READY` | `result_for`: the node exists and stores no result yet |
 | `ResultDeserializationError { workflow_id, cause }` | `RESULT_DESERIALIZATION_ERROR` | The stored value does not read with the handle's types; `cause` names no value |

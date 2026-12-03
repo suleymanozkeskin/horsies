@@ -105,7 +105,7 @@ match divide.send(a=10, b=2):
 |-------|------|------|----------------------|
 | `ReadWaitTimeout` | `RetrievalCode.WAIT_TIMEOUT` | The wait limit passed before the task or the workflow ended. It can still run, and a later read can find it ended | No |
 | `ReadTaskNotFound` | `RetrievalCode.TASK_NOT_FOUND` | Neither the live table nor the task history holds the task. A handle built by id can race the commit of its send, so a later read can find it | No |
-| `ReadWorkflowNotFound` | `RetrievalCode.WORKFLOW_NOT_FOUND` | No workflow has the id of the handle, or retention removed the workflow after `get()` read its terminal status | No |
+| `ReadWorkflowNotFound` | `RetrievalCode.RUN_NOT_FOUND` | No workflow has the id of the handle, or retention removed the workflow after `get()` read its terminal status | No |
 | `ReadNodeNotFound` | `RetrievalCode.NODE_NOT_FOUND` | `WorkflowHandle.result_for()`: the workflow has no node of the id. The same id gives the same error on every read | No |
 | `ReadResultNotAvailable` | `RetrievalCode.RESULT_NOT_AVAILABLE` | The task reached a terminal status and stored no result, or a handle with no broker holds no result | Yes |
 | `ReadResultNotReady` | `RetrievalCode.RESULT_NOT_READY` | `WorkflowHandle.result_for()`: the node exists and stores no result yet. A later read can find one | No |
@@ -116,7 +116,7 @@ match divide.send(a=10, b=2):
 | `ReadUnknownCustomCode` | `RetrievalCode.UNKNOWN_CUSTOM_CODE` | The stored error has a custom code that the declared `Enum` of the task does not name: a row of another version of the task. `custom_code` holds the stored text. The fix is a deploy of the `Enum` with the code | Yes |
 | `ReadDatabaseError` | `OperationalCode.DATABASE_ERROR` | The database, the connection or the core call failed, or a workflow handle read found stored workflow data that is not valid. The condition can clear, so a later read can succeed | No |
 | `ReadNoTypeAvailable` | `ContractCode.NO_TYPE_AVAILABLE` | The task succeeded, and this process has no declared type to read the value with: the handle was built by id, or the task or the workflow is not registered here | Yes |
-| `ReadGraphContextMissingId` | `ContractCode.WORKFLOW_CONTEXT_MISSING_ID` | `WorkflowHandle.result_for()` got a node with no `node_id`. Nothing was read | No |
+| `ReadGraphContextMissingId` | `ContractCode.GRAPH_CONTEXT_MISSING_ID` | `WorkflowHandle.result_for()` got a node with no `node_id`. Nothing was read | No |
 
 A `TaskHandle` keeps an outcome and each class with "Yes": a later `get()` returns it with no read. A class with "No" is not kept, so a later `get()` reads again.
 
@@ -184,13 +184,13 @@ When the library itself encounters an error (not your task code), it uses one of
 | `WORKER_RESOLUTION_ERROR` | Worker couldn't find the task in registry |
 | `WORKER_SERIALIZATION_ERROR` | Result couldn't be serialized. A result whose value text is above `MAX_RESULT_VALUE_BYTES` (`MAX_BODY_BYTES` less the 43 bytes of the ok result envelope) ends with this code in every client, with the message `the result is above the 1073741780 byte bound`. The error data holds `task_name` and `result_bytes_above`, the bound that the text is above. The encode stops at the bound, so the size of the text is not known. The core writes this error; a client only reports that the bound was passed (the Python child asks the core for the text). The V8 string limit does not bound the result of a TypeScript task, in `SHARED_ASYNC`, `ISOLATED` or `SHARED_THREAD`: its text is never one string. One string value in the result is still bounded by V8 |
 | `RESULT_DESERIALIZATION_ERROR` | A stored result or a stored workflow error is corrupt or could not be deserialized |
-| `WORKFLOW_ENQUEUE_FAILED` | Workflow node failed during enqueue/build |
-| `SUBWORKFLOW_LOAD_FAILED` | Subworkflow definition could not be loaded |
-| `WORKFLOW_RECOVERY_LIMIT_REACHED` | Workflow recovery raised a persistent error in too many reaper passes |
-| `SUBWORKFLOW_DEPTH_LIMIT_REACHED` | The engine did not start a child workflow, because its depth would pass 32 |
+| `RUN_ENQUEUE_FAILED` | Workflow node failed during enqueue/build |
+| `CHILD_GRAPH_LOAD_FAILED` | Subworkflow definition could not be loaded |
+| `RUN_RECOVERY_LIMIT_REACHED` | Workflow recovery raised a persistent error in too many reaper passes |
+| `CHILD_GRAPH_DEPTH_LIMIT_REACHED` | The engine did not start a child workflow, because its depth would pass 32 |
 | `TASK_BLOCKED_LOOP` | The task held the event loop of its shared async child past the block limit, before its `timeout_ms`; the worker killed the child. The encode of a returned result does not count. Code of the result type that runs during the encode does count: a Python validator or serializer, or a TypeScript `conversion`, `checked` rule or default function |
 | `NEIGHBOUR_BLOCKED_LOOP` | Another task held the event loop of this task's shared async child past the block limit, before this task's `timeout_ms`; the worker killed the child. The encode of a result does not count |
-| `WORKFLOW_START_INCOMPLETE` | A RUNNING workflow has no node rows: its start did not finish, and recovery failed it |
+| `RUN_START_INCOMPLETE` | An ACTIVE workflow has no node rows: its start did not finish, and recovery failed it |
 | `START_REFUSED` | The database refused the start of the attempt for good, or its answer did not decode; no task code ran, and the worker charged the attempt |
 
 ### ContractCode
@@ -200,7 +200,7 @@ When the library itself encounters an error (not your task code), it uses one of
 | ---- | ---- |
 | `RETURN_TYPE_MISMATCH` | The returned value does not fit the declared type, or it is not an `Ok` or an `Err`, including `None` |
 | `NO_TYPE_AVAILABLE` | A successful result could not be decoded because the caller does not have the task's declared success type locally registered |
-| `WORKFLOW_CONTEXT_MISSING_ID` | A workflow context read got a node that has no `node_id` |
+| `GRAPH_CONTEXT_MISSING_ID` | A workflow context read got a node that has no `node_id` |
 | `NODE_NOT_IN_CONTEXT` | A workflow context read got a node that has an id, but the context holds no entry for it |
 
 ### RetrievalCode
@@ -212,7 +212,7 @@ A read gives these codes as `read_error.code`, not inside a `TaskError`. Each co
 | ---- | ---- |
 | `WAIT_TIMEOUT` | Timeout elapsed while waiting for result (task may still be running) |
 | `TASK_NOT_FOUND` | Task ID doesn't exist in database |
-| `WORKFLOW_NOT_FOUND` | Workflow ID doesn't exist in database, or retention removed the workflow after `get()` read its terminal status |
+| `RUN_NOT_FOUND` | Workflow ID doesn't exist in database, or retention removed the workflow after `get()` read its terminal status |
 | `NODE_NOT_FOUND` | The workflow exists and has no node of the id that `result_for()` asked for |
 | `RESULT_NOT_AVAILABLE` | Result cache is empty for an immediate/sync handle |
 | `RESULT_NOT_READY` | Result not yet available; task is still running |
@@ -229,14 +229,14 @@ A read gives these codes as `read_error.code`, not inside a `TaskError`. Each co
 | `TASK_CANCELLED` | Task was cancelled before completion |
 | `TASK_EXPIRED` | Task's `good_until` deadline passed before execution started |
 | `TASK_TIMEOUT` | Task exceeded its `timeout_ms` execution limit: the worker killed its child process, or, for a `SHARED_ASYNC` task on a shared async child, cancelled it and ended its work. `data` has `task_id` and `timeout_ms`; a `SHARED_ASYNC` task on a shared async child also has `cancel_end`: `RETURNED_AFTER_SIGNAL`, `DROPPED_AFTER_GRACE` or `KILLED_WITH_CHILD` ([The Timeout](/horsies/workers/shared-async-tasks/#the-timeout)). A shared child run whose body returned before its deadline and whose result encode reports no new work for its backstop window (the cancel grace and 10 seconds for a shared async run, 10 seconds for a shared thread run) also ends `TASK_TIMEOUT`, and its retry runs in an isolated child |
-| `WORKFLOW_PAUSED` | Workflow was paused |
-| `WORKFLOW_EXPIRED` | A paused workflow passed `paused_workflow_cancel_after` and expired |
-| `WORKFLOW_FAILED` | Workflow failed |
-| `WORKFLOW_CANCELLED` | Workflow was cancelled |
+| `RUN_PAUSED` | Workflow was paused |
+| `RUN_EXPIRED` | A paused workflow passed `paused_workflow_cancel_after` and expired |
+| `RUN_FAILED` | Workflow failed |
+| `RUN_CANCELLED` | Workflow was cancelled |
 | `UPSTREAM_SKIPPED` | Upstream task in workflow was skipped |
-| `SUB_WORKFLOW_FAILED` | Subworkflow failed |
-| `WORKFLOW_SUCCESS_CASE_NOT_MET` | Workflow success condition was not satisfied |
-| `WORKFLOW_OUTPUT_SKIPPED` | A `COMPLETED` workflow has no output: its output node is SKIPPED, and a success case does not require that node |
+| `CHILD_RUN_FAILED` | Subworkflow failed |
+| `RUN_SUCCESS_CASE_NOT_MET` | Workflow success condition was not satisfied |
+| `RUN_OUTPUT_SKIPPED` | A `COMPLETED` workflow has no output: its output node is SKIPPED, and a success case does not require that node |
 
 ## Waiting for a Result Inside a Task
 
