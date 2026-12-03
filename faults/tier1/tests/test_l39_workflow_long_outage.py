@@ -24,7 +24,7 @@
      exit; ``L39`` requires zero fail-closed restarts (any exit ``79`` makes
      ``L39`` ``RED`` with proof naming ``L39B``, and reaching the supervisor
      restart cap also yields ``RED`` rather than an uncaught timeout). Verifies
-     zero ``WORKFLOW_RECOVERY_LIMIT_REACHED`` errors, zero recovery failure rows
+     zero ``RUN_RECOVERY_LIMIT_REACHED`` errors, zero recovery failure rows
      (INV-4), and all 8 workflows completing with exact outputs.
 
 - ``L39B`` (``liveness-after-failover/no-claim-before-regain``): No claim before
@@ -221,7 +221,7 @@ async def test_l39_workflow_long_outage(fault_env: FaultEnv) -> None:
     )
     invariant_label = (
         'Transient connection refusals never count toward workflow_recovery_failure_limit; '
-        'no workflow ends WORKFLOW_RECOVERY_LIMIT_REACHED, zero fail-closed restarts occur '
+        'no workflow ends RUN_RECOVERY_LIMIT_REACHED, zero fail-closed restarts occur '
         'after restore, and all workflows complete with exact outputs'
     )
     precondition_label = (
@@ -391,7 +391,7 @@ async def test_l39_workflow_long_outage(fault_env: FaultEnv) -> None:
                 if (
                     is_ok(read)
                     and isinstance(read.ok_value, Failed)
-                    and read.ok_value.error.error_code == 'WORKFLOW_RECOVERY_LIMIT_REACHED'
+                    and read.ok_value.error.error_code == 'RUN_RECOVERY_LIMIT_REACHED'
                 ):
                     recovery_limit_reached_count += 1
     else:
@@ -410,7 +410,7 @@ async def test_l39_workflow_long_outage(fault_env: FaultEnv) -> None:
                 )
             if wf_detail is not None:
                 for node in wf_detail.nodes:
-                    if node.error_code == 'WORKFLOW_RECOVERY_LIMIT_REACHED':
+                    if node.error_code == 'RUN_RECOVERY_LIMIT_REACHED':
                         recovery_limit_reached_count += 1
 
     all_wf_task_ids = (
@@ -426,7 +426,7 @@ async def test_l39_workflow_long_outage(fault_env: FaultEnv) -> None:
     for td in all_task_details:
         if td.task_row.status != 'COMPLETED':
             failed_task_count += 1
-            if td.task_row.error_code == 'WORKFLOW_RECOVERY_LIMIT_REACHED':
+            if td.task_row.error_code == 'RUN_RECOVERY_LIMIT_REACHED':
                 recovery_limit_reached_count += 1
 
     wf_recovery_failures_delta: int | None = None
