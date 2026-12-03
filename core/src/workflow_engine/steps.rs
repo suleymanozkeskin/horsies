@@ -21,6 +21,10 @@
 //!   READY with no child, then `COMMIT`. Each child that starts commits with
 //!   its node and link. After the commit, the same call starts the deferred
 //!   child starts in units of their own ([`start_deferred_child_starts`]).
+//!   The caller names the time those units may take in sum
+//!   ([`DriveBudget`]): recovery, which runs under the reaper gate, gives
+//!   them one unit deadline; a producer or a worker gives them no time
+//!   bound, only a count of units.
 //! - The engine awaits a step, a run of child starts, a parent advance, a
 //!   recovery pass or a recovery case through `Box::pin`. An `async fn`
 //!   holds each future that it awaits inline in its own state, so the
@@ -32,6 +36,7 @@
 //!   deepest paths on a thread with a 1.5 MiB stack in a debug build.
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use uuid::Uuid;
 
@@ -47,6 +52,7 @@ use crate::db::{
 use crate::workflow_engine::child_spec::ChildSpecSource;
 use crate::workflow_engine::child_start::{
     run_child_starts, ChildStartsFailure, DeferredChildStarts, DeferredWorkflowNodes,
+    CHILD_START_WINDOW_DIVISOR,
 };
 use crate::workflow_engine::error::WorkflowError;
 use crate::workflow_engine::recovery::{EnqueueReadyDisposition, NODES_ENQUEUE_READY};
@@ -495,6 +501,116 @@ struct UnitCommitted<D> {
 /// no child, for workflow recovery (case 1.5).
 pub(crate) const MAX_DEFERRED_CHILD_START_UNITS: usize = MAX_WORKFLOW_NODES;
 
+/// The time that the units after a commit may take in sum
+/// ([`start_deferred_child_starts`]). With each budget, at most
+/// [`MAX_DEFERRED_CHILD_START_UNITS`] units run after a step, and each unit
+/// has a deadline of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DriveBudget {
+    /// No time bound on the sum: the call that ran the step returns after
+    /// its last unit. For the calls that have no deadline of their own: a
+    /// producer start or resume, a worker's phase 2, and the parent advances
+    /// after them.
+    UnitCountOnly,
+    /// One unit deadline of the main pool, from the start of the units
+    /// ([`CorePool::worker_parent_work_bound`]). A unit starts only while
+    /// more than `1 / CHILD_START_WINDOW_DIVISOR` of the budget is left
+    /// ([`drive_room`]), and its deadline ends by the end of the budget. The
+    /// nodes left stay READY with no child; recovery case 1.5 starts them.
+    /// For recovery: workflow recovery, phase-2 recovery and the parent
+    /// advances after their candidates. The reaper runs them under its
+    /// gate, and every other worker skips its pass while the gate is held.
+    OneUnitDeadline,
+}
+
+/// The time of one drive of deferred child starts.
+#[derive(Debug, Clone, Copy)]
+enum DriveClock {
+    /// No time bound: each unit has a whole unit deadline.
+    UnitCountOnly,
+    /// The budget: one unit deadline of the main pool, built at the start of
+    /// the drive. No statement runs under it; the deadline of each unit ends
+    /// by its end.
+    Budget(WorkDeadline),
+}
+
+/// The deadline of one unit of a step or of a drive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UnitDeadline {
+    /// One unit deadline of the main pool, from the start of the unit
+    /// ([`CorePool::worker_parent_work_deadline`]).
+    Whole,
+    /// One unit deadline of the main pool, or `budget_left` when that is
+    /// shorter ([`CorePool::worker_parent_work_deadline_within`]).
+    WithinBudget { budget_left: Duration },
+}
+
+/// Whether a drive with a time budget starts its next unit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DriveRoom {
+    /// The drive starts its next unit with `budget_left` of its budget.
+    Unit { budget_left: Duration },
+    /// `1 / CHILD_START_WINDOW_DIVISOR` of the budget or less is left.
+    BudgetUsed,
+}
+
+/// The room of a drive that has `left` of its `budget` (`None`: the budget
+/// ended). A further unit starts only while more than
+/// `1 / CHILD_START_WINDOW_DIVISOR` of the budget is left, so that each unit
+/// that starts has more than that share of one unit deadline. Pure.
+pub(crate) fn drive_room(left: Option<Duration>, budget: Duration) -> DriveRoom {
+    match left {
+        Some(budget_left) if budget_left > budget / CHILD_START_WINDOW_DIVISOR => {
+            DriveRoom::Unit { budget_left }
+        }
+        Some(_) | None => DriveRoom::BudgetUsed,
+    }
+}
+
+/// What a drive does before its next chunk.
+#[derive(Debug)]
+enum NextUnit {
+    /// Run the unit of the chunk with this deadline.
+    Run(UnitDeadline),
+    /// Stop: the chunk and the nodes after it stay READY with no child.
+    Stop(LeftReadyCause),
+}
+
+/// The next step of a drive that ran `units` units, with at most
+/// `unit_bound` units and the time of `clock`. Reads the clock of a budget.
+fn next_unit(units: usize, unit_bound: usize, clock: DriveClock) -> NextUnit {
+    match (units < unit_bound, clock) {
+        (false, _) => NextUnit::Stop(LeftReadyCause::DriveBound { bound: unit_bound }),
+        (true, DriveClock::UnitCountOnly) => NextUnit::Run(UnitDeadline::Whole),
+        (true, DriveClock::Budget(budget)) => match drive_room(budget.left(), budget.bound()) {
+            DriveRoom::Unit { budget_left } => {
+                NextUnit::Run(UnitDeadline::WithinBudget { budget_left })
+            }
+            DriveRoom::BudgetUsed => NextUnit::Stop(LeftReadyCause::BudgetUsed {
+                budget: budget.bound(),
+            }),
+        },
+    }
+}
+
+/// The clock of a drive with `budget`, from now: for
+/// [`DriveBudget::OneUnitDeadline`], the deadline of one unit of the main
+/// pool.
+///
+/// Errors: [`BrokerError::PoolSettings`] when a closed handle cannot open
+/// its pools again.
+fn drive_clock(broker: &PostgresBroker, budget: DriveBudget) -> Result<DriveClock, BrokerError> {
+    match budget {
+        DriveBudget::UnitCountOnly => Ok(DriveClock::UnitCountOnly),
+        DriveBudget::OneUnitDeadline => Ok(DriveClock::Budget(
+            broker
+                .core_pools_for_read()?
+                .main()
+                .worker_parent_work_deadline(),
+        )),
+    }
+}
+
 /// What the units after a commit did with the child starts that the
 /// committed units deferred.
 #[derive(Debug)]
@@ -505,10 +621,11 @@ pub(crate) enum DeferredChildStartsOutcome {
     /// start is left to it: each started, failed its node, or was taken by
     /// another unit, a pause or an end.
     AllRan { units: usize },
-    /// A unit after the commit failed, or the drive reached its bound. The
-    /// drive did not start `nodes` deferred nodes: they are READY with no
-    /// child, except the chunk of a failed unit whose `COMMIT` outcome is
-    /// unknown. Workflow recovery (case 1.5) or a resume starts them.
+    /// A unit after the commit failed, or the drive reached its bound of
+    /// units or its time budget. The drive did not start `nodes` deferred
+    /// nodes: they are READY with no child, except the chunk of a failed
+    /// unit whose `COMMIT` outcome is unknown. Workflow recovery (case 1.5)
+    /// or a resume starts them.
     LeftReady { nodes: usize, cause: LeftReadyCause },
 }
 
@@ -521,6 +638,9 @@ pub(crate) enum LeftReadyCause {
     /// The drive ran its bound of units ([`MAX_DEFERRED_CHILD_START_UNITS`]
     /// after a step).
     DriveBound { bound: usize },
+    /// The drive used its time budget of `budget`
+    /// ([`DriveBudget::OneUnitDeadline`], [`drive_room`]).
+    BudgetUsed { budget: Duration },
 }
 
 /// The advances that the units of a drive owe after their commits, and
@@ -766,7 +886,9 @@ pub(crate) async fn node_finish_alone(
 /// reserve: `BEGIN`, the step with the dependents read, one
 /// `horsies_workflow_child_start` per owed child start, `COMMIT`. The form
 /// for a node from which a sub-workflow node is reachable, and for a phase 2
-/// whose phase-1 outcome is not at hand.
+/// whose phase-1 outcome is not at hand. The units after the commit have
+/// no time bound ([`DriveBudget::UnitCountOnly`]): a phase 2 has no deadline
+/// of its own, and it runs after the seat of its task is free.
 ///
 /// Errors as [`run_in_transaction`].
 pub(crate) async fn node_finish_in_transaction(
@@ -786,6 +908,7 @@ pub(crate) async fn node_finish_in_transaction(
             .value(&dependents_text)
             .finish(),
         build,
+        DriveBudget::UnitCountOnly,
     ))
     .await
 }
@@ -796,6 +919,9 @@ pub(crate) async fn node_finish_in_transaction(
 /// wake and the dependents read), one `horsies_workflow_child_start` per
 /// owed child start, `COMMIT`. `attempt_bound` is the quarantine bound of a
 /// retaining record (3 to 1000; the function refuses others with 22023).
+/// The units after the commit take at most one unit deadline in sum
+/// ([`DriveBudget::OneUnitDeadline`]): the reaper runs the record under its
+/// gate.
 ///
 /// Errors as [`run_in_transaction`].
 pub(crate) async fn phase2_recover(
@@ -813,6 +939,7 @@ pub(crate) async fn phase2_recover(
             .value(&attempt_bound)
             .finish(),
         build,
+        DriveBudget::OneUnitDeadline,
     ))
     .await
 }
@@ -824,7 +951,8 @@ pub(crate) async fn phase2_recover(
 ///
 /// The owed advances run in order; the advances that a level owes run
 /// before the next advance of the list. At most [`MAX_PARENT_ADVANCES`]
-/// levels run ([`ParentAdvanceDrive`]).
+/// levels run ([`ParentAdvanceDrive`]). The units after the commit of each
+/// level take `budget` ([`DriveBudget`]): the budget of the caller.
 ///
 /// Errors: [`ParentAdvanceFailure`] names the level that failed and the
 /// advances still owed after it; the levels before it committed. A drive
@@ -835,10 +963,19 @@ pub(crate) async fn advance_parents(
     class: CheckoutClass,
     owed: OwedParentAdvances,
     build: &dyn ChildSpecSource,
+    budget: DriveBudget,
 ) -> Result<(), ParentAdvanceFailure> {
     let mut drive = ParentAdvanceDrive::new(&owed);
     while let Some(child_workflow_id) = drive.next()? {
-        match Box::pin(advance_parent(broker, class, child_workflow_id, build)).await {
+        match Box::pin(advance_parent(
+            broker,
+            class,
+            child_workflow_id,
+            build,
+            budget,
+        ))
+        .await
+        {
             Ok(next) => drive.push(&next),
             Err(error) => return Err(drive.failure(child_workflow_id, error)),
         }
@@ -862,12 +999,14 @@ async fn advance_parent(
     class: CheckoutClass,
     child_workflow_id: Uuid,
     build: &dyn ChildSpecSource,
+    budget: DriveBudget,
 ) -> Result<OwedParentAdvances, WorkflowError> {
     let committed = Box::pin(run_in_transaction::<ChildFinishDisposition>(
         broker,
         class,
         &CHILD_FINISH.bind().value(&child_workflow_id).finish(),
         build,
+        budget,
     ))
     .await?;
     match committed.disposition {
@@ -968,8 +1107,8 @@ pub(crate) async fn checkout(
 /// the deferral of the rest back to READY with no child, then `COMMIT`. The
 /// write token of the broker handle is held until the transaction ends.
 /// After the commit, the deferred child starts run in units of their own
-/// ([`start_deferred_child_starts`]); what they leave is logged, not an
-/// error.
+/// ([`start_deferred_child_starts`]), within `budget` in sum; what they
+/// leave is logged, not an error.
 ///
 /// Errors (nothing committed, except after a `COMMIT` with a lost reply):
 /// - [`WorkflowError::Broker`] for a failed checkout, `BEGIN`, step, child
@@ -986,23 +1125,38 @@ pub(crate) async fn run_in_transaction<D: StepDisposition>(
     class: CheckoutClass,
     statement: &BoundStatement<'_>,
     build: &dyn ChildSpecSource,
+    budget: DriveBudget,
 ) -> Result<CommittedStep<D>, WorkflowError> {
-    let unit = Box::pin(run_unit::<D>(broker, class, statement, build)).await?;
-    Ok(Box::pin(after_unit(broker, class, unit, build)).await)
+    let unit = Box::pin(run_unit::<D>(
+        broker,
+        class,
+        statement,
+        build,
+        UnitDeadline::Whole,
+    ))
+    .await?;
+    Ok(Box::pin(after_unit(broker, class, unit, build, budget)).await)
 }
 
-/// The first unit of [`run_in_transaction`], with its own deadline and
-/// write token. Errors as [`run_in_transaction`].
+/// One unit of [`run_in_transaction`] or of a drive
+/// ([`start_deferred_child_starts`]), with its own deadline
+/// (`unit_deadline`) and write token. Errors as [`run_in_transaction`].
 async fn run_unit<D: StepDisposition>(
     broker: &PostgresBroker,
     class: CheckoutClass,
     statement: &BoundStatement<'_>,
     build: &dyn ChildSpecSource,
+    unit_deadline: UnitDeadline,
 ) -> Result<UnitCommitted<D>, WorkflowError> {
     let (open, _write) = broker.core_pools_for_write()?;
     // One deadline for the unit: the checkout, BEGIN, the step, the owed
     // child starts that it takes, their deferral and COMMIT.
-    let deadline = open.main().worker_parent_work_deadline();
+    let deadline = match unit_deadline {
+        UnitDeadline::Whole => open.main().worker_parent_work_deadline(),
+        UnitDeadline::WithinBudget { budget_left } => {
+            open.main().worker_parent_work_deadline_within(budget_left)
+        }
+    };
     Box::pin(run_in_transaction_on(
         broker,
         open.main(),
@@ -1022,7 +1176,9 @@ async fn run_unit<D: StepDisposition>(
 /// was discarded ([`classify_producer_failure`]):
 /// [`BrokerError::ReleaseLineAdvanced`] or
 /// [`BrokerError::ReleaseLineNotYetAdvanced`]. A unit after the commit is
-/// not classified: its failure is in the outcome.
+/// not classified: its failure is in the outcome. The units after the commit
+/// have no time bound ([`DriveBudget::UnitCountOnly`]): a start or a resume
+/// has no deadline of its own, so the call returns after its last unit.
 ///
 /// Errors: as [`run_in_transaction`], [`BrokerError::ReleaseLineAdvanced`]
 /// and [`BrokerError::ReleaseLineNotYetAdvanced`].
@@ -1032,7 +1188,14 @@ pub(crate) async fn run_producer_write_in_transaction<D: StepDisposition>(
     build: &dyn ChildSpecSource,
 ) -> Result<CommittedStep<D>, WorkflowError> {
     let unit = Box::pin(run_producer_unit::<D>(broker, statement, build)).await?;
-    Ok(Box::pin(after_unit(broker, CheckoutClass::Batch, unit, build)).await)
+    Ok(Box::pin(after_unit(
+        broker,
+        CheckoutClass::Batch,
+        unit,
+        build,
+        DriveBudget::UnitCountOnly,
+    ))
+    .await)
 }
 
 /// The first unit of [`run_producer_write_in_transaction`]. Errors as
@@ -1064,12 +1227,14 @@ async fn run_producer_unit<D: StepDisposition>(
 }
 
 /// The committed first unit, then the units after it that start what it
-/// deferred ([`start_deferred_child_starts`]), as one [`CommittedStep`].
+/// deferred ([`start_deferred_child_starts`]) within `budget`, as one
+/// [`CommittedStep`].
 async fn after_unit<D: StepDisposition>(
     broker: &PostgresBroker,
     class: CheckoutClass,
     unit: UnitCommitted<D>,
     build: &dyn ChildSpecSource,
+    budget: DriveBudget,
 ) -> CommittedStep<D> {
     let drive = Box::pin(start_deferred_child_starts(
         broker,
@@ -1077,6 +1242,7 @@ async fn after_unit<D: StepDisposition>(
         unit.deferred,
         build,
         MAX_DEFERRED_CHILD_START_UNITS,
+        budget,
     ))
     .await;
     log_drive_outcome(&drive.outcome);
@@ -1090,8 +1256,10 @@ async fn after_unit<D: StepDisposition>(
 }
 
 /// Logs what the units after a commit did with the deferred child starts.
-/// Nodes left READY with no child are a warning: workflow recovery (case
-/// 1.5) or a resume starts them.
+/// Nodes left READY with no child after a failed unit or at the bound of
+/// units are a warning: workflow recovery (case 1.5) or a resume starts
+/// them. Nodes left at the end of a time budget are the designed end of a
+/// drive in recovery, logged at INFO.
 fn log_drive_outcome(outcome: &DeferredChildStartsOutcome) {
     match outcome {
         DeferredChildStartsOutcome::NoneDeferred => {}
@@ -1105,8 +1273,8 @@ fn log_drive_outcome(outcome: &DeferredChildStartsOutcome) {
         } => tracing::warn!(
             nodes = *nodes,
             error = %error,
-            "a unit of deferred child starts failed; the nodes left are READY with no child, \
-             and workflow recovery or a resume starts them",
+            "a unit of deferred child starts failed: {error}; the nodes left are READY with no \
+             child, and workflow recovery or a resume starts them",
         ),
         DeferredChildStartsOutcome::LeftReady {
             nodes,
@@ -1115,6 +1283,15 @@ fn log_drive_outcome(outcome: &DeferredChildStartsOutcome) {
             nodes = *nodes,
             bound = *bound,
             "the units of deferred child starts reached their bound; the nodes left are READY \
+             with no child, and workflow recovery starts them",
+        ),
+        DeferredChildStartsOutcome::LeftReady {
+            nodes,
+            cause: LeftReadyCause::BudgetUsed { budget },
+        } => tracing::info!(
+            nodes = *nodes,
+            budget_ms = u64::try_from(budget.as_millis()).unwrap_or(u64::MAX),
+            "the units of deferred child starts used their time budget; the nodes left are READY \
              with no child, and workflow recovery starts them",
         ),
     }
@@ -1128,7 +1305,9 @@ fn log_drive_outcome(outcome: &DeferredChildStartsOutcome) {
 /// deferral of the rest, `COMMIT`. Each unit has its own deadline and write
 /// token; a unit's deferred nodes join the end of the list. At most
 /// `unit_bound` units run ([`MAX_DEFERRED_CHILD_START_UNITS`] after a
-/// step).
+/// step), within `budget` in sum ([`DriveBudget`]): with
+/// [`DriveBudget::OneUnitDeadline`], a unit starts only while the budget has
+/// room ([`drive_room`]), and its deadline ends by the end of the budget.
 ///
 /// A chunk that answers `STALE` (another unit took its nodes), `NOT_RUNNING`
 /// (a pause or an end owns them) or `NOT_FOUND` is done: this drive owes
@@ -1143,6 +1322,7 @@ pub(crate) async fn start_deferred_child_starts(
     deferred: DeferredChildStarts,
     build: &dyn ChildSpecSource,
     unit_bound: usize,
+    budget: DriveBudget,
 ) -> DeferredDrive {
     let mut parent_advances = OwedParentAdvances::default();
     match deferred.is_empty() {
@@ -1154,17 +1334,24 @@ pub(crate) async fn start_deferred_child_starts(
         }
         false => {}
     }
+    let clock = match drive_clock(broker, budget) {
+        Ok(clock) => clock,
+        Err(error) => {
+            let cause = LeftReadyCause::UnitFailed(Box::new(WorkflowError::Broker(error)));
+            return drive_left_ready(parent_advances, &deferred, cause);
+        }
+    };
     let mut left = deferred;
     let mut units: usize = 0;
     while let Some(chunk) = left.take_chunk() {
-        match units < unit_bound {
-            true => units += 1,
-            false => {
+        let unit_deadline = match next_unit(units, unit_bound, clock) {
+            NextUnit::Run(unit_deadline) => unit_deadline,
+            NextUnit::Stop(cause) => {
                 left.put_back(chunk);
-                let cause = LeftReadyCause::DriveBound { bound: unit_bound };
                 return drive_left_ready(parent_advances, &left, cause);
             }
-        }
+        };
+        units += 1;
         let ran = {
             let statement = NODES_ENQUEUE_READY
                 .bind()
@@ -1172,7 +1359,11 @@ pub(crate) async fn start_deferred_child_starts(
                 .value(&chunk.task_indexes)
                 .finish();
             Box::pin(run_unit::<EnqueueReadyDisposition>(
-                broker, class, &statement, build,
+                broker,
+                class,
+                &statement,
+                build,
+                unit_deadline,
             ))
             .await
         };

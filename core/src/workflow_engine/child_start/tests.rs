@@ -10,8 +10,9 @@
 //!   (database, needs migration 1030): each unit commits before the next
 //!   builds, slow builds past one unit's bound, a failed unit after the
 //!   commit and the recovery that follows, the answers of a deferred chunk
-//!   (STALE, NOT_RUNNING, NOT_FOUND), the bound of a drive, and the
-//!   deferral function.
+//!   (STALE, NOT_RUNNING, NOT_FOUND, a chunk taken in part), the bound of a
+//!   drive, the time budget of a drive in recovery (a drive alone, phase-2
+//!   recovery, workflow recovery case 1.6), and the deferral function.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -30,11 +31,14 @@ use crate::workflow_engine::child_spec::{
     ChildSpecFuture, ChildSpecRequest, ChildSpecSource, ChildSpecUnavailable,
 };
 use crate::workflow_engine::lifecycle::{pause_workflow, resume_client_workflow};
-use crate::workflow_engine::recovery::recover_workflow_tree;
+use crate::workflow_engine::phase2_recovery::drive_phase2_recovery_with;
+use crate::workflow_engine::recovery::{
+    recover_stuck_workflows_observed_with, recover_workflow_tree, GLOBAL_SCAN_ROW_CAP,
+};
 use crate::workflow_engine::start_statement::{merged_child_input, NodeInput};
 use crate::workflow_engine::steps::{
     advance_parents, node_finish_in_transaction, start_deferred_child_starts, ChildStartSource,
-    DeferredChildStartsOutcome, LeftReadyCause, NodeFinishDisposition, ParentAdvance,
+    DeferredChildStartsOutcome, DriveBudget, LeftReadyCause, NodeFinishDisposition, ParentAdvance,
     MAX_DEFERRED_CHILD_START_UNITS,
 };
 
@@ -1087,6 +1091,7 @@ async fn a_parent_advance_commits_the_child_of_the_node_it_promotes() {
             child_workflow_id: ended_child,
         }),
         &children,
+        DriveBudget::UnitCountOnly,
     )
     .await
     .expect("parent advance");
@@ -1395,6 +1400,7 @@ async fn a_failed_unit_after_the_commit_leaves_its_nodes_ready_for_recovery() {
         left,
         &children,
         MAX_DEFERRED_CHILD_START_UNITS,
+        DriveBudget::UnitCountOnly,
     )
     .await;
 
@@ -1456,6 +1462,7 @@ async fn a_deferred_chunk_that_another_unit_started_is_done() {
         deferred,
         &children_with_child(),
         MAX_DEFERRED_CHILD_START_UNITS,
+        DriveBudget::UnitCountOnly,
     )
     .await;
 
@@ -1496,6 +1503,7 @@ async fn a_deferred_chunk_of_a_paused_workflow_is_left_to_the_resume() {
         deferred,
         &children_with_child(),
         MAX_DEFERRED_CHILD_START_UNITS,
+        DriveBudget::UnitCountOnly,
     )
     .await;
 
@@ -1533,6 +1541,7 @@ async fn a_deferred_chunk_of_a_missing_workflow_is_done() {
         deferred,
         &children_with_child(),
         MAX_DEFERRED_CHILD_START_UNITS,
+        DriveBudget::UnitCountOnly,
     )
     .await;
 
@@ -1571,6 +1580,7 @@ async fn a_drive_at_its_unit_bound_leaves_the_rest_ready() {
         deferred,
         &children_with_child(),
         1,
+        DriveBudget::UnitCountOnly,
     )
     .await;
 
@@ -1599,6 +1609,7 @@ async fn a_drive_at_its_unit_bound_leaves_the_rest_ready() {
         rest,
         &children_with_child(),
         MAX_DEFERRED_CHILD_START_UNITS,
+        DriveBudget::UnitCountOnly,
     )
     .await;
 
@@ -1618,6 +1629,7 @@ async fn a_drive_at_its_unit_bound_leaves_the_rest_ready() {
         DeferredChildStarts::default(),
         &children_with_child(),
         MAX_DEFERRED_CHILD_START_UNITS,
+        DriveBudget::UnitCountOnly,
     )
     .await;
     assert!(
@@ -1627,19 +1639,285 @@ async fn a_drive_at_its_unit_bound_leaves_the_rest_ready() {
     );
 }
 
+/// A deferred chunk whose nodes recovery took in part: the unit of the
+/// chunk promotes the READY rest (`APPLIED`) and starts its child; the node
+/// that another unit started stays as it is.
+#[tokio::test]
+async fn a_deferred_chunk_that_recovery_took_in_part_starts_the_rest() {
+    let broker = test_broker().await;
+    let pool = crate::test_support::migrated_pool().await;
+    let workflow_id = Uuid::new_v4();
+    let child = Uuid::new_v4();
+    seed_workflow(&pool, workflow_id, "RUNNING", None, None).await;
+    seed_workflow(&pool, child, "RUNNING", Some(workflow_id), None).await;
+    seed_subworkflow_node(
+        &pool,
+        workflow_id,
+        1,
+        "RUNNING",
+        "{}",
+        Some(child),
+        CHILD_KEY,
+    )
+    .await;
+    seed_subworkflow_node(&pool, workflow_id, 2, "READY", "{}", None, CHILD_KEY).await;
+    let mut deferred = DeferredChildStarts::default();
+    deferred.add(DeferredWorkflowNodes {
+        workflow_id,
+        task_indexes: vec![1, 2],
+    });
+
+    let drive = start_deferred_child_starts(
+        &broker,
+        CheckoutClass::Batch,
+        deferred,
+        &children_with_child(),
+        MAX_DEFERRED_CHILD_START_UNITS,
+        DriveBudget::UnitCountOnly,
+    )
+    .await;
+
+    assert!(
+        matches!(
+            drive.outcome,
+            DeferredChildStartsOutcome::AllRan { units: 1 }
+        ),
+        "{:?}",
+        drive.outcome
+    );
+    assert_eq!(
+        node(&pool, workflow_id, 1).await,
+        ("RUNNING".to_owned(), Some(child))
+    );
+    assert_child_started(&pool, workflow_id, 2, 0).await;
+}
+
+// ---------------------------------------------------------------------------
+// The time budget of a drive in recovery
+// ---------------------------------------------------------------------------
+
+/// The unit bound of the time budget tests: one runner heartbeat interval of
+/// a worker broker. A drive with [`DriveBudget::OneUnitDeadline`] has the
+/// same budget.
+const BUDGET_UNIT_BOUND: Duration = Duration::from_secs(2);
+
+/// The build time of one child in the time budget tests. A unit with the
+/// whole bound takes two child starts: after the first, 1.4 s of 2 s is
+/// left (more than half); after the second, 0.8 s (half or less). A drive
+/// then has 0.8 s of its budget left after its first unit, so it starts no
+/// second unit.
+const BUDGET_SLOW_BUILD: Duration = Duration::from_millis(600);
+
+/// The owed child starts of the time budget tests: four units of two child
+/// starts each, which need more than one budget.
+const BUDGET_FAN_OUT: i32 = 8;
+
+/// A broker of a worker whose unit bound is [`BUDGET_UNIT_BOUND`].
+async fn budget_worker_broker(pool: &TestPool) -> PostgresBroker {
+    PostgresBroker::connect_worker_with_loops(
+        &crate::core::config::PostgresConfig::from_database_url(pool.url()),
+        crate::db::LoopWork::WorkerParent {
+            runner_heartbeat_interval: BUDGET_UNIT_BOUND,
+        },
+        crate::ClientFamily::Rust,
+    )
+    .await
+    .expect("the broker of a worker with a unit bound of 2 s")
+}
+
+/// The builds of the time budget tests: [`BUDGET_SLOW_BUILD`] each.
+fn budget_slow_builds() -> SlowBuild {
+    SlowBuild {
+        inner: children_with_child(),
+        delay: BUDGET_SLOW_BUILD,
+    }
+}
+
+/// The sub-workflow nodes 1 to `count` of `workflow_id` after a drive that
+/// stopped at its time budget: the nodes 1 to `started` have their child,
+/// with `at_least <= started < count`, and the nodes after `started` are
+/// READY with no child. Returns `started`.
+async fn assert_started_then_left_ready(
+    pool: &TestPool,
+    workflow_id: Uuid,
+    count: i32,
+    at_least: i32,
+) -> i32 {
+    let left = ready_unstarted_nodes(pool, workflow_id).await;
+    let started = count - i32::try_from(left.len()).expect("the count fits i32");
+    assert!(
+        (at_least..count).contains(&started),
+        "the drive started {started} of {count} child starts; it must start at least \
+         {at_least} and stop at its budget with nodes left (READY: {left:?})"
+    );
+    assert_eq!(left, ((started + 1)..=count).collect::<Vec<i32>>());
+    for index in 1..=started {
+        assert_child_started(pool, workflow_id, index, 0).await;
+    }
+    started
+}
+
+/// A drive with a time budget of one unit deadline stops once half of its
+/// budget is used (`BudgetUsed`), and the nodes that it did not start stay
+/// READY with no child. With no budget, the same drive runs four units.
+#[tokio::test]
+async fn a_drive_with_a_time_budget_stops_at_it_and_leaves_the_rest_ready() {
+    let pool = crate::test_support::migrated_pool().await;
+    let broker = budget_worker_broker(&pool).await;
+    let workflow_id = Uuid::new_v4();
+    seed_workflow(&pool, workflow_id, "RUNNING", None, None).await;
+    for index in 1..=BUDGET_FAN_OUT {
+        seed_subworkflow_node(&pool, workflow_id, index, "READY", "{}", None, CHILD_KEY).await;
+    }
+    let mut deferred = DeferredChildStarts::default();
+    deferred.add(DeferredWorkflowNodes {
+        workflow_id,
+        task_indexes: (1..=BUDGET_FAN_OUT).collect(),
+    });
+
+    let drive = start_deferred_child_starts(
+        &broker,
+        CheckoutClass::Reserved,
+        deferred,
+        &budget_slow_builds(),
+        MAX_DEFERRED_CHILD_START_UNITS,
+        DriveBudget::OneUnitDeadline,
+    )
+    .await;
+
+    let started = assert_started_then_left_ready(&pool, workflow_id, BUDGET_FAN_OUT, 1).await;
+    let left = usize::try_from(BUDGET_FAN_OUT - started).expect("a count of nodes");
+    assert!(
+        matches!(
+            &drive.outcome,
+            DeferredChildStartsOutcome::LeftReady {
+                nodes,
+                cause: LeftReadyCause::BudgetUsed { budget },
+            } if *nodes == left && *budget == BUDGET_UNIT_BOUND
+        ),
+        "{:?}",
+        drive.outcome
+    );
+}
+
+/// Phase-2 recovery of a step that owes more child starts than one unit
+/// takes: the units after the step's commit stop at their time budget of
+/// one unit deadline, because the reaper runs the pass under its gate. The
+/// nodes left are READY with no child, and the next workflow recovery pass
+/// starts them (case 1.5).
+#[tokio::test]
+async fn a_phase_two_recovery_drive_stops_at_its_budget_and_leaves_the_rest_ready() {
+    let pool = crate::test_support::migrated_pool().await;
+    let broker = budget_worker_broker(&pool).await;
+    let (workflow_id, _task_id) = seed_fan_out(&pool, BUDGET_FAN_OUT).await;
+
+    let summary =
+        drive_phase2_recovery_with(&broker, &budget_slow_builds(), 0, GLOBAL_SCAN_ROW_CAP, 3)
+            .await
+            .expect("the phase-2 recovery pass");
+
+    assert_eq!(
+        (summary.considered, summary.applied, summary.failed),
+        (1, 1, 0),
+        "{summary:?}"
+    );
+    assert_eq!(node(&pool, workflow_id, 0).await.0, "COMPLETED");
+    let started = assert_started_then_left_ready(&pool, workflow_id, BUDGET_FAN_OUT, 2).await;
+
+    let report = recover_stuck_workflows_observed_with(&broker, &children_with_child(), 3)
+        .await
+        .expect("the workflow recovery pass");
+
+    assert_eq!(
+        i64::from(report.case1_5_subworkflow_started),
+        i64::from(BUDGET_FAN_OUT - started)
+    );
+    for index in 1..=BUDGET_FAN_OUT {
+        assert_child_started(&pool, workflow_id, index, 0).await;
+    }
+}
+
+/// Workflow recovery of a parent node whose child ended (case 1.6), whose
+/// advance promotes more sub-workflow nodes than one unit takes: the units
+/// after the advance's commit stop at their time budget, and the nodes left
+/// are READY with no child for case 1.5 of a later pass.
+#[tokio::test]
+async fn a_workflow_recovery_drive_stops_at_its_budget_and_leaves_the_rest_ready() {
+    let pool = crate::test_support::migrated_pool().await;
+    let broker = budget_worker_broker(&pool).await;
+    let parent = Uuid::new_v4();
+    let ended_child = Uuid::new_v4();
+    seed_workflow(&pool, parent, "RUNNING", None, None).await;
+    seed_workflow(
+        &pool,
+        ended_child,
+        "COMPLETED",
+        Some(parent),
+        Some(r#"{"__h_task_result__":true,"ok":1,"err":null}"#),
+    )
+    .await;
+    seed_subworkflow_node(
+        &pool,
+        parent,
+        0,
+        "RUNNING",
+        "{}",
+        Some(ended_child),
+        CHILD_KEY,
+    )
+    .await;
+    for index in 1..=BUDGET_FAN_OUT {
+        seed_subworkflow_node(&pool, parent, index, "PENDING", "{0}", None, CHILD_KEY).await;
+    }
+
+    let report = recover_stuck_workflows_observed_with(&broker, &budget_slow_builds(), 3)
+        .await
+        .expect("the workflow recovery pass");
+
+    assert_eq!(report.case1_6_subworkflow_completed, 1, "{report:?}");
+    assert_eq!(node(&pool, parent, 0).await.0, "COMPLETED");
+    assert_started_then_left_ready(&pool, parent, BUDGET_FAN_OUT, 2).await;
+}
+
+/// An ENQUEUED task node at `index` of `workflow_id`, with its start time
+/// and the task `task_id`: a task node that is not a child start.
+async fn seed_enqueued_task_node(pool: &TestPool, workflow_id: Uuid, index: i32, task_id: Uuid) {
+    sql::query(
+        "INSERT INTO horsies_workflow_tasks (
+             downstream_subworkflow, id, workflow_id, task_index, node_id, task_name, input,
+             queue_name, priority, dependencies, allow_failed_deps, join_type, status,
+             is_subworkflow, task_id, created_at, started_at, max_retries, execution,
+             retention_class_key
+         ) VALUES (
+             'NONE', $1, $2, $3, $4, 'child_start_enqueued', '{}', 'default', 100, '{}',
+             FALSE, 'all', 'ENQUEUED', FALSE, $5, NOW(), NOW(), 0, 'ISOLATED', 'standard_30d'
+         )",
+    )
+    .bind(Uuid::new_v4())
+    .bind(workflow_id)
+    .bind(index)
+    .bind(format!("node_{index}"))
+    .bind(task_id)
+    .execute(pool)
+    .await
+    .expect("seed an ENQUEUED task node");
+}
+
 /// The deferral writes READY with no start time only for an ENQUEUED
-/// sub-workflow node with no child; a linked node and a task node of the
-/// given indexes stay as they are.
+/// sub-workflow node with no child; a linked node, a RUNNING task node and
+/// an ENQUEUED task node of the given indexes stay as they are.
 #[tokio::test]
 async fn the_deferral_writes_ready_only_for_an_owed_child_start() {
     let pool = crate::test_support::migrated_pool().await;
     let workflow_id = Uuid::new_v4();
     let child = Uuid::new_v4();
     let task_id = Uuid::new_v4();
+    let enqueued_task_id = Uuid::new_v4();
     seed_workflow(&pool, workflow_id, "RUNNING", None, None).await;
     seed_workflow(&pool, child, "RUNNING", Some(workflow_id), None).await;
     seed_running_task_node(&pool, workflow_id, task_id).await;
     seed_subworkflow_node(&pool, workflow_id, 1, "ENQUEUED", "{}", None, CHILD_KEY).await;
+    seed_enqueued_task_node(&pool, workflow_id, 3, enqueued_task_id).await;
     seed_subworkflow_node(
         &pool,
         workflow_id,
@@ -1660,7 +1938,7 @@ async fn the_deferral_writes_ready_only_for_an_owed_child_start() {
     .expect("give the owed node its start time");
 
     let written: Vec<i32> =
-        sql::query_scalar("SELECT horsies_workflow_child_starts_defer($1, ARRAY[0, 1, 2, 9])")
+        sql::query_scalar("SELECT horsies_workflow_child_starts_defer($1, ARRAY[0, 1, 2, 3, 9])")
             .bind(workflow_id)
             .fetch_one(&pool)
             .await
@@ -1672,6 +1950,19 @@ async fn the_deferral_writes_ready_only_for_an_owed_child_start() {
     assert_eq!(
         node(&pool, workflow_id, 2).await,
         ("RUNNING".to_owned(), Some(child))
+    );
+    let (status, task, started): (String, Option<Uuid>, bool) = sql::query_as(
+        "SELECT status, task_id, started_at IS NOT NULL FROM horsies_workflow_tasks
+         WHERE workflow_id = $1 AND task_index = 3",
+    )
+    .bind(workflow_id)
+    .fetch_one(&pool)
+    .await
+    .expect("read the ENQUEUED task node");
+    assert_eq!(
+        (status.as_str(), task, started),
+        ("ENQUEUED", Some(enqueued_task_id), true),
+        "a task node is not a child start, also when it is ENQUEUED"
     );
     let again: Vec<i32> =
         sql::query_scalar("SELECT horsies_workflow_child_starts_defer($1, ARRAY[1])")

@@ -10,7 +10,7 @@ use crate::db::{CheckoutClass, ParameterType, Row, TypedStatement};
 use crate::workflow_engine::child_spec::ChildSpecSource;
 use crate::workflow_engine::error::WorkflowError;
 use crate::workflow_engine::steps::{
-    self, advance_parents, run_alone, CancelOutcome, PauseOutcome, ResumeDisposition,
+    self, advance_parents, run_alone, CancelOutcome, DriveBudget, PauseOutcome, ResumeDisposition,
     StepContractError,
 };
 
@@ -477,6 +477,7 @@ pub(crate) async fn resume_with(
         CheckoutClass::Batch,
         committed.parent_advances,
         build,
+        DriveBudget::UnitCountOnly,
     ))
     .await
     .map_err(|failure| {

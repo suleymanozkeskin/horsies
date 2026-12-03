@@ -867,7 +867,8 @@ env = { PYTHONPATH = "." }
 # ---- Owed child starts: a unit takes a bounded number of child starts; the rest go back to READY and start in later units ----
 # Each mutation removes one property of the units of owed child starts: the count bound of one unit, the time share of
 # its bound, the first child start that each unit takes, the deferral of the rest back to READY in the same
-# transaction, the units after the commit, and the owed-only filter of the deferral function.
+# transaction, the units after the commit, the stop of the units after the commit at the time budget of recovery, and
+# the owed-only and sub-workflow-only filters of the deferral function.
 
 [[check]]
 id = "child-start-unit-count-bound"
@@ -917,6 +918,7 @@ find = '''    let drive = Box::pin(start_deferred_child_starts(
         unit.deferred,
         build,
         MAX_DEFERRED_CHILD_START_UNITS,
+        budget,
     ))
     .await;'''
 replace = '''    let drive = DeferredDrive {
@@ -929,6 +931,18 @@ timeout_minutes = 45
 env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_owedafter_" }
 
 [[check]]
+id = "child-start-drive-stops-at-its-budget"
+file = "core/src/workflow_engine/steps.rs"
+find = '''            DriveRoom::BudgetUsed => NextUnit::Stop(LeftReadyCause::BudgetUsed {
+                budget: budget.bound(),
+            }),'''
+replace = '            DriveRoom::BudgetUsed => NextUnit::Run(UnitDeadline::Whole),'
+command = 'cargo test -p horsies-core --lib -- workflow_engine::steps::tests::a_drive_with_a_budget_cuts_each_unit_and_stops_at_half_its_budget workflow_engine::child_start::tests::a_drive_with_a_time_budget_stops_at_it_and_leaves_the_rest_ready workflow_engine::child_start::tests::a_phase_two_recovery_drive_stops_at_its_budget_and_leaves_the_rest_ready workflow_engine::child_start::tests::a_workflow_recovery_drive_stops_at_its_budget_and_leaves_the_rest_ready'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_owedbudget_" }
+
+[[check]]
 id = "child-start-defer-function-owed-only"
 file = "core/migrations/1030_workflow_child_starts_defer.sql"
 find = "          AND n.status = 'ENQUEUED'"
@@ -937,3 +951,13 @@ command = 'cargo test -p horsies-core --lib -- workflow_engine::child_start::tes
 expect = "fail"
 timeout_minutes = 45
 env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_owedsql_" }
+
+[[check]]
+id = "child-start-defer-function-subworkflow-only"
+file = "core/migrations/1030_workflow_child_starts_defer.sql"
+find = "          AND n.is_subworkflow"
+replace = "          AND TRUE"
+command = 'cargo test -p horsies-core --lib -- workflow_engine::child_start::tests::the_deferral_writes_ready_only_for_an_owed_child_start --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_owedsubwf_" }

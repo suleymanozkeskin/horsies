@@ -55,7 +55,9 @@ use crate::workflow_engine::query::{
     WorkflowEnd, WorkflowWait,
 };
 use crate::workflow_engine::recovery::{complete_in_tree, TreeCompletion};
-use crate::workflow_engine::steps::{advance_parents, OwedParentAdvances, ParentAdvance};
+use crate::workflow_engine::steps::{
+    advance_parents, DriveBudget, OwedParentAdvances, ParentAdvance,
+};
 
 /// The worker that holds every task a test runs.
 pub(super) const WORKER: &str = "workflow-port-worker";
@@ -1179,14 +1181,20 @@ async fn drive_parent_advances(
     owed: OwedParentAdvances,
     child_specs: &TestChildSpecs,
 ) {
-    advance_parents(broker, CheckoutClass::Reserved, owed, child_specs)
-        .await
-        .unwrap_or_else(|failure| {
-            panic!(
-                "the parent advance of child workflow {} failed: {:?}",
-                failure.failed_child_workflow_id, failure.error
-            )
-        });
+    advance_parents(
+        broker,
+        CheckoutClass::Reserved,
+        owed,
+        child_specs,
+        DriveBudget::UnitCountOnly,
+    )
+    .await
+    .unwrap_or_else(|failure| {
+        panic!(
+            "the parent advance of child workflow {} failed: {:?}",
+            failure.failed_child_workflow_id, failure.error
+        )
+    });
 }
 
 /// A failure outcome with a custom error code.

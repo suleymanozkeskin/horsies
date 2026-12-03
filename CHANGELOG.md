@@ -20,8 +20,13 @@ and there is no migration contract between pre-1.0 versions.
   `SubWorkflowNode`s that a unit does not start go back to `READY` with no
   child in the same transaction, and the same call starts them in later
   units, each with its own deadline. After a crash, workflow recovery starts
-  them; a paused workflow starts them at its resume. Migration 1030 adds the
-  function `horsies_workflow_child_starts_defer`.
+  them; a paused workflow starts them at its resume. One child start (the
+  build of the child and the insert of its child tree) must still fit in one
+  deadline. A start, a resume or a worker's phase 2 returns after the last
+  unit, so it takes longer for a large fan-out; workflow recovery and phase-2
+  recovery start units after the commit for at most one deadline and leave
+  the rest `READY` for the next pass. Migration 1030 adds the function
+  `horsies_workflow_child_starts_defer`.
 
 - **Breaking: `RELEASE_LINE_ADVANCED` is removed; every call gives
   `RELEASE_LINE_NEWER` or `RELEASE_LINE_SUPERSEDED` (Python, Rust,

@@ -62,7 +62,7 @@ use crate::workflow_engine::args_merge::{
 use crate::workflow_engine::child_spec::ChildSpecSource;
 use crate::workflow_engine::phase2_recovery::Phase2Wake;
 use crate::workflow_engine::steps::{
-    advance_parents, node_finish_alone, node_finish_in_transaction, Dependents,
+    advance_parents, node_finish_alone, node_finish_in_transaction, Dependents, DriveBudget,
     NodeFinishDisposition, OwedParentAdvances,
 };
 
@@ -1595,6 +1595,7 @@ async fn retry_parent_advances(
             CheckoutClass::Reserved,
             owed,
             build,
+            DriveBudget::UnitCountOnly,
         ))
         .await
         {

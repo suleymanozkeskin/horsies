@@ -24,7 +24,7 @@ use crate::workflow_engine::recovery_limit::{
     FailureClass, RecoveryCase,
 };
 use crate::workflow_engine::steps::{
-    advance_parents, phase2_recover, run_alone, CommittedStep, NodeFinishDisposition,
+    advance_parents, phase2_recover, run_alone, CommittedStep, DriveBudget, NodeFinishDisposition,
     StepContractError,
 };
 
@@ -401,6 +401,7 @@ async fn advance_after_recovery(
             CheckoutClass::Reserved,
             committed.parent_advances,
             build,
+            DriveBudget::OneUnitDeadline,
         )
         .await
         .map_err(|failure| *failure.error)

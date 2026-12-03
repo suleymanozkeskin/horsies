@@ -36,8 +36,8 @@ use crate::workflow_engine::recovery_limit::{
 };
 use crate::workflow_engine::steps::{
     advance_parents, checkout, run_alone, run_in_transaction, step_row_select,
-    ChildFinishDisposition, OwedParentAdvances, ParentAdvance, StepContractError, StepDisposition,
-    CHILD_FINISH,
+    ChildFinishDisposition, DriveBudget, OwedParentAdvances, ParentAdvance, StepContractError,
+    StepDisposition, CHILD_FINISH,
 };
 // ---------------------------------------------------------------------------
 // Recovery report
@@ -966,6 +966,7 @@ async fn advance_after_candidate(
             CheckoutClass::Reserved,
             owed,
             pass.build,
+            DriveBudget::OneUnitDeadline,
         ))
         .await
         .map_err(|failure| *failure.error)
@@ -1037,6 +1038,7 @@ async fn recover_case0(
                     .value(&row.task_index)
                     .finish(),
                 pass.build,
+                DriveBudget::OneUnitDeadline,
             )
             .await
         });
@@ -1172,6 +1174,7 @@ async fn recover_ready_nodes(
                     .value(&task_indexes)
                     .finish(),
                 pass.build,
+                DriveBudget::OneUnitDeadline,
             )
             .await
         });
@@ -1262,6 +1265,7 @@ async fn recover_case1_6(
                 CheckoutClass::Reserved,
                 &CHILD_FINISH.bind().value(&row.sub_workflow_id).finish(),
                 pass.build,
+                DriveBudget::OneUnitDeadline,
             )
             .await
         });
@@ -2194,6 +2198,7 @@ mod cap_tests {
                 .value(&task_indexes)
                 .finish(),
             &child_specs,
+            DriveBudget::OneUnitDeadline,
         )
         .await
     }
@@ -2215,6 +2220,7 @@ mod cap_tests {
                 .value(&task_index)
                 .finish(),
             &child_specs,
+            DriveBudget::OneUnitDeadline,
         )
         .await
     }
