@@ -537,10 +537,14 @@ fn with_placeholder(prefix: &str, rest: &str) -> String {
 
 /// The message of a serde_json encode error, kept only when it names no
 /// value: the strict encoder's non-finite float refusal (its text holds the
-/// float kind, `NaN` or `inf`) and a map key that is not a string. Pure.
+/// float kind, `NaN` or `inf`), its refusal of a number token (the reason
+/// only, never the text of the number), and a map key that is not a string.
+/// Pure.
 pub(crate) fn value_free_encode_text(error: &serde_json::Error) -> String {
     let message = message_without_position(error);
-    let names_no_value = message.starts_with("non-finite ") || message == "key must be a string";
+    let names_no_value = message.starts_with("non-finite ")
+        || message.starts_with("a number is refused: ")
+        || message == "key must be a string";
     match names_no_value {
         true => message,
         false => UNNAMED_ENCODE_FAILURE.to_owned(),

@@ -57,19 +57,39 @@ fn a_number_is_written_as_the_plain_path_writes_it() {
     assert_eq!(stored(parsed(text)), Ok(text.as_bytes().to_vec()));
 }
 
+/// The stored message of a refused number: the reason, and no digit of the
+/// number.
 #[test]
 fn an_integer_of_more_than_4300_digits_is_refused() {
     let at_bound = "9".repeat(INTEGER_DIGITS_BOUND);
     assert_eq!(stored(parsed(&at_bound)), Ok(at_bound.clone().into_bytes()));
-    let inside = format!("[{}]", "9".repeat(INTEGER_DIGITS_BOUND + 1));
-    assert!(stored(parsed(&inside)).is_err());
+    let digits = "9".repeat(INTEGER_DIGITS_BOUND + 1);
+    let message = stored(parsed(&format!("[{digits}]"))).expect_err("4301 digits are refused");
+    assert!(
+        message.contains("a number is refused: JSON integer has more than 4300 digits"),
+        "{message}"
+    );
+    assert!(!message.contains("99999"), "the message names the number");
 }
 
 #[test]
 fn a_float_outside_binary64_is_refused() {
     for text in ["1e400", "-1e400", "[1.5,1e400]"] {
-        assert!(stored(parsed(text)).is_err(), "{text}");
+        let message = stored(parsed(text)).expect_err(text);
+        assert!(
+            message
+                .contains("a number is refused: JSON number is outside the finite binary64 range"),
+            "{text}: {message}"
+        );
     }
+}
+
+/// An integer token is written as an integer: `-0` is `0`, as in the other
+/// clients.
+#[test]
+fn a_negative_zero_integer_is_written_as_zero() {
+    assert_eq!(stored(parsed("-0")), Ok(b"0".to_vec()));
+    assert_eq!(stored(parsed("[-0,0]")), Ok(b"[0,0]".to_vec()));
 }
 
 /// A float inside a `Value` is stored as the plain path stores the same
