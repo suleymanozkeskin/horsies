@@ -21,7 +21,7 @@ use crate::core::history::commands::{
 };
 use crate::core::history::ddl::classes::finite_class_parent_name;
 use crate::core::history::ddl::runtime_names::daily_leaf_name;
-use crate::core::history::errors::HistoryError;
+use crate::core::history::errors::{HistoryError, HISTORY_LEAF_MISSING_SQLSTATE};
 use crate::core::history::maintenance::coverage::{
     ensure_partition_coverage_in_pool, CoverageOutcome,
 };
@@ -542,13 +542,19 @@ async fn missing_relation_is_detected_excluded_reported_and_not_misclassified_as
         .acquire()
         .await
         .expect("acquire missing probe");
+    // A published reader refuses a leaf whose relation is gone with 55H01
+    // (migration 1031), not with the 42P01 of its probe.
     let broken = read_task_detail(&mut connection, task_id)
         .await
         .expect_err("published missing leaf must break execution");
-    assert!(matches!(
-        broken,
-        CallError::Database(ref error) if error.sqlstate() == Some("42P01")
-    ));
+    assert!(
+        matches!(
+            broken,
+            CallError::Database(ref error)
+                if error.sqlstate() == Some(HISTORY_LEAF_MISSING_SQLSTATE)
+        ),
+        "{broken:?}"
+    );
     assert_eq!(
         published_manifest_absent_leaves(&mut connection).await,
         vec![leaf.leaf_name().to_owned()]

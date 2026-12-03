@@ -225,7 +225,9 @@ async function textOf(subject: string, sql: string): Promise<string> {
 
   const value = rows.value.rows[0]?.[0];
 
-  assert.ok(typeof value === "string", `${subject}: the value is text`);
+  if (value === undefined || value === null) {
+    assert.fail(`${subject}: the statement gave no text value`);
+  }
 
   return value;
 }

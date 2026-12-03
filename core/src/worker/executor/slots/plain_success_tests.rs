@@ -14,6 +14,7 @@ use crate::broker::PostgresBroker;
 use crate::core::config::payload::PayloadPolicy;
 use crate::db::{PoolSizing, Reserve, WORKER_RESERVED_CONNECTIONS};
 use crate::events::AttemptStart;
+use crate::test_support::owed_notices::{round_trips_less_drains, settled_drains};
 use crate::test_support::sql::{self, TestPool};
 use crate::worker::executor::protocol::{ResultEnvelopeText, StopReason};
 use crate::worker::finalize_batch::statement::WorkerPoolSuccessWrite;
@@ -367,7 +368,9 @@ async fn two_flushers_and_workflow_node_successes_do_not_deadlock() {
 /// `broker::lifecycle_tests::finalize_batch_rows::a_batch_of_rows_is_one_round_trip`):
 /// a plain success that the outcome writer settles through the batcher is
 /// one round trip on a warm connection of a broker whose pools ping a
-/// connection only after it was idle past their limit.
+/// connection only after it was idle past their limit. The drains of the
+/// owed notices that the end of the write pokes are not round trips of the
+/// write ([`round_trips_less_drains`]).
 #[tokio::test]
 #[serial_test::serial(timing)]
 async fn a_plain_success_settle_is_one_round_trip() {
@@ -375,10 +378,11 @@ async fn a_plain_success_settle_is_one_round_trip() {
     let upstream = pool.url();
     let proxy = WireProxy::start(upstream).await;
     let proxied = single_session_pool(&proxy.url(upstream)).await;
-    let writer = writer(Arc::new(PostgresBroker::from_test_url(
+    let broker = Arc::new(PostgresBroker::from_test_url(
         proxied.url(),
         crate::ClientFamily::Rust,
-    )));
+    ));
+    let writer = writer(Arc::clone(&broker));
     let warm_up = claimed_now();
     seed_running(&pool, warm_up.task_id, WORKER, warm_up.claimed_at).await;
     let warmed = writer.settle(&warm_up, reported_value()).await;
@@ -386,9 +390,11 @@ async fn a_plain_success_settle_is_one_round_trip() {
     let task = claimed_now();
     seed_running(&pool, task.task_id, WORKER, task.claimed_at).await;
 
+    let drains_at_start = settled_drains(&broker).await;
     proxy.reset_round_trips();
     let settled = writer.settle(&task, reported_value()).await;
-    let round_trips = proxy.round_trips();
+    let drains = settled_drains(&broker).await - drains_at_start;
+    let round_trips = round_trips_less_drains(proxy.round_trips(), drains);
 
     assert!(matches!(settled, Settlement::Written(_)), "{:?}", settled);
     assert_eq!(round_trips, 1);
@@ -501,6 +507,11 @@ async fn a_result_that_is_not_held_is_written_by_its_one_send() {
 /// its reply is lost, and no send follows. The end settles as a span that
 /// ended with the commit unknown; history holds the result the one send
 /// carried.
+///
+/// The sends of the write are the requests that carry its task id. The end
+/// of the write pokes the drain of the owed notices, which opens a new
+/// connection after the lost one, so the round trips at the proxy also hold
+/// that connection's setup; the drain carries no task id.
 #[tokio::test]
 #[serial_test::serial(timing)]
 async fn a_result_that_is_not_held_takes_one_send_and_its_lost_reply_ends_the_span() {
@@ -520,14 +531,14 @@ async fn a_result_that_is_not_held_takes_one_send_and_its_lost_reply_ends_the_sp
     seed_running(&pool, task.task_id, WORKER, task.claimed_at).await;
 
     proxy.drop_reply_to_request_carrying(task.task_id.as_bytes());
-    proxy.reset_round_trips();
+    proxy.count_requests_carrying(task.task_id.as_bytes());
     let settled = writer.settle(&task, reported_value()).await;
 
     assert_eq!(
         settled,
         Settlement::EndWriteSpanEnded(crate::events::SpanEndState::CommitUnknown)
     );
-    assert_eq!(proxy.round_trips(), 1, "one send, no second");
+    assert_eq!(proxy.requests_carrying_marker(), 1, "one send, no second");
     assert_eq!(
         history_status(&pool, task.task_id).await.as_deref(),
         Some("COMPLETED")

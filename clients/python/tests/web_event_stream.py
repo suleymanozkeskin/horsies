@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Awaitable
 from typing import Any
 
 
@@ -27,6 +28,8 @@ class AsgiEventStream:
         self._task: asyncio.Task[None] | None = None
         self._start: asyncio.Future[dict[str, Any]] | None = None
         self._buffer = ''
+        # The lines that the current wait read and passed over.
+        self._skipped: list[str] = []
 
     async def __aenter__(self) -> AsgiEventStream:
         self._start = asyncio.get_running_loop().create_future()
@@ -89,32 +92,67 @@ class AsgiEventStream:
 
         await self._app(scope, receive, send)
 
+    # Each wait below ends within its ``timeout_s`` in all. A chunk that
+    # arrives does not extend the wait: the stream sends a heartbeat comment
+    # at a fixed interval (``HEARTBEAT``, core/src/web/events.rs), so a bound
+    # on each chunk read would never end a wait for a data frame that does
+    # not come. An expired wait fails the test with
+    # what it waited for and the lines it read in the meantime.
+
     async def next_line(self, *, timeout_s: float) -> str:
+        return await self._within(timeout_s, 'a line', self._line())
+
+    async def next_data(self, *, timeout_s: float) -> dict[str, Any]:
+        return await self._within(timeout_s, 'a data frame', self._data())
+
+    async def next_comment(self, *, timeout_s: float) -> str:
+        return await self._within(timeout_s, 'a comment line', self._comment())
+
+    async def next_frame(self, *, timeout_s: float) -> str:
+        """The next whole frame, with the blank line that ends it."""
+        return await self._within(timeout_s, 'a whole frame', self._frame())
+
+    async def _within[T](self, timeout_s: float, subject: str, wait: Awaitable[T]) -> T:
+        self._skipped = []
+        try:
+            async with asyncio.timeout(timeout_s):
+                return await wait
+        except TimeoutError:
+            raise AssertionError(
+                f'{subject} of {self._path} did not arrive within {timeout_s} s; '
+                f'lines read in the wait: {self._skipped}; '
+                f'unread text: {self._buffer!r}'
+            ) from None
+
+    async def _chunk(self) -> None:
+        chunk = await self._chunks.get()
+        self._buffer += chunk.decode()
+
+    async def _line(self) -> str:
         while '\n' not in self._buffer:
-            chunk = await asyncio.wait_for(self._chunks.get(), timeout=timeout_s)
-            self._buffer += chunk.decode()
+            await self._chunk()
         line, _, rest = self._buffer.partition('\n')
         self._buffer = rest
         return line
 
-    async def next_data(self, *, timeout_s: float) -> dict[str, Any]:
+    async def _data(self) -> dict[str, Any]:
         while True:
-            line = await self.next_line(timeout_s=timeout_s)
+            line = await self._line()
             if line.startswith('data: '):
                 parsed: dict[str, Any] = json.loads(line.removeprefix('data: '))
                 return parsed
+            self._skipped.append(line)
 
-    async def next_comment(self, *, timeout_s: float) -> str:
+    async def _comment(self) -> str:
         while True:
-            line = await self.next_line(timeout_s=timeout_s)
+            line = await self._line()
             if line.startswith(':'):
                 return line
+            self._skipped.append(line)
 
-    async def next_frame(self, *, timeout_s: float) -> str:
-        """The next whole frame, with the blank line that ends it."""
+    async def _frame(self) -> str:
         while '\n\n' not in self._buffer:
-            chunk = await asyncio.wait_for(self._chunks.get(), timeout=timeout_s)
-            self._buffer += chunk.decode()
+            await self._chunk()
         frame, _, rest = self._buffer.partition('\n\n')
         self._buffer = rest
         return f'{frame}\n\n'

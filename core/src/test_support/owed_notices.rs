@@ -7,6 +7,7 @@
 use std::time::Duration;
 
 use crate::broker::owed_notices::{NoticePump, DRAIN_ROW_LIMIT};
+use crate::broker::PostgresBroker;
 use crate::test_support::sql::{self, TestPool};
 
 /// One drain of the owed notices: `$1` the most rows to take.
@@ -66,4 +67,41 @@ pub(crate) async fn pump_until_idle(pump: &NoticePump) {
         tokio::time::sleep(PUMP_IDLE_INTERVAL).await;
     }
     panic!("the pump is still busy: {:?}", pump.counts());
+}
+
+/// Waits until the pump of the open core pools of `broker` runs no drain
+/// ([`pump_until_idle`]), and returns the drains that the pump ran since the
+/// pools opened. Pools that are not open open first, which connects to
+/// nothing.
+///
+/// # Panics
+///
+/// When the core pools cannot be built, or as [`pump_until_idle`].
+pub(crate) async fn settled_drains(broker: &PostgresBroker) -> u64 {
+    let open = broker
+        .core_pools_for_read()
+        .expect("the core pools of the test broker");
+    pump_until_idle(open.notices()).await;
+    open.notices().counts().drains
+}
+
+/// The round trips of the calls of a span on a broker whose core pools
+/// connect through a counting proxy: `round_trips`, what the proxy counted
+/// in the span, less one per drain of the broker's pump in the span
+/// (`drains`). The end of each write pokes the pump, and each drain is one
+/// statement (`horsies_send_owed_notices`) that the pump sends on the main
+/// pool after the write ended: off the path of the write. The span starts
+/// and ends with the pump settled ([`settled_drains`]), and the calls
+/// return their connection before the pump takes it, so each drain runs on
+/// a connection that has its statement prepared.
+///
+/// # Panics
+///
+/// When `drains` is more than `round_trips`: the proxy did not count a
+/// drain of the pump, so the span is not what the count assumes.
+pub(crate) fn round_trips_less_drains(round_trips: u32, drains: u64) -> u32 {
+    let drains = u32::try_from(drains).expect("the drains of one span fit a u32");
+    round_trips
+        .checked_sub(drains)
+        .expect("the proxy counts each drain of the pump")
 }

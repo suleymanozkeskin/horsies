@@ -5,7 +5,10 @@
 //! Each case runs on a [`CountedBroker`], whose core pools connect through a
 //! proxy that counts round trips. The core sends one round trip per
 //! statement: a step in autocommit is one, and a step that owes a child start
-//! is `BEGIN`, the step, the child start and `COMMIT`. Each case runs once
+//! is `BEGIN`, the step, the child start and `COMMIT`. The end of each write
+//! pokes the pump of the owed notices, which drains on the same pool after
+//! the write, one statement per drain; the count leaves out the drains
+//! ([`CountedBroker::count`]). Each case runs once
 //! before the count on the same broker: that run checks the schema and the
 //! client family, runs the pool's first-use check and prepares the statements on the
 //! connection. The workflows of both runs are started, and their node tasks

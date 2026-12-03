@@ -56,6 +56,7 @@ from tests.integration.monitoring_seeding import (
     insert_rows,
     task_row,
 )
+from tests.integration.autocommit_support import drain_owed_notices
 from tests.session_database import database_name_prefix
 from tests.web_event_stream import AsgiEventStream
 
@@ -64,6 +65,11 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio(loop_scope='function'
 UTC = timezone.utc
 ACT = {INTENT_HEADER: INTENT_VALUE}
 RUNNING_WORKER_ID: Final = 'worker-api-aaaa'
+# The task inserts of the event stream test, and the time between two.
+EVENT_STREAM_CHANGES: Final = 60
+EVENT_STREAM_CHANGE_SPACING_S: Final = 0.25
+# The most time the event stream test waits for its first data frame, in all.
+EVENT_STREAM_WAIT_S: Final = 25.0
 
 
 # --------------------------------------------------------------------------- #
@@ -1016,19 +1022,27 @@ class TestEventStream:
     async def test_a_real_task_change_produces_a_tasks_event(
         self, monitoring: FastAPI, session: AsyncSession
     ) -> None:
-        """Driven through the installed trigger, not a synthesized notify."""
+        """Driven through the installed trigger, not a synthesized notify.
+
+        The trigger owes the ``horsies_task_status`` notice in the insert's
+        transaction (migration 1034), and a drain sends it after the commit.
+        A write through a horsies handle starts the drain itself; the raw
+        SQL insert of this test does not, so the writer drains after each
+        insert.
+        """
 
         async def keep_changing() -> None:
-            for _ in range(60):
+            for _ in range(EVENT_STREAM_CHANGES):
                 await persist(session, make_task())
-                await asyncio.sleep(0.25)
+                await drain_owed_notices(session)
+                await asyncio.sleep(EVENT_STREAM_CHANGE_SPACING_S)
 
         async with AsgiEventStream(monitoring, '/api/events') as stream:
             assert stream.status_code == 200
             assert 'text/event-stream' in stream.headers['content-type']
             writer = asyncio.create_task(keep_changing())
             try:
-                frame = await stream.next_data(timeout_s=25)
+                frame = await stream.next_data(timeout_s=EVENT_STREAM_WAIT_S)
             finally:
                 writer.cancel()
                 try:

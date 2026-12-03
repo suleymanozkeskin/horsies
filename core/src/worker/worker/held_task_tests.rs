@@ -12,6 +12,7 @@
 //!   the run goes to the next child.
 //! - Each test runs on a copy of the installed test template.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -22,6 +23,7 @@ use super::Worker;
 use crate::broker::PostgresBroker;
 use crate::core::config::app::AppConfig;
 use crate::core::config::worker_profile::SelectedProfile;
+use crate::core::task::Execution;
 use crate::test_support::sql::{self, TestPool, TestPoolOptions};
 use crate::test_support::TestDatabase;
 use crate::worker::children::ChildLaunch;
@@ -159,12 +161,23 @@ async fn worker_holding_one_task(config: AppConfig, pid_file: &Path, drain_secs:
             database_url,
             connection: ChildConnection::default(),
         },
-        RegisteredClasses::default(),
+        RegisteredClasses::new(HashMap::from([(
+            HELD_TASK_NAME.to_owned(),
+            Execution::Isolated,
+        )])),
     )
     .expect("a valid test worker")
 }
 
-/// One PENDING task on the default queue, with no retries.
+/// The task name of [`insert_pending_task`], which the worker of
+/// [`worker_holding_one_task`] registers as `ISOLATED`. A row of a name that
+/// no live worker registers goes back to its queue for the grace of its
+/// claiming worker (`no_capable_worker_grace_ms`, migration 1033) and does
+/// not reach the child.
+const HELD_TASK_NAME: &str = "held_task_test";
+
+/// One PENDING task of [`HELD_TASK_NAME`] on the default queue, with no
+/// retries.
 async fn insert_pending_task(pool: &TestPool) -> Uuid {
     let task_id = Uuid::new_v4();
     sql::query(
@@ -178,7 +191,7 @@ async fn insert_pending_task(pool: &TestPool) -> Uuid {
              retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
              updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
          ) VALUES (
-             $1, 'held_task_test', 'default', 100, '{}', NULL, 'ISOLATED',
+             $1, $2, 'default', 100, '{}', NULL, 'ISOLATED',
              'forever', NOW(), NOW(),
              1, decode(repeat('00', 32), 'hex'), NULL,
              'PENDING', NOW(), NULL, NULL, NULL,
@@ -189,6 +202,7 @@ async fn insert_pending_task(pool: &TestPool) -> Uuid {
          )",
     )
     .bind(task_id)
+    .bind(HELD_TASK_NAME)
     .execute(pool)
     .await
     .expect("insert a pending task");

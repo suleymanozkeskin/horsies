@@ -31,7 +31,7 @@ Every histogram has the same 21 bucket upper bounds, in seconds: `0.005`, `0.01`
 
 ## Series Bounds
 
-A series exists from its first sample. The 28 worker metrics whose labels are all closed sets hold at most 176 series together. The other worker metrics have labels whose values the app declares, so the app decides their count:
+A series exists from its first sample. The 28 worker metrics whose labels are all closed sets hold at most 177 series together. The other worker metrics have labels whose values the app declares, so the app decides their count:
 
 - [`horsies.task.attempts`](#horsiestaskattempts): `task`, `queue`, `error_code`
 - [`horsies.task.attempts.end_not_known`](#horsiestaskattemptsend_not_known): `task`, `queue`

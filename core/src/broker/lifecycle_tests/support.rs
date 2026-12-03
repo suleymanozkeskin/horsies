@@ -1071,12 +1071,29 @@ struct DelayHits {
 /// The delays that are armed and not hit yet.
 type ArmedDelays = Arc<Mutex<Vec<DelayTarget>>>;
 
+/// The marker whose requests the proxy counts
+/// ([`WireProxy::count_requests_carrying`]).
+#[derive(Debug)]
+enum CountedMarker {
+    /// No request is counted.
+    NotCounting,
+    /// Each request, of any connection, whose bytes carry this marker.
+    RequestsCarrying(Vec<u8>),
+}
+
+/// The counted marker of a proxy and the requests that carried it.
+#[derive(Debug)]
+struct MarkedRequests {
+    marker: Mutex<CountedMarker>,
+    count: AtomicU32,
+}
+
 /// A TCP proxy to the test database (Python's `RoundTripProxy`). It counts
-/// round trips, and it can drop the reply to one request: the next request,
-/// or the next request that carries a marker. The server receives and runs
-/// the request; the client gets no reply and then a closed connection. It
-/// can also hold one request, or its reply, that carries a marker, for a
-/// fixed time.
+/// round trips, and the requests that carry a marker. It can drop the reply
+/// to one request: the next request, or the next request that carries a
+/// marker. The server receives and runs the request; the client gets no
+/// reply and then a closed connection. It can also hold one request, or its
+/// reply, that carries a marker, for a fixed time.
 pub(crate) struct WireProxy {
     port: u16,
     target: Arc<Mutex<DropTarget>>,
@@ -1085,6 +1102,7 @@ pub(crate) struct WireProxy {
     delays_hit: Arc<DelayHits>,
     dropped: Arc<AtomicBool>,
     round_trips: Arc<AtomicU32>,
+    marked: Arc<MarkedRequests>,
     accept_loop: tokio::task::JoinHandle<()>,
 }
 
@@ -1103,6 +1121,10 @@ impl WireProxy {
         let delays_hit = Arc::new(DelayHits::default());
         let dropped = Arc::new(AtomicBool::new(false));
         let round_trips = Arc::new(AtomicU32::new(0));
+        let marked = Arc::new(MarkedRequests {
+            marker: Mutex::new(CountedMarker::NotCounting),
+            count: AtomicU32::new(0),
+        });
         let accept_loop = tokio::spawn(accept_connections(
             listener,
             upstream_host,
@@ -1114,6 +1136,7 @@ impl WireProxy {
                 delays_hit: Arc::clone(&delays_hit),
                 dropped: Arc::clone(&dropped),
                 round_trips: Arc::clone(&round_trips),
+                marked: Arc::clone(&marked),
             },
         ));
         Self {
@@ -1124,6 +1147,7 @@ impl WireProxy {
             delays_hit,
             dropped,
             round_trips,
+            marked,
             accept_loop,
         }
     }
@@ -1231,6 +1255,34 @@ impl WireProxy {
     pub(crate) fn round_trips(&self) -> u32 {
         self.round_trips.load(Ordering::SeqCst)
     }
+
+    /// Count, from zero, each request of any connection whose bytes carry
+    /// `marker`, for example a bound parameter in its binary form
+    /// ([`WireProxy::requests_carrying_marker`]). A request counts once,
+    /// however many of its reads carry the marker.
+    ///
+    /// Panics when `marker` is empty or longer than
+    /// [`PROXY_MARKER_MAX_BYTES`].
+    pub(crate) fn count_requests_carrying(&self, marker: &[u8]) {
+        assert!(
+            (1..=PROXY_MARKER_MAX_BYTES).contains(&marker.len()),
+            "a request marker has 1 to {PROXY_MARKER_MAX_BYTES} bytes, not {}",
+            marker.len()
+        );
+        *self
+            .marked
+            .marker
+            .lock()
+            .expect("the proxy's counted marker") =
+            CountedMarker::RequestsCarrying(marker.to_vec());
+        self.marked.count.store(0, Ordering::SeqCst);
+    }
+
+    /// The requests that carried the marker of the last
+    /// [`WireProxy::count_requests_carrying`], since that call.
+    pub(crate) fn requests_carrying_marker(&self) -> u32 {
+        self.marked.count.load(Ordering::SeqCst)
+    }
 }
 
 /// The state that every relay of one proxy shares.
@@ -1242,6 +1294,7 @@ struct RelayState {
     delays_hit: Arc<DelayHits>,
     dropped: Arc<AtomicBool>,
     round_trips: Arc<AtomicU32>,
+    marked: Arc<MarkedRequests>,
 }
 
 impl Drop for WireProxy {
@@ -1268,9 +1321,10 @@ async fn accept_connections(
 }
 
 /// Relay one client connection. A client request that follows a server
-/// reply starts a round trip. A read of a request that hits the proxy's
-/// [`DropTarget`] marks the connection; the reply to it is not relayed, and
-/// the client's connection ends after `REPLY_DROP_SETTLE`.
+/// reply starts a round trip. A request that carries the counted marker
+/// counts once. A read of a request that hits the proxy's [`DropTarget`]
+/// marks the connection; the reply to it is not relayed, and the client's
+/// connection ends after `REPLY_DROP_SETTLE`.
 async fn relay(client: TcpStream, upstream: TcpStream, state: RelayState) {
     let (mut client_read, mut client_write) = client.into_split();
     let (mut upstream_read, mut upstream_write) = upstream.into_split();
@@ -1285,6 +1339,7 @@ async fn relay(client: TcpStream, upstream: TcpStream, state: RelayState) {
         delays_hit,
         dropped,
         round_trips,
+        marked,
     } = state;
     let reply_hold = Arc::new(Mutex::new(None::<std::time::Duration>));
     let reply_hold_by_request = Arc::clone(&reply_hold);
@@ -1292,6 +1347,7 @@ async fn relay(client: TcpStream, upstream: TcpStream, state: RelayState) {
     let requests = tokio::spawn(async move {
         let mut buffer = vec![0_u8; PROXY_BUFFER_BYTES];
         let mut request_tail: Vec<u8> = Vec::with_capacity(2 * PROXY_REQUEST_TAIL_BYTES);
+        let mut request_counted = false;
         for _ in 0..PROXY_READ_LIMIT {
             let read = match client_read.read(&mut buffer).await {
                 Ok(0) | Err(_) => return,
@@ -1301,6 +1357,11 @@ async fn relay(client: TcpStream, upstream: TcpStream, state: RelayState) {
             if !opened_by_request.swap(true, Ordering::SeqCst) {
                 round_trips.fetch_add(1, Ordering::SeqCst);
                 request_tail.clear();
+                request_counted = false;
+            }
+            if !request_counted && carries_counted_marker(&marked, &request_tail, bytes) {
+                request_counted = true;
+                let _before = marked.count.fetch_add(1, Ordering::SeqCst);
             }
             if hits_drop_target(&target, &request_tail, bytes) {
                 cut_by_request.store(true, Ordering::SeqCst);
@@ -1390,6 +1451,19 @@ fn hits_drop_target(target: &Mutex<DropTarget>, request_tail: &[u8], read: &[u8]
         *current = DropTarget::Disarmed;
     }
     hit
+}
+
+/// Whether one read of a client request carries the counted marker of
+/// `marked`. `request_tail` holds the last bytes of the earlier reads of the
+/// same request.
+fn carries_counted_marker(marked: &MarkedRequests, request_tail: &[u8], read: &[u8]) -> bool {
+    match &*marked.marker.lock().expect("the proxy's counted marker") {
+        CountedMarker::NotCounting => false,
+        CountedMarker::RequestsCarrying(marker) => [request_tail, read]
+            .concat()
+            .windows(marker.len())
+            .any(|window| window == marker.as_slice()),
+    }
 }
 
 /// Keeps the last [`PROXY_REQUEST_TAIL_BYTES`] bytes of the open request in
