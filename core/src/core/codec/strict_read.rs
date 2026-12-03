@@ -720,10 +720,15 @@ pub(super) fn check_number_token(literal: &str) -> Result<(), NumberTokenRefused
     match is_float {
         false => {
             let unsigned = literal.strip_prefix('-').unwrap_or(literal);
-            let integer_digits = unsigned.bytes().take_while(u8::is_ascii_digit).count();
-            match integer_digits > MAX_INT_DIGITS {
-                true => Err(NumberTokenRefused::IntegerTooLong),
-                false => Ok(()),
+            match (
+                unsigned.is_empty(),
+                unsigned.bytes().all(|byte| byte.is_ascii_digit()),
+            ) {
+                (false, true) if unsigned.len() > MAX_INT_DIGITS => {
+                    Err(NumberTokenRefused::IntegerTooLong)
+                }
+                (false, true) => Ok(()),
+                (true, _) | (_, false) => Err(NumberTokenRefused::NotANumber),
             }
         }
         true => match literal.parse::<f64>() {
