@@ -2833,8 +2833,10 @@ _NAME = r'(?:"?\w+"?\s*\.\s*)?"?(\w+)"?'
 CREATE_FUNCTION = re.compile(
     rf'\bCREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+{_NAME}\s*\(', re.IGNORECASE
 )
+# The argument list is optional: PostgreSQL accepts the name alone when it is
+# not overloaded.
 RENAME_FUNCTION = re.compile(
-    rf'\bALTER\s+FUNCTION\s+{_NAME}\s*\([^)]*\)\s+RENAME\s+TO\s+"?(\w+)"?',
+    rf'\bALTER\s+FUNCTION\s+{_NAME}\s*(?:\([^)]*\))?\s+RENAME\s+TO\s+"?(\w+)"?',
     re.IGNORECASE,
 )
 DOLLAR_QUOTE = re.compile(r'\$(?:[A-Za-z_]\w*)?\$')

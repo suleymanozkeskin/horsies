@@ -2420,6 +2420,24 @@ def test_a_function_renamed_and_created_again_is_refused(tmp_path: Path) -> None
     assert '3_c.sql' in failures[0]
 
 
+def test_a_function_renamed_without_an_argument_list_and_created_again_is_refused(
+    tmp_path: Path,
+) -> None:
+    root = migration_repository(
+        tmp_path,
+        {
+            '1_a.sql': OLD_FUNCTION_SQL,
+            '2_b.sql': 'ALTER FUNCTION f RENAME TO g;\n',
+            '3_c.sql': 'CREATE FUNCTION g(a int) RETURNS int AS $x$ SELECT 0; $x$ LANGUAGE sql;\n',
+        },
+    )
+    check = migration_check('core/migrations/1_a.sql', 'SELECT a + 1')
+    failures = group_verify.match_failures(root, [check])
+    assert len(failures) == 1
+    assert '`f`' in failures[0]
+    assert '3_c.sql' in failures[0]
+
+
 def test_a_find_outside_any_function_is_accepted(tmp_path: Path) -> None:
     root = migration_repository(
         tmp_path, {'1_a.sql': OLD_FUNCTION_SQL, '2_b.sql': NEWER_FUNCTION_SQL}

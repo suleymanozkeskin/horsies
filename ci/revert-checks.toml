@@ -2276,6 +2276,16 @@ replace = '''
 command = 'uvx --with pyyaml pytest .github/scripts/test_group_verify.py::test_a_name_renamed_into_earlier_is_live'
 expect = "fail"
 timeout_minutes = 10
+[[check]]
+id = "gate-rename-without-argument-list"
+file = ".github/scripts/group_verify.py"
+find = '''
+{_NAME}\s*(?:\([^)]*\))?\s+RENAME'''
+replace = '''
+{_NAME}\s*\([^)]*\)\s+RENAME'''
+command = 'uvx --with pyyaml pytest .github/scripts/test_group_verify.py::test_a_function_renamed_without_an_argument_list_and_created_again_is_refused'
+expect = "fail"
+timeout_minutes = 10
 # ---- Contract check: a program commit compares with its checkpoint tag ----
 # The mutation removes the checkpoint base, so a program commit compares with the merge base on main again.
 [[check]]
