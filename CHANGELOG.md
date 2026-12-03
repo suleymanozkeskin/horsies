@@ -8,6 +8,38 @@ and there is no migration contract between pre-1.0 versions.
 
 ## [Unreleased]
 
+- **The texts of a stored exception record are cut, in every client.** The
+  `type`, `module`, `message` and `repr` of a stored exception record are at
+  most `MAX_EXCEPTION_TEXT_BYTES` (16 KiB) of UTF-8 and the `traceback` at most
+  `MAX_TRACEBACK_BYTES` (64 KiB). The Python client had no cut. The Rust and
+  TypeScript clients had the same two sizes, private to each client; all three
+  now take them from the core. One mark rule: a cut text is cut at a
+  character boundary, and the kept text and `EXCEPTION_CUT_MARK` (`[cut]`)
+  together are at most the bound. The mark follows a kept head and precedes a
+  kept tail. The Python client keeps the tail of a traceback, which holds the
+  final exception and the newest frames; the Rust and TypeScript clients keep
+  the head, which prints the newest frame first. The cut applies in the Python
+  child and wherever a `TaskError` with a live exception is serialized, and to
+  the exception text and the type name in the message and in
+  `data.exception_type` of an unhandled exception. A text that was whole is
+  unchanged. New public names: `MAX_EXCEPTION_TEXT_BYTES`,
+  `MAX_TRACEBACK_BYTES`, `EXCEPTION_CUT_MARK` and `MIN_STORED_SIZE` (2 MiB,
+  the least bound of a stored result envelope: it holds the largest error
+  envelope that the library writes under these cuts), in the core, the Python
+  `horsies._catalog.exception_bounds` and the TypeScript `_catalog`.
+
+- **An error above the result bound keeps its code.** An error envelope above
+  the frame body bound is stored as `WORKER_SERIALIZATION_ERROR` as before, and
+  its `data` now has `refused_outcome` (`"value"` or `"error"`) and, for
+  `"error"`, `refused_error_code`, the stored code of the refused error. The
+  over-bound error of an ok value has `refused_outcome` = `"value"`. The
+  retry rule reads the stored code, so a run with this error is not retried
+  for the refused code. New public names: `REFUSED_OUTCOME_KEY`,
+  `REFUSED_ERROR_CODE_KEY`, `REFUSED_OUTCOME_VALUE`, `REFUSED_OUTCOME_ERROR`,
+  `RefusedOutcome` and the second argument of
+  `result_over_bound_envelope_text` in the core; the Python function
+  `horsies._core.error_over_bound_envelope_text`.
+
 - **Web UI: run states and task origin.** The run list filter and the run views
   use the run states `ACTIVE`, `PAUSED`, `BLOCKED`,
   `RUNNING_IF_NOT_COMPLETE_ACTIONS`, `COMPLETED`, `FAILED`, `CANCELLED` and

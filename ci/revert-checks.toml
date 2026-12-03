@@ -2320,3 +2320,160 @@ replace = '''
 command = 'uvx --with pyyaml pytest .github/scripts/test_group_verify.py::test_the_contract_check_of_a_program_commit_compares_with_its_checkpoint'
 expect = "fail"
 timeout_minutes = 10
+
+# ---- Exception texts: the cuts, the mark, the least stored size, and the code that an over-bound error keeps ----
+# Each mutation removes one property: the mark inside the bound, the published sizes, the cut at each writer of an
+# exception record, the refused code in the data of the over-bound error, and the least stored size.
+
+[[check]]
+id = "exception-cut-mark-inside-the-bound"
+file = "core/src/core/task/exception_text.rs"
+find = '''let mut end = limit.saturating_sub(EXCEPTION_CUT_MARK.len());'''
+replace = '''let mut end = limit;'''
+command = '''cargo test -p horsies-core --lib -- core::task::exception_text'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "exception-text-bounds-are-the-published-sizes"
+file = "core/src/core/task/exception_text.rs"
+find = '''pub const MAX_TRACEBACK_BYTES: usize = 64 * 1024;'''
+replace = '''pub const MAX_TRACEBACK_BYTES: usize = 128 * 1024;'''
+command = '''cargo test -p horsies-core --lib -- core::task::exception_text'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "panic-hook-cuts-the-panic-text"
+file = "core/src/worker/executor/child_host/panic.rs"
+find = '''text: cut(payload_text(info.payload()), MAX_EXCEPTION_TEXT_BYTES),'''
+replace = '''text: payload_text(info.payload()),'''
+command = '''cargo test -p horsies-core --lib -- child_host::panic::tests::the_hook_cuts_a_long_panic_text_with_the_mark_inside_the_bound'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "over-bound-error-keeps-the-refused-code"
+file = "core/src/worker/executor/child_host/run.rs"
+find = '''result_over_bound_end(task_name, &RefusedOutcome::Error { code })'''
+replace = '''result_over_bound_end(task_name, &RefusedOutcome::Value)'''
+command = '''cargo test -p horsies-core --lib -- child_host::tests::an_error_above_the_bound_keeps_its_code_in_the_over_bound_data child_host::stored_form_vector_tests::every_writer_of_the_over_bound_error_writes_the_vector_text'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "over-bound-error-code-key-is-published"
+file = "core/src/core/task/result_blocks.rs"
+find = '''pub const REFUSED_ERROR_CODE_KEY: &str = "refused_error_code";'''
+replace = '''pub const REFUSED_ERROR_CODE_KEY: &str = "refused_code";'''
+command = '''cargo test -p horsies-core --lib -- child_host::stored_form_vector_tests::every_writer_of_the_over_bound_error_writes_the_vector_text'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "over-bound-error-of-a-value-names-a-value"
+file = "core/src/core/task/result_blocks.rs"
+find = '''serde_json::Value::from(REFUSED_OUTCOME_VALUE),'''
+replace = '''serde_json::Value::from(REFUSED_OUTCOME_ERROR),'''
+command = '''cargo test -p horsies-core --lib -- child_host::stored_form_vector_tests::every_writer_of_the_over_bound_error_writes_the_vector_text'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "least-stored-size-holds-the-largest-library-error"
+file = "core/src/core/task/result_blocks.rs"
+find = '''pub const MIN_STORED_SIZE: u64 = 2 * 1024 * 1024;'''
+replace = '''pub const MIN_STORED_SIZE: u64 = 64 * 1024;'''
+command = '''cargo test -p horsies-core --lib -- child_host::tests::the_largest_panic_envelope_fits_the_least_stored_size'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "python-cut-keeps-the-mark-inside-the-bound"
+file = "clients/python/horsies/core/codec/exception_cut.py"
+find = '''kept_bytes = bound_bytes - _MARK_BYTES'''
+replace = '''kept_bytes = bound_bytes'''
+command = '''cd clients/python && uv run pytest tests/unit/test_exception_cut.py -q'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "python-traceback-keeps-its-tail"
+file = "clients/python/horsies/core/codec/error_payload.py"
+find = '''_traceback_without_input(exc), MAX_TRACEBACK_BYTES, KeptEnd.TAIL,'''
+replace = '''_traceback_without_input(exc), MAX_TRACEBACK_BYTES, KeptEnd.HEAD,'''
+command = '''cd clients/python && uv run pytest tests/unit/test_exception_cut.py -q'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "python-repr-is-cut"
+file = "clients/python/horsies/core/codec/error_payload.py"
+find = '''_repr_without_input(exc), MAX_EXCEPTION_TEXT_BYTES, KeptEnd.HEAD,'''
+replace = '''_repr_without_input(exc), MAX_EXCEPTION_TEXT_BYTES * 8, KeptEnd.HEAD,'''
+command = '''cd clients/python && uv run pytest tests/unit/test_exception_cut.py -q'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "python-task-exception-message-is-cut"
+file = "clients/python/horsies/core/worker/child_runner.py"
+find = '''message=f'{bounded_exception_type_name(e)}: {bounded_exception_text(e)}','''
+replace = '''message=f'{type(e).__name__}: {exception_text(e)}','''
+command = '''cd clients/python && uv run pytest tests/unit/test_exception_cut.py -q'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "python-unhandled-exception-type-is-cut"
+file = "clients/python/horsies/core/task_decorator.py"
+find = '''data={'exception_type': bounded_exception_type_name(exc)},'''
+replace = '''data={'exception_type': type(exc).__name__},'''
+command = '''cd clients/python && uv run pytest tests/unit/test_task_decorator.py -q -k a_long_exception_text_and_type_name_are_cut'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "python-over-bound-error-keeps-the-refused-code"
+file = "clients/python/horsies/core/worker/child_main.py"
+find = '''text = core.error_over_bound_envelope_text(task_name, error_code)'''
+replace = '''text = core.result_over_bound_envelope_text(task_name)'''
+command = '''cd clients/python && uv run pytest tests/unit/test_exception_cut.py -q'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "python-error-envelope-names-its-code"
+file = "clients/python/horsies/core/worker/child_runner.py"
+find = '''ResultEnvelope(serialize_error_payload(error), refused_of(outcome)),'''
+replace = '''ResultEnvelope(serialize_error_payload(error)),'''
+command = '''cd clients/python && uv run pytest tests/unit/test_exception_cut.py -q'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "typescript-cut-keeps-the-mark-inside-the-bound"
+file = "clients/typescript/horsies/src/child/thrown-error.ts"
+find = '''const keptBudget = bytes - CUT_MARK_BYTES;'''
+replace = '''const keptBudget = bytes;'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/child/thrown-error.test.ts'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "typescript-traceback-uses-the-traceback-bound"
+file = "clients/typescript/horsies/src/child/thrown-error.ts"
+find = '''cutExceptionText(chainText(error), MAX_TRACEBACK_BYTES)'''
+replace = '''cutExceptionText(chainText(error), MAX_EXCEPTION_TEXT_BYTES)'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/child/thrown-error.test.ts'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "typescript-test-run-over-bound-names-a-value"
+file = "clients/typescript/horsies/src/testing/run.ts"
+find = '''[REFUSED_OUTCOME_KEY]: REFUSED_OUTCOME_VALUE,'''
+replace = ''''''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/testing/run.test.ts'''
+expect = "fail"
+timeout_minutes = 45
