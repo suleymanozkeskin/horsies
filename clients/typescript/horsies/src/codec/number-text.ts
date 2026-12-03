@@ -12,6 +12,8 @@
 // for repeated keys (the last one wins) or lone surrogate escapes: the core refuses them first.
 
 import { MAX_JSON_DEPTH } from "../_catalog/codec_bounds.ts";
+import { END_SLICE_BYTES, END_SLICE_VALUES } from "./end-path-bounds.ts";
+import { unreachable } from "../wire/unreachable.ts";
 import type { JsonText } from "./json-text.ts";
 
 /** A float text whose value is an integer: `h.float()` takes `value`, `h.int()` refuses it. */
@@ -78,6 +80,81 @@ export function readTree(text: JsonText): TreeValue {
   }
 
   return value;
+}
+
+/** An open container of the sliced reader: an array with its items, or an object with the key that waits for a value. */
+type OpenContainer =
+  | { readonly kind: "array"; readonly items: TreeValue[] }
+  | { readonly kind: "object"; readonly object: Record<string, TreeValue>; key: string };
+
+/** What the sliced reader does next: read a value, or give a finished value to the container that holds it. */
+type ReadStep =
+  | { readonly kind: "readValue" }
+  | { readonly kind: "readKey" }
+  | { readonly kind: "scanString"; readonly role: StringRole; readonly scan: StringScan }
+  | { readonly kind: "finished"; readonly value: TreeValue };
+
+/** What a string literal of the sliced reader is: a value, or the key of the object on top of the stack. */
+type StringRole = "value" | "key";
+
+/** A string literal that the sliced reader scans in parts: the offset it reached, the text built so far, its start. */
+type StringScan = { at: number; start: number; built: string };
+
+/**
+ * The tree of `text`, read in slices: the same tree as `readTree`, with an explicit stack in place of recursion. It
+ * yields after it read `END_SLICE_BYTES` characters (also inside one long string or key) or `END_SLICE_VALUES` values,
+ * whichever comes first; `addWork` gets the characters read since the last yield, before each yield and at the end.
+ * Precondition and failure as `readTree`. Pure but for `addWork`.
+ */
+export function* readTreeInSlices(text: JsonText, addWork: (characters: number) => void): Generator<void, TreeValue> {
+  const reader = new TreeReader(text);
+  const stack: OpenContainer[] = [];
+  let step: ReadStep = { kind: "readValue" };
+  let sliceStart = 0;
+  let sliceValues = 0;
+
+  for (;;) {
+    switch (step.kind) {
+      case "readValue":
+        step = reader.readValueStart(stack);
+        break;
+      case "readKey":
+        step = reader.beginKey();
+        break;
+      case "scanString":
+        step = reader.scanStep(stack, step, Math.max(1, END_SLICE_BYTES - (reader.at - sliceStart)));
+        break;
+      case "finished":
+        step = reader.attach(stack, step.value);
+        break;
+      default:
+        return unreachable(step, "readTreeInSlices");
+    }
+
+    if (step.kind === "finished") {
+      sliceValues += 1;
+
+      if (stack.length === 0) {
+        reader.skipSpace();
+
+        if (reader.at !== text.length) {
+          reader.fail("data after the value");
+        }
+
+        addWork(reader.at - sliceStart);
+
+        return step.value;
+      }
+    }
+
+    if (sliceValues >= END_SLICE_VALUES || reader.at - sliceStart >= END_SLICE_BYTES) {
+      addWork(reader.at - sliceStart);
+      sliceStart = reader.at;
+      sliceValues = 0;
+
+      yield;
+    }
+  }
 }
 
 /** Whether a tree value is an array. Pure. */
@@ -161,6 +238,105 @@ class TreeReader {
     }
   }
 
+  /**
+   * The sliced reader's first step on a value: a scalar is a finished value; a container opens (an empty one is a
+   * finished value) and the next step reads its first value.
+   */
+  readValueStart(stack: OpenContainer[]): ReadStep {
+    this.skipSpace();
+
+    switch (this.text.charCodeAt(this.at)) {
+      case OPEN_BRACE:
+        return this.openObject(stack);
+      case OPEN_BRACKET:
+        return this.openArray(stack);
+      case QUOTE:
+        return { kind: "scanString", role: "value", scan: this.beginString() };
+      case LOWER_T:
+        return { kind: "finished", value: this.word("true", true) };
+      case LOWER_F:
+        return { kind: "finished", value: this.word("false", false) };
+      case LOWER_N:
+        return { kind: "finished", value: this.word("null", null) };
+      default:
+        return { kind: "finished", value: this.number() };
+    }
+  }
+
+  private openArray(stack: OpenContainer[]): ReadStep {
+    this.enter(stack.length);
+    this.at += 1;
+    this.skipSpace();
+
+    if (this.text.charCodeAt(this.at) === CLOSE_BRACKET) {
+      this.at += 1;
+
+      return { kind: "finished", value: [] };
+    }
+
+    stack.push({ kind: "array", items: [] });
+
+    return { kind: "readValue" };
+  }
+
+  private openObject(stack: OpenContainer[]): ReadStep {
+    this.enter(stack.length);
+    this.at += 1;
+    this.skipSpace();
+
+    if (this.text.charCodeAt(this.at) === CLOSE_BRACE) {
+      this.at += 1;
+
+      return { kind: "finished", value: newTreeObject() };
+    }
+
+    stack.push({ kind: "object", object: newTreeObject(), key: "" });
+
+    return { kind: "readKey" };
+  }
+
+  /**
+   * Give `value` to the container on top of the stack, then read the separator: a comma opens the next value of the
+   * container; its closing character finishes the container, which is the next value to give.
+   */
+  attach(stack: OpenContainer[], value: TreeValue): ReadStep {
+    const top = stack.at(-1);
+
+    if (top === undefined) {
+      return { kind: "finished", value };
+    }
+
+    switch (top.kind) {
+      case "array":
+        top.items.push(value);
+        break;
+      case "object":
+        top.object[top.key] = value;
+        break;
+      default:
+        return this.fail("an open container outside its type");
+    }
+
+    this.skipSpace();
+    const code = this.text.charCodeAt(this.at);
+
+    this.at += 1;
+
+    if (code === COMMA) {
+      return { kind: top.kind === "object" ? "readKey" : "readValue" };
+    }
+
+    if (code === (top.kind === "array" ? CLOSE_BRACKET : CLOSE_BRACE)) {
+      stack.pop();
+
+      return { kind: "finished", value: top.kind === "array" ? top.items : top.object };
+    }
+
+    return this.fail(
+      top.kind === "array" ? "an array without a comma or a closing bracket" : "an object without a comma or a closing brace",
+    );
+  }
+
   value(depth: number): TreeValue {
     this.skipSpace();
 
@@ -214,18 +390,84 @@ class TreeReader {
   }
 
   string(): string {
-    const text = this.text;
-    let at = this.at + 1;
-    let start = at;
-    let built = "";
+    const scan = this.beginString();
 
-    for (;;) {
+    this.scanChunk(scan, Number.POSITIVE_INFINITY);
+
+    return scan.built;
+  }
+
+  /** A scan at the opening quote of the string literal at `at`. */
+  beginString(): StringScan {
+    return { at: this.at + 1, start: this.at + 1, built: "" };
+  }
+
+  /** The key that the sliced reader starts on: the object on top of the stack waits for it. */
+  beginKey(): ReadStep {
+    this.skipSpace();
+
+    if (this.text.charCodeAt(this.at) !== QUOTE) {
+      this.fail("an object key that is not a string");
+    }
+
+    return { kind: "scanString", role: "key", scan: this.beginString() };
+  }
+
+  /** Scan up to `limit` characters of a string literal; the step after it: the same scan, or the finished string. */
+  scanStep(stack: OpenContainer[], step: Extract<ReadStep, { kind: "scanString" }>, limit: number): ReadStep {
+    if (!this.scanChunk(step.scan, limit)) {
+      return step;
+    }
+
+    switch (step.role) {
+      case "value":
+        return { kind: "finished", value: step.scan.built };
+      case "key":
+        return this.keyScanned(stack, step.scan.built);
+      default:
+        return unreachable(step.role, "scanStep");
+    }
+  }
+
+  private keyScanned(stack: OpenContainer[], key: string): ReadStep {
+    const top = stack.at(-1);
+
+    if (top === undefined || top.kind !== "object") {
+      return this.fail("a key outside an object");
+    }
+
+    this.skipSpace();
+
+    if (this.text.charCodeAt(this.at) !== COLON) {
+      this.fail("an object key without a colon");
+    }
+
+    this.at += 1;
+    top.key = key;
+
+    return { kind: "readValue" };
+  }
+
+  /**
+   * Scan at most `limit` characters of the literal. True when the closing quote was read: `this.at` is after it and
+   * `scan.built` is the string. False when the limit came first: `this.at` is the offset reached and `scan` keeps the
+   * state for the next call.
+   */
+  scanChunk(scan: StringScan, limit: number): boolean {
+    const text = this.text;
+    const stop = scan.at + limit;
+    let at = scan.at;
+    let start = scan.start;
+    let built = scan.built;
+
+    while (at < stop) {
       const code = text.charCodeAt(at);
 
       if (code === QUOTE) {
+        scan.built = built + text.slice(start, at);
         this.at = at + 1;
 
-        return built + text.slice(start, at);
+        return true;
       }
 
       if (code === BACKSLASH) {
@@ -243,6 +485,13 @@ class TreeReader {
 
       at += 1;
     }
+
+    scan.built = built + text.slice(start, at);
+    scan.at = at;
+    scan.start = at;
+    this.at = at;
+
+    return false;
   }
 
   escape(at: number): string {

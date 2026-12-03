@@ -95,6 +95,27 @@ export type RunCancelStateRecord =
   | { readonly kind: "requested"; readonly cause: CancelCauseName }
   | { readonly kind: "runEnded" };
 
+/**
+ * How the latch of the end path of a run answered at the return of its body:
+ * - `latched`: the body returned first; the deadline no longer applies, a stop still does; the result text has
+ *   `resultBytesBound` bytes at most;
+ * - `alreadyStopped`: a stop came first with `cause`; the end path does not run;
+ * - `notAnAsyncRun`: a blocking run; its end path does not go through this call;
+ * - `unknownRun`: the run was settled before.
+ */
+export type BodyReturnedRecord =
+  | { readonly kind: "latched"; readonly resultBytesBound: number }
+  | { readonly kind: "alreadyStopped"; readonly cause: CancelCauseName }
+  | { readonly kind: "notAnAsyncRun" }
+  | { readonly kind: "unknownRun" };
+
+/** What one slice of end-path work found: the run goes on, or a stop with `cause` ended it. */
+export type EndPathStepRecord =
+  | { readonly kind: "continue" }
+  | { readonly kind: "stopped"; readonly cause: CancelCauseName }
+  | { readonly kind: "notAnAsyncRun" }
+  | { readonly kind: "unknownRun" };
+
 /** How a registration of spawned work ended. Nothing was registered unless `registered`. */
 export type SpawnRegistration =
   | { readonly kind: "registered"; readonly workKey: bigint }
@@ -202,6 +223,8 @@ export interface ChildAddon {
   settleBodyValue(runKey: bigint, json: string): NativeEnvelope<BodySettle>;
   settleBodyError(runKey: bigint, error: NativeTaskError): NativeEnvelope<BodySettle>;
   runCancelStateOf(runKey: bigint): NativeEnvelope<RunCancelStateRecord>;
+  bodyReturned(runKey: bigint): NativeEnvelope<BodyReturnedRecord>;
+  endPathWork(runKey: bigint, work: number): NativeEnvelope<EndPathStepRecord>;
   registerSpawn(runKey: bigint, name: string): NativeEnvelope<SpawnRegistration>;
   endSpawn(workKey: bigint): NativeEnvelope<SpawnEnd>;
   loopTurned(): NativeEnvelope<undefined>;

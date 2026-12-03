@@ -5,11 +5,13 @@ import { nativeValue, nativeValueAsync } from "../call/envelope.ts";
 import type { NativeTaskError } from "../sends/addon.ts";
 import { childAddon } from "./addon.ts";
 import type {
+  BodyReturnedRecord,
   BodySettle,
   ChildArgumentsCheck,
   ChildHostPlan,
   ChildPost,
   ChildServeEnd,
+  EndPathStepRecord,
   RunCancelStateRecord,
   SpawnEnd,
   SpawnRegistration,
@@ -46,6 +48,16 @@ export function settleBodyError(runKey: bigint, error: NativeTaskError): BodySet
 /** The cancel state of the run `runKey`, read while the JavaScript thread runs a sync body. */
 export function runCancelStateOf(runKey: bigint): RunCancelStateRecord {
   return nativeValue("runCancelStateOf", () => childAddon().runCancelStateOf(runKey));
+}
+
+/** The body of the async run `runKey` returned: the latch of its end path. */
+export function bodyReturned(runKey: bigint): BodyReturnedRecord {
+  return nativeValue("bodyReturned", () => childAddon().bodyReturned(runKey));
+}
+
+/** One slice of the end path of the async run `runKey` is done: add its `work`, then read the run's stop. */
+export function endPathWork(runKey: bigint, work: number): EndPathStepRecord {
+  return nativeValue("endPathWork", () => childAddon().endPathWork(runKey, work));
 }
 
 /** Register spawned work of the run `runKey`, named `name` in the reports. */

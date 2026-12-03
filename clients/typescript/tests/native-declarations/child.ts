@@ -9,6 +9,7 @@ import type {
   BodyFactsMode,
   BodyFactsRecord,
   BodyForm,
+  BodyReturnedRecord,
   BodySettle,
   BodyWorkflowRecord,
   CancelCauseName,
@@ -20,6 +21,7 @@ import type {
   ChildPost,
   ChildServeEnd,
   ChildTaskEntry,
+  EndPathStepRecord,
   MemoryLimitRecord,
   RunCancelStateRecord,
   SpawnEnd,
@@ -37,6 +39,8 @@ export const serveChildMatches: SameFunction<typeof Generated.serveChild, ChildA
 export const settleValueMatches: SameFunction<typeof Generated.settleBodyValue, ChildAddon["settleBodyValue"]> = true;
 export const settleErrorMatches: SameFunction<typeof Generated.settleBodyError, ChildAddon["settleBodyError"]> = true;
 export const cancelStateMatches: SameFunction<typeof Generated.runCancelStateOf, ChildAddon["runCancelStateOf"]> = true;
+export const bodyReturnedMatches: SameFunction<typeof Generated.bodyReturned, ChildAddon["bodyReturned"]> = true;
+export const endPathWorkMatches: SameFunction<typeof Generated.endPathWork, ChildAddon["endPathWork"]> = true;
 export const registerSpawnMatches: SameFunction<typeof Generated.registerSpawn, ChildAddon["registerSpawn"]> = true;
 export const endSpawnMatches: SameFunction<typeof Generated.endSpawn, ChildAddon["endSpawn"]> = true;
 export const loopTurnedMatches: SameFunction<typeof Generated.loopTurned, ChildAddon["loopTurned"]> = true;
@@ -57,6 +61,8 @@ export const carrierMatches: Mutual<Generated.BodyCarrierRecord, BodyCarrierReco
 export const factsMatches: Mutual<Generated.BodyFactsRecord, BodyFactsRecord> = true;
 export const postMatches: Mutual<Generated.ChildPost, ChildPost> = true;
 export const bodyEndMatches: Mutual<Generated.BodyEndRecord, BodyEndRecord> = true;
+export const bodyReturnedRecordMatches: Mutual<Generated.BodyReturnedRecord, BodyReturnedRecord> = true;
+export const endPathStepRecordMatches: Mutual<Generated.EndPathStepRecord, EndPathStepRecord> = true;
 export const memoryLimitMatches: Mutual<Generated.MemoryLimitRecord, MemoryLimitRecord> = true;
 export const settleMatches: Mutual<Generated.BodySettle, BodySettle> = true;
 export const cancelStateRecordMatches: Mutual<Generated.RunCancelStateRecord, RunCancelStateRecord> = true;

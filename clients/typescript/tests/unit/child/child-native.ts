@@ -2,11 +2,13 @@
 
 import type { ChildNative } from "../../../horsies/src/child/host.ts";
 import type {
+  BodyReturnedRecord,
   BodySettle,
   ChildArgumentsCheck,
   ChildHostPlan,
   ChildPost,
   ChildServeEnd,
+  EndPathStepRecord,
   RunCancelStateRecord,
   SpawnEnd,
   SpawnRegistration,
@@ -104,6 +106,26 @@ export class FakeChildNative implements ChildNative {
     return parts.code.kind === "custom" && this.refusedCodes.has(parts.code.code)
       ? { kind: "refused", cause: "the code breaks a rule" }
       : { kind: "built", error: new FakeTaskError(parts) };
+  }
+
+  /** The answer of the latch of each `bodyReturned`. */
+  latch: BodyReturnedRecord = { kind: "latched", resultBytesBound: 1_073_741_823 };
+  /** The answer of each `endPathWork`. */
+  step: EndPathStepRecord = { kind: "continue" };
+  /** The work of each `endPathWork` call, in order. */
+  readonly works: number[] = [];
+
+  bodyReturned(): BodyReturnedRecord {
+    this.calls.push("bodyReturned");
+
+    return this.latch;
+  }
+
+  endPathWork(_runKey: bigint, work: number): EndPathStepRecord {
+    this.calls.push("endPathWork");
+    this.works.push(work);
+
+    return this.step;
   }
 
   runCancelStateOf(): RunCancelStateRecord {
