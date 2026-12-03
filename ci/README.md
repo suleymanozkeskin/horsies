@@ -164,8 +164,8 @@ step splits the entries, in file order, into four parts of at most 256 entries
 (the earlier parts full first), and refuses a file with more than 1024 entries.
 Each `[[check]]` entry is one mutation and one command. Each of the jobs
 `revert-1` .. `revert-4` runs `group-verify-revert.yml` for one part, with one
-matrix job for each entry and at most 16 at the same time per part. A part
-without entries is skipped:
+matrix job for each entry and at most 16 at the same time. The parts run one
+after another. A part without entries is skipped:
 
 1. The `find` text must occur in `file` exactly once. Zero or two or more
    matches make the entry fail.

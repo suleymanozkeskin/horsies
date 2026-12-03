@@ -1248,6 +1248,33 @@ def test_the_gate_fails_a_skipped_required_job() -> None:
     ]
 
 
+def test_the_gate_fails_a_filled_revert_part_skipped_by_a_cancelled_run() -> None:
+    required = group_verify.required_jobs(PLAIN_DISPATCH, ['a'] * 257)
+    assert {'revert-1', 'revert-2'} <= set(required)
+    assert not {'revert-3', 'revert-4'} & set(required)
+    jobs = {job: JobResult.SUCCESS for job in required}
+    jobs['revert-1'] = JobResult.CANCELLED
+    jobs['revert-2'] = JobResult.SKIPPED
+    failures = group_verify.gate_failures(jobs, required, PLAIN_DISPATCH, {}, [])
+    assert group_verify.GateFailure('revert-1', 'the job ended cancelled') in failures
+    assert (
+        group_verify.GateFailure('revert-2', 'this run requires the job, and it was skipped')
+        in failures
+    )
+
+
+def test_the_revert_parts_run_one_after_another() -> None:
+    jobs = _workflow_jobs()
+    assert _needs(jobs['revert-1']) == ['resolve', 'revert-plan']
+    for number in (2, 3, 4):
+        assert _needs(jobs[f'revert-{number}']) == [
+            'resolve',
+            'revert-plan',
+            f'revert-{number - 1}',
+        ]
+        assert '!cancelled()' in _condition(jobs[f'revert-{number}'])
+
+
 def test_the_gate_passes_a_clean_plain_dispatch_with_skipped_fault_jobs() -> None:
     required = group_verify.required_jobs(PLAIN_DISPATCH, [])
     jobs = {job: JobResult.SUCCESS for job in required}

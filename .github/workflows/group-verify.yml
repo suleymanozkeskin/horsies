@@ -61,6 +61,9 @@ jobs:
       contents: read
     outputs:
       sha: ${{ steps.sha.outputs.sha }}
+      uv_version: ${{ env.UV_VERSION }}
+      typescript_node_version: ${{ env.TYPESCRIPT_NODE_VERSION }}
+      typescript_bun_version: ${{ env.TYPESCRIPT_BUN_VERSION }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1154,7 +1157,11 @@ jobs:
   # checks that group_verify.py plan accepts. Each job calls
   # group-verify-revert.yml, which runs one matrix entry per id: the command on
   # the unchanged tree must pass, the command on the mutated tree must fail.
-  # A part without ids is skipped (an empty matrix is an error in Actions).
+  # The parts run one after another (revert-N needs revert-(N-1)), each with
+  # max-parallel 16, so at most 16 revert jobs run at a time and the suite jobs
+  # of the run still get runners. `!cancelled()` starts a part when the
+  # previous part failed. A part without ids is skipped (an empty matrix is an
+  # error in Actions); the parts fill in order, so every part after it is empty.
   revert-1:
     needs: [resolve, revert-plan]
     if: >-
@@ -1170,9 +1177,12 @@ jobs:
     with:
       ids: ${{ needs.revert-plan.outputs.ids_1 }}
       sha: ${{ needs.resolve.outputs.sha }}
+      uv_version: ${{ needs.resolve.outputs.uv_version }}
+      typescript_node_version: ${{ needs.resolve.outputs.typescript_node_version }}
+      typescript_bun_version: ${{ needs.resolve.outputs.typescript_bun_version }}
 
   revert-2:
-    needs: [resolve, revert-plan]
+    needs: [resolve, revert-plan, revert-1]
     if: >-
       ${{
         !cancelled()
@@ -1186,9 +1196,12 @@ jobs:
     with:
       ids: ${{ needs.revert-plan.outputs.ids_2 }}
       sha: ${{ needs.resolve.outputs.sha }}
+      uv_version: ${{ needs.resolve.outputs.uv_version }}
+      typescript_node_version: ${{ needs.resolve.outputs.typescript_node_version }}
+      typescript_bun_version: ${{ needs.resolve.outputs.typescript_bun_version }}
 
   revert-3:
-    needs: [resolve, revert-plan]
+    needs: [resolve, revert-plan, revert-2]
     if: >-
       ${{
         !cancelled()
@@ -1202,9 +1215,12 @@ jobs:
     with:
       ids: ${{ needs.revert-plan.outputs.ids_3 }}
       sha: ${{ needs.resolve.outputs.sha }}
+      uv_version: ${{ needs.resolve.outputs.uv_version }}
+      typescript_node_version: ${{ needs.resolve.outputs.typescript_node_version }}
+      typescript_bun_version: ${{ needs.resolve.outputs.typescript_bun_version }}
 
   revert-4:
-    needs: [resolve, revert-plan]
+    needs: [resolve, revert-plan, revert-3]
     if: >-
       ${{
         !cancelled()
@@ -1218,6 +1234,9 @@ jobs:
     with:
       ids: ${{ needs.revert-plan.outputs.ids_4 }}
       sha: ${{ needs.resolve.outputs.sha }}
+      uv_version: ${{ needs.resolve.outputs.uv_version }}
+      typescript_node_version: ${{ needs.resolve.outputs.typescript_node_version }}
+      typescript_bun_version: ${{ needs.resolve.outputs.typescript_bun_version }}
 
 
   # Rust fault worker binary (debug, matching python-wheel --profile dev).

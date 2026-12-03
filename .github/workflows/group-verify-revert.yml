@@ -5,8 +5,8 @@ name: Group Verify Revert Checks
 # matrix entry per id: the command on the unchanged tree must pass, the command
 # on the mutated tree must fail (.github/scripts/group_verify.py run). The job
 # has every toolchain of the suites and a PostgreSQL 16 server; the command
-# builds what it needs. max-parallel 16: jobs above the concurrent-job limit of
-# the plan wait in the queue, so the suite jobs of the same run still start. An
+# builds what it needs. max-parallel 16; the four parts run one after another,
+# so at most 16 revert jobs run at a time and the suite jobs still start. An
 # entry runs its command twice, each run bounded by its timeout_minutes (at
 # most 60), inside the job timeout.
 on:
@@ -20,16 +20,28 @@ on:
         description: The commit to check out
         type: string
         required: true
+      uv_version:
+        description: The uv version (UV_VERSION of group-verify.yml)
+        type: string
+        required: true
+      typescript_node_version:
+        description: The Node version (TYPESCRIPT_NODE_VERSION of group-verify.yml)
+        type: string
+        required: true
+      typescript_bun_version:
+        description: The Bun version (TYPESCRIPT_BUN_VERSION of group-verify.yml)
+        type: string
+        required: true
 
 permissions: {}
 
-# The same values as the env of group-verify.yml (a called workflow does not
-# inherit the env of its caller).
+# A called workflow does not inherit the env of its caller. The versions come
+# from the inputs; UV_PROJECT is a path in the workspace.
 env:
   UV_PROJECT: ${{ github.workspace }}/clients/python
-  UV_VERSION: "0.11.14"
-  TYPESCRIPT_NODE_VERSION: "26.13.1"
-  TYPESCRIPT_BUN_VERSION: "1.4.4"
+  UV_VERSION: ${{ inputs.uv_version }}
+  TYPESCRIPT_NODE_VERSION: ${{ inputs.typescript_node_version }}
+  TYPESCRIPT_BUN_VERSION: ${{ inputs.typescript_bun_version }}
 
 jobs:
   revert:
