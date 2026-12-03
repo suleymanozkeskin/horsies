@@ -119,9 +119,10 @@ pub use crate::core::history::periods::RetentionDays;
 
 // The baseline SQL files, which horsies._core hands to the Python install,
 // and every SQL file of the migration chain, for the test harnesses. The
-// versions of the Exclusive migrations, for the contract snapshot.
+// versions of the migrations that run only in an advance, for the contract
+// snapshot.
 pub use crate::broker::migrations::{
-    exclusive_migration_versions, migration_sql_file_texts, BASELINE_SQL_FILE_TEXTS,
+    advance_migration_versions, migration_sql_file_texts, BASELINE_SQL_FILE_TEXTS,
 };
 
 // lifecycle operations of a client handle (`PostgresBroker::release_claims`,

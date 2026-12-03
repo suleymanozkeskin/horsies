@@ -146,7 +146,7 @@ fn each_kind_of_item_parses_from_its_line() {
         "constraint t.u UNIQUE (a, b)",
         "constraint t.p PRIMARY KEY (a)",
         "constraint t.f FOREIGN KEY (a) REFERENCES u(id)",
-        "migration 1010 EXCLUSIVE",
+        "migration 1010 ADVANCE",
         "protocol notify x payload task_id",
         "unique_index t.t_a_key CREATE UNIQUE INDEX t_a_key ON public.t USING btree (a)",
         "trigger t.t_notify CREATE TRIGGER t_notify AFTER INSERT ON public.t FOR EACH ROW EXECUTE FUNCTION f()",
@@ -210,10 +210,10 @@ fn each_change_of_the_contract_is_found() {
                 ContractChange::RequiredColumnAddedToExistingTable(_)
             )
         }),
-        (base_with(&["migration 1010 EXCLUSIVE"]), |change| {
+        (base_with(&["migration 1010 ADVANCE"]), |change| {
             matches!(
                 change,
-                ContractChange::ExclusiveMigrationAdded { version: 1010 }
+                ContractChange::AdvanceMigrationAdded { version: 1010 }
             )
         }),
         (
@@ -881,25 +881,25 @@ fn the_committed_snapshot_holds_this_builds_protocol_items() {
     }
 }
 
-/// The committed snapshot lists exactly the Exclusive migrations of this
-/// build's chain, one `migration <version> EXCLUSIVE` line each.
+/// The committed snapshot lists exactly the migrations of this build's chain
+/// that run only in an advance, one `migration <version> ADVANCE` line each.
 #[test]
-fn the_committed_snapshot_holds_exactly_this_builds_exclusive_migrations() {
+fn the_committed_snapshot_holds_exactly_this_builds_advance_migrations() {
     let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../core/contract");
     let text = std::fs::read_to_string(directory.join("contract.snapshot")).expect("snapshot");
     let committed = Snapshot::parse(&text).expect("a canonical snapshot");
     let mut listed: Vec<ContractItem> = committed
         .items()
         .iter()
-        .filter(|item| matches!(item, ContractItem::ExclusiveMigration { .. }))
+        .filter(|item| matches!(item, ContractItem::AdvanceMigration { .. }))
         .cloned()
         .collect();
     listed.sort_by_key(ContractItem::render);
-    let mut expected = exclusive_migration_items();
+    let mut expected = advance_migration_items();
     expected.sort_by_key(ContractItem::render);
     assert!(
         !expected.is_empty(),
-        "the chain declares Exclusive migrations"
+        "the chain declares migrations that run only in an advance"
     );
     assert_eq!(listed, expected);
 }

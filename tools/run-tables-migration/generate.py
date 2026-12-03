@@ -67,6 +67,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import edits  # noqa: E402  (the data module of the run tables, next to this file)
 import function_names  # noqa: E402  (the data module of the function names, next to this file)
 
+DESCRIPTION: Final = "Write the generated sections of the run table migrations from the newest texts of the chain."
 CHAIN_DIRECTORIES: Final = ("core/baseline", "core/migrations")
 SCRIPT_PATH: Final = "tools/run-tables-migration/generate.py"
 MAX_STATEMENT_LINES: Final = 2000  # bound of one CREATE FUNCTION statement
@@ -281,8 +282,9 @@ def definition_of(raw: str) -> Definition:
         raise ReadFailure(f"git grep line not understood: {raw!r}")
     path = match_.group("path")
     line = int(match_.group("line"))
-    match match_.group("verb"):
-        case str(verb) if verb.startswith("CREATE"):
+    verb: str | None = match_.group("verb")
+    match verb:
+        case str() if verb.startswith("CREATE"):
             return Created(path=path, line=line, name=match_.group("name"))
         case str():
             return Dropped(path=path, line=line, name=match_.group("name"))
@@ -656,7 +658,7 @@ def run_target(target: Target) -> TargetResult:
 
 
 def main(argv: Sequence[str]) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(description=DESCRIPTION)
     parser.add_argument("--check", action="store_true", help="exit 1 when a migration differs")
     parser.add_argument("--list", action="store_true", help="print the re-created function names")
     parser.add_argument(
@@ -666,6 +668,7 @@ def main(argv: Sequence[str]) -> int:
         help="only this migration (repeatable); default: every target, in chain order",
     )
     arguments = parser.parse_args(argv)
+    check: bool = arguments.check
     chosen = [target for target in TARGETS if arguments.migration is None or target.key in arguments.migration]
     differs = False
     for target in chosen:
@@ -682,7 +685,7 @@ def main(argv: Sequence[str]) -> int:
             return 3
         if arguments.list:
             print("\n".join(result.names))
-        match arguments.check:
+        match check:
             case True if result.updated != result.current:
                 print(f"generate: {target.migration} differs from the script output", file=sys.stderr)
                 differs = True

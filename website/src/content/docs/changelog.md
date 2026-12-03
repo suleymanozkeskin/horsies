@@ -1731,10 +1731,12 @@ there is no migration contract between pre-1.0 versions.
   the retryable statement error of the last run, whose statement name is the
   migration's script name (it carries the version); the version and the wait
   are logged.
-  An `Exclusive` migration that is pending on a database settled at the
-  build's own release line stops the install with a panic that names it (a
-  release defect). The contract snapshot lists each `Exclusive` migration
-  (`migration <version> EXCLUSIVE`).
+  Each migration also declares its contract change: `Compatible`, or
+  `NeedsAdvance` (a build of the older line cannot run beside it). A
+  migration that is `Exclusive` or `NeedsAdvance` runs only in an advance:
+  pending on a database settled at the build's own release line, it stops
+  the install with a panic that names it (a release defect). The contract
+  snapshot lists each such migration (`migration <version> ADVANCE`).
 
 - **Core: the worker claims nothing while its liveness lock is not held.**
   The claim loop claims nothing, and starts no row held for its queue cap,
