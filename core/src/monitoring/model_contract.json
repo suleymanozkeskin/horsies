@@ -669,8 +669,8 @@
       "enum": {
         "name": "TaskOrigin",
         "values": [
-          "PLAIN",
-          "GRAPH_NODE"
+          "GRAPH_NODE",
+          "PLAIN"
         ]
       }
     },
@@ -777,8 +777,8 @@
               "enum": {
                 "name": "TaskOrigin",
                 "values": [
-                  "PLAIN",
-                  "GRAPH_NODE"
+                  "GRAPH_NODE",
+                  "PLAIN"
                 ]
               }
             },
@@ -882,8 +882,8 @@
       "enum": {
         "name": "TaskOrigin",
         "values": [
-          "PLAIN",
-          "GRAPH_NODE"
+          "GRAPH_NODE",
+          "PLAIN"
         ]
       }
     },

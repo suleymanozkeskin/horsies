@@ -109,6 +109,8 @@ of the claim of a segment of the timing of a node of a run
 
 INLINE_KIND_NAMES: Final[Mapping[Place, str]] = {
     ('NodeEndpointTerminalInfo', 'status'): 'TerminalNodeStatus',
+    ('TaskSummary', 'task_origin'): 'TaskOrigin',
+    ('TaskDetail', 'task_origin'): 'TaskOrigin',
 }
 """The name of each union and enum that a contract model writes inline, by
 its field: the name of the Rust type."""
