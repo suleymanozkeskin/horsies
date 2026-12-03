@@ -29,7 +29,7 @@ import { SliceBuffer, type TakenSlice } from "../codec/slice-buffer.ts";
 import { walkResult, type WalkRefused } from "../codec/end-path-writer.ts";
 import type { BodyReturnedRecord, EndPathStepRecord, ResultAppend } from "../native/child/addon.ts";
 import type { Kind } from "../wire/kinds.ts";
-import { ClientDefect } from "../thrown-errors.ts";
+import { ClientDefect, CoreDefect } from "../thrown-errors.ts";
 import { unreachable } from "../wire/unreachable.ts";
 import type { LoopMarks } from "./run-table.ts";
 import type { CancelCause } from "./runtime.ts";
@@ -226,13 +226,46 @@ export type TransferredWalk = {
  * `END_SLICE_BYTES` bytes with no surrogate pair cut. After the latch answered `latched`. Effects: the loop turns between
  * two slices; the pieces and the work of each slice go to the main thread. Every exit waits until the pieces in
  * transit are acknowledged, so the run's result follows its last piece. Throws what a user callback of the result kind
- * throws.
+ * throws, after the pieces in transit are acknowledged. A defect of the port (a `CoreDefect`) leaves the walk at once. If
+ * the wait after a user throw fails with a defect, that defect is thrown and its text names the user's error too.
  */
 export async function walkTransferred(walk: TransferredWalk): Promise<SlicedEnd> {
-  const end = await transferredSlices(walk);
+  let end: SlicedEnd;
+
+  try {
+    end = await transferredSlices(walk);
+  } catch (thrown) {
+    if (thrown instanceof CoreDefect) {
+      throw thrown;
+    }
+
+    await drainAfterUserThrow(walk.port, thrown instanceof Error ? thrown.message : String(thrown));
+
+    throw thrown;
+  }
+
   const drained = await walk.port.drain();
 
   return end.kind === "written" && drained.kind === "overBound" ? { kind: "overBound" } : end;
+}
+
+/**
+ * Wait for the pieces in transit after the walk threw `userError`. Returns when they are acknowledged. If the wait
+ * fails with a defect, the defect wins (a defect crashes loud) and its text names `userError`.
+ */
+async function drainAfterUserThrow(port: EndPathTransferPort, userError: string): Promise<void> {
+  try {
+    await port.drain();
+  } catch (drainFailure) {
+    if (!(drainFailure instanceof CoreDefect)) {
+      throw drainFailure;
+    }
+
+    throw new ClientDefect({
+      subject: "seat end path",
+      rule: `the wait for the pieces in transit failed (${drainFailure.message}) after the walk of the result threw (${userError})`,
+    });
+  }
 }
 
 async function transferredSlices(walk: TransferredWalk): Promise<SlicedEnd> {

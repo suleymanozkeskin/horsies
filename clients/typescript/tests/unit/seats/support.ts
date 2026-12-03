@@ -3,6 +3,8 @@
 
 import assert from "node:assert/strict";
 
+import { z } from "zod";
+
 import { createHorsies, type Horsies } from "../../../horsies/src/app.ts";
 import type { AppContext } from "../../../horsies/src/app/context.ts";
 import { appInternals } from "../../../horsies/src/app/internals.ts";
@@ -44,9 +46,32 @@ export const fetchPage = defineTask({
   timeoutMs: 5_000,
 });
 
-/** The app of `crunch` and `fetchPage`, built with the fakes; a failed create fails the test. */
+/** A `SHARED_THREAD` task whose result is an object of two strings: the walk of it reads each member in turn. */
+export const reportPage = defineTask({
+  name: "report_page",
+  input: { url: h.string() },
+  output: h.object({ a: h.string(), b: h.string() }),
+  execution: "SHARED_THREAD",
+  timeoutMs: 5_000,
+});
+
+/** A `SHARED_THREAD` task whose member `b` has a check that throws when the walk reaches it. */
+export const checkedPage = defineTask({
+  name: "checked_page",
+  input: { url: h.string() },
+  output: z.object({
+    a: z.string(),
+    b: z.string().refine(() => {
+      throw new Error("check boom");
+    }),
+  }),
+  execution: "SHARED_THREAD",
+  timeoutMs: 5_000,
+});
+
+/** The app of the seat tasks, built with the fakes; a failed create fails the test. */
 export function seatApp(): Horsies {
-  const created = createHorsies({ database: { databaseUrl: DATABASE_URL }, databaseOutageTolerance: OutageTolerance.none(), idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }), tasks: [crunch, fetchPage] }, fakeEnvironment());
+  const created = createHorsies({ database: { databaseUrl: DATABASE_URL }, databaseOutageTolerance: OutageTolerance.none(), idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }), tasks: [crunch, fetchPage, reportPage, checkedPage] }, fakeEnvironment());
 
   if (!created.ok) {
     assert.fail(`the seat app was refused: ${created.error.refusals.map((refused) => refused.message).join("; ")}`);

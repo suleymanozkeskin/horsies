@@ -370,4 +370,19 @@ describe("the port on the addon", () => {
     native.append = "unknownRun";
     assert.throws(() => port.append("4"), /unknownRun/u);
   });
+
+  test("the fake native keeps the bytes of a piece and checks the UTF-8 of the whole text at the settle", () => {
+    const native = new FakeChildNative();
+    const euro = new TextEncoder().encode("\u20ac");
+
+    // A 3-byte character cut after its first byte, and after its second.
+    native.appendResultBytes(7n, euro.slice(0, 1));
+    native.appendResultBytes(7n, euro.slice(1, 2));
+    native.appendResultBytes(7n, euro.slice(2));
+    native.settleBodyBlocks(7n);
+    assert.deepEqual(native.values, [[7n, "\u20ac"]]);
+
+    native.appendResultBytes(8n, euro.slice(0, 2));
+    assert.throws(() => native.settleBodyBlocks(8n), /encoded data was not valid/u);
+  });
 });

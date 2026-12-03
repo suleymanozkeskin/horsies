@@ -11,7 +11,7 @@ import { describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { getHeapStatistics, serialize } from "node:v8";
 
-import { type EndPathHost, walkTransferred } from "../../../horsies/src/child/end-path.ts";
+import { type EndPathHost, type EndPathTransferPort, walkTransferred } from "../../../horsies/src/child/end-path.ts";
 import { END_SLICE_BYTES } from "../../../horsies/src/codec/end-path-bounds.ts";
 import { implementationOf, implementationParts } from "../../../horsies/src/contract/implementation.ts";
 import { defineTask } from "../../../horsies/src/contract/public.ts";
@@ -26,7 +26,7 @@ import {
   type SeatOutcome,
   type SeatToMain,
 } from "../../../horsies/src/seats/protocol.ts";
-import type { CoreDefect } from "../../../horsies/src/thrown-errors.ts";
+import { ClientDefect, type CoreDefect } from "../../../horsies/src/thrown-errors.ts";
 import { checkedKind } from "../../../horsies/src/wire/kinds.ts";
 import { h } from "../../../horsies/src/wire/builders.ts";
 import { ok } from "../../../horsies/src/wire/result.ts";
@@ -39,8 +39,10 @@ import {
   type FakeIsolatePort,
   fakeChannel,
   FakeSeatEvents,
+  checkedPage,
   fetchPage,
   seatApp,
+  reportPage,
   settled,
   TEST_SEAT_BOUNDS,
   testPoolSize,
@@ -381,6 +383,8 @@ class Pair {
     const app = seatApp();
 
     app.implement(fetchPage, (_input, { ok: value }) => value(taskText()));
+    app.implement(reportPage, (_input, { ok: value }) => value(this.report()));
+    app.implement(checkedPage, (_input, { ok: value }) => value({ a: "x".repeat(END_SLICE_BYTES + 100), b: "b" }));
 
     const { channel, port } = fakeChannel(0, 1, "manual");
 
@@ -424,11 +428,14 @@ class Pair {
 
   readonly booted: Promise<void>;
 
-  run(): void {
+  /** What the body of `reportPage` returns; a test sets it. */
+  report: () => { readonly a: string; readonly b: string } = () => ({ a: "a", b: "b" });
+
+  run(runKey: bigint = RUN_KEY, taskName: string = "fetch_page"): void {
     const post: SeatRunPost = {
       kind: "runBody",
-      runKey: RUN_KEY,
-      taskName: "fetch_page",
+      runKey,
+      taskName,
       inputJson: '{"url":"u"}',
       taskId: TASK_ID,
       attempt: 1,
@@ -440,12 +447,25 @@ class Pair {
   }
 
   async finished(boundMs: number): Promise<SeatOutcome> {
-    await until(() => this.settles.length > 0 || this.defects.length > 0, boundMs, "the settle of the run");
+    return await this.finishedRun(RUN_KEY, boundMs);
+  }
+
+  /** The outcome of the settle of `runKey`; a held turn of the main thread is released while the run waits. */
+  async finishedRun(runKey: bigint, boundMs: number): Promise<SeatOutcome> {
+    const settledOf = () => this.settles.find(([key]) => key === runKey);
+
+    await until(
+      () => {
+        this.endPath.releaseTurn();
+
+        return settledOf() !== undefined || this.defects.length > 0;
+      },
+      boundMs,
+      "the settle of the run",
+    );
     assert.deepEqual(this.defects.map((defect) => defect.message), []);
 
-    const settled = this.settles[0] ?? assert.fail("the run did not settle");
-
-    return settled[2];
+    return (settledOf() ?? assert.fail("the run did not settle"))[2];
   }
 }
 
@@ -577,6 +597,129 @@ describe("a seat isolate and the seat pool, one thread", () => {
     assert.ok(mostInTransit <= END_PIECES_IN_FLIGHT, `most in transit ${String(mostInTransit)}`);
     assert.deepEqual(await pair.finished(30_000), { kind: "blocks" });
     assert.equal(pair.endPath.textOf(RUN_KEY).length, 6 * MIB + 2);
+  });
+});
+
+describe("a user throw in the middle of the walk, at the pair level", () => {
+  const SECOND_RUN = 8n;
+
+  /** The run settles as an unhandled exception, with no defect on either side; the seat then serves a second run. */
+  async function assertSettlesAsUnhandled(pair: Pair, expectedCause: RegExp): Promise<void> {
+    const outcome = await pair.finished(30_000);
+
+    assert.equal(outcome.kind, "error");
+    assert.equal(outcome.kind === "error" ? outcome.parts.code.code : "", "UNHANDLED_EXCEPTION");
+    assert.match(outcome.kind === "error" ? JSON.stringify(outcome.parts.message) : "", expectedCause);
+    assert.deepEqual(pair.defects.map((defect) => defect.message), []);
+    assert.equal(pair.endPath.latches.length, 1);
+
+    pair.run(SECOND_RUN, "fetch_page");
+
+    assert.deepEqual(await pair.finishedRun(SECOND_RUN, 30_000), { kind: "blocks" });
+    assert.deepEqual(pair.defects.map((defect) => defect.message), []);
+  }
+
+  for (const holdTurns of [true, false]) {
+    test(`a getter that throws after a first slice of pieces: the run settles UNHANDLED_EXCEPTION, no defect, the seat serves the next run (holdTurns ${String(holdTurns)})`, async () => {
+      const pair = new Pair(() => "second run");
+
+      pair.report = () => ({
+        a: "x".repeat(END_SLICE_BYTES + 100),
+        get b(): string {
+          throw new Error("getter boom");
+        },
+      });
+      await pair.booted;
+      pair.endPath.holdTurns = holdTurns;
+      pair.run(RUN_KEY, "report_page");
+      await assertSettlesAsUnhandled(pair, /getter boom/u);
+      assert.ok(pair.port.postsOf("piece").length >= 1, "a piece was in transit when the getter threw");
+    });
+  }
+
+  for (const holdTurns of [true, false]) {
+    test(`a check of the result kind that throws after a first slice of pieces: the same outcome (holdTurns ${String(holdTurns)})`, async () => {
+      const pair = new Pair(() => "second run");
+
+      await pair.booted;
+      pair.endPath.holdTurns = holdTurns;
+      pair.run(RUN_KEY, "checked_page");
+      await assertSettlesAsUnhandled(pair, /check boom/u);
+      assert.ok(pair.port.postsOf("piece").length >= 1, "a piece was in transit when the check threw");
+    });
+  }
+});
+
+describe("walkTransferred waits for the pieces in transit on every exit", () => {
+  const kind = kindOf(h.object({ a: h.string(), b: h.string() }));
+
+  const value = {
+    a: "x".repeat(END_SLICE_BYTES + 100),
+    get b(): string {
+      throw new Error("planned throw");
+    },
+  };
+
+  test("a throw of the user: the pieces in transit are acknowledged before the walk rejects with the user's error", async () => {
+    const stub = new Stub();
+
+    stub.autoAck = false;
+
+    let rejected = false;
+
+    const walking = walkTransferred({ port: stub.path, kind, value }).catch((thrown: Error) => {
+      rejected = true;
+
+      return thrown;
+    });
+
+    await until(() => stub.inFlight > 0, 5_000, "a piece in transit");
+    await settled();
+    assert.equal(rejected, false, "the walk rejected with a piece in transit");
+
+    while (stub.inFlight > 0) {
+      stub.ack();
+      await settled();
+    }
+
+    const thrown = await walking;
+
+    assert.ok(thrown instanceof Error && /planned throw/u.test(thrown.message), String(thrown));
+  });
+
+  test("a defect of the wait after a user throw wins, and its text names the user's error", async () => {
+    const port: EndPathTransferPort = {
+      latch: () => Promise.resolve({ kind: "latched" }),
+      send: () => Promise.resolve({ kind: "appended" }),
+      work: () => ({ kind: "continue" }),
+      turn: () => Promise.resolve(),
+      drain: () => Promise.reject(new ClientDefect({ subject: "probe", rule: "the wait broke" })),
+    };
+
+    const thrown = await walkTransferred({ port, kind, value }).catch((caught: Error) => caught);
+
+    assert.ok(thrown instanceof ClientDefect, String(thrown));
+    assert.match(thrown.message, /the wait broke/u);
+    assert.match(thrown.message, /planned throw/u);
+  });
+
+  test("a defect of the port during the walk leaves at once, with no wait", async () => {
+    let drains = 0;
+
+    const port: EndPathTransferPort = {
+      latch: () => Promise.resolve({ kind: "latched" }),
+      send: () => Promise.reject(new ClientDefect({ subject: "probe", rule: "the send broke" })),
+      work: () => ({ kind: "continue" }),
+      turn: () => Promise.resolve(),
+      drain: () => {
+        drains += 1;
+
+        return Promise.resolve({ kind: "appended" });
+      },
+    };
+
+    await assert.rejects(walkTransferred({ port, kind, value }), /the send broke/u);
+    assert.equal(drains, 0);
   });
 });
 

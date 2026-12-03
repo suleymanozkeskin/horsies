@@ -89,15 +89,15 @@ describe("the messages of a seat isolate", () => {
   }
 
   test("a piece that is not an ArrayBuffer, and work that is not a whole number, are defects", () => {
-    assert.throws(() => parseSeatToMain({ kind: "piece", protocol: 1, runKey: 1n, bytes: "[1]" }), /bytes/);
-    assert.throws(() => parseSeatToMain({ kind: "piece", protocol: 1, runKey: 1n, bytes: new Uint8Array(1) }), /bytes/);
-    assert.throws(() => parseSeatToMain({ kind: "work", protocol: 1, runKey: 1n, units: 1.5 }), /units/);
-    assert.throws(() => parseSeatToMain({ kind: "work", protocol: 1, runKey: 1n, units: -1 }), /units/);
+    assert.throws(() => parseSeatToMain({ kind: "piece", protocol: SEAT_PROTOCOL_VERSION, runKey: 1n, bytes: "[1]" }), /bytes/);
+    assert.throws(() => parseSeatToMain({ kind: "piece", protocol: SEAT_PROTOCOL_VERSION, runKey: 1n, bytes: new Uint8Array(1) }), /bytes/);
+    assert.throws(() => parseSeatToMain({ kind: "work", protocol: SEAT_PROTOCOL_VERSION, runKey: 1n, units: 1.5 }), /units/);
+    assert.throws(() => parseSeatToMain({ kind: "work", protocol: SEAT_PROTOCOL_VERSION, runKey: 1n, units: -1 }), /units/);
   });
 
   test("a piece moves its buffer: the clone holds the bytes, and the sender's buffer is empty", () => {
     const bytes = new TextEncoder().encode("[1,2]").buffer;
-    const moved = parseSeatToMain(structuredClone({ kind: "piece", protocol: 1, runKey: 1n, bytes }, { transfer: [bytes] }));
+    const moved = parseSeatToMain(structuredClone({ kind: "piece", protocol: SEAT_PROTOCOL_VERSION, runKey: 1n, bytes }, { transfer: [bytes] }));
 
     assert.equal(bytes.byteLength, 0);
     assert.equal(moved.kind === "piece" ? new TextDecoder().decode(moved.bytes) : "", "[1,2]");
@@ -112,7 +112,7 @@ describe("the messages of a seat isolate", () => {
   });
 
   test("a field of another type is a defect", () => {
-    assert.throws(() => parseSeatToMain({ kind: "result", protocol: 1, runKey: 7, outcome: { kind: "blocks" } }), /runKey/);
+    assert.throws(() => parseSeatToMain({ kind: "result", protocol: SEAT_PROTOCOL_VERSION, runKey: 7, outcome: { kind: "blocks" } }), /runKey/);
     assert.throws(() => parseSeatToMain({ kind: "result", protocol: 1, runKey: 7n, outcome: { kind: "maybe" } }), /outcome/);
     assert.throws(
       () => parseSeatToMain({ kind: "op", protocol: 1, requestId: 1, request: { area: "web", operation: {} } }),
@@ -172,9 +172,9 @@ describe("the messages of the main thread", () => {
   });
 
   test("an answer of the end path outside its type is a defect", () => {
-    assert.throws(() => parseMainToSeat({ kind: "latchAnswer", protocol: 1, runKey: 1n, answer: { kind: "maybe" } }), /latch/);
-    assert.throws(() => parseMainToSeat({ kind: "pieceAck", protocol: 1, runKey: 1n, answer: "unknownRun" }), /answer to a piece/);
-    assert.throws(() => parseMainToSeat({ kind: "workAck", protocol: 1, runKey: 1n, progress: { kind: "stopped", cause: "LEFT_WORK" } }), /LEFT_WORK/);
+    assert.throws(() => parseMainToSeat({ kind: "latchAnswer", protocol: SEAT_PROTOCOL_VERSION, runKey: 1n, answer: { kind: "maybe" } }), /latch/);
+    assert.throws(() => parseMainToSeat({ kind: "pieceAck", protocol: SEAT_PROTOCOL_VERSION, runKey: 1n, answer: "unknownRun" }), /answer to a piece/);
+    assert.throws(() => parseMainToSeat({ kind: "workAck", protocol: SEAT_PROTOCOL_VERSION, runKey: 1n, progress: { kind: "stopped", cause: "LEFT_WORK" } }), /LEFT_WORK/);
   });
 
   test("a cancel cause outside the three causes and a defect code as a refusal are defects", () => {

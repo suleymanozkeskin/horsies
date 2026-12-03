@@ -28,7 +28,7 @@ there is no migration contract between pre-1.0 versions.
   to the core for each turn of its loop, as a `Uint8Array` that the new addon
   call `appendResultBytes` copies into the result blocks before it returns: the
   main thread decodes nothing, and the core checks the UTF-8 of the whole text
-  at the settle (a piece may end inside a multi-byte character). The seat posts its work at most twice
+  at the settle (the addon takes a piece that ends inside a multi-byte character; a seat never cuts one). The seat posts its work at most twice
   per second, which keeps the end path of a long unit alive in the parent, and
   it ends the walk when a stop (an operator cancel or a lost claim) reaches it.
   The deadline does not stop an end path after the latch. The result message

@@ -632,8 +632,8 @@ describe("the end path of a run through the seat pool", () => {
     fakes.send(0, { kind: "latch", protocol: SEAT_PROTOCOL_VERSION, runKey: 5n });
     assert.deepEqual(fakes.endPath.latches, [5n, 5n]);
     assert.deepEqual(fakes.isolate(0).posts.slice(1), [
-      { kind: "latchAnswer", protocol: 1, runKey: 5n, answer: { kind: "latched" } },
-      { kind: "latchAnswer", protocol: 1, runKey: 5n, answer: { kind: "alreadyStopped", cause: "OPERATOR" } },
+      { kind: "latchAnswer", protocol: SEAT_PROTOCOL_VERSION, runKey: 5n, answer: { kind: "latched" } },
+      { kind: "latchAnswer", protocol: SEAT_PROTOCOL_VERSION, runKey: 5n, answer: { kind: "alreadyStopped", cause: "OPERATOR" } },
     ]);
   });
 
@@ -668,8 +668,8 @@ describe("the end path of a run through the seat pool", () => {
     fakes.send(0, pieceMessage(5n, "x"));
     await settled();
     assert.deepEqual(fakes.isolate(0).posts.slice(1), [
-      { kind: "pieceAck", protocol: 1, runKey: 5n, answer: "appended" },
-      { kind: "pieceAck", protocol: 1, runKey: 5n, answer: "overBound" },
+      { kind: "pieceAck", protocol: SEAT_PROTOCOL_VERSION, runKey: 5n, answer: "appended" },
+      { kind: "pieceAck", protocol: SEAT_PROTOCOL_VERSION, runKey: 5n, answer: "overBound" },
     ]);
   });
 
@@ -709,13 +709,13 @@ describe("the end path of a run through the seat pool", () => {
     const { pool, fakes } = await bootedPool(1);
 
     pool.run(runPost(5n));
-    fakes.send(0, { kind: "work", protocol: 1, runKey: 5n, units: 40 });
+    fakes.send(0, { kind: "work", protocol: SEAT_PROTOCOL_VERSION, runKey: 5n, units: 40 });
     fakes.endPath.workAnswer = { kind: "stopped", cause: "CLAIM_LOST" };
-    fakes.send(0, { kind: "work", protocol: 1, runKey: 5n, units: 2 });
+    fakes.send(0, { kind: "work", protocol: SEAT_PROTOCOL_VERSION, runKey: 5n, units: 2 });
     assert.deepEqual(fakes.endPath.works, [[5n, 40], [5n, 2]]);
     assert.deepEqual(fakes.isolate(0).posts.slice(1), [
-      { kind: "workAck", protocol: 1, runKey: 5n, progress: { kind: "continue" } },
-      { kind: "workAck", protocol: 1, runKey: 5n, progress: { kind: "stopped", cause: "CLAIM_LOST" } },
+      { kind: "workAck", protocol: SEAT_PROTOCOL_VERSION, runKey: 5n, progress: { kind: "continue" } },
+      { kind: "workAck", protocol: SEAT_PROTOCOL_VERSION, runKey: 5n, progress: { kind: "stopped", cause: "CLAIM_LOST" } },
     ]);
   });
 
@@ -723,8 +723,8 @@ describe("the end path of a run through the seat pool", () => {
     const { pool, fakes } = await bootedPool(1);
 
     fakes.send(0, pieceMessage(9n, "x"));
-    fakes.send(0, { kind: "latch", protocol: 1, runKey: 9n });
-    fakes.send(0, { kind: "work", protocol: 1, runKey: 9n, units: 1 });
+    fakes.send(0, { kind: "latch", protocol: SEAT_PROTOCOL_VERSION, runKey: 9n });
+    fakes.send(0, { kind: "work", protocol: SEAT_PROTOCOL_VERSION, runKey: 9n, units: 1 });
     assert.equal(fakes.defects.length, 3);
     pool.run(runPost(5n));
     fakes.endPath.holdTurns = true;

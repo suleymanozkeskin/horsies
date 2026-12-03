@@ -621,8 +621,8 @@ timeout_minutes = 45
 [[check]]
 id = "ts-body-end-path-not-bracketed"
 file = "clients/typescript/horsies/src/child/body.ts"
-find = '  return run.marks.endPath(() => outcomeOfResult(run, result));'
-replace = '  return outcomeOfResult(run, result);'
+find = '      return notStopped(run.marks.endPath(() => outcomeOfResult(run, result)));'
+replace = '      return notStopped(outcomeOfResult(run, result));'
 command = 'cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && node --test tests/unit/child/end-path-brackets.test.ts'
 expect = "fail"
 timeout_minutes = 45
@@ -2204,8 +2204,8 @@ timeout_minutes = 45
 [[check]]
 id = "ts-bridge-piece-past-the-bound-is-kept"
 file = "clients/typescript/bridge/src/child/body.rs"
-find = '        ResultOutput::Writing(blocks) => blocks.append(text.as_bytes()).err(),'
-replace = '        ResultOutput::Writing(blocks) => blocks.append(text.as_bytes()).err().and(None::<ResultOverBound>),'
+find = '        ResultOutput::Writing(blocks) => blocks.append(bytes).err(),'
+replace = '        ResultOutput::Writing(blocks) => blocks.append(bytes).err().and(None::<ResultOverBound>),'
 command = 'cargo test -p horsies-typescript --lib -- child::body::tests::a_piece_past_the_bound_ends_the_run_over_bound --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -2254,5 +2254,14 @@ file = "clients/typescript/horsies/src/seats/pool.ts"
 find = 'this.#deps.endPath.append(runKey, new Uint8Array(bytes))'
 replace = 'this.#deps.endPath.append(runKey, new TextEncoder().encode(new TextDecoder().decode(bytes)))'
 command = 'cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/seats/pool.test.ts -t "the pool hands a piece to the core as bytes"'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "ts-seat-walk-drains-the-pieces-after-a-user-throw"
+file = "clients/typescript/horsies/src/child/end-path.ts"
+find = '    await drainAfterUserThrow(walk.port, thrown instanceof Error ? thrown.message : String(thrown));'
+replace = '    void drainAfterUserThrow;'
+command = 'cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/seats/end-path-transfer.test.ts -t "a user throw in the middle of the walk"'
 expect = "fail"
 timeout_minutes = 45

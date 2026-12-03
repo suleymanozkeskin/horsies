@@ -139,10 +139,23 @@ export class FakeChildNative implements ChildNative {
   /** The run key of each `settleBodyBlocks` call, in order. */
   readonly blocksSettled: bigint[] = [];
 
+  /** The bytes of each run's pieces, as the core keeps them: the text is checked as UTF-8 at the settle, as a whole. */
+  readonly #bytesOf = new Map<bigint, Uint8Array[]>();
+  /** One streaming decoder for each run: a piece that ends inside a character waits for the rest of it. */
+  readonly #streams = new Map<bigint, TextDecoder>();
+
   appendResultBytes(runKey: bigint, piece: Uint8Array): ResultBytesAppend {
     this.calls.push("appendResultBytes");
 
-    const text = Buffer.from(piece).toString("utf8");
+    // As the addon does: keep a copy of the bytes. The streaming decoder only shows the text for the test's read:
+    // a piece is never decoded alone, so a split character joins intact.
+    this.#bytesOf.set(runKey, [...(this.#bytesOf.get(runKey) ?? []), Uint8Array.from(piece)]);
+
+    const stream = this.#streams.get(runKey) ?? new TextDecoder("utf-8", { ignoreBOM: true });
+
+    this.#streams.set(runKey, stream);
+
+    const text = stream.decode(piece, { stream: true });
 
     this.appended.push([runKey, text]);
     this.onAppend(text);
@@ -164,6 +177,10 @@ export class FakeChildNative implements ChildNative {
    */
   settleBodyBlocks(runKey: bigint): BodySettle {
     this.blocksSettled.push(runKey);
+
+    // The core checks the UTF-8 of the whole text at the settle: a piece that ends inside a character and no rest
+    // of it is refused here.
+    new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(Buffer.concat(this.#bytesOf.get(runKey) ?? []));
 
     const text = this.appended
       .filter(([key]) => key === runKey)

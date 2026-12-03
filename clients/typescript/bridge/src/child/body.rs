@@ -674,7 +674,9 @@ impl BlockingTaskFn for JsBlockingBody {
             poster: &self.bodies.poster,
             task_name: &self.task_name,
         };
-        blocking_settled(&settled, &signal, &watched)
+        blocking_settled(&settled, &signal, self.task_name.as_str(), |state| {
+            watched.fired(state);
+        })
     }
 }
 
@@ -683,20 +685,24 @@ impl BlockingTaskFn for JsBlockingBody {
 /// JavaScript thread about the run's end path are answered here, on the
 /// seat thread of the run. The wait ends with the run: its settle call, or
 /// the end of the child.
+///
+/// `on_fire` runs once, with the run's cancel state, at the first read that
+/// finds the signal fired.
 fn blocking_settled(
     settled: &std::sync::mpsc::Receiver<BlockingMessage>,
     signal: &RunCancelSignal,
-    watched: &CancelWatch<'_>,
+    task_name: &str,
+    on_fire: impl Fn(RunCancelState),
 ) -> RawTaskResult {
     let mut watch = BlockingWatch::Watching;
     loop {
         match settled.recv_timeout(BLOCKING_CANCEL_READ) {
             Ok(BlockingMessage::Settled(result)) => return result,
-            Ok(BlockingMessage::EndPath(call)) => answer_end_path(call, watched.task_name),
+            Ok(BlockingMessage::EndPath(call)) => answer_end_path(call, task_name),
             Err(RecvTimeoutError::Timeout) => {
                 watch = match (watch, signal.is_cancelled()) {
                     (BlockingWatch::Watching, true) => {
-                        watched.fired(run_cancel_state());
+                        on_fire(run_cancel_state());
                         BlockingWatch::Fired
                     }
                     (BlockingWatch::Watching, false) => BlockingWatch::Watching,
@@ -704,8 +710,7 @@ fn blocking_settled(
                 };
             }
             Err(RecvTimeoutError::Disconnected) => panic!(
-                "the run of task {} left the run table with no settle call",
-                watched.task_name
+                "the run of task {task_name} left the run table with no settle call"
             ),
         }
     }
@@ -1590,6 +1595,85 @@ mod tests {
         seat_thread
             .join()
             .expect("the seat thread ends without a panic");
+    }
+
+    /// `blocking_settled` on a thread of a test run: it answers the end-path
+    /// questions, reads the signal, and returns the settled result. The
+    /// fire calls go to `fired`.
+    fn waiting_blocking_run(
+        facts: horsies_core::TestRunFacts,
+        questions: std::sync::mpsc::Receiver<BlockingMessage>,
+        fired: std::sync::mpsc::Sender<RunCancelState>,
+    ) -> std::thread::JoinHandle<RawTaskResult> {
+        std::thread::spawn(move || {
+            horsies_core::with_test_blocking_run_scope(facts, || {
+                let signal = run_cancel_signal().expect("the thread is in a test run");
+                blocking_settled(&questions, &signal, "probe", |state| {
+                    fired.send(state).expect("the test reads the fire");
+                })
+            })
+        })
+    }
+
+    fn probe_facts() -> horsies_core::TestRunFacts {
+        use horsies_core::events::{AttemptNumber, MaxRetries};
+        horsies_core::TestRunFacts::new(
+            uuid::Uuid::nil(),
+            AttemptNumber::SMALLEST,
+            MaxRetries::SMALLEST,
+        )
+    }
+
+    /// The wait of a blocking run answers its latch and its work, and ends
+    /// with the settled result. A run that no stop reached never fires.
+    #[test]
+    fn the_wait_of_a_blocking_run_answers_the_end_path_and_returns_the_settled_result() {
+        let (waiting, questions) = std::sync::mpsc::sync_channel(1);
+        let (fired, fires) = std::sync::mpsc::channel();
+        let seat_thread = waiting_blocking_run(probe_facts(), questions, fired);
+        assert_eq!(blocking_latch(&waiting), BodyReturnedRecord::Latched);
+        assert_eq!(blocking_work(&waiting, 3), EndPathStepRecord::Continue);
+        waiting
+            .send(BlockingMessage::Settled(RawTaskResult::Ok(
+                ResultBlocks::from_vec(b"5".to_vec()),
+            )))
+            .expect("the wait still reads");
+        match seat_thread.join().expect("the wait ends without a panic") {
+            RawTaskResult::Ok(blocks) => assert_eq!(blocks.into_vec(), b"5"),
+            other => panic!("expected the blocks of the settle, got {other:?}"),
+        }
+        assert!(fires.try_recv().is_err(), "no stop reached the run");
+    }
+
+    /// A signal that fired is read at the next timeout of the wait, and the
+    /// fire runs once with the run's cancel state; the run still takes its
+    /// settle.
+    #[test]
+    fn the_wait_of_a_blocking_run_reports_a_fired_signal_once() {
+        let (waiting, questions) = std::sync::mpsc::sync_channel(1);
+        let (fired, fires) = std::sync::mpsc::channel();
+        let facts = probe_facts().with_cancel(horsies_core::TestRunCancel::Requested {
+            cause: CancelCause::Operator,
+        });
+        let seat_thread = waiting_blocking_run(facts, questions, fired);
+        let state = fires
+            .recv_timeout(BLOCKING_CANCEL_READ * 20)
+            .expect("the wait reads the fired signal");
+        assert_eq!(
+            state,
+            RunCancelState::Requested {
+                cause: CancelCause::Operator
+            }
+        );
+        // The wait reads on: a second timeout does not fire again.
+        std::thread::sleep(BLOCKING_CANCEL_READ * 3);
+        waiting
+            .send(BlockingMessage::Settled(RawTaskResult::Ok(
+                ResultBlocks::new(),
+            )))
+            .expect("the wait still reads");
+        let _result = seat_thread.join().expect("the wait ends without a panic");
+        assert!(fires.try_recv().is_err(), "the fire ran twice");
     }
 
     /// A run whose wait ended has no seat thread to answer: the calls say so.
