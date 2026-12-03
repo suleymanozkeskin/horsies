@@ -41,8 +41,8 @@ use crate::db::{
 /// The channel of task completions; the payload is the task id.
 pub const TASK_DONE_CHANNEL: &str = "task_done";
 
-/// The channel of workflow ends and pauses; the payload is the workflow id.
-pub const WORKFLOW_DONE_CHANNEL: &str = "horsies_run_done";
+/// The channel of run ends, pauses and blocks; the payload is the run id.
+pub const RUN_DONE_CHANNEL: &str = "horsies_run_done";
 
 /// The prefix of a worker ping's reply channel; a 32-digit hex correlation id
 /// follows it.
@@ -800,7 +800,7 @@ mod tests {
 
     #[test]
     fn the_fixed_channels_fit_the_channel_limit() {
-        for name in [TASK_DONE_CHANNEL, WORKFLOW_DONE_CHANNEL] {
+        for name in [TASK_DONE_CHANNEL, RUN_DONE_CHANNEL] {
             assert_eq!(fixed_channel(name).as_str(), name);
         }
         for prefix in [WORKER_PONG_CHANNEL_PREFIX, SESSION_CHECK_CHANNEL_PREFIX] {

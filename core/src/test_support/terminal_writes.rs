@@ -192,7 +192,11 @@ pub(crate) async fn complete_workflow_task<'e>(
         .bind(result_json)
         .fetch_all(target)
         .await?;
-    Ok(decoded("horsies_finish_graph_node_task_success", task_id, &rows))
+    Ok(decoded(
+        "horsies_finish_graph_node_task_success",
+        task_id,
+        &rows,
+    ))
 }
 
 /// [`complete_workflow_task`] under the fence of `worker_id` at
@@ -217,7 +221,11 @@ pub(crate) async fn complete_workflow_task_at<'e>(
         .bind(result_json)
         .fetch_all(target)
         .await?;
-    Ok(decoded("horsies_finish_graph_node_task_success", task_id, &rows))
+    Ok(decoded(
+        "horsies_finish_graph_node_task_success",
+        task_id,
+        &rows,
+    ))
 }
 
 /// The terminal failure of the RUNNING task `task_id` that `worker_id`

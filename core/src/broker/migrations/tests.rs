@@ -6705,24 +6705,21 @@ fn the_command_read_waits_for_a_found_commit_is_the_thirtieth_migration() {
     );
 }
 
-/// Migration 1030 is the newest link of the chain: it publishes no reader,
-/// declares no index step outside its transaction, admits no client family,
-/// and locks the six run tables (`Exclusive`: the renames and the CHECK on
-/// the run state take ACCESS EXCLUSIVE and the CHECK reads every run row).
-/// Its checksum is SHA-384 of its file. Its text names no schema and holds
-/// no transaction control. It renames the six run tables, drops and
-/// re-creates the functions that read them under their own names, and
-/// creates and drops no table. The file list of the harnesses ends with
-/// this file.
+/// Migration 1030 is the thirty-first link of the chain: it publishes no
+/// reader, declares no index step outside its transaction, admits no client
+/// family, and locks the six run tables (`Exclusive`: the renames and the
+/// CHECK on the run state take ACCESS EXCLUSIVE and the CHECK reads every
+/// run row). Its checksum is SHA-384 of its file. Its text names no schema
+/// and holds no transaction control. It renames the six run tables, drops
+/// and re-creates the functions that read them under their own names, and
+/// creates and drops no table. Migration 1031 follows it.
 #[test]
-fn the_run_tables_is_the_newest_migration() {
+fn the_run_tables_is_the_thirty_first_migration() {
     let chain = embedded_migrations();
-    let (version, name, text) = *LATER_MIGRATION_FILES
-        .last()
-        .expect("the chain has migrations after the baseline");
-    let migration = chain.last().expect("the chain is not empty");
-    assert_eq!(chain.len(), LATER_MIGRATION_FILES.len() + 1);
-    assert_eq!(chain.len() - 1, advance_self_healing_position() + 6);
+    let (version, name, text) = LATER_MIGRATION_FILES[29];
+    let position = advance_self_healing_position() + 6;
+    let migration = &chain[position];
+    assert_eq!(position, 30);
     assert_eq!(version, RUN_TABLES_MIGRATION_VERSION);
     assert_eq!(migration.version, 1030);
     assert_eq!(migration.description, "run tables");
@@ -6733,10 +6730,7 @@ fn the_run_tables_is_the_newest_migration() {
         ClientFamily::Rust,
         ClientFamily::TypeScript,
     ] {
-        assert_eq!(
-            family_row_at(chain, chain.len() - 1, own),
-            FamilyRow::NotWritten
-        );
+        assert_eq!(family_row_at(chain, position, own), FamilyRow::NotWritten);
     }
     assert_eq!(migration.readers, ReaderPublication::NotPublished);
     assert!(migration.exact_indexes.is_empty());
@@ -6746,7 +6740,6 @@ fn the_run_tables_is_the_newest_migration() {
         migration.checksum.as_slice(),
         Sha384::digest(text.as_bytes()).as_slice()
     );
-    assert_eq!(expected_schema_version(), RUN_TABLES_MIGRATION_VERSION);
     assert!(
         !text.contains("public."),
         "the migration names the public schema"
@@ -6786,6 +6779,132 @@ fn the_run_tables_is_the_newest_migration() {
                 .count(),
             1,
             "the migration renames {old} to {new} once"
+        );
+    }
+    let files = migration_sql_file_texts();
+    assert_eq!(
+        files[BASELINE_SQL_FILE_TEXTS.len() + 29],
+        (version, name, text)
+    );
+}
+
+/// Migration 1031 is the newest link of the chain: it publishes no reader,
+/// declares no index step, admits no client family, locks no table
+/// (`Online`: a rename and a function change the catalog only), and its
+/// checksum is SHA-384 of its file. Its text names no schema and holds no
+/// transaction control. At the top level it renames one type
+/// (`horsies_workflow_step_row` to `horsies_run_advance_row`), renames
+/// functions, and creates functions again with `CREATE OR REPLACE`; it
+/// creates, drops and writes nothing else. Each renamed function is created
+/// again under its new name after the renames; no new name holds the word
+/// `workflow`; no function text of the file names an old notify channel.
+/// The file list of the harnesses ends with this file.
+#[test]
+fn the_run_function_names_is_the_newest_migration() {
+    let chain = embedded_migrations();
+    let (version, name, text) = *LATER_MIGRATION_FILES
+        .last()
+        .expect("the chain has migrations after the baseline");
+    let migration = chain.last().expect("the chain is not empty");
+    assert_eq!(chain.len(), LATER_MIGRATION_FILES.len() + 1);
+    assert_eq!(chain.len() - 1, advance_self_healing_position() + 7);
+    assert_eq!(version, RUN_FUNCTION_NAMES_MIGRATION_VERSION);
+    assert_eq!(migration.version, 1031);
+    assert_eq!(migration.description, "run function names");
+    assert_eq!(migration.locking, MigrationLocking::Online);
+    assert!(migration.admitted_families.is_empty());
+    for own in [
+        ClientFamily::Python,
+        ClientFamily::Rust,
+        ClientFamily::TypeScript,
+    ] {
+        assert_eq!(
+            family_row_at(chain, chain.len() - 1, own),
+            FamilyRow::NotWritten
+        );
+    }
+    assert_eq!(migration.readers, ReaderPublication::NotPublished);
+    assert!(migration.exact_indexes.is_empty());
+    assert!(migration.retired_indexes.is_empty());
+    assert_eq!(migration.script.sql(), text);
+    assert_eq!(
+        migration.checksum.as_slice(),
+        Sha384::digest(text.as_bytes()).as_slice()
+    );
+    assert_eq!(
+        expected_schema_version(),
+        RUN_FUNCTION_NAMES_MIGRATION_VERSION
+    );
+    assert!(
+        !text.contains("public."),
+        "the migration names the public schema"
+    );
+    let mut renamed: Vec<(&str, &str)> = Vec::new();
+    for statement in top_level_lines(text) {
+        let upper = statement.to_uppercase();
+        assert!(
+            !["BEGIN;", "COMMIT;", "ROLLBACK;", "START TRANSACTION;"].contains(&upper.as_str()),
+            "the migration holds transaction control: {statement}"
+        );
+        for refused in [
+            "CREATE INDEX",
+            "CREATE UNIQUE INDEX",
+            "CREATE TABLE",
+            "CREATE FUNCTION",
+            "CREATE TRIGGER",
+            "DROP ",
+            "ALTER TABLE",
+            "INSERT ",
+            "UPDATE ",
+            "DELETE ",
+        ] {
+            assert!(
+                !upper.starts_with(refused),
+                "the migration does more than rename and replace functions: {statement}"
+            );
+        }
+        if let Some(pair) = statement
+            .strip_prefix("ALTER FUNCTION ")
+            .and_then(|rest| rest.strip_suffix(';'))
+            .and_then(|rest| rest.split_once(" RENAME TO "))
+        {
+            renamed.push(pair);
+        }
+    }
+    assert_eq!(
+        top_level_lines(text)
+            .into_iter()
+            .filter(|line| line.starts_with("ALTER TYPE "))
+            .collect::<Vec<_>>(),
+        ["ALTER TYPE horsies_workflow_step_row RENAME TO horsies_run_advance_row;"]
+    );
+    assert!(!renamed.is_empty(), "the migration renames functions");
+    let created = function_names(text, "CREATE OR REPLACE FUNCTION ");
+    let first_create = text
+        .find("\nCREATE OR REPLACE FUNCTION ")
+        .expect("the migration creates functions");
+    let last_rename = text
+        .rfind("\nALTER FUNCTION ")
+        .expect("the migration renames functions");
+    assert!(
+        last_rename < first_create,
+        "every rename comes before the creates"
+    );
+    for (old, new) in &renamed {
+        assert!(
+            created.contains(new),
+            "{old} is renamed to {new}, which is not created again"
+        );
+        assert!(
+            !new.split('_')
+                .any(|word| matches!(word, "workflow" | "workflows" | "subworkflow")),
+            "the new name {new} holds the word workflow"
+        );
+    }
+    for old_channel in ["'workflow_done'", "'horsies_workflow_status'"] {
+        assert!(
+            !text.contains(old_channel),
+            "the migration sends on {old_channel}"
         );
     }
     let files = migration_sql_file_texts();

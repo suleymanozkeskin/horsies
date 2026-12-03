@@ -930,12 +930,10 @@ async fn a_start_that_meets_a_dropped_function_after_the_advance_is_release_line
         .await
         .expect("the line admits the handle before the advance");
     crate::test_support::begin_advance_past_this_build(&pool).await;
-    sql::raw_sql(
-        "ALTER FUNCTION horsies_run_start RENAME TO horsies_workflow_start_of_next_line",
-    )
-    .execute(&pool)
-    .await
-    .expect("drop this build's signature, as an advance migration would");
+    sql::raw_sql("ALTER FUNCTION horsies_run_start RENAME TO horsies_workflow_start_of_next_line")
+        .execute(&pool)
+        .await
+        .expect("drop this build's signature, as an advance migration would");
 
     for (form, spec) in start_forms() {
         let refused = refused_start(&broker, &spec).await;
@@ -993,12 +991,10 @@ async fn a_start_while_the_advance_migrates_is_release_line_advanced_with_the_ta
 #[tokio::test]
 async fn a_start_that_meets_a_dropped_function_with_no_advance_keeps_the_refusal() {
     let pool = crate::test_support::migrated_pool().await;
-    sql::raw_sql(
-        "ALTER FUNCTION horsies_run_start RENAME TO horsies_workflow_start_elsewhere",
-    )
-    .execute(&pool)
-    .await
-    .expect("drop the start function");
+    sql::raw_sql("ALTER FUNCTION horsies_run_start RENAME TO horsies_workflow_start_elsewhere")
+        .execute(&pool)
+        .await
+        .expect("drop the start function");
     let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
 
     for (form, spec) in start_forms() {

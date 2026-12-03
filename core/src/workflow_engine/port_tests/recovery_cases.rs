@@ -1281,13 +1281,11 @@ async fn child_node_answer(
     pool: &TestPool,
     child_id: Uuid,
 ) -> (String, Option<String>, Option<String>) {
-    sql::query_as(
-        "SELECT node_status, node_result, summary FROM horsies_run_child_node_result($1)",
-    )
-    .bind(child_id)
-    .fetch_one(pool)
-    .await
-    .expect("read the child node answer")
+    sql::query_as("SELECT node_status, node_result, summary FROM horsies_run_child_node_result($1)")
+        .bind(child_id)
+        .fetch_one(pool)
+        .await
+        .expect("read the child node answer")
 }
 
 /// The status, result and summary of node 0 of `workflow_id`.

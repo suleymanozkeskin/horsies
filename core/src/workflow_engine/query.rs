@@ -4,7 +4,7 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::broker::core_rows::{column, first_row, RowDecodeError};
-use crate::broker::process_listener::{fixed_channel, ListenError, WORKFLOW_DONE_CHANNEL};
+use crate::broker::process_listener::{fixed_channel, ListenError, RUN_DONE_CHANNEL};
 use crate::broker::{BrokerError, PostgresBroker};
 use crate::core::RunState;
 use crate::db::{
@@ -536,7 +536,7 @@ impl WorkflowWaitMode {
         let filter = PayloadFilter::Payload(workflow_id.to_string());
         match broker
             .listener()
-            .subscribe_wake(fixed_channel(WORKFLOW_DONE_CHANNEL), filter)
+            .subscribe_wake(fixed_channel(RUN_DONE_CHANNEL), filter)
             .await
         {
             Ok(subscription) => WorkflowWaitMode::Subscribed(subscription),
