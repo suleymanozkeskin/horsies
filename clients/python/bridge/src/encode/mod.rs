@@ -298,6 +298,15 @@ fn encode_ok_value(
     }
 }
 
+/// The text of the stored envelope of a result of task `task_name` that is
+/// above the bound of a frame body. The core writes it (the same text that
+/// the child host of the core writes for the same result); Python builds no
+/// text of this error.
+#[pyfunction]
+fn result_over_bound_envelope_text(task_name: &str) -> String {
+    horsies_core::frame_body_over_bound_envelope_text(task_name)
+}
+
 pub fn add_encode(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<EncodePlan>()?;
     module.add_class::<EncodedText>()?;
@@ -308,5 +317,6 @@ pub fn add_encode(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<EncodeYielded>()?;
     module.add_function(wrap_pyfunction!(build_encode_plan, module)?)?;
     module.add_function(wrap_pyfunction!(encode_ok_value, module)?)?;
+    module.add_function(wrap_pyfunction!(result_over_bound_envelope_text, module)?)?;
     Ok(())
 }

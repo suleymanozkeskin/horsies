@@ -54,6 +54,17 @@ and there is no migration contract between pre-1.0 versions.
   `END_PIECES_IN_FLIGHT`, `END_PROGRESS_INTERVAL_MS` and
   `END_WORK_POSTS_PER_INTERVAL`.
 
+- **Python: the over-bound error of a result is written by the core.** A
+  Python task whose result passes `MAX_BODY_BYTES` ended with an error that
+  the Python child built itself, in two forms: the error data was
+  `task_name` and `result_bytes_above` for a type with an encode plan, and
+  `task_name` and `result_bytes` for any other type, each with its own message.
+  Now the core writes the error for both: `WORKER_SERIALIZATION_ERROR` with the
+  message `the result is above the 1073741823 byte bound` and the error data
+  `task_name` and `result_bytes_above`, the text that the Rust and TypeScript
+  clients store. The error data of Python no longer holds `result_bytes`. New
+  public name: `result_over_bound_envelope_text` in `horsies._core`.
+
 - **Rust and TypeScript: the text of a result goes into result blocks in the
   core, and the core writes the over-bound error.** A task body gave the core
   its result as one `Vec<u8>`. Now `RawTaskResult` is an enum: `Ok` holds the

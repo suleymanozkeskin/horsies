@@ -4701,6 +4701,12 @@ const FUNCTIONS: &[StubFunction] = &[
         doc: "Write the result envelope of the ok value by the plan, in one pass: EncodedText,\nWalkRefused when the value is not written, UnitRaised when a codec of the plan raised, or\nResultOverBound when the text passes the bound of a frame body. Raises what a call of the\nwalk itself raises, not what a codec raises. spans is the ExcludedSpans of the run: the walk\nkeeps its span open and shuts it around a codec that can run task code.",
     },
     StubFunction {
+        name: "result_over_bound_envelope_text",
+        parameters: &[positional("task_name", "str")],
+        returns: TypeText::Plain("str"),
+        doc: "The text of the stored envelope of a result of the task that is above the bound of a\nframe body: WORKER_SERIALIZATION_ERROR with the task name and the bound in its data. The\ncore writes it, the same text as for a Rust or TypeScript task. Pure.",
+    },
+    StubFunction {
         name: "migration_sql_files",
         parameters: &[],
         returns: TypeText::Plain("list[tuple[int, str, str]]"),

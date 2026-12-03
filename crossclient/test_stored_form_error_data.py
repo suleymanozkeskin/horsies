@@ -14,6 +14,8 @@ from typing import Final, assert_never
 
 import pytest
 
+from horsies import _core as core
+
 from horsies.core.codec.error_payload import serialize_error_payload
 from horsies.core.codec.json_io import dumps_json, loads_json
 from horsies.core.codec.typed import (
@@ -79,3 +81,14 @@ def test_each_error_encodes_to_its_text(vector: dict[str, object]) -> None:
 @pytest.mark.parametrize('vector', _VECTORS, ids=lambda vector: text_of(vector, 'name'))
 def test_each_text_reads_back_to_its_error(vector: dict[str, object]) -> None:
     assert _read(vector) == task_error_of(vector['error'])
+
+
+@pytest.mark.unit
+def test_the_core_writes_the_over_bound_error_text_of_its_vector() -> None:
+    vector = next(
+        row for row in _VECTORS if text_of(row, 'name') == 'worker_serialization_error_result_over_bound'
+    )
+    inputs = vector['inputs']
+    assert isinstance(inputs, dict)
+
+    assert core.result_over_bound_envelope_text(text_of(inputs, 'task_name')) == text_of(vector, 'text')

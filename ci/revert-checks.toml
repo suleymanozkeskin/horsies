@@ -3537,3 +3537,30 @@ replace = '        NumberKind::Float(_) | NumberKind::Integer => {'
 command = 'cargo test -p horsies-core --lib -- core::codec::strict::tests::user_value_rules::a_float_token_is_written_in_python_notation --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "python-over-bound-one-pass-writes-its-own-text"
+file = "clients/python/horsies/core/worker/child_runner.py"
+find = '''        ResultEnvelope(core.result_over_bound_envelope_text(task_name)),'''
+replace = '''        ResultEnvelope(core.result_over_bound_envelope_text(task_name).replace('the result', 'result of task')),'''
+command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder.py -k the_over_bound_response_is_the_text_of_the_core -q'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "python-over-bound-string-path-writes-its-own-text"
+file = "clients/python/horsies/core/worker/child_main.py"
+find = '''    return ResultEnvelope(core.result_over_bound_envelope_text(task_name))'''
+replace = '''    return ResultEnvelope(core.result_over_bound_envelope_text(task_name).replace('the result', 'result of task'))'''
+command = '''cd clients/python && uv run pytest tests/unit/test_isolated_child_run.py -k "TestBounds and test_an_ascii_result_is_counted_by_its_length" -q'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "core-over-bound-envelope-text-differs-from-the-host-text"
+file = "core/src/worker/executor/child_host/run.rs"
+find = '''        format!("the result is above the {} byte bound", over.bytes_above),'''
+replace = '''        format!("result is above the {} byte bound", over.bytes_above),'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::stored_form_vector_tests::every_writer_of_the_over_bound_error_writes_the_vector_text --exact'
+expect = "fail"
+timeout_minutes = 45

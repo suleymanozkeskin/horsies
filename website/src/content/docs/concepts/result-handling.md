@@ -182,7 +182,7 @@ When the library itself encounters an error (not your task code), it uses one of
 | `WORKER_CRASHED` | A child process died (the worker sees it at once), or the worker died (detected via missing heartbeats) |
 | `DATABASE_ERROR` | Broker failed while retrieving the result |
 | `WORKER_RESOLUTION_ERROR` | Worker couldn't find the task in registry |
-| `WORKER_SERIALIZATION_ERROR` | Result couldn't be serialized. A result whose text is above `MAX_BODY_BYTES` ends with this code in the Rust and TypeScript clients. The error data holds `task_name` and `result_bytes_above`, the bound that the text is above. The encode stops at the bound, so the size of the text is not known. The core writes this error; a client only reports that the bound was passed. The V8 string limit does not bound the result of a TypeScript task: one string value is still bounded by V8 |
+| `WORKER_SERIALIZATION_ERROR` | Result couldn't be serialized. A result whose text is above `MAX_BODY_BYTES` ends with this code in every client. The error data holds `task_name` and `result_bytes_above`, the bound that the text is above. The encode stops at the bound, so the size of the text is not known. The core writes this error; a client only reports that the bound was passed (the Python child asks the core for the text). The V8 string limit does not bound the result of a TypeScript task: one string value is still bounded by V8 |
 | `RESULT_DESERIALIZATION_ERROR` | A stored result or a stored workflow error is corrupt or could not be deserialized |
 | `WORKFLOW_ENQUEUE_FAILED` | Workflow node failed during enqueue/build |
 | `SUBWORKFLOW_LOAD_FAILED` | Subworkflow definition could not be loaded |

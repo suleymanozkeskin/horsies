@@ -470,15 +470,17 @@ pub(super) async fn mark_finalizing(context: &HostContext, facts: &RunFacts) {
     }
 }
 
-/// The envelope of a task error.
-fn error_envelope(error: TaskError) -> RunEnd {
+/// The text of the envelope of a task error.
+fn error_envelope_text(error: TaskError) -> String {
     // The codec's encoder writes each float of `data` as Python's
     // `json.dumps` does.
-    let text = crate::core::codec::task_result_to_json_string(
-        &TaskResult::<serde_json::Value>::Err(error),
-    )
-    .expect("a task error holds only JSON values, so its envelope encodes");
-    RunEnd::Result(ResultEnvelopeText::new(text))
+    crate::core::codec::task_result_to_json_string(&TaskResult::<serde_json::Value>::Err(error))
+        .expect("a task error holds only JSON values, so its envelope encodes")
+}
+
+/// The envelope of a task error.
+fn error_envelope(error: TaskError) -> RunEnd {
+    RunEnd::Result(ResultEnvelopeText::new(error_envelope_text(error)))
 }
 
 /// The end of a run of task `task_name` whose stored options the worker
@@ -562,6 +564,12 @@ fn exceeds_body_bound(bytes: usize) -> bool {
 /// `result_bytes_above`, the bound that the result is above: a lower bound of
 /// its size, not its size. Pure.
 fn result_over_bound_end(task_name: &str, over: ResultOverBound) -> RunEnd {
+    error_envelope(result_over_bound_error(task_name, over))
+}
+
+/// The task error of a result above the bound `over`: the one writer of its
+/// message and data.
+fn result_over_bound_error(task_name: &str, over: ResultOverBound) -> TaskError {
     let mut error = TaskError::built_in(
         OperationalCode::WorkerSerializationError,
         format!("the result is above the {} byte bound", over.bytes_above),
@@ -570,7 +578,18 @@ fn result_over_bound_end(task_name: &str, over: ResultOverBound) -> RunEnd {
         "task_name": task_name,
         "result_bytes_above": over.bytes_above,
     })));
-    error_envelope(error)
+    error
+}
+
+/// The text of the stored envelope of a result of task `task_name` that is
+/// above the bound of a frame body: the text that `result_end` writes for it.
+/// For a client that frames its own result (the Python child) and so does not
+/// pass through `result_end`. Pure.
+pub fn frame_body_over_bound_envelope_text(task_name: &str) -> String {
+    error_envelope_text(result_over_bound_error(
+        task_name,
+        ResultOverBound::OF_FRAME_BODY,
+    ))
 }
 
 /// The end of a body's ok value: the envelope in blocks. A value that is not
