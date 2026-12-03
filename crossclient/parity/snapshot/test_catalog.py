@@ -245,6 +245,8 @@ def test_baseline_catalog_ignores_exactly_these_columns_with_a_reason() -> None:
         ('horsies_worker_liveness', 'lock_free_seen_at'),
         ('horsies_workflow_phase2_pending', 'result_digest'),
         ('horsies_workflow_events', 'event_id'),
+        ('horsies_notice_outbox', 'id'),
+        ('horsies_notice_outbox', 'payload'),
     }
     assert all(len(reason) > 20 for reason in ignored.values())
 
