@@ -385,8 +385,8 @@ export interface TaskDetail {
 }
 
 export type TaskOrigin =
-  | "PLAIN"
-  | "GRAPH_NODE";
+  | "GRAPH_NODE"
+  | "PLAIN";
 
 export interface TaskListPage {
   readonly rows: ReadonlyArray<TaskSummary>;
@@ -2558,8 +2558,8 @@ function readTaskOrigin(
   place: DecodePlace,
 ): DecodeResult<TaskOrigin, MonitoringDecodeError> {
   switch (value) {
-    case "PLAIN":
     case "GRAPH_NODE":
+    case "PLAIN":
       return ok(value);
     default:
       return enumValueUnknown(value, place);
