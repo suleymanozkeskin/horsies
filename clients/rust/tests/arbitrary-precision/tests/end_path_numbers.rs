@@ -1,0 +1,68 @@
+//! A `serde_json::Value` returned by a task body, with `arbitrary_precision`
+//! on in the build graph: serde_json writes each number as a struct that holds
+//! its text. The end path counts no level for it and refuses its text by the
+//! rules of a number of a stored value.
+
+use std::convert::Infallible;
+
+use horsies::__private::{blocking_end_path, EncodePlainOutput, OutputProbe, TaskResult};
+use horsies::TaskError;
+use serde_json::Value;
+
+/// The most levels of arrays and objects of a stored value.
+const DEPTH_BOUND: usize = 200;
+
+/// The most digits of an integer of a stored value.
+const INTEGER_DIGITS_BOUND: usize = 4300;
+
+/// What the end path of a blocking body stores for `returned`, selected the
+/// way the task macros select it. `Err` holds the message of the error.
+fn stored(returned: Value) -> Result<Vec<u8>, String> {
+    let result = blocking_end_path(
+        Ok::<Value, TaskError<Infallible>>(returned),
+        |value, path| (&OutputProbe::new(value)).encode_end(path),
+    );
+    match result {
+        TaskResult::Ok(bytes) => Ok(bytes),
+        TaskResult::Err(error) => Err(error.message.unwrap_or_default()),
+    }
+}
+
+fn parsed(text: &str) -> Value {
+    serde_json::from_str(text).expect("a JSON text")
+}
+
+fn arrays_around(levels: usize, number: &str) -> String {
+    format!("{}{number}{}", "[".repeat(levels), "]".repeat(levels))
+}
+
+#[test]
+fn a_value_of_200_levels_with_a_number_is_written_and_201_is_refused() {
+    let at_bound = arrays_around(DEPTH_BOUND, "1");
+    assert_eq!(stored(parsed(&at_bound)), Ok(at_bound.into_bytes()));
+
+    let message =
+        stored(parsed(&arrays_around(DEPTH_BOUND + 1, "1"))).expect_err("201 levels are refused");
+    assert!(message.contains("nested deeper than 200"), "{message}");
+}
+
+#[test]
+fn a_number_is_written_as_the_plain_path_writes_it() {
+    let text = r#"{"a":[1,-2,3.5,1e5,123456789012345678901234567890]}"#;
+    assert_eq!(stored(parsed(text)), Ok(text.as_bytes().to_vec()));
+}
+
+#[test]
+fn an_integer_of_more_than_4300_digits_is_refused() {
+    let at_bound = "9".repeat(INTEGER_DIGITS_BOUND);
+    assert_eq!(stored(parsed(&at_bound)), Ok(at_bound.clone().into_bytes()));
+    let inside = format!("[{}]", "9".repeat(INTEGER_DIGITS_BOUND + 1));
+    assert!(stored(parsed(&inside)).is_err());
+}
+
+#[test]
+fn a_float_outside_binary64_is_refused() {
+    for text in ["1e400", "-1e400", "[1.5,1e400]"] {
+        assert!(stored(parsed(text)).is_err(), "{text}");
+    }
+}

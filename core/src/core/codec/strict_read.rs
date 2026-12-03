@@ -654,20 +654,17 @@ impl<S: ByteSource> Reader<S> {
         if self.peek() == Some(b'-') {
             self.advance(1);
         }
-        let integer_digits = match self.peek() {
-            Some(b'0') => {
-                self.advance(1);
-                1
+        match self.peek() {
+            Some(b'0') => self.advance(1),
+            Some(b'1'..=b'9') => {
+                let _integer_digits = self.digits();
             }
-            Some(b'1'..=b'9') => self.digits(),
             None => return Err(self.syntax(SyntaxReason::UnexpectedEnd)),
             Some(_) => return Err(self.syntax(SyntaxReason::InvalidNumber)),
-        };
-        let mut is_float = false;
+        }
         if self.peek() == Some(b'.') && matches!(self.source.peek_at(1), Some(b'0'..=b'9')) {
             self.advance(1);
             let _fraction_digits = self.digits();
-            is_float = true;
         }
         if let Some(b'e' | b'E') = self.peek() {
             // `1e` reads as `1` followed by data: the exponent counts only
@@ -679,26 +676,61 @@ impl<S: ByteSource> Reader<S> {
             if let Some(b'0'..=b'9') = self.source.peek_at(1 + sign_length) {
                 self.advance(1 + sign_length);
                 let _exponent_digits = self.digits();
-                is_float = true;
             }
         }
-        match is_float {
-            false if integer_digits > MAX_INT_DIGITS => {
+        let literal = std::str::from_utf8(self.source.pinned_text())
+            .map_err(|_| self.syntax(SyntaxReason::InvalidNumber))?;
+        match check_number_token(literal) {
+            Ok(()) => Ok(()),
+            Err(NumberTokenRefused::IntegerTooLong) => {
                 Err(StrictJsonError::IntegerTooLong { offset: start })
             }
-            false => Ok(()),
-            true => {
-                let literal = std::str::from_utf8(self.source.pinned_text())
-                    .map_err(|_| self.syntax(SyntaxReason::InvalidNumber))?;
-                let value: f64 = literal
-                    .parse()
-                    .map_err(|_| self.syntax(SyntaxReason::InvalidNumber))?;
-                match value.is_finite() {
-                    true => Ok(()),
-                    false => Err(StrictJsonError::NonFiniteFloat { offset: start }),
-                }
+            Err(NumberTokenRefused::NonFiniteFloat) => {
+                Err(StrictJsonError::NonFiniteFloat { offset: start })
+            }
+            Err(NumberTokenRefused::NotANumber) => Err(self.syntax(SyntaxReason::InvalidNumber)),
+        }
+    }
+}
+
+/// Why the text of one number token is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub(super) enum NumberTokenRefused {
+    /// An integer with more than [`MAX_INT_DIGITS`] digits.
+    #[error("JSON integer has more than {MAX_INT_DIGITS} digits")]
+    IntegerTooLong,
+    /// A float that binary64 cannot hold as a finite value.
+    #[error("JSON number is outside the finite binary64 range")]
+    NonFiniteFloat,
+    /// The text is not a number that binary64 reads.
+    #[error("JSON number is not a number")]
+    NotANumber,
+}
+
+/// The rules of a stored value for the text of one number token that has the
+/// JSON grammar: an integer (no fraction, no exponent) has at most
+/// [`MAX_INT_DIGITS`] digits, and a float is finite as a binary64. The reader
+/// of a text and the encode of a `serde_json::Number` (which
+/// `arbitrary_precision` writes as its text) both call it, so that the rule
+/// has one place. Pure.
+pub(super) fn check_number_token(literal: &str) -> Result<(), NumberTokenRefused> {
+    let is_float = literal
+        .bytes()
+        .any(|byte| matches!(byte, b'.' | b'e' | b'E'));
+    match is_float {
+        false => {
+            let unsigned = literal.strip_prefix('-').unwrap_or(literal);
+            let integer_digits = unsigned.bytes().take_while(u8::is_ascii_digit).count();
+            match integer_digits > MAX_INT_DIGITS {
+                true => Err(NumberTokenRefused::IntegerTooLong),
+                false => Ok(()),
             }
         }
+        true => match literal.parse::<f64>() {
+            Ok(value) if value.is_finite() => Ok(()),
+            Ok(_) => Err(NumberTokenRefused::NonFiniteFloat),
+            Err(_) => Err(NumberTokenRefused::NotANumber),
+        },
     }
 }
 

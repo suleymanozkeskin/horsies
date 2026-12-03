@@ -1513,9 +1513,10 @@ timeout_minutes = 45
 [[check]]
 id = "rust-end-output-writer-ignores-the-stop"
 file = "clients/rust/horsies/src/task/end_path.rs"
-find = '                self.end = Some(WriteEnd::Stopped { cause });'
+find = '''                self.end = Some(WriteEnd::Stopped { cause });
+                Err(io::Error::other("a stop ended the end path"))'''
 replace = '''                let _ignored = cause;
-                return Ok(buffer.len());'''
+                Ok(buffer.len())'''
 command = 'cargo test -p horsies --lib -- task::end_path_encode_tests::bound_and_work::a_slow_serialize_adds_work_per_write_and_a_stop_ends_it_at_the_next_write --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -1532,9 +1533,10 @@ timeout_minutes = 45
 [[check]]
 id = "rust-end-block-reader-ignores-the-stop"
 file = "clients/rust/horsies/src/task/end_path.rs"
-find = '                self.stopped = Some(cause);'
+find = '''                self.stopped = Some(cause);
+                Err(io::Error::other("a stop ended the end path"))'''
 replace = '''                let _ignored = cause;
-                return Ok(count);'''
+                Ok(count)'''
 command = 'cargo test -p horsies --lib -- task::end_path_encode_tests::bound_and_work::a_stop_in_each_pass_ends_the_pass_at_its_next_block --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -1554,5 +1556,34 @@ file = "core/src/core/codec/strict_read.rs"
 find = '    source.read_to_end();'
 replace = '    let _skipped = &source;'
 command = 'cargo test -p horsies-core --lib -- core::codec::strict_read::tests::the_check_over_a_reader_refuses_a_text_that_is_not_utf8_before_the_grammar --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "rust-end-bytes-open-no-level"
+file = "core/src/core/codec/strict.rs"
+find = '''        let _inside = self.1.opened::<Self::Error>(1)?;
+        self.0.serialize_bytes(v)'''
+replace = '        self.0.serialize_bytes(v)'
+command = 'cargo test -p horsies-core --lib -- core::codec::strict::tests::user_value_rules::bytes_are_one_level_like_the_text --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "rust-end-number-token-opens-a-level"
+file = "core/src/core/codec/strict.rs"
+find = '        match name == NUMBER_TOKEN {'
+replace = '        match name == NUMBER_TOKEN && false {'
+command = 'cargo test -p horsies-core --lib -- core::codec::strict::tests::user_value_rules::a_number_token_opens_no_level_and_holds_a_number --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "rust-end-number-token-text-unchecked"
+file = "core/src/core/codec/strict.rs"
+find = '    check_number_token(text).map_err(ProbeStop::NumberToken)'
+replace = '''    let _unchecked = check_number_token(text);
+    Ok(())'''
+command = 'cargo test -p horsies-core --lib -- core::codec::strict::tests::user_value_rules::a_number_token_opens_no_level_and_holds_a_number --exact'
 expect = "fail"
 timeout_minutes = 45
