@@ -116,6 +116,15 @@ impl ResultBlocks {
             };
             let (now, later) = bytes.split_at(room.min(bytes.len()));
             if let Some(block) = self.blocks.last_mut() {
+                // Doubling would pass the block size: grow to the next power
+                // of two, at most to the block size.
+                let wanted = block
+                    .len()
+                    .saturating_add(now.len())
+                    .checked_next_power_of_two()
+                    .unwrap_or(RESULT_BLOCK_BYTES)
+                    .min(RESULT_BLOCK_BYTES);
+                block.reserve_exact(wanted.saturating_sub(block.len()));
                 block.extend_from_slice(now);
             }
             self.len += now.len();
@@ -151,12 +160,10 @@ impl ResultBlocks {
         }
     }
 
-    /// The start of block `index` in the bytes.
-    pub(crate) fn start_of_block(&self, index: usize) -> usize {
-        self.blocks[..index.min(self.blocks.len())]
-            .iter()
-            .map(Vec::len)
-            .sum()
+    /// The capacity of block `index`; `None` from `block_count` on.
+    #[cfg(test)]
+    pub(crate) fn block_capacity(&self, index: usize) -> Option<usize> {
+        self.blocks.get(index).map(Vec::capacity)
     }
 
     /// Check that the bytes are one JSON value with nothing after it but

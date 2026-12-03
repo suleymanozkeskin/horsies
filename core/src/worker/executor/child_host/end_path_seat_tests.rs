@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use tokio::sync::{mpsc, Notify};
+use uuid::Uuid;
 
 use super::body_scope::{BodyOutcome, BodyRun, BodyRunKey, BodyScope, BodySpans};
 use super::cancel_tests::{
@@ -303,6 +304,33 @@ where
     F: FnOnce(SeatScript) -> Fut,
     Fut: Future<Output = T>,
 {
+    with_seat_prepared(
+        task,
+        kind,
+        timeout_ms,
+        scope,
+        |_task_id| (),
+        |seat, ()| script(seat),
+    )
+    .await
+}
+
+/// [`with_seat_in_scope`] with `prepare`, which runs with the task id of the
+/// run before the run is sent, and whose value goes to `script`. The value
+/// drops after the run ends.
+async fn with_seat_prepared<T, P, G, F, Fut>(
+    task: RegisteredTask,
+    kind: SeatKind,
+    timeout_ms: u64,
+    scope: BodyScope,
+    prepare: G,
+    script: F,
+) -> T
+where
+    G: FnOnce(Uuid) -> P,
+    F: FnOnce(SeatScript, P) -> Fut,
+    Fut: Future<Output = T>,
+{
     let pool = migrated_pool().await;
     let (task_id, generation) = seed_claimed(&pool, false).await;
     let (mut context, child) = context_with(&pool, task);
@@ -317,6 +345,7 @@ where
         SeatKind::Async { grace_ms } => async_work_with_grace(timeout_ms, *grace_ms),
         SeatKind::Thread => thread_work(timeout_ms),
     };
+    let prepared = prepare(task_id);
     let (parent, mut frames) = mpsc::channel(16);
     let script_parent = parent.clone();
     let driver = async move {
@@ -327,11 +356,14 @@ where
             })
             .await
             .expect("the serve loop reads");
-        let value = script(SeatScript {
-            parent: script_parent,
-            child,
-            run,
-        })
+        let value = script(
+            SeatScript {
+                parent: script_parent,
+                child,
+                run,
+            },
+            prepared,
+        )
         .await;
         parent
             .send(ParentFrame::Stop)
@@ -583,11 +615,14 @@ async fn a_thread_body_that_the_deadline_beat_to_the_latch_does_not_encode() {
 }
 
 /// Latch lost, thread, deadline, with `deadline_fired` not queued yet: the
-/// deadline task won the gate and waits at a hold before its frame. The body
-/// returns and its latch answers `AlreadyStopped`. The end of the run waits
-/// for the deadline task, so `deadline_fired` is the first frame and the end
-/// follows it. The hold is a hook, not a race: the end is not read before the
-/// pause that lets a seat thread that does not wait send it.
+/// deadline task won the gate and waits at a hold, installed before the run
+/// starts, before its frame. The body returns and its latch answers
+/// `AlreadyStopped`. The end of the run waits for the deadline task, so the
+/// span of the body stays open while the hold is held, and `deadline_fired`
+/// is the first frame once it is released; the end follows it. A seat thread
+/// that does not wait closes the span at once, in memory, with no database
+/// round trip before: the test fails on that close, whatever time the
+/// database write after it takes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_thread_run_whose_deadline_frame_is_not_queued_yet_ends_after_that_frame() {
     let log = EndPathLog::default();
@@ -596,21 +631,32 @@ async fn a_thread_run_whose_deadline_frame_is_not_queued_yet_ends_after_that_fra
         log: log.clone(),
         release: release_receiver,
     });
-    with_seat(
+    let spans = Arc::new(RecordedSpanEnds::default());
+    let scope = BodyScope::Spans(spans.clone());
+    let script_spans = spans.clone();
+    with_seat_prepared(
         task,
         SeatKind::Thread,
         SHORT_TIMEOUT_MS,
-        |mut seat| async move {
-            let hold = deadline_hold::install(seat.run.task_id);
-            hold.reached.notified().await;
+        scope,
+        deadline_hold::install,
+        |mut seat, hold| async move {
+            hold.reached().await;
             release.send(()).expect("the body waits for the release");
-            tokio::time::sleep(FRAME_READ_PAUSE).await;
-            hold.release.notify_one();
+            let closed =
+                tokio::time::timeout(FRAME_READ_PAUSE, script_spans.closed.notified()).await;
+            assert!(
+                closed.is_err(),
+                "the span of the body closed ({:?}) while the deadline frame was not queued",
+                script_spans.ends()
+            );
+            hold.release();
             assert_eq!(seat.child.next().await, ChildFrame::DeadlineFired(seat.run));
             ended_with(seat.child.next().await, seat.run, SeatEnd::TimedOut);
         },
     )
     .await;
+    assert_eq!(spans.ends().len(), 1);
     assert_eq!(
         log.entries(),
         vec![EndPathEntry::AlreadyStopped {
@@ -752,6 +798,8 @@ async fn a_lost_claim_in_a_thread_end_path_reports_after_the_end_path_stopped() 
 #[derive(Default)]
 struct RecordedSpanEnds {
     ends: Mutex<Vec<String>>,
+    /// Notified at each close. A notice that comes before the wait is kept.
+    closed: Notify,
 }
 
 impl RecordedSpanEnds {
@@ -773,6 +821,7 @@ impl BodySpans for RecordedSpanEnds {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(format!("{end:?}"));
+        self.closed.notify_one();
     }
 }
 

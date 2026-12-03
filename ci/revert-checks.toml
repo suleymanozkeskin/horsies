@@ -452,8 +452,10 @@ timeout_minutes = 45
 [[check]]
 id = "end-path-attribute-async-call"
 file = "clients/rust/macros/src/codegen.rs"
-find = '::horsies::__private::async_end_path(#call.await)'
-replace = '::horsies::__private::body_result(#call.await)'
+find = '''::horsies::__private::async_end_path(
+                            #call.await,'''
+replace = '''::horsies::__private::blocking_end_path(
+                            #call.await,'''
 command = 'cargo test -p horsies --lib -- task::end_path_tests::the_encode_of_an_async_task_attribute_runs_off_the_runtime_worker --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -461,21 +463,19 @@ timeout_minutes = 45
 [[check]]
 id = "end-path-macro-async-call"
 file = "clients/rust/horsies/src/task/macros.rs"
-find = '$crate::__private::async_end_path($function(decoded).await)'
-replace = '$crate::__private::body_result($function(decoded).await)'
+find = '''$crate::__private::async_end_path(
+                            $function(decoded).await,'''
+replace = '''$crate::__private::blocking_end_path(
+                            $function(decoded).await,'''
 command = 'cargo test -p horsies --lib -- task::end_path_tests::the_encode_of_an_async_task_fn_runs_off_the_runtime_worker --exact'
 expect = "fail"
 timeout_minutes = 45
 
 [[check]]
 id = "end-path-blocking-body-keeps-its-thread"
-file = "clients/rust/horsies/src/task/body.rs"
-find = '''{
-    body_result(returned)
-}'''
-replace = '''{
-    horsies_core::in_end_path(|| body_result(returned))
-}'''
+file = "clients/rust/horsies/src/task/end_path.rs"
+find = '''        Latch::Latched(path) => end_result(returned, path, encode),'''
+replace = '''        Latch::Latched(path) => horsies_core::in_end_path(|| end_result(returned, path, encode)),'''
 command = 'cargo test -p horsies --lib -- task::end_path_tests::the_encode_of_a_blocking_task_fn_does_not_hand_over_the_worker task::end_path_tests::the_encode_of_a_blocking_task_attribute_does_not_hand_over_the_worker'
 expect = "fail"
 timeout_minutes = 45
@@ -483,8 +483,10 @@ timeout_minutes = 45
 [[check]]
 id = "end-path-attribute-blocking-call"
 file = "clients/rust/macros/src/codegen.rs"
-find = '::horsies::__private::blocking_end_path(#call)'
-replace = '::horsies::__private::async_end_path(#call)'
+find = '''::horsies::__private::blocking_end_path(
+                        #call,'''
+replace = '''::horsies::__private::async_end_path(
+                        #call,'''
 command = 'cargo test -p horsies --lib -- task::end_path_tests::the_encode_of_a_blocking_task_attribute_does_not_hand_over_the_worker --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -492,8 +494,10 @@ timeout_minutes = 45
 [[check]]
 id = "end-path-macro-blocking-call"
 file = "clients/rust/horsies/src/task/macros.rs"
-find = '$crate::__private::blocking_end_path($function(decoded))'
-replace = '$crate::__private::async_end_path($function(decoded))'
+find = '''$crate::__private::blocking_end_path(
+                        $function(decoded),'''
+replace = '''$crate::__private::async_end_path(
+                        $function(decoded),'''
 command = 'cargo test -p horsies --lib -- task::end_path_tests::the_encode_of_a_blocking_task_fn_does_not_hand_over_the_worker --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -621,8 +625,10 @@ timeout_minutes = 45
 [[check]]
 id = "ts-body-end-path-not-bracketed"
 file = "clients/typescript/horsies/src/child/body.ts"
-find = '  return run.marks.endPath(() => outcomeOfResult(run, result));'
-replace = '  return outcomeOfResult(run, result);'
+find = '''    case "whole":
+      return notStopped(run.marks.endPath(() => outcomeOfResult(run, result)));'''
+replace = '''    case "whole":
+      return notStopped(outcomeOfResult(run, result));'''
 command = 'cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && node --test tests/unit/child/end-path-brackets.test.ts'
 expect = "fail"
 timeout_minutes = 45
@@ -2225,5 +2231,23 @@ file = "core/src/core/task/result_blocks.rs"
 find = '            bytes_above: u64::try_from(self.bound).unwrap_or(u64::MAX),'
 replace = '            bytes_above: MAX_BODY_BYTES,'
 command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::result_blocks_tests::an_append_above_the_bound_is_refused_and_appends_nothing --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-ticker-waits-for-the-next-interval-after-a-stop"
+file = "core/src/worker/executor/child_host/end_path.rs"
+find = '''            _cause = signal.fired_cause() => return,'''
+replace = '''            _cause = std::future::pending::<super::run_work::CancelCause>() => return,'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::end_path_latch_tests::a_stop_ends_the_ticker_without_the_next_interval --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-result-block-grows-past-the-block-size"
+file = "core/src/core/task/result_blocks.rs"
+find = '''                block.reserve_exact(wanted.saturating_sub(block.len()));'''
+replace = '''                let _unused = wanted;'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::result_blocks_tests::an_append_never_grows_a_block_past_the_block_size --exact'
 expect = "fail"
 timeout_minutes = 45
