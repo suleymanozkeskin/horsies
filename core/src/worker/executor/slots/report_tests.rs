@@ -480,8 +480,8 @@ const CLAIMED_WORKFLOW_TASK: Seed = Seed {
     deadline: Deadline::NotSet,
 };
 
-/// A row on `queue` held by [`WORKER`], with every baseline column named. A
-/// workflow task has no command fingerprint (baseline
+/// A row on `queue` held by [`WORKER`], with every baseline column named.
+/// Only a PLAIN row has a command fingerprint (migration 1037,
 /// `horsies_tasks_command_fingerprint_by_origin`). Returns the id and the
 /// claim generation.
 async fn seed_task(pool: &TestPool, queue: &str, seed: Seed) -> (Uuid, DateTime<Utc>) {
@@ -499,8 +499,8 @@ async fn seed_task(pool: &TestPool, queue: &str, seed: Seed) -> (Uuid, DateTime<
          ) VALUES (
             $1, $2, $3, 100, '{}', NULL, 'ISOLATED',
             'forever', NOW() - interval '31 minutes', NOW() - interval '31 minutes',
-            CASE WHEN $5 THEN NULL ELSE 1 END,
-            CASE WHEN $5 THEN NULL ELSE decode(repeat('0c', 32), 'hex') END, NULL,
+            CASE WHEN $5 = 'PLAIN' THEN 1 END,
+            CASE WHEN $5 = 'PLAIN' THEN decode(repeat('0c', 32), 'hex') END, NULL,
             $4, NOW() - interval '31 minutes',
             date_trunc('milliseconds', NOW()) - interval '30 minutes', $6,
             CASE WHEN $4 = 'CLAIMED' THEN NOW() + interval '1 minute' END,

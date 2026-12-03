@@ -169,12 +169,12 @@ fn statement_of(command: &TerminalizationCommand) -> &'static TypedStatement {
         TerminalizationCommand::CancelOrphanedTasks { .. } => &CANCEL_ORPHANED_TASKS,
         TerminalizationCommand::AbandonOwnedNode { .. } => &ABANDON_OWNED_NODE,
         TerminalizationCommand::AbandonOwnedNodes { .. } => &ABANDON_OWNED_NODES,
-        TerminalizationCommand::AbandonNodesOfPausedWorkflows { .. } => {
+        TerminalizationCommand::AbandonNodesOfPausedRuns { .. } => {
             &ABANDON_NODES_OF_PAUSED_WORKFLOWS
         }
         TerminalizationCommand::CancelOwnedNode { .. } => &CANCEL_OWNED_NODE,
         TerminalizationCommand::CancelOwnedNodes { .. } => &CANCEL_OWNED_NODES,
-        TerminalizationCommand::CancelNodesOfCancelledWorkflow { .. } => {
+        TerminalizationCommand::CancelNodesOfCancelledRun { .. } => {
             &CANCEL_NODES_OF_CANCELLED_WORKFLOW
         }
     }
@@ -202,8 +202,8 @@ fn row_shape_of(command: &TerminalizationCommand) -> RowShape {
         | TerminalizationCommand::CancelOwnedNode { .. }
         | TerminalizationCommand::AbandonOwnedNodes { .. }
         | TerminalizationCommand::CancelOwnedNodes { .. }
-        | TerminalizationCommand::AbandonNodesOfPausedWorkflows { .. }
-        | TerminalizationCommand::CancelNodesOfCancelledWorkflow { .. } => RowShape::Outcome,
+        | TerminalizationCommand::AbandonNodesOfPausedRuns { .. }
+        | TerminalizationCommand::CancelNodesOfCancelledRun { .. } => RowShape::Outcome,
     }
 }
 
@@ -228,10 +228,8 @@ fn cardinality_of(command: &TerminalizationCommand) -> Cardinality {
         },
         TerminalizationCommand::ExpirePendingTasks { .. }
         | TerminalizationCommand::CancelOrphanedTasks { .. }
-        | TerminalizationCommand::AbandonNodesOfPausedWorkflows { .. }
-        | TerminalizationCommand::CancelNodesOfCancelledWorkflow { .. } => {
-            Cardinality::PerTransition
-        }
+        | TerminalizationCommand::AbandonNodesOfPausedRuns { .. }
+        | TerminalizationCommand::CancelNodesOfCancelledRun { .. } => Cardinality::PerTransition,
     }
 }
 
@@ -323,8 +321,8 @@ async fn run_command(
             let bound = statement.bind().value(&task_ids).value(&generations);
             run_bound(target, log, bound.value(&worker_id).finish()).await
         }
-        TerminalizationCommand::AbandonNodesOfPausedWorkflows { workflow_ids }
-        | TerminalizationCommand::CancelNodesOfCancelledWorkflow { workflow_ids } => {
+        TerminalizationCommand::AbandonNodesOfPausedRuns { workflow_ids }
+        | TerminalizationCommand::CancelNodesOfCancelledRun { workflow_ids } => {
             run_bound(target, log, statement.bind().value(workflow_ids).finish()).await
         }
     }
@@ -780,8 +778,8 @@ pub(crate) mod on_test_pool {
                 .bind(fence.task_ids())
                 .bind(fence.generations())
                 .bind(fence.worker_id().to_owned()),
-            TerminalizationCommand::AbandonNodesOfPausedWorkflows { workflow_ids }
-            | TerminalizationCommand::CancelNodesOfCancelledWorkflow { workflow_ids } => {
+            TerminalizationCommand::AbandonNodesOfPausedRuns { workflow_ids }
+            | TerminalizationCommand::CancelNodesOfCancelledRun { workflow_ids } => {
                 query.bind(workflow_ids)
             }
             TerminalizationCommand::CancelOwnedNode {

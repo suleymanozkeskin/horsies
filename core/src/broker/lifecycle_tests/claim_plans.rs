@@ -481,7 +481,7 @@ fn row_values(status: &str, queue: &str, worker: Option<&str>, lease: Lease) -> 
           '{status}', NOW(), {claimed_at}, {holder}, {expires},
           {started_at}, NULL, NULL,
           NULL, NULL, NULL,
-          0, 0, NULL, NULL, FALSE,
+          0, 0, NULL, NULL, 'PLAIN',
           NOW(), FALSE, NULL, NULL)"
     )
 }
