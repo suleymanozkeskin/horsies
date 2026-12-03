@@ -84,7 +84,8 @@ impl HistoryLeafRefusal {
             | BrokerError::ClaimContract(_)
             | BrokerError::PoolSettings(_)
             | BrokerError::RowDecode(_)
-            | BrokerError::ReleaseLineAdvanced { .. }
+            | BrokerError::ReleaseLineNewer { .. }
+            | BrokerError::ReleaseLineSuperseded { .. }
             | BrokerError::ReleaseLineNotYetAdvanced { .. }
             | BrokerError::ReleaseLine(_)
             | BrokerError::ReleaseLineMigrationFailed(_)
