@@ -399,8 +399,8 @@ impl WorkflowRunsQuery {
 impl WorkflowRunsQuery {
     #[new]
     #[pyo3(signature = (*, workflow_name, status, limit))]
-    fn new(workflow_name: Option<String>, status: Option<String>, limit: i64) -> PyResult<Self> {
-        let status = run_state(status.as_deref()).map_err(PyValueError::new_err)?;
+    fn new(workflow_name: Option<String>, status: Option<&str>, limit: i64) -> PyResult<Self> {
+        let status = run_state(status).map_err(PyValueError::new_err)?;
         let query = CoreWorkflowRunsQuery::new()
             .with_workflow_name(workflow_name)
             .with_status(status)

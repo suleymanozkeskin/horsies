@@ -7917,10 +7917,12 @@ async fn guard_sqlstate(database: &MigrationTestDatabase) -> String {
 #[tokio::test]
 async fn an_upgrade_to_1031_publishes_readers_that_refuse_a_missing_leaf() {
     let database = MigrationTestDatabase::create().await;
-    assert!(
-        RELEASE_LINE_START_MIGRATION_VERSION
-            < HISTORY_READERS_REFUSE_A_MISSING_LEAF_MIGRATION_VERSION
-    );
+    const {
+        assert!(
+            RELEASE_LINE_START_MIGRATION_VERSION
+                < HISTORY_READERS_REFUSE_A_MISSING_LEAF_MIGRATION_VERSION
+        );
+    }
     database
         .install_first_migrations(
             ClientFamily::Rust,
@@ -9298,7 +9300,7 @@ async fn a_graph_task_of_0_8_2_reads_its_context_after_the_upgrade() {
             &format!("SELECT input FROM horsies_tasks WHERE id = '{GRAPH_TASK_OF_0_8_2}'"),
         )
         .await,
-        [vector.stored_by_0_8_2.clone()],
+        std::slice::from_ref(&vector.stored_by_0_8_2),
     );
     let refused = build_task_input(&vector.stored_by_0_8_2, true, &TaskRegistry::new())
         .expect_err("a worker of this build does not read the old context keys");
