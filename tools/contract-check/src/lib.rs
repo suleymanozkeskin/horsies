@@ -471,6 +471,33 @@ impl Snapshot {
         }
     }
 
+    /// Reads the snapshot file of a base commit. A base written before the
+    /// advance item form lists each `Exclusive` migration as
+    /// `migration <version> EXCLUSIVE`. Every such migration runs only in an
+    /// advance, so each of those lines is read as
+    /// `migration <version> ADVANCE`; the text is then read as
+    /// [`Snapshot::parse`] reads it. The snapshot of the tree under check is
+    /// read only by [`Snapshot::parse`]. Pure.
+    pub fn parse_base(text: &str) -> Result<Self, SnapshotError> {
+        let current: String = text
+            .split_inclusive('\n')
+            .map(|line| {
+                let (content, end) = match line.strip_suffix('\n') {
+                    Some(content) => (content, "\n"),
+                    None => (line, ""),
+                };
+                match content
+                    .strip_prefix("migration ")
+                    .and_then(|rest| rest.strip_suffix(" EXCLUSIVE"))
+                {
+                    Some(version) => format!("migration {version} ADVANCE{end}"),
+                    None => line.to_owned(),
+                }
+            })
+            .collect();
+        Self::parse(&current)
+    }
+
     /// The text of the snapshot file: one line per item, each ended by a
     /// newline. Pure.
     pub fn render(&self) -> String {

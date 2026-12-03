@@ -116,6 +116,39 @@ fn a_snapshot_text_without_a_final_newline_is_not_canonical() {
 }
 
 #[test]
+fn a_base_snapshot_reads_an_exclusive_migration_line_as_an_advance() {
+    let base = "column t.a text NULL NO DEFAULT\nmigration 1001 EXCLUSIVE\n";
+    let parsed = Snapshot::parse_base(base).expect("a base in the earlier item form");
+    assert!(parsed
+        .items()
+        .contains(&ContractItem::AdvanceMigration { version: 1001 }));
+    assert_eq!(
+        parsed.render(),
+        "column t.a text NULL NO DEFAULT\nmigration 1001 ADVANCE\n"
+    );
+}
+
+#[test]
+fn the_snapshot_under_check_refuses_the_earlier_migration_form() {
+    let text = "migration 1001 EXCLUSIVE\n";
+    assert_eq!(
+        Snapshot::parse(text),
+        Err(SnapshotError::LineNotAnItem {
+            line_number: 1,
+            text: "migration 1001 EXCLUSIVE".to_owned(),
+        })
+    );
+}
+
+#[test]
+fn a_base_snapshot_without_a_final_newline_is_still_not_canonical() {
+    assert_eq!(
+        Snapshot::parse_base("migration 1001 EXCLUSIVE"),
+        Err(SnapshotError::NotCanonical)
+    );
+}
+
+#[test]
 fn a_line_that_is_no_item_is_refused_with_its_number() {
     let text = "column t.a text NULL NO DEFAULT\nnonsense\n";
     assert_eq!(
