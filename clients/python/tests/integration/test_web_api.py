@@ -64,6 +64,11 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio(loop_scope='function'
 UTC = timezone.utc
 ACT = {INTENT_HEADER: INTENT_VALUE}
 RUNNING_WORKER_ID: Final = 'worker-api-aaaa'
+# The task inserts of the event stream test, and the time between two.
+EVENT_STREAM_CHANGES: Final = 60
+EVENT_STREAM_CHANGE_SPACING_S: Final = 0.25
+# The most time the event stream test waits for its first data frame, in all.
+EVENT_STREAM_WAIT_S: Final = 25.0
 
 
 # --------------------------------------------------------------------------- #
@@ -1019,16 +1024,16 @@ class TestEventStream:
         """Driven through the installed trigger, not a synthesized notify."""
 
         async def keep_changing() -> None:
-            for _ in range(60):
+            for _ in range(EVENT_STREAM_CHANGES):
                 await persist(session, make_task())
-                await asyncio.sleep(0.25)
+                await asyncio.sleep(EVENT_STREAM_CHANGE_SPACING_S)
 
         async with AsgiEventStream(monitoring, '/api/events') as stream:
             assert stream.status_code == 200
             assert 'text/event-stream' in stream.headers['content-type']
             writer = asyncio.create_task(keep_changing())
             try:
-                frame = await stream.next_data(timeout_s=25)
+                frame = await stream.next_data(timeout_s=EVENT_STREAM_WAIT_S)
             finally:
                 writer.cancel()
                 try:
