@@ -109,7 +109,7 @@ fn lock_order_cases() -> Vec<LockOrderCase> {
             name: r#"a start waits for an open delete of the row with its id, then starts a new workflow"#,
             setup: r#"SELECT count(*) FROM wft_start1('00000000-0000-7000-8000-00000000a0c1', 'fail', '[{"idx":0}]')"#,
             hold: r#"DELETE FROM horsies_runs WHERE id = '00000000-0000-7000-8000-00000000a0c1' RETURNING status"#,
-            held: vec![Cell::text("RUNNING")],
+            held: vec![Cell::text("ACTIVE")],
             contend: r#"SELECT disposition FROM wft_start1('00000000-0000-7000-8000-00000000a0c1', 'fail', '[{"idx":0},{"idx":1}]') WHERE row_kind = 'OUTCOME'"#,
             contended: vec![Cell::text("STARTED")],
             check: Some((
@@ -192,7 +192,7 @@ fn lock_order_cases() -> Vec<LockOrderCase> {
             hold: r#"SELECT disposition FROM horsies_run_resume('00000000-0000-7000-8000-00000000a071', build_release_line()) WHERE row_kind = 'OUTCOME'"#,
             held: vec![Cell::text("RESUMED")],
             contend: r#"SELECT outcome, observed_status FROM horsies_run_expire_paused('00000000-0000-7000-8000-00000000a071', 3600000000, '{}')"#,
-            contended: vec![Cell::text("NOT_EXPIRED"), Cell::text("RUNNING")],
+            contended: vec![Cell::text("NOT_EXPIRED"), Cell::text("ACTIVE")],
             check: Some((
                 r#"SELECT t.status || ',' || n.status FROM horsies_graph_nodes n JOIN horsies_tasks t ON t.id = n.task_id WHERE n.run_id = '00000000-0000-7000-8000-00000000a071'"#,
                 vec![Cell::text("PENDING,ENQUEUED")],

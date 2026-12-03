@@ -92,10 +92,10 @@ mod p7_maintenance_tests {
             "INSERT INTO horsies_runs (
                 id, name, status, on_error, output_node_index,
                 definition_key, depth, root_run_id,
-                sent_at, created_at, started_at, updated_at
+                sent_at, created_at, started_at, updated_at, form, build_stage
              ) VALUES ($1, 'p7_retention', 'ACTIVE', 'fail', NULL,
                        'test.p7.retention.v1', 0, $1,
-                       NOW(), NOW(), NOW(), NOW())",
+                       NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')",
         )
         .bind(workflow_id)
         .execute(pool)
@@ -129,10 +129,10 @@ mod p7_maintenance_tests {
         sql::query(
             "INSERT INTO horsies_graph_nodes (
                 downstream_child_graph, id, run_id, node_index, node_id, task_name, input, queue_name, priority,
-                dependencies, allow_failed_deps, join_type, status, node_kind, task_id,
+                dependencies, allow_failed_dependencies, join_type, status, node_kind, task_id,
                 created_at, max_retries, execution, retention_class_key
             ) VALUES (
-                'NONE', $1, $2, 0, 'root', 'p7_retention_task', 'null', 'default', 100, '{}', FALSE,
+                'NONE', $1, $2, 0, 'root', 'p7_retention_task', 'null', 'default', 100, '{}', 'NONE',
                 'all', 'RUNNING', 'TASK', $3, NOW(), 0, 'ISOLATED', 'standard_30d'
             )",
         )
@@ -483,9 +483,9 @@ mod p7_maintenance_tests {
         sql::query(
             "INSERT INTO horsies_runs (
                  id, name, status, on_error, definition_key, depth,
-                 root_run_id, sent_at, created_at, started_at, updated_at
+                 root_run_id, sent_at, created_at, started_at, updated_at, form, build_stage
              ) VALUES ($1, 'p7_periodic_orphan', 'ACTIVE', 'fail', $2, 0,
-                       $1, NOW(), NOW(), NOW(), NOW())",
+                       $1, NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')",
         )
         .bind(workflow_id)
         .bind(format!("test.p7.periodic-orphan.{workflow_id}"))
@@ -620,9 +620,9 @@ mod p7_maintenance_tests {
         sql::query(
             "INSERT INTO horsies_runs (
                  id, name, definition_key, status, on_error, depth, root_run_id,
-                 sent_at, created_at, started_at, updated_at
+                 sent_at, created_at, started_at, updated_at, form, build_stage
              ) VALUES ($1, 'p7 pass blocker', NULL, 'ACTIVE', 'fail', 0, $1,
-                       NOW(), NOW(), NOW(), NOW())",
+                       NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')",
         )
         .bind(workflow_id)
         .execute(&mut *setup)
@@ -631,10 +631,10 @@ mod p7_maintenance_tests {
         sql::query(
             "INSERT INTO horsies_graph_nodes (
                  downstream_child_graph, id, run_id, node_index, task_name, input, queue_name, priority,
-                 dependencies, allow_failed_deps, join_type, max_retries, execution,
+                 dependencies, allow_failed_dependencies, join_type, max_retries, execution,
                  retention_class_key, status, node_kind, created_at
              ) VALUES ('NONE', $1, $2, 0, 'p7 pass blocker', '{}', 'default', 100,
-                       '{}', FALSE, 'all', 0, 'ISOLATED',
+                       '{}', 'NONE', 'all', 0, 'ISOLATED',
                        $3, 'RUNNING', 'TASK', NOW())",
         )
         .bind(node_id)
@@ -650,11 +650,11 @@ mod p7_maintenance_tests {
                  task_id, run_id, graph_node_row_id, terminalization_kind,
                  recovery_source, history_class, history_anchor, history_schema_version,
                  result_digest, quarantine_task_id, created_at, attempt_count,
-                 last_attempt_at, last_failure_class
+                 last_attempt_at, last_failure_class, task_origin
              ) VALUES ($1, $2, $3, 'COMPLETE_LOCKED',
                        'HISTORY', $5, $4, 1, $6, NULL,
                        NOW() - INTERVAL '2 hours', $7,
-                       NOW() - INTERVAL '1 hour', 'RAISED')",
+                       NOW() - INTERVAL '1 hour', 'RAISED', 'GRAPH_NODE')",
         )
         .bind(blocker_task_id)
         .bind(workflow_id)
@@ -2952,12 +2952,12 @@ mod tests {
         sql::query(
             "INSERT INTO horsies_runs (
                 id, name, status, on_error, definition_key, depth, root_run_id,
-                sent_at, created_at, started_at, updated_at, completed_at
+                sent_at, created_at, started_at, updated_at, completed_at, form, build_stage
             ) VALUES (
                 $1, 'ret_wf', 'CANCELLED', 'fail', 'test.ret.v1', 0, $1,
                 NOW() - INTERVAL '2 hours', NOW() - INTERVAL '2 hours',
                 NOW() - INTERVAL '2 hours', NOW() - INTERVAL '2 hours',
-                NOW() - INTERVAL '2 hours'
+                NOW() - INTERVAL '2 hours', 'GRAPH', 'BUILT'
             )",
         )
         .bind(wf_id)
@@ -2996,10 +2996,10 @@ mod tests {
         sql::query(
             "INSERT INTO horsies_graph_nodes (
                 downstream_child_graph, id, run_id, node_index, node_id, task_name, input, queue_name, priority,
-                dependencies, allow_failed_deps, join_type, status, node_kind, task_id,
+                dependencies, allow_failed_dependencies, join_type, status, node_kind, task_id,
                 created_at, max_retries, execution, retention_class_key
             ) VALUES (
-                'NONE', $1, $2, 0, 'node_0', 'ret_task', 'null', 'default', 100, '{}', FALSE, 'all',
+                'NONE', $1, $2, 0, 'node_0', 'ret_task', 'null', 'default', 100, '{}', 'NONE', 'all',
                 'ENQUEUED', 'TASK', $3, NOW() - INTERVAL '2 hours', 0, 'ISOLATED',
                 'standard_30d'
             )",
@@ -3112,12 +3112,12 @@ mod tests {
             sql::query(
                 "INSERT INTO horsies_runs (
                     id, name, status, on_error, definition_key, depth, root_run_id,
-                    sent_at, created_at, started_at, updated_at, completed_at
+                    sent_at, created_at, started_at, updated_at, completed_at, form, build_stage
                 ) VALUES (
                     $1, 'ret_budget_wf', 'COMPLETED', 'fail', 'test.ret.v1', 0, $1,
                     NOW() - INTERVAL '2 hours', NOW() - INTERVAL '2 hours',
                     NOW() - INTERVAL '2 hours', NOW() - INTERVAL '2 hours',
-                    NOW() - INTERVAL '2 hours'
+                    NOW() - INTERVAL '2 hours', 'GRAPH', 'BUILT'
                 )",
             )
             .bind(wf_id)
@@ -3128,12 +3128,12 @@ mod tests {
                 sql::query(
                     "INSERT INTO horsies_graph_nodes (
                         downstream_child_graph, id, run_id, node_index, node_id, task_name, input, queue_name,
-                        priority, dependencies, allow_failed_deps, join_type, status,
+                        priority, dependencies, allow_failed_dependencies, join_type, status,
                         node_kind, created_at, max_retries, execution,
                         retention_class_key
                     ) VALUES (
                         'NONE', $1, $2, $3, 'node_' || $3, 'ret_budget_task', 'null', 'default', 100,
-                        '{}', FALSE, 'all', 'COMPLETED', 'TASK', NOW() - INTERVAL '2 hours', 0,
+                        '{}', 'NONE', 'all', 'COMPLETED', 'TASK', NOW() - INTERVAL '2 hours', 0,
                         'ISOLATED', 'standard_30d'
                     )",
                 )
@@ -3204,7 +3204,7 @@ mod tests {
     }
 
     /// One terminal workflow, two hours old, with one node and the given
-    /// events: `run_events` WORKFLOW_PAUSED rows and `node_events`
+    /// events: `run_events` RUN_PAUSED rows and `node_events`
     /// NODE_READY rows of its node. Returns its id.
     async fn seed_workflow_with_events(pool: &TestPool, run_events: u32, node_events: u32) -> Uuid {
         let workflow_id = Uuid::new_v4();
@@ -3212,12 +3212,12 @@ mod tests {
         sql::query(
             "INSERT INTO horsies_runs (
                 id, name, status, on_error, definition_key, depth, root_run_id,
-                sent_at, created_at, started_at, updated_at, completed_at
+                sent_at, created_at, started_at, updated_at, completed_at, form, build_stage
             ) VALUES (
                 $1, 'ret_events_wf', 'COMPLETED', 'fail', 'test.ret.v1', 0, $1,
                 NOW() - INTERVAL '2 hours', NOW() - INTERVAL '2 hours',
                 NOW() - INTERVAL '2 hours', NOW() - INTERVAL '2 hours',
-                NOW() - INTERVAL '2 hours'
+                NOW() - INTERVAL '2 hours', 'GRAPH', 'BUILT'
             )",
         )
         .bind(workflow_id)
@@ -3227,12 +3227,12 @@ mod tests {
         sql::query(
             "INSERT INTO horsies_graph_nodes (
                 downstream_child_graph, id, run_id, node_index, node_id, task_name, input, queue_name,
-                priority, dependencies, allow_failed_deps, join_type, status,
+                priority, dependencies, allow_failed_dependencies, join_type, status,
                 node_kind, created_at, max_retries, execution,
                 retention_class_key
             ) VALUES (
                 'NONE', $1, $2, 0, 'node_0', 'ret_events_task', 'null', 'default', 100,
-                '{}', FALSE, 'all', 'COMPLETED', 'TASK', NOW() - INTERVAL '2 hours', 0,
+                '{}', 'NONE', 'all', 'COMPLETED', 'TASK', NOW() - INTERVAL '2 hours', 0,
                 'ISOLATED', 'standard_30d'
             )",
         )
@@ -3245,10 +3245,10 @@ mod tests {
             sql::query(
                 "INSERT INTO horsies_run_events (
                     run_id, event_id, event_kind, occurred_at, graph_node_row_id, task_id,
-                    history_class, terminalization_kind
+                    history_class, terminalization_kind, run_level_run_id
                 ) VALUES (
-                    $1, nextval('horsies_run_event_id'), 'WORKFLOW_PAUSED', NOW() - INTERVAL '2 hours',
-                    NULL, NULL, NULL, NULL
+                    $1, nextval('horsies_run_event_id'), 'RUN_PAUSED', NOW() - INTERVAL '2 hours',
+                    NULL, NULL, NULL, NULL, $1
                 )",
             )
             .bind(workflow_id)
@@ -3370,14 +3370,14 @@ mod tests {
         sql::query(
             "INSERT INTO horsies_runs (
                 id, name, status, on_error, definition_key, depth, root_run_id,
-                sent_at, created_at, started_at, updated_at, completed_at
+                sent_at, created_at, started_at, updated_at, completed_at, form, build_stage
             )
             SELECT
                 id, 'ret_explain_wf', 'COMPLETED', 'fail', 'test.ret.v1', 0,
                 id,
                 NOW() - INTERVAL '30 days', NOW() - INTERVAL '30 days',
                 NOW() - INTERVAL '30 days', NOW() - INTERVAL '30 days',
-                NOW() - INTERVAL '30 days'
+                NOW() - INTERVAL '30 days', 'GRAPH', 'BUILT'
             FROM (SELECT gen_random_uuid() AS id FROM generate_series(1, 500)) seeded",
         )
         .execute(&pool)
@@ -3386,12 +3386,12 @@ mod tests {
         sql::query(
             "INSERT INTO horsies_runs (
                 id, name, status, on_error, definition_key, depth, root_run_id,
-                sent_at, created_at, started_at, updated_at, completed_at
+                sent_at, created_at, started_at, updated_at, completed_at, form, build_stage
             )
             SELECT
                 id, 'ret_explain_wf', 'COMPLETED', 'fail', 'test.ret.v1', 0,
                 id,
-                NOW(), NOW(), NOW(), NOW(), NOW()
+                NOW(), NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT'
             FROM (SELECT gen_random_uuid() AS id FROM generate_series(1, 2000)) seeded",
         )
         .execute(&pool)

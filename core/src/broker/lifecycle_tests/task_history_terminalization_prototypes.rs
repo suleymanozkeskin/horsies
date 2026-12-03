@@ -596,7 +596,7 @@ async fn terminalization_boundary_failure_rolls_back_every_relation() {
                 )
                 .await;
                 set_deadline(&pool, task_id, Deadline::PassedSecondsAgo(60.0)).await;
-                let workflow_id = link_workflow_task(&pool, task_id, "ENQUEUED", "RUNNING").await;
+                let workflow_id = link_workflow_task(&pool, task_id, "ENQUEUED", "ACTIVE").await;
                 let command = TerminalizationCommand::ExpireOwnedClaim {
                     task_id,
                     fence: crate::core::lifecycle::WorkerOwned {
@@ -744,7 +744,7 @@ async fn completion_equivalence_replays_from_history() {
 
     // The workflow-success writer first, then fused.
     let workflow_task = seed_task(&pool, &running_workflow_task()).await;
-    let workflow_id = link_workflow_task(&pool, workflow_task, "RUNNING", "RUNNING").await;
+    let workflow_id = link_workflow_task(&pool, workflow_task, "RUNNING", "ACTIVE").await;
     let applied = write_workflow_success(&pool, &success(workflow_task))
         .await
         .expect("workflow success");
@@ -836,7 +836,7 @@ async fn missing_history_leaf_rolls_back_fused_attempt_and_live_delete() {
 async fn fused_completion_rejects_workflow_task_without_losing_phase2() {
     let pool = pool().await;
     let task_id = seed_task(&pool, &running_workflow_task()).await;
-    let workflow_id = link_workflow_task(&pool, task_id, "RUNNING", "RUNNING").await;
+    let workflow_id = link_workflow_task(&pool, task_id, "RUNNING", "ACTIVE").await;
     let before = live_row(&pool, task_id).await;
 
     let refused = server_refusal(terminalize(&pool, &fused(task_id)).await);

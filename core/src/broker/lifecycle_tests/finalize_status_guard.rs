@@ -243,7 +243,7 @@ async fn workflow_success_blocks_on_ownership_mismatch() {
         },
     )
     .await;
-    let workflow_id = link_workflow_task(&pool, task_id, "RUNNING", "RUNNING").await;
+    let workflow_id = link_workflow_task(&pool, task_id, "RUNNING", "ACTIVE").await;
     let success = |worker_id: &str| FinishWorkflowSuccess {
         task_id,
         fence: OwnedClaim {

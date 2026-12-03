@@ -30,10 +30,10 @@ async def _insert_retry_window_workflow_task(
         text("""
             INSERT INTO horsies_runs
                 (id, name, status, on_error, sent_at, created_at, updated_at,
-                 depth, root_run_id)
+                 depth, root_run_id, form, build_stage)
             VALUES
                 (:workflow_id, 'retry-window-regression', 'ACTIVE', 'fail',
-                 NOW(), NOW(), NOW(), 0, :workflow_id)
+                 NOW(), NOW(), NOW(), 0, :workflow_id, 'GRAPH', 'BUILT')
         """),
         {'workflow_id': workflow_id},
     )
@@ -65,13 +65,13 @@ async def _insert_retry_window_workflow_task(
             INSERT INTO horsies_graph_nodes
                 (downstream_child_graph, id, run_id, node_index, node_id, task_name, input,
                  queue_name, priority, dependencies, args_from,
-                 context_from, allow_failed_deps, join_type, task_options,
+                 context_from, allow_failed_dependencies, join_type, task_options,
                  status, task_id, node_kind, created_at, started_at,
                  max_retries, execution, retention_class_key)
             VALUES
                 ('NONE', :workflow_task_id, :workflow_id, 0, 'retry_node',
                  'lifecycle_regression_task', '{}', 'default', 100,
-                 ARRAY[]::integer[], NULL, NULL, FALSE, 'all', NULL,
+                 ARRAY[]::integer[], NULL, NULL, 'NONE', 'all', NULL,
                  'RUNNING', :task_id, 'TASK', NOW(), NOW(),
                  0, 'ISOLATED', 'standard_30d')
         """),

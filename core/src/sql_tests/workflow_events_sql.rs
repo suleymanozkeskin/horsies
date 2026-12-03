@@ -19,9 +19,9 @@ use super::harness::{assert_passed_cases, describe, BaselineDatabase, PASSED_PRE
 const FIXTURES_SQL: &str = include_str!("cases/baseline_workflow_fixtures.sql");
 const CASES_SQL: &str = include_str!("cases/workflow_events_cases.sql");
 
-/// The checks of `workflow_events_cases.sql`: 56 statements. A check added
+/// The checks of `workflow_events_cases.sql`: 71 statements. A check added
 /// to the file changes it.
-const PASSED_CASES: usize = 56;
+const PASSED_CASES: usize = 71;
 
 /// Two workflows of one task node each. The task of the second is past its
 /// deadline, so the pending expiry (the batch move) takes it.

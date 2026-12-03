@@ -138,26 +138,26 @@ async def _seed_orphan_task_plan_fixture(
         await connection.execute(text('''
             INSERT INTO horsies_runs (
                 id, name, status, on_error, depth, root_run_id,
-                sent_at, created_at, updated_at
+                sent_at, created_at, updated_at, form, build_stage
             ) VALUES (
                 md5('orphan-plan-workflow')::uuid, 'orphan_plan',
                 'ACTIVE', 'fail', 0, md5('orphan-plan-workflow')::uuid,
                 TIMESTAMPTZ '2026-02-01 00:00:00+00',
-                TIMESTAMPTZ '2026-02-01 00:00:00+00', NOW()
+                TIMESTAMPTZ '2026-02-01 00:00:00+00', NOW(), 'GRAPH', 'BUILT'
             )
         '''))
         await connection.execute(
             text('''
                 INSERT INTO horsies_graph_nodes (downstream_child_graph,
                     id, run_id, node_index, task_name, input, queue_name,
-                    priority, dependencies, allow_failed_deps, join_type,
+                    priority, dependencies, allow_failed_dependencies, join_type,
                     status, task_id, node_kind, created_at,
                     max_retries, execution, retention_class_key
                 )
                 SELECT 'NONE', md5('orphan-plan-node-' || item::text)::uuid,
                        md5('orphan-plan-workflow')::uuid,
                        item, 'orphan_plan_task', '{}', 'default', 100,
-                       '{}'::integer[], FALSE, 'all', 'RUNNING',
+                       '{}'::integer[], 'NONE', 'all', 'RUNNING',
                        md5('orphan-plan-task-' || item::text)::uuid,
                        'TASK',
                        TIMESTAMPTZ '2026-02-01 00:00:00+00'

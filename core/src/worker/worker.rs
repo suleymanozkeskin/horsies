@@ -4017,11 +4017,11 @@ mod tests {
             "INSERT INTO horsies_runs (
                 id, name, status, on_error, output_node_index,
                 definition_key, depth, root_run_id,
-                sent_at, created_at, started_at, updated_at
+                sent_at, created_at, started_at, updated_at, form, build_stage
             ) VALUES (
                 $1, 'finalize_wf', 'ACTIVE', 'fail', $2,
                 'test.finalize.v1', 0, $1,
-                NOW(), NOW(), NOW(), NOW()
+                NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT'
             )",
         )
         .bind(workflow_id)
@@ -4033,10 +4033,10 @@ mod tests {
         sql::query(
             "INSERT INTO horsies_graph_nodes (
                 downstream_child_graph, id, run_id, node_index, node_id, task_name, input, queue_name, priority,
-                dependencies, allow_failed_deps, join_type, status, node_kind, task_id,
+                dependencies, allow_failed_dependencies, join_type, status, node_kind, task_id,
                 created_at, max_retries, execution, retention_class_key
             ) VALUES (
-                'NONE', $1, $2, 0, 'node_0', 'finalize_test', 'null', 'default', 100, '{}', FALSE,
+                'NONE', $1, $2, 0, 'node_0', 'finalize_test', 'null', 'default', 100, '{}', 'NONE',
                 'all', 'ENQUEUED', 'TASK', $3, NOW(), 0, 'ISOLATED', 'standard_30d'
             )",
         )
@@ -6114,11 +6114,11 @@ mod tests {
         sql::query(
             "INSERT INTO horsies_graph_nodes (
                 downstream_child_graph, id, run_id, node_index, node_id, task_name, input,
-                queue_name, priority, dependencies, allow_failed_deps, join_type, status,
+                queue_name, priority, dependencies, allow_failed_dependencies, join_type, status,
                 node_kind, created_at, max_retries, execution, retention_class_key
             ) VALUES (
                 'NONE', $1, $2, 1, 'node_1', 'finalize_dependent', '{}', 'default', 100, '{0}',
-                FALSE, 'all', 'PENDING', 'TASK', NOW(), 0, 'ISOLATED', 'standard_30d'
+                'NONE', 'all', 'PENDING', 'TASK', NOW(), 0, 'ISOLATED', 'standard_30d'
             )",
         )
         .bind(Uuid::new_v4())
@@ -6136,11 +6136,11 @@ mod tests {
             "INSERT INTO horsies_runs (
                 id, name, status, on_error, output_node_index,
                 definition_key, depth, root_run_id,
-                sent_at, created_at, started_at, updated_at
+                sent_at, created_at, started_at, updated_at, form, build_stage
             ) VALUES (
                 $1, 'finalize_parent', 'ACTIVE', 'fail', NULL,
                 'test.finalize.parent.v1', 0, $1,
-                NOW(), NOW(), NOW(), NOW()
+                NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT'
             )",
         )
         .bind(parent_id)
@@ -6160,12 +6160,12 @@ mod tests {
         sql::query(
             "INSERT INTO horsies_graph_nodes (
                 downstream_child_graph, id, run_id, node_index, node_id, task_name, input,
-                queue_name, priority, dependencies, allow_failed_deps, join_type, status,
+                queue_name, priority, dependencies, allow_failed_dependencies, join_type, status,
                 node_kind, child_run_id, child_workflow_name, child_builder_name,
                 child_input_given, created_at, started_at
             ) VALUES (
                 'NONE', $1, $2, 0, 'child_node', '__sub_workflow:finalize_wf', '{}', 'default',
-                100, '{}', FALSE, 'all', 'RUNNING', 'CHILD_GRAPH', $3, 'finalize_wf',
+                100, '{}', 'NONE', 'all', 'RUNNING', 'CHILD_GRAPH', $3, 'finalize_wf',
                 'test.finalize.v1', 'NOT_GIVEN', NOW(), NOW()
             )",
         )
@@ -6223,7 +6223,7 @@ mod tests {
                 .unwrap();
         assert_eq!(minted_status, "PENDING");
         let (workflow_status, _) = fetch_workflow_state(&pool, &workflow_id).await;
-        assert_eq!(workflow_status, "RUNNING");
+        assert_eq!(workflow_status, "ACTIVE");
     }
 
     /// The phase 2 that ends a child workflow advances the parent node after
@@ -6283,7 +6283,7 @@ mod tests {
         );
 
         let (workflow_status, workflow_result) = fetch_workflow_state(&pool, &workflow_id).await;
-        assert_eq!(workflow_status, "RUNNING");
+        assert_eq!(workflow_status, "ACTIVE");
         assert_eq!(workflow_result, None);
 
         let child_specs = crate::test_support::child_specs::TestChildSpecs::empty();
@@ -6339,7 +6339,7 @@ mod tests {
         assert_eq!(workflow_task_status, "RUNNING");
 
         let (workflow_status, workflow_result) = fetch_workflow_state(&pool, &workflow_id).await;
-        assert_eq!(workflow_status, "RUNNING");
+        assert_eq!(workflow_status, "ACTIVE");
         assert_eq!(workflow_result, None);
     }
 

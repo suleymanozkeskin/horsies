@@ -134,12 +134,12 @@ async fn workflows(pool: &TestPool, status: &str, rows: i64) {
         "INSERT INTO horsies_runs (
             id, name, definition_key, status, on_error, output_node_index, success_policy,
             result, error, parent_run_id, parent_node_index, root_run_id, depth,
-            sent_at, created_at, started_at, completed_at, updated_at
+            sent_at, created_at, started_at, completed_at, updated_at, form, build_stage
         )
         SELECT gen_random_uuid(), 'fleet_flow', NULL, $1::text, 'fail', NULL, NULL,
                NULL, NULL, NULL, NULL, NULL, 0,
                now(), now(), now(),
-               CASE WHEN $1::text IN ('ACTIVE', 'PAUSED') THEN NULL ELSE now() END, now()
+               CASE WHEN $1::text IN ('ACTIVE', 'PAUSED') THEN NULL ELSE now() END, now(), 'GRAPH', 'BUILT'
         FROM generate_series(1, $2::bigint) AS g",
     )
     .bind(status)

@@ -663,10 +663,10 @@ const LOWER: &str = "2029-12-31T00:00:00+00:00";
 
 const WORKFLOW_ROW_SQL: &str = "
     INSERT INTO horsies_runs (
-        id, name, status, on_error, depth, root_run_id, sent_at, created_at, updated_at
+        id, name, status, on_error, depth, root_run_id, sent_at, created_at, updated_at, form, build_stage
     ) VALUES (
         '0193e5c4-0000-7000-8000-000000000001', 'params_case', 'ACTIVE', 'fail', 0,
-        '0193e5c4-0000-7000-8000-000000000001', now(), now(), now()
+        '0193e5c4-0000-7000-8000-000000000001', now(), now(), now(), 'GRAPH', 'BUILT'
     )
 ";
 
@@ -675,11 +675,11 @@ const WORKFLOW_ROW_SQL: &str = "
 const NODE_ROW_SQL: &str = "
     INSERT INTO horsies_graph_nodes (downstream_child_graph,
         id, run_id, node_index, node_id, task_name, input, queue_name, priority, dependencies,
-        allow_failed_deps, join_type, max_retries, execution, retention_class_key, status,
+        allow_failed_dependencies, join_type, max_retries, execution, retention_class_key, status,
         node_kind, child_input_given, created_at
     ) VALUES ('NONE',
         '0193e5c4-0000-7000-8000-000000000002', '0193e5c4-0000-7000-8000-000000000001', 0, 'node_0',
-        'params.case', '{}', 'default', 100, '{}', FALSE, 'all', $1, $2,
+        'params.case', '{}', 'default', 100, '{}', 'NONE', 'all', $1, $2,
         $3, 'PENDING', CASE WHEN $4 THEN 'CHILD_GRAPH' ELSE 'TASK' END, $5, now()
     )
 ";
@@ -688,11 +688,11 @@ const NODE_ROW_SQL: &str = "
 const DOWNSTREAM_NODE_SQL: &str = "
     INSERT INTO horsies_graph_nodes (
         id, run_id, node_index, node_id, task_name, input, queue_name, priority, dependencies,
-        allow_failed_deps, join_type, max_retries, execution, retention_class_key, downstream_child_graph,
+        allow_failed_dependencies, join_type, max_retries, execution, retention_class_key, downstream_child_graph,
         status, node_kind, created_at
     ) VALUES (
         '0193e5c4-0000-7000-8000-000000000002', '0193e5c4-0000-7000-8000-000000000001', 0, 'node_0',
-        'downstream.case', '{}', 'default', 100, '{}', FALSE, 'all', 0, 'ISOLATED', 'forever',
+        'downstream.case', '{}', 'default', 100, '{}', 'NONE', 'all', 0, 'ISOLATED', 'forever',
         $1, 'PENDING', 'TASK', now()
     )
 ";
@@ -1092,6 +1092,667 @@ async fn forever_leaf_starts_at_minvalue_with_an_open_catalog_bound() {
     );
     assert_eq!(row.get::<_, String>(1), "OPEN");
     assert!(row.get::<_, bool>(2));
+}
+
+/// The rows that the shape cases need: a GRAPH run and its TASK node 0.
+const SHAPE_SETUP: [&str; 2] = [
+    r#"INSERT INTO horsies_runs (id, name, status, on_error, depth, root_run_id, sent_at, created_at,
+            updated_at, form, build_stage) VALUES ('00000000-0000-4000-8000-00000000d001', 'shape.run',
+            'ACTIVE', 'fail', 0, '00000000-0000-4000-8000-00000000d001', now(), now(), now(), 'GRAPH',
+            'BUILT')"#,
+    r#"INSERT INTO horsies_graph_nodes (id, run_id, node_index, node_id, task_name, input, queue_name,
+            priority, dependencies, allow_failed_dependencies, allow_failed_dependency_indices, join_type,
+            min_success, max_retries, execution, retention_class_key, downstream_child_graph, status,
+            node_kind, child_input_given, publish_status_key, sleep_duration, sleep_until, signal_type,
+            signal_timeout, created_at) VALUES (gen_random_uuid(), '00000000-0000-4000-8000-00000000d001',
+            0, 'n0', 'line.task', '{}', 'default', 50, '{}', 'NONE', NULL, 'all', NULL, 0, 'ISOLATED',
+            'forever', 'NONE', 'PENDING', 'TASK', NULL, NULL, NULL, NULL, NULL, NULL, now())"#,
+];
+
+/// One statement per forbidden combination of the run table shapes, with the CHECK that refuses it.
+const SHAPE_REFUSALS: [(&str, &str, &str); 39] = [
+    (
+        "a blocked reason on a run that is not BLOCKED",
+        r#"INSERT INTO horsies_runs (id, name, status, on_error, success_policy, depth, sent_at,
+            created_at, updated_at, form, build_stage, blocked_reason, blocked_detail, intended_end,
+            run_key, concurrency_scope, start_input, start_input_digest) VALUES (gen_random_uuid(),
+            'shape.case', 'ACTIVE', 'fail', NULL, 0, now(), now(), now(), 'GRAPH', 'BUILT',
+            'RECORD_UNREADABLE', NULL, NULL, NULL, NULL, NULL, NULL)"#,
+        "horsies_runs_blocked_reason_by_state",
+    ),
+    (
+        "a BLOCKED run with no reason",
+        r#"INSERT INTO horsies_runs (id, name, status, on_error, success_policy, depth, sent_at,
+            created_at, updated_at, form, build_stage, blocked_reason, blocked_detail, intended_end,
+            run_key, concurrency_scope, start_input, start_input_digest) VALUES (gen_random_uuid(),
+            'shape.case', 'BLOCKED', 'fail', NULL, 0, now(), now(), now(), 'GRAPH', 'BUILT', NULL, '{}',
+            NULL, NULL, NULL, NULL, NULL)"#,
+        "horsies_runs_blocked_reason_by_state",
+    ),
+    (
+        "an unknown blocked reason",
+        r#"INSERT INTO horsies_runs (id, name, status, on_error, success_policy, depth, sent_at,
+            created_at, updated_at, form, build_stage, blocked_reason, blocked_detail, intended_end,
+            run_key, concurrency_scope, start_input, start_input_digest) VALUES (gen_random_uuid(),
+            'shape.case', 'BLOCKED', 'fail', NULL, 0, now(), now(), now(), 'GRAPH', 'BUILT',
+            'NO_SUCH_REASON', '{}', NULL, NULL, NULL, NULL, NULL)"#,
+        "horsies_runs_blocked_reason_known",
+    ),
+    (
+        "a blocked detail on a run that is not BLOCKED",
+        r#"INSERT INTO horsies_runs (id, name, status, on_error, success_policy, depth, sent_at,
+            created_at, updated_at, form, build_stage, blocked_reason, blocked_detail, intended_end,
+            run_key, concurrency_scope, start_input, start_input_digest) VALUES (gen_random_uuid(),
+            'shape.case', 'ACTIVE', 'fail', NULL, 0, now(), now(), now(), 'GRAPH', 'BUILT', NULL, '{}',
+            NULL, NULL, NULL, NULL, NULL)"#,
+        "horsies_runs_blocked_detail_by_state",
+    ),
+    (
+        "a BLOCKED run with no detail",
+        r#"INSERT INTO horsies_runs (id, name, status, on_error, success_policy, depth, sent_at,
+            created_at, updated_at, form, build_stage, blocked_reason, blocked_detail, intended_end,
+            run_key, concurrency_scope, start_input, start_input_digest) VALUES (gen_random_uuid(),
+            'shape.case', 'BLOCKED', 'fail', NULL, 0, now(), now(), now(), 'GRAPH', 'BUILT',
+            'RECORD_UNREADABLE', NULL, NULL, NULL, NULL, NULL, NULL)"#,
+        "horsies_runs_blocked_detail_by_state",
+    ),
+    (
+        "an intended end on an ACTIVE run",
+        r#"INSERT INTO horsies_runs (id, name, status, on_error, success_policy, depth, sent_at,
+            created_at, updated_at, form, build_stage, blocked_reason, blocked_detail, intended_end,
+            run_key, concurrency_scope, start_input, start_input_digest) VALUES (gen_random_uuid(),
+            'shape.case', 'ACTIVE', 'fail', NULL, 0, now(), now(), now(), 'GRAPH', 'BUILT', NULL, NULL,
+            'FAILED', NULL, NULL, NULL, NULL)"#,
+        "horsies_runs_intended_end_by_state",
+    ),
+    (
+        "the actions phase with no intended end",
+        r#"INSERT INTO horsies_runs (id, name, status, on_error, success_policy, depth, sent_at,
+            created_at, updated_at, form, build_stage, blocked_reason, blocked_detail, intended_end,
+            run_key, concurrency_scope, start_input, start_input_digest) VALUES (gen_random_uuid(),
+            'shape.case', 'RUNNING_IF_NOT_COMPLETE_ACTIONS', 'fail', NULL, 0, now(), now(), now(), 'GRAPH',
+            'BUILT', NULL, NULL, NULL, NULL, NULL, NULL, NULL)"#,
+        "horsies_runs_intended_end_by_state",
+    ),
+    (
+        "a failed action block with no intended end",
+        r#"INSERT INTO horsies_runs (id, name, status, on_error, success_policy, depth, sent_at,
+            created_at, updated_at, form, build_stage, blocked_reason, blocked_detail, intended_end,
+            run_key, concurrency_scope, start_input, start_input_digest) VALUES (gen_random_uuid(),
+            'shape.case', 'BLOCKED', 'fail', NULL, 0, now(), now(), now(), 'GRAPH', 'BUILT',
+            'IF_NOT_COMPLETE_ACTION_FAILED', '{}', NULL, NULL, NULL, NULL, NULL)"#,
+        "horsies_runs_intended_end_by_state",
+    ),
+    (
+        "an intended end on a block of another reason",
+        r#"INSERT INTO horsies_runs (id, name, status, on_error, success_policy, depth, sent_at,
+            created_at, updated_at, form, build_stage, blocked_reason, blocked_detail, intended_end,
+            run_key, concurrency_scope, start_input, start_input_digest) VALUES (gen_random_uuid(),
+            'shape.case', 'BLOCKED', 'fail', NULL, 0, now(), now(), now(), 'GRAPH', 'BUILT',
+            'RECORD_UNREADABLE', '{}', 'FAILED', NULL, NULL, NULL, NULL)"#,
+        "horsies_runs_intended_end_by_state",
+    ),
+    (
+        "an unknown intended end",
+        r#"INSERT INTO horsies_runs (id, name, status, on_error, success_policy, depth, sent_at,
+            created_at, updated_at, form, build_stage, blocked_reason, blocked_detail, intended_end,
+            run_key, concurrency_scope, start_input, start_input_digest) VALUES (gen_random_uuid(),
+            'shape.case', 'RUNNING_IF_NOT_COMPLETE_ACTIONS', 'fail', NULL, 0, now(), now(), now(), 'GRAPH',
+            'BUILT', NULL, NULL, 'COMPLETED', NULL, NULL, NULL, NULL)"#,
+        "horsies_runs_intended_end_known",
+    ),
+    (
+        "an unknown form",
+        r#"INSERT INTO horsies_runs (id, name, status, on_error, success_policy, depth, sent_at,
+            created_at, updated_at, form, build_stage, blocked_reason, blocked_detail, intended_end,
+            run_key, concurrency_scope, start_input, start_input_digest) VALUES (gen_random_uuid(),
+            'shape.case', 'ACTIVE', 'fail', NULL, 0, now(), now(), now(), 'TREE', 'BUILT', NULL, NULL, NULL,
+            NULL, NULL, NULL, NULL)"#,
+        "horsies_runs_form_known",
+    ),
+    (
+        "a build stage on a run whose form is not GRAPH",
+        r#"INSERT INTO horsies_runs (id, name, status, on_error, success_policy, depth, sent_at,
+            created_at, updated_at, form, build_stage, blocked_reason, blocked_detail, intended_end,
+            run_key, concurrency_scope, start_input, start_input_digest) VALUES (gen_random_uuid(),
+            'shape.case', 'ACTIVE', 'fail', NULL, 0, now(), now(), now(), 'DURABLE', 'BUILT', NULL, NULL,
+            NULL, NULL, NULL, NULL, NULL)"#,
+        "horsies_runs_graph_facts_by_form",
+    ),
+    (
+        "a success policy on a run whose form is not GRAPH",
+        r#"INSERT INTO horsies_runs (id, name, status, on_error, success_policy, depth, sent_at,
+            created_at, updated_at, form, build_stage, blocked_reason, blocked_detail, intended_end,
+            run_key, concurrency_scope, start_input, start_input_digest) VALUES (gen_random_uuid(),
+            'shape.case', 'ACTIVE', 'fail', '{}', 0, now(), now(), now(), 'DURABLE', NULL, NULL, NULL, NULL,
+            NULL, NULL, NULL, NULL)"#,
+        "horsies_runs_graph_facts_by_form",
+    ),
+    (
+        "a GRAPH run with no build stage",
+        r#"INSERT INTO horsies_runs (id, name, status, on_error, success_policy, depth, sent_at,
+            created_at, updated_at, form, build_stage, blocked_reason, blocked_detail, intended_end,
+            run_key, concurrency_scope, start_input, start_input_digest) VALUES (gen_random_uuid(),
+            'shape.case', 'ACTIVE', 'fail', NULL, 0, now(), now(), now(), 'GRAPH', NULL, NULL, NULL, NULL,
+            NULL, NULL, NULL, NULL)"#,
+        "horsies_runs_graph_facts_by_form",
+    ),
+    (
+        "an unknown build stage",
+        r#"INSERT INTO horsies_runs (id, name, status, on_error, success_policy, depth, sent_at,
+            created_at, updated_at, form, build_stage, blocked_reason, blocked_detail, intended_end,
+            run_key, concurrency_scope, start_input, start_input_digest) VALUES (gen_random_uuid(),
+            'shape.case', 'ACTIVE', 'fail', NULL, 0, now(), now(), now(), 'GRAPH', 'BUILDING', NULL, NULL,
+            NULL, NULL, NULL, NULL, NULL)"#,
+        "horsies_runs_build_stage_known",
+    ),
+    (
+        "a run key over RUN_KEY_MAX_BYTES",
+        r#"INSERT INTO horsies_runs (id, name, status, on_error, success_policy, depth, sent_at,
+            created_at, updated_at, form, build_stage, blocked_reason, blocked_detail, intended_end,
+            run_key, concurrency_scope, start_input, start_input_digest) VALUES (gen_random_uuid(),
+            'shape.case', 'ACTIVE', 'fail', NULL, 0, now(), now(), now(), 'GRAPH', 'BUILT', NULL, NULL,
+            NULL, repeat('k', 1281), NULL, NULL, NULL)"#,
+        "horsies_runs_run_key_length",
+    ),
+    (
+        "a concurrency scope over RUN_KEY_MAX_BYTES",
+        r#"INSERT INTO horsies_runs (id, name, status, on_error, success_policy, depth, sent_at,
+            created_at, updated_at, form, build_stage, blocked_reason, blocked_detail, intended_end,
+            run_key, concurrency_scope, start_input, start_input_digest) VALUES (gen_random_uuid(),
+            'shape.case', 'ACTIVE', 'fail', NULL, 0, now(), now(), now(), 'GRAPH', 'BUILT', NULL, NULL,
+            NULL, NULL, repeat(chr(233), 641), NULL, NULL)"#,
+        "horsies_runs_concurrency_scope_length",
+    ),
+    (
+        "a start input with no digest",
+        r#"INSERT INTO horsies_runs (id, name, status, on_error, success_policy, depth, sent_at,
+            created_at, updated_at, form, build_stage, blocked_reason, blocked_detail, intended_end,
+            run_key, concurrency_scope, start_input, start_input_digest) VALUES (gen_random_uuid(),
+            'shape.case', 'ACTIVE', 'fail', NULL, 0, now(), now(), now(), 'GRAPH', 'BUILT', NULL, NULL,
+            NULL, NULL, NULL, '{}', NULL)"#,
+        "horsies_runs_start_input_pair",
+    ),
+    (
+        "a start input digest that is not 32 bytes",
+        r#"INSERT INTO horsies_runs (id, name, status, on_error, success_policy, depth, sent_at,
+            created_at, updated_at, form, build_stage, blocked_reason, blocked_detail, intended_end,
+            run_key, concurrency_scope, start_input, start_input_digest) VALUES (gen_random_uuid(),
+            'shape.case', 'ACTIVE', 'fail', NULL, 0, now(), now(), now(), 'GRAPH', 'BUILT', NULL, NULL,
+            NULL, NULL, NULL, '{}', '\x00'::bytea)"#,
+        "horsies_runs_start_input_pair",
+    ),
+    (
+        "an unknown node kind",
+        r#"INSERT INTO horsies_graph_nodes (id, run_id, node_index, node_id, task_name, input, queue_name,
+            priority, dependencies, allow_failed_dependencies, allow_failed_dependency_indices, join_type,
+            min_success, max_retries, execution, retention_class_key, downstream_child_graph, status,
+            node_kind, child_input_given, publish_status_key, sleep_duration, sleep_until, signal_type,
+            signal_timeout, created_at) VALUES (gen_random_uuid(), '00000000-0000-4000-8000-00000000d001',
+            1, 'n1', NULL, NULL, NULL, NULL, '{}', 'NONE', NULL, 'all', NULL, NULL, NULL, NULL, 'NONE',
+            'PENDING', 'WAIT', NULL, NULL, NULL, NULL, NULL, NULL, now())"#,
+        "horsies_graph_nodes_node_kind_known",
+    ),
+    (
+        "task facts on a SLEEP node",
+        r#"INSERT INTO horsies_graph_nodes (id, run_id, node_index, node_id, task_name, input, queue_name,
+            priority, dependencies, allow_failed_dependencies, allow_failed_dependency_indices, join_type,
+            min_success, max_retries, execution, retention_class_key, downstream_child_graph, status,
+            node_kind, child_input_given, publish_status_key, sleep_duration, sleep_until, signal_type,
+            signal_timeout, created_at) VALUES (gen_random_uuid(), '00000000-0000-4000-8000-00000000d001',
+            1, 'n1', NULL, NULL, NULL, NULL, '{}', 'NONE', NULL, 'all', NULL, 0, 'ISOLATED', 'forever',
+            'NONE', 'PENDING', 'SLEEP', NULL, NULL, interval '1 hour', NULL, NULL, NULL, now())"#,
+        "horsies_graph_nodes_task_facts_by_kind",
+    ),
+    (
+        "a task name on a SLEEP node",
+        r#"INSERT INTO horsies_graph_nodes (id, run_id, node_index, node_id, task_name, input, queue_name,
+            priority, dependencies, allow_failed_dependencies, allow_failed_dependency_indices, join_type,
+            min_success, max_retries, execution, retention_class_key, downstream_child_graph, status,
+            node_kind, child_input_given, publish_status_key, sleep_duration, sleep_until, signal_type,
+            signal_timeout, created_at) VALUES (gen_random_uuid(), '00000000-0000-4000-8000-00000000d001',
+            1, 'n1', 'line.task', '{}', 'default', 50, '{}', 'NONE', NULL, 'all', NULL, NULL, NULL, NULL,
+            'NONE', 'PENDING', 'SLEEP', NULL, NULL, interval '1 hour', NULL, NULL, NULL, now())"#,
+        "horsies_graph_nodes_task_columns_by_kind",
+    ),
+    (
+        "a TASK node with no task name",
+        r#"INSERT INTO horsies_graph_nodes (id, run_id, node_index, node_id, task_name, input, queue_name,
+            priority, dependencies, allow_failed_dependencies, allow_failed_dependency_indices, join_type,
+            min_success, max_retries, execution, retention_class_key, downstream_child_graph, status,
+            node_kind, child_input_given, publish_status_key, sleep_duration, sleep_until, signal_type,
+            signal_timeout, created_at) VALUES (gen_random_uuid(), '00000000-0000-4000-8000-00000000d001',
+            1, 'n1', NULL, NULL, NULL, NULL, '{}', 'NONE', NULL, 'all', NULL, 0, 'ISOLATED', 'forever',
+            'NONE', 'PENDING', 'TASK', NULL, NULL, NULL, NULL, NULL, NULL, now())"#,
+        "horsies_graph_nodes_task_columns_by_kind",
+    ),
+    (
+        "a SLEEP node with a duration and an instant",
+        r#"INSERT INTO horsies_graph_nodes (id, run_id, node_index, node_id, task_name, input, queue_name,
+            priority, dependencies, allow_failed_dependencies, allow_failed_dependency_indices, join_type,
+            min_success, max_retries, execution, retention_class_key, downstream_child_graph, status,
+            node_kind, child_input_given, publish_status_key, sleep_duration, sleep_until, signal_type,
+            signal_timeout, created_at) VALUES (gen_random_uuid(), '00000000-0000-4000-8000-00000000d001',
+            1, 'n1', NULL, NULL, NULL, NULL, '{}', 'NONE', NULL, 'all', NULL, NULL, NULL, NULL, 'NONE',
+            'PENDING', 'SLEEP', NULL, NULL, interval '1 hour', now(), NULL, NULL, now())"#,
+        "horsies_graph_nodes_sleep_facts_by_kind",
+    ),
+    (
+        "a SLEEP node with neither a duration nor an instant",
+        r#"INSERT INTO horsies_graph_nodes (id, run_id, node_index, node_id, task_name, input, queue_name,
+            priority, dependencies, allow_failed_dependencies, allow_failed_dependency_indices, join_type,
+            min_success, max_retries, execution, retention_class_key, downstream_child_graph, status,
+            node_kind, child_input_given, publish_status_key, sleep_duration, sleep_until, signal_type,
+            signal_timeout, created_at) VALUES (gen_random_uuid(), '00000000-0000-4000-8000-00000000d001',
+            1, 'n1', NULL, NULL, NULL, NULL, '{}', 'NONE', NULL, 'all', NULL, NULL, NULL, NULL, 'NONE',
+            'PENDING', 'SLEEP', NULL, NULL, NULL, NULL, NULL, NULL, now())"#,
+        "horsies_graph_nodes_sleep_facts_by_kind",
+    ),
+    (
+        "a sleep duration on a TASK node",
+        r#"INSERT INTO horsies_graph_nodes (id, run_id, node_index, node_id, task_name, input, queue_name,
+            priority, dependencies, allow_failed_dependencies, allow_failed_dependency_indices, join_type,
+            min_success, max_retries, execution, retention_class_key, downstream_child_graph, status,
+            node_kind, child_input_given, publish_status_key, sleep_duration, sleep_until, signal_type,
+            signal_timeout, created_at) VALUES (gen_random_uuid(), '00000000-0000-4000-8000-00000000d001',
+            1, 'n1', 'line.task', '{}', 'default', 50, '{}', 'NONE', NULL, 'all', NULL, 0, 'ISOLATED',
+            'forever', 'NONE', 'PENDING', 'TASK', NULL, NULL, interval '1 hour', NULL, NULL, NULL, now())"#,
+        "horsies_graph_nodes_sleep_facts_by_kind",
+    ),
+    (
+        "a SIGNAL_WAIT node with no timeout",
+        r#"INSERT INTO horsies_graph_nodes (id, run_id, node_index, node_id, task_name, input, queue_name,
+            priority, dependencies, allow_failed_dependencies, allow_failed_dependency_indices, join_type,
+            min_success, max_retries, execution, retention_class_key, downstream_child_graph, status,
+            node_kind, child_input_given, publish_status_key, sleep_duration, sleep_until, signal_type,
+            signal_timeout, created_at) VALUES (gen_random_uuid(), '00000000-0000-4000-8000-00000000d001',
+            1, 'n1', NULL, NULL, NULL, NULL, '{}', 'NONE', NULL, 'all', NULL, NULL, NULL, NULL, 'NONE',
+            'PENDING', 'SIGNAL_WAIT', NULL, NULL, NULL, NULL, 'approval', NULL, now())"#,
+        "horsies_graph_nodes_signal_facts_by_kind",
+    ),
+    (
+        "a signal type on a TASK node",
+        r#"INSERT INTO horsies_graph_nodes (id, run_id, node_index, node_id, task_name, input, queue_name,
+            priority, dependencies, allow_failed_dependencies, allow_failed_dependency_indices, join_type,
+            min_success, max_retries, execution, retention_class_key, downstream_child_graph, status,
+            node_kind, child_input_given, publish_status_key, sleep_duration, sleep_until, signal_type,
+            signal_timeout, created_at) VALUES (gen_random_uuid(), '00000000-0000-4000-8000-00000000d001',
+            1, 'n1', 'line.task', '{}', 'default', 50, '{}', 'NONE', NULL, 'all', NULL, 0, 'ISOLATED',
+            'forever', 'NONE', 'PENDING', 'TASK', NULL, NULL, NULL, NULL, 'approval', NULL, now())"#,
+        "horsies_graph_nodes_signal_facts_by_kind",
+    ),
+    (
+        "a publish status key on a SLEEP node",
+        r#"INSERT INTO horsies_graph_nodes (id, run_id, node_index, node_id, task_name, input, queue_name,
+            priority, dependencies, allow_failed_dependencies, allow_failed_dependency_indices, join_type,
+            min_success, max_retries, execution, retention_class_key, downstream_child_graph, status,
+            node_kind, child_input_given, publish_status_key, sleep_duration, sleep_until, signal_type,
+            signal_timeout, created_at) VALUES (gen_random_uuid(), '00000000-0000-4000-8000-00000000d001',
+            1, 'n1', NULL, NULL, NULL, NULL, '{}', 'NONE', NULL, 'all', NULL, NULL, NULL, NULL, 'NONE',
+            'PENDING', 'SLEEP', NULL, 'progress', interval '1 hour', NULL, NULL, NULL, now())"#,
+        "horsies_graph_nodes_publish_status_key_by_kind",
+    ),
+    (
+        "an unknown failure tolerance",
+        r#"INSERT INTO horsies_graph_nodes (id, run_id, node_index, node_id, task_name, input, queue_name,
+            priority, dependencies, allow_failed_dependencies, allow_failed_dependency_indices, join_type,
+            min_success, max_retries, execution, retention_class_key, downstream_child_graph, status,
+            node_kind, child_input_given, publish_status_key, sleep_duration, sleep_until, signal_type,
+            signal_timeout, created_at) VALUES (gen_random_uuid(), '00000000-0000-4000-8000-00000000d001',
+            1, 'n1', 'line.task', '{}', 'default', 50, '{}', 'SOME', NULL, 'all', NULL, 0, 'ISOLATED',
+            'forever', 'NONE', 'PENDING', 'TASK', NULL, NULL, NULL, NULL, NULL, NULL, now())"#,
+        "horsies_graph_nodes_allow_failed_dependencies_known",
+    ),
+    (
+        "ONLY with no list",
+        r#"INSERT INTO horsies_graph_nodes (id, run_id, node_index, node_id, task_name, input, queue_name,
+            priority, dependencies, allow_failed_dependencies, allow_failed_dependency_indices, join_type,
+            min_success, max_retries, execution, retention_class_key, downstream_child_graph, status,
+            node_kind, child_input_given, publish_status_key, sleep_duration, sleep_until, signal_type,
+            signal_timeout, created_at) VALUES (gen_random_uuid(), '00000000-0000-4000-8000-00000000d001',
+            1, 'n1', 'line.task', '{}', 'default', 50, '{}', 'ONLY', NULL, 'all', NULL, 0, 'ISOLATED',
+            'forever', 'NONE', 'PENDING', 'TASK', NULL, NULL, NULL, NULL, NULL, NULL, now())"#,
+        "horsies_graph_nodes_failed_dependency_indices_by_tolerance",
+    ),
+    (
+        "ONLY with an empty list",
+        r#"INSERT INTO horsies_graph_nodes (id, run_id, node_index, node_id, task_name, input, queue_name,
+            priority, dependencies, allow_failed_dependencies, allow_failed_dependency_indices, join_type,
+            min_success, max_retries, execution, retention_class_key, downstream_child_graph, status,
+            node_kind, child_input_given, publish_status_key, sleep_duration, sleep_until, signal_type,
+            signal_timeout, created_at) VALUES (gen_random_uuid(), '00000000-0000-4000-8000-00000000d001',
+            1, 'n1', 'line.task', '{}', 'default', 50, '{}', 'ONLY', '{}'::integer[], 'all', NULL, 0,
+            'ISOLATED', 'forever', 'NONE', 'PENDING', 'TASK', NULL, NULL, NULL, NULL, NULL, NULL, now())"#,
+        "horsies_graph_nodes_failed_dependency_indices_by_tolerance",
+    ),
+    (
+        "a list on ALL",
+        r#"INSERT INTO horsies_graph_nodes (id, run_id, node_index, node_id, task_name, input, queue_name,
+            priority, dependencies, allow_failed_dependencies, allow_failed_dependency_indices, join_type,
+            min_success, max_retries, execution, retention_class_key, downstream_child_graph, status,
+            node_kind, child_input_given, publish_status_key, sleep_duration, sleep_until, signal_type,
+            signal_timeout, created_at) VALUES (gen_random_uuid(), '00000000-0000-4000-8000-00000000d001',
+            1, 'n1', 'line.task', '{}', 'default', 50, '{}', 'ALL', '{0}'::integer[], 'all', NULL, 0,
+            'ISOLATED', 'forever', 'NONE', 'PENDING', 'TASK', NULL, NULL, NULL, NULL, NULL, NULL, now())"#,
+        "horsies_graph_nodes_failed_dependency_indices_by_tolerance",
+    ),
+    (
+        "an ONLY list on join any",
+        r#"INSERT INTO horsies_graph_nodes (id, run_id, node_index, node_id, task_name, input, queue_name,
+            priority, dependencies, allow_failed_dependencies, allow_failed_dependency_indices, join_type,
+            min_success, max_retries, execution, retention_class_key, downstream_child_graph, status,
+            node_kind, child_input_given, publish_status_key, sleep_duration, sleep_until, signal_type,
+            signal_timeout, created_at) VALUES (gen_random_uuid(), '00000000-0000-4000-8000-00000000d001',
+            1, 'n1', 'line.task', '{}', 'default', 50, '{}', 'ONLY', '{0}'::integer[], 'any', NULL, 0,
+            'ISOLATED', 'forever', 'NONE', 'PENDING', 'TASK', NULL, NULL, NULL, NULL, NULL, NULL, now())"#,
+        "horsies_graph_nodes_allow_failed_only_on_join_all",
+    ),
+    (
+        "a pending record of origin RUN_ACTION with a node row",
+        r#"INSERT INTO horsies_run_phase2_pending (task_id, run_id, graph_node_row_id,
+            terminalization_kind, recovery_source, history_class, history_anchor, history_schema_version,
+            result_digest, quarantine_task_id, created_at, attempt_count, last_attempt_at,
+            last_failure_class, task_origin) VALUES (gen_random_uuid(),
+            '00000000-0000-4000-8000-00000000d001', (SELECT id FROM horsies_graph_nodes WHERE run_id =
+            '00000000-0000-4000-8000-00000000d001' AND node_index = 0), 'COMPLETE_LOCKED', 'HISTORY',
+            'forever', now(), 1, sha256(convert_to('{}', 'UTF8')), NULL, now(), 0, NULL, NULL, 'RUN_ACTION')"#,
+        "horsies_run_phase2_pending_node_by_origin",
+    ),
+    (
+        "a pending record of origin GRAPH_NODE with no node row",
+        r#"INSERT INTO horsies_run_phase2_pending (task_id, run_id, graph_node_row_id,
+            terminalization_kind, recovery_source, history_class, history_anchor, history_schema_version,
+            result_digest, quarantine_task_id, created_at, attempt_count, last_attempt_at,
+            last_failure_class, task_origin) VALUES (gen_random_uuid(),
+            '00000000-0000-4000-8000-00000000d001', NULL, 'COMPLETE_LOCKED', 'HISTORY', 'forever', now(), 1,
+            sha256(convert_to('{}', 'UTF8')), NULL, now(), 0, NULL, NULL, 'GRAPH_NODE')"#,
+        "horsies_run_phase2_pending_node_by_origin",
+    ),
+    (
+        "a pending record of an unknown origin",
+        r#"INSERT INTO horsies_run_phase2_pending (task_id, run_id, graph_node_row_id,
+            terminalization_kind, recovery_source, history_class, history_anchor, history_schema_version,
+            result_digest, quarantine_task_id, created_at, attempt_count, last_attempt_at,
+            last_failure_class, task_origin) VALUES (gen_random_uuid(),
+            '00000000-0000-4000-8000-00000000d001', NULL, 'COMPLETE_LOCKED', 'HISTORY', 'forever', now(), 1,
+            sha256(convert_to('{}', 'UTF8')), NULL, now(), 0, NULL, NULL, 'RUN_REACTION')"#,
+        "horsies_run_phase2_pending_task_origin_known",
+    ),
+    (
+        "a quarantine record of origin RUN_ACTION with a node row",
+        r#"INSERT INTO horsies_run_phase2_quarantine (task_id, run_id, graph_node_row_id,
+            terminalization_kind, terminal_at, retention_class_key, history_schema_version,
+            result_envelope_version, result_payload, result_digest, quarantined_at, task_origin) VALUES
+            (gen_random_uuid(), '00000000-0000-4000-8000-00000000d001', (SELECT id FROM horsies_graph_nodes
+            WHERE run_id = '00000000-0000-4000-8000-00000000d001' AND node_index = 0), 'FAIL_RUNNING',
+            now(), 'forever', 1, 1, convert_to('{}', 'UTF8'), sha256(convert_to('{}', 'UTF8')), now(),
+            'RUN_ACTION')"#,
+        "horsies_run_phase2_quarantine_node_by_origin",
+    ),
+    (
+        "a quarantine record of an unknown origin",
+        r#"INSERT INTO horsies_run_phase2_quarantine (task_id, run_id, graph_node_row_id,
+            terminalization_kind, terminal_at, retention_class_key, history_schema_version,
+            result_envelope_version, result_payload, result_digest, quarantined_at, task_origin) VALUES
+            (gen_random_uuid(), '00000000-0000-4000-8000-00000000d001', NULL, 'FAIL_RUNNING', now(),
+            'forever', 1, 1, convert_to('{}', 'UTF8'), sha256(convert_to('{}', 'UTF8')), now(),
+            'RUN_REACTION')"#,
+        "horsies_run_phase2_quarantine_task_origin_known",
+    ),
+];
+
+/// Rows in the shape of each new state, form, kind and origin, which the CHECKs accept.
+const SHAPE_ACCEPTED: [(&str, &str); 14] = [
+    (
+        "a BLOCKED run with its reason and its detail",
+        r#"INSERT INTO horsies_runs (id, name, status, on_error, success_policy, depth, sent_at,
+            created_at, updated_at, form, build_stage, blocked_reason, blocked_detail, intended_end,
+            run_key, concurrency_scope, start_input, start_input_digest) VALUES (gen_random_uuid(),
+            'shape.case', 'BLOCKED', 'fail', NULL, 0, now(), now(), now(), 'GRAPH', 'BUILT',
+            'GRAPH_BUILDER_NOT_REGISTERED', '{}', NULL, NULL, NULL, NULL, NULL)"#,
+    ),
+    (
+        "a failed action block with its intended end",
+        r#"INSERT INTO horsies_runs (id, name, status, on_error, success_policy, depth, sent_at,
+            created_at, updated_at, form, build_stage, blocked_reason, blocked_detail, intended_end,
+            run_key, concurrency_scope, start_input, start_input_digest) VALUES (gen_random_uuid(),
+            'shape.case', 'BLOCKED', 'fail', NULL, 0, now(), now(), now(), 'GRAPH', 'BUILT',
+            'IF_NOT_COMPLETE_ACTION_FAILED', '{}', 'CANCELLED', NULL, NULL, NULL, NULL)"#,
+    ),
+    (
+        "the actions phase with its intended end",
+        r#"INSERT INTO horsies_runs (id, name, status, on_error, success_policy, depth, sent_at,
+            created_at, updated_at, form, build_stage, blocked_reason, blocked_detail, intended_end,
+            run_key, concurrency_scope, start_input, start_input_digest) VALUES (gen_random_uuid(),
+            'shape.case', 'RUNNING_IF_NOT_COMPLETE_ACTIONS', 'fail', NULL, 0, now(), now(), now(), 'GRAPH',
+            'BUILT', NULL, NULL, 'EXPIRED', NULL, NULL, NULL, NULL)"#,
+    ),
+    (
+        "a GRAPH run that awaits its build",
+        r#"INSERT INTO horsies_runs (id, name, status, on_error, success_policy, depth, sent_at,
+            created_at, updated_at, form, build_stage, blocked_reason, blocked_detail, intended_end,
+            run_key, concurrency_scope, start_input, start_input_digest) VALUES (gen_random_uuid(),
+            'shape.case', 'ACTIVE', 'fail', NULL, 0, now(), now(), now(), 'GRAPH', 'AWAITING_BUILD', NULL,
+            NULL, NULL, NULL, NULL, NULL, NULL)"#,
+    ),
+    (
+        "a DURABLE run with no graph fact",
+        r#"INSERT INTO horsies_runs (id, name, status, on_error, success_policy, depth, sent_at,
+            created_at, updated_at, form, build_stage, blocked_reason, blocked_detail, intended_end,
+            run_key, concurrency_scope, start_input, start_input_digest) VALUES (gen_random_uuid(),
+            'shape.case', 'ACTIVE', 'fail', NULL, 0, now(), now(), now(), 'DURABLE', NULL, NULL, NULL, NULL,
+            NULL, NULL, NULL, NULL)"#,
+    ),
+    (
+        "a run key and a concurrency scope of RUN_KEY_MAX_BYTES",
+        r#"INSERT INTO horsies_runs (id, name, status, on_error, success_policy, depth, sent_at,
+            created_at, updated_at, form, build_stage, blocked_reason, blocked_detail, intended_end,
+            run_key, concurrency_scope, start_input, start_input_digest) VALUES (gen_random_uuid(),
+            'shape.case', 'ACTIVE', 'fail', NULL, 0, now(), now(), now(), 'GRAPH', 'BUILT', NULL, NULL,
+            NULL, repeat('k', 1280), repeat(chr(233), 640), NULL, NULL)"#,
+    ),
+    (
+        "a start input with its digest",
+        r#"INSERT INTO horsies_runs (id, name, status, on_error, success_policy, depth, sent_at,
+            created_at, updated_at, form, build_stage, blocked_reason, blocked_detail, intended_end,
+            run_key, concurrency_scope, start_input, start_input_digest) VALUES (gen_random_uuid(),
+            'shape.case', 'ACTIVE', 'fail', NULL, 0, now(), now(), now(), 'GRAPH', 'BUILT', NULL, NULL,
+            NULL, NULL, NULL, '{}', sha256(convert_to('{}', 'UTF8')))"#,
+    ),
+    (
+        "a SLEEP node with a duration",
+        r#"INSERT INTO horsies_graph_nodes (id, run_id, node_index, node_id, task_name, input, queue_name,
+            priority, dependencies, allow_failed_dependencies, allow_failed_dependency_indices, join_type,
+            min_success, max_retries, execution, retention_class_key, downstream_child_graph, status,
+            node_kind, child_input_given, publish_status_key, sleep_duration, sleep_until, signal_type,
+            signal_timeout, created_at) VALUES (gen_random_uuid(), '00000000-0000-4000-8000-00000000d001',
+            1, 'n1', NULL, NULL, NULL, NULL, '{}', 'NONE', NULL, 'all', NULL, NULL, NULL, NULL, 'NONE',
+            'PENDING', 'SLEEP', NULL, NULL, interval '1 hour', NULL, NULL, NULL, now())"#,
+    ),
+    (
+        "a SLEEP node with an instant",
+        r#"INSERT INTO horsies_graph_nodes (id, run_id, node_index, node_id, task_name, input, queue_name,
+            priority, dependencies, allow_failed_dependencies, allow_failed_dependency_indices, join_type,
+            min_success, max_retries, execution, retention_class_key, downstream_child_graph, status,
+            node_kind, child_input_given, publish_status_key, sleep_duration, sleep_until, signal_type,
+            signal_timeout, created_at) VALUES (gen_random_uuid(), '00000000-0000-4000-8000-00000000d001',
+            2, 'n2', NULL, NULL, NULL, NULL, '{}', 'NONE', NULL, 'all', NULL, NULL, NULL, NULL, 'NONE',
+            'PENDING', 'SLEEP', NULL, NULL, NULL, now(), NULL, NULL, now())"#,
+    ),
+    (
+        "a SIGNAL_WAIT node with its type and its timeout",
+        r#"INSERT INTO horsies_graph_nodes (id, run_id, node_index, node_id, task_name, input, queue_name,
+            priority, dependencies, allow_failed_dependencies, allow_failed_dependency_indices, join_type,
+            min_success, max_retries, execution, retention_class_key, downstream_child_graph, status,
+            node_kind, child_input_given, publish_status_key, sleep_duration, sleep_until, signal_type,
+            signal_timeout, created_at) VALUES (gen_random_uuid(), '00000000-0000-4000-8000-00000000d001',
+            3, 'n3', NULL, NULL, NULL, NULL, '{}', 'NONE', NULL, 'all', NULL, NULL, NULL, NULL, 'NONE',
+            'PENDING', 'SIGNAL_WAIT', NULL, NULL, NULL, NULL, 'approval', interval '1 day', now())"#,
+    ),
+    (
+        "a TASK node with ONLY and its list on join all",
+        r#"INSERT INTO horsies_graph_nodes (id, run_id, node_index, node_id, task_name, input, queue_name,
+            priority, dependencies, allow_failed_dependencies, allow_failed_dependency_indices, join_type,
+            min_success, max_retries, execution, retention_class_key, downstream_child_graph, status,
+            node_kind, child_input_given, publish_status_key, sleep_duration, sleep_until, signal_type,
+            signal_timeout, created_at) VALUES (gen_random_uuid(), '00000000-0000-4000-8000-00000000d001',
+            4, 'n4', 'line.task', '{}', 'default', 50, '{}', 'ONLY', '{0}'::integer[], 'all', NULL, 0,
+            'ISOLATED', 'forever', 'NONE', 'PENDING', 'TASK', NULL, 'progress', NULL, NULL, NULL, NULL,
+            now())"#,
+    ),
+    (
+        "a CHILD_GRAPH node with a publish status key",
+        r#"INSERT INTO horsies_graph_nodes (id, run_id, node_index, node_id, task_name, input, queue_name,
+            priority, dependencies, allow_failed_dependencies, allow_failed_dependency_indices, join_type,
+            min_success, max_retries, execution, retention_class_key, downstream_child_graph, status,
+            node_kind, child_input_given, publish_status_key, sleep_duration, sleep_until, signal_type,
+            signal_timeout, created_at) VALUES (gen_random_uuid(), '00000000-0000-4000-8000-00000000d001',
+            5, 'n5', 'line.task', '{}', 'default', 50, '{}', 'NONE', NULL, 'all', NULL, NULL, NULL, NULL,
+            'NONE', 'PENDING', 'CHILD_GRAPH', 'NOT_GIVEN', 'progress', NULL, NULL, NULL, NULL, now())"#,
+    ),
+    (
+        "a pending record of origin RUN_ACTION with no node row",
+        r#"INSERT INTO horsies_run_phase2_pending (task_id, run_id, graph_node_row_id,
+            terminalization_kind, recovery_source, history_class, history_anchor, history_schema_version,
+            result_digest, quarantine_task_id, created_at, attempt_count, last_attempt_at,
+            last_failure_class, task_origin) VALUES (gen_random_uuid(),
+            '00000000-0000-4000-8000-00000000d001', NULL, 'COMPLETE_LOCKED', 'HISTORY', 'forever', now(), 1,
+            sha256(convert_to('{}', 'UTF8')), NULL, now(), 0, NULL, NULL, 'RUN_ACTION')"#,
+    ),
+    (
+        "a quarantine record of origin QUEUED_STEP with no node row",
+        r#"INSERT INTO horsies_run_phase2_quarantine (task_id, run_id, graph_node_row_id,
+            terminalization_kind, terminal_at, retention_class_key, history_schema_version,
+            result_envelope_version, result_payload, result_digest, quarantined_at, task_origin) VALUES
+            (gen_random_uuid(), '00000000-0000-4000-8000-00000000d001', NULL, 'FAIL_RUNNING', now(),
+            'forever', 1, 1, convert_to('{}', 'UTF8'), sha256(convert_to('{}', 'UTF8')), now(),
+            'QUEUED_STEP')"#,
+    ),
+];
+
+/// The longest run key and the longest concurrency scope, in bytes. The refusal cases go one byte over it; the
+/// accepted case holds it exactly, the scope in two-byte characters.
+const RUN_KEY_MAX_BYTES: usize = 1_280;
+
+/// Each forbidden combination of the run facts, the node facts and the phase-2 records is refused by its own CHECK,
+/// and a row in the shape of each new state, form, node kind and record origin is accepted.
+#[tokio::test]
+async fn the_run_tables_refuse_each_forbidden_combination_by_its_own_check() {
+    let database = BaselineDatabase::create(&SHAPE_SETUP).await;
+    let session = database.session().await;
+    let client = session.client();
+    for (case, statement, constraint) in SHAPE_REFUSALS {
+        run(client, "BEGIN").await;
+        let outcome = client.execute(statement, &[]).await;
+        assert_refused(outcome, &SqlState::CHECK_VIOLATION, Some(constraint), case);
+        run(client, "ROLLBACK").await;
+    }
+    for (case, statement) in SHAPE_ACCEPTED {
+        run(client, "BEGIN").await;
+        let _rows = client
+            .execute(statement, &[])
+            .await
+            .unwrap_or_else(|error| panic!("{case}: {}", describe(&error)));
+        run(client, "ROLLBACK").await;
+    }
+}
+
+/// The CHECKs of the run key and of the concurrency scope bound each at [`RUN_KEY_MAX_BYTES`] bytes.
+#[tokio::test]
+async fn the_run_key_and_the_concurrency_scope_are_bound_at_run_key_max_bytes() {
+    let database = BaselineDatabase::create(&[]).await;
+    let session = database.session().await;
+    let client = session.client();
+    for (constraint, column) in [
+        ("horsies_runs_run_key_length", "run_key"),
+        ("horsies_runs_concurrency_scope_length", "concurrency_scope"),
+    ] {
+        let definition: String = client
+            .query_one(
+                "SELECT pg_get_constraintdef(oid) FROM pg_constraint
+                 WHERE conrelid = 'horsies_runs'::regclass AND conname = $1",
+                &[&constraint],
+            )
+            .await
+            .unwrap_or_else(|error| panic!("{constraint}: {}", describe(&error)))
+            .get(0);
+        assert_eq!(
+            definition,
+            format!("CHECK ((octet_length({column}) <= {RUN_KEY_MAX_BYTES}))"),
+        );
+    }
+}
+
+/// An ACTIVE GRAPH run with the given id, as the start writes it.
+const ACTIVE_RUN_SQL: &str = "
+    INSERT INTO horsies_runs (
+        id, name, status, on_error, depth, root_run_id, sent_at, created_at, updated_at, form, build_stage
+    ) VALUES ($1, 'notice.run', 'ACTIVE', 'fail', 0, $1, now(), now(), now(), 'GRAPH', 'BUILT')
+";
+
+/// The run states that a status update can enter, each with the facts that the state needs and whether it is in
+/// the done set of the `workflow_done` notice. BLOCKED is in the done set: a wait for the end of a run returns on
+/// it. RUNNING_IF_NOT_COMPLETE_ACTIONS is not: the run has not reached its end.
+const RUN_STATE_UPDATES: [(&str, &str, bool); 7] = [
+    ("PAUSED", "status = 'PAUSED'", true),
+    (
+        "BLOCKED",
+        "status = 'BLOCKED', blocked_reason = 'RECORD_UNREADABLE', blocked_detail = '{}'",
+        true,
+    ),
+    (
+        "RUNNING_IF_NOT_COMPLETE_ACTIONS",
+        "status = 'RUNNING_IF_NOT_COMPLETE_ACTIONS', intended_end = 'FAILED'",
+        false,
+    ),
+    (
+        "COMPLETED",
+        "status = 'COMPLETED', completed_at = now()",
+        true,
+    ),
+    ("FAILED", "status = 'FAILED', completed_at = now()", true),
+    (
+        "CANCELLED",
+        "status = 'CANCELLED', completed_at = now()",
+        true,
+    ),
+    ("EXPIRED", "status = 'EXPIRED', completed_at = now()", true),
+];
+
+/// A status update of a run sends `workflow_done` with the run id when the new state is in the done set (the four
+/// ends, PAUSED and BLOCKED), and no `workflow_done` for RUNNING_IF_NOT_COMPLETE_ACTIONS.
+#[tokio::test]
+async fn a_run_status_update_sends_the_done_notice_for_blocked_and_each_end() {
+    let database = BaselineDatabase::create(&[]).await;
+    let session = database.session().await;
+    let client = session.client();
+    let runs: Vec<(Uuid, &str, bool)> = RUN_STATE_UPDATES
+        .iter()
+        .map(|(_, set, done)| (Uuid::new_v4(), *set, *done))
+        .collect();
+    for (id, _, _) in &runs {
+        let _rows = client
+            .execute(ACTIVE_RUN_SQL, &[id])
+            .await
+            .unwrap_or_else(|error| panic!("insert the run {id}: {}", describe(&error)));
+    }
+    run(client, "LISTEN workflow_done").await;
+    for ((state, _, _), (id, set, _)) in RUN_STATE_UPDATES.iter().zip(&runs) {
+        let _rows = client
+            .execute(
+                &format!("UPDATE horsies_runs SET {set} WHERE id = $1"),
+                &[id],
+            )
+            .await
+            .unwrap_or_else(|error| panic!("{state}: {}", describe(&error)));
+    }
+    tokio::time::sleep(NOTIFY_WAIT).await;
+    let expected: Vec<(String, String)> = runs
+        .iter()
+        .filter(|(_, _, done)| *done)
+        .map(|(id, _, _)| ("workflow_done".to_owned(), id.to_string()))
+        .collect();
+    assert_eq!(session.take_notifications(), expected);
 }
 
 /// Every insert sends the status event; only a PENDING insert sends the

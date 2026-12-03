@@ -47,7 +47,7 @@ async fn seed(pool: &TestPool, retry_count: i32, origin: Origin) -> (Uuid, Optio
     )
     .await;
     let workflow_id = match origin {
-        Origin::WorkflowNode => Some(link_workflow_task(pool, task_id, "RUNNING", "RUNNING").await),
+        Origin::WorkflowNode => Some(link_workflow_task(pool, task_id, "RUNNING", "ACTIVE").await),
         Origin::Send => None,
     };
     (task_id, workflow_id)

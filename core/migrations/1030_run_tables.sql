@@ -12,9 +12,17 @@
 -- - Run state: horsies_runs.status is text. A PENDING or RUNNING run is ACTIVE. The state CHECK lists ACTIVE, PAUSED,
 --   BLOCKED, RUNNING_IF_NOT_COMPLETE_ACTIONS, COMPLETED, FAILED, CANCELLED and EXPIRED. on_error, the node status and
 --   join_type are text; their CHECKs stay.
+-- - Run facts: the form (GRAPH or DURABLE; every migrated run is GRAPH), the graph build stage (BUILT or
+--   AWAITING_BUILD; every migrated run is BUILT), the blocked reason and detail, the intended end, the run key, the
+--   start input and its digest, and the concurrency scope, each with its CHECK.
 -- - Node kind: horsies_graph_nodes.is_subworkflow (boolean) becomes node_kind (text): true is CHILD_GRAPH, false is
---   TASK. The CHECK lists TASK, CHILD_GRAPH, SLEEP and SIGNAL_WAIT. The four CHECKs that read is_subworkflow read
---   node_kind.
+--   TASK. The CHECK lists TASK, CHILD_GRAPH, SLEEP and SIGNAL_WAIT, and a CHECK by kind holds the facts of each kind.
+-- - Failure tolerance: allow_failed_deps (boolean) becomes allow_failed_dependencies (text): true is ALL, false is
+--   NONE. ONLY holds its list of dependency indices.
+-- - Run events: event_kind is text, the run-level link run_level_run_id is a plain column that the writer sets, the
+--   kinds WORKFLOW_PAUSED and WORKFLOW_RESUMED are RUN_PAUSED and RUN_RESUMED, and the kind CHECK holds every kind
+--   with its columns.
+-- - Phase-2 records: task_origin (GRAPH_NODE on every migrated record); the node row is set exactly on GRAPH_NODE.
 -- - Every function whose body names a renamed table or column, reads a run state or reads is_subworkflow is created
 --   again from its newest text (the section at the end, made by tools/run-tables-migration/generate.py). The names,
 --   parameters and result columns of the functions stay.
@@ -23,8 +31,11 @@
 -- schema, no transaction control.
 --
 -- Locks: the renames, the type changes and the new CHECKs take ACCESS EXCLUSIVE on the six tables until the migration
--- commits. The type change of node_kind rewrites horsies_graph_nodes and its indexes. The changes from character
--- varying to text do not rewrite a table. The state UPDATE writes one row version per PENDING or RUNNING run.
+-- commits. The type changes of node_kind and allow_failed_deps rewrite horsies_graph_nodes and its indexes, in one
+-- statement. The changes from character varying to text, the dropped generation expression and the new columns do
+-- not rewrite a table: a new column with a constant default stores the default in the catalog, and the default is
+-- dropped in the same migration. The state UPDATE writes one row version per PENDING or RUNNING run; the event kind
+-- UPDATE writes one row version per WORKFLOW_PAUSED or WORKFLOW_RESUMED event.
 
 ------------------------------------------------------------------------------------------------------------------------
 -- Notify triggers of the run table
@@ -216,11 +227,6 @@ ALTER TABLE horsies_runs
         )
     );
 
--- horsies_workflow_recovery_audit_page.
-CREATE INDEX idx_horsies_runs_active_graph_recovery_scan
-    ON horsies_runs USING btree (created_at, id) INCLUDE (name)
-    WHERE status = 'ACTIVE';
-
 CREATE TRIGGER horsies_run_status_notify_insert_trigger
     AFTER INSERT ON horsies_runs
     FOR EACH ROW EXECUTE FUNCTION horsies_notify_workflow_status_change();
@@ -232,10 +238,74 @@ CREATE TRIGGER horsies_run_status_notify_update_trigger
     EXECUTE FUNCTION horsies_notify_workflow_status_change();
 
 ------------------------------------------------------------------------------------------------------------------------
+-- Run facts (horsies_runs)
+------------------------------------------------------------------------------------------------------------------------
+
+-- form and build_stage take their value for the stored rows from the catalog default; the defaults are dropped at
+-- once, so every insert names both. The other columns are NULL on every stored row: a migrated run holds no run key
+-- and no start input.
+ALTER TABLE horsies_runs
+    ADD COLUMN form text NOT NULL DEFAULT 'GRAPH',
+    ADD COLUMN build_stage text DEFAULT 'BUILT',
+    ADD COLUMN blocked_reason text,
+    ADD COLUMN blocked_detail text,
+    ADD COLUMN intended_end text,
+    ADD COLUMN run_key text,
+    ADD COLUMN start_input text,
+    ADD COLUMN start_input_digest bytea,
+    ADD COLUMN concurrency_scope text;
+ALTER TABLE horsies_runs
+    ALTER COLUMN form DROP DEFAULT,
+    ALTER COLUMN build_stage DROP DEFAULT;
+
+ALTER TABLE horsies_runs
+    ADD CONSTRAINT horsies_runs_form_known CHECK (form IN ('GRAPH', 'DURABLE')),
+    -- The graph facts of the run row: set on a GRAPH run (build_stage) or allowed on it (output_node_index,
+    -- success_policy), absent on a run of another form. The CHECK holds no fact of another form.
+    ADD CONSTRAINT horsies_runs_graph_facts_by_form CHECK (
+        (form = 'GRAPH' AND build_stage IS NOT NULL)
+        OR (form <> 'GRAPH' AND build_stage IS NULL AND output_node_index IS NULL AND success_policy IS NULL)
+    ),
+    -- AWAITING_BUILD: the run has no node row until its graph is built. The stage stays in every state.
+    ADD CONSTRAINT horsies_runs_build_stage_known CHECK (build_stage IN ('BUILT', 'AWAITING_BUILD')),
+    ADD CONSTRAINT horsies_runs_blocked_reason_known CHECK (
+        blocked_reason IN (
+            'IF_NOT_COMPLETE_ACTION_FAILED', 'GRAPH_BUILDER_NOT_REGISTERED', 'RECORD_UNREADABLE',
+            'UNHANDLED_EXCEPTION', 'JOURNAL_MISMATCH', 'INPUT_CHANGED', 'STEP_NOT_IN_USES', 'SEGMENT_FULL',
+            'CONSECUTIVE_TURN_CRASH_LIMIT_REACHED'
+        )
+    ),
+    ADD CONSTRAINT horsies_runs_blocked_reason_by_state CHECK ((status = 'BLOCKED') = (blocked_reason IS NOT NULL)),
+    -- The core encodes the detail (one variant per reason) and decodes it at its read; SQL checks presence only.
+    ADD CONSTRAINT horsies_runs_blocked_detail_by_state CHECK ((status = 'BLOCKED') = (blocked_detail IS NOT NULL)),
+    ADD CONSTRAINT horsies_runs_intended_end_known CHECK (intended_end IN ('FAILED', 'CANCELLED', 'EXPIRED')),
+    -- The intended end: set in the actions phase, and on the block of a failed action of that phase.
+    ADD CONSTRAINT horsies_runs_intended_end_by_state CHECK (
+        (intended_end IS NOT NULL) = (
+            status = 'RUNNING_IF_NOT_COMPLETE_ACTIONS'
+            OR (status = 'BLOCKED' AND blocked_reason IS NOT DISTINCT FROM 'IF_NOT_COMPLETE_ACTION_FAILED')
+        )
+    ),
+    -- RUN_KEY_MAX_BYTES (1,280) bounds the run key and the concurrency scope value, each a key of an index with the
+    -- run name (character varying(255)): the entry stays below the B-tree entry limit of 2,704 bytes.
+    ADD CONSTRAINT horsies_runs_run_key_length CHECK (octet_length(run_key) <= 1280),
+    ADD CONSTRAINT horsies_runs_concurrency_scope_length CHECK (octet_length(concurrency_scope) <= 1280),
+    ADD CONSTRAINT horsies_runs_start_input_pair CHECK (
+        (start_input IS NULL AND start_input_digest IS NULL)
+        OR (start_input IS NOT NULL AND start_input_digest IS NOT NULL AND octet_length(start_input_digest) = 32)
+    );
+
+-- horsies_workflow_recovery_audit_page and the fleet gauge of ACTIVE runs. Graph recovery reads GRAPH runs only.
+CREATE INDEX idx_horsies_runs_active_graph_recovery_scan
+    ON horsies_runs USING btree (created_at, id) INCLUDE (name)
+    WHERE status = 'ACTIVE' AND form = 'GRAPH';
+
+------------------------------------------------------------------------------------------------------------------------
 -- Node kind and node state (horsies_graph_nodes)
 ------------------------------------------------------------------------------------------------------------------------
 
--- The four CHECKs read is_subworkflow as a boolean: they go before its type change and come back on node_kind.
+-- The four CHECKs read is_subworkflow as a boolean: they go before its type change and come back on node_kind. One
+-- statement changes both boolean columns, so the table is rewritten once.
 ALTER TABLE horsies_graph_nodes
     DROP CONSTRAINT horsies_workflow_tasks_task_node_fields,
     DROP CONSTRAINT horsies_workflow_tasks_subworkflow_fields,
@@ -244,11 +314,28 @@ ALTER TABLE horsies_graph_nodes
 ALTER TABLE horsies_graph_nodes
     ALTER COLUMN status TYPE text,
     ALTER COLUMN join_type TYPE text,
-    ALTER COLUMN is_subworkflow TYPE text USING CASE WHEN is_subworkflow THEN 'CHILD_GRAPH' ELSE 'TASK' END;
+    ALTER COLUMN is_subworkflow TYPE text USING CASE WHEN is_subworkflow THEN 'CHILD_GRAPH' ELSE 'TASK' END,
+    ALTER COLUMN allow_failed_deps TYPE text USING CASE WHEN allow_failed_deps THEN 'ALL' ELSE 'NONE' END;
 ALTER TABLE horsies_graph_nodes RENAME COLUMN is_subworkflow TO node_kind;
+ALTER TABLE horsies_graph_nodes RENAME COLUMN allow_failed_deps TO allow_failed_dependencies;
 
--- node_kind: TASK (the node runs one task), CHILD_GRAPH (the node starts a child run). SLEEP and SIGNAL_WAIT have
--- no writer in this migration; the CHECKs by kind below admit no row of them.
+-- A SLEEP or SIGNAL_WAIT node runs no task and starts no child: the task columns are set on TASK and CHILD_GRAPH nodes
+-- only.
+ALTER TABLE horsies_graph_nodes
+    ALTER COLUMN task_name DROP NOT NULL,
+    ALTER COLUMN input DROP NOT NULL,
+    ALTER COLUMN queue_name DROP NOT NULL,
+    ALTER COLUMN priority DROP NOT NULL,
+    ADD COLUMN allow_failed_dependency_indices integer[],
+    ADD COLUMN publish_status_key text,
+    ADD COLUMN sleep_duration interval,
+    ADD COLUMN sleep_until timestamp with time zone,
+    ADD COLUMN signal_type text,
+    ADD COLUMN signal_timeout interval;
+
+-- node_kind: TASK (the node runs one task), CHILD_GRAPH (the node starts a child run), SLEEP (the node waits for a
+-- duration or until an instant), SIGNAL_WAIT (the node waits for a signal, up to its timeout). SLEEP and
+-- SIGNAL_WAIT have no writer in this migration.
 ALTER TABLE horsies_graph_nodes
     ADD CONSTRAINT horsies_graph_nodes_node_kind_known CHECK (
         node_kind IN ('TASK', 'CHILD_GRAPH', 'SLEEP', 'SIGNAL_WAIT')
@@ -270,7 +357,7 @@ ALTER TABLE horsies_graph_nodes
             AND child_input_given IN ('NOT_GIVEN', 'GIVEN')
         )
         OR (
-            node_kind = 'TASK'
+            node_kind <> 'CHILD_GRAPH'
             AND child_input_given IS NULL
         )
     ),
@@ -289,19 +376,224 @@ ALTER TABLE horsies_graph_nodes
             )
         )
         OR (
-            node_kind = 'CHILD_GRAPH'
+            node_kind <> 'TASK'
             AND max_retries IS NULL
             AND execution IS NULL
             AND good_until IS NULL
             AND retention_class_key IS NULL
         )
+    ),
+    ADD CONSTRAINT horsies_graph_nodes_task_columns_by_kind CHECK (
+        (
+            node_kind IN ('TASK', 'CHILD_GRAPH')
+            AND task_name IS NOT NULL
+            AND input IS NOT NULL
+            AND queue_name IS NOT NULL
+            AND priority IS NOT NULL
+        )
+        OR (
+            node_kind IN ('SLEEP', 'SIGNAL_WAIT')
+            AND task_name IS NULL
+            AND input IS NULL
+            AND queue_name IS NULL
+            AND priority IS NULL
+            AND task_options IS NULL
+            AND task_id IS NULL
+        )
+    ),
+    -- A sleep has a duration or an instant, never both.
+    ADD CONSTRAINT horsies_graph_nodes_sleep_facts_by_kind CHECK (
+        (node_kind = 'SLEEP' AND num_nonnulls(sleep_duration, sleep_until) = 1)
+        OR (node_kind <> 'SLEEP' AND sleep_duration IS NULL AND sleep_until IS NULL)
+    ),
+    ADD CONSTRAINT horsies_graph_nodes_signal_facts_by_kind CHECK (
+        (node_kind = 'SIGNAL_WAIT' AND signal_type IS NOT NULL AND signal_timeout IS NOT NULL)
+        OR (node_kind <> 'SIGNAL_WAIT' AND signal_type IS NULL AND signal_timeout IS NULL)
+    ),
+    -- The status key that the node's output is published to: only a node kind with an output holds one.
+    ADD CONSTRAINT horsies_graph_nodes_publish_status_key_by_kind CHECK (
+        publish_status_key IS NULL OR node_kind IN ('TASK', 'CHILD_GRAPH')
+    ),
+    -- allow_failed_dependencies: NONE (a failed dependency skips the node), ALL (every failed dependency is given to
+    -- the node), ONLY (the failed dependencies whose node_index the list holds are given to the node).
+    ADD CONSTRAINT horsies_graph_nodes_allow_failed_dependencies_known CHECK (
+        allow_failed_dependencies IN ('NONE', 'ALL', 'ONLY')
+    ),
+    ADD CONSTRAINT horsies_graph_nodes_failed_dependency_indices_by_tolerance CHECK (
+        (
+            allow_failed_dependencies = 'ONLY'
+            AND allow_failed_dependency_indices IS NOT NULL
+            AND cardinality(allow_failed_dependency_indices) >= 1
+            AND array_position(allow_failed_dependency_indices, NULL) IS NULL
+        )
+        OR (allow_failed_dependencies <> 'ONLY' AND allow_failed_dependency_indices IS NULL)
+    ),
+    ADD CONSTRAINT horsies_graph_nodes_allow_failed_only_on_join_all CHECK (
+        allow_failed_dependencies <> 'ONLY' OR join_type = 'all'
     );
+
+------------------------------------------------------------------------------------------------------------------------
+-- Run events (horsies_run_events)
+------------------------------------------------------------------------------------------------------------------------
+
+-- The old kind CHECK lists the old kind names, so it goes before the UPDATE. The run-level link stops being generated
+-- (its values, its foreign key and its partial index stay; the table is not rewritten) before the kind type change,
+-- which PostgreSQL refuses on a column that a generated column reads.
+ALTER TABLE horsies_run_events DROP CONSTRAINT horsies_run_events_kind_shape;
+ALTER TABLE horsies_run_events ALTER COLUMN run_workflow_id DROP EXPRESSION;
+ALTER TABLE horsies_run_events ALTER COLUMN event_kind TYPE text;
+UPDATE horsies_run_events
+SET event_kind = CASE event_kind WHEN 'WORKFLOW_PAUSED' THEN 'RUN_PAUSED' ELSE 'RUN_RESUMED' END
+WHERE event_kind IN ('WORKFLOW_PAUSED', 'WORKFLOW_RESUMED');
+ALTER TABLE horsies_run_events RENAME COLUMN run_workflow_id TO run_level_run_id;
+ALTER TABLE horsies_run_events
+    ADD COLUMN blocked_reason text,
+    ADD COLUMN operator_reason text,
+    ADD COLUMN signal_dedup_key text,
+    ADD COLUMN status_key text;
+
+-- One arm per kind group. A run-level kind sets run_level_run_id to its run and has no node row; a node kind has a
+-- node row and no run-level link. Each arm names IS NOT NULL: without it a NULL makes the arm NULL and the CHECK
+-- passes. TASK_MOVED keeps the history kinds that the move writes.
+ALTER TABLE horsies_run_events
+    ADD CONSTRAINT horsies_run_events_kind_shape CHECK (
+        (
+            event_kind IN (
+                'RUN_STARTED', 'RUN_ENDED', 'RUN_PAUSED', 'RUN_RESUMED', 'RUN_BLOCKED', 'ACTIONS_STARTED',
+                'ACTIONS_ENDED', 'ACTION_SKIPPED', 'ACTION_RETRYING', 'SIGNAL_RECEIVED', 'STATUS_VALUE_SET'
+            )
+            AND run_level_run_id IS NOT NULL AND run_level_run_id = run_id
+            AND graph_node_row_id IS NULL AND history_class IS NULL AND terminalization_kind IS NULL
+            AND (
+                (
+                    event_kind IN (
+                        'RUN_STARTED', 'RUN_ENDED', 'RUN_PAUSED', 'RUN_RESUMED', 'ACTIONS_STARTED', 'ACTIONS_ENDED'
+                    )
+                    AND task_id IS NULL AND blocked_reason IS NULL AND operator_reason IS NULL
+                    AND signal_dedup_key IS NULL AND status_key IS NULL
+                )
+                OR (
+                    event_kind = 'RUN_BLOCKED'
+                    AND blocked_reason IS NOT NULL
+                    AND blocked_reason IN (
+                        'IF_NOT_COMPLETE_ACTION_FAILED', 'GRAPH_BUILDER_NOT_REGISTERED', 'RECORD_UNREADABLE',
+                        'UNHANDLED_EXCEPTION', 'JOURNAL_MISMATCH', 'INPUT_CHANGED', 'STEP_NOT_IN_USES',
+                        'SEGMENT_FULL', 'CONSECUTIVE_TURN_CRASH_LIMIT_REACHED'
+                    )
+                    AND task_id IS NULL AND operator_reason IS NULL AND signal_dedup_key IS NULL
+                    AND status_key IS NULL
+                )
+                OR (
+                    event_kind = 'ACTION_SKIPPED'
+                    AND task_id IS NOT NULL AND operator_reason IS NOT NULL
+                    AND blocked_reason IS NULL AND signal_dedup_key IS NULL AND status_key IS NULL
+                )
+                OR (
+                    event_kind = 'ACTION_RETRYING'
+                    AND task_id IS NOT NULL
+                    AND blocked_reason IS NULL AND operator_reason IS NULL AND signal_dedup_key IS NULL
+                    AND status_key IS NULL
+                )
+                OR (
+                    event_kind = 'SIGNAL_RECEIVED'
+                    AND signal_dedup_key IS NOT NULL
+                    AND task_id IS NULL AND blocked_reason IS NULL AND operator_reason IS NULL
+                    AND status_key IS NULL
+                )
+                OR (
+                    event_kind = 'STATUS_VALUE_SET'
+                    AND status_key IS NOT NULL
+                    AND task_id IS NULL AND blocked_reason IS NULL AND operator_reason IS NULL
+                    AND signal_dedup_key IS NULL
+                )
+            )
+        )
+        OR (
+            event_kind IN ('NODE_READY', 'NODE_ENQUEUED', 'WAIT_OPENED', 'WAIT_RESOLVED')
+            AND graph_node_row_id IS NOT NULL AND run_level_run_id IS NULL AND task_id IS NULL
+            AND history_class IS NULL AND terminalization_kind IS NULL AND blocked_reason IS NULL
+            AND operator_reason IS NULL AND signal_dedup_key IS NULL AND status_key IS NULL
+        )
+        OR (
+            event_kind = 'TASK_MOVED'
+            AND graph_node_row_id IS NOT NULL AND run_level_run_id IS NULL AND task_id IS NOT NULL
+            AND blocked_reason IS NULL AND operator_reason IS NULL AND signal_dedup_key IS NULL
+            AND status_key IS NULL
+            AND history_class IS NOT NULL
+            AND (
+                history_class = 'forever'
+                OR history_class ~ '^standard_([1-9][0-9]{0,2}|1[0-7][0-9]{2}|18[01][0-9]|182[0-5])d$'
+            )
+            -- The kinds of horsies_task_history less COMPLETE_FUSED and CANCEL_ADMIN, which the move refuses for a
+            -- workflow task, and RUN_CANCEL_RUNNING, the kind of a running task that a run cancel stops.
+            AND terminalization_kind IS NOT NULL
+            AND terminalization_kind IN (
+                'COMPLETE_LOCKED', 'FAIL_RUNNING', 'FAIL_STALE', 'EXPIRE_CLAIMED', 'EXPIRE_PENDING',
+                'CANCEL_ORPHAN', 'CANCEL_ORPHAN_SWEEP', 'PAUSE_ABANDON_CLAIM', 'PAUSE_ABANDON_CLAIM_BATCH',
+                'PAUSE_ABANDON_WORKFLOW', 'WORKFLOW_CANCEL_CLAIM', 'WORKFLOW_CANCEL_CLAIM_BATCH',
+                'WORKFLOW_CANCEL_WORKFLOW', 'RUN_CANCEL_RUNNING'
+            )
+        )
+    );
+
+------------------------------------------------------------------------------------------------------------------------
+-- Phase-2 records (horsies_run_phase2_pending, horsies_run_phase2_quarantine)
+------------------------------------------------------------------------------------------------------------------------
+
+-- task_origin: the origin of the record's task. GRAPH_NODE (the task of a graph node: the record names its node row),
+-- RUN_ACTION, QUEUED_STEP (no node row). Every stored record is GRAPH_NODE, from the catalog default, which is
+-- dropped at once. A record has no foreign key to horsies_runs: phase 1 of a task end writes it while it holds the
+-- task row.
+ALTER TABLE horsies_run_phase2_pending
+    ADD COLUMN task_origin text NOT NULL DEFAULT 'GRAPH_NODE',
+    ALTER COLUMN graph_node_row_id DROP NOT NULL;
+ALTER TABLE horsies_run_phase2_pending ALTER COLUMN task_origin DROP DEFAULT;
+ALTER TABLE horsies_run_phase2_pending
+    ADD CONSTRAINT horsies_run_phase2_pending_task_origin_known CHECK (
+        task_origin IN ('GRAPH_NODE', 'RUN_ACTION', 'QUEUED_STEP')
+    ),
+    ADD CONSTRAINT horsies_run_phase2_pending_node_by_origin CHECK (
+        (task_origin = 'GRAPH_NODE') = (graph_node_row_id IS NOT NULL)
+    );
+
+ALTER TABLE horsies_run_phase2_quarantine
+    ADD COLUMN task_origin text NOT NULL DEFAULT 'GRAPH_NODE',
+    ALTER COLUMN graph_node_row_id DROP NOT NULL;
+ALTER TABLE horsies_run_phase2_quarantine ALTER COLUMN task_origin DROP DEFAULT;
+ALTER TABLE horsies_run_phase2_quarantine
+    ADD CONSTRAINT horsies_run_phase2_quarantine_task_origin_known CHECK (
+        task_origin IN ('GRAPH_NODE', 'RUN_ACTION', 'QUEUED_STEP')
+    ),
+    ADD CONSTRAINT horsies_run_phase2_quarantine_node_by_origin CHECK (
+        (task_origin = 'GRAPH_NODE') = (graph_node_row_id IS NOT NULL)
+    );
+
+-- The run retention deletes the records with no node row by run.
+CREATE INDEX horsies_run_phase2_pending_run_idx
+    ON horsies_run_phase2_pending USING btree (run_id)
+    WHERE graph_node_row_id IS NULL;
+CREATE INDEX horsies_run_phase2_quarantine_run_idx
+    ON horsies_run_phase2_quarantine USING btree (run_id)
+    WHERE graph_node_row_id IS NULL;
 
 ------------------------------------------------------------------------------------------------------------------------
 -- Functions created again
 ------------------------------------------------------------------------------------------------------------------------
 
 -- BEGIN FUNCTIONS made by tools/run-tables-migration/generate.py
+
+-- horsies_notify_workflow_status_change: newest text core/baseline/0001_tables.sql:914
+CREATE OR REPLACE FUNCTION horsies_notify_workflow_status_change() RETURNS trigger
+    LANGUAGE plpgsql
+AS $$
+BEGIN
+    IF TG_OP = 'UPDATE' AND NEW.status IN ('COMPLETED', 'FAILED', 'CANCELLED', 'PAUSED', 'EXPIRED', 'BLOCKED') THEN
+        PERFORM pg_notify('workflow_done', NEW.id::text);
+    END IF;
+    PERFORM pg_notify('horsies_workflow_status', NEW.id::text);
+    RETURN NULL;
+END;
+$$;
 
 -- horsies_abandon_nodes_of_paused_workflows: newest text core/baseline/0003_interim_functions.sql:69
 CREATE OR REPLACE FUNCTION horsies_abandon_nodes_of_paused_workflows(p_workflow_ids uuid[]) RETURNS SETOF horsies_terminalization_outcome
@@ -930,7 +1222,7 @@ BEGIN
             retention_class_key,
             history_schema_version, result_envelope_version,
             result_payload, result_digest,
-            quarantined_at
+            quarantined_at, task_origin
         ) VALUES (
             v_hist.task_id, v_pending.run_id,
             v_pending.graph_node_row_id,
@@ -938,7 +1230,7 @@ BEGIN
             v_pending.history_class,
             v_hist.history_schema_version, v_hist.result_envelope_version,
             v_hist.result_payload, v_hist.result_digest,
-            statement_timestamp()
+            statement_timestamp(), 'GRAPH_NODE'
         );
 
         -- Verification on the copy itself: read the row back and hold
@@ -2096,7 +2388,7 @@ BEGIN
     )
     INSERT INTO horsies_graph_nodes (
         id, run_id, node_index, node_id, task_name, input, queue_name, priority, dependencies, args_from,
-        context_from, allow_failed_deps, join_type, min_success, task_options, max_retries, execution,
+        context_from, allow_failed_dependencies, join_type, min_success, task_options, max_retries, execution,
         good_until, retention_class_key, downstream_child_graph, status, task_id, node_kind, child_run_id,
         child_workflow_name, child_builder_name, child_input_given, child_run_summary, result, error,
         created_at, started_at, completed_at
@@ -2107,7 +2399,7 @@ BEGIN
                SELECT x.value FROM jsonb_array_elements_text(n.ctx_from::jsonb) WITH ORDINALITY AS x(value, position)
                ORDER BY x.position
            ) END,
-           n.allow_failed_deps, n.join_type, n.min_success, n.task_options, n.max_retries, n.execution,
+           CASE WHEN n.allow_failed_deps THEN 'ALL' ELSE 'NONE' END, n.join_type, n.min_success, n.task_options, n.max_retries, n.execution,
            n.good_until, n.retention_class_key,
            CASE WHEN EXISTS (
                SELECT 1 FROM upstream r WHERE r.run_id = n.run_id AND r.node_index = n.node_index
@@ -2556,22 +2848,24 @@ BEGIN
             FROM horsies_runs w
             WHERE c.cycle_upper_id IS NULL
               AND w.status = 'ACTIVE'
+              AND w.form = 'GRAPH'
             ORDER BY w.created_at DESC, w.id DESC
             LIMIT 1
         ) latest ON TRUE
     ),
     scanned AS MATERIALIZED (
-        SELECT page.created_at, page.id, page.name
+        SELECT page.created_at, page.id, page.name, page.build_stage
         FROM cursor_row c
         CROSS JOIN upper_bound u
         CROSS JOIN LATERAL (
-            SELECT bounded.created_at, bounded.id, bounded.name
+            SELECT bounded.created_at, bounded.id, bounded.name, bounded.build_stage
             FROM (
                 (
-                    SELECT w.created_at, w.id, w.name
+                    SELECT w.created_at, w.id, w.name, w.build_stage
                     FROM horsies_runs w
                     WHERE c.last_id IS NULL
                       AND w.status = 'ACTIVE'
+                      AND w.form = 'GRAPH'
                       AND u.id IS NOT NULL
                       AND (w.created_at, w.id) <= (u.created_at, u.id)
                     ORDER BY w.created_at, w.id
@@ -2579,10 +2873,11 @@ BEGIN
                 )
                 UNION ALL
                 (
-                    SELECT w.created_at, w.id, w.name
+                    SELECT w.created_at, w.id, w.name, w.build_stage
                     FROM horsies_runs w
                     WHERE c.last_id IS NOT NULL
                       AND w.status = 'ACTIVE'
+                      AND w.form = 'GRAPH'
                       AND u.id IS NOT NULL
                       AND (w.created_at, w.id) > (c.last_created_at, c.last_id)
                       AND (w.created_at, w.id) <= (u.created_at, u.id)
@@ -2595,7 +2890,7 @@ BEGIN
         ) page
     ),
     classified AS MATERIALIZED (
-        SELECT s.created_at, s.id, s.name,
+        SELECT s.created_at, s.id, s.name, s.build_stage,
                nonterminal_task.found IS NOT NULL OR any_task.found IS NOT NULL AS has_tasks,
                nonterminal_task.found IS NULL AS all_tasks_terminal
         FROM scanned s
@@ -2620,9 +2915,9 @@ BEGIN
         SELECT count(*)::bigint AS scanned_count,
                coalesce(array_agg(k.id ORDER BY k.created_at, k.id) FILTER (WHERE k.has_tasks AND k.all_tasks_terminal),
                         ARRAY[]::uuid[]) AS completion_ids,
-               coalesce(array_agg(k.id ORDER BY k.created_at, k.id) FILTER (WHERE NOT k.has_tasks),
+               coalesce(array_agg(k.id ORDER BY k.created_at, k.id) FILTER (WHERE NOT k.has_tasks AND k.build_stage = 'BUILT'),
                         ARRAY[]::uuid[]) AS orphan_ids,
-               coalesce(array_agg(k.name::text ORDER BY k.created_at, k.id) FILTER (WHERE NOT k.has_tasks),
+               coalesce(array_agg(k.name::text ORDER BY k.created_at, k.id) FILTER (WHERE NOT k.has_tasks AND k.build_stage = 'BUILT'),
                         ARRAY[]::text[]) AS orphan_names
         FROM classified k
     ),
@@ -2723,6 +3018,8 @@ BEGIN
     SET status = 'FAILED', error = p_error, completed_at = now(), updated_at = now()
     WHERE w.id = p_workflow_id
       AND w.status = 'ACTIVE'
+      AND w.form = 'GRAPH'
+      AND w.build_stage = 'BUILT'
       AND NOT EXISTS (SELECT 1 FROM horsies_graph_nodes n WHERE n.run_id = w.id)
     RETURNING w.status, w.parent_run_id INTO v_workflow;
     IF FOUND THEN
@@ -3363,11 +3660,11 @@ BEGIN
         INSERT INTO horsies_run_phase2_pending (
             task_id, run_id, graph_node_row_id, terminalization_kind,
             recovery_source, history_class, history_anchor, history_schema_version, result_digest,
-            quarantine_task_id, created_at, attempt_count, last_attempt_at, last_failure_class
+            quarantine_task_id, created_at, attempt_count, last_attempt_at, last_failure_class, task_origin
         ) VALUES (
             p_task.id, v_workflow_id, v_workflow_node_row_id, p_terminalization_kind,
             'HISTORY', p_task.retention_class_key, p_terminal_at, 1, v_result_digest,
-            NULL, statement_timestamp(), 0, NULL, NULL
+            NULL, statement_timestamp(), 0, NULL, NULL, 'GRAPH_NODE'
         );
     END IF;
 
@@ -3580,12 +3877,12 @@ BEGIN
         INSERT INTO horsies_run_phase2_pending (
             task_id, run_id, graph_node_row_id, terminalization_kind,
             recovery_source, history_class, history_anchor, history_schema_version, result_digest,
-            quarantine_task_id, created_at, attempt_count, last_attempt_at, last_failure_class
+            quarantine_task_id, created_at, attempt_count, last_attempt_at, last_failure_class, task_origin
         )
         SELECT
             t.id, n.run_id, n.id, p_terminalization_kind,
             'HISTORY', t.retention_class_key, p_terminal_at, 1, v_result_digest,
-            NULL, statement_timestamp(), 0, NULL, NULL
+            NULL, statement_timestamp(), 0, NULL, NULL, 'GRAPH_NODE'
         FROM horsies_tasks AS t
         JOIN horsies_graph_nodes AS n ON n.task_id = t.id
         WHERE t.id = ANY(p_task_ids) AND t.is_workflow_task;
@@ -3772,9 +4069,9 @@ BEGIN
                     || horsies_workflow_move_descendants(p_workflow_id, 'ACTIVE', 'PAUSED');
                 INSERT INTO horsies_run_events (
                     run_id, event_id, event_kind, occurred_at, graph_node_row_id, task_id, history_class,
-                    terminalization_kind
+                    terminalization_kind, run_level_run_id
                 )
-                SELECT p.id, nextval('horsies_run_event_id'), 'WORKFLOW_PAUSED', now(), NULL, NULL, NULL, NULL
+                SELECT p.id, nextval('horsies_run_event_id'), 'RUN_PAUSED', now(), NULL, NULL, NULL, NULL, p.id
                 FROM unnest(v_paused) WITH ORDINALITY AS p(id, position)
                 ORDER BY p.position;
             END IF;
@@ -3807,7 +4104,7 @@ BEGIN
                        ELSE 'WAIT'
                    END
                END AS join_verdict,
-               d.join_type = 'all' AND c.failed_or_skipped > 0 AND NOT d.allow_failed_deps AS skip_after_ready,
+               d.join_type = 'all' AND c.failed_or_skipped > 0 AND d.allow_failed_dependencies <> 'ALL' AS skip_after_ready,
                d.context_from IS NOT NULL
                    AND c.ctx_terminal < cardinality(d.context_from) AS ctx_waiting
         FROM horsies_graph_nodes d
@@ -4064,7 +4361,7 @@ BEGIN
     RETURN QUERY
     SELECT 'NODE'::text, (row_number() OVER (ORDER BY n.node_index))::integer, NULL::uuid,
            NULL::character varying, NULL::character varying, n.status::text, NULL::timestamptz, n.started_at,
-           n.completed_at, n.node_index, n.node_id, n.task_name, n.dependencies, n.allow_failed_deps,
+           n.completed_at, n.node_index, n.node_id, n.task_name, n.dependencies, (n.allow_failed_dependencies = 'ALL'),
            n.node_kind = 'CHILD_GRAPH', n.child_run_id, child.node_total, child.failed_total, NULL::bytea,
            NULL::timestamptz, NULL::timestamptz, NULL::text, n.created_at, n.task_id, child_run.created_at,
            child_run.completed_at, NULL::bigint, NULL::text, NULL::timestamptz, NULL::text, NULL::text, NULL::uuid,
@@ -4159,12 +4456,12 @@ BEGIN
     INSERT INTO horsies_runs (
         id, name, definition_key, status, on_error, output_node_index, success_policy, result, error,
         parent_run_id, parent_node_index, root_run_id, depth, sent_at, created_at, started_at,
-        completed_at, updated_at, trace_carrier, trace_id, command_fingerprint_version, command_fingerprint
+        completed_at, updated_at, trace_carrier, trace_id, command_fingerprint_version, command_fingerprint, form, build_stage
     ) VALUES (
         p_workflow_ids[1], p_names[1], p_definition_keys[1], 'ACTIVE', p_on_errors[1], p_output_task_indexes[1],
         p_success_policies[1]::jsonb, NULL, NULL, p_parent_workflow_ids[1], p_parent_task_indexes[1],
         p_root_workflow_id, p_depths[1], p_sent_at, now(), now(), NULL, now(), p_trace_carrier, p_trace_id,
-        p_command_fingerprint_version, p_command_fingerprint
+        p_command_fingerprint_version, p_command_fingerprint, 'GRAPH', 'BUILT'
     )
     ON CONFLICT (id) DO UPDATE SET updated_at = horsies_runs.updated_at WHERE false
     RETURNING id INTO v_inserted;
@@ -4189,12 +4486,12 @@ BEGIN
     INSERT INTO horsies_runs (
         id, name, definition_key, status, on_error, output_node_index, success_policy, result, error,
         parent_run_id, parent_node_index, root_run_id, depth, sent_at, created_at, started_at,
-        completed_at, updated_at, trace_carrier, trace_id, command_fingerprint_version, command_fingerprint
+        completed_at, updated_at, trace_carrier, trace_id, command_fingerprint_version, command_fingerprint, form, build_stage
     ) VALUES (
         v_child, p_names[p_position], p_definition_keys[p_position], 'ACTIVE', p_on_errors[p_position],
         p_output_task_indexes[p_position], p_success_policies[p_position]::jsonb, NULL, NULL,
         p_parent_workflow_ids[p_position], p_parent_task_indexes[p_position], p_root_workflow_id,
-        p_depths[p_position], p_sent_at, now(), now(), NULL, now(), p_trace_carrier, p_trace_id, NULL, NULL
+        p_depths[p_position], p_sent_at, now(), now(), NULL, now(), p_trace_carrier, p_trace_id, NULL, NULL, 'GRAPH', 'BUILT'
     );
     UPDATE horsies_graph_nodes n
     SET status = 'RUNNING', child_run_id = v_child, started_at = now()
@@ -5324,9 +5621,9 @@ BEGIN
     v_paused := ARRAY[p_workflow_id] || horsies_workflow_move_descendants(p_workflow_id, 'ACTIVE', 'PAUSED');
     INSERT INTO horsies_run_events (
         run_id, event_id, event_kind, occurred_at, graph_node_row_id, task_id, history_class,
-        terminalization_kind
+        terminalization_kind, run_level_run_id
     )
-    SELECT p.id, nextval('horsies_run_event_id'), 'WORKFLOW_PAUSED', now(), NULL, NULL, NULL, NULL
+    SELECT p.id, nextval('horsies_run_event_id'), 'RUN_PAUSED', now(), NULL, NULL, NULL, NULL, p.id
     FROM unnest(v_paused) WITH ORDINALITY AS p(id, position)
     ORDER BY p.position;
     SELECT coalesce(array_agg(o.task_id ORDER BY o.task_id), ARRAY[]::uuid[]) INTO v_abandoned
@@ -5375,9 +5672,9 @@ BEGIN
     v_resumed := ARRAY[p_workflow_id] || horsies_workflow_move_descendants(p_workflow_id, 'PAUSED', 'ACTIVE');
     INSERT INTO horsies_run_events (
         run_id, event_id, event_kind, occurred_at, graph_node_row_id, task_id, history_class,
-        terminalization_kind
+        terminalization_kind, run_level_run_id
     )
-    SELECT p.id, nextval('horsies_run_event_id'), 'WORKFLOW_RESUMED', now(), NULL, NULL, NULL, NULL
+    SELECT p.id, nextval('horsies_run_event_id'), 'RUN_RESUMED', now(), NULL, NULL, NULL, NULL, p.id
     FROM unnest(v_resumed) WITH ORDINALITY AS p(id, position)
     ORDER BY p.position;
 

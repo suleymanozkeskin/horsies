@@ -102,11 +102,12 @@ class TestTaskDetailFromHistory:
                         text(
                             'INSERT INTO horsies_runs '
                             '(id, name, status, on_error, depth, '
-                            'created_at, updated_at, sent_at) VALUES '
+                            'created_at, updated_at, sent_at, form, build_stage) '
+                            'VALUES '
                             "(:w, 'legacy-wf', 'COMPLETED', 'fail', 0, "
                             'statement_timestamp(), '
                             'statement_timestamp(), '
-                            'statement_timestamp())'
+                            "statement_timestamp(), 'GRAPH', 'BUILT')"
                         ),
                         {'w': workflow_id},
                     )
@@ -115,12 +116,12 @@ class TestTaskDetailFromHistory:
                             'INSERT INTO horsies_graph_nodes '
                             '(downstream_child_graph, id, run_id, task_id, node_index, '
                             'task_name, input, queue_name, priority, '
-                            'dependencies, allow_failed_deps, join_type, '
+                            'dependencies, allow_failed_dependencies, join_type, '
                             'status, node_kind, created_at, '
                             'max_retries, execution, retention_class_key) '
                             'VALUES '
                             "('NONE', :n, :w, :t, 0, 'legacy.task', '{}', 'default', "
-                            "50, '{}', FALSE, 'all', 'COMPLETED', 'TASK', "
+                            "50, '{}', 'NONE', 'all', 'COMPLETED', 'TASK', "
                             "statement_timestamp(), 0, 'ISOLATED', "
                             "'standard_30d')"
                         ),

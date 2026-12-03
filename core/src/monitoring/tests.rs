@@ -327,7 +327,7 @@ fn every_w2_model_serializes_the_contract_field_set() {
         workflow_id: task_id,
         workflow_name: "w".to_owned(),
         definition_key: None,
-        status: "RUNNING".to_owned(),
+        status: "ACTIVE".to_owned(),
         created_at: Some(now),
         completed_at: None,
         wall_seconds: Some(Duration::zero()),
@@ -1568,17 +1568,17 @@ async fn the_stored_allow_failed_deps_column_reads_as_allow_failed_dependencies(
     clean_w2(&pool, &scope).await;
     let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
     let workflow_id = Uuid::new_v4();
-    seed_workflow(&pool, workflow_id, &scope.workflow("tolerant"), "RUNNING").await;
+    seed_workflow(&pool, workflow_id, &scope.workflow("tolerant"), "ACTIVE").await;
     seed_node(&pool, &scope, workflow_id, 0, "COMPLETED", &[], None, None).await;
     seed_node(&pool, &scope, workflow_id, 1, "FAILED", &[0], None, None).await;
     sql::query(
-        "UPDATE horsies_graph_nodes SET allow_failed_deps = TRUE
+        "UPDATE horsies_graph_nodes SET allow_failed_dependencies = 'ALL'
          WHERE run_id = $1 AND node_index = 1",
     )
     .bind(workflow_id)
     .execute(&pool)
     .await
-    .expect("set the stored allow_failed_deps column");
+    .expect("set the stored allow_failed_dependencies column");
 
     let detail = get_workflow_run(&broker, workflow_id)
         .await
@@ -1603,11 +1603,11 @@ async fn seed_workflow(pool: &TestPool, workflow_id: Uuid, name: &str, status: &
     sql::query(
         "INSERT INTO horsies_runs (
              id, name, status, on_error, definition_key, depth,
-             root_run_id, sent_at, created_at, started_at, updated_at
+             root_run_id, sent_at, created_at, started_at, updated_at, form, build_stage
          ) VALUES (
              $1, $2, $3, 'fail', 'w2.definition.v1', 0, $1,
              NOW(), NOW() - INTERVAL '120 seconds',
-             NOW() - INTERVAL '60 seconds', NOW()
+             NOW() - INTERVAL '60 seconds', NOW(), 'GRAPH', 'BUILT'
          )",
     )
     .bind(workflow_id)
@@ -1631,12 +1631,12 @@ async fn seed_node(
     sql::query(
         "INSERT INTO horsies_graph_nodes (
             downstream_child_graph, id, run_id, node_index, node_id, task_name, input, queue_name, priority,
-            dependencies, allow_failed_deps, join_type, status, task_id, node_kind,
+            dependencies, allow_failed_dependencies, join_type, status, task_id, node_kind,
             child_input_given, child_run_id, created_at, started_at, completed_at,
             max_retries, execution,
             retention_class_key
         ) VALUES (
-            'NONE', $1, $2, $3, $8 || $3, $8 || 'node_task', 'null', $9, 100, $4, FALSE, 'all', $5, $6,
+            'NONE', $1, $2, $3, $8 || $3, $8 || 'node_task', 'null', $9, 100, $4, 'NONE', 'all', $5, $6,
             CASE WHEN $7 IS NOT NULL THEN 'CHILD_GRAPH' ELSE 'TASK' END, CASE WHEN $7 IS NOT NULL THEN 'NOT_GIVEN' END, $7, NOW(),
             CASE WHEN $5 IN ('RUNNING', 'COMPLETED', 'FAILED')
                   THEN NOW() - INTERVAL '30 seconds' ELSE NULL END,
@@ -1668,7 +1668,7 @@ async fn task_detail_uses_live_attempts_then_digest_verified_history() {
     clean_w2(&pool, &scope).await;
     let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
     let workflow_id = Uuid::new_v4();
-    seed_workflow(&pool, workflow_id, &scope.workflow("detail"), "RUNNING").await;
+    seed_workflow(&pool, workflow_id, &scope.workflow("detail"), "ACTIVE").await;
     // The second run: attempt 1 failed and was retried, and the failure of
     // this run writes attempt 2.
     let mut task = scope.running("detail_task");
@@ -1777,7 +1777,7 @@ async fn workflow_graph_node_and_schedule_reads_match_the_contract() {
     let child = Uuid::new_v4();
     let root_name = scope.workflow("root");
     let child_name = scope.workflow("child");
-    seed_workflow(&pool, root, &root_name, "RUNNING").await;
+    seed_workflow(&pool, root, &root_name, "ACTIVE").await;
     seed_workflow(&pool, child, &child_name, "FAILED").await;
     sql::query(
         "UPDATE horsies_runs
@@ -1814,7 +1814,7 @@ async fn workflow_graph_node_and_schedule_reads_match_the_contract() {
         &broker,
         &WorkflowRunsQuery::new()
             .with_workflow_name(Some(root_name.clone()))
-            .with_status(Some("RUNNING".to_owned())),
+            .with_status(Some("ACTIVE".to_owned())),
     )
     .await
     .expect("W2 workflow runs");

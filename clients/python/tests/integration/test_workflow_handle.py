@@ -552,9 +552,9 @@ class TestWorkflowHandleSubWorkflowFields:
                 INSERT INTO horsies_runs
                     (id, name, status, on_error, depth, parent_run_id,
                      parent_node_index, root_run_id, sent_at, created_at,
-                     updated_at)
+                     updated_at, form, build_stage)
                 VALUES (:child_id, 'child_wf', 'ACTIVE', 'fail', 1, :wf_id, 0,
-                        :wf_id, NOW(), NOW(), NOW())
+                        :wf_id, NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')
             """),
             {'child_id': child_wf_id, 'wf_id': handle.workflow_id},
         )
@@ -600,9 +600,9 @@ class TestWorkflowHandleSubWorkflowFields:
                 INSERT INTO horsies_runs
                     (id, name, status, on_error, depth, parent_run_id,
                      parent_node_index, root_run_id, sent_at, created_at,
-                     updated_at)
+                     updated_at, form, build_stage)
                 VALUES (:child_id, 'child_wf', 'COMPLETED', 'fail', 1, :wf_id, 0,
-                        :wf_id, NOW(), NOW(), NOW())
+                        :wf_id, NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')
             """),
             {'child_id': child_wf_id, 'wf_id': handle.workflow_id},
         )
@@ -669,9 +669,9 @@ class TestWorkflowHandleSubWorkflowFields:
                 INSERT INTO horsies_runs
                     (id, name, status, on_error, depth, parent_run_id,
                      parent_node_index, root_run_id, sent_at, created_at,
-                     updated_at)
+                     updated_at, form, build_stage)
                 VALUES (:child_id, 'child_wf', 'FAILED', 'fail', 1, :wf_id, 0,
-                        :wf_id, NOW(), NOW(), NOW())
+                        :wf_id, NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')
             """),
             {'child_id': child_wf_id, 'wf_id': handle.workflow_id},
         )
@@ -729,9 +729,9 @@ class TestWorkflowHandleSubWorkflowFields:
                 INSERT INTO horsies_runs
                     (id, name, status, on_error, depth, parent_run_id,
                      parent_node_index, root_run_id, sent_at, created_at,
-                     updated_at)
+                     updated_at, form, build_stage)
                 VALUES (:child_id, 'child_wf', 'COMPLETED', 'fail', 1, :wf_id, 0,
-                        :wf_id, NOW(), NOW(), NOW())
+                        :wf_id, NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')
             """),
             {'child_id': child_wf_id, 'wf_id': handle.workflow_id},
         )
@@ -818,10 +818,10 @@ class TestWorkflowHandleCancel:
                 INSERT INTO horsies_runs
                     (id, name, status, on_error, depth, parent_run_id,
                      parent_node_index, root_run_id, sent_at, created_at,
-                     started_at, updated_at)
+                     started_at, updated_at, form, build_stage)
                 VALUES
                     (:child_id, 'cancel_completed_at_child', 'PAUSED', 'fail', 1,
-                     :parent_id, 0, :parent_id, NOW(), NOW(), NOW(), NOW())
+                     :parent_id, 0, :parent_id, NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')
             """),
             {'child_id': child_workflow_id, 'parent_id': handle.workflow_id},
         )
@@ -996,11 +996,11 @@ class TestWorkflowHandleCancel:
                 INSERT INTO horsies_runs
                     (id, name, status, on_error, depth, parent_run_id,
                      parent_node_index, root_run_id, sent_at, created_at,
-                     started_at, updated_at)
+                     started_at, updated_at, form, build_stage)
                 VALUES
                     (:child_id, 'descendant_completed_at_child', 'ACTIVE',
                      'fail', 1, :parent_id, 0, :parent_id, NOW(), NOW(),
-                     NOW(), NOW())
+                     NOW(), NOW(), 'GRAPH', 'BUILT')
             """),
             {
                 'child_id': child_workflow_id,
@@ -1046,10 +1046,10 @@ class TestWorkflowHandleCancel:
                 INSERT INTO horsies_runs
                     (id, name, status, on_error, depth, parent_run_id,
                      parent_node_index, root_run_id, sent_at, created_at,
-                     started_at, updated_at)
+                     started_at, updated_at, form, build_stage)
                 VALUES
                     (:child_id, 'descendant_lock_child', 'ACTIVE', 'fail', 1,
-                     :parent_id, 0, :parent_id, NOW(), NOW(), NOW(), NOW())
+                     :parent_id, 0, :parent_id, NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')
             """),
             {
                 'child_id': child_workflow_id,
@@ -1061,13 +1061,13 @@ class TestWorkflowHandleCancel:
                 INSERT INTO horsies_graph_nodes
                     (downstream_child_graph, id, run_id, node_index, node_id, task_name,
                      input, queue_name, priority,
-                     dependencies, allow_failed_deps, join_type,
+                     dependencies, allow_failed_dependencies, join_type,
                      node_kind, status, created_at,
                      max_retries, execution, retention_class_key)
                 VALUES
                     ('NONE', :node_id, :child_id, 0, 'child_node',
                      'descendant_cancel_lock_order_a', '{}',
-                     'default', 100, '{}', FALSE, 'all', 'TASK',
+                     'default', 100, '{}', 'NONE', 'all', 'TASK',
                      'PENDING', NOW(),
                      0, 'ISOLATED', 'standard_30d')
             """),
@@ -1601,7 +1601,7 @@ class TestWorkflowHandleInfraErrors:
                 {'wf_id': handle.workflow_id},
             )
         ).scalar_one()
-        assert status == 'RUNNING'
+        assert status == 'ACTIVE'
 
     async def test_results_db_error_returns_err_db_operation_failed(
         self,

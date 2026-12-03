@@ -1234,8 +1234,8 @@ fn event_row(row: &Row, statement: &TypedStatement) -> Result<EventRow, RowDecod
     let task_id: Option<Uuid> = column(row, statement, "task_id")?;
     let move_kind: Option<String> = column(row, statement, "terminalization_kind")?;
     let kind = match (event_kind.as_str(), task_index, task_id, move_kind) {
-        ("WORKFLOW_PAUSED", None, None, None) => EventRowKind::WorkflowPaused,
-        ("WORKFLOW_RESUMED", None, None, None) => EventRowKind::WorkflowResumed,
+        ("RUN_PAUSED", None, None, None) => EventRowKind::WorkflowPaused,
+        ("RUN_RESUMED", None, None, None) => EventRowKind::WorkflowResumed,
         ("NODE_READY", Some(task_index), None, None) => EventRowKind::NodeReady { task_index },
         ("NODE_ENQUEUED", Some(task_index), None, None) => {
             EventRowKind::NodeEnqueued { task_index }
@@ -1776,7 +1776,7 @@ mod tests {
             workflow_id: Uuid::nil(),
             workflow_name: "flow".to_owned(),
             definition_key: None,
-            status: "RUNNING".to_owned(),
+            status: "ACTIVE".to_owned(),
             created_at: None,
             completed_at: None,
             wall_seconds: None,

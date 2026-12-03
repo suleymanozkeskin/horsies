@@ -42,7 +42,7 @@ fn swept_ids(outcomes: &[TerminalizationOutcome]) -> Vec<Uuid> {
 async fn running_workflow_is_untouched_by_both_sweeps() {
     let pool = pool().await;
     let task_id = seed_task(&pool, &claimed_workflow_task()).await;
-    let workflow_id = link_workflow_task(&pool, task_id, "ENQUEUED", "RUNNING").await;
+    let workflow_id = link_workflow_task(&pool, task_id, "ENQUEUED", "ACTIVE").await;
 
     for command in [
         paused_sweep(vec![workflow_id]),

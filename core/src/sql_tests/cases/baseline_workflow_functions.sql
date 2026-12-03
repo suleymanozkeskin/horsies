@@ -89,12 +89,12 @@ BEGIN
     INSERT INTO horsies_runs (
         id, name, definition_key, status, on_error, output_node_index, success_policy, result, error,
         parent_run_id, parent_node_index, root_run_id, depth, sent_at, created_at, started_at,
-        completed_at, updated_at, trace_carrier, trace_id, command_fingerprint_version, command_fingerprint
+        completed_at, updated_at, trace_carrier, trace_id, command_fingerprint_version, command_fingerprint, form, build_stage
     ) VALUES
         (v_parent, 'wf', NULL, 'ACTIVE', 'fail', NULL, NULL, NULL, NULL, NULL, NULL, v_parent, 0, now(), now(),
-         now(), NULL, now(), NULL, NULL, NULL, NULL),
+         now(), NULL, now(), NULL, NULL, NULL, NULL, 'GRAPH', 'BUILT'),
         (v_child, 'wf', NULL, 'ACTIVE', 'fail', NULL, NULL, NULL, NULL, v_parent, 0, v_parent, 1, now(), now(),
-         now(), NULL, now(), NULL, NULL, NULL, NULL);
+         now(), NULL, now(), NULL, NULL, NULL, NULL, 'GRAPH', 'BUILT');
     v_nodes := (SELECT count(*) FROM horsies_graph_nodes);
     SELECT * INTO v_row FROM wft_start1(v_parent, 'fail', '[{"idx":0}]') WHERE row_kind = 'OUTCOME';
     PERFORM wft_check(v_row.disposition = 'FINGERPRINT_NOT_STORED' AND v_row.detail = 'wf',
@@ -1124,23 +1124,23 @@ BEGIN
     FOR v_depth IN 0..31 LOOP
         INSERT INTO horsies_runs (id, name, definition_key, status, on_error, output_node_index, success_policy,
             result, error, parent_run_id, parent_node_index, root_run_id, depth, sent_at, created_at,
-            started_at, completed_at, updated_at)
+            started_at, completed_at, updated_at, form, build_stage)
         VALUES (('00000000-0000-7000-8000-0000000003' || lpad(to_hex(v_depth), 2, '0'))::uuid, 'deep', NULL,
             'ACTIVE', 'fail', NULL, NULL, NULL, NULL, v_parent, CASE WHEN v_parent IS NOT NULL THEN 0 END,
-            '00000000-0000-7000-8000-000000000300', v_depth, now(), now(), now(), NULL, now());
+            '00000000-0000-7000-8000-000000000300', v_depth, now(), now(), now(), NULL, now(), 'GRAPH', 'BUILT');
         v_parent := ('00000000-0000-7000-8000-0000000003' || lpad(to_hex(v_depth), 2, '0'))::uuid;
     END LOOP;
     INSERT INTO horsies_runs (id, name, definition_key, status, on_error, output_node_index, success_policy,
         result, error, parent_run_id, parent_node_index, root_run_id, depth, sent_at, created_at,
-        started_at, completed_at, updated_at)
+        started_at, completed_at, updated_at, form, build_stage)
     VALUES (v_wf, 'deep', NULL, 'PAUSED', 'fail', NULL, NULL, NULL, NULL, v_parent, 0,
-        '00000000-0000-7000-8000-000000000300', 32, now(), now(), now(), NULL, now());
+        '00000000-0000-7000-8000-000000000300', 32, now(), now(), now(), NULL, now(), 'GRAPH', 'BUILT');
     INSERT INTO horsies_graph_nodes (id, run_id, node_index, node_id, task_name, input, queue_name, priority,
-        dependencies, args_from, context_from, allow_failed_deps, join_type, min_success, task_options,
+        dependencies, args_from, context_from, allow_failed_dependencies, join_type, min_success, task_options,
         max_retries, execution, good_until, retention_class_key, downstream_child_graph, status, task_id,
         node_kind, child_run_id, child_workflow_name, child_builder_name, child_input_given,
         child_run_summary, result, error, created_at, started_at, completed_at)
-    VALUES (horsies_uuidv7(), v_wf, 0, 'n0', 'sub', '{}', 'default', 50, '{}', NULL, NULL, FALSE, 'all', NULL,
+    VALUES (horsies_uuidv7(), v_wf, 0, 'n0', 'sub', '{}', 'default', 50, '{}', NULL, NULL, 'NONE', 'all', NULL,
         NULL, NULL, NULL, NULL, NULL, 'NONE', 'READY', NULL,
         'CHILD_GRAPH', NULL, 'child.wf', 'child.key', 'NOT_GIVEN',
         NULL, NULL, NULL, now(), NULL, NULL);
@@ -2716,9 +2716,9 @@ BEGIN
     WHERE run_id = v_done;
     INSERT INTO horsies_runs (id, name, definition_key, status, on_error, output_node_index, success_policy,
         result, error, parent_run_id, parent_node_index, root_run_id, depth, sent_at, created_at,
-        started_at, completed_at, updated_at)
+        started_at, completed_at, updated_at, form, build_stage)
     VALUES (v_orphan, 'orphan', NULL, 'ACTIVE', 'fail', NULL, NULL, NULL, NULL, NULL, NULL, v_orphan, 0, now(),
-        now(), now(), NULL, now());
+        now(), now(), NULL, now(), 'GRAPH', 'BUILT');
     PERFORM * FROM wft_start1(v_live, 'fail', '[{"idx":0}]');
     PERFORM * FROM wft_start(
         jsonb_build_array(

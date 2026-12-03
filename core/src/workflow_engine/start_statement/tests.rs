@@ -866,7 +866,7 @@ async fn the_start_writes_the_tree_in_one_statement() {
             .expect("child workflow");
     assert_eq!(
         (child_status.as_str(), parent_id, depth),
-        ("RUNNING", Some(workflow_id), 1)
+        ("ACTIVE", Some(workflow_id), 1)
     );
     let (child_node_status, task_status): (String, String) = sql::query_as(
         "SELECT n.status, t.status FROM horsies_graph_nodes n

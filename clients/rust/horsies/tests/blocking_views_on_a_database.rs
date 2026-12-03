@@ -971,9 +971,9 @@ async fn a_run_with_no_stored_start_command_is_returned_to_a_start_with_its_id()
         .execute(
             "INSERT INTO horsies_runs (
                  id, name, definition_key, status, on_error, depth, root_run_id, sent_at,
-                 created_at, started_at, updated_at
+                 created_at, started_at, updated_at, form, build_stage
              ) VALUES ($1, 'start_once_unrecorded', NULL, 'ACTIVE', 'fail', 0, $1, NOW(), NOW(),
-                       NOW(), NOW())",
+                       NOW(), NOW(), 'GRAPH', 'BUILT')",
             &[&workflow_id],
         )
         .await

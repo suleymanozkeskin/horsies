@@ -81,7 +81,7 @@ class TestWorkflowStart:
         row = result.fetchone()
         assert row is not None
         assert row[1] == 'test_wf'
-        assert row[2] == 'RUNNING'
+        assert row[2] == 'ACTIVE'
 
     async def test_start_creates_workflow_tasks(
         self,
@@ -413,26 +413,26 @@ class TestWorkflowStart:
         # Check node_a (default False)
         result_a = await session.execute(
             text("""
-                SELECT allow_failed_deps FROM horsies_graph_nodes
+                SELECT allow_failed_dependencies FROM horsies_graph_nodes
                 WHERE run_id = :wf_id AND node_index = 0
             """),
             {'wf_id': handle.workflow_id},
         )
         row_a = result_a.fetchone()
         assert row_a is not None
-        assert row_a[0] is False
+        assert row_a[0] == 'NONE'
 
         # Check node_b (explicit True)
         result_b = await session.execute(
             text("""
-                SELECT allow_failed_deps FROM horsies_graph_nodes
+                SELECT allow_failed_dependencies FROM horsies_graph_nodes
                 WHERE run_id = :wf_id AND node_index = 1
             """),
             {'wf_id': handle.workflow_id},
         )
         row_b = result_b.fetchone()
         assert row_b is not None
-        assert row_b[0] is True
+        assert row_b[0] == 'ALL'
 
     async def test_retry_policy_honored_in_workflow_tasks(
         self,
@@ -628,10 +628,10 @@ class TestWorkflowStart:
             text("""
                 INSERT INTO horsies_runs (
                     id, name, definition_key, status, on_error, depth, root_run_id,
-                    sent_at, created_at, started_at, updated_at
+                    sent_at, created_at, started_at, updated_at, form, build_stage
                 ) VALUES (
                     :wf_id, 'unrecorded_command_wf', NULL, 'ACTIVE', 'fail', 0, :wf_id,
-                    now(), now(), now(), now()
+                    now(), now(), now(), now(), 'GRAPH', 'BUILT'
                 )
             """),
             {'wf_id': custom_id},
@@ -940,7 +940,7 @@ class TestNodeBuilder:
         row = result.fetchone()
         assert row is not None
         assert row[1] == 'node_builder_test'
-        assert row[2] == 'RUNNING'
+        assert row[2] == 'ACTIVE'
 
         # Verify task was created with correct args
         task_result = await session.execute(
@@ -1038,14 +1038,14 @@ class TestNodeBuilder:
         # Verify allow_failed_dependencies was persisted
         result = await session.execute(
             text("""
-                SELECT allow_failed_deps FROM horsies_graph_nodes
+                SELECT allow_failed_dependencies FROM horsies_graph_nodes
                 WHERE run_id = :wf_id AND node_id = 'opts_node'
             """),
             {'wf_id': handle.workflow_id},
         )
         row = result.fetchone()
         assert row is not None
-        assert row[0] is True
+        assert row[0] == 'ALL'
 
     async def test_node_builder_with_args_from(
         self,

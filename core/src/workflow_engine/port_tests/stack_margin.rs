@@ -341,7 +341,7 @@ async fn monitoring_actions(pool: &TestPool, parent_id: Uuid, child_specs: TestC
     )
     .await;
     assert_success(&resumed, "resumed");
-    assert_eq!(workflow_status(pool, parent_id).await, "RUNNING");
+    assert_eq!(workflow_status(pool, parent_id).await, "ACTIVE");
 
     let cancelled = probe_step(
         "cancel_workflow_action",

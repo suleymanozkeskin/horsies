@@ -78,10 +78,10 @@ async def _insert_running_workflow(
             INSERT INTO horsies_runs
                 (id, name, status, on_error, depth, root_run_id,
                  parent_run_id, parent_node_index,
-                 sent_at, created_at, started_at, updated_at)
+                 sent_at, created_at, started_at, updated_at, form, build_stage)
             VALUES
                 (:id, 'pause_notification', 'ACTIVE', :on_error, :depth,
-                 :root, :parent, :parent_index, NOW(), NOW(), NOW(), NOW())
+                 :root, :parent, :parent_index, NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')
         """),
         {
             'id': workflow_id,

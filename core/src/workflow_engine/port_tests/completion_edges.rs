@@ -68,7 +68,7 @@ async fn a_met_success_case_waits_for_a_live_node_that_it_does_not_require() {
     complete(&pool, workflow_id).await;
 
     let row = workflow(&pool, workflow_id).await;
-    assert_eq!(row.status, "RUNNING");
+    assert_eq!(row.status, "ACTIVE");
     assert_eq!(row.completed_at, None);
     db.drop().await;
 }

@@ -142,7 +142,7 @@ async fn a_workflow_task_start_is_one_statement() {
     let pool = pool().await;
     let counted = Counted::open(&pool).await;
     let task_id = seed_task(&pool, &claimed(Origin::WorkflowNode)).await;
-    let workflow_id = link_workflow_task(&pool, task_id, "ENQUEUED", "RUNNING").await;
+    let workflow_id = link_workflow_task(&pool, task_id, "ENQUEUED", "ACTIVE").await;
     let _warm_up = start_on(&counted.broker, Uuid::new_v4(), StartWindow::Open).await;
 
     counted.proxy.reset_round_trips();

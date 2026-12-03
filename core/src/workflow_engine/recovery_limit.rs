@@ -762,9 +762,9 @@ mod tests {
         sql::query(
             "INSERT INTO horsies_runs (
                  id, name, definition_key, status, on_error, error, depth,
-                 root_run_id, sent_at, created_at, started_at, updated_at
+                 root_run_id, sent_at, created_at, started_at, updated_at, form, build_stage
              ) VALUES ($1, 'recovery_limit', $2, $3, 'fail', $4, 0, $1,
-                       NOW(), NOW(), NOW(), NOW())",
+                       NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')",
         )
         .bind(workflow_id)
         .bind(format!("test.recovery-limit.{workflow_id}"))
@@ -783,11 +783,11 @@ mod tests {
         sql::query(
             "INSERT INTO horsies_graph_nodes (
                  downstream_child_graph, id, run_id, node_index, node_id, task_name, input,
-                 queue_name, priority, dependencies, allow_failed_deps, join_type,
+                 queue_name, priority, dependencies, allow_failed_dependencies, join_type,
                  max_retries, execution, retention_class_key, status, task_id,
                  node_kind, created_at
              ) VALUES ('NONE', $1, $2, $3, $4, 'recovery_limit_task', '{}', 'default', 100,
-                       '{}', FALSE, 'all', 0, 'ISOLATED', 'forever', $5, $6,
+                       '{}', 'NONE', 'all', 0, 'ISOLATED', 'forever', $5, $6,
                        'TASK', NOW())",
         )
         .bind(Uuid::new_v4())
@@ -1105,7 +1105,7 @@ mod tests {
     async fn a_workflow_counts_once_per_pass() {
         let pool = crate::test_support::migrated_pool().await;
         let workflow_id = Uuid::new_v4();
-        seed_workflow(&pool, workflow_id, "RUNNING", None).await;
+        seed_workflow(&pool, workflow_id, "ACTIVE", None).await;
         seed_node(&pool, workflow_id, 0, "PENDING").await;
         seed_node(&pool, workflow_id, 1, "READY").await;
 
@@ -1149,7 +1149,7 @@ mod tests {
         assert_eq!(last_error_type, "Validation");
         assert_eq!(
             workflow_status_and_error(&pool, workflow_id).await,
-            ("RUNNING".to_owned(), None)
+            ("ACTIVE".to_owned(), None)
         );
         assert_eq!(node_state(&pool, workflow_id, 1).await.0, "READY");
     }
@@ -1158,7 +1158,7 @@ mod tests {
     async fn the_limit_fails_a_workflow_with_no_live_node() {
         let pool = crate::test_support::migrated_pool().await;
         let workflow_id = Uuid::new_v4();
-        seed_workflow(&pool, workflow_id, "RUNNING", None).await;
+        seed_workflow(&pool, workflow_id, "ACTIVE", None).await;
         seed_node(&pool, workflow_id, 0, "READY").await;
         seed_node(&pool, workflow_id, 1, "PENDING").await;
         seed_node(&pool, workflow_id, 2, "COMPLETED").await;
@@ -1224,7 +1224,7 @@ mod tests {
         let workflow_id = Uuid::new_v4();
         let first_error =
             serde_json::to_string(&TaskError::custom("FIRST", "first failure").unwrap()).unwrap();
-        seed_workflow(&pool, workflow_id, "RUNNING", Some(&first_error)).await;
+        seed_workflow(&pool, workflow_id, "ACTIVE", Some(&first_error)).await;
         seed_node(&pool, workflow_id, 0, "RUNNING").await;
         seed_node(&pool, workflow_id, 1, "PENDING").await;
         let case = RecoveryCase::TerminalWorkflowRunning;
@@ -1251,7 +1251,7 @@ mod tests {
 
         assert_eq!(
             workflow_status_and_error(&pool, workflow_id).await,
-            ("RUNNING".to_owned(), Some(first_error))
+            ("ACTIVE".to_owned(), Some(first_error))
         );
         assert_eq!(node_state(&pool, workflow_id, 0).await.0, "RUNNING");
         assert_eq!(node_state(&pool, workflow_id, 1).await.0, "SKIPPED");
@@ -1297,7 +1297,7 @@ mod tests {
     async fn a_panicking_candidate_counts_toward_the_bound() {
         let pool = crate::test_support::migrated_pool().await;
         let workflow_id = Uuid::new_v4();
-        seed_workflow(&pool, workflow_id, "RUNNING", None).await;
+        seed_workflow(&pool, workflow_id, "ACTIVE", None).await;
         seed_node(&pool, workflow_id, 0, "PENDING").await;
 
         let outcome = run_recovery_candidate(
@@ -1330,7 +1330,7 @@ mod tests {
             .unwrap();
         let running = Uuid::new_v4();
         let paused = Uuid::new_v4();
-        seed_workflow(&pool, running, "RUNNING", None).await;
+        seed_workflow(&pool, running, "ACTIVE", None).await;
         seed_workflow(&pool, paused, "PAUSED", None).await;
         for workflow_id in [running, paused] {
             sql::query(
@@ -1457,7 +1457,7 @@ mod tests {
         let not_recovered = Uuid::new_v4();
         let recovered_with_no_count = Uuid::new_v4();
         for workflow_id in [recovered, not_recovered, recovered_with_no_count] {
-            seed_workflow(&pool, workflow_id, "RUNNING", None).await;
+            seed_workflow(&pool, workflow_id, "ACTIVE", None).await;
         }
         for workflow_id in [recovered, not_recovered] {
             sql::query(

@@ -127,6 +127,11 @@ BASELINE_COLUMNS_BY_SOURCE: Final = (
     ('migration 1021: horsies_command_answers', 2),
     ('migration 1024: horsies_release_line', 5),
     ('migration 1028: horsies_schedule_state', 2),
+    ('migration 1030: horsies_runs', 9),
+    ('migration 1030: horsies_graph_nodes', 6),
+    ('migration 1030: horsies_run_events', 4),
+    ('migration 1030: horsies_run_phase2_pending', 1),
+    ('migration 1030: horsies_run_phase2_quarantine', 1),
     ('tableoid of the two partitioned parents', 2),
 )
 """The columns that the baseline catalog has a rule for, by the migration
@@ -182,12 +187,20 @@ def test_the_catalog_reads_the_workflow_events_of_migration_1001() -> None:
     )
     rules = {spec.name: spec.rule for spec in events.columns}
 
-    assert rules['workflow_id'] == NormalisedId(family=IdFamily.WORKFLOW)
-    assert rules['run_workflow_id'] == NormalisedId(family=IdFamily.WORKFLOW)
-    assert rules['workflow_node_row_id'] == NormalisedId(family=IdFamily.WORKFLOW_NODE)
+    assert rules['run_id'] == NormalisedId(family=IdFamily.WORKFLOW)
+    assert rules['run_level_run_id'] == NormalisedId(family=IdFamily.WORKFLOW)
+    assert rules['graph_node_row_id'] == NormalisedId(family=IdFamily.WORKFLOW_NODE)
     assert rules['task_id'] == NormalisedId(family=IdFamily.TASK)
     assert rules['occurred_at'] == CATALOG_RUN_CLOCK
-    for column in ('event_kind', 'history_class', 'terminalization_kind'):
+    for column in (
+        'event_kind',
+        'history_class',
+        'terminalization_kind',
+        'blocked_reason',
+        'operator_reason',
+        'signal_dedup_key',
+        'status_key',
+    ):
         assert rules[column] == Exact(), column
     assert isinstance(rules['event_id'], Ignored)
     assert 'event_id' not in events.identity

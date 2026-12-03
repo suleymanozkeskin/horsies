@@ -27,12 +27,12 @@ async fn seed_workflow(transaction: &mut TestTransaction<'_>, workflow_id: Uuid,
              id, name, definition_key, status, on_error, output_node_index,
              success_policy, result, error, parent_run_id, parent_node_index,
              root_run_id, depth, sent_at, created_at, started_at, completed_at,
-             updated_at
+             updated_at, form, build_stage
          ) VALUES (
              $1, 'port_phase2', NULL, $2, 'fail', NULL,
              NULL, NULL, NULL, NULL, NULL,
              $1, 0, NOW(), NOW(), NOW(), NULL,
-             NOW()
+             NOW(), 'GRAPH', 'BUILT'
          )",
     )
     .bind(workflow_id)
@@ -52,14 +52,14 @@ async fn seed_node(
         "INSERT INTO horsies_graph_nodes (
              downstream_child_graph,
              id, run_id, node_index, node_id, task_name, input, queue_name, priority,
-             dependencies, args_from, context_from, allow_failed_deps, join_type,
+             dependencies, args_from, context_from, allow_failed_dependencies, join_type,
              min_success, task_options, max_retries, execution, good_until,
              retention_class_key, status, task_id, node_kind, child_run_id,
              child_workflow_name, child_builder_name, child_run_summary, result, error,
              created_at, started_at, completed_at
          ) VALUES (
              'NONE', $1, $2, 0, 'root', 'port.phase2', '{}', 'default', 100,
-             '{}', NULL, NULL, FALSE, 'all',
+             '{}', NULL, NULL, 'NONE', 'all',
              NULL, NULL, 0, 'ISOLATED', NULL,
              $4, 'RUNNING', $3, 'TASK', NULL,
              NULL, NULL, NULL, NULL, NULL,
@@ -220,14 +220,14 @@ async fn the_caller_plan_setting_survives_the_consume_call() {
 async fn consumption_applies_the_history_result_to_the_node() {
     let pool = shared_pool().await;
     let mut transaction = pool.begin().await.expect("begin");
-    let evidence = seed_pending(&mut transaction, "RUNNING").await;
+    let evidence = seed_pending(&mut transaction, "ACTIVE").await;
     let verdict = consume_phase2(&mut transaction, evidence.task_id, "FAILED")
         .await
         .expect("consume");
     assert_eq!(verdict.disposition, Phase2DispositionKind::AppliedToNode);
     assert_eq!(verdict.workflow_id, Some(evidence.workflow_id));
     assert_eq!(verdict.node_status.as_deref(), Some("FAILED"));
-    assert_eq!(verdict.workflow_status.as_deref(), Some("RUNNING"));
+    assert_eq!(verdict.workflow_status.as_deref(), Some("ACTIVE"));
     let history_result = history_result_text(&mut transaction, evidence.task_id).await;
     let (status, result) = node_state(&mut transaction, evidence.node_id).await;
     assert_eq!(status, "FAILED");
@@ -246,7 +246,7 @@ async fn consumption_applies_the_history_result_to_the_node() {
 async fn a_replay_after_the_evidence_is_gone_is_already_applied() {
     let pool = shared_pool().await;
     let mut transaction = pool.begin().await.expect("begin");
-    let evidence = seed_pending(&mut transaction, "RUNNING").await;
+    let evidence = seed_pending(&mut transaction, "ACTIVE").await;
     let first = consume_phase2(&mut transaction, evidence.task_id, "FAILED")
         .await
         .expect("consume");
@@ -293,19 +293,19 @@ async fn a_paused_workflow_still_records_the_node() {
 async fn deleting_a_workflow_removes_the_pending_row_and_the_quarantine_copy() {
     let pool = shared_pool().await;
     let mut transaction = pool.begin().await.expect("begin");
-    let evidence = seed_pending(&mut transaction, "RUNNING").await;
+    let evidence = seed_pending(&mut transaction, "ACTIVE").await;
     // The repoint that `horsies_phase2_quarantine_one` performs, written out:
     // copy the history row, then point the pending row at the copy.
     sql::query(
         "INSERT INTO horsies_run_phase2_quarantine (
              task_id, run_id, graph_node_row_id, terminalization_kind, terminal_at,
              retention_class_key, history_schema_version, result_envelope_version,
-             result_payload, result_digest, quarantined_at
+             result_payload, result_digest, quarantined_at, task_origin
          )
          SELECT h.task_id, p.run_id, p.graph_node_row_id, h.terminalization_kind,
                 h.terminal_at, p.history_class, h.history_schema_version,
                 h.result_envelope_version, h.result_payload, h.result_digest,
-                statement_timestamp()
+                statement_timestamp(), 'GRAPH_NODE'
          FROM horsies_run_phase2_pending AS p
          JOIN horsies_task_history AS h ON h.task_id = p.task_id
          WHERE p.task_id = $1",
@@ -351,9 +351,9 @@ async fn deleting_a_workflow_removes_the_pending_row_and_the_quarantine_copy() {
 async fn the_pending_locator_pins_its_node_to_its_workflow() {
     let pool = shared_pool().await;
     let mut transaction = pool.begin().await.expect("begin");
-    let evidence = seed_pending(&mut transaction, "RUNNING").await;
+    let evidence = seed_pending(&mut transaction, "ACTIVE").await;
     let other_workflow = Uuid::new_v4();
-    seed_workflow(&mut transaction, other_workflow, "RUNNING").await;
+    seed_workflow(&mut transaction, other_workflow, "ACTIVE").await;
     let refused =
         sql::query("UPDATE horsies_run_phase2_pending SET run_id = $2 WHERE task_id = $1")
             .bind(evidence.task_id)
@@ -377,7 +377,7 @@ async fn the_pending_locator_pins_its_node_to_its_workflow() {
 async fn a_locator_is_copied_verified_and_repointed() {
     let pool = shared_pool().await;
     let mut transaction = pool.begin().await.expect("begin");
-    let evidence = seed_pending(&mut transaction, "RUNNING").await;
+    let evidence = seed_pending(&mut transaction, "ACTIVE").await;
     let outcome = quarantine_one(&mut transaction, evidence.task_id)
         .await
         .expect("quarantine");
@@ -412,7 +412,7 @@ async fn a_locator_is_copied_verified_and_repointed() {
 async fn a_broken_locator_refuses_and_keeps_its_history_source() {
     let pool = shared_pool().await;
     let mut transaction = pool.begin().await.expect("begin");
-    let evidence = seed_pending(&mut transaction, "RUNNING").await;
+    let evidence = seed_pending(&mut transaction, "ACTIVE").await;
     sql::query(
         "UPDATE horsies_run_phase2_pending
          SET history_anchor = history_anchor + interval '1 second'
@@ -546,7 +546,7 @@ async fn quarantine_copies(transaction: &mut TestTransaction<'_>, task_id: Uuid)
 async fn a_refused_repoint_leaves_no_quarantine_copy() {
     let pool = shared_pool().await;
     let mut transaction = pool.begin().await.expect("begin");
-    let evidence = seed_pending(&mut transaction, "RUNNING").await;
+    let evidence = seed_pending(&mut transaction, "ACTIVE").await;
     refuse_pending_rows(
         &mut transaction,
         "port_refuse_pending_repoint",
@@ -585,7 +585,7 @@ async fn a_refused_repoint_leaves_no_quarantine_copy() {
 async fn a_refused_pending_delete_leaves_the_node_and_both_recovery_rows() {
     let pool = shared_pool().await;
     let mut transaction = pool.begin().await.expect("begin");
-    let evidence = seed_pending(&mut transaction, "RUNNING").await;
+    let evidence = seed_pending(&mut transaction, "ACTIVE").await;
     let quarantined = quarantine_one(&mut transaction, evidence.task_id)
         .await
         .expect("quarantine");

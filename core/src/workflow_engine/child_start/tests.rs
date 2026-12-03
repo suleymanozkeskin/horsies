@@ -172,10 +172,10 @@ async fn seed_workflow(
         "INSERT INTO horsies_runs (
              id, name, status, on_error, definition_key, depth, result,
              root_run_id, parent_run_id, parent_node_index,
-             sent_at, created_at, started_at, updated_at, completed_at
+             sent_at, created_at, started_at, updated_at, completed_at, form, build_stage
          ) VALUES ($1, 'child_start_parent', $2, 'fail', $3, $4, $5, $6, $7, $8,
                    NOW(), NOW(), NOW(), NOW(),
-                   CASE WHEN $2 IN ('COMPLETED', 'FAILED') THEN NOW() END)",
+                   CASE WHEN $2 IN ('COMPLETED', 'FAILED') THEN NOW() END, 'GRAPH', 'BUILT')",
     )
     .bind(id)
     .bind(status)
@@ -204,11 +204,11 @@ async fn seed_subworkflow_node(
     sql::query(
         "INSERT INTO horsies_graph_nodes (
              downstream_child_graph, id, run_id, node_index, node_id, task_name, input,
-             queue_name, priority, dependencies, allow_failed_deps, join_type, status,
+             queue_name, priority, dependencies, allow_failed_dependencies, join_type, status,
              node_kind, child_run_id, child_workflow_name, child_builder_name,
              child_input_given, created_at, started_at
          ) VALUES (
-             'NONE', $1, $2, $3, $4, $5, '{}', 'default', 100, $6::int[], FALSE, 'all', $7,
+             'NONE', $1, $2, $3, $4, $5, '{}', 'default', 100, $6::int[], 'NONE', 'all', $7,
              'CHILD_GRAPH', $8, $5, $9, 'NOT_GIVEN', NOW(),
              CASE WHEN $7 = 'RUNNING' THEN NOW() END
          )",
@@ -252,12 +252,12 @@ async fn seed_running_task_node(pool: &TestPool, workflow_id: Uuid, task_id: Uui
     sql::query(
         "INSERT INTO horsies_graph_nodes (
              downstream_child_graph, id, run_id, node_index, node_id, task_name, input,
-             queue_name, priority, dependencies, allow_failed_deps, join_type, status,
+             queue_name, priority, dependencies, allow_failed_dependencies, join_type, status,
              node_kind, task_id, created_at, started_at, max_retries, execution,
              retention_class_key
          ) VALUES (
              'REACHABLE', $1, $2, 0, 'node_0', 'child_start_root', '{}', 'default', 100, '{}',
-             FALSE, 'all', 'RUNNING', 'TASK', $3, NOW(), NOW(), 0, 'ISOLATED', 'standard_30d'
+             'NONE', 'all', 'RUNNING', 'TASK', $3, NOW(), NOW(), 0, 'ISOLATED', 'standard_30d'
          )",
     )
     .bind(Uuid::new_v4())
@@ -311,7 +311,7 @@ async fn assert_child_started(pool: &TestPool, workflow_id: Uuid, index: i32, pa
         .expect("the child workflow row");
     assert_eq!(
         (child_status.as_str(), parent, parent_index, depth),
-        ("RUNNING", Some(workflow_id), Some(index), parent_depth + 1)
+        ("ACTIVE", Some(workflow_id), Some(index), parent_depth + 1)
     );
     let (child_node_status, task_status): (String, String) = sql::query_as(
         "SELECT n.status, t.status FROM horsies_graph_nodes n
@@ -871,7 +871,7 @@ async fn phase_two_commits_the_child_of_the_node_it_promotes() {
     let pool = crate::test_support::migrated_pool().await;
     let workflow_id = Uuid::new_v4();
     let task_id = Uuid::new_v4();
-    seed_workflow(&pool, workflow_id, "RUNNING", None, None).await;
+    seed_workflow(&pool, workflow_id, "ACTIVE", None, None).await;
     seed_running_task_node(&pool, workflow_id, task_id).await;
     seed_subworkflow_node(&pool, workflow_id, 1, "PENDING", "{0}", None, CHILD_KEY).await;
     complete_task(&pool, task_id).await;
@@ -895,7 +895,7 @@ async fn phase_two_fails_a_promoted_node_whose_child_cannot_load() {
     let pool = crate::test_support::migrated_pool().await;
     let workflow_id = Uuid::new_v4();
     let task_id = Uuid::new_v4();
-    seed_workflow(&pool, workflow_id, "RUNNING", None, None).await;
+    seed_workflow(&pool, workflow_id, "ACTIVE", None, None).await;
     seed_running_task_node(&pool, workflow_id, task_id).await;
     seed_subworkflow_node(&pool, workflow_id, 1, "PENDING", "{0}", None, CHILD_KEY).await;
     complete_task(&pool, task_id).await;
@@ -944,7 +944,7 @@ async fn a_parent_advance_commits_the_child_of_the_node_it_promotes() {
     let pool = crate::test_support::migrated_pool().await;
     let parent = Uuid::new_v4();
     let ended_child = Uuid::new_v4();
-    seed_workflow(&pool, parent, "RUNNING", None, None).await;
+    seed_workflow(&pool, parent, "ACTIVE", None, None).await;
     seed_workflow(
         &pool,
         ended_child,
@@ -1052,7 +1052,7 @@ async fn a_resume_commits_the_child_of_a_ready_subworkflow_node() {
     let broker = test_broker().await;
     let pool = crate::test_support::migrated_pool().await;
     let workflow_id = Uuid::new_v4();
-    seed_workflow(&pool, workflow_id, "RUNNING", None, None).await;
+    seed_workflow(&pool, workflow_id, "ACTIVE", None, None).await;
     seed_subworkflow_node(&pool, workflow_id, 1, "READY", "{}", None, CHILD_KEY).await;
     assert!(pause_workflow(&broker, workflow_id).await.expect("pause"));
 
