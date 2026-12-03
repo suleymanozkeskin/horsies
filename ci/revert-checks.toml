@@ -2109,6 +2109,18 @@ expect = "fail"
 timeout_minutes = 45
 env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
 
+# A function body that kept the old origin column: a PL/pgSQL body installs with it, so only the scan of every
+# function body after the chain finds it.
+[[check]]
+id = "task-origin-no-function-body-names-the-old-column"
+file = "core/migrations/1037_task_origin.sql"
+find = "                WHEN v_provenance.task_origin <> 'PLAIN' THEN 'NOT_A_PLAIN_TASK'"
+replace = "                WHEN v_provenance.is_workflow_task THEN 'NOT_A_PLAIN_TASK'"
+command = 'cargo test -p horsies-core --lib -- sql_tests::task_origin_sql::no_function_body_names_the_old_origin_column --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
 # ---- Task origin: the task list route answers the origin under the key that the web UI reads ----
 
 [[check]]

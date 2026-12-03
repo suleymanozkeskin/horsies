@@ -8,6 +8,8 @@
 //!   `CLAIMED` `RUN_ACTION` row is requeued under both evidence arms.
 //! - A move to history keeps the origin and the run link, and does not wait
 //!   for the run row that another session holds.
+//! - After the whole chain and the reader publication, no function body
+//!   names the old column `is_workflow_task`.
 
 use tokio_postgres::error::SqlState;
 use tokio_postgres::Client;
@@ -39,6 +41,16 @@ const NO_WAIT_LOCK_TIMEOUT_SQL: &str = "SET lock_timeout = '200ms'";
 
 /// Publishes the history readers: the move reads the staged readers.
 const PUBLISH_READERS_SQL: &str = "SELECT outcome FROM horsies_publish_history_readers()";
+
+/// The signature of each function of the current schema whose body names
+/// the old origin column `is_workflow_task` as a whole word.
+const OLD_ORIGIN_COLUMN_BODIES_SQL: &str = r"
+    SELECT p.oid::regprocedure::text
+    FROM pg_proc AS p
+    WHERE p.pronamespace = current_schema()::regnamespace
+      AND p.prosrc ~ '\mis_workflow_task\M'
+    ORDER BY 1
+";
 
 /// The run of [`RUN`].
 const RUN_ROW_SQL: &str = "
@@ -506,4 +518,24 @@ async fn a_move_keeps_the_origin_and_the_run_link_and_does_not_wait_for_the_run_
         ]
     );
     assert!(live_rows(client).await.is_empty());
+}
+
+/// After the whole chain and the reader publication, no function body names
+/// the old column `is_workflow_task`: each function that read or wrote the
+/// boolean reads or writes `task_origin`. A PL/pgSQL body is checked at run
+/// time only, so a body that kept the old column installs and fails only
+/// on the branch that reads it.
+#[tokio::test]
+async fn no_function_body_names_the_old_origin_column() {
+    let database = BaselineDatabase::create(&[PUBLISH_READERS_SQL]).await;
+    let session = database.session().await;
+    let bodies: Vec<String> = session
+        .client()
+        .query(OLD_ORIGIN_COLUMN_BODIES_SQL, &[])
+        .await
+        .unwrap_or_else(|error| panic!("read the function bodies: {}", describe(&error)))
+        .iter()
+        .map(|row| row.get::<_, String>(0))
+        .collect();
+    assert_eq!(bodies, Vec::<String>::new());
 }
