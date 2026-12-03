@@ -22,6 +22,7 @@ use serde::ser::{
     SerializeTuple, SerializeTupleStruct, SerializeTupleVariant, Serializer,
 };
 
+use super::strict_read::{check_number_token, NumberTokenRefused};
 use super::user_value::{is_engine_key, MAX_VALUE_JSON_DEPTH};
 
 /// Serialize `value` to JSON bytes, rejecting any non-finite float.
@@ -58,9 +59,21 @@ pub fn to_json_writer_strict<W: Write, T: Serialize + ?Sized>(
 /// the value broke it: the encode stops there. Bytes written before stay
 /// written.
 ///
+/// Enforced for the standard serde data model, with the error kind of
+/// [`super::check_json_bytes_with`] for [`TextRule::UserValue`](super::TextRule::UserValue)
+/// on the same text: the depth bound (a `serde_json::Number` that
+/// `arbitrary_precision` writes as a token counts no level), the engine keys,
+/// non-finite floats, and the digit and finite-float rules of a number token.
+///
+/// Not enforced: a repeated key of a map (the serializer writes both), and
+/// the content of a `serde_json::value::RawValue` (the encode counts one level
+/// for it and writes its text as it is). A caller that cannot rule these out
+/// for its type checks the written text with
+/// [`super::check_json_reader_with`].
+///
 /// Errors: [`UserValueEncodeError::Rule`] for the first rule broken, with the
 /// writer's bytes up to it; [`UserValueEncodeError::Encode`] for any other
-/// failure, among them a failed write of `writer`.
+/// failure, among them a refused number token and a failed write of `writer`.
 pub fn to_json_writer_user_value<W: Write, T: Serialize + ?Sized>(
     value: &T,
     writer: &mut W,
@@ -291,8 +304,8 @@ impl<'c> Checks<'c> {
     fn written_key<E: ser::Error, K: ?Sized + Serialize>(self, key: &K) -> Result<(), E> {
         match self {
             Self::NonFinite => Ok(()),
-            Self::UserValue(user) => match key.serialize(EngineKeyProbe) {
-                Ok(()) | Err(ProbeStop::NotText) => Ok(()),
+            Self::UserValue(user) => match key.serialize(TextProbe(engine_key_text)) {
+                Ok(()) | Err(ProbeStop::NotText | ProbeStop::NumberToken(_)) => Ok(()),
                 Err(ProbeStop::EngineKey) => Err(user.refuse(ValueRuleRefused::EngineKey)),
             },
         }
@@ -315,7 +328,9 @@ impl UserValueChecks<'_> {
 enum ProbeStop {
     /// The key is text that only the engine writes.
     EngineKey,
-    /// The key is not text (or the probe does not read its kind).
+    /// The text is not the text of a number that a stored value may hold.
+    NumberToken(NumberTokenRefused),
+    /// The value is not text (or the probe does not read its kind).
     NotText,
 }
 
@@ -323,7 +338,8 @@ impl std::fmt::Display for ProbeStop {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::EngineKey => formatter.write_str("an engine key"),
-            Self::NotText => formatter.write_str("a key that is not text"),
+            Self::NumberToken(refused) => std::fmt::Display::fmt(refused, formatter),
+            Self::NotText => formatter.write_str("a value that is not text"),
         }
     }
 }
@@ -336,18 +352,16 @@ impl ser::Error for ProbeStop {
     }
 }
 
-/// A serializer that reads the text of a map key and writes nothing: it
-/// stops with [`ProbeStop::EngineKey`] for a key that only the engine
-/// writes. A key that is not text is [`ProbeStop::NotText`] or `Ok`: the
-/// real serializer refuses it.
-struct EngineKeyProbe;
+/// A serializer that reads the text of a value and writes nothing: it gives
+/// the text to its rule. A value that is not text is [`ProbeStop::NotText`].
+struct TextProbe(fn(&str) -> Result<(), ProbeStop>);
 
-impl EngineKeyProbe {
-    fn text(text: &str) -> Result<(), ProbeStop> {
-        match is_engine_key(text) {
-            true => Err(ProbeStop::EngineKey),
-            false => Ok(()),
-        }
+/// The rule of the probe of a map key: it stops with
+/// [`ProbeStop::EngineKey`] for a key that only the engine writes.
+fn engine_key_text(text: &str) -> Result<(), ProbeStop> {
+    match is_engine_key(text) {
+        true => Err(ProbeStop::EngineKey),
+        false => Ok(()),
     }
 }
 
@@ -355,13 +369,13 @@ macro_rules! probe_not_text {
     ($($method:ident($argument:ty);)*) => {
         $(
             fn $method(self, _value: $argument) -> Result<(), ProbeStop> {
-                Ok(())
+                Err(ProbeStop::NotText)
             }
         )*
     };
 }
 
-impl Serializer for EngineKeyProbe {
+impl Serializer for TextProbe {
     type Ok = ();
     type Error = ProbeStop;
     type SerializeSeq = ser::Impossible<(), ProbeStop>;
@@ -391,11 +405,11 @@ impl Serializer for EngineKeyProbe {
     }
 
     fn serialize_str(self, value: &str) -> Result<(), ProbeStop> {
-        Self::text(value)
+        (self.0)(value)
     }
 
     fn collect_str<T: ?Sized + std::fmt::Display>(self, value: &T) -> Result<(), ProbeStop> {
-        Self::text(&value.to_string())
+        (self.0)(&value.to_string())
     }
 
     fn serialize_none(self) -> Result<(), ProbeStop> {
@@ -420,7 +434,7 @@ impl Serializer for EngineKeyProbe {
         _variant_index: u32,
         variant: &'static str,
     ) -> Result<(), ProbeStop> {
-        Self::text(variant)
+        (self.0)(variant)
     }
 
     fn serialize_newtype_struct<T: ?Sized + Serialize>(
@@ -518,7 +532,7 @@ impl<'c, S: Serializer> Serializer for RejectNonFinite<'c, S> {
     type SerializeTupleStruct = RejectNonFinite<'c, S::SerializeTupleStruct>;
     type SerializeTupleVariant = RejectNonFinite<'c, S::SerializeTupleVariant>;
     type SerializeMap = RejectNonFinite<'c, S::SerializeMap>;
-    type SerializeStruct = RejectNonFinite<'c, S::SerializeStruct>;
+    type SerializeStruct = RejectNonFiniteStruct<'c, S::SerializeStruct>;
     type SerializeStructVariant = RejectNonFinite<'c, S::SerializeStructVariant>;
 
     fn serialize_f32(self, v: f32) -> Result<Self::Ok, Self::Error> {
@@ -577,6 +591,8 @@ impl<'c, S: Serializer> Serializer for RejectNonFinite<'c, S> {
         self.0.serialize_str(v)
     }
     fn serialize_bytes(self, v: &[u8]) -> Result<Self::Ok, Self::Error> {
+        // serde_json writes the bytes as an array of numbers: one level.
+        let _inside = self.1.opened::<Self::Error>(1)?;
         self.0.serialize_bytes(v)
     }
     fn serialize_none(self) -> Result<Self::Ok, Self::Error> {
@@ -618,8 +634,8 @@ impl<'c, S: Serializer> Serializer for RejectNonFinite<'c, S> {
         value: &T,
     ) -> Result<Self::Ok, Self::Error> {
         // The variant writes `{"Name": value}`: one object around the value.
-        self.1.key::<Self::Error>(variant)?;
         let inside = self.1.opened::<Self::Error>(1)?;
+        inside.key::<Self::Error>(variant)?;
         self.0
             .serialize_newtype_variant(name, variant_index, variant, &Wrap(value, inside))
     }
@@ -651,8 +667,9 @@ impl<'c, S: Serializer> Serializer for RejectNonFinite<'c, S> {
         len: usize,
     ) -> Result<Self::SerializeTupleVariant, Self::Error> {
         // The variant writes `{"Name": [...]}`: an object, then an array.
-        self.1.key::<Self::Error>(variant)?;
-        let inside = self.1.opened::<Self::Error>(2)?;
+        let object = self.1.opened::<Self::Error>(1)?;
+        object.key::<Self::Error>(variant)?;
+        let inside = object.opened::<Self::Error>(1)?;
         Ok(RejectNonFinite(
             self.0
                 .serialize_tuple_variant(name, variant_index, variant, len)?,
@@ -668,8 +685,24 @@ impl<'c, S: Serializer> Serializer for RejectNonFinite<'c, S> {
         name: &'static str,
         len: usize,
     ) -> Result<Self::SerializeStruct, Self::Error> {
-        let inside = self.1.opened::<Self::Error>(1)?;
-        Ok(RejectNonFinite(self.0.serialize_struct(name, len)?, inside))
+        match name == NUMBER_TOKEN {
+            // `serde_json::Number` under `arbitrary_precision`: the text of
+            // one number, not an object. It opens no level; its text is
+            // checked as the text of a number.
+            true => Ok(RejectNonFiniteStruct {
+                inner: self.0.serialize_struct(name, len)?,
+                checks: self.1,
+                shape: StructShape::NumberToken,
+            }),
+            false => {
+                let inside = self.1.opened::<Self::Error>(1)?;
+                Ok(RejectNonFiniteStruct {
+                    inner: self.0.serialize_struct(name, len)?,
+                    checks: inside,
+                    shape: StructShape::Fields,
+                })
+            }
+        }
     }
     fn serialize_struct_variant(
         self,
@@ -679,8 +712,9 @@ impl<'c, S: Serializer> Serializer for RejectNonFinite<'c, S> {
         len: usize,
     ) -> Result<Self::SerializeStructVariant, Self::Error> {
         // The variant writes `{"Name": {...}}`: two objects.
-        self.1.key::<Self::Error>(variant)?;
-        let inside = self.1.opened::<Self::Error>(2)?;
+        let object = self.1.opened::<Self::Error>(1)?;
+        object.key::<Self::Error>(variant)?;
+        let inside = object.opened::<Self::Error>(1)?;
         Ok(RejectNonFinite(
             self.0
                 .serialize_struct_variant(name, variant_index, variant, len)?,
@@ -768,7 +802,29 @@ impl<S: SerializeMap> SerializeMap for RejectNonFinite<'_, S> {
     }
 }
 
-impl<S: SerializeStruct> SerializeStruct for RejectNonFinite<'_, S> {
+/// The name that `serde_json` gives the struct and the one field of a
+/// `serde_json::Number` when `arbitrary_precision` is on in any crate of the
+/// build graph (`serde_json::number::TOKEN`). Core cannot see that feature,
+/// so the encode treats the name the same in every build.
+const NUMBER_TOKEN: &str = "$serde_json::private::Number";
+
+/// What a struct that [`RejectNonFinite`] serializes holds.
+#[derive(Clone, Copy)]
+enum StructShape {
+    /// Named fields: an object, one level.
+    Fields,
+    /// The text of one number, in the field [`NUMBER_TOKEN`].
+    NumberToken,
+}
+
+/// The sub-serializer of a struct under [`RejectNonFinite`].
+struct RejectNonFiniteStruct<'c, S> {
+    inner: S,
+    checks: Checks<'c>,
+    shape: StructShape,
+}
+
+impl<S: SerializeStruct> SerializeStruct for RejectNonFiniteStruct<'_, S> {
     type Ok = S::Ok;
     type Error = S::Error;
     fn serialize_field<T: ?Sized + Serialize>(
@@ -776,15 +832,47 @@ impl<S: SerializeStruct> SerializeStruct for RejectNonFinite<'_, S> {
         key: &'static str,
         value: &T,
     ) -> Result<(), Self::Error> {
-        self.1.key::<Self::Error>(key)?;
-        self.0.serialize_field(key, &Wrap(value, self.1))
+        match self.shape {
+            StructShape::Fields => {
+                self.checks.key::<Self::Error>(key)?;
+                self.inner.serialize_field(key, &Wrap(value, self.checks))
+            }
+            StructShape::NumberToken => {
+                number_token_field::<Self::Error, T>(key, value)?;
+                self.inner.serialize_field(key, value)
+            }
+        }
     }
     fn skip_field(&mut self, key: &'static str) -> Result<(), Self::Error> {
-        self.0.skip_field(key)
+        self.inner.skip_field(key)
     }
     fn end(self) -> Result<Self::Ok, Self::Error> {
-        self.0.end()
+        self.inner.end()
     }
+}
+
+/// Check the one field of a number token: its name is [`NUMBER_TOKEN`] and
+/// its value is the text of a number that a stored value may hold.
+fn number_token_field<E: ser::Error, T: ?Sized + Serialize>(key: &str, value: &T) -> Result<(), E> {
+    if key != NUMBER_TOKEN {
+        return Err(E::custom(format!(
+            "a number token holds the field {NUMBER_TOKEN}, not {key}"
+        )));
+    }
+    match value.serialize(TextProbe(number_token_text)) {
+        Ok(()) => Ok(()),
+        Err(ProbeStop::NumberToken(refused)) => {
+            Err(E::custom(format!("a number is refused: {refused}")))
+        }
+        Err(ProbeStop::EngineKey | ProbeStop::NotText) => {
+            Err(E::custom("a number token does not hold text"))
+        }
+    }
+}
+
+/// The rule of the probe of a number token.
+fn number_token_text(text: &str) -> Result<(), ProbeStop> {
+    check_number_token(text).map_err(ProbeStop::NumberToken)
 }
 
 impl<S: SerializeStructVariant> SerializeStructVariant for RejectNonFinite<'_, S> {
@@ -1028,10 +1116,11 @@ mod tests {
         use serde::Serialize;
 
         use super::super::{
-            to_json_bytes_strict, to_json_writer_user_value, UserValueEncodeError, ValueRuleRefused,
+            to_json_bytes_strict, to_json_writer_strict, to_json_writer_user_value,
+            UserValueEncodeError, ValueRuleRefused,
         };
         use crate::core::codec::{
-            check_json_bytes_with, StrictJsonError, TextRule, MAX_VALUE_JSON_DEPTH,
+            check_json_bytes_with, StrictJsonError, TextRule, MAX_INT_DIGITS, MAX_VALUE_JSON_DEPTH,
         };
 
         fn nested(levels: usize) -> serde_json::Value {
@@ -1165,6 +1254,207 @@ mod tests {
                     }
                 }
             }
+        }
+
+        /// A leaf inside `arrays` arrays, written by its own `Serialize`.
+        struct Inside<'a, L> {
+            arrays: usize,
+            leaf: &'a L,
+        }
+
+        impl<L: Serialize> Serialize for Inside<'_, L> {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                use serde::ser::SerializeSeq;
+                match self.arrays {
+                    0 => self.leaf.serialize(serializer),
+                    arrays => {
+                        let mut seq = serializer.serialize_seq(Some(1))?;
+                        seq.serialize_element(&Inside {
+                            arrays: arrays - 1,
+                            leaf: self.leaf,
+                        })?;
+                        seq.end()
+                    }
+                }
+            }
+        }
+
+        /// The bytes of a `serialize_bytes` call: serde_json writes an array.
+        struct Bytes;
+
+        impl Serialize for Bytes {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.serialize_bytes(&[1, 2])
+            }
+        }
+
+        /// A `serialize_bytes` leaf inside 199 levels is accepted; inside 200
+        /// it is refused with the error that the read side gives.
+        #[test]
+        fn bytes_are_one_level_like_the_text() {
+            let at_bound = Inside {
+                arrays: MAX_VALUE_JSON_DEPTH - 1,
+                leaf: &Bytes,
+            };
+            let text = encoded(&at_bound).expect("bytes inside 199 levels make 200");
+            assert_eq!(check_json_bytes_with(&text, TextRule::UserValue), Ok(()));
+            let past_bound = Inside {
+                arrays: MAX_VALUE_JSON_DEPTH,
+                leaf: &Bytes,
+            };
+            let text = to_json_bytes_strict(&past_bound).unwrap();
+            let by_text = check_json_bytes_with(&text, TextRule::UserValue);
+            assert_eq!(
+                by_text,
+                Err(StrictJsonError::TooDeep {
+                    limit: MAX_VALUE_JSON_DEPTH
+                })
+            );
+            match encoded(&past_bound) {
+                Err(UserValueEncodeError::Rule(ValueRuleRefused::TooDeep { limit })) => {
+                    assert_eq!(limit, MAX_VALUE_JSON_DEPTH);
+                }
+                other => panic!("bytes inside 200 levels were not refused: {other:?}"),
+            }
+        }
+
+        /// `serde_json::Number` under `arbitrary_precision`: a struct of this
+        /// name with one field of this name that holds the text of the number.
+        const NUMBER_TOKEN: &str = "$serde_json::private::Number";
+
+        struct NumberToken(&'static str);
+
+        impl Serialize for NumberToken {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                use serde::ser::SerializeStruct;
+                let mut token = serializer.serialize_struct(NUMBER_TOKEN, 1)?;
+                token.serialize_field(NUMBER_TOKEN, self.0)?;
+                token.end()
+            }
+        }
+
+        /// The token opens no level and holds a number that the strict read
+        /// accepts: the rule of the reader, in the encode.
+        #[test]
+        fn a_number_token_opens_no_level_and_holds_a_number() {
+            let token_inside = |arrays: usize, text: &'static str| {
+                encoded(&Inside {
+                    arrays,
+                    leaf: &NumberToken(text),
+                })
+            };
+            assert!(token_inside(MAX_VALUE_JSON_DEPTH, "1").is_ok());
+            assert!(matches!(
+                token_inside(MAX_VALUE_JSON_DEPTH + 1, "1"),
+                Err(UserValueEncodeError::Rule(ValueRuleRefused::TooDeep { .. }))
+            ));
+            for accepted in ["0", "-12", "1.5", "-0.25e3", "1e308", "5e-324", "1E+2"] {
+                assert!(token_inside(0, accepted).is_ok(), "{accepted}");
+            }
+            let at_limit: &'static str = "9".repeat(MAX_INT_DIGITS).leak();
+            let over_limit: &'static str = "9".repeat(MAX_INT_DIGITS + 1).leak();
+            assert!(token_inside(0, at_limit).is_ok());
+            let refused = [over_limit, "1e400", "-1e400", "1.5.5", "abc"];
+            for text in refused {
+                match token_inside(0, text) {
+                    Err(UserValueEncodeError::Encode(error)) => {
+                        assert!(error.to_string().contains("a number is refused"), "{error}");
+                    }
+                    other => panic!("the number text was not refused: {other:?}"),
+                }
+                let mut sink = Vec::new();
+                let strict = to_json_writer_strict(&NumberToken(text), &mut sink);
+                assert!(strict.is_err(), "the strict writer wrote a refused number");
+            }
+            // The reader refuses the same texts, with the same rules.
+            assert!(matches!(
+                check_json_bytes_with(over_limit.as_bytes(), TextRule::UserValue),
+                Err(StrictJsonError::IntegerTooLong { .. })
+            ));
+            assert!(matches!(
+                check_json_bytes_with(b"1e400", TextRule::UserValue),
+                Err(StrictJsonError::NonFiniteFloat { .. })
+            ));
+        }
+
+        /// With `arbitrary_precision` on, the token is written as the number.
+        #[cfg(feature = "arbitrary-precision")]
+        #[test]
+        fn a_number_token_is_written_as_its_text() {
+            let value = Inside {
+                arrays: 2,
+                leaf: &NumberToken("1.5"),
+            };
+            assert_eq!(encoded(&value).unwrap(), b"[[1.5]]");
+            assert_eq!(
+                encoded(&value).unwrap(),
+                to_json_bytes_strict(&value).unwrap()
+            );
+        }
+
+        /// A struct of the token name that is not a number token is refused.
+        #[test]
+        fn a_struct_of_the_token_name_holds_only_the_text_of_a_number() {
+            struct WrongField;
+            struct NotText;
+
+            impl Serialize for WrongField {
+                fn serialize<S: serde::Serializer>(
+                    &self,
+                    serializer: S,
+                ) -> Result<S::Ok, S::Error> {
+                    use serde::ser::SerializeStruct;
+                    let mut token = serializer.serialize_struct(NUMBER_TOKEN, 1)?;
+                    token.serialize_field("other", "1")?;
+                    token.end()
+                }
+            }
+
+            impl Serialize for NotText {
+                fn serialize<S: serde::Serializer>(
+                    &self,
+                    serializer: S,
+                ) -> Result<S::Ok, S::Error> {
+                    use serde::ser::SerializeStruct;
+                    let mut token = serializer.serialize_struct(NUMBER_TOKEN, 1)?;
+                    token.serialize_field(NUMBER_TOKEN, &1_u8)?;
+                    token.end()
+                }
+            }
+
+            assert!(matches!(
+                encoded(&WrongField),
+                Err(UserValueEncodeError::Encode(_))
+            ));
+            assert!(matches!(
+                encoded(&NotText),
+                Err(UserValueEncodeError::Encode(_))
+            ));
+        }
+
+        /// At the depth bound a variant opens its object before it names its
+        /// key, as the text does: the depth is refused first.
+        #[test]
+        fn a_variant_at_the_bound_gives_the_error_kind_of_the_text() {
+            #[derive(Serialize)]
+            #[allow(non_camel_case_types)]
+            enum Named {
+                __h_variant(u8),
+            }
+
+            let value = Inside {
+                arrays: MAX_VALUE_JSON_DEPTH,
+                leaf: &Named::__h_variant(1),
+            };
+            let text = to_json_bytes_strict(&value).unwrap();
+            assert!(matches!(
+                check_json_bytes_with(&text, TextRule::UserValue),
+                Err(StrictJsonError::TooDeep { .. })
+            ));
+            assert!(matches!(
+                encoded(&value),
+                Err(UserValueEncodeError::Rule(ValueRuleRefused::TooDeep { .. }))
+            ));
         }
 
         /// A failed write is the error of the encode, not a rule.

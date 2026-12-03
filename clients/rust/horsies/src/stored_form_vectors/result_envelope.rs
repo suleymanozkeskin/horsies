@@ -14,6 +14,7 @@
 use std::fmt::Debug;
 
 use horsies_core::core::codec::task_result_to_json_string;
+use horsies_core::core::task::ResultBlocks;
 use horsies_core::{
     CustomCode, RawResultRecord, StoredEnvelopeText, TaskErrorCode, TaskResult, TaskStatus,
 };
@@ -28,7 +29,7 @@ use super::{
 };
 use crate::handle::outcome_of_record;
 use crate::task::body::{body_result, decode_input, encode_output};
-use crate::task::end_path::plain_result;
+use crate::task::end_path::{encode_plain, plain_result, NoRunSteps, PlainOutput};
 use crate::{NodeKey, TaskError, TaskOutcome, WorkflowContext};
 
 #[derive(Deserialize)]
@@ -83,7 +84,30 @@ struct OkValue<'a> {
     expected: &'a str,
 }
 
+impl OkValue<'_> {
+    /// The plain encode of a [`PlainOutput`] value writes the bytes of the
+    /// read-back encode.
+    fn check_plain_encode<T: PlainOutput>(&self, value: &T) {
+        let name = self.name;
+        let plain = encode_plain(value, &mut NoRunSteps, ResultBlocks::new())
+            .unwrap_or_else(|failure| panic!("{name}: the plain encode failed: {failure:?}"));
+        assert_eq!(
+            envelope_of_value(name, &plain.into_vec()),
+            self.expected,
+            "{name}: plain encode"
+        );
+    }
+}
+
 impl TypedCheck for OkValue<'_> {
+    fn check_plain<T>(&mut self, value: T)
+    where
+        T: PlainOutput + Serialize + DeserializeOwned + PartialEq + Debug,
+    {
+        self.check_plain_encode(&value);
+        self.check(value);
+    }
+
     fn check<T>(&mut self, value: T)
     where
         T: Serialize + DeserializeOwned + PartialEq + Debug,
