@@ -161,16 +161,16 @@ CREATE FUNCTION test_workflow(
     p_parent_index integer
 ) RETURNS void
     LANGUAGE sql AS $$
-    INSERT INTO horsies_workflows (
-        id, name, definition_key, status, on_error, output_task_index, success_policy, result, error,
-        parent_workflow_id, parent_task_index, root_workflow_id, depth, sent_at, created_at, started_at,
-        completed_at, updated_at
+    INSERT INTO horsies_runs (
+        id, name, definition_key, status, on_error, output_node_index, success_policy, result, error,
+        parent_run_id, parent_node_index, root_run_id, depth, sent_at, created_at, started_at,
+        completed_at, updated_at, form, build_stage
     ) VALUES (
         p_id, p_name, CASE WHEN p_parent_id IS NULL THEN 'defs.' || p_name || '.v1' END, p_status, 'fail', NULL,
         NULL, NULL, NULL, p_parent_id, p_parent_index, p_parent_id,
         CASE WHEN p_parent_id IS NULL THEN 0 ELSE 1 END, p_created_at, p_created_at, p_created_at,
         CASE WHEN p_status IN ('COMPLETED', 'FAILED', 'CANCELLED') THEN p_created_at + interval '5 minutes' END,
-        p_created_at
+        p_created_at, 'GRAPH', 'BUILT'
     )
 $$;
 
@@ -185,19 +185,19 @@ CREATE FUNCTION test_node(
     p_result text
 ) RETURNS void
     LANGUAGE sql AS $$
-    INSERT INTO horsies_workflow_tasks (
-        downstream_subworkflow, sub_workflow_params,
-        id, workflow_id, task_index, node_id, task_name, input, queue_name, priority, dependencies, args_from,
-        workflow_ctx_from, allow_failed_deps, join_type, min_success, task_options, max_retries, execution,
-        good_until, retention_class_key, status, task_id, is_subworkflow, sub_workflow_id, sub_workflow_name,
-        sub_definition_key, sub_workflow_summary, result, error, created_at, started_at, completed_at
+    INSERT INTO horsies_graph_nodes (
+        downstream_child_graph, child_input_given,
+        id, run_id, node_index, node_id, task_name, input, queue_name, priority, dependencies, args_from,
+        context_from, allow_failed_dependencies, join_type, min_success, task_options, max_retries, execution,
+        good_until, retention_class_key, status, task_id, node_kind, child_run_id, child_workflow_name,
+        child_builder_name, child_run_summary, result, error, created_at, started_at, completed_at
     ) VALUES (
         'NONE', CASE WHEN p_kind = 'SUB' THEN 'NOT_GIVEN' END,
         gen_random_uuid(), p_workflow_id, p_index, CASE WHEN p_index % 2 = 0 THEN 'node-' || p_index END,
-        'step_' || p_index, '{}', 'default', 50, p_dependencies, NULL, NULL, p_index = 1, 'all', NULL, NULL,
+        'step_' || p_index, '{}', 'default', 50, p_dependencies, NULL, NULL, CASE WHEN p_index = 1 THEN 'ALL' ELSE 'NONE' END, 'all', NULL, NULL,
         CASE WHEN p_kind = 'TASK' THEN 3 END, CASE WHEN p_kind = 'TASK' THEN 'SHARED_ASYNC' END, NULL,
         CASE WHEN p_kind = 'TASK' THEN 'forever' END, p_status,
-        CASE WHEN p_kind = 'TASK' THEN p_ref END, p_kind = 'SUB', CASE WHEN p_kind = 'SUB' THEN p_ref END,
+        CASE WHEN p_kind = 'TASK' THEN p_ref END, CASE WHEN p_kind = 'SUB' THEN 'CHILD_GRAPH' ELSE 'TASK' END, CASE WHEN p_kind = 'SUB' THEN p_ref END,
         CASE WHEN p_kind = 'SUB' THEN 'child' END, NULL, NULL, p_result, NULL, test_base() - interval '3 hours',
         CASE WHEN p_status IN ('RUNNING', 'COMPLETED', 'FAILED') THEN test_base() - interval '170 minutes' END,
         CASE WHEN p_status IN ('COMPLETED', 'FAILED') THEN test_base() - interval '160 minutes' END
@@ -258,15 +258,15 @@ SELECT test_history_task('00000000-0000-4000-8000-0000000000ba', 'FAILED', 'gamm
     test_base() - interval '1 day', 0, 'TASK_TIMEOUT', NULL, '[]');
 
 -- Workflows. f001 etl (root) holds every node kind; f004 and f005 are its child runs; f005 has no node.
-SELECT test_workflow('00000000-0000-4000-8000-00000000f001', 'etl', 'RUNNING', test_base() - interval '3 hours',
+SELECT test_workflow('00000000-0000-4000-8000-00000000f001', 'etl', 'ACTIVE', test_base() - interval '3 hours',
     NULL, NULL);
 SELECT test_workflow('00000000-0000-4000-8000-00000000f002', 'billing', 'COMPLETED',
     test_base() - interval '2 hours', NULL, NULL);
 SELECT test_workflow('00000000-0000-4000-8000-00000000f003', 'etl', 'FAILED', test_base() - interval '1 hour', NULL,
     NULL);
-SELECT test_workflow('00000000-0000-4000-8000-00000000f004', 'etl.child', 'RUNNING',
+SELECT test_workflow('00000000-0000-4000-8000-00000000f004', 'etl.child', 'ACTIVE',
     test_base() - interval '170 minutes', '00000000-0000-4000-8000-00000000f001', 2);
-SELECT test_workflow('00000000-0000-4000-8000-00000000f005', 'etl.child', 'PENDING',
+SELECT test_workflow('00000000-0000-4000-8000-00000000f005', 'etl.child', 'ACTIVE',
     test_base() - interval '169 minutes', '00000000-0000-4000-8000-00000000f001', 3);
 SELECT test_workflow('00000000-0000-4000-8000-00000000f006', 'Report', 'PAUSED',
     test_base() - interval '30 minutes', NULL, NULL);
@@ -574,9 +574,9 @@ SELECT test_check(
     test_runs('etl', NULL, 200)::text
 );
 SELECT test_check(
-    'workflow runs: the status filter (the RUNNING child run is left out)',
-    test_runs(NULL, 'RUNNING', 200) = ARRAY['f001'],
-    test_runs(NULL, 'RUNNING', 200)::text
+    'workflow runs: the status filter (the ACTIVE child runs are left out)',
+    test_runs(NULL, 'ACTIVE', 200) = ARRAY['f001'],
+    test_runs(NULL, 'ACTIVE', 200)::text
 );
 SELECT test_check(
     'workflow runs: name and status AND together',
@@ -614,7 +614,7 @@ SELECT test_raises('workflow runs refuse a NULL limit',
 ------------------------------------------------------------------------------------------------------------------------
 
 -- The run etl and the live task of its node 0 carry a trace pair.
-UPDATE horsies_workflows SET trace_carrier = '{"traceparent":"f1"}', trace_id = decode(repeat('f1', 16), 'hex')
+UPDATE horsies_runs SET trace_carrier = '{"traceparent":"f1"}', trace_id = decode(repeat('f1', 16), 'hex')
 WHERE id = '00000000-0000-4000-8000-00000000f001';
 UPDATE horsies_tasks SET trace_carrier = '{"traceparent":"a1"}', trace_id = decode(repeat('a1', 16), 'hex')
 WHERE id = '00000000-0000-4000-8000-0000000000a1';
@@ -648,7 +648,7 @@ FROM horsies_monitoring_workflow_run('00000000-0000-4000-8000-00000000f001') AS 
 SELECT test_check(
     'workflow run: the run columns, with the trace id of the start',
     r.workflow_id = '00000000-0000-4000-8000-00000000f001' AND r.workflow_name = 'etl'
-    AND r.definition_key = 'defs.etl.v1' AND r.status = 'RUNNING' AND r.created_at = test_base() - interval '3 hours'
+    AND r.definition_key = 'defs.etl.v1' AND r.status = 'ACTIVE' AND r.created_at = test_base() - interval '3 hours'
     AND r.completed_at IS NULL AND r.trace_id = decode(repeat('f1', 16), 'hex'),
     row_to_json(r)::text
 )
@@ -678,7 +678,7 @@ WHERE r.row_kind = 'NODE' AND r.task_index = 2;
 SELECT test_check(
     'workflow run: a child run is read like a root run',
     array_agg(r.row_kind || ':' || r.status ORDER BY r.row_position)
-        = ARRAY['RUN:RUNNING', 'NODE:FAILED', 'NODE:COMPLETED', 'NODE:FAILED'],
+        = ARRAY['RUN:ACTIVE', 'NODE:FAILED', 'NODE:COMPLETED', 'NODE:FAILED'],
     array_agg(r.row_kind || ':' || r.status ORDER BY r.row_position)::text
 )
 FROM horsies_monitoring_workflow_run('00000000-0000-4000-8000-00000000f004') AS r;
@@ -843,9 +843,9 @@ ROLLBACK;
 
 -- Runs of one created_at come by id, highest first; schedules of one next_run_at come by name.
 BEGIN;
-SELECT test_workflow('00000000-0000-4000-8000-00000000f00a', 'tie', 'RUNNING', test_base(), NULL, NULL);
-SELECT test_workflow('00000000-0000-4000-8000-00000000f00c', 'tie', 'RUNNING', test_base(), NULL, NULL);
-SELECT test_workflow('00000000-0000-4000-8000-00000000f00b', 'tie', 'RUNNING', test_base(), NULL, NULL);
+SELECT test_workflow('00000000-0000-4000-8000-00000000f00a', 'tie', 'ACTIVE', test_base(), NULL, NULL);
+SELECT test_workflow('00000000-0000-4000-8000-00000000f00c', 'tie', 'ACTIVE', test_base(), NULL, NULL);
+SELECT test_workflow('00000000-0000-4000-8000-00000000f00b', 'tie', 'ACTIVE', test_base(), NULL, NULL);
 SELECT test_check(
     'workflow runs: runs of one created_at come by id, highest first',
     test_runs('tie', NULL, 200) = ARRAY['f00c', 'f00b', 'f00a'],
@@ -866,12 +866,12 @@ ROLLBACK;
 
 -- The row bounds.
 BEGIN;
-INSERT INTO horsies_workflows (
-    id, name, definition_key, status, on_error, output_task_index, success_policy, result, error, parent_workflow_id,
-    parent_task_index, root_workflow_id, depth, sent_at, created_at, started_at, completed_at, updated_at
+INSERT INTO horsies_runs (
+    id, name, definition_key, status, on_error, output_node_index, success_policy, result, error, parent_run_id,
+    parent_node_index, root_run_id, depth, sent_at, created_at, started_at, completed_at, updated_at, form, build_stage
 )
 SELECT gen_random_uuid(), 'bulk-' || lpad(i::text, 5, '0'), NULL, 'COMPLETED', 'fail', NULL, NULL, NULL, NULL,
-       NULL, NULL, NULL, 0, test_base(), test_base(), NULL, test_base(), test_base()
+       NULL, NULL, NULL, 0, test_base(), test_base(), NULL, test_base(), test_base(), 'GRAPH', 'BUILT'
 FROM generate_series(1, 10000) AS i;
 SELECT test_check(
     'workflow names: past 10,000 names the list is cut at the bound and says TRUNCATED',
@@ -909,22 +909,22 @@ FROM horsies_monitoring_schedules() AS s;
 ROLLBACK;
 
 BEGIN;
-INSERT INTO horsies_workflow_tasks (
-    downstream_subworkflow,
-    id, workflow_id, task_index, node_id, task_name, input, queue_name, priority, dependencies, args_from,
-    workflow_ctx_from, allow_failed_deps, join_type, min_success, task_options, max_retries, execution, good_until,
-    retention_class_key, status, task_id, is_subworkflow, sub_workflow_id, sub_workflow_name, sub_definition_key,
-    sub_workflow_summary, result, error, created_at, started_at, completed_at
+INSERT INTO horsies_graph_nodes (
+    downstream_child_graph,
+    id, run_id, node_index, node_id, task_name, input, queue_name, priority, dependencies, args_from,
+    context_from, allow_failed_dependencies, join_type, min_success, task_options, max_retries, execution, good_until,
+    retention_class_key, status, task_id, node_kind, child_run_id, child_workflow_name, child_builder_name,
+    child_run_summary, result, error, created_at, started_at, completed_at
 )
 SELECT 'NONE',
        gen_random_uuid(), '00000000-0000-4000-8000-00000000f002', i, NULL, 'bulk', '{}', 'default', 50, '{}', NULL,
-       NULL, FALSE, 'all', NULL, NULL, 0, 'SHARED_ASYNC', NULL, 'forever', 'PENDING', NULL, FALSE, NULL, NULL, NULL,
+       NULL, 'NONE', 'all', NULL, NULL, 0, 'SHARED_ASYNC', NULL, 'forever', 'PENDING', NULL, 'TASK', NULL, NULL, NULL,
        NULL, NULL, NULL, test_base(), NULL, NULL
 FROM generate_series(0, 10000) AS i;
 SELECT test_raises('workflow run: a run past the 10,000-node bound of the workflow start is data_corrupted',
     $q$SELECT * FROM horsies_monitoring_workflow_run('00000000-0000-4000-8000-00000000f002')$q$, 'XX001');
-DELETE FROM horsies_workflow_tasks
-WHERE workflow_id = '00000000-0000-4000-8000-00000000f002' AND task_index = 10000;
+DELETE FROM horsies_graph_nodes
+WHERE run_id = '00000000-0000-4000-8000-00000000f002' AND node_index = 10000;
 SELECT test_check(
     'workflow run: a run of 10,000 nodes is read whole',
     count(*) FILTER (WHERE r.row_kind = 'NODE') = 10000 AND max(r.row_position) = 10000,

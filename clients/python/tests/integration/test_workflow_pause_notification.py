@@ -76,13 +76,13 @@ async def _insert_running_workflow(
     workflow_id = str(uuid.uuid4())
     await session.execute(
         text("""
-            INSERT INTO horsies_workflows
-                (id, name, status, on_error, depth, root_workflow_id,
-                 parent_workflow_id, parent_task_index,
-                 sent_at, created_at, started_at, updated_at)
+            INSERT INTO horsies_runs
+                (id, name, status, on_error, depth, root_run_id,
+                 parent_run_id, parent_node_index,
+                 sent_at, created_at, started_at, updated_at, form, build_stage)
             VALUES
-                (:id, 'pause_notification', 'RUNNING', :on_error, :depth,
-                 :root, :parent, :parent_index, NOW(), NOW(), NOW(), NOW())
+                (:id, 'pause_notification', 'ACTIVE', :on_error, :depth,
+                 :root, :parent, :parent_index, NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')
         """),
         {
             'id': workflow_id,
@@ -111,7 +111,7 @@ async def _seed_parent_with_child(
 
 async def _status_of(session: AsyncSession, workflow_id: str) -> str:
     return (await session.execute(
-        text('SELECT status FROM horsies_workflows WHERE id = :id'),
+        text('SELECT status FROM horsies_runs WHERE id = :id'),
         {'id': workflow_id},
     )).scalar_one()
 

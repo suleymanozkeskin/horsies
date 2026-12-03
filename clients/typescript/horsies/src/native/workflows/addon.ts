@@ -87,7 +87,7 @@ export type ChildSpecSourceFunction = (callId: bigint, call: ChildSpecCall) => v
 export type SourceRegistration = "registered" | "alreadySet";
 
 /** The status of a workflow, as the core names it. */
-export type WorkflowStatusName = "PENDING" | "RUNNING" | "PAUSED" | "COMPLETED" | "FAILED" | "CANCELLED" | "EXPIRED";
+export type WorkflowStatusName = "ACTIVE" | "PAUSED" | "COMPLETED" | "FAILED" | "CANCELLED" | "EXPIRED";
 
 /** The status of a workflow that ended with an error. */
 export type ErrorEndStatusName = "FAILED" | "CANCELLED" | "EXPIRED";
@@ -152,7 +152,7 @@ export type HandleChange =
  * - `completed`: the stored result envelope;
  * - `endedWithError`: FAILED, CANCELLED or EXPIRED, with the stored error object;
  * - `paused`: the workflow waits for a resume;
- * - `timedOut`: the workflow is PENDING or RUNNING after the wait;
+ * - `timedOut`: the workflow is ACTIVE after the wait;
  * - `notFound`: no workflow has the id;
  * - `failed`: a class of the handle catalog.
  */

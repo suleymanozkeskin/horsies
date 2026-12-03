@@ -213,7 +213,7 @@ async fn recovery_contains_a_failing_parent_advance_and_completes_the_next_paren
             "CREATE FUNCTION port_test_refuse_parent_write() RETURNS trigger
              LANGUAGE plpgsql AS $body$
              BEGIN
-                 IF NEW.workflow_id = '{poison_parent}'::uuid THEN
+                 IF NEW.run_id = '{poison_parent}'::uuid THEN
                      RAISE EXCEPTION 'parent node write refused by the test';
                  END IF;
                  RETURN NEW;
@@ -224,7 +224,7 @@ async fn recovery_contains_a_failing_parent_advance_and_completes_the_next_paren
     .await;
     execute(
         &db.pool,
-        "CREATE TRIGGER port_test_refuse_parent_write BEFORE UPDATE ON horsies_workflow_tasks
+        "CREATE TRIGGER port_test_refuse_parent_write BEFORE UPDATE ON horsies_graph_nodes
          FOR EACH ROW EXECUTE FUNCTION port_test_refuse_parent_write()",
     )
     .await;
@@ -241,7 +241,7 @@ async fn recovery_contains_a_failing_parent_advance_and_completes_the_next_paren
     assert_eq!(report.errors, 1, "{report:?}");
     assert_eq!(
         statuses(&db.pool, poison_parent).await,
-        ("RUNNING".to_owned(), "RUNNING".to_owned())
+        ("RUNNING".to_owned(), "ACTIVE".to_owned())
     );
     assert_eq!(statuses(&db.pool, ok_parent).await, completed_twice());
     db.drop().await;
@@ -283,7 +283,7 @@ async fn a_transient_failure_of_the_parent_advance_is_retried_and_completes_the_
             "CREATE FUNCTION port_test_refuse_first_parent_write() RETURNS trigger
              LANGUAGE plpgsql AS $body$
              BEGIN
-                 IF NEW.workflow_id = '{parent}'::uuid THEN
+                 IF NEW.run_id = '{parent}'::uuid THEN
                      IF nextval('port_test_parent_writes') = 1 THEN
                          RAISE EXCEPTION 'connection dropped by the test'
                              USING ERRCODE = '08006';
@@ -297,7 +297,7 @@ async fn a_transient_failure_of_the_parent_advance_is_retried_and_completes_the_
     .await;
     execute(
         &db.pool,
-        "CREATE TRIGGER port_test_refuse_first_parent_write BEFORE UPDATE ON horsies_workflow_tasks
+        "CREATE TRIGGER port_test_refuse_first_parent_write BEFORE UPDATE ON horsies_graph_nodes
          FOR EACH ROW EXECUTE FUNCTION port_test_refuse_first_parent_write()",
     )
     .await;
@@ -323,13 +323,12 @@ async fn a_transient_failure_of_the_parent_advance_is_retried_and_completes_the_
         .await
         .expect("read the parent write count");
     assert_eq!(parent_writes, 2, "the refused write and its retry");
-    let records: i64 = sql::query_scalar(
-        "SELECT count(*) FROM horsies_workflow_phase2_pending WHERE task_id = $1",
-    )
-    .bind(child_task)
-    .fetch_one(&db.pool)
-    .await
-    .expect("count the phase-2 records");
+    let records: i64 =
+        sql::query_scalar("SELECT count(*) FROM horsies_run_phase2_pending WHERE task_id = $1")
+            .bind(child_task)
+            .fetch_one(&db.pool)
+            .await
+            .expect("count the phase-2 records");
     assert_eq!(records, 0, "the retry consumed the phase-2 record");
     db.drop().await;
 }

@@ -800,8 +800,8 @@ async fn a_traced_start_stores_its_carrier_on_every_row_of_the_tree() {
         Some(trace_id),
     );
     let workflows: Vec<(Option<String>, Option<Vec<u8>>)> = sql::query_as(
-        "SELECT trace_carrier, trace_id FROM horsies_workflows
-         WHERE id = $1 OR parent_workflow_id = $1 ORDER BY depth",
+        "SELECT trace_carrier, trace_id FROM horsies_runs
+         WHERE id = $1 OR parent_run_id = $1 ORDER BY depth",
     )
     .bind(workflow_id)
     .fetch_all(&pool)
@@ -810,9 +810,9 @@ async fn a_traced_start_stores_its_carrier_on_every_row_of_the_tree() {
     assert_eq!(workflows, vec![stored.clone(), stored.clone()]);
     let tasks: Vec<(Option<String>, Option<Vec<u8>>)> = sql::query_as(
         "SELECT t.trace_carrier, t.trace_id FROM horsies_tasks t
-         JOIN horsies_workflow_tasks n ON n.task_id = t.id
-         JOIN horsies_workflows w ON w.id = n.workflow_id
-         WHERE w.id = $1 OR w.parent_workflow_id = $1",
+         JOIN horsies_graph_nodes n ON n.task_id = t.id
+         JOIN horsies_runs w ON w.id = n.run_id
+         WHERE w.id = $1 OR w.parent_run_id = $1",
     )
     .bind(workflow_id)
     .fetch_all(&pool)
@@ -849,8 +849,8 @@ async fn the_start_writes_the_tree_in_one_statement() {
     assert_eq!(started, ClientStartOutcome::Started);
 
     let (node_status, child_id): (String, Option<Uuid>) = sql::query_as(
-        "SELECT status, sub_workflow_id FROM horsies_workflow_tasks
-         WHERE workflow_id = $1 AND task_index = 0",
+        "SELECT status, child_run_id FROM horsies_graph_nodes
+         WHERE run_id = $1 AND node_index = 0",
     )
     .bind(workflow_id)
     .fetch_one(&pool)
@@ -858,21 +858,20 @@ async fn the_start_writes_the_tree_in_one_statement() {
     .expect("parent node");
     assert_eq!(node_status, "RUNNING");
     let child_id = child_id.expect("the sub-workflow node links its child");
-    let (child_status, parent_id, depth): (String, Option<Uuid>, i32) = sql::query_as(
-        "SELECT status, parent_workflow_id, depth FROM horsies_workflows WHERE id = $1",
-    )
-    .bind(child_id)
-    .fetch_one(&pool)
-    .await
-    .expect("child workflow");
+    let (child_status, parent_id, depth): (String, Option<Uuid>, i32) =
+        sql::query_as("SELECT status, parent_run_id, depth FROM horsies_runs WHERE id = $1")
+            .bind(child_id)
+            .fetch_one(&pool)
+            .await
+            .expect("child workflow");
     assert_eq!(
         (child_status.as_str(), parent_id, depth),
-        ("RUNNING", Some(workflow_id), 1)
+        ("ACTIVE", Some(workflow_id), 1)
     );
     let (child_node_status, task_status): (String, String) = sql::query_as(
-        "SELECT n.status, t.status FROM horsies_workflow_tasks n
+        "SELECT n.status, t.status FROM horsies_graph_nodes n
          JOIN horsies_tasks t ON t.id = n.task_id
-         WHERE n.workflow_id = $1 AND n.task_index = 0",
+         WHERE n.run_id = $1 AND n.node_index = 0",
     )
     .bind(child_id)
     .fetch_one(&pool)

@@ -21,7 +21,7 @@ pub use start_types::{
     WorkflowStartResult,
 };
 pub use status::{
-    OnError, WorkflowNodeStatus, WorkflowStatus, WF_TASK_TERMINAL_VALUES,
-    WORKFLOW_NODE_TERMINAL_STATES, WORKFLOW_TERMINAL_STATES,
+    OnError, RunState, WorkflowNodeStatus, WF_TASK_TERMINAL_VALUES, WORKFLOW_NODE_TERMINAL_STATES,
+    WORKFLOW_TERMINAL_STATES,
 };
 pub use summary::SubWorkflowSummary;

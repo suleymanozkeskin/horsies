@@ -145,9 +145,9 @@ struct TreeRow {
 async fn tree(client: &Client, root: Uuid) -> Vec<TreeRow> {
     client
         .query(
-            "SELECT id, status::text, parent_workflow_id, parent_task_index, depth, \
-             root_workflow_id FROM horsies_workflows \
-             WHERE id = $1 OR root_workflow_id = $1 ORDER BY depth, id",
+            "SELECT id, status::text, parent_run_id, parent_node_index, depth, \
+             root_run_id FROM horsies_runs \
+             WHERE id = $1 OR root_run_id = $1 ORDER BY depth, id",
             &[&root],
         )
         .await

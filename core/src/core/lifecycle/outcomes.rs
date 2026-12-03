@@ -43,7 +43,7 @@ pub enum GuardKind {
     /// The stale RUNNING recovery of a retry: the row's retry count is not
     /// the count the retry was computed from (`horsies_finish_stale_attempt`).
     RetryCount,
-    WorkflowStatus,
+    RunState,
     WorkflowLinkAbsent,
     WorkflowLinkState,
     ForeignTerminalization,
@@ -58,7 +58,7 @@ impl GuardKind {
             Self::Deadline => "DEADLINE",
             Self::Staleness => "STALENESS",
             Self::RetryCount => "RETRY_COUNT",
-            Self::WorkflowStatus => "WORKFLOW_STATUS",
+            Self::RunState => "WORKFLOW_STATUS",
             Self::WorkflowLinkAbsent => "WORKFLOW_LINK_ABSENT",
             Self::WorkflowLinkState => "WORKFLOW_LINK_STATE",
             Self::ForeignTerminalization => "FOREIGN_TERMINALIZATION",
@@ -71,7 +71,7 @@ impl GuardKind {
             "DEADLINE" => Some(Self::Deadline),
             "STALENESS" => Some(Self::Staleness),
             "RETRY_COUNT" => Some(Self::RetryCount),
-            "WORKFLOW_STATUS" => Some(Self::WorkflowStatus),
+            "WORKFLOW_STATUS" => Some(Self::RunState),
             "WORKFLOW_LINK_ABSENT" => Some(Self::WorkflowLinkAbsent),
             "WORKFLOW_LINK_STATE" => Some(Self::WorkflowLinkState),
             "FOREIGN_TERMINALIZATION" => Some(Self::ForeignTerminalization),
@@ -504,7 +504,7 @@ fn decode_evidence(
                 retry_count: require_integer(&payload, "retry_count")?,
             }))
         }
-        GuardKind::WorkflowStatus => {
+        GuardKind::RunState => {
             let payload = require_payload(raw, guard_kind, &["workflow_id", "workflow_status"])?;
             let workflow_id = require_string(&payload, "workflow_id")?;
             Ok(GuardEvidence::WorkflowState(ObservedWorkflowState {

@@ -294,13 +294,12 @@ async fn a_timeout_of_a_plain_task_owes_no_phase_two() {
 
     assert!(matches!(settled, Settlement::Written(_)), "{:?}", settled);
     assert_eq!(live_row(&pool, task_id).await, None);
-    let pending_phase_two: i64 = sql::query_scalar(
-        "SELECT count(*) FROM horsies_workflow_phase2_pending WHERE task_id = $1",
-    )
-    .bind(task_id)
-    .fetch_one(&pool)
-    .await
-    .expect("read the phase-2 records");
+    let pending_phase_two: i64 =
+        sql::query_scalar("SELECT count(*) FROM horsies_run_phase2_pending WHERE task_id = $1")
+            .bind(task_id)
+            .fetch_one(&pool)
+            .await
+            .expect("read the phase-2 records");
     assert_eq!(pending_phase_two, 0);
     remove_task(&pool, task_id).await;
 }
@@ -459,13 +458,12 @@ async fn a_timeout_fails_a_running_row_once_and_its_replay_writes_nothing() {
         wakes_before_sentinel(&mut listener, &pool, &queue).await,
         vec!["capacity".to_owned()]
     );
-    let pending_phase_two: i64 = sql::query_scalar(
-        "SELECT count(*) FROM horsies_workflow_phase2_pending WHERE task_id = $1",
-    )
-    .bind(task_id)
-    .fetch_one(&pool)
-    .await
-    .expect("read the phase-2 records");
+    let pending_phase_two: i64 =
+        sql::query_scalar("SELECT count(*) FROM horsies_run_phase2_pending WHERE task_id = $1")
+            .bind(task_id)
+            .fetch_one(&pool)
+            .await
+            .expect("read the phase-2 records");
     assert_eq!(pending_phase_two, 0);
     remove_task(&pool, task_id).await;
 }
@@ -499,25 +497,25 @@ async fn seed_workflow_task(pool: &TestPool, queue: &str) -> (Uuid, DateTime<Utc
         .expect("seed a workflow task row");
     let workflow_id = Uuid::new_v4();
     sql::query(
-        "INSERT INTO horsies_workflows (
-             id, name, definition_key, status, on_error, depth, root_workflow_id,
-             sent_at, created_at, started_at, updated_at
-         ) VALUES ($1, 'timeout_order_workflow', NULL, 'RUNNING', 'fail', 0, $1,
-                   NOW(), NOW(), NOW(), NOW())",
+        "INSERT INTO horsies_runs (
+             id, name, definition_key, status, on_error, depth, root_run_id,
+             sent_at, created_at, started_at, updated_at, form, build_stage
+         ) VALUES ($1, 'timeout_order_workflow', NULL, 'ACTIVE', 'fail', 0, $1,
+                   NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')",
     )
     .bind(workflow_id)
     .execute(pool)
     .await
     .expect("seed a workflow");
     sql::query(
-        "INSERT INTO horsies_workflow_tasks (
-             downstream_subworkflow,
-             id, workflow_id, task_index, node_id, task_name, input, queue_name, priority,
-             dependencies, allow_failed_deps, join_type, max_retries, execution,
-             retention_class_key, status, task_id, is_subworkflow, created_at, started_at
+        "INSERT INTO horsies_graph_nodes (
+             downstream_child_graph,
+             id, run_id, node_index, node_id, task_name, input, queue_name, priority,
+             dependencies, allow_failed_dependencies, join_type, max_retries, execution,
+             retention_class_key, status, task_id, node_kind, created_at, started_at
          ) VALUES ('NONE', $1, $2, 0, 'only', 'app.tasks.scripted', '{}', $3, 100,
-                   '{}', FALSE, 'all', 0, 'ISOLATED',
-                   'forever', 'RUNNING', $4, FALSE, NOW(), NOW())",
+                   '{}', 'NONE', 'all', 0, 'ISOLATED',
+                   'forever', 'RUNNING', $4, 'TASK', NOW(), NOW())",
     )
     .bind(Uuid::new_v4())
     .bind(workflow_id)
@@ -598,21 +596,20 @@ async fn a_replayed_timeout_write_of_a_workflow_task_owes_phase_two_and_adds_no_
     let attempts = archived_attempts(&pool, task_id).await;
     assert_eq!(attempts.len(), 1, "{attempts:?}");
     assert_eq!(attempts[0].error_code(), Some("TASK_TIMEOUT"));
-    let pending_phase_two: i64 = sql::query_scalar(
-        "SELECT count(*) FROM horsies_workflow_phase2_pending WHERE task_id = $1",
-    )
-    .bind(task_id)
-    .fetch_one(&pool)
-    .await
-    .expect("read the phase-2 records");
+    let pending_phase_two: i64 =
+        sql::query_scalar("SELECT count(*) FROM horsies_run_phase2_pending WHERE task_id = $1")
+            .bind(task_id)
+            .fetch_one(&pool)
+            .await
+            .expect("read the phase-2 records");
     assert_eq!(pending_phase_two, 1);
-    sql::query("DELETE FROM horsies_workflow_phase2_pending WHERE task_id = $1")
+    sql::query("DELETE FROM horsies_run_phase2_pending WHERE task_id = $1")
         .bind(task_id)
         .execute(&pool)
         .await
         .expect("remove the phase-2 record");
     remove_task(&pool, task_id).await;
-    sql::query("DELETE FROM horsies_workflows WHERE id = $1")
+    sql::query("DELETE FROM horsies_runs WHERE id = $1")
         .bind(workflow_id)
         .execute(&pool)
         .await
@@ -645,18 +642,17 @@ async fn a_timeout_of_a_workflow_task_fails_it_then_phase_two_runs() {
     assert_eq!(history["status"], "FAILED");
     assert_eq!(history["error_code"], "TASK_TIMEOUT");
     assert_eq!(history["retry_count"], 0);
-    let pending_phase_two: i64 = sql::query_scalar(
-        "SELECT count(*) FROM horsies_workflow_phase2_pending WHERE task_id = $1",
-    )
-    .bind(task_id)
-    .fetch_one(&pool)
-    .await
-    .expect("read the phase-2 records");
+    let pending_phase_two: i64 =
+        sql::query_scalar("SELECT count(*) FROM horsies_run_phase2_pending WHERE task_id = $1")
+            .bind(task_id)
+            .fetch_one(&pool)
+            .await
+            .expect("read the phase-2 records");
     assert_eq!(pending_phase_two, 0, "phase 2 consumed its record");
     assert_eq!(
         text_of(
             &pool,
-            "SELECT status::text FROM horsies_workflow_tasks WHERE task_id = $1",
+            "SELECT status::text FROM horsies_graph_nodes WHERE task_id = $1",
             task_id
         )
         .await,
@@ -665,19 +661,19 @@ async fn a_timeout_of_a_workflow_task_fails_it_then_phase_two_runs() {
     assert_eq!(
         text_of(
             &pool,
-            "SELECT status::text FROM horsies_workflows WHERE id = $1",
+            "SELECT status::text FROM horsies_runs WHERE id = $1",
             workflow_id
         )
         .await,
         "FAILED"
     );
-    sql::query("DELETE FROM horsies_workflow_phase2_pending WHERE task_id = $1")
+    sql::query("DELETE FROM horsies_run_phase2_pending WHERE task_id = $1")
         .bind(task_id)
         .execute(&pool)
         .await
         .expect("remove the phase-2 record");
     remove_task(&pool, task_id).await;
-    sql::query("DELETE FROM horsies_workflows WHERE id = $1")
+    sql::query("DELETE FROM horsies_runs WHERE id = $1")
         .bind(workflow_id)
         .execute(&pool)
         .await

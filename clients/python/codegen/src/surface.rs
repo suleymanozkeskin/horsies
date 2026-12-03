@@ -3073,7 +3073,7 @@ const WORKFLOW_CLASSES: &[StubClass] = &[
             property("workflow_id", "uuid.UUID"),
             property(
                 "status",
-                "Literal['PENDING', 'RUNNING', 'COMPLETED', 'FAILED', 'PAUSED', 'CANCELLED', 'EXPIRED']",
+                "Literal['ACTIVE', 'COMPLETED', 'FAILED', 'PAUSED', 'CANCELLED', 'EXPIRED']",
             ),
         ],
         methods: &[],

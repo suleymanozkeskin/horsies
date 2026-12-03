@@ -99,28 +99,28 @@ RETURNS void LANGUAGE sql AS $$
 $$;
 
 CREATE FUNCTION lc_workflow(p_id uuid, p_status text) RETURNS void LANGUAGE sql AS $$
-    INSERT INTO horsies_workflows (
-        id, name, definition_key, status, on_error, output_task_index, success_policy, result, error,
-        parent_workflow_id, parent_task_index, root_workflow_id, depth, sent_at, created_at, started_at,
-        completed_at, updated_at
+    INSERT INTO horsies_runs (
+        id, name, definition_key, status, on_error, output_node_index, success_policy, result, error,
+        parent_run_id, parent_node_index, root_run_id, depth, sent_at, created_at, started_at,
+        completed_at, updated_at, form, build_stage
     ) VALUES (
         p_id, 'lc.workflow', NULL, p_status, 'fail', NULL, NULL, NULL, NULL,
-        NULL, NULL, p_id, 0, now(), now(), now(), NULL, now()
+        NULL, NULL, p_id, 0, now(), now(), now(), NULL, now(), 'GRAPH', 'BUILT'
     )
 $$;
 
 CREATE FUNCTION lc_node(
     p_id uuid, p_workflow uuid, p_index integer, p_status text, p_task uuid, p_dependencies integer[] DEFAULT '{}'
 ) RETURNS void LANGUAGE sql AS $$
-    INSERT INTO horsies_workflow_tasks (downstream_subworkflow,
-        id, workflow_id, task_index, node_id, task_name, input, queue_name, priority, dependencies, args_from,
-        workflow_ctx_from, allow_failed_deps, join_type, min_success, task_options, max_retries, execution,
-        good_until, retention_class_key, status, task_id, is_subworkflow, sub_workflow_id, sub_workflow_name,
-        sub_definition_key, sub_workflow_summary, result, error, created_at, started_at, completed_at
+    INSERT INTO horsies_graph_nodes (downstream_child_graph,
+        id, run_id, node_index, node_id, task_name, input, queue_name, priority, dependencies, args_from,
+        context_from, allow_failed_dependencies, join_type, min_success, task_options, max_retries, execution,
+        good_until, retention_class_key, status, task_id, node_kind, child_run_id, child_workflow_name,
+        child_builder_name, child_run_summary, result, error, created_at, started_at, completed_at
     ) VALUES ('NONE',
         p_id, p_workflow, p_index, 'node_' || p_index, 'lc.task', '{"x":1}', 'q_lc', 100, p_dependencies, NULL,
-        NULL, FALSE, 'all', NULL, NULL, 1, 'ISOLATED',
-        NULL, 'forever', p_status, p_task, FALSE, NULL, NULL,
+        NULL, 'NONE', 'all', NULL, NULL, 1, 'ISOLATED',
+        NULL, 'forever', p_status, p_task, 'TASK', NULL, NULL,
         NULL, NULL, NULL, NULL, now(),
         CASE WHEN p_status = 'RUNNING' THEN now() - interval '1 hour' END, NULL
     )
@@ -1114,7 +1114,7 @@ SELECT lc_expect_sqlstate('start: a NULL claim generation', $q$SELECT * FROM hor
     '00000000-0000-7000-8000-000000000d02', 'w1', NULL, 42, 'h', 'p')$q$, '22023');
 
 -- Workflow tasks.
-SELECT lc_workflow('00000000-0000-7000-8000-000000000e01', 'RUNNING');
+SELECT lc_workflow('00000000-0000-7000-8000-000000000e01', 'ACTIVE');
 SELECT lc_task('00000000-0000-7000-8000-000000000d11', 'CLAIMED', 'w1', TRUE);
 SELECT lc_node('00000000-0000-7000-8000-000000000f11', '00000000-0000-7000-8000-000000000e01', 0, 'ENQUEUED',
                '00000000-0000-7000-8000-000000000d11');
@@ -1126,7 +1126,7 @@ SELECT lc_expect(
 );
 SELECT lc_expect(
     'start: the node is RUNNING from now',
-    (SELECT status || ':' || (started_at = now())::text FROM horsies_workflow_tasks
+    (SELECT status || ':' || (started_at = now())::text FROM horsies_graph_nodes
      WHERE id = '00000000-0000-7000-8000-000000000f11'),
     'RUNNING:true'
 );
@@ -1142,22 +1142,22 @@ SELECT lc_expect(
 );
 SELECT lc_expect(
     'start: the retried attempt left the node and its started_at',
-    (SELECT status || ':' || (now() - started_at)::text FROM horsies_workflow_tasks
+    (SELECT status || ':' || (now() - started_at)::text FROM horsies_graph_nodes
      WHERE id = '00000000-0000-7000-8000-000000000f12'),
     'RUNNING:01:00:00'
 );
 -- e04 is a sub-workflow of e01 at its node 1: a task of e04 returns e01 as its root. e05 is a top-level workflow
 -- whose row stores no root: a task of e05 returns e05.
-SELECT lc_workflow('00000000-0000-7000-8000-000000000e04', 'RUNNING');
-UPDATE horsies_workflows
-SET parent_workflow_id = '00000000-0000-7000-8000-000000000e01', parent_task_index = 1, depth = 1,
-    root_workflow_id = '00000000-0000-7000-8000-000000000e01'
+SELECT lc_workflow('00000000-0000-7000-8000-000000000e04', 'ACTIVE');
+UPDATE horsies_runs
+SET parent_run_id = '00000000-0000-7000-8000-000000000e01', parent_node_index = 1, depth = 1,
+    root_run_id = '00000000-0000-7000-8000-000000000e01'
 WHERE id = '00000000-0000-7000-8000-000000000e04';
 SELECT lc_task('00000000-0000-7000-8000-000000000d17', 'CLAIMED', 'w1', TRUE);
 SELECT lc_node('00000000-0000-7000-8000-000000000f17', '00000000-0000-7000-8000-000000000e04', 3, 'ENQUEUED',
                '00000000-0000-7000-8000-000000000d17');
-SELECT lc_workflow('00000000-0000-7000-8000-000000000e05', 'RUNNING');
-UPDATE horsies_workflows SET root_workflow_id = NULL WHERE id = '00000000-0000-7000-8000-000000000e05';
+SELECT lc_workflow('00000000-0000-7000-8000-000000000e05', 'ACTIVE');
+UPDATE horsies_runs SET root_run_id = NULL WHERE id = '00000000-0000-7000-8000-000000000e05';
 SELECT lc_task('00000000-0000-7000-8000-000000000d18', 'CLAIMED', 'w1', TRUE);
 SELECT lc_node('00000000-0000-7000-8000-000000000f18', '00000000-0000-7000-8000-000000000e05', 0, 'ENQUEUED',
                '00000000-0000-7000-8000-000000000d18');
@@ -1181,7 +1181,7 @@ SELECT lc_expect(
 );
 SELECT lc_expect(
     'start: a paused workflow leaves the row and the node as they were',
-    (SELECT t.status || ':' || n.status FROM horsies_tasks t JOIN horsies_workflow_tasks n ON n.task_id = t.id
+    (SELECT t.status || ':' || n.status FROM horsies_tasks t JOIN horsies_graph_nodes n ON n.task_id = t.id
      WHERE t.id = '00000000-0000-7000-8000-000000000d13'),
     'CLAIMED:ENQUEUED'
 );
@@ -1428,7 +1428,7 @@ SELECT lc_expect_sqlstate('success batch: a NULL claim generation', $q$SELECT * 
     ARRAY[NULL]::bigint[])$q$, '22023');
 
 -- A workflow task: index 0 has a dependent (index 1), index 2 has none.
-SELECT lc_workflow('00000000-0000-7000-8000-000000001e01', 'RUNNING');
+SELECT lc_workflow('00000000-0000-7000-8000-000000001e01', 'ACTIVE');
 SELECT lc_task('00000000-0000-7000-8000-000000001021', 'RUNNING', 'w1', TRUE);
 SELECT lc_node('00000000-0000-7000-8000-000000001f21', '00000000-0000-7000-8000-000000001e01', 0, 'RUNNING',
                '00000000-0000-7000-8000-000000001021');
@@ -1446,7 +1446,7 @@ SELECT lc_expect(
 );
 SELECT lc_expect(
     'workflow success: the phase-2 record',
-    (SELECT terminalization_kind || ':' || workflow_node_row_id FROM horsies_workflow_phase2_pending
+    (SELECT terminalization_kind || ':' || graph_node_row_id FROM horsies_run_phase2_pending
      WHERE task_id = '00000000-0000-7000-8000-000000001021'),
     'COMPLETE_LOCKED:00000000-0000-7000-8000-000000001f21'
 );
@@ -1624,7 +1624,7 @@ SELECT lc_expect(
 );
 SELECT lc_expect(
     'failed attempt: the phase-2 record of the workflow task',
-    (SELECT terminalization_kind FROM horsies_workflow_phase2_pending
+    (SELECT terminalization_kind FROM horsies_run_phase2_pending
      WHERE task_id = '00000000-0000-7000-8000-000000002008'),
     'FAIL_RUNNING'
 );
@@ -2667,7 +2667,7 @@ SELECT lc_expect(
      WHERE h.task_id = '00000000-0000-7000-8000-000000009021'),
     'CANCELLED:WORKFLOW_CHECK_FAILED'
 );
-SELECT lc_workflow('00000000-0000-7000-8000-000000009e01', 'RUNNING');
+SELECT lc_workflow('00000000-0000-7000-8000-000000009e01', 'ACTIVE');
 SELECT lc_task('00000000-0000-7000-8000-000000009022', 'CLAIMED', 'w1', TRUE);
 SELECT lc_node('00000000-0000-7000-8000-000000009f01', '00000000-0000-7000-8000-000000009e01', 0, 'ENQUEUED',
                '00000000-0000-7000-8000-000000009022');

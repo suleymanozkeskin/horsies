@@ -71,7 +71,7 @@ async fn recover(pool: &TestPool, workflow_id: Uuid, child_specs: &TestChildSpec
 
 /// Child workflows of `workflow_id`.
 async fn child_count(pool: &TestPool, workflow_id: Uuid) -> i64 {
-    sql::query_scalar("SELECT count(*) FROM horsies_workflows WHERE parent_workflow_id = $1")
+    sql::query_scalar("SELECT count(*) FROM horsies_runs WHERE parent_run_id = $1")
         .bind(workflow_id)
         .fetch_one(pool)
         .await

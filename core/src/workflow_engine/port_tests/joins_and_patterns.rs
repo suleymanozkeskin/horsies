@@ -1045,7 +1045,7 @@ async fn task_rows_and_links(
 ) -> Vec<(String, Option<i32>)> {
     let names: Vec<String> = task_names.iter().map(|name| (*name).to_owned()).collect();
     sql::query_as(
-        "SELECT r.task_name, n.task_index
+        "SELECT r.task_name, n.node_index
          FROM (
              SELECT id AS task_id, task_name::text AS task_name
              FROM horsies_tasks WHERE task_name = ANY($2)
@@ -1053,8 +1053,8 @@ async fn task_rows_and_links(
              SELECT task_id, task_name::text
              FROM horsies_task_history WHERE task_name = ANY($2)
          ) r
-         LEFT JOIN horsies_workflow_tasks n
-             ON n.task_id = r.task_id AND n.workflow_id = $1",
+         LEFT JOIN horsies_graph_nodes n
+             ON n.task_id = r.task_id AND n.run_id = $1",
     )
     .bind(workflow_id)
     .bind(&names)

@@ -131,15 +131,15 @@ async fn tasks(
 
 async fn workflows(pool: &TestPool, status: &str, rows: i64) {
     sql::query(
-        "INSERT INTO horsies_workflows (
-            id, name, definition_key, status, on_error, output_task_index, success_policy,
-            result, error, parent_workflow_id, parent_task_index, root_workflow_id, depth,
-            sent_at, created_at, started_at, completed_at, updated_at
+        "INSERT INTO horsies_runs (
+            id, name, definition_key, status, on_error, output_node_index, success_policy,
+            result, error, parent_run_id, parent_node_index, root_run_id, depth,
+            sent_at, created_at, started_at, completed_at, updated_at, form, build_stage
         )
         SELECT gen_random_uuid(), 'fleet_flow', NULL, $1::text, 'fail', NULL, NULL,
                NULL, NULL, NULL, NULL, NULL, 0,
                now(), now(), now(),
-               CASE WHEN $1::text IN ('RUNNING', 'PAUSED') THEN NULL ELSE now() END, now()
+               CASE WHEN $1::text IN ('ACTIVE', 'PAUSED') THEN NULL ELSE now() END, now(), 'GRAPH', 'BUILT'
         FROM generate_series(1, $2::bigint) AS g",
     )
     .bind(status)
@@ -530,7 +530,7 @@ async fn an_unreadable_slots_down_refuses_the_workers_part_only() {
 async fn workflows_count_running_and_paused_rows() {
     let database = MonitoringTestDatabase::create().await;
     let pool = &database.pool;
-    workflows(pool, "RUNNING", 3).await;
+    workflows(pool, "ACTIVE", 3).await;
     workflows(pool, "PAUSED", 2).await;
     workflows(pool, "COMPLETED", 5).await;
     workflows(pool, "FAILED", 1).await;
@@ -578,7 +578,7 @@ async fn a_statement_past_the_timeout_answers_timed_out() {
     let database = MonitoringTestDatabase::create().await;
     let pool = &database.pool;
     let mut lock_holder = pool.begin().await.expect("open the lock holder");
-    sql::query("LOCK TABLE horsies_workflows IN ACCESS EXCLUSIVE MODE")
+    sql::query("LOCK TABLE horsies_runs IN ACCESS EXCLUSIVE MODE")
         .execute(&mut *lock_holder)
         .await
         .expect("lock the workflow table");

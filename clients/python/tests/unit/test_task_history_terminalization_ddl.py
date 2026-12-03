@@ -159,7 +159,7 @@ class TestMoveStructure:
 
     def test_node_lookup_is_strict_with_ownership_predicate(self) -> None:
         assert 'INTO STRICT v_workflow_node_row_id' in MOVE_BODY
-        assert 'FROM horsies_workflow_tasks' in MOVE_BODY
+        assert 'FROM horsies_graph_nodes' in MOVE_BODY
 
     def test_envelope_ladder_eligibility_before_policy(self) -> None:
         never = MOVE_BODY.index("v_rerun_disposition := 'NEVER_ELIGIBLE'")
@@ -297,7 +297,7 @@ class TestExpiryFamily:
         self,
     ) -> None:
         assert (
-            'CASE WHEN t.is_workflow_task THEN n.workflow_id END'
+            'CASE WHEN t.is_workflow_task THEN n.run_id END'
             in BATCH_MOVE_BODY
         )
 
@@ -398,18 +398,18 @@ class TestBatchBuilder:
         expiry = expiry_family_fragments()[1]
         assert "'EXPIRED', 'EXPIRE_PENDING'" in expiry
         assert 'requires a result payload' in BATCH_MOVE_BODY
-        assert 'INSERT INTO horsies_workflow_phase2_pending' in BATCH_MOVE_BODY
+        assert 'INSERT INTO horsies_run_phase2_pending' in BATCH_MOVE_BODY
 
     def test_non_deferred_batch_has_neither(self) -> None:
         sweep = cancellation_family_fragments()[2]
         assert 'requires a result payload' not in sweep
-        assert 'INSERT INTO horsies_workflow_phase2_pending' not in sweep
+        assert 'INSERT INTO horsies_run_phase2_pending' not in sweep
 
     def test_linkage_is_the_unique_task_link(self) -> None:
         # ix_horsies_workflow_tasks_task_id is unique: a task has at most one
         # node row, so the stage joins it by task id.
         assert (
-            'LEFT JOIN horsies_workflow_tasks AS n ON n.task_id = t.id'
+            'LEFT JOIN horsies_graph_nodes AS n ON n.task_id = t.id'
             in BATCH_MOVE_BODY
         )
 
@@ -485,7 +485,7 @@ class TestSnapshotAndDigestReuse:
         assert 'v_result_digest bytea;' in batch
         assert 'v_result_digest := sha256(v_result_payload)' in batch
         pending = batch[
-            batch.index('INSERT INTO horsies_workflow_phase2_pending'):
+            batch.index('INSERT INTO horsies_run_phase2_pending'):
         ]
         assert '1, v_result_digest,' in pending
 
@@ -493,7 +493,7 @@ class TestSnapshotAndDigestReuse:
         assert MOVE_BODY.count('sha256(v_result_payload)') == 1
         assert 'prior_result_payload' not in MOVE_BODY
         pending = MOVE_BODY[
-            MOVE_BODY.index('INSERT INTO horsies_workflow_phase2_pending'):
+            MOVE_BODY.index('INSERT INTO horsies_run_phase2_pending'):
         ]
         assert '1, v_result_digest,' in pending
 

@@ -132,8 +132,8 @@ async fn a_node_whose_dependent_is_terminal_still_has_dependents() {
     execute(
         &db.pool,
         &format!(
-            "UPDATE horsies_workflow_tasks SET status = 'SKIPPED', completed_at = NOW()
-             WHERE workflow_id = '{workflow_id}'::uuid AND task_index = 2"
+            "UPDATE horsies_graph_nodes SET status = 'SKIPPED', completed_at = NOW()
+             WHERE run_id = '{workflow_id}'::uuid AND node_index = 2"
         ),
     )
     .await;

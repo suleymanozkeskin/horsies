@@ -21,7 +21,7 @@ use super::support::{
     workflow_error_code, workflow_status, IsolatedDatabase, NodeSeed, ParentLink, WorkflowSeed,
 };
 use crate::core::workflow::node::JoinType;
-use crate::core::{OnError, SubWorkflowSummary, TaskResult, WorkflowSpec, WorkflowStatus};
+use crate::core::{OnError, RunState, SubWorkflowSummary, TaskResult, WorkflowSpec};
 use crate::test_support::child_specs::TestChildSpecs;
 use crate::test_support::sql::TestPool;
 
@@ -224,7 +224,7 @@ async fn an_err_output_fails_the_node_and_skips_a_default_dependent() {
                 .expect("the node stores its child's summary"),
         )
         .expect("the summary decodes");
-        assert_eq!(summary.status, WorkflowStatus::Completed);
+        assert_eq!(summary.status, RunState::Completed);
         assert_eq!(summary.output, None);
         let skipped = node(&pool, workflow_id, 1).await;
         assert_eq!(skipped.status, "SKIPPED");
@@ -432,7 +432,7 @@ async fn a_policy_parent_with_the_node_in_no_case_keeps_its_error() {
     Child::SkippedOutput
         .run(&pool, child_of(&pool, workflow_id, 0).await, &child_specs)
         .await;
-    assert_eq!(workflow_status(&pool, workflow_id).await, "RUNNING");
+    assert_eq!(workflow_status(&pool, workflow_id).await, "ACTIVE");
     let _spare = finish_node(
         &pool,
         workflow_id,

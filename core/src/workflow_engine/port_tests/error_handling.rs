@@ -193,7 +193,7 @@ async fn the_stored_error_is_the_one_of_the_lowest_failed_index() {
     fail(&pool, workflow_id, 1, "SECOND_ERROR").await;
     fail(&pool, workflow_id, 0, "FIRST_ERROR").await;
 
-    assert_eq!(workflow_status(&pool, workflow_id).await, "RUNNING");
+    assert_eq!(workflow_status(&pool, workflow_id).await, "ACTIVE");
     assert_eq!(
         workflow_error_code(&pool, workflow_id).await.as_deref(),
         Some("FIRST_ERROR")
@@ -345,8 +345,8 @@ async fn a_child_builder_failure_at_promotion_fails_the_node() {
 /// cannot read (the start refuses such options, so only a changed row holds them).
 async fn store_node_options(pool: &TestPool, workflow_id: Uuid, task_index: i32, options: &str) {
     sql::query(
-        "UPDATE horsies_workflow_tasks SET task_options = $3
-         WHERE workflow_id = $1 AND task_index = $2",
+        "UPDATE horsies_graph_nodes SET task_options = $3
+         WHERE run_id = $1 AND node_index = $2",
     )
     .bind(workflow_id)
     .bind(task_index)
@@ -675,7 +675,7 @@ async fn a_failure_in_the_middle_of_a_start_leaves_no_row() {
     .await;
     super::support::execute(
         &db.pool,
-        "CREATE TRIGGER port_test_refuse_nodes BEFORE INSERT ON horsies_workflow_tasks
+        "CREATE TRIGGER port_test_refuse_nodes BEFORE INSERT ON horsies_graph_nodes
          FOR EACH ROW EXECUTE FUNCTION port_test_refuse_nodes()",
     )
     .await;
@@ -701,7 +701,7 @@ async fn a_failure_in_the_middle_of_a_start_leaves_no_row() {
         "{error:?}"
     );
     let rows: i64 =
-        sql::query_scalar("SELECT count(*) FROM horsies_workflows WHERE name = 'rollback_wf'")
+        sql::query_scalar("SELECT count(*) FROM horsies_runs WHERE name = 'rollback_wf'")
             .fetch_one(&db.pool)
             .await
             .expect("count the workflow rows");
@@ -813,7 +813,7 @@ async fn a_failure_with_a_dependent_that_still_runs_stores_the_error_and_keeps_r
 
     fail(&pool, workflow_id, 0, "TEST_FAIL").await;
 
-    assert_eq!(workflow_status(&pool, workflow_id).await, "RUNNING");
+    assert_eq!(workflow_status(&pool, workflow_id).await, "ACTIVE");
     assert_eq!(
         workflow_error_code(&pool, workflow_id).await.as_deref(),
         Some("TEST_FAIL")
@@ -946,7 +946,7 @@ async fn a_resume_enqueues_a_node_whose_dependency_finished_while_paused() {
         .expect("resume()");
 
     assert!(resumed);
-    assert_eq!(workflow_status(&pool, workflow_id).await, "RUNNING");
+    assert_eq!(workflow_status(&pool, workflow_id).await, "ACTIVE");
     assert_eq!(node_status(&pool, workflow_id, 2).await, "ENQUEUED");
     super::support::end_workflows(&pool, &[workflow_id]).await;
 }

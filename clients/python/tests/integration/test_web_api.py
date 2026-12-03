@@ -83,7 +83,7 @@ async def clean_tables(
     """Empty the tables the API aggregates over."""
     await session.execute(
         text(
-            'TRUNCATE horsies_workflow_tasks, horsies_workflows, horsies_tasks, '
+            'TRUNCATE horsies_graph_nodes, horsies_runs, horsies_tasks, '
             'horsies_schedule_state, horsies_task_history CASCADE'
         )
     )
@@ -197,7 +197,7 @@ def make_running_task(*, worker_id: str = RUNNING_WORKER_ID) -> TaskRow:
     )
 
 
-def make_workflow(*, name: str = 'api_flow', status: str = 'RUNNING') -> WorkflowRow:
+def make_workflow(*, name: str = 'api_flow', status: str = 'ACTIVE') -> WorkflowRow:
     """Build a root workflow run row."""
     created_at = datetime.now(UTC) - timedelta(seconds=120)
     return WorkflowRow(
@@ -245,7 +245,7 @@ async def read_status(session: AsyncSession, workflow_id: str) -> str:
     """Current status of a workflow run."""
     row = (
         await session.execute(
-            text('SELECT status FROM horsies_workflows WHERE id = :id'),
+            text('SELECT status FROM horsies_runs WHERE id = :id'),
             {'id': workflow_id},
         )
     ).first()
@@ -779,7 +779,7 @@ class TestWorkflowActionMapping:
     async def test_pause_of_a_running_run_succeeds(
         self, api: AsyncClient, session: AsyncSession
     ) -> None:
-        run = make_workflow(status='RUNNING')
+        run = make_workflow(status='ACTIVE')
         await persist(session, run)
 
         response = await api.post(f'/api/workflows/{run.id}/pause', headers=ACT)
@@ -818,7 +818,7 @@ class TestWorkflowActionMapping:
     async def test_resume_of_a_non_paused_run_is_a_conflict(
         self, api: AsyncClient, session: AsyncSession
     ) -> None:
-        run = make_workflow(status='RUNNING')
+        run = make_workflow(status='ACTIVE')
         await persist(session, run)
 
         response = await api.post(f'/api/workflows/{run.id}/resume', headers=ACT)
@@ -829,7 +829,7 @@ class TestWorkflowActionMapping:
     async def test_cancel_of_a_live_run_succeeds(
         self, api: AsyncClient, session: AsyncSession
     ) -> None:
-        run = make_workflow(status='RUNNING')
+        run = make_workflow(status='ACTIVE')
         await persist(session, run)
 
         response = await api.post(f'/api/workflows/{run.id}/cancel', headers=ACT)
@@ -950,9 +950,9 @@ async def _seed_paused_parent_of_a_ready_child(
     await persist(session, run, node)
     await session.execute(
         text(
-            'UPDATE horsies_workflow_tasks '
-            'SET sub_definition_key = :key, sub_workflow_name = :name '
-            'WHERE workflow_id = CAST(:workflow_id AS uuid) AND task_index = 0'
+            'UPDATE horsies_graph_nodes '
+            'SET child_builder_name = :key, child_workflow_name = :name '
+            'WHERE run_id = CAST(:workflow_id AS uuid) AND node_index = 0'
         ),
         {'key': definition_key, 'name': 'corrupt_child', 'workflow_id': run.id},
     )

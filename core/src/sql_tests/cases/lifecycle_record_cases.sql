@@ -135,27 +135,27 @@ CREATE FUNCTION lr_attempt(
 $$;
 
 CREATE FUNCTION lr_workflow(p_id uuid, p_status text) RETURNS void LANGUAGE sql AS $$
-    INSERT INTO horsies_workflows (
-        id, name, definition_key, status, on_error, output_task_index, success_policy, result, error,
-        parent_workflow_id, parent_task_index, root_workflow_id, depth, sent_at, created_at, started_at,
-        completed_at, updated_at
+    INSERT INTO horsies_runs (
+        id, name, definition_key, status, on_error, output_node_index, success_policy, result, error,
+        parent_run_id, parent_node_index, root_run_id, depth, sent_at, created_at, started_at,
+        completed_at, updated_at, form, build_stage
     ) VALUES (
         p_id, 'lr.workflow', NULL, p_status, 'fail', NULL, NULL, NULL, NULL,
-        NULL, NULL, p_id, 0, now(), now(), now(), NULL, now()
+        NULL, NULL, p_id, 0, now(), now(), now(), NULL, now(), 'GRAPH', 'BUILT'
     )
 $$;
 
 CREATE FUNCTION lr_node(p_id uuid, p_workflow uuid, p_index integer, p_status text, p_task uuid)
 RETURNS void LANGUAGE sql AS $$
-    INSERT INTO horsies_workflow_tasks (downstream_subworkflow,
-        id, workflow_id, task_index, node_id, task_name, input, queue_name, priority, dependencies, args_from,
-        workflow_ctx_from, allow_failed_deps, join_type, min_success, task_options, max_retries, execution,
-        good_until, retention_class_key, status, task_id, is_subworkflow, sub_workflow_id, sub_workflow_name,
-        sub_definition_key, sub_workflow_summary, result, error, created_at, started_at, completed_at
+    INSERT INTO horsies_graph_nodes (downstream_child_graph,
+        id, run_id, node_index, node_id, task_name, input, queue_name, priority, dependencies, args_from,
+        context_from, allow_failed_dependencies, join_type, min_success, task_options, max_retries, execution,
+        good_until, retention_class_key, status, task_id, node_kind, child_run_id, child_workflow_name,
+        child_builder_name, child_run_summary, result, error, created_at, started_at, completed_at
     ) VALUES ('NONE',
         p_id, p_workflow, p_index, 'node_' || p_index, 'lr.task', '{"x":1}', 'q_lr', 100, '{}', NULL,
-        NULL, FALSE, 'all', NULL, NULL, 1, 'ISOLATED',
-        NULL, 'forever', p_status, p_task, FALSE, NULL, NULL,
+        NULL, 'NONE', 'all', NULL, NULL, 1, 'ISOLATED',
+        NULL, 'forever', p_status, p_task, 'TASK', NULL, NULL,
         NULL, NULL, NULL, NULL, now(),
         CASE WHEN p_status = 'RUNNING' THEN now() - interval '1 hour' END, NULL
     )
@@ -516,7 +516,7 @@ SELECT lr_expect_sqlstate('batch success: a NULL placement array', $q$
         ARRAY[gen_random_uuid()], ARRAY[now()], ARRAY['{}'], 'w1', TRUE, NULL, ARRAY[NULL]::bigint[])$q$, '22023');
 
 -- Workflow success: placed at the claim (a slot wait of 0), no marker.
-SELECT lr_workflow('00000000-0000-7000-8000-0000000e0e01', 'RUNNING');
+SELECT lr_workflow('00000000-0000-7000-8000-0000000e0e01', 'ACTIVE');
 SELECT lr_task('00000000-0000-7000-8000-0000000e0221', 'RUNNING', 1, now() - interval '1 second', 'q_lr', TRUE);
 SELECT lr_node('00000000-0000-7000-8000-0000000e0f21', '00000000-0000-7000-8000-0000000e0e01', 0, 'RUNNING',
                '00000000-0000-7000-8000-0000000e0221');

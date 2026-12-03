@@ -387,16 +387,16 @@ async def create_workflow(
     await connection.execute(
         text(
             """
-            INSERT INTO horsies_workflows (
-                id, name, definition_key, status, on_error, output_task_index,
-                success_policy, result, error, parent_workflow_id,
-                parent_task_index, root_workflow_id, depth, sent_at,
-                created_at, started_at, completed_at, updated_at
+            INSERT INTO horsies_runs (
+                id, name, definition_key, status, on_error, output_node_index,
+                success_policy, result, error, parent_run_id,
+                parent_node_index, root_run_id, depth, sent_at,
+                created_at, started_at, completed_at, updated_at, form, build_stage
             ) VALUES (
                 CAST(:workflow_id AS uuid), 'it.workflow', NULL, :status,
                 'fail', NULL, NULL, NULL, NULL, NULL,
                 NULL, CAST(:workflow_id AS uuid), 0, now(),
-                now(), now(), NULL, now()
+                now(), now(), NULL, now(), 'GRAPH', 'BUILT'
             )
             """
         ),
@@ -421,22 +421,22 @@ async def link_workflow_node(
     await connection.execute(
         text(
             """
-            INSERT INTO horsies_workflow_tasks (downstream_subworkflow,
-                id, workflow_id, task_index, node_id, task_name, input,
+            INSERT INTO horsies_graph_nodes (downstream_child_graph,
+                id, run_id, node_index, node_id, task_name, input,
                 queue_name, priority, dependencies, args_from,
-                workflow_ctx_from, allow_failed_deps, join_type, min_success,
+                context_from, allow_failed_dependencies, join_type, min_success,
                 task_options, max_retries, execution, good_until,
-                retention_class_key, status, task_id, is_subworkflow,
-                sub_workflow_id, sub_workflow_name, sub_definition_key,
-                sub_workflow_params, sub_workflow_summary, result, error,
+                retention_class_key, status, task_id, node_kind,
+                child_run_id, child_workflow_name, child_builder_name,
+                child_input_given, child_run_summary, result, error,
                 created_at, started_at, completed_at
             ) VALUES ('NONE',
                 CAST(:node_id AS uuid), CAST(:workflow_id AS uuid), :task_index,
                 :node_key, 'it.move', '{}',
                 'default', 50, '{}', NULL,
-                NULL, FALSE, 'all', NULL,
+                NULL, 'NONE', 'all', NULL,
                 NULL, 0, 'ISOLATED', NULL,
-                'forever', :node_status, CAST(:task_id AS uuid), FALSE,
+                'forever', :node_status, CAST(:task_id AS uuid), 'TASK',
                 NULL, NULL, NULL,
                 NULL, NULL, NULL, NULL,
                 now(), NULL, NULL

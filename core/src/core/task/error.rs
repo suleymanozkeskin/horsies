@@ -904,7 +904,7 @@ mod tests {
     use super::*;
     use crate::core::codec::JsonText;
     use crate::core::task::result::TaskResult;
-    use crate::core::workflow::status::WorkflowStatus;
+    use crate::core::workflow::status::RunState;
     use serde_json::json;
 
     fn custom_code(text: &str) -> TaskErrorCode {
@@ -918,7 +918,7 @@ mod tests {
 
     fn failed_summary() -> SubWorkflowSummary {
         SubWorkflowSummary {
-            status: WorkflowStatus::Failed,
+            status: RunState::Failed,
             output: None,
             total_nodes: 3,
             completed_nodes: 1,

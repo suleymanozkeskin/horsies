@@ -40,7 +40,7 @@ from horsies.core.history.ddl.classes import (
 )
 from tests.attempt_snapshot_support import encode_attempt_snapshot
 
-WORKFLOW_PHASE2_PENDING: Final = 'horsies_workflow_phase2_pending'
+WORKFLOW_PHASE2_PENDING: Final = 'horsies_run_phase2_pending'
 """The phase-2 record table of the baseline."""
 
 HISTORY_SEED_CLASS_KEY = DEFAULT_RETENTION_CLASS_KEY
@@ -458,14 +458,14 @@ async def force_terminal(
     await session.execute(
         text(f"""
             INSERT INTO {WORKFLOW_PHASE2_PENDING} (
-                task_id, workflow_id, workflow_node_row_id,
+                task_id, run_id, graph_node_row_id,
                 terminalization_kind,
                 recovery_source, history_class, history_anchor,
                 history_schema_version, result_digest,
                 quarantine_task_id, created_at, attempt_count,
                 last_attempt_at, last_failure_class
             )
-            SELECT h.task_id, wt.workflow_id, wt.id,
+            SELECT h.task_id, wt.run_id, wt.id,
                    h.terminalization_kind,
                    'HISTORY', h.retention_class_key, h.terminal_at,
                    h.history_schema_version,
@@ -473,7 +473,7 @@ async def force_terminal(
                    NULL, h.terminal_at, 0,
                    NULL, NULL
             FROM horsies_task_history h
-            JOIN horsies_workflow_tasks wt ON wt.task_id = h.task_id
+            JOIN horsies_graph_nodes wt ON wt.task_id = h.task_id
             WHERE h.task_id = CAST(:id AS uuid)
               AND wt.status NOT IN
                   ('COMPLETED', 'FAILED', 'CANCELLED', 'SKIPPED')

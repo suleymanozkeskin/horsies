@@ -373,7 +373,7 @@ pub enum MissingRecord {
     OpenAttempt,
 }
 
-/// The kind of one event of a run (`horsies_workflow_events.event_kind`).
+/// The kind of one event of a run (`horsies_run_events.event_kind`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]

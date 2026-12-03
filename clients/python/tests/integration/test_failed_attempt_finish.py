@@ -118,24 +118,24 @@ async def _link_workflow_node(session: AsyncSession, task_id: str) -> None:
     workflow_id = str(uuid.uuid4())
     await session.execute(
         text("""
-            INSERT INTO horsies_workflows
-                (id, name, status, on_error, depth, root_workflow_id,
-                 sent_at, created_at, started_at, updated_at)
-            VALUES (:wf, 'failed_attempt_wf', 'RUNNING', 'fail', 0, :wf,
-                    NOW(), NOW(), NOW(), NOW())
+            INSERT INTO horsies_runs
+                (id, name, status, on_error, depth, root_run_id,
+                 sent_at, created_at, started_at, updated_at, form, build_stage)
+            VALUES (:wf, 'failed_attempt_wf', 'ACTIVE', 'fail', 0, :wf,
+                    NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')
         """),
         {'wf': workflow_id},
     )
     await session.execute(
         text("""
-            INSERT INTO horsies_workflow_tasks
-                (downstream_subworkflow, id, workflow_id, task_index, node_id, task_name, input,
+            INSERT INTO horsies_graph_nodes
+                (downstream_child_graph, id, run_id, node_index, node_id, task_name, input,
                  queue_name, priority, dependencies,
-                 allow_failed_deps, join_type, is_subworkflow, status,
+                 allow_failed_dependencies, join_type, node_kind, status,
                  task_id, created_at,
                  max_retries, execution, retention_class_key)
             VALUES ('NONE', :id, :wf, 0, 'node-0', :task_name, '{}', :queue,
-                    100, '{}', FALSE, 'all', FALSE, 'RUNNING',
+                    100, '{}', 'NONE', 'all', 'TASK', 'RUNNING',
                     CAST(:task_id AS uuid), NOW(),
                     0, 'ISOLATED', 'standard_30d')
         """),

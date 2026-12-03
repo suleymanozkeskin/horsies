@@ -161,7 +161,7 @@ pub async fn count_tasks(client: &Client, task_name: &str, status: &str) -> i64 
 pub async fn workflow_status(client: &Client, workflow_id: Uuid) -> Option<String> {
     client
         .query_opt(
-            "SELECT status::text FROM horsies_workflows WHERE id = $1",
+            "SELECT status::text FROM horsies_runs WHERE id = $1",
             &[&workflow_id],
         )
         .await
@@ -217,9 +217,9 @@ pub struct NodeRow {
 pub async fn workflow_nodes(client: &Client, workflow_id: Uuid) -> Vec<NodeRow> {
     client
         .query(
-            "SELECT task_index, node_id::text, task_name::text, status::text, task_id, \
-             sub_workflow_id, result, started_at, completed_at \
-             FROM horsies_workflow_tasks WHERE workflow_id = $1 ORDER BY task_index",
+            "SELECT node_index, node_id::text, task_name::text, status::text, task_id, \
+             child_run_id, result, started_at, completed_at \
+             FROM horsies_graph_nodes WHERE run_id = $1 ORDER BY node_index",
             &[&workflow_id],
         )
         .await
@@ -275,7 +275,7 @@ pub async fn wait_for_node_status(
 pub async fn workflow_error(client: &Client, workflow_id: Uuid) -> Option<String> {
     client
         .query_one(
-            "SELECT error FROM horsies_workflows WHERE id = $1",
+            "SELECT error FROM horsies_runs WHERE id = $1",
             &[&workflow_id],
         )
         .await
@@ -287,8 +287,8 @@ pub async fn workflow_error(client: &Client, workflow_id: Uuid) -> Option<String
 pub async fn child_workflows(client: &Client, workflow_id: Uuid) -> Vec<(i32, Uuid, String)> {
     client
         .query(
-            "SELECT parent_task_index, id, status::text FROM horsies_workflows \
-             WHERE parent_workflow_id = $1 ORDER BY parent_task_index",
+            "SELECT parent_node_index, id, status::text FROM horsies_runs \
+             WHERE parent_run_id = $1 ORDER BY parent_node_index",
             &[&workflow_id],
         )
         .await

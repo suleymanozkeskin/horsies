@@ -35,8 +35,8 @@ use std::time::Duration;
 use horsies_core::core::codec::check_json_text;
 use horsies_core::{
     HandleOperation, HandleResult, NodeResultRead as CoreNodeResultRead,
-    NodeResultsRead as CoreNodeResultsRead, NodesRead as CoreNodesRead, PostgresBroker, StoredNode,
-    StoredNodeResult, TerminalErrorStatus, WorkflowEnd, WorkflowHandleError, WorkflowStatus,
+    NodeResultsRead as CoreNodeResultsRead, NodesRead as CoreNodesRead, PostgresBroker, RunState,
+    StoredNode, StoredNodeResult, TerminalErrorStatus, WorkflowEnd, WorkflowHandleError,
     WorkflowWait,
 };
 use napi::bindgen_prelude::{Object, ToNapiValue};
@@ -58,8 +58,7 @@ use crate::values::catalog_values::RawCatalogError;
 #[napi(string_enum = "UPPER_SNAKE")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WorkflowStatusName {
-    Pending,
-    Running,
+    Active,
     Paused,
     Completed,
     Failed,
@@ -69,15 +68,14 @@ pub enum WorkflowStatusName {
 
 impl WorkflowStatusName {
     /// The name of the core's status. Pure.
-    fn of(status: WorkflowStatus) -> Self {
+    fn of(status: RunState) -> Self {
         match status {
-            WorkflowStatus::Pending => Self::Pending,
-            WorkflowStatus::Running => Self::Running,
-            WorkflowStatus::Paused => Self::Paused,
-            WorkflowStatus::Completed => Self::Completed,
-            WorkflowStatus::Failed => Self::Failed,
-            WorkflowStatus::Cancelled => Self::Cancelled,
-            WorkflowStatus::Expired => Self::Expired,
+            RunState::Active => Self::Active,
+            RunState::Paused => Self::Paused,
+            RunState::Completed => Self::Completed,
+            RunState::Failed => Self::Failed,
+            RunState::Cancelled => Self::Cancelled,
+            RunState::Expired => Self::Expired,
         }
     }
 }
@@ -420,7 +418,7 @@ pub(crate) async fn status_operation(
 }
 
 /// The status read of the core's answer. Pure.
-fn status_read_of(read: HandleResult<WorkflowStatus>) -> WorkflowStatusRead {
+fn status_read_of(read: HandleResult<RunState>) -> WorkflowStatusRead {
     match read {
         Ok(status) => WorkflowStatusRead::Status {
             status: WorkflowStatusName::of(status),
@@ -783,7 +781,7 @@ mod tests {
     #[test]
     fn a_status_has_its_name_and_a_failed_read_its_handle_class() {
         assert_eq!(
-            status_read_of(Ok(WorkflowStatus::Paused)),
+            status_read_of(Ok(RunState::Paused)),
             WorkflowStatusRead::Status {
                 status: WorkflowStatusName::Paused
             }

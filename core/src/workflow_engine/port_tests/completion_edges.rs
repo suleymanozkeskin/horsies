@@ -11,7 +11,7 @@ use super::support::{
     seed_node, seed_workflow, shared_pool, stored_error, stored_result, workflow, IsolatedDatabase,
     NodeSeed, ParentLink, WorkflowSeed,
 };
-use crate::core::{SubWorkflowSummary, TaskError, TaskResult, WorkflowStatus};
+use crate::core::{RunState, SubWorkflowSummary, TaskError, TaskResult};
 use crate::test_support::child_specs::TestChildSpecs;
 use crate::test_support::owed_notices::send_every_owed_notice;
 use crate::test_support::sql::{self, TestListener, TestPool};
@@ -69,7 +69,7 @@ async fn a_met_success_case_waits_for_a_live_node_that_it_does_not_require() {
     complete(&pool, workflow_id).await;
 
     let row = workflow(&pool, workflow_id).await;
-    assert_eq!(row.status, "RUNNING");
+    assert_eq!(row.status, "ACTIVE");
     assert_eq!(row.completed_at, None);
     db.drop().await;
 }
@@ -149,7 +149,7 @@ async fn a_failed_child_gives_its_parent_a_summary_without_output() {
 
     assert_eq!(workflow(&pool, child_id).await.status, "FAILED");
     let summary = parent_summary(&pool, parent_id).await;
-    assert_eq!(summary.status, WorkflowStatus::Failed);
+    assert_eq!(summary.status, RunState::Failed);
     assert_eq!(summary.output, None);
 }
 
@@ -333,13 +333,11 @@ async fn the_parent_node_of_an_ended_parent_is_written_once() {
             .result(serde_json::to_string(&ok(serde_json::json!(1))).expect("encode the output")),
     )
     .await;
-    sql::query(
-        "UPDATE horsies_workflows SET status = 'CANCELLED', completed_at = NOW() WHERE id = $1",
-    )
-    .bind(parent_id)
-    .execute(&pool)
-    .await
-    .expect("end the parent");
+    sql::query("UPDATE horsies_runs SET status = 'CANCELLED', completed_at = NOW() WHERE id = $1")
+        .bind(parent_id)
+        .execute(&pool)
+        .await
+        .expect("end the parent");
 
     advance_parent_of(&pool, child_id, &TestChildSpecs::empty()).await;
 
@@ -348,7 +346,7 @@ async fn the_parent_node_of_an_ended_parent_is_written_once() {
     assert!(written.completed_at.is_some());
     assert_eq!(workflow(&pool, parent_id).await.status, "CANCELLED");
 
-    sql::query("UPDATE horsies_workflows SET result = $2 WHERE id = $1")
+    sql::query("UPDATE horsies_runs SET result = $2 WHERE id = $1")
         .bind(child_id)
         .bind(serde_json::to_string(&ok(serde_json::json!(2))).expect("encode the output"))
         .execute(&pool)
@@ -632,13 +630,11 @@ async fn a_completion_check_does_not_resurrect_a_cancelled_workflow() {
             .result(serde_json::to_string(&ok(serde_json::json!(1))).expect("encode the output")),
     )
     .await;
-    sql::query(
-        "UPDATE horsies_workflows SET status = 'CANCELLED', completed_at = NULL WHERE id = $1",
-    )
-    .bind(workflow_id)
-    .execute(&pool)
-    .await
-    .expect("cancel the workflow with no completed_at");
+    sql::query("UPDATE horsies_runs SET status = 'CANCELLED', completed_at = NULL WHERE id = $1")
+        .bind(workflow_id)
+        .execute(&pool)
+        .await
+        .expect("cancel the workflow with no completed_at");
 
     complete(&pool, workflow_id).await;
 
@@ -681,7 +677,7 @@ async fn a_child_end_under_a_paused_parent_writes_the_node_and_promotes_nothing(
     )
     .await;
     seed_node(&pool, &NodeSeed::task(parent_id, 1, "PENDING").deps(&[0])).await;
-    sql::query("UPDATE horsies_workflows SET status = 'PAUSED' WHERE id = $1")
+    sql::query("UPDATE horsies_runs SET status = 'PAUSED' WHERE id = $1")
         .bind(parent_id)
         .execute(&pool)
         .await
@@ -765,7 +761,7 @@ async fn the_plain_envelope_does_not_depend_on_the_terminal_nodes() {
     )
     .await;
     sql::query(
-        "UPDATE horsies_workflow_tasks SET node_id = NULL WHERE workflow_id = $1 AND task_index = 0",
+        "UPDATE horsies_graph_nodes SET node_id = NULL WHERE run_id = $1 AND node_index = 0",
     )
     .bind(workflow_id)
     .execute(&pool)

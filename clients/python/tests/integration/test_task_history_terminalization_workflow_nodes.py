@@ -271,7 +271,7 @@ class TestWorkflowStateMatrix:
         async with terminalization_schema.engine.begin() as connection:
             await prepare_move_storage(connection, CLASS_KEY)
             task_id, workflow_id = await seeded_workflow_task(
-                connection, workflow_status='RUNNING', node_status='ENQUEUED'
+                connection, workflow_status='ACTIVE', node_status='ENQUEUED'
             )
             for sweep in (
                 'horsies_abandon_nodes_of_paused_workflows',
@@ -387,7 +387,7 @@ class TestWorkflowStateMatrix:
             # waits on the other.
             await progress.execute(
                 text(
-                    "UPDATE horsies_workflow_tasks SET status = 'RUNNING' "
+                    "UPDATE horsies_graph_nodes SET status = 'RUNNING' "
                     'WHERE id = CAST(:node_id AS uuid)'
                 ),
                 {'node_id': node_id},

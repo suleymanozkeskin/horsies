@@ -362,7 +362,7 @@ async def seed_pending_row(connection: AsyncConnection) -> str:
         worker=WORKER,
         is_workflow_task=True,
     )
-    workflow_id = await create_workflow(connection, status='RUNNING')
+    workflow_id = await create_workflow(connection, status='ACTIVE')
     await link_workflow_node(
         connection, task_id, workflow_id=workflow_id, node_status='RUNNING'
     )
@@ -378,13 +378,13 @@ async def test_the_pending_row_pins_its_node_to_its_workflow(
     async with terminalization_schema.engine.begin() as connection:
         await prepare_move_storage(connection, CLASS_KEY)
         task_id = await seed_pending_row(connection)
-        other_workflow_id = await create_workflow(connection, status='RUNNING')
+        other_workflow_id = await create_workflow(connection, status='ACTIVE')
         with pytest.raises(IntegrityError) as raised:
             async with connection.begin_nested():
                 await connection.execute(
                     text(
-                        'UPDATE horsies_workflow_tasks '
-                        'SET workflow_id = CAST(:workflow_id AS uuid) '
+                        'UPDATE horsies_graph_nodes '
+                        'SET run_id = CAST(:workflow_id AS uuid) '
                         'WHERE task_id = CAST(:task_id AS uuid)'
                     ),
                     {'workflow_id': other_workflow_id, 'task_id': task_id},
@@ -421,7 +421,7 @@ async def test_a_pending_column_refuses_a_value_outside_its_bound(
         # failure class and only the value under test can be refused.
         await connection.execute(
             text(
-                'UPDATE horsies_workflow_phase2_pending '
+                'UPDATE horsies_run_phase2_pending '
                 'SET attempt_count = 1, last_attempt_at = now(), '
                 "last_failure_class = 'SOURCE_ABSENT' "
                 'WHERE task_id = CAST(:task_id AS uuid)'
@@ -432,7 +432,7 @@ async def test_a_pending_column_refuses_a_value_outside_its_bound(
             async with connection.begin_nested():
                 await connection.execute(
                     text(
-                        f'UPDATE horsies_workflow_phase2_pending '
+                        f'UPDATE horsies_run_phase2_pending '
                         f'SET {column} = :value '
                         'WHERE task_id = CAST(:task_id AS uuid)'
                     ),
@@ -444,7 +444,7 @@ async def test_a_pending_column_refuses_a_value_outside_its_bound(
         stored = (
             await connection.execute(
                 text(
-                    f'SELECT {column} FROM horsies_workflow_phase2_pending '
+                    f'SELECT {column} FROM horsies_run_phase2_pending '
                     'WHERE task_id = CAST(:task_id AS uuid)'
                 ),
                 {'task_id': task_id},

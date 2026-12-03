@@ -162,6 +162,13 @@
 //!   place of `pg_notify`, and adds the drain `horsies_send_owed_notices`,
 //!   which sends them after the commit in a transaction that does not wait
 //!   for the synchronous standbys.
+//!   Version 1030 (`1030_run_tables.sql`) gives the six workflow tables their
+//!   run names (`horsies_runs`, `horsies_graph_nodes`, `horsies_run_events`,
+//!   `horsies_run_phase2_pending`, `horsies_run_phase2_quarantine`,
+//!   `horsies_run_recovery_failures`) with their columns, constraints and
+//!   indexes; maps the run states `PENDING` and `RUNNING` to `ACTIVE`;
+//!   replaces the boolean `is_subworkflow` with the text `node_kind`; and
+//!   creates again every function that reads them.
 //!
 //! The released text of a migration never changes: a database that applied
 //! another text of it is refused ([`SchemaRefusal::MigrationEdited`]), so a
@@ -492,13 +499,17 @@ pub(crate) const NO_CAPABLE_WORKER_GRACE_MIGRATION_VERSION: i64 = 1033;
 /// `horsies_notice_outbox` and adds the drain that sends them after the
 /// commit (`core/migrations/1034_notices_after_the_commit.sql`).
 pub(crate) const NOTICES_AFTER_THE_COMMIT_MIGRATION_VERSION: i64 = 1034;
+/// Version of the migration that renames the workflow tables to the run
+/// tables, maps the run states to `ACTIVE` and stores the node kind
+/// (`core/migrations/1030_run_tables.sql`).
+pub(crate) const RUN_TABLES_MIGRATION_VERSION: i64 = 1030;
 
 /// The files of `core/migrations/`, one per migration after the baseline,
 /// in apply order: the version of the migration, the file name and the text.
 /// The core includes them by relative path and keeps no copy. A file added to
 /// the folder without a line here fails
 /// `later_migration_list_is_the_whole_folder`.
-pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 34] = [
+pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 35] = [
     (
         LIFECYCLE_RECORD_MIGRATION_VERSION,
         "1001_lifecycle_record.sql",
@@ -668,6 +679,11 @@ pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 34] = [
         NOTICES_AFTER_THE_COMMIT_MIGRATION_VERSION,
         "1034_notices_after_the_commit.sql",
         include_str!("../../migrations/1034_notices_after_the_commit.sql"),
+    ),
+    (
+        RUN_TABLES_MIGRATION_VERSION,
+        "1030_run_tables.sql",
+        include_str!("../../migrations/1030_run_tables.sql"),
     ),
 ];
 
@@ -1022,7 +1038,7 @@ struct MigrationSource {
 /// The embedded chain, in apply order: the baseline, then the migrations of
 /// [`LATER_MIGRATION_FILES`]. The Python client installs through the core,
 /// so both clients apply the same chain.
-const MIGRATION_SOURCES: [MigrationSource; 35] = [
+const MIGRATION_SOURCES: [MigrationSource; 36] = [
     // The baseline creates horsies_client_family with the CHECK
     // horsies_client_family_family_known: family IN ('PYTHON', 'RUST')
     // (baseline `0001_tables.sql`). Online: it runs on an empty database
@@ -1626,6 +1642,22 @@ const MIGRATION_SOURCES: [MigrationSource; 35] = [
         admitted_families: &[],
         readers: ReaderPublication::NotPublished,
         locking: MigrationLocking::Online,
+        exact_indexes: &[],
+        retired_indexes: &[],
+    },
+    // The migration renames six tables with their columns, constraints and
+    // indexes, writes ACTIVE into each PENDING or RUNNING run, changes the
+    // type of is_subworkflow (a rewrite of horsies_graph_nodes and its
+    // indexes), adds CHECKs and creates functions again. It publishes no
+    // reader. Exclusive: the renames, the type changes and the new CHECKs
+    // take ACCESS EXCLUSIVE on the six tables.
+    MigrationSource {
+        version: LATER_MIGRATION_FILES[34].0,
+        description: "run tables",
+        script: SqlScript::new("migration_1030_run_tables", LATER_MIGRATION_FILES[34].2),
+        admitted_families: &[],
+        readers: ReaderPublication::NotPublished,
+        locking: MigrationLocking::Exclusive,
         exact_indexes: &[],
         retired_indexes: &[],
     },

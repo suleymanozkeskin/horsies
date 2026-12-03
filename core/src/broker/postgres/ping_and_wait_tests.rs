@@ -200,11 +200,11 @@ async fn a_workflow_wait_dropped_while_it_waits_unlistens_its_channel() {
     let (broker, pool) = listener_broker(&application_name).await;
     let workflow_id = Uuid::new_v4();
     sql::query(
-        "INSERT INTO horsies_workflows (
+        "INSERT INTO horsies_runs (
              id, name, status, on_error, definition_key, depth,
-             root_workflow_id, sent_at, created_at, started_at, updated_at
-         ) VALUES ($1, 'workflow_wait_drop', 'RUNNING', 'fail', $2, 0, $1,
-                   NOW(), NOW(), NOW(), NOW())",
+             root_run_id, sent_at, created_at, started_at, updated_at, form, build_stage
+         ) VALUES ($1, 'workflow_wait_drop', 'ACTIVE', 'fail', $2, 0, $1,
+                   NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')",
     )
     .bind(workflow_id)
     .bind(format!("test.workflow-wait-drop.{workflow_id}"))
@@ -226,7 +226,7 @@ async fn a_workflow_wait_dropped_while_it_waits_unlistens_its_channel() {
 
     let unlistened =
         wait_for_listener_statement(&pool, &application_name, UNLISTEN_WORKFLOW_DONE).await;
-    sql::query("DELETE FROM horsies_workflows WHERE id = $1")
+    sql::query("DELETE FROM horsies_runs WHERE id = $1")
         .bind(workflow_id)
         .execute(&pool)
         .await

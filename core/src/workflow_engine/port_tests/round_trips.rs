@@ -196,7 +196,7 @@ async fn start_on(
 /// The statuses of the nodes of `workflow_id`, by index.
 async fn node_statuses(pool: &TestPool, workflow_id: Uuid) -> Vec<String> {
     sql::query_scalar(
-        "SELECT status FROM horsies_workflow_tasks WHERE workflow_id = $1 ORDER BY task_index",
+        "SELECT status FROM horsies_graph_nodes WHERE run_id = $1 ORDER BY node_index",
     )
     .bind(workflow_id)
     .fetch_all(pool)
@@ -263,7 +263,7 @@ async fn phase_two_round_trips_follow_the_shape() {
                     statuses[1..].iter().all(|each| each == "ENQUEUED"),
                     "{shape:?}: {statuses:?}"
                 );
-                assert_eq!(workflow, "RUNNING", "{shape:?}");
+                assert_eq!(workflow, "ACTIVE", "{shape:?}");
             }
             (Shape::Single, NodeReport::Success) => assert_eq!(workflow, "COMPLETED"),
             (Shape::Subworkflow, NodeReport::Success) => {

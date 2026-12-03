@@ -52,7 +52,7 @@ async def _get_workflow_status(
 ) -> str:
     """Get workflow status."""
     result = await session.execute(
-        text('SELECT status FROM horsies_workflows WHERE id = :wf_id'),
+        text('SELECT status FROM horsies_runs WHERE id = :wf_id'),
         {'wf_id': workflow_id},
     )
     row = result.fetchone()
@@ -67,8 +67,8 @@ async def _get_task_status(
     """Get workflow task status."""
     result = await session.execute(
         text("""
-            SELECT status FROM horsies_workflow_tasks
-            WHERE workflow_id = :wf_id AND task_index = :idx
+            SELECT status FROM horsies_graph_nodes
+            WHERE run_id = :wf_id AND node_index = :idx
         """),
         {'wf_id': workflow_id, 'idx': task_index},
     )
@@ -88,7 +88,7 @@ class TestEnqueuedFailureConversion:
         broker: PostgresBroker,
         app: Horsies,
     ) -> _SetupTuple:
-        await session.execute(text('TRUNCATE horsies_workflow_tasks, horsies_workflows, horsies_tasks CASCADE'))
+        await session.execute(text('TRUNCATE horsies_graph_nodes, horsies_runs, horsies_tasks CASCADE'))
         await session.commit()
         return session, broker, app
 
@@ -116,15 +116,15 @@ class TestEnqueuedFailureConversion:
 
         # Manually set workflow to PAUSED
         await session.execute(
-            text("UPDATE horsies_workflows SET status = 'PAUSED' WHERE id = :wf_id"),
+            text("UPDATE horsies_runs SET status = 'PAUSED' WHERE id = :wf_id"),
             {'wf_id': handle.workflow_id},
         )
         # Manually set B to READY (simulating it was blocked during enqueue)
         await session.execute(
             text("""
-                UPDATE horsies_workflow_tasks
+                UPDATE horsies_graph_nodes
                 SET status = 'READY'
-                WHERE workflow_id = :wf_id AND task_index = 1
+                WHERE run_id = :wf_id AND node_index = 1
             """),
             {'wf_id': handle.workflow_id},
         )
@@ -146,7 +146,7 @@ class TestEnqueuedFailureConversion:
         # Verify task_id was created
         wt_result = await session.execute(
             text(
-                'SELECT task_id FROM horsies_workflow_tasks WHERE workflow_id = :wf_id AND task_index = 1'
+                'SELECT task_id FROM horsies_graph_nodes WHERE run_id = :wf_id AND node_index = 1'
             ),
             {'wf_id': handle.workflow_id},
         )
@@ -174,7 +174,7 @@ class TestEnqueuedFailureConversion:
         handle = await start_ok(spec, broker)
 
         # Workflow is RUNNING
-        assert await _get_workflow_status(session, str(handle.workflow_id)) == 'RUNNING'
+        assert await _get_workflow_status(session, str(handle.workflow_id)) == 'ACTIVE'
 
         # Resume should be no-op (returns False)
         resume_r = await handle.resume_async()
@@ -183,7 +183,7 @@ class TestEnqueuedFailureConversion:
         assert resumed is False
 
         # Status unchanged
-        assert await _get_workflow_status(session, str(handle.workflow_id)) == 'RUNNING'
+        assert await _get_workflow_status(session, str(handle.workflow_id)) == 'ACTIVE'
 
 
 @pytest.mark.integration
@@ -199,7 +199,7 @@ class TestValidationGuards:
         app: Horsies,
     ) -> _SetupTuple:
         """Clean tables and return fixtures."""
-        await session.execute(text('TRUNCATE horsies_workflow_tasks, horsies_workflows, horsies_tasks CASCADE'))
+        await session.execute(text('TRUNCATE horsies_graph_nodes, horsies_runs, horsies_tasks CASCADE'))
         await session.commit()
         return session, broker, app
 
@@ -277,7 +277,7 @@ class TestWorkflowStartErrors:
     ) -> _SetupTuple:
         """Clean tables and return fixtures."""
         await session.execute(
-            text('TRUNCATE horsies_workflow_tasks, horsies_workflows, horsies_tasks CASCADE'),
+            text('TRUNCATE horsies_graph_nodes, horsies_runs, horsies_tasks CASCADE'),
         )
         await session.commit()
         return session, broker, app
@@ -478,7 +478,7 @@ class TestWorkflowStartErrors:
         )
         await session.execute(
             text(
-                'CREATE TRIGGER it_refuse_child_start BEFORE INSERT ON horsies_workflows '
+                'CREATE TRIGGER it_refuse_child_start BEFORE INSERT ON horsies_runs '
                 'FOR EACH ROW EXECUTE FUNCTION it_refuse_child_start()'
             ),
         )
@@ -488,7 +488,7 @@ class TestWorkflowStartErrors:
             r = await start_workflow_async(spec, broker)
         finally:
             await session.execute(
-                text('DROP TRIGGER it_refuse_child_start ON horsies_workflows'),
+                text('DROP TRIGGER it_refuse_child_start ON horsies_runs'),
             )
             await session.execute(text('DROP FUNCTION it_refuse_child_start()'))
             await session.commit()
@@ -500,7 +500,7 @@ class TestWorkflowStartErrors:
         # Verify no rows persisted
         wf_check = await session.execute(
             text(
-                'SELECT count(*) FROM horsies_workflows '
+                'SELECT count(*) FROM horsies_runs '
                 "WHERE name IN ('rollback_wf', :broken, :child)"
             ),
             {'broken': RollbackBroken.name, 'child': RollbackChild.name},

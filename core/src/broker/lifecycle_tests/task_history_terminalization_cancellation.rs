@@ -28,16 +28,16 @@ async fn links_to_distinct_workflows_fail_closed() {
         },
     )
     .await;
-    let first_workflow = link_workflow_task(&pool, task_id, "COMPLETED", "RUNNING").await;
+    let first_workflow = link_workflow_task(&pool, task_id, "COMPLETED", "ACTIVE").await;
     let second_workflow = Uuid::new_v4();
-    seed_workflow(&pool, second_workflow, "RUNNING").await;
+    seed_workflow(&pool, second_workflow, "ACTIVE").await;
 
     let second_link = try_seed_node(&pool, second_workflow, Some(task_id), "FAILED").await;
 
     assert_refused(
         second_link,
         "23505",
-        Constraint::Named("ix_horsies_workflow_tasks_task_id"),
+        Constraint::Named("ix_horsies_graph_nodes_task_id"),
     );
     cleanup_tasks(&pool, &[task_id]).await;
     cleanup_workflows(&pool, &[first_workflow, second_workflow]).await;

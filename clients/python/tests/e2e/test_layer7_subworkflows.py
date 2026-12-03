@@ -210,7 +210,7 @@ async def _wait_for_subworkflow_id(
         row = rows.get(node_id)
         if row is None:
             return False
-        raw_child_id = row['sub_workflow_id']
+        raw_child_id = row['child_run_id']
         if isinstance(raw_child_id, str):
             child_id = raw_child_id
             return True
@@ -267,8 +267,8 @@ async def _mark_workflow_task_completed(
         row_result = await session.execute(
             text("""
                 SELECT task_id
-                FROM horsies_workflow_tasks
-                WHERE workflow_id = :wf_id AND node_id = :node_id
+                FROM horsies_graph_nodes
+                WHERE run_id = :wf_id AND node_id = :node_id
             """),
             {'wf_id': workflow_id, 'node_id': node_id},
         )
@@ -284,9 +284,9 @@ async def _mark_workflow_task_completed(
             )
         await session.execute(
             text("""
-                UPDATE horsies_workflow_tasks
+                UPDATE horsies_graph_nodes
                 SET status = 'COMPLETED', result = :result, completed_at = NOW()
-                WHERE workflow_id = :wf_id AND node_id = :node_id
+                WHERE run_id = :wf_id AND node_id = :node_id
             """),
             {'wf_id': workflow_id, 'node_id': node_id, 'result': result_json},
         )
@@ -300,9 +300,9 @@ async def _workflow_row(
     async with current_resources(broker).session_factory() as session:
         result = await session.execute(
             text("""
-                SELECT id, name, status, result, error, parent_workflow_id,
-                       parent_task_index, depth, root_workflow_id
-                FROM horsies_workflows
+                SELECT id, name, status, result, error, parent_run_id,
+                       parent_node_index, depth, root_run_id
+                FROM horsies_runs
                 WHERE id = :wf_id
             """),
             {'wf_id': workflow_id},
@@ -318,10 +318,10 @@ async def _workflow_tree_rows(
     async with current_resources(broker).session_factory() as session:
         result = await session.execute(
             text("""
-                SELECT id, name, status, result, error, parent_workflow_id,
-                       parent_task_index, depth, root_workflow_id
-                FROM horsies_workflows
-                WHERE id = :root_id OR root_workflow_id = :root_id
+                SELECT id, name, status, result, error, parent_run_id,
+                       parent_node_index, depth, root_run_id
+                FROM horsies_runs
+                WHERE id = :root_id OR root_run_id = :root_id
                 ORDER BY depth, name
             """),
             {'root_id': root_workflow_id},
@@ -336,12 +336,12 @@ async def _workflow_task_rows(
     async with current_resources(broker).session_factory() as session:
         result = await session.execute(
             text("""
-                SELECT task_index, node_id, task_name, status, result,
-                       error, task_id, is_subworkflow, sub_workflow_id,
-                       sub_workflow_name, sub_workflow_summary
-                FROM horsies_workflow_tasks
-                WHERE workflow_id = :wf_id
-                ORDER BY task_index
+                SELECT node_index, node_id, task_name, status, result,
+                       error, task_id, node_kind, child_run_id,
+                       child_workflow_name, child_run_summary
+                FROM horsies_graph_nodes
+                WHERE run_id = :wf_id
+                ORDER BY node_index
             """),
             {'wf_id': workflow_id},
         )
@@ -372,14 +372,14 @@ async def test_subworkflow_success_full_surface_matrix(
         assert len(task_rows) == 1
         parent_task = task_rows[0]
         assert parent_task['status'] == 'COMPLETED'
-        assert parent_task['is_subworkflow'] is True
-        child_id = parent_task['sub_workflow_id']
+        assert parent_task['node_kind'] == 'CHILD_GRAPH'
+        child_id = parent_task['child_run_id']
         assert isinstance(child_id, str)
 
         stored_result = _decode_task_result_column(parent_task['result'], int)
         assert stored_result == Succeeded(11)
 
-        summary = _decode_summary_column(parent_task['sub_workflow_summary'])
+        summary = _decode_summary_column(parent_task['child_run_summary'])
         assert summary.status == WorkflowStatus.COMPLETED
         assert summary.output == 11
         assert summary.total_nodes == 1
@@ -387,10 +387,10 @@ async def test_subworkflow_success_full_surface_matrix(
 
         child_row = await _workflow_row(broker, child_id)
         assert child_row['status'] == 'COMPLETED'
-        assert child_row['parent_workflow_id'] == str(handle.workflow_id)
-        assert child_row['parent_task_index'] == parent_task['task_index']
+        assert child_row['parent_run_id'] == str(handle.workflow_id)
+        assert child_row['parent_node_index'] == parent_task['node_index']
         assert child_row['depth'] == 1
-        assert child_row['root_workflow_id'] == str(handle.workflow_id)
+        assert child_row['root_run_id'] == str(handle.workflow_id)
 
         task_infos = _unwrap_handle_result(await asyncio.to_thread(handle.nodes))
         assert len(task_infos) == 1
@@ -425,7 +425,7 @@ async def test_subworkflow_failure_fail_policy_preserves_error_everywhere(
         task_rows = await _workflow_task_rows(broker, str(handle.workflow_id))
         assert len(task_rows) == 1
         parent_task = task_rows[0]
-        child_id = parent_task['sub_workflow_id']
+        child_id = parent_task['child_run_id']
         assert isinstance(child_id, str)
         assert parent_task['status'] == 'FAILED'
 
@@ -478,7 +478,7 @@ async def test_subworkflow_failure_pause_policy_preserves_error_after_resume(
 
         task_rows = await _workflow_task_rows(broker, str(handle.workflow_id))
         parent_task = task_rows[0]
-        child_id = parent_task['sub_workflow_id']
+        child_id = parent_task['child_run_id']
         assert isinstance(child_id, str)
         assert parent_task['status'] == 'FAILED'
         _assert_subworkflow_error(
@@ -622,16 +622,16 @@ async def test_parallel_subworkflows_preserve_independent_success_and_failure(
         fail_row = by_node[wf_tasks.node_e2e_sub_parallel_fail_child.node_id]
         assert ok_row['status'] == 'COMPLETED'
         assert fail_row['status'] == 'FAILED'
-        assert ok_row['sub_workflow_id'] != fail_row['sub_workflow_id']
+        assert ok_row['child_run_id'] != fail_row['child_run_id']
 
         assert _decode_task_result_column(ok_row['result'], int) == Succeeded(11)
         _assert_subworkflow_error(
             _decode_task_result_column(fail_row['result'], int),
-            child_id=fail_row['sub_workflow_id'],
+            child_id=fail_row['child_run_id'],
         )
 
-        ok_summary = _decode_summary_column(ok_row['sub_workflow_summary'])
-        fail_summary = _decode_summary_column(fail_row['sub_workflow_summary'])
+        ok_summary = _decode_summary_column(ok_row['child_run_summary'])
+        fail_summary = _decode_summary_column(fail_row['child_run_summary'])
         assert ok_summary.status == WorkflowStatus.COMPLETED
         assert fail_summary.status == WorkflowStatus.FAILED
 
@@ -660,11 +660,11 @@ async def test_nested_subworkflow_success_records_depth_root_and_result(
         middle = next(row for row in tree if row['depth'] == 1)
         leaf = next(row for row in tree if row['depth'] == 2)
 
-        assert root['parent_workflow_id'] is None
-        assert middle['parent_workflow_id'] == str(handle.workflow_id)
-        assert middle['root_workflow_id'] == str(handle.workflow_id)
-        assert leaf['parent_workflow_id'] == middle['id']
-        assert leaf['root_workflow_id'] == str(handle.workflow_id)
+        assert root['parent_run_id'] is None
+        assert middle['parent_run_id'] == str(handle.workflow_id)
+        assert middle['root_run_id'] == str(handle.workflow_id)
+        assert leaf['parent_run_id'] == middle['id']
+        assert leaf['root_run_id'] == str(handle.workflow_id)
         assert middle['status'] == 'COMPLETED'
         assert leaf['status'] == 'COMPLETED'
 
@@ -687,7 +687,7 @@ async def test_nested_subworkflow_failure_surfaces_each_child_error(
         assert status == 'FAILED'
 
         root_tasks = await _workflow_task_rows(broker, str(handle.workflow_id))
-        middle_id = root_tasks[0]['sub_workflow_id']
+        middle_id = root_tasks[0]['child_run_id']
         assert isinstance(middle_id, str)
 
         root_result = await asyncio.to_thread(handle.get, wait_ms=2000)
@@ -700,7 +700,7 @@ async def test_nested_subworkflow_failure_surfaces_each_child_error(
         assert middle_error.sub_workflow_summary.failed_nodes == 1
 
         middle_tasks = await _workflow_task_rows(broker, middle_id)
-        leaf_id = middle_tasks[0]['sub_workflow_id']
+        leaf_id = middle_tasks[0]['child_run_id']
         assert isinstance(leaf_id, str)
         middle_task_result = _decode_task_result_column(middle_tasks[0]['result'], int)
         _assert_subworkflow_error(middle_task_result, child_id=leaf_id)
@@ -772,9 +772,9 @@ async def test_runtime_built_child_reads_its_shard_nodes_through_workflow_ctx(
             parent_row = (
                 await session.execute(
                     text("""
-                        SELECT sub_workflow_id
-                        FROM horsies_workflow_tasks
-                        WHERE workflow_id = :wf_id AND node_id = 'report'
+                        SELECT child_run_id
+                        FROM horsies_graph_nodes
+                        WHERE run_id = :wf_id AND node_id = 'report'
                     """),
                     {'wf_id': handle.workflow_id},
                 )
@@ -784,9 +784,9 @@ async def test_runtime_built_child_reads_its_shard_nodes_through_workflow_ctx(
                 await session.execute(
                     text("""
                         SELECT node_id, status
-                        FROM horsies_workflow_tasks
-                        WHERE workflow_id = :wf_id
-                        ORDER BY task_index
+                        FROM horsies_graph_nodes
+                        WHERE run_id = :wf_id
+                        ORDER BY node_index
                     """),
                     {'wf_id': parent_row.sub_workflow_id},
                 )
@@ -893,7 +893,7 @@ async def test_subworkflow_join_any_first_success(
         assert status == 'COMPLETED'
         assert_succeeded(await asyncio.to_thread(handle.get, wait_ms=2000), expected_value=11)
         rows = _rows_by_node(await _workflow_task_rows(broker, str(handle.workflow_id)))
-        assert rows[child.node_id or '']['sub_workflow_id'] == child_id
+        assert rows[child.node_id or '']['child_run_id'] == child_id
         assert rows[child.node_id or '']['status'] == 'COMPLETED'
 
 
@@ -936,7 +936,7 @@ async def test_subworkflow_join_any_all_fail(
         assert rows[fail_a.node_id or '']['status'] == 'FAILED'
         assert rows[fail_b.node_id or '']['status'] == 'FAILED'
         assert rows[child.node_id or '']['status'] == 'SKIPPED'
-        assert rows[child.node_id or '']['sub_workflow_id'] is None
+        assert rows[child.node_id or '']['child_run_id'] is None
 
 
 async def test_subworkflow_join_quorum_met(
@@ -1084,7 +1084,7 @@ async def test_subworkflow_join_quorum_impossible(
             {'SKIPPED'},
         )
         rows = _rows_by_node(await _workflow_task_rows(broker, str(handle.workflow_id)))
-        assert skipped['sub_workflow_id'] is None
+        assert skipped['child_run_id'] is None
         assert rows[slow_c.node_id or '']['status'] in {'ENQUEUED', 'RUNNING'}
 
         status = await wait_for_workflow_completion(
@@ -1262,7 +1262,7 @@ async def test_subworkflow_cancel_running_child_cascade(
         child_id = await _wait_for_subworkflow_id(
             broker, str(handle.workflow_id), child.node_id or '',
         )
-        await _wait_for_workflow_status(broker, child_id, {'RUNNING'})
+        await _wait_for_workflow_status(broker, child_id, {'ACTIVE'})
 
         cancel_result = await asyncio.to_thread(handle.cancel)
         assert is_ok(cancel_result), f'cancel failed: {cancel_result}'
@@ -1312,7 +1312,7 @@ async def test_subworkflow_cancel_before_start(
         assert status == 'CANCELLED'
         rows = _rows_by_node(await _workflow_task_rows(broker, str(handle.workflow_id)))
         assert rows[child.node_id or '']['status'] == 'SKIPPED'
-        assert rows[child.node_id or '']['sub_workflow_id'] is None
+        assert rows[child.node_id or '']['child_run_id'] is None
 
 
 async def test_subworkflow_cancel_after_complete_noop(
@@ -1521,9 +1521,9 @@ async def test_subworkflow_recovery_ready_unstarted(
     async with current_resources(broker).session_factory() as session:
         await session.execute(
             text("""
-                UPDATE horsies_workflow_tasks
+                UPDATE horsies_graph_nodes
                 SET status = 'READY'
-                WHERE workflow_id = :wf_id AND node_id = :node_id
+                WHERE run_id = :wf_id AND node_id = :node_id
             """),
             {'wf_id': handle.workflow_id, 'node_id': child.node_id},
         )
@@ -1565,13 +1565,13 @@ async def test_subworkflow_recovery_child_complete_parent_not_updated(
         assert status == 'COMPLETED'
 
     rows = await _workflow_task_rows(broker, str(handle.workflow_id))
-    child_id = rows[0]['sub_workflow_id']
+    child_id = rows[0]['child_run_id']
     assert isinstance(child_id, str)
     async with current_resources(broker).session_factory() as session:
         await session.execute(
             text("""
-                UPDATE horsies_workflows
-                SET status = 'RUNNING', result = NULL, error = NULL,
+                UPDATE horsies_runs
+                SET status = 'ACTIVE', result = NULL, error = NULL,
                     completed_at = NULL, updated_at = NOW()
                 WHERE id = :wf_id
             """),
@@ -1579,10 +1579,10 @@ async def test_subworkflow_recovery_child_complete_parent_not_updated(
         )
         await session.execute(
             text("""
-                UPDATE horsies_workflow_tasks
+                UPDATE horsies_graph_nodes
                 SET status = 'RUNNING', result = NULL,
-                    sub_workflow_summary = NULL, completed_at = NULL
-                WHERE workflow_id = :wf_id AND task_index = 0
+                    child_run_summary = NULL, completed_at = NULL
+                WHERE run_id = :wf_id AND node_index = 0
             """),
             {'wf_id': handle.workflow_id},
         )
@@ -1611,13 +1611,13 @@ async def test_subworkflow_recovery_failed_child_parent_not_updated(
         assert status == 'FAILED'
 
     rows = await _workflow_task_rows(broker, str(handle.workflow_id))
-    child_id = rows[0]['sub_workflow_id']
+    child_id = rows[0]['child_run_id']
     assert isinstance(child_id, str)
     async with current_resources(broker).session_factory() as session:
         await session.execute(
             text("""
-                UPDATE horsies_workflows
-                SET status = 'RUNNING', result = NULL, error = NULL,
+                UPDATE horsies_runs
+                SET status = 'ACTIVE', result = NULL, error = NULL,
                     completed_at = NULL, updated_at = NOW()
                 WHERE id = :wf_id
             """),
@@ -1625,10 +1625,10 @@ async def test_subworkflow_recovery_failed_child_parent_not_updated(
         )
         await session.execute(
             text("""
-                UPDATE horsies_workflow_tasks
+                UPDATE horsies_graph_nodes
                 SET status = 'RUNNING', result = NULL,
-                    sub_workflow_summary = NULL, completed_at = NULL
-                WHERE workflow_id = :wf_id AND task_index = 0
+                    child_run_summary = NULL, completed_at = NULL
+                WHERE run_id = :wf_id AND node_index = 0
             """),
             {'wf_id': handle.workflow_id},
         )
@@ -1697,8 +1697,8 @@ async def test_subworkflow_recovery_outputless_recovery(
     async with current_resources(broker).session_factory() as session:
         await session.execute(
             text("""
-                UPDATE horsies_workflows
-                SET status = 'RUNNING', result = NULL, error = NULL,
+                UPDATE horsies_runs
+                SET status = 'ACTIVE', result = NULL, error = NULL,
                     completed_at = NULL, updated_at = NOW()
                 WHERE id = :wf_id
             """),
@@ -2151,7 +2151,7 @@ async def test_subworkflow_deep_outputless_all_failed_required(
         for node in (fail_a, fail_b):
             row = rows[node.node_id or '']
             assert row['status'] == 'FAILED'
-            child_id = row['sub_workflow_id']
+            child_id = row['child_run_id']
             assert isinstance(child_id, str)
             _assert_subworkflow_error(
                 _decode_task_result_column(row['result'], int),

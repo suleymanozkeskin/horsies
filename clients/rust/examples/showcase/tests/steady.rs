@@ -20,16 +20,16 @@ const RETURN_WORKFLOW: &str = "returns_review";
 const RESTOCK_WORKFLOW: &str = "restock";
 
 /// The count of the workflows named `name` in the showcase database. A
-/// database where no app has started yet has no `horsies_workflows` table,
+/// database where no app has started yet has no `horsies_runs` table,
 /// and so no workflow: the count is 0.
 async fn workflow_count(store: &Store, name: &str) -> i64 {
-    let table: Option<String> = sqlx::query_scalar("SELECT to_regclass('horsies_workflows')::text")
+    let table: Option<String> = sqlx::query_scalar("SELECT to_regclass('horsies_runs')::text")
         .fetch_one(store.pool())
         .await
-        .unwrap_or_else(|error| panic!("the lookup of horsies_workflows: {error}"));
+        .unwrap_or_else(|error| panic!("the lookup of horsies_runs: {error}"));
     match table {
         None => 0,
-        Some(_) => sqlx::query_scalar("SELECT count(*) FROM horsies_workflows WHERE name = $1")
+        Some(_) => sqlx::query_scalar("SELECT count(*) FROM horsies_runs WHERE name = $1")
             .bind(name)
             .fetch_one(store.pool())
             .await

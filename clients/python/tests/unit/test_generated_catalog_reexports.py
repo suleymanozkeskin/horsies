@@ -206,7 +206,7 @@ REEXPORTS: Final[tuple[tuple[type[enum.Enum], type[enum.Enum], tuple[str, ...]],
     (
         enums.WorkflowStatus,
         horsies._catalog.status.WorkflowStatus,
-        ('PENDING', 'RUNNING', 'COMPLETED', 'FAILED', 'PAUSED', 'CANCELLED', 'EXPIRED'),
+        ('ACTIVE', 'COMPLETED', 'FAILED', 'PAUSED', 'CANCELLED', 'EXPIRED'),
     ),
     (
         enums.WorkflowNodeStatus,

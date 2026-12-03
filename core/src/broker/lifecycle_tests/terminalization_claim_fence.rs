@@ -297,7 +297,7 @@ async fn t16_skips_tasks_whose_workflow_is_not_cancelled() {
     let pool = pool().await;
     let (_, reclaimed) = generations();
     let task_id = seed_task(&pool, &workflow_task_claimed_at(reclaimed)).await;
-    let workflow_id = link_workflow_task(&pool, task_id, "ENQUEUED", "RUNNING").await;
+    let workflow_id = link_workflow_task(&pool, task_id, "ENQUEUED", "ACTIVE").await;
 
     let outcomes = terminalize(
         &pool,

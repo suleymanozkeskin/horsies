@@ -58,7 +58,7 @@ async fn mixed_batch_moves_only_eligible_rows() {
     )
     .await;
     set_deadline(&pool, workflow_task, Deadline::PassedSecondsAgo(600.0)).await;
-    let workflow_id = link_workflow_task(&pool, workflow_task, "PENDING", "RUNNING").await;
+    let workflow_id = link_workflow_task(&pool, workflow_task, "PENDING", "ACTIVE").await;
     let not_expired = seed_task(&pool, &TaskSeed::pending()).await;
     set_deadline(&pool, not_expired, Deadline::AheadSeconds(1_800.0)).await;
     let claimed = seed_task(&pool, &TaskSeed::claimed()).await;
@@ -134,7 +134,7 @@ async fn batch_deferred_fence_raises_before_any_move() {
     )
     .await;
     set_deadline(&pool, workflow_task, Deadline::PassedSecondsAgo(600.0)).await;
-    let workflow_id = link_workflow_task(&pool, workflow_task, "PENDING", "RUNNING").await;
+    let workflow_id = link_workflow_task(&pool, workflow_task, "PENDING", "ACTIVE").await;
 
     let refused =
         sql::query("SELECT * FROM horsies_expire_pending_tasks(10, NULL, 'TASK_EXPIRED')")

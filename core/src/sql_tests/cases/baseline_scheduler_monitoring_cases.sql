@@ -745,24 +745,24 @@ SELECT test_live_task('00000000-0000-4000-8000-0000000000c1', 'RUNNING', 'app.li
                       now() - interval '10 minutes', now() - interval '5 minutes', 1, now() + interval '1 hour');
 SELECT test_attempt('00000000-0000-4000-8000-0000000000c1', 2, 'FAILED', TRUE);
 SELECT test_attempt('00000000-0000-4000-8000-0000000000c1', 1, 'WORKER_FAILURE', TRUE);
-INSERT INTO horsies_workflows (
-    id, name, definition_key, status, on_error, output_task_index, success_policy, result, error,
-    parent_workflow_id, parent_task_index, root_workflow_id, depth, sent_at, created_at, started_at, completed_at,
-    updated_at
+INSERT INTO horsies_runs (
+    id, name, definition_key, status, on_error, output_node_index, success_policy, result, error,
+    parent_run_id, parent_node_index, root_run_id, depth, sent_at, created_at, started_at, completed_at,
+    updated_at, form, build_stage
 ) VALUES (
-    '00000000-0000-4000-8000-0000000000f1', 'wf', NULL, 'RUNNING', 'fail', NULL, NULL, NULL, NULL,
-    NULL, NULL, '00000000-0000-4000-8000-0000000000f1', 0, now(), now(), now(), NULL, now()
+    '00000000-0000-4000-8000-0000000000f1', 'wf', NULL, 'ACTIVE', 'fail', NULL, NULL, NULL, NULL,
+    NULL, NULL, '00000000-0000-4000-8000-0000000000f1', 0, now(), now(), now(), NULL, now(), 'GRAPH', 'BUILT'
 );
-INSERT INTO horsies_workflow_tasks (
-    id, workflow_id, task_index, node_id, task_name, input, queue_name, priority, dependencies, args_from,
-    workflow_ctx_from, allow_failed_deps, join_type, min_success, task_options, max_retries, execution,
-    good_until, retention_class_key, downstream_subworkflow, status, task_id, is_subworkflow, sub_workflow_id,
-    sub_workflow_name, sub_definition_key, sub_workflow_params, sub_workflow_summary, result, error, created_at,
+INSERT INTO horsies_graph_nodes (
+    id, run_id, node_index, node_id, task_name, input, queue_name, priority, dependencies, args_from,
+    context_from, allow_failed_dependencies, join_type, min_success, task_options, max_retries, execution,
+    good_until, retention_class_key, downstream_child_graph, status, task_id, node_kind, child_run_id,
+    child_workflow_name, child_builder_name, child_input_given, child_run_summary, result, error, created_at,
     started_at, completed_at
 ) VALUES (
     gen_random_uuid(), '00000000-0000-4000-8000-0000000000f1', 3, 'node_3', 'app.live', '{}', 'default', 50, '{}',
-    NULL, NULL, FALSE, 'all', NULL, NULL, 3, 'SHARED_ASYNC', NULL, 'forever', 'NONE', 'RUNNING',
-    '00000000-0000-4000-8000-0000000000c1', FALSE, NULL, NULL, NULL, NULL, NULL, NULL, NULL, now(), now(), NULL
+    NULL, NULL, 'NONE', 'all', NULL, NULL, 3, 'SHARED_ASYNC', NULL, 'forever', 'NONE', 'RUNNING',
+    '00000000-0000-4000-8000-0000000000c1', 'TASK', NULL, NULL, NULL, NULL, NULL, NULL, NULL, now(), now(), NULL
 );
 UPDATE horsies_tasks SET trace_carrier = '{"traceparent":"c1"}', trace_id = decode(repeat('c1', 16), 'hex')
 WHERE id = '00000000-0000-4000-8000-0000000000c1';
@@ -915,7 +915,7 @@ SELECT dblink_send_query(
     BEGIN
         PERFORM pg_sleep(0.5);
         DELETE FROM horsies_task_attempts WHERE task_id = '00000000-0000-4000-8000-0000000000c1';
-        DELETE FROM horsies_workflow_tasks WHERE task_id = '00000000-0000-4000-8000-0000000000c1';
+        DELETE FROM horsies_graph_nodes WHERE task_id = '00000000-0000-4000-8000-0000000000c1';
         DELETE FROM horsies_tasks WHERE id = '00000000-0000-4000-8000-0000000000c1';
         PERFORM test_history_task('00000000-0000-4000-8000-0000000000c1', 'COMPLETED', 'app.live', 'default',
             'w-live', now() - interval '10 minutes', now() - interval '5 minutes', now(), 1, NULL);
@@ -950,7 +950,7 @@ FROM horsies_monitoring_task_detail('00000000-0000-4000-8000-0000000000c1', FALS
 -- horsies_monitoring_task_list
 ------------------------------------------------------------------------------------------------------------------------
 
-DELETE FROM horsies_workflow_tasks;
+DELETE FROM horsies_graph_nodes;
 DELETE FROM horsies_task_attempts;
 DELETE FROM horsies_tasks;
 DELETE FROM horsies_task_history;

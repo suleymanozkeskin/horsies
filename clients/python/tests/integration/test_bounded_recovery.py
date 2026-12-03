@@ -136,30 +136,30 @@ async def _seed_orphan_task_plan_fixture(
             {'rows': rows},
         )
         await connection.execute(text('''
-            INSERT INTO horsies_workflows (
-                id, name, status, on_error, depth, root_workflow_id,
-                sent_at, created_at, updated_at
+            INSERT INTO horsies_runs (
+                id, name, status, on_error, depth, root_run_id,
+                sent_at, created_at, updated_at, form, build_stage
             ) VALUES (
                 md5('orphan-plan-workflow')::uuid, 'orphan_plan',
-                'RUNNING', 'fail', 0, md5('orphan-plan-workflow')::uuid,
+                'ACTIVE', 'fail', 0, md5('orphan-plan-workflow')::uuid,
                 TIMESTAMPTZ '2026-02-01 00:00:00+00',
-                TIMESTAMPTZ '2026-02-01 00:00:00+00', NOW()
+                TIMESTAMPTZ '2026-02-01 00:00:00+00', NOW(), 'GRAPH', 'BUILT'
             )
         '''))
         await connection.execute(
             text('''
-                INSERT INTO horsies_workflow_tasks (downstream_subworkflow,
-                    id, workflow_id, task_index, task_name, input, queue_name,
-                    priority, dependencies, allow_failed_deps, join_type,
-                    status, task_id, is_subworkflow, created_at,
+                INSERT INTO horsies_graph_nodes (downstream_child_graph,
+                    id, run_id, node_index, task_name, input, queue_name,
+                    priority, dependencies, allow_failed_dependencies, join_type,
+                    status, task_id, node_kind, created_at,
                     max_retries, execution, retention_class_key
                 )
                 SELECT 'NONE', md5('orphan-plan-node-' || item::text)::uuid,
                        md5('orphan-plan-workflow')::uuid,
                        item, 'orphan_plan_task', '{}', 'default', 100,
-                       '{}'::integer[], FALSE, 'all', 'RUNNING',
+                       '{}'::integer[], 'NONE', 'all', 'RUNNING',
                        md5('orphan-plan-task-' || item::text)::uuid,
-                       FALSE,
+                       'TASK',
                        TIMESTAMPTZ '2026-02-01 00:00:00+00'
                            + item * interval '1 millisecond',
                        0, 'ISOLATED', 'standard_30d'
@@ -168,7 +168,7 @@ async def _seed_orphan_task_plan_fixture(
             {'linked_rows': rows - 1},
         )
         await connection.execute(text(
-            'ANALYZE horsies_tasks, horsies_workflow_tasks'
+            'ANALYZE horsies_tasks, horsies_graph_nodes'
         ))
 
 
@@ -302,7 +302,7 @@ async def test_orphan_task_scan_has_a_strict_plan_and_reaches_cycle_end(
     # whether autovacuum analyzed the tables before the EXPLAIN.
     async with engine.begin() as connection:
         await connection.execute(text(
-            'ANALYZE horsies_tasks, horsies_workflow_tasks, horsies_workflows'
+            'ANALYZE horsies_tasks, horsies_graph_nodes, horsies_runs'
         ))
 
     async with engine.begin() as connection:

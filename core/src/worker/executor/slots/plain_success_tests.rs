@@ -213,11 +213,11 @@ fn writer_with_queue_room(broker: Arc<PostgresBroker>) -> OutcomeWriter {
 /// A RUNNING workflow with no nodes yet.
 async fn seed_running_workflow(pool: &TestPool, workflow_id: Uuid) {
     sql::query(
-        "INSERT INTO horsies_workflows (
-             id, name, definition_key, status, on_error, depth, root_workflow_id,
-             sent_at, created_at, started_at, updated_at
-         ) VALUES ($1, 'batch_wf', NULL, 'RUNNING', 'fail', 0, $1,
-                   NOW(), NOW(), NOW(), NOW())",
+        "INSERT INTO horsies_runs (
+             id, name, definition_key, status, on_error, depth, root_run_id,
+             sent_at, created_at, started_at, updated_at, form, build_stage
+         ) VALUES ($1, 'batch_wf', NULL, 'ACTIVE', 'fail', 0, $1,
+                   NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')",
     )
     .bind(workflow_id)
     .execute(pool)
@@ -262,14 +262,14 @@ async fn seed_workflow_node_task(
     .await
     .expect("seed a RUNNING workflow task");
     sql::query(
-        "INSERT INTO horsies_workflow_tasks (
-             downstream_subworkflow,
-             id, workflow_id, task_index, node_id, task_name, input, queue_name, priority,
-             dependencies, allow_failed_deps, join_type, max_retries, execution,
-             retention_class_key, status, task_id, is_subworkflow, created_at, started_at
+        "INSERT INTO horsies_graph_nodes (
+             downstream_child_graph,
+             id, run_id, node_index, node_id, task_name, input, queue_name, priority,
+             dependencies, allow_failed_dependencies, join_type, max_retries, execution,
+             retention_class_key, status, task_id, node_kind, created_at, started_at
          ) VALUES ('NONE', $1, $2, $3, $4, 'plain_success_test', '{}', 'default', 100,
-                   '{}', FALSE, 'all', 0, 'ISOLATED',
-                   'forever', 'RUNNING', $5, FALSE, NOW(), NOW())",
+                   '{}', 'NONE', 'all', 0, 'ISOLATED',
+                   'forever', 'RUNNING', $5, 'TASK', NOW(), NOW())",
     )
     .bind(Uuid::new_v4())
     .bind(workflow_id)
@@ -338,8 +338,8 @@ async fn two_flushers_and_workflow_node_successes_do_not_deadlock() {
         );
     }
     let node_statuses: Vec<String> = sql::query_scalar(
-        "SELECT status::text FROM horsies_workflow_tasks
-         WHERE workflow_id = $1 ORDER BY task_index",
+        "SELECT status::text FROM horsies_graph_nodes
+         WHERE run_id = $1 ORDER BY node_index",
     )
     .bind(workflow_id)
     .fetch_all(&pool)
@@ -348,7 +348,7 @@ async fn two_flushers_and_workflow_node_successes_do_not_deadlock() {
     assert_eq!(node_statuses, vec!["COMPLETED".to_owned(); 4]);
     let task_ids: Vec<Uuid> = every_task.iter().map(|task| task.task_id).collect();
     for statement in [
-        "DELETE FROM horsies_workflow_phase2_pending WHERE task_id = ANY($1)",
+        "DELETE FROM horsies_run_phase2_pending WHERE task_id = ANY($1)",
         "DELETE FROM horsies_task_history WHERE task_id = ANY($1)",
     ] {
         sql::query(statement)
@@ -357,7 +357,7 @@ async fn two_flushers_and_workflow_node_successes_do_not_deadlock() {
             .await
             .expect("remove the test rows");
     }
-    sql::query("DELETE FROM horsies_workflows WHERE id = $1")
+    sql::query("DELETE FROM horsies_runs WHERE id = $1")
         .bind(workflow_id)
         .execute(&pool)
         .await

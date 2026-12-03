@@ -14,7 +14,7 @@ use super::support::{
 use crate::core::workflow::handle_types::WorkflowHandleErrorCode;
 use crate::core::PausedWorkflowAge;
 use crate::core::{
-    OnError, SubWorkflowSummary, TaskResult, WorkflowNodeStatus, WorkflowSpec, WorkflowStatus,
+    OnError, RunState, SubWorkflowSummary, TaskResult, WorkflowNodeStatus, WorkflowSpec,
 };
 use crate::test_support::child_specs::TestChildSpecs;
 use crate::test_support::sql::{self, TestPool};
@@ -39,7 +39,7 @@ fn single(name: &str, on_error: OnError) -> WorkflowSpec {
     single
 }
 
-async fn status(pool: &TestPool, workflow_id: Uuid) -> WorkflowStatus {
+async fn status(pool: &TestPool, workflow_id: Uuid) -> RunState {
     handle(pool, workflow_id).status().await.expect("status()")
 }
 
@@ -56,7 +56,7 @@ async fn status_reads_running() {
     let pool = shared_pool().await;
     let workflow_id = start(&pool, &chain("status_running"), &TestChildSpecs::empty()).await;
 
-    assert_eq!(status(&pool, workflow_id).await, WorkflowStatus::Running);
+    assert_eq!(status(&pool, workflow_id).await, RunState::Active);
 }
 
 /// `TestWorkflowHandleStatus.test_status_completed`
@@ -79,7 +79,7 @@ async fn status_reads_completed() {
     )
     .await;
 
-    assert_eq!(status(&pool, workflow_id).await, WorkflowStatus::Completed);
+    assert_eq!(status(&pool, workflow_id).await, RunState::Completed);
 }
 
 /// `TestWorkflowHandleStatus.test_status_failed`
@@ -97,7 +97,7 @@ async fn status_reads_failed() {
     )
     .await;
 
-    assert_eq!(status(&pool, workflow_id).await, WorkflowStatus::Failed);
+    assert_eq!(status(&pool, workflow_id).await, RunState::Failed);
 }
 
 /// `TestWorkflowHandleStatus.test_status_paused`
@@ -120,7 +120,7 @@ async fn status_reads_paused() {
     )
     .await;
 
-    assert_eq!(status(&pool, workflow_id).await, WorkflowStatus::Paused);
+    assert_eq!(status(&pool, workflow_id).await, RunState::Paused);
 }
 
 /// `TestWorkflowHandleStatus.test_status_nonexistent_returns_not_found`
@@ -145,8 +145,8 @@ async fn paused_an_hour_ago(pool: &TestPool, name: &str) -> Uuid {
     let child_specs = TestChildSpecs::empty();
     let workflow_id = start(pool, &single(name, OnError::Pause), &child_specs).await;
     let _task = finish_node(pool, workflow_id, 0, &err("FAIL", "pause"), &child_specs).await;
-    assert_eq!(status(pool, workflow_id).await, WorkflowStatus::Paused);
-    sql::query("UPDATE horsies_workflows SET updated_at = NOW() - INTERVAL '1 hour' WHERE id = $1")
+    assert_eq!(status(pool, workflow_id).await, RunState::Paused);
+    sql::query("UPDATE horsies_runs SET updated_at = NOW() - INTERVAL '1 hour' WHERE id = $1")
         .bind(workflow_id)
         .execute(pool)
         .await
@@ -170,7 +170,7 @@ async fn an_expired_pause_reads_expired_and_get_gives_workflow_expired() {
         .expect("paused expiry");
 
     assert_eq!(expired, 1);
-    assert_eq!(status(&db.pool, workflow_id).await, WorkflowStatus::Expired);
+    assert_eq!(status(&db.pool, workflow_id).await, RunState::Expired);
     let got = handle(&db.pool, workflow_id)
         .get(Some(Duration::ZERO))
         .await
@@ -195,7 +195,7 @@ async fn the_smallest_age_expires_a_paused_workflow() {
         .expect("paused expiry with the smallest age");
 
     assert_eq!(expired, 1);
-    assert_eq!(status(&db.pool, workflow_id).await, WorkflowStatus::Expired);
+    assert_eq!(status(&db.pool, workflow_id).await, RunState::Expired);
     db.drop().await;
 }
 
@@ -214,7 +214,7 @@ async fn the_longest_age_reads_its_candidates_without_a_range_error() {
         .expect("paused expiry with the longest age");
 
     assert_eq!(expired, 0);
-    assert_eq!(status(&db.pool, workflow_id).await, WorkflowStatus::Paused);
+    assert_eq!(status(&db.pool, workflow_id).await, RunState::Paused);
     db.drop().await;
 }
 
@@ -549,7 +549,7 @@ async fn seed_linked_child(
 #[tokio::test]
 async fn a_started_sub_workflow_node_gives_its_child_id() {
     let pool = shared_pool().await;
-    let (parent, child) = seed_linked_child(&pool, "RUNNING", "RUNNING", None).await;
+    let (parent, child) = seed_linked_child(&pool, "RUNNING", "ACTIVE", None).await;
 
     let tasks = handle(&pool, parent).tasks().await.expect("tasks()");
 
@@ -572,7 +572,7 @@ async fn a_finished_sub_workflow_node_gives_its_summary() {
         .sub_workflow_summary
         .clone()
         .expect("the node gives its summary");
-    assert_eq!(summary.status, WorkflowStatus::Completed);
+    assert_eq!(summary.status, RunState::Completed);
     assert_eq!(
         (
             summary.total_nodes,
@@ -700,7 +700,7 @@ async fn results_keys_two_nodes_of_one_task_by_node_id() {
 }
 
 /// `TestUnknownStoredWorkflowStatus.test_the_database_refuses_an_unknown_status`:
-/// the baseline CHECK `horsies_workflows_status_known` refuses a status
+/// the baseline CHECK `horsies_runs_status_known` refuses a status
 /// outside the catalog, so no handle call can read one. The guarantee moved
 /// into the schema. The value fits `status varchar(9)`, as Python's `BOGUS`,
 /// so the CHECK and not the length limit refuses it.
@@ -709,7 +709,7 @@ async fn the_database_refuses_an_unknown_workflow_status() {
     let pool = shared_pool().await;
     let workflow_id = seed_workflow(&pool, &WorkflowSeed::running()).await;
 
-    let refused = sql::query("UPDATE horsies_workflows SET status = 'BOGUS' WHERE id = $1")
+    let refused = sql::query("UPDATE horsies_runs SET status = 'BOGUS' WHERE id = $1")
         .bind(workflow_id)
         .execute(&pool)
         .await
@@ -718,11 +718,11 @@ async fn the_database_refuses_an_unknown_workflow_status() {
     match refused {
         sql::Error::Database(error) => {
             assert_eq!(Some(error.code().code()), Some("23514"));
-            assert_eq!(error.constraint(), Some("horsies_workflows_status_known"));
+            assert_eq!(error.constraint(), Some("horsies_runs_status_known"));
         }
         other => panic!("expected a check violation, got {other:?}"),
     }
-    assert_eq!(status(&pool, workflow_id).await, WorkflowStatus::Running);
+    assert_eq!(status(&pool, workflow_id).await, RunState::Active);
     end_workflows(&pool, &[workflow_id]).await;
 }
 

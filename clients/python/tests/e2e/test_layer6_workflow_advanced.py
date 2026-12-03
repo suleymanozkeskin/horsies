@@ -262,7 +262,7 @@ async def test_resume_continues_workflow(broker: PostgresBroker) -> None:
             current_resources(broker).session_factory, str(handle.workflow_id)
         )
         assert (
-            wf_status in ('RUNNING', 'COMPLETED')
+            wf_status in ('ACTIVE', 'COMPLETED')
         ), f'Workflow should leave PAUSED after resume, got {wf_status}'
 
         # Wait for completion
@@ -358,12 +358,12 @@ async def test_resume_on_running_noop(broker: PostgresBroker) -> None:
     ):
         handle = await start_ok_in_thread(wf_tasks.spec_pausable)
 
-        # Wait briefly to ensure workflow is RUNNING
+        # Wait briefly to ensure workflow is ACTIVE
         async def _is_running() -> bool:
             wf_status = await get_workflow_status(
                 current_resources(broker).session_factory, str(handle.workflow_id)
             )
-            return wf_status == 'RUNNING'
+            return wf_status == 'ACTIVE'
 
         is_running = await _wait_until(_is_running, timeout_s=5.0)
         assert is_running, 'Workflow should be RUNNING'
@@ -532,8 +532,8 @@ async def test_recovery_preserves_results(broker: PostgresBroker) -> None:
         async with current_resources(broker).session_factory() as session:
             await session.execute(
                 text("""
-                    UPDATE horsies_workflows
-                    SET status = 'RUNNING', completed_at = NULL
+                    UPDATE horsies_runs
+                    SET status = 'ACTIVE', completed_at = NULL
                     WHERE id = :wf_id
                 """),
                 {'wf_id': handle.workflow_id},
@@ -576,19 +576,19 @@ async def test_recovery_preserves_failed_state(broker: PostgresBroker) -> None:
         async with current_resources(broker).session_factory() as session:
             await session.execute(
                 text("""
-                    UPDATE horsies_workflows
-                    SET status = 'RUNNING', completed_at = NULL
+                    UPDATE horsies_runs
+                    SET status = 'ACTIVE', completed_at = NULL
                     WHERE id = :wf_id
                 """),
                 {'wf_id': handle.workflow_id},
             )
             await session.commit()
 
-        # Verify it's RUNNING now
+        # Verify it's ACTIVE now
         wf_status = await get_workflow_status(
             current_resources(broker).session_factory, str(handle.workflow_id)
         )
-        assert wf_status == 'RUNNING'
+        assert wf_status == 'ACTIVE'
 
         # Run recovery
         report = await workflow_recovery_pass(broker)
@@ -860,9 +860,9 @@ async def test_workflow_recovers_after_worker_crash(
         async with current_resources(recovery_broker).session_factory() as session:
             result = await session.execute(
                 sa_text("""
-                    SELECT task_index, task_id FROM horsies_workflow_tasks
-                    WHERE workflow_id = :wf_id AND task_index IN (2, 3)
-                    ORDER BY task_index
+                    SELECT node_index, task_id FROM horsies_graph_nodes
+                    WHERE run_id = :wf_id AND node_index IN (2, 3)
+                    ORDER BY node_index
                 """),
                 {'wf_id': handle.workflow_id},
             )
@@ -874,10 +874,10 @@ async def test_workflow_recovers_after_worker_crash(
         assert raw_task_id_c is not None, 'C should have been enqueued (task_id set)'
         assert raw_task_id_d is not None, 'D should have been enqueued (task_id set)'
         task_id_c = uuid_of_column(
-            raw_task_id_c, column='horsies_workflow_tasks.task_id',
+            raw_task_id_c, column='horsies_graph_nodes.task_id',
         )
         task_id_d = uuid_of_column(
-            raw_task_id_d, column='horsies_workflow_tasks.task_id',
+            raw_task_id_d, column='horsies_graph_nodes.task_id',
         )
 
         # Wait until both underlying tasks are actually RUNNING
@@ -959,11 +959,11 @@ async def test_workflow_recovers_after_worker_crash(
     async with current_resources(recovery_broker).session_factory() as session:
         result = await session.execute(
             sa_text("""
-                SELECT wt.task_index, t.queue_name
-                FROM horsies_workflow_tasks wt
+                SELECT wt.node_index, t.queue_name
+                FROM horsies_graph_nodes wt
                 JOIN itest_task_rows t ON t.id = wt.task_id
-                WHERE wt.workflow_id = :wf_id AND wt.task_index IN (4, 5)
-                ORDER BY wt.task_index
+                WHERE wt.run_id = :wf_id AND wt.node_index IN (4, 5)
+                ORDER BY wt.node_index
             """),
             {'wf_id': handle.workflow_id},
         )
@@ -1002,15 +1002,15 @@ async def _node_task_id(broker: PostgresBroker, workflow_id: str) -> UUID:
         async with current_resources(broker).session_factory() as session:
             result = await session.execute(
                 sa_text("""
-                    SELECT task_id FROM horsies_workflow_tasks
-                    WHERE workflow_id = :wf_id AND task_index = 0 AND task_id IS NOT NULL
+                    SELECT task_id FROM horsies_graph_nodes
+                    WHERE run_id = :wf_id AND node_index = 0 AND task_id IS NOT NULL
                 """),
                 {'wf_id': workflow_id},
             )
             row = result.fetchone()
         if row is None:
             return False
-        found.append(uuid_of_column(row[0], column='horsies_workflow_tasks.task_id'))
+        found.append(uuid_of_column(row[0], column='horsies_graph_nodes.task_id'))
         return True
 
     assert await _wait_until(_has_task, timeout_s=15.0), f'node 0 of {workflow_id} has no task'
@@ -1058,8 +1058,8 @@ async def _assert_workflow_settled(broker: PostgresBroker, workflow_id: str) -> 
         result = await session.execute(
             sa_text("""
                 SELECT
-                    (SELECT count(*) FROM horsies_workflow_phase2_pending WHERE workflow_id = :wf_id),
-                    (SELECT count(*) FROM horsies_workflow_recovery_failures WHERE workflow_id = :wf_id)
+                    (SELECT count(*) FROM horsies_run_phase2_pending WHERE run_id = :wf_id),
+                    (SELECT count(*) FROM horsies_run_recovery_failures WHERE run_id = :wf_id)
             """),
             {'wf_id': workflow_id},
         )

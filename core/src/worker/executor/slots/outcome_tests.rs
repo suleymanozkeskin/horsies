@@ -604,13 +604,11 @@ async fn history_result(pool: &TestPool, task_id: Uuid) -> Option<HistoryResult>
 }
 
 async fn phase_two_record_waits(pool: &TestPool, task_id: Uuid) -> bool {
-    sql::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM horsies_workflow_phase2_pending WHERE task_id = $1)",
-    )
-    .bind(task_id)
-    .fetch_one(pool)
-    .await
-    .expect("read the phase-2 record")
+    sql::query_scalar("SELECT EXISTS (SELECT 1 FROM horsies_run_phase2_pending WHERE task_id = $1)")
+        .bind(task_id)
+        .fetch_one(pool)
+        .await
+        .expect("read the phase-2 record")
 }
 
 async fn remove_history(pool: &TestPool, task_id: Uuid) {

@@ -372,36 +372,36 @@ _INSERT_ATTEMPT_SQL = text(
 
 _INSERT_WORKFLOW_SQL = text(
     """
-    INSERT INTO horsies_workflows (
-        id, name, definition_key, status, on_error, output_task_index,
-        success_policy, result, error, parent_workflow_id, parent_task_index,
-        root_workflow_id, depth, sent_at, created_at, started_at, completed_at,
-        updated_at
+    INSERT INTO horsies_runs (
+        id, name, definition_key, status, on_error, output_node_index,
+        success_policy, result, error, parent_run_id, parent_node_index,
+        root_run_id, depth, sent_at, created_at, started_at, completed_at,
+        updated_at, form, build_stage
     ) VALUES (
         CAST(:id AS uuid), :name, :definition_key, :status, :on_error, NULL,
         NULL, NULL, NULL, CAST(:parent_workflow_id AS uuid), :parent_task_index,
         CAST(:root_workflow_id AS uuid), :depth, :sent_at, :created_at,
-        NULL, :completed_at, :created_at
+        NULL, :completed_at, :created_at, 'GRAPH', 'BUILT'
     )
     """
 )
 
 _INSERT_NODE_SQL = text(
     """
-    INSERT INTO horsies_workflow_tasks (downstream_subworkflow,
-        id, workflow_id, task_index, node_id, task_name, input, queue_name,
-        priority, dependencies, args_from, workflow_ctx_from,
-        allow_failed_deps, join_type, min_success, task_options, max_retries,
+    INSERT INTO horsies_graph_nodes (downstream_child_graph,
+        id, run_id, node_index, node_id, task_name, input, queue_name,
+        priority, dependencies, args_from, context_from,
+        allow_failed_dependencies, join_type, min_success, task_options, max_retries,
         execution, good_until, retention_class_key, status, task_id,
-        is_subworkflow, sub_workflow_id, sub_workflow_name, sub_definition_key,
-        sub_workflow_params, sub_workflow_summary, result, error, created_at,
+        node_kind, child_run_id, child_workflow_name, child_builder_name,
+        child_input_given, child_run_summary, result, error, created_at,
         started_at, completed_at
     ) VALUES ('NONE',
         CAST(:id AS uuid), CAST(:workflow_id AS uuid), :task_index, :node_id,
         :task_name, :input, 'default', 100, :dependencies, NULL, NULL,
-        :allow_failed_deps, 'all', NULL, NULL, :max_retries,
+        CASE WHEN :allow_failed_deps THEN 'ALL' ELSE 'NONE' END, 'all', NULL, NULL, :max_retries,
         :execution, NULL, :retention_class_key, :status,
-        CAST(:task_id AS uuid), :is_subworkflow,
+        CAST(:task_id AS uuid), CASE WHEN :is_subworkflow THEN 'CHILD_GRAPH' ELSE 'TASK' END,
         CAST(:sub_workflow_id AS uuid), NULL, NULL,
         :sub_workflow_params, NULL, :result, NULL, :created_at, :started_at,
         :completed_at

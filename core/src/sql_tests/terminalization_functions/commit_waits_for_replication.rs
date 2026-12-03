@@ -59,7 +59,7 @@ const SEND_SQL: &str = "
 /// Sets the node of the task `$1` to COMPLETED, as a phase 2 that applied
 /// leaves it (no phase-2 record).
 const NODE_COMPLETED_SQL: &str = "
-    UPDATE horsies_workflow_tasks SET status = 'COMPLETED', completed_at = NOW() WHERE task_id = CAST($1 AS uuid)
+    UPDATE horsies_graph_nodes SET status = 'COMPLETED', completed_at = NOW() WHERE task_id = CAST($1 AS uuid)
 ";
 
 /// Phase 2 of a workflow task (`horsies_workflow_node_finish`): the
@@ -71,7 +71,7 @@ const NODE_FINISH_SQL: &str = "
 ";
 
 /// Sets the workflow `$1` to PAUSED, as an earlier pause leaves it.
-const WORKFLOW_PAUSED_SQL: &str = "UPDATE horsies_workflows SET status = 'PAUSED' WHERE id = $1";
+const WORKFLOW_PAUSED_SQL: &str = "UPDATE horsies_runs SET status = 'PAUSED' WHERE id = $1";
 
 /// The pause of the workflow `$1` at the release line `$2`.
 const PAUSE_SQL: &str = "SELECT outcome FROM horsies_workflow_pause($1, CAST($2 AS integer))";

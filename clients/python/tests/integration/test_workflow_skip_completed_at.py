@@ -42,8 +42,8 @@ async def _node(session: AsyncSession, workflow_id: str, index: int) -> tuple[st
     row = (
         await session.execute(
             text("""
-                SELECT status, completed_at FROM horsies_workflow_tasks
-                WHERE workflow_id = :wf_id AND task_index = :idx
+                SELECT status, completed_at FROM horsies_graph_nodes
+                WHERE run_id = :wf_id AND node_index = :idx
             """),
             {'wf_id': workflow_id, 'idx': index},
         )
@@ -57,9 +57,9 @@ async def _fail_dependencies_in_place(
     """Write the dependencies FAILED with no progression: the re-evaluation case."""
     await session.execute(
         text("""
-            UPDATE horsies_workflow_tasks
+            UPDATE horsies_graph_nodes
             SET status = 'FAILED', completed_at = NOW()
-            WHERE workflow_id = :wf_id AND task_index = ANY(:idxs)
+            WHERE run_id = :wf_id AND node_index = ANY(:idxs)
         """),
         {'wf_id': workflow_id, 'idxs': indexes},
     )

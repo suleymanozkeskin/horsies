@@ -115,8 +115,8 @@ BASELINE_COLUMNS_BY_SOURCE: Final = (
     ('migration 1000: the 21 tables of core/baseline/0001_tables.sql', 264),
     ('migration 1001: horsies_tasks', 2),
     ('migration 1001: horsies_task_attempts', 9),
-    ('migration 1001: the new table horsies_workflow_events', 9),
-    ('migration 1002: horsies_workflows', 2),
+    ('migration 1001: the new table horsies_run_events', 9),
+    ('migration 1002: horsies_runs', 2),
     ('migration 1004: horsies_worker_states', 1),
     ('migration 1012: the new table horsies_release_line', 8),
     ('migration 1012: horsies_worker_liveness', 4),
@@ -131,6 +131,11 @@ BASELINE_COLUMNS_BY_SOURCE: Final = (
     ('migration 1033: horsies_tasks', 1),
     ('migration 1034: the new table horsies_notice_outbox', 3),
     ('migration 1034: the new table horsies_notice_overflow', 1),
+    ('migration 1030: horsies_runs', 9),
+    ('migration 1030: horsies_graph_nodes', 6),
+    ('migration 1030: horsies_run_events', 4),
+    ('migration 1030: horsies_run_phase2_pending', 1),
+    ('migration 1030: horsies_run_phase2_quarantine', 1),
     ('tableoid of the two partitioned parents', 2),
 )
 """The columns that the baseline catalog has a rule for, by the migration
@@ -139,7 +144,7 @@ that adds them. Migrations 1003, 1005, 1006, 1007, 1008, 1009, 1010, 1011, 1014,
 
 
 def test_baseline_catalog_has_a_rule_for_each_column_of_the_migration_chain() -> None:
-    # The 21 tables of migration 1000, horsies_workflow_events of migration
+    # The 21 tables of migration 1000, horsies_run_events of migration
     # 1001, horsies_release_line of migration 1012, horsies_installation of
     # migration 1013, horsies_command_answers of migration 1019,
     # horsies_worker_capabilities of migration 1020,
@@ -174,8 +179,8 @@ def test_the_catalog_reads_the_start_command_of_migration_1002() -> None:
         for spec in table.columns
     }
 
-    assert rules[('horsies_workflows', 'command_fingerprint_version')] == Exact()
-    assert rules[('horsies_workflows', 'command_fingerprint')] == NormalisedId(
+    assert rules[('horsies_runs', 'command_fingerprint_version')] == Exact()
+    assert rules[('horsies_runs', 'command_fingerprint')] == NormalisedId(
         family=IdFamily.COMMAND_FINGERPRINT,
     )
 
@@ -184,16 +189,24 @@ def test_the_catalog_reads_the_workflow_events_of_migration_1001() -> None:
     """The ids of an event are labelled ids, its time is a run clock value,
     and its sequence value is ignored."""
     events = next(
-        table for table in BASELINE_CATALOG.tables if table.name == 'horsies_workflow_events'
+        table for table in BASELINE_CATALOG.tables if table.name == 'horsies_run_events'
     )
     rules = {spec.name: spec.rule for spec in events.columns}
 
-    assert rules['workflow_id'] == NormalisedId(family=IdFamily.WORKFLOW)
-    assert rules['run_workflow_id'] == NormalisedId(family=IdFamily.WORKFLOW)
-    assert rules['workflow_node_row_id'] == NormalisedId(family=IdFamily.WORKFLOW_NODE)
+    assert rules['run_id'] == NormalisedId(family=IdFamily.WORKFLOW)
+    assert rules['run_level_run_id'] == NormalisedId(family=IdFamily.WORKFLOW)
+    assert rules['graph_node_row_id'] == NormalisedId(family=IdFamily.WORKFLOW_NODE)
     assert rules['task_id'] == NormalisedId(family=IdFamily.TASK)
     assert rules['occurred_at'] == CATALOG_RUN_CLOCK
-    for column in ('event_kind', 'history_class', 'terminalization_kind'):
+    for column in (
+        'event_kind',
+        'history_class',
+        'terminalization_kind',
+        'blocked_reason',
+        'operator_reason',
+        'signal_dedup_key',
+        'status_key',
+    ):
         assert rules[column] == Exact(), column
     assert isinstance(rules['event_id'], Ignored)
     assert 'event_id' not in events.identity
@@ -243,8 +256,8 @@ def test_baseline_catalog_ignores_exactly_these_columns_with_a_reason() -> None:
         ('horsies_worker_states', 'children_memory_mb'),
         ('horsies_worker_liveness', 'generation'),
         ('horsies_worker_liveness', 'lock_free_seen_at'),
-        ('horsies_workflow_phase2_pending', 'result_digest'),
-        ('horsies_workflow_events', 'event_id'),
+        ('horsies_run_phase2_pending', 'result_digest'),
+        ('horsies_run_events', 'event_id'),
         ('horsies_notice_outbox', 'id'),
         ('horsies_notice_outbox', 'payload'),
     }
@@ -269,8 +282,8 @@ def test_baseline_catalog_owners_come_before_their_references() -> None:
     names = [table.name for table in BASELINE_CATALOG.tables]
 
     assert (
-        names.index('horsies_workflows')
-        < names.index('horsies_workflow_tasks')
+        names.index('horsies_runs')
+        < names.index('horsies_graph_nodes')
         < names.index('horsies_tasks')
     )
     assert names.index('horsies_tasks') < names.index('horsies_task_attempts')

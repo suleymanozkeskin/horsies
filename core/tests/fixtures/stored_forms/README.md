@@ -29,7 +29,7 @@ encoder, and the Python tests check that it still does.
 | `error_data.json` | Library errors with `data`, as stored |
 | `task_options.json` | Task options text (`task_options` column) |
 | `workflow_spec_data.json` | Workflow spec data, the text a client sends the core at a workflow start |
-| `trace_carrier.json` | Trace carrier text (`trace_carrier` column of `horsies_tasks` and `horsies_workflows`) |
+| `trace_carrier.json` | Trace carrier text (`trace_carrier` column of `horsies_tasks` and `horsies_runs`) |
 
 ## Rows
 

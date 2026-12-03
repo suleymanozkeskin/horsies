@@ -530,25 +530,25 @@ async fn seed_task(pool: &TestPool, queue: &str, seed: Seed) -> (Uuid, DateTime<
 async fn seed_workflow(pool: &TestPool, task_id: Uuid, queue: &str, node_status: &str) -> Uuid {
     let workflow_id = Uuid::new_v4();
     sql::query(
-        "INSERT INTO horsies_workflows (
-             id, name, definition_key, status, on_error, depth, root_workflow_id,
-             sent_at, created_at, started_at, updated_at
-         ) VALUES ($1, 'report_workflow', NULL, 'RUNNING', 'fail', 0, $1,
-                   NOW(), NOW(), NOW(), NOW())",
+        "INSERT INTO horsies_runs (
+             id, name, definition_key, status, on_error, depth, root_run_id,
+             sent_at, created_at, started_at, updated_at, form, build_stage
+         ) VALUES ($1, 'report_workflow', NULL, 'ACTIVE', 'fail', 0, $1,
+                   NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')",
     )
     .bind(workflow_id)
     .execute(pool)
     .await
     .expect("seed the workflow");
     sql::query(
-        "INSERT INTO horsies_workflow_tasks (
-             downstream_subworkflow, id, workflow_id, task_index, node_id, task_name, input,
-             queue_name, priority, dependencies, allow_failed_deps, join_type, max_retries,
-             execution, retention_class_key, status, task_id, is_subworkflow, created_at,
+        "INSERT INTO horsies_graph_nodes (
+             downstream_child_graph, id, run_id, node_index, node_id, task_name, input,
+             queue_name, priority, dependencies, allow_failed_dependencies, join_type, max_retries,
+             execution, retention_class_key, status, task_id, node_kind, created_at,
              started_at
          ) VALUES ('NONE', $1, $2, 0, 'only', $3, '{}', $4, 100,
-                   '{}', FALSE, 'all', 0, 'ISOLATED',
-                   'forever', $5, $6, FALSE, NOW(),
+                   '{}', 'NONE', 'all', 0, 'ISOLATED',
+                   'forever', $5, $6, 'TASK', NOW(),
                    CASE WHEN $5 = 'RUNNING' THEN NOW() END)",
     )
     .bind(Uuid::new_v4())
@@ -678,8 +678,8 @@ async fn node_and_phase_two_record(
 ) -> (String, bool) {
     sql::query_as(
         "SELECT
-             (SELECT status::text FROM horsies_workflow_tasks WHERE workflow_id = $1),
-             EXISTS (SELECT 1 FROM horsies_workflow_phase2_pending WHERE task_id = $2)",
+             (SELECT status::text FROM horsies_graph_nodes WHERE run_id = $1),
+             EXISTS (SELECT 1 FROM horsies_run_phase2_pending WHERE task_id = $2)",
     )
     .bind(workflow_id)
     .bind(task_id)
@@ -734,7 +734,7 @@ async fn wakes_before_sentinel(
 
 async fn remove_task(pool: &TestPool, task_id: Uuid) {
     for statement in [
-        "DELETE FROM horsies_workflow_phase2_pending WHERE task_id = $1",
+        "DELETE FROM horsies_run_phase2_pending WHERE task_id = $1",
         "DELETE FROM horsies_task_attempts WHERE task_id = $1",
         "DELETE FROM horsies_heartbeats WHERE task_id = $1",
         "DELETE FROM horsies_tasks WHERE id = $1",
@@ -749,7 +749,7 @@ async fn remove_task(pool: &TestPool, task_id: Uuid) {
 }
 
 async fn remove_workflow(pool: &TestPool, workflow_id: Uuid) {
-    sql::query("DELETE FROM horsies_workflows WHERE id = $1")
+    sql::query("DELETE FROM horsies_runs WHERE id = $1")
         .bind(workflow_id)
         .execute(pool)
         .await
@@ -844,14 +844,14 @@ async fn an_expired_workflow_task_fails_its_node_skips_its_dependent_and_fails_t
         seed_task(&pool, &queue, CLAIMED_WORKFLOW_TASK_PAST_ITS_DEADLINE).await;
     let workflow_id = seed_workflow(&pool, task_id, &queue, "ENQUEUED").await;
     sql::query(
-        "INSERT INTO horsies_workflow_tasks (
-             downstream_subworkflow, id, workflow_id, task_index, node_id, task_name, input,
-             queue_name, priority, dependencies, allow_failed_deps, join_type, max_retries,
-             execution, retention_class_key, status, task_id, is_subworkflow, created_at,
+        "INSERT INTO horsies_graph_nodes (
+             downstream_child_graph, id, run_id, node_index, node_id, task_name, input,
+             queue_name, priority, dependencies, allow_failed_dependencies, join_type, max_retries,
+             execution, retention_class_key, status, task_id, node_kind, created_at,
              started_at
          ) VALUES ('NONE', $1, $2, 1, 'dependent', $3, '{}', $4, 100,
-                   '{0}', FALSE, 'all', 0, 'ISOLATED',
-                   'forever', 'PENDING', NULL, FALSE, NOW(), NULL)",
+                   '{0}', 'NONE', 'all', 0, 'ISOLATED',
+                   'forever', 'PENDING', NULL, 'TASK', NOW(), NULL)",
     )
     .bind(Uuid::new_v4())
     .bind(workflow_id)
@@ -875,8 +875,8 @@ async fn an_expired_workflow_task_fails_its_node_skips_its_dependent_and_fails_t
 
     assert_eq!(settled, Settlement::NothingOwed);
     let nodes: Vec<(i32, String, Option<String>)> = sql::query_as(
-        "SELECT task_index, status::text, result FROM horsies_workflow_tasks
-         WHERE workflow_id = $1 ORDER BY task_index",
+        "SELECT node_index, status::text, result FROM horsies_graph_nodes
+         WHERE run_id = $1 ORDER BY node_index",
     )
     .bind(workflow_id)
     .fetch_all(&pool)
@@ -894,7 +894,7 @@ async fn an_expired_workflow_task_fails_its_node_skips_its_dependent_and_fails_t
     );
     assert_eq!(second_status, "SKIPPED");
     let workflow_status: String =
-        sql::query_scalar("SELECT status::text FROM horsies_workflows WHERE id = $1")
+        sql::query_scalar("SELECT status::text FROM horsies_runs WHERE id = $1")
             .bind(workflow_id)
             .fetch_one(&pool)
             .await

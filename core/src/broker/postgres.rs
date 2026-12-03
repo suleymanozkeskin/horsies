@@ -4387,10 +4387,10 @@ mod filter_non_runnable_tests {
             .await
             .unwrap();
         let mut ids = Vec::new();
-        for status in ["PAUSED", "CANCELLED", "RUNNING"] {
+        for status in ["PAUSED", "CANCELLED", "ACTIVE"] {
             let workflow_id = Uuid::new_v4();
             sql::query(
-                "INSERT INTO horsies_workflows(id,name,status,on_error,depth,root_workflow_id,sent_at,created_at,updated_at) VALUES($1,'lookup_test',$2,'fail',0,$1,NOW(),NOW(),NOW())",
+                "INSERT INTO horsies_runs(id,name,status,on_error,depth,root_run_id,sent_at,created_at,updated_at, form, build_stage) VALUES($1,'lookup_test',$2,'fail',0,$1,NOW(),NOW(),NOW(), 'GRAPH', 'BUILT')",
             )
             .bind(workflow_id)
             .bind(status)
@@ -4400,7 +4400,7 @@ mod filter_non_runnable_tests {
             for index in 0..2 {
                 let task_id = Uuid::new_v4();
                 ids.push(task_id);
-                sql::query("INSERT INTO horsies_workflow_tasks(downstream_subworkflow, id,workflow_id,task_index,node_id,task_name,input,queue_name,priority,dependencies,allow_failed_deps,join_type,status,is_subworkflow,max_retries,execution,retention_class_key,task_id,created_at) VALUES('NONE', $1,$2,$3,$4,'lookup_test','null','default',100,'{}',FALSE,'all','ENQUEUED',FALSE,0,'ISOLATED','forever',$5,NOW())")
+                sql::query("INSERT INTO horsies_graph_nodes(downstream_child_graph, id,run_id,node_index,node_id,task_name,input,queue_name,priority,dependencies,allow_failed_dependencies,join_type,status,node_kind,max_retries,execution,retention_class_key,task_id,created_at) VALUES('NONE', $1,$2,$3,$4,'lookup_test','null','default',100,'{}','NONE','all','ENQUEUED','TASK',0,'ISOLATED','forever',$5,NOW())")
                     .bind(Uuid::new_v4()).bind(workflow_id).bind(index)
                     .bind(format!("node_{index}")).bind(task_id)
                     .execute(&mut *tx).await.unwrap();
@@ -4428,7 +4428,7 @@ mod filter_non_runnable_tests {
                 }
             }
         }
-        let original = "SELECT t.id,w.status FROM horsies_tasks t JOIN horsies_workflow_tasks wt ON wt.task_id=t.id JOIN horsies_workflows w ON w.id=wt.workflow_id WHERE t.id=ANY($1) AND w.status IN ('PAUSED','CANCELLED')";
+        let original = "SELECT t.id,w.status FROM horsies_tasks t JOIN horsies_graph_nodes wt ON wt.task_id=t.id JOIN horsies_runs w ON w.id=wt.run_id WHERE t.id=ANY($1) AND w.status IN ('PAUSED','CANCELLED')";
         for input in [
             Vec::<Option<Uuid>>::new(),
             vec![None],
@@ -4456,7 +4456,7 @@ mod filter_non_runnable_tests {
             .await
             .unwrap();
         assert!(absent.is_empty());
-        sql::query("UPDATE horsies_workflows SET status='RUNNING' WHERE name='lookup_test'")
+        sql::query("UPDATE horsies_runs SET status='ACTIVE' WHERE name='lookup_test'")
             .execute(&mut *tx)
             .await
             .unwrap();
@@ -4483,12 +4483,12 @@ mod filter_non_runnable_tests {
         let task_id = Uuid::new_v4();
 
         sql::query(
-            "INSERT INTO horsies_workflows (
-                id, name, status, on_error, output_task_index,
-                definition_key, depth, root_workflow_id,
-                sent_at, created_at, started_at, updated_at
+            "INSERT INTO horsies_runs (
+                id, name, status, on_error, output_node_index,
+                definition_key, depth, root_run_id,
+                sent_at, created_at, started_at, updated_at, form, build_stage
             ) VALUES ($1, 'c15_wf', 'PAUSED', 'fail', NULL, 'test.c15.v1', 0, $1,
-                      NOW(), NOW(), NOW(), NOW())",
+                      NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')",
         )
         .bind(wf_id)
         .execute(&pool)
@@ -4496,14 +4496,14 @@ mod filter_non_runnable_tests {
         .expect("insert workflow");
 
         sql::query(
-            "INSERT INTO horsies_workflow_tasks (
-                downstream_subworkflow, id, workflow_id, task_index, node_id, task_name, input,
-                queue_name, priority, dependencies, allow_failed_deps, join_type,
-                status, is_subworkflow, max_retries, execution, retention_class_key,
+            "INSERT INTO horsies_graph_nodes (
+                downstream_child_graph, id, run_id, node_index, node_id, task_name, input,
+                queue_name, priority, dependencies, allow_failed_dependencies, join_type,
+                status, node_kind, max_retries, execution, retention_class_key,
                 task_id, created_at
             ) VALUES ('NONE', $1, $2, 0, 'node_0', 'c15_task', 'null',
-                      'default', 100, '{}', FALSE, 'all',
-                      'ENQUEUED', FALSE, 3, 'ISOLATED', 'standard_30d',
+                      'default', 100, '{}', 'NONE', 'all',
+                      'ENQUEUED', 'TASK', 3, 'ISOLATED', 'standard_30d',
                       $3, NOW())",
         )
         .bind(Uuid::new_v4())
@@ -4559,17 +4559,16 @@ mod filter_non_runnable_tests {
                 .unwrap();
         assert_eq!(task_status, "CANCELLED", "task must be cancelled");
 
-        let (node_status, linked): (String, Option<Uuid>) = sql::query_as(
-            "SELECT status, task_id FROM horsies_workflow_tasks WHERE workflow_id = $1",
-        )
-        .bind(wf_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        let (node_status, linked): (String, Option<Uuid>) =
+            sql::query_as("SELECT status, task_id FROM horsies_graph_nodes WHERE run_id = $1")
+                .bind(wf_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
         assert_eq!(node_status, "READY", "node must be reset to READY");
         assert!(linked.is_none(), "node's task_id must be cleared on reset");
 
-        sql::query("DELETE FROM horsies_workflow_tasks WHERE workflow_id = $1")
+        sql::query("DELETE FROM horsies_graph_nodes WHERE run_id = $1")
             .bind(wf_id)
             .execute(&pool)
             .await
@@ -4584,7 +4583,7 @@ mod filter_non_runnable_tests {
             .execute(&pool)
             .await
             .ok();
-        sql::query("DELETE FROM horsies_workflows WHERE id = $1")
+        sql::query("DELETE FROM horsies_runs WHERE id = $1")
             .bind(wf_id)
             .execute(&pool)
             .await

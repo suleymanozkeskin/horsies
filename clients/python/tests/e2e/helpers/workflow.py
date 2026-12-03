@@ -28,7 +28,7 @@ async def wait_for_workflow_completion(
     while asyncio.get_event_loop().time() < deadline:
         async with session_factory() as session:
             result = await session.execute(
-                text('SELECT status FROM horsies_workflows WHERE id = :wf_id'),
+                text('SELECT status FROM horsies_runs WHERE id = :wf_id'),
                 {'wf_id': workflow_id},
             )
             row = result.fetchone()
@@ -53,7 +53,7 @@ async def get_workflow_status(
     """Get current status of a workflow."""
     async with session_factory() as session:
         result = await session.execute(
-            text('SELECT status FROM horsies_workflows WHERE id = :wf_id'),
+            text('SELECT status FROM horsies_runs WHERE id = :wf_id'),
             {'wf_id': workflow_id},
         )
         row = result.fetchone()
@@ -74,10 +74,10 @@ async def get_workflow_tasks(
     async with session_factory() as session:
         result = await session.execute(
             text("""
-                SELECT task_index, task_name, status, started_at, completed_at
-                FROM horsies_workflow_tasks
-                WHERE workflow_id = :wf_id
-                ORDER BY task_index
+                SELECT node_index, task_name, status, started_at, completed_at
+                FROM horsies_graph_nodes
+                WHERE run_id = :wf_id
+                ORDER BY node_index
             """),
             {'wf_id': workflow_id},
         )
@@ -103,8 +103,8 @@ async def get_workflow_task_status(
     async with session_factory() as session:
         result = await session.execute(
             text("""
-                SELECT status FROM horsies_workflow_tasks
-                WHERE workflow_id = :wf_id AND task_index = :idx
+                SELECT status FROM horsies_graph_nodes
+                WHERE run_id = :wf_id AND node_index = :idx
             """),
             {'wf_id': workflow_id, 'idx': task_index},
         )
@@ -137,8 +137,8 @@ async def poll_max_running_tasks(
             result = await session.execute(
                 text("""
                     SELECT COUNT(*) FROM horsies_tasks t
-                    JOIN horsies_workflow_tasks wt ON wt.task_id = t.id
-                    WHERE wt.workflow_id = :wf_id AND t.status = 'RUNNING'
+                    JOIN horsies_graph_nodes wt ON wt.task_id = t.id
+                    WHERE wt.run_id = :wf_id AND t.status = 'RUNNING'
                 """),
                 {'wf_id': workflow_id},
             )

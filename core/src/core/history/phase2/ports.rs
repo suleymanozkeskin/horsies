@@ -23,16 +23,16 @@ async fn shared_pool() -> TestPool {
 
 async fn seed_workflow(transaction: &mut TestTransaction<'_>, workflow_id: Uuid, status: &str) {
     sql::query(
-        "INSERT INTO horsies_workflows (
-             id, name, definition_key, status, on_error, output_task_index,
-             success_policy, result, error, parent_workflow_id, parent_task_index,
-             root_workflow_id, depth, sent_at, created_at, started_at, completed_at,
-             updated_at
+        "INSERT INTO horsies_runs (
+             id, name, definition_key, status, on_error, output_node_index,
+             success_policy, result, error, parent_run_id, parent_node_index,
+             root_run_id, depth, sent_at, created_at, started_at, completed_at,
+             updated_at, form, build_stage
          ) VALUES (
              $1, 'port_phase2', NULL, $2, 'fail', NULL,
              NULL, NULL, NULL, NULL, NULL,
              $1, 0, NOW(), NOW(), NOW(), NULL,
-             NOW()
+             NOW(), 'GRAPH', 'BUILT'
          )",
     )
     .bind(workflow_id)
@@ -49,19 +49,19 @@ async fn seed_node(
     task_id: Uuid,
 ) {
     sql::query(
-        "INSERT INTO horsies_workflow_tasks (
-             downstream_subworkflow,
-             id, workflow_id, task_index, node_id, task_name, input, queue_name, priority,
-             dependencies, args_from, workflow_ctx_from, allow_failed_deps, join_type,
+        "INSERT INTO horsies_graph_nodes (
+             downstream_child_graph,
+             id, run_id, node_index, node_id, task_name, input, queue_name, priority,
+             dependencies, args_from, context_from, allow_failed_dependencies, join_type,
              min_success, task_options, max_retries, execution, good_until,
-             retention_class_key, status, task_id, is_subworkflow, sub_workflow_id,
-             sub_workflow_name, sub_definition_key, sub_workflow_summary, result, error,
+             retention_class_key, status, task_id, node_kind, child_run_id,
+             child_workflow_name, child_builder_name, child_run_summary, result, error,
              created_at, started_at, completed_at
          ) VALUES (
              'NONE', $1, $2, 0, 'root', 'port.phase2', '{}', 'default', 100,
-             '{}', NULL, NULL, FALSE, 'all',
+             '{}', NULL, NULL, 'NONE', 'all',
              NULL, NULL, 0, 'ISOLATED', NULL,
-             $4, 'RUNNING', $3, FALSE, NULL,
+             $4, 'RUNNING', $3, 'TASK', NULL,
              NULL, NULL, NULL, NULL, NULL,
              NOW(), NOW(), NULL
          )",
@@ -160,13 +160,11 @@ async fn seed_pending(
 }
 
 async fn pending_source(transaction: &mut TestTransaction<'_>, task_id: Uuid) -> Option<String> {
-    sql::query_scalar(
-        "SELECT recovery_source FROM horsies_workflow_phase2_pending WHERE task_id = $1",
-    )
-    .bind(task_id)
-    .fetch_optional(&mut *transaction)
-    .await
-    .expect("read pending row")
+    sql::query_scalar("SELECT recovery_source FROM horsies_run_phase2_pending WHERE task_id = $1")
+        .bind(task_id)
+        .fetch_optional(&mut *transaction)
+        .await
+        .expect("read pending row")
 }
 
 async fn history_result_text(transaction: &mut TestTransaction<'_>, task_id: Uuid) -> String {
@@ -183,7 +181,7 @@ async fn node_state(
     transaction: &mut TestTransaction<'_>,
     node_id: Uuid,
 ) -> (String, Option<String>) {
-    sql::query_as("SELECT status, result FROM horsies_workflow_tasks WHERE id = $1")
+    sql::query_as("SELECT status, result FROM horsies_graph_nodes WHERE id = $1")
         .bind(node_id)
         .fetch_one(&mut *transaction)
         .await
@@ -222,14 +220,14 @@ async fn the_caller_plan_setting_survives_the_consume_call() {
 async fn consumption_applies_the_history_result_to_the_node() {
     let pool = shared_pool().await;
     let mut transaction = pool.begin().await.expect("begin");
-    let evidence = seed_pending(&mut transaction, "RUNNING").await;
+    let evidence = seed_pending(&mut transaction, "ACTIVE").await;
     let verdict = consume_phase2(&mut transaction, evidence.task_id, "FAILED")
         .await
         .expect("consume");
     assert_eq!(verdict.disposition, Phase2DispositionKind::AppliedToNode);
     assert_eq!(verdict.workflow_id, Some(evidence.workflow_id));
     assert_eq!(verdict.node_status.as_deref(), Some("FAILED"));
-    assert_eq!(verdict.workflow_status.as_deref(), Some("RUNNING"));
+    assert_eq!(verdict.workflow_status.as_deref(), Some("ACTIVE"));
     let history_result = history_result_text(&mut transaction, evidence.task_id).await;
     let (status, result) = node_state(&mut transaction, evidence.node_id).await;
     assert_eq!(status, "FAILED");
@@ -248,7 +246,7 @@ async fn consumption_applies_the_history_result_to_the_node() {
 async fn a_replay_after_the_evidence_is_gone_is_already_applied() {
     let pool = shared_pool().await;
     let mut transaction = pool.begin().await.expect("begin");
-    let evidence = seed_pending(&mut transaction, "RUNNING").await;
+    let evidence = seed_pending(&mut transaction, "ACTIVE").await;
     let first = consume_phase2(&mut transaction, evidence.task_id, "FAILED")
         .await
         .expect("consume");
@@ -295,20 +293,20 @@ async fn a_paused_workflow_still_records_the_node() {
 async fn deleting_a_workflow_removes_the_pending_row_and_the_quarantine_copy() {
     let pool = shared_pool().await;
     let mut transaction = pool.begin().await.expect("begin");
-    let evidence = seed_pending(&mut transaction, "RUNNING").await;
+    let evidence = seed_pending(&mut transaction, "ACTIVE").await;
     // The repoint that `horsies_phase2_quarantine_one` performs, written out:
     // copy the history row, then point the pending row at the copy.
     sql::query(
-        "INSERT INTO horsies_workflow_phase2_quarantine (
-             task_id, workflow_id, workflow_node_row_id, terminalization_kind, terminal_at,
+        "INSERT INTO horsies_run_phase2_quarantine (
+             task_id, run_id, graph_node_row_id, terminalization_kind, terminal_at,
              retention_class_key, history_schema_version, result_envelope_version,
-             result_payload, result_digest, quarantined_at
+             result_payload, result_digest, quarantined_at, task_origin
          )
-         SELECT h.task_id, p.workflow_id, p.workflow_node_row_id, h.terminalization_kind,
+         SELECT h.task_id, p.run_id, p.graph_node_row_id, h.terminalization_kind,
                 h.terminal_at, p.history_class, h.history_schema_version,
                 h.result_envelope_version, h.result_payload, h.result_digest,
-                statement_timestamp()
-         FROM horsies_workflow_phase2_pending AS p
+                statement_timestamp(), 'GRAPH_NODE'
+         FROM horsies_run_phase2_pending AS p
          JOIN horsies_task_history AS h ON h.task_id = p.task_id
          WHERE p.task_id = $1",
     )
@@ -317,7 +315,7 @@ async fn deleting_a_workflow_removes_the_pending_row_and_the_quarantine_copy() {
     .await
     .expect("copy the evidence");
     sql::query(
-        "UPDATE horsies_workflow_phase2_pending
+        "UPDATE horsies_run_phase2_pending
          SET recovery_source = 'QUARANTINE', quarantine_task_id = task_id,
              history_class = NULL, history_anchor = NULL
          WHERE task_id = $1",
@@ -327,7 +325,7 @@ async fn deleting_a_workflow_removes_the_pending_row_and_the_quarantine_copy() {
     .await
     .expect("repoint the pending row");
 
-    sql::query("DELETE FROM horsies_workflows WHERE id = $1")
+    sql::query("DELETE FROM horsies_runs WHERE id = $1")
         .bind(evidence.workflow_id)
         .execute(&mut *transaction)
         .await
@@ -335,8 +333,8 @@ async fn deleting_a_workflow_removes_the_pending_row_and_the_quarantine_copy() {
 
     let (pending, copies): (i64, i64) = sql::query_as(
         "SELECT
-             (SELECT count(*) FROM horsies_workflow_phase2_pending WHERE task_id = $1),
-             (SELECT count(*) FROM horsies_workflow_phase2_quarantine WHERE task_id = $1)",
+             (SELECT count(*) FROM horsies_run_phase2_pending WHERE task_id = $1),
+             (SELECT count(*) FROM horsies_run_phase2_quarantine WHERE task_id = $1)",
     )
     .bind(evidence.task_id)
     .fetch_one(&mut *transaction)
@@ -353,22 +351,21 @@ async fn deleting_a_workflow_removes_the_pending_row_and_the_quarantine_copy() {
 async fn the_pending_locator_pins_its_node_to_its_workflow() {
     let pool = shared_pool().await;
     let mut transaction = pool.begin().await.expect("begin");
-    let evidence = seed_pending(&mut transaction, "RUNNING").await;
+    let evidence = seed_pending(&mut transaction, "ACTIVE").await;
     let other_workflow = Uuid::new_v4();
-    seed_workflow(&mut transaction, other_workflow, "RUNNING").await;
-    let refused = sql::query(
-        "UPDATE horsies_workflow_phase2_pending SET workflow_id = $2 WHERE task_id = $1",
-    )
-    .bind(evidence.task_id)
-    .bind(other_workflow)
-    .execute(&mut *transaction)
-    .await
-    .expect_err("a node of another workflow is refused");
+    seed_workflow(&mut transaction, other_workflow, "ACTIVE").await;
+    let refused =
+        sql::query("UPDATE horsies_run_phase2_pending SET run_id = $2 WHERE task_id = $1")
+            .bind(evidence.task_id)
+            .bind(other_workflow)
+            .execute(&mut *transaction)
+            .await
+            .expect_err("a node of another workflow is refused");
     assert_eq!(
         refused
             .as_database_error()
             .and_then(|error| error.constraint()),
-        Some("horsies_workflow_phase2_pending_node_fkey")
+        Some("horsies_run_phase2_pending_node_fkey")
     );
     transaction.rollback().await.expect("rollback");
 }
@@ -380,7 +377,7 @@ async fn the_pending_locator_pins_its_node_to_its_workflow() {
 async fn a_locator_is_copied_verified_and_repointed() {
     let pool = shared_pool().await;
     let mut transaction = pool.begin().await.expect("begin");
-    let evidence = seed_pending(&mut transaction, "RUNNING").await;
+    let evidence = seed_pending(&mut transaction, "ACTIVE").await;
     let outcome = quarantine_one(&mut transaction, evidence.task_id)
         .await
         .expect("quarantine");
@@ -390,7 +387,7 @@ async fn a_locator_is_copied_verified_and_repointed() {
                 AND q.retention_class_key = h.retention_class_key
                 AND q.result_payload = h.result_payload
                 AND q.result_digest = h.result_digest
-         FROM horsies_workflow_phase2_quarantine AS q
+         FROM horsies_run_phase2_quarantine AS q
          JOIN horsies_task_history AS h ON h.task_id = q.task_id
          WHERE q.task_id = $1",
     )
@@ -415,9 +412,9 @@ async fn a_locator_is_copied_verified_and_repointed() {
 async fn a_broken_locator_refuses_and_keeps_its_history_source() {
     let pool = shared_pool().await;
     let mut transaction = pool.begin().await.expect("begin");
-    let evidence = seed_pending(&mut transaction, "RUNNING").await;
+    let evidence = seed_pending(&mut transaction, "ACTIVE").await;
     sql::query(
-        "UPDATE horsies_workflow_phase2_pending
+        "UPDATE horsies_run_phase2_pending
          SET history_anchor = history_anchor + interval '1 second'
          WHERE task_id = $1",
     )
@@ -523,7 +520,7 @@ async fn refuse_pending_rows(
     .expect("create the refusing function");
     sql::query(&format!(
         "CREATE TRIGGER {name}
-         BEFORE {} ON horsies_workflow_phase2_pending
+         BEFORE {} ON horsies_run_phase2_pending
          FOR EACH ROW WHEN ({condition})
          EXECUTE FUNCTION {name}()",
         write.event()
@@ -534,7 +531,7 @@ async fn refuse_pending_rows(
 }
 
 async fn quarantine_copies(transaction: &mut TestTransaction<'_>, task_id: Uuid) -> i64 {
-    sql::query_scalar("SELECT count(*) FROM horsies_workflow_phase2_quarantine WHERE task_id = $1")
+    sql::query_scalar("SELECT count(*) FROM horsies_run_phase2_quarantine WHERE task_id = $1")
         .bind(task_id)
         .fetch_one(&mut *transaction)
         .await
@@ -549,7 +546,7 @@ async fn quarantine_copies(transaction: &mut TestTransaction<'_>, task_id: Uuid)
 async fn a_refused_repoint_leaves_no_quarantine_copy() {
     let pool = shared_pool().await;
     let mut transaction = pool.begin().await.expect("begin");
-    let evidence = seed_pending(&mut transaction, "RUNNING").await;
+    let evidence = seed_pending(&mut transaction, "ACTIVE").await;
     refuse_pending_rows(
         &mut transaction,
         "port_refuse_pending_repoint",
@@ -588,7 +585,7 @@ async fn a_refused_repoint_leaves_no_quarantine_copy() {
 async fn a_refused_pending_delete_leaves_the_node_and_both_recovery_rows() {
     let pool = shared_pool().await;
     let mut transaction = pool.begin().await.expect("begin");
-    let evidence = seed_pending(&mut transaction, "RUNNING").await;
+    let evidence = seed_pending(&mut transaction, "ACTIVE").await;
     let quarantined = quarantine_one(&mut transaction, evidence.task_id)
         .await
         .expect("quarantine");
@@ -654,15 +651,15 @@ fn consumption_locks_the_workflow_then_the_node_then_the_pending_row() {
         .expect("the body states its lock order");
     let workflow = order
         + body[order..]
-            .find("FROM horsies_workflows w")
+            .find("FROM horsies_runs w")
             .expect("the workflow lock");
     let node = workflow
         + body[workflow..]
-            .find("FROM horsies_workflow_tasks wt")
+            .find("FROM horsies_graph_nodes wt")
             .expect("the node lock");
     let pending = node
         + body[node..]
-            .find("FROM horsies_workflow_phase2_pending")
+            .find("FROM horsies_run_phase2_pending")
             .expect("the pending lock");
     assert!(workflow < node && node < pending);
     for start in [workflow, node, pending] {
@@ -758,7 +755,7 @@ fn each_disposition_of_the_consume_function_reads_and_an_unknown_one_is_refused(
 fn the_consumption_deletes_the_pending_row_in_two_statements() {
     assert_eq!(
         consume_function_text()
-            .matches("DELETE FROM horsies_workflow_phase2_pending")
+            .matches("DELETE FROM horsies_run_phase2_pending")
             .count(),
         2
     );

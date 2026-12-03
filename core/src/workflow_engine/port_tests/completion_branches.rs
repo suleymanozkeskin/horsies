@@ -94,7 +94,7 @@ async fn phase_two_under_a_paused_workflow_writes_the_node_and_promotes_nothing(
 #[tokio::test]
 async fn a_node_finish_that_reads_no_dependents_still_completes_its_workflow() {
     let pool = shared_pool().await;
-    let (workflow_id, task_id) = seed_owed_phase_two(&pool, "RUNNING", false).await;
+    let (workflow_id, task_id) = seed_owed_phase_two(&pool, "ACTIVE", false).await;
 
     let finished = node_finish_alone(
         &PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust),
@@ -124,8 +124,8 @@ async fn a_node_finish_that_reads_no_dependents_still_completes_its_workflow() {
 async fn the_form_of_a_node_finish_decides_whether_the_dependents_are_read() {
     let pool = shared_pool().await;
     let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
-    let (unread_workflow, unread_task) = seed_owed_phase_two(&pool, "RUNNING", true).await;
-    let (read_workflow, read_task) = seed_owed_phase_two(&pool, "RUNNING", true).await;
+    let (unread_workflow, unread_task) = seed_owed_phase_two(&pool, "ACTIVE", true).await;
+    let (read_workflow, read_task) = seed_owed_phase_two(&pool, "ACTIVE", true).await;
 
     let unread = broker
         .finish_workflow_node(
@@ -170,7 +170,7 @@ async fn the_form_of_a_node_finish_decides_whether_the_dependents_are_read() {
 #[tokio::test]
 async fn the_phase_two_of_on_workflow_task_complete_sends_no_capacity_wake() {
     let pool = shared_pool().await;
-    let (workflow_id, task_id) = seed_owed_phase_two(&pool, "RUNNING", false).await;
+    let (workflow_id, task_id) = seed_owed_phase_two(&pool, "ACTIVE", false).await;
     let mut listener = Notifications::listen(&pool, &[COMPLETION_CHANNEL]).await;
 
     let completion = on_workflow_task_complete_with(

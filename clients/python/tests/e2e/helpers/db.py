@@ -135,7 +135,7 @@ async def cleanup_tables(session: AsyncSession) -> None:
     """
     await session.execute(
         text("""
-            TRUNCATE horsies_tasks, horsies_task_history, horsies_workflow_tasks, horsies_workflows, horsies_workflow_phase2_pending, horsies_schedule_state, horsies_heartbeats CASCADE
+            TRUNCATE horsies_tasks, horsies_task_history, horsies_graph_nodes, horsies_runs, horsies_run_phase2_pending, horsies_schedule_state, horsies_heartbeats CASCADE
         """),
     )
     await session.commit()

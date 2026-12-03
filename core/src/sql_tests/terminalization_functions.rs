@@ -266,39 +266,39 @@ const HEARTBEAT_SQL: &str = "
 /// A RUNNING workflow. Parameter `$1` is the workflow id, which is its root
 /// id too.
 const WORKFLOW_SQL: &str = "
-    INSERT INTO horsies_workflows (
-        id, name, definition_key, status, on_error, output_task_index,
-        success_policy, result, error, parent_workflow_id,
-        parent_task_index, root_workflow_id, depth, sent_at,
-        created_at, started_at, completed_at, updated_at
+    INSERT INTO horsies_runs (
+        id, name, definition_key, status, on_error, output_node_index,
+        success_policy, result, error, parent_run_id,
+        parent_node_index, root_run_id, depth, sent_at,
+        created_at, started_at, completed_at, updated_at, form, build_stage
     )
     VALUES (
-        $1, 'terminalization.test', NULL, 'RUNNING', 'fail',
+        $1, 'terminalization.test', NULL, 'ACTIVE', 'fail',
         NULL, NULL, NULL, NULL, NULL,
         NULL, $1, 0, NOW(),
-        NOW(), NOW(), NULL, NOW()
+        NOW(), NOW(), NULL, NOW(), 'GRAPH', 'BUILT'
     )
 ";
 
 /// The RUNNING node that links a task to its workflow. Parameters: `$1`
 /// node id, `$2` workflow id, `$3` retention class, `$4` task id.
 const WORKFLOW_NODE_SQL: &str = "
-    INSERT INTO horsies_workflow_tasks (downstream_subworkflow,
-        id, workflow_id, task_index, node_id, task_name, input,
+    INSERT INTO horsies_graph_nodes (downstream_child_graph,
+        id, run_id, node_index, node_id, task_name, input,
         queue_name, priority, dependencies, args_from,
-        workflow_ctx_from, allow_failed_deps, join_type, min_success,
+        context_from, allow_failed_dependencies, join_type, min_success,
         task_options, max_retries, execution, good_until,
-        retention_class_key, status, task_id, is_subworkflow,
-        sub_workflow_id, sub_workflow_name, sub_definition_key,
-        sub_workflow_params, sub_workflow_summary, result, error,
+        retention_class_key, status, task_id, node_kind,
+        child_run_id, child_workflow_name, child_builder_name,
+        child_input_given, child_run_summary, result, error,
         created_at, started_at, completed_at
     )
     VALUES ('NONE',
         $1, $2, 0, 'node_0', 'terminalization.test', '{}',
         'default', 100, '{}', NULL,
-        NULL, FALSE, 'all', NULL,
+        NULL, 'NONE', 'all', NULL,
         NULL, 0, 'ISOLATED', NULL,
-        $3, 'RUNNING', $4, FALSE,
+        $3, 'RUNNING', $4, 'TASK',
         NULL, NULL, NULL,
         NULL, NULL, NULL, NULL,
         NOW(), NULL, NULL

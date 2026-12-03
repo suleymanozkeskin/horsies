@@ -187,13 +187,13 @@ async fn seed_workflow(
     result: Option<&str>,
 ) {
     sql::query(
-        "INSERT INTO horsies_workflows (
+        "INSERT INTO horsies_runs (
              id, name, status, on_error, definition_key, depth, result,
-             root_workflow_id, parent_workflow_id, parent_task_index,
-             sent_at, created_at, started_at, updated_at, completed_at
+             root_run_id, parent_run_id, parent_node_index,
+             sent_at, created_at, started_at, updated_at, completed_at, form, build_stage
          ) VALUES ($1, 'child_start_parent', $2, 'fail', $3, $4, $5, $6, $7, $8,
                    NOW(), NOW(), NOW(), NOW(),
-                   CASE WHEN $2 IN ('COMPLETED', 'FAILED') THEN NOW() END)",
+                   CASE WHEN $2 IN ('COMPLETED', 'FAILED') THEN NOW() END, 'GRAPH', 'BUILT')",
     )
     .bind(id)
     .bind(status)
@@ -220,14 +220,14 @@ async fn seed_subworkflow_node(
     definition_key: &str,
 ) {
     sql::query(
-        "INSERT INTO horsies_workflow_tasks (
-             downstream_subworkflow, id, workflow_id, task_index, node_id, task_name, input,
-             queue_name, priority, dependencies, allow_failed_deps, join_type, status,
-             is_subworkflow, sub_workflow_id, sub_workflow_name, sub_definition_key,
-             sub_workflow_params, created_at, started_at
+        "INSERT INTO horsies_graph_nodes (
+             downstream_child_graph, id, run_id, node_index, node_id, task_name, input,
+             queue_name, priority, dependencies, allow_failed_dependencies, join_type, status,
+             node_kind, child_run_id, child_workflow_name, child_builder_name,
+             child_input_given, created_at, started_at
          ) VALUES (
-             'NONE', $1, $2, $3, $4, $5, '{}', 'default', 100, $6::int[], FALSE, 'all', $7,
-             TRUE, $8, $5, $9, 'NOT_GIVEN', NOW(),
+             'NONE', $1, $2, $3, $4, $5, '{}', 'default', 100, $6::int[], 'NONE', 'all', $7,
+             'CHILD_GRAPH', $8, $5, $9, 'NOT_GIVEN', NOW(),
              CASE WHEN $7 = 'RUNNING' THEN NOW() END
          )",
     )
@@ -268,14 +268,14 @@ async fn seed_running_task_node(pool: &TestPool, workflow_id: Uuid, task_id: Uui
     .await
     .expect("seed task");
     sql::query(
-        "INSERT INTO horsies_workflow_tasks (
-             downstream_subworkflow, id, workflow_id, task_index, node_id, task_name, input,
-             queue_name, priority, dependencies, allow_failed_deps, join_type, status,
-             is_subworkflow, task_id, created_at, started_at, max_retries, execution,
+        "INSERT INTO horsies_graph_nodes (
+             downstream_child_graph, id, run_id, node_index, node_id, task_name, input,
+             queue_name, priority, dependencies, allow_failed_dependencies, join_type, status,
+             node_kind, task_id, created_at, started_at, max_retries, execution,
              retention_class_key
          ) VALUES (
              'REACHABLE', $1, $2, 0, 'node_0', 'child_start_root', '{}', 'default', 100, '{}',
-             FALSE, 'all', 'RUNNING', FALSE, $3, NOW(), NOW(), 0, 'ISOLATED', 'standard_30d'
+             'NONE', 'all', 'RUNNING', 'TASK', $3, NOW(), NOW(), 0, 'ISOLATED', 'standard_30d'
          )",
     )
     .bind(Uuid::new_v4())
@@ -301,8 +301,8 @@ async fn complete_task(pool: &TestPool, task_id: Uuid) {
 /// The status and child of the node at `index`.
 async fn node(pool: &TestPool, workflow_id: Uuid, index: i32) -> (String, Option<Uuid>) {
     sql::query_as(
-        "SELECT status, sub_workflow_id FROM horsies_workflow_tasks
-         WHERE workflow_id = $1 AND task_index = $2",
+        "SELECT status, child_run_id FROM horsies_graph_nodes
+         WHERE run_id = $1 AND node_index = $2",
     )
     .bind(workflow_id)
     .bind(index)
@@ -320,8 +320,8 @@ async fn assert_child_started(pool: &TestPool, workflow_id: Uuid, index: i32, pa
     let child = child.expect("the sub-workflow node links its child");
     let (child_status, parent, parent_index, depth): (String, Option<Uuid>, Option<i32>, i32) =
         sql::query_as(
-            "SELECT status, parent_workflow_id, parent_task_index, depth
-             FROM horsies_workflows WHERE id = $1",
+            "SELECT status, parent_run_id, parent_node_index, depth
+             FROM horsies_runs WHERE id = $1",
         )
         .bind(child)
         .fetch_one(pool)
@@ -329,12 +329,12 @@ async fn assert_child_started(pool: &TestPool, workflow_id: Uuid, index: i32, pa
         .expect("the child workflow row");
     assert_eq!(
         (child_status.as_str(), parent, parent_index, depth),
-        ("RUNNING", Some(workflow_id), Some(index), parent_depth + 1)
+        ("ACTIVE", Some(workflow_id), Some(index), parent_depth + 1)
     );
     let (child_node_status, task_status): (String, String) = sql::query_as(
-        "SELECT n.status, t.status FROM horsies_workflow_tasks n
+        "SELECT n.status, t.status FROM horsies_graph_nodes n
          JOIN horsies_tasks t ON t.id = n.task_id
-         WHERE n.workflow_id = $1 AND n.task_index = 0",
+         WHERE n.run_id = $1 AND n.node_index = 0",
     )
     .bind(child)
     .fetch_one(pool)
@@ -993,7 +993,7 @@ async fn phase_two_commits_the_child_of_the_node_it_promotes() {
     let pool = crate::test_support::migrated_pool().await;
     let workflow_id = Uuid::new_v4();
     let task_id = Uuid::new_v4();
-    seed_workflow(&pool, workflow_id, "RUNNING", None, None).await;
+    seed_workflow(&pool, workflow_id, "ACTIVE", None, None).await;
     seed_running_task_node(&pool, workflow_id, task_id).await;
     seed_subworkflow_node(&pool, workflow_id, 1, "PENDING", "{0}", None, CHILD_KEY).await;
     complete_task(&pool, task_id).await;
@@ -1017,7 +1017,7 @@ async fn phase_two_fails_a_promoted_node_whose_child_cannot_load() {
     let pool = crate::test_support::migrated_pool().await;
     let workflow_id = Uuid::new_v4();
     let task_id = Uuid::new_v4();
-    seed_workflow(&pool, workflow_id, "RUNNING", None, None).await;
+    seed_workflow(&pool, workflow_id, "ACTIVE", None, None).await;
     seed_running_task_node(&pool, workflow_id, task_id).await;
     seed_subworkflow_node(&pool, workflow_id, 1, "PENDING", "{0}", None, CHILD_KEY).await;
     complete_task(&pool, task_id).await;
@@ -1033,8 +1033,8 @@ async fn phase_two_fails_a_promoted_node_whose_child_cannot_load() {
         ("FAILED".to_owned(), None)
     );
     let (status, result): (String, Option<String>) = sql::query_as(
-        "SELECT w.status, n.result FROM horsies_workflows w
-         JOIN horsies_workflow_tasks n ON n.workflow_id = w.id AND n.task_index = 1
+        "SELECT w.status, n.result FROM horsies_runs w
+         JOIN horsies_graph_nodes n ON n.run_id = w.id AND n.node_index = 1
          WHERE w.id = $1",
     )
     .bind(workflow_id)
@@ -1066,7 +1066,7 @@ async fn a_parent_advance_commits_the_child_of_the_node_it_promotes() {
     let pool = crate::test_support::migrated_pool().await;
     let parent = Uuid::new_v4();
     let ended_child = Uuid::new_v4();
-    seed_workflow(&pool, parent, "RUNNING", None, None).await;
+    seed_workflow(&pool, parent, "ACTIVE", None, None).await;
     seed_workflow(
         &pool,
         ended_child,
@@ -1143,8 +1143,8 @@ async fn a_start_with_a_failed_root_commits_the_child_its_progression_owes() {
     assert_eq!(started, ClientStartOutcome::Started);
 
     let (status, result): (String, Option<String>) = sql::query_as(
-        "SELECT status, result FROM horsies_workflow_tasks
-         WHERE workflow_id = $1 AND task_index = 0",
+        "SELECT status, result FROM horsies_graph_nodes
+         WHERE run_id = $1 AND node_index = 0",
     )
     .bind(workflow_id)
     .fetch_one(&pool)
@@ -1175,7 +1175,7 @@ async fn a_resume_commits_the_child_of_a_ready_subworkflow_node() {
     let broker = test_broker().await;
     let pool = crate::test_support::migrated_pool().await;
     let workflow_id = Uuid::new_v4();
-    seed_workflow(&pool, workflow_id, "RUNNING", None, None).await;
+    seed_workflow(&pool, workflow_id, "ACTIVE", None, None).await;
     seed_subworkflow_node(&pool, workflow_id, 1, "READY", "{}", None, CHILD_KEY).await;
     assert!(pause_workflow(&broker, workflow_id).await.expect("pause"));
 
