@@ -1609,7 +1609,17 @@ id = "rust-end-number-token-grammar-dropped"
 file = "core/src/core/codec/strict_read.rs"
 find = '    match integer_fits && fraction_fits && exponent_fits {'
 replace = '    match (integer_fits && fraction_fits && exponent_fits) || !literal.is_empty() {'
-command = 'cargo test -p horsies-core --lib --features arbitrary-precision -- core::codec::strict::tests::user_value_rules::a_number_token_holds_the_json_number_grammar --exact'
+command = 'cargo test -p horsies-core --lib -- core::codec::strict_read::tests::a_number_token_text_holds_the_json_number_grammar --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "rust-end-number-token-negative-zero-kept"
+file = "core/src/core/codec/strict.rs"
+find = '''            (Ok(signed), _) => CheckedNumber::Signed(signed),'''
+replace = '''            (Ok(signed), _) if signed != 0 || !text.starts_with('-') => CheckedNumber::Signed(signed),
+            (Ok(_), _) => CheckedNumber::Digits,'''
+command = 'cargo test -p horsies-core --lib --features arbitrary-precision -- core::codec::strict::tests::user_value_rules::a_negative_zero_integer_token_is_zero --exact'
 expect = "fail"
 timeout_minutes = 45
 
