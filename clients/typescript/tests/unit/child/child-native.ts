@@ -129,6 +129,8 @@ export class FakeChildNative implements ChildNative {
     return this.step;
   }
 
+  /** Runs at each `appendResultPiece`, with the text of the piece. */
+  onAppend: (text: string) => void = () => undefined;
   /** The answer of each `appendResultPiece`. */
   append: ResultAppend = "appended";
   /** The run key and text of each `appendResultPiece` call, in order. */
@@ -139,6 +141,7 @@ export class FakeChildNative implements ChildNative {
   appendResultPiece(runKey: bigint, text: string): ResultAppend {
     this.calls.push("appendResultPiece");
     this.appended.push([runKey, text]);
+    this.onAppend(text);
 
     return this.append;
   }

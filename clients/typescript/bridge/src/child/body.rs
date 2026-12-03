@@ -25,11 +25,15 @@
 //! - A body future that the core drops (the rounds of a shared async child)
 //!   leaves the run in the table: the body runs on in JavaScript, and its
 //!   settle call ends its work.
-//! - `bodyReturned` is the latch of an async run's end path, and
-//!   `endPathWork` adds the work of one slice of it to the run's count and
-//!   reads the run's stop. Both answer a blocking run with `notAnAsyncRun`.
+//! - `bodyReturned` is the latch of a run's end path, and `endPathWork`
+//!   adds the work of one slice of it to the run's count and reads the
+//!   run's stop. An async run answers on the calling thread. A blocking run
+//!   answers on its waiting seat thread, which holds the run's latch and
+//!   count: the call hands the question to that thread and waits for its
+//!   answer.
 //! - `appendResultPiece` copies one piece of the result text (at most one
-//!   slice of bytes) into the run's result blocks, which the core holds;
+//!   slice of bytes) into the run's result blocks, which the core holds, for
+//!   an async run and for a blocking run alike;
 //!   `settleBodyBlocks` ends the run with them. A piece that would pass the
 //!   bound of a frame body is kept out, and the run ends with the core's
 //!   over-bound error: the addon names no task and writes no error text.
@@ -58,8 +62,8 @@ use horsies_core::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, RawTaskRes
 use horsies_core::core::task::{ResultBlocks, ResultOverBound};
 use horsies_core::frame_protocol::MAX_SEATS_PER_SHARED_ASYNC_CHILD;
 use horsies_core::{
-    current_run, run_cancel_signal, run_cancel_state, run_task_attempt, CancelCause, EndPathEntry,
-    EndPathStep, HostWork, HostWorkRefused, RunCancelSignal, RunCancelState, RunHandle,
+    current_run, end_path_step, enter_end_path, run_cancel_signal, run_cancel_state,
+    run_task_attempt, CancelCause, EndPathEntry, EndPathStep, HostWork, HostWorkRefused, RunCancelSignal, RunCancelState, RunHandle,
     TaskAttempt, WorkStopCause, HOST_LOOP_TURN_TICK, MAX_RUN_WORK,
 };
 use napi::bindgen_prelude::{BigInt, Function};
@@ -366,8 +370,31 @@ enum RunForm {
         body: HostWork,
         done: oneshot::Sender<RawTaskResult>,
     },
-    /// A blocking run: the waiting thread.
-    Blocking { done: SyncSender<RawTaskResult> },
+    /// A blocking run: the waiting thread, which takes the settle and the
+    /// questions about the run's end path.
+    Blocking { done: SyncSender<BlockingMessage> },
+}
+
+/// What the waiting thread of a blocking run takes from the calls of the
+/// JavaScript thread.
+enum BlockingMessage {
+    /// The run's result: the wait ends with it.
+    Settled(RawTaskResult),
+    /// A question about the run's end path. The latch and the work count of
+    /// a blocking run belong to its seat thread, so that thread answers.
+    EndPath(BlockingEndPathCall),
+}
+
+/// One question about the end path of a blocking run, with the channel of
+/// its answer.
+enum BlockingEndPathCall {
+    /// The latch of the end path.
+    Latch(SyncSender<EndPathEntry>),
+    /// The work of one slice, and the read of the run's stop.
+    Work {
+        work: u64,
+        answer: SyncSender<EndPathStep>,
+    },
 }
 
 impl RunForm {
@@ -380,8 +407,9 @@ impl RunForm {
                 let _no_reader_after_a_drop = done.send(result);
             }
             Self::Blocking { done } => {
-                // The channel holds one result and this is its only send.
-                let _no_reader_after_a_drop = done.send(result);
+                // The settle is the last message of the run: the calls of the JavaScript thread come one at a
+                // time, so the channel holds one message at most.
+                let _no_reader_after_a_drop = done.send(BlockingMessage::Settled(result));
             }
         }
     }
@@ -643,17 +671,20 @@ impl BlockingTaskFn for JsBlockingBody {
 }
 
 /// Wait for the settle call of a blocking run, and read its cancel signal
-/// every [`BLOCKING_CANCEL_READ`] until it fires. The wait ends with the
-/// run: its settle call, or the end of the child.
+/// every [`BLOCKING_CANCEL_READ`] until it fires. The questions of the
+/// JavaScript thread about the run's end path are answered here, on the
+/// seat thread of the run. The wait ends with the run: its settle call, or
+/// the end of the child.
 fn blocking_settled(
-    settled: &std::sync::mpsc::Receiver<RawTaskResult>,
+    settled: &std::sync::mpsc::Receiver<BlockingMessage>,
     signal: &RunCancelSignal,
     watched: &CancelWatch<'_>,
 ) -> RawTaskResult {
     let mut watch = BlockingWatch::Watching;
     loop {
         match settled.recv_timeout(BLOCKING_CANCEL_READ) {
-            Ok(result) => return result,
+            Ok(BlockingMessage::Settled(result)) => return result,
+            Ok(BlockingMessage::EndPath(call)) => answer_end_path(call, watched.task_name),
             Err(RecvTimeoutError::Timeout) => {
                 watch = match (watch, signal.is_cancelled()) {
                     (BlockingWatch::Watching, true) => {
@@ -668,6 +699,28 @@ fn blocking_settled(
                 "the run of task {} left the run table with no settle call",
                 watched.task_name
             ),
+        }
+    }
+}
+
+/// Answer one question about the end path of the blocking run on this
+/// thread. The run's latch and work count are read through the thread of its
+/// body. A thread that is not in a run is a defect: the panic carries the
+/// cause, and the core stores it as the run's `UNHANDLED_EXCEPTION`.
+fn answer_end_path(call: BlockingEndPathCall, task_name: &str) {
+    match call {
+        BlockingEndPathCall::Latch(answer) => {
+            let entry = enter_end_path().unwrap_or_else(|refused| {
+                panic!("the latch of the blocking run of task {task_name}: {refused}")
+            });
+            // The asker waits for the answer; one that left has no reader.
+            let _no_reader_after_a_drop = answer.send(entry);
+        }
+        BlockingEndPathCall::Work { work, answer } => {
+            let step = end_path_step(work).unwrap_or_else(|refused| {
+                panic!("the work step of the blocking run of task {task_name}: {refused}")
+            });
+            let _no_reader_after_a_drop = answer.send(step);
         }
     }
 }
@@ -864,9 +917,9 @@ pub fn run_cancel_state_of(run_key: BigInt) -> Envelope<RunCancelStateRecord> {
 enum EndPathRun {
     /// An async run: its handle gives the latch and the work count.
     Async(RunHandle),
-    /// A blocking run. Its end path is not this call's: a body in a seat
-    /// isolate or on a blocking thread latches through its gate.
-    Blocking,
+    /// A blocking run: its waiting seat thread answers (see
+    /// [`blocking_latch`] and [`blocking_work`]).
+    Blocking(SyncSender<BlockingMessage>),
     /// No run waits under the key.
     Unknown,
 }
@@ -878,9 +931,9 @@ fn end_path_run(run_key: u64) -> EndPathRun {
     }
     match lock(&RUNS).get(&run_key) {
         Some(RunEntry {
-            form: RunForm::Blocking { .. },
+            form: RunForm::Blocking { done },
             ..
-        }) => EndPathRun::Blocking,
+        }) => EndPathRun::Blocking(done.clone()),
         Some(RunEntry {
             form: RunForm::Async { .. },
             ..
@@ -903,16 +956,45 @@ pub enum BodyReturnedRecord {
     /// A stop came first, with `cause`. Its frame is queued; the end path
     /// does not run and what the body returned is dropped.
     AlreadyStopped { cause: CancelCauseName },
-    /// The run is a blocking run: its end path does not go through this
-    /// call.
-    NotAnAsyncRun,
     /// No run waits under the key: it was settled before.
     UnknownRun,
 }
 
-/// The body of the async run `runKey` returned: the latch of its end path,
-/// one atomic step. Effects: the run's state moves from running to end path;
-/// a second call answers `latched` again.
+/// Ask the seat thread of a blocking run for the latch of its end path. A
+/// run whose wait ended answers `UnknownRun`.
+fn blocking_latch(waiting: &SyncSender<BlockingMessage>) -> BodyReturnedRecord {
+    let (reply, answer) = std::sync::mpsc::sync_channel(1);
+    let asked = waiting.send(BlockingMessage::EndPath(BlockingEndPathCall::Latch(reply)));
+    match asked.ok().and_then(|()| answer.recv().ok()) {
+        Some(EndPathEntry::Latched) => BodyReturnedRecord::Latched,
+        Some(EndPathEntry::AlreadyStopped { cause }) => BodyReturnedRecord::AlreadyStopped {
+            cause: CancelCauseName::of(cause),
+        },
+        None => BodyReturnedRecord::UnknownRun,
+    }
+}
+
+/// Ask the seat thread of a blocking run to add `work` to its count and read
+/// its stop. A run whose wait ended answers `UnknownRun`.
+fn blocking_work(waiting: &SyncSender<BlockingMessage>, work: u64) -> EndPathStepRecord {
+    let (reply, answer) = std::sync::mpsc::sync_channel(1);
+    let asked = waiting.send(BlockingMessage::EndPath(BlockingEndPathCall::Work {
+        work,
+        answer: reply,
+    }));
+    match asked.ok().and_then(|()| answer.recv().ok()) {
+        Some(EndPathStep::Continue) => EndPathStepRecord::Continue,
+        Some(EndPathStep::Stopped { cause }) => EndPathStepRecord::Stopped {
+            cause: CancelCauseName::of(cause),
+        },
+        None => EndPathStepRecord::UnknownRun,
+    }
+}
+
+/// The body of the run `runKey` returned: the latch of its end path, one
+/// atomic step. Effects: the run's state moves from running to end path; a
+/// second call answers `latched` again. For a blocking run the seat thread
+/// of the run takes the step, and this call waits for its answer.
 #[napi(ts_return_type = "NativeEnvelope<BodyReturnedRecord>")]
 #[allow(
     clippy::needless_pass_by_value,
@@ -928,7 +1010,7 @@ pub fn body_returned(run_key: BigInt) -> Envelope<BodyReturnedRecord> {
                         cause: CancelCauseName::of(cause),
                     },
                 },
-                EndPathRun::Blocking => BodyReturnedRecord::NotAnAsyncRun,
+                EndPathRun::Blocking(waiting) => blocking_latch(&waiting),
                 EndPathRun::Unknown => BodyReturnedRecord::UnknownRun,
             }),
             Err(refusal) => Envelope::Thrown(refusal.into()),
@@ -949,16 +1031,14 @@ pub enum EndPathStepRecord {
     /// An operator cancel or a lost claim ended the end path, with `cause`.
     /// The caller writes no more and drops what it built.
     Stopped { cause: CancelCauseName },
-    /// The run is a blocking run: its end path does not go through this
-    /// call.
-    NotAnAsyncRun,
     /// No run waits under the key: it was settled before.
     UnknownRun,
 }
 
-/// One slice of end-path work of the async run `runKey` is done: add `work`
-/// to the run's count, then read its stop. Effects: the run's work count
-/// (saturating at the bound of the protocol).
+/// One slice of end-path work of the run `runKey` is done: add `work` to the
+/// run's count, then read its stop. Effects: the run's work count
+/// (saturating at the bound of the protocol). For a blocking run the seat
+/// thread of the run takes the step, and this call waits for its answer.
 #[napi(ts_return_type = "NativeEnvelope<EndPathStepRecord>")]
 #[allow(
     clippy::needless_pass_by_value,
@@ -974,7 +1054,7 @@ pub fn end_path_work(run_key: BigInt, work: u32) -> Envelope<EndPathStepRecord> 
                         cause: CancelCauseName::of(cause),
                     },
                 },
-                EndPathRun::Blocking => EndPathStepRecord::NotAnAsyncRun,
+                EndPathRun::Blocking(waiting) => blocking_work(&waiting, u64::from(work)),
                 EndPathRun::Unknown => EndPathStepRecord::UnknownRun,
             }),
             Err(refusal) => Envelope::Thrown(refusal.into()),
@@ -993,8 +1073,6 @@ pub enum ResultAppend {
     /// settles the run with `settleBodyBlocks`, which ends it with the core's
     /// over-bound error.
     OverBound,
-    /// The run is a blocking run: its result does not go through this call.
-    NotAnAsyncRun,
     /// No run waits under the key: it was settled before.
     UnknownRun,
 }
@@ -1026,7 +1104,22 @@ fn written_result(run_key: u64) -> RawTaskResult {
     }
 }
 
-/// One piece of the result text of the async run `runKey`, of at most one
+/// Append `text` to the result blocks of the run `run_key`, async or
+/// blocking. Effects: the run's result blocks.
+fn append_piece(run_key: u64, text: &str) -> ResultAppend {
+    match end_path_run(run_key) {
+        EndPathRun::Async(_handle) | EndPathRun::Blocking(_) => {
+            let mut outputs = lock(&OUTPUTS);
+            let output = outputs
+                .entry(run_key)
+                .or_insert_with(|| ResultOutput::Writing(ResultBlocks::new()));
+            append_to(output, text)
+        }
+        EndPathRun::Unknown => ResultAppend::UnknownRun,
+    }
+}
+
+/// One piece of the result text of the run `runKey`, of at most one
 /// slice of bytes: it goes into the run's result blocks with one copy.
 /// Effects: the run's result blocks.
 #[napi(ts_return_type = "NativeEnvelope<ResultAppend>")]
@@ -1037,17 +1130,7 @@ fn written_result(run_key: u64) -> RawTaskResult {
 pub fn append_result_piece(run_key: BigInt, text: String) -> Envelope<ResultAppend> {
     sync_call("append_result_piece", || {
         match u64_of_bigint("runKey", &run_key) {
-            Ok(run_key) => Envelope::Value(match end_path_run(run_key) {
-                EndPathRun::Async(_handle) => {
-                    let mut outputs = lock(&OUTPUTS);
-                    let output = outputs
-                        .entry(run_key)
-                        .or_insert_with(|| ResultOutput::Writing(ResultBlocks::new()));
-                    append_to(output, &text)
-                }
-                EndPathRun::Blocking => ResultAppend::NotAnAsyncRun,
-                EndPathRun::Unknown => ResultAppend::UnknownRun,
-            }),
+            Ok(run_key) => Envelope::Value(append_piece(run_key, &text)),
             Err(refusal) => Envelope::Thrown(refusal.into()),
         }
     })
@@ -1386,7 +1469,9 @@ mod tests {
             BodySettle::Settled
         );
         match settled.recv() {
-            Ok(RawTaskResult::Ok(blocks)) => assert_eq!(blocks.into_vec(), b"7"),
+            Ok(BlockingMessage::Settled(RawTaskResult::Ok(blocks))) => {
+                assert_eq!(blocks.into_vec(), b"7");
+            }
             other => panic!("expected the blocks of the settle, got {other:?}"),
         }
         assert!(!lock(&RUNS).contains_key(&run_key));
@@ -1394,6 +1479,74 @@ mod tests {
             registration(run_key, "late"),
             Registration::Refused(SpawnRegistration::RunEnded)
         ));
+    }
+
+    /// Serve the end-path questions of a blocking run on a thread that is in
+    /// a test run, as the wait of a seat thread does; the thread ends when
+    /// the sender of the questions is dropped.
+    fn serving_blocking_run(
+        questions: std::sync::mpsc::Receiver<BlockingMessage>,
+    ) -> std::thread::JoinHandle<()> {
+        use horsies_core::events::{AttemptNumber, MaxRetries};
+        use horsies_core::{with_test_blocking_run_scope, TestRunFacts};
+        std::thread::spawn(move || {
+            let facts = TestRunFacts::new(
+                uuid::Uuid::nil(),
+                AttemptNumber::SMALLEST,
+                MaxRetries::SMALLEST,
+            );
+            with_test_blocking_run_scope(facts, || {
+                while let Ok(message) = questions.recv() {
+                    match message {
+                        BlockingMessage::EndPath(call) => answer_end_path(call, "probe"),
+                        BlockingMessage::Settled(_) => break,
+                    }
+                }
+            });
+        })
+    }
+
+    /// The latch and the work step of a blocking run are answered by its
+    /// seat thread, and the calls of the JavaScript thread get the answers.
+    #[test]
+    fn a_blocking_run_answers_its_latch_and_its_work_on_its_seat_thread() {
+        let (waiting, questions) = std::sync::mpsc::sync_channel(1);
+        let seat_thread = serving_blocking_run(questions);
+        assert_eq!(blocking_latch(&waiting), BodyReturnedRecord::Latched);
+        assert_eq!(blocking_latch(&waiting), BodyReturnedRecord::Latched);
+        assert_eq!(blocking_work(&waiting, 7), EndPathStepRecord::Continue);
+        drop(waiting);
+        seat_thread.join().expect("the seat thread ends without a panic");
+    }
+
+    /// A run whose wait ended has no seat thread to answer: the calls say so.
+    #[test]
+    fn a_blocking_run_whose_wait_ended_answers_unknown() {
+        let (waiting, questions) = std::sync::mpsc::sync_channel(1);
+        drop(questions);
+        assert_eq!(blocking_latch(&waiting), BodyReturnedRecord::UnknownRun);
+        assert_eq!(blocking_work(&waiting, 1), EndPathStepRecord::UnknownRun);
+    }
+
+    /// A piece of a blocking run goes into its result blocks as a piece of an
+    /// async run does.
+    #[test]
+    fn a_blocking_run_takes_the_pieces_of_its_result() {
+        let (done, _settled) = std::sync::mpsc::sync_channel(1);
+        let run_key = next_key();
+        let _no_earlier_entry = lock(&RUNS).insert(
+            run_key,
+            RunEntry {
+                cancel: Arc::new(CancelSeen::new()),
+                form: RunForm::Blocking { done },
+            },
+        );
+        assert_eq!(append_piece(run_key, "[1]"), ResultAppend::Appended);
+        match written_result(run_key) {
+            RawTaskResult::Ok(blocks) => assert_eq!(blocks.into_vec(), b"[1]"),
+            other => panic!("expected the blocks of the piece, got {other:?}"),
+        }
+        let _ended = lock(&RUNS).remove(&run_key);
     }
 
     /// The pieces of a result go into the blocks in order, and the run ends

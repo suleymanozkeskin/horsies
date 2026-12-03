@@ -42,7 +42,7 @@ import type { LoopMarks } from "./run-table.ts";
 import { type RunMark, runStore } from "./run-store.ts";
 import { type CancelCause, type CancelState, type RunControls, taskRuntimeOf, type ThreadTaskRuntime } from "./runtime.ts";
 import { thrownRecord } from "./thrown-error.ts";
-import { type EndPathHost, type EndPathPort, walkInSlices } from "./end-path.ts";
+import { type EndPathHost, type EndPathLatch, type SlicedEnd, walkInSlices, walkTransferred } from "./end-path.ts";
 import { workflowInputOf } from "./workflow-input.ts";
 
 /**
@@ -288,18 +288,15 @@ async function latchedOutcome(run: BodyRun, result: Exclude<ResultRead, { kind: 
     case "whole":
       return notStopped(run.marks.endPath(() => outcomeOfResult(run, result)));
     case "sliced": {
-      const latch = host.port.latch();
+      const port = host.port;
 
-      switch (latch.kind) {
-        case "notSliced":
-          return notStopped(run.marks.endPath(() => outcomeOfResult(run, result)));
-        case "alreadyStopped":
-          return stoppedEnd(run, latch.cause);
-        case "latched":
-          return await slicedOutcome(run, host.port, result);
-        default:
-          return unreachable(latch, "latchedOutcome");
-      }
+      return await afterLatch(run, result, port.latch(), (read) => walkInSlices({ marks: run.marks, port, kind: run.compiled.output, value: read.value }));
+    }
+
+    case "transferred": {
+      const port = host.port;
+
+      return await afterLatch(run, result, await port.latch(), (read) => walkTransferred({ port, kind: run.compiled.output, value: read.value }));
     }
 
     default:
@@ -307,11 +304,31 @@ async function latchedOutcome(run: BodyRun, result: Exclude<ResultRead, { kind: 
   }
 }
 
+/** The walk of an `ok` result under the output kind: in slices, with the pieces going to the core or to the main thread. */
+type ValueWalk = (read: Extract<ResultRead, { readonly kind: "ok" }>) => Promise<SlicedEnd>;
+
+/** The end path of a result after the latch answered: no walk after `alreadyStopped`. */
+async function afterLatch(
+  run: BodyRun,
+  result: Exclude<ResultRead, { kind: "notAResult" }>,
+  latch: EndPathLatch,
+  walk: ValueWalk,
+): Promise<Ended> {
+  switch (latch.kind) {
+    case "alreadyStopped":
+      return stoppedEnd(run, latch.cause);
+    case "latched":
+      return await slicedOutcome(run, result, walk);
+    default:
+      return unreachable(latch, "afterLatch");
+  }
+}
+
 /** The end path of a result after the latch answered `latched`. */
 async function slicedOutcome(
   run: BodyRun,
-  port: EndPathPort,
   result: Exclude<ResultRead, { kind: "notAResult" }>,
+  walk: ValueWalk,
 ): Promise<Ended> {
   const taskName = run.mark.taskName;
 
@@ -319,7 +336,7 @@ async function slicedOutcome(
     case "err":
       return notStopped(run.marks.endPath(() => customFailureOutcome(result.failure)));
     case "ok": {
-      const end = await walkInSlices({ marks: run.marks, port, kind: run.compiled.output, value: result.value });
+      const end = await walk(result);
 
       switch (end.kind) {
         case "written":

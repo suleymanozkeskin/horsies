@@ -10,7 +10,11 @@
 //    rejects: `bootFailed` with its name and the record of the throw, and the isolate takes no run; the child ends
 //    with 173. The main thread bounds the boot of the isolates (10 s): a provider has no bound of its own here.
 // 4. `ready`, then each `run`: the body adapter of the child (decode, the body, the read-back, the error mapping) with
-//    a runtime of the run, then `result` with the stored outcome. One run at a time.
+//    a runtime of the run, then `result` with the outcome. One run at a time. The end path of an `ok` value runs here
+//    (`end-path-transfer.ts`): the isolate asks the main thread for the core's latch and encodes only after
+//    `latched` (on `alreadyStopped` the value is dropped); it sends the text as `ArrayBuffer` pieces by transfer, with
+//    at most `END_PIECES_IN_FLIGHT` in transit; it posts its work at most twice per `END_PROGRESS_INTERVAL_MS`; and it
+//    ends the walk at a stop. The `result` follows the acknowledgement of the last piece.
 // 5. `cancel` of the run that runs: its signal aborts with `{ cause }`. The cancel cell of the seat already holds the
 //    cause, so a sync body reads it with `runtime.cancelState()`. A `cancel` of another run is left: the run ended and
 //    the cancel crossed it.
@@ -30,7 +34,7 @@ import { type ProviderMember, servedMembers } from "../child/app-members.ts";
 import { type AttemptNumber, attemptFromCore } from "../child/attempt.ts";
 import { type MaxRetries, maxRetriesFromCore } from "../child/retry-budget.ts";
 import { runBody, type StoredBodyOutcome } from "../child/body.ts";
-import { WHOLE_END_PATH } from "../child/end-path.ts";
+import { loopTurn } from "../child/end-path.ts";
 import { installProcessEvents, type ProcessEventHooks } from "../child/process-events.ts";
 import type { LoopHolder, LoopMarks } from "../child/run-table.ts";
 import { currentRun } from "../child/run-store.ts";
@@ -38,6 +42,8 @@ import type { RunControls } from "../child/runtime.ts";
 import { type StateKey, StateValues } from "../child/state.ts";
 import { thrownRecord } from "../child/thrown-error.ts";
 import { jsonTextCheckedByCore } from "../codec/json-text.ts";
+import { isObjectLike } from "../codec/values.ts";
+import type { CancelCauseName } from "../native/child/addon.ts";
 import { compileContract } from "../contract/compile.ts";
 import { type TaskId, taskIdFromCore } from "../contract/ids.ts";
 import { raiseDefect } from "../native/call/defect.ts";
@@ -47,6 +53,7 @@ import { unreachable } from "../wire/unreachable.ts";
 import { bodyObservationOf, type SeatBodyObservation, seatBodyObserverOf } from "./body-observer.ts";
 import { cancelStateOf } from "./cancel-cells.ts";
 import { type SeatChannel, type SeatRunHandler, threadChannel } from "./channel.ts";
+import { SeatEndPath } from "./end-path-transfer.ts";
 import { type MainToSeat, SEAT_PROTOCOL_VERSION, type SeatOutcome } from "./protocol.ts";
 
 /** What a seat isolate does that has effects beyond its channel. */
@@ -159,6 +166,7 @@ type CurrentRun =
       readonly runKey: bigint;
       readonly controller: AbortController;
       readonly observation: SeatBodyObservation;
+      readonly endPath: SeatEndPath;
     };
 
 /** The run whose result went and whose verdict (`bodyEnded`) has not come yet. */
@@ -210,8 +218,9 @@ class SeatRuns implements SeatRunHandler {
     const maxRetries = maxRetriesFromCore(message.maxRetries, "seat run");
     const controller = new AbortController();
     const observation = seatBodyObserverOf(this.#context).enter(message.facts);
+    const endPath = this.#endPathOf(message.runKey, controller);
 
-    this.#current = { kind: "running", runKey: message.runKey, controller, observation };
+    this.#current = { kind: "running", runKey: message.runKey, controller, observation, endPath };
 
     void runBody({
       start: {
@@ -227,7 +236,7 @@ class SeatRuns implements SeatRunHandler {
       mark: { taskId, taskName: message.taskName, attempt },
       marks: NO_LOOP_MARKS,
       observation: bodyObservationOf(observation),
-      endPath: WHOLE_END_PATH,
+      endPath: { kind: "transferred", port: endPath },
     }).then(
       (outcome) => {
         this.#ended(message.runKey, observation, outcome);
@@ -259,6 +268,25 @@ class SeatRuns implements SeatRunHandler {
     }
   }
 
+  /** The core's latch answered the isolate's ask of the run `runKey`. */
+  latchAnswer(message: Extract<MainToSeat, { readonly kind: "latchAnswer" }>): void {
+    this.#runningEndPath(message.runKey, message.kind).latchAnswer(message.answer);
+  }
+
+  /** The main thread appended a piece of the run `runKey`. */
+  pieceAck(message: Extract<MainToSeat, { readonly kind: "pieceAck" }>): void {
+    this.#runningEndPath(message.runKey, message.kind).pieceAck(message.answer);
+  }
+
+  /** The main thread added the work of the run `runKey`. An answer after the run's end is left: the walk ended first. */
+  workAck(message: Extract<MainToSeat, { readonly kind: "workAck" }>): void {
+    const current = this.#current;
+
+    if (current.kind === "running" && current.runKey === message.runKey) {
+      current.endPath.workAck(message.progress);
+    }
+  }
+
   /** The verdict of the run whose result went: the seat body observer ends its observation. Another run is a defect. */
   bodyEnded(message: Extract<MainToSeat, { readonly kind: "bodyEnded" }>): void {
     const ending = this.#ending;
@@ -283,6 +311,29 @@ class SeatRuns implements SeatRunHandler {
           this.#channel.reportDefect(flushDefect(cause));
         },
       );
+  }
+
+  /** The end path of the run that runs now, for an answer of the main thread to `runKey`. Any other run is a defect. */
+  #runningEndPath(runKey: bigint, kind: string): SeatEndPath {
+    const current = this.#current;
+
+    if (current.kind !== "running" || current.runKey !== runKey) {
+      this.#defect(new ClientDefect({ subject: "seat isolate", rule: `the main thread sent ${kind} for the run ${String(runKey)}, which does not run here` }));
+    }
+
+    return current.endPath;
+  }
+
+  /** The end path of the run `runKey`: its messages go through the channel, and its stop check reads `controller`. */
+  #endPathOf(runKey: bigint, controller: AbortController): SeatEndPath {
+    return new SeatEndPath(runKey, {
+      post: (message, transfer) => {
+        this.#channel.post(message, transfer);
+      },
+      clock: () => performance.now(),
+      turn: loopTurn,
+      stopCause: () => abortCause(controller.signal),
+    });
   }
 
   /** The defect rule of the isolate: the defect goes to the main thread (the child aborts), then the throw. */
@@ -328,16 +379,40 @@ function runDefect(cause: unknown): ClientDefect {
   return new ClientDefect({ subject: "seat run", rule: `the body adapter rejected with ${facts.name}: ${facts.message}` });
 }
 
-/** The outcome that the isolate gives the main thread: the stored text of the value, or the parts of the error. Pure. */
+/**
+ * The cause of the stop that aborted `signal` (the `cancel` message of the main thread) and that stops an end path, or
+ * `undefined`. The deadline stops at the latch: after `latched` it does nothing, so a deadline cancel that reaches the
+ * isolate later is no stop. Pure read.
+ */
+function abortCause(signal: AbortSignal): CancelCauseName | undefined {
+  if (!signal.aborted) {
+    return undefined;
+  }
+
+  const reason: unknown = signal.reason;
+  const cause: unknown = isObjectLike(reason) ? Reflect.get(reason, "cause") : undefined;
+
+  switch (cause) {
+    case "DEADLINE":
+      return undefined;
+    case "OPERATOR":
+    case "CLAIM_LOST":
+      return cause;
+    default:
+      throw new ClientDefect({ subject: "seat run", rule: `the signal of a run aborted with ${String(cause)}, which is no cancel cause` });
+  }
+}
+
+/** The outcome that the isolate gives the main thread: the blocks of the value, or the parts of the error. Pure. */
 function seatOutcomeOf(outcome: StoredBodyOutcome): SeatOutcome {
   switch (outcome.kind) {
-    case "value":
-      return { kind: "value", json: outcome.json };
+    case "blocks":
+      return { kind: "blocks" };
     case "error":
       return { kind: "error", parts: outcome.parts };
-    case "blocks":
-      // A seat isolate runs the whole end path: only a child with the core's latch writes result blocks.
-      throw new ClientDefect({ subject: "seat run", rule: "a seat isolate ended a body with result blocks" });
+    case "value":
+      // The end path of a seat isolate sends its text as pieces: a stored value text is the outcome of a `whole` host.
+      throw new ClientDefect({ subject: "seat run", rule: "a seat isolate ended a body with a stored value text" });
     default:
       return unreachable(outcome, "seatOutcomeOf");
   }

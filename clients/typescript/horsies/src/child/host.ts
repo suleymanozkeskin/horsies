@@ -93,6 +93,7 @@ import {
 import { installProcessEvents, processEventHooks, type ProcessEventHooks, UNCAUGHT_EXIT_CODE } from "./process-events.ts";
 import { thrownRecord } from "./thrown-error.ts";
 import { currentRun } from "./run-store.ts";
+import { loopTurn } from "./end-path.ts";
 import { RunTable } from "./run-table.ts";
 import {
   bodyFormOf,
@@ -335,6 +336,13 @@ function seatRouterOf(context: AppContext, serve: ChildServe, deps: ChildModeDep
     ...deps.seats,
     settle: (runKey, taskName, outcome) => {
       settleRun(serve, runKey, taskName, outcome);
+    },
+    endPath: {
+      latch: (runKey) => serve.native.bodyReturned(runKey),
+      // The copy of one piece into the core is work of the library: the loop watch does not charge it.
+      append: (runKey, text) => serve.marks.endPath(() => serve.native.appendResultPiece(runKey, text)),
+      work: (runKey, units) => serve.native.endPathWork(runKey, units),
+      turn: loopTurn,
     },
     isolateEnded: (run) => {
       seatBodyObserverOf(context).isolateEnded(run);

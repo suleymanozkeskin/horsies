@@ -14,8 +14,15 @@
 //
 // The text of the result is never joined in JavaScript: the pieces are the only copies of it that this child makes.
 //
-// A run whose end path does not go through the core's latch (a blocking run on the main thread, a test run, a seat
-// isolate) uses the `whole` host: one bracket around the whole encode and read-back, as before.
+// A seat isolate of a `SHARED_THREAD` child walks in the same slices and sends the pieces of the text to the main
+// thread by transfer (`EndPathTransferPort`): the isolate asks for the latch through the main thread and waits for the
+// answer before it encodes; each piece is an `ArrayBuffer` that moves with no copy; at most `END_PIECES_IN_FLIGHT`
+// pieces are in transit, and the isolate waits for an acknowledgement before it sends more; its work goes to the main
+// thread at most twice per `END_PROGRESS_INTERVAL`, and the stop check reads what the main thread and the run's signal
+// say. The main thread appends the pieces to the core, one for each turn of its loop (`seats/pool.ts`).
+//
+// A run with no latch of the core (a test run) uses the `whole` host: one bracket around the whole encode and
+// read-back, as before.
 
 import { splitPieces } from "../codec/end-path-pieces.ts";
 import { SliceBuffer, type TakenSlice } from "../codec/slice-buffer.ts";
@@ -23,6 +30,7 @@ import { walkResult, type WalkRefused } from "../codec/end-path-writer.ts";
 import type { BodyReturnedRecord, EndPathStepRecord, ResultAppend } from "../native/child/addon.ts";
 import type { Kind } from "../wire/kinds.ts";
 import { ClientDefect } from "../thrown-errors.ts";
+import { unreachable } from "../wire/unreachable.ts";
 import type { LoopMarks } from "./run-table.ts";
 import type { CancelCause } from "./runtime.ts";
 
@@ -31,9 +39,7 @@ export type EndPathLatch =
   /** The body returned first. */
   | { readonly kind: "latched" }
   /** A stop came first with `cause`: no walk. */
-  | { readonly kind: "alreadyStopped"; readonly cause: CancelCause }
-  /** The run's end path does not go through the latch of the core: the `whole` host handles it. */
-  | { readonly kind: "notSliced" };
+  | { readonly kind: "alreadyStopped"; readonly cause: CancelCause };
 
 /** What one slice of work found. */
 export type EndPathProgress = { readonly kind: "continue" } | { readonly kind: "stopped"; readonly cause: CancelCause };
@@ -50,12 +56,35 @@ export interface EndPathPort {
   turn(): Promise<void>;
 }
 
-/** How the end path of a run goes: the whole encode in one bracket, or in slices through a port. */
+/**
+ * The calls that the end path of a seat isolate makes. The isolate has no addon: the main thread makes each call on
+ * the core, and the answer comes back as a message, so the latch and the pieces are awaited.
+ */
+export interface EndPathTransferPort {
+  /** Ask the main thread for the latch and wait for the answer. */
+  latch(): Promise<EndPathLatch>;
+  /**
+   * Send one piece of the result text, of at most `END_SLICE_BYTES` bytes, by transfer. Waits while
+   * `END_PIECES_IN_FLIGHT` pieces are in transit. `overBound` once the core kept a piece out: nothing more goes.
+   */
+  send(piece: string): Promise<EndPathAppend>;
+  /** Add the work of a slice; the answer reads the stop. The work reaches the main thread at most twice per interval. */
+  work(units: number): EndPathProgress;
+  turn(): Promise<void>;
+  /** Wait until every piece in transit is acknowledged. `overBound` when the core kept one of them out. */
+  drain(): Promise<EndPathAppend>;
+}
+
+/**
+ * How the end path of a run goes: the whole encode in one bracket, in slices through a port, or in slices with the
+ * pieces sent to the main thread by transfer.
+ */
 export type EndPathHost =
   | { readonly kind: "whole" }
-  | { readonly kind: "sliced"; readonly port: EndPathPort };
+  | { readonly kind: "sliced"; readonly port: EndPathPort }
+  | { readonly kind: "transferred"; readonly port: EndPathTransferPort };
 
-/** The end path of a test run or a seat isolate: no latch, no slices. */
+/** The end path of a test run: no latch, no slices. */
 export const WHOLE_END_PATH: EndPathHost = Object.freeze({ kind: "whole" });
 
 /** The calls of the addon that the port of a child makes. */
@@ -82,8 +111,6 @@ export function addonEndPathPort(native: EndPathNative, runKey: bigint, turn: ()
           return { kind: "latched" };
         case "alreadyStopped":
           return { kind: "alreadyStopped", cause: answer.cause };
-        case "notAnAsyncRun":
-          return { kind: "notSliced" };
         case "unknownRun":
           throw new ClientDefect({ subject: "bodyReturned", rule: "the core does not know a run whose body returned" });
         default: {
@@ -101,7 +128,6 @@ export function addonEndPathPort(native: EndPathNative, runKey: bigint, turn: ()
           return { kind: "appended" };
         case "overBound":
           return { kind: "overBound" };
-        case "notAnAsyncRun":
         case "unknownRun":
           throw new ClientDefect({ subject: "appendResultPiece", rule: `the core answers ${answer} to a piece of a latched end path` });
         default: {
@@ -119,7 +145,6 @@ export function addonEndPathPort(native: EndPathNative, runKey: bigint, turn: ()
           return { kind: "continue" };
         case "stopped":
           return { kind: "stopped", cause: answer.cause };
-        case "notAnAsyncRun":
         case "unknownRun":
           throw new ClientDefect({ subject: "endPathWork", rule: `the core answers ${answer.kind} to the work of a latched end path` });
         default: {
@@ -182,6 +207,68 @@ export async function walkInSlices(walk: SlicedWalk): Promise<SlicedEnd> {
     }
 
     if (done.step.done) {
+      return { kind: "written" };
+    }
+
+    await walk.port.turn();
+  }
+}
+
+/** What the walk of a result needs when its pieces go to the main thread by transfer. */
+export type TransferredWalk = {
+  readonly port: EndPathTransferPort;
+  readonly kind: Kind;
+  readonly value: unknown;
+};
+
+/**
+ * Walk `walk.value` under `walk.kind` in slices and send each slice's text by transfer, in pieces of at most
+ * `END_SLICE_BYTES` bytes with no surrogate pair cut. After the latch answered `latched`. Effects: the loop turns between
+ * two slices; the pieces and the work of each slice go to the main thread. Every exit waits until the pieces in
+ * transit are acknowledged, so the run's result follows its last piece. Throws what a user callback of the result kind
+ * throws.
+ */
+export async function walkTransferred(walk: TransferredWalk): Promise<SlicedEnd> {
+  const end = await transferredSlices(walk);
+  const drained = await walk.port.drain();
+
+  return end.kind === "written" && drained.kind === "overBound" ? { kind: "overBound" } : end;
+}
+
+async function transferredSlices(walk: TransferredWalk): Promise<SlicedEnd> {
+  const buffer = new SliceBuffer();
+  const steps = walkResult(walk.kind, walk.value, buffer);
+
+  for (;;) {
+    const step = steps.next();
+    const slice = buffer.take();
+
+    if (step.done && !step.value.ok) {
+      walk.port.work(slice.work);
+
+      return { kind: "refused", refused: step.value.error };
+    }
+
+    const pieces = splitPieces(slice.text);
+
+    for (const piece of pieces) {
+      if ((await walk.port.send(piece)).kind === "overBound") {
+        return { kind: "overBound" };
+      }
+    }
+
+    const progress = walk.port.work(slice.work);
+
+    switch (progress.kind) {
+      case "stopped":
+        return { kind: "stopped", cause: progress.cause };
+      case "continue":
+        break;
+      default:
+        return unreachable(progress, "transferredSlices");
+    }
+
+    if (step.done) {
       return { kind: "written" };
     }
 

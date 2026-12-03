@@ -8,6 +8,31 @@ and there is no migration contract between pre-1.0 versions.
 
 ## [Unreleased]
 
+- **TypeScript shared thread: a seat sends its result to the main thread as
+  moved buffers, after the core's latch.** A seat isolate posted the whole
+  stored text of a result as one string. The main thread received it with a
+  structured clone that Node runs before any JavaScript and that no loop mark
+  covers, and then copied it into the core. Now the seat asks the main thread
+  for the core's latch (`bodyReturned`) and waits for the answer before it
+  encodes. When a stop came first (`alreadyStopped`), the seat drops the value
+  and encodes nothing. After `latched`, the seat walks the result in slices and
+  sends the text as `ArrayBuffer` pieces of at most 1 MiB in the transfer list
+  of the post, so no buffer is copied and no string of the result is cloned. At
+  most 2 pieces are in transit for each seat: the seat waits for an
+  acknowledgement before it sends the next. The main thread appends one piece
+  to the core for each turn of its loop. The seat posts its work at most twice
+  per second, which keeps the end path of a long unit alive in the parent, and
+  it ends the walk when a stop (an operator cancel or a lost claim) reaches it.
+  The deadline does not stop an end path after the latch. The result message
+  `value` of a seat is replaced by `blocks`, sent after the last acknowledgement.
+  A blocking run of the TypeScript bridge (a `SHARED_THREAD` run) now answers
+  `bodyReturned`, `endPathWork` and `appendResultPiece` on its seat thread of
+  the core; the answer `notAnAsyncRun` is removed from these three calls. New
+  public names: in the seat protocol, the messages `latch`, `piece`, `work`,
+  `latchAnswer`, `pieceAck` and `workAck`, and the constants
+  `END_PIECES_IN_FLIGHT`, `END_PROGRESS_INTERVAL_MS` and
+  `END_WORK_POSTS_PER_INTERVAL`.
+
 - **Rust and TypeScript: the text of a result goes into result blocks in the
   core, and the core writes the over-bound error.** A task body gave the core
   its result as one `Vec<u8>`. Now `RawTaskResult` is an enum: `Ok` holds the

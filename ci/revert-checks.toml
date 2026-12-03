@@ -2218,3 +2218,23 @@ replace = '  for (const piece of [slice.text]) {'
 command = 'cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/child/end-path-slices.test.ts -t "a 300 MiB string goes to the core in pieces"'
 expect = "fail"
 timeout_minutes = 45
+
+# ---- TypeScript shared thread: the seat sends its result by transfer, after the core's latch ----
+
+[[check]]
+id = "ts-seat-sends-the-result-as-one-piece"
+file = "clients/typescript/horsies/src/codec/end-path-bounds.ts"
+find = 'export const END_SLICE_BYTES = 1_048_576;'
+replace = 'export const END_SLICE_BYTES = 1_073_741_824;'
+command = 'cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/seats/end-path-transfer.test.ts -t "the main loop.s largest gap stays near the time of one piece"'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "ts-seat-encodes-before-the-latch-answer"
+file = "clients/typescript/horsies/src/child/body.ts"
+find = 'return await afterLatch(run, result, await port.latch(), (read) => walkTransferred('
+replace = 'return await afterLatch(run, result, { kind: "latched" }, (read) => walkTransferred('
+command = 'cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/seats/end-path-transfer.test.ts -t "latch"'
+expect = "fail"
+timeout_minutes = 45
