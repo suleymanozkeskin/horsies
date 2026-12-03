@@ -335,11 +335,12 @@ pub(super) fn blocking_task(task: impl BlockingTaskFn) -> RegisteredTask {
     }
 }
 
-/// Read and drop frames until the stream ends or fails.
+/// Read and drop bytes until the stream ends or fails. It parses no frame:
+/// the reader of the loop may hold the first part of a frame, and a parse
+/// from the middle of a frame would stop the drain early.
 fn drain_until_end_of_stream(socket: &UnixStream) {
-    let mut reader = FrameReader::new();
     let mut stream = socket;
-    while read_frame(&mut stream, &mut reader).is_ok() {}
+    let _discarded = std::io::copy(&mut stream, &mut std::io::sink());
 }
 
 /// The child frames that the serve loop writes, read on a thread of their
