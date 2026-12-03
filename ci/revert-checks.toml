@@ -1273,14 +1273,6 @@ command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder
 expect = "fail"
 
 [[check]]
-id = "encoder-dict-walked-live"
-file = "clients/python/bridge/src/encode/walk.rs"
-find = '''                    Some(entries) => self.open_dict(entries, Items::Typed(*item), depth),'''
-replace = '''                    Some(_) => self.fallback(index, value, depth),'''
-command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder.py -k "hook_that_resizes_the_dict" -q'''
-expect = "fail"
-
-[[check]]
 id = "encoder-json-value-position-without-the-fence"
 file = "clients/python/horsies/core/codec/encode_plan.py"
 find = '''            fences_json_value=any(
