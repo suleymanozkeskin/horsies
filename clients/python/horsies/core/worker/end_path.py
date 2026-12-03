@@ -28,7 +28,7 @@ child does):
 - The stop. A stop that the parent sent ends the encode at its next slice.
 
 Encodes with no walk in slices (an error outcome, a declared type with no
-encode plan) run in one step, as before, with no latch.
+encode plan) take the latch too, and then run in one step.
 """
 
 from __future__ import annotations

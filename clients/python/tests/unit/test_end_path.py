@@ -1446,8 +1446,8 @@ class TestTheWatchdogNamesTheRunOfABlockingUnit:
     def test_a_validator_that_blocks_the_loop_across_slices_is_named_by_the_run_mark(
         self,
     ) -> None:
-        """A real watchdog thread on a real loop. A unit of the encode blocks
-        the loop thread for several polls. The sample that the watchdog took
+        """A real watchdog thread on a real loop. The last unit of an encode of
+        several slices blocks the loop thread. The sample that the watchdog took
         names the run of the task that runs the encode."""
         mark = RunMark(dispatch=9, task_id=uuid.UUID(int=9))
         named: list[Any] = []
@@ -1456,15 +1456,22 @@ class TestTheWatchdogNamesTheRunOfABlockingUnit:
         def end_child(message: str) -> NoReturn:
             raise AssertionError(message)
 
-        async def main() -> None:
+        rows = 2 * (END_SLICE_VALUES // END_SLICE_UNIT_WEIGHT) + 1
+        """Rows for more than two slices: the last row blocks, after two yields."""
+
+        async def encode_in_the_marked_task() -> EncodedResult:
             loop = asyncio.get_running_loop()
             watchdog = LoopWatchdog(loop, reports.append, end_child=end_child)
             started = watchdog.start()
             assert isinstance(started, Ok), started
+            seen = [0]
 
             def block_the_loop() -> None:
-                """Hold the loop thread until a sample names a run, or the
-                bound passes."""
+                """Hold the loop thread on the last row until a sample names
+                a run, or the bound passes."""
+                seen[0] += 1
+                if seen[0] < rows:
+                    return
                 give_up_at = time.monotonic() + ATTRIBUTION_WAIT_BOUND_S
                 while time.monotonic() < give_up_at:
                     culprit = loop_watchdog.culprit_of(watchdog._samples)
@@ -1477,19 +1484,24 @@ class TestTheWatchdogNamesTheRunOfABlockingUnit:
                 )
 
             _BLOCK_CLOCK[0] = block_the_loop
-            context = contextvars.copy_context()
-            _ = context.run(RUN_MARK.set, mark)
-            row = _SlowRow.model_construct(count=1)
-            encode = encoded_body_end_in_slices(
-                'task', _TaskType(list[_SlowRow]), Ok([row]), watchdog,
-                CancelOnlyEndPath(_body_cancel()), loop.time,
-            )
             try:
-                ended = await loop.create_task(encode, context=context)
+                ended = await encoded_body_end_in_slices(
+                    'task', _TaskType(list[_SlowRow]),
+                    Ok([_SlowRow.model_construct(count=1) for _ in range(rows)]),
+                    watchdog, CancelOnlyEndPath(_body_cancel()), loop.time,
+                )
             finally:
                 _BLOCK_CLOCK[0] = lambda: None
                 watchdog.stop()
             assert isinstance(ended, EncodedResult)
+            return ended
+
+        async def main() -> None:
+            context = contextvars.copy_context()
+            _ = context.run(RUN_MARK.set, mark)
+            _ = await asyncio.get_running_loop().create_task(
+                encode_in_the_marked_task(), context=context,
+            )
 
         asyncio.run(main())
 
