@@ -1527,6 +1527,29 @@ command = '''cd clients/typescript && bun install --frozen-lockfile --ignore-scr
 expect = "fail"
 
 [[check]]
+id = "end-path-ts-read-back-parse-of-a-small-unit-has-no-slices"
+file = "clients/typescript/horsies/src/codec/end-path-writer.ts"
+find = '''  const tree = yield* readTreeInSlices(json, (characters) => {
+    buffer.addWork(characters);
+  });'''
+replace = '''  const treeSteps = readTreeInSlices(json, (characters) => {
+    buffer.addWork(characters);
+  });
+  let treeStep = treeSteps.next();
+
+  while (treeStep.done !== true) {
+    if (large) {
+      yield;
+    }
+
+    treeStep = treeSteps.next();
+  }
+
+  const tree = treeStep.value;'''
+command = '''cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/codec/end-path-writer.test.ts -t "a dense unit under 1 MiB yields"'''
+expect = "fail"
+
+[[check]]
 id = "slot-count-that-does-not-grow-is-merged-not-refused"
 file = "core/src/worker/executor/supervisor/channel.rs"
 find = '''            match new.work > queued.work {'''
