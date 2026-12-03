@@ -135,10 +135,10 @@ fn run_tables_migration_text() -> &'static str {
 /// its row count. Its text is the text between the query marker lines of that
 /// migration, so the check of `horsies upgrade` and the first step of the
 /// migration are one query.
-static CUSTOM_CODES_NAMED_AS_BUILT_IN: LazyLock<TypedStatement> = LazyLock::new(|| {
+static CUSTOM_CODE_CHECK: LazyLock<TypedStatement> = LazyLock::new(|| {
     let text = run_tables_migration_text();
     match custom_code_query_of(text) {
-        Ok(query) => TypedStatement::new("custom_codes_named_as_built_in", query, &[]),
+        Ok(query) => TypedStatement::new("custom_code_check", query, &[]),
         Err(CustomCodeQueryMissing) => panic!(
             "migration {RUN_TABLES_MIGRATION_VERSION} holds no custom-code query between the \
              lines {CUSTOM_CODE_QUERY_BEGIN:?} and {CUSTOM_CODE_QUERY_END:?}"
@@ -818,7 +818,7 @@ impl UpgradePort for DatabaseUpgrade<'_> {
             false => return Ok(CustomCodeCheck::NoTableBeforeTheRunTables),
             true => {}
         }
-        let statement: &TypedStatement = &CUSTOM_CODES_NAMED_AS_BUILT_IN;
+        let statement: &TypedStatement = &CUSTOM_CODE_CHECK;
         let rows = self
             .rows(&statement.bind().finish())
             .await

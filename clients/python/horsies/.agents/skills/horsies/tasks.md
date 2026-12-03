@@ -219,7 +219,7 @@ def show_total(handle: TaskHandle[int]) -> None:
 | `ReadUnknownCustomCode` | `RetrievalCode.UNKNOWN_CUSTOM_CODE` | The stored error has a custom code that the declared `Enum` does not name (a row of another version of the task); `custom_code` is the stored text |
 | `ReadDatabaseError` | `OperationalCode.DATABASE_ERROR` | The database, the connection or the core call failed. A later read may succeed |
 | `ReadNoTypeAvailable` | `ContractCode.NO_TYPE_AVAILABLE` | The stored value succeeded, and this process has no declared type to read it with: the handle was built by id, or the task or workflow is not registered here |
-| `ReadWorkflowContextMissingId` | `ContractCode.GRAPH_CONTEXT_MISSING_ID` | `WorkflowHandle.result_for()` got a node with no `node_id`. Nothing was read |
+| `ReadGraphContextMissingId` | `ContractCode.GRAPH_CONTEXT_MISSING_ID` | `WorkflowHandle.result_for()` got a node with no `node_id`. Nothing was read |
 
 ## `TaskError`
 
@@ -296,7 +296,7 @@ Violations of the declared API contract between task author and library:
 
 <!-- members: ContractCode -->
 - `RETURN_TYPE_MISMATCH` — returned value doesn't fit the declared type, or is not `Ok` or `Err`, including `None`
-- `GRAPH_CONTEXT_MISSING_ID` — a context read got a node with no `node_id` (`read_error.code` of `ReadWorkflowContextMissingId`; the code of `GraphContextMissingId`)
+- `GRAPH_CONTEXT_MISSING_ID` — a context read got a node with no `node_id` (`read_error.code` of `ReadGraphContextMissingId`; the code of `GraphContextMissingId`)
 - `NODE_NOT_IN_CONTEXT` — a context read got a node with an id that is not in the context (the code of `NodeNotInContext`)
 - `NO_TYPE_AVAILABLE` — a typed decode needs the success type, but the task or workflow is not registered locally (for example a handle built from an id) (`read_error.code` of `ReadNoTypeAvailable`)
 
@@ -975,7 +975,7 @@ from horsies import (
     ReadResult, TaskOutcome, Succeeded, Failed, ReadError,
     ReadWaitTimeout, ReadTaskNotFound, ReadWorkflowNotFound, ReadNodeNotFound, ReadResultNotAvailable, ReadResultNotReady,
     ReadWaitInsideTask, ReadAsyncContext, ReadInvalidInput, ReadResultDeserializationError, ReadUnknownCustomCode,
-    ReadDatabaseError, ReadNoTypeAvailable, ReadWorkflowContextMissingId,
+    ReadDatabaseError, ReadNoTypeAvailable, ReadGraphContextMissingId,
     # The run of a task: cancel state
     TaskRuntime, RunCancelState, CancelNotRequested, CancelRequested, CancelCause,
     # Error code families
