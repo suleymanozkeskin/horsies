@@ -8,6 +8,45 @@ and there is no migration contract between pre-1.0 versions.
 
 ## [Unreleased]
 
+- **Rust: the end path of a run has one decision point and reports its
+  progress.** When a body returns, the child latches the run in one atomic
+  step. If the body returned first, the deadline no longer applies to the
+  run, and an operator cancel or a lost claim still stops the end path at its
+  next block. If the deadline, an operator cancel or a lost claim came first,
+  the end path does not encode and sends no progress. While the end path
+  works, the child sends at most one `end_progress` frame per second for each
+  run, only with a larger work count than the frame before. The frame writer
+  keeps a body lane, a control lane and a progress slot behind one lock: a
+  progress entry replaces the entry of its run, never waits, and never
+  follows a later frame of its run. New public names: `enter_end_path`,
+  `end_path_step`, `EndPathEntry`, `EndPathStep`, `EndPathRefused`.
+
+- **Rust and TypeScript: a result above the frame body bound ends
+  `WORKER_SERIALIZATION_ERROR`.** A result above `MAX_BODY_BYTES` (1 GiB
+  less one byte) ended as a worker failure. Now the task ends with
+  `WORKER_SERIALIZATION_ERROR`, and its error data holds `task_name` and
+  `result_bytes_above`, the bound that the result is above. The value is a
+  lower bound of the size of the result, not its size. A result above the
+  bound is refused before it is read.
+
+- **Rust: the encode of a returned result no longer holds a runtime thread
+  of a shared async child.** After an async body returned, the child
+  encoded the value, read it back, and wrapped it in the result envelope on
+  a runtime worker thread. For a large result that work held the thread: the
+  poll watch could report it as `TASK_BLOCKED_LOOP`, and the timers and
+  deadlines of the other runs on that thread waited for it. Now the encode
+  of `async_task_fn!` and `#[horsies::task]` bodies, and the envelope of
+  the result, run under `block_in_place` on a multi-thread runtime: the
+  worker hands its other tasks to another thread, and the poll watch does
+  not time the poll in which the result is encoded. The rest of that poll
+  is timed again. A body that is polled on a current-thread runtime (a unit
+  test) runs the encode in place. Blocking bodies are unchanged: they run
+  on a thread of their own. The result envelope is no longer built as one
+  text: the frame carries the bytes that the body returned as one block,
+  between the envelope prefix and suffix, and the frame writer writes the
+  blocks in order with no copy of the result. The stored text and the
+  deadline rule are unchanged: the deadline still covers the encode.
+
 - **Python: a task result is encoded in one pass in the core.** The
   worker walks the returned value by a plan that it builds once from the
   declared ok type, and writes the JSON text of the result in one step. The
@@ -139,7 +178,6 @@ and there is no migration contract between pre-1.0 versions.
   (the wait ends when no byte arrives for 10 s). A worker and a child of
   different protocol versions refuse each other. The child side that sends
   `end_progress` is not part of this change.
-
 
 - **Breaking: `RELEASE_LINE_ADVANCED` is removed; every call gives
   `RELEASE_LINE_NEWER` or `RELEASE_LINE_SUPERSEDED` (Python, Rust,

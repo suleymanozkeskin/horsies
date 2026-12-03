@@ -1,0 +1,107 @@
+//! The output blocks of a result: append, the bound, the JSON check over
+//! blocks, and the ok envelope that wraps them.
+
+use super::result_blocks::{ResultBlocks, ResultOverBound, RESULT_BLOCK_BYTES};
+use crate::worker::executor::protocol::{ResultEnvelopeText, MAX_BODY_BYTES};
+use std::sync::Arc;
+
+const PREFIX: &str = r#"{"__h_task_result__":true,"ok":"#;
+const SUFFIX: &str = r#","err":null}"#;
+
+fn envelope_text_of(output: ResultBlocks) -> String {
+    ResultEnvelopeText::held(Arc::new(output.into_ok_envelope()))
+        .to_text()
+        .into_owned()
+}
+
+/// A block that is full is never written again: the first block keeps its
+/// place and its capacity while later appends fill later blocks.
+#[test]
+fn an_append_fills_a_block_and_starts_the_next_without_moving_a_full_block() {
+    let mut output = ResultBlocks::new();
+    output.append(&vec![b'a'; RESULT_BLOCK_BYTES]).unwrap();
+    let first = output.block(0).unwrap().as_ptr();
+    output.append(&vec![b'b'; RESULT_BLOCK_BYTES + 7]).unwrap();
+
+    assert_eq!(output.block_count(), 3);
+    assert_eq!(output.block(0).unwrap().as_ptr(), first);
+    assert_eq!(output.block(0).unwrap().len(), RESULT_BLOCK_BYTES);
+    assert_eq!(output.block(1).unwrap().len(), RESULT_BLOCK_BYTES);
+    assert_eq!(output.block(2).unwrap().len(), 7);
+    assert_eq!(output.len(), 2 * RESULT_BLOCK_BYTES + 7);
+    assert!(output.block(3).is_none());
+}
+
+/// An append never grows a block past the block size: 764 KiB and then
+/// 260 KiB fill one block of exactly that size, and doubling would give
+/// 1.5 MiB.
+#[test]
+fn an_append_never_grows_a_block_past_the_block_size() {
+    let mut output = ResultBlocks::new();
+    let first = RESULT_BLOCK_BYTES / 4 * 3 - 4096;
+    output.append(&vec![b'a'; first]).unwrap();
+    output
+        .append(&vec![b'b'; RESULT_BLOCK_BYTES - first])
+        .unwrap();
+
+    assert_eq!(output.block_count(), 1);
+    assert_eq!(output.block(0).unwrap().len(), RESULT_BLOCK_BYTES);
+    assert_eq!(output.block_capacity(0), Some(RESULT_BLOCK_BYTES));
+    assert_eq!(output.block_capacity(1), None);
+}
+
+/// An append that would pass the bound appends nothing and says the bound.
+#[test]
+fn an_append_above_the_bound_is_refused_and_appends_nothing() {
+    let mut output = ResultBlocks::with_bound(10);
+    output.append(b"0123456789").unwrap();
+
+    let refused = output.append(b"x").unwrap_err();
+
+    assert_eq!(
+        refused,
+        ResultOverBound {
+            bytes_above: MAX_BODY_BYTES
+        }
+    );
+    assert_eq!(output.len(), 10);
+}
+
+/// `from_vec` keeps the bytes of the vector as its only block: no copy.
+#[test]
+fn a_whole_vector_is_one_block_that_keeps_its_bytes_in_place() {
+    let bytes = b"[1,2,3]".to_vec();
+    let place = bytes.as_ptr();
+
+    let output = ResultBlocks::from_vec(bytes);
+
+    assert_eq!(output.block_count(), 1);
+    assert_eq!(output.block(0).unwrap().as_ptr(), place);
+}
+
+/// The ok envelope of a value in several blocks, with white space around it
+/// that fills a whole block, is the prefix, the value, the suffix.
+#[test]
+fn the_envelope_of_a_value_in_several_blocks_is_the_prefix_the_value_and_the_suffix() {
+    let value = format!("\"{}\"", "é".repeat(RESULT_BLOCK_BYTES));
+    let mut output = ResultBlocks::new();
+    output.append(&vec![b' '; RESULT_BLOCK_BYTES + 3]).unwrap();
+    output.append(value.as_bytes()).unwrap();
+    output.append(b" \n").unwrap();
+    assert!(output.block_count() >= 3);
+    output.check_json().unwrap();
+
+    assert_eq!(envelope_text_of(output), format!("{PREFIX}{value}{SUFFIX}"));
+}
+
+/// A value that ends in a block after the one that holds its start, and text
+/// after it, is not one JSON value.
+#[test]
+fn a_check_of_blocks_refuses_text_that_is_not_one_json_value() {
+    let mut output = ResultBlocks::new();
+    output.append(b"[1,2").unwrap();
+    output.append(&vec![b' '; RESULT_BLOCK_BYTES]).unwrap();
+    output.append(b"] 7").unwrap();
+
+    assert!(output.check_json().is_err());
+}

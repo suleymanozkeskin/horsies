@@ -8,10 +8,15 @@
 use super::run::{refusal_end, result_end};
 use crate::core::task::result::{read_task_result_text, TaskResultText};
 use crate::core::TaskResult;
+use crate::events::AttemptStart;
 use crate::stored_form_vectors::error_data::{vector, ErrorVector};
 use crate::stored_form_vectors::result_envelope::form;
 use crate::stored_form_vectors::task_error_of;
-use crate::worker::executor::protocol::{RefusalReason, RunEnd, StoredOptionsRefusal};
+use crate::worker::executor::protocol::{
+    encode_child_frame, ChildAfterFrame, ChildFrame, NoLeftWork, RefusalReason, ResultEnvelopeText,
+    ResultFrame, RssReading, RunEnd, StoredOptionsRefusal,
+};
+use uuid::Uuid;
 
 #[test]
 fn the_child_host_writes_each_envelope_text() {
@@ -24,10 +29,59 @@ fn the_child_host_writes_each_envelope_text() {
                 other => panic!("{name}: Python's ok envelope does not read: {other:?}"),
             },
         };
-        match result_end(body_result) {
+        match result_end("app.tasks.work", body_result) {
             RunEnd::Result(envelope) => assert_eq!(envelope.to_text(), vector.text, "{name}"),
             other => panic!("{name}: the child host ended with {other:?}"),
         }
+    }
+}
+
+/// The result frame of an isolated run that ends with `end`.
+fn result_frame(end: RunEnd) -> ChildFrame {
+    ChildFrame::Result(ResultFrame {
+        task_id: Uuid::nil(),
+        end,
+        started_at: AttemptStart::NotReported,
+        rss: RssReading::Unreadable,
+        task_loop: NoLeftWork::NoTaskLoop,
+        child: ChildAfterFrame::ServesOn,
+    })
+}
+
+/// The bytes of the frame of `end`: as `to_bytes` joins them, and as the
+/// vectored write of the frame writer gives them to a socket.
+fn frame_bytes_of(end: RunEnd) -> (Vec<u8>, Vec<u8>) {
+    let frame = result_frame(end);
+    let encoded = encode_child_frame(&frame).expect("the frame of a vector is below the bound");
+    let mut written = Vec::new();
+    encoded
+        .write_to(&mut written)
+        .expect("a vector takes every byte");
+    (encoded.to_bytes(), written)
+}
+
+/// The frame that carries the blocks of `result_end` has the bytes of the
+/// frame that carries the stored text of the vector as one string, and its
+/// vectored write gives the same bytes.
+#[test]
+fn the_frame_bytes_from_blocks_equal_the_bytes_from_the_stored_text() {
+    for vector in form().vectors {
+        let name = vector.name.as_str();
+        let body_result = match &vector.err {
+            Some(notation) => TaskResult::Err(task_error_of(name, notation, None)),
+            None => match read_task_result_text(&vector.text) {
+                Ok(TaskResultText::Ok(raw)) => TaskResult::Ok(raw.get().as_bytes().to_vec()),
+                other => panic!("{name}: Python's ok envelope does not read: {other:?}"),
+            },
+        };
+        let (from_blocks, written_from_blocks) =
+            frame_bytes_of(result_end("app.tasks.work", body_result));
+        let (from_text, written_from_text) =
+            frame_bytes_of(RunEnd::Result(ResultEnvelopeText::new(vector.text.clone())));
+
+        assert_eq!(from_blocks, from_text, "{name}");
+        assert_eq!(written_from_blocks, from_text, "{name}");
+        assert_eq!(written_from_text, from_text, "{name}");
     }
 }
 

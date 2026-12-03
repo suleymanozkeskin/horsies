@@ -593,8 +593,8 @@ timeout_minutes = 45
 [[check]]
 id = "end-path-seat-envelope-off-the-worker"
 file = "core/src/worker/executor/child_host/seats.rs"
-find = '                    let end = in_end_path(|| result_end(result));'
-replace = '                    let end = result_end(result);'
+find = '                        let end = in_end_path(|| result_end(&facts.task_name, result));'
+replace = '                        let end = result_end(&facts.task_name, result);'
 command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::end_path_tests::the_seat_of_a_shared_async_run_ends_the_returned_result_in_the_end_path --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -813,6 +813,174 @@ replace = '        settledOnce(serve.native.settleBodyValue(runKey, outcome.json
 command = 'cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && node --test tests/unit/child/end-path-brackets.test.ts'
 expect = "fail"
 timeout_minutes = 45
+# ---- Python codec boundary: the refusals of six defects ----
+# Each mutation turns one refusal off. The listed tests must fail.
+
+[[check]]
+id = "codec-depth-text-for-a-deep-value"
+file = "clients/python/horsies/core/codec/typed.py"
+find = '''    if _nests_deeper_than(value, MAX_TYPED_JSON_DEPTH):'''
+replace = '''    if False:'''
+command = '''cd clients/python && uv run pytest tests/unit/test_strict_codec.py::TestParseErrorText::test_the_depth_limit_keeps_the_depth_text -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-parse-error-text-not-always-depth"
+file = "clients/python/horsies/core/codec/typed.py"
+find = '''    if _nests_deeper_than(value, MAX_TYPED_JSON_DEPTH):'''
+replace = '''    if True:'''
+command = '''cd clients/python && uv run pytest tests/unit/test_strict_codec.py::TestParseErrorText::test_a_number_out_of_range_names_the_parse_error -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-dataclass-init-false-with-a-default-refused"
+file = "clients/python/horsies/core/codec/signature_check.py"
+find = '''        if not field.init and has_default:'''
+replace = '''        if False:'''
+command = '''cd clients/python && uv run pytest tests/unit/test_signature_check.py::TestWireShapesNoValueCanCross -k init_false -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-dataclass-value-compared-at-read-back"
+file = "clients/python/horsies/core/codec/typed.py"
+find = '''    if compared_field is not None and _leaves_differ(held, read):'''
+replace = '''    if compared_field is not None and isinstance(held, bool) != isinstance(read, bool):'''
+command = '''cd clients/python && uv run pytest tests/unit/test_strict_codec.py::TestDataclassValuesCompared -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-dataclass-bool-int-compared-at-read-back"
+file = "clients/python/horsies/core/codec/typed.py"
+find = '''    if compared_field is not None and _leaves_differ(held, read):'''
+replace = '''    if compared_field is not None and held != read:'''
+command = '''cd clients/python && uv run pytest tests/unit/test_strict_codec.py::TestDataclassValuesCompared::test_a_bool_that_becomes_an_int_is_found -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-dataclass-list-length-compared-at-read-back"
+file = "clients/python/horsies/core/codec/typed.py"
+find = '''        if compared_field is not None and len(held_items) != len(read_items):'''
+replace = '''        if False:'''
+command = '''cd clients/python && uv run pytest tests/unit/test_strict_codec.py::TestDataclassValuesCompared::test_a_post_init_that_changes_a_list_length_is_found -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-dataclass-sequence-type-compared-at-read-back"
+file = "clients/python/horsies/core/codec/typed.py"
+find = '''        if compared_field is not None and type(held_items) is not type(read_items):'''
+replace = '''        if False:'''
+command = '''cd clients/python && uv run pytest tests/unit/test_strict_codec.py::TestDataclassValuesCompared::test_a_tuple_that_becomes_a_list_is_found -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-dataclass-comparison-reaches-a-nested-model"
+file = "clients/python/horsies/core/codec/typed.py"
+find = '''        return _lost_record_field(held, read, depth, compared_field=compared_field)'''
+replace = '''        return _lost_record_field(held, read, depth)'''
+command = '''cd clients/python && uv run pytest tests/unit/test_strict_codec.py::TestDataclassValuesCompared -k model -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-dataclass-record-class-compared-at-read-back"
+file = "clients/python/horsies/core/codec/typed.py"
+find = '''    if not issubclass(type(held), type(read)):'''
+replace = '''    if False:'''
+command = '''cd clients/python && uv run pytest tests/unit/test_strict_codec.py::TestDataclassValuesCompared::test_a_model_of_another_class_with_the_same_fields_is_found -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-model-value-compared-at-read-back"
+file = "clients/python/horsies/core/codec/typed.py"
+find = '''    if enclosing is None:
+        return f'{class_name}.{field_name}''''
+replace = '''    if enclosing is None:
+        return None'''
+command = '''cd clients/python && uv run pytest tests/unit/test_strict_codec.py::TestModelValuesCompared -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-dataclass-field-missing-at-read-back-found"
+file = "clients/python/horsies/core/codec/typed.py"
+find = '''        if hasattr(held, name) and not hasattr(read, name):'''
+replace = '''        if False:'''
+command = '''cd clients/python && uv run pytest tests/unit/test_strict_codec.py::TestDataclassValuesCompared::test_a_field_that_the_reader_does_not_set_is_found -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-fence-reads-the-wire-fields"
+file = "clients/python/horsies/core/codec/typed.py"
+find = '''            if field_name not in wire_names:'''
+replace = '''            if field_name.startswith('_'):'''
+command = '''cd clients/python && uv run pytest tests/unit/test_strict_codec.py::TestFenceReadsTheWireFields -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-fence-reads-computed-fields-of-a-model"
+file = "clients/python/horsies/core/codec/typed.py"
+find = '''        _fence_computed_fields(value, expected_type, next_visited)
+        return
+
+    # Parameterized BaseModel'''
+replace = '''        return
+
+    # Parameterized BaseModel'''
+command = '''cd clients/python && uv run pytest tests/unit/test_strict_codec.py::TestFenceReadsComputedFields -k "ComputedJson and not Dataclass" -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-fence-reads-computed-fields-of-a-dataclass"
+file = "clients/python/horsies/core/codec/typed.py"
+find = '''        _fence_computed_fields(value, expected_type, next_visited)
+        return
+
+
+def dataclass_wire_fields('''
+replace = '''        return
+
+
+def dataclass_wire_fields('''
+command = '''cd clients/python && uv run pytest tests/unit/test_strict_codec.py::TestFenceReadsComputedFields -k ComputedJsonDataclass -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-serializer-setting-that-writes-a-number-refused"
+file = "clients/python/horsies/core/codec/wire_shape.py"
+find = '''    if not isinstance(setting, str) or setting not in _NUMBER_TEMPORAL_SETTINGS:'''
+replace = '''    if True:'''
+command = '''cd clients/python && uv run pytest tests/unit/test_signature_check.py::TestWireShapesNoValueCanCross -k serializer_setting -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-serializer-setting-reaches-only-its-own-scope"
+file = "clients/python/horsies/core/codec/wire_shape.py"
+find = '''            config = cast('Mapping[str, Any]', node.get('config') or {})'''
+replace = '''            config = {**config, **cast('Mapping[str, Any]', node.get('config') or {})}'''
+command = '''cd clients/python && uv run pytest tests/unit/test_signature_check.py::TestWireShapesNoValueCanCross::test_serializer_setting_without_a_field_that_it_changes_accepted -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-computed-field-types-walked-for-a-model"
+file = "clients/python/horsies/core/codec/signature_check.py"
+find = '''    _walk_computed_fields(model_cls, 'BaseModel', next_visited)'''
+replace = '''    pass'''
+command = '''cd clients/python && uv run pytest tests/unit/test_signature_check.py::TestWireShapesNoValueCanCross::test_computed_field_returning_bytes_rejected -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-computed-field-types-walked-for-a-dataclass"
+file = "clients/python/horsies/core/codec/signature_check.py"
+find = '''    _walk_computed_fields(dc, 'dataclass', next_visited)'''
+replace = '''    pass'''
+command = '''cd clients/python && uv run pytest tests/unit/test_signature_check.py::TestWireShapesNoValueCanCross::test_pydantic_dataclass_computed_field_returning_bytes_rejected -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-adapter-key-keeps-member-order"
+file = "clients/python/horsies/core/codec/typed.py"
+find = '''    cache_key = (expected_type, key)'''
+replace = '''    cache_key = expected_type'''
+command = '''cd clients/python && uv run pytest tests/unit/test_typed_codec.py::TestAdapterCache -q'''
+expect = "fail"
 
 [[check]]
 id = "loop-measure-excluded-time-is-not-charged"
@@ -2493,6 +2661,15 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
+id = "end-path-latch-lost-answers-already-stopped"
+file = "core/src/worker/executor/child_host/run_work.rs"
+find = '''                SignalState::Fired { cause } => EndPathEntry::AlreadyStopped { cause },'''
+replace = '''                SignalState::Fired { .. } => EndPathEntry::Latched,'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::end_path_latch_tests::the_latch_of_a_signal_that_an_operator_cancel_fired_answers_already_stopped --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
 id = "slot-end-progress-frame-not-applied"
 file = "core/src/worker/executor/slots/shared_slot.rs"
 find = '''        ChildFrame::EndProgress(progress) => on_end_progress(generation, &progress),'''
@@ -2505,6 +2682,15 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
+id = "end-path-work-count-stays-at-the-bound"
+file = "core/src/worker/executor/child_host/run_work.rs"
+find = '''                    Some(count.saturating_add(work).min(END_WORK_BOUND))'''
+replace = '''                    Some(count.saturating_add(work))'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::end_path_latch_tests::the_work_count_stays_at_the_bound --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
 id = "slot-backstops-not-run-on-expiry"
 file = "core/src/worker/executor/slots/shared_slot.rs"
 find = '''            run_backstops(generation).await;
@@ -2512,6 +2698,15 @@ find = '''            run_backstops(generation).await;
 replace = '''            let _ = run_backstops;
             Flow::Continue'''
 command = 'cargo test -p horsies-core --lib -- worker::executor::slots::shared_slot::end_path_slot_tests::an_end_path_whose_work_grows_keeps_its_seat_and_a_stopped_end_path_is_killed --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-sender-sets-only-a-larger-count"
+file = "core/src/worker/executor/child_host/end_path.rs"
+find = '''            Some(last) if work <= last => return ProgressReport::NotLarger,'''
+replace = '''            Some(last) if work < last => return ProgressReport::NotLarger,'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::end_path_latch_tests::a_sender_sets_an_entry_only_with_a_larger_count --exact'
 expect = "fail"
 timeout_minutes = 45
 
@@ -2530,6 +2725,15 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
+id = "end-path-writer-frame-removes-the-progress-entry"
+file = "core/src/worker/executor/child_host/frame_writer.rs"
+find = '''                let _stale = self.progress.remove(&dispatch);'''
+replace = '''                let _stale = dispatch;'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::frame_writer_tests::a_result_of_a_run_removes_its_progress_entry --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
 id = "slot-cancel-in-end-path-does-not-rearm-the-backstop"
 file = "core/src/worker/executor/slots/shared_slot.rs"
 find = '''            CancelSend::SendAfterEndPath { run, rearm } => {
@@ -2541,6 +2745,36 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
+id = "end-path-writer-control-follows-the-frame-in-write"
+file = "core/src/worker/executor/child_host/frame_writer.rs"
+find = '''        self.in_write == InWrite::BodyFrame(of) || self.body.iter().any(|queued| queued.of == of)'''
+replace = '''        self.body.iter().any(|queued| queued.of == of)'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::frame_writer_tests::a_control_frame_of_a_run_with_a_frame_in_write_follows_the_body_lane --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-thread-latch-starts-the-ticker"
+file = "core/src/worker/executor/child_host/end_path.rs"
+find = '''                self.ticker.start();
+                EndPathEntry::Latched'''
+replace = '''                EndPathEntry::Latched'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::end_path_seat_tests::a_deadline_after_the_return_of_a_thread_body_keeps_the_result --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_childend_" }
+
+[[check]]
+id = "end-path-async-progress-reads-the-run-count"
+file = "core/src/worker/executor/child_host/end_path.rs"
+find = '''            SignalState::EndPath => self.sender.report(writer, self.signal.end_work()),'''
+replace = '''            SignalState::EndPath => ProgressReport::NotInEndPath,'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::end_path_seat_tests::a_deadline_after_the_return_of_an_async_body_keeps_the_result --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_childend_" }
+
+[[check]]
 id = "slot-count-that-does-not-grow-is-merged-not-refused"
 file = "core/src/worker/executor/supervisor/channel.rs"
 find = '''            match new.work > queued.work {'''
@@ -2548,6 +2782,86 @@ replace = '''            match new.work >= queued.work {'''
 command = 'cargo test -p horsies-core --lib -- worker::executor::slots::shared_slot::end_path_slot_tests::a_progress_count_that_does_not_grow_ends_the_child_as_a_violation --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "end-path-signal-latch-does-not-enter-the-end-path"
+file = "core/src/worker/executor/child_host/run_work.rs"
+find = '''SIGNAL_END_PATH,
+            Ordering::AcqRel,'''
+replace = '''SIGNAL_NOT_FIRED,
+            Ordering::AcqRel,'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::end_path_seat_tests::a_deadline_after_the_return_of_an_async_body_keeps_the_result --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_childend_" }
+
+[[check]]
+id = "end-path-latch-lost-body-encodes-after-the-deadline"
+file = "core/src/worker/executor/child_host/run_work.rs"
+find = '''SignalState::Fired { cause } => EndPathEntry::AlreadyStopped { cause },'''
+replace = '''SignalState::Fired { .. } => EndPathEntry::Latched,'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::end_path_seat_tests::an_async_body_that_the_deadline_beat_to_the_latch_does_not_encode --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_childend_" }
+
+[[check]]
+id = "end-path-thread-cancel-reports-before-the-end-path-stops"
+file = "core/src/worker/executor/child_host/seats.rs"
+find = '''            // that: the seat thread sends it after its end path stopped.
+            let _fired = seat.signal.fire(cancel_cause_of(cause));'''
+replace = '''            // that: the seat thread sends it after its end path stopped.
+            let _fired = seat.signal.fire(cancel_cause_of(cause));
+            context.writer.send(ChildFrame::CancelFired(target)).await;'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::end_path_seat_tests::a_lost_claim_in_a_thread_end_path_reports_after_the_end_path_stopped --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_childend_" }
+
+[[check]]
+id = "end-path-progress-ignores-the-stop"
+file = "core/src/worker/executor/child_host/end_path.rs"
+find = '''            SignalState::EndPath => self.sender.report(writer, self.signal.end_work()),
+            SignalState::NotFired | SignalState::Fired { .. } => ProgressReport::NotInEndPath,'''
+replace = '''            SignalState::EndPath | SignalState::Fired { .. } => self.sender.report(writer, self.signal.end_work()),
+            SignalState::NotFired => ProgressReport::NotInEndPath,'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::end_path_latch_tests::progress_follows_its_rules_for_a_thousand_random_runs --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-progress-entry-counts-in-the-lane-bound"
+file = "core/src/worker/executor/child_host/frame_writer.rs"
+find = '''match self.progress.contains_key(&dispatch) || self.progress.len() < self.bound {'''
+replace = '''match !self.lanes_full() && (self.progress.contains_key(&dispatch) || self.progress.len() < self.bound) {'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::frame_writer_tests::a_progress_entry_is_set_at_once_while_the_writer_is_held_and_the_lanes_are_full --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-writer-control-frames-share-the-body-lane"
+file = "core/src/worker/executor/child_host/frame_writer.rs"
+find = '''match self.body_holds_frame_of(run) {'''
+replace = '''match self.body_holds_frame_of(run) || true {'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::frame_writer_tests::progress_and_control_frames_are_written_before_the_next_body_frame --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-result-over-the-bound-is-read-first"
+file = "core/src/worker/executor/child_host/run.rs"
+find = '''    if let Err(over) = output.refuse_above_bound() {'''
+replace = '''    if let Some(over) = output.refuse_above_bound().err().filter(|_| false) {'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::tests::a_result_above_the_frame_bound_is_a_serialization_error_with_result_bytes_above --exact'
+expect = "fail"
+timeout_minutes = 45
+[[check]]
+id = "encoder-entry-vector-grows"
+file = "clients/python/bridge/src/encode/walk.rs"
+find = '''    let mut entries = Vec::with_capacity(dict.len());'''
+replace = '''    let mut entries = Vec::new();'''
+command = '''cargo test -p horsies-python --lib -- the_entry_vector_of_a_dict_of_a_million_entries_is_one_allocation'''
+expect = "fail"
 
 [[check]]
 id = "slot-cancel-fired-does-not-rearm-the-backstop"
@@ -2613,5 +2927,182 @@ file = "core/src/worker/executor/slots/reception_hold.rs"
 find = '''        (ReceptionHold::HeldForGap { .. }, _) => HoldVerdict::Spent,'''
 replace = '''        (ReceptionHold::HeldForGap { .. }, _) => HoldVerdict::Hold(hold),'''
 command = 'cargo test -p horsies-core --lib -- worker::executor::slots::shared_slot::end_path_slot_tests::a_due_backstop_whose_gap_ended_kills_the_child_though_a_frame_is_in_reception --exact'
+expect = "fail"
+
+[[check]]
+id = "encoder-frame-writes-only-the-first-block"
+file = "core/src/worker/executor/protocol/header.rs"
+find = '''        parts.extend(self.body.slices().map(IoSlice::new));'''
+replace = '''        parts.extend(self.body.slices().take(1).map(IoSlice::new));'''
+command = '''cargo test -p horsies-core --lib -- held_blocks'''
+expect = "fail"
+
+[[check]]
+id = "encoder-byte-length-of-the-first-block-only"
+file = "core/src/worker/executor/protocol/values.rs"
+find = '''        self.blocks().map(<[u8]>::len).sum()'''
+replace = '''        self.blocks().take(1).map(<[u8]>::len).sum()'''
+command = '''cargo test -p horsies-core --lib -- held_blocks'''
+expect = "fail"
+
+[[check]]
+id = "encoder-refusal-replays-the-earlier-path"
+file = "clients/python/horsies/core/worker/child_runner.py"
+find = '''            return _encode_refused_response(task_name, walk_refusal_text(written))'''
+replace = '''            return NoOnePassPlan()'''
+command = '''uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . clients/python/tests/unit/test_one_pass_encoder.py -k "refused_value_does_not_run_the_earlier_path" -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-record-class-compared-at-the-top-record"
+file = "clients/python/horsies/core/codec/typed.py"
+find = '''    if not issubclass(type(held), type(read)):'''
+replace = '''    if compared_field is not None and not issubclass(type(held), type(read)):'''
+command = '''cd clients/python && uv run pytest tests/unit/test_strict_codec.py::TestTopRecordClassCompared -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-serializer-node-kind-is-a-string"
+file = "clients/python/horsies/core/codec/wire_shape.py"
+find = '''    if not isinstance(kind, str) or kind not in _TEMPORAL_KINDS:'''
+replace = '''    if kind not in _TEMPORAL_KINDS:'''
+command = '''cd clients/python && uv run pytest tests/unit/test_wire_shape.py::TestValidShapes::test_no_refusal tests/unit/test_signature_check.py::TestRecursiveFieldWalk::test_taskerror_walk_skipped tests/unit/test_signature_check.py::TestWireShapesNoValueCanCross::test_serializer_setting_found_in_a_model_with_a_field_named_type -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-computed-return-type-from-the-annotation"
+file = "clients/python/horsies/core/codec/typed.py"
+find = '''    if info.return_type is not PydanticUndefined:'''
+replace = '''    if True:'''
+command = '''cd clients/python && uv run pytest tests/unit/test_signature_check.py::TestWireShapesNoValueCanCross -k deferred tests/unit/test_strict_codec.py::TestDeferredBuildFenced -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-computed-return-type-of-a-cached-property"
+file = "clients/python/horsies/core/codec/typed.py"
+find = '''            function = wrapped.func'''
+replace = '''            function = wrapped.fget'''
+command = '''cd clients/python && uv run pytest tests/unit/test_signature_check.py::TestWireShapesNoValueCanCross -k deferred_dataclass_cached tests/unit/test_strict_codec.py::TestDeferredBuildFenced -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-fence-skips-a-computed-field-of-a-plain-type"
+file = "clients/python/horsies/core/codec/typed.py"
+find = '''        if _can_hold_json_value(field_type):'''
+replace = '''        if True:'''
+command = '''cd clients/python && uv run pytest tests/unit/test_strict_codec.py::TestComputedFieldRunsOnce tests/unit/test_strict_codec.py::TestDeferredBuildFenced::test_a_deferred_model_property_of_a_plain_type_runs_once -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-fence-reads-a-computed-field-that-can-hold-json"
+file = "clients/python/horsies/core/codec/typed.py"
+find = '''        if _can_hold_json_value(field_type):'''
+replace = '''        if False:'''
+command = '''cd clients/python && uv run pytest tests/unit/test_strict_codec.py::TestFenceReadsComputedFields tests/unit/test_strict_codec.py::TestDeferredBuildFenced -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-nan-decimal-compared-by-kind"
+file = "clients/python/horsies/core/codec/typed.py"
+find = '''    if held_nan or read_nan:'''
+replace = '''    if False:'''
+command = '''cd clients/python && uv run pytest tests/unit/test_strict_codec.py::TestNanDecimalsCompared -q'''
+expect = "fail"
+
+[[check]]
+id = "end-path-result-end-builds-one-text"
+file = "core/src/worker/executor/child_host/run.rs"
+find = '''        Ok(()) => RunEnd::Result(ResultEnvelopeText::held(Arc::new(
+            output.into_ok_envelope(),
+        ))),'''
+replace = '''        Ok(()) => RunEnd::Result(ResultEnvelopeText::new(
+            serde_json::to_string(&TaskResult::Ok(
+                serde_json::from_slice::<&serde_json::value::RawValue>(
+                    output.block(0).expect("one block"),
+                )
+                .expect("checked"),
+            ))
+            .expect("a raw value encodes"),
+        )),'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::tests::result_end_copies_no_byte_of_the_result --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-ok-envelope-suffix-differs-from-the-stored-form"
+file = "core/src/worker/executor/child_host/result_blocks.rs"
+find = '''const OK_ENVELOPE_SUFFIX: &[u8] = br#","err":null}"#;'''
+replace = '''const OK_ENVELOPE_SUFFIX: &[u8] = br#", "err":null}"#;'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::stored_form_vector_tests::the_frame_bytes_from_blocks_equal_the_bytes_from_the_stored_text --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-ok-value-block-keeps-the-white-space"
+file = "core/src/worker/executor/child_host/result_blocks.rs"
+find = '''        start..end
+    }'''
+replace = '''        0..self.len
+    }'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::tests::the_white_space_around_a_returned_value_is_not_in_its_envelope --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-result-over-the-bound-names-no-task"
+file = "core/src/worker/executor/child_host/run.rs"
+find = '''        "task_name": task_name,
+        "result_bytes_above": over.bytes_above,'''
+replace = '''        "result_bytes_above": over.bytes_above,'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::tests::a_result_above_the_frame_bound_is_a_serialization_error_with_result_bytes_above --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-thread-ticker-reports-after-a-stop"
+file = "core/src/worker/executor/child_host/end_path.rs"
+find = '''                    SignalState::Fired { .. } => return,'''
+replace = '''                    SignalState::Fired { .. } => {
+                        let _report = sender.report(&writer, signal.end_work());
+                    }'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::end_path_latch_tests::the_ticker_of_a_thread_run_sets_no_entry_after_a_stop_reached_the_end_path --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-thread-deadline-end-does-not-wait-for-its-frame"
+file = "core/src/worker/executor/child_host/seats.rs"
+find = '''            let _timer_ended = runtime.block_on(timer);'''
+replace = '''            let _timer_ended = timer;'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::end_path_seat_tests::a_thread_run_whose_deadline_frame_is_not_queued_yet_ends_after_that_frame --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_childend_" }
+
+[[check]]
+id = "end-path-fire-does-not-wake-the-wait-for-the-entry"
+file = "core/src/worker/executor/child_host/run_work.rs"
+find = '''                self.shared.woken.notify_waiters();
+                self.shared.end_path_entered.notify_waiters();'''
+replace = '''                self.shared.woken.notify_waiters();'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::end_path_latch_tests::a_stop_that_fires_a_signal_not_yet_in_its_end_path_wakes_the_wait_for_the_entry --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-ticker-waits-for-the-next-interval-after-a-stop"
+file = "core/src/worker/executor/child_host/end_path.rs"
+find = '''            _cause = signal.fired_cause() => return,'''
+replace = '''            _cause = std::future::pending::<super::run_work::CancelCause>() => return,'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::end_path_latch_tests::a_stop_ends_the_ticker_without_the_next_interval --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-result-block-grows-past-the-block-size"
+file = "core/src/worker/executor/child_host/result_blocks.rs"
+find = '''                block.reserve_exact(wanted.saturating_sub(block.len()));'''
+replace = '''                let _unused = wanted;'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::result_blocks_tests::an_append_never_grows_a_block_past_the_block_size --exact'
 expect = "fail"
 timeout_minutes = 45

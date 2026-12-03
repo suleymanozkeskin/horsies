@@ -21,11 +21,14 @@ use crate::core::task::error::{OperationalCode, TaskError};
 use crate::core::task::result::TaskResult;
 use crate::events::AttemptStart;
 use crate::process_exit::{ExitDrain, ProcessExit};
+use crate::test_support::allocator::{
+    held_bytes_of_this_thread, peak_bytes_of_this_thread, start_peak_of_this_thread,
+};
 use crate::worker::executor::protocol::{
     encode_parent_frame, CancelRunCause, ChildAfterFrame, ChildFrame, DispatchNumber, FrameReader,
     LoopCulprit, ParentFrame, RefusalReason, RssReading, RunEnd, RunRef, SeatEnd,
     SharedResultFrame, StoredOptionsRefusal, BAD_PARENT_FRAME_EXIT_CODE, LOOP_BLOCK_LIMIT,
-    PARENT_GONE_EXIT_CODE,
+    MAX_BODY_BYTES, PARENT_GONE_EXIT_CODE,
 };
 
 /// The polls of a wait for a seat to free its run, and the time between two.
@@ -101,6 +104,9 @@ fn every_end_has_its_protocol_code() {
     assert_eq!(ChildHostExit::ChildHookFailed.exit_code(), 173);
 }
 
+/// The task name that the tests of the result envelope pass to `result_end`.
+const RESULT_TASK_NAME: &str = "app.tasks.work";
+
 fn envelope_of(end: RunEnd) -> String {
     match end {
         RunEnd::Result(envelope) => envelope.into_string(),
@@ -110,7 +116,10 @@ fn envelope_of(end: RunEnd) -> String {
 
 #[test]
 fn a_value_becomes_the_ok_envelope_with_its_text_kept() {
-    let envelope = envelope_of(result_end(TaskResult::Ok(br#"{"b":1,"a":2}"#.to_vec())));
+    let envelope = envelope_of(result_end(
+        RESULT_TASK_NAME,
+        TaskResult::Ok(br#"{"b":1,"a":2}"#.to_vec()),
+    ));
     // The form of Python 0.7.0 `dumps_json(encode_task_result(..))`.
     assert_eq!(
         envelope,
@@ -120,7 +129,10 @@ fn a_value_becomes_the_ok_envelope_with_its_text_kept() {
 
 #[test]
 fn a_value_that_is_not_json_is_a_serialization_error() {
-    let envelope = envelope_of(result_end(TaskResult::Ok(b"{not json".to_vec())));
+    let envelope = envelope_of(result_end(
+        RESULT_TASK_NAME,
+        TaskResult::Ok(b"{not json".to_vec()),
+    ));
     let parsed: TaskResult<serde_json::Value> = serde_json::from_str(&envelope).unwrap();
     match parsed {
         TaskResult::Err(error) => {
@@ -130,10 +142,88 @@ fn a_value_that_is_not_json_is_a_serialization_error() {
     }
 }
 
+/// The result of a body is written in blocks, and no byte of it is copied:
+/// `result_end` of a 4 MiB value holds about one pointer's worth of new
+/// heap, at its end and at its peak. Building the envelope as one text would
+/// hold the 4 MiB again. The bytes of the blocks in order are the envelope.
+#[test]
+fn result_end_copies_no_byte_of_the_result() {
+    const RESULT_BYTES: usize = 4 << 20;
+    const FIXED_BOOKKEEPING_BYTES: isize = 4096;
+    let mut returned = Vec::with_capacity(RESULT_BYTES);
+    returned.push(b'"');
+    returned.resize(RESULT_BYTES - 1, b'a');
+    returned.push(b'"');
+    let before = held_bytes_of_this_thread();
+    start_peak_of_this_thread();
+
+    let end = result_end(RESULT_TASK_NAME, TaskResult::Ok(returned));
+
+    let peak = peak_bytes_of_this_thread() - before;
+    let kept = held_bytes_of_this_thread() - before;
+    assert!(
+        peak < FIXED_BOOKKEEPING_BYTES,
+        "result_end held {peak} more heap bytes at its peak for a result of {RESULT_BYTES} bytes"
+    );
+    assert!(
+        kept < FIXED_BOOKKEEPING_BYTES,
+        "result_end kept {kept} more heap bytes for a result of {RESULT_BYTES} bytes"
+    );
+    match end {
+        RunEnd::Result(envelope) => {
+            assert_eq!(envelope.block_count(), 3);
+            let wrapping = r#"{"__h_task_result__":true,"ok":"#.len() + r#","err":null}"#.len();
+            assert_eq!(envelope.byte_len(), RESULT_BYTES + wrapping);
+        }
+        other => panic!("expected a result envelope, got {other:?}"),
+    }
+}
+
+/// White space around the value of a body is not part of its envelope.
+#[test]
+fn the_white_space_around_a_returned_value_is_not_in_its_envelope() {
+    let envelope = envelope_of(result_end(
+        RESULT_TASK_NAME,
+        TaskResult::Ok(b" \n\t{\"b\": 1, \"a\": 2}\r\n ".to_vec()),
+    ));
+    assert_eq!(
+        envelope,
+        r#"{"__h_task_result__":true,"ok":{"b": 1, "a": 2},"err":null}"#
+    );
+}
+
+/// A result above `MAX_BODY_BYTES` ends `WORKER_SERIALIZATION_ERROR` with
+/// `result_bytes_above` in its data, not a worker failure. The bytes are
+/// zeros that nothing reads: the length decides before the text is read.
+#[test]
+fn a_result_above_the_frame_bound_is_a_serialization_error_with_result_bytes_above() {
+    let above = usize::try_from(MAX_BODY_BYTES).expect("the bound fits the address space") + 1;
+    let envelope = envelope_of(result_end(
+        RESULT_TASK_NAME,
+        TaskResult::Ok(vec![0_u8; above]),
+    ));
+    let parsed: TaskResult<serde_json::Value> = serde_json::from_str(&envelope).unwrap();
+    match parsed {
+        TaskResult::Err(error) => {
+            assert_eq!(error.error_code.to_string(), "WORKER_SERIALIZATION_ERROR");
+            let data = error.data.expect("the error names the bound");
+            let data: serde_json::Value = data.decode().expect("the data is JSON");
+            assert_eq!(
+                data,
+                serde_json::json!({
+                    "task_name": RESULT_TASK_NAME,
+                    "result_bytes_above": MAX_BODY_BYTES,
+                })
+            );
+        }
+        TaskResult::Ok(_) => panic!("expected an error envelope"),
+    }
+}
+
 #[test]
 fn a_task_error_becomes_the_error_envelope() {
     let error = TaskError::built_in(OperationalCode::TaskException, "boom");
-    let envelope = envelope_of(result_end(TaskResult::Err(error)));
+    let envelope = envelope_of(result_end(RESULT_TASK_NAME, TaskResult::Err(error)));
     assert!(
         envelope.starts_with(r#"{"__h_task_result__":true,"ok":null,"err":{"#),
         "{envelope}"
