@@ -524,7 +524,7 @@ constraint horsies_task_attempts.horsies_task_attempts_phase_record_shape CHECK 
 constraint horsies_task_attempts.horsies_task_attempts_pkey PRIMARY KEY (task_id, attempt)
 constraint horsies_task_attempts.horsies_task_attempts_task_fkey FOREIGN KEY (task_id) REFERENCES horsies_tasks(id)
 constraint horsies_task_history.horsies_task_history_kind_known CHECK (((terminalization_kind)::text = ANY ((ARRAY['COMPLETE_LOCKED'::character varying, 'COMPLETE_FUSED'::character varying, 'FAIL_RUNNING'::character varying, 'FAIL_STALE'::character varying, 'EXPIRE_CLAIMED'::character varying, 'EXPIRE_PENDING'::character varying, 'CANCEL_ADMIN'::character varying, 'CANCEL_ORPHAN'::character varying, 'CANCEL_ORPHAN_SWEEP'::character varying, 'PAUSE_ABANDON_CLAIM'::character varying, 'PAUSE_ABANDON_CLAIM_BATCH'::character varying, 'PAUSE_ABANDON_SWEEP'::character varying, 'RUN_CANCEL_CLAIM'::character varying, 'RUN_CANCEL_CLAIM_BATCH'::character varying, 'RUN_CANCEL_SWEEP'::character varying, 'RUN_CANCEL_RUNNING'::character varying])::text[])))
-constraint horsies_task_history.horsies_task_history_rerun_input_shape CHECK (((((rerun_input_disposition)::text = 'INLINE'::text) AND ((status)::text <> 'COMPLETED'::text) AND (task_origin = 'PLAIN'::text) AND (rerun_input_version IS NOT NULL) AND (rerun_input_digest IS NOT NULL) AND (rerun_input_inline IS NOT NULL)) OR (((rerun_input_disposition)::text = ANY ((ARRAY['OVER_BOUND'::character varying, 'DECLINED_BY_POLICY'::character varying])::text[])) AND ((status)::text <> 'COMPLETED'::text) AND (task_origin = 'PLAIN'::text) AND (rerun_input_version IS NULL) AND (rerun_input_digest IS NULL) AND (rerun_input_inline IS NULL)) OR (((rerun_input_disposition)::text = 'NEVER_ELIGIBLE'::text) AND (rerun_input_version IS NULL) AND (rerun_input_digest IS NULL) AND (rerun_input_inline IS NULL))))
+constraint horsies_task_history.horsies_task_history_rerun_input_shape CHECK (((((rerun_input_disposition)::text = 'INLINE'::text) AND ((status)::text <> 'COMPLETED'::text) AND (task_origin = ANY (ARRAY['PLAIN'::text, 'RUN_REACTION'::text])) AND (rerun_input_version IS NOT NULL) AND (rerun_input_digest IS NOT NULL) AND (rerun_input_inline IS NOT NULL)) OR (((rerun_input_disposition)::text = ANY ((ARRAY['OVER_BOUND'::character varying, 'DECLINED_BY_POLICY'::character varying])::text[])) AND ((status)::text <> 'COMPLETED'::text) AND (task_origin = ANY (ARRAY['PLAIN'::text, 'RUN_REACTION'::text])) AND (rerun_input_version IS NULL) AND (rerun_input_digest IS NULL) AND (rerun_input_inline IS NULL)) OR (((rerun_input_disposition)::text = 'NEVER_ELIGIBLE'::text) AND (rerun_input_version IS NULL) AND (rerun_input_digest IS NULL) AND (rerun_input_inline IS NULL))))
 constraint horsies_task_history.horsies_task_history_result_domain CHECK ((((terminalization_kind)::text <> ALL ((ARRAY['CANCEL_ADMIN'::character varying, 'RUN_CANCEL_RUNNING'::character varying])::text[])) OR ((result_payload IS NULL) AND (result_digest IS NULL))))
 constraint horsies_task_history.horsies_task_history_run_link_by_origin CHECK ((((task_origin = 'PLAIN'::text) AND (run_id IS NULL)) OR (task_origin = 'GRAPH_NODE'::text) OR ((task_origin = ANY (ARRAY['RUN_ACTION'::text, 'RUN_REACTION'::text, 'QUEUED_STEP'::text])) AND (run_id IS NOT NULL))))
 constraint horsies_task_history.horsies_task_history_task_origin_known CHECK ((task_origin = ANY (ARRAY['PLAIN'::text, 'GRAPH_NODE'::text, 'RUN_ACTION'::text, 'RUN_REACTION'::text, 'QUEUED_STEP'::text])))
@@ -691,6 +691,7 @@ function horsies_run_child_finish(p_child_workflow_id uuid) -> SETOF horsies_run
 function horsies_run_child_node_result(p_child_workflow_id uuid, OUT node_status text, OUT node_result text, OUT summary text, OUT failure_error text) -> record
 function horsies_run_child_start(p_parent_workflow_id uuid, p_parent_task_index integer, p_outcome_kind text, p_failure_result text, p_sent_at timestamp with time zone, p_workflow_ids uuid[], p_names text[], p_definition_keys text[], p_on_errors text[], p_output_task_indexes integer[], p_success_policies text[], p_parent_workflow_ids uuid[], p_parent_task_indexes integer[], p_depths integer[], p_node_workflow_ids uuid[], p_node_task_indexes integer[], p_node_ids text[], p_node_task_names text[], p_node_inputs text[], p_node_queue_names text[], p_node_priorities integer[], p_node_dependencies text[], p_node_args_from text[], p_node_workflow_ctx_from text[], p_node_allow_failed_deps boolean[], p_node_join_types text[], p_node_min_successes integer[], p_node_task_options text[], p_node_max_retries integer[], p_node_executions text[], p_node_good_untils timestamp with time zone[], p_node_retention_class_keys text[], p_node_is_subworkflow boolean[], p_node_sub_workflow_names text[], p_node_sub_definition_keys text[], p_node_sub_workflow_params text[], p_failed_workflow_ids uuid[], p_failed_task_indexes integer[], p_failed_results text[]) -> SETOF horsies_run_advance_row
 function horsies_run_child_start_rows(p_workflow_id uuid, p_task_indexes integer[]) -> SETOF horsies_run_advance_row
+function horsies_run_child_starts_defer(p_workflow_id uuid, p_task_indexes integer[]) -> integer[]
 function horsies_run_claimed_tasks_settle(p_task_ids uuid[], p_claimed_ats timestamp with time zone[], p_worker_id text) -> TABLE(task_id uuid, disposition text)
 function horsies_run_err_slot(p_result text) -> text
 function horsies_run_execution_refusal(p_options json) -> text
@@ -795,9 +796,10 @@ migration 1020 ADVANCE
 migration 1021 ADVANCE
 migration 1024 ADVANCE
 migration 1026 ADVANCE
-migration 1030 ADVANCE
-migration 1031 ADVANCE
-migration 1032 ADVANCE
+migration 1033 ADVANCE
+migration 1035 ADVANCE
+migration 1036 ADVANCE
+migration 1037 ADVANCE
 protocol notify <every channel> payload empty: the gap notice of the channel
 protocol notify horsies_run_done payload run_id
 protocol notify horsies_run_status payload run_id
