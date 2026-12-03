@@ -1,0 +1,145 @@
+name: Group Verify Revert Checks
+
+# One part of the revert checks of ci/revert-checks.toml, called by
+# group-verify.yml once per part (revert-1 .. revert-4). The job runs one
+# matrix entry per id: the command on the unchanged tree must pass, the command
+# on the mutated tree must fail (.github/scripts/group_verify.py run). The job
+# has every toolchain of the suites and a PostgreSQL 16 server; the command
+# builds what it needs. max-parallel 16; the four parts run one after another,
+# so at most 16 revert jobs run at a time and the suite jobs still start. An
+# entry runs its command twice, each run bounded by its timeout_minutes (at
+# most 60), inside the job timeout.
+on:
+  workflow_call:
+    inputs:
+      ids:
+        description: JSON list of the revert-check ids of this part (at most 256, the matrix bound)
+        type: string
+        required: true
+      sha:
+        description: The commit to check out
+        type: string
+        required: true
+      uv_version:
+        description: The uv version (UV_VERSION of group-verify.yml)
+        type: string
+        required: true
+      typescript_node_version:
+        description: The Node version (TYPESCRIPT_NODE_VERSION of group-verify.yml)
+        type: string
+        required: true
+      typescript_bun_version:
+        description: The Bun version (TYPESCRIPT_BUN_VERSION of group-verify.yml)
+        type: string
+        required: true
+
+permissions: {}
+
+# A called workflow does not inherit the env of its caller. The versions come
+# from the inputs; UV_PROJECT is a path in the workspace.
+env:
+  UV_PROJECT: ${{ github.workspace }}/clients/python
+  UV_VERSION: ${{ inputs.uv_version }}
+  TYPESCRIPT_NODE_VERSION: ${{ inputs.typescript_node_version }}
+  TYPESCRIPT_BUN_VERSION: ${{ inputs.typescript_bun_version }}
+
+jobs:
+  revert:
+    name: revert (${{ matrix.id }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      max-parallel: 16
+      matrix:
+        id: ${{ fromJSON(inputs.ids) }}
+    env:
+      HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
+      MATURIN_PEP517_ARGS: --profile dev
+    services:
+      postgres:
+        image: postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: testpassword
+          POSTGRES_DB: horsies
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install
+          rustc --version
+
+      - name: Install Python 3.13 for PyO3
+        id: python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+
+      - name: Point PyO3 at Python 3.13
+        env:
+          PYTHON_PATH: ${{ steps.python.outputs.python-path }}
+        run: echo "PYO3_PYTHON=$PYTHON_PATH" >> "$GITHUB_ENV"
+
+      - name: Restore Cargo builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: rust
+          save-if: false
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.TYPESCRIPT_NODE_VERSION }}
+          package-manager-cache: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: ${{ env.TYPESCRIPT_BUN_VERSION }}
+
+      - name: Raise max_connections of the test server to 300
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          docker exec "$POSTGRES_CONTAINER" psql -U postgres -c "ALTER SYSTEM SET max_connections = 300"
+          docker restart "$POSTGRES_CONTAINER"
+          for _ in $(seq 1 30); do
+            if docker exec "$POSTGRES_CONTAINER" pg_isready -U postgres -q; then
+              docker exec "$POSTGRES_CONTAINER" psql -U postgres -Atc "SHOW max_connections"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "the test server accepts no connection 30 s after its restart" >&2
+          exit 1
+
+      - name: Run the revert check
+        env:
+          CHECK_ID: ${{ matrix.id }}
+        run: python .github/scripts/group_verify.py run --file ci/revert-checks.toml --id "$CHECK_ID" --out "$RUNNER_TEMP/revert-check"
+
+      - name: Upload the result and the logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: group-verify-revert-${{ matrix.id }}
+          path: ${{ runner.temp }}/revert-check
+          if-no-files-found: ignore
+          retention-days: 14
