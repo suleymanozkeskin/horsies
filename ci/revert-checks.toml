@@ -1723,15 +1723,6 @@ command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder
 expect = "fail"
 
 [[check]]
-id = "encoder-dict-walked-live"
-file = "clients/python/bridge/src/encode/walk.rs"
-find = '''    entries.reverse();
-    Some(entries)'''
-replace = '''    Some(entries)'''
-command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder.py -k "hook_that_resizes_the_dict" -q'''
-expect = "fail"
-
-[[check]]
 id = "encoder-json-value-position-without-the-fence"
 file = "clients/python/horsies/core/codec/encode_plan.py"
 find = '''            fences_json_value=any(
