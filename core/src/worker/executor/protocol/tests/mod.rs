@@ -507,10 +507,10 @@ fn shared_thread_init_bytes(recycle_above: Option<&str>) -> Vec<u8> {
     let limit = recycle_above
         .map(|text| format!(r#","recycle_above":{text}"#))
         .unwrap_or_default();
-    framed(
+    framed_at_this_version(
         &format!(
             concat!(
-                r#"{{"kind":"init","protocol":{PROTOCOL_VERSION},"program":{{"kind":"host"}},"log_level":"info","#,
+                r#"{{"kind":"init","protocol":<this version>,"program":{{"kind":"host"}},"log_level":"info","#,
                 r#""database_url":"postgresql://u@h/db","#,
                 r#""connection":{{"tcp_keepalives":{{"kind":"on","idle_seconds":30,"#,
                 r#""interval_seconds":10,"probes":3}},"tcp_user_timeout":{{"kind":"after","#,
@@ -640,10 +640,10 @@ fn the_init_frame_carries_keepalive_values_and_a_user_timeout() {
 
 /// An init frame whose `connection` object is `connection`.
 fn init_bytes_with_connection(connection: &str) -> Vec<u8> {
-    framed(
+    framed_at_this_version(
         &format!(
             concat!(
-                r#"{{"kind":"init","protocol":{PROTOCOL_VERSION},"program":{{"kind":"host"}},"#,
+                r#"{{"kind":"init","protocol":<this version>,"program":{{"kind":"host"}},"#,
                 r#""log_level":"info","database_url":"postgresql://u@h/db","#,
                 r#""connection":{},"process_name":"c","#,
                 r#""child_kind":{{"kind":"isolated","pool":{{"min_size":0,"max_size":1,"#,
