@@ -1035,6 +1035,30 @@ expect = "fail"
 timeout_minutes = 45
 env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_runnames_" }
 
+[[check]]
+id = "run-names-snapshot-lists-the-migrations-of-an-advance"
+file = "core/src/broker/migrations.rs"
+find = '''            |migration| match advance_rule(migration.locking, migration.contract) {
+                AdvanceRule::OnlyInAnAdvance => true,
+                AdvanceRule::AnyStage => false,
+            },'''
+replace = '''            |migration| migration.locking == MigrationLocking::Exclusive,'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::the_migrations_of_an_advance_are_the_exclusive_and_the_needs_advance_ones --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_runnames_" }
+
+[[check]]
+id = "run-names-contract-check-finds-an-added-advance-migration"
+file = "tools/contract-check/src/lib.rs"
+find = '''            ContractItem::AdvanceMigration { version } => {
+                Some(ContractChange::AdvanceMigrationAdded { version })
+            }'''
+replace = '''            ContractItem::AdvanceMigration { .. } => None,'''
+command = 'cargo test -p horsies-contract-check --lib -- tests::each_change_of_the_contract_is_found --exact'
+expect = "fail"
+timeout_minutes = 45
+
 # ---- Run tables: the stored built-in codes take their new texts; custom codes with a new text stop the advance ----
 # Each mutation removes one rule of the stored-code rewrite: the rewrite of the run codes, the rewrite of a node
 # retry list, the pending digest that follows its rewritten quarantine record, the end check of a code object in

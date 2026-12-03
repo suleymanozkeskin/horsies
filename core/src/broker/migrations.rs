@@ -1756,13 +1756,21 @@ fn shipped_versions() -> Vec<i64> {
         .collect()
 }
 
-/// The versions of the migrations of the embedded chain that declare
-/// [`MigrationLocking::Exclusive`], in apply order. The contract snapshot
-/// lists each one (`migration <version> EXCLUSIVE`). Pure.
-pub fn exclusive_migration_versions() -> Vec<i64> {
+/// The versions of the migrations of the embedded chain that run only in an
+/// advance ([`advance_rule`] gives [`AdvanceRule::OnlyInAnAdvance`]: an
+/// `Exclusive` lock or a `NeedsAdvance` contract change), in apply order.
+/// The contract snapshot lists each one (`migration <version> ADVANCE`), so
+/// the line rule of the contract check and the admission of the install read
+/// one set. Pure.
+pub fn advance_migration_versions() -> Vec<i64> {
     embedded_migrations()
         .iter()
-        .filter(|migration| migration.locking == MigrationLocking::Exclusive)
+        .filter(
+            |migration| match advance_rule(migration.locking, migration.contract) {
+                AdvanceRule::OnlyInAnAdvance => true,
+                AdvanceRule::AnyStage => false,
+            },
+        )
         .map(EmbeddedMigration::version)
         .collect()
 }
