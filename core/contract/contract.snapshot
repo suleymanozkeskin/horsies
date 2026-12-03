@@ -473,8 +473,8 @@ constraint horsies_run_phase2_quarantine.horsies_run_phase2_quarantine_node_fkey
 constraint horsies_run_phase2_quarantine.horsies_run_phase2_quarantine_pkey PRIMARY KEY (task_id)
 constraint horsies_run_phase2_quarantine.horsies_run_phase2_quarantine_task_origin_known CHECK ((task_origin = ANY (ARRAY['GRAPH_NODE'::text, 'RUN_ACTION'::text, 'QUEUED_STEP'::text])))
 constraint horsies_run_phase2_quarantine.horsies_run_phase2_quarantine_versions_positive CHECK (((history_schema_version > 0) AND (result_envelope_version > 0)))
-constraint horsies_run_recovery_failures.horsies_run_recovery_failures_case_known CHECK (((last_case)::text = ANY ((ARRAY['pending_terminal_deps'::character varying, 'ready_not_enqueued'::character varying, 'ready_subworkflow_not_started'::character varying, 'completed_child_parent_not_updated'::character varying, 'terminal_workflow_running'::character varying])::text[])))
-constraint horsies_run_recovery_failures.horsies_run_recovery_failures_case_node CHECK (((((last_case)::text = 'terminal_workflow_running'::text) = (last_node_index IS NULL)) AND ((last_node_index IS NULL) OR (last_node_index >= 0))))
+constraint horsies_run_recovery_failures.horsies_run_recovery_failures_case_known CHECK (((last_case)::text = ANY ((ARRAY['pending_terminal_deps'::character varying, 'ready_not_enqueued'::character varying, 'ready_child_graph_not_started'::character varying, 'completed_child_parent_not_updated'::character varying, 'all_nodes_terminal_run_active'::character varying])::text[])))
+constraint horsies_run_recovery_failures.horsies_run_recovery_failures_case_node CHECK (((((last_case)::text = 'all_nodes_terminal_run_active'::text) = (last_node_index IS NULL)) AND ((last_node_index IS NULL) OR (last_node_index >= 0))))
 constraint horsies_run_recovery_failures.horsies_run_recovery_failures_passes_positive CHECK ((failed_passes >= 1))
 constraint horsies_run_recovery_failures.horsies_run_recovery_failures_pkey PRIMARY KEY (run_id)
 constraint horsies_run_recovery_failures.horsies_run_recovery_failures_run_fkey FOREIGN KEY (run_id) REFERENCES horsies_runs(id) ON DELETE CASCADE

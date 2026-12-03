@@ -11,12 +11,12 @@ use crate::core::workflow::summary::SubWorkflowSummary;
 
 /// Reserved kwarg key used to transport workflow context from the engine (Python `_ENGINE_KEY_WORKFLOW_CTX`,
 /// `core/workflows/engine.py:141`).
-pub const WORKFLOW_CTX_KWARG: &str = "__h_workflow_ctx__";
+pub const WORKFLOW_CTX_KWARG: &str = "__h_graph_context__";
 
 /// Reserved kwarg key of the workflow metadata that Python's engine injects into every node
 /// (`_ENGINE_KEY_WORKFLOW_META`, `core/workflows/engine.py:142`). The worker removes it before the task
 /// input is decoded, as Python's child does (`core/worker/child_runner.py:1641-1642`).
-pub const WORKFLOW_META_KWARG: &str = "__h_workflow_meta__";
+pub const WORKFLOW_META_KWARG: &str = "__h_graph_meta__";
 
 /// Context passed to workflow tasks that need access to upstream results.
 ///
@@ -28,9 +28,9 @@ pub struct WorkflowContext {
     /// ID of the running workflow instance.
     pub workflow_id: Uuid,
 
-    /// Index of the current node within the workflow. The stored key keeps
-    /// the schema name `task_index`: the SQL function that writes the
-    /// context writes that key.
+    /// Index of the current node within the workflow. The `workflow_context` field that the worker writes for
+    /// the task names it `task_index`; the stored context payload ([`WORKFLOW_CTX_KWARG`]) names it
+    /// `node_index`.
     #[serde(rename = "task_index")]
     pub node_index: i32,
 

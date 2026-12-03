@@ -405,8 +405,8 @@ fn unit_params_read_an_empty_object() {
 /// The data that a node error of the request of [`child_request`] holds.
 fn request_data() -> serde_json::Value {
     serde_json::json!({
-        "workflow_id": uuid::Uuid::nil().to_string(),
-        "task_index": 0,
+        "run_id": uuid::Uuid::nil().to_string(),
+        "node_index": 0,
     })
 }
 
@@ -600,8 +600,8 @@ fn a_params_field_with_no_member_fails_the_build_with_the_decode_text() {
             .as_ref()
             .map(|data| data.decode::<serde_json::Value>().unwrap()),
         Some(serde_json::json!({
-            "workflow_id": uuid::Uuid::nil().to_string(),
-            "task_index": 0,
+            "run_id": uuid::Uuid::nil().to_string(),
+            "node_index": 0,
         }))
     );
 }

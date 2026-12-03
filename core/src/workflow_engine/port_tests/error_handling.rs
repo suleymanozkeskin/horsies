@@ -407,8 +407,8 @@ async fn a_task_node_that_cannot_be_prepared_at_promotion_fails_alone() {
     assert_eq!(
         error.data_value(),
         Some(serde_json::json!({
-            "workflow_id": workflow_id.to_string(),
-            "task_index": 1,
+            "run_id": workflow_id.to_string(),
+            "node_index": 1,
         }))
     );
     assert_eq!(workflow_status(&db.pool, workflow_id).await, "FAILED");

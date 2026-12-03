@@ -3,8 +3,8 @@
 // reads its own input and cannot call the core, so the client holds these rules too.
 //
 // The envelope: `{"__h_task_result__": true, "ok": <value>, "err": null}` or `{..., "ok": null, "err": <error>}`.
-// The error: `exception`, `error_code`, `data`, `message`; a sub-workflow error adds `sub_workflow_id` and
-// `sub_workflow_summary`.
+// The error: `exception`, `error_code`, `data`, `message`; a sub-workflow error adds `child_run_id` and
+// `child_run_summary`.
 
 import { BUILTIN_CODE_KEY, ERROR_DATA_DEPTH_LIMIT, TASK_RESULT_ENVELOPE_KEY } from "../_catalog/codec_bounds.ts";
 import { BUILT_IN_TASK_CODES, RESERVED_NON_TASK_CODES } from "../_catalog/task_code.ts";
@@ -33,8 +33,8 @@ const ERROR_CODE_KEY = "error_code";
 const EXCEPTION_KEY = "exception";
 const MESSAGE_KEY = "message";
 const DATA_KEY = "data";
-const SUB_WORKFLOW_ID_KEY = "sub_workflow_id";
-const SUB_WORKFLOW_SUMMARY_KEY = "sub_workflow_summary";
+const SUB_WORKFLOW_ID_KEY = "child_run_id";
+const SUB_WORKFLOW_SUMMARY_KEY = "child_run_summary";
 const EXCEPTION_KEYS = ["type", "module", "message", "repr", "traceback"] as const;
 
 const BUILT_IN_CODES: ReadonlySet<string> = new Set(BUILT_IN_TASK_CODES);
@@ -101,7 +101,7 @@ export function readStoredError(text: JsonText): Result<TaskError, DecodeRefused
 
 /**
  * The class of a stored error (the core's `TaskErrorKind`): a plain error, or the failure of a child workflow, which
- * has `sub_workflow_id` and `sub_workflow_summary` next to the four keys of every error.
+ * has `child_run_id` and `child_run_summary` next to the four keys of every error.
  */
 type StoredErrorClass = "plain" | "subWorkflow";
 

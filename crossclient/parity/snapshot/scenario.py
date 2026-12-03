@@ -394,7 +394,7 @@ _RECOVERY_FAILURE_SQL: Final[LiteralString] = """
         run_id, failed_passes, last_pass_id, first_failed_at, last_failed_at, last_case,
         last_node_index, last_error_type
     ) VALUES (
-        %(workflow_id)s, 1, %(pass_id)s, %(at)s, %(at)s, 'terminal_workflow_running',
+        %(workflow_id)s, 1, %(pass_id)s, %(at)s, %(at)s, 'all_nodes_terminal_run_active',
         NULL, 'OperationalError'
     )
 """

@@ -132,19 +132,19 @@ class TestDecodeStrictBinding:
     def test_engine_transport_keys_pass_through(self) -> None:
         decoded = decode_kwargs(
             _task_with_ctx,
-            {'value': 1, '__h_workflow_ctx__': {'wf': 'id'}},
+            {'value': 1, '__h_graph_context__': {'wf': 'id'}},
         )
         assert decoded['value'] == 1
-        assert decoded['__h_workflow_ctx__'] == {'wf': 'id'}
+        assert decoded['__h_graph_context__'] == {'wf': 'id'}
 
     def test_new_h_prefix_transport_keys_pass_through(self) -> None:
         # `__h_*` is the design's target transport prefix. Decode-side
         # treats it as a transport key alongside the legacy form.
         decoded = decode_kwargs(
             _task_a,
-            {'value': 1, '__h_workflow_ctx__': {'wf': 'id'}},
+            {'value': 1, '__h_graph_context__': {'wf': 'id'}},
         )
-        assert decoded['__h_workflow_ctx__'] == {'wf': 'id'}
+        assert decoded['__h_graph_context__'] == {'wf': 'id'}
 
     def test_outcome_typed_kwarg_envelope_passes_through(self) -> None:
         envelope: dict[str, Json] = {

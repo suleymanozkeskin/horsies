@@ -7587,7 +7587,7 @@ async fn the_run_tables_migration_writes_the_new_code_texts_of_the_nodes() {
         )
         .await,
         [
-            r#"0 {"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":{"__builtin_task_code__":"CHILD_RUN_FAILED"},"data":null,"message":"m","sub_workflow_id":"00000000-0000-4000-8000-00000000e00a","sub_workflow_summary":{"status":"FAILED","output":null,"total_nodes":1,"completed_nodes":0,"failed_nodes":1,"skipped_nodes":0,"error_summary":"m"}}} -"#,
+            r#"0 {"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":{"__builtin_task_code__":"CHILD_RUN_FAILED"},"data":null,"message":"m","child_run_id":"00000000-0000-4000-8000-00000000e00a","child_run_summary":{"status":"FAILED","output":null,"total_nodes":1,"completed_nodes":0,"failed_nodes":1,"skipped_nodes":0,"error_summary":"m"}}} -"#,
             r#"1 - {"retry_policy":{"max_retries":1,"intervals_seconds":[1],"retry_for":["RUN_FAILED","TASK_EXCEPTION","CHILD_GRAPH_LOAD_FAILED"]},"timeout_ms":null}"#,
             r#"2 - {"retry_policy":{"max_retries":1,"intervals_seconds":[1],"retry_for":["TASK_EXCEPTION"]},"note":"WORKFLOW_FAILED"}"#,
             r#"3 {"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":{"__builtin_task_code__":"RUN_RECOVERY_LIMIT_REACHED"},"data":{"case":"x"},"message":"m"}} -"#,
@@ -8402,6 +8402,303 @@ async fn a_task_retry_list_not_in_the_compact_form_stops_the_task_origin_migrati
     assert_eq!(
         refusal.message(),
         r#"the retry_for list of the task 00000000-0000-4000-8000-00000000f203 is not in the compact form that the code rewrite reads: ["WORKFLOW_FAILED"]"#,
+    );
+    database.drop().await;
+}
+
+/// Rows of a database before the run tables that store renamed keys with
+/// their old text: a run result and run errors with the error data of
+/// engine codes, a child failure with an escaped NUL in its summary, a run
+/// expiry with its policy value, node results with each engine data form,
+/// quarantine records that a pending record names by its digest, and
+/// recovery failures with each renamed case. Beside them: old key texts in
+/// an ok value, in the data of a custom code, in data that is not in the
+/// form of a writer, in a child summary output and as a data value.
+const STORED_KEYS_BEFORE_THE_RUN_TABLES: &str = r#"
+INSERT INTO horsies_workflows (
+    id, name, definition_key, status, on_error, output_task_index, success_policy, result, error,
+    parent_workflow_id, parent_task_index, root_workflow_id, depth, sent_at, created_at, started_at,
+    completed_at, updated_at, trace_carrier, trace_id, command_fingerprint_version, command_fingerprint
+)
+SELECT s.id::uuid, s.name, NULL, s.status, 'fail', NULL, NULL, s.result, s.error, NULL, NULL, s.id::uuid, 0,
+       now(), now(), now(), now(), now(), NULL, NULL, NULL, NULL
+FROM (VALUES
+    ('00000000-0000-4000-8000-00000000f001', 'keys.child', 'FAILED',
+     '{"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":{"__builtin_task_code__":"WORKFLOW_OUTPUT_SKIPPED"},"data":{"workflow_id":"00000000-0000-4000-8000-00000000f001","output_node_id":"n1","output_task_index":1,"output_task_name":"keys.task"},"message":"m"}}',
+     '{"exception":null,"error_code":{"__builtin_task_code__":"SUB_WORKFLOW_FAILED"},"data":null,"message":"m","sub_workflow_id":"00000000-0000-4000-8000-00000000f009","sub_workflow_summary":{"status":"FAILED","output":null,"total_nodes":1,"completed_nodes":0,"failed_nodes":1,"skipped_nodes":0,"error_summary":"e \u0000"}}'),
+    ('00000000-0000-4000-8000-00000000f002', 'keys.expired', 'EXPIRED', NULL,
+     '{"exception":null,"error_code":{"__builtin_task_code__":"WORKFLOW_EXPIRED"},"data":{"policy":"paused_workflow_cancel_after","older_than_seconds":60},"message":"m"}'),
+    ('00000000-0000-4000-8000-00000000f003', 'keys.recovery', 'FAILED', NULL,
+     '{"exception":null,"error_code":{"__builtin_task_code__":"WORKFLOW_RECOVERY_LIMIT_REACHED"},"data":{"workflow_id":"00000000-0000-4000-8000-00000000f003","case":"terminal_workflow_running","task_index":null,"failed_passes":3,"exception_type":"E"},"message":"m"}'),
+    ('00000000-0000-4000-8000-00000000f004', 'keys.user', 'COMPLETED',
+     '{"__h_task_result__":true,"ok":{"workflow_id":"u","task_index":1,"sub_workflow_id":"s","case":"terminal_workflow_running"},"err":null}',
+     '{"exception":null,"error_code":"KEYS_CUSTOM","data":{"workflow_id":"u","task_index":1},"message":"m"}'),
+    ('00000000-0000-4000-8000-00000000f005', 'keys.user_form', 'FAILED', NULL,
+     '{"exception":null,"error_code":{"__builtin_task_code__":"WORKFLOW_ENQUEUE_FAILED"},"data":{"workflow_id":"u","task_index":1,"note":"n"},"message":"m"}')
+) AS s(id, name, status, result, error);
+INSERT INTO horsies_workflow_tasks (
+    id, workflow_id, task_index, node_id, task_name, input, queue_name, priority, dependencies, args_from,
+    workflow_ctx_from, allow_failed_deps, join_type, min_success, task_options, max_retries, execution,
+    good_until, retention_class_key, downstream_subworkflow, status, task_id, is_subworkflow, sub_workflow_id,
+    sub_workflow_name, sub_definition_key, sub_workflow_params, sub_workflow_summary, result, error,
+    created_at, started_at, completed_at
+)
+SELECT ('00000000-0000-4000-8000-00000000f1' || lpad(n.position::text, 2, '0'))::uuid,
+       '00000000-0000-4000-8000-00000000f001', n.position, 'n' || n.position, 'keys.task', '{}', 'default', 50,
+       '{}', NULL, NULL, FALSE, 'all', NULL, NULL, 0, 'ISOLATED', NULL, 'forever', 'NONE', 'FAILED', NULL,
+       FALSE, NULL, NULL, NULL, NULL, NULL, n.result, NULL, now(), NULL, NULL
+FROM (VALUES
+    (0, '{"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":{"__builtin_task_code__":"WORKFLOW_ENQUEUE_FAILED"},"data":{"workflow_id":"00000000-0000-4000-8000-00000000f001","task_index":0},"message":"m"}}'),
+    (1, '{"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":{"__builtin_task_code__":"SUBWORKFLOW_DEPTH_LIMIT_REACHED"},"data":{"workflow_id":"00000000-0000-4000-8000-00000000f001","task_index":1},"message":"m"}}'),
+    (2, '{"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":{"__builtin_task_code__":"WORKER_SERIALIZATION_ERROR"},"data":{"workflow_id":"00000000-0000-4000-8000-00000000f001","task_index":2},"message":"m"}}'),
+    (3, '{"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":{"__builtin_task_code__":"RESULT_DESERIALIZATION_ERROR"},"data":{"workflow_id":"00000000-0000-4000-8000-00000000f009"},"message":"m"}}'),
+    (4, '{"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":{"__builtin_task_code__":"WORKFLOW_START_INCOMPLETE"},"data":{"workflow_id":"00000000-0000-4000-8000-00000000f001","recovery":"r"},"message":"m"}}'),
+    (5, '{"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":{"__builtin_task_code__":"SUB_WORKFLOW_FAILED"},"data":null,"message":"m","sub_workflow_id":"00000000-0000-4000-8000-00000000f009","sub_workflow_summary":{"status":"COMPLETED","output":{"workflow_id":1.50},"total_nodes":1,"completed_nodes":1,"failed_nodes":0,"skipped_nodes":0,"error_summary":null}}}'),
+    (6, '{"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":{"__builtin_task_code__":"WORKER_SERIALIZATION_ERROR"},"data":{"task_name":"keys.task","field":"workflow_id"},"message":"m"}}'),
+    (7, '{"__h_task_result__":true,"ok":{"task_index":7,"output_task_index":1},"err":null}')
+) AS n(position, result);
+INSERT INTO horsies_workflow_phase2_quarantine (
+    task_id, workflow_id, workflow_node_row_id, terminalization_kind, terminal_at, retention_class_key,
+    history_schema_version, result_envelope_version, result_payload, result_digest, quarantined_at
+)
+SELECT q.id::uuid, '00000000-0000-4000-8000-00000000f001', q.node::uuid, 'FAIL_RUNNING', now(), 'forever', 1, 1,
+       convert_to(q.payload, 'UTF8'), sha256(convert_to(q.payload, 'UTF8')), now()
+FROM (VALUES
+    ('00000000-0000-4000-8000-00000000f200', '00000000-0000-4000-8000-00000000f100',
+     '{"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":{"__builtin_task_code__":"WORKER_SERIALIZATION_ERROR"},"data":{"workflow_id":"00000000-0000-4000-8000-00000000f001","task_index":0},"message":"m"}}'),
+    ('00000000-0000-4000-8000-00000000f205', '00000000-0000-4000-8000-00000000f105',
+     '{"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":{"__builtin_task_code__":"SUB_WORKFLOW_FAILED"},"data":null,"message":"m","sub_workflow_id":"00000000-0000-4000-8000-00000000f009","sub_workflow_summary":{"status":"FAILED","output":null,"total_nodes":1,"completed_nodes":0,"failed_nodes":1,"skipped_nodes":0,"error_summary":null}}}'),
+    ('00000000-0000-4000-8000-00000000f207', '00000000-0000-4000-8000-00000000f107',
+     '{"__h_task_result__":true,"ok":{"workflow_id":"u"},"err":null}')
+) AS q(id, node, payload);
+INSERT INTO horsies_workflow_phase2_pending (
+    task_id, workflow_id, workflow_node_row_id, terminalization_kind, recovery_source, history_class,
+    history_anchor, history_schema_version, result_digest, quarantine_task_id, created_at, attempt_count,
+    last_attempt_at, last_failure_class
+)
+SELECT q.task_id, q.workflow_id, q.workflow_node_row_id, 'FAIL_RUNNING', 'QUARANTINE', NULL, NULL, 1,
+       q.result_digest, q.task_id, now(), 0, NULL, NULL
+FROM horsies_workflow_phase2_quarantine AS q;
+INSERT INTO horsies_workflow_recovery_failures (
+    workflow_id, failed_passes, last_pass_id, first_failed_at, last_failed_at, last_case, last_task_index,
+    last_error_type
+)
+VALUES
+    ('00000000-0000-4000-8000-00000000f001', 1, gen_random_uuid(), now(), now(), 'ready_subworkflow_not_started', 0, 'E'),
+    ('00000000-0000-4000-8000-00000000f002', 2, gen_random_uuid(), now(), now(), 'terminal_workflow_running', NULL, 'E'),
+    ('00000000-0000-4000-8000-00000000f003', 3, gen_random_uuid(), now(), now(), 'pending_terminal_deps', 1, 'E');
+"#;
+
+/// The run-table migration writes the new keys of the error data of an
+/// engine code (the RUN_OUTPUT_SKIPPED result, the RUN_RECOVERY_LIMIT_REACHED
+/// error with its case), the new child keys of an error (its other bytes,
+/// an escaped NUL included, stay) and the new policy value of a RUN_EXPIRED
+/// error. Old key texts in an ok value, in the data of a custom code and in
+/// data that is not in the form of a writer stay.
+#[tokio::test]
+async fn the_run_tables_migration_writes_the_new_keys_of_the_runs() {
+    let database = database_before_the_run_tables_with(STORED_KEYS_BEFORE_THE_RUN_TABLES).await;
+
+    database
+        .advance_install(ClientFamily::Rust)
+        .await
+        .expect("apply the run-tables migration over the stored keys");
+
+    assert_eq!(
+        first_column_texts(
+            &database,
+            "SELECT r.name || ' ' || c.place || ' ' || coalesce(c.value, '-')
+             FROM horsies_runs AS r
+             CROSS JOIN LATERAL (VALUES ('result', r.result), ('error', r.error)) AS c(place, value)
+             ORDER BY r.name, c.place DESC",
+        )
+        .await,
+        [
+            r#"keys.child result {"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":{"__builtin_task_code__":"RUN_OUTPUT_SKIPPED"},"data":{"run_id":"00000000-0000-4000-8000-00000000f001","output_node_id":"n1","output_node_index":1,"output_task_name":"keys.task"},"message":"m"}}"#,
+            r#"keys.child error {"exception":null,"error_code":{"__builtin_task_code__":"CHILD_RUN_FAILED"},"data":null,"message":"m","child_run_id":"00000000-0000-4000-8000-00000000f009","child_run_summary":{"status":"FAILED","output":null,"total_nodes":1,"completed_nodes":0,"failed_nodes":1,"skipped_nodes":0,"error_summary":"e \u0000"}}"#,
+            "keys.expired result -",
+            r#"keys.expired error {"exception":null,"error_code":{"__builtin_task_code__":"RUN_EXPIRED"},"data":{"policy":"paused_run_cancel_after","older_than_seconds":60},"message":"m"}"#,
+            "keys.recovery result -",
+            r#"keys.recovery error {"exception":null,"error_code":{"__builtin_task_code__":"RUN_RECOVERY_LIMIT_REACHED"},"data":{"run_id":"00000000-0000-4000-8000-00000000f003","case":"all_nodes_terminal_run_active","node_index":null,"failed_passes":3,"exception_type":"E"},"message":"m"}"#,
+            r#"keys.user result {"__h_task_result__":true,"ok":{"workflow_id":"u","task_index":1,"sub_workflow_id":"s","case":"terminal_workflow_running"},"err":null}"#,
+            r#"keys.user error {"exception":null,"error_code":"KEYS_CUSTOM","data":{"workflow_id":"u","task_index":1},"message":"m"}"#,
+            "keys.user_form result -",
+            r#"keys.user_form error {"exception":null,"error_code":{"__builtin_task_code__":"RUN_ENQUEUE_FAILED"},"data":{"workflow_id":"u","task_index":1,"note":"n"},"message":"m"}"#,
+        ],
+    );
+    database.drop().await;
+}
+
+/// The run-table migration writes the new keys of each engine data form of
+/// a node result and the new child keys of a node error, in place. Data of
+/// another form, an old key text in a child summary output and in an ok
+/// value stay.
+#[tokio::test]
+async fn the_run_tables_migration_writes_the_new_keys_of_the_nodes() {
+    let database = database_before_the_run_tables_with(STORED_KEYS_BEFORE_THE_RUN_TABLES).await;
+
+    database
+        .advance_install(ClientFamily::Rust)
+        .await
+        .expect("apply the run-tables migration over the stored keys");
+
+    assert_eq!(
+        first_column_texts(
+            &database,
+            "SELECT node_index || ' ' || coalesce(result, '-') FROM horsies_graph_nodes ORDER BY node_index",
+        )
+        .await,
+        [
+            r#"0 {"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":{"__builtin_task_code__":"RUN_ENQUEUE_FAILED"},"data":{"run_id":"00000000-0000-4000-8000-00000000f001","node_index":0},"message":"m"}}"#,
+            r#"1 {"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":{"__builtin_task_code__":"CHILD_GRAPH_DEPTH_LIMIT_REACHED"},"data":{"run_id":"00000000-0000-4000-8000-00000000f001","node_index":1},"message":"m"}}"#,
+            r#"2 {"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":{"__builtin_task_code__":"WORKER_SERIALIZATION_ERROR"},"data":{"run_id":"00000000-0000-4000-8000-00000000f001","node_index":2},"message":"m"}}"#,
+            r#"3 {"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":{"__builtin_task_code__":"RESULT_DESERIALIZATION_ERROR"},"data":{"run_id":"00000000-0000-4000-8000-00000000f009"},"message":"m"}}"#,
+            r#"4 {"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":{"__builtin_task_code__":"RUN_START_INCOMPLETE"},"data":{"run_id":"00000000-0000-4000-8000-00000000f001","recovery":"r"},"message":"m"}}"#,
+            r#"5 {"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":{"__builtin_task_code__":"CHILD_RUN_FAILED"},"data":null,"message":"m","child_run_id":"00000000-0000-4000-8000-00000000f009","child_run_summary":{"status":"COMPLETED","output":{"workflow_id":1.50},"total_nodes":1,"completed_nodes":1,"failed_nodes":0,"skipped_nodes":0,"error_summary":null}}}"#,
+            r#"6 {"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":{"__builtin_task_code__":"WORKER_SERIALIZATION_ERROR"},"data":{"task_name":"keys.task","field":"workflow_id"},"message":"m"}}"#,
+            r#"7 {"__h_task_result__":true,"ok":{"task_index":7,"output_task_index":1},"err":null}"#,
+        ],
+    );
+    database.drop().await;
+}
+
+/// The run-table migration writes the new keys into a quarantine payload,
+/// its digest is the digest of the new payload, and the pending record that
+/// names the quarantine record carries the same digest. A quarantine payload
+/// with old key texts only in its ok value keeps its bytes and its digest.
+#[tokio::test]
+async fn the_run_tables_migration_writes_the_new_keys_of_a_quarantine_record_and_its_digests() {
+    let database = database_before_the_run_tables_with(STORED_KEYS_BEFORE_THE_RUN_TABLES).await;
+    let digests_before = first_column_texts(
+        &database,
+        "SELECT task_id::text || ' ' || encode(result_digest, 'hex')
+         FROM horsies_workflow_phase2_quarantine ORDER BY task_id",
+    )
+    .await;
+
+    database
+        .advance_install(ClientFamily::Rust)
+        .await
+        .expect("apply the run-tables migration over the stored keys");
+
+    assert_eq!(
+        first_column_texts(
+            &database,
+            "SELECT q.task_id::text || ' ' || convert_from(q.result_payload, 'UTF8') || ' '
+                 || (q.result_digest = sha256(q.result_payload))::text || ' '
+                 || (p.result_digest = q.result_digest)::text
+             FROM horsies_run_phase2_quarantine AS q
+             JOIN horsies_run_phase2_pending AS p ON p.quarantine_task_id = q.task_id
+             ORDER BY q.task_id",
+        )
+        .await,
+        [
+            r#"00000000-0000-4000-8000-00000000f200 {"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":{"__builtin_task_code__":"WORKER_SERIALIZATION_ERROR"},"data":{"run_id":"00000000-0000-4000-8000-00000000f001","node_index":0},"message":"m"}} true true"#,
+            r#"00000000-0000-4000-8000-00000000f205 {"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":{"__builtin_task_code__":"CHILD_RUN_FAILED"},"data":null,"message":"m","child_run_id":"00000000-0000-4000-8000-00000000f009","child_run_summary":{"status":"FAILED","output":null,"total_nodes":1,"completed_nodes":0,"failed_nodes":1,"skipped_nodes":0,"error_summary":null}}} true true"#,
+            r#"00000000-0000-4000-8000-00000000f207 {"__h_task_result__":true,"ok":{"workflow_id":"u"},"err":null} true true"#,
+        ],
+    );
+    let digests_after = first_column_texts(
+        &database,
+        "SELECT task_id::text || ' ' || encode(result_digest, 'hex')
+         FROM horsies_run_phase2_quarantine ORDER BY task_id",
+    )
+    .await;
+    assert_ne!(digests_after[0], digests_before[0]);
+    assert_ne!(digests_after[1], digests_before[1]);
+    assert_eq!(digests_after[2], digests_before[2]);
+    database.drop().await;
+}
+
+/// The run-table migration writes the new text of each renamed recovery
+/// case of a recovery failure, and the CHECK of the cases then refuses an
+/// old case text.
+#[tokio::test]
+async fn the_run_tables_migration_writes_the_new_recovery_cases() {
+    let database = database_before_the_run_tables_with(STORED_KEYS_BEFORE_THE_RUN_TABLES).await;
+
+    database
+        .advance_install(ClientFamily::Rust)
+        .await
+        .expect("apply the run-tables migration over the stored keys");
+
+    assert_eq!(
+        first_column_texts(
+            &database,
+            "SELECT run_id::text || ' ' || last_case || ' ' || coalesce(last_node_index::text, '-')
+             FROM horsies_run_recovery_failures ORDER BY run_id",
+        )
+        .await,
+        [
+            "00000000-0000-4000-8000-00000000f001 ready_child_graph_not_started 0",
+            "00000000-0000-4000-8000-00000000f002 all_nodes_terminal_run_active -",
+            "00000000-0000-4000-8000-00000000f003 pending_terminal_deps 1",
+        ],
+    );
+    let refused = database
+        .client()
+        .batch_execute(
+            "UPDATE horsies_run_recovery_failures SET last_case = 'terminal_workflow_running'
+             WHERE run_id = '00000000-0000-4000-8000-00000000f002'",
+        )
+        .await
+        .expect_err("the CHECK refuses an old case text");
+    assert_eq!(refused.code(), Some(&SqlState::CHECK_VIOLATION));
+    database.drop().await;
+}
+
+/// Error data and an error that the key rewrite must change but that are
+/// not in the compact form of the writers stop the run-table migration
+/// before its first write: the refusal names each place with its row
+/// count, and the migration rolls back.
+#[tokio::test]
+async fn a_stored_key_not_in_the_form_of_the_writers_stops_the_run_tables_migration() {
+    let database = database_before_the_run_tables_with(STORED_KEYS_BEFORE_THE_RUN_TABLES).await;
+    database
+        .execute(
+            r#"UPDATE horsies_workflow_tasks
+               SET result = '{"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":{"__builtin_task_code__":"WORKFLOW_ENQUEUE_FAILED"},"data":{"workflow_id": "00000000-0000-4000-8000-00000000f001","task_index":0},"message":"m"}}'
+               WHERE task_index = 0;
+               UPDATE horsies_workflows
+               SET error = '{"exception":null,"error_code":{"__builtin_task_code__":"SUB_WORKFLOW_FAILED"},"data":null,"message":"m", "sub_workflow_id":"00000000-0000-4000-8000-00000000f009","sub_workflow_summary":null}'
+               WHERE name = 'keys.child'"#,
+        )
+        .await;
+
+    let stopped = database.advance_install(ClientFamily::Rust).await;
+
+    let refusal = run_tables_refusal(&database, stopped).await;
+    assert_eq!(refusal.code(), &SqlState::DATA_EXCEPTION, "{refusal}");
+    assert_eq!(
+        refusal.message(),
+        "stored values that the key rewrite cannot read in the form of the writers: \
+         horsies_graph_nodes.result (1 rows); horsies_runs.error (1 rows)",
+    );
+    database.drop().await;
+}
+
+/// An old engine key that the rewrite leaves (inside the ok value of a node
+/// result, where no writer writes it) stops the run-table migration at its
+/// end check with the place and its row count, and the migration rolls
+/// back.
+#[tokio::test]
+async fn an_old_engine_key_that_the_rewrite_leaves_stops_the_run_tables_migration() {
+    let database = database_before_the_run_tables_with(STORED_KEYS_BEFORE_THE_RUN_TABLES).await;
+    database
+        .execute(
+            r#"UPDATE horsies_workflow_tasks
+               SET result = '{"__h_task_result__":true,"ok":{"__h_workflow_meta__":{"workflow_id":"u"}},"err":null}'
+               WHERE task_index = 7"#,
+        )
+        .await;
+
+    let stopped = database.advance_install(ClientFamily::Rust).await;
+
+    let refusal = run_tables_refusal(&database, stopped).await;
+    assert_eq!(refusal.code(), &SqlState::DATA_EXCEPTION, "{refusal}");
+    assert_eq!(
+        refusal.message(),
+        "a stored key with its old text is left after the key rewrite: horsies_graph_nodes.result (1 rows)",
     );
     database.drop().await;
 }

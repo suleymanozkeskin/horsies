@@ -7,7 +7,9 @@ the renames, with the number of times its old text occurs.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Final
 
 
@@ -88,10 +90,95 @@ CODE_RENAMES: Final[dict[str, str]] = {
     "WORKFLOW_OUTPUT_SKIPPED": "RUN_OUTPUT_SKIPPED",
 }
 
-# Whole quoted literals.
+
+@dataclass(frozen=True)
+class ValueRename:
+    """The value `old` of the data key `key` (its old text) takes the text `new`."""
+
+    key: str
+    old: str
+    new: str
+
+
+@dataclass(frozen=True)
+class ErrorDataForm:
+    """The data that the engine writes with the built-in code `code` (its new text): an object with `members`, the
+    old key texts, in this order."""
+
+    code: str
+    members: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class StoredKeyRenames:
+    """The stored keys and key values that take run names, and the places where each rename applies.
+
+    - `keys`: every renamed key, old text to new text.
+    - `engine_keys`: the reserved engine keys of `keys` (prefix `__h_`). The key is renamed wherever it opens a
+      member; each key of `keys` at the top level of the object under it is renamed too.
+    - `error_keys`: the keys of `keys` at the top level of a stored error object (the error of a failed child run).
+      They are renamed in every error object of a result envelope and of a run error.
+    - `error_data`: the data forms of the engine errors. Each key of `keys` and each value of `values` in a data
+      object is renamed only when its error has the form's code and its members are the form's members in order.
+    - `values`: the data values that take a new text, inside the data forms only.
+    """
+
+    keys: Mapping[str, str]
+    engine_keys: tuple[str, ...]
+    error_keys: tuple[str, ...]
+    error_data: tuple[ErrorDataForm, ...]
+    values: tuple[ValueRename, ...]
+
+
+# The members of the engine data of a node: the run and the node.
+NODE_DATA: Final = ("workflow_id", "task_index")
+# The members of the engine data of the output node of a run.
+OUTPUT_DATA: Final = ("workflow_id", "output_node_id", "output_task_index", "output_task_name")
+
+# The stored keys and key values with a run word. This is the one map of them: generate.py renames the keys that the
+# function texts write with it, stored_codes.py makes the key rewrite of the run table migration from it, and the
+# rewrite of the stored task inputs and history reads the same map. `definition_key` and its relatives are not here:
+# they go with the builder names.
+KEY_RENAMES: Final = StoredKeyRenames(
+    keys=MappingProxyType(
+        {
+            "__h_workflow_ctx__": "__h_graph_context__",
+            "__h_workflow_meta__": "__h_graph_meta__",
+            "workflow_id": "run_id",
+            "task_index": "node_index",
+            "output_task_index": "output_node_index",
+            "sub_workflow_id": "child_run_id",
+            "sub_workflow_summary": "child_run_summary",
+        }
+    ),
+    engine_keys=("__h_workflow_ctx__", "__h_workflow_meta__"),
+    error_keys=("sub_workflow_id", "sub_workflow_summary"),
+    error_data=(
+        ErrorDataForm("RUN_OUTPUT_SKIPPED", OUTPUT_DATA),
+        ErrorDataForm("RESULT_DESERIALIZATION_ERROR", OUTPUT_DATA),
+        ErrorDataForm("RESULT_DESERIALIZATION_ERROR", ("workflow_id",)),
+        ErrorDataForm("CHILD_GRAPH_DEPTH_LIMIT_REACHED", NODE_DATA),
+        ErrorDataForm("RUN_ENQUEUE_FAILED", NODE_DATA),
+        ErrorDataForm("WORKER_SERIALIZATION_ERROR", NODE_DATA),
+        ErrorDataForm(
+            "RUN_RECOVERY_LIMIT_REACHED",
+            ("workflow_id", "case", "task_index", "failed_passes", "exception_type"),
+        ),
+        ErrorDataForm("RUN_START_INCOMPLETE", ("workflow_id", "recovery")),
+        ErrorDataForm("RUN_EXPIRED", ("policy", "older_than_seconds")),
+    ),
+    values=(
+        ValueRename("case", "ready_subworkflow_not_started", "ready_child_graph_not_started"),
+        ValueRename("case", "terminal_workflow_running", "all_nodes_terminal_run_active"),
+        ValueRename("policy", "paused_workflow_cancel_after", "paused_run_cancel_after"),
+    ),
+)
+
+# Whole quoted literals. A recovery case is also a value of the recovery failure table and of a function argument.
 LITERAL_RENAMES: Final[dict[str, str]] = {
     "horsies_workflow_event_id": "horsies_run_event_id",
     **CODE_RENAMES,
+    **{value.old: value.new for value in KEY_RENAMES.values},
 }
 
 # Code tokens that no re-created text may hold, unless a `Keep` names them.

@@ -38,7 +38,7 @@ BEGIN
     PERFORM wft_check(v_task.attempt_claims = 0 AND v_task.first_claimed_at IS NULL,
                       'start: a node task starts its first attempt with count 0 and no first claim');
     PERFORM wft_check(
-        v_task.input = '{"x":1,"__h_workflow_meta__":{"workflow_id":"' || v_wf || '","task_index":0,"task_name":"t0"}}',
+        v_task.input = '{"x":1,"__h_graph_meta__":{"run_id":"' || v_wf || '","node_index":0,"task_name":"t0"}}',
         'start: root input is the static input with the workflow meta'
     );
     PERFORM wft_check((SELECT good_until FROM horsies_tasks WHERE id = wft_task_of(v_wf, 2)) = '2031-01-01T00:00:00Z',
@@ -281,7 +281,7 @@ BEGIN
     PERFORM wft_check((wft_node(v_wf, 0)).status = 'FAILED'
                       AND ((wft_node(v_wf, 0)).result::json -> 'err' -> 'error_code' ->> '__builtin_task_code__')
                           = 'CHILD_RUN_FAILED'
-                      AND ((wft_node(v_wf, 0)).result::json -> 'err' ->> 'sub_workflow_id') = v_child::text
+                      AND ((wft_node(v_wf, 0)).result::json -> 'err' ->> 'child_run_id') = v_child::text
                       AND ((wft_node(v_wf, 0)).child_run_summary::json ->> 'failed_nodes') = '1',
                       'start, child that ends at once: parent node FAILED with CHILD_RUN_FAILED and summary');
     PERFORM wft_check((wft_node(v_wf, 1)).status = 'ENQUEUED' AND wft_task_of(v_wf, 1) IS NOT NULL,
@@ -339,7 +339,7 @@ BEGIN
     PERFORM wft_check((wft_workflow(v_grandchild)).status = 'FAILED' AND (wft_workflow(v_child)).status = 'FAILED',
                       'start, parent advance: the grandchild and the child end');
     PERFORM wft_check((wft_node(v_wf, 0)).status = 'FAILED'
-                      AND ((wft_node(v_wf, 0)).result::json -> 'err' ->> 'sub_workflow_id') = v_child::text,
+                      AND ((wft_node(v_wf, 0)).result::json -> 'err' ->> 'child_run_id') = v_child::text,
                       'start, parent advance: the advance of the ended child reaches the top node');
     PERFORM wft_check((wft_workflow(v_wf)).status = 'FAILED' AND (wft_workflow(v_wf)).completed_at IS NOT NULL,
                       'start, parent advance: the top workflow ends in the same statement');
@@ -528,7 +528,7 @@ BEGIN
     PERFORM wft_check(((wft_workflow(v_wf)).error::json ->> 'message') = format('Subworkflow %s failed', v_failing)
                       AND ((wft_workflow(v_wf)).error::json -> 'error_code' ->> '__builtin_task_code__')
                           = 'CHILD_RUN_FAILED'
-                      AND ((wft_workflow(v_wf)).error::json ->> 'sub_workflow_id') = v_failing::text,
+                      AND ((wft_workflow(v_wf)).error::json ->> 'child_run_id') = v_failing::text,
                       'paused parent of a failed child: the workflow error is "Subworkflow <id> failed", as Python');
     PERFORM wft_check(((wft_node(v_wf, 0)).result::json -> 'err' ->> 'message')
                           = format('Subworkflow %s failed with status FAILED', v_failing),
@@ -615,13 +615,13 @@ BEGIN
     );
     PERFORM wft_check(v_input::jsonb -> 'b' -> 'inner' = (wft_err('USER'))::jsonb,
                       'input: a FAILED source gives its stored error');
-    PERFORM wft_check(v_input::jsonb -> '__h_workflow_ctx__' -> 'results_by_id' -> 'n0' = (wft_ok('[1,2]'))::jsonb
-                      AND v_input::jsonb -> '__h_workflow_ctx__' -> 'task_name_by_id' ->> 'n2' = 't2'
-                      AND NOT (v_input::jsonb -> '__h_workflow_ctx__' -> 'results_by_id') ? 'n1'
-                      AND v_input::jsonb -> '__h_workflow_ctx__' ->> 'task_index' = '3',
+    PERFORM wft_check(v_input::jsonb -> '__h_graph_context__' -> 'results_by_id' -> 'n0' = (wft_ok('[1,2]'))::jsonb
+                      AND v_input::jsonb -> '__h_graph_context__' -> 'task_name_by_id' ->> 'n2' = 't2'
+                      AND NOT (v_input::jsonb -> '__h_graph_context__' -> 'results_by_id') ? 'n1'
+                      AND v_input::jsonb -> '__h_graph_context__' ->> 'node_index' = '3',
                       'input: workflow context over the context nodes only');
-    PERFORM wft_check(v_input::jsonb -> '__h_workflow_meta__' ->> 'workflow_id' = v_wf::text
-                      AND v_input::jsonb -> '__h_workflow_meta__' ->> 'task_name' = 't3',
+    PERFORM wft_check(v_input::jsonb -> '__h_graph_meta__' ->> 'run_id' = v_wf::text
+                      AND v_input::jsonb -> '__h_graph_meta__' ->> 'task_name' = 't3',
                       'input: workflow meta');
     SELECT count(*) INTO v_rows FROM jsonb_object_keys(v_input::jsonb);
     PERFORM wft_check(v_rows = 6, 'input: static, three args_from, context and meta members');
@@ -754,24 +754,24 @@ BEGIN
     PERFORM wft_check((wft_node(v_wf, 1)).status = 'FAILED' AND (wft_node(v_wf, 1)).task_id IS NULL
                       AND (wft_node(v_wf, 1)).result = horsies_task_error_envelope(
                           'WORKER_SERIALIZATION_ERROR', 'Corrupt task_options JSON for task 1',
-                          '{"workflow_id":"' || v_wf || '","task_index":1}', NULL, NULL),
+                          '{"run_id":"' || v_wf || '","node_index":1}', NULL, NULL),
                       'stored options (fail): text that does not parse fails the node with Python''s error');
     PERFORM wft_check((wft_node(v_wf, 2)).status = 'FAILED' AND (wft_node(v_wf, 2)).task_id IS NULL
                       AND (wft_node(v_wf, 2)).result = horsies_task_error_envelope(
                           'WORKER_SERIALIZATION_ERROR', 'Invalid task_options payload for task 2: expected object',
-                          '{"workflow_id":"' || v_wf || '","task_index":2}', NULL, NULL),
+                          '{"run_id":"' || v_wf || '","node_index":2}', NULL, NULL),
                       'stored options (fail): options that are not an object fail the node');
     PERFORM wft_check((wft_node(v_wf, 3)).status = 'FAILED' AND (wft_node(v_wf, 3)).task_id IS NULL
                       AND (wft_node(v_wf, 3)).result = horsies_task_error_envelope(
                           'WORKER_SERIALIZATION_ERROR',
                           'Invalid retry_policy for task 3: retry_policy is not an object: int',
-                          '{"workflow_id":"' || v_wf || '","task_index":3}', NULL, NULL),
+                          '{"run_id":"' || v_wf || '","node_index":3}', NULL, NULL),
                       'stored options (fail): a retry_policy that does not validate fails the node');
     PERFORM wft_check((wft_node(v_wf, 4)).status = 'FAILED' AND (wft_node(v_wf, 4)).task_id IS NULL
                       AND (wft_node(v_wf, 4)).result = horsies_task_error_envelope(
                           'WORKER_SERIALIZATION_ERROR',
                           'Invalid execution for task 4: execution is not one of ISOLATED, SHARED_ASYNC, SHARED_THREAD',
-                          '{"workflow_id":"' || v_wf || '","task_index":4}', NULL, NULL),
+                          '{"run_id":"' || v_wf || '","node_index":4}', NULL, NULL),
                       'stored options (fail): an execution that does not validate fails the node');
     PERFORM wft_check((wft_node(v_wf, 5)).status = 'ENQUEUED' AND wft_task_of(v_wf, 5) IS NOT NULL,
                       'stored options (fail): a sibling with readable options gets its task');
@@ -864,7 +864,7 @@ BEGIN
     PERFORM wft_check((wft_node(v_wf, 4)).status = 'FAILED' AND (wft_node(v_wf, 4)).task_id IS NULL
                       AND (wft_node(v_wf, 4)).result = horsies_task_error_envelope(
                           'WORKER_SERIALIZATION_ERROR', 'Corrupt task_options JSON for task 4',
-                          '{"workflow_id":"' || v_wf || '","task_index":4}', NULL, NULL),
+                          '{"run_id":"' || v_wf || '","node_index":4}', NULL, NULL),
                       'stored deadline: empty options are corrupt data, refused before a task is minted');
 END $$;
 
@@ -945,7 +945,7 @@ BEGIN
                  ->> '__builtin_task_code__') = 'WORKER_SERIALIZATION_ERROR'
             AND ((wft_node(v_wf, v_case.task_index)).result::json -> 'err' ->> 'message') = v_case.message
             AND ((wft_node(v_wf, v_case.task_index)).result::json -> 'err' -> 'data')::jsonb
-                = jsonb_build_object('workflow_id', v_wf::text, 'task_index', v_case.task_index),
+                = jsonb_build_object('run_id', v_wf::text, 'node_index', v_case.task_index),
             'stored node data: ' || v_case.message);
     END LOOP;
 END $$;
@@ -985,25 +985,25 @@ BEGIN
                       'readable node data: every node is enqueued with a task');
     v_input := (SELECT input::jsonb FROM horsies_tasks WHERE id = wft_task_of(v_wf, 1));
     PERFORM wft_check((SELECT array_agg(k ORDER BY k COLLATE "C") FROM jsonb_object_keys(v_input) AS k)
-                      = ARRAY['__h_workflow_meta__', 'a']
+                      = ARRAY['__h_graph_meta__', 'a']
                       AND v_input -> 'a' -> 'inner' = wft_ok('7')::jsonb,
                       'readable node data: an array input gives no static members');
     PERFORM wft_check((SELECT array_agg(k) FROM jsonb_object_keys(
                           (SELECT input::jsonb FROM horsies_tasks WHERE id = wft_task_of(v_wf, 2))) AS k)
-                      = ARRAY['__h_workflow_meta__']
+                      = ARRAY['__h_graph_meta__']
                       AND (SELECT array_agg(k) FROM jsonb_object_keys(
                           (SELECT input::jsonb FROM horsies_tasks WHERE id = wft_task_of(v_wf, 3))) AS k)
-                      = ARRAY['__h_workflow_meta__'],
+                      = ARRAY['__h_graph_meta__'],
                       'readable node data: a number input and a string input give no static members');
     PERFORM wft_check((SELECT array_agg(k) FROM jsonb_object_keys(
                           (SELECT input::jsonb FROM horsies_tasks WHERE id = wft_task_of(v_wf, 4))) AS k)
-                      = ARRAY['__h_workflow_meta__'],
+                      = ARRAY['__h_graph_meta__'],
                       'readable node data: indexes that name no node give no member');
     PERFORM wft_check((SELECT input::jsonb -> 'a' -> 'inner' FROM horsies_tasks WHERE id = wft_task_of(v_wf, 5))
                       = wft_ok('7')::jsonb,
                       'readable node data: a jsonb string holding an object text is read as that object');
     PERFORM wft_check((SELECT bool_and((SELECT array_agg(k ORDER BY k COLLATE "C") FROM jsonb_object_keys(t.input::jsonb) AS k)
-                                       = ARRAY['__h_workflow_meta__', 'k'])
+                                       = ARRAY['__h_graph_meta__', 'k'])
                        FROM horsies_tasks t
                        WHERE t.id IN (wft_task_of(v_wf, 6), wft_task_of(v_wf, 7), wft_task_of(v_wf, 8))),
                       'readable node data: an empty array, false and a number give no args_from members');
@@ -1547,7 +1547,7 @@ BEGIN
     PERFORM wft_check((wft_node(v_wf, 0)).status = 'FAILED'
                       AND ((wft_node(v_wf, 0)).result::json -> 'err' -> 'error_code' ->> '__builtin_task_code__')
                           = 'CHILD_RUN_FAILED'
-                      AND ((wft_node(v_wf, 0)).result::json -> 'err' -> 'sub_workflow_summary' ->> 'error_summary')
+                      AND ((wft_node(v_wf, 0)).result::json -> 'err' -> 'child_run_summary' ->> 'error_summary')
                           = 'boom',
                       'child finish: a FAILED child gives CHILD_RUN_FAILED with the summary');
     PERFORM wft_check((wft_workflow(v_wf)).status = 'FAILED', 'child finish: the parent completes FAILED');
@@ -1572,7 +1572,7 @@ BEGIN
     SELECT * INTO v_result FROM horsies_run_child_node_result(v_child);
     PERFORM wft_check(v_result.node_status = 'FAILED'
                       AND (v_result.summary::json -> 'error_summary')::text = '"null"'
-                      AND (v_result.failure_error::json -> 'sub_workflow_summary' -> 'error_summary')::text = '"null"',
+                      AND (v_result.failure_error::json -> 'child_run_summary' -> 'error_summary')::text = '"null"',
                       'child node result: a stored error null is summarized as the text null');
     UPDATE horsies_runs SET error = ' null ' WHERE id = v_child;
     SELECT * INTO v_result FROM horsies_run_child_node_result(v_child);
@@ -2045,8 +2045,8 @@ BEGIN
                       'child start TREE: a pre-built grandchild is inserted and linked under the child');
     PERFORM wft_check((wft_node(v_child, 1)).status = 'ENQUEUED'
                       AND (SELECT t.sent_at = '2030-01-02 00:00:00+00'
-                                  AND t.input = '{"y":2,"__h_workflow_meta__":{"workflow_id":"' || v_child
-                                                || '","task_index":1,"task_name":"t1"}}'
+                                  AND t.input = '{"y":2,"__h_graph_meta__":{"run_id":"' || v_child
+                                                || '","node_index":1,"task_name":"t1"}}'
                            FROM horsies_tasks t WHERE t.id = wft_task_of(v_child, 1))
                       AND wft_task_of(v_grandchild, 0) IS NOT NULL AND (wft_node(v_child, 2)).status = 'PENDING',
                       'child start TREE: the roots of the child tree get their task rows');
@@ -2161,7 +2161,7 @@ DECLARE
     v_row horsies_run_advance_row;
     v_owed bigint;
     v_error text := horsies_task_error_envelope('RUN_ENQUEUE_FAILED', 'build failed',
-                                                '{"workflow_id":"x","task_index":1}', NULL, NULL);
+                                                '{"run_id":"x","node_index":1}', NULL, NULL);
 BEGIN
     PERFORM * FROM wft_start1(v_wf, 'fail', '[
         {"idx":0},{"idx":1,"deps":[0],"sub":true},{"idx":2,"deps":[1],"allow":true,"sub":true},{"idx":3,"deps":[1]}
@@ -2848,7 +2848,7 @@ BEGIN
             = 'Workflow recovery raised a persistent error in 4 passes. Last case: pending_terminal_deps. Last raise: '
               || 'KeyError: boom'
         AND (v_result -> 'err' -> 'data')::text
-            = '{"workflow_id":"' || v_wf || '","case":"pending_terminal_deps","task_index":1,"failed_passes":4,'
+            = '{"run_id":"' || v_wf || '","case":"pending_terminal_deps","node_index":1,"failed_passes":4,'
               || '"exception_type":"KeyError"}',
         'raise record: the node of the raise stores the limit error, which names the stored count'
     );
@@ -2857,12 +2857,12 @@ BEGIN
                       'raise record: PENDING nodes SKIPPED, the workflow FAILED with the limit error');
 
     PERFORM * FROM wft_start1(v_live, 'fail', '[{"idx":0},{"idx":1}]');
-    PERFORM horsies_run_recovery_record_raise(v_live, v_pass1, 'terminal_workflow_running', NULL, 'E', '', 3);
-    PERFORM horsies_run_recovery_record_raise(v_live, v_pass2, 'terminal_workflow_running', NULL, 'E', '', 3);
-    SELECT * INTO v_row FROM horsies_run_recovery_record_raise(v_live, v_pass3, 'terminal_workflow_running', NULL,
+    PERFORM horsies_run_recovery_record_raise(v_live, v_pass1, 'all_nodes_terminal_run_active', NULL, 'E', '', 3);
+    PERFORM horsies_run_recovery_record_raise(v_live, v_pass2, 'all_nodes_terminal_run_active', NULL, 'E', '', 3);
+    SELECT * INTO v_row FROM horsies_run_recovery_record_raise(v_live, v_pass3, 'all_nodes_terminal_run_active', NULL,
                                                                     'E', '', 3);
     PERFORM wft_check(v_row.outcome = 'LIMIT_REACHED_LIVE_NODES' AND (wft_workflow(v_live)).status = 'ACTIVE'
-                      AND ((wft_workflow(v_live)).error::json -> 'data' ->> 'task_index') IS NULL
+                      AND ((wft_workflow(v_live)).error::json -> 'data' ->> 'node_index') IS NULL
                       AND (wft_node(v_live, 0)).status = 'ENQUEUED',
                       'raise record: with a live node the workflow keeps RUNNING with the error; no node is named');
 
@@ -2892,13 +2892,13 @@ BEGIN
     END;
 
     SELECT * INTO v_row FROM horsies_run_recovery_record_raise('00000000-0000-7000-8000-000000000dfe', v_pass1,
-                                                                    'terminal_workflow_running', NULL, 'E', '', 3);
+                                                                    'all_nodes_terminal_run_active', NULL, 'E', '', 3);
     PERFORM wft_check(v_row.outcome = 'WORKFLOW_ABSENT', 'raise record: an unknown workflow is WORKFLOW_ABSENT');
     PERFORM wft_refused(format($q$SELECT * FROM horsies_run_recovery_record_raise(%L, %L, 'phase2_progression', 0,
                                'E', '', 3)$q$, v_live, v_pass4), '22023', 'raise record refuses a case it does not count');
-    PERFORM wft_refused(format($q$SELECT * FROM horsies_run_recovery_record_raise(%L, %L, 'terminal_workflow_running',
+    PERFORM wft_refused(format($q$SELECT * FROM horsies_run_recovery_record_raise(%L, %L, 'all_nodes_terminal_run_active',
                                0, 'E', '', 3)$q$, v_live, v_pass4), '22023',
-                        'raise record refuses a node index on terminal_workflow_running');
+                        'raise record refuses a node index on all_nodes_terminal_run_active');
     PERFORM wft_refused(format($q$SELECT * FROM horsies_run_recovery_record_raise(%L, %L, 'ready_not_enqueued',
                                NULL, 'E', '', 3)$q$, v_live, v_pass4), '22023',
                         'raise record refuses a node case with no index');
@@ -3034,7 +3034,7 @@ BEGIN
     SELECT * INTO v_result FROM horsies_run_child_node_result(v_child);
     PERFORM wft_check(v_result.node_status = 'FAILED'
                       AND (v_result.summary::json -> 'error_summary')::text = '""'
-                      AND (v_result.failure_error::json -> 'sub_workflow_summary' -> 'error_summary')::text = '""',
+                      AND (v_result.failure_error::json -> 'child_run_summary' -> 'error_summary')::text = '""',
                       'empty text: an empty child error is summarized as its text, as a text that is not JSON');
     UPDATE horsies_runs SET error = NULL WHERE id = v_child;
     SELECT * INTO v_result FROM horsies_run_child_node_result(v_child);
@@ -3046,7 +3046,7 @@ BEGIN
                       AND v_result.node_result = horsies_task_error_envelope(
                           'RESULT_DESERIALIZATION_ERROR',
                           format('Child workflow %s is COMPLETED and its stored result does not parse', v_child),
-                          '{"workflow_id":"' || v_child || '"}', NULL, NULL),
+                          '{"run_id":"' || v_child || '"}', NULL, NULL),
                       'empty text: a COMPLETED child with an empty result fails the parent node');
 END $$;
 

@@ -114,9 +114,9 @@ class TestBatchedStartShape:
             assert row['task_status'] == 'PENDING'  # claimable
             assert row['command_fingerprint'] is None  # workflow tasks carry none
             kwargs = json.loads(row['task_input'])
-            meta = kwargs['__h_workflow_meta__']
-            assert meta['workflow_id'] == wf_id
-            assert meta['task_index'] == row['node_index']
+            meta = kwargs['__h_graph_meta__']
+            assert meta['run_id'] == wf_id
+            assert meta['node_index'] == row['node_index']
 
         dependent = rows[3]
         assert dependent['status'] == 'PENDING'

@@ -936,12 +936,8 @@ timeout_minutes = 45
 [[check]]
 id = "run-tables-stored-codes-of-the-runs"
 file = "core/migrations/1030_run_tables.sql"
-find = '''SET result = horsies_stored_code_tags_renamed(result),
-    error = horsies_stored_code_tags_renamed(error)
-'''
-replace = '''SET result = result,
-    error = error
-'''
+find = '''           (horsies_stored_document_keys_renamed(horsies_stored_code_tags_renamed(result))).renamed AS new_result,'''
+replace = '''           (horsies_stored_document_keys_renamed(result)).renamed AS new_result,'''
 command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::the_run_tables_migration_writes_the_new_code_texts_of_the_runs --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -991,6 +987,80 @@ find = '''    IF v_kept <> v_stored
        OR (length(p_options)'''
 replace = '''    IF (length(p_options)'''
 command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_retry_list_with_white_space_inside_it_stops_the_run_tables_migration --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "run-tables-stored-keys-of-the-runs"
+file = "core/migrations/1030_run_tables.sql"
+find = '''           (horsies_stored_error_keys_renamed(horsies_stored_code_tags_renamed(error))).renamed AS new_error'''
+replace = '''           horsies_stored_code_tags_renamed(error) AS new_error'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::the_run_tables_migration_writes_the_new_keys_of_the_runs --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "run-tables-stored-keys-of-the-nodes"
+file = "core/migrations/1030_run_tables.sql"
+find = '''        USING (horsies_stored_document_keys_renamed(horsies_stored_code_tags_renamed(result))).renamed,'''
+replace = '''        USING horsies_stored_code_tags_renamed(result),'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::the_run_tables_migration_writes_the_new_keys_of_the_nodes --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "run-tables-stored-keys-of-a-quarantine-record"
+file = "core/migrations/1030_run_tables.sql"
+find = '''                   (horsies_stored_document_keys_renamed(
+                       horsies_stored_code_tags_renamed(convert_from(r.result_payload, 'UTF8'))
+                   )).renamed,'''
+replace = '''                   horsies_stored_code_tags_renamed(convert_from(r.result_payload, 'UTF8')),'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::the_run_tables_migration_writes_the_new_keys_of_a_quarantine_record_and_its_digests --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "run-tables-stored-keys-recovery-cases"
+file = "core/migrations/1030_run_tables.sql"
+find = '''  AND f.last_case = v.old_value;'''
+replace = '''  AND FALSE;'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::the_run_tables_migration_writes_the_new_recovery_cases --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "run-tables-stored-keys-form-check"
+file = "core/migrations/1030_run_tables.sql"
+find = '''    IF v_refused IS NOT NULL THEN'''
+replace = '''    IF FALSE AND v_refused IS NOT NULL THEN'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_stored_key_not_in_the_form_of_the_writers_stops_the_run_tables_migration --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "run-tables-stored-keys-data-rebuild-gives-the-stored-text"
+file = "core/migrations/1030_run_tables.sql"
+find = '''    IF v_kept <> p_data::text THEN'''
+replace = '''    IF FALSE AND v_kept <> p_data::text THEN'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_stored_key_not_in_the_form_of_the_writers_stops_the_run_tables_migration --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "run-tables-stored-keys-error-rebuild-gives-the-stored-text"
+file = "core/migrations/1030_run_tables.sql"
+find = '''    IF v_kept <> p_error::text THEN'''
+replace = '''    IF FALSE AND v_kept <> p_error::text THEN'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_stored_key_not_in_the_form_of_the_writers_stops_the_run_tables_migration --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "run-tables-stored-keys-end-check"
+file = "core/migrations/1030_run_tables.sql"
+find = '''        RAISE EXCEPTION 'a stored key with its old text is left after the key rewrite: %', v_left'''
+replace = '''        RAISE NOTICE 'a stored key with its old text is left after the key rewrite: %', v_left'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::an_old_engine_key_that_the_rewrite_leaves_stops_the_run_tables_migration --exact'
 expect = "fail"
 timeout_minutes = 45
 

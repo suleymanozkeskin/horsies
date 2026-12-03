@@ -523,7 +523,7 @@ policy = SuccessPolicy(
 - Without policy: any task failure → `FAILED`.
 - No case satisfied: `RUN_SUCCESS_CASE_NOT_MET` error.
 - A case does not have to require the output node. The workflow is then `COMPLETED`, and its output node can end `SKIPPED` or `FAILED`.
-  - For a `SKIPPED` output node, `get()` returns `Ok(Failed(task_error))` with `RUN_OUTPUT_SKIPPED`. The workflow succeeded and has no output; no stored data is corrupt. `data` holds `workflow_id`, `output_node_id`, `output_task_index` and `output_task_name`.
+  - For a `SKIPPED` output node, `get()` returns `Ok(Failed(task_error))` with `RUN_OUTPUT_SKIPPED`. The workflow succeeded and has no output; no stored data is corrupt. `data` holds `run_id`, `output_node_id`, `output_node_index` and `output_task_name`.
   - For a `FAILED` output node, `get()` returns `Ok(Failed(task_error))` with that node's error.
 - A node is `COMPLETED` only when its result is a success. A `SubWorkflowNode` of a child that is `COMPLETED` with a `Failed` output is `FAILED` and holds the child's error.
   - `on_error` runs. A dependent with `allow_failed_dependencies=False` is `SKIPPED`; with `allow_failed_dependencies=True` it receives `Failed(error)`. `join="any"` and `join="quorum"` do not count the node. A `SuccessCase` that requires the node is not met.

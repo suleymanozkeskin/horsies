@@ -213,7 +213,7 @@ async fn refuse_task_inserts(pool: &TestPool, workflow_id: Uuid) {
             "CREATE FUNCTION port_test_refuse_task() RETURNS trigger
              LANGUAGE plpgsql AS $body$
              BEGIN
-                 IF NEW.input::jsonb -> '__h_workflow_meta__' ->> 'workflow_id' = '{workflow_id}' THEN
+                 IF NEW.input::jsonb -> '__h_graph_meta__' ->> 'run_id' = '{workflow_id}' THEN
                      RAISE EXCEPTION 'refused by the test' USING ERRCODE = '22007';
                  END IF;
                  RETURN NEW;
@@ -731,8 +731,8 @@ async fn the_limit_bounds_case_1_5() {
     let data = error
         .data_value()
         .expect("the limit error carries its facts");
-    assert_eq!(data["case"], "ready_subworkflow_not_started");
-    assert_eq!(data["task_index"], 0);
+    assert_eq!(data["case"], "ready_child_graph_not_started");
+    assert_eq!(data["node_index"], 0);
     db.drop().await;
 }
 

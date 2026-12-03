@@ -482,7 +482,7 @@ A success case does not have to require the output node. The workflow is then CO
 | FAILED | The node's error | `Failed` with the node's error |
 | SKIPPED | An error with `WORKFLOW_OUTPUT_SKIPPED` | `Failed` with `OutcomeCode.WORKFLOW_OUTPUT_SKIPPED` |
 
-`WORKFLOW_OUTPUT_SKIPPED` means that the workflow succeeded and has no output. It does not mean that stored data is corrupt. `data` holds `workflow_id`, `output_node_id`, `output_task_index` and `output_task_name`.
+`WORKFLOW_OUTPUT_SKIPPED` means that the workflow succeeded and has no output. It does not mean that stored data is corrupt. `data` holds `run_id`, `output_node_id`, `output_node_index` and `output_task_name`.
 
 The Python example is in [Output Node Under a Success Policy](/horsies/concepts/workflows/workflow-examples/#output-node-under-a-success-policy).
 

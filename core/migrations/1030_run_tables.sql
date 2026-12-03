@@ -32,6 +32,17 @@
 --   of a result or an error, and in each element of a retry_for list. The digest of a rewritten quarantine record
 --   and of the pending record that names it are computed again. A check at the end refuses a code object or a
 --   retry_for element with an old text that is left. The send and start fingerprints are not computed again.
+-- - Stored keys: the keys and key values of tools/run-tables-migration/edits.py (KEY_RENAMES) take their new text at
+--   the same places (the result and the error of a run, the result of a node, the result of a quarantine record, with
+--   the digests). The engine keys __h_workflow_ctx__ and __h_workflow_meta__ become __h_graph_context__ and
+--   __h_graph_meta__. The keys sub_workflow_id and sub_workflow_summary of a stored error become child_run_id and
+--   child_run_summary. The data keys workflow_id, task_index and output_task_index become run_id, node_index and
+--   output_node_index, and the values of the keys case and policy take their run text, only in the data that the
+--   engine writes with its code (each form of KEY_RENAMES.error_data): a user value keeps its keys. The recovery
+--   cases ready_subworkflow_not_started and terminal_workflow_running become ready_child_graph_not_started and
+--   all_nodes_terminal_run_active, also in horsies_run_recovery_failures.last_case and its CHECKs. A form check
+--   before the first write refuses a text that the rewrite cannot read in the form of the writers; a check at the
+--   end refuses an old key that is left.
 --
 -- Rules of the file, as migration 1000: no database default (every insert names every value), objects in the current
 -- schema, no transaction control.
@@ -42,10 +53,13 @@
 -- not rewrite a table: a new column with a constant default stores the default in the catalog, and the default is
 -- dropped in the same migration. The state UPDATE writes one row version per PENDING or RUNNING run; the event kind
 -- UPDATE writes one row version per WORKFLOW_PAUSED or WORKFLOW_RESUMED event. The code rewrite of the node result and
--- task options is part of the rewrite of horsies_graph_nodes. The code UPDATE of the runs writes one row version per
--- run with a renamed code; the quarantine UPDATE one per rewritten record, and the pending UPDATE one per record that
--- names it. The custom-code check reads every row of the six tables, of horsies_tasks, of horsies_task_attempts and
--- of horsies_task_history once, and locks nothing.
+-- task options and the key rewrite of the node result are part of the rewrite of horsies_graph_nodes. The code and key
+-- UPDATE of the runs writes one row version per run with a renamed code or key; the quarantine UPDATE one per
+-- rewritten record, and the pending UPDATE one per record that names it; the recovery case UPDATE one per failure
+-- record with a renamed case. The custom-code check reads every row of the six tables, of horsies_tasks, of
+-- horsies_task_attempts and of horsies_task_history once, and locks nothing. The key form check and the key end check
+-- each read every row of the runs, the nodes and the quarantine records once; a text is parsed only when it holds
+-- an old engine or error key, or the code object of a code with a data form.
 
 ------------------------------------------------------------------------------------------------------------------------
 -- Stored built-in codes: the custom-code check and the rewrite functions
@@ -338,6 +352,507 @@ END;
 $$;
 
 ------------------------------------------------------------------------------------------------------------------------
+-- Stored keys: the rewrite functions and the form check
+------------------------------------------------------------------------------------------------------------------------
+
+-- BEGIN STORED KEYS made by tools/run-tables-migration/stored_codes.py
+-- The stored keys and key values with a run word (tools/run-tables-migration/edits.py, KEY_RENAMES) take their new
+-- text. The functions below hold the map and rewrite one stored text; the rewrite statements read them, and the
+-- migration drops them at its end.
+-- horsies_stored_key_renames(): every stored key whose text this migration changes, with the old and the new
+-- text.
+CREATE FUNCTION horsies_stored_key_renames() RETURNS TABLE(old_key text, new_key text)
+    LANGUAGE sql IMMUTABLE
+AS $$
+    VALUES
+        ('__h_workflow_ctx__', '__h_graph_context__'),
+        ('__h_workflow_meta__', '__h_graph_meta__'),
+        ('workflow_id', 'run_id'),
+        ('task_index', 'node_index'),
+        ('output_task_index', 'output_node_index'),
+        ('sub_workflow_id', 'child_run_id'),
+        ('sub_workflow_summary', 'child_run_summary')
+$$;
+
+-- horsies_stored_engine_keys(): the reserved engine keys (prefix __h_) of horsies_stored_key_renames(). Each
+-- is renamed where it opens a member; the keys at the top level of the object under it are renamed too.
+CREATE FUNCTION horsies_stored_engine_keys() RETURNS TABLE(old_key text, new_key text)
+    LANGUAGE sql IMMUTABLE
+AS $$
+    VALUES
+        ('__h_workflow_ctx__', '__h_graph_context__'),
+        ('__h_workflow_meta__', '__h_graph_meta__')
+$$;
+
+-- horsies_stored_error_keys(): the keys of horsies_stored_key_renames() at the top level of a stored error
+-- object, renamed in every error object of a result envelope and of a run error.
+CREATE FUNCTION horsies_stored_error_keys() RETURNS TABLE(old_key text, new_key text)
+    LANGUAGE sql IMMUTABLE
+AS $$
+    VALUES
+        ('sub_workflow_id', 'child_run_id'),
+        ('sub_workflow_summary', 'child_run_summary')
+$$;
+
+-- horsies_stored_error_data_forms(): the data that the engine writes with a built-in code (its new text), as
+-- the old keys in writer order. The keys and values of a data object are renamed only when its error has the
+-- code and its members are these, in this order: a user value can hold a key with an old text.
+CREATE FUNCTION horsies_stored_error_data_forms() RETURNS TABLE(code text, members text[])
+    LANGUAGE sql IMMUTABLE
+AS $$
+    VALUES
+        ('RUN_OUTPUT_SKIPPED', ARRAY['workflow_id', 'output_node_id', 'output_task_index', 'output_task_name']),
+        ('RESULT_DESERIALIZATION_ERROR', ARRAY['workflow_id', 'output_node_id', 'output_task_index', 'output_task_name']),
+        ('RESULT_DESERIALIZATION_ERROR', ARRAY['workflow_id']),
+        ('CHILD_GRAPH_DEPTH_LIMIT_REACHED', ARRAY['workflow_id', 'task_index']),
+        ('RUN_ENQUEUE_FAILED', ARRAY['workflow_id', 'task_index']),
+        ('WORKER_SERIALIZATION_ERROR', ARRAY['workflow_id', 'task_index']),
+        ('RUN_RECOVERY_LIMIT_REACHED', ARRAY['workflow_id', 'case', 'task_index', 'failed_passes', 'exception_type']),
+        ('RUN_START_INCOMPLETE', ARRAY['workflow_id', 'recovery']),
+        ('RUN_EXPIRED', ARRAY['policy', 'older_than_seconds'])
+$$;
+
+-- horsies_stored_key_value_renames(): the string values of a data key (its old text) that take a new text,
+-- inside the data forms of horsies_stored_error_data_forms() only.
+CREATE FUNCTION horsies_stored_key_value_renames() RETURNS TABLE(data_key text, old_value text, new_value text)
+    LANGUAGE sql IMMUTABLE
+AS $$
+    VALUES
+        ('case', 'ready_subworkflow_not_started', 'ready_child_graph_not_started'),
+        ('case', 'terminal_workflow_running', 'all_nodes_terminal_run_active'),
+        ('policy', 'paused_workflow_cancel_after', 'paused_run_cancel_after')
+$$;
+
+-- horsies_stored_old_engine_key_pattern(): the pattern of an old engine key that opens a member, anchored at "{" or
+-- ",", with white space allowed. The end check of a migration reads it.
+CREATE FUNCTION horsies_stored_old_engine_key_pattern() RETURNS text
+    LANGUAGE sql IMMUTABLE
+AS $$
+    SELECT '[{,]\s*"(' || string_agg(k.old_key, '|' ORDER BY k.old_key) || ')"\s*:' FROM horsies_stored_engine_keys() AS k
+$$;
+
+-- horsies_stored_object_text(p_object): the JSON object p_object built again from its members, in their order, each
+-- value with its stored text, with no white space: the form that every writer writes. NULL gives NULL.
+CREATE FUNCTION horsies_stored_object_text(p_object json) RETURNS text
+    LANGUAGE sql IMMUTABLE STRICT
+AS $$
+    SELECT '{' || coalesce(string_agg(to_json(e.key)::text || ':' || e.value::text, ',' ORDER BY e.position), '') || '}'
+    FROM json_each(p_object) WITH ORDINALITY AS e(key, value, position)
+$$;
+
+-- horsies_stored_key_candidate(p_text): whether p_text holds a text that the key rewrite reads: an old engine key or
+-- error key in quotes, or the code object of a code with a data form. A text with none needs no parse.
+CREATE FUNCTION horsies_stored_key_candidate(p_text text) RETURNS boolean
+    LANGUAGE sql IMMUTABLE STRICT
+AS $$
+    SELECT EXISTS (
+        SELECT 1
+        FROM (SELECT k.old_key FROM horsies_stored_engine_keys() AS k
+              UNION ALL
+              SELECT k.old_key FROM horsies_stored_error_keys() AS k) AS k
+        WHERE strpos(p_text, to_json(k.old_key)::text) > 0
+    ) OR EXISTS (
+        SELECT 1
+        FROM (SELECT DISTINCT f.code FROM horsies_stored_error_data_forms() AS f) AS f
+        WHERE strpos(p_text, '{"__builtin_task_code__":' || to_json(f.code)::text || '}') > 0
+    )
+$$;
+
+-- horsies_stored_data_renamed(p_code, p_data): the data object p_data of an error with the built-in code p_code (NULL
+-- for a custom code) with the keys of horsies_stored_key_renames() and the values of
+-- horsies_stored_key_value_renames() in their new text, when p_code and the members of p_data, in order, are a form
+-- of horsies_stored_error_data_forms(). Any other data keeps its text. form_broken: the data must change and is not
+-- in the compact form (then it keeps its text).
+CREATE FUNCTION horsies_stored_data_renamed(p_code text, p_data json, OUT renamed text, OUT form_broken boolean)
+    LANGUAGE plpgsql IMMUTABLE
+AS $$
+DECLARE
+    v_kept text;
+    v_rebuilt text;
+BEGIN
+    renamed := p_data::text;
+    form_broken := FALSE;
+    IF p_code IS NULL OR p_data IS NULL OR json_typeof(p_data) <> 'object' THEN
+        RETURN;
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1
+        FROM horsies_stored_error_data_forms() AS f
+        WHERE f.code = p_code
+          AND f.members = ARRAY(
+              SELECT e.key FROM json_each(p_data) WITH ORDINALITY AS e(key, value, position) ORDER BY e.position
+          )
+    ) THEN
+        RETURN;
+    END IF;
+    SELECT horsies_stored_object_text(p_data),
+           '{' || string_agg(
+               to_json(coalesce(k.new_key, e.key))::text || ':' || coalesce(to_json(v.new_value)::text, e.value::text),
+               ',' ORDER BY e.position
+           ) || '}'
+    INTO v_kept, v_rebuilt
+    FROM json_each(p_data) WITH ORDINALITY AS e(key, value, position)
+    LEFT JOIN horsies_stored_key_renames() AS k ON k.old_key = e.key
+    LEFT JOIN horsies_stored_key_value_renames() AS v
+        ON v.data_key = e.key AND to_json(v.old_value)::text = e.value::text;
+    IF v_rebuilt = v_kept THEN
+        RETURN;
+    END IF;
+    IF v_kept <> p_data::text THEN
+        form_broken := TRUE;
+        RETURN;
+    END IF;
+    renamed := v_rebuilt;
+END;
+$$;
+
+-- horsies_stored_error_renamed(p_error): the error object p_error with each key of horsies_stored_error_keys() in
+-- its new text and its data renamed by horsies_stored_data_renamed. Every other member keeps its text. form_broken:
+-- the error or its data must change and is not in the compact form (then the error keeps its text).
+CREATE FUNCTION horsies_stored_error_renamed(p_error json, OUT renamed text, OUT form_broken boolean)
+    LANGUAGE plpgsql IMMUTABLE STRICT
+AS $$
+DECLARE
+    v_code text;
+    v_data record;
+    v_kept text;
+    v_rebuilt text;
+BEGIN
+    renamed := p_error::text;
+    form_broken := FALSE;
+    IF json_typeof(p_error) <> 'object' THEN
+        RETURN;
+    END IF;
+    IF json_typeof(p_error -> 'error_code') = 'object' THEN
+        v_code := p_error -> 'error_code' ->> '__builtin_task_code__';
+    END IF;
+    SELECT d.renamed, d.form_broken INTO v_data FROM horsies_stored_data_renamed(v_code, p_error -> 'data') AS d;
+    SELECT horsies_stored_object_text(p_error),
+           '{' || string_agg(
+               to_json(coalesce(k.new_key, e.key))::text || ':'
+                   || CASE WHEN e.key = 'data' THEN coalesce(v_data.renamed, e.value::text) ELSE e.value::text END,
+               ',' ORDER BY e.position
+           ) || '}'
+    INTO v_kept, v_rebuilt
+    FROM json_each(p_error) WITH ORDINALITY AS e(key, value, position)
+    LEFT JOIN horsies_stored_error_keys() AS k ON k.old_key = e.key;
+    IF v_data.form_broken THEN
+        form_broken := TRUE;
+        RETURN;
+    END IF;
+    IF v_rebuilt = v_kept THEN
+        RETURN;
+    END IF;
+    IF v_kept <> p_error::text THEN
+        form_broken := TRUE;
+        RETURN;
+    END IF;
+    renamed := v_rebuilt;
+END;
+$$;
+
+-- horsies_stored_envelope_renamed(p_envelope): the task result envelope p_envelope with its err renamed by
+-- horsies_stored_error_renamed. Every other member keeps its text. form_broken: as horsies_stored_error_renamed, or
+-- the envelope must change and is not in the compact form (then it keeps its text).
+CREATE FUNCTION horsies_stored_envelope_renamed(p_envelope json, OUT renamed text, OUT form_broken boolean)
+    LANGUAGE plpgsql IMMUTABLE STRICT
+AS $$
+DECLARE
+    v_error record;
+    v_kept text;
+    v_rebuilt text;
+BEGIN
+    renamed := p_envelope::text;
+    form_broken := FALSE;
+    IF json_typeof(p_envelope -> 'err') IS DISTINCT FROM 'object' THEN
+        RETURN;
+    END IF;
+    SELECT r.renamed, r.form_broken INTO v_error FROM horsies_stored_error_renamed(p_envelope -> 'err') AS r;
+    form_broken := v_error.form_broken;
+    IF v_error.renamed = (p_envelope -> 'err')::text THEN
+        RETURN;
+    END IF;
+    SELECT horsies_stored_object_text(p_envelope),
+           '{' || string_agg(
+               to_json(e.key)::text || ':' || CASE WHEN e.key = 'err' THEN v_error.renamed ELSE e.value::text END,
+               ',' ORDER BY e.position
+           ) || '}'
+    INTO v_kept, v_rebuilt
+    FROM json_each(p_envelope) WITH ORDINALITY AS e(key, value, position);
+    IF v_kept <> p_envelope::text THEN
+        form_broken := TRUE;
+        RETURN;
+    END IF;
+    renamed := v_rebuilt;
+END;
+$$;
+
+-- horsies_stored_engine_object_renamed(p_object): the value p_object of an engine key. An object takes each key of
+-- horsies_stored_key_renames() at its top level in the new text; every value keeps its text. Another value keeps
+-- its text. form_broken: the object must change and is not in the compact form (then it keeps its text).
+CREATE FUNCTION horsies_stored_engine_object_renamed(p_object json, OUT renamed text, OUT form_broken boolean)
+    LANGUAGE plpgsql IMMUTABLE STRICT
+AS $$
+DECLARE
+    v_kept text;
+    v_rebuilt text;
+BEGIN
+    renamed := p_object::text;
+    form_broken := FALSE;
+    IF json_typeof(p_object) <> 'object' THEN
+        RETURN;
+    END IF;
+    SELECT horsies_stored_object_text(p_object),
+           '{' || coalesce(string_agg(
+               to_json(coalesce(k.new_key, e.key))::text || ':' || e.value::text, ',' ORDER BY e.position
+           ), '') || '}'
+    INTO v_kept, v_rebuilt
+    FROM json_each(p_object) WITH ORDINALITY AS e(key, value, position)
+    LEFT JOIN horsies_stored_key_renames() AS k ON k.old_key = e.key;
+    IF v_rebuilt = v_kept THEN
+        RETURN;
+    END IF;
+    IF v_kept <> p_object::text THEN
+        form_broken := TRUE;
+        RETURN;
+    END IF;
+    renamed := v_rebuilt;
+END;
+$$;
+
+-- horsies_stored_key_parts(p_value, p_depth): the parts of the JSON value p_value that the key rewrite reads, in text
+-- order: each task result envelope (an object with the member __h_task_result__; ENVELOPE) and each member of an
+-- object whose key is an old engine key (ENGINE_MEMBER, with the key). The walk reads into a value only when its text
+-- holds "__h_, and it does not read into an envelope; it reads into an engine member. p_depth is the level of
+-- p_value (1 for a document); a level above 300 raises 54000 (program_limit_exceeded): the strict
+-- read rule of the writers bounds a stored value below it.
+CREATE FUNCTION horsies_stored_key_parts(p_value json, p_depth integer)
+    RETURNS TABLE(part_kind text, engine_key text, part_text text)
+    LANGUAGE plpgsql IMMUTABLE STRICT
+AS $$
+DECLARE
+    v_member record;
+BEGIN
+    IF p_depth > 300 THEN
+        RAISE EXCEPTION 'a stored JSON value is deeper than % levels at the key rewrite', 300
+            USING ERRCODE = 'program_limit_exceeded';
+    END IF;
+    CASE json_typeof(p_value)
+        WHEN 'object' THEN
+            IF (p_value -> '__h_task_result__') IS NOT NULL THEN
+                RETURN QUERY SELECT 'ENVELOPE'::text, NULL::text, p_value::text;
+                RETURN;
+            END IF;
+            FOR v_member IN SELECT e.key, e.value FROM json_each(p_value) AS e LOOP
+                IF EXISTS (SELECT 1 FROM horsies_stored_engine_keys() AS k WHERE k.old_key = v_member.key) THEN
+                    RETURN QUERY SELECT 'ENGINE_MEMBER'::text, v_member.key, v_member.value::text;
+                END IF;
+                IF strpos(v_member.value::text, '"__h_') > 0 THEN
+                    RETURN QUERY SELECT * FROM horsies_stored_key_parts(v_member.value, p_depth + 1);
+                END IF;
+            END LOOP;
+        WHEN 'array' THEN
+            FOR v_member IN SELECT e.value FROM json_array_elements(p_value) AS e LOOP
+                IF strpos(v_member.value::text, '"__h_') > 0 THEN
+                    RETURN QUERY SELECT * FROM horsies_stored_key_parts(v_member.value, p_depth + 1);
+                END IF;
+            END LOOP;
+        ELSE
+            NULL;
+    END CASE;
+END;
+$$;
+
+-- horsies_stored_nul_free(p_text): p_text with each \u0000 escape replaced by the escape of a private-use character
+-- that p_text does not hold (marker), and the marker; marker is NULL when p_text holds no \u0000. PostgreSQL does not
+-- read \u0000 into text, and the walk reads keys and values; the marker goes back to \u0000 after the rewrite. The
+-- marker has one backslash, at its start, so each marker in the result stands where a \u0000 stood. form_broken: the
+-- text holds \u0000 and each of the 4096 markers. NULL gives NULL.
+CREATE FUNCTION horsies_stored_nul_free(p_text text, OUT nul_free text, OUT marker text, OUT form_broken boolean)
+    LANGUAGE plpgsql IMMUTABLE STRICT
+AS $$
+BEGIN
+    nul_free := p_text;
+    form_broken := FALSE;
+    IF strpos(p_text, '\u0000') = 0 THEN
+        RETURN;
+    END IF;
+    SELECT m.text INTO marker
+    FROM generate_series(0, 4095) AS g(n),
+         LATERAL (SELECT '\ue' || lpad(to_hex(g.n), 3, '0')) AS m(text)
+    WHERE strpos(p_text, m.text) = 0
+    ORDER BY g.n
+    LIMIT 1;
+    IF marker IS NULL THEN
+        form_broken := TRUE;
+        RETURN;
+    END IF;
+    nul_free := replace(p_text, '\u0000', marker);
+END;
+$$;
+
+-- horsies_stored_parts_renamed(p_document): the document p_document, with no \u0000 escape, with each engine member
+-- renamed (its key, anchored at "{" or ",", and the keys of its object) and each envelope renamed by
+-- horsies_stored_envelope_renamed. The engine members go first: the rebuild of a member keeps the text of the
+-- envelopes inside it. Every other byte stays. form_broken: a part must change and is not in the compact form.
+-- Raises the error of the JSON read when p_document is not JSON, and 54000 above 300 levels.
+CREATE FUNCTION horsies_stored_parts_renamed(p_document text, OUT renamed text, OUT form_broken boolean)
+    LANGUAGE plpgsql IMMUTABLE STRICT
+AS $$
+DECLARE
+    v_part record;
+    v_new record;
+    v_new_key text;
+    v_before text;
+BEGIN
+    renamed := p_document;
+    form_broken := FALSE;
+    FOR v_part IN
+        SELECT DISTINCT p.part_kind, p.engine_key, p.part_text,
+               CASE p.part_kind WHEN 'ENGINE_MEMBER' THEN 1 WHEN 'ENVELOPE' THEN 2 END AS step
+        FROM horsies_stored_key_parts(p_document::json, 1) AS p
+        ORDER BY step, p.part_text
+    LOOP
+        v_before := renamed;
+        CASE v_part.part_kind
+            WHEN 'ENGINE_MEMBER' THEN
+                SELECT r.renamed, r.form_broken INTO v_new
+                FROM horsies_stored_engine_object_renamed(v_part.part_text::json) AS r;
+                SELECT k.new_key INTO v_new_key FROM horsies_stored_engine_keys() AS k WHERE k.old_key = v_part.engine_key;
+                renamed := replace(
+                    renamed,
+                    '{' || to_json(v_part.engine_key)::text || ':' || v_part.part_text,
+                    '{' || to_json(v_new_key)::text || ':' || v_new.renamed
+                );
+                renamed := replace(
+                    renamed,
+                    ',' || to_json(v_part.engine_key)::text || ':' || v_part.part_text,
+                    ',' || to_json(v_new_key)::text || ':' || v_new.renamed
+                );
+                -- The key always changes, so an unchanged text means that the member is not in the compact form: its
+                -- key does not stand right after "{" or "," or right before its value.
+                form_broken := form_broken OR v_new.form_broken OR renamed = v_before;
+            WHEN 'ENVELOPE' THEN
+                SELECT r.renamed, r.form_broken INTO v_new
+                FROM horsies_stored_envelope_renamed(v_part.part_text::json) AS r;
+                renamed := replace(renamed, v_part.part_text, v_new.renamed);
+                form_broken := form_broken OR v_new.form_broken
+                    OR (v_new.renamed <> v_part.part_text AND renamed = v_before);
+        END CASE;
+    END LOOP;
+END;
+$$;
+
+-- horsies_stored_document_keys_renamed(p_document): the stored document p_document (a task result or a task input)
+-- renamed by horsies_stored_parts_renamed, read through horsies_stored_nul_free. form_broken: the text does not read
+-- as JSON, is deeper than 300 levels, or a part must change and is not in the compact form; then the
+-- text stays. NULL gives NULL.
+CREATE FUNCTION horsies_stored_document_keys_renamed(p_document text, OUT renamed text, OUT form_broken boolean)
+    LANGUAGE plpgsql IMMUTABLE STRICT
+AS $$
+DECLARE
+    v_read record;
+BEGIN
+    renamed := p_document;
+    form_broken := FALSE;
+    IF NOT horsies_stored_key_candidate(p_document) THEN
+        RETURN;
+    END IF;
+    SELECT f.nul_free, f.marker, f.form_broken INTO v_read FROM horsies_stored_nul_free(p_document) AS f;
+    IF v_read.form_broken THEN
+        form_broken := TRUE;
+        RETURN;
+    END IF;
+    BEGIN
+        SELECT r.renamed, r.form_broken INTO renamed, form_broken
+        FROM horsies_stored_parts_renamed(v_read.nul_free) AS r;
+    EXCEPTION
+        WHEN data_exception OR program_limit_exceeded THEN
+            form_broken := TRUE;
+    END;
+    IF form_broken THEN
+        renamed := p_document;
+    ELSIF v_read.marker IS NOT NULL THEN
+        renamed := replace(renamed, v_read.marker, '\u0000');
+    END IF;
+END;
+$$;
+
+-- horsies_stored_error_keys_renamed(p_error): the stored error object p_error (a run error) renamed by
+-- horsies_stored_error_renamed, read through horsies_stored_nul_free. form_broken: the text does not read as JSON,
+-- or as there; then the text stays. NULL gives NULL.
+CREATE FUNCTION horsies_stored_error_keys_renamed(p_error text, OUT renamed text, OUT form_broken boolean)
+    LANGUAGE plpgsql IMMUTABLE STRICT
+AS $$
+DECLARE
+    v_read record;
+BEGIN
+    renamed := p_error;
+    form_broken := FALSE;
+    IF NOT horsies_stored_key_candidate(p_error) THEN
+        RETURN;
+    END IF;
+    SELECT f.nul_free, f.marker, f.form_broken INTO v_read FROM horsies_stored_nul_free(p_error) AS f;
+    IF v_read.form_broken THEN
+        form_broken := TRUE;
+        RETURN;
+    END IF;
+    BEGIN
+        SELECT r.renamed, r.form_broken INTO renamed, form_broken
+        FROM horsies_stored_error_renamed(v_read.nul_free::json) AS r;
+    EXCEPTION
+        WHEN data_exception THEN
+            form_broken := TRUE;
+    END;
+    IF form_broken THEN
+        renamed := p_error;
+    ELSIF v_read.marker IS NOT NULL THEN
+        renamed := replace(renamed, v_read.marker, '\u0000');
+    END IF;
+END;
+$$;
+-- END STORED KEYS made by tools/run-tables-migration/stored_codes.py
+
+-- The form check, before the first write of this migration. The key rewrite rebuilds each object that it changes
+-- from its parsed members, and keeps every value text; it reads the form that every writer writes (compact JSON,
+-- keys in writer order). A stored text that does not read as JSON, or an object that must change and is not in that
+-- form, would be left or changed in another way: the check refuses the migration with 22000 (data_exception) and
+-- each place with its row count, and nothing of this migration is written. The check reads each text after the code
+-- rewrite, as the rewrite statements below do: a data form names the new text of its code.
+DO $stored_key_form_check$
+DECLARE
+    v_refused text;
+BEGIN
+    SELECT string_agg(format('%s (%s rows)', b.place, b.row_count), '; ' ORDER BY b.place COLLATE "C")
+    INTO v_refused
+    FROM (
+        SELECT 'horsies_runs.result' AS place, count(*) AS row_count
+        FROM horsies_workflows
+        WHERE (horsies_stored_document_keys_renamed(horsies_stored_code_tags_renamed(result))).form_broken
+        UNION ALL
+        SELECT 'horsies_runs.error', count(*)
+        FROM horsies_workflows
+        WHERE (horsies_stored_error_keys_renamed(horsies_stored_code_tags_renamed(error))).form_broken
+        UNION ALL
+        SELECT 'horsies_graph_nodes.result', count(*)
+        FROM horsies_workflow_tasks
+        WHERE (horsies_stored_document_keys_renamed(horsies_stored_code_tags_renamed(result))).form_broken
+        UNION ALL
+        SELECT 'horsies_run_phase2_quarantine.result_payload', count(*)
+        FROM horsies_workflow_phase2_quarantine
+        WHERE (horsies_stored_document_keys_renamed(
+            horsies_stored_code_tags_renamed(convert_from(result_payload, 'UTF8'))
+        )).form_broken
+    ) AS b
+    WHERE b.row_count > 0;
+    IF v_refused IS NOT NULL THEN
+        RAISE EXCEPTION 'stored values that the key rewrite cannot read in the form of the writers: %', v_refused
+            USING ERRCODE = 'data_exception';
+    END IF;
+END
+$stored_key_form_check$;
+
+------------------------------------------------------------------------------------------------------------------------
 -- Notify triggers of the run table
 ------------------------------------------------------------------------------------------------------------------------
 
@@ -482,6 +997,31 @@ ALTER TABLE horsies_run_recovery_failures
 ALTER TABLE horsies_run_recovery_failures
     RENAME CONSTRAINT horsies_workflow_recovery_failures_workflow_fkey TO horsies_run_recovery_failures_run_fkey;
 
+-- The recovery cases with a run word take their run text (the RUN_RECOVERY_LIMIT_REACHED data names the same case).
+-- The two CHECKs list the case texts, so they go before the UPDATE and come back with the new texts.
+ALTER TABLE horsies_run_recovery_failures
+    DROP CONSTRAINT horsies_run_recovery_failures_case_known,
+    DROP CONSTRAINT horsies_run_recovery_failures_case_node;
+UPDATE horsies_run_recovery_failures AS f
+SET last_case = v.new_value
+FROM horsies_stored_key_value_renames() AS v
+WHERE v.data_key = 'case'
+  AND f.last_case = v.old_value;
+ALTER TABLE horsies_run_recovery_failures
+    ADD CONSTRAINT horsies_run_recovery_failures_case_known CHECK (
+        last_case IN (
+            'pending_terminal_deps',
+            'ready_not_enqueued',
+            'ready_child_graph_not_started',
+            'completed_child_parent_not_updated',
+            'all_nodes_terminal_run_active'
+        )
+    ),
+    ADD CONSTRAINT horsies_run_recovery_failures_case_node CHECK (
+        (last_case = 'all_nodes_terminal_run_active') = (last_node_index IS NULL)
+        AND (last_node_index IS NULL OR last_node_index >= 0)
+    );
+
 ------------------------------------------------------------------------------------------------------------------------
 -- Indexes, statistics and the event sequence
 ------------------------------------------------------------------------------------------------------------------------
@@ -519,13 +1059,19 @@ ALTER TABLE horsies_runs
     ALTER COLUMN status TYPE text,
     ALTER COLUMN on_error TYPE text;
 UPDATE horsies_runs SET status = 'ACTIVE' WHERE status IN ('PENDING', 'RUNNING');
--- The stored codes of a run: result (the output node's result copy, or the RUN_OUTPUT_SKIPPED error) and error (the
--- error of the run).
-UPDATE horsies_runs
-SET result = horsies_stored_code_tags_renamed(result),
-    error = horsies_stored_code_tags_renamed(error)
-WHERE horsies_stored_code_tags_renamed(result) IS DISTINCT FROM result
-   OR horsies_stored_code_tags_renamed(error) IS DISTINCT FROM error;
+-- The stored codes and keys of a run: result (the output node's result copy, or the RUN_OUTPUT_SKIPPED error) and
+-- error (the error of the run).
+UPDATE horsies_runs AS r
+SET result = c.new_result,
+    error = c.new_error
+FROM (
+    SELECT id,
+           (horsies_stored_document_keys_renamed(horsies_stored_code_tags_renamed(result))).renamed AS new_result,
+           (horsies_stored_error_keys_renamed(horsies_stored_code_tags_renamed(error))).renamed AS new_error
+    FROM horsies_runs
+) AS c
+WHERE r.id = c.id
+  AND (c.new_result IS DISTINCT FROM r.result OR c.new_error IS DISTINCT FROM r.error);
 ALTER TABLE horsies_runs
     ADD CONSTRAINT horsies_runs_status_known CHECK (
         status IN (
@@ -614,8 +1160,9 @@ CREATE INDEX idx_horsies_runs_active_graph_recovery_scan
 ------------------------------------------------------------------------------------------------------------------------
 
 -- The four CHECKs read is_subworkflow as a boolean: they go before its type change and come back on node_kind. One
--- statement changes both boolean columns and the stored codes of the node (result: the task result copy, the child
--- result copy or an engine error; task_options: the retry_for list), so the table is rewritten once.
+-- statement changes both boolean columns, the stored codes of the node (result: the task result copy, the child
+-- result copy or an engine error; task_options: the retry_for list) and the stored keys of its result, so the table
+-- is rewritten once.
 ALTER TABLE horsies_graph_nodes
     DROP CONSTRAINT horsies_workflow_tasks_task_node_fields,
     DROP CONSTRAINT horsies_workflow_tasks_subworkflow_fields,
@@ -624,7 +1171,8 @@ ALTER TABLE horsies_graph_nodes
 ALTER TABLE horsies_graph_nodes
     ALTER COLUMN status TYPE text,
     ALTER COLUMN join_type TYPE text,
-    ALTER COLUMN result TYPE text USING horsies_stored_code_tags_renamed(result),
+    ALTER COLUMN result TYPE text
+        USING (horsies_stored_document_keys_renamed(horsies_stored_code_tags_renamed(result))).renamed,
     ALTER COLUMN task_options TYPE text
         USING horsies_stored_retry_codes_renamed(task_options, 'the node ' || id::text),
     ALTER COLUMN is_subworkflow TYPE text USING CASE WHEN is_subworkflow THEN 'CHILD_GRAPH' ELSE 'TASK' END,
@@ -904,21 +1452,24 @@ CREATE INDEX horsies_run_phase2_quarantine_run_idx
     ON horsies_run_phase2_quarantine USING btree (run_id)
     WHERE graph_node_row_id IS NULL;
 
--- The stored codes of a quarantine record: its result gets the new code texts and its digest again. Phase 2 compares
--- the digest of a pending record with the digest of the quarantine record that it names (SOURCE_DIGEST_MISMATCH),
--- so in the same statement a pending record that names a rewritten record and holds its old digest takes the new
--- digest. A pending digest that differs from the old one stays: the mismatch stays. The digest of a pending record
--- whose result is in the history changes with the history.
+-- The stored codes and keys of a quarantine record: its result gets the new code and key texts and its digest again.
+-- Phase 2 compares the digest of a pending record with the digest of the quarantine record that it names
+-- (SOURCE_DIGEST_MISMATCH), so in the same statement a pending record that names a rewritten record and holds its old
+-- digest takes the new digest. A pending digest that differs from the old one stays: the mismatch stays. The digest
+-- of a pending record whose result is in the history changes with the history.
 WITH rewritten AS (
     UPDATE horsies_run_phase2_quarantine AS q
     SET result_payload = c.new_payload,
         result_digest = sha256(c.new_payload)
     FROM (
         SELECT r.task_id, r.result_digest AS old_digest,
-               convert_to(horsies_stored_code_tags_renamed(convert_from(r.result_payload, 'UTF8')), 'UTF8')
-                   AS new_payload
+               convert_to(
+                   (horsies_stored_document_keys_renamed(
+                       horsies_stored_code_tags_renamed(convert_from(r.result_payload, 'UTF8'))
+                   )).renamed,
+                   'UTF8'
+               ) AS new_payload
         FROM horsies_run_phase2_quarantine AS r
-        WHERE position('{"__builtin_task_code__":"'::bytea IN r.result_payload) > 0
     ) AS c
     WHERE q.task_id = c.task_id
       AND q.result_payload <> c.new_payload
@@ -982,9 +1533,69 @@ BEGIN
 END
 $stored_code_end_check$;
 
+------------------------------------------------------------------------------------------------------------------------
+-- Stored keys: the end check
+------------------------------------------------------------------------------------------------------------------------
+
+-- No place that this migration rewrites holds a renamed key by its old text: the key rewrite run again changes
+-- nothing and reads every text, and no old engine key opens a member, with white space allowed (a user key cannot
+-- start with __h_). Else the migration fails (fails closed) with each place and its row count.
+DO $stored_key_end_check$
+DECLARE
+    v_engine_key text := horsies_stored_old_engine_key_pattern();
+    v_left text;
+BEGIN
+    SELECT string_agg(format('%s (%s rows)', l.place, l.row_count), '; ' ORDER BY l.place COLLATE "C")
+    INTO v_left
+    FROM (
+        SELECT 'horsies_runs.result' AS place, count(*) AS row_count
+        FROM horsies_runs AS r, horsies_stored_document_keys_renamed(r.result) AS k
+        WHERE r.result ~ v_engine_key OR k.form_broken OR k.renamed <> r.result
+        UNION ALL
+        SELECT 'horsies_runs.error', count(*)
+        FROM horsies_runs AS r, horsies_stored_error_keys_renamed(r.error) AS k
+        WHERE r.error ~ v_engine_key OR k.form_broken OR k.renamed <> r.error
+        UNION ALL
+        SELECT 'horsies_graph_nodes.result', count(*)
+        FROM horsies_graph_nodes AS n, horsies_stored_document_keys_renamed(n.result) AS k
+        WHERE n.result ~ v_engine_key OR k.form_broken OR k.renamed <> n.result
+        UNION ALL
+        SELECT 'horsies_run_phase2_quarantine.result_payload', count(*)
+        FROM horsies_run_phase2_quarantine AS q,
+             convert_from(q.result_payload, 'UTF8') AS t(payload),
+             horsies_stored_document_keys_renamed(t.payload) AS k
+        WHERE t.payload ~ v_engine_key OR k.form_broken OR k.renamed <> t.payload
+    ) AS l
+    WHERE l.row_count > 0;
+    IF v_left IS NOT NULL THEN
+        RAISE EXCEPTION 'a stored key with its old text is left after the key rewrite: %', v_left
+            USING ERRCODE = 'data_exception';
+    END IF;
+END
+$stored_key_end_check$;
+
 DROP FUNCTION horsies_stored_retry_codes_renamed(text, text);
 DROP FUNCTION horsies_stored_code_tags_renamed(text);
 DROP FUNCTION horsies_stored_code_renames();
+-- BEGIN STORED KEY DROPS made by tools/run-tables-migration/stored_codes.py
+DROP FUNCTION horsies_stored_document_keys_renamed(text);
+DROP FUNCTION horsies_stored_error_keys_renamed(text);
+DROP FUNCTION horsies_stored_parts_renamed(text);
+DROP FUNCTION horsies_stored_nul_free(text);
+DROP FUNCTION horsies_stored_key_parts(json, integer);
+DROP FUNCTION horsies_stored_envelope_renamed(json);
+DROP FUNCTION horsies_stored_engine_object_renamed(json);
+DROP FUNCTION horsies_stored_error_renamed(json);
+DROP FUNCTION horsies_stored_data_renamed(text, json);
+DROP FUNCTION horsies_stored_key_candidate(text);
+DROP FUNCTION horsies_stored_object_text(json);
+DROP FUNCTION horsies_stored_old_engine_key_pattern();
+DROP FUNCTION horsies_stored_key_value_renames();
+DROP FUNCTION horsies_stored_error_data_forms();
+DROP FUNCTION horsies_stored_error_keys();
+DROP FUNCTION horsies_stored_engine_keys();
+DROP FUNCTION horsies_stored_key_renames();
+-- END STORED KEY DROPS made by tools/run-tables-migration/stored_codes.py
 
 ------------------------------------------------------------------------------------------------------------------------
 -- Functions created again
@@ -2081,8 +2692,8 @@ BEGIN
     END IF;
 
     IF p_node.context_from IS NOT NULL THEN
-        SELECT '"__h_workflow_ctx__":{"workflow_id":' || to_json(p_node.run_id::text)::text
-            || ',"task_index":' || p_node.node_index
+        SELECT '"__h_graph_context__":{"run_id":' || to_json(p_node.run_id::text)::text
+            || ',"node_index":' || p_node.node_index
             || ',"task_name":' || to_json(p_node.task_name)::text
             || ',"results_by_id":{' || coalesce(string_agg(
                 to_json(s.node_id)::text || ':'
@@ -2107,8 +2718,8 @@ BEGIN
     END IF;
 
     v_members := v_members || (
-        '"__h_workflow_meta__":{"workflow_id":' || to_json(p_node.run_id::text)::text
-        || ',"task_index":' || p_node.node_index
+        '"__h_graph_meta__":{"run_id":' || to_json(p_node.run_id::text)::text
+        || ',"node_index":' || p_node.node_index
         || ',"task_name":' || to_json(p_node.task_name)::text || '}'
     );
 
@@ -2336,7 +2947,7 @@ AS $$
                        '(workflow %s:%s)', w.depth + 1, w.name, n.node_index)
                    ELSE r.message
                END,
-               '{"workflow_id":' || to_json(p_workflow_id::text)::text || ',"task_index":' || n.node_index || '}',
+               '{"run_id":' || to_json(p_workflow_id::text)::text || ',"node_index":' || n.node_index || '}',
                NULL, NULL
            )
     FROM horsies_graph_nodes n
@@ -2413,6 +3024,18 @@ AS $$
       AND n.status = 'ENQUEUED'
       AND n.node_kind = 'CHILD_GRAPH'
       AND n.child_run_id IS NULL
+$$;
+
+-- horsies_workflow_output_error_data: newest text core/baseline/0005_workflow_functions.sql:1558
+CREATE OR REPLACE FUNCTION horsies_workflow_output_error_data(
+    p_workflow_id uuid, p_node_id text, p_task_index integer, p_task_name text
+) RETURNS text
+    LANGUAGE sql IMMUTABLE
+AS $$
+    SELECT '{"run_id":' || to_json(p_workflow_id::text)::text
+        || ',"output_node_id":' || coalesce(to_json(p_node_id)::text, 'null')
+        || ',"output_node_index":' || p_task_index
+        || ',"output_task_name":' || to_json(p_task_name)::text || '}'
 $$;
 
 -- horsies_workflow_explicit_output: newest text core/baseline/0005_workflow_functions.sql:1578
@@ -3466,9 +4089,9 @@ BEGIN
         p_workflow_id IS NOT NULL AND p_pass_id IS NOT NULL, 'the workflow id and pass id must not be NULL'
     );
     PERFORM horsies_workflow_require(
-        p_case IN ('pending_terminal_deps', 'ready_not_enqueued', 'ready_subworkflow_not_started',
-                   'completed_child_parent_not_updated', 'terminal_workflow_running')
-        AND (p_case = 'terminal_workflow_running') = (p_task_index IS NULL)
+        p_case IN ('pending_terminal_deps', 'ready_not_enqueued', 'ready_child_graph_not_started',
+                   'completed_child_parent_not_updated', 'all_nodes_terminal_run_active')
+        AND (p_case = 'all_nodes_terminal_run_active') = (p_task_index IS NULL)
         AND (p_task_index IS NULL OR p_task_index >= 0),
         'the case must be a counted recovery case, with a node index exactly when it names a node'
     );
@@ -3516,9 +4139,9 @@ BEGIN
         'RUN_RECOVERY_LIMIT_REACHED',
         format('Workflow recovery raised a persistent error in %s passes. Last case: %s. Last raise: %s: %s',
                v_failed_passes, p_case, p_error_type, p_error_detail),
-        '{"workflow_id":' || to_json(p_workflow_id::text)::text
+        '{"run_id":' || to_json(p_workflow_id::text)::text
             || ',"case":' || to_json(p_case)::text
-            || ',"task_index":' || coalesce(p_task_index::text, 'null')
+            || ',"node_index":' || coalesce(p_task_index::text, 'null')
             || ',"failed_passes":' || v_failed_passes
             || ',"exception_type":' || to_json(p_error_type)::text || '}',
         NULL, NULL
@@ -5114,8 +5737,8 @@ BEGIN
         || ',"message":' || to_json(p_message)::text
         || CASE
             WHEN p_sub_workflow_id IS NULL THEN ''
-            ELSE ',"sub_workflow_id":' || to_json(p_sub_workflow_id::text)::text
-                || ',"sub_workflow_summary":' || p_sub_workflow_summary
+            ELSE ',"child_run_id":' || to_json(p_sub_workflow_id::text)::text
+                || ',"child_run_summary":' || p_sub_workflow_summary
         END
         || '}}';
 END;
@@ -5256,7 +5879,7 @@ BEGIN
             node_result := horsies_task_error_envelope(
                 'RESULT_DESERIALIZATION_ERROR',
                 format('Child workflow %s is COMPLETED and its stored result does not parse', p_child_workflow_id),
-                '{"workflow_id":' || to_json(p_child_workflow_id::text)::text || '}',
+                '{"run_id":' || to_json(p_child_workflow_id::text)::text || '}',
                 NULL, NULL
             );
     END CASE;

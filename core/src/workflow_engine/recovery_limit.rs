@@ -117,9 +117,9 @@ impl RecoveryCase {
         match self {
             Self::PendingTerminalDeps { .. } => "pending_terminal_deps",
             Self::ReadyNotEnqueued { .. } => "ready_not_enqueued",
-            Self::ReadySubworkflowNotStarted { .. } => "ready_subworkflow_not_started",
+            Self::ReadySubworkflowNotStarted { .. } => "ready_child_graph_not_started",
             Self::CompletedChildParentNotUpdated { .. } => "completed_child_parent_not_updated",
-            Self::TerminalWorkflowRunning => "terminal_workflow_running",
+            Self::TerminalWorkflowRunning => "all_nodes_terminal_run_active",
             Self::Phase2Progression { .. } => "phase2_progression",
             Self::EndedWorkflowRunningNode { .. } => "ended_workflow_running_node",
         }
@@ -683,9 +683,9 @@ pub(crate) fn recovery_limit_error(
         exception: None,
         data: Some(crate::core::codec::JsonText::of_engine_value(
             &serde_json::json!({
-                "workflow_id": workflow_id.to_string(),
+                "run_id": workflow_id.to_string(),
                 "case": case.stored_name(),
-                "task_index": case.task_index(),
+                "node_index": case.task_index(),
                 "failed_passes": failed_passes,
                 "exception_type": error_type,
             }),
@@ -867,7 +867,7 @@ mod tests {
             ),
             (
                 RecoveryCase::ReadySubworkflowNotStarted { task_index: 3 },
-                "ready_subworkflow_not_started",
+                "ready_child_graph_not_started",
                 Some(3),
             ),
             (
@@ -879,7 +879,7 @@ mod tests {
             ),
             (
                 RecoveryCase::TerminalWorkflowRunning,
-                "terminal_workflow_running",
+                "all_nodes_terminal_run_active",
                 None,
             ),
             (
@@ -975,9 +975,9 @@ mod tests {
         assert_eq!(
             error.data_value(),
             Some(serde_json::json!({
-                "workflow_id": workflow_id.to_string(),
+                "run_id": workflow_id.to_string(),
                 "case": "ready_not_enqueued",
-                "task_index": 3,
+                "node_index": 3,
                 "failed_passes": 25,
                 "exception_type": "Validation",
             }))
@@ -1005,7 +1005,7 @@ mod tests {
             serde_json::to_value(&node_error).unwrap()
         );
         assert_eq!(
-            serde_json::to_value(&workflow_error).unwrap()["data"]["task_index"],
+            serde_json::to_value(&workflow_error).unwrap()["data"]["node_index"],
             serde_json::Value::Null
         );
     }
@@ -1331,7 +1331,7 @@ mod tests {
                 "INSERT INTO horsies_run_recovery_failures (
                      run_id, failed_passes, last_pass_id, first_failed_at,
                      last_failed_at, last_case, last_node_index, last_error_type
-                 ) VALUES ($1, 1000, $2, NOW(), NOW(), 'terminal_workflow_running', NULL, 'Panic')",
+                 ) VALUES ($1, 1000, $2, NOW(), NOW(), 'all_nodes_terminal_run_active', NULL, 'Panic')",
             )
             .bind(workflow_id)
             .bind(Uuid::new_v4())
@@ -1458,7 +1458,7 @@ mod tests {
                 "INSERT INTO horsies_run_recovery_failures (
                      run_id, failed_passes, last_pass_id, first_failed_at,
                      last_failed_at, last_case, last_node_index, last_error_type
-                 ) VALUES ($1, 2, $2, NOW(), NOW(), 'terminal_workflow_running', NULL, 'Validation')",
+                 ) VALUES ($1, 2, $2, NOW(), NOW(), 'all_nodes_terminal_run_active', NULL, 'Validation')",
             )
             .bind(workflow_id)
             .bind(Uuid::new_v4())
