@@ -1458,8 +1458,8 @@ expect = "fail"
 [[check]]
 id = "end-path-ts-unit-passes-add-no-work"
 file = "clients/typescript/horsies/src/codec/end-path-writer.ts"
-find = '''      buffer.addWork(characters);'''
-replace = '''      void characters;'''
+find = '''    buffer.addWork(characters);'''
+replace = '''    void characters;'''
 command = '''cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/child/end-path-slices.test.ts -t "a root checked unit of more than one slice"'''
 expect = "fail"
 
