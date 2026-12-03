@@ -585,7 +585,7 @@ fn result_over_bound_error(task_name: &str, over: ResultOverBound) -> TaskError 
 /// above the bound of a frame body: the text that `result_end` writes for it.
 /// For a client that frames its own result (the Python child) and so does not
 /// pass through `result_end`. Pure.
-pub fn frame_body_over_bound_envelope_text(task_name: &str) -> String {
+pub fn result_over_bound_envelope_text(task_name: &str) -> String {
     error_envelope_text(result_over_bound_error(
         task_name,
         ResultOverBound::OF_FRAME_BODY,

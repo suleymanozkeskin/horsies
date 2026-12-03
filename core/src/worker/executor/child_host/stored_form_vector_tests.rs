@@ -5,7 +5,7 @@
 //! of the refusals of stored options (`error_data.json`) through
 //! `run::refusal_end`.
 
-use super::run::{frame_body_over_bound_envelope_text, refusal_end, result_end};
+use super::run::{refusal_end, result_end, result_over_bound_envelope_text};
 use crate::core::task::fn_trait::RawTaskResult;
 use crate::core::task::result::{read_task_result_text, TaskResultText};
 use crate::core::task::{ResultBlocks, ResultOverBound};
@@ -128,13 +128,15 @@ fn the_child_host_writes_python_s_text_for_each_stored_options_refusal() {
 }
 
 /// The text of a result above the bound of a frame body is the vector's text
-/// from each writer: the one that a client that frames its own result calls,
-/// the over-bound outcome of a body, and an ok value above the bound.
+/// from the two writers that this test reaches: `result_over_bound_envelope_text`,
+/// which a client that frames its own result calls, and `result_end` for the
+/// over-bound outcome of a body. Every path to the error calls
+/// `result_over_bound_error`, so an ok value above the bound writes the same text.
 #[test]
 fn every_writer_of_the_over_bound_error_writes_the_vector_text() {
     let vector = vector("worker_serialization_error_result_over_bound");
     let task_name = input_text(&vector, "task_name");
-    assert_eq!(frame_body_over_bound_envelope_text(task_name), vector.text);
+    assert_eq!(result_over_bound_envelope_text(task_name), vector.text);
     match result_end(
         task_name,
         RawTaskResult::OverBound(ResultOverBound::OF_FRAME_BODY),

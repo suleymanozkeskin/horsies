@@ -2271,7 +2271,7 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
-id = "core-over-bound-envelope-text-differs-from-the-host-text"
+id = "core-over-bound-message-differs-from-the-vector"
 file = "core/src/worker/executor/child_host/run.rs"
 find = '''        format!("the result is above the {} byte bound", over.bytes_above),'''
 replace = '''        format!("result is above the {} byte bound", over.bytes_above),'''

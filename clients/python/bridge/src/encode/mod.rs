@@ -185,7 +185,7 @@ fn encode_ok_value(
 /// text of this error.
 #[pyfunction]
 fn result_over_bound_envelope_text(task_name: &str) -> String {
-    horsies_core::frame_body_over_bound_envelope_text(task_name)
+    horsies_core::result_over_bound_envelope_text(task_name)
 }
 
 pub fn add_encode(module: &Bound<'_, PyModule>) -> PyResult<()> {
