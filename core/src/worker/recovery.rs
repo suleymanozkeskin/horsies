@@ -2340,6 +2340,8 @@ async fn after_stale_attempt<F: PassFence>(
                 tracing::debug!(
                     target: STALE_RUNNING_PASS,
                     task_id = %command.task_id,
+                    attempt = attempt.attempt.get(),
+                    trace_id = attempt.trace_id.log_field(),
                     "the fence of the reaper pass refused the wake of stale retry {}; the \
                      queue's poll finds the row",
                     command.task_id,
