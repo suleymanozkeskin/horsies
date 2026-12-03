@@ -463,7 +463,7 @@ async def force_terminal(
                 recovery_source, history_class, history_anchor,
                 history_schema_version, result_digest,
                 quarantine_task_id, created_at, attempt_count,
-                last_attempt_at, last_failure_class
+                last_attempt_at, last_failure_class, task_origin
             )
             SELECT h.task_id, wt.run_id, wt.id,
                    h.terminalization_kind,
@@ -471,7 +471,7 @@ async def force_terminal(
                    h.history_schema_version,
                    sha256(h.result_payload),
                    NULL, h.terminal_at, 0,
-                   NULL, NULL
+                   NULL, NULL, 'GRAPH_NODE'
             FROM horsies_task_history h
             JOIN horsies_graph_nodes wt ON wt.task_id = h.task_id
             WHERE h.task_id = CAST(:id AS uuid)
