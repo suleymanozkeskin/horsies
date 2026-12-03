@@ -76,7 +76,9 @@ export function RunList({ selectedRunId, onSelect }: RunListProps) {
                 setStatus(parsed.state);
                 return;
               case 'unknown':
-                return;
+                throw new Error(
+                  `run status filter: the select gave '${parsed.value}', which is no core run state`
+                );
               default:
                 return assertNever(parsed, 'run status filter');
             }
