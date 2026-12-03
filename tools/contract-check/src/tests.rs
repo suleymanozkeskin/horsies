@@ -409,10 +409,30 @@ fn every_failed_rule_is_reported() {
 
 // ---- the cross-build protocol ----
 
-/// The channel of each `pg_notify` call in `sql`, with comments removed. A
-/// channel built as `'prefix' || ...` is a queue prefix.
+/// The calls that name a notification channel: `pg_notify` sends the notice
+/// at the commit of its transaction, and `horsies_owe_notice` (migration
+/// 1034) owes it to the drain, which sends it after the commit.
+const NOTICE_CALLS: [&str; 2] = ["pg_notify(", "horsies_owe_notice("];
+
+/// The `pg_notify` calls of the drain `horsies_send_owed_notices` (migration
+/// 1034). They send again the channels of the owed rows and of the
+/// overflowed channels, so they name no channel of their own.
+const DRAIN_SENDS: [&str; 2] = ["pg_notify(v_notice.channel,", "pg_notify(v_gap.channel,"];
+
+/// The first notice call in `text`: its position and the call.
+fn next_notice_call(text: &str) -> Option<(usize, &'static str)> {
+    NOTICE_CALLS
+        .iter()
+        .filter_map(|call| text.find(call).map(|position| (position, *call)))
+        .min_by_key(|(position, _)| *position)
+}
+
+/// The channel of each notice call ([`NOTICE_CALLS`]) in `sql`, with
+/// comments removed. A channel built as `'prefix' || ...` is a queue
+/// prefix. A definition of `horsies_owe_notice` (`FUNCTION
+/// horsies_owe_notice(`) and the two sends of the drain ([`DRAIN_SENDS`])
+/// name no channel.
 fn notify_channels(sql: &str) -> Vec<NotifyChannel> {
-    const CALL: &str = "pg_notify(";
     let code: String = sql
         .lines()
         .map(|line| line.split("--").next().unwrap_or(""))
@@ -420,11 +440,18 @@ fn notify_channels(sql: &str) -> Vec<NotifyChannel> {
         .join("\n");
     let mut channels = Vec::new();
     let mut rest = code.as_str();
-    while let Some(position) = rest.find(CALL) {
-        rest = rest[position + CALL.len()..].trim_start();
+    while let Some((position, call)) = next_notice_call(rest) {
+        let names_no_channel = rest[..position].ends_with("FUNCTION ")
+            || DRAIN_SENDS
+                .iter()
+                .any(|send| rest[position..].starts_with(send));
+        rest = rest[position + call.len()..].trim_start();
+        if names_no_channel {
+            continue;
+        }
         let literal_body = rest
             .strip_prefix('\'')
-            .unwrap_or_else(|| panic!("a pg_notify channel that is not a literal: {rest:.60}"));
+            .unwrap_or_else(|| panic!("a notice channel that is not a literal: {rest:.60}"));
         let end = literal_body.find('\'').expect("a closed literal");
         let name = &literal_body[..end];
         let after = literal_body[end + 1..].trim_start();
@@ -440,7 +467,18 @@ fn notify_channels(sql: &str) -> Vec<NotifyChannel> {
 
 #[test]
 fn every_pg_notify_channel_of_the_chain_is_listed() {
-    let mut found: Vec<NotifyChannel> = horsies_core::migration_sql_file_texts()
+    let texts = horsies_core::migration_sql_file_texts();
+    for send in DRAIN_SENDS {
+        assert_eq!(
+            texts
+                .iter()
+                .map(|(_, _, text)| text.matches(send).count())
+                .sum::<usize>(),
+            1,
+            "the chain has one drain send {send}"
+        );
+    }
+    let mut found: Vec<NotifyChannel> = texts
         .iter()
         .flat_map(|(_, _, text)| notify_channels(text))
         .collect();
@@ -464,6 +502,22 @@ fn the_scanner_reads_a_channel_on_the_next_line_and_a_prefixed_channel() {
         vec![
             NotifyChannel::Exact("a_channel"),
             NotifyChannel::QueuePrefix("q_")
+        ]
+    );
+}
+
+#[test]
+fn the_scanner_reads_an_owed_notice_and_skips_the_definition_and_the_drain() {
+    let sql = "CREATE FUNCTION horsies_owe_notice(p_channel text, p_payload text)\n\
+               PERFORM pg_notify(v_notice.channel, v_notice.payload);\n\
+               PERFORM pg_notify(v_gap.channel, '');\n\
+               PERFORM horsies_owe_notice(\n  'b_channel',\n  x::text);\n\
+               PERFORM horsies_owe_notice('r_' || name, 'w');\n";
+    assert_eq!(
+        notify_channels(sql),
+        vec![
+            NotifyChannel::Exact("b_channel"),
+            NotifyChannel::QueuePrefix("r_")
         ]
     );
 }
