@@ -83,7 +83,7 @@ describe("the workflow start with a database", () => {
       assert.fail(`the start failed: ${started.error.code}: ${started.error.message}`);
     }
 
-    assert.deepEqual(await started.value.status(), { ok: true, value: "RUNNING" });
+    assert.deepEqual(await started.value.status(), { ok: true, value: "ACTIVE" });
     assert.deepEqual(await started.value.get({ waitMs: 200 }), { ok: false, error: { kind: "waitTimeout", code: "WAIT_TIMEOUT" } });
   });
 

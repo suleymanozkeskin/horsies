@@ -8,7 +8,7 @@
 // `NoWorkflowOutput` (`ok` null) or the stored error.
 
 import { WorkflowNodeStatus } from "../_catalog/status.ts";
-import { ContractCode, OperationalCode, RetrievalCode } from "../_catalog/task_codes.ts";
+import { ContractCode, OperationalCode, OutcomeCode, RetrievalCode } from "../_catalog/task_codes.ts";
 import type { HandleCoreError } from "../_catalog/workflow_handle_errors.ts";
 import { jsonTextCheckedByCore } from "../codec/json-text.ts";
 import { readStoredError } from "../codec/envelope.ts";
@@ -339,7 +339,7 @@ function completedOutcome(result: StoredTextFact, reading: ReadForm): ReadOutcom
 function erroredOutcome(status: "FAILED" | "CANCELLED" | "EXPIRED", error: StoredTextFact): ReadOutcome {
   switch (error.kind) {
     case "none":
-      return ok(builtInFailure(`WORKFLOW_${status}`, statusMessage(status)));
+      return ok(builtInFailure(statusCode(status), statusMessage(status)));
     case "refused":
       return unreadable(error.cause);
     case "checked": {
@@ -352,6 +352,22 @@ function erroredOutcome(status: "FAILED" | "CANCELLED" | "EXPIRED", error: Store
 
     default:
       return unreachable(error, "erroredOutcome");
+  }
+}
+
+/** The built-in code of an ended status with no stored error (Python `_terminal_outcome_code`). Pure. */
+function statusCode(
+  status: "FAILED" | "CANCELLED" | "EXPIRED",
+): typeof OutcomeCode.RUN_FAILED | typeof OutcomeCode.RUN_CANCELLED | typeof OutcomeCode.RUN_EXPIRED {
+  switch (status) {
+    case "FAILED":
+      return OutcomeCode.RUN_FAILED;
+    case "CANCELLED":
+      return OutcomeCode.RUN_CANCELLED;
+    case "EXPIRED":
+      return OutcomeCode.RUN_EXPIRED;
+    default:
+      return unreachable(status, "statusCode");
   }
 }
 
