@@ -39,7 +39,7 @@ mod ddl;
 mod deadline;
 mod environment;
 mod failure;
-mod listener;
+pub(crate) mod listener;
 mod notice;
 mod payload;
 mod pool;
@@ -79,8 +79,8 @@ pub(crate) use failure::{sqlstate_subject, SqlStateSubject};
 pub use listener::{
     ChannelName, ChannelNameError, Listener, ListenerClose, ListenerStartFailure, PayloadEvent,
     PayloadFilter, PayloadSubscription, QueueCapacity, QueueCapacityError, SubscribeError,
-    WakeEvent, WakeSubscription, DEFAULT_PAYLOAD_QUEUE_CAPACITY, GAP_NOTICE_PAYLOAD,
-    MAX_CHANNEL_NAME_BYTES, MAX_SUBSCRIPTIONS,
+    WakeEvent, WakeSubscription, DEFAULT_PAYLOAD_QUEUE_CAPACITY, MAX_CHANNEL_NAME_BYTES,
+    MAX_SUBSCRIPTIONS,
 };
 pub(crate) use payload::OversizedEvictions;
 pub(crate) use pool::LoopWork;

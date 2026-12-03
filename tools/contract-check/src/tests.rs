@@ -531,7 +531,7 @@ fn the_scanner_reads_an_owed_notice_and_skips_the_definition_and_the_drain() {
 /// of the drain ([`DRAIN_GAP_SEND`]) sends it as its payload literal.
 #[test]
 fn the_gap_notice_item_is_the_gap_payload_of_the_listener_and_of_the_drain() {
-    assert!(horsies_core::db::GAP_NOTICE_PAYLOAD.is_empty());
+    assert!(horsies_core::GAP_NOTICE_PAYLOAD.is_empty());
     assert!(
         GAP_NOTICE_PROTOCOL.contains(" payload empty: "),
         "{GAP_NOTICE_PROTOCOL}"
@@ -552,7 +552,7 @@ fn the_gap_notice_item_is_the_gap_payload_of_the_listener_and_of_the_drain() {
             &literal[..literal.find('\'').expect("a closed literal")]
         })
         .collect();
-    assert_eq!(payloads, vec![horsies_core::db::GAP_NOTICE_PAYLOAD]);
+    assert_eq!(payloads, vec![horsies_core::GAP_NOTICE_PAYLOAD]);
 }
 
 #[test]

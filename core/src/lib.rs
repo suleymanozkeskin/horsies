@@ -123,6 +123,10 @@ pub use crate::core::history::periods::RetentionDays;
 pub use crate::broker::migrations::{
     exclusive_migration_versions, migration_sql_file_texts, BASELINE_SQL_FILE_TEXTS,
 };
+// The payload of the gap notice of a channel, for the contract check, which
+// ties it to its protocol item.
+#[doc(hidden)]
+pub use crate::db::listener::GAP_NOTICE_PAYLOAD;
 
 // lifecycle operations of a client handle (`PostgresBroker::release_claims`,
 // `PostgresBroker::requeue_stale_claimed`, `PostgresBroker::cancel_task`)
