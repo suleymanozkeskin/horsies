@@ -493,7 +493,7 @@ describe("the operations of the isolates on the main thread", () => {
       status: async (workflowId) => {
         asked.push(workflowId);
 
-        return { kind: "status", status: "RUNNING" };
+        return { kind: "status", status: "ACTIVE" };
       },
     };
 
@@ -501,7 +501,7 @@ describe("the operations of the isolates on the main thread", () => {
 
     assert.deepEqual(await serveSeatOperation(access, { area: "workflows", operation: { kind: "status", workflowId: "wf-1" } }), {
       kind: "reply",
-      reply: { area: "workflows", reply: { kind: "status", read: { kind: "status", status: "RUNNING" } } },
+      reply: { area: "workflows", reply: { kind: "status", read: { kind: "status", status: "ACTIVE" } } },
     });
     assert.deepEqual(asked, ["wf-1"]);
   });
