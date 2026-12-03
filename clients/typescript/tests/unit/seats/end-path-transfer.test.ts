@@ -291,7 +291,8 @@ describe("the isolate's side of the end path", () => {
 
     stub.ack();
     await settled();
-    assert.deepEqual((await run).outcome, { kind: "blocks" });
+    // The adapter ends the run `overBound`; the seat gives it to the main thread as `blocks`, which the core settles.
+    assert.deepEqual((await run).outcome, { kind: "overBound" });
     assert.ok(sent <= END_PIECES_IN_FLIGHT + 1, `pieces after the over-bound answer: ${String(sent)}`);
     assert.ok(stub.pieces.length < 6, "the walk went on after the core kept a piece out");
   });
@@ -494,7 +495,8 @@ describe("a seat isolate and the seat pool, one thread", () => {
 
     assert.ok(appended.length >= 64, `pieces ${String(appended.length)}`);
     assert.equal(appended.reduce((sum, [, piece]) => sum + piece.length, 0), 64 * MIB + 2);
-    assert.equal(appended[0]?.[1].startsWith('"x'), true);
+    // The sink closes the piece of the opening quote before the first chunk of the string.
+    assert.equal(`${appended[0]?.[1] ?? ""}${appended[1]?.[1] ?? ""}`.startsWith('"x'), true);
     assert.equal(appended.at(-1)?.[1].endsWith('"'), true);
     assert.deepEqual(pair.endPath.latches, [RUN_KEY]);
   });
