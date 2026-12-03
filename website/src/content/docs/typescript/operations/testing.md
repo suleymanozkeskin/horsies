@@ -95,7 +95,7 @@ A rule of the core on a custom code is not checked by `run`: that check needs a 
 | `taskId` | `TaskId` | Yes | `runtime.taskId`, from `TaskId.parse` |
 | `attempt` | `AttemptNumber` | Yes | The attempt number, from `AttemptNumber.parse`: a whole number from `AttemptNumber.MIN` (1) to `AttemptNumber.MAX` |
 | `state` | entries | No | The app state of the test: `[[Key, value], ...]`, each a key that `app.provide` returned and a value of the key's type |
-| `workflowContext` | stored workflow context | No | The stored form of the workflow context of a workflow node: `workflow_id`, `task_index`, `task_name` and `results_by_id`. Left out, the runtime holds `{ kind: "noContext" }`. A form that does not read throws `TypeError` |
+| `workflowContext` | stored workflow context | No | The form of the `workflow_context` member of a workflow node: `workflow_id`, `task_index`, `task_name` and `results_by_id`. Left out, the runtime holds `{ kind: "noContext" }`. A form that does not read throws `TypeError` |
 
 The runtime answers:
 

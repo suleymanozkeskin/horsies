@@ -94,7 +94,7 @@ async fn assert_node_1_failed_alone(pool: &TestPool, workflow_id: Uuid, case: &s
     assert_eq!(error.message.as_deref(), Some(message), "{case}");
     assert_eq!(
         error.data_value(),
-        Some(serde_json::json!({"workflow_id": workflow_id.to_string(), "task_index": 1})),
+        Some(serde_json::json!({"run_id": workflow_id.to_string(), "node_index": 1})),
         "{case}"
     );
     assert_eq!(child_count(pool, workflow_id).await, 0, "{case}");

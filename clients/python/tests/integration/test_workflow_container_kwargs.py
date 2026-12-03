@@ -103,7 +103,7 @@ async def _enqueued_kwargs(
     stored = _stored(row[0])
     assert isinstance(stored, dict)
     return {
-        key: value for key, value in stored.items() if key != '__h_workflow_meta__'
+        key: value for key, value in stored.items() if key != '__h_graph_meta__'
     }
 
 

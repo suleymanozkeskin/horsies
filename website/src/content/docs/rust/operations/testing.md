@@ -164,7 +164,7 @@ async fn a_skipped_charge_is_reported() {
 
 ## Build a Workflow Context
 
-A task with the `workflow_context` attribute takes a `WorkflowContext`. A test builds one from its stored form: `workflow_id`, `task_index`, `task_name`, and `results_by_id`, the stored result of each node by node id. `serde_json::to_value` of a `TaskOutcome` writes a stored result.
+A task with the `workflow_context` attribute takes a `WorkflowContext`. A test builds one from the form of the `workflow_context` member: `workflow_id`, `task_index`, `task_name`, and `results_by_id`, the stored result of each node by node id. `serde_json::to_value` of a `TaskOutcome` writes a stored result.
 
 ```rust
 use std::convert::Infallible;

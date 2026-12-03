@@ -83,8 +83,8 @@ pub(crate) fn child_workflow_depth(
         false => Ok(child_depth),
         true => Err(TaskError {
             data: Some(crate::core::codec::JsonText::of_engine_value(&serde_json::json!({
-                "workflow_id": parent_workflow_id.to_string(),
-                "task_index": task_index,
+                "run_id": parent_workflow_id.to_string(),
+                "node_index": task_index,
             }))),
             ..TaskError::built_in(
                 OperationalCode::ChildGraphDepthLimitReached,
@@ -567,7 +567,7 @@ mod tests {
         );
         assert_eq!(
             error.data_value(),
-            Some(serde_json::json!({"workflow_id": parent.to_string(), "task_index": 4}))
+            Some(serde_json::json!({"run_id": parent.to_string(), "node_index": 4}))
         );
         assert_eq!(
             error.message.as_deref(),
@@ -645,7 +645,7 @@ mod tests {
         );
         assert_eq!(
             error.data_value(),
-            Some(serde_json::json!({"workflow_id": workflow_id.to_string(), "task_index": 3}))
+            Some(serde_json::json!({"run_id": workflow_id.to_string(), "node_index": 3}))
         );
     }
 

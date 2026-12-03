@@ -1651,9 +1651,9 @@ class TestRunTaskEntryWorkflowInjectionErrors:
         mock_app.tasks.__getitem__ = MagicMock(return_value=mock_task)
 
         _run_entry_defaults['input_json'] = json.dumps({
-            '__h_workflow_ctx__': {
-                'workflow_id': 'wf-1',
-                'task_index': 0,
+            '__h_graph_context__': {
+                'run_id': 'wf-1',
+                'node_index': 0,
                 'task_name': 'my_task',
                 'results_by_id': {},
                 'summaries_by_id': {
@@ -1690,9 +1690,9 @@ class TestRunTaskEntryWorkflowInjectionErrors:
         mock_app.tasks.__getitem__ = MagicMock(return_value=mock_task)
 
         _run_entry_defaults['input_json'] = json.dumps({
-            '__h_workflow_ctx__': {
-                'workflow_id': 'wf-1',
-                'task_index': 0,
+            '__h_graph_context__': {
+                'run_id': 'wf-1',
+                'node_index': 0,
                 'task_name': 'my_task',
                 'results_by_id': {},
                 'summaries_by_id': {
@@ -1728,9 +1728,9 @@ class TestRunTaskEntryWorkflowInjectionErrors:
         mock_app.tasks.__getitem__ = MagicMock(return_value=mock_task)
 
         _run_entry_defaults['input_json'] = json.dumps({
-            '__h_workflow_meta__': {
-                'workflow_id': 'wf-1',
-                'task_index': 3,
+            '__h_graph_meta__': {
+                'run_id': 'wf-1',
+                'node_index': 3,
                 'task_name': 'my_task',
             },
         })
@@ -2204,9 +2204,9 @@ class TestRunTaskEntryWorkflowHappyPaths:
             'skipped_nodes': 0,
         })
         _run_entry_defaults['input_json'] = json.dumps({
-            '__h_workflow_ctx__': {
-                'workflow_id': 'wf-1',
-                'task_index': 0,
+            '__h_graph_context__': {
+                'run_id': 'wf-1',
+                'node_index': 0,
                 'task_name': 'my_task',
                 'results_by_id': {
                     'node_a': valid_tr,
@@ -2465,9 +2465,9 @@ class TestRunTaskEntryStoredErrorRefusal:
         mock_app.tasks.__getitem__ = MagicMock(return_value=mock_task)
         mock_app.tasks.get = MagicMock(return_value=mock_task)
         _run_entry_defaults['input_json'] = json.dumps({
-            '__h_workflow_ctx__': {
-                'workflow_id': 'wf-1',
-                'task_index': 0,
+            '__h_graph_context__': {
+                'run_id': 'wf-1',
+                'node_index': 0,
                 'task_name': 'my_task',
                 'results_by_id': {
                     'node_a': {

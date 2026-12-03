@@ -535,7 +535,7 @@ fn a_subworkflow_root_whose_builder_fails_gets_a_failed_record() {
     );
     assert_eq!(
         error.data_value(),
-        Some(serde_json::json!({"workflow_id": workflow_id.to_string(), "task_index": 0}))
+        Some(serde_json::json!({"run_id": workflow_id.to_string(), "node_index": 0}))
     );
 }
 
@@ -555,7 +555,7 @@ fn a_params_decode_failure_keeps_the_decode_text_without_a_class() {
     assert_eq!(error.message.as_deref(), Some(expected.as_str()));
     assert_eq!(
         error.data_value(),
-        Some(serde_json::json!({"workflow_id": workflow_id.to_string(), "task_index": 2}))
+        Some(serde_json::json!({"run_id": workflow_id.to_string(), "node_index": 2}))
     );
 }
 

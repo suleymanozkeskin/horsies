@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Write the stored-code section of the run table migration from the code map of `edits.py`.
+"""Write the stored-code and stored-key sections of the run table migration from the maps of `edits.py`.
 
 Usage (from the repository root):
     python3 tools/run-tables-migration/stored_codes.py            write the section
@@ -7,7 +7,7 @@ Usage (from the repository root):
 
 The run table migration (`MIGRATION_PATH`) changes the text of the built-in codes of
 `edits.CODE_RENAMES`, the one map of these codes. Its stored-code section, between the two
-marker lines, holds the two texts that need the map:
+marker lines (`CODE_SECTION`), holds the two texts that need the map:
 
 1. The custom-code check, the first statement of the migration: a DO block that refuses the
    migration when a stored custom code has the text of a new built-in code. Its query sits between
@@ -17,9 +17,14 @@ marker lines, holds the two texts that need the map:
 2. `horsies_stored_code_renames()`: the map as a table of the old and the new text, which the
    rewrite statements of the migration read. The migration drops it at its end.
 
+The migration also changes the stored keys and key values of `edits.KEY_RENAMES`. Its stored-key
+section (`KEY_SECTION`) holds the map functions and the rewrite functions of `stored_keys.py`, and
+its key drop section (`KEY_DROP_SECTION`) drops them.
+
 Effects: reads the migration file; writes only the migration file (not with `--check`). Exit
 status: 0 done or equal; 1 `--check` found a difference; 2 a read failed or a marker is missing;
-3 a code text of the map is not a plain upper-case code name, or a new text equals an old text.
+3 a code text of the map is not a plain upper-case code name, a new text equals an old text, or the
+key map breaks a rule of `stored_keys.checked_renames`.
 """
 
 from __future__ import annotations
@@ -28,17 +33,18 @@ import argparse
 import re
 import sys
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import edits  # noqa: E402  (the data module next to this file)
+import stored_keys  # noqa: E402  (the SQL text of the stored-key rewrite, next to this file)
 
 DESCRIPTION: Final = "Write the stored-code section of the run table migration from the code map of edits.py."
 MIGRATION_PATH: Final = Path("core/migrations/1030_run_tables.sql")
-BEGIN_MARKER: Final = "-- BEGIN STORED CODES made by tools/run-tables-migration/stored_codes.py"
-END_MARKER: Final = "-- END STORED CODES made by tools/run-tables-migration/stored_codes.py"
+SCRIPT_PATH: Final = "tools/run-tables-migration/stored_codes.py"
 QUERY_BEGIN_MARKER: Final = "-- BEGIN CUSTOM CODE QUERY"
 QUERY_END_MARKER: Final = "-- END CUSTOM CODE QUERY"
 # A code text goes into SQL literals and a regular expression unquoted, so it holds these bytes only.
@@ -53,6 +59,24 @@ ARCHIVE_V2_CODES: Final = 'lax $[0][*][5] ? (@.type() == "string")'
 # The attempt archive versions that the check reads (`ARCHIVE_V1_CODES`, `ARCHIVE_V2_CODES`): the versions of the
 # writers. The check reports every history row of another version.
 READ_ARCHIVE_VERSIONS: Final = (1, 2)
+
+
+@dataclass(frozen=True)
+class Section:
+    """A generated section of the migration, between two marker lines."""
+
+    label: str
+
+    def begin_marker(self) -> str:
+        return f"-- BEGIN {self.label} made by {SCRIPT_PATH}"
+
+    def end_marker(self) -> str:
+        return f"-- END {self.label} made by {SCRIPT_PATH}"
+
+
+CODE_SECTION: Final = Section("STORED CODES")
+KEY_SECTION: Final = Section("STORED KEYS")
+KEY_DROP_SECTION: Final = Section("STORED KEY DROPS")
 
 
 class ReadFailure(Exception):
@@ -265,14 +289,21 @@ AS $$
 $$;"""
 
 
-def replace_section(migration: str, section: str) -> str:
-    """`migration` with the text between the markers replaced by `section`."""
-    begin = migration.find(BEGIN_MARKER + "\n")
-    end = migration.find("\n" + END_MARKER)
+def replace_section(migration: str, section: Section, text: str) -> str:
+    """`migration` with the text between the markers of `section` replaced by `text`."""
+    begin = migration.find(section.begin_marker() + "\n")
+    end = migration.find("\n" + section.end_marker())
     if begin < 0 or end < 0 or end < begin:
-        raise ReadFailure(f"{MIGRATION_PATH}: the stored-code marker lines are missing or out of order")
-    head = migration[: begin + len(BEGIN_MARKER) + 1]
-    return head + section + migration[end:]
+        raise ReadFailure(f"{MIGRATION_PATH}: the {section.label} marker lines are missing or out of order")
+    head = migration[: begin + len(section.begin_marker()) + 1]
+    return head + text + migration[end:]
+
+
+def updated_migration(migration: str, pairs: Sequence[tuple[str, str]]) -> str:
+    """`migration` with each generated section made again. Raises ReadFailure, stored_keys.MapFailure."""
+    updated = replace_section(migration, CODE_SECTION, section_text(pairs))
+    updated = replace_section(updated, KEY_SECTION, stored_keys.section_text(edits.KEY_RENAMES))
+    return replace_section(updated, KEY_DROP_SECTION, stored_keys.drop_statements())
 
 
 def main(argv: Sequence[str]) -> int:
@@ -282,8 +313,8 @@ def main(argv: Sequence[str]) -> int:
     try:
         pairs = checked_map(edits.CODE_RENAMES)
         migration = MIGRATION_PATH.read_text(encoding="utf-8")
-        updated = replace_section(migration, section_text(pairs))
-    except MapFailure as failure:
+        updated = updated_migration(migration, pairs)
+    except (MapFailure, stored_keys.MapFailure) as failure:
         print(f"stored_codes: {failure}", file=sys.stderr)
         return 3
     except ReadFailure as failure:
@@ -297,11 +328,16 @@ def main(argv: Sequence[str]) -> int:
             print(f"stored_codes: {MIGRATION_PATH} differs from the script output", file=sys.stderr)
             return 1
         case True:
-            print(f"stored_codes: {MIGRATION_PATH} is equal to the script output ({len(pairs)} codes)")
+            print(
+                f"stored_codes: {MIGRATION_PATH} is equal to the script output "
+                f"({len(pairs)} codes, {len(edits.KEY_RENAMES.keys)} keys)"
+            )
             return 0
         case False:
             MIGRATION_PATH.write_text(updated, encoding="utf-8")
-            print(f"stored_codes: wrote {len(pairs)} codes into {MIGRATION_PATH}")
+            print(
+                f"stored_codes: wrote {len(pairs)} codes and {len(edits.KEY_RENAMES.keys)} keys into {MIGRATION_PATH}",
+            )
             return 0
 
 

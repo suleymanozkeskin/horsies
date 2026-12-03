@@ -117,7 +117,7 @@ mod sent_input_tests {
     fn a_sent_input_with_an_engine_key_is_refused() {
         for input in [
             r#"{"x": {"__h_task_result__": true}}"#,
-            r#"{"__h_workflow_ctx__": {}}"#,
+            r#"{"__h_graph_context__": {}}"#,
             r#"[{"a": [{"__builtin_task_code__": "X"}]}]"#,
             r#"{"x": NaN}"#,
         ] {

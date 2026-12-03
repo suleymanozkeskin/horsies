@@ -534,8 +534,8 @@ const EXCEPTION_KEY: &str = "exception";
 const ERROR_CODE_KEY: &str = "error_code";
 const DATA_KEY: &str = "data";
 const MESSAGE_KEY: &str = "message";
-const SUB_WORKFLOW_ID_KEY: &str = "sub_workflow_id";
-const SUB_WORKFLOW_SUMMARY_KEY: &str = "sub_workflow_summary";
+const SUB_WORKFLOW_ID_KEY: &str = "child_run_id";
+const SUB_WORKFLOW_SUMMARY_KEY: &str = "child_run_summary";
 
 /// The deepest `data` that an error stores. Python reads the whole error object as one typed value of at most
 /// `MAX_TYPED_JSON_DEPTH` levels (`decode_task_error`, `core/codec/typed.py:632-680`), and the object is one of
@@ -582,7 +582,7 @@ impl SubWorkflowFailure {
 ///
 /// Stored form (Python `encode_task_error`, `core/codec/typed.py:1053-1075`): an object with the four keys
 /// `exception`, `error_code`, `data` and `message` in this order, nulls kept, and for a sub-workflow error
-/// `sub_workflow_id` and `sub_workflow_summary` after them. When the `data` (or the output of the summary)
+/// `child_run_id` and `child_run_summary` after them. When the `data` (or the output of the summary)
 /// breaks the rules of a user value (`crate::core::codec::user_value`), the error is stored with its code and
 /// message kept and `data` = `{"data_refused": "<cause>"}`; a refused summary output is stored as `null`
 /// (Python `reportable_error`, `core/codec/typed.py:885-934`). A read refuses an object with a missing or
@@ -697,7 +697,7 @@ impl TaskError {
     /// `core/codec/typed.py:1078-1130`). The `data` and the output of a sub-workflow summary keep their stored
     /// text: no user value is read into a `serde_json::Value`.
     ///
-    /// The object is a sub-workflow error when it has `sub_workflow_id`; then both sub-workflow fields are
+    /// The object is a sub-workflow error when it has `child_run_id`; then both sub-workflow fields are
     /// required. `exception`, `data` and `message` may be missing or `null`. Pure.
     pub fn from_stored_text(text: &str) -> Result<Self, StoredErrorRefused> {
         check_json_text(text).map_err(StoredErrorRefused::NotJson)?;
@@ -1128,11 +1128,11 @@ mod tests {
                 StoredErrorRefused::UnknownKey("extra".to_owned()),
             ),
             (
-                r#"{"error_code":"X","sub_workflow_summary":null}"#,
+                r#"{"error_code":"X","child_run_summary":null}"#,
                 StoredErrorRefused::UnknownKey(SUB_WORKFLOW_SUMMARY_KEY.to_owned()),
             ),
             (
-                r#"{"error_code":"X","sub_workflow_id":"00000000-0000-0000-0000-000000000000"}"#,
+                r#"{"error_code":"X","child_run_id":"00000000-0000-0000-0000-000000000000"}"#,
                 StoredErrorRefused::MissingField(SUB_WORKFLOW_SUMMARY_KEY),
             ),
         ] {
@@ -1253,8 +1253,8 @@ mod tests {
         assert!(serde_json::from_str::<TaskError>(text).is_err());
     }
 
-    /// Row 35 of the workflow ledger: `sub_workflow_id` and `sub_workflow_summary` are top-level fields of the
-    /// stored error, after the four keys (Python `SubWorkflowFailure`, `core/models/tasks.py:352-367`).
+    /// The two fields of a sub-workflow error are top-level keys of the stored error, `child_run_id` and
+    /// `child_run_summary`, after the four keys (Python `SubWorkflowFailure`, `core/models/tasks.py:352-367`).
     #[test]
     fn a_sub_workflow_error_stores_its_fields_at_the_top_level() {
         let err = sub_workflow_error(failed_summary());
@@ -1264,8 +1264,8 @@ mod tests {
             concat!(
                 r#"{"exception":null,"error_code":{"__builtin_task_code__":"CHILD_RUN_FAILED"},"data":null,"#,
                 r#""message":"Subworkflow 00000000-0000-0000-0000-000000000000 failed","#,
-                r#""sub_workflow_id":"00000000-0000-0000-0000-000000000000","#,
-                r#""sub_workflow_summary":{"status":"FAILED","output":null,"total_nodes":3,"completed_nodes":1,"#,
+                r#""child_run_id":"00000000-0000-0000-0000-000000000000","#,
+                r#""child_run_summary":{"status":"FAILED","output":null,"total_nodes":3,"completed_nodes":1,"#,
                 r#""failed_nodes":1,"skipped_nodes":1,"error_summary":"child task 'b' failed"}}"#,
             )
         );
@@ -1322,7 +1322,7 @@ mod tests {
         let stored: serde_json::Value =
             serde_json::from_str(&serde_json::to_string(&err).unwrap()).unwrap();
         assert_eq!(
-            stored["sub_workflow_summary"]["output"],
+            stored["child_run_summary"]["output"],
             serde_json::Value::Null
         );
         assert_eq!(

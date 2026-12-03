@@ -1760,7 +1760,7 @@ enum ClaimHold {
 
 /// Cases 2/3 of one audit candidate: `horsies_run_recover_completion`, one statement in autocommit, then
 /// the parent advance it owes. A failure of the statement counts toward the limit on the workflow
-/// (`terminal_workflow_running`).
+/// (`all_nodes_terminal_run_active`).
 ///
 /// Errors: [`CaseStop::Refused`] when the fence refuses the statement or the advance.
 async fn recover_completion_candidate<F: PassFence>(
@@ -2236,7 +2236,7 @@ fn orphaned_workflow_error(workflow_id: Uuid, name: &str) -> Result<String, serd
         exception: None,
         data: Some(crate::core::codec::JsonText::of_engine_value(
             &serde_json::json!({
-                "workflow_id": workflow_id.to_string(),
+                "run_id": workflow_id.to_string(),
                 "recovery": "case_4",
             }),
         )),
@@ -2708,7 +2708,7 @@ mod cap_tests {
         assert_eq!(
             error.data_value(),
             Some(serde_json::json!({
-                "workflow_id": workflow_id.to_string(),
+                "run_id": workflow_id.to_string(),
                 "recovery": "case_4",
             }))
         );
@@ -4181,8 +4181,8 @@ mod cap_tests {
             assert_eq!(
                 error.data_value(),
                 Some(serde_json::json!({
-                    "workflow_id": workflow_id.to_string(),
-                    "task_index": 0,
+                    "run_id": workflow_id.to_string(),
+                    "node_index": 0,
                 })),
                 "{task_name}"
             );

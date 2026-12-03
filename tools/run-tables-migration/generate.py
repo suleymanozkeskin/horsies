@@ -34,12 +34,13 @@ so the reviewer reads one diff per function against its newest text:
 4. Make the new text: `CREATE OR REPLACE FUNCTION`. The head (the text before the body's dollar
    quote: name, parameters, result columns, options) and the comments take the head renames, so
    the parameter and result names of each function stay as they are. The body takes the identifier
-   renames in code, the literal renames on whole quoted literals and the literal token renames on
-   names inside other literals. Then the edits of `FUNCTION_EDITS` apply, each an exact text with
-   the number of times it occurs.
+   renames in code, the literal renames on whole quoted literals, the literal token renames on
+   names inside other literals, and the JSON key renames on each key that a literal writes
+   (`"<key>":`). Then the edits of `FUNCTION_EDITS` apply, each an exact text with the number of
+   times it occurs.
 5. Check the result: no code token of the residue list is left in the body unless `FUNCTION_EDITS`
-   keeps it with a count (`keep`), no literal holds a literal residue token, and every edit applied
-   its count.
+   keeps it with a count (`keep`), no literal holds a literal residue token or writes a JSON key of
+   the JSON key renames by its old text, and every edit applied its count.
 6. Write the object renames, then the functions in chain order of their newest text, between the
    two marker lines of the target.
 
@@ -155,14 +156,16 @@ class Renames:
 
     head: the tokens of the head code and of every comment. identifiers: the tokens of the body code.
     literals: whole plain quoted literals. literal_tokens: tokens inside the other literals.
-    residue: code tokens that no re-created body may hold unless kept. literal_residue: tokens that no
-    literal of a re-created body may hold.
+    json_keys: the JSON keys that a literal writes (`"<key>":`), in the other literals; no re-created
+    literal writes an old key. residue: code tokens that no re-created body may hold unless kept.
+    literal_residue: tokens that no literal of a re-created body may hold.
     """
 
     head: Mapping[str, str]
     identifiers: Mapping[str, str]
     literals: Mapping[str, str]
     literal_tokens: Mapping[str, str]
+    json_keys: Mapping[str, str]
     residue: tuple[str, ...]
     literal_residue: tuple[str, ...]
     function_edits: Mapping[str, edits.FunctionEdits]
@@ -215,6 +218,8 @@ TARGETS: Final[tuple[Target, ...]] = (
             identifiers=edits.IDENTIFIER_RENAMES,
             literals=edits.LITERAL_RENAMES,
             literal_tokens={},
+            # A stored key that a function writes takes its run name (the key rewrite of the migration).
+            json_keys=edits.KEY_RENAMES.keys,
             residue=edits.RESIDUE_TOKENS,
             literal_residue=(),
             function_edits=edits.FUNCTION_EDITS,
@@ -236,6 +241,7 @@ TARGETS: Final[tuple[Target, ...]] = (
             },
             # A function name inside a message names the function that raises it.
             literal_tokens=function_names.FUNCTION_RENAMES,
+            json_keys={},
             residue=tuple(FUNCTION_NAME_RENAMES),
             literal_residue=(
                 *function_names.FUNCTION_RENAMES,
@@ -438,6 +444,13 @@ def token_pattern(tokens: Sequence[str]) -> re.Pattern[str]:
     return re.compile(TOKEN_BOUNDARY_BEFORE + "(" + alternatives + ")" + TOKEN_BOUNDARY_AFTER)
 
 
+def json_key_pattern(keys: Sequence[str]) -> re.Pattern[str]:
+    """A JSON key that a literal writes: one of `keys` in double quotes, then the colon."""
+    if not keys:
+        return NEVER
+    return re.compile('"(' + "|".join(re.escape(key) for key in sorted(keys, key=len, reverse=True)) + ')":')
+
+
 @dataclass(frozen=True)
 class Patterns:
     """The compiled token patterns of one target."""
@@ -445,6 +458,7 @@ class Patterns:
     head: re.Pattern[str]
     identifiers: re.Pattern[str]
     literal_tokens: re.Pattern[str]
+    json_keys: re.Pattern[str]
     residue: re.Pattern[str]
     literal_residue: re.Pattern[str]
 
@@ -454,6 +468,7 @@ def patterns_of(renames: Renames) -> Patterns:
         head=token_pattern(list(renames.head)),
         identifiers=token_pattern(list(renames.identifiers)),
         literal_tokens=token_pattern(list(renames.literal_tokens)),
+        json_keys=json_key_pattern(list(renames.json_keys)),
         residue=token_pattern(list(renames.residue)),
         literal_residue=token_pattern(list(renames.literal_residue)),
     )
@@ -491,12 +506,13 @@ def renamed_head(renames: Renames, patterns: Patterns, text: str) -> str:
 
 
 def renamed_literal(renames: Renames, patterns: Patterns, literal: str) -> str:
-    """A whole literal rename, else the literal token renames inside it."""
+    """A whole literal rename, else the literal token renames and the JSON key renames inside it."""
     match literal_content(literal):
         case str(value) if value in renames.literals:
             return "'" + renames.literals[value] + "'"
         case _:
-            return replaced(patterns.literal_tokens, renames.literal_tokens, literal)
+            tokens_renamed = replaced(patterns.literal_tokens, renames.literal_tokens, literal)
+            return patterns.json_keys.sub(lambda m: '"' + renames.json_keys[m.group(1)] + '":', tokens_renamed)
 
 
 def renamed(renames: Renames, patterns: Patterns, text: str) -> str:
@@ -542,6 +558,8 @@ def needs_recreation(renames: Renames, patterns: Patterns, name: str, text: str)
                 return True
             case SegmentKind.LITERAL if patterns.literal_tokens.search(segment.text) is not None:
                 return True
+            case SegmentKind.LITERAL if patterns.json_keys.search(segment.text) is not None:
+                return True
             case _:
                 pass
     return False
@@ -558,7 +576,8 @@ def apply_edits(name: str, text: str, function_edits: Sequence[edits.Edit]) -> s
 
 
 def check_residue(patterns: Patterns, name: str, text: str, keeps: Sequence[edits.Keep]) -> None:
-    """Every residue token left in code is kept with its exact count; no literal holds a literal residue token."""
+    """Every residue token left in code is kept with its exact count; no literal holds a literal residue token or
+    writes an old JSON key."""
     left = residue_counts(text, SegmentKind.CODE, patterns.residue)
     kept = {keep.token: keep.count for keep in keeps}
     for token, count in sorted(left.items()):
@@ -569,6 +588,8 @@ def check_residue(patterns: Patterns, name: str, text: str, keeps: Sequence[edit
             raise EditFailure(f"{name}: keep says {count} of {token!r}; {left.get(token, 0)} left")
     for token, count in sorted(residue_counts(text, SegmentKind.LITERAL, patterns.literal_residue).items()):
         raise EditFailure(f"{name}: {count} literal token(s) {token!r} left")
+    for token, count in sorted(residue_counts(text, SegmentKind.LITERAL, patterns.json_keys).items()):
+        raise EditFailure(f"{name}: {count} literal(s) write the old JSON key {token!r}")
 
 
 def made_text(target: Target, patterns: Patterns, source: NewestText) -> str:

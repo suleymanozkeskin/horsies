@@ -192,10 +192,10 @@ class TestSerializeErrorPayloadFlattensException:
             '__builtin_task_code__': 'UNHANDLED_EXCEPTION',
         }
         # Subclass fields are now preserved through the encode helper.
-        assert err['sub_workflow_id'] == 'wf-child'
-        assert isinstance(err['sub_workflow_summary'], dict)
-        assert err['sub_workflow_summary']['failed_nodes'] == 1
-        assert err['sub_workflow_summary']['error_summary'] == 'downstream'
+        assert err['child_run_id'] == 'wf-child'
+        assert isinstance(err['child_run_summary'], dict)
+        assert err['child_run_summary']['failed_nodes'] == 1
+        assert err['child_run_summary']['error_summary'] == 'downstream'
 
 
 @pytest.mark.unit

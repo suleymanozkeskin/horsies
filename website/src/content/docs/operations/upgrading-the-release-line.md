@@ -1,7 +1,7 @@
 ---
 title: Upgrading the Release Line
 section: shared
-summary: How to deploy a release that changes the release line - the horsies upgrade command in the Python, Rust and TypeScript CLIs, the deploy order, a Kubernetes Job with retries, the one-time stop for the first upgrade and what a stopped first upgrade leaves, exit code 82 and its restart rule, the two ways out of an abandoned drain, and the stored error codes and the custom-code check of the advance to line 3.
+summary: How to deploy a release that changes the release line - the horsies upgrade command in the Python, Rust and TypeScript CLIs, the deploy order, a Kubernetes Job with retries, the one-time stop for the first upgrade and what a stopped first upgrade leaves, exit code 82 and its restart rule, the two ways out of an abandoned drain, and the stored error codes, the stored keys and the custom-code check of the advance to line 3.
 related: [deployment-topology, deploying-code-changes, ../workers/worker-architecture, ../workers/heartbeats-recovery, ../cli, ../rust/cli, ../typescript/cli, ../tasks/errors]
 tags: [operations, upgrade, release line, horsies upgrade, exit code 82, kubernetes job, deploy order, supervisor]
 ---
@@ -177,6 +177,21 @@ The check reads every row of the run, node, task, attempt and quarantine tables 
 ### A Keyed Resend Across the Advance
 
 The fingerprint of a send holds its task options, with `retry_for`. The advance does not rewrite stored fingerprints. A keyed send, or a send with a given task id, whose `retry_for` names one of the 14 renamed codes, sent before the advance and sent again after it with the new text, answers `KEY_CONFLICT` or `PAYLOAD_MISMATCH`. Nothing runs twice. A resend with no renamed code in its `retry_for` answers as before.
+
+## Stored Keys in the Advance to Line 3
+
+Line 3 also renames the keys that the engine writes into stored values, for example `sub_workflow_id` to `child_run_id` in the error of a failed child, and two recovery case texts. The [changelog](/horsies/changelog/) lists all of them. The run-table migration writes the new keys at the places of the codes: the result and the error of a run, the result of a graph node, and the payload of a phase-2 quarantine record, with its digest and the digest of the pending record that names it. It also writes the new case of each stored recovery failure.
+
+The migration changes a key only where the engine writes it:
+
+- `sub_workflow_id` and `sub_workflow_summary` in an error object;
+- a data key in the data of an error whose built-in code the engine writes with that key, when the data has the members that the engine writes, in their order;
+- the `policy` of a `RUN_EXPIRED` error and the `case` of a `RUN_RECOVERY_LIMIT_REACHED` error, in the same data.
+
+An `ok` value, the data of a custom code and data with other members keep their keys and values. A user value under a built-in engine code, in the engine data form, takes the new keys too: the rewrite cannot tell it from engine data. The migration rebuilds each object that it changes from its members, and every value keeps its text. A value in another form makes the migration roll back, and the server error names each place with its row count:
+
+- before any write, an object that must change and is not in the compact JSON form that horsies writes: `stored values that the key rewrite cannot read in the form of the writers`;
+- after the rewrite, an old engine key (`__h_workflow_ctx__`, `__h_workflow_meta__`) in one of these values, or a value that the rewrite would change again: `a stored key with its old text is left after the key rewrite`.
 
 ## Deploy Order
 

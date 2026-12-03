@@ -321,8 +321,10 @@ jobs:
 
       # The stored-code section of migration 1030 (the custom-code check and
       # the rename function of the stored built-in codes) is made from the one
-      # map of old and new code texts; the check names the file when they differ.
-      - name: Check the generated stored-code section of the run table migration
+      # map of old and new code texts, and its stored-key sections (the key
+      # rewrite functions and their drops) from the one map of the stored keys;
+      # the check names the file when they differ.
+      - name: Check the generated stored-code and stored-key sections of the run table migration
         id: run-tables-stored-codes
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         env:

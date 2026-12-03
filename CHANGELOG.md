@@ -8,6 +8,42 @@ and there is no migration contract between pre-1.0 versions.
 
 ## [Unreleased]
 
+- **Breaking: the keys that the engine writes into stored values take run
+  names, and the advance to release line 3 rewrites them (Python, Rust,
+  TypeScript).** The engine keys of a graph node task input:
+  `__h_workflow_ctx__` is `__h_graph_context__` and `__h_workflow_meta__`
+  is `__h_graph_meta__`; in their values `workflow_id` is `run_id` and
+  `task_index` is `node_index`. The keys of a child failure
+  (`CHILD_RUN_FAILED`): `sub_workflow_id` is `child_run_id` and
+  `sub_workflow_summary` is `child_run_summary`. In the error data that the
+  engine writes (`RUN_OUTPUT_SKIPPED`, `RESULT_DESERIALIZATION_ERROR` of a
+  child result, `CHILD_GRAPH_DEPTH_LIMIT_REACHED`, `RUN_ENQUEUE_FAILED`,
+  `WORKER_SERIALIZATION_ERROR` of a child start,
+  `RUN_RECOVERY_LIMIT_REACHED`, `RUN_START_INCOMPLETE`), `workflow_id` is
+  `run_id`, `task_index` is `node_index` and `output_task_index` is
+  `output_node_index`. The `policy` of a `RUN_EXPIRED` error is
+  `paused_run_cancel_after`. The recovery cases
+  `ready_subworkflow_not_started` and `terminal_workflow_running` are
+  `ready_child_graph_not_started` and `all_nodes_terminal_run_active`, in
+  the `case` of a `RUN_RECOVERY_LIMIT_REACHED` error and in the stored
+  recovery failures. These do not change: the Python fields
+  `SubWorkflowFailure.sub_workflow_id` and `sub_workflow_summary`, the
+  `workflow_context` member that a task reads (`workflow_id`,
+  `task_index`), the config field `paused_workflow_cancel_after`, and the
+  message texts. A user key that starts with `__h_` stays refused. Upgrade:
+  the run-table migration writes the new keys and values of a run result, a
+  run error, a node result and a phase-2 quarantine record (with the
+  digests, as for the codes), and the new case of each recovery failure. It
+  changes a data key only in the data of a built-in code that the engine
+  writes with that key, when the data has the members of the engine's
+  form in their order; an `ok` value and the data of a custom code keep
+  their keys. A user value under a built-in engine code, in the engine data
+  form, takes the new keys too: the rewrite cannot tell it from engine
+  data. A value that must change and is not in the compact form that
+  horsies writes makes the migration roll back before it writes anything.
+  Breaking: code that reads these keys or values from a stored value reads
+  the new texts.
+
 - **Breaking: 14 built-in error codes that name the workflow take new
   names, and the advance to release line 3 rewrites the stored codes
   (Python, Rust, TypeScript).** The new texts: `WORKFLOW_ENQUEUE_FAILED` is
