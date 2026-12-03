@@ -59,7 +59,7 @@ and there is no migration contract between pre-1.0 versions.
   `result of task <name> is <size> bytes, above the 1073741823 byte bound` and
   the error data `task_name` and `result_bytes`, built by the Python child.
   Now the core writes the error: `WORKER_SERIALIZATION_ERROR` with the message
-  `the result is above the 1073741823 byte bound` and the error data
+  `the result is above the 1073741780 byte bound` and the error data
   `task_name` and `result_bytes_above`, the text that the Rust and TypeScript
   clients store. The error data of Python no longer holds `result_bytes`. New
   public name: `horsies_core::result_over_bound_envelope_text`.
