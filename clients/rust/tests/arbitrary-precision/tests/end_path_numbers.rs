@@ -6,7 +6,7 @@
 use std::convert::Infallible;
 
 use horsies::__private::serde::Deserialize;
-use horsies::__private::{blocking_end_path, EncodePlainOutput, OutputProbe, TaskResult};
+use horsies::__private::{blocking_end_path, EncodePlainOutput, OutputProbe, RawTaskResult};
 use horsies::TaskError;
 use serde_json::Value;
 
@@ -24,8 +24,9 @@ fn stored(returned: Value) -> Result<Vec<u8>, String> {
         |value, path| (&OutputProbe::new(value)).encode_end(path),
     );
     match result {
-        TaskResult::Ok(bytes) => Ok(bytes),
-        TaskResult::Err(error) => Err(error.message.unwrap_or_default()),
+        RawTaskResult::Ok(blocks) => Ok(blocks.into_vec()),
+        RawTaskResult::OverBound(over) => Err(over.to_string()),
+        RawTaskResult::Err(error) => Err(error.message.unwrap_or_default()),
     }
 }
 
@@ -97,7 +98,8 @@ fn a_float_is_written_in_python_notation_as_the_plain_path_writes_it() {
         |value, path| (&OutputProbe::new(value)).encode_end(path),
     );
     match plain {
-        TaskResult::Ok(bytes) => assert_eq!(bytes, b"[1e-05,0.1,1.0]".to_vec()),
-        TaskResult::Err(error) => panic!("the plain path refused: {error:?}"),
+        RawTaskResult::Ok(blocks) => assert_eq!(blocks.into_vec(), b"[1e-05,0.1,1.0]".to_vec()),
+        RawTaskResult::OverBound(over) => panic!("the plain path went over the bound: {over}"),
+        RawTaskResult::Err(error) => panic!("the plain path refused: {error:?}"),
     }
 }
