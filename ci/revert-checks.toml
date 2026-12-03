@@ -147,12 +147,38 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_leaflost9_" }
 [[check]]
 id = "coverage-runs-once-in-a-reaper-pass"
 file = "core/src/worker/recovery.rs"
-find = '        CoverageBeforeTheSteps::Ran => {}'
-replace = '        CoverageBeforeTheSteps::Ran => partition_coverage_part(reaper, state, fence).await?,'
+find = '        CoverageBeforeTheSteps::Ran(CoveragePassVerdict::Ensured) => {}'
+replace = '''        CoverageBeforeTheSteps::Ran(CoveragePassVerdict::Ensured) => {
+            partition_coverage_part(reaper, state, fence).await?;
+        }'''
 command = 'cargo test -p horsies-core --lib -- worker::recovery::reaper_pass_ports::a_reaper_pass_creates_a_lost_leaf_again_and_names_it_in_the_health_payload --exact'
 expect = "fail"
 timeout_minutes = 45
 env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_onecover_" }
+
+[[check]]
+id = "coverage-runs-again-after-a-failed-early-pass"
+file = "core/src/worker/recovery.rs"
+find = '''        CoverageBeforeTheSteps::Ran(CoveragePassVerdict::NotEnsured) => {
+            partition_coverage_part(reaper, state, fence).await?;
+        }'''
+replace = '        CoverageBeforeTheSteps::Ran(CoveragePassVerdict::NotEnsured) => {}'
+command = 'cargo test -p horsies-core --lib -- worker::recovery::reaper_pass_ports::a_failed_early_pass_leaves_the_coverage_pass_of_the_due_maintenance_to_run --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_coverretry_" }
+
+[[check]]
+id = "coverage-runs-in-maintenance-with-no-early-pass"
+file = "core/src/worker/recovery.rs"
+find = '''        CoverageBeforeTheSteps::NotRun => {
+            partition_coverage_part(reaper, state, fence).await?;
+        }'''
+replace = '        CoverageBeforeTheSteps::NotRun => {}'
+command = 'cargo test -p horsies-core --lib -- worker::recovery::reaper_pass_ports::a_reaper_pass_with_current_readers_runs_the_coverage_pass_of_its_due_maintenance --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_covernorun_" }
 
 [[check]]
 id = "recreated-after-loss-decoded"
@@ -521,7 +547,7 @@ id = "missing-leaf-early-pass-runs-outside-the-reaper-gate"
 file = "core/src/worker/recovery.rs"
 find = '''
             () = pass_due => {
-                let early_pass: Result<(), PassEnd<std::convert::Infallible>> =
+                let early_pass: Result<CoveragePassVerdict, PassEnd<std::convert::Infallible>> =
                     run_early_coverage_pass(
                         reaper,
                         state,
@@ -530,7 +556,8 @@ find = '''
                     )
                     .await;
                 match early_pass {
-                    Ok(()) => {}
+                    // The spacing of the next early pass took the verdict.
+                    Ok(CoveragePassVerdict::Ensured | CoveragePassVerdict::NotEnsured) => {}
                     Err(end) => end.completed(),
                 }
             }

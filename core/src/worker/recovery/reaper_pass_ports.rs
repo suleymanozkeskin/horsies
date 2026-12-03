@@ -1066,9 +1066,9 @@ async fn reaper_pass_with_coverage_due(pool: &TestPool, health: &ReaperHealth) {
 ///
 /// The published readers name the dropped leaf, so the second pass runs
 /// the early coverage pass before its recovery steps, and that pass creates
-/// the leaf again. Its partition maintenance is also due: it runs its
-/// pruning, but no second coverage pass, so the coverage health stays the
-/// health of the early pass.
+/// the leaf again and ensures the coverage. Its partition maintenance is
+/// also due: it runs its pruning, but no second coverage pass, so the
+/// coverage health stays the health of the early pass.
 #[tokio::test]
 async fn a_reaper_pass_creates_a_lost_leaf_again_and_names_it_in_the_health_payload() {
     let pool = migrated_pool().await;
@@ -1117,6 +1117,103 @@ async fn a_reaper_pass_creates_a_lost_leaf_again_and_names_it_in_the_health_payl
     .await
     .expect("count the loss rows");
     assert_eq!(losses, 1);
+}
+
+/// One reaper pass on `pool` with partition maintenance due now, the
+/// default recovery and `retention`, that writes into `health` and counts
+/// the failures of its steps in `failures`.
+async fn reaper_pass_with_coverage_due_counting(
+    pool: &TestPool,
+    retention: &RetentionConfig,
+    health: &ReaperHealth,
+    failures: &mut RecoveryFailures,
+) {
+    let mut next_retention_cleanup = tokio::time::Instant::now() + Duration::from_secs(3_600);
+    let mut next_partition_maintenance = MaintenanceDue::now();
+    run_reaper_pass(
+        &PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust),
+        crate::test_support::child_specs::no_child_specs().as_ref(),
+        &RecoveryConfig::default(),
+        retention,
+        health,
+        &mut next_retention_cleanup,
+        &mut next_partition_maintenance,
+        &mut OrphanSweepState::default(),
+        &mut UnheldOwners::default(),
+        failures,
+        &mut crate::worker::recovery::early_coverage::EarlyCoverageSpacing::new(
+            std::time::Duration::from_secs(3_600),
+        ),
+        &WorkerTelemetry::Off,
+    )
+    .await;
+}
+
+/// A reaper pass whose published readers are current runs no early
+/// coverage pass, so its due partition maintenance runs the coverage pass:
+/// the coverage health is written and ends `ensured`, and the coverage step
+/// has no failure.
+#[tokio::test]
+async fn a_reaper_pass_with_current_readers_runs_the_coverage_pass_of_its_due_maintenance() {
+    let pool = migrated_pool().await;
+    let health = new_reaper_health();
+    let mut failures =
+        RecoveryFailures::new(crate::telemetry::registry::OptionalCounter::NotRecorded);
+
+    reaper_pass_with_coverage_due_counting(
+        &pool,
+        &RetentionConfig::default(),
+        &health,
+        &mut failures,
+    )
+    .await;
+
+    let coverage = health
+        .read()
+        .await
+        .partition_coverage
+        .clone()
+        .expect("the due maintenance wrote the coverage health");
+    assert_eq!(coverage["state"], "ensured", "{coverage}");
+    assert_eq!(failures.in_a_row(RecoveryStep::PartitionCoverage), 0);
+}
+
+/// A reaper pass whose published readers name a dropped leaf runs the early
+/// coverage pass, and that pass does not ensure the coverage: a history
+/// horizon of one day is below two future leaves, so each coverage pass of
+/// this config is refused before any statement. The due partition
+/// maintenance of the same pass then runs its own coverage pass, so the
+/// coverage step fails twice in a row, and the pruning runs.
+#[tokio::test]
+async fn a_failed_early_pass_leaves_the_coverage_pass_of_the_due_maintenance_to_run() {
+    let pool = migrated_pool().await;
+    let _leaf = drop_tomorrows_leaf(&pool).await;
+    let retention = RetentionConfig {
+        history_leaf_horizon_days: 1,
+        ..RetentionConfig::default()
+    };
+    let health = new_reaper_health();
+    let mut failures =
+        RecoveryFailures::new(crate::telemetry::registry::OptionalCounter::NotRecorded);
+
+    reaper_pass_with_coverage_due_counting(&pool, &retention, &health, &mut failures).await;
+
+    assert_eq!(
+        failures.in_a_row(RecoveryStep::PartitionCoverage),
+        2,
+        "the early pass and the due maintenance each ran a coverage pass"
+    );
+    let coverage = health
+        .read()
+        .await
+        .partition_coverage
+        .clone()
+        .expect("the pass wrote the coverage health");
+    assert_eq!(coverage["state"], "error", "{coverage}");
+    assert!(
+        health.read().await.partition_pruning.is_some(),
+        "the due partition maintenance ran its pruning"
+    );
 }
 
 /// One reaper pass on `pool` whose periodic coverage is not due (the next
