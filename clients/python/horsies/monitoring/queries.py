@@ -60,6 +60,7 @@ from horsies._core import (
     WorkflowRunsQuery as CoreWorkflowRunsQuery,
 )
 from horsies.core.app import Horsies
+from horsies._catalog.status import WorkflowStatus
 from horsies.core.codec.json_io import validate_core_model_json
 from horsies.core.models.tasks import (
     ContractCode,
@@ -526,21 +527,24 @@ async def list_workflow_runs(
     app: Horsies,
     *,
     workflow_name: str | None,
-    status: str | None,
+    status: WorkflowStatus | None,
     limit: WorkflowRunsLimit,
 ) -> MonitoringResult[list[WorkflowRunSummary]]:
     """Recent root workflow runs, newest first.
 
     Runs created at one time come by id, highest first, so a page does not
     reorder between polls. ``workflow_name`` and ``status`` are independent
-    exact-match filters combined with AND; a status no run carries yields an
-    empty list. One statement (``horsies_monitoring_runs``).
+    exact-match filters combined with AND; ``status`` is a ``WorkflowStatus``
+    (``None`` keeps every state), so a state that no run has yields an empty
+    list. One statement (``horsies_monitoring_runs``).
 
     The core runs the statement on the broker's core handle; the read
     validates the JSON text of the core's model.
     """
     query = CoreWorkflowRunsQuery(
-        workflow_name=workflow_name, status=status, limit=limit.value,
+        workflow_name=workflow_name,
+        status=None if status is None else status.value,
+        limit=limit.value,
     )
     operation = 'workflow runs query'
     try:

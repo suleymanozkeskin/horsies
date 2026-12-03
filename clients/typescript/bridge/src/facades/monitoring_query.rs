@@ -21,7 +21,7 @@ use horsies_core::monitoring::{
     TaskFacetsQuery, TaskFilters, TaskGroupBy, TaskListQuery, TaskSortField, TaskStatusCountsQuery,
     WorkflowRunsQuery,
 };
-use horsies_core::TaskStatus;
+use horsies_core::{RunState, TaskStatus};
 use napi::bindgen_prelude::BigInt;
 use napi_derive::napi;
 
@@ -32,6 +32,9 @@ const WHOLE_NUMBER_RULE: &str = "a whole number from -9007199254740991 to 900719
 
 /// The rule of a task status text.
 const TASK_STATUS_RULE: &str = "the wire value of a task status, for example FAILED";
+
+/// The rule of a run state text.
+const RUN_STATE_RULE: &str = "the stored text of a run state, for example ACTIVE";
 
 /// The largest integer that a JavaScript number holds exactly.
 const MAX_EXACT_NUMBER: f64 = 9_007_199_254_740_991.0;
@@ -357,7 +360,10 @@ pub fn workflow_runs_query(arg: WorkflowRunsArg) -> Result<WorkflowRunsQuery, Qu
     };
     let status = match arg.status {
         RunStatusArg::AnyStatus => None,
-        RunStatusArg::Status { status } => Some(status),
+        RunStatusArg::Status { status } => Some(
+            RunState::try_from(status.as_str())
+                .map_err(|_| BoundaryRefusal::new("status", RUN_STATE_RULE))?,
+        ),
     };
     let query = WorkflowRunsQuery::new()
         .with_workflow_name(workflow_name)
@@ -664,6 +670,24 @@ mod tests {
             };
             assert_eq!(refused_field(task_breakdown_query(arg)), QueryField::Limit);
         }
+    }
+
+    #[test]
+    fn a_run_status_that_is_no_run_state_is_a_defect() {
+        let arg = WorkflowRunsArg {
+            workflow_name: WorkflowNameArg::AnyName,
+            status: RunStatusArg::Status {
+                status: "RUNNING".to_owned(),
+            },
+            limit: CountArg::CoreDefault,
+        };
+        assert_eq!(
+            workflow_runs_query(arg).err(),
+            Some(QueryStop::Defect(BoundaryRefusal::new(
+                "status",
+                RUN_STATE_RULE
+            )))
+        );
     }
 
     #[test]

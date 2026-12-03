@@ -2118,3 +2118,12 @@ command = 'cargo test -p horsies-core --lib --features web -- web::tests::the_ta
 expect = "fail"
 timeout_minutes = 45
 env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "run-list-refuses-an-unknown-status"
+file = "core/src/web/common.rs"
+find = '''    RunState::try_from(text).map(Some).map_err(|unknown| {'''
+replace = '''    RunState::try_from(text).map(Some).or_else(|_| Ok::<_, String>(None)).map_err(|unknown| {'''
+command = 'cargo test -p horsies-core --features web --lib -- web::tests::the_run_list_refuses_a_status_that_is_no_run_state_with_the_accepted_values --exact'
+expect = "fail"
+timeout_minutes = 45

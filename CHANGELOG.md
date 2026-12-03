@@ -204,6 +204,11 @@ and there is no migration contract between pre-1.0 versions.
   build). Breaking: an exhaustive `match` or `switch` on the run state
   needs the `ACTIVE` arm in place of the two, and code that compares a
   run state with `PENDING` or `RUNNING` compares with `ACTIVE`.
+  The run list status filter takes the run state type in Python
+  (`WorkflowStatus`) and Rust (`RunState`; `WorkflowStatus` in the client
+  crate), so a string cannot be passed. The web route `GET /api/workflows`
+  refuses a `status` that is no run state with 400 `INVALID_INPUT` and the
+  accepted values.
 - **Core: a write owes its notices, and a drain sends them after the commit
   (migration 1034).** PostgreSQL holds one lock for the whole server from
   the `pg_notify` of a transaction to the end of its commit, and with a
