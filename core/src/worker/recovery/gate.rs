@@ -140,7 +140,7 @@ pub(super) fn advisory_key_reaper() -> i64 {
 /// - `U`: the fence admits a unit while `now + U <= s_k + T - M`, and `now`
 ///   reaches `s_k + K + 2E` before the next reply. The longest unit of the
 ///   pass must fit after that. Every unit of the pass is bounded by `D` or
-///   by a fixed term on top of it, so `U` is `D + 8 s` (a partition leaf
+///   by a fixed term on top of it, so `U` is `D + 10 s` (a partition leaf
 ///   creation) on a worker pool; `pool_timeout_seconds` is not a term.
 /// - `M` ([`GATE_IDLE_MARGIN`]): the lease ends `M` before the server can
 ///   end the gate, so a statement of an admitted unit reaches the server

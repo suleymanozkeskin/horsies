@@ -59,9 +59,9 @@ there is no migration contract between pre-1.0 versions.
   until the process ended, and no reaper of the cluster ran a recovery step.
   `T` is `5 s + 2 × min(D, 5 s) + U + 5 s + 1 s`: `D` is the runner heartbeat
   interval, and `U` is the longest unit of a pass (the longest of a partition
-  leaf creation of `D + 8 s` and a leaf detach statement of 15 s). `T` is 28 s
-  for `D` = 1 s and 149 s for `D` = 120 s. With the default configuration `T`
-  is 59 s, and recovery resumes within `T` plus one check interval, 89 s. The
+  leaf creation of `D + 10 s` and a leaf detach statement of 15 s). `T` is 28 s
+  for `D` = 1 s and 151 s for `D` = 120 s. With the default configuration `T`
+  is 61 s, and recovery resumes within `T` plus one check interval, 91 s. The
   class coverage read and the client family read of the reaper now run within
   `D`, as its other statements, and not within `pool_timeout_seconds`. On a
   pool with no worker loops (`horsies-core` used directly), `D` is
