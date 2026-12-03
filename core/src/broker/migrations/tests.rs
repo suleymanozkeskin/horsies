@@ -7597,6 +7597,33 @@ async fn a_retry_list_not_in_the_compact_form_stops_the_run_tables_migration() {
     database.drop().await;
 }
 
+/// A node retry list with an old code text and white space inside the
+/// list, after a compact `"retry_for":`, stops the run-table migration: the
+/// rebuild of the list with no change differs from the stored list, so a
+/// rewrite would change bytes other than the code. The migration rolls
+/// back.
+#[tokio::test]
+async fn a_retry_list_with_white_space_inside_it_stops_the_run_tables_migration() {
+    let database = database_before_the_run_tables_with(STORED_CODES_BEFORE_THE_RUN_TABLES).await;
+    database
+        .execute(
+            r#"UPDATE horsies_workflow_tasks
+               SET task_options = '{"retry_policy":{"retry_for":["WORKFLOW_FAILED", "TASK_EXCEPTION"]}}'
+               WHERE task_index = 2"#,
+        )
+        .await;
+
+    let stopped = database.advance_install(ClientFamily::Rust).await;
+
+    let refusal = run_tables_refusal(&database, stopped).await;
+    assert_eq!(refusal.code(), &SqlState::DATA_EXCEPTION, "{refusal}");
+    assert_eq!(
+        refusal.message(),
+        r#"the retry_for list of the node 00000000-0000-4000-8000-00000000e102 is not in the compact form that the code rewrite reads: ["WORKFLOW_FAILED", "TASK_EXCEPTION"]"#,
+    );
+    database.drop().await;
+}
+
 /// A stored custom code with the new text of a renamed built-in code, at
 /// each place that the custom-code check reads, and an attempt archive of a
 /// version that the check does not read, stop the run-table migration at
