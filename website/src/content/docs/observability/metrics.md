@@ -110,6 +110,8 @@ At the stop, the endpoint serves until the drain of the worker ends, so the last
 | `horsies.finalize.retries` | When an outcome write is sent again |
 | `horsies.finalize.held_bytes` | When the worker starts or stops holding a finished result while its end write waits; 0 at the worker start |
 | `horsies.recovery.tasks`, `horsies.recovery.pass.failures` | At each pass of the reaper |
+| `horsies.recovery.gate.lost` | When a pass of the reaper loses the cluster-wide reaper gate |
+| `horsies.recovery.gate.busy_past_bound` | Once per run of reaper intervals in which another session holds the cluster-wide reaper gate past the idle bound of the gate plus one check interval |
 | `horsies.worker.children.started`, `horsies.worker.children.replaced`, `horsies.worker.child.boot.duration` | When a child sends its ready frame, or a slot replaces its child |
 | `horsies.worker.claim.passes` | At each pass of the claim loop |
 | `horsies.worker.seats`, `horsies.worker.seats.in_use`, `horsies.worker.slots.down`, `horsies.worker.memory.rss{process="parent"}`, `horsies.worker.memory.rss{process="children"}` | At each worker snapshot, from the values that the snapshot writes: once per `recovery.worker_state_snapshot_interval_ms` (30 seconds by default), not at a scrape |

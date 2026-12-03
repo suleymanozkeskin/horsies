@@ -648,6 +648,30 @@ pub(crate) fn session_core_pool_for_test_url(url: &str, size: u32) -> CorePool {
     .expect("the URL of a test pool is accepted by the statement layer")
 }
 
+/// The main pool of a worker process on the test database of `url`, as
+/// [`BrokerPools::open_with_loops`] builds it for a worker: the worker
+/// profile, `loops`, and the declared `pool_timeout_seconds`; the other
+/// settings are the defaults of the URL. Connects to nothing until the
+/// first checkout.
+#[cfg(test)]
+pub(crate) fn worker_main_pool_for_test_url(
+    url: &str,
+    loops: LoopWork,
+    pool_timeout_seconds: u32,
+) -> CorePool {
+    let mut config = PostgresConfig::from_database_url(url);
+    config.pool_timeout_seconds = pool_timeout_seconds;
+    let pools = BrokerPools::open_with_loops(
+        &config,
+        PoolProfile::Worker,
+        loops,
+        &ConnectionEnvironment::isolated(),
+        &Arc::new(OversizedEvictions::default()),
+    )
+    .expect("the settings of a test worker pool are accepted by the statement layer");
+    pools.main
+}
+
 /// The checkout wait of [`unpinged_single_connection_core_pool_for_url`].
 #[cfg(test)]
 const TEST_CHECKOUT_WAIT: Duration = Duration::from_secs(30);

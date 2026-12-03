@@ -1,1 +1,184 @@
 # Revert checks of the next integration group (every check of the group). Format: ci/README.md.
+
+# ---- Reaper gate: a stopped holder holds the gate for at most its idle bound; a live holder keeps it ----
+# The try-lock statement sets idle_in_transaction_session_timeout for the gate transaction only; the keeper
+# sends SELECT 1 on it; the lease fences each unit of the pass by the unit's own bound.
+
+[[check]]
+id = "reaper-gate-try-lock-sets-idle-bound"
+file = "core/src/worker/recovery/gate.rs"
+find = '''     set_config('idle_in_transaction_session_timeout', $2, true) AS idle_bound",'''
+replace = '''     $2::text AS idle_bound",'''
+command = 'cargo test -p horsies-core --lib -- worker::recovery::gate::tests::the_server_ends_a_silent_holder_and_a_peer_takes_the_gate worker::recovery::tests::a_peer_reaper_recovers_within_the_idle_bound_of_a_frozen_holder'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_rgidle_" }
+
+[[check]]
+id = "reaper-gate-keeper-sends-keepalives"
+file = "core/src/worker/recovery/gate.rs"
+find = '        tokio::time::sleep(timing.keepalive_interval).await;'
+replace = '        tokio::time::sleep(timing.idle_bound().saturating_mul(10)).await;'
+command = 'cargo test -p horsies-core --lib -- worker::recovery::gate::tests::a_held_gate_is_kept_alive_past_its_idle_bound'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_rgkeep_" }
+
+[[check]]
+id = "reaper-gate-failed-keepalive-loses-lease"
+file = "core/src/worker/recovery/gate.rs"
+find = '                lease.lose(failure);'
+replace = '                drop(failure);'
+command = 'cargo test -p horsies-core --lib -- worker::recovery::gate::tests::a_failed_keepalive_loses_the_gate_and_stops_the_pass'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_rglost_" }
+
+[[check]]
+id = "reaper-fence-admits-by-the-unit-own-bound"
+file = "core/src/worker/recovery/gate.rs"
+find = '        let unit_end = Instant::now().checked_add(self.unit_bounds.of(unit));'
+replace = '        let unit_end = Instant::now().checked_add(self.unit_bounds.of(unit).min(self.unit_bounds.worker_parent_work));'
+command = 'cargo test -p horsies-core --lib -- worker::recovery::gate::tests::the_fence_admits_a_unit_only_when_its_own_bound_fits_the_lease --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "reaper-idle-bound-includes-longest-unit"
+file = "core/src/worker/recovery/gate.rs"
+find = '''            .saturating_add(self.unit_bounds.longest())
+'''
+replace = ''
+command = 'cargo test -p horsies-core --lib -- worker::recovery::gate::tests::the_idle_bound_is_the_sum_of_its_terms --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "reaper-longest-unit-includes-leaf-creation"
+file = "core/src/worker/recovery/gate.rs"
+find = '''            .max(self.leaf_creation)
+'''
+replace = ''
+command = 'cargo test -p horsies-core --lib -- worker::recovery::gate::tests::the_longest_unit_is_the_longest_of_each_class --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "reaper-idle-bound-excludes-pool-timeout"
+file = "core/src/worker/recovery/gate.rs"
+find = '''                detach_statement: detach_statement_bound(),
+'''
+replace = '''                detach_statement: detach_statement_bound().max(pool.caller_work_bound()),
+'''
+command = 'cargo test -p horsies-core --lib -- worker::recovery::gate::tests::the_idle_bound_of_a_worker_pool_does_not_follow_pool_timeout_seconds --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "reaper-lost-lease-stays-lost"
+file = "core/src/worker/recovery/gate.rs"
+find = '''            LeaseState::Lost(_) => {}
+'''
+replace = '''            LeaseState::Lost(_) => record.state = LeaseState::HeldUntil(end),
+'''
+command = 'cargo test -p horsies-core --lib -- worker::recovery::gate::tests::a_lost_lease_admits_no_unit_and_stays_lost --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "reaper-lease-ended-before-completion-is-lost"
+file = "core/src/worker/recovery/gate.rs"
+find = '''            (LeaseState::HeldUntil(lease_end), PassEnd::Completed) if *lease_end < now => {
+                Err(GateLoss::LeaseEnded)
+            }
+'''
+replace = ''
+command = 'cargo test -p horsies-core --lib -- worker::recovery::gate::tests::a_pass_that_completes_after_its_lease_ended_lost_its_gate --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "reaper-idle-bound-out-of-range-warns-once"
+file = "core/src/worker/recovery.rs"
+find = '''            IdleBoundNotice::Logged
+        }
+'''
+replace = '''            IdleBoundNotice::NotLogged
+        }
+'''
+command = 'cargo test -p horsies-core --lib -- worker::recovery::tests::an_idle_bound_out_of_range_runs_the_reaper_ungated_with_one_warning --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_rgrange_" }
+
+[[check]]
+id = "reaper-long-pass-warns-once"
+file = "core/src/worker/recovery/gate.rs"
+find = '            (LongPassReport::Reported, _) => (LongPassReport::Reported, LongPassEvent::Nothing),'
+replace = '            (LongPassReport::Reported, _) => (LongPassReport::Reported, LongPassEvent::PastBound),'
+command = 'cargo test -p horsies-core --lib -- worker::recovery::gate::tests::a_long_pass_is_reported_once worker::recovery::gate::tests::a_long_pass_logs_one_warning_from_its_holder'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_rglong_" }
+
+[[check]]
+id = "reaper-busy-run-reports-once"
+file = "core/src/worker/recovery/gate.rs"
+find = '''                            report: BusyReport::Reported,
+                        },
+                        BusyEvent::PastBound { busy_for },'''
+replace = '''                            report: BusyReport::NotReported,
+                        },
+                        BusyEvent::PastBound { busy_for },'''
+command = 'cargo test -p horsies-core --lib -- worker::recovery::gate::tests::a_busy_run_is_reported_once_past_its_bound_and_once_when_it_ends worker::recovery::tests::a_busy_run_past_its_bound_logs_info_once_and_counts_once'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "reaper-busy-run-past-bound-logs-info"
+file = "core/src/worker/recovery.rs"
+find = '''            telemetry.gate_busy_past_bound();
+            tracing::info!('''
+replace = '''            telemetry.gate_busy_past_bound();
+            tracing::warn!('''
+command = 'cargo test -p horsies-core --lib -- worker::recovery::tests::a_busy_run_past_its_bound_logs_info_once_and_counts_once --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "reaper-lost-gate-counted"
+file = "core/src/worker/recovery.rs"
+find = '''            telemetry.gate_lost();
+'''
+replace = ''
+command = 'cargo test -p horsies-core --lib -- worker::recovery::tests::a_lost_gate_logs_one_warning_and_counts_once --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "reaper-pass-stops-at-a-refused-unit"
+file = "core/src/worker/recovery/owner_gone.rs"
+find = '''    if let Err(refusal) = fence.admit(PassUnit::WorkerParentWork) {
+        return Ok(Fenced::Stopped(refusal));
+    }
+    let started = Instant::now();'''
+replace = '''    let started = Instant::now();'''
+command = 'cargo test -p horsies-core --lib -- worker::recovery::tests::a_pass_whose_fence_refuses_its_first_unit_runs_no_unit --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_rgstop_" }
+
+# ---- Log capture: an event reaches the capture of its thread when a thread with no subscriber reached its callsite first ----
+# The first capture registers a second dispatcher for the life of the process, so tracing-core never takes the
+# interest of a new callsite from the default of one thread (`has_just_one`).
+
+[[check]]
+id = "log-capture-registers-a-second-dispatcher"
+file = "core/src/test_support/log_capture.rs"
+find = '''        let _registered: &tracing::Dispatch =
+            ASK_EACH_THREAD.get_or_init(|| tracing::Dispatch::new(AskEachThread));
+'''
+replace = ''
+command = 'cargo test -p horsies-core --lib -- test_support::log_capture::tests::an_event_whose_callsite_another_thread_registered_first_is_captured --exact'
+expect = "fail"
+timeout_minutes = 45

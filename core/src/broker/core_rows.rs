@@ -56,6 +56,39 @@ impl StatementLog {
     }
 }
 
+/// Who a read on the main core pool runs for: it sets the checkout class
+/// and the deadline of the read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReadUnit {
+    /// A caller of the handle: a batch checkout ([`CheckoutClass::Batch`]),
+    /// within `pool_timeout_seconds` ([`CorePool::caller_work_deadline`]).
+    Caller,
+    /// The reaper of a worker: a reserved checkout
+    /// ([`CheckoutClass::Reserved`]), within one unit of the worker parent
+    /// ([`CorePool::worker_parent_work_deadline`]), as every other statement
+    /// of a reaper pass.
+    Reaper,
+}
+
+impl ReadUnit {
+    /// The checkout class of the read. Pure.
+    pub(crate) fn checkout_class(self) -> CheckoutClass {
+        match self {
+            ReadUnit::Caller => CheckoutClass::Batch,
+            ReadUnit::Reaper => CheckoutClass::Reserved,
+        }
+    }
+
+    /// The deadline of a read on `pool` that starts now. Reads the monotonic
+    /// clock.
+    pub(crate) fn deadline(self, pool: &CorePool) -> WorkDeadline {
+        match self {
+            ReadUnit::Caller => pool.caller_work_deadline(),
+            ReadUnit::Reaper => pool.worker_parent_work_deadline(),
+        }
+    }
+}
+
 /// Checks out a connection of `pool` for a unit of broker work whose first
 /// statement is `first` and whose deadline is `deadline`, built by the
 /// caller before this checkout. Broker work is never reserved work, so the

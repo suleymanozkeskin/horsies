@@ -13,7 +13,7 @@ use serial_test::serial;
 use uuid::Uuid;
 
 use super::*;
-use crate::broker::expiry_and_orphans::expired_tasks;
+use crate::broker::expiry_and_orphans::{expire_pending_pass, expired_tasks};
 use crate::broker::pools::core_pool_for_test_url;
 use crate::broker::BrokerError;
 use crate::core::lifecycle::MovedRow;

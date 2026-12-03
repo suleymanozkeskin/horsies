@@ -52,6 +52,7 @@ use crate::broker::core_rows::{column, one_row, read_rows, RowDecodeError, State
 use crate::core::lifecycle::{decode_stale_attempt_row, StaleAttemptOutcome};
 use crate::db::{BoundStatement, CheckoutClass, CorePool, ParameterType, Row, TypedStatement};
 use crate::telemetry::trace_carrier::StoredTraceId;
+use crate::worker::recovery::fence::{Fenced, PassFence, PassUnit, Unfenced};
 
 use super::error::BrokerError;
 
@@ -1028,12 +1029,30 @@ pub(crate) async fn requeue_stale_claimed_pass(
     stale_after: ThresholdMs,
     requeued: impl FnMut(&[RecoveredTask]),
 ) -> Result<StaleClaimsRequeuePass, StaleClaimsRequeueFailed> {
+    requeue_stale_claimed_pass_under(pool, log, stale_after, requeued, &Unfenced)
+        .await
+        .map(Fenced::ran)
+}
+
+/// [`requeue_stale_claimed_pass`] under `fence`: each batch is a unit of the
+/// worker parent that `fence` admits. A refused batch stops the pass; the
+/// batches before it stay committed, and their rows were told.
+///
+/// Errors: as [`requeue_stale_claimed_pass`].
+pub(crate) async fn requeue_stale_claimed_pass_under<F: PassFence>(
+    pool: &CorePool,
+    log: StatementLog,
+    stale_after: ThresholdMs,
+    requeued: impl FnMut(&[RecoveredTask]),
+    fence: &F,
+) -> Result<Fenced<StaleClaimsRequeuePass, F::Refusal>, StaleClaimsRequeueFailed> {
     let full_batch = STALE_CLAIMED_REQUEUE_BATCH.get().unsigned_abs();
     requeue_pass_with(
         full_batch,
         STALE_CLAIMED_REQUEUE_MAX_BATCHES_PER_PASS,
         || requeue_stale_claims(pool, log, stale_after, STALE_CLAIMED_REQUEUE_BATCH),
         requeued,
+        fence,
     )
     .await
 }
@@ -1042,23 +1061,25 @@ pub(crate) async fn requeue_stale_claimed_pass(
 /// [`requeue_gone_owner_claims`] in batches of
 /// [`STALE_CLAIMED_REQUEUE_BATCH`] rows until a batch is short, and at most
 /// [`STALE_CLAIMED_REQUEUE_MAX_BATCHES_PER_PASS`] batches. Each batch commits
-/// alone. `requeued` gets the rows of each batch once it committed. Logs
-/// nothing.
+/// alone, and is a unit of the worker parent that `fence` admits.
+/// `requeued` gets the rows of each batch once it committed. Logs nothing.
 ///
 /// Errors: [`StaleClaimsRequeueFailed`] with the rows of the batches before
 /// the failed one.
-pub(crate) async fn requeue_gone_owner_pass(
+pub(crate) async fn requeue_gone_owner_pass<F: PassFence>(
     pool: &CorePool,
     log: StatementLog,
     owner: &GoneOwner,
     requeued: impl FnMut(&[RecoveredTask]),
-) -> Result<StaleClaimsRequeuePass, StaleClaimsRequeueFailed> {
+    fence: &F,
+) -> Result<Fenced<StaleClaimsRequeuePass, F::Refusal>, StaleClaimsRequeueFailed> {
     let full_batch = STALE_CLAIMED_REQUEUE_BATCH.get().unsigned_abs();
     requeue_pass_with(
         full_batch,
         STALE_CLAIMED_REQUEUE_MAX_BATCHES_PER_PASS,
         || requeue_gone_owner_claims(pool, log, owner, STALE_CLAIMED_REQUEUE_BATCH),
         requeued,
+        fence,
     )
     .await
 }
@@ -1066,19 +1087,24 @@ pub(crate) async fn requeue_gone_owner_pass(
 /// The loop of a requeue pass: at most `max_batches` calls of
 /// `requeue_batch`, each of which requeues at most `full_batch` rows and
 /// returns them; `requeued` gets the rows of each batch. Stops at the first
-/// short batch, at the first failure, or after `max_batches` full batches.
-async fn requeue_pass_with<F, Fut>(
+/// short batch, at the first failure, at the first batch that `fence`
+/// refuses, or after `max_batches` full batches.
+async fn requeue_pass_with<B, Fut, F: PassFence>(
     full_batch: u32,
     max_batches: u32,
-    mut requeue_batch: F,
+    mut requeue_batch: B,
     mut requeued: impl FnMut(&[RecoveredTask]),
-) -> Result<StaleClaimsRequeuePass, StaleClaimsRequeueFailed>
+    fence: &F,
+) -> Result<Fenced<StaleClaimsRequeuePass, F::Refusal>, StaleClaimsRequeueFailed>
 where
-    F: FnMut() -> Fut,
+    B: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<Vec<RecoveredTask>, BrokerError>>,
 {
     let mut count: u64 = 0;
     for _ in 0..max_batches {
+        if let Err(refusal) = fence.admit(PassUnit::WorkerParentWork) {
+            return Ok(Fenced::Stopped(refusal));
+        }
         let rows = match requeue_batch().await {
             Ok(rows) => rows,
             Err(error) => {
@@ -1092,10 +1118,14 @@ where
         count += u64::try_from(rows.len()).unwrap_or(u64::MAX);
         let short = u32::try_from(rows.len()).is_ok_and(|rows| rows < full_batch);
         if short {
-            return Ok(StaleClaimsRequeuePass::Drained { requeued: count });
+            return Ok(Fenced::Ran(StaleClaimsRequeuePass::Drained {
+                requeued: count,
+            }));
         }
     }
-    Ok(StaleClaimsRequeuePass::BoundReached { requeued: count })
+    Ok(Fenced::Ran(StaleClaimsRequeuePass::BoundReached {
+        requeued: count,
+    }))
 }
 
 /// Run one bound statement alone on `pool` as reserved work.
@@ -1222,8 +1252,10 @@ mod tests {
                 std::future::ready(answer.map(requeued_rows))
             },
             |rows| handed_on.push(rows.len()),
+            &Unfenced,
         )
-        .await;
+        .await
+        .map(Fenced::ran);
         (pass, batches, handed_on)
     }
 

@@ -61,6 +61,19 @@ A step of the reaper that keeps failing still runs at each pass. Its log is:
 
 Each line has the field `step`. When the worker records metrics, `horsies.recovery.pass.failures{step}` counts every failure. See the [Metric Reference](/horsies/observability/metric-reference/#horsiesrecoverypassfailures).
 
+## Records of the Reaper Gate
+
+The reaper passes of a cluster run one at a time: a pass runs only while its worker holds the cluster-wide reaper gate. The gate transaction ends on the server after the idle bound `T` of the gate (59 seconds with the default configuration), so a worker process that stops while it holds the gate holds it for at most `T`. The records:
+
+| Record | Level | When |
+|--------|-------|------|
+| `reaper pass skipped: another worker holds the gate` | DEBUG | Each interval in which another session holds the gate |
+| `the reaper gate has been held by another session for ...` | INFO | Once per run of such intervals that lasts past `T` plus one check interval; `horsies.recovery.gate.busy_past_bound` counts it |
+| `the reaper gate is free again after ...` | INFO | At the end of a run that was reported |
+| `this worker's reaper pass has held the cluster-wide reaper gate for ...` | WARN | Once per pass that holds the gate past `T` plus one check interval, from the worker of that pass, with the field `place` |
+| `reaper gate lost during a pass ...` | WARN | A pass whose keep-alive failed, or whose lease ended with no reply; the pass stops before its next unit of work, or it completed after the lease ended. `horsies.recovery.gate.lost` counts it |
+| `the idle bound ... of the reaper gate is above ...` | WARN | Once per reaper loop, at its first interval, when the server does not accept `T` (a pool with no worker loops and a large `pool_timeout_seconds`); the passes of that worker run with no gate |
+
 ## Things to Avoid
 
 **Don't parse `attempt` out of a message text.** Read the field: the message of a record does not always name the attempt.

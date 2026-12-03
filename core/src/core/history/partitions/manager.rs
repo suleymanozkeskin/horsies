@@ -19,6 +19,7 @@ use crate::db::{
     CorePool, IsolationLevel, ParameterType, PartitionDdl, PartitionDdlBound, PooledConnection,
     RollbackOutcome, SqlIdentifier, StatementFailure, Transaction, TypedStatement, WorkDeadline,
 };
+use crate::worker::recovery::fence::{Fenced, PassFence, PassUnit, Unfenced};
 
 use super::locks::unlock_leaf_in_session;
 use super::retirement::{
@@ -158,21 +159,42 @@ pub(crate) async fn detach_expired_leaf(
     log: StatementLog,
     command: &DetachExpiredHistoryLeaf,
 ) -> Result<DetachExpiredLeafOutcome, HistoryError> {
+    detach_expired_leaf_under(pool, log, command, &Unfenced)
+        .await
+        .map(Fenced::ran)
+}
+
+/// [`detach_expired_leaf`] under `fence`: the fence admits the setup unit
+/// (a unit of the worker parent), the detach statement and the unit after
+/// it. A refused unit does not run, and the result is [`Fenced::Stopped`].
+///
+/// After a refusal the connection is discarded, so PostgreSQL releases the
+/// session lock and the session timeouts end with the socket. A refusal
+/// before the detach statement changes nothing. A refusal after the detach
+/// statement leaves the leaf detached and not recorded; the finalization of
+/// an interrupted detach ([`finalize_interrupted_detach`]) records it in a
+/// later pass.
+///
+/// Errors: as [`detach_expired_leaf`].
+pub(crate) async fn detach_expired_leaf_under<F: PassFence>(
+    pool: &CorePool,
+    log: StatementLog,
+    command: &DetachExpiredHistoryLeaf,
+    fence: &F,
+) -> Result<Fenced<DetachExpiredLeafOutcome, F::Refusal>, HistoryError> {
     let leaf = command.leaf();
-    let deadline = pool.worker_parent_work_deadline();
-    let mut connection =
-        SessionConnection::new(maintenance_connection(pool, &BEGIN_LEAF_DETACH, deadline).await?);
-    let detach = detach_retention_leaf(
-        pool,
-        &mut connection,
-        log,
+    let (mut connection, deadline) = match open_detach_session(pool, fence).await? {
+        Fenced::Ran(session) => session,
+        Fenced::Stopped(refusal) => return Ok(Fenced::Stopped(refusal)),
+    };
+    let target = DetachTarget {
         leaf,
-        DetachStep::Concurrently,
-        command.statement_timeout_ms(),
-        deadline,
-    )
-    .await?;
-    Ok(match detach {
+        step: DetachStep::Concurrently,
+        statement_timeout_ms: command.statement_timeout_ms(),
+    };
+    let detach =
+        detach_retention_leaf_under(pool, &mut connection, log, target, deadline, fence).await?;
+    Ok(detach.map(|detach| match detach {
         RetentionDetach::Busy => DetachExpiredLeafOutcome::Busy {
             leaf_name: leaf.leaf_name().to_owned(),
         },
@@ -180,7 +202,26 @@ pub(crate) async fn detach_expired_leaf(
             leaf_name: leaf.leaf_name().to_owned(),
         },
         RetentionDetach::Inspection(inspection) => DetachExpiredLeafOutcome::Inspection(inspection),
-    })
+    }))
+}
+
+/// The setup unit of a detach: the fence admits it, then its deadline is
+/// built and one connection is checked out. Holds the connection until the
+/// caller drops it; the connection is not reusable before the detach ends.
+///
+/// Errors: the failed checkout, as `BEGIN_LEAF_DETACH`'s `NotSent`.
+async fn open_detach_session<F: PassFence>(
+    pool: &CorePool,
+    fence: &F,
+) -> Result<Fenced<(SessionConnection, WorkDeadline), F::Refusal>, HistoryError> {
+    match fence.admit(PassUnit::WorkerParentWork) {
+        Ok(()) => {}
+        Err(refusal) => return Ok(Fenced::Stopped(refusal)),
+    }
+    let deadline = pool.worker_parent_work_deadline();
+    let connection =
+        SessionConnection::new(maintenance_connection(pool, &BEGIN_LEAF_DETACH, deadline).await?);
+    Ok(Fenced::Ran((connection, deadline)))
 }
 
 /// Finalize a concurrent detach that a crash or a timeout left pending,
@@ -199,21 +240,34 @@ pub(crate) async fn finalize_interrupted_detach(
     log: StatementLog,
     command: &FinalizeInterruptedLeafDetach,
 ) -> Result<FinalizeInterruptedLeafOutcome, HistoryError> {
+    finalize_interrupted_detach_under(pool, log, command, &Unfenced)
+        .await
+        .map(Fenced::ran)
+}
+
+/// [`finalize_interrupted_detach`] under `fence`: the same three units and
+/// the same state after a refusal as [`detach_expired_leaf_under`].
+///
+/// Errors: as [`finalize_interrupted_detach`].
+pub(crate) async fn finalize_interrupted_detach_under<F: PassFence>(
+    pool: &CorePool,
+    log: StatementLog,
+    command: &FinalizeInterruptedLeafDetach,
+    fence: &F,
+) -> Result<Fenced<FinalizeInterruptedLeafOutcome, F::Refusal>, HistoryError> {
     let leaf = command.leaf();
-    let deadline = pool.worker_parent_work_deadline();
-    let mut connection =
-        SessionConnection::new(maintenance_connection(pool, &BEGIN_LEAF_DETACH, deadline).await?);
-    let finalize = detach_retention_leaf(
-        pool,
-        &mut connection,
-        log,
+    let (mut connection, deadline) = match open_detach_session(pool, fence).await? {
+        Fenced::Ran(session) => session,
+        Fenced::Stopped(refusal) => return Ok(Fenced::Stopped(refusal)),
+    };
+    let target = DetachTarget {
         leaf,
-        DetachStep::Finalize,
-        command.statement_timeout_ms(),
-        deadline,
-    )
-    .await?;
-    Ok(match finalize {
+        step: DetachStep::Finalize,
+        statement_timeout_ms: command.statement_timeout_ms(),
+    };
+    let finalize =
+        detach_retention_leaf_under(pool, &mut connection, log, target, deadline, fence).await?;
+    Ok(finalize.map(|finalize| match finalize {
         RetentionDetach::Busy => FinalizeInterruptedLeafOutcome::Busy {
             leaf_name: leaf.leaf_name().to_owned(),
         },
@@ -226,7 +280,7 @@ pub(crate) async fn finalize_interrupted_detach(
         RetentionDetach::Inspection(inspection) => {
             FinalizeInterruptedLeafOutcome::Inspection(inspection)
         }
-    })
+    }))
 }
 
 /// The state of one PERIOD or HEARTBEAT leaf on its own connection of `pool`
@@ -239,9 +293,29 @@ pub(crate) async fn inspect_leaf_in_pool(
     log: StatementLog,
     command: &InspectHistoryLeaf,
 ) -> Result<LeafInspection, HistoryError> {
+    inspect_leaf_in_pool_under(pool, log, command, &Unfenced)
+        .await
+        .map(Fenced::ran)
+}
+
+/// [`inspect_leaf_in_pool`] under `fence`: the fence admits the one unit.
+/// A refused unit does not run.
+///
+/// Errors: as [`inspect_leaf_in_pool`].
+pub(crate) async fn inspect_leaf_in_pool_under<F: PassFence>(
+    pool: &CorePool,
+    log: StatementLog,
+    command: &InspectHistoryLeaf,
+    fence: &F,
+) -> Result<Fenced<LeafInspection, F::Refusal>, HistoryError> {
+    match fence.admit(PassUnit::WorkerParentWork) {
+        Ok(()) => {}
+        Err(refusal) => return Ok(Fenced::Stopped(refusal)),
+    }
     let deadline = pool.worker_parent_work_deadline();
     let mut connection = maintenance_connection(pool, &INSPECT_LEAF, deadline).await?;
-    inspect_retention_leaf(&mut connection, log, command.leaf(), deadline).await
+    let inspection = inspect_retention_leaf(&mut connection, log, command.leaf(), deadline).await?;
+    Ok(Fenced::Ran(inspection))
 }
 
 /// Drop one already-detached PERIOD or HEARTBEAT leaf in its own transaction
@@ -258,6 +332,25 @@ pub(crate) async fn drop_detached_leaf_in_pool(
     log: StatementLog,
     command: &DropDetachedHistoryLeaf,
 ) -> Result<LeafDrop, HistoryError> {
+    drop_detached_leaf_in_pool_under(pool, log, command, &Unfenced)
+        .await
+        .map(Fenced::ran)
+}
+
+/// [`drop_detached_leaf_in_pool`] under `fence`: the fence admits the one
+/// unit. A refused unit does not run and sends nothing.
+///
+/// Errors: as [`drop_detached_leaf_in_pool`].
+pub(crate) async fn drop_detached_leaf_in_pool_under<F: PassFence>(
+    pool: &CorePool,
+    log: StatementLog,
+    command: &DropDetachedHistoryLeaf,
+    fence: &F,
+) -> Result<Fenced<LeafDrop, F::Refusal>, HistoryError> {
+    match fence.admit(PassUnit::WorkerParentWork) {
+        Ok(()) => {}
+        Err(refusal) => return Ok(Fenced::Stopped(refusal)),
+    }
     let deadline = pool.worker_parent_work_deadline();
     let mut connection = maintenance_connection(pool, &DROP_DETACHED_LEAF, deadline).await?;
     let mut transaction = connection
@@ -267,7 +360,7 @@ pub(crate) async fn drop_detached_leaf_in_pool(
     match dropped {
         Ok(outcome) => {
             transaction.commit(deadline).await?;
-            Ok(outcome)
+            Ok(Fenced::Ran(outcome))
         }
         Err(error) => {
             // The first error is the one to report; a failed ROLLBACK
@@ -286,6 +379,14 @@ enum DetachStep {
     Concurrently,
     /// `DETACH PARTITION ... FINALIZE`; acts on `DETACH_INTERRUPTED`.
     Finalize,
+}
+
+/// The leaf of one detach or finalize call, the statement that it runs and
+/// the server statement timeout that it sets for that statement.
+struct DetachTarget<'a> {
+    leaf: &'a LeafRef,
+    step: DetachStep,
+    statement_timeout_ms: Option<u64>,
 }
 
 /// What one detach or finalize call ended with.
@@ -314,15 +415,30 @@ enum RetentionDetach {
 /// deadline of a partition DDL command ([`run_detach_statement`]); the
 /// record, the restore and the unlock after it get a new deadline of the
 /// pool, built when the detach statement ended.
-async fn detach_retention_leaf(
+///
+/// The fence admits the detach statement ([`PassUnit::DetachStatement`])
+/// and the unit after it ([`PassUnit::WorkerParentWork`]); the caller
+/// admitted the setup unit. A refusal returns [`Fenced::Stopped`] and does
+/// not mark the connection reusable, so the caller's drop discards it: the
+/// socket closes, PostgreSQL releases the session lock, and the session
+/// timeouts end with the session. A refusal before the detach statement
+/// changes nothing. A refusal after it leaves the leaf detached and not
+/// recorded; the finalization of an interrupted detach records it in a later
+/// pass. When the detach statement failed and the unit after it is refused,
+/// the error of the statement is returned.
+async fn detach_retention_leaf_under<F: PassFence>(
     pool: &CorePool,
     connection: &mut SessionConnection,
     log: StatementLog,
-    leaf: &LeafRef,
-    step: DetachStep,
-    statement_timeout_ms: Option<u64>,
+    target: DetachTarget<'_>,
     deadline: WorkDeadline,
-) -> Result<RetentionDetach, HistoryError> {
+    fence: &F,
+) -> Result<Fenced<RetentionDetach, F::Refusal>, HistoryError> {
+    let DetachTarget {
+        leaf,
+        step,
+        statement_timeout_ms,
+    } = target;
     let (parent_name, inspection) = match begin_leaf_detach(connection, log, leaf, deadline).await?
     {
         BeginDetach::Locked {
@@ -331,13 +447,13 @@ async fn detach_retention_leaf(
         } => (parent_name, inspection),
         BeginDetach::Busy => {
             connection.mark_reusable();
-            return Ok(RetentionDetach::Busy);
+            return Ok(Fenced::Ran(RetentionDetach::Busy));
         }
         // `horsies_begin_leaf_detach` recorded the detach of a leaf it found
         // already detached; that state is returned as it is.
         BeginDetach::Unlocked(inspection) => {
             connection.mark_reusable();
-            return Ok(RetentionDetach::Inspection(inspection));
+            return Ok(Fenced::Ran(RetentionDetach::Inspection(inspection)));
         }
     };
     // The session holds the leaf lock from here on.
@@ -352,14 +468,15 @@ async fn detach_retention_leaf(
                 connection,
                 Ok(RetentionDetach::Inspection(inspection)),
                 released,
-            );
+            )
+            .map(Fenced::Ran);
         }
     };
     let prior = match read_prior_timeouts(connection, log, statement_timeout_ms, deadline).await {
         Ok(prior) => prior,
         Err(error) => {
             let released = restore_timeouts_and_unlock(connection, log, leaf, None, deadline).await;
-            return release_outcome(connection, Err(error), released);
+            return release_outcome(connection, Err(error), released).map(Fenced::Ran);
         }
     };
     let detached = run_detach_statement(
@@ -373,8 +490,18 @@ async fn detach_retention_leaf(
             statement_timeout_ms,
         },
         deadline,
+        fence,
     )
     .await;
+    let detached = match detached {
+        Ok(Fenced::Ran(detached)) => Ok(detached),
+        Ok(Fenced::Stopped(refusal)) => return Ok(Fenced::Stopped(refusal)),
+        Err(error) => Err(error),
+    };
+    match fence.admit(PassUnit::WorkerParentWork) {
+        Ok(()) => {}
+        Err(refusal) => return detached.map(|_| Fenced::Stopped(refusal)),
+    }
     // The detach statement had its own deadline. The steps after it are a
     // unit of their own on the held connection: their deadline starts now.
     let after = pool.worker_parent_work_deadline();
@@ -386,7 +513,7 @@ async fn detach_retention_leaf(
         Err(error) => Err(error),
     };
     let released = restore_timeouts_and_unlock(connection, log, leaf, Some(&prior), after).await;
-    release_outcome(connection, outcome, released)
+    release_outcome(connection, outcome, released).map(Fenced::Ran)
 }
 
 /// The outcome of a call that held the leaf lock, after the release. The
@@ -465,15 +592,20 @@ struct DetachRun<'a> {
 /// detach statement is a unit of its own: with a statement timeout, the
 /// deadline of a partition DDL command under it (the server ends the
 /// command first); with none, a unit of the worker parent of `pool`.
-async fn run_detach_statement(
+async fn run_detach_statement<F: PassFence>(
     pool: &CorePool,
     connection: &mut PooledConnection,
     log: StatementLog,
     run: DetachRun<'_>,
     setup: WorkDeadline,
-) -> Result<PhysicalDetach, HistoryError> {
+    fence: &F,
+) -> Result<Fenced<PhysicalDetach, F::Refusal>, HistoryError> {
     let ddl = detach_ddl(run.leaf, run.parent_name, run.step)?;
     set_ddl_timeouts(connection, log, run.statement_timeout_ms, setup).await?;
+    match fence.admit(PassUnit::DetachStatement) {
+        Ok(()) => {}
+        Err(refusal) => return Ok(Fenced::Stopped(refusal)),
+    }
     log.log_ddl(&ddl);
     let deadline = match run.statement_timeout_ms {
         Some(timeout_ms) => WorkDeadline::partition_ddl(PartitionDdlBound::ServerStatementTimeout(
@@ -482,9 +614,9 @@ async fn run_detach_statement(
         None => pool.worker_parent_work_deadline(),
     };
     match connection.run_partition_ddl(&ddl, deadline).await {
-        Ok(()) => Ok(PhysicalDetach::Detached),
+        Ok(()) => Ok(Fenced::Ran(PhysicalDetach::Detached)),
         Err(failure) if refused_with(&failure, &SqlState::LOCK_NOT_AVAILABLE) => {
-            Ok(PhysicalDetach::Busy)
+            Ok(Fenced::Ran(PhysicalDetach::Busy))
         }
         Err(failure) => Err(HistoryError::Statement(failure)),
     }
