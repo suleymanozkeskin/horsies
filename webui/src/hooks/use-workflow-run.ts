@@ -5,14 +5,11 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { fallbackInterval, useLiveMode } from '@/events/live-provider';
 import { readClockOf, type ReadClock } from '@/hooks/use-draw-time';
 import { assertNever } from '@/lib/exhaustive';
+import { runPollRate } from '@/lib/run-state';
 import { queryKeys } from '@/lib/query-keys';
 import { getWorkflowRun } from '@/services/workflows-api';
 import type { WorkflowRunDetail } from '@/types/workflows';
 
-const ACTIVE_STATUSES: ReadonlySet<string> = new Set([
-  'ACTIVE',
-  'RUNNING_IF_NOT_COMPLETE_ACTIONS',
-]);
 const POLL_WHILE_ACTIVE_MS = 4_000;
 
 /**
@@ -22,7 +19,7 @@ const POLL_WHILE_ACTIVE_MS = 4_000;
  * active status.
  */
 export function runIsChanging(detail: WorkflowRunDetail): boolean {
-  if (ACTIVE_STATUSES.has(detail.run.status)) {
+  if (runPollRate(detail.run.status) === 'FAST') {
     return true;
   }
   switch (detail.timing.kind) {

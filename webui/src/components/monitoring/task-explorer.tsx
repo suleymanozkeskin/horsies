@@ -10,7 +10,7 @@ import {
 } from 'shadstack-table';
 
 import { TaskActionBar } from '@/actions/action-bar';
-import { isOwnedByRun } from '@/actions/eligibility';
+import { ownedByRunTitle } from '@/actions/eligibility';
 import { useTaskActions } from '@/actions/use-task-actions';
 import { StatusChip } from '@/components/ui/status-chip';
 import { Button } from '@/components/ui/button';
@@ -228,10 +228,10 @@ export function TaskExplorer({ search, onSearchChange }: TaskExplorerProps) {
             <span className="truncate" title={row.original.task_name}>
               {row.original.task_name}
             </span>
-            {isOwnedByRun(row.original.task_origin) && (
+            {ownedByRunTitle(row.original.task_origin) !== null && (
               <span
                 className="shrink-0 rounded bg-muted px-1 text-9 uppercase text-muted-foreground"
-                title="Part of a workflow"
+                title={ownedByRunTitle(row.original.task_origin) ?? undefined}
               >
                 wf
               </span>

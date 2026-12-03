@@ -1,18 +1,28 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 
 import { fallbackInterval, useLiveMode } from '@/events/live-provider';
+import { runPollRate } from '@/lib/run-state';
 import { queryKeys } from '@/lib/query-keys';
 import { getWorkflowNames, listWorkflowRuns } from '@/services/workflows-api';
 import type { WorkflowRunSummary } from '@/types/workflows';
 
-const ACTIVE_STATUSES: ReadonlySet<string> = new Set([
-  'ACTIVE',
-  'RUNNING_IF_NOT_COMPLETE_ACTIONS',
-]);
 const POLL_WHILE_ACTIVE_MS = 5_000;
+const POLL_WHILE_HELD_MS = 15_000;
 
-const hasActiveRun = (runs: WorkflowRunSummary[] | undefined): boolean =>
-  runs !== undefined && runs.some(run => ACTIVE_STATUSES.has(run.status));
+/** The interval of the run list: the fastest rate that one listed run needs. */
+function listInterval(
+  runs: WorkflowRunSummary[] | undefined,
+  mode: Parameters<typeof fallbackInterval>[0]
+): number | false {
+  if (runs === undefined) {
+    return false;
+  }
+  const rates = runs.map(run => runPollRate(run.status));
+  if (rates.includes('FAST')) {
+    return fallbackInterval(mode, POLL_WHILE_ACTIVE_MS);
+  }
+  return rates.includes('SLOW') ? fallbackInterval(mode, POLL_WHILE_HELD_MS) : false;
+}
 
 /** Distinct root-workflow names for the picker filter. Fetched once. */
 export function useWorkflowNames(): { names: string[] } {
@@ -36,10 +46,7 @@ export function useWorkflowRuns(
         ...(name === null ? {} : { name }),
         ...(status === null ? {} : { status }),
       }),
-    refetchInterval: query =>
-      hasActiveRun(query.state.data)
-        ? fallbackInterval(mode, POLL_WHILE_ACTIVE_MS)
-        : false,
+    refetchInterval: query => listInterval(query.state.data, mode),
     // The filters are part of the key: keep the rail populated across a filter
     // change so it does not blank and lose its scroll position.
     placeholderData: keepPreviousData,

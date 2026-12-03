@@ -38,7 +38,8 @@ export function statusColorVar(status: string): string {
 }
 
 /** Lowercased label for chips/legend. */
-export const statusLabel = (status: string): string => status.toLowerCase();
+export const statusLabel = (status: string): string =>
+  status.toLowerCase().replaceAll('_', ' ');
 
 /**
  * The task lifecycle statuses, in the order the monitoring API reports them.

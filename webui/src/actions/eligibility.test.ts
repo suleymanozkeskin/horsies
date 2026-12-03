@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { WORKFLOW_RUN_STATES } from '@/types/workflows';
+import { WORKFLOW_RUN_STATES, type WorkflowRunState } from '@/types/workflows';
 import {
   taskCancelAvailability,
   workflowActionAvailability,
@@ -41,12 +41,14 @@ describe('task cancel', () => {
     }
   );
 
-  it.each(['GRAPH_NODE', 'RUN_ACTION', 'RUN_REACTION'] as const)(
-    'is hidden for a row owned by a run (%s)',
+  describe.each(['GRAPH_NODE', 'RUN_ACTION', 'RUN_REACTION'] as const)(
+    'a row of origin %s',
     origin => {
-      expect(
-        taskCancelAvailability(task('PENDING', { origin }))
-      ).toEqual({ shown: false });
+      it.each(TASK_STATUSES)('has no cancel in status %s', status => {
+        expect(
+          taskCancelAvailability(task(status, { origin }))
+        ).toEqual({ shown: false });
+      });
     }
   );
 
@@ -56,25 +58,24 @@ describe('task cancel', () => {
 });
 
 describe('workflow actions', () => {
-  it.each(RUN_STATUSES)('pause is shown only while ACTIVE (%s)', status => {
-    const availability = workflowActionAvailability('workflow-pause', status);
-    expect(availability.shown).toBe(status === 'ACTIVE');
-  });
+  // One row per run state: a new state is a compile error here until it is named.
+  const OFFERED: Record<WorkflowRunState, { pause: boolean; resume: boolean; cancel: boolean }> = {
+    ACTIVE: { pause: true, resume: false, cancel: true },
+    PAUSED: { pause: false, resume: true, cancel: true },
+    BLOCKED: { pause: false, resume: false, cancel: false },
+    RUNNING_IF_NOT_COMPLETE_ACTIONS: { pause: false, resume: false, cancel: false },
+    COMPLETED: { pause: false, resume: false, cancel: false },
+    FAILED: { pause: false, resume: false, cancel: false },
+    CANCELLED: { pause: false, resume: false, cancel: false },
+    EXPIRED: { pause: false, resume: false, cancel: false },
+  };
 
-  it.each(RUN_STATUSES)('resume is shown only while PAUSED (%s)', status => {
-    const availability = workflowActionAvailability('workflow-resume', status);
-    expect(availability.shown).toBe(status === 'PAUSED');
+  it.each(WORKFLOW_RUN_STATES)('offers the actions of the table in %s', state => {
+    const row = OFFERED[state];
+    expect(workflowActionAvailability('workflow-pause', state).shown).toBe(row.pause);
+    expect(workflowActionAvailability('workflow-resume', state).shown).toBe(row.resume);
+    expect(workflowActionAvailability('workflow-cancel', state).shown).toBe(row.cancel);
   });
-
-  it.each(RUN_STATUSES)(
-    'cancel is shown for ACTIVE/PAUSED only (%s)',
-    status => {
-      const availability = workflowActionAvailability('workflow-cancel', status);
-      expect(availability.shown).toBe(
-        status === 'ACTIVE' || status === 'PAUSED'
-      );
-    }
-  );
 
   it('enables every workflow action it shows', () => {
     expect(workflowActionAvailability('workflow-pause', 'ACTIVE')).toEqual({
@@ -105,7 +106,7 @@ describe('retired task retry', () => {
   it('is not an action kind', () => {
     const call = () =>
       // @ts-expect-error task-retry was removed from ActionKind
-      workflowActionAvailability('task-retry', 'RUNNING');
+      workflowActionAvailability('task-retry', 'ACTIVE');
     expect(call).toBeTypeOf('function');
   });
 });

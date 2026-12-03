@@ -13,6 +13,12 @@ there is no migration contract between pre-1.0 versions.
 
 ## Unreleased
 
+- **Web UI: run states and task origin.** The run list filter and the run views
+  use the run states `ACTIVE`, `PAUSED`, `BLOCKED`,
+  `RUNNING_IF_NOT_COMPLETE_ACTIONS`, `COMPLETED`, `FAILED`, `CANCELLED` and
+  `EXPIRED`; `ACTIVE` takes the place of `PENDING` and `RUNNING` for a run. The
+  task views read the field `task_origin` in place of `is_workflow_task`.
+
 - **Python, Rust and TypeScript: the deadline of an `ISOLATED` task stops at
   the return of the body.** The child now sends a new frame, `isolated_end_path`
   (protocol version 10), at the latch of the end path, before the encode of the

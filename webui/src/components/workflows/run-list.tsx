@@ -7,7 +7,7 @@ import {
 import { StatusChip } from '@/components/ui/status-chip';
 import { useWorkflowNames, useWorkflowRuns } from '@/hooks/use-workflow-runs';
 import { formatDuration } from '@/lib/format-duration';
-import { statusColorVar } from '@/lib/status-utils';
+import { statusColorVar, statusLabel } from '@/lib/status-utils';
 import { cn } from '@/lib/utils';
 import type { WorkflowRunSummary } from '@/types/workflows';
 
@@ -16,7 +16,7 @@ import { RUN_STATUS_FILTERS } from './status';
 
 const STATUS_OPTIONS: SelectOption[] = RUN_STATUS_FILTERS.map(status => ({
   value: status,
-  label: status.toLowerCase(),
+  label: statusLabel(status),
   adornment: (
     <span
       className="size-2 shrink-0 rounded-full"
