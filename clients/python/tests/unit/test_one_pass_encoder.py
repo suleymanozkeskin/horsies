@@ -9,6 +9,7 @@ position that fails. The encoder runs no other path on a refused value.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import datetime
 import decimal
@@ -23,6 +24,7 @@ from collections import namedtuple
 from types import SimpleNamespace
 from typing import Annotated, Any, Final, Literal, Optional, Union
 
+import pydantic
 import pytest
 from pydantic import (
     BaseModel,
@@ -44,6 +46,7 @@ from horsies.core.codec.encode_plan import (
     NoEncodePlan,
     compile_encode_plan,
     encode_plan_of,
+    walk_refusal_text,
 )
 from horsies.core.codec.excluded_spans import NO_EXCLUDED_SPANS
 from horsies.core.codec.json_io import dumps_json
@@ -366,9 +369,8 @@ def outcome_of(ok_type: Any, value: Any) -> tuple[str, str, str]:
 
 def assert_same_as_today(value: Any, ok_type: Any) -> None:
     """The run gives the text of the Python codec, or refuses a value that the
-    Python codec refuses."""
-    if isinstance(encode_plan_of(ok_type), NoEncodePlan):
-        return
+    Python codec refuses. A type with no plan takes the earlier path, so the
+    comparison runs for it too."""
     old = today(value, ok_type)
     new = outcome_of(ok_type, value)
     match old:
@@ -1033,7 +1035,7 @@ def test_a_refusal_names_a_dict_key_by_its_first_characters() -> None:
     refused = outcome_of(dict[str, JsonValue], {key: [1, b'x']})
 
     assert refused[:2] == ('error', SERIALIZATION_ERROR)
-    assert f"$['{'k' * 40}'][1]" in refused[2]
+    assert f"$['{'k' * 40}...'][1]" in refused[2]
     assert key not in refused[2]
 
 
@@ -1043,7 +1045,7 @@ def test_a_unit_that_raises_is_named_by_its_position() -> None:
     refused = outcome_of(list[Holder], [wrong])
 
     assert refused[:2] == ('error', SERIALIZATION_ERROR)
-    assert 'result value at $[0].item: ' in refused[2]
+    assert 'result value at $[0].item.kind: ' in refused[2]
 
 
 SERIALIZER_CALLS: list[int] = []
@@ -1155,3 +1157,394 @@ def test_a_frame_from_blocks_is_written_with_the_bytes_of_a_frame_from_a_str(
 
     assert b''.join(received) == expected
     assert encode_child_frame(blocks_frame) == expected
+
+
+# ---- Round 3: positions of JsonValue under a node that is not exact ----
+
+
+class KeyEnum(enum.StrEnum):
+    A = 'a'
+
+
+class RecJson(BaseModel):
+    v: JsonValue
+    n: int = 0
+
+
+class SubRecJson(RecJson):
+    def label(self) -> str:
+        return 'sub'
+
+
+class OptionalRecJson(BaseModel):
+    v: Optional[JsonValue] = None
+
+
+class SubOptionalRecJson(OptionalRecJson):
+    def label(self) -> str:
+        return 'sub'
+
+
+@dataclasses.dataclass
+class DcJson:
+    v: JsonValue
+
+
+class SubDcJson(DcJson):
+    def label(self) -> str:
+        return 'sub'
+
+
+class BranchJsonA(BaseModel):
+    kind: Literal['a']
+    v: JsonValue
+
+
+class SubBranchJsonA(BranchJsonA):
+    def label(self) -> str:
+        return 'sub'
+
+
+class BranchJsonB(BaseModel):
+    kind: Literal['b']
+    w: int
+
+
+class HolderJson(BaseModel):
+    item: Annotated[Union[BranchJsonA, BranchJsonB], Field(discriminator='kind')]
+
+
+class TreeJson(BaseModel):
+    v: JsonValue
+    kids: list['TreeJson'] = []
+
+
+TreeJson.model_rebuild()
+
+
+class SubTreeJson(TreeJson):
+    def label(self) -> str:
+        return 'sub'
+
+
+JSON_VALUE_SUBTYPE_VALUES: Final[list[tuple[Any, Any]]] = [
+    (dict[str, JsonValue], {KeyEnum.A: 1}),
+    (dict[str, JsonValue], {Str2('k'): [1, {'x': None}]}),
+    (dict[str, tuple[int, JsonValue]], {KeyEnum.A: (1, [2])}),
+    (list[JsonValue], List2([1, 2])),
+    (dict[str, JsonValue], Dict2(a=1)),
+    (RecJson, SubRecJson(v={'a': [1]})),
+    (list[RecJson], [SubRecJson(v=1), RecJson(v=2)]),
+    (OptionalRecJson, SubOptionalRecJson(v=[1])),
+    (DcJson, SubDcJson(v={'a': 1})),
+    (HolderJson, HolderJson(item=SubBranchJsonA(kind='a', v=[1]))),
+    (TreeJson, SubTreeJson(v=1, kids=[TreeJson(v=2)])),
+    (Optional[dict[str, JsonValue]], Dict2(a=[1])),
+]
+
+JSON_VALUE_SUBTYPE_REFUSED: Final[list[tuple[Any, Any]]] = [
+    (dict[str, JsonValue], Dict2(a=b'x')),
+    (list[JsonValue], List2([decimal.Decimal('1.5')])),
+    (RecJson, SubRecJson.model_construct(v=b'x', n=0)),
+    (DcJson, SubDcJson(v=(1, 2))),
+]
+
+
+@pytest.mark.parametrize(('ok_type', 'value'), JSON_VALUE_SUBTYPE_VALUES)
+def test_a_subtype_value_of_a_json_value_type_has_the_text_of_the_python_codec(
+    ok_type: Any, value: Any,
+) -> None:
+    old = today(value, ok_type)
+    assert old[0] == 'text', f'the Python codec refuses {value!r:.80}: {old}'
+
+    assert outcome_of(ok_type, value) == ('text', old[1], '')
+
+
+@pytest.mark.parametrize(('ok_type', 'value'), JSON_VALUE_SUBTYPE_REFUSED)
+def test_a_subtype_value_that_the_fence_refuses_is_refused_as_before(
+    ok_type: Any, value: Any,
+) -> None:
+    assert today(value, ok_type)[0] == 'refused'
+
+    refused = outcome_of(ok_type, value)
+
+    assert refused[:2] == ('error', SERIALIZATION_ERROR), refused
+    assert 'non-JSON-native' in refused[2] or 'JsonValue' in refused[2], refused
+
+
+def recorded_nodes(monkeypatch: pytest.MonkeyPatch, ok_type: Any) -> list[Any]:
+    """The nodes that ``compile_encode_plan`` hands to the core for ``ok_type``."""
+    seen: list[Any] = []
+    build = core.build_encode_plan
+
+    def capture(nodes: Any, root: int) -> Any:
+        seen.extend(nodes)
+        return build(nodes, root)
+
+    monkeypatch.setattr(core, 'build_encode_plan', capture)
+    compile_encode_plan(ok_type)
+    return seen
+
+
+def test_no_compiled_plan_has_a_node_that_needs_a_codec_and_has_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    types_to_compile = {repr(ok_type): ok_type for ok_type, _ in [
+        *CORPUS, *JSON_VALUE_SUBTYPE_VALUES, *JSON_VALUE_SUBTYPE_REFUSED,
+    ]}
+    nodes: list[Any] = []
+    for ok_type in types_to_compile.values():
+        nodes += recorded_nodes(monkeypatch, ok_type)
+
+    assert len(nodes) > 100
+    without_codec = [kind for kind, _args, codec in nodes if codec is None]
+    assert set(without_codec) <= {'json_value'}, without_codec
+    assert 'json_value' in without_codec
+
+
+def test_a_plan_description_with_a_node_without_a_codec_is_refused() -> None:
+    with pytest.raises(ValueError, match='has no codec'):
+        core.build_encode_plan([('str', (), None)], 0)
+
+
+# ---- Round 3: no task code inside an excluded span ----
+
+
+class RecordingSpans:
+    """``ExcludedSpans`` that counts the spans that are open."""
+
+    def __init__(self) -> None:
+        self.open = 0
+        self.opened = 0
+
+    @contextlib.contextmanager
+    def excluded(self) -> Any:
+        self.open += 1
+        self.opened += 1
+        try:
+            yield
+        finally:
+            self.open -= 1
+
+
+SPANS_OPEN_AT_SERIALIZER: list[int] = []
+SERIALIZER_SPANS: list[RecordingSpans] = []
+
+
+class WithReplacementKey(BaseModel):
+    a: dict[str, int]
+
+    @field_serializer('a')
+    def dump_with_replacement_key(self, value: dict[str, int]) -> dict[str, int]:
+        SPANS_OPEN_AT_SERIALIZER.append(SERIALIZER_SPANS[-1].open)
+        return {'\ufffd': 1}
+
+
+def test_a_serializer_runs_outside_the_excluded_span_when_a_key_holds_u_fffd() -> None:
+    spans = RecordingSpans()
+    SERIALIZER_SPANS.append(spans)
+    SPANS_OPEN_AT_SERIALIZER.clear()
+
+    written = core.encode_ok_value(
+        plan_of(list[WithReplacementKey]),
+        [WithReplacementKey(a={'x': 1})],
+        spans,
+    )
+
+    assert isinstance(written, (core.EncodedText, core.UnitRaised)), f'{written!r}'
+    assert len(SPANS_OPEN_AT_SERIALIZER) >= 2, 'the second dump ran'
+    assert SPANS_OPEN_AT_SERIALIZER == [0] * len(SPANS_OPEN_AT_SERIALIZER)
+    assert spans.opened > 0
+    assert spans.open == 0
+
+
+# ---- Round 3: the text of a position is bounded ----
+
+
+MAX_POSITION_CHARS: Final = 256
+MAX_SEGMENT_CHARS: Final = 40
+CUT_MARKER: Final = '...'
+
+
+def nested_keys(keys: list[str], leaf: Any) -> Any:
+    value = leaf
+    for key in reversed(keys):
+        value = {key: value}
+    return value
+
+
+def test_a_position_over_the_total_bound_keeps_the_start_mark_and_the_last_step() -> None:
+    keys = [f'{number:0>40}' for number in range(150)]
+    value = nested_keys(keys, {'price': b'x'})
+
+    written = written_of(value, JsonValue)
+
+    assert isinstance(written, core.WalkRefused)
+    assert len(written.position) <= MAX_POSITION_CHARS
+    assert written.position.startswith(f'${CUT_MARKER}[')
+    assert written.position.endswith("['price']")
+    assert 'price' in walk_refusal_text(written)
+
+
+def test_a_position_at_the_total_bound_is_written_whole() -> None:
+    keys = ['k'] * ((MAX_POSITION_CHARS - 1 - len("['x']")) // len("['k']"))
+    value = nested_keys(keys, {'x': b'x'})
+
+    written = written_of(value, JsonValue)
+
+    assert isinstance(written, core.WalkRefused)
+    assert CUT_MARKER not in written.position
+    assert written.position == '$' + "['k']" * len(keys) + "['x']"
+    assert len(written.position) <= MAX_POSITION_CHARS
+
+
+def test_a_key_over_the_segment_bound_is_cut_with_the_marker() -> None:
+    key = 'k' * (MAX_SEGMENT_CHARS + 1)
+
+    written = written_of({key: b'x'}, JsonValue)
+
+    assert isinstance(written, core.WalkRefused)
+    assert written.position == f"$['{'k' * MAX_SEGMENT_CHARS}{CUT_MARKER}']"
+
+
+def test_a_key_at_the_segment_bound_is_not_cut() -> None:
+    key = 'k' * MAX_SEGMENT_CHARS
+
+    written = written_of({key: b'x'}, JsonValue)
+
+    assert isinstance(written, core.WalkRefused)
+    assert written.position == f"$['{key}']"
+
+
+def test_a_field_name_over_the_segment_bound_is_cut_with_the_marker() -> None:
+    name = 'f' * 500
+    model = pydantic.create_model('LongNamed', **{name: (JsonValue, ...)})
+    value = model.model_construct(**{name: b'x'})
+
+    written = written_of(value, model)
+
+    assert isinstance(written, core.WalkRefused)
+    assert written.position == f'$.{"f" * MAX_SEGMENT_CHARS}{CUT_MARKER}'
+
+
+def test_a_refusal_text_that_fits_names_every_field_on_the_path() -> None:
+    rows = [Row(a='x', c=1.5), Row.model_construct(a='z', b=1, c=float('nan'))]
+
+    written = written_of(rows, list[Row])
+
+    assert isinstance(written, core.WalkRefused)
+    assert written.position == '$[1].c'
+
+
+# ---- Round 3: the chunk edge of a wide string ----
+
+
+WIDE_CHUNK_CHARS: Final = BLOCK_BYTES // 4
+
+
+@pytest.mark.parametrize('character', ['é', '€', '\u2028', '😀'], ids=['2b', '3b', 'ls', '4b'])
+@pytest.mark.parametrize('offset', [-1, 0, 1])
+def test_a_wide_string_with_a_character_at_the_chunk_edge_has_the_text_of_the_python_codec(
+    character: str, offset: int,
+) -> None:
+    text = 'a' * (WIDE_CHUNK_CHARS + offset) + character * 3 + 'b' * 5
+
+    written = written_of(text, str)
+
+    assert text_of(written) == today(text, str)[1]
+
+
+class IsAsciiSubclass(str):
+    isascii_calls: list[int] = []
+
+    def isascii(self) -> bool:
+        IsAsciiSubclass.isascii_calls.append(1)
+        return True
+
+
+def test_a_str_subclass_cannot_run_its_own_isascii_in_the_walk() -> None:
+    IsAsciiSubclass.isascii_calls.clear()
+    text = IsAsciiSubclass('é' * (WIDE_CHUNK_CHARS + 1))
+
+    written = written_of(text, JsonValue)
+
+    assert text_of(written) == today(text, JsonValue)[1]
+    assert IsAsciiSubclass.isascii_calls == []
+
+
+# ---- Round 3b: a record that repeats its own class, with a JsonValue field ----
+
+
+class RepeatingModel(BaseModel):
+    v: JsonValue
+    kid: Optional['RepeatingModel'] = None
+
+
+RepeatingModel.model_rebuild()
+
+
+@dataclasses.dataclass
+class RepeatingDataclass:
+    v: JsonValue
+    kid: Optional['RepeatingDataclass'] = None
+
+
+def repeating_chain(cls: Any, bad_level: int, bad: Any) -> Any:
+    """Three records of ``cls`` nested in each other; level 1 is the outer
+    one. The ``v`` of ``bad_level`` holds ``bad``, the others hold 1."""
+    node = None
+    for level in (3, 2, 1):
+        held = bad if level == bad_level else 1
+        node = (
+            cls.model_construct(v=held, kid=node)
+            if issubclass(cls, BaseModel)
+            else cls(v=held, kid=node)
+        )
+    return node
+
+
+REPEATING_BAD_VALUES: Final[dict[str, Any]] = {
+    'bytes': b'x',
+    'decimal': decimal.Decimal('1.5'),
+    'tuple': (1, 2),
+    'int_key': {1: 2},
+    'set': {1},
+}
+
+
+@pytest.mark.parametrize('bad_level', [1, 2, 3])
+@pytest.mark.parametrize('bad_name', list(REPEATING_BAD_VALUES))
+@pytest.mark.parametrize('cls', [RepeatingModel, RepeatingDataclass])
+def test_a_json_value_that_the_fence_refuses_is_refused_at_every_depth_of_a_repeating_record(
+    cls: Any, bad_name: str, bad_level: int,
+) -> None:
+    value = repeating_chain(cls, bad_level, REPEATING_BAD_VALUES[bad_name])
+
+    assert today(value, cls)[0] == 'refused'
+    refused = outcome_of(cls, value)
+    assert refused[:2] == ('error', SERIALIZATION_ERROR), refused
+    expected = '$' + '.kid' * (bad_level - 1) + '.v'
+    assert f'result value at {expected}: ' in refused[2], refused
+
+
+@pytest.mark.parametrize('cls', [RepeatingModel, RepeatingDataclass])
+def test_a_repeating_record_with_json_values_has_the_text_of_the_python_codec(
+    cls: Any,
+) -> None:
+    value = repeating_chain(cls, 0, None)
+
+    assert outcome_of(cls, value) == ('text', today(value, cls)[1], '')
+
+
+# ---- Round 3b: a key or a field name is escaped in the position text ----
+
+
+def test_a_key_in_a_position_is_escaped_and_counted_after_the_escapes() -> None:
+    awkward = 'a"b\\c\nd\x00e\'f'
+    escaped = written_of({awkward: b'x'}, JsonValue)
+    expanding = written_of({'\n' * 30: b'x'}, JsonValue)
+
+    assert isinstance(escaped, core.WalkRefused)
+    assert escaped.position == "$['a\\\"b\\\\c\\nd\\u0000e\\u0027f']"
+    assert isinstance(expanding, core.WalkRefused)
+    assert expanding.position == "$['" + '\\n' * 20 + CUT_MARKER + "']"

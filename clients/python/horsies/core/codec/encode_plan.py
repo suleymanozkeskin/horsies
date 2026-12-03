@@ -20,8 +20,10 @@ The lists are allow lists on purpose: a key that pydantic adds later makes a
 unit until a test adds it.
 
 A value that a direct node does not accept goes to the codec of the node
-(pydantic). A value that no codec can take is answered with ``WalkRefused``,
-and a codec that raises with ``UnitRaised``; each names the first position
+(pydantic, after the fence of ``JsonValue`` when the position holds one).
+Every node but ``json_value`` has a codec. A value that the walk refuses (a
+non-finite float, a reserved key, a field that is missing) is answered with
+``WalkRefused``, and a codec that raises with ``UnitRaised``; each names the first position
 that fails (``walk_refusal_text``). The caller refuses the result with the
 code ``WORKER_SERIALIZATION_ERROR`` and that text. The encoder runs no other
 path on the value, so task code of a serializer or a property runs once. A
@@ -40,14 +42,18 @@ import inspect
 import types
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
-from typing import Any, Final, Literal, assert_never, cast
+from typing import Any, Final, assert_never, cast
 
 from pydantic import TypeAdapter
 from pydantic_core import SchemaSerializer, SchemaValidator
 
 import horsies._core as core
 from horsies.core.codec.excluded_spans import NO_EXCLUDED_SPANS, ExcludedSpans
-from horsies.core.codec.json_value import MAX_TYPED_JSON_DEPTH, JsonValue
+from horsies.core.codec.json_value import (
+    MAX_TYPED_JSON_DEPTH,
+    JsonValue,
+    _validate_json_native,
+)
 from horsies.core.codec.typed import (
     _RESERVED_DISCRIMINATOR,
     _RESERVED_KEY_PREFIXES,
@@ -100,7 +106,8 @@ type SchemaNode = dict[str, Any]
 type NodeSpec = tuple[str, tuple[object, ...], 'NodeCodec | None']
 """One node of the plan, as ``core.build_encode_plan`` takes it: the kind,
 the arguments of the kind, and the codec for a value that the kind does not
-accept (None: the encoder refuses such a value)."""
+accept. Every kind has a codec except ``json_value``, which accepts or
+refuses every value itself and never gives one to a codec."""
 
 
 def _json_value_ref_prefix() -> str:
@@ -253,6 +260,141 @@ class _NodeAdapter:
         return self._validator.validate_json(text, strict=strict)
 
 
+def _definitions_by_ref(schema: SchemaNode) -> dict[str, SchemaNode]:
+    """The definitions of a schema with a ``definitions`` root, by ref."""
+    if schema.get('type') != 'definitions':
+        return {}
+    listed = cast('list[SchemaNode]', schema['definitions'])
+    return {cast(str, definition['ref']): definition for definition in listed}
+
+
+def _fence_json_value_positions(value: object, schema: SchemaNode) -> None:
+    """The fence of ``JsonValue`` (``typed._apply_json_value_fence``) on the
+    value of one position, driven by the core schema of the position.
+
+    The fence of ``typed`` reads the annotation of the whole result; a
+    position of the plan has only a schema, and the schema names each
+    ``JsonValue`` by its ref. The walk descends as the fence of ``typed``
+    does: lists, tuples, dict values, a nullable, and the declared fields of
+    a model or dataclass that ``value`` is an instance of (each class once
+    on a path). It does not enter a union, as the fence of ``typed`` does
+    not. A schema node of another kind ends the descent: the compile gives
+    no plan to a type with a ``JsonValue`` below such a node.
+
+    Raises:
+        StrictJsonError: as ``typed._apply_json_value_fence``.
+    """
+    _fence_node(value, schema, _definitions_by_ref(schema), frozenset(), 0)
+
+
+def _fence_node(
+    value: object,
+    node: SchemaNode,
+    definitions: Mapping[str, SchemaNode],
+    visited: frozenset[type],
+    depth: int,
+) -> None:
+    assert depth <= MAX_PLAN_NODES, 'the fence went deeper than the schema is'
+    below = depth + 1
+    match node.get('type'):
+        case 'definitions' | 'default' | 'model-field' | 'dataclass-field':
+            _fence_node(
+                value, cast(SchemaNode, node['schema']), definitions, visited, below,
+            )
+        case 'nullable' if value is not None:
+            _fence_node(
+                value, cast(SchemaNode, node['schema']), definitions, visited, below,
+            )
+        case 'definition-ref':
+            _fence_reference(value, node, definitions, visited, below)
+        case 'list' if isinstance(value, list):
+            for item in cast('list[object]', value):
+                _fence_node(item, node['items_schema'], definitions, visited, below)
+        case 'tuple' if isinstance(value, tuple):
+            _fence_tuple(cast('tuple[object, ...]', value), node, definitions, visited, below)
+        case 'dict' if isinstance(value, dict):
+            for item in cast('dict[object, object]', value).values():
+                _fence_node(item, node['values_schema'], definitions, visited, below)
+        case 'model':
+            _fence_model(value, node, definitions, visited, below)
+        case 'dataclass':
+            _fence_dataclass(value, node, definitions, visited, below)
+        case _:
+            return
+
+
+def _fence_reference(
+    value: object,
+    node: SchemaNode,
+    definitions: Mapping[str, SchemaNode],
+    visited: frozenset[type],
+    depth: int,
+) -> None:
+    ref = cast(str, node['schema_ref'])
+    if ref.startswith(JSON_VALUE_REF_PREFIX):
+        _validate_json_native(value)
+        return
+    if value is None:
+        return
+    target = definitions.get(ref)
+    assert target is not None, 'a definition-ref names no definition'
+    _fence_node(value, target, definitions, visited, depth)
+
+
+def _fence_tuple(
+    value: tuple[object, ...],
+    node: SchemaNode,
+    definitions: Mapping[str, SchemaNode],
+    visited: frozenset[type],
+    depth: int,
+) -> None:
+    items = cast('list[SchemaNode]', node['items_schema'])
+    if node.get('variadic_item_index') == 0 and len(items) == 1:
+        for item in value:
+            _fence_node(item, items[0], definitions, visited, depth)
+        return
+    for item, item_schema in zip(value, items, strict=False):
+        _fence_node(item, item_schema, definitions, visited, depth)
+
+
+def _fence_model(
+    value: object,
+    node: SchemaNode,
+    definitions: Mapping[str, SchemaNode],
+    visited: frozenset[type],
+    depth: int,
+) -> None:
+    cls = cast(type, node['cls'])
+    if cls in visited or not isinstance(value, cls):
+        return
+    body = node.get('schema')
+    if not isinstance(body, dict) or not isinstance(body.get('fields'), dict):
+        return
+    fields = cast('dict[str, SchemaNode]', body['fields'])
+    for name, field in fields.items():
+        _fence_node(getattr(value, name), field, definitions, visited | {cls}, depth)
+
+
+def _fence_dataclass(
+    value: object,
+    node: SchemaNode,
+    definitions: Mapping[str, SchemaNode],
+    visited: frozenset[type],
+    depth: int,
+) -> None:
+    cls = cast(type, node['cls'])
+    if cls in visited or not isinstance(value, cls):
+        return
+    body = node.get('schema')
+    if not isinstance(body, dict) or not isinstance(body.get('fields'), list):
+        return
+    fields = cast('list[SchemaNode]', body['fields'])
+    for field in fields:
+        name = cast(str, field['name'])
+        if hasattr(value, name):
+            _fence_node(getattr(value, name), field, definitions, visited | {cls}, depth)
+
+
 class NodeCodec:
     """Pydantic for one position of the plan, for a value that the encoder
     does not write itself.
@@ -265,7 +407,14 @@ class NodeCodec:
     write.
     """
 
-    __slots__ = ('_adapter', '_holds_record', '_measured', '_schema', '_validates')
+    __slots__ = (
+        '_adapter',
+        '_fences_json_value',
+        '_holds_record',
+        '_measured',
+        '_schema',
+        '_validates',
+    )
 
     _FIELD_LABEL: Final = 'the value'
     """The name that the lost-field check gives a position below a record."""
@@ -277,8 +426,10 @@ class NodeCodec:
         validates: bool,
         measured: bool,
         holds_record: bool,
+        fences_json_value: bool,
     ) -> None:
         self._schema = schema
+        self._fences_json_value = fences_json_value
         self._validates = validates
         self._measured = measured
         self._holds_record = holds_record
@@ -298,13 +449,22 @@ class NodeCodec:
         """
         within = spans if self._measured else NO_EXCLUDED_SPANS
         adapter = cast('TypeAdapter[Any]', self._adapter_of())
+        if self._fences_json_value:
+            with within.excluded():
+                _fence_json_value_positions(value, self._schema)
         held = value
         if self._validates:
             held = _validate_input(adapter, value, ())
         dumped = cast(Json, _dump(adapter, held, 'json', ()))
         with within.excluded():
-            if _scan_wire_json(dumped, ()):
-                _ = _scan_wire_json(_dump(adapter, held, 'python', ()), ())
+            key_holds_replacement = _scan_wire_json(dumped, ())
+        if key_holds_replacement:
+            # The second dump can run task code (a serializer): it runs
+            # outside the span, as in ``typed._scan_dumped_wire``.
+            dumped_python = _dump(adapter, held, 'python', ())
+            with within.excluded():
+                _ = _scan_wire_json(dumped_python, ())
+        with within.excluded():
             _scan_reserved_keys(dumped)
         decoded = _validate_wire(adapter, dumped, (), within)
         # Below a record, the earlier path compares every leaf of the value
@@ -324,6 +484,11 @@ class NodeCodec:
             if lost is not None:
                 raise ValueValidationError(lost)
         return dumped
+
+    @property
+    def fences_json_value(self) -> bool:
+        """Whether ``encode`` runs the fence of ``JsonValue`` first."""
+        return self._fences_json_value
 
     @property
     def measured(self) -> bool:
@@ -411,32 +576,13 @@ class _Compiler:
     ) -> NodeSpec:
         return (kind, args, codec)
 
-    def _codec(
-        self,
-        schema: SchemaNode,
-        under_record: bool,
-        *,
-        json_value: Literal['REFUSE_PLAN', 'REFUSE_VALUE'],
-    ) -> NodeCodec | None:
+    def _codec(self, schema: SchemaNode, under_record: bool) -> NodeCodec:
         """The codec of a position, for a value that the encoder does not
-        write itself.
-
-        A position with a ``JsonValue`` inside has no codec: the fence of
-        ``JsonValue`` positions (``typed._apply_json_value_fence``) reads the
-        annotation, and the position has only a schema. A direct node
-        (``REFUSE_VALUE``) then has the encoder refuse the value, and the
-        caller runs the whole encode of ``typed``. A unit (``REFUSE_PLAN``)
-        would refuse every value, so the type has no plan."""
+        write itself. A position with a ``JsonValue`` inside runs the fence
+        of ``JsonValue`` first (``_fence_json_value_positions``), as the
+        encode of ``typed`` does for the whole result."""
         unit_schema = self._unit_schema(schema)
         reachable = list(self._reachable(unit_schema))
-        if any(self._is_json_value_reference(node) for node in reachable):
-            match json_value:
-                case 'REFUSE_PLAN':
-                    raise _PlanRefused('a unit holds a JsonValue position')
-                case 'REFUSE_VALUE':
-                    return None
-                case _ as unreachable:
-                    assert_never(unreachable)
         return NodeCodec(
             unit_schema,
             validates=not under_record,
@@ -446,6 +592,9 @@ class _Compiler:
             ),
             holds_record=any(
                 node.get('type') in _CLASS_NODE_TYPES for node in reachable
+            ),
+            fences_json_value=any(
+                self._is_json_value_reference(node) for node in reachable
             ),
         )
 
@@ -513,8 +662,11 @@ class _Compiler:
                         pending.append(target)
 
     def _unit(self, schema: SchemaNode, under_record: bool) -> NodeSpec:
-        codec = self._codec(schema, under_record, json_value='REFUSE_PLAN')
-        assert codec is not None, '_codec refuses the plan instead of returning None'
+        codec = self._codec(schema, under_record)
+        if codec.fences_json_value:
+            # A fence by schema exists for the shapes of a direct node only:
+            # a unit can hold a wrapper that changes what it dumps.
+            raise _PlanRefused('a unit holds a JsonValue position')
         return self._spec('unit', (), codec)
 
     def _direct(
@@ -524,8 +676,7 @@ class _Compiler:
         schema: SchemaNode,
         under_record: bool,
     ) -> NodeSpec:
-        codec = self._codec(schema, under_record, json_value='REFUSE_VALUE')
-        return self._spec(kind, args, codec)
+        return self._spec(kind, args, self._codec(schema, under_record))
 
     def _build(self, schema: SchemaNode, under_record: bool) -> NodeSpec:
         node_type = schema.get('type')
@@ -625,25 +776,24 @@ class _Compiler:
                 return self._unit(schema, under_record)
             index = self.node(choice, under_record=under_record)
             tagged.setdefault(index, []).append(tag)
-        entries: list[tuple[object, int, tuple[object, ...]]] = []
+        entries: list[tuple[object, int]] = []
         for index, tags in tagged.items():
             entry = self._tagged_entry(index, discriminator, tags)
             if entry is None:
                 return self._unit(schema, under_record)
             entries.append(entry)
-        return self._direct(
-            'tagged', (discriminator, tuple(entries)), schema, under_record,
-        )
+        return self._direct('tagged', (tuple(entries),), schema, under_record)
 
     def _tagged_entry(
         self,
         index: int,
         discriminator: str,
         tags: list[object],
-    ) -> tuple[object, int, tuple[object, ...]] | None:
-        """The class, the record node and the tags of one choice, or None
-        when the choice is not a walkable record whose discriminator field
-        is a literal that holds each of its tags."""
+    ) -> tuple[object, int] | None:
+        """The class and the record node of one choice, or None when the
+        choice is not a walkable record whose discriminator field is a
+        literal node that holds a tag of the choice. The walk reads no tag:
+        that literal node refuses a tag that is not its own."""
         spec = self._nodes[index]
         if spec is None or spec[0] != 'record':
             return None
@@ -663,7 +813,7 @@ class _Compiler:
             )
             if not allowed:
                 return None
-            return (cls, index, allowed)
+            return (cls, index)
         return None
 
     def _record(self, schema: SchemaNode, under_record: bool) -> NodeSpec:
@@ -925,8 +1075,6 @@ def walk_refusal_text(refused: core.WalkRefused) -> str:
             detail = 'a declared field of the record is missing'
         case 'CHANGED_WHILE_WALKED':
             detail = 'a list changed its length while the result was encoded'
-        case 'NO_CODEC':
-            detail = 'the value does not have the type of its position'
         case _ as unreachable:
             assert_never(unreachable)
     return f'result value at {refused.position}: {detail}'

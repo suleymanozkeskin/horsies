@@ -31,7 +31,13 @@ class Spans:
         yield
 
 spans = Spans()
-plan = core.build_encode_plan([('str', (), None)], 0)
+class Codec:
+    measured = False
+
+    def encode(self, value, spans):
+        return value
+
+plan = core.build_encode_plan([('str', (), Codec())], 0)
 ";
 
 /// Run `code` with the encoder as `core`. Returns the globals after the run.

@@ -11,23 +11,27 @@ test moves.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import threading
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Iterator
 from datetime import UTC, datetime, timedelta
-from typing import Any, Final, NoReturn
+from typing import Any, ClassVar, Final, NoReturn
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from pydantic import BaseModel, SecretStr, field_validator
+from pydantic import BaseModel, JsonValue, SecretStr, field_serializer, field_validator
 
 import horsies._core as core
 from horsies.core.app import Horsies
 from horsies.core.codec.encode_plan import (
+    END_SLICE_BYTES,
     END_SLICE_UNIT_WEIGHT,
     END_SLICE_VALUES,
+    EncodePlanCompiled,
+    encode_plan_of,
 )
 from horsies.core.codec.excluded_spans import NO_EXCLUDED_SPANS, ExcludedSpans
 from horsies.core.models.app import AppConfig
@@ -46,7 +50,7 @@ from horsies.core.telemetry.attempt_span import (
     SpansFlushed,
     use_attempt_spans,
 )
-from horsies.core.types.result import Ok, Result
+from horsies.core.types.result import Err, Ok, Result
 from horsies.core.worker import child_runner, end_path, shared_child, shared_runner
 from horsies.core.worker.child_frames import (
     BlockingRun,
@@ -78,8 +82,9 @@ from horsies.core.worker.run_cancel import (
     Latched,
     RunCancel,
 )
-from horsies.core.worker.run_mark import RunMark
+from horsies.core.worker.run_mark import RUN_MARK, RunMark
 from horsies.core.worker.run_return import (
+    BodyInterrupted,
     CancelledBody,
     EncodedResult,
     MarkerDone,
@@ -89,6 +94,7 @@ from horsies.core.worker.run_return import (
     ResultFailed,
 )
 from horsies.core.worker.shared_child import FrameWriter, SeatLoop, SeatReturn
+from horsies.core.worker import thread_child
 from horsies.core.worker.thread_child import ThreadRunTable, _ThreadEndPath
 from tests.fixtures.core_frames import (
     async_work,
@@ -192,14 +198,21 @@ class _Exited(BaseException):
 
 
 @pytest.fixture(autouse=True)
-def defect_exits_raise(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A defect exit of the child raises in the test, so a failing test
-    reports instead of ending the test process."""
+def defect_exits_raise(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
+    """A defect exit of the child (of the shared async or the thread child)
+    is recorded and raises in the test, so a failing test reports instead of
+    ending the test process. A defect that a loop swallowed still fails the
+    test at its end."""
+    seen: list[str] = []
 
     def raise_instead(message: str, exit_code: int) -> NoReturn:
+        seen.append(f'{exit_code}: {message}')
         raise _Exited(f'{exit_code}: {message}')
 
     monkeypatch.setattr(shared_child, '_exit_for_defect', raise_instead)
+    monkeypatch.setattr(thread_child, '_exit_for_defect', raise_instead)
+    yield seen
+    assert not seen, f'a defect exit happened in the test: {seen}'
 
 
 @pytest.fixture
@@ -1190,3 +1203,295 @@ class TestTheWriterLanes:
         assert last_report < min(waiting_at), 'a control frame waited behind a body frame'
         assert names.index(('SecondCancelFrame', 2)) > names.index(('SharedResultFrame', 2))
 
+
+# ---------------------------------------------------------------- the latch for every outcome
+
+
+class _ReadByASerializer(BaseModel):
+    """A root unit: no plan in slices, so its encode is one call. The class
+    hook runs inside the serializer, which is inside the encode."""
+
+    count: int
+
+    during: ClassVar[Callable[[], None]] = staticmethod(lambda: None)
+    serialized: ClassVar[list[int]] = []
+
+    @field_serializer('count')
+    def _serialize_count(self, count: int) -> int:
+        type(self).serialized.append(count)
+        type(self).during()
+        return count
+
+
+@pytest.fixture
+def serializer_hooks() -> Iterator[None]:
+    _ReadByASerializer.serialized = []
+    _ReadByASerializer.during = staticmethod(lambda: None)
+    yield
+    _ReadByASerializer.serialized = []
+    _ReadByASerializer.during = staticmethod(lambda: None)
+
+
+class TestEveryOutcomeTakesTheLatch:
+    def test_a_root_unit_has_no_walk_in_slices(self) -> None:
+        assert not isinstance(encode_plan_of(_ReadByASerializer), EncodePlanCompiled)
+
+    @pytest.mark.usefixtures('serializer_hooks')
+    def test_a_deadline_during_the_encode_of_a_root_unit_keeps_the_result_on_a_thread_seat(
+        self, slices: _Slices
+    ) -> None:
+        table, writer, clock, cancel, thread_end = _table_with_run(slices)
+
+        def deadline_passes_inside_the_encode() -> None:
+            clock.now += 5.0
+            table._fire_due()
+
+        _ReadByASerializer.during = staticmethod(deadline_passes_inside_the_encode)
+
+        ended = encoded_body_end_in_thread_slices(
+            'task', _TaskType(_ReadByASerializer), Ok(_ReadByASerializer(count=3)), thread_end,
+        )
+        assert isinstance(ended, EncodedResult)
+        final = _finish_thread_run(table, writer, cancel, ended)
+
+        assert _ReadByASerializer.serialized == [3]
+        assert [type(frame).__name__ for frame in writer.frames] == ['SharedResultFrame']
+        assert isinstance(final.end, ResultEnvelope)
+
+    @pytest.mark.usefixtures('serializer_hooks')
+    def test_a_deadline_before_the_latch_encodes_a_root_unit_not_at_all_on_a_thread_seat(
+        self, slices: _Slices
+    ) -> None:
+        table, _writer, clock, _cancel, thread_end = _table_with_run(slices)
+        clock.now += 5.0
+        table._fire_due()
+
+        ended = encoded_body_end_in_thread_slices(
+            'task', _TaskType(_ReadByASerializer), Ok(_ReadByASerializer(count=3)), thread_end,
+        )
+
+        assert isinstance(ended, EncodedResult)
+        assert _ReadByASerializer.serialized == []
+        assert table.body_ended(1).__class__.__name__ == 'DeadlineFirst'
+
+    def test_a_deadline_before_the_latch_encodes_an_error_result_not_at_all(self) -> None:
+        stopped = _body_cancel()
+        _ = stopped.request_deadline()
+        failed: Result[Any, TaskError] = Err(TaskError(code='X', message='failed'))
+        ended: list[EncodedResult | child_runner.BodyInterrupted] = []
+
+        async def scenario(loop: _MovedClockLoop) -> None:
+            ended.append(
+                await encoded_body_end_in_slices(
+                    'task', INT_LIST, failed, NO_EXCLUDED_SPANS,
+                    CancelOnlyEndPath(stopped), loop.time,
+                ),
+            )
+
+        _run_on_moved_loop(scenario)
+
+        assert ended == [child_runner.stopped_end_path_result(CancelCause.DEADLINE)]
+
+    def test_an_error_result_latches_the_end_path(self) -> None:
+        free = _body_cancel()
+        failed: Result[Any, TaskError] = Err(TaskError(code='X', message='failed'))
+
+        async def scenario(loop: _MovedClockLoop) -> None:
+            _ = await encoded_body_end_in_slices(
+                'task', INT_LIST, failed, NO_EXCLUDED_SPANS, CancelOnlyEndPath(free), loop.time,
+            )
+
+        _run_on_moved_loop(scenario)
+
+        assert free.phase() is BodyPhase.END_PATH
+
+    @pytest.mark.usefixtures('serializer_hooks')
+    def test_a_root_unit_latches_the_end_path_on_an_async_seat(self) -> None:
+        free = _body_cancel()
+        seen: list[BodyPhase] = []
+        _ReadByASerializer.during = staticmethod(lambda: seen.append(free.phase()))
+
+        async def scenario(loop: _MovedClockLoop) -> None:
+            _ = await _encode(
+                _ReadByASerializer(count=1), _TaskType(_ReadByASerializer),
+                CancelOnlyEndPath(free), loop,
+            )
+
+        _run_on_moved_loop(scenario)
+
+        assert seen == [BodyPhase.END_PATH]
+
+
+# ---------------------------------------------------------------- the credits of a JSON tree
+
+
+class _DumpsALongList(BaseModel):
+    items: list[int]
+
+    @field_serializer('items')
+    def _serialize_items(self, items: list[int]) -> list[int]:
+        return items
+
+
+def _steps_of(ok_type: Any, value: Any) -> int:
+    """The steps that a walk of ``value`` takes with the budget of the end
+    path, up to its end."""
+    compiled = encode_plan_of(ok_type)
+    assert isinstance(compiled, EncodePlanCompiled), compiled
+    run = core.EncodeRun(compiled.plan, value, NO_EXCLUDED_SPANS)
+    steps = 0
+    while True:
+        steps += 1
+        stepped = run.step(END_SLICE_VALUES, END_SLICE_BYTES, END_SLICE_UNIT_WEIGHT)
+        if not isinstance(stepped, core.EncodeYielded):
+            return steps
+        assert steps < 10_000
+
+
+class TestEveryValueCostsACredit:
+    def test_the_items_of_a_json_value_cost_a_credit_each(self) -> None:
+        count = 5 * END_SLICE_VALUES
+
+        assert _steps_of(list[JsonValue], [[0] * count]) >= 5
+
+    def test_the_items_that_a_unit_dumped_cost_a_credit_each(self) -> None:
+        count = 5 * END_SLICE_VALUES
+
+        assert _steps_of(list[_DumpsALongList], [_DumpsALongList(items=[0] * count)]) >= 5
+
+    def test_an_optional_value_costs_one_credit(self) -> None:
+        count = 2 * END_SLICE_VALUES
+
+        assert _steps_of(list[int | None], [1] * count) == 3
+
+
+# ---------------------------------------------------------------- the length of an outer list
+
+
+class TestAnOuterListThatChangesWhileAnItemYields:
+    @pytest.mark.parametrize('change', ['append', 'pop'])
+    def test_the_walk_is_refused_when_the_outer_list_changes_during_a_nested_yield(
+        self, change: str,
+    ) -> None:
+        compiled = encode_plan_of(list[list[int]])
+        assert isinstance(compiled, EncodePlanCompiled)
+        outer: list[list[int]] = [[0] * (2 * END_SLICE_VALUES)]
+        run = core.EncodeRun(compiled.plan, outer, NO_EXCLUDED_SPANS)
+
+        first = run.step(END_SLICE_VALUES, END_SLICE_BYTES, END_SLICE_UNIT_WEIGHT)
+        assert isinstance(first, core.EncodeYielded)
+        match change:
+            case 'append':
+                outer.append([999])
+            case _:
+                outer.pop()
+        stepped: Any = first
+        while isinstance(stepped, core.EncodeYielded):
+            stepped = run.step(END_SLICE_VALUES, END_SLICE_BYTES, END_SLICE_UNIT_WEIGHT)
+
+        assert isinstance(stepped, core.WalkRefused), stepped
+
+
+# ---------------------------------------------------------------- a walk that raises
+
+
+class _CountingRun:
+    """The held entries of a walk: ``release`` drops a few at each call."""
+
+    def __init__(self, calls_until_empty: int) -> None:
+        self.release_calls = 0
+        self._until_empty = calls_until_empty
+
+    def release(self, values: int) -> bool:
+        _ = values
+        self.release_calls += 1
+        return self.release_calls >= self._until_empty
+
+
+class _FakeWalk:
+    def __init__(self, run: _CountingRun) -> None:
+        self.run = run
+
+
+class TestAWalkThatRaises:
+    def test_what_the_walk_holds_is_dropped_in_slices_before_the_error_goes_on(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        def raises(walk: object) -> NoReturn:
+            _ = walk
+            raise RuntimeError('a serializer raised')
+
+        monkeypatch.setattr(end_path, 'advance_one_pass_walk', raises)
+        run = _CountingRun(calls_until_empty=3)
+        walk: Any = _FakeWalk(run)
+        stepping = end_path._walk_slices(walk, CancelOnlyEndPath(_body_cancel()), lambda: 0.0)
+
+        next(stepping)
+        next(stepping)
+        with pytest.raises(RuntimeError, match='a serializer raised'):
+            next(stepping)
+
+        assert run.release_calls == 3
+
+
+# ---------------------------------------------------------------- the live attribution of a block
+
+ATTRIBUTION_WAIT_BOUND_S: Final = 4.0
+"""How long the validator holds the loop while it waits for a sample that
+names a run. It is under ``LOOP_BLOCK_LIMIT_MS``, so the watchdog reports no
+block."""
+
+
+class TestTheWatchdogNamesTheRunOfABlockingUnit:
+    def test_a_validator_that_blocks_the_loop_across_slices_is_named_by_the_run_mark(
+        self,
+    ) -> None:
+        """A real watchdog thread on a real loop. A unit of the encode blocks
+        the loop thread for several polls. The sample that the watchdog took
+        names the run of the task that runs the encode."""
+        mark = RunMark(dispatch=9, task_id=uuid.UUID(int=9))
+        named: list[Any] = []
+        reports: list[Any] = []
+
+        def end_child(message: str) -> NoReturn:
+            raise AssertionError(message)
+
+        async def main() -> None:
+            loop = asyncio.get_running_loop()
+            watchdog = LoopWatchdog(loop, reports.append, end_child=end_child)
+            started = watchdog.start()
+            assert isinstance(started, Ok), started
+
+            def block_the_loop() -> None:
+                """Hold the loop thread until a sample names a run, or the
+                bound passes."""
+                give_up_at = time.monotonic() + ATTRIBUTION_WAIT_BOUND_S
+                while time.monotonic() < give_up_at:
+                    culprit = loop_watchdog.culprit_of(watchdog._samples)
+                    if isinstance(culprit, BlockingRun):
+                        named.append(culprit)
+                        return
+                    time.sleep(loop_watchdog.WATCHDOG_POLL_S)
+                raise AssertionError(
+                    f'no sample named a run in {ATTRIBUTION_WAIT_BOUND_S} s of a blocked loop',
+                )
+
+            _BLOCK_CLOCK[0] = block_the_loop
+            context = contextvars.copy_context()
+            _ = context.run(RUN_MARK.set, mark)
+            row = _SlowRow.model_construct(count=1)
+            encode = encoded_body_end_in_slices(
+                'task', _TaskType(list[_SlowRow]), Ok([row]), watchdog,
+                CancelOnlyEndPath(_body_cancel()), loop.time,
+            )
+            try:
+                ended = await loop.create_task(encode, context=context)
+            finally:
+                _BLOCK_CLOCK[0] = lambda: None
+                watchdog.stop()
+            assert isinstance(ended, EncodedResult)
+
+        asyncio.run(main())
+
+        assert named == [BlockingRun(dispatch=9, task_id=uuid.UUID(int=9))]
+        assert reports == []

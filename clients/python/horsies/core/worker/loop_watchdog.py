@@ -16,7 +16,9 @@ dump of a result type that runs no task code), is not task code. The loop
 thread brackets it as an excluded span (``LoopWatchdog.excluded``), and the
 time of a span is not charged. A step that can run task code (a validator or
 a serializer of the result type) stays outside the span. A span does not
-move the loop: the loop still holds for its whole time.
+move the loop for the time of one slice: the encode of a result runs in
+slices (``end_path``), and the loop turns between two slices. The loop holds
+for the whole time of one slice.
 
 The facts of a turn (its number, its time, the excluded time of the closed
 spans since it, and the open span) live in one frozen record. The loop thread
