@@ -351,9 +351,9 @@ async fn after_missed_start(
             }
         }
         StartMiss::NotHeld | StartMiss::LeaseExpired => Ok(claim_lost(facts)),
-        StartMiss::WorkflowPaused
-        | StartMiss::WorkflowCancelled
-        | StartMiss::WorkflowExpired
+        StartMiss::RunPaused
+        | StartMiss::RunCancelled
+        | StartMiss::RunExpired
         | StartMiss::NodeNotLinked => stop_for_workflow(context, facts, miss, deadline)
             .await
             .map_err(MissPathFailure::WorkflowStop),

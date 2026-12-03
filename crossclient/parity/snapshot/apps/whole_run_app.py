@@ -456,7 +456,7 @@ class ChildFromResult(WorkflowDefinition[int]):
 
 class RefusedChild(WorkflowDefinition[int]):
     """A sub-workflow whose `build_with` raises: its node fails with
-    `WORKFLOW_ENQUEUE_FAILED`."""
+    `RUN_ENQUEUE_FAILED`."""
 
     name = 'whole_run_refused_child'
     definition_key = 'crossclient.parity.snapshot.whole_run.refused_child.v1'

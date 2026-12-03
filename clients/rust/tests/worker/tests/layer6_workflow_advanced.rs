@@ -470,7 +470,7 @@ async fn test_pause_then_cancel() {
     handle.cancel().await.expect("cancel the workflow");
     let nodes = ended_nodes(&suite, &handle, "CANCELLED").await;
     assert_eq!(nodes[3].status, "SKIPPED", "node D: {nodes:?}");
-    assert_eq!(failed_code(&handle).await, "WORKFLOW_CANCELLED");
+    assert_eq!(failed_code(&handle).await, "RUN_CANCELLED");
 }
 
 /// Python: `test_layer6_workflow_advanced.py::test_pause_idempotent`.
@@ -515,7 +515,7 @@ async fn test_on_error_pause_stops_workflow() {
     rows::wait_for_workflow_status(&client, handle.workflow_id(), "PAUSED", WORKFLOW_WAIT).await;
     let nodes = rows::workflow_nodes(&client, handle.workflow_id()).await;
     assert_eq!(statuses(&nodes), vec!["COMPLETED", "FAILED", "PENDING"]);
-    assert_eq!(failed_code(&handle).await, "WORKFLOW_PAUSED");
+    assert_eq!(failed_code(&handle).await, "RUN_PAUSED");
 }
 
 /// Python: `test_layer6_workflow_advanced.py::test_on_error_pause_resume_completes`.

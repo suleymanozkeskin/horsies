@@ -357,10 +357,10 @@ def test_result_for_a_node_with_no_id_is_workflow_ctx_missing_id(app: Horsies) -
 
 def test_failed_workflow_without_stored_error_is_failed_workflow_failed() -> None:
     match _ended_workflow_error(str(WORKFLOW_ID), WorkflowStatus.FAILED, None):
-        case Ok(Failed(TaskError(code=OutcomeCode.WORKFLOW_FAILED))):
+        case Ok(Failed(TaskError(code=OutcomeCode.RUN_FAILED))):
             pass
         case other:
-            pytest.fail(f'expected Ok(Failed(WORKFLOW_FAILED)), got {other!r}')
+            pytest.fail(f'expected Ok(Failed(RUN_FAILED)), got {other!r}')
 
 
 def test_stored_workflow_error_that_does_not_read_is_result_deserialization_error() -> None:

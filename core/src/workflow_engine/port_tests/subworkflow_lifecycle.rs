@@ -230,7 +230,7 @@ async fn pause_of_the_parent_pauses_its_running_child() {
     assert_eq!(workflow_status(&pool, child_id).await, "PAUSED");
     assert_eq!(
         code(error_of(&get(&pool, workflow_id).await)).as_deref(),
-        Some("WORKFLOW_PAUSED")
+        Some("RUN_PAUSED")
     );
     super::support::end_workflows(&pool, &[workflow_id, child_id]).await;
 }

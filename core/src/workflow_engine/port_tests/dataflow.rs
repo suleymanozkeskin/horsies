@@ -729,7 +729,7 @@ async fn a_cancel_skips_waiting_nodes_and_get_gives_workflow_cancelled() {
         .get(Some(Duration::from_secs(2)))
         .await
         .expect("the result read");
-    assert_eq!(code(error_of(&got)).as_deref(), Some("WORKFLOW_CANCELLED"));
+    assert_eq!(code(error_of(&got)).as_deref(), Some("RUN_CANCELLED"));
 }
 
 /// `clients/python/tests/e2e/test_layer4_workflow_structure.py::test_handle_get_timeout`

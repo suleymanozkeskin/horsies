@@ -1906,7 +1906,7 @@ BEGIN
     ORDER BY e.entry_position
     LIMIT 1;
     IF v_key IS NOT NULL THEN
-        error_code := 'WORKFLOW_ENQUEUE_FAILED';
+        error_code := 'RUN_ENQUEUE_FAILED';
         message := format('args_from key ''%s'' conflicts with static kwarg (%s)', v_key, v_node);
     END IF;
 END;
@@ -1919,7 +1919,7 @@ CREATE OR REPLACE FUNCTION horsies_workflow_unbuildable_nodes(p_workflow_id uuid
 AS $$
     SELECT n.node_index,
            horsies_task_error_envelope(
-               CASE WHEN n.node_kind = 'CHILD_GRAPH' THEN 'SUBWORKFLOW_DEPTH_LIMIT_REACHED' ELSE r.error_code END,
+               CASE WHEN n.node_kind = 'CHILD_GRAPH' THEN 'CHILD_GRAPH_DEPTH_LIMIT_REACHED' ELSE r.error_code END,
                CASE
                    WHEN n.node_kind = 'CHILD_GRAPH' THEN format(
                        'Subworkflow not started: the child workflow would have depth %s, and the limit is 32 '
@@ -2023,7 +2023,7 @@ BEGIN
     CASE v_node.status
         WHEN 'SKIPPED' THEN
             RETURN horsies_task_error_envelope(
-                'WORKFLOW_OUTPUT_SKIPPED',
+                'RUN_OUTPUT_SKIPPED',
                 format('Workflow %s is COMPLETED and has no output: its output node %L is SKIPPED',
                        p_workflow_id, v_node.node_id),
                 horsies_workflow_output_error_data(p_workflow_id, v_node.node_id, p_output_task_index, v_node.task_name),
@@ -2075,7 +2075,7 @@ BEGIN
     LIMIT 1;
     RETURN coalesce(
         v_error,
-        horsies_task_error_object('WORKFLOW_SUCCESS_CASE_NOT_MET', 'No success case was satisfied', NULL)
+        horsies_task_error_object('RUN_SUCCESS_CASE_NOT_MET', 'No success case was satisfied', NULL)
     );
 END;
 $$;
@@ -3103,7 +3103,7 @@ BEGIN
     END IF;
 
     v_node_result := horsies_task_error_envelope(
-        'WORKFLOW_RECOVERY_LIMIT_REACHED',
+        'RUN_RECOVERY_LIMIT_REACHED',
         format('Workflow recovery raised a persistent error in %s passes. Last case: %s. Last raise: %s: %s',
                v_failed_passes, p_case, p_error_type, p_error_detail),
         '{"workflow_id":' || to_json(p_workflow_id::text)::text
@@ -4673,6 +4673,44 @@ BEGIN
 END;
 $$;
 
+-- horsies_task_error_envelope: newest text core/migrations/1007_sub_workflow_failed_code.sql:40
+CREATE OR REPLACE FUNCTION horsies_task_error_envelope(
+    p_error_code text,
+    p_message text,
+    p_data text,
+    p_sub_workflow_id uuid,
+    p_sub_workflow_summary text
+) RETURNS text
+    LANGUAGE plpgsql IMMUTABLE
+AS $$
+BEGIN
+    PERFORM horsies_workflow_require(
+        p_error_code IN (
+            'UPSTREAM_SKIPPED', 'RUN_OUTPUT_SKIPPED', 'RUN_SUCCESS_CASE_NOT_MET',
+            'RESULT_DESERIALIZATION_ERROR', 'CHILD_RUN_FAILED', 'CHILD_GRAPH_DEPTH_LIMIT_REACHED',
+            'RUN_ENQUEUE_FAILED', 'RUN_RECOVERY_LIMIT_REACHED', 'WORKER_SERIALIZATION_ERROR'
+        ),
+        format('engine error code %L is not in the engine catalog', p_error_code)
+    );
+    PERFORM horsies_workflow_require(p_message IS NOT NULL, 'engine error message is NULL');
+    PERFORM horsies_workflow_require(
+        (p_sub_workflow_id IS NULL) = (p_sub_workflow_summary IS NULL)
+        AND ((p_sub_workflow_id IS NOT NULL) = (p_error_code = 'CHILD_RUN_FAILED')),
+        'sub_workflow_id and sub_workflow_summary are set together, only for CHILD_RUN_FAILED'
+    );
+    RETURN '{"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":{"__builtin_task_code__":'
+        || to_json(p_error_code)::text
+        || '},"data":' || coalesce(p_data, 'null')
+        || ',"message":' || to_json(p_message)::text
+        || CASE
+            WHEN p_sub_workflow_id IS NULL THEN ''
+            ELSE ',"sub_workflow_id":' || to_json(p_sub_workflow_id::text)::text
+                || ',"sub_workflow_summary":' || p_sub_workflow_summary
+        END
+        || '}}';
+END;
+$$;
+
 -- horsies_workflow_try_complete: newest text core/migrations/1009_outputless_plain_result.sql:121
 CREATE OR REPLACE FUNCTION horsies_workflow_try_complete(p_workflow_id uuid) RETURNS text
     LANGUAGE plpgsql
@@ -4786,12 +4824,12 @@ BEGIN
     IF v_child.status <> 'COMPLETED' THEN
         node_status := 'FAILED';
         node_result := horsies_task_error_envelope(
-            'SUB_WORKFLOW_FAILED',
+            'CHILD_RUN_FAILED',
             format('Subworkflow %s failed with status %s', p_child_workflow_id, v_child.status),
             NULL, p_child_workflow_id, summary
         );
         failure_error := (horsies_task_error_envelope(
-            'SUB_WORKFLOW_FAILED', format('Subworkflow %s failed', p_child_workflow_id), NULL, p_child_workflow_id,
+            'CHILD_RUN_FAILED', format('Subworkflow %s failed', p_child_workflow_id), NULL, p_child_workflow_id,
             summary
         )::json -> 'err')::text;
         RETURN;
@@ -5255,17 +5293,17 @@ BEGIN
         FOR UPDATE OF n;
         IF FOUND AND v_link.workflow_status = 'PAUSED' THEN
             RETURN QUERY
-            SELECT 'MISSED'::text, 'WORKFLOW_PAUSED'::text, NULL::timestamptz, NULL::uuid, NULL::integer, NULL::uuid;
+            SELECT 'MISSED'::text, 'RUN_PAUSED'::text, NULL::timestamptz, NULL::uuid, NULL::integer, NULL::uuid;
             RETURN;
         END IF;
         IF FOUND AND v_link.workflow_status = 'CANCELLED' THEN
             RETURN QUERY
-            SELECT 'MISSED'::text, 'WORKFLOW_CANCELLED'::text, NULL::timestamptz, NULL::uuid, NULL::integer, NULL::uuid;
+            SELECT 'MISSED'::text, 'RUN_CANCELLED'::text, NULL::timestamptz, NULL::uuid, NULL::integer, NULL::uuid;
             RETURN;
         END IF;
         IF FOUND AND v_link.workflow_status = 'EXPIRED' THEN
             RETURN QUERY
-            SELECT 'MISSED'::text, 'WORKFLOW_EXPIRED'::text, NULL::timestamptz, NULL::uuid, NULL::integer, NULL::uuid;
+            SELECT 'MISSED'::text, 'RUN_EXPIRED'::text, NULL::timestamptz, NULL::uuid, NULL::integer, NULL::uuid;
             RETURN;
         END IF;
         IF NOT FOUND OR v_link.node_status NOT IN ('ENQUEUED', 'READY', 'PENDING', 'RUNNING') THEN

@@ -2,7 +2,7 @@
 
 A success case that does not require the output node lets a workflow be
 COMPLETED while that node is SKIPPED or FAILED. A SKIPPED output node stores an
-error envelope with ``WORKFLOW_OUTPUT_SKIPPED``. A FAILED output node stores its
+error envelope with ``RUN_OUTPUT_SKIPPED``. A FAILED output node stores its
 own error.
 
 A ``SubWorkflowNode`` is COMPLETED only when the child's output is ok, as a task
@@ -11,7 +11,7 @@ child result that does not parse, or no result, makes a FAILED node that holds a
 envelope with ``RESULT_DESERIALIZATION_ERROR``, so each reader names the cause.
 
 An outputless workflow has no output node. It stores the plain envelope with
-``ok`` null, and a SKIPPED terminal node gives no ``WORKFLOW_OUTPUT_SKIPPED``.
+``ok`` null, and a SKIPPED terminal node gives no ``RUN_OUTPUT_SKIPPED``.
 """
 
 from __future__ import annotations
@@ -33,7 +33,7 @@ pytestmark = [pytest.mark.unit]
 
 class TestOutcomeCode:
     def test_code_is_registered_as_a_built_in_outcome(self) -> None:
-        name = 'WORKFLOW_OUTPUT_SKIPPED'
+        name = 'RUN_OUTPUT_SKIPPED'
 
-        assert BUILTIN_CODE_REGISTRY[name] is OutcomeCode.WORKFLOW_OUTPUT_SKIPPED
+        assert BUILTIN_CODE_REGISTRY[name] is OutcomeCode.RUN_OUTPUT_SKIPPED
         assert categorize_error_code(name) is ErrorCategory.OUTCOME

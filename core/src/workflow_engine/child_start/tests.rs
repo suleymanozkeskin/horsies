@@ -369,8 +369,8 @@ fn a_registered_child_is_a_tree_under_its_node() {
 }
 
 /// A child with no registration under its key fails the node with
-/// `SUBWORKFLOW_LOAD_FAILED`; a child past the depth limit with
-/// `SUBWORKFLOW_DEPTH_LIMIT_REACHED`. Each message names the parent workflow
+/// `CHILD_GRAPH_LOAD_FAILED`; a child past the depth limit with
+/// `CHILD_GRAPH_DEPTH_LIMIT_REACHED`. Each message names the parent workflow
 /// by the name on its `CHILD_START` row (Python
 /// `core/workflows/engine.py:577-581`, `:1017-1033`).
 #[test]
@@ -383,7 +383,7 @@ fn a_child_that_cannot_load_or_is_too_deep_fails_its_node() {
         host_build(&owed(workflow_id, 0, "tests.child_start.missing.v1"), build)
             .expect("host build"),
     );
-    assert_eq!(missing.error_code.to_string(), "SUBWORKFLOW_LOAD_FAILED");
+    assert_eq!(missing.error_code.to_string(), "CHILD_GRAPH_LOAD_FAILED");
     assert_eq!(
         missing.message.as_deref(),
         Some("Failed to load subworkflow definition for child_start_parent:1")
@@ -404,7 +404,7 @@ fn a_child_that_cannot_load_or_is_too_deep_fails_its_node() {
     let too_deep = failure_error(too_deep);
     assert_eq!(
         too_deep.error_code.to_string(),
-        "SUBWORKFLOW_DEPTH_LIMIT_REACHED"
+        "CHILD_GRAPH_DEPTH_LIMIT_REACHED"
     );
     assert_eq!(
         too_deep.message.as_deref(),
@@ -422,10 +422,10 @@ fn a_child_that_cannot_load_or_is_too_deep_fails_its_node() {
 /// `TestEnqueueSubworkflowTask::test_a_child_past_the_depth_limit_fails_the_node_and_loads_nothing`,
 /// `test_a_child_at_the_depth_limit_goes_on_to_load_its_definition`: the
 /// depth check comes before the child definition is resolved. A child past
-/// the limit fails with `SUBWORKFLOW_DEPTH_LIMIT_REACHED` although no child
+/// the limit fails with `CHILD_GRAPH_DEPTH_LIMIT_REACHED` although no child
 /// is registered under its key; a child that reaches the limit exactly goes
 /// on to resolve its definition, and the unregistered key fails it with
-/// `SUBWORKFLOW_LOAD_FAILED`.
+/// `CHILD_GRAPH_LOAD_FAILED`.
 #[test]
 fn the_depth_limit_is_checked_before_the_child_definition_is_resolved() {
     let workflow_id = Uuid::new_v4();
@@ -443,9 +443,9 @@ fn the_depth_limit_is_checked_before_the_child_definition_is_resolved() {
 
     assert_eq!(
         past.error_code.to_string(),
-        "SUBWORKFLOW_DEPTH_LIMIT_REACHED"
+        "CHILD_GRAPH_DEPTH_LIMIT_REACHED"
     );
-    assert_eq!(at_limit.error_code.to_string(), "SUBWORKFLOW_LOAD_FAILED");
+    assert_eq!(at_limit.error_code.to_string(), "CHILD_GRAPH_LOAD_FAILED");
 }
 
 /// An `args_from` key that the static input also sets fails the node with
@@ -461,7 +461,7 @@ fn an_args_from_key_that_names_a_static_member_fails_the_node() {
     let kind = host_build(&conflicting, &children).expect("host build");
 
     let error = failure_error(kind);
-    assert_eq!(error.error_code.to_string(), "WORKFLOW_ENQUEUE_FAILED");
+    assert_eq!(error.error_code.to_string(), "RUN_ENQUEUE_FAILED");
     assert_eq!(
         error.message.as_deref(),
         Some("args_from key 'value' conflicts with static kwarg (subworkflow task 1)")
@@ -470,7 +470,7 @@ fn an_args_from_key_that_names_a_static_member_fails_the_node() {
 
 /// The registered builder gets the node input with each `args_from` member
 /// set to the stored result of its `SOURCE` dependency; a builder that fails
-/// fails the node with `WORKFLOW_ENQUEUE_FAILED`, the Python class of its
+/// fails the node with `RUN_ENQUEUE_FAILED`, the Python class of its
 /// error and its text, and the parent workflow by name (Python
 /// `core/workflows/engine.py:1196-1211`).
 #[test]
@@ -508,7 +508,7 @@ fn the_builder_takes_the_merged_input_and_a_failing_builder_fails_the_node() {
 
     merged.sources = Vec::new();
     let error = failure_error(host_build(&merged, build).expect("host build"));
-    assert_eq!(error.error_code.to_string(), "WORKFLOW_ENQUEUE_FAILED");
+    assert_eq!(error.error_code.to_string(), "RUN_ENQUEUE_FAILED");
     assert_eq!(
         error.message.as_deref(),
         Some(
@@ -925,7 +925,7 @@ async fn phase_two_fails_a_promoted_node_whose_child_cannot_load() {
     let TaskResult::Err(error) = stored else {
         panic!("the failed node stores an error");
     };
-    assert_eq!(error.error_code.to_string(), "SUBWORKFLOW_LOAD_FAILED");
+    assert_eq!(error.error_code.to_string(), "CHILD_GRAPH_LOAD_FAILED");
     assert_eq!(
         error.message.as_deref(),
         Some("Failed to load subworkflow definition for child_start_parent:1")
@@ -1033,7 +1033,7 @@ async fn a_start_with_a_failed_root_commits_the_child_its_progression_owes() {
     let TaskResult::Err(error) = stored else {
         panic!("the failed root stores an error");
     };
-    assert_eq!(error.error_code.to_string(), "SUBWORKFLOW_LOAD_FAILED");
+    assert_eq!(error.error_code.to_string(), "CHILD_GRAPH_LOAD_FAILED");
     assert_eq!(
         error.message.as_deref(),
         Some("Failed to load subworkflow definition for child_start_failed_root:0")

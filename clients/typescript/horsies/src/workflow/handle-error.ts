@@ -92,7 +92,7 @@ export function storedDataInvalid(workflowId: string, message: string): Workflow
 export function readErrorOfHandle(error: HandleCoreError): WorkflowReadError {
   switch (error.kind) {
     case "notFound":
-      return Object.freeze({ kind: "workflowNotFound", code: RetrievalCode.WORKFLOW_NOT_FOUND });
+      return Object.freeze({ kind: "workflowNotFound", code: RetrievalCode.RUN_NOT_FOUND });
     case "storedDataInvalid":
       return Object.freeze({
         kind: "resultDeserializationError",

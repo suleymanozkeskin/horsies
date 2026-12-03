@@ -150,7 +150,7 @@ fn the_engine_merge_errors_are_python_s_texts() {
 
 /// The SQL writer of the engine's errors (`horsies_task_error_envelope`, and
 /// `horsies_workflow_output_error_data` for the data of
-/// `WORKFLOW_OUTPUT_SKIPPED`), given the code, the message and the data text
+/// `RUN_OUTPUT_SKIPPED`), given the code, the message and the data text
 /// of each vector. The non-ASCII vectors pin that Postgres writes the
 /// characters as Python does, not as `\u` escapes.
 #[tokio::test]

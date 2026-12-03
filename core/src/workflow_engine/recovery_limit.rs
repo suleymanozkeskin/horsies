@@ -3,7 +3,7 @@
 //! A recovery candidate that fails is selected again in the next pass. A failure that repeats would repeat in
 //! every pass, and its workflow would stay RUNNING. This module stops that: a workflow whose recovery failed with
 //! a persistent error in `workflow_recovery_failure_limit` reaper passes fails closed with
-//! `WORKFLOW_RECOVERY_LIMIT_REACHED`.
+//! `RUN_RECOVERY_LIMIT_REACHED`.
 //!
 //! A failure is persistent unless it is a retryable database or connection error. Those clear by themselves and
 //! do not count, so an outage cannot fail a workflow. A panic of a candidate is persistent. The count is stored,
@@ -673,7 +673,7 @@ pub(crate) fn recovery_limit_error(
 ) -> TaskError {
     let error_type = stored_error_type(failure.error_type());
     TaskError {
-        error_code: OperationalCode::WorkflowRecoveryLimitReached.into(),
+        error_code: OperationalCode::RunRecoveryLimitReached.into(),
         message: Some(format!(
             "Workflow recovery raised a persistent error in {failed_passes} passes. \
              Last case: {}. Last raise: {error_type}: {}",
@@ -968,7 +968,7 @@ mod tests {
         );
         assert_eq!(
             error.error_code.to_string(),
-            "WORKFLOW_RECOVERY_LIMIT_REACHED"
+            "RUN_RECOVERY_LIMIT_REACHED"
         );
         let message = error.message.clone().unwrap();
         assert!(message.contains("25 passes"));
@@ -1204,7 +1204,7 @@ mod tests {
         let error: TaskError = serde_json::from_str(&error.unwrap()).unwrap();
         assert_eq!(
             error.error_code.to_string(),
-            "WORKFLOW_RECOVERY_LIMIT_REACHED"
+            "RUN_RECOVERY_LIMIT_REACHED"
         );
         let (node_status, node_result, node_done) = node_state(&pool, workflow_id, 0).await;
         assert_eq!(node_status, "FAILED");

@@ -288,9 +288,9 @@ function notListedError(workflowName: string): WorkflowReadError {
   return Object.freeze({ kind: "noTypeAvailable", code: ContractCode.NO_TYPE_AVAILABLE, workflowName });
 }
 
-/** `WORKFLOW_NOT_FOUND`: no workflow has the id. Pure. */
+/** `RUN_NOT_FOUND`: no workflow has the id. Pure. */
 function workflowNotFoundRead(): WorkflowReadError {
-  return Object.freeze({ kind: "workflowNotFound", code: RetrievalCode.WORKFLOW_NOT_FOUND });
+  return Object.freeze({ kind: "workflowNotFound", code: RetrievalCode.RUN_NOT_FOUND });
 }
 
 /** `NODE_NOT_FOUND`: the workflow has no node of the id. Pure. */
@@ -311,7 +311,7 @@ export function endOutcome(read: WorkflowWaitRead, reading: ReadForm): ReadOutco
     case "endedWithError":
       return erroredOutcome(read.status, read.error);
     case "paused":
-      return ok(builtInFailure("WORKFLOW_PAUSED", WORKFLOW_PAUSED_MESSAGE));
+      return ok(builtInFailure("RUN_PAUSED", WORKFLOW_PAUSED_MESSAGE));
     case "timedOut":
       return err(Object.freeze({ kind: "waitTimeout", code: RetrievalCode.WAIT_TIMEOUT }));
     case "notFound":
@@ -370,7 +370,7 @@ function statusMessage(status: "FAILED" | "CANCELLED" | "EXPIRED"): string {
 }
 
 function builtInFailure(
-  code: "WORKFLOW_PAUSED" | "WORKFLOW_FAILED" | "WORKFLOW_CANCELLED" | "WORKFLOW_EXPIRED",
+  code: "RUN_PAUSED" | "RUN_FAILED" | "RUN_CANCELLED" | "RUN_EXPIRED",
   message: string,
 ): TaskOutcome<unknown, string> {
   return Object.freeze({

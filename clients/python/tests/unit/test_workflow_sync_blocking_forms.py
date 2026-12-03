@@ -456,7 +456,7 @@ def test_get_with_no_limit_passes_no_limit() -> None:
 
 
 def test_result_for_refuses_a_node_without_an_id_as_its_async_form() -> None:
-    """A node with no node_id is WORKFLOW_CONTEXT_MISSING_ID before any core call."""
+    """A node with no node_id is RUN_CONTEXT_MISSING_ID before any core call."""
     answers = _answering('workflow_node_result', _record(core.NodeResultNotStored))
     node: TaskNode[int] = TaskNode(function=value_task, kwargs={'value': 1})
 

@@ -651,7 +651,7 @@ def _pause_answer(
 
     # The status trigger (horsies_notify_workflow_changes) sends
     # workflow_done for each paused workflow at commit, so get() returns
-    # WORKFLOW_PAUSED without waiting for a poll.
+    # RUN_PAUSED without waiting for a poll.
     match record:
         case WorkflowPaused():
             return Ok(True)

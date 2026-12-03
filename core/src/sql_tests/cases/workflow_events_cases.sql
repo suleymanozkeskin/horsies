@@ -418,7 +418,7 @@ DECLARE
     v_wf uuid := '00000000-0000-7000-8000-00000000f040';
     v_task uuid;
     v_row horsies_workflow_step_row;
-    v_error text := horsies_task_error_envelope('WORKFLOW_ENQUEUE_FAILED', 'build failed', NULL, NULL, NULL);
+    v_error text := horsies_task_error_envelope('RUN_ENQUEUE_FAILED', 'build failed', NULL, NULL, NULL);
 BEGIN
     PERFORM * FROM wft_start1(v_wf, 'pause', '[
         {"idx":0},{"idx":1,"deps":[0],"sub":true},{"idx":2,"deps":[0],"sub":true},{"idx":3,"deps":[0]}

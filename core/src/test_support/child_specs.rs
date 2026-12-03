@@ -41,7 +41,7 @@ pub(crate) enum TestBuildRefused {
     /// The input member `key` does not decode; the node stores
     /// `WORKER_SERIALIZATION_ERROR` ([`params_refused_error`]).
     Member { key: String, cause: String },
-    /// The build failed; the node stores `WORKFLOW_ENQUEUE_FAILED`
+    /// The build failed; the node stores `RUN_ENQUEUE_FAILED`
     /// ([`build_failed_error`]).
     Failed(HorsiesError),
 }
@@ -67,7 +67,7 @@ pub(crate) struct TestChildSpecs {
 
 impl TestChildSpecs {
     /// No child: every child build fails its node with
-    /// `SUBWORKFLOW_LOAD_FAILED`. The default retention config.
+    /// `CHILD_GRAPH_LOAD_FAILED`. The default retention config.
     pub(crate) fn empty() -> Self {
         Self {
             children: BTreeMap::new(),
@@ -134,13 +134,13 @@ impl TestChildSpecs {
     /// client's source:
     ///
     /// 1. no child under the node's definition key: the node fails with
-    ///    `SUBWORKFLOW_LOAD_FAILED`;
+    ///    `CHILD_GRAPH_LOAD_FAILED`;
     /// 2. the builder input ([`merged_child_input`]): its node failures fail
     ///    the node; a stored input that the merge refuses is
     ///    [`ChildSpecUnavailable::Raised`];
     /// 3. the spec, or the build over the input text: a member refusal fails
     ///    the node with `WORKER_SERIALIZATION_ERROR`, a failed build with
-    ///    `WORKFLOW_ENQUEUE_FAILED`;
+    ///    `RUN_ENQUEUE_FAILED`;
     /// 4. the spec, with its task queues classed.
     ///
     /// Errors: [`ChildSpecUnavailable::Raised`] for a refused stored input
@@ -196,7 +196,7 @@ impl TestChildSpecs {
 }
 
 /// The child specs of a process with no child: every child build fails its
-/// node with `SUBWORKFLOW_LOAD_FAILED`.
+/// node with `CHILD_GRAPH_LOAD_FAILED`.
 pub(crate) fn no_child_specs() -> Arc<dyn ChildSpecSource> {
     Arc::new(TestChildSpecs::empty())
 }

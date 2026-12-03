@@ -496,7 +496,7 @@ mod tests {
 
     #[test]
     fn built_in_task_code_catalogs_equal_python_s() {
-        // clients/python/horsies/core/models/tasks.py; WORKFLOW_START_INCOMPLETE and
+        // clients/python/horsies/core/models/tasks.py; RUN_START_INCOMPLETE and
         // START_REFUSED are the approved additions, last in the catalog.
         assert_python_members::<OperationalCode>(&[
             "UNHANDLED_EXCEPTION",
@@ -506,25 +506,25 @@ mod tests {
             "WORKER_RESOLUTION_ERROR",
             "WORKER_SERIALIZATION_ERROR",
             "RESULT_DESERIALIZATION_ERROR",
-            "WORKFLOW_ENQUEUE_FAILED",
-            "SUBWORKFLOW_LOAD_FAILED",
-            "WORKFLOW_RECOVERY_LIMIT_REACHED",
-            "SUBWORKFLOW_DEPTH_LIMIT_REACHED",
+            "RUN_ENQUEUE_FAILED",
+            "CHILD_GRAPH_LOAD_FAILED",
+            "RUN_RECOVERY_LIMIT_REACHED",
+            "CHILD_GRAPH_DEPTH_LIMIT_REACHED",
             "TASK_BLOCKED_LOOP",
             "NEIGHBOUR_BLOCKED_LOOP",
-            "WORKFLOW_START_INCOMPLETE",
+            "RUN_START_INCOMPLETE",
             "START_REFUSED",
         ]);
         assert_python_members::<ContractCode>(&[
             "RETURN_TYPE_MISMATCH",
-            "WORKFLOW_CONTEXT_MISSING_ID",
+            "RUN_CONTEXT_MISSING_ID",
             "NODE_NOT_IN_CONTEXT",
             "NO_TYPE_AVAILABLE",
         ]);
         assert_python_members::<RetrievalCode>(&[
             "WAIT_TIMEOUT",
             "TASK_NOT_FOUND",
-            "WORKFLOW_NOT_FOUND",
+            "RUN_NOT_FOUND",
             "NODE_NOT_FOUND",
             "RESULT_NOT_AVAILABLE",
             "RESULT_NOT_READY",
@@ -537,14 +537,14 @@ mod tests {
             "TASK_CANCELLED",
             "TASK_EXPIRED",
             "TASK_TIMEOUT",
-            "WORKFLOW_PAUSED",
-            "WORKFLOW_EXPIRED",
-            "WORKFLOW_FAILED",
-            "WORKFLOW_CANCELLED",
+            "RUN_PAUSED",
+            "RUN_EXPIRED",
+            "RUN_FAILED",
+            "RUN_CANCELLED",
             "UPSTREAM_SKIPPED",
-            "SUB_WORKFLOW_FAILED",
-            "WORKFLOW_SUCCESS_CASE_NOT_MET",
-            "WORKFLOW_OUTPUT_SKIPPED",
+            "CHILD_RUN_FAILED",
+            "RUN_SUCCESS_CASE_NOT_MET",
+            "RUN_OUTPUT_SKIPPED",
         ]);
     }
 

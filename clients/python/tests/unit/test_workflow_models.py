@@ -2036,7 +2036,7 @@ class TestWorkflowContext:
             WorkflowContextMissingId, match='TaskNode node_id is not set'
         ) as raised:
             ctx.result_for(node)
-        assert raised.value.code is ContractCode.WORKFLOW_CONTEXT_MISSING_ID
+        assert raised.value.code is ContractCode.RUN_CONTEXT_MISSING_ID
 
     def test_result_for_raises_on_missing_result(self) -> None:
         """result_for(node) raises NodeNotInContext (NODE_NOT_IN_CONTEXT) if the

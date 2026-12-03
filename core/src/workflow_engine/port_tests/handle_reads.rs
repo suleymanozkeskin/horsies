@@ -155,8 +155,8 @@ async fn paused_an_hour_ago(pool: &TestPool, name: &str) -> Uuid {
 }
 
 /// `TestWorkflowHandleGet.test_auto_expired_pause_returns_workflow_expired_error`:
-/// an expired pause reads EXPIRED, and `get()` gives `WORKFLOW_EXPIRED`. The
-/// Python test's second half (a 0.x text error read as `WORKFLOW_EXPIRED`) is
+/// an expired pause reads EXPIRED, and `get()` gives `RUN_EXPIRED`. The
+/// Python test's second half (a 0.x text error read as `RUN_EXPIRED`) is
 /// not ported: the clean slate keeps no 0.x stored values, and the core fails
 /// closed on such a text (`the_result_read_fails_closed_on_a_malformed_expiry_error`).
 #[tokio::test]
@@ -175,7 +175,7 @@ async fn an_expired_pause_reads_expired_and_get_gives_workflow_expired() {
         .get(Some(Duration::ZERO))
         .await
         .expect("the result read");
-    assert_eq!(code(error_of(&got)).as_deref(), Some("WORKFLOW_EXPIRED"));
+    assert_eq!(code(error_of(&got)).as_deref(), Some("RUN_EXPIRED"));
     db.drop().await;
 }
 
@@ -245,7 +245,7 @@ async fn get_after_cancel_gives_workflow_cancelled() {
         .await
         .expect("the result read");
 
-    assert_eq!(code(error_of(&got)).as_deref(), Some("WORKFLOW_CANCELLED"));
+    assert_eq!(code(error_of(&got)).as_deref(), Some("RUN_CANCELLED"));
 }
 
 /// `TestWorkflowHandleGet.test_get_completed_returns_result`: a workflow of

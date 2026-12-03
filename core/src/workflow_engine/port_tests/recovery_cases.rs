@@ -681,11 +681,11 @@ async fn end_while_draining(pool: &TestPool, workflow_id: Uuid, end: DrainEnd) {
         DrainEnd::PauseThenExpiry => {
             assert!(handle(pool, workflow_id).pause().await.expect("pause()"));
             assert_eq!(workflow_status(pool, workflow_id).await, "PAUSED");
-            // The core builds this error (`OutcomeCode::WorkflowExpired`); the SQL error helper's
+            // The core builds this error (`OutcomeCode::RunExpired`); the SQL error helper's
             // closed set holds only the codes the engine builds in SQL.
             let expiry_error = serde_json::to_string(&TaskError {
                 exception: None,
-                error_code: crate::core::OutcomeCode::WorkflowExpired.into(),
+                error_code: crate::core::OutcomeCode::RunExpired.into(),
                 data: None,
                 message: Some("expired by the test".to_owned()),
                 kind: crate::core::TaskErrorKind::Plain,
@@ -1215,7 +1215,7 @@ enum EndedChild {
     /// COMPLETED with a value result: the node goes COMPLETED.
     Completed,
     /// FAILED with a stored error: the node goes FAILED with
-    /// `SUB_WORKFLOW_FAILED`.
+    /// `CHILD_RUN_FAILED`.
     Failed,
 }
 
@@ -1302,7 +1302,7 @@ async fn node_answer(
 /// A child that COMPLETED or FAILED before the cancel of its parent, whose
 /// parent advance did not run: one pass gives the RUNNING node the row that
 /// the parent advance writes (COMPLETED with the child's result, or FAILED
-/// with `SUB_WORKFLOW_FAILED`), at the child's completion time. The parent
+/// with `CHILD_RUN_FAILED`), at the child's completion time. The parent
 /// stays CANCELLED with its completion time: no failure policy, no
 /// promotion.
 #[tokio::test]
@@ -1467,7 +1467,7 @@ async fn a_retry_of_a_draining_node_of_an_expired_workflow_is_cancelled_before_i
 }
 
 /// The start of a claimed task of an EXPIRED workflow misses with
-/// `WORKFLOW_EXPIRED` and writes nothing: the task stays CLAIMED and the
+/// `RUN_EXPIRED` and writes nothing: the task stays CLAIMED and the
 /// node RUNNING.
 #[tokio::test]
 async fn the_start_of_a_task_of_an_expired_workflow_misses() {
@@ -1502,7 +1502,7 @@ async fn the_start_of_a_task_of_an_expired_workflow_misses() {
     assert_eq!(
         started,
         crate::broker::claims::StartOutcome::Missed(
-            crate::broker::claims::StartMiss::WorkflowExpired
+            crate::broker::claims::StartMiss::RunExpired
         )
     );
     assert_eq!(

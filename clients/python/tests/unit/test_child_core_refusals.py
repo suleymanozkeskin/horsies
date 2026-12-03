@@ -152,7 +152,7 @@ class TestTheStartOfAnIsolatedOrThreadRun:
         stopped = _stopped()
         handle = MagicMock()
         handle.start_attempt.return_value = _record(
-            core.AttemptMissed, reason='WORKFLOW_PAUSED'
+            core.AttemptMissed, reason='RUN_PAUSED'
         )
         handle.stop_workflow_task_before_start.side_effect = stopped
 

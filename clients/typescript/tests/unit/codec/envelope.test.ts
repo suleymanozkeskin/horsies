@@ -94,7 +94,7 @@ describe("stored task error rules", () => {
 
     const floatCount = summary.replace('"total_nodes":1', '"total_nodes":1.0');
     const engineKeyOutput = summary.replace("{", '{"output":{"__h_x":1},');
-    const head = `{"error_code":{"__builtin_task_code__":"SUB_WORKFLOW_FAILED"},"sub_workflow_id":"${id}"`;
+    const head = `{"error_code":{"__builtin_task_code__":"CHILD_RUN_FAILED"},"sub_workflow_id":"${id}"`;
     const outcome = outcomeOf(JSON_KIND, `${ERROR_HEAD}${head},"sub_workflow_summary":${summary}}}`);
 
     assert(outcome.kind === "failed" && outcome.error.subWorkflow?.summary.output === null);

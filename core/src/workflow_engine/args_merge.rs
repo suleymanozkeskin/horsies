@@ -288,7 +288,7 @@ pub(crate) enum MergedNodeKind {
 }
 
 impl ArgsFromConflict {
-    /// The error that the failed node stores: `WORKFLOW_ENQUEUE_FAILED` with Python's message and
+    /// The error that the failed node stores: `RUN_ENQUEUE_FAILED` with Python's message and
     /// `data` (`core/workflows/engine.py:472-555`, `:620-631`, `:834-839`, `:1151-1163`).
     pub(crate) fn node_error(
         &self,
@@ -309,7 +309,7 @@ impl ArgsFromConflict {
                 }),
             )),
             ..TaskError::built_in(
-                OperationalCode::WorkflowEnqueueFailed,
+                OperationalCode::RunEnqueueFailed,
                 format!(
                     "args_from key '{}' conflicts with static kwarg ({node})",
                     self.key
@@ -880,7 +880,7 @@ mod tests {
             key: "x".to_owned(),
         };
         let task = conflict.node_error(workflow_id, 3, MergedNodeKind::Task);
-        assert_eq!(task.error_code.to_string(), "WORKFLOW_ENQUEUE_FAILED");
+        assert_eq!(task.error_code.to_string(), "RUN_ENQUEUE_FAILED");
         assert_eq!(
             task.message.as_deref(),
             Some("args_from key 'x' conflicts with static kwarg (task 3)")

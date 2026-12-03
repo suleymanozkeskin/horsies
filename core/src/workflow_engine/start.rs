@@ -87,7 +87,7 @@ pub(crate) fn child_workflow_depth(
                 "task_index": task_index,
             }))),
             ..TaskError::built_in(
-                OperationalCode::SubworkflowDepthLimitReached,
+                OperationalCode::ChildGraphDepthLimitReached,
                 format!(
                     "Subworkflow not started: the child workflow would have depth {child_depth}, \
                      and the limit is {MAX_SUBWORKFLOW_DEPTH} (workflow {parent_workflow_name}:{task_index})"
@@ -563,7 +563,7 @@ mod tests {
         let error = child_workflow_depth(32, parent, "deep_parent", 4).unwrap_err();
         assert_eq!(
             error.error_code.to_string(),
-            "SUBWORKFLOW_DEPTH_LIMIT_REACHED"
+            "CHILD_GRAPH_DEPTH_LIMIT_REACHED"
         );
         assert_eq!(
             error.data_value(),
@@ -610,7 +610,7 @@ mod tests {
     }
 
     /// A merged input with an `args_from` entry that has no `inner` is a refused stored input: the
-    /// builder input is not made, and the node fails with `WORKFLOW_ENQUEUE_FAILED` and the refusal.
+    /// builder input is not made, and the node fails with `RUN_ENQUEUE_FAILED` and the refusal.
     #[test]
     fn a_stored_input_with_a_malformed_entry_is_a_refused_stored_input() {
         let input = r#"{"value": {"__h_taskresult_envelope__": true, "source_task_name": "t"}}"#;
@@ -635,7 +635,7 @@ mod tests {
             3,
             &failure,
         );
-        assert_eq!(error.error_code.to_string(), "WORKFLOW_ENQUEUE_FAILED");
+        assert_eq!(error.error_code.to_string(), "RUN_ENQUEUE_FAILED");
         assert_eq!(
             error.message.as_deref(),
             Some(

@@ -215,7 +215,7 @@ pub async fn cancel_workflow(broker: &PostgresBroker, workflow_id: Uuid) -> Hand
 ///   the main core pool of `broker` with the reserve ([`CheckoutClass::Reserved`]): the reaper calls this.
 /// - The function locks the workflow row, then the live tasks behind its nodes, then its live nodes; it writes
 ///   EXPIRED only while the workflow is PAUSED and older than the age, so a resume that committed first wins.
-///   The stored error is `WORKFLOW_EXPIRED` with the policy and the age in seconds, and the message
+///   The stored error is `RUN_EXPIRED` with the policy and the age in seconds, and the message
 ///   `paused_workflow_cancel_after elapsed: <age>` with Python's `str(timedelta)` of the age.
 /// - The age goes to the database in exact microseconds (`<micros> * interval '1 microsecond'`, a time interval
 ///   with no day field), as Python sends it: no rounding, and the same age in any session time zone. The config
@@ -287,7 +287,7 @@ pub async fn expire_paused_workflows(
     Ok(expired)
 }
 
-/// The stored error of a workflow that the age policy expired: `WORKFLOW_EXPIRED`, the policy name and the
+/// The stored error of a workflow that the age policy expired: `RUN_EXPIRED`, the policy name and the
 /// age in seconds (Python `older_than.total_seconds()`), and the message with Python's `str(timedelta)`.
 /// Pure.
 ///
@@ -301,7 +301,7 @@ fn paused_expiry_error(older_than: PausedWorkflowAge) -> Result<String, Workflow
     );
     Ok(serde_json::to_string(&crate::core::TaskError {
         exception: None,
-        error_code: crate::core::OutcomeCode::WorkflowExpired.into(),
+        error_code: crate::core::OutcomeCode::RunExpired.into(),
         data: Some(crate::core::codec::JsonText::of_engine_value(
             &serde_json::json!({
                 "policy": "paused_workflow_cancel_after",
@@ -923,7 +923,7 @@ mod p7_lifecycle_tests {
             &paused_expiry_error(age(chrono::Duration::microseconds(3_600_000_250))).unwrap(),
         )
         .unwrap();
-        assert_eq!(error.error_code, OutcomeCode::WorkflowExpired.into());
+        assert_eq!(error.error_code, OutcomeCode::RunExpired.into());
         assert_eq!(
             error.message.as_deref(),
             Some("paused_workflow_cancel_after elapsed: 1:00:00.000250"),
@@ -1141,7 +1141,7 @@ mod p7_lifecycle_tests {
         assert_eq!(status, "EXPIRED");
         assert_eq!(node_status, "SKIPPED");
         let error: TaskError = serde_json::from_str(&error_json).unwrap();
-        assert_eq!(error.error_code, OutcomeCode::WorkflowExpired.into());
+        assert_eq!(error.error_code, OutcomeCode::RunExpired.into());
         assert_eq!(
             error.message.as_deref(),
             Some("paused_workflow_cancel_after elapsed: 1:00:00"),
