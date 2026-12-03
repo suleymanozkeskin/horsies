@@ -749,14 +749,24 @@ function horsies_withdraw_abandoned_line_advance(p_expected_to_line integer, p_g
 function horsies_withdraw_line_advance(p_expected_to_line integer) -> text
 function horsies_worker_liveness_generations(p_worker_ids text[]) -> TABLE(worker_id text, generation bigint)
 function horsies_worker_liveness_key(p_worker_id text) -> bigint
-migration 1001 EXCLUSIVE
-migration 1002 EXCLUSIVE
-migration 1003 EXCLUSIVE
-migration 1004 EXCLUSIVE
-migration 1005 EXCLUSIVE
-migration 1006 EXCLUSIVE
-migration 1012 EXCLUSIVE
-migration 1030 EXCLUSIVE
+migration 1001 ADVANCE
+migration 1002 ADVANCE
+migration 1003 ADVANCE
+migration 1004 ADVANCE
+migration 1005 ADVANCE
+migration 1006 ADVANCE
+migration 1007 ADVANCE
+migration 1008 ADVANCE
+migration 1009 ADVANCE
+migration 1012 ADVANCE
+migration 1014 ADVANCE
+migration 1018 ADVANCE
+migration 1020 ADVANCE
+migration 1021 ADVANCE
+migration 1024 ADVANCE
+migration 1026 ADVANCE
+migration 1030 ADVANCE
+migration 1031 ADVANCE
 protocol notify horsies_run_done payload run_id
 protocol notify horsies_run_status payload run_id
 protocol notify horsies_task_cancel payload task_id claim_generation_epoch_microseconds

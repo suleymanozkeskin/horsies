@@ -10710,10 +10710,6 @@ fn each_migration_declares_how_it_locks() {
             (1032, exclusive),
         ]
     );
-    assert_eq!(
-        exclusive_migration_versions(),
-        vec![1001, 1002, 1003, 1004, 1005, 1006, 1012, 1030, 1032]
-    );
 }
 
 /// The contract change that each migration of the chain declares, by
@@ -10734,6 +10730,19 @@ fn each_migration_declares_its_contract_change() {
         .collect();
     assert_eq!(
         needs_advance,
+        vec![
+            1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008, 1009, 1012, 1014, 1018, 1020, 1021,
+            1024, 1026, 1030, 1031, 1032,
+        ]
+    );
+}
+
+/// The migrations that run only in an advance are the `Exclusive` ones and
+/// the `NeedsAdvance` ones: the set that the contract snapshot lists.
+#[test]
+fn the_migrations_of_an_advance_are_the_exclusive_and_the_needs_advance_ones() {
+    assert_eq!(
+        advance_migration_versions(),
         vec![
             1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008, 1009, 1012, 1014, 1018, 1020, 1021,
             1024, 1026, 1030, 1031, 1032,

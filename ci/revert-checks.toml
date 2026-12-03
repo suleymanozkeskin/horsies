@@ -1112,6 +1112,30 @@ expect = "fail"
 timeout_minutes = 45
 env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_runnames_" }
 
+[[check]]
+id = "run-names-snapshot-lists-the-migrations-of-an-advance"
+file = "core/src/broker/migrations.rs"
+find = '''            |migration| match advance_rule(migration.locking, migration.contract) {
+                AdvanceRule::OnlyInAnAdvance => true,
+                AdvanceRule::AnyStage => false,
+            },'''
+replace = '''            |migration| migration.locking == MigrationLocking::Exclusive,'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::the_migrations_of_an_advance_are_the_exclusive_and_the_needs_advance_ones --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_runnames_" }
+
+[[check]]
+id = "run-names-contract-check-finds-an-added-advance-migration"
+file = "tools/contract-check/src/lib.rs"
+find = '''            ContractItem::AdvanceMigration { version } => {
+                Some(ContractChange::AdvanceMigrationAdded { version })
+            }'''
+replace = '''            ContractItem::AdvanceMigration { .. } => None,'''
+command = 'cargo test -p horsies-contract-check --lib -- tests::each_change_of_the_contract_is_found --exact'
+expect = "fail"
+timeout_minutes = 45
+
 # ---- Task origin: the closed origin, the run link and the renamed kinds ----
 # Each mutation removes one rule of the task origin: the live and the history run link CHECKs, the NO ACTION of the
 # run link key, the stale requeue of a claimed row that is not a graph node, the run link that each move copies to
