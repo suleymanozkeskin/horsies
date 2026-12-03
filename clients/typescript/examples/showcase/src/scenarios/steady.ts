@@ -239,7 +239,7 @@ function whatToWatch(): void {
   bullet(`${base}/?error_code=LOYALTY_ENGINE_BUG   the loyalty engine fault`);
   bullet(`${base}/workers                CPU and memory`);
   say("");
-  bullet("pause a RUNNING workflow from its run page, then resume it");
+  bullet("pause an ACTIVE workflow from its run page, then resume it");
   bullet("Ctrl-C stops placing orders; the orders that run already finish");
 }
 

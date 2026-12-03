@@ -91,7 +91,7 @@ async function taskRowsOf(taskId: string): Promise<number> {
 
 /** The number of workflow rows of `workflowId`. */
 async function workflowRowsOf(workflowId: string): Promise<number> {
-  return countOf("workflow rows", `SELECT count(*) FROM horsies_workflows WHERE id = '${workflowId}'`);
+  return countOf("workflow rows", `SELECT count(*) FROM horsies_runs WHERE id = '${workflowId}'`);
 }
 
 /** The app of the test database; its pool connects to `port` on 127.0.0.1 when `port` is given. */
@@ -316,7 +316,7 @@ describe("a send that breaks its contract", () => {
 });
 
 describe("a workflow start whose reply is lost after the commit", () => {
-  test("resendStart gives the first start's workflow, and horsies_workflows holds one row", async () =>
+  test("resendStart gives the first start's workflow, and horsies_runs holds one row", async () =>
     withWorld(async () => {
       const { proxy, app } = await proxiedApp();
 
@@ -361,7 +361,7 @@ describe("concurrent starts of one workflow id", () => {
           Array.from({ length: CONCURRENT_STARTS }, () => workflowId),
         );
         assert.equal(await workflowRowsOf(workflowId), 1);
-        assert.equal(await countOf("node rows", `SELECT count(*) FROM horsies_workflow_tasks WHERE workflow_id = '${workflowId}'`), 1);
+        assert.equal(await countOf("node rows", `SELECT count(*) FROM horsies_graph_nodes WHERE run_id = '${workflowId}'`), 1);
       } finally {
         await closeApp(app);
       }
@@ -391,7 +391,7 @@ describe("concurrent starts of one workflow id", () => {
         );
         assert.equal(handles + refusals.length, CONCURRENT_STARTS);
         assert.equal(await workflowRowsOf(workflowId), 1);
-        assert.equal(await countOf("node rows", `SELECT count(*) FROM horsies_workflow_tasks WHERE workflow_id = '${workflowId}'`), 1);
+        assert.equal(await countOf("node rows", `SELECT count(*) FROM horsies_graph_nodes WHERE run_id = '${workflowId}'`), 1);
       } finally {
         await closeApp(app);
       }

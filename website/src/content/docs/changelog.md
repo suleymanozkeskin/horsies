@@ -13,6 +13,11 @@ there is no migration contract between pre-1.0 versions.
 
 ## Unreleased
 
+- **Breaking: the TypeScript run states `PENDING` and `RUNNING` are
+  `ACTIVE`.** `WorkflowStatus` and `WORKFLOW_STATUSES` lose `PENDING` and
+  `RUNNING` and gain `ACTIVE`. `handle.status()` follows. An exhaustive
+  `switch` on `WorkflowStatus` needs the new arm.
+
 - **Breaking: a task row stores its origin in place of a boolean
   (migration 1032).** The column `is_workflow_task` of `horsies_tasks` and
   `horsies_task_history` is `task_origin`, a text: `PLAIN` (was false) or

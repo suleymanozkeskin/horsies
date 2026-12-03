@@ -2712,7 +2712,7 @@ cell = "workflow-start-once/lost-reply"
 guarantee = "workflow-start-once"
 client = "typescript"
 runner = "ts-unit"
-id = "clients/typescript/tests/runtime/native/send-and-start-faults.test.ts::resendStart gives the first start's workflow, and horsies_workflows holds one row"
+id = "clients/typescript/tests/runtime/native/send-and-start-faults.test.ts::resendStart gives the first start's workflow, and horsies_runs holds one row"
 requires = ["postgres-createdb", "native-addon"]
 kind = "LINK"
 

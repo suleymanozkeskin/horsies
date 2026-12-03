@@ -389,6 +389,6 @@ describe("layer 4: workflow structure", () => {
     const read = await handle.get({ waitMs: 200 });
 
     assert.deepEqual(read, { ok: false, error: { kind: "waitTimeout", code: "WAIT_TIMEOUT" } });
-    assert.equal(await workflowStatus(suite.rows, handle.workflowId), "RUNNING", "the workflow still runs");
+    assert.equal(await workflowStatus(suite.rows, handle.workflowId), "ACTIVE", "the workflow still runs");
   });
 });
