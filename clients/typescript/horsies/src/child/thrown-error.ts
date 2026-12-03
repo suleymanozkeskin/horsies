@@ -26,6 +26,12 @@ import { isArray, isBigint, isBoolean, isNumber, isObjectLike, isString } from "
 /** The size in bytes of the UTF-8 form of the cut mark (ASCII). */
 const CUT_MARK_BYTES: number = new TextEncoder().encode(EXCEPTION_CUT_MARK).length;
 
+/**
+ * The bound of a cut text: `"text"` for `type`, `message` and `repr` (`MAX_EXCEPTION_TEXT_BYTES`), `"traceback"` for
+ * `traceback` (`MAX_TRACEBACK_BYTES`).
+ */
+export type ExceptionTextBound = "text" | "traceback";
+
 /** The most links of a `cause` chain in a traceback, the thrown error included. */
 export const MAX_CAUSE_LINKS = 64;
 
@@ -51,23 +57,23 @@ export function thrownRecord(cause: unknown): ThrownRecord {
   const error = errorOf(cause);
 
   if (error === undefined) {
-    const message = cutExceptionText(valueText(cause), MAX_EXCEPTION_TEXT_BYTES);
+    const message = cutExceptionText(valueText(cause), "text");
 
     return Object.freeze({ type: typeNameOf(cause), message, repr: message, traceback: "" });
   }
 
-  const type = cutExceptionText(readText(() => error.name), MAX_EXCEPTION_TEXT_BYTES);
+  const type = cutExceptionText(readText(() => error.name), "text");
   const summary = zodSummaryOf(error);
 
   if (summary !== undefined) {
-    const text = cutExceptionText(summary, MAX_EXCEPTION_TEXT_BYTES);
+    const text = cutExceptionText(summary, "text");
 
     return Object.freeze({ type, message: text, repr: text, traceback: text });
   }
 
-  const message = cutExceptionText(readText(() => error.message), MAX_EXCEPTION_TEXT_BYTES);
+  const message = cutExceptionText(readText(() => error.message), "text");
 
-  return Object.freeze({ type, message, repr: message, traceback: cutExceptionText(chainText(error), MAX_TRACEBACK_BYTES) });
+  return Object.freeze({ type, message, repr: message, traceback: cutExceptionText(chainText(error), "traceback") });
 }
 
 /** `cause` as an `Error`, or `undefined` for any other value (and for a value whose prototype check throws). */
@@ -248,12 +254,28 @@ function issueText(cause: unknown): string {
   return parts.length === 0 ? `[${codeText}]` : `${parts.join(".")}: [${codeText}]`;
 }
 
+/** The size of `bound` in bytes of UTF-8, the mark of a cut included. Each bound is larger than the mark. Pure. */
+export function boundBytes(bound: ExceptionTextBound): number {
+  switch (bound) {
+    case "text":
+      return MAX_EXCEPTION_TEXT_BYTES;
+    case "traceback":
+      return MAX_TRACEBACK_BYTES;
+    default: {
+      const unreachable: never = bound;
+
+      return unreachable;
+    }
+  }
+}
+
 /**
- * `text` cut to at most `bytes` bytes of UTF-8, keeping its head. A text of at most `bytes` is returned as it is. A
- * longer text is cut at a character boundary and ends with `EXCEPTION_CUT_MARK`; the kept text and the mark together
- * are at most `bytes`. `bytes` is one of the core's bounds, above the mark. Pure.
+ * `text` cut to at most `boundBytes(bound)` bytes of UTF-8, keeping its head. A text of at most the bound is returned
+ * as it is. A longer text is cut at a character boundary and ends with `EXCEPTION_CUT_MARK`; the kept text and the mark
+ * together are at most the bound. Pure.
  */
-export function cutExceptionText(text: string, bytes: number): string {
+export function cutExceptionText(text: string, bound: ExceptionTextBound): string {
+  const bytes = boundBytes(bound);
   const keptBudget = bytes - CUT_MARK_BYTES;
   let used = 0;
   let end = 0;

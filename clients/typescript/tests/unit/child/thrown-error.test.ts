@@ -12,7 +12,13 @@ import {
   MAX_TRACEBACK_BYTES,
   MIN_STORED_SIZE,
 } from "../../../horsies/src/_catalog/codec_bounds.ts";
-import { CAUSE_SEPARATOR, cutExceptionText, MAX_CAUSE_LINKS, thrownRecord } from "../../../horsies/src/child/thrown-error.ts";
+import {
+  boundBytes,
+  CAUSE_SEPARATOR,
+  cutExceptionText,
+  MAX_CAUSE_LINKS,
+  thrownRecord,
+} from "../../../horsies/src/child/thrown-error.ts";
 
 class MyFailure {
   readonly reason = "declined";
@@ -85,13 +91,23 @@ describe("the record of a thrown Error", () => {
     assert.ok(record.traceback.endsWith(EXCEPTION_CUT_MARK));
   });
 
+  test("each bound names its size", () => {
+    assert.equal(boundBytes("text"), MAX_EXCEPTION_TEXT_BYTES);
+    assert.equal(boundBytes("traceback"), MAX_TRACEBACK_BYTES);
+  });
+
   test("a cut falls on a character boundary, and a four-byte character is not split", () => {
     const mark = EXCEPTION_CUT_MARK.length;
+    const beforeThreeBytes = "x".repeat(MAX_EXCEPTION_TEXT_BYTES - mark - 1);
+    const beforeFourBytes = "x".repeat(MAX_EXCEPTION_TEXT_BYTES - mark - 2);
+    const fourBytesToTheBudget = "x".repeat(MAX_EXCEPTION_TEXT_BYTES - mark - 4);
 
-    assert.equal(cutExceptionText("a✓✓✓", 9), `a✓${EXCEPTION_CUT_MARK}`);
-    assert.equal(cutExceptionText("a✓✓✓", 8), `a${EXCEPTION_CUT_MARK}`);
-    assert.equal(cutExceptionText("😀😀😀😀", 8 + mark), `😀😀${EXCEPTION_CUT_MARK}`);
-    assert.equal(cutExceptionText("😀😀😀😀", 7 + mark), `😀${EXCEPTION_CUT_MARK}`);
+    assert.equal(cutExceptionText(`${beforeThreeBytes}✓✓✓`, "text"), `${beforeThreeBytes}${EXCEPTION_CUT_MARK}`);
+    assert.equal(cutExceptionText(`${beforeFourBytes}😀😀`, "text"), `${beforeFourBytes}${EXCEPTION_CUT_MARK}`);
+    assert.equal(
+      cutExceptionText(`${fourBytesToTheBudget}😀😀😀`, "text"),
+      `${fourBytesToTheBudget}😀${EXCEPTION_CUT_MARK}`,
+    );
   });
 
   test("the largest thrown-error envelope fits the least stored size", () => {
