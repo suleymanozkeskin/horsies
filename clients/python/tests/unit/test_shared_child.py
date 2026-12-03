@@ -101,7 +101,7 @@ from tests.fixtures.core_frames import (
     stop_frame,
 )
 from tests.fixtures.run_count import CountedRuns
-from tests.fixtures.run_return import STARTED_AT, set_running, text_of_envelope
+from tests.fixtures.run_return import STARTED_AT, set_running
 
 EXECUTOR_THREADS = 4
 """The size of the default executor of a test child."""
