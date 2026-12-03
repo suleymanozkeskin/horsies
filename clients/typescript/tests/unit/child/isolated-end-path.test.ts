@@ -41,6 +41,7 @@ function deps(native: FakeChildNative): ChildModeDeps {
 
 function appReturning(value: number): Horsies {
   const environment = fakeEnvironment({ start: { argumentAfterScript: "--horsies-child", seatIsolate: false } });
+
   const created = createHorsies(
     {
       database: { databaseUrl: DATABASE_URL },
@@ -50,6 +51,7 @@ function appReturning(value: number): Horsies {
     },
     environment,
   );
+
   const app = created.ok ? created.value : assert.fail("the test app was refused");
 
   app.implement(ping, async (_input, { ok }) => ok(value));
