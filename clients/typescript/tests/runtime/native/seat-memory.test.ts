@@ -49,9 +49,10 @@ describe("the memory cap of a seat isolate", () => {
   nodeOnly("an isolate at its heap cap ends alone; its run ends WORKER_CRASHED; a new isolate runs the next run", async () => {
     const outcomes = new Map<bigint, SeatOutcome>();
     const ends: number[] = [];
+    const endPath = new FakeEndPathCalls();
 
     const started = startSeatPool({ seats: 1, taskSendPool: 2 }, {
-      endPath: new FakeEndPathCalls(),
+      endPath,
       start: workerIsolates(ENTRY, { maxOldGenerationSizeMb: SMALL_CAP_MB }),
       memory: {
         residentBytes: () => assert.fail("the pool reads no resident memory"),
@@ -94,7 +95,14 @@ describe("the memory cap of a seat isolate", () => {
       /^Seat isolate 0 exited with code \d+ before the task ended: Error: .*memory limit/,
     );
     started.pool.run({ kind: "runBody", runKey: 2n, taskName: "probe", inputJson: "{}", taskId: TASK_ID, attempt: 1, maxRetries: 0, facts });
-    assert.deepEqual(await settledOutcome(outcomes, 2n), { kind: "value", json: "1" });
+    assert.deepEqual(await settledOutcome(outcomes, 2n), { kind: "blocks" });
+    assert.equal(
+      endPath.appended
+        .filter(([runKey]) => runKey === 2n)
+        .map(([, text]) => text)
+        .join(""),
+      "1",
+    );
     assert.deepEqual(ends, []);
   });
 });
