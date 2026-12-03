@@ -1122,8 +1122,13 @@ class SeatLoop:
 
     def _progress(self, dispatch: int, work: int) -> None:
         """Set the progress entry of run ``dispatch``: the work of its encode
-        so far. Never blocks."""
+        so far. The walk asks for the stop and then reports in one step of the
+        seat task, so no stop of the run came between: a run that is not in its
+        end path with no stop is a defect. Never blocks."""
         seat = self._seats[dispatch]
+        assert seat.stop is _Stop.END_PATH, (
+            f'run {dispatch} reported end path work at step {seat.stop}'
+        )
         self._writer.set_progress(
             EndProgressFrame(dispatch=dispatch, task_id=seat.frame.task_id, work=work),
         )

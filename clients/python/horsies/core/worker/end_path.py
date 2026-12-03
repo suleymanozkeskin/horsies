@@ -168,10 +168,11 @@ def _walk_slices(
     """Run ``walk`` to its end: one slice, then a ``yield`` for the caller to
     give the thread back, until the walk ends or a stop reaches it. Returns
     the result of the walk, or the result that stands for a stopped one.
-    An exception of the walk or of a codec propagates.
+    An exception of the walk or of a codec propagates, after what the walk
+    still holds is dropped.
 
-    What the walk still holds when it ends or stops is dropped in slices
-    too."""
+    What the walk still holds when it ends, stops or raises is dropped in
+    slices too."""
     progress = _Progress(last_at=clock(), last_work=0)
     while True:
         match end_path.stop():
@@ -184,7 +185,13 @@ def _walk_slices(
                 pass
             case _ as unreachable:
                 assert_never(unreachable)
-        match advance_one_pass_walk(walk):
+        try:
+            advanced = advance_one_pass_walk(walk)
+        except BaseException:
+            while not walk.run.release(END_SLICE_VALUES):
+                yield
+            raise
+        match advanced:
             case WalkEnded(result=result):
                 while not walk.run.release(END_SLICE_VALUES):
                     yield
@@ -203,24 +210,19 @@ def _opened(
     spans: ExcludedSpans,
     end_path: EndPath,
 ) -> OnePassWalk | EncodedResult | NoOnePassWalk:
-    """The walk to run, or the result that stands in for it. ``NoOnePassWalk``
-    when the outcome has no walk in slices. ``EncodedResult`` when the latch
-    answered ``AlreadyStopped``: the walk is not started."""
-    walk = open_one_pass_walk(task_name, task, out, spans)
-    match walk:
-        case NoOnePassWalk():
-            return walk
-        case OnePassWalk():
-            pass
-        case _ as unreachable:
-            assert_never(unreachable)
+    """The walk to run, or the result that stands in for it. The latch is
+    asked first, for every outcome: ``EncodedResult`` when it answered
+    ``AlreadyStopped`` (nothing is encoded, no walk is opened). After
+    ``Latched``, ``NoOnePassWalk`` when the outcome has no walk in slices: the
+    caller encodes it whole, with the deadline already off."""
     match end_path.latch():
         case AlreadyStopped(cause=cause):
             return stopped_end_path_result(cause)
         case Latched():
-            return walk
+            pass
         case _ as unreachable:
             assert_never(unreachable)
+    return open_one_pass_walk(task_name, task, out, spans)
 
 
 async def encoded_body_end_in_slices(
