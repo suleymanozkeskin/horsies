@@ -4219,7 +4219,7 @@ mod tests {
         // workflow and linkage then sweep together in one statement.
         let outcomes = crate::broker::terminalization::on_test_pool::terminalize(
             &pool,
-            &crate::core::lifecycle::TerminalizationCommand::CancelNodesOfCancelledWorkflow {
+            &crate::core::lifecycle::TerminalizationCommand::CancelNodesOfCancelledRun {
                 workflow_ids: vec![wf_id],
             },
         )

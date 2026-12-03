@@ -2316,7 +2316,7 @@ async fn abandon_nodes_of_paused_workflows_reaches_only_paused_enqueued() {
 
     let outcomes = terminalize(
         &pool,
-        &TerminalizationCommand::AbandonNodesOfPausedWorkflows {
+        &TerminalizationCommand::AbandonNodesOfPausedRuns {
             workflow_ids: vec![uuid(&paused_wf), uuid(&running_wf)],
         },
     )
@@ -2495,7 +2495,7 @@ async fn cancel_nodes_of_cancelled_workflow_reaches_briefly_running_enqueued() {
 
     let outcomes = terminalize(
         &pool,
-        &TerminalizationCommand::CancelNodesOfCancelledWorkflow {
+        &TerminalizationCommand::CancelNodesOfCancelledRun {
             workflow_ids: vec![uuid(&wf_id)],
         },
     )

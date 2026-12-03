@@ -190,12 +190,12 @@ pub fn kind_of(command: &TerminalizationCommand) -> TerminalizationKind {
         TerminalizationCommand::AbandonOwnedNodes { .. } => {
             TerminalizationKind::PauseAbandonClaimBatch
         }
-        TerminalizationCommand::AbandonNodesOfPausedWorkflows { .. } => {
+        TerminalizationCommand::AbandonNodesOfPausedRuns { .. } => {
             TerminalizationKind::PauseAbandonSweep
         }
         TerminalizationCommand::CancelOwnedNode { .. } => TerminalizationKind::RunCancelClaim,
         TerminalizationCommand::CancelOwnedNodes { .. } => TerminalizationKind::RunCancelClaimBatch,
-        TerminalizationCommand::CancelNodesOfCancelledWorkflow { .. } => {
+        TerminalizationCommand::CancelNodesOfCancelledRun { .. } => {
             TerminalizationKind::RunCancelSweep
         }
     }
@@ -216,12 +216,12 @@ pub fn function_name_of(command: &TerminalizationCommand) -> &'static str {
         TerminalizationCommand::CancelOrphanedTasks { .. } => "horsies_cancel_orphaned_tasks",
         TerminalizationCommand::AbandonOwnedNode { .. } => "horsies_abandon_owned_node",
         TerminalizationCommand::AbandonOwnedNodes { .. } => "horsies_abandon_owned_nodes",
-        TerminalizationCommand::AbandonNodesOfPausedWorkflows { .. } => {
+        TerminalizationCommand::AbandonNodesOfPausedRuns { .. } => {
             "horsies_abandon_nodes_of_paused_runs"
         }
         TerminalizationCommand::CancelOwnedNode { .. } => "horsies_cancel_owned_node",
         TerminalizationCommand::CancelOwnedNodes { .. } => "horsies_cancel_owned_nodes",
-        TerminalizationCommand::CancelNodesOfCancelledWorkflow { .. } => {
+        TerminalizationCommand::CancelNodesOfCancelledRun { .. } => {
             "horsies_cancel_nodes_of_cancelled_run"
         }
     }

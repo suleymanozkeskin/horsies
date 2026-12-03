@@ -14,11 +14,11 @@ use crate::test_support::sql;
 const SWEEP_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 fn paused_sweep(workflow_ids: Vec<Uuid>) -> TerminalizationCommand {
-    TerminalizationCommand::AbandonNodesOfPausedWorkflows { workflow_ids }
+    TerminalizationCommand::AbandonNodesOfPausedRuns { workflow_ids }
 }
 
 fn cancelled_sweep(workflow_ids: Vec<Uuid>) -> TerminalizationCommand {
-    TerminalizationCommand::CancelNodesOfCancelledWorkflow { workflow_ids }
+    TerminalizationCommand::CancelNodesOfCancelledRun { workflow_ids }
 }
 
 fn claimed_workflow_task() -> TaskSeed {

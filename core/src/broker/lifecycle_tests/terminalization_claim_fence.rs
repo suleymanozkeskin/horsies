@@ -298,7 +298,7 @@ async fn t16_skips_tasks_whose_workflow_is_not_cancelled() {
 
     let outcomes = terminalize(
         &pool,
-        &TerminalizationCommand::CancelNodesOfCancelledWorkflow {
+        &TerminalizationCommand::CancelNodesOfCancelledRun {
             workflow_ids: vec![workflow_id],
         },
     )
