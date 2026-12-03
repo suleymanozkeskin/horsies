@@ -37,7 +37,9 @@ use crate::core::{
 };
 use crate::db::CheckoutClass;
 use crate::test_support::child_specs::TestChildSpecs;
-use crate::test_support::owed_notices::send_every_owed_notice;
+use crate::test_support::owed_notices::{
+    round_trips_less_drains, send_every_owed_notice, settled_drains,
+};
 use crate::test_support::sql::{self, TestListener, TestPool, TestPoolOptions};
 use crate::test_support::terminal_writes::{self, TerminalFailure};
 use crate::test_support::{server_url, with_database, TestDatabase};
@@ -1421,11 +1423,19 @@ impl CountedBroker {
     }
 
     /// The round trips that `operation` sends through the proxy, with its
-    /// output.
+    /// output: the round trips at the proxy less the drains of the owed
+    /// notices that the pump of the broker ran in the span
+    /// ([`round_trips_less_drains`]). The pump is settled before the count
+    /// starts and before it is read.
     pub(super) async fn count<T>(&self, operation: impl Future<Output = T>) -> (u32, T) {
+        let drains_at_start = settled_drains(&self.broker).await;
         self.proxy.reset_round_trips();
         let output = operation.await;
-        (self.proxy.round_trips(), output)
+        let drains = settled_drains(&self.broker).await - drains_at_start;
+        (
+            round_trips_less_drains(self.proxy.round_trips(), drains),
+            output,
+        )
     }
 
     /// Closes the test pool that the broker was built from.
