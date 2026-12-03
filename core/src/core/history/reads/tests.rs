@@ -5,7 +5,6 @@ use crate::test_support::history::{
     SeedInstant,
 };
 use crate::test_support::sql::{self, CallError, TestConnection, TestPool, TestPoolOptions};
-use crate::worker::executor::protocol::TaskOrigin;
 use chrono::{DateTime, Duration, Utc};
 use uuid::Uuid;
 
@@ -1328,7 +1327,7 @@ fn detail_wire_row(archive: &StoredAttemptSnapshot) -> HistoryDetailWireRow {
         rerun_of_task_id: None,
         rerun_root_task_id: None,
         workflow_id: None,
-        task_origin: TaskOrigin::Plain,
+        task_origin: "PLAIN".to_owned(),
         rerun_input_disposition: "NEVER_ELIGIBLE".to_owned(),
         rerun_input_version: None,
         rerun_input_digest: None,

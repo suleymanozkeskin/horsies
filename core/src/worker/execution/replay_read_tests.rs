@@ -8,8 +8,8 @@ use uuid::Uuid;
 
 use super::{replay_of_committed_write, FinalizeError, FinalizeOutcome, PhaseTwoForm};
 use crate::broker::PostgresBroker;
-use crate::worker::executor::protocol::TaskOrigin;
 use crate::test_support::sql::{self, TestPool};
+use crate::worker::executor::protocol::TaskOrigin;
 
 /// The ids of one seeded workflow node and its task.
 struct SeededRecord {
@@ -137,7 +137,8 @@ async fn failure_and_expiry_records_owe_phase_two() {
     ] {
         let seeded = seed_record(&pool, kind).await;
 
-        let outcome = replay_of_committed_write(&broker, seeded.task_id, TaskOrigin::GraphNode).await;
+        let outcome =
+            replay_of_committed_write(&broker, seeded.task_id, TaskOrigin::GraphNode).await;
 
         cleanup(&pool, &seeded).await;
         assert!(

@@ -27,7 +27,6 @@ use crate::core::history::maintenance::coverage::{
     ensure_partition_coverage_in_pool, CoverageOutcome,
 };
 use crate::core::lifecycle::{OwnedClaim, TerminalizationOutcome};
-use crate::worker::executor::protocol::TaskOrigin;
 use crate::core::workflow::context::WORKFLOW_CTX_KWARG;
 use crate::core::workflow::handle_types::HandleResult;
 use crate::core::workflow::node::{JoinType, SubWorkflowParameters};
@@ -45,6 +44,7 @@ use crate::worker::execution::{
     finalize_workflow_phase, persist_failed_attempt, persist_ok_result, FinalizeOutcome,
     PhaseTwoForm,
 };
+use crate::worker::executor::protocol::TaskOrigin;
 use crate::worker::executor::slots::AttemptLog;
 use crate::workflow_engine::engine::{
     on_workflow_task_complete_with, WorkflowTaskCompletion, WorkflowTaskCompletionError,

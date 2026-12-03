@@ -160,7 +160,7 @@ pub use parent_frames::{
     ChildKind, ChildLogLevel, ChildPool, ChildProgram, DatabaseUrl, EventsFrame, HandlerChild,
     InitFrame, IsolatedChild, IsolatedWork, ParentFrame, ParentFrameRefusal, PythonProgram,
     RunFrame, RunLease, ServerSessions, SharedAsyncChild, SharedRunFrame, SharedThreadChild,
-    SharedWork, StoredOptionsRefusal, TaskOrigin,
+    SharedWork, StoredOptionsRefusal, TaskOrigin, UnknownTaskOrigin,
 };
 pub use preload_frames::{
     decode_preload_frame, encode_preload_frame, PreloadFrame, SPAWN_REQUEST_BYTE,

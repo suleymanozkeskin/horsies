@@ -71,7 +71,7 @@ use crate::worker::executor::slots::{
     describe_claim_plan, guard_new_kind_baselines, start_children, unserved_classes_line,
     watched_placement, AttemptEnd, BaselineOverLimit, ChildrenStart, ChildrenStartFailed,
     ClaimRoute, Claimed, ClaimedTask, NotRunCause, OrphanSelfHeal, OutcomeWriter, PlacementReceipt,
-    PoolBoard, PoolFailure, PoolStopReport, RetryFacts, Settlement, Submitted, TaskOrigin,
+    PoolBoard, PoolFailure, PoolStopReport, RetryFacts, Settlement, Submitted,
 };
 use crate::worker::executor::supervisor::{
     PreloadMode, PreloadStart, PreloadUnsupported, Spawner, SpawnerHandle, SpawnerStopReport,
@@ -3466,6 +3466,7 @@ mod tests {
         capacity_wake, persist_ok_result, persist_terminal_state, run_phase2, send_phase2_wake,
         FinalizeOutcome, FinalizeStage, Phase2Work,
     };
+    use crate::worker::executor::slots::TaskOrigin;
 
     use crate::broker::PostgresBroker;
     use crate::core::config::recovery::RecoveryConfig;
