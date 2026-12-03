@@ -89,7 +89,8 @@ and there is no migration contract between pre-1.0 versions.
   types up to 64 bits, `f32`, `f64`, `String`, `()`, `serde_json::Value`,
   and `Option`, `Vec`, `Box` and `BTreeMap<String, _>` of these are encoded in
   one pass, with the rules of a stored value (at most 200 levels, no engine
-  key) checked while the value is written. They are not decoded and not
+  key; bytes count one level, as in the text) checked while the value is
+  written. They are not decoded and not
   encoded a second time. Any other output type, such as a struct of your own,
   keeps the read-back: the encode, the rule check, the decode and a second
   encode compared byte for byte with the first, in that order. The rule check
@@ -102,6 +103,24 @@ and there is no migration contract between pre-1.0 versions.
   `MAX_BODY_BYTES` ends the encode at the bound. New public names:
   `check_json_reader_with`, `ReaderCheckError`, `to_json_writer_strict`,
   `to_json_writer_user_value`, `UserValueEncodeError`, `ValueRuleRefused`.
+
+- **Rust: the strict encode writes the numbers of `serde_json` with
+  `arbitrary_precision` as the other clients write them.** The strict encode (`to_json_bytes_strict`, `to_json_writer_strict`
+  and `to_json_writer_user_value`) is the one encode of task inputs, task
+  results, workflow node values and the end path. When `serde_json` runs with `arbitrary_precision` (any crate
+  of the build can turn it on), the encode now does this for each number of a
+  `serde_json::Value`: a float is written as every other float (`1e-05`, not
+  the text `0.00001`; `100000.0`, not `1E5`). An integer that 64 bits hold is
+  written as an integer, and `-0` is `0`. A longer integer keeps its digits.
+  An integer of more than 4300 digits, a float that is not finite (`1e400`),
+  and text that is not a JSON number are refused at the encode. Before, the
+  encode wrote the text of each number as it was, so the stored bytes of an
+  app with the flag on change. The result of a Rust task that is refused
+  this way ends `WORKER_SERIALIZATION_ERROR`, with a message that names the
+  reason (`a number is refused: ...`) and no digit of the number. Without the
+  flag, no stored byte changes. The encode finds out at run time how
+  `serde_json` writes a number, so the same code gives the right bytes in
+  both builds.
 
 - **Rust: the end path of a run has one decision point and reports its
   progress.** When a body returns, the child latches the run in one atomic

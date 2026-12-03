@@ -3085,9 +3085,9 @@ timeout_minutes = 45
 [[check]]
 id = "rust-end-number-token-opens-a-level"
 file = "core/src/core/codec/strict.rs"
-find = '        match name == NUMBER_TOKEN {'
-replace = '        match name == NUMBER_TOKEN && false {'
-command = 'cargo test -p horsies-core --lib -- core::codec::strict::tests::user_value_rules::a_number_token_opens_no_level_and_holds_a_number --exact'
+find = '        match (name == NUMBER_TOKEN, token_form()) {'
+replace = '        match (name == NUMBER_TOKEN && false, token_form()) {'
+command = 'cargo test -p horsies-core --lib --features arbitrary-precision -- core::codec::strict::tests::user_value_rules::a_number_token_opens_no_level_and_holds_a_number --exact'
 expect = "fail"
 timeout_minutes = 45
 
@@ -3096,10 +3096,10 @@ id = "rust-end-number-token-text-unchecked"
 file = "core/src/core/codec/strict.rs"
 find = '        Err(refused) => Err(ProbeStop::NumberToken(refused)),'
 replace = '''        Err(_refused) => {
-            found = Some(NumberKind::Integer);
+            found = Some(CheckedNumber::Digits);
             Ok(())
         }'''
-command = 'cargo test -p horsies-core --lib -- core::codec::strict::tests::user_value_rules::a_number_token_opens_no_level_and_holds_a_number --exact'
+command = 'cargo test -p horsies-core --lib --features arbitrary-precision -- core::codec::strict::tests::user_value_rules::a_number_token_opens_no_level_and_holds_a_number --exact'
 expect = "fail"
 timeout_minutes = 45
 
@@ -3522,10 +3522,44 @@ timeout_minutes = 45
 [[check]]
 id = "rust-end-number-token-float-written-as-text"
 file = "core/src/core/codec/strict.rs"
-find = '''        NumberKind::Float(float) => serializer.serialize_f64(float),
-        NumberKind::Integer => {'''
-replace = '        NumberKind::Float(_) | NumberKind::Integer => {'
-command = 'cargo test -p horsies-core --lib -- core::codec::strict::tests::user_value_rules::a_float_token_is_written_in_python_notation --exact'
+find = '''        CheckedNumber::Float(float) => serializer.serialize_f64(float),
+        CheckedNumber::Signed(signed) => serializer.serialize_i64(signed),
+        CheckedNumber::Unsigned(unsigned) => serializer.serialize_u64(unsigned),
+        CheckedNumber::Digits => {'''
+replace = '''        CheckedNumber::Signed(signed) => serializer.serialize_i64(signed),
+        CheckedNumber::Unsigned(unsigned) => serializer.serialize_u64(unsigned),
+        CheckedNumber::Float(_) | CheckedNumber::Digits => {'''
+command = 'cargo test -p horsies-core --lib --features arbitrary-precision -- core::codec::strict::tests::user_value_rules::a_float_token_is_written_in_python_notation --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "rust-end-number-token-grammar-dropped"
+file = "core/src/core/codec/strict_read.rs"
+find = '    match integer_fits && fraction_fits && exponent_fits {'
+replace = '    match (integer_fits && fraction_fits && exponent_fits) || !literal.is_empty() {'
+command = 'cargo test -p horsies-core --lib -- core::codec::strict_read::tests::a_number_token_text_holds_the_json_number_grammar --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "rust-end-number-token-negative-zero-kept"
+file = "core/src/core/codec/strict.rs"
+find = '''            (Ok(signed), _) => CheckedNumber::Signed(signed),'''
+replace = '''            (Ok(signed), _) if signed != 0 || !text.starts_with('-') => CheckedNumber::Signed(signed),
+            (Ok(_), _) => CheckedNumber::Digits,'''
+command = 'cargo test -p horsies-core --lib --features arbitrary-precision -- core::codec::strict::tests::user_value_rules::a_negative_zero_integer_token_is_zero --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "rust-end-variant-key-before-its-object"
+file = "core/src/core/codec/strict.rs"
+find = '''        let inside = self.1.opened::<Self::Error>(1)?;
+        inside.key::<Self::Error>(variant)?;'''
+replace = '''        self.1.key::<Self::Error>(variant)?;
+        let inside = self.1.opened::<Self::Error>(1)?;'''
+command = 'cargo test -p horsies-core --lib -- core::codec::strict::tests::user_value_rules::a_variant_at_the_bound_gives_the_error_kind_of_the_text --exact'
 expect = "fail"
 timeout_minutes = 45
 

@@ -16,6 +16,7 @@
 
 use std::cell::RefCell;
 use std::io::Write;
+use std::sync::OnceLock;
 
 use serde::ser::{
     self, Serialize, SerializeMap, SerializeSeq, SerializeStruct, SerializeStructVariant,
@@ -59,11 +60,14 @@ pub fn to_json_writer_strict<W: Write, T: Serialize + ?Sized>(
 /// the value broke it: the encode stops there. Bytes written before stay
 /// written.
 ///
-/// Enforced for the standard serde data model, with the error kind of
-/// [`super::check_json_bytes_with`] for [`TextRule::UserValue`](super::TextRule::UserValue)
-/// on the same text: the depth bound (a `serde_json::Number` that
-/// `arbitrary_precision` writes as a token counts no level), the engine keys,
-/// non-finite floats, and the digit and finite-float rules of a number token.
+/// Enforced for the standard serde data model: the depth bound and the engine
+/// keys, with the error kind of [`super::check_json_bytes_with`] for
+/// [`TextRule::UserValue`](super::TextRule::UserValue) on the same text (a
+/// `serde_json::Number` that `arbitrary_precision` writes as a token counts
+/// no level; where `serde_json` writes the token struct as an object, it
+/// counts one); and non-finite floats and the digit, grammar and
+/// finite-float rules of a number token, as the message of
+/// [`UserValueEncodeError::Encode`].
 ///
 /// Not enforced: a repeated key of a map (the serializer writes both), and
 /// the content of a `serde_json::value::RawValue` (the encode counts one level
@@ -685,15 +689,17 @@ impl<'c, S: Serializer> Serializer for RejectNonFinite<'c, S> {
         name: &'static str,
         len: usize,
     ) -> Result<Self::SerializeStruct, Self::Error> {
-        match name == NUMBER_TOKEN {
-            // `serde_json::Number` under `arbitrary_precision`: the text of
-            // one number, not an object. It opens no level; the field is
-            // checked and written by `RejectNonFiniteStruct`.
-            true => Ok(RejectNonFiniteStruct::NumberToken {
+        match (name == NUMBER_TOKEN, token_form()) {
+            // `serde_json::Number` under `arbitrary_precision`: serde_json
+            // writes the text of one number, not an object. It opens no
+            // level; the field is checked and written by
+            // `RejectNonFiniteStruct`.
+            (true, TokenForm::Number) => Ok(RejectNonFiniteStruct::NumberToken {
                 serializer: Some(self.0),
                 written: None,
             }),
-            false => {
+            // An ordinary struct: serde_json writes an object, one level.
+            (true, TokenForm::Object) | (false, TokenForm::Number | TokenForm::Object) => {
                 let inside = self.1.opened::<Self::Error>(1)?;
                 Ok(RejectNonFiniteStruct::Fields {
                     inner: self.0.serialize_struct(name, len)?,
@@ -802,9 +808,77 @@ impl<S: SerializeMap> SerializeMap for RejectNonFinite<'_, S> {
 
 /// The name that `serde_json` gives the struct and the one field of a
 /// `serde_json::Number` when `arbitrary_precision` is on in any crate of the
-/// build graph (`serde_json::number::TOKEN`). Core cannot see that feature,
-/// so the encode treats the name the same in every build.
+/// build graph (`serde_json::number::TOKEN`).
 const NUMBER_TOKEN: &str = "$serde_json::private::Number";
+
+/// What `serde_json` writes for a struct of the name [`NUMBER_TOKEN`] that
+/// holds the text `1`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TokenForm {
+    /// The number `1`: `serde_json` runs with `arbitrary_precision`, and the
+    /// struct is the text of one number.
+    Number,
+    /// An object with one string field: `serde_json` runs without the
+    /// feature, and the struct is an ordinary struct.
+    Object,
+}
+
+/// A struct of the token name that holds the text `1`, for the probe of
+/// [`token_form`].
+struct TokenProbe;
+
+impl Serialize for TokenProbe {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut token = serializer.serialize_struct(NUMBER_TOKEN, 1)?;
+        token.serialize_field(NUMBER_TOKEN, "1")?;
+        token.end()
+    }
+}
+
+static TOKEN_FORM: OnceLock<TokenForm> = OnceLock::new();
+
+/// How `serde_json` writes a struct of the token name in this process. Core
+/// cannot see the `arbitrary_precision` flag of `serde_json` when it
+/// compiles (another crate of the build graph may turn it on), so the first
+/// call writes the probe through `serde_json` and keeps the answer. Writing
+/// the probe to a `String` has no failure; one would be a defect of
+/// `serde_json`, and ends the call loud.
+pub(crate) fn token_form() -> TokenForm {
+    *TOKEN_FORM.get_or_init(|| {
+        let text = serde_json::to_string(&TokenProbe)
+            .expect("serde_json writes a struct that holds the text 1");
+        match text.as_str() {
+            "1" => TokenForm::Number,
+            _ => TokenForm::Object,
+        }
+    })
+}
+
+/// A checked number token and how it is written.
+enum CheckedNumber {
+    /// A float: written with `serialize_f64`.
+    Float(f64),
+    /// An integer that an `i64` holds (`-0` is `0`).
+    Signed(i64),
+    /// An integer above `i64::MAX` that a `u64` holds.
+    Unsigned(u64),
+    /// An integer that no 64-bit type holds: the token goes on with its
+    /// digits.
+    Digits,
+}
+
+/// Sort a number token that passed [`check_number_token`] by how it is
+/// written. Pure.
+fn checked_number(text: &str, kind: NumberKind) -> CheckedNumber {
+    match kind {
+        NumberKind::Float(float) => CheckedNumber::Float(float),
+        NumberKind::Integer => match (text.parse::<i64>(), text.parse::<u64>()) {
+            (Ok(signed), _) => CheckedNumber::Signed(signed),
+            (Err(_), Ok(unsigned)) => CheckedNumber::Unsigned(unsigned),
+            (Err(_), Err(_)) => CheckedNumber::Digits,
+        },
+    }
+}
 
 /// The sub-serializer of a struct under [`RejectNonFinite`].
 enum RejectNonFiniteStruct<'c, S: Serializer> {
@@ -840,11 +914,11 @@ impl<S: Serializer> SerializeStruct for RejectNonFiniteStruct<'_, S> {
                 serializer,
                 written,
             } => {
-                let kind = number_token_field::<Self::Error, T>(key, value)?;
+                let number = number_token_field::<Self::Error, T>(key, value)?;
                 let Some(serializer) = serializer.take() else {
                     return Err(ser::Error::custom("a number token holds one field"));
                 };
-                *written = Some(write_number_token(serializer, kind, key, value)?);
+                *written = Some(write_number_token(serializer, number, key, value)?);
                 Ok(())
             }
         }
@@ -866,18 +940,22 @@ impl<S: Serializer> SerializeStruct for RejectNonFiniteStruct<'_, S> {
 }
 
 /// Write the number of a checked token. A float goes through `serialize_f64`,
-/// the writer of every other float. An integer keeps its digits: the token
-/// goes on to the serializer, which writes the text of a number that it holds
-/// as text and an exact integer of any length.
+/// the writer of every other float. An integer that 64 bits hold goes through
+/// `serialize_i64` or `serialize_u64` (so `-0` is `0`, as in every client). A
+/// longer integer keeps its digits: the token goes on to the serializer,
+/// which writes the text of a number that it holds as text and an exact
+/// integer of any length.
 fn write_number_token<S: Serializer, T: ?Sized + Serialize>(
     serializer: S,
-    kind: NumberKind,
+    number: CheckedNumber,
     key: &'static str,
     value: &T,
 ) -> Result<S::Ok, S::Error> {
-    match kind {
-        NumberKind::Float(float) => serializer.serialize_f64(float),
-        NumberKind::Integer => {
+    match number {
+        CheckedNumber::Float(float) => serializer.serialize_f64(float),
+        CheckedNumber::Signed(signed) => serializer.serialize_i64(signed),
+        CheckedNumber::Unsigned(unsigned) => serializer.serialize_u64(unsigned),
+        CheckedNumber::Digits => {
             let mut token = serializer.serialize_struct(NUMBER_TOKEN, 1)?;
             token.serialize_field(key, value)?;
             token.end()
@@ -887,20 +965,20 @@ fn write_number_token<S: Serializer, T: ?Sized + Serialize>(
 
 /// Check the one field of a number token: its name is [`NUMBER_TOKEN`] and
 /// its value is the text of a number that a stored value may hold. Gives the
-/// kind of the number.
+/// number, sorted by how it is written.
 fn number_token_field<E: ser::Error, T: ?Sized + Serialize>(
     key: &str,
     value: &T,
-) -> Result<NumberKind, E> {
+) -> Result<CheckedNumber, E> {
     if key != NUMBER_TOKEN {
         return Err(E::custom(format!(
             "a number token holds the field {NUMBER_TOKEN}, not {key}"
         )));
     }
-    let mut found: Option<NumberKind> = None;
+    let mut found: Option<CheckedNumber> = None;
     let mut rule = |text: &str| match check_number_token(text) {
         Ok(kind) => {
-            found = Some(kind);
+            found = Some(checked_number(text, kind));
             Ok(())
         }
         Err(refused) => Err(ProbeStop::NumberToken(refused)),
@@ -1157,8 +1235,8 @@ mod tests {
         use serde::Serialize;
 
         use super::super::{
-            to_json_bytes_strict, to_json_writer_strict, to_json_writer_user_value,
-            UserValueEncodeError, ValueRuleRefused,
+            to_json_bytes_strict, to_json_writer_strict, to_json_writer_user_value, token_form,
+            TokenForm, UserValueEncodeError, ValueRuleRefused,
         };
         use crate::core::codec::{
             check_json_bytes_with, StrictJsonError, TextRule, MAX_INT_DIGITS, MAX_VALUE_JSON_DEPTH,
@@ -1176,6 +1254,18 @@ mod tests {
             let mut bytes = Vec::new();
             to_json_writer_user_value(value, &mut bytes)?;
             Ok(bytes)
+        }
+
+        /// Whether `serde_json` of this process writes a struct of the token
+        /// name as a number (it runs with `arbitrary_precision`). The tests
+        /// of the token arm gate on what `serde_json` does, not on the
+        /// feature flag of core: another crate of a workspace build can turn
+        /// the flag of `serde_json` on.
+        fn token_is_a_number() -> bool {
+            match token_form() {
+                TokenForm::Number => true,
+                TokenForm::Object => false,
+            }
         }
 
         /// A value at the depth bound is written; one level deeper is the
@@ -1378,6 +1468,9 @@ mod tests {
         /// accepts: the rule of the reader, in the encode.
         #[test]
         fn a_number_token_opens_no_level_and_holds_a_number() {
+            if !token_is_a_number() {
+                return;
+            }
             let token_inside = |arrays: usize, text: &'static str| {
                 encoded(&Inside {
                     arrays,
@@ -1418,10 +1511,13 @@ mod tests {
             ));
         }
 
-        /// With `arbitrary_precision` on, the token is written as the number.
-        #[cfg(feature = "arbitrary-precision")]
+        /// Where `serde_json` writes the token as a number, the token is
+        /// written as the number.
         #[test]
         fn a_number_token_is_written_as_its_text() {
+            if !token_is_a_number() {
+                return;
+            }
             let value = Inside {
                 arrays: 2,
                 leaf: &NumberToken("1.5"),
@@ -1434,11 +1530,14 @@ mod tests {
         }
 
         /// A token whose text has a fraction or an exponent is written as the
-        /// float it reads as, in the notation of every other float, in every
-        /// build: the stored bytes do not depend on a feature that another
-        /// crate of the build turns on.
+        /// float it reads as, in the notation of every other float: the
+        /// stored bytes do not depend on whether `serde_json` keeps the text
+        /// of a number.
         #[test]
         fn a_float_token_is_written_in_python_notation() {
+            if !token_is_a_number() {
+                return;
+            }
             let table = [
                 ("1e-05", "1e-05"),
                 ("0.00001", "1e-05"),
@@ -1462,6 +1561,9 @@ mod tests {
         /// parser reads it.
         #[test]
         fn a_number_token_holds_the_json_number_grammar() {
+            if !token_is_a_number() {
+                return;
+            }
             let refused = [
                 "5.", ".5", "+1", "01", "-01", "1e", "1e+", "1.e5", "-", "", "1 ", "0x10", "inf",
                 "NaN", "1_0", "1.5.5", "--1",
@@ -1476,13 +1578,16 @@ mod tests {
             }
         }
 
-        /// Without `arbitrary_precision`, a `serde_json::Value` parsed from a
-        /// text holds an `i64`, a `u64` or an `f64`: an integer above `u64::MAX`
-        /// becomes the nearest `f64`, `-0` becomes a float, and a text that
-        /// no `f64` holds is a read error. The bytes of the plain path.
-        #[cfg(not(feature = "arbitrary-precision"))]
+        /// Where `serde_json` has no `arbitrary_precision`, a
+        /// `serde_json::Value` parsed from a text holds an `i64`, a `u64` or
+        /// an `f64`: an integer above `u64::MAX` becomes the nearest `f64`,
+        /// `-0` becomes a float, and a text that no `f64` holds is a read
+        /// error. The bytes of the plain path.
         #[test]
         fn a_value_without_the_feature_writes_what_the_float_holds() {
+            if token_is_a_number() {
+                return;
+            }
             let table = [
                 ("-0", "-0.0"),
                 ("0", "0"),
@@ -1503,16 +1608,18 @@ mod tests {
             }
         }
 
-        /// With `arbitrary_precision` on, a `serde_json::Value` parsed from
-        /// a text is written with the float notation of the plain path, and
-        /// an integer keeps its digits.
-        #[cfg(feature = "arbitrary-precision")]
+        /// Where `serde_json` has `arbitrary_precision`, a `serde_json::Value`
+        /// parsed from a text is written with the float notation of the plain
+        /// path, and an integer keeps its digits (`-0` is `0`).
         #[test]
         fn a_value_with_the_feature_on_keeps_integer_digits_and_writes_floats_in_python_notation() {
+            if !token_is_a_number() {
+                return;
+            }
             let big = "18446744073709551616";
             let digits_4300: &'static str = "9".repeat(MAX_INT_DIGITS).leak();
             let table: [(&str, &str); 9] = [
-                ("-0", "-0"),
+                ("-0", "0"),
                 ("0", "0"),
                 ("1E5", "100000.0"),
                 ("1e-05", "1e-05"),
@@ -1537,6 +1644,9 @@ mod tests {
         /// A struct of the token name that is not a number token is refused.
         #[test]
         fn a_struct_of_the_token_name_holds_only_the_text_of_a_number() {
+            if !token_is_a_number() {
+                return;
+            }
             struct WrongField;
             struct NotText;
 
@@ -1572,6 +1682,68 @@ mod tests {
                 encoded(&NotText),
                 Err(UserValueEncodeError::Encode(_))
             ));
+        }
+
+        /// An integer token that 64 bits hold is written by `serialize_i64` or
+        /// `serialize_u64`: `-0` is `0`, as in every client. Where `serde_json`
+        /// writes the token as an object, the token is an ordinary struct and
+        /// its text is a string.
+        #[test]
+        fn a_negative_zero_integer_token_is_zero() {
+            let table = [
+                ("-0", "0"),
+                ("0", "0"),
+                ("-9223372036854775808", "-9223372036854775808"),
+                ("18446744073709551615", "18446744073709551615"),
+            ];
+            for (text, as_a_number) in table {
+                let written =
+                    String::from_utf8(encoded(&NumberToken(text)).expect(text)).expect("UTF-8");
+                match token_form() {
+                    TokenForm::Number => assert_eq!(written, as_a_number, "{text}"),
+                    TokenForm::Object => {
+                        assert_eq!(written, format!("{{\"{NUMBER_TOKEN}\":\"{text}\"}}"));
+                    }
+                }
+            }
+        }
+
+        /// Where `serde_json` writes the token struct as an object, the encode
+        /// counts it as one level and gives, for the text it wrote, the
+        /// verdict of the check of that text.
+        #[test]
+        fn a_token_struct_is_an_object_where_serde_json_writes_an_object() {
+            if token_is_a_number() {
+                return;
+            }
+            for text in ["1", "abc", "5."] {
+                for arrays in [
+                    MAX_VALUE_JSON_DEPTH - 2,
+                    MAX_VALUE_JSON_DEPTH - 1,
+                    MAX_VALUE_JSON_DEPTH,
+                ] {
+                    let value = Inside {
+                        arrays,
+                        leaf: &NumberToken(text),
+                    };
+                    let written = to_json_bytes_strict(&value).expect(text);
+                    let by_text = check_json_bytes_with(&written, TextRule::UserValue);
+                    let by_encode = encoded(&value);
+                    match (by_text, by_encode) {
+                        (Ok(()), Ok(bytes)) => assert_eq!(bytes, written, "{text} {arrays}"),
+                        (
+                            Err(StrictJsonError::TooDeep { limit }),
+                            Err(UserValueEncodeError::Rule(ValueRuleRefused::TooDeep {
+                                limit: encode_limit,
+                            })),
+                        ) => assert_eq!(limit, encode_limit),
+                        (by_text, by_encode) => panic!(
+                            "`{text}` in {arrays} arrays: the check of the text gave \
+                             {by_text:?}, the encode gave {by_encode:?}"
+                        ),
+                    }
+                }
+            }
         }
 
         /// At the depth bound a variant opens its object before it names its

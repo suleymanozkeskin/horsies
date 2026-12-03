@@ -995,6 +995,28 @@ impl<R: std::io::Read> ByteSource for StreamSource<R> {
 mod tests {
     use super::*;
 
+    /// The text of a number token has the JSON number grammar, also where
+    /// Rust's float parser reads it.
+    #[test]
+    fn a_number_token_text_holds_the_json_number_grammar() {
+        let refused = [
+            "5.", ".5", "+1", "01", "-01", "1e", "1e+", "1.e5", "-", "", "1 ", "0x10", "inf",
+            "NaN", "1_0", "1.5.5", "--1",
+        ];
+        for text in refused {
+            assert!(
+                matches!(
+                    check_number_token(text),
+                    Err(NumberTokenRefused::NotANumber)
+                ),
+                "{text}",
+            );
+        }
+        for text in ["0", "-0", "-12", "1.5", "-0.25e3", "1E+2", "5e-324"] {
+            assert!(check_number_token(text).is_ok(), "{text}");
+        }
+    }
+
     /// What Python 0.7's `loads_json` does with a text, and what the core
     /// does. They differ only where the owner decided (duplicate keys).
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
