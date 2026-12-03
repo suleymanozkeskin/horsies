@@ -32,6 +32,24 @@ fn an_append_fills_a_block_and_starts_the_next_without_moving_a_full_block() {
     assert!(output.block(3).is_none());
 }
 
+/// An append never grows a block past the block size: 764 KiB and then
+/// 260 KiB fill one block of exactly that size, and doubling would give
+/// 1.5 MiB.
+#[test]
+fn an_append_never_grows_a_block_past_the_block_size() {
+    let mut output = ResultBlocks::new();
+    let first = RESULT_BLOCK_BYTES / 4 * 3 - 4096;
+    output.append(&vec![b'a'; first]).unwrap();
+    output
+        .append(&vec![b'b'; RESULT_BLOCK_BYTES - first])
+        .unwrap();
+
+    assert_eq!(output.block_count(), 1);
+    assert_eq!(output.block(0).unwrap().len(), RESULT_BLOCK_BYTES);
+    assert_eq!(output.block_capacity(0), Some(RESULT_BLOCK_BYTES));
+    assert_eq!(output.block_capacity(1), None);
+}
+
 /// An append that would pass the bound appends nothing and says the bound.
 #[test]
 fn an_append_above_the_bound_is_refused_and_appends_nothing() {

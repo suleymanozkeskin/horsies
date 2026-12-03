@@ -121,6 +121,15 @@ impl ResultBlocks {
             };
             let (now, later) = bytes.split_at(room.min(bytes.len()));
             if let Some(block) = self.blocks.last_mut() {
+                // Doubling would pass the block size: grow to the next power
+                // of two, at most to the block size.
+                let wanted = block
+                    .len()
+                    .saturating_add(now.len())
+                    .checked_next_power_of_two()
+                    .unwrap_or(RESULT_BLOCK_BYTES)
+                    .min(RESULT_BLOCK_BYTES);
+                block.reserve_exact(wanted.saturating_sub(block.len()));
                 block.extend_from_slice(now);
             }
             self.len += now.len();
@@ -131,6 +140,12 @@ impl ResultBlocks {
 
     pub(super) fn block_count(&self) -> usize {
         self.blocks.len()
+    }
+
+    /// The capacity of block `index`; `None` from `block_count` on.
+    #[cfg(test)]
+    pub(super) fn block_capacity(&self, index: usize) -> Option<usize> {
+        self.blocks.get(index).map(Vec::capacity)
     }
 
     /// Block `index`; `None` from `block_count` on.
@@ -179,8 +194,15 @@ impl ResultBlocks {
     /// The ok envelope that wraps these bytes, in blocks.
     pub(super) fn into_ok_envelope(self) -> OkEnvelopeBlocks {
         let value = self.value_range();
+        let mut block_starts = Vec::with_capacity(self.blocks.len());
+        let mut start = 0_usize;
+        for block in &self.blocks {
+            block_starts.push(start);
+            start += block.len();
+        }
         OkEnvelopeBlocks {
             output: self,
+            block_starts,
             value,
         }
     }
@@ -216,15 +238,10 @@ impl Read for BlocksReader<'_> {
 #[derive(Debug)]
 pub(super) struct OkEnvelopeBlocks {
     output: ResultBlocks,
+    /// The start of each block of `output`, in its bytes.
+    block_starts: Vec<usize>,
     /// Where the value lies in the bytes of `output`.
     value: Range<usize>,
-}
-
-impl OkEnvelopeBlocks {
-    /// The start of block `index` of the output, in its bytes.
-    fn start_of(&self, index: usize) -> usize {
-        self.output.blocks[..index].iter().map(Vec::len).sum()
-    }
 }
 
 impl HeldEnvelope for OkEnvelopeBlocks {
@@ -239,7 +256,7 @@ impl HeldEnvelope for OkEnvelopeBlocks {
             at if at == last => Some(OK_ENVELOPE_SUFFIX),
             at => {
                 let block = self.output.block(at - 1)?;
-                let start = self.start_of(at - 1);
+                let start = *self.block_starts.get(at - 1)?;
                 let from = self.value.start.saturating_sub(start).min(block.len());
                 let to = self.value.end.saturating_sub(start).min(block.len());
                 Some(&block[from..to.max(from)])

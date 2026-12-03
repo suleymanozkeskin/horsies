@@ -10,7 +10,8 @@ use tokio::time::timeout;
 use uuid::Uuid;
 
 use super::end_path::{
-    AsyncProgress, EndPathEntry, EndPathStep, ProgressReport, ProgressSender, ProgressTicker,
+    report_until_stopped, AsyncProgress, EndPathEntry, EndPathStep, ProgressReport,
+    ProgressSender, ProgressTicker,
 };
 use super::frame_writer::ProgressSet;
 use super::link::FrameWriter;
@@ -28,6 +29,9 @@ const RANDOM_RUNS: u64 = 1_000;
 const MOST_INTERVALS: u64 = 6;
 /// The seed of the random test: the same runs in every run of the test.
 const SEED: u64 = 0x9E37_79B9_7F4A_7C15;
+/// Turns that a task spawned on the test runtime gets to run, with the clock
+/// paused.
+const TURNS_FOR_A_TASK: usize = 8;
 /// A short step of the paused clock, below one interval.
 const SHORT_OF_THE_INTERVAL: Duration = Duration::from_millis(1);
 
@@ -619,6 +623,37 @@ async fn the_ticker_of_a_thread_run_sets_no_entry_after_a_stop_reached_the_end_p
     tokio::time::advance(END_PROGRESS_INTERVAL * 3).await;
     tokio::task::yield_now().await;
 
+    assert_eq!(queued.count(), 0);
+}
+
+/// A stop ends the ticker at once: the clock is paused and never advances, so
+/// the next interval does not come, and the task ends after the fire. The
+/// yields give the task its turns; no time passes.
+#[tokio::test(start_paused = true)]
+async fn a_stop_ends_the_ticker_without_the_next_interval() {
+    let (writer, queued) = FrameWriter::without_thread(LANES_BOUND);
+    let signal = RunCancelSignal::new();
+    let (_stop, stopped) = tokio::sync::oneshot::channel();
+    let ticker = tokio::spawn(report_until_stopped(
+        writer,
+        run(1),
+        signal.clone(),
+        stopped,
+    ));
+    for _turn in 0..TURNS_FOR_A_TASK {
+        tokio::task::yield_now().await;
+    }
+    assert!(!ticker.is_finished(), "the ticker ended before any stop");
+
+    assert_eq!(signal.fire(CancelCause::Operator), Fire::Won);
+    for _turn in 0..TURNS_FOR_A_TASK {
+        tokio::task::yield_now().await;
+    }
+
+    assert!(
+        ticker.is_finished(),
+        "the ticker waits for the next interval after a stop"
+    );
     assert_eq!(queued.count(), 0);
 }
 

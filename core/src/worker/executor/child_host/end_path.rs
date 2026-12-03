@@ -267,8 +267,10 @@ impl ProgressTicker {
     }
 }
 
-/// Set the run's progress entries at each interval until `stopped` gives.
-async fn report_until_stopped(
+/// Set the run's progress entries at each interval until `stopped` gives, or
+/// until the signal of the run fires: a stop ends the ticker at once, not at
+/// the next interval.
+pub(super) async fn report_until_stopped(
     writer: FrameWriter,
     run: RunRef,
     signal: RunCancelSignal,
@@ -285,6 +287,7 @@ async fn report_until_stopped(
         tokio::select! {
             // A stop, or a dropped sender, ends the ticker.
             _stopped = &mut stopped => return,
+            _cause = signal.fired_cause() => return,
             _tick_time = ticks.tick() => {
                 // The gate of a thread run latches the end path, not its
                 // signal: the signal is not fired until a stop reaches it,

@@ -1792,8 +1792,8 @@ timeout_minutes = 45
 [[check]]
 id = "end-path-result-over-the-bound-is-read-first"
 file = "core/src/worker/executor/child_host/run.rs"
-find = '''TaskResult::Ok(bytes) if exceeds_body_bound(bytes.len())'''
-replace = '''TaskResult::Ok(bytes) if exceeds_body_bound(bytes.len()) && bytes.is_empty()'''
+find = '''    if let Err(over) = output.refuse_above_bound() {'''
+replace = '''    if let Some(over) = output.refuse_above_bound().err().filter(|_| false) {'''
 command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::tests::a_result_above_the_frame_bound_is_a_serialization_error_with_result_bytes_above --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -1992,8 +1992,8 @@ timeout_minutes = 45
 id = "end-path-result-over-the-bound-names-no-task"
 file = "core/src/worker/executor/child_host/run.rs"
 find = '''        "task_name": task_name,
-        "result_bytes_above": MAX_BODY_BYTES,'''
-replace = '''        "result_bytes_above": MAX_BODY_BYTES,'''
+        "result_bytes_above": over.bytes_above,'''
+replace = '''        "result_bytes_above": over.bytes_above,'''
 command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::tests::a_result_above_the_frame_bound_is_a_serialization_error_with_result_bytes_above --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -2026,5 +2026,23 @@ find = '''                self.shared.woken.notify_waiters();
                 self.shared.end_path_entered.notify_waiters();'''
 replace = '''                self.shared.woken.notify_waiters();'''
 command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::end_path_latch_tests::a_stop_that_fires_a_signal_not_yet_in_its_end_path_wakes_the_wait_for_the_entry --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-ticker-waits-for-the-next-interval-after-a-stop"
+file = "core/src/worker/executor/child_host/end_path.rs"
+find = '''            _cause = signal.fired_cause() => return,'''
+replace = '''            _cause = std::future::pending::<super::run_work::CancelCause>() => return,'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::end_path_latch_tests::a_stop_ends_the_ticker_without_the_next_interval --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-result-block-grows-past-the-block-size"
+file = "core/src/worker/executor/child_host/result_blocks.rs"
+find = '''                block.reserve_exact(wanted.saturating_sub(block.len()));'''
+replace = '''                let _unused = wanted;'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::result_blocks_tests::an_append_never_grows_a_block_past_the_block_size --exact'
 expect = "fail"
 timeout_minutes = 45
