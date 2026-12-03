@@ -2219,6 +2219,15 @@ command = 'cd clients/typescript && bun install --frozen-lockfile --ignore-scrip
 expect = "fail"
 timeout_minutes = 45
 
+[[check]]
+id = "result-blocks-over-bound-reports-the-default-bound"
+file = "core/src/core/task/result_blocks.rs"
+find = '            bytes_above: u64::try_from(self.bound).unwrap_or(u64::MAX),'
+replace = '            bytes_above: MAX_BODY_BYTES,'
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::result_blocks_tests::an_append_above_the_bound_is_refused_and_appends_nothing --exact'
+expect = "fail"
+timeout_minutes = 45
+
 # ---- TypeScript shared thread: the seat sends its result by transfer, after the core's latch ----
 
 [[check]]
