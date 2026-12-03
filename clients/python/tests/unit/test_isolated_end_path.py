@@ -16,6 +16,7 @@ import json
 import struct
 import uuid
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Any, Final
 
 import pytest
@@ -24,7 +25,7 @@ import horsies._core as core
 from horsies.core.codec.encode_plan import END_SLICE_VALUES
 from horsies.core.models.tasks import TaskError
 from horsies.core.task_runtime import CancelCause
-from horsies.core.types.result import Ok, Result
+from horsies.core.types.result import Err, Ok, Result
 from horsies.core.worker import child_main, child_runner, end_path
 from horsies.core.worker.end_path import IsolatedEndPath, encoded_body_end_in_thread_slices
 from horsies.core.worker.run_cancel import (
@@ -230,6 +231,37 @@ def test_the_isolated_body_end_runs_the_latch_through_the_report_of_the_run(
 
     assert isinstance(ended, EncodedResult)
     assert report.calls[0] == ('latched', 0, 0)
+
+
+class TestEveryOutcomeSendsTheLatchFrame:
+    """An isolated run reports its latch for an outcome that has no walk in
+    slices as well: a root unit ok value (no encode plan), and an error."""
+
+    def test_a_root_unit_ok_value_sends_the_latch_frame_before_its_result(
+        self, slices: _Slices
+    ) -> None:
+        report = _RecordedReport(slices.events)
+        cancel = _run_in_its_body(report)
+        moment = datetime(2026, 1, 1, tzinfo=UTC)
+
+        ended = child_runner._isolated_body_end('task', _TaskType(datetime), Ok(moment), cancel)
+
+        assert isinstance(ended, EncodedResult)
+        assert report.calls == [('latched', 0, 0)]
+        assert cancel.phase() is BodyPhase.END_PATH
+
+    def test_an_error_result_sends_the_latch_frame_before_its_result(
+        self, slices: _Slices
+    ) -> None:
+        report = _RecordedReport(slices.events)
+        cancel = _run_in_its_body(report)
+        failed: Result[Any, TaskError] = Err(TaskError(code='X', message='failed'))
+
+        ended = child_runner._isolated_body_end('task', INT_LIST, failed, cancel)
+
+        assert isinstance(ended, EncodedResult)
+        assert report.calls == [('latched', 0, 0)]
+        assert cancel.phase() is BodyPhase.END_PATH
 
 
 def test_the_new_frame_class_is_part_of_the_core_surface() -> None:
