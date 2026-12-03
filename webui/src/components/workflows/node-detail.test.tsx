@@ -35,7 +35,7 @@ const taskOf = (detail: WorkflowNodeDetail): TaskDetail => ({
   task_name: detail.task_name,
   queue: 'payments',
   priority: 7,
-  is_workflow_task: true,
+  task_origin: 'GRAPH_NODE',
   error_category: null,
   attempts: detail.attempts,
   workflow_id: 'run-1',

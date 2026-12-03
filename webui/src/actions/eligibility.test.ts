@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest';
 
+import { WORKFLOW_RUN_STATES } from '@/types/workflows';
 import {
   taskCancelAvailability,
   workflowActionAvailability,
 } from '@/actions/eligibility';
 
-const task = (status: string, overrides: Partial<{ isWorkflowTask: boolean }> = {}) => ({
-  isWorkflowTask: overrides.isWorkflowTask ?? false,
+import type { TaskOrigin } from '@/types/tasks';
+
+const task = (status: string, overrides: Partial<{ origin: TaskOrigin }> = {}) => ({
+  origin: overrides.origin ?? 'PLAIN',
   status,
 });
 
@@ -20,14 +23,7 @@ const TASK_STATUSES = [
   'EXPIRED',
 ] as const;
 
-const RUN_STATUSES = [
-  'PENDING',
-  'RUNNING',
-  'PAUSED',
-  'COMPLETED',
-  'FAILED',
-  'CANCELLED',
-] as const;
+const RUN_STATUSES = WORKFLOW_RUN_STATES;
 
 describe('task cancel', () => {
   const CANCELLABLE = new Set(['PENDING', 'CLAIMED', 'RUNNING']);
@@ -45,11 +41,14 @@ describe('task cancel', () => {
     }
   );
 
-  it.each(TASK_STATUSES)('is hidden for a workflow-bound row (%s)', status => {
-    expect(
-      taskCancelAvailability(task(status, { isWorkflowTask: true }))
-    ).toEqual({ shown: false });
-  });
+  it.each(['GRAPH_NODE', 'RUN_ACTION', 'RUN_REACTION'] as const)(
+    'is hidden for a row owned by a run (%s)',
+    origin => {
+      expect(
+        taskCancelAvailability(task('PENDING', { origin }))
+      ).toEqual({ shown: false });
+    }
+  );
 
   it('hides for an unknown status rather than guessing', () => {
     expect(taskCancelAvailability(task('QUARANTINED'))).toEqual({ shown: false });
@@ -57,9 +56,9 @@ describe('task cancel', () => {
 });
 
 describe('workflow actions', () => {
-  it.each(RUN_STATUSES)('pause is shown only while RUNNING (%s)', status => {
+  it.each(RUN_STATUSES)('pause is shown only while ACTIVE (%s)', status => {
     const availability = workflowActionAvailability('workflow-pause', status);
-    expect(availability.shown).toBe(status === 'RUNNING');
+    expect(availability.shown).toBe(status === 'ACTIVE');
   });
 
   it.each(RUN_STATUSES)('resume is shown only while PAUSED (%s)', status => {
@@ -68,17 +67,17 @@ describe('workflow actions', () => {
   });
 
   it.each(RUN_STATUSES)(
-    'cancel is shown for PENDING/RUNNING/PAUSED only (%s)',
+    'cancel is shown for ACTIVE/PAUSED only (%s)',
     status => {
       const availability = workflowActionAvailability('workflow-cancel', status);
       expect(availability.shown).toBe(
-        status === 'PENDING' || status === 'RUNNING' || status === 'PAUSED'
+        status === 'ACTIVE' || status === 'PAUSED'
       );
     }
   );
 
   it('enables every workflow action it shows', () => {
-    expect(workflowActionAvailability('workflow-pause', 'RUNNING')).toEqual({
+    expect(workflowActionAvailability('workflow-pause', 'ACTIVE')).toEqual({
       shown: true,
       enabled: true,
     });

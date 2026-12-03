@@ -96,7 +96,7 @@ const NORMAL_NODE = exactTiming(
   8.007
 );
 
-const openRun = (): WorkflowRunDetail => workflowRun('RUNNING', NODES, OPEN_RUN_WITH_PAUSES);
+const openRun = (): WorkflowRunDetail => workflowRun('ACTIVE', NODES, OPEN_RUN_WITH_PAUSES);
 const cascadeRun = (): WorkflowRunDetail => ({ ...workflowRun('FAILED', CASCADE_NODES, CLOSED_RUN), edges: CASCADE_EDGES });
 
 function rowOf(nodeId: string): HTMLElement {
@@ -138,7 +138,7 @@ describe('TimelineView rows', () => {
     const names = screen.getAllByRole('button').map(row => row.getAttribute('aria-label')?.split(',')[0]);
 
     expect(names).toEqual(['extract', 'load', 'legacy', 'broken']);
-    expect(runRow().getAttribute('aria-label')).toMatch(/^run, running, duration 1m 40\.0s/);
+    expect(runRow().getAttribute('aria-label')).toMatch(/^run, active, duration 1m 40\.0s/);
   });
 
   it('stacks every segment of a retried node in its linear cell, attempt by attempt', () => {

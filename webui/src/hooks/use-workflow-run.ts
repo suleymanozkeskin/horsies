@@ -10,10 +10,8 @@ import { getWorkflowRun } from '@/services/workflows-api';
 import type { WorkflowRunDetail } from '@/types/workflows';
 
 const ACTIVE_STATUSES: ReadonlySet<string> = new Set([
-  'PENDING',
-  'RUNNING',
-  'READY',
-  'ENQUEUED',
+  'ACTIVE',
+  'RUNNING_IF_NOT_COMPLETE_ACTIONS',
 ]);
 const POLL_WHILE_ACTIVE_MS = 4_000;
 

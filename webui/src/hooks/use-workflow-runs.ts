@@ -5,7 +5,10 @@ import { queryKeys } from '@/lib/query-keys';
 import { getWorkflowNames, listWorkflowRuns } from '@/services/workflows-api';
 import type { WorkflowRunSummary } from '@/types/workflows';
 
-const ACTIVE_STATUSES: ReadonlySet<string> = new Set(['PENDING', 'RUNNING']);
+const ACTIVE_STATUSES: ReadonlySet<string> = new Set([
+  'ACTIVE',
+  'RUNNING_IF_NOT_COMPLETE_ACTIONS',
+]);
 const POLL_WHILE_ACTIVE_MS = 5_000;
 
 const hasActiveRun = (runs: WorkflowRunSummary[] | undefined): boolean =>

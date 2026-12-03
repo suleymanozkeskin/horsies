@@ -1,4 +1,4 @@
-import type { WorkflowStatus } from '@/types/workflows';
+import type { WorkflowRunState, WorkflowStatus } from '@/types/workflows';
 
 /** Node statuses in display order: the order of the status counts of a run. */
 export const NODE_STATUS_ORDER: WorkflowStatus[] = [
@@ -15,14 +15,15 @@ export const NODE_STATUS_ORDER: WorkflowStatus[] = [
 ];
 
 /** Run-level statuses offered as run-list filters, in display order. */
-export const RUN_STATUS_FILTERS: WorkflowStatus[] = [
-  'RUNNING',
-  'PENDING',
+export const RUN_STATUS_FILTERS: WorkflowRunState[] = [
+  'ACTIVE',
+  'RUNNING_IF_NOT_COMPLETE_ACTIONS',
+  'BLOCKED',
+  'PAUSED',
   'COMPLETED',
   'FAILED',
   'CANCELLED',
   'EXPIRED',
-  'PAUSED',
 ];
 
 /** The number of nodes in one status. */

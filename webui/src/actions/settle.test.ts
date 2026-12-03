@@ -7,7 +7,7 @@ import {
   isWorkflowActionSettled,
 } from '@/actions/settle';
 import type { TaskDetail } from '@/types/tasks';
-import type { WorkflowNode, WorkflowRunDetail } from '@/types/workflows';
+import type { WorkflowNode, WorkflowRunDetail, WorkflowRunState } from '@/types/workflows';
 
 const leaf = (status: string, retryCount: number) => ({
   task_id: 't1',
@@ -32,7 +32,7 @@ const taskDetail = (status: string, retryCount = 0): TaskDetail => ({
   task_name: 'demo',
   queue: 'default',
   priority: 0,
-  is_workflow_task: false,
+  task_origin: 'PLAIN',
   error_category: null,
   attempts: [],
   workflow_id: null,
@@ -56,7 +56,7 @@ const node = (taskIndex: number, nodeStatus: string): WorkflowNode => ({
 });
 
 const runDetail = (
-  status: string,
+  status: WorkflowRunState,
   nodes: WorkflowNode[] = []
 ): WorkflowRunDetail => ({
   run: {
@@ -105,8 +105,8 @@ describe('workflow settling', () => {
     ).toBe(true);
   });
 
-  it('resume settles at RUNNING', () => {
-    expect(isWorkflowActionSettled('workflow-resume', runDetail('RUNNING'))).toBe(
+  it('resume settles at ACTIVE', () => {
+    expect(isWorkflowActionSettled('workflow-resume', runDetail('ACTIVE'))).toBe(
       true
     );
     expect(isWorkflowActionSettled('workflow-resume', runDetail('PAUSED'))).toBe(

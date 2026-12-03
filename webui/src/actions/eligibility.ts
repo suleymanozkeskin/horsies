@@ -4,7 +4,9 @@
 // while a confirm dialog is open re-runs this and can turn Confirm into an
 // explanatory line.
 
+import { assertNever } from '@/lib/exhaustive';
 import type { ActionKind } from '@/types/actions';
+import type { TaskOrigin } from '@/types/tasks';
 
 export type ActionAvailability =
   | { shown: false }
@@ -23,23 +25,36 @@ const CANCELLABLE_TASK_STATUSES: ReadonlySet<string> = new Set([
   'RUNNING',
 ]);
 
-const PAUSABLE_RUN_STATUSES: ReadonlySet<string> = new Set(['RUNNING']);
+const PAUSABLE_RUN_STATUSES: ReadonlySet<string> = new Set(['ACTIVE']);
 const RESUMABLE_RUN_STATUSES: ReadonlySet<string> = new Set(['PAUSED']);
 const CANCELLABLE_RUN_STATUSES: ReadonlySet<string> = new Set([
-  'PENDING',
-  'RUNNING',
+  'ACTIVE',
   'PAUSED',
 ]);
 
 export interface TaskEligibilityInput {
-  isWorkflowTask: boolean;
+  origin: TaskOrigin;
   status: string;
+}
+
+/** True when a run owns the task row: every origin except `PLAIN`. */
+export function isOwnedByRun(origin: TaskOrigin): boolean {
+  switch (origin) {
+    case 'PLAIN':
+      return false;
+    case 'GRAPH_NODE':
+    case 'RUN_ACTION':
+    case 'RUN_REACTION':
+      return true;
+    default:
+      return assertNever(origin, 'task origin');
+  }
 }
 
 export function taskCancelAvailability(
   task: TaskEligibilityInput
 ): ActionAvailability {
-  if (task.isWorkflowTask) {
+  if (isOwnedByRun(task.origin)) {
     return HIDDEN;
   }
   return CANCELLABLE_TASK_STATUSES.has(task.status) ? ENABLED : HIDDEN;

@@ -10,7 +10,12 @@ export function statusColorVar(status: string): string {
     case 'SUCCESS': // task-attempt outcome
       return 'var(--success)';
     case 'RUNNING':
+    case 'ACTIVE': // workflow run only
       return 'var(--info)';
+    case 'RUNNING_IF_NOT_COMPLETE_ACTIONS': // workflow run only: its end actions run
+      return 'var(--info-dark)';
+    case 'BLOCKED': // workflow run only: waits for an operator
+      return 'var(--error-dark)';
     case 'FAILED':
     case 'WORKER_FAILURE': // task-attempt outcome
       return 'var(--error)';

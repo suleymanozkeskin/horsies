@@ -4,7 +4,21 @@
 
 import type { AttemptPhases, NodeTiming, RunTiming } from '@/types/timing';
 
-/** Run/node lifecycle states. Open string union — backend is source of truth. */
+/** The run states, closed: a state added by the backend is a type change here. */
+export const WORKFLOW_RUN_STATES = [
+  'ACTIVE',
+  'PAUSED',
+  'BLOCKED',
+  'RUNNING_IF_NOT_COMPLETE_ACTIONS',
+  'COMPLETED',
+  'FAILED',
+  'CANCELLED',
+  'EXPIRED',
+] as const;
+
+export type WorkflowRunState = (typeof WORKFLOW_RUN_STATES)[number];
+
+/** Node and task-row lifecycle states. Open string union — backend is source of truth. */
 export type WorkflowStatus =
   | 'PENDING'
   | 'READY'
@@ -23,7 +37,7 @@ export interface WorkflowRunSummary {
   workflow_id: string;
   workflow_name: string;
   definition_key: string | null;
-  status: WorkflowStatus;
+  status: WorkflowRunState;
   created_at: string | null;
   completed_at: string | null;
   /** Wall-clock seconds, exact to the microsecond: completed_at (or now)

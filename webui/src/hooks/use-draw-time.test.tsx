@@ -101,7 +101,7 @@ describe('useDrawTime', () => {
 
 describe('runIsChanging', () => {
   it('is true for an active run status', () => {
-    expect(runIsChanging(workflowRun('RUNNING', [], closedRun))).toBe(true);
+    expect(runIsChanging(workflowRun('ACTIVE', [], closedRun))).toBe(true);
   });
 
   it('is true for a paused or cancelled run whose timing is open', () => {
