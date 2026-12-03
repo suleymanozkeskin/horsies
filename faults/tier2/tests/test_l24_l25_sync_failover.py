@@ -579,7 +579,7 @@ def _build_tier2_burst_workflow(
     """2-node shared-async workflow (step_a completes in setup -> step_b gated) for workflow-advance commit proof.
 
     Completing ``step_b`` during the latency-D burst commits ``horsies_workflow_node_finish``
-    (transitioning ``sync_wf`` from ``RUNNING`` to ``COMPLETED``) without spawning any additional
+    (transitioning ``sync_wf`` from ``ACTIVE`` to ``COMPLETED``) without spawning any additional
     child task that could enter ``worker`` during the failover outage.
     """
     node_a = TaskNode(
@@ -743,7 +743,7 @@ async def _stage_burst_workload(
     staged_wf = await read_workflow_detail(instance.app, wf_uuid)
     if (
         staged_wf is None
-        or staged_wf.run.status != 'RUNNING'
+        or staged_wf.run.status != 'ACTIVE'
         or len(staged_wf.nodes) < L24_BURST_WF_NODE_COUNT
         or staged_wf.nodes[0].node_status != 'COMPLETED'
     ):
@@ -1178,7 +1178,7 @@ async def _stage_wf_advance_workload(
     staged_wf = await read_workflow_detail(instance.app, wf_uuid)
     if (
         staged_wf is None
-        or staged_wf.run.status != 'RUNNING'
+        or staged_wf.run.status != 'ACTIVE'
         or len(staged_wf.nodes) < L24_BURST_WF_NODE_COUNT
         or staged_wf.nodes[0].node_status != 'COMPLETED'
     ):

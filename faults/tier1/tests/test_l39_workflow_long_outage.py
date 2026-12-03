@@ -9,7 +9,7 @@
      waits until PostgreSQL ``pg_stat_activity`` shows zero ``fault_worker`` and
      ``fault_worker_session`` backends.
   3. While ``db.refuse`` is active, starts 8 diamond workflows via direct DB so
-     all 8 workflows remain ``RUNNING`` throughout an outage spanning strictly
+     all 8 workflows remain ``ACTIVE`` throughout an outage spanning strictly
      more than ``workflow_recovery_failure_limit`` (25) reaper check intervals
      (``30s`` in ``fast``, ``900s`` in ``default-bounds``; both profiles exceed
      ``liveness_regain_bound_s`` of ``25s`` / ``95s`` respectively).
@@ -279,7 +279,7 @@ async def test_l39_workflow_long_outage(fault_env: FaultEnv) -> None:
             *(read_workflow_detail(instance.app, wid) for wid in workflow_uuids),
         )
         running_workflows_at_outage_start = sum(
-            1 for d in start_details if d is not None and d.run.status == 'RUNNING'
+            1 for d in start_details if d is not None and d.run.status == 'ACTIVE'
         )
 
         # Hold db.refuse strictly longer than workflow_recovery_failure_limit reaper intervals.
@@ -306,7 +306,7 @@ async def test_l39_workflow_long_outage(fault_env: FaultEnv) -> None:
             *(read_workflow_detail(instance.app, wid) for wid in workflow_uuids),
         )
         running_workflows_at_outage_end = sum(
-            1 for d in end_details if d is not None and d.run.status == 'RUNNING'
+            1 for d in end_details if d is not None and d.run.status == 'ACTIVE'
         )
     finally:
         fault_env.toxiproxy.set_enabled('worker-session-pg', True)

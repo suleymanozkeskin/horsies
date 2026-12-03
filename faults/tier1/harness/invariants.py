@@ -10,10 +10,12 @@ Checks all six shared invariants:
    dense numbering ``1..=N``.
 3. No two attempts of one task both write to the fenced external table
    (``fault_fenced_committed``).
-4. No workflow node stays non-terminal after its workflow is terminal; no
-   ``RUNNING`` workflow remains with all nodes terminal after one reaper cycle;
-   no unresolved ``horsies_workflow_phase2_pending`` or
-   ``horsies_workflow_recovery_failures`` rows remain once settled.
+4. No graph node stays non-terminal after its run is terminal; no ``ACTIVE``
+   graph run remains with all nodes terminal after one reaper cycle; no
+   unresolved ``horsies_run_phase2_pending`` or
+   ``horsies_run_recovery_failures`` rows remain once settled. The check reads
+   only runs of form ``GRAPH`` and skips runs whose build stage is
+   ``AWAITING_BUILD`` (they have no node rows yet).
 5. Every worker/reaper exit code matches its expected lifecycle set:
    ``CLEAN_STOP`` (``{0}``), ``FAIL_CLOSED`` (``{1, 77, 79}``),
    ``CLEAN_OR_FAIL_CLOSED`` (``{0, 1, 77, 79}``), or ``INJECTED_SIGKILL``
@@ -48,6 +50,9 @@ from horsies.monitoring import (
 )
 
 WORKFLOW_TERMINAL: Final[tuple[str, ...]] = ('COMPLETED', 'FAILED', 'CANCELLED', 'EXPIRED')
+# Runs that invariant 4 reads: graph runs, except runs that wait for their graph to be built
+# (an awaiting-build run has no node rows). The SQL alias of ``horsies_runs`` is ``w``.
+INV4_GRAPH_RUN_FILTER: Final = "w.form = 'GRAPH' AND w.build_stage IS DISTINCT FROM 'AWAITING_BUILD'"
 NODE_TERMINAL: Final[tuple[str, ...]] = ('COMPLETED', 'FAILED', 'SKIPPED')
 
 CLEAN_STOP_EXIT_CODES: Final[frozenset[int]] = frozenset({0})
@@ -193,7 +198,7 @@ def evaluate_inv1_task_counts(
 def evaluate_inv4_workflows(
     *,
     non_terminal_nodes_of_terminal_wfs: Sequence[tuple[str, str, str, int, str]],
-    running_wfs_with_all_terminal_nodes: Sequence[str],
+    active_runs_with_all_terminal_nodes: Sequence[str],
     expected_workflow_ids: Sequence[str],
     seen_workflow_statuses: dict[str, str],
     unresolved_phase2_rows: Sequence[tuple[str, str, int]],
@@ -206,11 +211,11 @@ def evaluate_inv4_workflows(
             f'INV-4 terminal workflow {wf_id} ({wf_status}) has non-terminal node '
             f'{node_id} (idx={task_idx}, status={node_status})',
         )
-    for wf_id in running_wfs_with_all_terminal_nodes:
-        violations.append(f'INV-4 workflow {wf_id} is still RUNNING with all nodes terminal')
+    for wf_id in active_runs_with_all_terminal_nodes:
+        violations.append(f'INV-4 workflow {wf_id} is still ACTIVE with all nodes terminal')
     for wid in expected_workflow_ids:
         if wid not in seen_workflow_statuses:
-            violations.append(f'INV-4 expected workflow {wid} missing from horsies_workflows')
+            violations.append(f'INV-4 expected workflow {wid} missing from horsies_runs')
         elif seen_workflow_statuses[wid] not in WORKFLOW_TERMINAL:
             violations.append(
                 f'INV-4 expected workflow {wid} is non-terminal ({seen_workflow_statuses[wid]})',
@@ -429,48 +434,52 @@ async def check_all_invariants(
                 )
 
             # 4. Workflow consistency (strict, no draining-node exemption).
-            cur.execute('SELECT COUNT(*) AS cnt FROM horsies_workflows')
+            cur.execute(
+                f'SELECT COUNT(*) AS cnt FROM horsies_runs w WHERE {INV4_GRAPH_RUN_FILTER}',
+            )
             wf_cnt_row = cur.fetchone()
             report.checked_workflow_count = int(wf_cnt_row['cnt']) if wf_cnt_row is not None else 0
 
             cur.execute(
-                """
-                SELECT w.id::text AS workflow_id, w.status AS wf_status,
-                       n.task_index, n.node_id, n.status AS node_status
-                FROM horsies_workflows w
-                JOIN horsies_workflow_tasks n ON n.workflow_id = w.id
-                WHERE w.status = ANY(%s)
+                f"""
+                SELECT w.id::text AS run_id, w.status AS run_status,
+                       n.node_index, n.node_id, n.status AS node_status
+                FROM horsies_runs w
+                JOIN horsies_graph_nodes n ON n.run_id = w.id
+                WHERE {INV4_GRAPH_RUN_FILTER}
+                  AND w.status = ANY(%s)
                   AND NOT (n.status = ANY(%s))
                 """,
                 (list(WORKFLOW_TERMINAL), list(NODE_TERMINAL)),
             )
             non_term_nodes = [
                 (
-                    str(r['workflow_id']),
-                    str(r['wf_status']),
+                    str(r['run_id']),
+                    str(r['run_status']),
                     str(r['node_id']),
-                    int(r['task_index']),
+                    int(r['node_index']),
                     str(r['node_status']),
                 )
                 for r in cur.fetchall()
             ]
 
             cur.execute(
-                """
-                SELECT w.id::text AS workflow_id
-                FROM horsies_workflows w
-                WHERE w.status = 'RUNNING'
-                  AND EXISTS (SELECT 1 FROM horsies_workflow_tasks n WHERE n.workflow_id = w.id)
+                f"""
+                SELECT w.id::text AS run_id
+                FROM horsies_runs w
+                WHERE {INV4_GRAPH_RUN_FILTER}
+                  AND w.status = 'ACTIVE'
+                  AND EXISTS (SELECT 1 FROM horsies_graph_nodes n WHERE n.run_id = w.id)
                   AND NOT EXISTS (
                       SELECT 1
-                      FROM horsies_workflow_tasks n
-                      WHERE n.workflow_id = w.id
+                      FROM horsies_graph_nodes n
+                      WHERE n.run_id = w.id
                         AND NOT (n.status = ANY(%s))
                   )
                 """,
                 (list(NODE_TERMINAL),),
             )
-            stuck_running_wfs = [str(r['workflow_id']) for r in cur.fetchall()]
+            stuck_active_runs = [str(r['run_id']) for r in cur.fetchall()]
 
             wf_id_list = list(expected_workflow_ids) if expected_workflow_ids else []
             seen_wfs: dict[str, str] = {}
@@ -478,45 +487,46 @@ async def check_all_invariants(
             recovery_failures: list[tuple[str, str, int]] = []
             if wf_id_list:
                 cur.execute(
-                    """
-                    SELECT id::text AS workflow_id, status
-                    FROM horsies_workflows
-                    WHERE id = ANY(%s::uuid[])
+                    f"""
+                    SELECT w.id::text AS run_id, w.status
+                    FROM horsies_runs w
+                    WHERE {INV4_GRAPH_RUN_FILTER}
+                      AND w.id = ANY(%s::uuid[])
                     """,
                     (wf_id_list,),
                 )
-                seen_wfs = {str(r['workflow_id']): str(r['status']) for r in cur.fetchall()}
+                seen_wfs = {str(r['run_id']): str(r['status']) for r in cur.fetchall()}
 
                 cur.execute(
                     """
-                    SELECT task_id::text AS task_id, workflow_id::text AS workflow_id, attempt_count
-                    FROM horsies_workflow_phase2_pending
-                    WHERE workflow_id = ANY(%s::uuid[])
+                    SELECT task_id::text AS task_id, run_id::text AS run_id, attempt_count
+                    FROM horsies_run_phase2_pending
+                    WHERE run_id = ANY(%s::uuid[])
                     """,
                     (wf_id_list,),
                 )
                 unresolved_p2 = [
-                    (str(r['workflow_id']), str(r['task_id']), int(r['attempt_count']))
+                    (str(r['run_id']), str(r['task_id']), int(r['attempt_count']))
                     for r in cur.fetchall()
                 ]
 
                 cur.execute(
                     """
-                    SELECT workflow_id::text AS workflow_id, last_case, failed_passes
-                    FROM horsies_workflow_recovery_failures
-                    WHERE workflow_id = ANY(%s::uuid[])
+                    SELECT run_id::text AS run_id, last_case, failed_passes
+                    FROM horsies_run_recovery_failures
+                    WHERE run_id = ANY(%s::uuid[])
                     """,
                     (wf_id_list,),
                 )
                 recovery_failures = [
-                    (str(r['workflow_id']), str(r['last_case']), int(r['failed_passes']))
+                    (str(r['run_id']), str(r['last_case']), int(r['failed_passes']))
                     for r in cur.fetchall()
                 ]
 
             report.violations.extend(
                 evaluate_inv4_workflows(
                     non_terminal_nodes_of_terminal_wfs=non_term_nodes,
-                    running_wfs_with_all_terminal_nodes=stuck_running_wfs,
+                    active_runs_with_all_terminal_nodes=stuck_active_runs,
                     expected_workflow_ids=wf_id_list,
                     seen_workflow_statuses=seen_wfs,
                     unresolved_phase2_rows=unresolved_p2,

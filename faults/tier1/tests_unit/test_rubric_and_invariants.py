@@ -34,6 +34,7 @@ from faults.tier1.harness.invariants import (
     WorkerExitObservation,
     check_worker_exits,
     evaluate_inv1_task_counts,
+    INV4_GRAPH_RUN_FILTER,
     evaluate_inv4_workflows,
     evaluate_inv6_keyed_and_schedules,
 )
@@ -2547,7 +2548,7 @@ def test_inv2_retries_transient_db_errors_and_raises_harness_check_error(
 def test_inv4_evaluator_enforces_strict_workflow_consistency() -> None:
     assert evaluate_inv4_workflows(
         non_terminal_nodes_of_terminal_wfs=[],
-        running_wfs_with_all_terminal_nodes=[],
+        active_runs_with_all_terminal_nodes=[],
         expected_workflow_ids=['w1'],
         seen_workflow_statuses={'w1': 'COMPLETED'},
         unresolved_phase2_rows=[],
@@ -2555,13 +2556,18 @@ def test_inv4_evaluator_enforces_strict_workflow_consistency() -> None:
     ) == []
     violations = evaluate_inv4_workflows(
         non_terminal_nodes_of_terminal_wfs=[('w1', 'CANCELLED', 'n1', 0, 'RUNNING')],
-        running_wfs_with_all_terminal_nodes=['w2'],
+        active_runs_with_all_terminal_nodes=['w2'],
         expected_workflow_ids=['w3', 'w4'],
-        seen_workflow_statuses={'w3': 'RUNNING'},
+        seen_workflow_statuses={'w3': 'ACTIVE'},
         unresolved_phase2_rows=[('w3', 't9', 2)],
         recovery_failure_rows=[('w3', 'err', 3)],
     )
     assert len(violations) == 6
+
+
+def test_inv4_reads_graph_runs_and_skips_awaiting_build_runs() -> None:
+    assert "w.form = 'GRAPH'" in INV4_GRAPH_RUN_FILTER
+    assert "w.build_stage IS DISTINCT FROM 'AWAITING_BUILD'" in INV4_GRAPH_RUN_FILTER
 
 
 def test_inv5_exit_codes_exclude_82_and_enforce_per_context_expectations() -> None:

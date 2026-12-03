@@ -353,12 +353,12 @@ def truncate_all(db_url: str) -> None:
                 TRUNCATE
                     horsies_tasks,
                     horsies_task_history,
-                    horsies_workflow_tasks,
-                    horsies_workflows,
-                    horsies_workflow_phase2_pending,
-                    horsies_workflow_phase2_quarantine,
-                    horsies_workflow_recovery_failures,
-                    horsies_workflow_events,
+                    horsies_graph_nodes,
+                    horsies_runs,
+                    horsies_run_phase2_pending,
+                    horsies_run_phase2_quarantine,
+                    horsies_run_recovery_failures,
+                    horsies_run_events,
                     horsies_schedule_state,
                     horsies_heartbeats,
                     horsies_worker_states,
@@ -807,7 +807,7 @@ def has_waiting_lock_on_table(
 
 
 def fetch_phase2_pending_count(db_url: str, workflow_ids: Sequence[str]) -> int:
-    """Count unresolved ``horsies_workflow_phase2_pending`` rows for ``workflow_ids``."""
+    """Count unresolved ``horsies_run_phase2_pending`` rows for ``workflow_ids``."""
     if not workflow_ids:
         return 0
     with psycopg.connect(db_url, autocommit=True) as conn:
@@ -815,8 +815,8 @@ def fetch_phase2_pending_count(db_url: str, workflow_ids: Sequence[str]) -> int:
             cur.execute(
                 """
                 SELECT COUNT(*)
-                FROM horsies_workflow_phase2_pending
-                WHERE workflow_id = ANY(%s::uuid[])
+                FROM horsies_run_phase2_pending
+                WHERE run_id = ANY(%s::uuid[])
                 """,
                 (list(workflow_ids),),
             )

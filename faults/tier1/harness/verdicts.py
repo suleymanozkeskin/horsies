@@ -1955,7 +1955,7 @@ def decide_l39_verdict(obs: L39Observation) -> VerdictDecision:
 
     # Check fault proof BEFORE RED: outage must actually disable worker proxies, drop all
     # worker backends, span strictly > workflow_recovery_failure_limit reaper check intervals,
-    # and keep workflows in RUNNING state at outage start.
+    # and keep workflows in ACTIVE state at outage start.
     fault_proven = (
         obs.proxies_disabled_initial
         and obs.proxies_disabled_before_restore
