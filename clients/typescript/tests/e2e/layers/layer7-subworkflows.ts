@@ -84,22 +84,22 @@ function resultOutcome(results: ReadonlyMap<string, NodeResult>, nodeId: string)
   }
 }
 
-/** Put the ended workflow `workflowId` and its node at `taskIndex` back to RUNNING, with no result: a step that never committed. */
+/** Put the ended workflow `workflowId` back to ACTIVE and its node at `taskIndex` back to RUNNING, with no result: a step that never committed. */
 async function unfinalizeWithNode(suite: Suite, workflowId: string, taskIndex: number): Promise<void> {
   const id = sqlText(workflowId);
 
   await changeWorkflowRows(
     suite.rows,
-    `put workflow ${workflowId} back to RUNNING`,
-    `UPDATE horsies_workflows SET status = 'RUNNING', result = NULL, error = NULL, completed_at = NULL, updated_at = NOW()
+    `put workflow ${workflowId} back to ACTIVE`,
+    `UPDATE horsies_runs SET status = 'ACTIVE', result = NULL, error = NULL, completed_at = NULL, updated_at = NOW()
      WHERE id = ${id}`,
     1,
   );
   await changeWorkflowRows(
     suite.rows,
     `put node ${String(taskIndex)} of workflow ${workflowId} back to RUNNING`,
-    `UPDATE horsies_workflow_tasks SET status = 'RUNNING', result = NULL, sub_workflow_summary = NULL, completed_at = NULL
-     WHERE workflow_id = ${id} AND task_index = ${String(taskIndex)}`,
+    `UPDATE horsies_graph_nodes SET status = 'RUNNING', result = NULL, child_run_summary = NULL, completed_at = NULL
+     WHERE run_id = ${id} AND node_index = ${String(taskIndex)}`,
     1,
   );
 }
@@ -438,7 +438,7 @@ describe("layer 7: sub-workflows", () => {
     const handle = await startedHandle("cancel_running_child", suite.app.start(parents.cancelRunningChild, {}));
     const childId = await childWorkflowOf(suite.rows, handle.workflowId, "l7_cancel_running_child", WORKFLOW_WAIT_MS);
 
-    await waitForWorkflowStatus(suite.rows, childId, "RUNNING", WORKFLOW_WAIT_MS);
+    await waitForWorkflowStatus(suite.rows, childId, "ACTIVE", WORKFLOW_WAIT_MS);
     await handleCall("cancel", handle.cancel());
     await endedNodes(suite.rows, handle.workflowId, "CANCELLED", WORKFLOW_WAIT_MS);
     await waitForWorkflowStatus(suite.rows, childId, "CANCELLED", WORKFLOW_WAIT_MS);
@@ -537,14 +537,14 @@ describe("layer 7: sub-workflows", () => {
       const waiting = nodeById(await workflowNodes(suite.rows, handle.workflowId), "l7_recovery_ready_child");
 
       assert.deepEqual([waiting.status, waiting.subWorkflowId], ["PENDING", null], "the pause kept the child node from its start");
-      // One statement: the node becomes READY with no child, and the workflow RUNNING, as a step that promoted the
+      // One statement: the node becomes READY with no child, and the workflow ACTIVE, as a step that promoted the
       // node and never started its child leaves them.
       await changeWorkflowRows(
         suite.rows,
         `make the child node of workflow ${handle.workflowId} READY with no child`,
-        `WITH node AS (UPDATE horsies_workflow_tasks SET status = 'READY'
-           WHERE workflow_id = ${id} AND node_id = 'l7_recovery_ready_child' AND status = 'PENDING' RETURNING 1)
-         UPDATE horsies_workflows SET status = 'RUNNING' WHERE id = ${id} AND status = 'PAUSED' AND EXISTS (SELECT 1 FROM node)`,
+        `WITH node AS (UPDATE horsies_graph_nodes SET status = 'READY'
+           WHERE run_id = ${id} AND node_id = 'l7_recovery_ready_child' AND status = 'PENDING' RETURNING 1)
+         UPDATE horsies_runs SET status = 'ACTIVE' WHERE id = ${id} AND status = 'PAUSED' AND EXISTS (SELECT 1 FROM node)`,
         1,
       );
       await waitForWorkflowStatus(suite.rows, handle.workflowId, "COMPLETED", REAPER_RECOVERY_WAIT_MS);
@@ -605,8 +605,8 @@ describe("layer 7: sub-workflows", () => {
 
       await changeWorkflowRows(
         suite.rows,
-        `put child ${childId} back to RUNNING`,
-        `UPDATE horsies_workflows SET status = 'RUNNING', result = NULL, completed_at = NULL WHERE id = ${sqlText(childId)}`,
+        `put child ${childId} back to ACTIVE`,
+        `UPDATE horsies_runs SET status = 'ACTIVE', result = NULL, completed_at = NULL WHERE id = ${sqlText(childId)}`,
         1,
       );
       await unfinalizeWithNode(suite, handle.workflowId, node.taskIndex);
@@ -628,8 +628,8 @@ describe("layer 7: sub-workflows", () => {
 
       await changeWorkflowRows(
         suite.rows,
-        `put workflow ${handle.workflowId} back to RUNNING`,
-        `UPDATE horsies_workflows SET status = 'RUNNING', result = NULL, error = NULL, completed_at = NULL, updated_at = NOW()
+        `put workflow ${handle.workflowId} back to ACTIVE`,
+        `UPDATE horsies_runs SET status = 'ACTIVE', result = NULL, error = NULL, completed_at = NULL, updated_at = NOW()
          WHERE id = ${sqlText(handle.workflowId)}`,
         1,
       );
@@ -826,8 +826,8 @@ describe("layer 7: sub-workflows", () => {
 
       await changeWorkflowRows(
         suite.rows,
-        `put workflow ${handle.workflowId} back to RUNNING`,
-        `UPDATE horsies_workflows SET status = 'RUNNING', result = NULL, error = NULL, completed_at = NULL, updated_at = NOW()
+        `put workflow ${handle.workflowId} back to ACTIVE`,
+        `UPDATE horsies_runs SET status = 'ACTIVE', result = NULL, error = NULL, completed_at = NULL, updated_at = NOW()
          WHERE id = ${sqlText(handle.workflowId)}`,
         1,
       );

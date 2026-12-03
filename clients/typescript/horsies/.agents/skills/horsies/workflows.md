@@ -472,7 +472,7 @@ instant again. It takes an `ENQUEUE_FAILED` or a
 | `status()` | `Result<WorkflowStatus, HandleCoreError>` |
 | `results()` | `Result<ReadonlyMap<string, NodeResult>, HandleCoreError>`: the stored result of each node that has one, by node id |
 | `nodes()` | `Result<readonly WorkflowNodeInfo[], HandleCoreError>`: every node in index order |
-| `pause()` | `Result<boolean, HandleCoreError>`: `true` when a RUNNING workflow paused |
+| `pause()` | `Result<boolean, HandleCoreError>`: `true` when an ACTIVE workflow paused |
 | `resume()` | `Result<boolean, HandleCoreError>`: `true` when a PAUSED workflow resumed |
 | `cancel()` | `Result<void, HandleCoreError>`: cancels the workflow and its descendants |
 
@@ -554,13 +554,13 @@ export async function checkoutState(app: Horsies, text: string): Promise<void> {
 | `notFound` | `WORKFLOW_NOT_FOUND` | No workflow has the id |
 | `databaseOperationFailed` | `DATABASE_OPERATION_FAILED` | The database or the connection failed; `retryable` is the classification of the cause |
 | `storedDataInvalid` | `STORED_DATA_INVALID` | A stored value does not read |
-| `resumeRecoveryFailed` | `RESUME_RECOVERY_FAILED` | `resume` committed and the work after it failed: the workflow is RUNNING |
+| `resumeRecoveryFailed` | `RESUME_RECOVERY_FAILED` | `resume` committed and the work after it failed: the workflow is ACTIVE |
 
 ## Statuses
 
 | `WorkflowStatus` (`WORKFLOW_STATUSES`) | `WorkflowNodeStatus` |
 |---|---|
-| `PENDING`, `RUNNING`, `COMPLETED`, `FAILED`, `PAUSED`, `CANCELLED`, `EXPIRED` | `PENDING`, `READY`, `ENQUEUED`, `RUNNING`, `COMPLETED`, `FAILED`, `SKIPPED` |
+| `ACTIVE`, `COMPLETED`, `FAILED`, `PAUSED`, `CANCELLED`, `EXPIRED` | `PENDING`, `READY`, `ENQUEUED`, `RUNNING`, `COMPLETED`, `FAILED`, `SKIPPED` |
 
 ## Check Cases
 

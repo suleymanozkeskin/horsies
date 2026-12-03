@@ -106,6 +106,6 @@ describe("app.start, app.resendStart and app.workflowHandle", () => {
     const handle = appWith(core).workflowHandle(hello, id.value);
 
     assert.deepEqual(core.calls, []);
-    assert.deepEqual(await handle.status(), { ok: true, value: "RUNNING" });
+    assert.deepEqual(await handle.status(), { ok: true, value: "ACTIVE" });
   });
 });

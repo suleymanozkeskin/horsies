@@ -78,7 +78,7 @@ export function fakeCore(script: CoreScript = {}): FakeCore {
 
       return { kind: "outcome", specData: request.specData, outcome: outcome(starts.length - 1) };
     },
-    status: async () => record("status", script.status ?? { kind: "status", status: "RUNNING" }),
+    status: async () => record("status", script.status ?? { kind: "status", status: "ACTIVE" }),
     nodeResults: async () => record("nodeResults", script.nodeResults ?? { kind: "nodes", nodes: [] }),
     nodes: async () => record("nodes", script.nodes ?? { kind: "nodes", nodes: [] }),
     cancel: async () => record("cancel", script.cancel ?? { kind: "done" }),

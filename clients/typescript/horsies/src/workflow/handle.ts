@@ -87,7 +87,7 @@ export interface WorkflowHandleBase<R extends BuildReturn> {
   results(): Promise<Result<ReadonlyMap<string, NodeResult>, WorkflowHandleError>>;
   /** Every node, in index order. */
   nodes(): Promise<Result<readonly WorkflowNodeInfo[], WorkflowHandleError>>;
-  /** Pause a RUNNING workflow. `true`: it paused. `false`: it is not RUNNING, no change. */
+  /** Pause an ACTIVE workflow. `true`: it paused. `false`: it is not ACTIVE, no change. */
   pause(): Promise<Result<boolean, WorkflowHandleError>>;
   /** Resume a PAUSED workflow. `true`: it resumed. `false`: it is not PAUSED, no change. */
   resume(): Promise<Result<boolean, WorkflowHandleError>>;

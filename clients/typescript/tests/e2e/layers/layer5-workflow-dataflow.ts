@@ -179,7 +179,7 @@ describe("layer 5: workflow data flow", () => {
     assert.ok(!started.ok, "the start was refused");
     assert.equal(started.error.code, "VALIDATION_FAILED");
     assert.ok(started.error.message.includes("extra"), `the refusal names the key: ${started.error.message}`);
-    assert.equal(await suite.rows.count("count the workflows", "SELECT count(*) FROM horsies_workflows"), 0);
+    assert.equal(await suite.rows.count("count the workflows", "SELECT count(*) FROM horsies_runs"), 0);
   });
 
   e2eTest("a context task in a node with context sources gets its workflow id, node index, task name and the source's result", "default", async (suite) => {

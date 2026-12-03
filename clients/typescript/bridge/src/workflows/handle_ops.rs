@@ -286,7 +286,7 @@ pub enum WorkflowWaitRead {
     },
     /// PAUSED: the workflow waits for a resume.
     Paused,
-    /// PENDING or RUNNING after the wait.
+    /// ACTIVE after the wait.
     TimedOut,
     /// No workflow has the id.
     NotFound,
@@ -558,8 +558,8 @@ fn done_of(cancelled: HandleResult<bool>) -> HandleDone {
     }
 }
 
-/// Pause the RUNNING workflow `workflowId`: `changed: true` when it paused,
-/// `false` when it is not RUNNING.
+/// Pause the ACTIVE workflow `workflowId`: `changed: true` when it paused,
+/// `false` when it is not ACTIVE.
 #[napi(ts_return_type = "Promise<NativeEnvelope<HandleChange>>")]
 #[allow(
     clippy::needless_pass_by_value,
