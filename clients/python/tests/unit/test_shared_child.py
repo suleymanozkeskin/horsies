@@ -101,7 +101,7 @@ from tests.fixtures.core_frames import (
     stop_frame,
 )
 from tests.fixtures.run_count import CountedRuns
-from tests.fixtures.run_return import STARTED_AT, set_running
+from tests.fixtures.run_return import STARTED_AT, set_running, text_of_envelope
 
 EXECUTOR_THREADS = 4
 """The size of the default executor of a test child."""
@@ -2220,8 +2220,8 @@ class TestFrameWriter:
 
         match written:
             case [SharedResultFrame(end=ResultEnvelope(text=text))]:
-                assert 'result of task fetch is 11 bytes' in text
-                assert 'WORKER_SERIALIZATION_ERROR' in text
+                assert 'result of task fetch is 11 bytes' in text_of_envelope(text)
+                assert 'WORKER_SERIALIZATION_ERROR' in text_of_envelope(text)
             case _:
                 raise AssertionError(written)
 
@@ -2242,8 +2242,8 @@ class TestBoundedResultFrame:
         bounded = bounded_result_frame('fetch', frame)
 
         assert isinstance(bounded, LeftoverCancelFrame)
-        assert 'result of task fetch is 11 bytes' in bounded.returned.text
-        assert 'WORKER_SERIALIZATION_ERROR' in bounded.returned.text
+        assert 'result of task fetch is 11 bytes' in text_of_envelope(bounded.returned.text)
+        assert 'WORKER_SERIALIZATION_ERROR' in text_of_envelope(bounded.returned.text)
 
     def test_a_timed_out_end_passes_unchanged(self) -> None:
         frame = SharedResultFrame(
