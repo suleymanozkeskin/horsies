@@ -1295,7 +1295,7 @@ mod p7_lifecycle_tests {
             "CREATE OR REPLACE FUNCTION p7_poison_parent_progression() RETURNS trigger
              LANGUAGE plpgsql AS $body$
              BEGIN
-                 IF NEW.workflow_id = '{parent_id}'::uuid THEN
+                 IF NEW.run_id = '{parent_id}'::uuid THEN
                      RAISE EXCEPTION 'poisoned parent progression';
                  END IF;
                  RETURN NEW;

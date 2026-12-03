@@ -145,7 +145,7 @@ async fn recovery_contains_a_failing_parent_advance_and_completes_the_next_paren
             "CREATE FUNCTION port_test_refuse_parent_write() RETURNS trigger
              LANGUAGE plpgsql AS $body$
              BEGIN
-                 IF NEW.workflow_id = '{poison_parent}'::uuid THEN
+                 IF NEW.run_id = '{poison_parent}'::uuid THEN
                      RAISE EXCEPTION 'parent node write refused by the test';
                  END IF;
                  RETURN NEW;
@@ -215,7 +215,7 @@ async fn a_transient_failure_of_the_parent_advance_is_retried_and_completes_the_
             "CREATE FUNCTION port_test_refuse_first_parent_write() RETURNS trigger
              LANGUAGE plpgsql AS $body$
              BEGIN
-                 IF NEW.workflow_id = '{parent}'::uuid THEN
+                 IF NEW.run_id = '{parent}'::uuid THEN
                      IF nextval('port_test_parent_writes') = 1 THEN
                          RAISE EXCEPTION 'connection dropped by the test'
                              USING ERRCODE = '08006';
