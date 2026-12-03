@@ -8,6 +8,14 @@ and there is no migration contract between pre-1.0 versions.
 
 ## [Unreleased]
 
+- **Python, Rust and TypeScript: a lab bench measures the end path of a
+  returned result.** `tools/end-path-bench/` runs the worker of each client in
+  Docker, with a memory cap on each container, and measures the end of large
+  results: kills by the worker, the gap of the event loop, the longest slice,
+  the lateness of the deadline of the other runs of the child, and the RSS
+  growth of the child. It writes one table per pass rule. The TypeScript
+  `SHARED_ASYNC` docs now state the time of one read of the keys of a large
+  record.
 - **Python, Rust and TypeScript: the deadline of an `ISOLATED` task stops at
   the return of the body.** The child now sends a new frame, `isolated_end_path`
   (protocol version 10), at the latch of the end path, before the encode of the
