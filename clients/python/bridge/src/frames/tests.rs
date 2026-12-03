@@ -1156,19 +1156,19 @@ fn the_child_frame_encoder_keeps_no_payload_once_it_returns() {
 }
 
 /// The result frame and the channel of the write tests: `channel` is a
-/// socket pair, `result_frame(chars)` a result frame with an envelope of
-/// `chars` characters, `read_all(peer, count)` reads `count` bytes from the
+/// socket pair, `result_frame(chars, char)` a result frame with an envelope of
+/// `chars` times `char`, `read_all(peer, count)` reads `count` bytes from the
 /// peer on a thread of its own, so a write that fills the socket buffer
 /// goes on.
 const WRITE_TEST_HELPERS: &str = "import socket, threading
 task_id = uuid.UUID('0190f2d8-7c1e-7a3b-9f00-000000000001')
 started_at = datetime.datetime(2026, 11, 17, 10, 0, 1, tzinfo=datetime.UTC)
 
-def result_frame(chars):
+def result_frame(chars, char='x'):
     return core.SharedResultFrame(
         dispatch=3,
         task_id=task_id,
-        end=core.TaskResult(envelope='x' * chars),
+        end=core.TaskResult(envelope=char * chars),
         started_at=started_at,
         rss_mb=12.0,
         child='SERVES_ON',

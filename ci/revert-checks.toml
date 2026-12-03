@@ -819,7 +819,7 @@ id = "loop-measure-excluded-time-is-not-charged"
 file = "clients/python/horsies/core/worker/loop_watchdog.py"
 find = '''        return (now_ns - self.turned_at_ns - self.excluded_ns - open_ns) // NS_PER_MS'''
 replace = '''        return (now_ns - self.turned_at_ns) // NS_PER_MS'''
-command = '''uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . clients/python/tests/unit/test_loop_watchdog_spans.py -k "TestTheTimeChargedToTaskCode" -q'''
+command = '''cd clients/python && uv run pytest tests/unit/test_loop_watchdog_spans.py -k "TestTheTimeChargedToTaskCode" -q'''
 expect = "fail"
 
 [[check]]
@@ -827,7 +827,7 @@ id = "loop-measure-no-sample-in-an-open-span"
 file = "clients/python/horsies/core/worker/loop_watchdog.py"
 find = '''                sampling = False'''
 replace = '''                sampling = True'''
-command = '''uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . clients/python/tests/unit/test_loop_watchdog_spans.py -k "a_poll_during_an_open_span" -q'''
+command = '''cd clients/python && uv run pytest tests/unit/test_loop_watchdog_spans.py -k "a_poll_during_an_open_span" -q'''
 expect = "fail"
 
 [[check]]
@@ -836,7 +836,7 @@ file = "clients/python/horsies/core/worker/loop_watchdog.py"
 find = '''                self._store(closed)'''
 replace = '''                self._store(replace(measure, span=_NO_OPEN_SPAN))
                 self._store(closed)'''
-command = '''uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . clients/python/tests/unit/test_loop_watchdog_spans.py -k "between_the_steps_of_a_span_close" -q'''
+command = '''cd clients/python && uv run pytest tests/unit/test_loop_watchdog_spans.py -k "between_the_steps_of_a_span_close" -q'''
 expect = "fail"
 
 [[check]]
@@ -845,7 +845,7 @@ file = "clients/python/horsies/core/worker/loop_watchdog.py"
 find = '''        task = asyncio.current_task(self._loop)'''
 replace = '''        task = asyncio.current_task(self._loop)
         self._kept_task = task'''
-command = '''uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . clients/python/tests/unit/test_shared_child.py -k "TestAResultIsFreedAfterTheLoopWasWatched" -q'''
+command = '''cd clients/python && uv run pytest tests/unit/test_shared_child.py -k "TestAResultIsFreedAfterTheLoopWasWatched" -q'''
 expect = "fail"
 
 [[check]]
@@ -853,7 +853,7 @@ id = "result-encode-no-user-code-type-is-one-excluded-span"
 file = "clients/python/horsies/core/worker/child_runner.py"
 find = '''        case Ok() if not runs_user_code(ok_type):'''
 replace = '''        case Ok() if False:'''
-command = '''uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . clients/python/tests/unit/test_loop_watchdog_spans.py -k "a_type_with_no_user_code_excludes_the_whole_encode" -q'''
+command = '''cd clients/python && uv run pytest tests/unit/test_loop_watchdog_spans.py -k "a_type_with_no_user_code_excludes_the_whole_encode" -q'''
 expect = "fail"
 
 [[check]]
@@ -861,7 +861,7 @@ id = "result-encode-user-code-type-stays-measured"
 file = "clients/python/horsies/core/worker/child_runner.py"
 find = '''        case Ok() if not runs_user_code(ok_type):'''
 replace = '''        case Ok() if True:'''
-command = '''uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . clients/python/tests/unit/test_loop_watchdog_spans.py -k "a_type_with_a_validator_keeps_its_validation_measured" -q'''
+command = '''cd clients/python && uv run pytest tests/unit/test_loop_watchdog_spans.py -k "a_type_with_a_validator_keeps_its_validation_measured" -q'''
 expect = "fail"
 
 [[check]]
@@ -870,7 +870,7 @@ file = "clients/python/horsies/core/worker/child_main.py"
 find = '''    match core.write_child_frame(sock.fileno(), core_child_frame(frame)):'''
 replace = '''    _send_child_frame(sock, frame)
     match 'WRITTEN':'''
-command = '''uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . clients/python/tests/unit/test_child_frame_io.py -k "neither_the_gil_nor_a_copy" -q'''
+command = '''cd clients/python && uv run pytest tests/unit/test_child_frame_io.py -k "neither_the_gil_nor_a_copy" -q'''
 expect = "fail"
 
 [[check]]
@@ -878,7 +878,7 @@ id = "child-channel-keeps-the-default-socket-timeout"
 file = "clients/python/horsies/core/worker/child_main.py"
 find = '''    channel.settimeout(None)'''
 replace = '''    channel.gettimeout()'''
-command = '''uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . clients/python/tests/unit/test_child_frame_io.py -k "default_socket_timeout_does_not_reach_the_channel" -q'''
+command = '''cd clients/python && uv run pytest tests/unit/test_child_frame_io.py -k "default_socket_timeout_does_not_reach_the_channel" -q'''
 expect = "fail"
 
 [[check]]
@@ -886,7 +886,7 @@ id = "loop-watchdog-keeps-samples-of-an-earlier-turn"
 file = "clients/python/horsies/core/worker/loop_watchdog.py"
 find = '''        if measure.turn != self._samples_of_turn:'''
 replace = '''        if False:'''
-command = '''uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . clients/python/tests/unit/test_loop_watchdog_spans.py -k "does_not_name_the_run_of_an_earlier_turn" -q'''
+command = '''cd clients/python && uv run pytest tests/unit/test_loop_watchdog_spans.py -k "does_not_name_the_run_of_an_earlier_turn" -q'''
 expect = "fail"
 
 [[check]]
@@ -895,7 +895,7 @@ file = "clients/python/horsies/core/codec/typed.py"
 find = '''        dumped_python = _dump(adapter, validated, 'python', location)'''
 replace = '''        with spans.excluded():
             dumped_python = _dump(adapter, validated, 'python', location)'''
-command = '''uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . clients/python/tests/unit/test_loop_watchdog_spans.py -k "second_dump_of_a_replacement_key_is_task_code" -q'''
+command = '''cd clients/python && uv run pytest tests/unit/test_loop_watchdog_spans.py -k "second_dump_of_a_replacement_key_is_task_code" -q'''
 expect = "fail"
 
 [[check]]
@@ -919,7 +919,7 @@ id = "child-writer-maps-not-blocking-to-parent-gone"
 file = "clients/python/horsies/core/worker/child_main.py"
 find = '''        case 'PARENT_GONE':'''
 replace = '''        case 'PARENT_GONE' | 'CHANNEL_NOT_BLOCKING':'''
-command = '''uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . clients/python/tests/unit/test_child_frame_io.py -k "ends_the_child_loud_when_the_channel_is_not_blocking" -q'''
+command = '''cd clients/python && uv run pytest tests/unit/test_child_frame_io.py -k "ends_the_child_loud_when_the_channel_is_not_blocking" -q'''
 expect = "fail"
 
 [[check]]
