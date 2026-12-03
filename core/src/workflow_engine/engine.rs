@@ -11,7 +11,7 @@ use crate::workflow_engine::child_spec::ChildSpecSource;
 use crate::workflow_engine::error::WorkflowError;
 pub use crate::workflow_engine::steps::SourceFailure;
 use crate::workflow_engine::steps::{
-    advance_parents, node_finish_in_transaction, NodeFinishDisposition,
+    advance_parents, node_finish_in_transaction, DriveBudget, NodeFinishDisposition,
 };
 
 /// What [`on_workflow_task_complete`] did with the phase-2 record of a finished workflow task.
@@ -112,6 +112,7 @@ pub(crate) async fn on_workflow_task_complete_with(
         CheckoutClass::Reserved,
         committed.parent_advances,
         build,
+        DriveBudget::UnitCountOnly,
     )
     .await
     .map_err(|failure| WorkflowTaskCompletionError::ParentAdvance {

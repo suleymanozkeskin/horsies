@@ -146,6 +146,11 @@
 //!   the leaf probes of each reader in one block that turns
 //!   `undefined_table` into `55H01`, and `horsies_history_reader_stamp`
 //!   moves to renderer version 3. Its transaction publishes the readers.
+//!   Version 1032 (`1032_workflow_child_starts_defer.sql`) adds
+//!   `horsies_workflow_child_starts_defer`: in the caller's transaction, the
+//!   owed child starts of one workflow that the unit does not take go back
+//!   to READY with no child, so a later unit, workflow recovery (case 1.5)
+//!   or a resume starts them.
 //!
 //! The released text of a migration never changes: a database that applied
 //! another text of it is refused ([`SchemaRefusal::MigrationEdited`]), so a
@@ -465,13 +470,16 @@ pub(crate) const HISTORY_LEAF_LOSSES_MIGRATION_VERSION: i64 = 1030;
 /// a leaf whose relation is gone with `55H01`
 /// (`core/migrations/1031_history_readers_refuse_a_missing_leaf.sql`).
 pub(crate) const HISTORY_READERS_REFUSE_A_MISSING_LEAF_MIGRATION_VERSION: i64 = 1031;
+/// Version of the migration that adds the deferral of owed child starts to
+/// a later unit (`core/migrations/1032_workflow_child_starts_defer.sql`).
+pub(crate) const WORKFLOW_CHILD_STARTS_DEFER_MIGRATION_VERSION: i64 = 1032;
 
 /// The files of `core/migrations/`, one per migration after the baseline,
 /// in apply order: the version of the migration, the file name and the text.
 /// The core includes them by relative path and keeps no copy. A file added to
 /// the folder without a line here fails
 /// `later_migration_list_is_the_whole_folder`.
-pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 31] = [
+pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 32] = [
     (
         LIFECYCLE_RECORD_MIGRATION_VERSION,
         "1001_lifecycle_record.sql",
@@ -626,6 +634,11 @@ pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 31] = [
         HISTORY_READERS_REFUSE_A_MISSING_LEAF_MIGRATION_VERSION,
         "1031_history_readers_refuse_a_missing_leaf.sql",
         include_str!("../../migrations/1031_history_readers_refuse_a_missing_leaf.sql"),
+    ),
+    (
+        WORKFLOW_CHILD_STARTS_DEFER_MIGRATION_VERSION,
+        "1032_workflow_child_starts_defer.sql",
+        include_str!("../../migrations/1032_workflow_child_starts_defer.sql"),
     ),
 ];
 
@@ -980,7 +993,7 @@ struct MigrationSource {
 /// The embedded chain, in apply order: the baseline, then the migrations of
 /// [`LATER_MIGRATION_FILES`]. The Python client installs through the core,
 /// so both clients apply the same chain.
-const MIGRATION_SOURCES: [MigrationSource; 32] = [
+const MIGRATION_SOURCES: [MigrationSource; 33] = [
     // The baseline creates horsies_client_family with the CHECK
     // horsies_client_family_family_known: family IN ('PYTHON', 'RUST')
     // (baseline `0001_tables.sql`). Online: it runs on an empty database
@@ -1526,6 +1539,23 @@ const MIGRATION_SOURCES: [MigrationSource; 32] = [
         ),
         admitted_families: &[],
         readers: ReaderPublication::PublishedWithMigration,
+        locking: MigrationLocking::Online,
+        exact_indexes: &[],
+        retired_indexes: &[],
+    },
+    // The migration changes no table, builds no index, publishes no reader
+    // and writes no row. It adds one function,
+    // horsies_workflow_child_starts_defer. Online: CREATE FUNCTION locks only
+    // catalog rows.
+    MigrationSource {
+        version: LATER_MIGRATION_FILES[31].0,
+        description: "workflow child starts defer",
+        script: SqlScript::new(
+            "migration_1032_workflow_child_starts_defer",
+            LATER_MIGRATION_FILES[31].2,
+        ),
+        admitted_families: &[],
+        readers: ReaderPublication::NotPublished,
         locking: MigrationLocking::Online,
         exact_indexes: &[],
         retired_indexes: &[],

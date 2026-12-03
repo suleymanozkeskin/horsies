@@ -6765,23 +6765,21 @@ fn the_history_leaf_losses_is_the_thirty_first_migration() {
     );
 }
 
-/// Migration 1031 is the newest link of the chain: it publishes the readers
-/// in its transaction, declares no index step, admits no client family,
-/// locks no table (`Online`), and its checksum is SHA-384 of its file. Its
-/// text names no schema, holds no transaction control, creates, drops and
-/// alters no table, builds no index and writes no row at the top level: it
-/// replaces `horsies_history_reader_stamp` and
+/// Migration 1031 is the thirty-second link of the chain: it publishes the
+/// readers in its transaction, declares no index step, admits no client
+/// family, locks no table (`Online`), and its checksum is SHA-384 of its
+/// file. Its text names no schema, holds no transaction control, creates,
+/// drops and alters no table, builds no index and writes no row at the top
+/// level: it replaces `horsies_history_reader_stamp` and
 /// `horsies_render_history_reader` in place, each with its argument list
-/// and result. The file list of the harnesses ends with this file.
+/// and result. Migration 1032 follows it.
 #[test]
-fn the_history_readers_refuse_a_missing_leaf_is_the_newest_migration() {
+fn the_history_readers_refuse_a_missing_leaf_is_the_thirty_second_migration() {
     let chain = embedded_migrations();
-    let (version, name, text) = *LATER_MIGRATION_FILES
-        .last()
-        .expect("the chain has migrations after the baseline");
-    let migration = chain.last().expect("the chain is not empty");
-    assert_eq!(chain.len(), LATER_MIGRATION_FILES.len() + 1);
-    assert_eq!(chain.len() - 1, advance_self_healing_position() + 7);
+    let (version, name, text) = LATER_MIGRATION_FILES[30];
+    let position = advance_self_healing_position() + 7;
+    let migration = &chain[position];
+    assert_eq!(position, 31);
     assert_eq!(
         version,
         HISTORY_READERS_REFUSE_A_MISSING_LEAF_MIGRATION_VERSION
@@ -6798,10 +6796,7 @@ fn the_history_readers_refuse_a_missing_leaf_is_the_newest_migration() {
         ClientFamily::Rust,
         ClientFamily::TypeScript,
     ] {
-        assert_eq!(
-            family_row_at(chain, chain.len() - 1, own),
-            FamilyRow::NotWritten
-        );
+        assert_eq!(family_row_at(chain, position, own), FamilyRow::NotWritten);
     }
     assert_eq!(migration.readers, ReaderPublication::PublishedWithMigration);
     assert!(migration.exact_indexes.is_empty());
@@ -6810,10 +6805,6 @@ fn the_history_readers_refuse_a_missing_leaf_is_the_newest_migration() {
     assert_eq!(
         migration.checksum.as_slice(),
         Sha384::digest(text.as_bytes()).as_slice()
-    );
-    assert_eq!(
-        expected_schema_version(),
-        HISTORY_READERS_REFUSE_A_MISSING_LEAF_MIGRATION_VERSION
     );
     assert!(
         !text.contains("public."),
@@ -6849,6 +6840,87 @@ fn the_history_readers_refuse_a_missing_leaf_is_the_newest_migration() {
             "horsies_history_reader_stamp",
             "horsies_render_history_reader"
         ]
+    );
+    let files = migration_sql_file_texts();
+    assert_eq!(
+        files[BASELINE_SQL_FILE_TEXTS.len() + 30],
+        (version, name, text)
+    );
+}
+
+/// Migration 1032 is the newest link of the chain: it publishes no reader,
+/// declares no index step, admits no client family, locks no table
+/// (`Online`), and its checksum is SHA-384 of its file. Its text names no
+/// schema, holds no transaction control, replaces, drops and alters
+/// nothing, builds no index and writes no row at the top level: it creates
+/// one function, `horsies_workflow_child_starts_defer`. The file list of the
+/// harnesses ends with this file.
+#[test]
+fn the_workflow_child_starts_defer_is_the_newest_migration() {
+    let chain = embedded_migrations();
+    let (version, name, text) = *LATER_MIGRATION_FILES
+        .last()
+        .expect("the chain has migrations after the baseline");
+    let migration = chain.last().expect("the chain is not empty");
+    assert_eq!(chain.len(), LATER_MIGRATION_FILES.len() + 1);
+    assert_eq!(chain.len() - 1, advance_self_healing_position() + 8);
+    assert_eq!(version, WORKFLOW_CHILD_STARTS_DEFER_MIGRATION_VERSION);
+    assert_eq!(migration.version, 1032);
+    assert_eq!(migration.description, "workflow child starts defer");
+    assert_eq!(migration.locking, MigrationLocking::Online);
+    assert!(migration.admitted_families.is_empty());
+    for own in [
+        ClientFamily::Python,
+        ClientFamily::Rust,
+        ClientFamily::TypeScript,
+    ] {
+        assert_eq!(
+            family_row_at(chain, chain.len() - 1, own),
+            FamilyRow::NotWritten
+        );
+    }
+    assert_eq!(migration.readers, ReaderPublication::NotPublished);
+    assert!(migration.exact_indexes.is_empty());
+    assert!(migration.retired_indexes.is_empty());
+    assert_eq!(migration.script.sql(), text);
+    assert_eq!(
+        migration.checksum.as_slice(),
+        Sha384::digest(text.as_bytes()).as_slice()
+    );
+    assert_eq!(
+        expected_schema_version(),
+        WORKFLOW_CHILD_STARTS_DEFER_MIGRATION_VERSION
+    );
+    assert!(
+        !text.contains("public."),
+        "the migration names the public schema"
+    );
+    for statement in top_level_lines(text) {
+        let upper = statement.to_uppercase();
+        assert!(
+            !["BEGIN;", "COMMIT;", "ROLLBACK;", "START TRANSACTION;"].contains(&upper.as_str()),
+            "the migration holds transaction control: {statement}"
+        );
+        for refused in [
+            "CREATE INDEX",
+            "CREATE UNIQUE INDEX",
+            "CREATE TABLE",
+            "CREATE OR REPLACE ",
+            "DROP ",
+            "ALTER ",
+            "INSERT ",
+            "UPDATE ",
+            "DELETE ",
+        ] {
+            assert!(
+                !upper.starts_with(refused),
+                "the migration does more than add one function: {statement}"
+            );
+        }
+    }
+    assert_eq!(
+        function_names(text, "CREATE FUNCTION "),
+        ["horsies_workflow_child_starts_defer"]
     );
     let files = migration_sql_file_texts();
     assert_eq!(
@@ -6919,18 +6991,20 @@ fn changed_lines<'t>(old: &'t str, new: &'t str) -> (Vec<&'t str>, Vec<&'t str>)
 /// file that defines it) and in migration 1031.
 fn definitions_around_1031(function: &str, terminator: &str) -> (&'static str, &'static str) {
     let files = migration_sql_file_texts();
-    let (last, earlier) = files.split_last().expect("the chain has files");
-    assert_eq!(
-        last.0,
-        HISTORY_READERS_REFUSE_A_MISSING_LEAF_MIGRATION_VERSION
-    );
+    let position = files
+        .iter()
+        .position(|(version, _name, _text)| {
+            *version == HISTORY_READERS_REFUSE_A_MISSING_LEAF_MIGRATION_VERSION
+        })
+        .expect("migration 1031 is a file of the chain");
+    let (earlier, from_1031) = files.split_at(position);
     let previous = earlier
         .iter()
         .rev()
         .find_map(|(_version, _name, text)| function_definition(text, function, terminator))
         .expect("an earlier file defines the function");
-    let replaced =
-        function_definition(last.2, function, terminator).expect("migration 1031 defines it");
+    let replaced = function_definition(from_1031[0].2, function, terminator)
+        .expect("migration 1031 defines it");
     (previous, replaced)
 }
 
@@ -7034,7 +7108,7 @@ async fn guard_sqlstate(database: &MigrationTestDatabase) -> String {
     }
 }
 
-/// An upgrade from the previous end of the chain, with readers of renderer
+/// An upgrade from the migration before 1031, with readers of renderer
 /// version 2 that name a leaf: migration 1031 publishes the readers in its
 /// transaction, so right after it, before any coverage pass, each reader
 /// carries version 3, and a leaf dropped out of band then is refused with
@@ -7042,9 +7116,14 @@ async fn guard_sqlstate(database: &MigrationTestDatabase) -> String {
 #[tokio::test]
 async fn an_upgrade_to_1031_publishes_readers_that_refuse_a_missing_leaf() {
     let database = MigrationTestDatabase::create().await;
-    let chain = embedded_migrations();
+    let before_1031 = embedded_migrations()
+        .iter()
+        .position(|migration| {
+            migration.version == HISTORY_READERS_REFUSE_A_MISSING_LEAF_MIGRATION_VERSION
+        })
+        .expect("migration 1031 is a link of the chain");
     database
-        .install_first_migrations(ClientFamily::Rust, chain.len() - 1)
+        .install_first_migrations(ClientFamily::Rust, before_1031)
         .await;
     database
         .client()
@@ -9910,6 +9989,7 @@ fn each_migration_declares_how_it_locks() {
             (1029, online),
             (1030, online),
             (1031, online),
+            (1032, online),
         ]
     );
     assert_eq!(

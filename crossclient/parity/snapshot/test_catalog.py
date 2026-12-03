@@ -132,7 +132,7 @@ BASELINE_COLUMNS_BY_SOURCE: Final = (
 )
 """The columns that the baseline catalog has a rule for, by the migration
 that adds them. Migrations 1003, 1005, 1006, 1007, 1008, 1009, 1010, 1011, 1014,
-1015, 1016, 1017, 1018, 1022, 1023, 1025, 1026, 1027, 1029 and 1031 add no column. A migration that adds a column adds a line here."""
+1015, 1016, 1017, 1018, 1022, 1023, 1025, 1026, 1027, 1029, 1031 and 1032 add no column. A migration that adds a column adds a line here."""
 
 
 def test_baseline_catalog_has_a_rule_for_each_column_of_the_migration_chain() -> None:

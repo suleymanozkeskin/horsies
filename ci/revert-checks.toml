@@ -785,3 +785,117 @@ command = 'cargo test -p horsies-core --lib -- worker::executor::slots::missing_
 expect = "fail"
 timeout_minutes = 45
 env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_mlg15_" }
+
+# ---- Owed child starts: a unit takes a bounded number of child starts; the rest go back to READY and start in later units ----
+# Each mutation removes one property of the units of owed child starts: the count bound of one unit, the time share of
+# its bound, the first child start that each unit takes, the deferral of the rest back to READY in the same
+# transaction, the units after the commit, the stop of the units after the commit at the time budget of recovery, and
+# the owed-only and sub-workflow-only filters of the deferral function.
+
+[[check]]
+id = "child-start-unit-count-bound"
+file = "core/src/workflow_engine/child_start.rs"
+find = '        (taken, _) if taken >= MAX_CHILD_STARTS_PER_UNIT => UnitRoom::CountReached,'
+replace = '        (taken, _) if taken >= usize::MAX => UnitRoom::CountReached,'
+command = 'cargo test -p horsies-core --lib -- workflow_engine::child_start::tests::a_unit_stops_at_its_count_of_child_starts workflow_engine::child_start::tests::a_step_past_one_unit_commits_each_chunk_before_the_next_builds'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_owedcount_" }
+
+[[check]]
+id = "child-start-unit-time-share"
+file = "core/src/workflow_engine/child_start.rs"
+find = '        (_, Some(left)) if left > bound / CHILD_START_WINDOW_DIVISOR => UnitRoom::Take,'
+replace = '        (_, Some(left)) if left > Duration::ZERO => UnitRoom::Take,'
+command = 'cargo test -p horsies-core --lib -- workflow_engine::child_start::tests::a_unit_stops_when_half_its_bound_is_used workflow_engine::child_start::tests::a_step_whose_builds_outlast_one_unit_starts_every_child'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_owedtime_" }
+
+[[check]]
+id = "child-start-unit-takes-its-first"
+file = "core/src/workflow_engine/child_start.rs"
+find = '        (0, _) => UnitRoom::Take,'
+replace = '        (0, None) => UnitRoom::TimeShareUsed,'
+command = 'cargo test -p horsies-core --lib -- workflow_engine::child_start::tests::a_unit_takes_its_first_child_start_with_no_time_left --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "child-start-defer-to-ready"
+file = "core/src/workflow_engine/child_start.rs"
+find = '    let deferred = defer_child_starts(transaction, log, pending, deadline).await?;'
+replace = '    let deferred = DeferredChildStarts::default();'
+command = 'cargo test -p horsies-core --lib -- workflow_engine::child_start::tests::a_step_past_one_unit_commits_each_chunk_before_the_next_builds workflow_engine::child_start::tests::a_failed_unit_after_the_commit_leaves_its_nodes_ready_for_recovery'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_oweddefer_" }
+
+[[check]]
+id = "child-start-units-after-the-commit"
+file = "core/src/workflow_engine/steps.rs"
+find = '''    let drive = Box::pin(start_deferred_child_starts(
+        broker,
+        class,
+        unit.deferred,
+        build,
+        MAX_DEFERRED_CHILD_START_UNITS,
+        budget,
+    ))
+    .await;'''
+replace = '''    let drive = DeferredDrive {
+        parent_advances: OwedParentAdvances::default(),
+        outcome: DeferredChildStartsOutcome::NoneDeferred,
+    };'''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::child_start::tests::a_step_past_one_unit_commits_each_chunk_before_the_next_builds --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_owedafter_" }
+
+[[check]]
+id = "child-start-drive-stops-at-its-budget"
+file = "core/src/workflow_engine/steps.rs"
+find = '''            DriveRoom::BudgetUsed => NextUnit::Stop(LeftReadyCause::BudgetUsed {
+                budget: budget.bound(),
+            }),'''
+replace = '            DriveRoom::BudgetUsed => NextUnit::Run(UnitDeadline::Whole),'
+command = 'cargo test -p horsies-core --lib -- workflow_engine::steps::tests::a_drive_with_a_budget_cuts_each_unit_and_stops_at_half_its_budget workflow_engine::child_start::tests::a_drive_with_a_time_budget_stops_at_it_and_leaves_the_rest_ready workflow_engine::child_start::tests::a_phase_two_recovery_drive_stops_at_its_budget_and_leaves_the_rest_ready workflow_engine::child_start::tests::a_workflow_recovery_drive_stops_at_its_budget_and_leaves_the_rest_ready'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_owedbudget_" }
+
+[[check]]
+id = "child-start-resume-tree-pass-has-no-time-budget"
+file = "core/src/workflow_engine/lifecycle.rs"
+find = '''        build,
+        workflow_id,
+        DriveBudget::UnitCountOnly,
+    ))'''
+replace = '''        build,
+        workflow_id,
+        DriveBudget::OneUnitDeadline,
+    ))'''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::child_start::tests::a_resume_starts_every_owed_child_start_before_it_returns --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_owedresume_" }
+
+[[check]]
+id = "child-start-defer-function-owed-only"
+file = "core/migrations/1032_workflow_child_starts_defer.sql"
+find = "          AND n.status = 'ENQUEUED'"
+replace = "          AND n.status IN ('ENQUEUED', 'READY')"
+command = 'cargo test -p horsies-core --lib -- workflow_engine::child_start::tests::the_deferral_writes_ready_only_for_an_owed_child_start --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_owedsql_" }
+
+[[check]]
+id = "child-start-defer-function-subworkflow-only"
+file = "core/migrations/1032_workflow_child_starts_defer.sql"
+find = "          AND n.is_subworkflow"
+replace = "          AND TRUE"
+command = 'cargo test -p horsies-core --lib -- workflow_engine::child_start::tests::the_deferral_writes_ready_only_for_an_owed_child_start --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_owedsubwf_" }

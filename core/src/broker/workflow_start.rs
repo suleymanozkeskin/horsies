@@ -21,7 +21,7 @@ use crate::workflow_engine::child_spec::{ChildSpecSource, ClientSpec};
 use crate::workflow_engine::error::WorkflowError;
 use crate::workflow_engine::start_fingerprint::StartFingerprint;
 use crate::workflow_engine::start_statement::{client_start_arguments, start_tree, StartArguments};
-use crate::workflow_engine::steps::advance_parents;
+use crate::workflow_engine::steps::{advance_parents, DriveBudget};
 
 /// Retries of a start with `resend_on_transient_error` after a retryable
 /// failure (Python `_START_RETRY_COUNT`).
@@ -199,8 +199,14 @@ impl PostgresBroker {
         .await
         .map_err(ClientStartError::Start)?;
         log_start_outcome(attempt.spec.name(), workflow_id, &started.outcome);
-        if let Err(failure) =
-            advance_parents(self, CheckoutClass::Batch, started.parent_advances, source).await
+        if let Err(failure) = advance_parents(
+            self,
+            CheckoutClass::Batch,
+            started.parent_advances,
+            source,
+            DriveBudget::UnitCountOnly,
+        )
+        .await
         {
             tracing::error!(
                 workflow_id = %workflow_id,

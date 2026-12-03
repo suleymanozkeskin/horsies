@@ -5,6 +5,8 @@
 //!   the step functions.
 //! - The operation tests call the step functions of `0005_workflow_functions.sql`
 //!   through the public lifecycle functions.
+//! - The time budget of a drive of deferred child starts (pure): the room
+//!   of a drive and its next unit.
 
 use tokio_postgres::Row;
 use uuid::Uuid;
@@ -854,4 +856,86 @@ async fn resume_resumes_the_paused_tree_and_answers_the_other_outcomes() {
     .await
     .expect_err("resume of a missing workflow");
     assert_eq!(missing.code(), WorkflowHandleErrorCode::WorkflowNotFound);
+}
+
+// ---------------------------------------------------------------------------
+// The time budget of a drive of deferred child starts
+// ---------------------------------------------------------------------------
+
+/// The budget of the drive tests.
+const DRIVE_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// A drive starts a further unit while more than half of its budget is
+/// left, with the budget left.
+#[test]
+fn a_drive_starts_a_unit_while_more_than_half_its_budget_is_left() {
+    let more_than_half =
+        DRIVE_BUDGET / CHILD_START_WINDOW_DIVISOR + std::time::Duration::from_millis(1);
+    assert_eq!(
+        drive_room(Some(more_than_half), DRIVE_BUDGET),
+        DriveRoom::Unit {
+            budget_left: more_than_half
+        }
+    );
+    assert_eq!(
+        drive_room(Some(DRIVE_BUDGET), DRIVE_BUDGET),
+        DriveRoom::Unit {
+            budget_left: DRIVE_BUDGET
+        }
+    );
+}
+
+/// A drive with half of its budget or less left, or with its budget ended,
+/// starts no further unit.
+#[test]
+fn a_drive_stops_when_half_its_budget_is_used() {
+    let half = DRIVE_BUDGET / CHILD_START_WINDOW_DIVISOR;
+    assert_eq!(drive_room(Some(half), DRIVE_BUDGET), DriveRoom::BudgetUsed);
+    assert_eq!(drive_room(None, DRIVE_BUDGET), DriveRoom::BudgetUsed);
+}
+
+/// With a budget, a drive gives its next unit a deadline cut to the budget
+/// left, and stops with `BudgetUsed` once half of the budget is used.
+#[tokio::test(start_paused = true)]
+async fn a_drive_with_a_budget_cuts_each_unit_and_stops_at_half_its_budget() {
+    let clock = DriveClock::Budget(WorkDeadline::worker_parent_work(DRIVE_BUDGET));
+    let bound = MAX_DEFERRED_CHILD_START_UNITS;
+
+    assert!(
+        matches!(
+            next_unit(0, bound, clock),
+            NextUnit::Run(UnitDeadline::WithinBudget { budget_left }) if budget_left == DRIVE_BUDGET
+        ),
+        "{:?}",
+        next_unit(0, bound, clock)
+    );
+    tokio::time::advance(DRIVE_BUDGET / CHILD_START_WINDOW_DIVISOR).await;
+    assert!(
+        matches!(
+            next_unit(1, bound, clock),
+            NextUnit::Stop(LeftReadyCause::BudgetUsed { budget }) if budget == DRIVE_BUDGET
+        ),
+        "{:?}",
+        next_unit(1, bound, clock)
+    );
+}
+
+/// With no budget, a drive gives each unit a whole unit deadline until it
+/// ran its bound of units; the bound of units also ends a drive with a
+/// budget.
+#[tokio::test(start_paused = true)]
+async fn a_drive_with_no_budget_gives_each_unit_a_whole_deadline_up_to_its_count() {
+    assert!(matches!(
+        next_unit(0, 1, DriveClock::UnitCountOnly),
+        NextUnit::Run(UnitDeadline::Whole)
+    ));
+    assert!(matches!(
+        next_unit(1, 1, DriveClock::UnitCountOnly),
+        NextUnit::Stop(LeftReadyCause::DriveBound { bound: 1 })
+    ));
+    let budget = DriveClock::Budget(WorkDeadline::worker_parent_work(DRIVE_BUDGET));
+    assert!(matches!(
+        next_unit(1, 1, budget),
+        NextUnit::Stop(LeftReadyCause::DriveBound { bound: 1 })
+    ));
 }
