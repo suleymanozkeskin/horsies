@@ -450,6 +450,7 @@ async fn an_unstarted_release_sent_again_after_a_lost_reply_is_not_held() {
                         task_id,
                         message: "the reply of the release was lost in the test".to_owned(),
                         failure: WriteFailure::CommitUnknown,
+                        leaf_refusal: crate::core::history::errors::HistoryLeafRefusal::OtherCause,
                     })
                 }
                 _ => Ok(released),

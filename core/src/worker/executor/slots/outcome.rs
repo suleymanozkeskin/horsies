@@ -59,6 +59,7 @@ use crate::broker::claims::{
 use crate::broker::{BrokerError, PostgresBroker};
 use crate::core::config::payload::{enforce_payload_policy, PayloadKind, PayloadPolicy};
 use crate::core::config::ByteSize;
+use crate::core::history::errors::HistoryLeafRefusal;
 use crate::core::lifecycle::{AttemptPlacement, OwnedClaim, TerminalizationOutcome};
 use crate::core::task::error::{
     BuiltInTaskCode, OperationalCode, OutcomeCode, TaskError, TaskErrorCode,
@@ -85,6 +86,7 @@ use crate::worker::finalize_batch::{
     BatchWriteError, FinalizeBatcher, PlainSuccess, RowAnswer, RowBatching, RowNotWritten,
     SuccessBatchWrite,
 };
+use crate::worker::recovery::early_coverage::EarlyCoverageWake;
 use crate::worker::retry::{admit_retry, RetryAdmission};
 use crate::worker::unstarted_reclaim::{reclaim_delay, ReclaimWakes};
 use crate::workflow_engine::child_spec::ChildSpecSource;
@@ -901,12 +903,14 @@ fn plain_success_end(
             task_id,
             message: format!("the batched success write failed: {error}"),
             failure: batch_write_failure(&error),
+            leaf_refusal: error.history_leaf_refusal(),
         }),
         Err(RowNotWritten::SpanEndedInQueue) => Err(FinalizeError {
             stage: FinalizeStage::Phase1Persist,
             task_id,
             message: RowNotWritten::SpanEndedInQueue.to_string(),
             failure: WriteFailure::RowUnchanged,
+            leaf_refusal: HistoryLeafRefusal::OtherCause,
         }),
         Err(full @ RowNotWritten::QueueFull { .. }) => {
             telemetry.finalize_queue_full();
@@ -915,6 +919,7 @@ fn plain_success_end(
                 task_id,
                 message: full.to_string(),
                 failure: WriteFailure::RowUnchanged,
+                leaf_refusal: HistoryLeafRefusal::OtherCause,
             })
         }
         Err(stopped @ (RowNotWritten::StatementCancelledAtStop | RowNotWritten::NotSentAtStop)) => {
@@ -923,6 +928,7 @@ fn plain_success_end(
                 task_id,
                 message: stopped.to_string(),
                 failure: WriteFailure::Refused,
+                leaf_refusal: HistoryLeafRefusal::OtherCause,
             })
         }
     }
@@ -974,6 +980,27 @@ fn batch_write_failure(error: &BatchWriteError) -> WriteFailure {
         },
         BatchWriteError::CommitUnknown { .. } => WriteFailure::CommitUnknown,
         BatchWriteError::ContractBroken { .. } => WriteFailure::Refused,
+    }
+}
+
+/// Request an early coverage pass on `wake` when `sent` is a send that the
+/// database refused because a history leaf is missing
+/// ([`HistoryLeafRefusal::LeafMissing`]). Every other outcome requests
+/// nothing. Never waits.
+pub(super) fn request_early_pass_on_missing_leaf<T>(
+    wake: &EarlyCoverageWake,
+    sent: &Result<T, FinalizeError>,
+) {
+    match sent {
+        Err(FinalizeError {
+            leaf_refusal: HistoryLeafRefusal::LeafMissing,
+            ..
+        }) => wake.request(),
+        Err(FinalizeError {
+            leaf_refusal: HistoryLeafRefusal::OtherCause,
+            ..
+        })
+        | Ok(_) => {}
     }
 }
 
@@ -1038,6 +1065,7 @@ fn unstarted_release_error(task_id: Uuid, error: &BrokerError) -> FinalizeError 
         task_id,
         message: format!("the release of the unstarted attempt failed: {error}"),
         failure: WriteFailure::of_broker_error(error),
+        leaf_refusal: HistoryLeafRefusal::of_broker_error(error),
     }
 }
 
@@ -1219,6 +1247,10 @@ pub struct OutcomeWriter<
     /// The wakes of the queues of released unstarted rows: one per queue
     /// per reclaim window.
     reclaim_wakes: ReclaimWakes,
+    /// The wake of the early coverage pass of the worker's reaper: each
+    /// end-write send that the database refused because a history leaf is
+    /// missing requests it.
+    coverage_wake: EarlyCoverageWake,
 }
 
 /// What one stage of an end write sends: its first write, the write of each
@@ -1252,6 +1284,18 @@ impl<W: crate::worker::finalize_batch::SuccessBatchWrite> OutcomeWriter<W> {
             holding,
             telemetry: WorkerTelemetry::Off,
             reclaim_wakes: ReclaimWakes::default(),
+            coverage_wake: EarlyCoverageWake::new(),
+        }
+    }
+
+    /// This writer, requesting an early coverage pass on `coverage_wake` for
+    /// each end-write send that the database refused because a history leaf
+    /// is missing (SQLSTATE `55H01`). The worker gives the wake that its
+    /// reaper reads; without it, the requests reach no reaper.
+    pub(crate) fn with_coverage_wake(self, coverage_wake: EarlyCoverageWake) -> Self {
+        Self {
+            coverage_wake,
+            ..self
         }
     }
 
@@ -1663,7 +1707,9 @@ impl<W: crate::worker::finalize_batch::SuccessBatchWrite> OutcomeWriter<W> {
     /// ([`send_within_span`]): `writes.first`, then `writes.retry` after each
     /// error that may clear. Each send again is counted under its stage and
     /// logged. The plain-success sends of the stage share one
-    /// [`StageBatching`].
+    /// [`StageBatching`]. Each send that the database refused because a
+    /// history leaf is missing ([`HistoryLeafRefusal::LeafMissing`]) requests
+    /// an early coverage pass of the worker's reaper.
     ///
     /// The send is boxed: its future holds every writer of phase 1, and
     /// `settle` builds this future at several call sites. Inline, a debug
@@ -1677,19 +1723,26 @@ impl<W: crate::worker::finalize_batch::SuccessBatchWrite> OutcomeWriter<W> {
         sends: StageSends,
     ) -> StageOutcome<PhaseOneOutcome> {
         let batching = StageBatching::batchable();
+        let batching = &batching;
         let send = |send: EndSend| {
             let write = match send.number {
                 0 => writes.first,
                 _ => writes.retry,
             };
-            Box::pin(self.write_once(
-                task,
-                write,
-                writes.claimed_row,
-                writes.placement,
-                send,
-                &batching,
-            ))
+            Box::pin(async move {
+                let sent = self
+                    .write_once(
+                        task,
+                        write,
+                        writes.claimed_row,
+                        writes.placement,
+                        send,
+                        batching,
+                    )
+                    .await;
+                request_early_pass_on_missing_leaf(&self.coverage_wake, &sent);
+                sent
+            })
         };
         let send_again = |again: SendAgain<'_>| {
             self.telemetry.finalize_retried(writes.stage);

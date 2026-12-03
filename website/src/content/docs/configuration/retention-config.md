@@ -248,56 +248,96 @@ failed. Two properties follow, and both are the point:
 
 ### A partition dropped outside the library
 
-Dropping a history partition directly — `DROP TABLE` against a leaf, or
-a teardown that removes relations before the readers stop naming them —
-leaves the leaf catalog saying the partition is attached while the
-relation is gone. The next maintenance pass detects the divergence,
-regenerates the readers without that partition, and reports it:
+A history or heartbeat partition can be dropped directly: `DROP TABLE`
+on a leaf, or a teardown that removes relations before their catalog
+rows. The leaf catalog then records the partition as attached while
+its relation is gone. The records that the relation held are gone with
+it and cannot be recovered.
 
-```
-Partition coverage: cataloged leaves have no relation and were excluded
-from the staged readers: horsies_task_history_standard_30d_2026_08_11.
-Reads and terminalization are restored; the records those leaves held
-are gone. The catalog rows are kept as evidence and resolving them is
-an operator decision.
-```
+What the coverage pass does about it:
 
-The name also appears under `absent_leaves` on the coverage health
-surface.
-
-What the pass does and does not restore:
-
-| | State |
+| Partition | What the next pass does |
 |---|---|
-| Reads and terminalization | Restored automatically on the next pass |
-| Records the partition held | Gone; they were in the dropped relation |
-| Every other retention class | Unaffected |
+| Inside the coverage horizon (today, the next `history_leaf_horizon_days`, and the heartbeat hours of `heartbeat_leaf_horizon_hours`) | Creates the partition again, with its indexes, and publishes the readers. Terminal writes and heartbeats of that range work again |
+| Older than the horizon | Leaves out of the readers and reports under `absent_leaves`. Coverage creates nothing for it |
 
-One case needs the operator before coverage resumes. A partition inside
-the coverage horizon — today's, or one of the next
-`history_leaf_horizon_days` — cannot be recreated while its catalog row
-survives, because the row and the database disagree about whether the
-partition exists. That class stops gaining new partitions until the
-disagreement is resolved. A partition older than the horizon is outside
-what coverage creates, so nothing is blocked.
+A partition inside the horizon is created again in one transaction:
 
-The library never resolves the disagreement on its own: a partition that
-vanished unexpectedly is a fact an operator needs to see, and repairing
-the catalog silently would destroy the evidence.
+1. The pass takes the lock of the leaf and the lock of its class
+   partition.
+2. The catalog row moves to `horsies_task_history_leaf_losses`, with the
+   time the pass found the loss (`found_at`).
+3. The partition, its new catalog row and its indexes are created.
+4. A history partition is analyzed, and the readers are published.
 
-To resume coverage for the class, confirm the loss was intended, then
-delete the catalog row for the leaf whose relation is gone:
+A lock that is not granted rolls back the whole transaction. The next
+pass tries again.
+
+The pass logs a warning for each partition that it creates again. The
+coverage health payload names these partitions under
+`recreated_lost_leaves`.
+
+The library never deletes or changes a row of
+`horsies_task_history_leaf_losses`. Each row is the evidence of one
+unexpected loss: the partition, its class, its range, when it was
+created and when the loss was found. Read the table to see the losses:
 
 ```sql
-DELETE FROM horsies_task_history_leaf_catalog
-WHERE leaf_name = 'horsies_task_history_standard_30d_2026_08_11';
+SELECT leaf_name, class_key, lower_anchor, upper_anchor, leaf_created_at, found_at
+FROM horsies_task_history_leaf_losses
+ORDER BY found_at;
 ```
 
-The next pass creates the class's partitions again from its horizon.
-Records that lived in the dropped partition are not recoverable.
+Delete a row after you review it.
 
-To remove partitions without entering this state, delete the catalog
-rows first, let the readers republish, and drop the relations last.
+The pass creates a lost partition again only when the catalog row
+matches the partition exactly and nothing else holds one of its index
+names. Every other disagreement between the catalog and the database is
+reported and left for an operator:
+
+- a relation with the partition name and no catalog row;
+- a catalog row with another class, range or index version, or one that
+  records a detach or a drop;
+- a relation that is not attached, or has another range;
+- an index name of the partition held by another relation.
+
+The reaper runs the pass every `partition_maintenance_interval_seconds`
+(900 s by default), and each worker start runs it too.
+
+When an in-horizon partition is dropped out of band, the published
+readers still name it until the next pass:
+
+- A read of history that probes the dropped partition fails with SQLSTATE
+  `55H01` (history leaf missing, class 55). Every client reads it as
+  retryable. This applies to each terminal write of every class (the
+  duplicate guard), a repeat send, a cancel, a send or a rerun in the
+  caller's transaction, and the result and detail reads of an id that the
+  live table does not hold. Nothing of the refused statement commits.
+- A worker sends a refused end write again within its span. A worker with
+  `database_outage_tolerance` `None` holds no end, but it also sends an end
+  again within its one span when the send was refused with `55H01`.
+- A worker that meets the refusal runs the coverage pass early, outside
+  the reaper gate. Each reaper pass also reads
+  `horsies_history_readers_current()` first. Readers that are not current
+  run the coverage pass in that reaper pass, before the recovery steps.
+- A worker runs at most one early pass per spacing. The spacing starts at
+  5 s. It doubles after a pass that does not end `Ensured`, and after a pass
+  that another refusal follows within the spacing. It stops at
+  `partition_maintenance_interval_seconds`. It goes back to 5 s only after
+  one spacing with no refusal.
+- With N workers, up to N reaper reads per check interval and up to N
+  early passes per spacing run. The per-leaf locks of the pass serialize
+  the repairs.
+- A send or a rerun in the caller's transaction that meets `55H01` has the
+  retry rule `WHEN_CAUSE_CLEARS`: roll back, and send again in a new
+  transaction after the next coverage pass.
+
+The pass ends the refusal: it creates the partition again, or publishes
+the readers without it.
+
+To remove partitions on purpose, delete the catalog rows first, let the
+readers republish, and drop the relations last. A partition removed in
+that order is not a loss.
 
 ## Row-delete sweep
 

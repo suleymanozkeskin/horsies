@@ -22,9 +22,11 @@ use crate::broker::migrations::{
     CLAIM_GENERATION_BY_STATUS_MIGRATION_VERSION, CLAIM_LOCAL_TAKEN_MIGRATION_VERSION,
     COMMAND_READ_WAITS_FOR_A_FOUND_COMMIT_MIGRATION_VERSION,
     COMMIT_WAITS_FOR_REPLICATION_MIGRATION_VERSION, HISTORY_LEAF_DETACHED_MIGRATION_VERSION,
+    HISTORY_LEAF_LOSSES_MIGRATION_VERSION, HISTORY_READERS_REFUSE_A_MISSING_LEAF_MIGRATION_VERSION,
     INSTALLATION_MIGRATION_VERSION, KEY_HORIZON_MIGRATION_VERSION,
     KEY_HORIZON_VALIDATE_MIGRATION_VERSION, LATER_MIGRATION_FILES,
-    LIFECYCLE_RECORD_MIGRATION_VERSION, OUTPUTLESS_PLAIN_RESULT_MIGRATION_VERSION,
+    LIFECYCLE_RECORD_MIGRATION_VERSION, NOTICES_AFTER_THE_COMMIT_MIGRATION_VERSION,
+    NO_CAPABLE_WORKER_GRACE_MIGRATION_VERSION, OUTPUTLESS_PLAIN_RESULT_MIGRATION_VERSION,
     RELEASE_LINE_MIGRATION_VERSION, RELEASE_UNSTARTED_ATTEMPT_MIGRATION_VERSION,
     RERUN_IN_MIGRATION_VERSION, RERUN_IN_VALIDATE_MIGRATION_VERSION,
     RETRY_POLICY_KEYS_AND_CUSTOM_CATEGORY_MIGRATION_VERSION, RUN_CLAIM_STATES_MIGRATION_VERSION,
@@ -33,7 +35,8 @@ use crate::broker::migrations::{
     SUB_WORKFLOW_FAILED_CODE_MIGRATION_VERSION,
     TERMINALIZATION_MISS_CLAIM_GENERATION_MIGRATION_VERSION,
     TYPESCRIPT_CLIENT_FAMILY_MIGRATION_VERSION, WORKER_CAPABILITIES_MIGRATION_VERSION,
-    WORKER_PROFILE_NAME_MIGRATION_VERSION, WORKFLOW_SETTLE_ENDED_NODE_MIGRATION_VERSION,
+    WORKER_PROFILE_NAME_MIGRATION_VERSION, WORKFLOW_CHILD_STARTS_DEFER_MIGRATION_VERSION,
+    WORKFLOW_SETTLE_ENDED_NODE_MIGRATION_VERSION,
 };
 
 const FUNCTION_CALLS_SQL: &str = include_str!("cases/baseline_function_calls.sql");
@@ -546,6 +549,54 @@ const LATER_MIGRATION_OBJECTS: [MigrationObjects; LATER_MIGRATION_FILES.len()] =
         added_tables: &[],
         dropped_tables: &[],
         added_functions: &[],
+        dropped_functions: &[],
+    },
+    // A cataloged leaf whose relation is gone is created again: the record
+    // of each loss is a new table, and horsies_create_partition_leaf is
+    // replaced in place under its name.
+    MigrationObjects {
+        version: HISTORY_LEAF_LOSSES_MIGRATION_VERSION,
+        added_tables: &["horsies_task_history_leaf_losses"],
+        dropped_tables: &[],
+        added_functions: &[],
+        dropped_functions: &[],
+    },
+    // The renderer of the history readers and the reader stamp are replaced
+    // in place under their names; the migration publishes the readers.
+    MigrationObjects {
+        version: HISTORY_READERS_REFUSE_A_MISSING_LEAF_MIGRATION_VERSION,
+        added_tables: &[],
+        dropped_tables: &[],
+        added_functions: &[],
+        dropped_functions: &[],
+    },
+    // The deferral of owed child starts to a later unit.
+    MigrationObjects {
+        version: WORKFLOW_CHILD_STARTS_DEFER_MIGRATION_VERSION,
+        added_tables: &[],
+        dropped_tables: &[],
+        added_functions: &["horsies_workflow_child_starts_defer"],
+        dropped_functions: &[],
+    },
+    // A claimed row that no live worker can run waits for one for a declared
+    // grace: one nullable column on horsies_tasks;
+    // horsies_release_unregistered_claims is dropped and created again under
+    // its name, and horsies_start_attempt is replaced in place.
+    MigrationObjects {
+        version: NO_CAPABLE_WORKER_GRACE_MIGRATION_VERSION,
+        added_tables: &[],
+        dropped_tables: &[],
+        added_functions: &[],
+        dropped_functions: &[],
+    },
+    // A write owes its notices, and a drain sends them after the commit: the
+    // two UNLOGGED tables and the two functions are new, and eleven
+    // functions are replaced in place under their names.
+    MigrationObjects {
+        version: NOTICES_AFTER_THE_COMMIT_MIGRATION_VERSION,
+        added_tables: &["horsies_notice_outbox", "horsies_notice_overflow"],
+        dropped_tables: &[],
+        added_functions: &["horsies_owe_notice", "horsies_send_owed_notices"],
         dropped_functions: &[],
     },
 ];
@@ -1073,8 +1124,8 @@ async fn forever_leaf_starts_at_minvalue_with_an_open_catalog_bound() {
     assert!(row.get::<_, bool>(2));
 }
 
-/// Every insert sends the status event; only a PENDING insert sends the
-/// task_new and task_queue_<queue> wake.
+/// Every insert owes the status event; only a PENDING insert owes the
+/// task_new and task_queue_<queue> wake. The drain sends them.
 #[tokio::test]
 async fn a_task_insert_wakes_its_queue_only_when_pending() {
     let pending = vec![
@@ -1100,6 +1151,7 @@ async fn a_task_insert_wakes_its_queue_only_when_pending() {
             .execute(TASK_ROW_SQL, &[&task_id, &status])
             .await
             .unwrap_or_else(|error| panic!("{status}: {}", describe(&error)));
+        let _taken = session.drain_owed_notices().await;
         tokio::time::sleep(NOTIFY_WAIT).await;
         let expected: Vec<(String, String)> = expected
             .into_iter()

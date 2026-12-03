@@ -610,6 +610,7 @@ fn recovery_manifest(
             config.workflow_recovery_failure_limit,
             field(RecoveryField::WorkflowRecoveryFailureLimit),
         )?),
+        no_capable_worker_grace_ms: wire::CapableWorkerGraceMs(config.no_capable_worker_grace_ms),
         check_interval_ms: wire::CheckIntervalMs(bounded_wide(
             config.check_interval_ms,
             field(RecoveryField::CheckIntervalMs),

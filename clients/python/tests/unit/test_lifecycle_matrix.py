@@ -84,11 +84,13 @@ _RUNNABLE_LINK: Final = "wt.status IN ('ENQUEUED', 'READY', 'PENDING', 'RUNNING'
 _LINK_ABSENT_RE: Final = re.compile(
     r'\b(?:v_node_status|v_capture\.node_status|runnable_link\.found) IS NULL\b',
 )
-_CAPACITY_WAKE: Final = "pg_notify('task_queue_' || v_ctx.queue_name, 'capacity')"
+_CAPACITY_WAKE: Final = "horsies_owe_notice('task_queue_' || v_ctx.queue_name, 'capacity')"
 _MOVE_EVENTS: Final = (
-    "pg_notify('task_done',",
-    "pg_notify('horsies_task_status',",
+    "horsies_owe_notice('task_done',",
+    "horsies_owe_notice('horsies_task_status',",
 )
+"""The writers owe their notices (``horsies_owe_notice``, migration 1034); a
+drain sends them after the commit."""
 _ATTEMPT_UPSERT: Final = 'INSERT INTO horsies_task_attempts'
 _RUNNING_ATTEMPT_INSERT: Final = "IF v_row.status = 'RUNNING' THEN INSERT INTO horsies_task_attempts"
 """The attempt insert of a writer that records the attempt of a RUNNING row only."""
@@ -252,8 +254,8 @@ class TestDeclaredGuardsMatchTheStatements:
 
     @pytest.mark.parametrize('row', MATRIX, ids=_ids(list(MATRIX)))
     def test_statement_level_notify(self, row: TerminalWriter) -> None:
-        """Only the fused path and the failed attempt send the capacity wake;
-        every move sends its status events, from the move or from the batch
+        """Only the fused path and the failed attempt owe the capacity wake;
+        every move owes its status events, from the move or from the batch
         itself."""
         sql = _normalised(row.writer_id)
         expected = row.emits_notify is EmitsNotify.FUSED_CAPACITY_WAKE

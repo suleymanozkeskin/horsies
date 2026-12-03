@@ -7,6 +7,10 @@ pin which writes send it:
   start commit is one transaction per task, and a NOTIFY would make Postgres
   commit it one at a time with every other notifying commit.
 
+Each write owes the event in its transaction; a drain sends it after the
+commit. The raw SQL writes of these tests start no drain, so each read of the
+events drains first.
+
 The terminal moves are pinned by the core tests of the status event.
 """
 
@@ -22,7 +26,7 @@ import pytest_asyncio
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from tests.integration.autocommit_support import insert_task
+from tests.integration.autocommit_support import DRAIN_ROW_LIMIT, drain_owed_notices, insert_task
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio(loop_scope='function')]
 
@@ -36,6 +40,11 @@ async def status_listener(db_url: str) -> AsyncGenerator[psycopg.AsyncConnection
         db_url,
         autocommit=True,
     )
+    # The notices that earlier raw SQL writes owe go out before the LISTEN.
+    _ = await connection.execute(
+        'SELECT notices_sent FROM horsies_send_owed_notices(%s)',
+        (DRAIN_ROW_LIMIT,),
+    )
     _ = await connection.execute(f'LISTEN {STATUS_CHANNEL}')
     yield connection
     await connection.close()
@@ -45,8 +54,10 @@ async def _events_until_sentinel(
     listener: psycopg.AsyncConnection[Any],
     session: AsyncSession,
 ) -> list[str]:
-    """Every payload on the status channel committed before a sentinel that
-    this call commits. Postgres delivers notifications in commit order."""
+    """Every payload on the status channel that a drain sends before a
+    sentinel that this call commits. Postgres delivers notifications in commit
+    order."""
+    await drain_owed_notices(session)
     sentinel = f'sentinel:{uuid.uuid4()}'
     _ = await session.execute(
         text('SELECT pg_notify(:channel, :payload)'),

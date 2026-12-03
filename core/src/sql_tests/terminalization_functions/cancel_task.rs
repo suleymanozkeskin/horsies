@@ -70,8 +70,10 @@ async fn listen_for_cancels(session: &Session) {
         .await;
 }
 
-/// The cancel notices that arrived within [`NOTIFY_WAIT`], as payloads.
+/// The cancel notices that arrived within [`NOTIFY_WAIT`] after one drain
+/// of the owed notices, as payloads.
 async fn cancel_notices(session: &Session) -> Vec<String> {
+    let _taken = session.drain_owed_notices().await;
     tokio::time::sleep(NOTIFY_WAIT).await;
     session
         .take_notifications()

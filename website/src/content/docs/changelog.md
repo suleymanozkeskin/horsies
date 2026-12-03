@@ -13,6 +13,170 @@ there is no migration contract between pre-1.0 versions.
 
 ## Unreleased
 
+- **Core: a write owes its notices, and a drain sends them after the commit
+  (migration 1034).** PostgreSQL holds one lock for the whole server from
+  the `pg_notify` of a transaction to the end of its commit, and with a
+  synchronous standby the commit ends after the round trip to the standby.
+  Each send, task end, workflow advance, worker snapshot and cancel called
+  `pg_notify` in its own transaction, so these commits of all databases of
+  the server completed one at a time: with a round trip of `R` seconds, at
+  most `1 / R` each second. Now a write calls the new SQL function
+  `horsies_owe_notice`, which stores the notice in the new `UNLOGGED` table
+  `horsies_notice_outbox` in the writing transaction. The new
+  `horsies_send_owed_notices` (the drain) takes committed rows in a
+  transaction of its own, deletes them, calls `pg_notify` for each, and
+  commits with `synchronous_commit` off: it writes no WAL before its commit
+  record and does not wait for the standby. Each horsies process drains
+  when a write ends, at each turn of a worker's claim loop, when it reads
+  the commit of a send in the caller's transaction, and at the close of a
+  handle on which a write ended. A notice comes about one client round trip
+  after the commit of its write. There is no order across tasks. The outbox
+  holds at most 65,536 rows (read at each id that is a multiple of 1024).
+  Above the bound a notice is not stored, the new `UNLOGGED` table
+  `horsies_notice_overflow` records its channel, and the next drain sends a
+  notice with an empty payload on that channel: every horsies listener reads
+  it as a gap and reads its state again. A crash or a failover empties both
+  tables, and each listener reads a gap at its reconnect. The eleven
+  functions and triggers that called `pg_notify` are replaced in place with
+  `horsies_owe_notice`, and no other change. The statements that only send a
+  notice (a worker ping and its pong, the session check of a worker boot,
+  the wake of a queue after a retry or a release, a phase-2 wake) set
+  `synchronous_commit` off for their own transaction. Rust
+  (`horsies-core`): `SendInStatement::answer` and `RerunInWrite::answer`
+  give a `#[must_use]` `CallerCommit` for a queued send, and the new
+  `PostgresBroker::watch_caller_commit` takes it, starts the watch of the
+  caller's transaction, and gives the answer. The clients (Python, Rust,
+  TypeScript) have no new name: a send or a rerun in the caller's
+  transaction wakes the workers a few round trips after the commit, and the
+  caller's transaction runs no `NOTIFY`. The role of a caller's connection
+  that sends needs `SELECT` and `INSERT` on the two new tables and `USAGE` on
+  the sequence `horsies_notice_outbox_id`.
+- **Core: a claimed task that no live worker can run waits for one for a
+  grace (Python, Rust, TypeScript).** A claim selects rows by queue,
+  execution class and due time, not by task name. Before, a worker that
+  claimed a row of a task name that no live, not stopping worker registers
+  (with its queue and class) ran it, and the row failed with
+  `WORKER_RESOLUTION_ERROR`: when producers or schedules sent a new task
+  name before the first worker of the new build was live, each such row
+  failed. Now the row goes back to its queue with no attempt charged for
+  the grace `RecoveryConfig.no_capable_worker_grace_ms` (0 to 86,400,000
+  ms; default 900,000, 15 minutes), counted from its first such return; the
+  start of the row ends its wait, so a retry gets a full grace. Each wait
+  of the row is as long as the time that it waited so far, at least its
+  reclaim delay of 1 to 2 s and at most 30 s, so a row is claimed and
+  returned at most about 35 times in a 15-minute grace. After the grace the
+  row fails with `WORKER_RESOLUTION_ERROR`, as before. `0` keeps the
+  behaviour before this change. The release counts under the new reason
+  `awaiting_capable_worker` of `horsies_task_claims_released_total`, and
+  the `ClaimReleased` event has the reason `AWAITING_CAPABLE_WORKER`
+  (event contract version 16). Rust: `NoCapableWorkerGraceMs` (a
+  `BoundedU32`), `DEFAULT_NO_CAPABLE_WORKER_GRACE_MS`,
+  `MAX_NO_CAPABLE_WORKER_GRACE_MS` and `OutOfBounds`. TypeScript:
+  `recovery.noCapableWorkerGraceMs`. Migration 1033 adds the nullable
+  column `horsies_tasks.no_capable_worker_since`, gives
+  `horsies_release_unregistered_claims` the arguments
+  `p_no_capable_worker_grace_ms` and `p_awaiting_delay_cap_ms`, the outcome
+  `AWAITING_CAPABLE_WORKER` and the result column `awaiting_since`, and
+  makes `horsies_start_attempt` clear the column. Breaking: an exhaustive
+  `match` or `switch` on `ReleaseReason` needs the new arm. Each worker
+  logs one warning when a task name starts to wait, with the task name,
+  the queue and the grace that is left, and no warning for the other rows
+  or passes of the same wait. The worker that returns a row applies its own
+  grace: in the deploy that needs the grace, the returning workers are the
+  old workers, so their setting decides it, and a worker of a release
+  before this change has no grace.
+
+- **A step that starts many child workflows commits them in units (Python,
+  Rust, TypeScript).** A step that promotes sub-workflow nodes started every
+  owed child in its own transaction, under one deadline
+  (`runner_heartbeat_interval_ms` on a worker, `pool_timeout_seconds` on a
+  producer). When the child starts took longer than the deadline, the
+  transaction was cut and rolled back at each try, and the workflow did not
+  advance. A step that owed more than 10,000 child starts failed at each try
+  too. Now one unit of work takes at most 32 child starts, and a child start
+  after its first only while more than half of its deadline is left. The
+  `SubWorkflowNode`s that a unit does not start go back to `READY` with no
+  child in the same transaction, and the same call starts them in later
+  units, each with its own deadline. After a crash, workflow recovery starts
+  them; a paused workflow starts them at its resume. One child start (the
+  build of the child and the insert of its child tree) must still fit in one
+  deadline. A start, a resume or a worker's phase 2 returns after the last
+  unit, so it takes longer for a large fan-out; workflow recovery and phase-2
+  recovery start units after the commit for at most one deadline and leave
+  the rest `READY` for the next pass. Migration 1032 adds the function
+  `horsies_workflow_child_starts_defer`.
+
+- **Core: a history or heartbeat partition dropped outside the library is
+  created again by the next coverage pass (migration 1030).** A leaf whose
+  relation is gone while its catalog row records it as attached stopped
+  coverage until an operator deleted the catalog row: from the next pass on,
+  each terminal write of that class and day failed with `55H01`, the class
+  gained no new partition, and a lost heartbeat partition stopped the
+  heartbeat partitions after it (a worker start with no heartbeat partition
+  for the present hour was refused). Now the coverage pass (worker start, reaper, schema install)
+  creates the partition again when it is inside the coverage horizon: under
+  the leaf lock and the lock of the class partition, the catalog row moves to
+  the new table `horsies_task_history_leaf_losses` (one row per loss, with
+  `found_at`), and the partition, its catalog row and its indexes are created
+  in the same transaction; a history partition is analyzed and the readers
+  are published. A lock that is not granted rolls back all of it. The rows
+  that the dropped relation held are not recovered. The pass logs a warning
+  for each such partition and names it under `recreated_lost_leaves` in the
+  coverage health payload (`partition_coverage`) and in the Python records
+  `CoverageEnsuredRecord` and `CoverageEnsureFailedRecord`; the created
+  partition counts leave it out. `horsies_create_history_leaf` and
+  `horsies_create_heartbeat_leaf` have the new outcome `RECREATED_AFTER_LOSS`.
+  The library never deletes or changes a row of the loss table. Every other
+  disagreement between the catalog and the database is still reported and
+  left for an operator, also a lost partition whose index name another
+  relation holds (`FOREIGN_INDEX`). A partition older than the horizon stays
+  under `absent_leaves`. Migration 1030 is `Online`. A build before it that
+  meets a lost partition after the migration refuses the outcome and commits
+  nothing; a build with it creates the partition again.
+  Until that pass, the published readers refuse the dropped partition with
+  the retryable `55H01`, and a worker that meets the refusal runs the pass
+  early (migration 1031, next entry).
+
+- **Core: a published history reader refuses a dropped partition with the
+  retryable SQLSTATE `55H01`, and a worker that meets the refusal runs the
+  coverage pass early (migration 1031).** Each published reader names each
+  partition of its manifest. A partition dropped outside the library stays in
+  the readers until the next publication. A probe of it failed with `42P01`,
+  which every client reads as permanent: each terminal write of every class
+  failed at the duplicate guard, and a repeat send, a send or a rerun in the
+  caller's transaction, a cancel, and the result and detail reads of an id
+  that the live table does not hold failed too, until the next coverage pass
+  (up to `partition_maintenance_interval_seconds`, 900 s by default). Now the
+  partition probes of each reader run in one block that turns
+  `undefined_table` into `55H01` (history leaf missing). The message names the
+  reader; the DETAIL names the partition. The live probe and the read of the
+  clock exceptions stay outside the block, so a `42P01` there keeps its
+  meaning. The reader stamp carries renderer version 3. The migration
+  publishes the readers in its transaction and is `Online`.
+  A worker sends an end write that `55H01` refused again within its span: a
+  held end within `min(RB, F)`. An end that the worker does not hold
+  (`database_outage_tolerance` `None`) is sent again within its one span
+  (`min(I, F)`) for this refusal only; a send that was not sent or whose
+  outcome is unknown is never sent again. The refusal starts an early
+  coverage pass on that worker, outside the reaper gate. Each reaper pass
+  reads `horsies_history_readers_current()` first: readers that are not
+  current run the coverage pass in that reaper pass, before its recovery
+  steps. A worker runs at most one early pass per spacing. The spacing starts
+  at 5 s. It doubles after a pass that does not end `Ensured`, and after a
+  pass that another refusal follows within the spacing. It stops at
+  `partition_maintenance_interval_seconds`, and goes back to 5 s only after
+  one spacing with no refusal. With N workers, up to N reaper reads per check
+  interval and up to N early passes per spacing run; the per-leaf locks of
+  the pass serialize the repairs.
+  `retryable` is true for these refusals in Python, Rust and TypeScript (a
+  repeat send, a cancel, the command result reads, the result and detail
+  reads, a rerun). A send or a rerun in the caller's transaction that meets
+  `55H01` is a statement failure (not `HORSIES_SCHEMA_MISSING`) with the retry
+  rule `WHEN_CAUSE_CLEARS`: roll back, and send again in a new transaction
+  after the next coverage pass. The monitoring API answers 503 in place of
+  500. A build before migration 1031 meets `55H01` from the new readers:
+  class 55 is transient in its catalog too.
+
 - **Python, Rust and TypeScript: a lab bench measures the end path of a
   returned result.** `tools/end-path-bench/` runs the worker of each client in
   Docker, with a memory cap on each container, and measures the end of large
@@ -32,9 +196,9 @@ there is no migration contract between pre-1.0 versions.
   until the process ended, and no reaper of the cluster ran a recovery step.
   `T` is `5 s + 2 × min(D, 5 s) + U + 5 s + 1 s`: `D` is the runner heartbeat
   interval, and `U` is the longest unit of a pass (the longest of a partition
-  leaf creation of `D + 8 s` and a leaf detach statement of 15 s). `T` is 28 s
-  for `D` = 1 s and 149 s for `D` = 120 s. With the default configuration `T`
-  is 59 s, and recovery resumes within `T` plus one check interval, 89 s. The
+  leaf creation of `D + 10 s` and a leaf detach statement of 15 s). `T` is 28 s
+  for `D` = 1 s and 151 s for `D` = 120 s. With the default configuration `T`
+  is 61 s, and recovery resumes within `T` plus one check interval, 91 s. The
   class coverage read and the client family read of the reaper now run within
   `D`, as its other statements, and not within `pool_timeout_seconds`. On a
   pool with no worker loops (`horsies-core` used directly), `D` is

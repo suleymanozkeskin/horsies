@@ -24,8 +24,8 @@ use crate::broker::postgres::PostgresBroker;
 use crate::core::config::retention::RetentionConfig;
 use crate::core::history::errors::HistoryError;
 use crate::core::history::maintenance::coverage::{
-    run_coverage_pass_under, run_startup_coverage_pass, CoverageOutcome, CoverageRequest,
-    CoverageSerialization, StartupCoverageOutcome,
+    read_readers_currency, run_coverage_pass_under, run_startup_coverage_pass, CoverageOutcome,
+    CoverageRequest, CoverageSerialization, ReadersCurrency, StartupCoverageOutcome,
 };
 use crate::core::history::maintenance::pruning::{self, PrunePass};
 use crate::worker::recovery::fence::{Fenced, PassFence, PassUnit, Unfenced};
@@ -234,6 +234,25 @@ impl PostgresBroker {
         )
         .await
         .map_err(CoveragePassError::History)
+    }
+
+    /// Whether the published history readers serve the current leaf catalog
+    /// (`horsies_history_readers_current()`), read once on the main core pool
+    /// as reserved work. Reads only. The reaper reads it at the start of each
+    /// pass that it runs.
+    ///
+    /// Errors: [`CoveragePassError::Broker`] when the pools could not open;
+    /// [`CoveragePassError::History`] when the read failed or its reply is
+    /// not one boolean.
+    pub(crate) async fn history_readers_currency(
+        &self,
+    ) -> Result<ReadersCurrency, CoveragePassError> {
+        let open = self
+            .core_pools_for_read()
+            .map_err(CoveragePassError::Broker)?;
+        read_readers_currency(open.main(), self.statement_log())
+            .await
+            .map_err(CoveragePassError::History)
     }
 
     /// The coverage pass of a worker start on the session-work core pool:

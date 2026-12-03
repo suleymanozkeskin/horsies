@@ -127,19 +127,25 @@ BASELINE_COLUMNS_BY_SOURCE: Final = (
     ('migration 1021: horsies_command_answers', 2),
     ('migration 1024: horsies_release_line', 5),
     ('migration 1028: horsies_schedule_state', 2),
+    ('migration 1030: the new table horsies_task_history_leaf_losses', 7),
+    ('migration 1033: horsies_tasks', 1),
+    ('migration 1034: the new table horsies_notice_outbox', 3),
+    ('migration 1034: the new table horsies_notice_overflow', 1),
     ('tableoid of the two partitioned parents', 2),
 )
 """The columns that the baseline catalog has a rule for, by the migration
 that adds them. Migrations 1003, 1005, 1006, 1007, 1008, 1009, 1010, 1011, 1014,
-1015, 1016, 1017, 1018, 1022, 1023, 1025, 1026, 1027 and 1029 add no column. A migration that adds a column adds a line here."""
+1015, 1016, 1017, 1018, 1022, 1023, 1025, 1026, 1027, 1029, 1031 and 1032 add no column. A migration that adds a column adds a line here."""
 
 
 def test_baseline_catalog_has_a_rule_for_each_column_of_the_migration_chain() -> None:
     # The 21 tables of migration 1000, horsies_workflow_events of migration
     # 1001, horsies_release_line of migration 1012, horsies_installation of
-    # migration 1013, horsies_command_answers of migration 1019 and
-    # horsies_worker_capabilities of migration 1020.
-    assert len(BASELINE_CATALOG.tables) == 26
+    # migration 1013, horsies_command_answers of migration 1019,
+    # horsies_worker_capabilities of migration 1020,
+    # horsies_task_history_leaf_losses of migration 1030, and
+    # horsies_notice_outbox and horsies_notice_overflow of migration 1034.
+    assert len(BASELINE_CATALOG.tables) == 29
     assert sum(len(table.columns) for table in BASELINE_CATALOG.tables) == sum(
         count for _, count in BASELINE_COLUMNS_BY_SOURCE
     )
@@ -239,6 +245,8 @@ def test_baseline_catalog_ignores_exactly_these_columns_with_a_reason() -> None:
         ('horsies_worker_liveness', 'lock_free_seen_at'),
         ('horsies_workflow_phase2_pending', 'result_digest'),
         ('horsies_workflow_events', 'event_id'),
+        ('horsies_notice_outbox', 'id'),
+        ('horsies_notice_outbox', 'payload'),
     }
     assert all(len(reason) > 20 for reason in ignored.values())
 

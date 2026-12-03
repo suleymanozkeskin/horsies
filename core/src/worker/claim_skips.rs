@@ -3,13 +3,14 @@
 //! A claim selects rows by queue and class, not by task name, so a worker
 //! can claim a row of a name that it does not register. The return of
 //! unregistered claims sends such a row back to the queue while another
-//! worker can run it (`RELEASED`). The worker then skips that name in its
-//! next claims for [`SKIP_SPAN`] (`p_skip_task_names` of `horsies_claim`):
+//! worker can run it (`RELEASED`), or while no worker can run it and its
+//! grace runs (`AWAITING_CAPABLE_WORKER`). The worker then skips that name in
+//! its next claims for [`SKIP_SPAN`] (`p_skip_task_names` of `horsies_claim`):
 //! the rows of the name are left to the workers that can run them, and this
 //! worker spends no claim or return on them in that span. After the span it
 //! claims the name again, so a name whose last capable worker left fails its
-//! rows at most one span later, as before (`NO_CAPABLE_WORKER`, then
-//! `WORKER_RESOLUTION_ERROR`).
+//! rows at most one span after their grace, as before (`NO_CAPABLE_WORKER`,
+//! then `WORKER_RESOLUTION_ERROR`).
 //!
 //! The list holds at most [`MAX_SKIPPED_TASK_NAMES`] names. A name that
 //! finds the list full is not skipped: its rows are claimed and returned as
@@ -70,9 +71,10 @@ impl LearnedSkips {
         })
     }
 
-    /// Apply the answers of one pass at `now`: a name that runs elsewhere is
-    /// skipped until `now` + [`SKIP_SPAN`] (a name already skipped starts its
-    /// span again); a name that runs nowhere is not skipped any more. A new
+    /// Apply the answers of one pass at `now`: a name that runs elsewhere, or
+    /// whose rows wait for a capable worker, is skipped until `now` +
+    /// [`SKIP_SPAN`] (a name already skipped starts its span again); a name
+    /// that runs nowhere is not skipped any more. A new
     /// name that finds [`MAX_SKIPPED_TASK_NAMES`] names in the list is
     /// refused and counted.
     pub(crate) fn learn(
@@ -88,7 +90,7 @@ impl LearnedSkips {
         };
         for (name, answer) in answers {
             match answer {
-                NameAnswer::RunsElsewhere => {
+                NameAnswer::RunsElsewhere | NameAnswer::AwaitingCapableWorker(_) => {
                     let room = self.until.len() < MAX_SKIPPED_TASK_NAMES;
                     match (self.until.entry(name.clone()), room) {
                         (Entry::Occupied(mut skipped), _) => {

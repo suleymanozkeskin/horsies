@@ -60,6 +60,7 @@ const MANIFEST_TEXT = [
   String.raw`"crashed_worker_recovery_grace_ms":0,`,
   String.raw`"finalization_quarantine_after_attempts":3,`,
   String.raw`"workflow_recovery_failure_limit":10,`,
+  String.raw`"no_capable_worker_grace_ms":900000,`,
   String.raw`"check_interval_ms":30000,`,
   String.raw`"orphan_task_audit_interval_ms":600000,`,
   String.raw`"runner_heartbeat_interval_ms":30000,`,

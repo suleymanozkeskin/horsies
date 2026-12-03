@@ -134,6 +134,34 @@
 //!   the two command reads call it only in the answers that found a commit
 //!   (`ANSWER`, `TASK`): `NOT_RECORDED` takes no transaction id and writes
 //!   no WAL.
+//!   Version 1030 (`1030_history_leaf_losses.sql`) adds the table
+//!   `horsies_task_history_leaf_losses` and makes
+//!   `horsies_create_partition_leaf` create again a cataloged leaf whose
+//!   relation is gone: the catalog row moves to the loss table, and the
+//!   answer is `RECREATED_AFTER_LOSS`.
+//!   Version 1031 (`1031_history_readers_refuse_a_missing_leaf.sql`) makes
+//!   each published history reader refuse a leaf that it names and whose
+//!   relation is gone with `55H01` (transient), in place of the `42P01`
+//!   (permanent) of the failed probe: `horsies_render_history_reader` puts
+//!   the leaf probes of each reader in one block that turns
+//!   `undefined_table` into `55H01`, and `horsies_history_reader_stamp`
+//!   moves to renderer version 3. Its transaction publishes the readers.
+//!   Version 1032 (`1032_workflow_child_starts_defer.sql`) adds
+//!   `horsies_workflow_child_starts_defer`: in the caller's transaction, the
+//!   owed child starts of one workflow that the unit does not take go back
+//!   to READY with no child, so a later unit, workflow recovery (case 1.5)
+//!   or a resume starts them.
+//!   Version 1033 (`1033_no_capable_worker_grace.sql`) adds the nullable
+//!   column `no_capable_worker_since` to `horsies_tasks`; the return of
+//!   unregistered claims (`horsies_release_unregistered_claims`, two more
+//!   arguments) sends a row that no live worker can run back to its queue
+//!   for a declared grace (`AWAITING_CAPABLE_WORKER`), with a wait that grows
+//!   to a cap, and the start (`horsies_start_attempt`) ends that wait.
+//!   Version 1034 (`1034_notices_after_the_commit.sql`) makes every write
+//!   owe its notices in `horsies_notice_outbox` (`horsies_owe_notice`) in
+//!   place of `pg_notify`, and adds the drain `horsies_send_owed_notices`,
+//!   which sends them after the commit in a transaction that does not wait
+//!   for the synchronous standbys.
 //!
 //! The released text of a migration never changes: a database that applied
 //! another text of it is refused ([`SchemaRefusal::MigrationEdited`]), so a
@@ -445,13 +473,32 @@ pub(crate) const SCHEDULE_REFUSED_FIRES_MIGRATION_VERSION: i64 = 1028;
 /// synchronous replication only in the answers that found a commit
 /// (`core/migrations/1029_command_read_waits_for_a_found_commit.sql`).
 pub(crate) const COMMAND_READ_WAITS_FOR_A_FOUND_COMMIT_MIGRATION_VERSION: i64 = 1029;
+/// Version of the migration that creates again a cataloged history or
+/// heartbeat leaf whose relation is gone and keeps the record of the loss
+/// (`core/migrations/1030_history_leaf_losses.sql`).
+pub(crate) const HISTORY_LEAF_LOSSES_MIGRATION_VERSION: i64 = 1030;
+/// Version of the migration that makes each published history reader refuse
+/// a leaf whose relation is gone with `55H01`
+/// (`core/migrations/1031_history_readers_refuse_a_missing_leaf.sql`).
+pub(crate) const HISTORY_READERS_REFUSE_A_MISSING_LEAF_MIGRATION_VERSION: i64 = 1031;
+/// Version of the migration that adds the deferral of owed child starts to
+/// a later unit (`core/migrations/1032_workflow_child_starts_defer.sql`).
+pub(crate) const WORKFLOW_CHILD_STARTS_DEFER_MIGRATION_VERSION: i64 = 1032;
+/// Version of the migration that lets a claimed row that no live worker can
+/// run wait for one for a declared grace
+/// (`core/migrations/1033_no_capable_worker_grace.sql`).
+pub(crate) const NO_CAPABLE_WORKER_GRACE_MIGRATION_VERSION: i64 = 1033;
+/// Version of the migration that makes each write owe its notices in
+/// `horsies_notice_outbox` and adds the drain that sends them after the
+/// commit (`core/migrations/1034_notices_after_the_commit.sql`).
+pub(crate) const NOTICES_AFTER_THE_COMMIT_MIGRATION_VERSION: i64 = 1034;
 
 /// The files of `core/migrations/`, one per migration after the baseline,
 /// in apply order: the version of the migration, the file name and the text.
 /// The core includes them by relative path and keeps no copy. A file added to
 /// the folder without a line here fails
 /// `later_migration_list_is_the_whole_folder`.
-pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 29] = [
+pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 34] = [
     (
         LIFECYCLE_RECORD_MIGRATION_VERSION,
         "1001_lifecycle_record.sql",
@@ -596,6 +643,31 @@ pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 29] = [
         COMMAND_READ_WAITS_FOR_A_FOUND_COMMIT_MIGRATION_VERSION,
         "1029_command_read_waits_for_a_found_commit.sql",
         include_str!("../../migrations/1029_command_read_waits_for_a_found_commit.sql"),
+    ),
+    (
+        HISTORY_LEAF_LOSSES_MIGRATION_VERSION,
+        "1030_history_leaf_losses.sql",
+        include_str!("../../migrations/1030_history_leaf_losses.sql"),
+    ),
+    (
+        HISTORY_READERS_REFUSE_A_MISSING_LEAF_MIGRATION_VERSION,
+        "1031_history_readers_refuse_a_missing_leaf.sql",
+        include_str!("../../migrations/1031_history_readers_refuse_a_missing_leaf.sql"),
+    ),
+    (
+        WORKFLOW_CHILD_STARTS_DEFER_MIGRATION_VERSION,
+        "1032_workflow_child_starts_defer.sql",
+        include_str!("../../migrations/1032_workflow_child_starts_defer.sql"),
+    ),
+    (
+        NO_CAPABLE_WORKER_GRACE_MIGRATION_VERSION,
+        "1033_no_capable_worker_grace.sql",
+        include_str!("../../migrations/1033_no_capable_worker_grace.sql"),
+    ),
+    (
+        NOTICES_AFTER_THE_COMMIT_MIGRATION_VERSION,
+        "1034_notices_after_the_commit.sql",
+        include_str!("../../migrations/1034_notices_after_the_commit.sql"),
     ),
 ];
 
@@ -883,12 +955,15 @@ pub(crate) fn schema_end_before_the_line(
 /// (`horsies_publish_history_readers`, baseline `0008`) after its text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ReaderPublication {
-    /// Migration 1000 creates the leaf catalog, the static forever leaf and
-    /// the publication function; its transaction publishes the readers, so a
-    /// recorded version 1000 always has them.
+    /// The transaction publishes the readers after the text, so the readers
+    /// of a recorded version are the readers of its text. Migration 1000
+    /// creates the leaf catalog, the static forever leaf and the publication
+    /// function, so a recorded version 1000 always has them. Migration 1031
+    /// changes the rendered text of the readers (renderer version 3), so its
+    /// readers refuse a missing leaf from its commit on, before any coverage
+    /// pass.
     PublishedWithMigration,
-    /// The migration does not change what the readers read: every
-    /// migration after the baseline so far.
+    /// The migration does not change the readers or what they read.
     NotPublished,
 }
 
@@ -947,7 +1022,7 @@ struct MigrationSource {
 /// The embedded chain, in apply order: the baseline, then the migrations of
 /// [`LATER_MIGRATION_FILES`]. The Python client installs through the core,
 /// so both clients apply the same chain.
-const MIGRATION_SOURCES: [MigrationSource; 30] = [
+const MIGRATION_SOURCES: [MigrationSource; 35] = [
     // The baseline creates horsies_client_family with the CHECK
     // horsies_client_family_family_known: family IN ('PYTHON', 'RUST')
     // (baseline `0001_tables.sql`). Online: it runs on an empty database
@@ -1451,6 +1526,102 @@ const MIGRATION_SOURCES: [MigrationSource; 30] = [
         script: SqlScript::new(
             "migration_1029_command_read_waits_for_a_found_commit",
             LATER_MIGRATION_FILES[28].2,
+        ),
+        admitted_families: &[],
+        readers: ReaderPublication::NotPublished,
+        locking: MigrationLocking::Online,
+        exact_indexes: &[],
+        retired_indexes: &[],
+    },
+    // The migration creates the table horsies_task_history_leaf_losses and
+    // replaces horsies_create_partition_leaf in place (CREATE OR REPLACE,
+    // same arguments and result); it changes no existing table, builds no
+    // index on one, publishes no reader and writes no row. Online: a new
+    // table and a function replacement lock only catalog rows.
+    MigrationSource {
+        version: LATER_MIGRATION_FILES[29].0,
+        description: "history leaf losses",
+        script: SqlScript::new(
+            "migration_1030_history_leaf_losses",
+            LATER_MIGRATION_FILES[29].2,
+        ),
+        admitted_families: &[],
+        readers: ReaderPublication::NotPublished,
+        locking: MigrationLocking::Online,
+        exact_indexes: &[],
+        retired_indexes: &[],
+    },
+    // The migration replaces horsies_render_history_reader and
+    // horsies_history_reader_stamp in place (CREATE OR REPLACE, same
+    // arguments and result); it changes no table and builds no index. Its
+    // transaction publishes the readers with the new renderer: without the
+    // publication the readers of renderer version 2 would stay until the
+    // next coverage pass. Online: a function replacement locks only catalog
+    // rows, and the publication rewrites the manifest rows and the readers
+    // under the publication lock.
+    MigrationSource {
+        version: LATER_MIGRATION_FILES[30].0,
+        description: "history readers refuse a missing leaf",
+        script: SqlScript::new(
+            "migration_1031_history_readers_refuse_a_missing_leaf",
+            LATER_MIGRATION_FILES[30].2,
+        ),
+        admitted_families: &[],
+        readers: ReaderPublication::PublishedWithMigration,
+        locking: MigrationLocking::Online,
+        exact_indexes: &[],
+        retired_indexes: &[],
+    },
+    // The migration changes no table, builds no index, publishes no reader
+    // and writes no row. It adds one function,
+    // horsies_workflow_child_starts_defer. Online: CREATE FUNCTION locks only
+    // catalog rows.
+    MigrationSource {
+        version: LATER_MIGRATION_FILES[31].0,
+        description: "workflow child starts defer",
+        script: SqlScript::new(
+            "migration_1032_workflow_child_starts_defer",
+            LATER_MIGRATION_FILES[31].2,
+        ),
+        admitted_families: &[],
+        readers: ReaderPublication::NotPublished,
+        locking: MigrationLocking::Online,
+        exact_indexes: &[],
+        retired_indexes: &[],
+    },
+    // The migration adds one nullable column with no default and no CHECK
+    // to horsies_tasks, replaces horsies_release_unregistered_claims (DROP
+    // and CREATE: two more arguments, one more result column) and
+    // horsies_start_attempt (CREATE OR REPLACE, same arguments and result);
+    // it builds no index, publishes no reader and writes no row. Online: ADD
+    // COLUMN of a nullable column with no default is a catalog change with
+    // no scan, and a function change locks only catalog rows.
+    MigrationSource {
+        version: LATER_MIGRATION_FILES[32].0,
+        description: "no capable worker grace",
+        script: SqlScript::new(
+            "migration_1033_no_capable_worker_grace",
+            LATER_MIGRATION_FILES[32].2,
+        ),
+        admitted_families: &[],
+        readers: ReaderPublication::NotPublished,
+        locking: MigrationLocking::Online,
+        exact_indexes: &[],
+        retired_indexes: &[],
+    },
+    // The migration creates two UNLOGGED tables and a sequence, which no
+    // other session can write before the commit; their primary key index
+    // is built in the migration transaction: no exact or retired index
+    // step. It publishes no reader and writes no row. It creates
+    // horsies_owe_notice and horsies_send_owed_notices and replaces eleven
+    // functions in place (CREATE OR REPLACE, same arguments and result).
+    // Online: new objects and function replacements lock no existing table.
+    MigrationSource {
+        version: LATER_MIGRATION_FILES[33].0,
+        description: "notices after the commit",
+        script: SqlScript::new(
+            "migration_1034_notices_after_the_commit",
+            LATER_MIGRATION_FILES[33].2,
         ),
         admitted_families: &[],
         readers: ReaderPublication::NotPublished,

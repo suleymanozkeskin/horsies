@@ -123,6 +123,10 @@ pub use crate::core::history::periods::RetentionDays;
 pub use crate::broker::migrations::{
     exclusive_migration_versions, migration_sql_file_texts, BASELINE_SQL_FILE_TEXTS,
 };
+// The payload of the gap notice of a channel, for the contract check, which
+// ties it to its protocol item.
+#[doc(hidden)]
+pub use crate::db::listener::GAP_NOTICE_PAYLOAD;
 
 // lifecycle operations of a client handle (`PostgresBroker::release_claims`,
 // `PostgresBroker::requeue_stale_claimed`, `PostgresBroker::cancel_task`)
@@ -334,9 +338,9 @@ pub use crate::core::task::send_in::{
 // One core statement in a transaction that the caller owns: the Rust
 // client's adapters implement `CallerTransaction`.
 pub use crate::core::history::rerun::{
-    named_bind, named_bind_sql, positional_sql, CallerColumn, CallerRow, CallerRowRefused,
-    CallerStatement, CallerStatementRefused, CallerTransaction, CallerType, OwnTransactionError,
-    SqlStateCode, SqlStateCodeRefused, SqlStateOf, StatementValue,
+    named_bind, named_bind_sql, positional_sql, CallerColumn, CallerCommit, CallerRow,
+    CallerRowRefused, CallerStatement, CallerStatementRefused, CallerTransaction, CallerType,
+    OwnTransactionError, SqlStateCode, SqlStateCodeRefused, SqlStateOf, StatementValue,
 };
 // A row that does not fit a rerun statement (`RerunError::CallerRow`).
 pub use crate::core::history::identity::keys::IdempotencyKeyError;

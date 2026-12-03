@@ -18,7 +18,7 @@ use crate::workflow_engine::recovery::{
     recover_stuck_workflows_observed_with, RecoveryPassFailure, RecoveryReport,
 };
 use crate::workflow_engine::steps::{
-    advance_parents, node_finish_alone, node_finish_in_transaction, Dependents,
+    advance_parents, node_finish_alone, node_finish_in_transaction, Dependents, DriveBudget,
     NodeFinishDisposition, OwedParentAdvances, ParentAdvance, ParentAdvanceFailure, SourceFailure,
 };
 
@@ -172,13 +172,19 @@ impl PostgresBroker {
                 error: WorkflowError::Broker(error),
             });
         }
-        advance_parents(self, CheckoutClass::Reserved, owed, source)
-            .await
-            .map_err(|failure: ParentAdvanceFailure| ParentAdvanceStopped {
-                failed_child_workflow_id: failure.failed_child_workflow_id,
-                still_owed: failure.still_owed().child_workflow_ids().to_vec(),
-                error: *failure.error,
-            })
+        advance_parents(
+            self,
+            CheckoutClass::Reserved,
+            owed,
+            source,
+            DriveBudget::UnitCountOnly,
+        )
+        .await
+        .map_err(|failure: ParentAdvanceFailure| ParentAdvanceStopped {
+            failed_child_workflow_id: failure.failed_child_workflow_id,
+            still_owed: failure.still_owed().child_workflow_ids().to_vec(),
+            error: *failure.error,
+        })
     }
 }
 

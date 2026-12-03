@@ -465,7 +465,9 @@ async fn test_retry_succeeds_within_good_until() {
     assert_eq!((info.status, info.retry_count), (TaskStatus::Completed, 2));
 }
 
-/// Python: `test_layer1_tasks.py::test_worker_resolution_error`.
+/// Python: `test_layer1_tasks.py::test_worker_resolution_error`. The default
+/// instance sets `no_capable_worker_grace_ms` to 0, so the task fails at its
+/// first claim.
 #[tokio::test]
 #[serial]
 async fn test_worker_resolution_error() {

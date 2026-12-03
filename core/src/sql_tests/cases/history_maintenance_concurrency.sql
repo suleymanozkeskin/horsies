@@ -348,6 +348,46 @@ SELECT fixture_check(
 );
 SELECT dblink_exec('holder', 'ROLLBACK');
 
+-- A lost leaf whose recreation waits 2 s for the publication lock: BUSY, and the move of its catalog row to the loss
+-- table is rolled back with the leaf it had made. Once the lock is free, RECREATED_AFTER_LOSS.
+SELECT * FROM dblink('a', $q$ SELECT fixture_create('standard_7d', 20) $q$) AS t(outcome text);
+SELECT dblink_exec('a', $q$
+DO $do$
+BEGIN
+    EXECUTE format('DROP TABLE %I', horsies_history_leaf_name('standard_7d', fixture_day(20)));
+END
+$do$
+$q$);
+SELECT dblink_exec('holder', 'BEGIN');
+SELECT * FROM dblink('holder', $q$
+    SELECT pg_advisory_xact_lock(hashtextextended('horsies:reader-publication:v1', 1601))::text
+$q$) AS t(locked text);
+SELECT fixture_check(
+    'lost leaf: a recreation whose publication waits 2 s is BUSY',
+    (SELECT outcome FROM dblink('a', $q$ SELECT fixture_create('standard_7d', 20) $q$) AS t(outcome text)) = 'BUSY'
+);
+SELECT fixture_check(
+    'lost leaf: the BUSY recreation kept the catalog row, wrote no loss row and left no relation',
+    (SELECT kept FROM dblink('a', $q$
+        SELECT EXISTS (SELECT 1 FROM horsies_task_history_leaf_catalog
+                       WHERE leaf_name = horsies_history_leaf_name('standard_7d', fixture_day(20)))
+           AND NOT EXISTS (SELECT 1 FROM horsies_task_history_leaf_losses
+                           WHERE leaf_name = horsies_history_leaf_name('standard_7d', fixture_day(20)))
+           AND to_regclass(horsies_history_leaf_name('standard_7d', fixture_day(20))) IS NULL
+    $q$) AS t(kept boolean))
+);
+SELECT dblink_exec('holder', 'ROLLBACK');
+SELECT set_config('fixture.outcome',
+    (SELECT outcome FROM dblink('a', $q$ SELECT fixture_create('standard_7d', 20) $q$) AS t(outcome text)), false);
+SELECT fixture_check(
+    'lost leaf: once the publication lock is free, RECREATED_AFTER_LOSS with one loss row',
+    current_setting('fixture.outcome') = 'RECREATED_AFTER_LOSS'
+    AND (SELECT losses FROM dblink('a', $q$
+        SELECT count(*) FROM horsies_task_history_leaf_losses
+        WHERE leaf_name = horsies_history_leaf_name('standard_7d', fixture_day(20))
+    $q$) AS t(losses bigint)) = 1
+);
+
 -- Two publications of a stale state: the second waits, then finds the first one's work current.
 SELECT dblink_exec('a', $q$ COMMENT ON FUNCTION horsies_task_result_staged(uuid) IS 'stale' $q$);
 SELECT dblink_exec('a', 'BEGIN');
@@ -533,6 +573,35 @@ SELECT fixture_check(
     (SELECT outcome FROM dblink_get_result('b') AS t(outcome text)) = 'SOURCE_STATE_CONFLICT/FOREIGN_TERMINALIZATION'
 );
 SELECT * FROM dblink_get_result('b') AS t(outcome text);
+
+------------------------------------------------------------------------------------------------------------------------
+-- A leaf that another session drops under the cached plans of a reader
+------------------------------------------------------------------------------------------------------------------------
+
+SELECT * FROM dblink('a', $q$ SELECT outcome FROM horsies_publish_history_readers() $q$) AS t(outcome text);
+SELECT fixture_check(
+    'cached reader plans: the guard of a new id answers FALSE twice in one session (its plans are cached)',
+    (SELECT state FROM dblink('a', $q$
+        SELECT fixture_sqlstate('SELECT horsies_task_history_duplicate_staged(horsies_uuidv7())')
+            || ':' || horsies_task_history_duplicate_staged(horsies_uuidv7())::text
+            || ':' || horsies_task_history_duplicate_staged(horsies_uuidv7())::text
+    $q$) AS t(state text)) = 'OK:false:false'
+    AND (SELECT named FROM dblink('a', $q$
+        SELECT position(horsies_history_leaf_name('standard_7d', fixture_day(6))
+                        IN pg_get_functiondef('horsies_task_history_duplicate_staged(uuid)'::regprocedure)) > 0
+    $q$) AS t(named boolean))
+);
+SELECT dblink_exec('b', $q$
+    DO $do$ BEGIN
+        EXECUTE format('DROP TABLE %I', horsies_history_leaf_name('standard_7d', fixture_day(6)));
+    END $do$
+$q$);
+SELECT fixture_check(
+    'cached reader plans: another session dropped a leaf; the next guard call of the session refuses with 55H01',
+    (SELECT state FROM dblink('a', $q$
+        SELECT fixture_sqlstate('SELECT horsies_task_history_duplicate_staged(horsies_uuidv7())')
+    $q$) AS t(state text)) = '55H01'
+);
 
 SELECT dblink_disconnect('a');
 SELECT dblink_disconnect('b');

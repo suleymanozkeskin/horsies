@@ -729,13 +729,41 @@ fn release_rows_that_break_the_contract_fail_closed() {
 // Return of unregistered claims
 // ---------------------------------------------------------------------------
 
+/// A row of the return of unregistered claims as the statement answers it:
+/// its position, its task and its outcome columns.
+type UnregisteredRow = (i64, Uuid, UnregisteredWire);
+
+/// A row of the return of unregistered claims as the statement answers it.
+fn unregistered(
+    ordinality: i64,
+    task_id: Uuid,
+    outcome: &str,
+    awaiting_since: Option<DateTime<Utc>>,
+) -> UnregisteredRow {
+    (
+        ordinality,
+        task_id,
+        UnregisteredWire {
+            outcome: outcome.to_owned(),
+            awaiting_since,
+        },
+    )
+}
+
+fn since() -> DateTime<Utc> {
+    Utc.with_ymd_and_hms(2026, 12, 3, 9, 0, 0)
+        .single()
+        .expect("test instant")
+}
+
 #[test]
 fn unregistered_return_outcomes_follow_the_input_order() {
-    let input = [task(5), task(3), task(4)];
+    let input = [task(5), task(3), task(4), task(6)];
     let rows = vec![
-        (3, task(4), "NOT_HELD".to_owned()),
-        (2, task(3), "NO_CAPABLE_WORKER".to_owned()),
-        (1, task(5), "RELEASED".to_owned()),
+        unregistered(3, task(4), "NOT_HELD", None),
+        unregistered(4, task(6), "AWAITING_CAPABLE_WORKER", Some(since())),
+        unregistered(2, task(3), "NO_CAPABLE_WORKER", None),
+        unregistered(1, task(5), "RELEASED", None),
     ];
     assert_eq!(
         decode_unregistered_return(&input, rows),
@@ -743,6 +771,10 @@ fn unregistered_return_outcomes_follow_the_input_order() {
             (task(5), UnregisteredReturn::Released),
             (task(3), UnregisteredReturn::NoCapableWorker),
             (task(4), UnregisteredReturn::NotHeld),
+            (
+                task(6),
+                UnregisteredReturn::AwaitingCapableWorker { since: since() }
+            ),
         ])
     );
 }
@@ -750,20 +782,51 @@ fn unregistered_return_outcomes_follow_the_input_order() {
 #[test]
 fn unregistered_return_rows_that_break_the_contract_fail_closed() {
     let input = [task(1), task(2)];
-    let cases: Vec<ReleaseRowsCase> = vec![
-        ("missing_row", vec![(1, task(1), "RELEASED".to_owned())]),
+    let cases: Vec<(&str, Vec<UnregisteredRow>)> = vec![
+        (
+            "missing_row",
+            vec![unregistered(1, task(1), "RELEASED", None)],
+        ),
         (
             "unknown_outcome",
             vec![
-                (1, task(1), "RELEASED_CLAIMED".to_owned()),
-                (2, task(2), "RELEASED".to_owned()),
+                unregistered(1, task(1), "RELEASED_CLAIMED", None),
+                unregistered(2, task(2), "RELEASED", None),
             ],
         ),
         (
             "wrong_task_at_its_position",
             vec![
-                (1, task(2), "RELEASED".to_owned()),
-                (2, task(1), "NO_CAPABLE_WORKER".to_owned()),
+                unregistered(1, task(2), "RELEASED", None),
+                unregistered(2, task(1), "NO_CAPABLE_WORKER", None),
+            ],
+        ),
+        (
+            "awaiting_without_its_time",
+            vec![
+                unregistered(1, task(1), "AWAITING_CAPABLE_WORKER", None),
+                unregistered(2, task(2), "RELEASED", None),
+            ],
+        ),
+        (
+            "released_with_a_time",
+            vec![
+                unregistered(1, task(1), "RELEASED", Some(since())),
+                unregistered(2, task(2), "RELEASED", None),
+            ],
+        ),
+        (
+            "no_capable_worker_with_a_time",
+            vec![
+                unregistered(1, task(1), "NO_CAPABLE_WORKER", Some(since())),
+                unregistered(2, task(2), "RELEASED", None),
+            ],
+        ),
+        (
+            "not_held_with_a_time",
+            vec![
+                unregistered(1, task(1), "NOT_HELD", Some(since())),
+                unregistered(2, task(2), "RELEASED", None),
             ],
         ),
     ];
@@ -773,6 +836,14 @@ fn unregistered_return_rows_that_break_the_contract_fail_closed() {
             "{name} must fail closed"
         );
     }
+}
+
+/// The cap of the wait of a row that waits for a capable worker is the
+/// skip span, in milliseconds as the statement takes it.
+#[test]
+fn the_awaiting_return_delay_cap_is_the_skip_span() {
+    assert_eq!(AWAITING_RETURN_DELAY_CAP, SKIP_SPAN);
+    assert_eq!(AWAITING_RETURN_DELAY_CAP_MS, 30_000);
 }
 
 /// The wait of a returned row runs from the floor to the floor plus the

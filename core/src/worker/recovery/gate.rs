@@ -36,18 +36,13 @@
 //!   run after it, next to the new holder.
 //! - A freeze between the deadline check of a statement and its write to
 //!   the socket lets that one statement out late.
-//! - Two units run with no admission of their own:
-//!   - The failure count of a workflow recovery candidate that failed
-//!     (`record_candidate_failure`): one statement after the candidate, under
-//!     the admission of the candidate. It ends at most `D` after the bound
-//!     of the candidate: `D` past the lease, and `D - M` past the server
-//!     bound. The count is written on the workflow row under its row lock,
-//!     so a count of a new holder waits for it.
-//!   - Each link of a parent advance after the first: the advance is
-//!     admitted once, then runs up to `MAX_PARENT_ADVANCES` (33) links, each
-//!     a transaction of its own within `D`. The advance is the same function
-//!     that the completion of a task runs on every worker with no gate, so a
-//!     link next to the pass of a new holder is its normal case.
+//! - One unit runs with no admission of its own: the failure count of a
+//!   workflow recovery candidate that failed (`record_candidate_failure`),
+//!   one statement after the candidate, under the admission of the
+//!   candidate. It ends at most `D` after the bound of the candidate: `D`
+//!   past the lease, and `D - M` past the server bound. The count is written
+//!   on the workflow row under its row lock, so a count of a new holder
+//!   waits for it.
 //! - The admission and the start of a unit are not one instant: the task
 //!   can start the unit up to `S` after its admission.
 //! - A gate session that ends for another cause (a server restart, a cut
@@ -140,8 +135,11 @@ pub(super) fn advisory_key_reaper() -> i64 {
 /// - `U`: the fence admits a unit while `now + U <= s_k + T - M`, and `now`
 ///   reaches `s_k + K + 2E` before the next reply. The longest unit of the
 ///   pass must fit after that. Every unit of the pass is bounded by `D` or
-///   by a fixed term on top of it, so `U` is `D + 8 s` (a partition leaf
-///   creation) on a worker pool; `pool_timeout_seconds` is not a term.
+///   by a fixed term on top of it, so `U` is `D + 10 s` (a partition leaf
+///   creation) on a worker pool; `pool_timeout_seconds` is not a term. A
+///   recovery step that starts more units after its commit (the drive of
+///   its deferred child starts, each level of its parent advances) has the
+///   fence admit each of them as a unit of `D`.
 /// - `M` ([`GATE_IDLE_MARGIN`]): the lease ends `M` before the server can
 ///   end the gate, so a statement of an admitted unit reaches the server
 ///   before the gate ends when its transit is under `M`.

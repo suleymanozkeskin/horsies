@@ -415,10 +415,11 @@ fn the_baseline_text_names_no_schema_and_holds_no_transaction_control() {
     }
 }
 
-/// The chain starts at the baseline and ascends; only the baseline publishes
-/// the history readers; each checksum is SHA-384 of its text.
+/// The chain starts at the baseline and ascends; only the baseline and
+/// migration 1031 (the readers refuse a missing leaf) publish the history
+/// readers; each checksum is SHA-384 of its text.
 #[test]
-fn the_chain_ascends_from_the_baseline_and_only_the_baseline_publishes_the_readers() {
+fn the_chain_ascends_from_the_baseline_and_only_the_baseline_and_1031_publish_the_readers() {
     let chain = embedded_migrations();
     let versions: Vec<i64> = chain.iter().map(EmbeddedMigration::version).collect();
     let mut sorted = versions.clone();
@@ -428,9 +429,12 @@ fn the_chain_ascends_from_the_baseline_and_only_the_baseline_publishes_the_reade
     assert_eq!(versions.first(), Some(&BASELINE_MIGRATION_VERSION));
     assert_eq!(versions.last(), Some(&expected_schema_version()));
     assert_eq!(shipped_versions(), versions);
-    for (index, migration) in chain.iter().enumerate() {
-        let readers = match index {
-            0 => ReaderPublication::PublishedWithMigration,
+    for migration in chain {
+        let readers = match migration.version {
+            BASELINE_MIGRATION_VERSION
+            | HISTORY_READERS_REFUSE_A_MISSING_LEAF_MIGRATION_VERSION => {
+                ReaderPublication::PublishedWithMigration
+            }
             _ => ReaderPublication::NotPublished,
         };
         assert_eq!(migration.readers, readers, "{}", migration.version);
@@ -6593,25 +6597,23 @@ fn the_schedule_refused_fires_is_the_twenty_ninth_migration() {
     );
 }
 
-/// Migration 1029 is the newest link of the chain: it publishes no reader,
-/// declares no index step, admits no client family, locks no table
+/// Migration 1029 is the thirtieth link of the chain: it publishes no
+/// reader, declares no index step, admits no client family, locks no table
 /// (`Online`), and its checksum is SHA-384 of its file. Its text names no
 /// schema, holds no transaction control, creates, drops and alters nothing,
 /// builds no index and writes no row at the top level: it replaces the two
 /// command reads in place, each with its argument list and result. Each
 /// answer that found a commit calls `horsies_commit_waits_for_replication`
 /// once: `ANSWER` and `TASK` of `horsies_command_result`, `ANSWER`, `TASK`
-/// and `TASK` from history of `horsies_rerun_command_result`. The file list
-/// of the harnesses ends with this file.
+/// and `TASK` from history of `horsies_rerun_command_result`. Migration 1030
+/// follows it.
 #[test]
-fn the_command_read_waits_for_a_found_commit_is_the_newest_migration() {
+fn the_command_read_waits_for_a_found_commit_is_the_thirtieth_migration() {
     let chain = embedded_migrations();
-    let (version, name, text) = *LATER_MIGRATION_FILES
-        .last()
-        .expect("the chain has migrations after the baseline");
-    let migration = chain.last().expect("the chain is not empty");
-    assert_eq!(chain.len(), LATER_MIGRATION_FILES.len() + 1);
-    assert_eq!(chain.len() - 1, advance_self_healing_position() + 5);
+    let (version, name, text) = LATER_MIGRATION_FILES[28];
+    let position = advance_self_healing_position() + 5;
+    let migration = &chain[position];
+    assert_eq!(position, 29);
     assert_eq!(
         version,
         COMMAND_READ_WAITS_FOR_A_FOUND_COMMIT_MIGRATION_VERSION
@@ -6628,10 +6630,7 @@ fn the_command_read_waits_for_a_found_commit_is_the_newest_migration() {
         ClientFamily::Rust,
         ClientFamily::TypeScript,
     ] {
-        assert_eq!(
-            family_row_at(chain, chain.len() - 1, own),
-            FamilyRow::NotWritten
-        );
+        assert_eq!(family_row_at(chain, position, own), FamilyRow::NotWritten);
     }
     assert_eq!(migration.readers, ReaderPublication::NotPublished);
     assert!(migration.exact_indexes.is_empty());
@@ -6640,10 +6639,6 @@ fn the_command_read_waits_for_a_found_commit_is_the_newest_migration() {
     assert_eq!(
         migration.checksum.as_slice(),
         Sha384::digest(text.as_bytes()).as_slice()
-    );
-    assert_eq!(
-        expected_schema_version(),
-        COMMAND_READ_WAITS_FOR_A_FOUND_COMMIT_MIGRATION_VERSION
     );
     assert!(
         !text.contains("public."),
@@ -6685,10 +6680,733 @@ fn the_command_read_waits_for_a_found_commit_is_the_newest_migration() {
     );
     let files = migration_sql_file_texts();
     assert_eq!(
+        files[BASELINE_SQL_FILE_TEXTS.len() + 28],
+        (version, name, text)
+    );
+}
+
+/// Migration 1030 is the thirty-first link of the chain: it publishes no
+/// reader, declares no index step, admits no client family, locks no
+/// existing table (`Online`), and its checksum is SHA-384 of its file. Its
+/// text names no schema, holds no transaction control, alters, drops and
+/// changes no existing object at the top level, builds no index and writes
+/// no row: it creates the table `horsies_task_history_leaf_losses` and
+/// replaces `horsies_create_partition_leaf` in place, with its argument list
+/// and result. Migration 1031 follows it.
+#[test]
+fn the_history_leaf_losses_is_the_thirty_first_migration() {
+    let chain = embedded_migrations();
+    let (version, name, text) = LATER_MIGRATION_FILES[29];
+    let position = advance_self_healing_position() + 6;
+    let migration = &chain[position];
+    assert_eq!(position, 30);
+    assert_eq!(version, HISTORY_LEAF_LOSSES_MIGRATION_VERSION);
+    assert_eq!(migration.version, 1030);
+    assert_eq!(migration.description, "history leaf losses");
+    assert_eq!(migration.locking, MigrationLocking::Online);
+    assert!(migration.admitted_families.is_empty());
+    for own in [
+        ClientFamily::Python,
+        ClientFamily::Rust,
+        ClientFamily::TypeScript,
+    ] {
+        assert_eq!(family_row_at(chain, position, own), FamilyRow::NotWritten);
+    }
+    assert_eq!(migration.readers, ReaderPublication::NotPublished);
+    assert!(migration.exact_indexes.is_empty());
+    assert!(migration.retired_indexes.is_empty());
+    assert_eq!(migration.script.sql(), text);
+    assert_eq!(
+        migration.checksum.as_slice(),
+        Sha384::digest(text.as_bytes()).as_slice()
+    );
+    assert!(
+        !text.contains("public."),
+        "the migration names the public schema"
+    );
+    let statements = top_level_lines(text);
+    for statement in &statements {
+        let upper = statement.to_uppercase();
+        assert!(
+            !["BEGIN;", "COMMIT;", "ROLLBACK;", "START TRANSACTION;"].contains(&upper.as_str()),
+            "the migration holds transaction control: {statement}"
+        );
+        for refused in [
+            "CREATE INDEX",
+            "CREATE UNIQUE INDEX",
+            "CREATE FUNCTION",
+            "DROP ",
+            "ALTER ",
+            "INSERT ",
+            "UPDATE ",
+            "DELETE ",
+        ] {
+            assert!(
+                !upper.starts_with(refused),
+                "the migration does more than add a table and replace a function: {statement}"
+            );
+        }
+    }
+    assert_eq!(
+        statements
+            .iter()
+            .filter(|statement| statement.starts_with("CREATE TABLE "))
+            .collect::<Vec<_>>(),
+        [&"CREATE TABLE horsies_task_history_leaf_losses ("]
+    );
+    assert_eq!(
+        function_names(text, "CREATE OR REPLACE FUNCTION "),
+        ["horsies_create_partition_leaf"]
+    );
+    let files = migration_sql_file_texts();
+    assert_eq!(
+        files[BASELINE_SQL_FILE_TEXTS.len() + 29],
+        (version, name, text)
+    );
+}
+
+/// Migration 1031 is the thirty-second link of the chain: it publishes the
+/// readers in its transaction, declares no index step, admits no client
+/// family, locks no table (`Online`), and its checksum is SHA-384 of its
+/// file. Its text names no schema, holds no transaction control, creates,
+/// drops and alters no table, builds no index and writes no row at the top
+/// level: it replaces `horsies_history_reader_stamp` and
+/// `horsies_render_history_reader` in place, each with its argument list
+/// and result. Migration 1032 follows it.
+#[test]
+fn the_history_readers_refuse_a_missing_leaf_is_the_thirty_second_migration() {
+    let chain = embedded_migrations();
+    let (version, name, text) = LATER_MIGRATION_FILES[30];
+    let position = advance_self_healing_position() + 7;
+    let migration = &chain[position];
+    assert_eq!(position, 31);
+    assert_eq!(
+        version,
+        HISTORY_READERS_REFUSE_A_MISSING_LEAF_MIGRATION_VERSION
+    );
+    assert_eq!(migration.version, 1031);
+    assert_eq!(
+        migration.description,
+        "history readers refuse a missing leaf"
+    );
+    assert_eq!(migration.locking, MigrationLocking::Online);
+    assert!(migration.admitted_families.is_empty());
+    for own in [
+        ClientFamily::Python,
+        ClientFamily::Rust,
+        ClientFamily::TypeScript,
+    ] {
+        assert_eq!(family_row_at(chain, position, own), FamilyRow::NotWritten);
+    }
+    assert_eq!(migration.readers, ReaderPublication::PublishedWithMigration);
+    assert!(migration.exact_indexes.is_empty());
+    assert!(migration.retired_indexes.is_empty());
+    assert_eq!(migration.script.sql(), text);
+    assert_eq!(
+        migration.checksum.as_slice(),
+        Sha384::digest(text.as_bytes()).as_slice()
+    );
+    assert!(
+        !text.contains("public."),
+        "the migration names the public schema"
+    );
+    for statement in top_level_lines(text) {
+        let upper = statement.to_uppercase();
+        assert!(
+            !["BEGIN;", "COMMIT;", "ROLLBACK;", "START TRANSACTION;"].contains(&upper.as_str()),
+            "the migration holds transaction control: {statement}"
+        );
+        for refused in [
+            "CREATE INDEX",
+            "CREATE UNIQUE INDEX",
+            "CREATE TABLE",
+            "CREATE FUNCTION",
+            "DROP ",
+            "ALTER ",
+            "INSERT ",
+            "UPDATE ",
+            "DELETE ",
+            "SELECT ",
+        ] {
+            assert!(
+                !upper.starts_with(refused),
+                "the migration does more than replace two functions: {statement}"
+            );
+        }
+    }
+    assert_eq!(
+        function_names(text, "CREATE OR REPLACE FUNCTION "),
+        [
+            "horsies_history_reader_stamp",
+            "horsies_render_history_reader"
+        ]
+    );
+    let files = migration_sql_file_texts();
+    assert_eq!(
+        files[BASELINE_SQL_FILE_TEXTS.len() + 30],
+        (version, name, text)
+    );
+}
+
+/// Migration 1032 is the thirty-third link of the chain: it publishes no
+/// reader, declares no index step, admits no client family, locks no table
+/// (`Online`), and its checksum is SHA-384 of its file. Its text names no
+/// schema, holds no transaction control, replaces, drops and alters
+/// nothing, builds no index and writes no row at the top level: it creates
+/// one function, `horsies_workflow_child_starts_defer`. Migration 1033
+/// follows it.
+#[test]
+fn the_workflow_child_starts_defer_is_the_thirty_third_migration() {
+    let chain = embedded_migrations();
+    let (version, name, text) = LATER_MIGRATION_FILES[31];
+    let position = advance_self_healing_position() + 8;
+    let migration = &chain[position];
+    assert_eq!(position, 32);
+    assert_eq!(version, WORKFLOW_CHILD_STARTS_DEFER_MIGRATION_VERSION);
+    assert_eq!(migration.version, 1032);
+    assert_eq!(migration.description, "workflow child starts defer");
+    assert_eq!(migration.locking, MigrationLocking::Online);
+    assert!(migration.admitted_families.is_empty());
+    for own in [
+        ClientFamily::Python,
+        ClientFamily::Rust,
+        ClientFamily::TypeScript,
+    ] {
+        assert_eq!(family_row_at(chain, position, own), FamilyRow::NotWritten);
+    }
+    assert_eq!(migration.readers, ReaderPublication::NotPublished);
+    assert!(migration.exact_indexes.is_empty());
+    assert!(migration.retired_indexes.is_empty());
+    assert_eq!(migration.script.sql(), text);
+    assert_eq!(
+        migration.checksum.as_slice(),
+        Sha384::digest(text.as_bytes()).as_slice()
+    );
+    assert!(
+        !text.contains("public."),
+        "the migration names the public schema"
+    );
+    for statement in top_level_lines(text) {
+        let upper = statement.to_uppercase();
+        assert!(
+            !["BEGIN;", "COMMIT;", "ROLLBACK;", "START TRANSACTION;"].contains(&upper.as_str()),
+            "the migration holds transaction control: {statement}"
+        );
+        for refused in [
+            "CREATE INDEX",
+            "CREATE UNIQUE INDEX",
+            "CREATE TABLE",
+            "CREATE OR REPLACE ",
+            "DROP ",
+            "ALTER ",
+            "INSERT ",
+            "UPDATE ",
+            "DELETE ",
+        ] {
+            assert!(
+                !upper.starts_with(refused),
+                "the migration does more than add one function: {statement}"
+            );
+        }
+    }
+    assert_eq!(
+        function_names(text, "CREATE FUNCTION "),
+        ["horsies_workflow_child_starts_defer"]
+    );
+    let files = migration_sql_file_texts();
+    assert_eq!(
+        files[BASELINE_SQL_FILE_TEXTS.len() + 31],
+        (version, name, text)
+    );
+}
+
+/// Migration 1033 is the thirty-fourth link of the chain: it publishes no
+/// reader, declares no index step, admits no client family, locks no table
+/// beyond a catalog change (`Online`), and its checksum is SHA-384 of its
+/// file. Its text names no schema, holds no transaction control, builds no
+/// index and writes no row at the top level. It adds one nullable column
+/// with no default and no CHECK to `horsies_tasks`, drops and creates the
+/// return of unregistered claims, and replaces the start in place. Migration
+/// 1034 follows it.
+#[test]
+fn the_no_capable_worker_grace_is_the_thirty_fourth_migration() {
+    let chain = embedded_migrations();
+    let (version, name, text) = LATER_MIGRATION_FILES[32];
+    let position = advance_self_healing_position() + 9;
+    let migration = &chain[position];
+    assert_eq!(position, 33);
+    assert_eq!(version, NO_CAPABLE_WORKER_GRACE_MIGRATION_VERSION);
+    assert_eq!(migration.version, 1033);
+    assert_eq!(migration.description, "no capable worker grace");
+    assert_eq!(migration.locking, MigrationLocking::Online);
+    assert!(migration.admitted_families.is_empty());
+    for own in [
+        ClientFamily::Python,
+        ClientFamily::Rust,
+        ClientFamily::TypeScript,
+    ] {
+        assert_eq!(family_row_at(chain, position, own), FamilyRow::NotWritten);
+    }
+    assert_eq!(migration.readers, ReaderPublication::NotPublished);
+    assert!(migration.exact_indexes.is_empty());
+    assert!(migration.retired_indexes.is_empty());
+    assert_eq!(migration.script.sql(), text);
+    assert_eq!(
+        migration.checksum.as_slice(),
+        Sha384::digest(text.as_bytes()).as_slice()
+    );
+    assert!(
+        !text.contains("public."),
+        "the migration names the public schema"
+    );
+    let statements = top_level_lines(text);
+    for statement in &statements {
+        let upper = statement.to_uppercase();
+        assert!(
+            !["BEGIN;", "COMMIT;", "ROLLBACK;", "START TRANSACTION;"].contains(&upper.as_str()),
+            "the migration holds transaction control: {statement}"
+        );
+        for refused in [
+            "CREATE INDEX",
+            "CREATE UNIQUE INDEX",
+            "CREATE TABLE",
+            "INSERT ",
+            "UPDATE ",
+            "DELETE ",
+        ] {
+            assert!(
+                !upper.starts_with(refused),
+                "the migration does more than add a column and change two functions: {statement}"
+            );
+        }
+    }
+    assert_eq!(
+        statements
+            .iter()
+            .filter(|statement| statement.starts_with("ALTER TABLE "))
+            .copied()
+            .collect::<Vec<_>>(),
+        ["ALTER TABLE horsies_tasks"]
+    );
+    assert_eq!(
+        function_names(text, "CREATE FUNCTION "),
+        ["horsies_release_unregistered_claims"]
+    );
+    assert_eq!(
+        function_names(text, "CREATE OR REPLACE FUNCTION "),
+        ["horsies_start_attempt"]
+    );
+    for line in text
+        .lines()
+        .filter(|line| line.starts_with("ALTER TABLE") || line.starts_with("    ADD COLUMN"))
+    {
+        let upper = line.to_uppercase();
+        assert!(
+            !upper.contains("CONSTRAINT") && !upper.contains("CHECK") && !upper.contains("DEFAULT"),
+            "a constraint on an existing table is a contract change: {line}"
+        );
+    }
+    let files = migration_sql_file_texts();
+    assert_eq!(
+        files[BASELINE_SQL_FILE_TEXTS.len() + 32],
+        (version, name, text)
+    );
+}
+
+/// Migration 1034 is the newest link of the chain: it publishes no reader,
+/// declares no index step, admits no client family, locks no existing table
+/// (`Online`), and its checksum is SHA-384 of its file. Its text names no
+/// schema, holds no transaction control, drops and alters nothing, builds no
+/// index outside its two new tables and writes no row at the top level: it
+/// creates the sequence `horsies_notice_outbox_id`, the UNLOGGED tables
+/// `horsies_notice_outbox` and `horsies_notice_overflow`, the functions
+/// `horsies_owe_notice` and `horsies_send_owed_notices`, and replaces the
+/// eleven functions that called `pg_notify` in place. Outside the drain no
+/// function of the file calls `pg_notify`. The file list of the harnesses
+/// ends with this file.
+#[test]
+fn the_notices_after_the_commit_is_the_newest_migration() {
+    let chain = embedded_migrations();
+    let (version, name, text) = *LATER_MIGRATION_FILES
+        .last()
+        .expect("the chain has migrations after the baseline");
+    let migration = chain.last().expect("the chain is not empty");
+    assert_eq!(chain.len(), LATER_MIGRATION_FILES.len() + 1);
+    assert_eq!(chain.len() - 1, advance_self_healing_position() + 10);
+    assert_eq!(version, NOTICES_AFTER_THE_COMMIT_MIGRATION_VERSION);
+    assert_eq!(migration.version, 1034);
+    assert_eq!(migration.description, "notices after the commit");
+    assert_eq!(migration.locking, MigrationLocking::Online);
+    assert!(migration.admitted_families.is_empty());
+    for own in [
+        ClientFamily::Python,
+        ClientFamily::Rust,
+        ClientFamily::TypeScript,
+    ] {
+        assert_eq!(
+            family_row_at(chain, chain.len() - 1, own),
+            FamilyRow::NotWritten
+        );
+    }
+    assert_eq!(migration.readers, ReaderPublication::NotPublished);
+    assert!(migration.exact_indexes.is_empty());
+    assert!(migration.retired_indexes.is_empty());
+    assert_eq!(migration.script.sql(), text);
+    assert_eq!(
+        migration.checksum.as_slice(),
+        Sha384::digest(text.as_bytes()).as_slice()
+    );
+    assert_eq!(
+        expected_schema_version(),
+        NOTICES_AFTER_THE_COMMIT_MIGRATION_VERSION
+    );
+    assert!(
+        !text.contains("public."),
+        "the migration names the public schema"
+    );
+    let statements = top_level_lines(text);
+    for statement in &statements {
+        let upper = statement.to_uppercase();
+        assert!(
+            !["BEGIN;", "COMMIT;", "ROLLBACK;", "START TRANSACTION;"].contains(&upper.as_str()),
+            "the migration holds transaction control: {statement}"
+        );
+        for refused in [
+            "CREATE INDEX",
+            "CREATE UNIQUE INDEX",
+            "DROP ",
+            "ALTER ",
+            "INSERT ",
+            "UPDATE ",
+            "DELETE ",
+        ] {
+            assert!(
+                !upper.starts_with(refused),
+                "the migration does more than create its objects and replace functions: {statement}"
+            );
+        }
+    }
+    let created_relations: Vec<&str> = statements
+        .iter()
+        .filter(|statement| {
+            statement.starts_with("CREATE SEQUENCE ")
+                || statement.starts_with("CREATE UNLOGGED TABLE ")
+                || statement.starts_with("CREATE TABLE ")
+        })
+        .copied()
+        .collect();
+    assert_eq!(
+        created_relations,
+        [
+            "CREATE SEQUENCE horsies_notice_outbox_id AS bigint NO CYCLE;",
+            "CREATE UNLOGGED TABLE horsies_notice_outbox (",
+            "CREATE UNLOGGED TABLE horsies_notice_overflow (",
+        ]
+    );
+    assert_eq!(
+        function_names(text, "CREATE FUNCTION "),
+        ["horsies_owe_notice", "horsies_send_owed_notices"]
+    );
+    assert_eq!(
+        function_names(text, "CREATE OR REPLACE FUNCTION "),
+        [
+            "horsies_notify_task_changes",
+            "horsies_notify_task_status_change",
+            "horsies_notify_worker_state_change",
+            "horsies_notify_workflow_status_change",
+            "horsies_complete_task_fused",
+            "horsies_finish_failed_attempt",
+            "horsies_release_claims",
+            "horsies_workflow_node_apply",
+            "horsies_move_task_to_history",
+            "horsies_move_tasks_to_history",
+            "horsies_cancel_task",
+        ]
+    );
+    let code_lines: Vec<&str> = text
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("--"))
+        .collect();
+    let notify_calls: Vec<&str> = code_lines
+        .iter()
+        .filter(|line| line.contains("pg_notify("))
+        .map(|line| line.trim())
+        .collect();
+    assert_eq!(
+        notify_calls,
+        [
+            "PERFORM pg_notify(v_notice.channel, v_notice.payload);",
+            "PERFORM pg_notify(v_gap.channel, '');",
+        ],
+        "only the drain calls pg_notify"
+    );
+    assert_eq!(
+        code_lines
+            .iter()
+            .map(|line| line.matches("horsies_owe_notice(").count())
+            .sum::<usize>(),
+        16 + 1,
+        "the sixteen notices of the eleven functions, and the definition"
+    );
+    let files = migration_sql_file_texts();
+    assert_eq!(
         files.len(),
         BASELINE_SQL_FILE_TEXTS.len() + LATER_MIGRATION_FILES.len()
     );
     assert_eq!(files.last(), Some(&(version, name, text)));
+}
+
+/// The definition of `function` in `text`: from its `CREATE FUNCTION` or
+/// `CREATE OR REPLACE FUNCTION` header to the line `terminator` that ends
+/// its body (included), or `None` when `text` does not define it.
+fn function_definition<'t>(text: &'t str, function: &str, terminator: &str) -> Option<&'t str> {
+    let start = [
+        format!("\nCREATE FUNCTION {function}("),
+        format!("\nCREATE OR REPLACE FUNCTION {function}("),
+    ]
+    .iter()
+    .find_map(|header| text.find(header.as_str()))?
+        + 1;
+    let length = text[start..]
+        .find(&format!("\n{terminator}\n"))
+        .expect("the definition ends with its terminator line")
+        + 1
+        + terminator.len();
+    Some(&text[start..start + length])
+}
+
+/// The lines of `old` that `new` does not keep and the lines of `new` that
+/// `old` does not have, by a longest common subsequence of the lines. Pure.
+fn changed_lines<'t>(old: &'t str, new: &'t str) -> (Vec<&'t str>, Vec<&'t str>) {
+    let old: Vec<&str> = old.lines().collect();
+    let new: Vec<&str> = new.lines().collect();
+    // kept[i][j]: the longest common subsequence of old[i..] and new[j..].
+    let mut kept = vec![vec![0_usize; new.len() + 1]; old.len() + 1];
+    for i in (0..old.len()).rev() {
+        for j in (0..new.len()).rev() {
+            kept[i][j] = match old[i] == new[j] {
+                true => kept[i + 1][j + 1] + 1,
+                false => kept[i + 1][j].max(kept[i][j + 1]),
+            };
+        }
+    }
+    let (mut removed, mut added) = (Vec::new(), Vec::new());
+    let (mut i, mut j) = (0, 0);
+    while i < old.len() && j < new.len() {
+        match (old[i] == new[j], kept[i + 1][j] >= kept[i][j + 1]) {
+            (true, _) => {
+                i += 1;
+                j += 1;
+            }
+            (false, true) => {
+                removed.push(old[i]);
+                i += 1;
+            }
+            (false, false) => {
+                added.push(new[j]);
+                j += 1;
+            }
+        }
+    }
+    removed.extend_from_slice(&old[i..]);
+    added.extend_from_slice(&new[j..]);
+    (removed, added)
+}
+
+/// The definition of `function` before migration 1031 (the newest earlier
+/// file that defines it) and in migration 1031.
+fn definitions_around_1031(function: &str, terminator: &str) -> (&'static str, &'static str) {
+    let files = migration_sql_file_texts();
+    let position = files
+        .iter()
+        .position(|(version, _name, _text)| {
+            *version == HISTORY_READERS_REFUSE_A_MISSING_LEAF_MIGRATION_VERSION
+        })
+        .expect("migration 1031 is a file of the chain");
+    let (earlier, from_1031) = files.split_at(position);
+    let previous = earlier
+        .iter()
+        .rev()
+        .find_map(|(_version, _name, text)| function_definition(text, function, terminator))
+        .expect("an earlier file defines the function");
+    let replaced = function_definition(from_1031[0].2, function, terminator)
+        .expect("migration 1031 defines it");
+    (previous, replaced)
+}
+
+/// Each function that migration 1031 re-creates differs from its previous
+/// definition in the chain only by the intended lines. The renderer: the
+/// header becomes `CREATE OR REPLACE`; the history section opens a block
+/// (`BEGIN`) after its format string opens, so the live probe stays before
+/// it; the block ends with the handler of `undefined_table` that raises
+/// `55H01`; the format takes the reader signature as its fourth argument.
+/// The stamp: the header, and renderer version 2 becomes 3.
+#[test]
+fn migration_1031_changes_only_the_intended_lines_of_each_function() {
+    let (previous, replaced) =
+        definitions_around_1031("horsies_render_history_reader", "$renderer$;");
+    let (removed, added) = changed_lines(previous, replaced);
+    assert_eq!(
+        removed,
+        [
+            "CREATE FUNCTION horsies_render_history_reader(p_reader text) RETURNS text",
+            "    END IF;$section$,",
+            "            v_pruned, COALESCE(v_fallback, ''), v_any_id",
+        ]
+    );
+    assert_eq!(
+        added,
+        [
+            "CREATE OR REPLACE FUNCTION horsies_render_history_reader(p_reader text) RETURNS text",
+            "    BEGIN",
+            "    END IF;",
+            "    EXCEPTION WHEN undefined_table THEN",
+            "        RAISE EXCEPTION 'history leaf missing: %s probes a leaf whose relation does not exist'",
+            "            USING ERRCODE = '55H01', DETAIL = SQLERRM,",
+            "                HINT = 'The next coverage pass creates the leaf again or publishes the readers without it.';",
+            "    END;$section$,",
+            "            v_pruned, COALESCE(v_fallback, ''), v_any_id,",
+            "            (SELECT s.signature FROM horsies_history_reader_signatures() AS s WHERE s.reader = p_reader)",
+        ]
+    );
+    assert_eq!(
+        replaced
+            .matches("            $section$\n    BEGIN\n    v_birth_at := horsies_uuid7_birth(p_task_id);")
+            .count(),
+        1,
+        "the block opens at the start of the history section, after the live probe"
+    );
+    assert_eq!(
+        replaced.matches("\nBEGIN%s%s\n    %s\nEND\n").count(),
+        1,
+        "the reader body is the live probe, the history section, then the absence"
+    );
+
+    let (previous, replaced) = definitions_around_1031("horsies_history_reader_stamp", "$$;");
+    let (removed, added) = changed_lines(previous, replaced);
+    assert_eq!(
+        removed,
+        [
+            "CREATE FUNCTION horsies_history_reader_stamp() RETURNS text",
+            "    SELECT 'horsies:manifest:2:' || encode(sha256(convert_to(COALESCE(",
+        ]
+    );
+    assert_eq!(
+        added,
+        [
+            "CREATE OR REPLACE FUNCTION horsies_history_reader_stamp() RETURNS text",
+            "    SELECT 'horsies:manifest:3:' || encode(sha256(convert_to(COALESCE(",
+        ]
+    );
+}
+
+/// The stamp of each published reader, by its signature.
+async fn reader_stamps(database: &MigrationTestDatabase) -> Vec<String> {
+    database
+        .client()
+        .query(
+            "SELECT COALESCE(obj_description(to_regprocedure(s.signature), 'pg_proc'), '-') \
+             FROM horsies_history_reader_signatures() AS s ORDER BY s.signature",
+            &[],
+        )
+        .await
+        .expect("read the reader stamps")
+        .iter()
+        .map(|row| row.get(0))
+        .collect()
+}
+
+/// The SQLSTATE of one guard call of a new id, or `OK`.
+async fn guard_sqlstate(database: &MigrationTestDatabase) -> String {
+    match database
+        .client()
+        .query_one(
+            "SELECT horsies_task_history_duplicate_staged(gen_random_uuid())",
+            &[],
+        )
+        .await
+    {
+        Ok(_row) => "OK".to_owned(),
+        Err(error) => error.code().map_or_else(
+            || format!("no SQLSTATE: {error}"),
+            |code| code.code().to_owned(),
+        ),
+    }
+}
+
+/// An upgrade from the migration before 1031, with readers of renderer
+/// version 2 that name a leaf: migration 1031 publishes the readers in its
+/// transaction, so right after it, before any coverage pass, each reader
+/// carries version 3, and a leaf dropped out of band then is refused with
+/// `55H01`, where the readers of version 2 failed with `42P01`.
+#[tokio::test]
+async fn an_upgrade_to_1031_publishes_readers_that_refuse_a_missing_leaf() {
+    let database = MigrationTestDatabase::create().await;
+    let before_1031 = embedded_migrations()
+        .iter()
+        .position(|migration| {
+            migration.version == HISTORY_READERS_REFUSE_A_MISSING_LEAF_MIGRATION_VERSION
+        })
+        .expect("migration 1031 is a link of the chain");
+    database
+        .install_first_migrations(ClientFamily::Rust, before_1031)
+        .await;
+    database
+        .client()
+        .batch_execute(
+            "SELECT * FROM horsies_register_retention_classes('{7}', 6::smallint); \
+             SELECT * FROM horsies_create_history_leaf('standard_7d', \
+                 date_trunc('day', now(), 'UTC') + interval '1 day'); \
+             SELECT * FROM horsies_create_history_leaf('standard_7d', \
+                 date_trunc('day', now(), 'UTC') + interval '2 days');",
+        )
+        .await
+        .expect("create two leaves and publish the readers of version 2");
+    let before = reader_stamps(&database).await;
+    assert_eq!(before.len(), 4);
+    assert!(
+        before
+            .iter()
+            .all(|stamp| stamp.starts_with("horsies:manifest:2:")),
+        "{before:?}"
+    );
+    database
+        .client()
+        .batch_execute(
+            "DO $$ BEGIN EXECUTE format('DROP TABLE %I', horsies_history_leaf_name('standard_7d', \
+                 date_trunc('day', now(), 'UTC') + interval '1 day')); END $$",
+        )
+        .await
+        .expect("drop a leaf under the readers of version 2");
+    assert_eq!(guard_sqlstate(&database).await, "42P01");
+
+    database
+        .install(ClientFamily::Rust, InstallLockPlan::fleet())
+        .await
+        .expect("apply migration 1031");
+
+    let after = reader_stamps(&database).await;
+    assert!(
+        after
+            .iter()
+            .all(|stamp| stamp.starts_with("horsies:manifest:3:")),
+        "{after:?}"
+    );
+    assert_eq!(
+        guard_sqlstate(&database).await,
+        "OK",
+        "the publication of the migration leaves out the leaf that was already gone"
+    );
+    database
+        .client()
+        .batch_execute(
+            "DO $$ BEGIN EXECUTE format('DROP TABLE %I', horsies_history_leaf_name('standard_7d', \
+                 date_trunc('day', now(), 'UTC') + interval '2 days')); END $$",
+        )
+        .await
+        .expect("drop a leaf under the readers of version 3");
+    assert_eq!(guard_sqlstate(&database).await, "55H01");
+    database.drop().await;
 }
 
 /// A build whose chain ends before migration 1021 meets a database that
@@ -9495,6 +10213,11 @@ fn each_migration_declares_how_it_locks() {
             (1027, online),
             (1028, online),
             (1029, online),
+            (1030, online),
+            (1031, online),
+            (1032, online),
+            (1033, online),
+            (1034, online),
         ]
     );
     assert_eq!(

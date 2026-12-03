@@ -286,6 +286,7 @@ async def prepare_move_storage(
                 {'class_key': class_key, 'lower_anchor': today + timedelta(days=day_offset)},
             )
         ).one()
+        # RECREATED_AFTER_LOSS is left out on purpose: a fresh database has no lost leaf.
         assert leaf.outcome in ('CREATED', 'ALREADY_CONFORMANT', 'INDEX_REPAIRED'), (
             f'leaf coverage of {class_key} refused: {leaf.outcome} {leaf.leaf_name} '
             f'{leaf.conflict_kind}'

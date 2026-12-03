@@ -329,13 +329,14 @@ async fn a_replay_of_a_committed_success_runs_phase_two() {
 /// retryable error; its retry, the same statement on a new connection, is
 /// `AlreadyApplied` and runs phase 2.
 ///
-/// The proxy drops the reply to the next request of any connection. A broker
-/// opens its own core pool from the URL of its test pool, so the first
-/// finalize runs on the broker whose main core pool the warm-up used: its one
-/// connection is open and the success statement is prepared on it, and the
-/// success write is the next request, with one reply (Python's
-/// `_one_pooled_connection`). The warm-up returns the connection to the pool
-/// at once, so the finalize takes it within the idle ping limit.
+/// The proxy drops the reply to the request that carries the task id of node
+/// A in binary form. Only the phase-1 success write binds that id, so a drain
+/// of the owed notices or an idle ping of the pool, which can pass the proxy
+/// before the write, keeps its reply. A broker opens its own core pool from
+/// the URL of its test pool, so the first finalize runs on the broker whose
+/// main core pool the warm-up used: its one connection is open and the
+/// success statement is prepared on it (Python's `_one_pooled_connection`).
+/// The warm-up used a random task id, so it does not match the marker.
 #[tokio::test]
 async fn a_lost_reply_is_retried_and_the_replay_runs_phase_two() {
     let pool = shared_pool().await;
@@ -373,7 +374,7 @@ async fn a_lost_reply_is_retried_and_the_replay_runs_phase_two() {
         "{warm_up:?}"
     );
 
-    proxy.drop_next_reply();
+    proxy.drop_reply_to_request_carrying(node_a.task_id().as_bytes());
     let first = finalize_on(&proxied_broker, &node_a, node_a.claimed_at()).await;
 
     assert!(proxy.reply_was_dropped(), "the proxy relayed the reply");

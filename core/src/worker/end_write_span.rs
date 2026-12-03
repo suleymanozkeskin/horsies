@@ -13,7 +13,13 @@
 //!   [`SingleSendSpan`], `min(I, F)` from the read. A plain success that
 //!   cannot be sent within it in the queue of the finalize batcher is
 //!   answered as not sent. It is never dropped before that send, and it
-//!   counts for liveness until that send ends ([`UnheldEndSend`]).
+//!   counts for liveness until that send ends ([`UnheldEndSend`]). One
+//!   exception to the one send: a send that the database refused because a
+//!   history leaf is missing ([`HistoryLeafRefusal::LeafMissing`], SQLSTATE
+//!   `55H01`) is a definite refusal from a database that is up, so the end
+//!   is sent again within the same span, with the waits of a held end. A
+//!   send that was not sent or whose outcome is unknown (the outage cases)
+//!   is never sent again: the worker holds no result through an outage.
 //! - [`send_within_span`] is the one send loop. Each send has the end-write
 //!   deadline `min(I, time left in the span)`. Between two sends it waits
 //!   [`END_SEND_FIRST_WAIT`], doubled after each failed send, at most
@@ -47,6 +53,7 @@ use tokio::sync::futures::Notified;
 use tokio::time::Instant;
 
 use crate::core::config::ByteSize;
+use crate::core::history::errors::HistoryLeafRefusal;
 use crate::events::SpanEndState;
 use crate::telemetry::worker::WorkerTelemetry;
 use crate::worker::execution::{FinalizeError, WriteFailure};
@@ -103,7 +110,9 @@ impl HeldSpan {
 /// the finalize batcher past this span is answered as not sent, never sent
 /// late. So the one send of an end that is not held ends within `I` plus
 /// `E` after its read, and the outcome write drain needs no longer term for
-/// it.
+/// it. A send again after a missing history leaf (module doc) has the time
+/// left in the same span as its deadline, so the sends of the end also end
+/// within `I` plus `E` after its read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct SingleSendSpan(Duration);
 
@@ -160,11 +169,14 @@ pub(crate) enum EndHold {
         ends_at: Instant,
     },
     /// The end is not held: one send, with `single_send_bound`
-    /// ([`SingleSendSpan`], `min(I, F)`) as the time left in its span.
-    /// Counted for liveness until the hold drops.
+    /// ([`SingleSendSpan`], `min(I, F)`) as the time left in its span. A
+    /// send refused because a history leaf is missing is sent again until
+    /// `ends_at`, the read plus `single_send_bound`. Counted for liveness
+    /// until the hold drops.
     NotHeld {
         cause: NotHeldCause,
         single_send_bound: Duration,
+        ends_at: Instant,
         /// Held for its drop: it ends the liveness count of the send.
         _liveness: UnheldEndSend,
     },
@@ -197,21 +209,56 @@ impl EndHold {
         }
     }
 
-    /// The time left in the span for a send that starts now, or `None` when
-    /// no send may start: a held span that ended, or an end that is not held
-    /// after its one send. Reads the monotonic clock.
-    fn span_left(&self, sends_done: u32) -> Option<Duration> {
-        match (self, sends_done) {
-            (EndHold::Held { ends_at, .. }, _) => ends_at
+    /// The time left in the span for a send that starts now, after the
+    /// sends `sent` of the end, or `None` when no send may start: a span
+    /// that ended, or an end that is not held after a send that failed for
+    /// another cause than a missing history leaf. Reads the monotonic clock.
+    fn span_left(&self, sent: SentSoFar) -> Option<Duration> {
+        let left_until = |ends_at: &Instant| {
+            ends_at
                 .checked_duration_since(Instant::now())
-                .filter(|left| !left.is_zero()),
+                .filter(|left| !left.is_zero())
+        };
+        match (self, sent) {
+            (EndHold::Held { ends_at, .. }, _) => left_until(ends_at),
             (
                 EndHold::NotHeld {
                     single_send_bound, ..
                 },
-                0,
+                SentSoFar::Nothing,
             ) => Some(*single_send_bound),
-            (EndHold::NotHeld { .. }, _) => None,
+            (
+                EndHold::NotHeld { ends_at, .. },
+                SentSoFar::Failed {
+                    last: HistoryLeafRefusal::LeafMissing,
+                },
+            ) => left_until(ends_at),
+            (
+                EndHold::NotHeld { .. },
+                SentSoFar::Failed {
+                    last: HistoryLeafRefusal::OtherCause,
+                },
+            ) => None,
+        }
+    }
+}
+
+/// The sends of an end so far, for the time left for one more send
+/// ([`EndHold::span_left`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SentSoFar {
+    /// No send yet.
+    Nothing,
+    /// One send or more, each failed with an error that may clear; the last
+    /// one failed with `last`.
+    Failed { last: HistoryLeafRefusal },
+}
+
+impl SentSoFar {
+    /// After the failed send whose error is `error`. Pure.
+    fn after(error: &FinalizeError) -> SentSoFar {
+        SentSoFar::Failed {
+            last: error.leaf_refusal,
         }
     }
 }
@@ -258,6 +305,7 @@ impl EndHolding {
             EndHold::NotHeld {
                 cause,
                 single_send_bound: self.single_send_bound,
+                ends_at: Instant::now() + self.single_send_bound,
                 _liveness: self.ends.unheld_send(),
             }
         };
@@ -348,9 +396,10 @@ pub(crate) enum StageOutcome<T> {
     /// A send failed with an error that no send can clear.
     Refused { error: FinalizeError },
     /// The span ended before a send applied: every send failed with an
-    /// error that may clear, or the one send of an end that is not held
-    /// failed, or the span ended before a later stage started. `failed`
-    /// holds the sends of the whole end.
+    /// error that may clear, or a send of an end that is not held failed
+    /// for another cause than a missing history leaf, or the span ended
+    /// before a later stage started. `failed` holds the sends of the whole
+    /// end.
     SpanEnded(FailedSends),
     /// The stage took its [`StageSends::AtMost`] sends, each failed with an
     /// error that may clear, and the span has time left. `failed` holds the
@@ -465,8 +514,8 @@ pub(crate) fn left_after(earlier: SpanEndState, this_send: SpanEndState) -> Span
 /// woke, before its next send: [`reconnect_jitter`] of the span that `hold`
 /// has left now, with the fraction that `wake` draws (uniform on a worker).
 /// An end with no span left waits nothing.
-async fn wait_reconnect_jitter(hold: &EndHold, sends_done: u32, wake: &HeldEnds) {
-    match hold.span_left(sends_done) {
+async fn wait_reconnect_jitter(hold: &EndHold, sent: SentSoFar, wake: &HeldEnds) {
+    match hold.span_left(sent) {
         Some(span_left) => {
             let fraction = wake.reconnect_jitter_fraction();
             tokio::time::sleep(reconnect_jitter(span_left, fraction)).await;
@@ -539,7 +588,7 @@ impl<'a> WaitBeforeNextSend<'a> {
     }
 
     /// Wait, or less when a new confirmation after a loss wakes the wait; a
-    /// woken end of `hold`, after `sends_done` sends of the end, then waits
+    /// woken end of `hold`, after the sends `sent` of the end, then waits
     /// its reconnect jitter ([`wait_reconnect_jitter`]). Returns the count
     /// for the wait after the next failed send.
     ///
@@ -549,7 +598,7 @@ impl<'a> WaitBeforeNextSend<'a> {
     /// reads the record again, and goes on to the end of its one sleep. So
     /// the loop ends at the end of the sleep or at a new confirmation, and
     /// each turn takes one wake.
-    async fn wait_out(self, hold: &EndHold, sends_done: u32) -> FailedSinceRegain {
+    async fn wait_out(self, hold: &EndHold, sent: SentSoFar) -> FailedSinceRegain {
         let WaitBeforeNextSend {
             since_regain,
             wait,
@@ -570,7 +619,7 @@ impl<'a> WaitBeforeNextSend<'a> {
                         // already started from: wait on.
                         true => {}
                         false => {
-                            wait_reconnect_jitter(hold, sends_done, wake).await;
+                            wait_reconnect_jitter(hold, sent, wake).await;
                             return since_regain;
                         }
                     }
@@ -594,8 +643,9 @@ impl<'a> WaitBeforeNextSend<'a> {
 ///
 /// Outcomes: [`StageOutcome::Applied`] at the first send that answers;
 /// [`StageOutcome::Refused`] at the first send whose error no send can clear;
-/// [`StageOutcome::SpanEnded`] when no send may start (span ended, or the one
-/// send of an end that is not held failed), also before the first send of a
+/// [`StageOutcome::SpanEnded`] when no send may start (span ended, or a send
+/// of an end that is not held failed for another cause than a missing
+/// history leaf), also before the first send of a
 /// stage [`StageStart::After`] an earlier one; [`StageOutcome::StageSendsSpent`]
 /// after the sends of [`StageSends::AtMost`]. The state of the row that
 /// these outcomes carry covers every send of the end. Writes nothing itself;
@@ -620,9 +670,9 @@ where
         StageStart::First => (
             0,
             SpanEndState::RowUnchanged,
-            hold.span_left(0).unwrap_or(Duration::ZERO),
+            hold.span_left(SentSoFar::Nothing).unwrap_or(Duration::ZERO),
         ),
-        StageStart::After(earlier) => match hold.span_left(earlier.sends) {
+        StageStart::After(earlier) => match hold.span_left(SentSoFar::after(&earlier.error)) {
             Some(span_left) => (earlier.sends, earlier.left, span_left),
             None => return StageOutcome::SpanEnded(earlier),
         },
@@ -653,16 +703,17 @@ where
             StageSends::WithinSpan => false,
             StageSends::AtMost(most) => sends >= most.get(),
         };
-        match (hold.span_left(sends_before + sends), spent) {
+        let sent = SentSoFar::after(&error);
+        match (hold.span_left(sent), spent) {
             (None, _) => return StageOutcome::SpanEnded(failed(error)),
             (Some(_), true) => return StageOutcome::StageSendsSpent(failed(error)),
             (Some(time_left), false) => {
                 let next = WaitBeforeNextSend::after_failed_send(wake, since_regain, time_left);
                 send_again(next.report(sends, &error));
-                since_regain = next.wait_out(hold, sends_before + sends).await;
+                since_regain = next.wait_out(hold, sent).await;
             }
         }
-        span_left = match hold.span_left(sends_before + sends) {
+        span_left = match hold.span_left(sent) {
             Some(time_left) => time_left,
             None => return StageOutcome::SpanEnded(failed(error)),
         };

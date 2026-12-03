@@ -476,6 +476,7 @@ fn failed_send(task_id: Uuid, failure: WriteFailure) -> FinalizeError {
         task_id,
         message: format!("scripted {failure:?}"),
         failure,
+        leaf_refusal: crate::core::history::errors::HistoryLeafRefusal::OtherCause,
     }
 }
 

@@ -14,8 +14,8 @@
 //!   resumed, so the tree pass has no case 5.
 //!
 //! A candidate commits or rolls back as one transaction. The parent advance of a child workflow that a
-//! candidate ended is its own step after the commit ([`advance_parents`]); a failure there is logged, the child
-//! stays terminal, and the next pass selects the pair as case 1.6, which counts a persistent failure on the
+//! candidate ended is its own step after the commit ([`advance_parents_under`]); a failure there is logged, the
+//! child stays terminal, and the next pass selects the pair as case 1.6, which counts a persistent failure on the
 //! parent workflow (Python `_propagation_candidate`).
 
 #[cfg(test)]
@@ -38,9 +38,9 @@ use crate::workflow_engine::recovery_limit::{
     RecoveryFailurePolicy,
 };
 use crate::workflow_engine::steps::{
-    advance_parents, checkout, run_alone, run_in_transaction, step_row_select,
-    ChildFinishDisposition, OwedParentAdvances, ParentAdvance, StepContractError, StepDisposition,
-    CHILD_FINISH,
+    advance_parents_under, checkout, run_alone, run_in_transaction_under, step_row_select,
+    ChildFinishDisposition, DriveBudget, OwedParentAdvances, ParentAdvance, StepContractError,
+    StepDisposition, CHILD_FINISH,
 };
 // ---------------------------------------------------------------------------
 // Recovery report
@@ -425,7 +425,7 @@ static NODE_REEVALUATE: TypedStatement = TypedStatement::new(
 
 /// `horsies_workflow_nodes_enqueue_ready(workflow_id, task_indexes)`: recovery cases 1 and 1.5, in the caller's
 /// transaction.
-static NODES_ENQUEUE_READY: TypedStatement = TypedStatement::new(
+pub(crate) static NODES_ENQUEUE_READY: TypedStatement = TypedStatement::new(
     "horsies_workflow_nodes_enqueue_ready",
     step_row_select!("horsies_workflow_nodes_enqueue_ready($1, $2)"),
     &[ParameterType::Uuid, ParameterType::Int4Array],
@@ -741,9 +741,11 @@ pub(crate) async fn recover_stuck_workflows_observed_with(
 }
 
 /// [`recover_stuck_workflows_observed_with`] under `fence`. Admits [`PassUnit::WorkerParentWork`] before each
-/// unit: each discovery read, each candidate, each parent advance that a candidate owes (one admit for the
-/// whole advance chain), the audit page, the release of the audit claim, the reset of the counts, the count
-/// over the limit, and each case 5 read and candidate.
+/// unit: each discovery read, each candidate, each unit of the drive of the child starts that a candidate
+/// deferred, each level of the parent advances that a candidate owes, the audit page, the release of the audit
+/// claim, the reset of the counts, the count over the limit, and each case 5 read and candidate. A refused unit
+/// of a drive ends that drive only: its nodes stay READY with no child for case 1.5 of a later pass, and the
+/// pass asks the fence again at its next unit.
 ///
 /// After a refusal, [`Fenced::Stopped`] carries it: the units before it keep their effects, the refused unit and
 /// the rest of the pass did not run, and the partial report is dropped. An audit claim that the pass held stays
@@ -764,6 +766,7 @@ pub(crate) async fn recover_stuck_workflows_under<F: PassFence>(
             max_rows: GLOBAL_SCAN_ROW_CAP,
         },
         RecoveryFailurePolicy::Count(&counting),
+        DriveBudget::OneUnitDeadline,
         fence,
     ))
     .await
@@ -773,11 +776,15 @@ pub(crate) async fn recover_stuck_workflows_under<F: PassFence>(
 /// its cases built by `build`. A resume runs it after its commit (Python `recover_stuck_workflow_tree`). It logs
 /// candidate failures and counts none: the reaper's global pass counts the same candidates.
 ///
+/// `budget`: the budget of the units that its cases run after their commit. A resume passes
+/// [`DriveBudget::UnitCountOnly`]: it returns after its last unit.
+///
 /// Errors: the tree read or a discovery statement failed.
 pub(crate) async fn recover_workflow_tree(
     broker: &PostgresBroker,
     build: &dyn ChildSpecSource,
     root_workflow_id: Uuid,
+    budget: DriveBudget,
 ) -> Result<RecoveryReport, WorkflowError> {
     let rows = run_alone(
         broker,
@@ -795,6 +802,7 @@ pub(crate) async fn recover_workflow_tree(
         build,
         RecoveryScope::WorkflowTree(&workflow_ids),
         RecoveryFailurePolicy::LogOnly,
+        budget,
         &Unfenced,
     ))
     .await
@@ -851,12 +859,14 @@ async fn recover_stuck_workflows_in_scope(
     build: &dyn ChildSpecSource,
     scope: RecoveryScope<'_>,
     failure_policy: RecoveryFailurePolicy<'_>,
+    budget: DriveBudget,
 ) -> Result<RecoveryReport, RecoveryPassFailure> {
     Box::pin(recover_stuck_workflows_in_scope_under(
         broker,
         build,
         scope,
         failure_policy,
+        budget,
         &Unfenced,
     ))
     .await
@@ -867,12 +877,15 @@ async fn recover_stuck_workflows_in_scope(
 /// tree. Each case future is on the heap, as each candidate step and parent advance inside a case is: inline,
 /// a debug build needs more than a 2 MiB thread stack for one pass (see the module docs of `steps`).
 ///
+/// `budget`: the budget of the units that its cases run after their commit.
+///
 /// A refusal ends the pass with [`Fenced::Stopped`]; a failure keeps the partial report.
 async fn recover_stuck_workflows_in_scope_under<F: PassFence>(
     broker: &PostgresBroker,
     build: &dyn ChildSpecSource,
     scope: RecoveryScope<'_>,
     failure_policy: RecoveryFailurePolicy<'_>,
+    budget: DriveBudget,
     fence: &F,
 ) -> Result<Fenced<RecoveryReport, F::Refusal>, RecoveryPassFailure> {
     let mut report = RecoveryReport::default();
@@ -882,6 +895,7 @@ async fn recover_stuck_workflows_in_scope_under<F: PassFence>(
         scope,
         failure_policy,
         fence,
+        budget,
     };
     match Box::pin(run_pass_steps(&pass, &mut report)).await {
         Ok(()) => Ok(Fenced::Ran(report)),
@@ -1016,6 +1030,8 @@ struct PassContext<'a, F> {
     scope: RecoveryScope<'a>,
     failure_policy: RecoveryFailurePolicy<'a>,
     fence: &'a F,
+    /// The budget of the units that a case runs after its commit.
+    budget: DriveBudget,
 }
 
 impl<F> Clone for PassContext<'_, F> {
@@ -1070,10 +1086,11 @@ async fn discover<F: PassFence>(
 /// selects the pair next pass and counts a persistent failure on the parent (Python `_propagation_candidate`
 /// with `LogFailuresOnly`).
 ///
-/// Admits once before the advance chain; the chain runs its own units, which the fence does not see.
+/// The fence of the pass admits each level of the chain before it runs, and each unit of the drive of the child
+/// starts that a level deferred ([`advance_parents_under`]).
 ///
-/// Errors: [`CaseStop::Refused`] when the fence refuses the advance; the child stays terminal and recovery case
-/// 1.6 advances its parent in a later pass.
+/// Errors: [`CaseStop::Refused`] when the fence refuses a level; the levels before it committed, the child of the
+/// refused level stays terminal, and recovery case 1.6 advances its parent in a later pass.
 async fn advance_after_candidate<F: PassFence>(
     pass: &PassContext<'_, F>,
     workflow_id: Uuid,
@@ -1082,31 +1099,36 @@ async fn advance_after_candidate<F: PassFence>(
     if owed.is_empty() {
         return Ok(());
     }
-    admit_unit(pass)?;
     let advanced = run_catching_panic(async {
-        Box::pin(advance_parents(
+        Box::pin(advance_parents_under(
             pass.broker,
             CheckoutClass::Reserved,
             owed,
             pass.build,
+            pass.budget,
+            pass.fence,
         ))
         .await
         .map_err(|failure| *failure.error)
     })
     .await;
-    if let Err(failure) = advanced {
-        tracing::error!(
-            workflow_id = %workflow_id,
-            error_type = failure.error_type(),
-            error = %failure.detail(),
-            "Parent advance after a workflow recovery candidate failed: \
-             workflow_id={workflow_id} exception_type={} exception={}; recovery case 1.6 \
-             advances it",
-            failure.error_type(),
-            failure.detail(),
-        );
+    match advanced {
+        Ok(Fenced::Ran(())) => Ok(()),
+        Ok(Fenced::Stopped(refusal)) => Err(CaseStop::Refused(refusal)),
+        Err(failure) => {
+            tracing::error!(
+                workflow_id = %workflow_id,
+                error_type = failure.error_type(),
+                error = %failure.detail(),
+                "Parent advance after a workflow recovery candidate failed: \
+                 workflow_id={workflow_id} exception_type={} exception={}; recovery case 1.6 \
+                 advances it",
+                failure.error_type(),
+                failure.detail(),
+            );
+            Ok(())
+        }
     }
-    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -1154,7 +1176,7 @@ async fn recover_case0<F: PassFence>(
             task_index: row.task_index,
         };
         let candidate = Box::pin(async {
-            run_in_transaction::<ReevaluateDisposition>(
+            run_in_transaction_under::<ReevaluateDisposition, F>(
                 pass.broker,
                 CheckoutClass::Reserved,
                 &NODE_REEVALUATE
@@ -1163,6 +1185,8 @@ async fn recover_case0<F: PassFence>(
                     .value(&row.task_index)
                     .finish(),
                 pass.build,
+                pass.budget,
+                pass.fence,
             )
             .await
         });
@@ -1291,7 +1315,7 @@ async fn recover_ready_nodes<F: PassFence>(
         admit_unit(pass)?;
         let task_indexes = vec![row.task_index];
         let candidate = Box::pin(async {
-            run_in_transaction::<EnqueueReadyDisposition>(
+            run_in_transaction_under::<EnqueueReadyDisposition, F>(
                 pass.broker,
                 CheckoutClass::Reserved,
                 &NODES_ENQUEUE_READY
@@ -1300,6 +1324,8 @@ async fn recover_ready_nodes<F: PassFence>(
                     .value(&task_indexes)
                     .finish(),
                 pass.build,
+                pass.budget,
+                pass.fence,
             )
             .await
         });
@@ -1387,11 +1413,13 @@ async fn recover_case1_6<F: PassFence>(
             parent_task_index: row.task_index,
         };
         let candidate = Box::pin(async {
-            run_in_transaction::<ChildFinishDisposition>(
+            run_in_transaction_under::<ChildFinishDisposition, F>(
                 pass.broker,
                 CheckoutClass::Reserved,
                 &CHILD_FINISH.bind().value(&row.sub_workflow_id).finish(),
                 pass.build,
+                pass.budget,
+                pass.fence,
             )
             .await
         });
@@ -2226,6 +2254,7 @@ pub(crate) async fn settle_ended_nodes_with_cap(
         scope: RecoveryScope::Global { max_rows },
         failure_policy: RecoveryFailurePolicy::LogOnly,
         fence: &Unfenced,
+        budget: DriveBudget::OneUnitDeadline,
     };
     let mut report = RecoveryReport::default();
     recover_case5(&pass, max_rows, &mut report)
@@ -2293,6 +2322,7 @@ async fn audit_end_states(
         scope: RecoveryScope::Global { max_rows },
         failure_policy,
         fence: &Unfenced,
+        budget: DriveBudget::OneUnitDeadline,
     };
     recover_global_workflow_end_states(&pass, max_rows, report)
         .await
@@ -2304,7 +2334,7 @@ mod cap_tests {
     use super::*;
     use crate::test_support::child_specs::TestChildSpecs;
     use crate::test_support::sql::{self, TestPool, TestPoolOptions};
-    use crate::workflow_engine::steps::CommittedStep;
+    use crate::workflow_engine::steps::{run_in_transaction, CommittedStep};
     use serial_test::serial;
     use uuid::Uuid;
 
@@ -2344,6 +2374,7 @@ mod cap_tests {
                 .value(&task_indexes)
                 .finish(),
             &child_specs,
+            DriveBudget::OneUnitDeadline,
         )
         .await
     }
@@ -2365,6 +2396,7 @@ mod cap_tests {
                 .value(&task_index)
                 .finish(),
             &child_specs,
+            DriveBudget::OneUnitDeadline,
         )
         .await
     }
@@ -2554,10 +2586,14 @@ mod cap_tests {
         let pool = crate::test_support::migrated_pool().await;
         let workflow_id = Uuid::new_v4();
         insert_orphaned_workflow(&pool, workflow_id).await;
-        let report =
-            recover_workflow_tree(&broker_of(&pool), &TestChildSpecs::empty(), workflow_id)
-                .await
-                .unwrap();
+        let report = recover_workflow_tree(
+            &broker_of(&pool),
+            &TestChildSpecs::empty(),
+            workflow_id,
+            DriveBudget::OneUnitDeadline,
+        )
+        .await
+        .unwrap();
         assert_eq!(report.case4_orphaned_failed, 1);
         let (status, error): (String, String) =
             sql::query_as("SELECT status, error FROM horsies_workflows WHERE id = $1")
@@ -2704,10 +2740,14 @@ mod cap_tests {
         .await
         .unwrap();
 
-        let report =
-            recover_workflow_tree(&broker_of(&pool), &TestChildSpecs::empty(), workflow_id)
-                .await
-                .unwrap();
+        let report = recover_workflow_tree(
+            &broker_of(&pool),
+            &TestChildSpecs::empty(),
+            workflow_id,
+            DriveBudget::OneUnitDeadline,
+        )
+        .await
+        .unwrap();
         assert_eq!(report.case0_pending_reevaluated, 1);
         let statuses: Vec<(i32, String)> = sql::query_as(
             "SELECT task_index, status FROM horsies_workflow_tasks
@@ -2766,6 +2806,7 @@ mod cap_tests {
             &child_specs,
             RecoveryScope::Global { max_rows: 2 },
             RecoveryFailurePolicy::LogOnly,
+            DriveBudget::OneUnitDeadline,
         )
         .await
         .map_err(|failure| failure.error)
@@ -2781,6 +2822,7 @@ mod cap_tests {
                 max_rows: GLOBAL_SCAN_ROW_CAP,
             },
             RecoveryFailurePolicy::LogOnly,
+            DriveBudget::OneUnitDeadline,
         )
         .await
         .map_err(|failure| failure.error)
@@ -3801,9 +3843,14 @@ mod cap_tests {
         insert_orphaned_workflow(&pool, selected).await;
         insert_orphaned_workflow(&pool, unrelated).await;
 
-        let report = recover_workflow_tree(&broker_of(&pool), &TestChildSpecs::empty(), selected)
-            .await
-            .unwrap();
+        let report = recover_workflow_tree(
+            &broker_of(&pool),
+            &TestChildSpecs::empty(),
+            selected,
+            DriveBudget::OneUnitDeadline,
+        )
+        .await
+        .unwrap();
         assert_eq!(report.case4_orphaned_failed, 1);
         let statuses: Vec<(Uuid, String)> = sql::query_as(
             "SELECT id, status FROM horsies_workflows

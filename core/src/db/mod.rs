@@ -39,7 +39,7 @@ mod ddl;
 mod deadline;
 mod environment;
 mod failure;
-mod listener;
+pub(crate) mod listener;
 mod notice;
 mod payload;
 mod pool;

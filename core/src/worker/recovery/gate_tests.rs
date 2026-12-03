@@ -139,18 +139,18 @@ async fn gate_is_free(pool: &sql::TestPool) -> bool {
 #[test]
 fn the_idle_bound_is_the_sum_of_its_terms() {
     let bounds = default_unit_bounds();
-    assert_eq!(bounds.leaf_creation, Duration::from_secs(38));
+    assert_eq!(bounds.leaf_creation, Duration::from_secs(40));
     assert_eq!(bounds.detach_statement, Duration::from_secs(15));
     let timing = timing_with(DEFAULT_RUNNER_HEARTBEAT_INTERVAL, Duration::from_secs(30));
-    // K + 2E + U + M + S = 5 + 10 + 38 + 5 + 1.
-    assert_eq!(timing.idle_bound(), Duration::from_secs(59));
-    assert_eq!(timing.report_after(), Duration::from_secs(89));
+    // K + 2E + U + M + S = 5 + 10 + 40 + 5 + 1.
+    assert_eq!(timing.idle_bound(), Duration::from_secs(61));
+    assert_eq!(timing.report_after(), Duration::from_secs(91));
     // D = 1 s: 5 + 2 + 15 (the detach statement) + 5 + 1.
     let shortest = timing_with(Duration::from_secs(1), Duration::from_secs(30));
     assert_eq!(shortest.idle_bound(), Duration::from_secs(28));
-    // D = 120 s, the largest accepted: 5 + 10 + 128 + 5 + 1.
+    // D = 120 s, the largest accepted: 5 + 10 + 130 + 5 + 1.
     let longest = timing_with(Duration::from_secs(120), Duration::from_secs(30));
-    assert_eq!(longest.idle_bound(), Duration::from_secs(149));
+    assert_eq!(longest.idle_bound(), Duration::from_secs(151));
     // 200 ms + 2 x 500 ms + 100 ms + 300 ms + 500 ms.
     assert_eq!(short_timing().idle_bound(), Duration::from_millis(2100));
 }
@@ -203,7 +203,7 @@ async fn the_timing_of_a_pool_takes_the_unit_bounds_of_the_pool() {
 }
 
 /// `T` of a worker pool does not follow `pool_timeout_seconds`: with the
-/// largest value it accepts, `T` is the same 59 s as with the default, and
+/// largest value it accepts, `T` is the same 61 s as with the default, and
 /// the server accepts it.
 #[tokio::test]
 async fn the_idle_bound_of_a_worker_pool_does_not_follow_pool_timeout_seconds() {
@@ -217,7 +217,7 @@ async fn the_idle_bound_of_a_worker_pool_does_not_follow_pool_timeout_seconds() 
     let default_timing = GateTiming::of_pool(&default, check_interval);
     let largest_timing = GateTiming::of_pool(&largest, check_interval);
     assert_eq!(largest_timing.idle_bound(), default_timing.idle_bound());
-    assert_eq!(largest_timing.idle_bound(), Duration::from_secs(59));
+    assert_eq!(largest_timing.idle_bound(), Duration::from_secs(61));
     assert!(largest_timing.for_server().is_ok(), "{largest_timing:?}");
     default.close();
     largest.close();
@@ -251,7 +251,7 @@ async fn an_idle_bound_above_the_server_maximum_runs_the_pass_ungated() {
 async fn the_fence_admits_a_unit_only_when_its_own_bound_fits_the_lease() {
     let bounds = PassUnitBounds {
         worker_parent_work: Duration::from_secs(5),
-        leaf_creation: Duration::from_secs(38),
+        leaf_creation: Duration::from_secs(40),
         detach_statement: Duration::from_secs(15),
     };
     let lease = GateLease::held_until(Instant::now() + Duration::from_secs(20), bounds);

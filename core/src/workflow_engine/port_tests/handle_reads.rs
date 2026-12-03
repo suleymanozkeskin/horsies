@@ -810,12 +810,16 @@ async fn get_polls_when_the_listener_cannot_connect() {
     .await;
     // The handle's reads run on the core pool of its broker: a status read
     // opens that pool's connection, which the pool keeps. The listener of
-    // the broker needs a new connection.
+    // the broker needs a new connection. The schema writes of the first
+    // read poke the pump of the owed notices, whose drain runs on the same
+    // pool: the pump is settled before new connections are refused, so no
+    // drain holds the kept connection when the result read checks out.
     let workflow_handle = handle(&db.pool, workflow_id);
     let _status = workflow_handle
         .status()
         .await
         .expect("a status read opens the core pool's connection");
+    let _drains = workflow_handle.settled_drains().await;
     db.allow_connections(false).await;
 
     let got = workflow_handle.get(Some(Duration::from_secs(5))).await;

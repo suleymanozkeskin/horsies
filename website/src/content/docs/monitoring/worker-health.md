@@ -150,9 +150,13 @@ configuration snapshot, refreshed with each snapshot:
   `{"kind": "UNTIL", "at": <instant>}`, the first instant at which a
   history retention class has no partition, or `{"kind": "FOREVER"}` when
   only the `forever` class has partitions. `heartbeats_covered_through` is
-  the end of the last heartbeat partition. Coverage health fails
-  **before** fewer than two future partitions remain, so the alarm
-  precedes the lapse.
+  the end of the last heartbeat partition. `absent_leaves` names the
+  cataloged history partitions whose relation is gone.
+  `recreated_lost_leaves` (ensured and failed) names the partitions whose
+  relation was gone and that the pass created again: the records that
+  they held are lost, and `horsies_task_history_leaf_losses` keeps a row
+  for each. Coverage health fails **before** fewer than two future
+  partitions remain, so the alarm precedes the lapse.
 - `partition_pruning` — the last pruning pass:
   `{"finalized": int, "detached": int, "dropped": int, "refusals": [...],
   "errors": [...]}`. `refusals` and `errors` are reason-carrying lists,

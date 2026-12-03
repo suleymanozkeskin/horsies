@@ -6130,6 +6130,7 @@ def test_l23_rewind_drop_lists_cover_all_non_idempotent_migrations_from_1014() -
         RESTORE_VERIFY_INDEXES,
         REWIND_DROP_COLUMNS,
         REWIND_DROP_FUNCTIONS,
+        REWIND_DROP_SEQUENCES,
         REWIND_DROP_TABLES,
         REWIND_RESTORE_PREDECESSOR_FUNCTION_STUBS,
     )
@@ -6138,6 +6139,7 @@ def test_l23_rewind_drop_lists_cover_all_non_idempotent_migrations_from_1014() -
     assert migrations_dir.is_dir()
 
     listed_tables = {name for _ver, name in REWIND_DROP_TABLES}
+    listed_sequences = {name for _ver, name in REWIND_DROP_SEQUENCES}
     listed_columns = {(tbl, col) for _ver, tbl, col in REWIND_DROP_COLUMNS}
     listed_funcs = {name for _ver, name in REWIND_DROP_FUNCTIONS}
     listed_indexes = {name for _ver, name in RESTORE_VERIFY_INDEXES}
@@ -6154,7 +6156,7 @@ def test_l23_rewind_drop_lists_cover_all_non_idempotent_migrations_from_1014() -
         ver = int(prefix)
         sql_text = path.read_text(encoding='utf-8')
         for match in re.finditer(
-            r'^\s*CREATE\s+TABLE\s+(?!IF\s+NOT\s+EXISTS\b)([a-zA-Z_][a-zA-Z0-9_]*)',
+            r'^\s*CREATE\s+(?:UNLOGGED\s+)?TABLE\s+(?!IF\s+NOT\s+EXISTS\b)([a-zA-Z_][a-zA-Z0-9_]*)',
             sql_text,
             re.IGNORECASE | re.MULTILINE,
         ):
@@ -6201,6 +6203,16 @@ def test_l23_rewind_drop_lists_cover_all_non_idempotent_migrations_from_1014() -
             assert idx_table in listed_tables, (
                 f'{path.name} creates index {idx_name!r} on table {idx_table!r} not in '
                 'REWIND_DROP_TABLES; add explicit DROP INDEX handling in rewind_migrations_from'
+            )
+        for match in re.finditer(
+            r'^\s*CREATE\s+SEQUENCE\s+(?!IF\s+NOT\s+EXISTS\b)([a-zA-Z_][a-zA-Z0-9_]*)',
+            sql_text,
+            re.IGNORECASE | re.MULTILINE,
+        ):
+            sequence_name = match.group(1)
+            assert sequence_name in listed_sequences, (
+                f'{path.name} creates sequence {sequence_name!r} without IF NOT EXISTS; '
+                'add it to REWIND_DROP_SEQUENCES in faults/tier1/harness/db.py'
             )
         for match in re.finditer(
             r'^\s*CREATE\s+TRIGGER\s+([a-zA-Z_][a-zA-Z0-9_]*)',

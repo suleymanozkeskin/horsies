@@ -16,6 +16,10 @@ mod worker_manifest;
 pub(crate) use scheduler_manifest::{schedule_input_text, scheduler_manifest};
 pub(crate) use worker_manifest::{declared_codes, rust_child_launch, worker_manifest};
 
+pub use horsies_core::core::config::bounded::OutOfBounds;
+pub use horsies_core::core::config::recovery::{
+    NoCapableWorkerGraceMs, DEFAULT_NO_CAPABLE_WORKER_GRACE_MS, MAX_NO_CAPABLE_WORKER_GRACE_MS,
+};
 pub use horsies_core::core::config::worker_profile::input::{
     ClaimLimits, ExecutorThreadsSetting, IsolatedChildren, IsolatedPool, IsolatedRecycle,
     IsolatedSetting, MemoryLimitSetting, ParentPool, PoolSize, PoolSizeSetting,

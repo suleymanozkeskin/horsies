@@ -39,6 +39,7 @@ use crate::workflow_engine::recovery_limit::{
     record_candidate_failure, CandidateFailure, CountFailures, FailureClass, FailureRecord,
     RecoveryCase, RecoveryFailurePolicy,
 };
+use crate::workflow_engine::steps::DriveBudget;
 
 /// `workflow_recovery_failure_limit` of every pass here (Python's `LIMIT`).
 const LIMIT: u32 = 3;
@@ -636,6 +637,7 @@ async fn the_resume_pass_logs_and_does_not_count() {
         &crate::broker::PostgresBroker::from_test_url(db.pool.url(), crate::ClientFamily::Rust),
         &TestChildSpecs::empty(),
         workflow_id,
+        DriveBudget::OneUnitDeadline,
     )
     .await
     .expect("the tree pass returns its report");

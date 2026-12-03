@@ -63,7 +63,7 @@ Each line has the field `step`. When the worker records metrics, `horsies.recove
 
 ## Records of the Reaper Gate
 
-The reaper passes of a cluster run one at a time: a pass runs only while its worker holds the cluster-wide reaper gate. The gate transaction ends on the server after the idle bound `T` of the gate (59 seconds with the default configuration), so a worker process that stops while it holds the gate holds it for at most `T`. The records:
+The reaper passes of a cluster run one at a time: a pass runs only while its worker holds the cluster-wide reaper gate. The gate transaction ends on the server after the idle bound `T` of the gate (61 seconds with the default configuration), so a worker process that stops while it holds the gate holds it for at most `T`. The records:
 
 | Record | Level | When |
 |--------|-------|------|

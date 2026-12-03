@@ -2,8 +2,9 @@
 
 Both pause paths (the handle's pause_workflow_async and the engine's on_error=pause)
 change each paused workflow from RUNNING to PAUSED in one transaction. The
-status trigger sends one workflow_done per paused workflow at commit; the
-pause paths send no NOTIFY of their own. The handle's pause runs on a broker
+status trigger owes one workflow_done per paused workflow in that
+transaction, and a drain sends it after the commit; the pause paths send no
+NOTIFY of their own. The handle's pause runs on a broker
 whose connections go through a proxy that refuses every client statement that
 names pg_notify, so a NOTIFY of the pause itself fails the pause.
 """

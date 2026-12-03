@@ -35,6 +35,7 @@ use crate::core::task::error::{OperationalCode, OutcomeCode, TaskError};
 use crate::core::task::result::{read_task_result_text, TaskResult, TaskResultText};
 use crate::events::AttemptStart;
 use crate::test_support::migrated_pool;
+use crate::test_support::owed_notices::send_every_owed_notice;
 use crate::test_support::sql::{self, TestListener, TestPool};
 use crate::worker::executor::protocol::{
     FailureDetail, ProcessId, ResultEnvelopeText, StopReason, TaskTimeoutMs,
@@ -687,7 +688,10 @@ async fn node_and_phase_two_record(
     .expect("read the node and the phase-2 record")
 }
 
+/// A listener on the wake channel of `queue`, after the notices that
+/// committed writes owe so far went out.
 async fn listen_on_queue(pool: &TestPool, queue: &str) -> TestListener {
+    send_every_owed_notice(pool).await;
     let mut listener = TestListener::connect_with(pool)
         .await
         .expect("open a listener");
@@ -699,12 +703,14 @@ async fn listen_on_queue(pool: &TestPool, queue: &str) -> TestListener {
 }
 
 /// Every payload on the channel of `queue` committed before a sentinel that
-/// this call commits. PostgreSQL delivers notifications in commit order.
+/// this call commits. PostgreSQL delivers notifications in commit order, and
+/// the notices that committed writes owe go out before the sentinel.
 async fn wakes_before_sentinel(
     listener: &mut TestListener,
     pool: &TestPool,
     queue: &str,
 ) -> Vec<String> {
+    send_every_owed_notice(pool).await;
     let sentinel = format!("sentinel:{}", Uuid::new_v4());
     sql::query("SELECT pg_notify($1, $2)")
         .bind(format!("task_queue_{queue}"))

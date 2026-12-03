@@ -169,6 +169,7 @@ async fn a_started_reaper_logs_an_unserved_isolated_stream() {
         retention,
         new_reaper_health(),
         crate::telemetry::worker::WorkerTelemetry::Off,
+        crate::worker::recovery::early_coverage::EarlyCoverageWake::new(),
         cancel.clone(),
     );
 

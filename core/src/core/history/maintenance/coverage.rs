@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 
-use crate::broker::core_rows::{one_row, query_in, scalar, StatementLog};
+use crate::broker::core_rows::{one_row, query_in, query_on, scalar, StatementLog};
 
 use crate::core::history::ddl::classes::DEFAULT_RETENTION_DAYS;
 use crate::core::history::errors::HistoryError;
@@ -45,13 +45,21 @@ pub enum HistoryCoverage {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CoverageEnsured {
+    /// The history leaves that the pass created where none was cataloged.
     pub created_history_leaves: u64,
+    /// The heartbeat leaves that the pass created where none was cataloged.
     pub created_heartbeat_leaves: u64,
     pub republished: bool,
     pub heartbeat_covered_now: bool,
     pub history_covered_through: HistoryCoverage,
     pub heartbeats_covered_through: DateTime<Utc>,
     pub absent_leaves: Vec<String>,
+    /// The history and heartbeat leaves, in repair order, that the catalog
+    /// recorded as attached, whose relation was gone, and that the pass
+    /// created again ([`LeafCreation::RecreatedAfterLoss`]). The rows that
+    /// they held are lost; `horsies_task_history_leaf_losses` keeps a row
+    /// for each. Not counted in the two counts of created leaves.
+    pub recreated_lost_leaves: Vec<String>,
 }
 
 /// The step at which a coverage pass stopped ([`CoverageEnsureFailed`]).
@@ -86,6 +94,16 @@ pub struct CoverageEnsureFailed {
     pub refusal: String,
     pub heartbeat_covered_now: bool,
     pub absent_leaves: Vec<String>,
+    /// The lost leaves that the pass created again before it stopped, as
+    /// [`CoverageEnsured::recreated_lost_leaves`]. Empty when the pass
+    /// stopped before the leaf repair.
+    ///
+    /// A pass whose fence (the reaper gate) refuses a unit during the leaf
+    /// repair ends with neither outcome, so the names of the leaves that it
+    /// created again before the refusal are not in the health of the pass.
+    /// Their loss rows stay committed, and each recreation logged its
+    /// warning.
+    pub recreated_lost_leaves: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -203,18 +221,22 @@ const LEAF_BUSY_BACKOFF_MS: u64 = 25;
 
 /// The longest wait for one lock in a leaf creation:
 /// `horsies_create_partition_leaf` runs with `SET lock_timeout TO '2s'`
-/// (0008_history_maintenance_functions.sql), which applies to each lock it
-/// waits for, and answers `BUSY` at the first one that is not granted.
+/// (0008_history_maintenance_functions.sql, and its replacement in
+/// 1030_history_leaf_losses.sql), which applies to each lock it waits for,
+/// and answers `BUSY` at the first one that is not granted.
 pub(crate) const LEAF_CREATE_LOCK_WAIT: Duration = Duration::from_secs(2);
 
 /// The most locks that one call of `horsies_create_partition_leaf` waits for
 /// in sequence. The create path waits for three: `CREATE TABLE ... PARTITION
 /// OF`, the catalog `INSERT` (KEY SHARE on the class row) and
-/// `horsies_publish_history_readers`. The repair path waits for two per
-/// damaged index (the `ALTER INDEX ... RENAME` and the `DROP INDEX`), and a
-/// history leaf has two indexes: four, the larger count. The unit tests pin
-/// each number to the SQL text.
-pub(crate) const LEAF_CREATE_LOCK_STEPS: NonZeroU32 = match NonZeroU32::new(4) {
+/// `horsies_publish_history_readers`. The path that creates a lost leaf
+/// again waits for two more before them: the `INSERT` of the loss row and
+/// the `DELETE` of the old catalog row: five. The repair path waits for two
+/// per damaged index (the `ALTER INDEX ... RENAME` and the `DROP INDEX`),
+/// and a history leaf has two indexes: four. The constant is the larger
+/// count, five. The unit tests pin each number to the SQL text of the
+/// newest definition of the function.
+pub(crate) const LEAF_CREATE_LOCK_STEPS: NonZeroU32 = match NonZeroU32::new(5) {
     Some(steps) => steps,
     None => panic!("the lock steps of a leaf creation are non-zero"),
 };
@@ -389,6 +411,48 @@ async fn probe_in_pool(
     probe_coverage(&mut connection, log, request, deadline).await
 }
 
+/// `horsies_history_readers_current()` (baseline `0008`): whether the
+/// published readers serve the current leaf catalog. Reads only; takes no
+/// lock.
+static HISTORY_READERS_CURRENT: TypedStatement = TypedStatement::new(
+    "history_readers_current",
+    "SELECT horsies_history_readers_current()",
+    &[],
+);
+
+/// Whether the published history readers serve the current leaf catalog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReadersCurrency {
+    /// The manifest table equals the catalog and each reader carries its
+    /// stamp.
+    Current,
+    /// A reader is missing or carries another stamp, or the manifest differs
+    /// from the catalog: for example a leaf that the readers name and whose
+    /// relation is gone. A coverage pass publishes the readers again.
+    NotCurrent,
+}
+
+/// One read of `horsies_history_readers_current()` on a connection of
+/// `pool`, as reserved work. Reads only.
+///
+/// Errors: [`HistoryError::Statement`] for the failed checkout or
+/// statement; [`HistoryError::RowDecode`] for a reply that is not one
+/// boolean.
+pub(crate) async fn read_readers_currency(
+    pool: &CorePool,
+    log: StatementLog,
+) -> Result<ReadersCurrency, HistoryError> {
+    let deadline = pool.worker_parent_work_deadline();
+    let statement = &HISTORY_READERS_CURRENT;
+    let mut connection = maintenance_connection(pool, statement, deadline).await?;
+    let rows = query_on(&mut connection, log, &statement.bind().finish(), deadline).await?;
+    let current: bool = scalar(&one_row(rows, statement)?, statement)?;
+    Ok(match current {
+        true => ReadersCurrency::Current,
+        false => ReadersCurrency::NotCurrent,
+    })
+}
+
 /// A healthy probe as the outcome of a pass that changed nothing.
 fn ensured_from_probe(probe: CoverageProbe) -> CoverageOutcome {
     CoverageOutcome::Ensured(CoverageEnsured {
@@ -399,6 +463,7 @@ fn ensured_from_probe(probe: CoverageProbe) -> CoverageOutcome {
         history_covered_through: probe.history_covered_through,
         heartbeats_covered_through: probe.heartbeats_covered_through,
         absent_leaves: probe.absent_leaves,
+        recreated_lost_leaves: Vec::new(),
     })
 }
 
@@ -594,6 +659,7 @@ async fn repair_under_coverage_gate<F: PassFence>(
                 refusal: "another worker owns the partition coverage gate".to_owned(),
                 heartbeat_covered_now: busy_probe.heartbeat_covered_now,
                 absent_leaves: busy_probe.absent_leaves,
+                recreated_lost_leaves: Vec::new(),
             }),
         ));
     }
@@ -658,13 +724,15 @@ async fn end_gate(gate: Transaction<'_>, deadline: WorkDeadline) {
 /// final probe of the first.
 const LEAF_REPAIR_ROUNDS: u32 = 2;
 
-/// The leaves that one round of repair created, the contained failures of
-/// the round (`<class key>: <cause>`, one per class that stopped), and how
-/// its heartbeat leaves ended.
+/// The leaves that one round of repair created, the lost leaves that it
+/// created again (in repair order), the contained failures of the round
+/// (`<class key>: <cause>`, one per class that stopped), and how its
+/// heartbeat leaves ended.
 #[derive(Debug, Default)]
 struct LeafRepair {
     created_history: u64,
     created_heartbeats: u64,
+    recreated_lost: Vec<String>,
     failures: Vec<String>,
     heartbeats: HeartbeatRepair,
 }
@@ -735,12 +803,16 @@ async fn repair_partition_coverage_under<F: PassFence>(
     };
     let mut created_history = 0_u64;
     let mut created_heartbeats = 0_u64;
+    let mut recreated_lost_leaves: Vec<String> = Vec::new();
     let mut republished = false;
     let mut round: u32 = 1;
     loop {
         let repair = repair_damaged_leaves_under(pool, log, &repaired, fence)
             .await
             .map_err(Halt::Refused)?;
+        // A recreated leaf committed in its own transaction: an error of the
+        // final probe below loses the names, not the loss rows.
+        recreated_lost_leaves.extend(repair.recreated_lost.iter().cloned());
         admit_unit(fence, PassUnit::WorkerParentWork)?;
         let (final_probe, published) = final_coverage_probe(pool, log, request).await?;
         created_history += repair.created_history;
@@ -757,6 +829,7 @@ async fn repair_partition_coverage_under<F: PassFence>(
                         history_covered_through: final_probe.history_covered_through,
                         heartbeats_covered_through: final_probe.heartbeats_covered_through,
                         absent_leaves: final_probe.absent_leaves,
+                        recreated_lost_leaves,
                     }),
                     heartbeats: repair.heartbeats,
                 });
@@ -766,7 +839,7 @@ async fn repair_partition_coverage_under<F: PassFence>(
                 round += 1;
             }
             AfterRepairRound::Failed => {
-                let failed = failed_repair(final_probe, &repair.failures);
+                let failed = failed_repair(final_probe, &repair.failures, recreated_lost_leaves);
                 return Ok(CoveragePass {
                     outcome: CoverageOutcome::Failed(failed),
                     heartbeats: repair.heartbeats,
@@ -816,6 +889,7 @@ async fn repair_registration_under<F: PassFence>(
         refusal: "registered retention class shape is not conformant".to_owned(),
         heartbeat_covered_now: probe.heartbeat_covered_now,
         absent_leaves: probe.absent_leaves,
+        recreated_lost_leaves: Vec::new(),
     }))
 }
 
@@ -844,6 +918,8 @@ async fn register_classes_unit(
 /// The fence admits each attempt of each leaf ([`maintain_leaf_under`]).
 ///
 /// Errors: the refusal of the fence; the leaves before it stay committed.
+/// A lost leaf that the leaf function created again is logged as a warning
+/// and recorded in [`LeafRepair::recreated_lost`].
 async fn repair_damaged_leaves_under<F: PassFence>(
     pool: &CorePool,
     log: StatementLog,
@@ -858,12 +934,22 @@ async fn repair_damaged_leaves_under<F: PassFence>(
         }
         match maintain_leaf_under(pool, log, DamagedLeaf::History(leaf), fence).await {
             Ok(LeafCreation::Created { .. }) => repair.created_history += 1,
+            Ok(LeafCreation::RecreatedAfterLoss { leaf_name, .. }) => {
+                warn_recreated_lost_leaf(&leaf.class_key, &leaf_name);
+                repair.recreated_lost.push(leaf_name);
+            }
             Ok(
                 LeafCreation::AlreadyConformant { .. }
                 | LeafCreation::IndexRepaired { .. }
                 | LeafCreation::CoveredByOpenEndedLeaf { .. },
             ) => {}
-            Ok(refusal) => {
+            Ok(
+                refusal @ (LeafCreation::Busy { .. }
+                | LeafCreation::RetentionClassAbsent { .. }
+                | LeafCreation::ForeverClassLeaf { .. }
+                | LeafCreation::ClassIntervalMismatch { .. }
+                | LeafCreation::CatalogConflict { .. }),
+            ) => {
                 repair
                     .failures
                     .push(format!("{}: {refusal:?}", leaf.class_key));
@@ -880,6 +966,11 @@ async fn repair_damaged_leaves_under<F: PassFence>(
         let stop = match maintain_leaf_under(pool, log, DamagedLeaf::Heartbeat(leaf), fence).await {
             Ok(LeafCreation::Created { .. }) => {
                 repair.created_heartbeats += 1;
+                continue;
+            }
+            Ok(LeafCreation::RecreatedAfterLoss { leaf_name, .. }) => {
+                warn_recreated_lost_leaf(HEARTBEAT_CLASS_KEY, &leaf_name);
+                repair.recreated_lost.push(leaf_name);
                 continue;
             }
             Ok(LeafCreation::AlreadyConformant { .. } | LeafCreation::IndexRepaired { .. }) => {
@@ -904,8 +995,13 @@ async fn repair_damaged_leaves_under<F: PassFence>(
 
 /// The failed outcome of a repair whose last round ended with the unhealthy
 /// `final_probe`: the round's failures, or what the probe still finds wrong
-/// when no leaf failed. Pure.
-fn failed_repair(final_probe: CoverageProbe, failures: &[String]) -> CoverageEnsureFailed {
+/// when no leaf failed, and the lost leaves that the pass created again.
+/// Pure.
+fn failed_repair(
+    final_probe: CoverageProbe,
+    failures: &[String],
+    recreated_lost_leaves: Vec<String>,
+) -> CoverageEnsureFailed {
     let refusal = match failures.is_empty() {
         true => final_probe.unresolved_detail(),
         false => failures.join("; "),
@@ -916,7 +1012,21 @@ fn failed_repair(final_probe: CoverageProbe, failures: &[String]) -> CoverageEns
         refusal,
         heartbeat_covered_now: final_probe.heartbeat_covered_now,
         absent_leaves: final_probe.absent_leaves,
+        recreated_lost_leaves,
     }
+}
+
+/// The warning of one lost leaf that the leaf function created again: the
+/// rows of its old relation are gone, and the loss table keeps its old
+/// catalog row.
+fn warn_recreated_lost_leaf(class_key: &str, leaf_name: &str) {
+    tracing::warn!(
+        class_key,
+        leaf_name,
+        "the relation of leaf {leaf_name} (class {class_key}) was gone while the catalog \
+         recorded it as attached; the leaf was created again and the rows that it held are \
+         lost; horsies_task_history_leaf_losses keeps its old catalog row",
+    );
 }
 
 /// The last step of a repair, on one connection and in one unit of work: a
@@ -1017,16 +1127,25 @@ pub(crate) async fn ensure_startup_coverage_in_pool(
 #[cfg(test)]
 mod leaf_creation_bound_tests {
     use super::*;
-    use crate::broker::migrations::BASELINE_SQL_FILE_TEXTS;
+    use crate::broker::migrations::{migration_sql_file_texts, BASELINE_SQL_FILE_TEXTS};
 
-    /// The text of `horsies_create_partition_leaf` from its header to the end
-    /// of the function.
+    /// The text of the newest definition of `horsies_create_partition_leaf`
+    /// in the chain (the last file that creates or replaces it), from its
+    /// header to the end of the function.
     fn leaf_function_text() -> &'static str {
-        let header = "CREATE FUNCTION horsies_create_partition_leaf(";
-        let function = BASELINE_SQL_FILE_TEXTS
-            .iter()
-            .find_map(|(_name, text)| text.find(header).map(|start| &text[start..]))
-            .expect("the baseline defines horsies_create_partition_leaf");
+        let headers = [
+            "CREATE FUNCTION horsies_create_partition_leaf(",
+            "CREATE OR REPLACE FUNCTION horsies_create_partition_leaf(",
+        ];
+        let function = migration_sql_file_texts()
+            .into_iter()
+            .rev()
+            .find_map(|(_version, _name, text)| {
+                headers
+                    .iter()
+                    .find_map(|header| text.find(header).map(|start| &text[start..]))
+            })
+            .expect("the chain defines horsies_create_partition_leaf");
         let end = function.find("\n$$;").expect("the function ends with $$;");
         &function[..end]
     }
@@ -1048,9 +1167,11 @@ mod leaf_creation_bound_tests {
     }
 
     /// The number of locks that one call waits for in sequence follows from
-    /// the statements of the function: each statement that takes a lock
-    /// without NOWAIT occurs once, the repair statements inside the loop over
-    /// the damaged indexes, and a history leaf has two indexes.
+    /// the statements of the newest definition of the function: each
+    /// statement that takes a lock without NOWAIT occurs once, the statements
+    /// that move the catalog row of a lost leaf come before the create path
+    /// in the same arm, the repair statements are inside the loop over the
+    /// damaged indexes, and a history leaf has two indexes.
     #[test]
     fn the_lock_steps_are_the_waiting_statements_of_the_leaf_function() {
         let function = leaf_function_text();
@@ -1062,9 +1183,23 @@ mod leaf_creation_bound_tests {
             "INSERT INTO horsies_task_history_leaf_catalog",
             "PERFORM 1 FROM horsies_publish_history_readers()",
         ];
-        for statement in create_path {
+        let loss_move = [
+            "INSERT INTO horsies_task_history_leaf_losses",
+            "DELETE FROM horsies_task_history_leaf_catalog",
+        ];
+        for statement in create_path.iter().chain(&loss_move) {
             once(statement);
         }
+        let move_starts = function
+            .find(loss_move[0])
+            .expect("the function moves the catalog row of a lost leaf");
+        let create_starts = function
+            .find(create_path[0])
+            .expect("the function creates a leaf");
+        assert!(
+            move_starts < create_starts,
+            "the loss move runs before the create path"
+        );
         let repair_per_index = ["ALTER INDEX %I RENAME TO %I", "DROP INDEX %I"];
         for statement in repair_per_index {
             once(statement);
@@ -1080,9 +1215,8 @@ mod leaf_creation_bound_tests {
             .take_while(|line| !line.starts_with("$$;"))
             .filter(|line| line.trim_start().starts_with("('HISTORY', '_"))
             .count();
-        let most = create_path
-            .len()
-            .max(repair_per_index.len() * history_indexes);
+        let most =
+            (loss_move.len() + create_path.len()).max(repair_per_index.len() * history_indexes);
         assert_eq!(LEAF_CREATE_LOCK_STEPS.get() as usize, most);
     }
 }
@@ -1116,6 +1250,7 @@ mod gate_rule_tests {
                 refusal: "1 class(es) failed".to_owned(),
                 heartbeat_covered_now: covered,
                 absent_leaves: Vec::new(),
+                recreated_lost_leaves: Vec::new(),
             })
         };
         assert!(matches!(
@@ -1140,6 +1275,7 @@ mod gate_rule_tests {
                 refusal: "a refusal".to_owned(),
                 heartbeat_covered_now: covered,
                 absent_leaves: Vec::new(),
+                recreated_lost_leaves: Vec::new(),
             })
         };
         let verdict = |stage, covered| {
@@ -1181,6 +1317,7 @@ mod gate_rule_tests {
                 refusal: format!("{HEARTBEAT_CLASS_KEY}: {}", stop.detail()),
                 heartbeat_covered_now: covered,
                 absent_leaves: Vec::new(),
+                recreated_lost_leaves: Vec::new(),
             }),
             heartbeats: HeartbeatRepair::Stopped(stop),
         }

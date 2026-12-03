@@ -659,11 +659,23 @@ async fn a_pass_republishes_on_a_vanished_leaf_alone() {
     database.drop().await;
 }
 
-/// `TestMissingLeafBreaksAndHeals.test_in_horizon_loss_does_not_veto_worker_startup`:
-/// the current leaf of a class removed out of band fails that class and is
-/// reported, but startup stays ready because heartbeats are covered.
+/// The loss rows of `leaf_name` in `horsies_task_history_leaf_losses`.
+async fn loss_rows(pool: &TestPool, leaf_name: &str) -> i64 {
+    sql::query_scalar("SELECT count(*) FROM horsies_task_history_leaf_losses WHERE leaf_name = $1")
+        .bind(leaf_name)
+        .fetch_one(pool)
+        .await
+        .expect("count the loss rows")
+}
+
+/// `TestMissingLeafBreaksAndHeals.test_in_horizon_loss_does_not_veto_worker_startup`,
+/// with the leaf created again: the current leaf of a class removed out of
+/// band, with its catalog row kept, is created again by the startup pass.
+/// The pass is ensured and names the leaf under `recreated_lost_leaves`, not
+/// among the created leaves; no cataloged leaf stays absent; the loss table
+/// keeps one row; the readers are current.
 #[tokio::test]
-async fn an_in_horizon_loss_does_not_refuse_worker_startup() {
+async fn an_in_horizon_loss_is_created_again_at_worker_startup() {
     let database = TestDatabase::create_with_connections(4).await;
     settled_pool_pass(&database.pool, 2, 2).await;
     let parent = finite_class_parent_name("standard_30d").expect("default parent");
@@ -683,14 +695,96 @@ async fn an_in_horizon_loss_does_not_refuse_worker_startup() {
     .await
     .expect("startup coverage");
     match outcome {
-        StartupCoverageOutcome::Ready(CoverageOutcome::Failed(failure)) => {
-            assert!(failure.heartbeat_covered_now);
-            assert_eq!(failure.absent_leaves, vec![gone.clone()]);
-            assert!(failure.refusal.contains(&gone), "{failure:?}");
+        StartupCoverageOutcome::Ready(CoverageOutcome::Ensured(report)) => {
+            assert!(report.heartbeat_covered_now);
+            assert_eq!(report.recreated_lost_leaves, vec![gone.clone()]);
+            assert_eq!(report.created_history_leaves, 0);
+            assert!(report.absent_leaves.is_empty(), "{report:?}");
         }
-        other => panic!("expected a ready startup with a failed class, got {other:?}"),
+        other => panic!("expected a ready startup with an ensured pass, got {other:?}"),
     }
+    assert!(relation_exists(&database.pool, &gone).await);
+    assert_eq!(loss_rows(&database.pool, &gone).await, 1);
     assert!(!needs_republication(&database.pool).await);
+    database.drop().await;
+}
+
+/// The current heartbeat leaf removed out of band, with its catalog row
+/// kept: the startup pass creates it again, so the start is ready (no
+/// refusal) and the pass names the leaf under `recreated_lost_leaves`, not
+/// among the created heartbeat leaves.
+#[tokio::test]
+async fn a_lost_current_heartbeat_leaf_is_created_again_at_worker_startup() {
+    let database = TestDatabase::create_with_connections(4).await;
+    settled_pool_pass(&database.pool, 2, 2).await;
+    let gone = hourly_leaf_name(database_hour(&database.pool).await).expect("current hour");
+    sql::query(&format!("DROP TABLE {gone}"))
+        .execute(&database.pool)
+        .await
+        .expect("drop the current heartbeat leaf out of band");
+
+    let outcome = ensure_startup_coverage_in_pool(
+        &crate::broker::pools::core_pool_for_test_url(database.pool.url()),
+        crate::broker::core_rows::StatementLog::Off,
+        2,
+        2,
+        &[],
+    )
+    .await
+    .expect("startup coverage");
+    match outcome {
+        StartupCoverageOutcome::Ready(CoverageOutcome::Ensured(report)) => {
+            assert!(report.heartbeat_covered_now);
+            assert_eq!(report.recreated_lost_leaves, vec![gone.clone()]);
+            assert_eq!(report.created_heartbeat_leaves, 0);
+        }
+        other => panic!("expected a ready startup with an ensured pass, got {other:?}"),
+    }
+    assert!(relation_exists(&database.pool, &gone).await);
+    assert_eq!(loss_rows(&database.pool, &gone).await, 1);
+    database.drop().await;
+}
+
+/// A pass that creates a lost history leaf again and then stops at the
+/// heartbeat class (the current heartbeat leaf is cataloged with another
+/// index schema version) is failed, and its outcome still names the leaf
+/// that it created again: that leaf transaction committed.
+#[tokio::test]
+async fn a_failed_pass_names_the_lost_leaves_that_it_created_again() {
+    let database = TestDatabase::create_with_connections(4).await;
+    settled_pool_pass(&database.pool, 2, 2).await;
+    let parent = finite_class_parent_name("standard_30d").expect("default parent");
+    let gone = history_leaf_name(&parent, database_today(&database.pool).await).expect("leaf");
+    sql::query(&format!("DROP TABLE {gone}"))
+        .execute(&database.pool)
+        .await
+        .expect("drop the current leaf out of band");
+    let updated = sql::query(&format!(
+        "UPDATE {LEAF_CATALOG} SET index_schema_version = 0
+         WHERE class_key = $1
+           AND lower_anchor <= statement_timestamp()
+           AND upper_anchor > statement_timestamp()"
+    ))
+    .bind(HEARTBEAT_CLASS_KEY)
+    .execute(&database.pool)
+    .await
+    .expect("stale the current heartbeat leaf");
+    assert_eq!(updated.rows_affected(), 1);
+
+    let outcome = ensure_partition_coverage_in_pool(
+        &crate::broker::pools::core_pool_for_test_url(database.pool.url()),
+        crate::broker::core_rows::StatementLog::Off,
+        2,
+        2,
+        &[],
+    )
+    .await
+    .expect("coverage pass");
+    let failure = failed(outcome);
+    assert_eq!(failure.class_key.as_deref(), Some(HEARTBEAT_CLASS_KEY));
+    assert_eq!(failure.recreated_lost_leaves, vec![gone.clone()]);
+    assert!(relation_exists(&database.pool, &gone).await);
+    assert_eq!(loss_rows(&database.pool, &gone).await, 1);
     database.drop().await;
 }
 

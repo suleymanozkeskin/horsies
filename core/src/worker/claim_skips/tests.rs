@@ -1,12 +1,13 @@
-//! The learned skip list of a worker: a name that runs elsewhere is skipped
-//! for its span, a name that runs nowhere is not skipped, and the list is
-//! bounded.
+//! The learned skip list of a worker: a name that runs elsewhere, or whose
+//! rows wait for a capable worker, is skipped for its span, a name that runs
+//! nowhere is not skipped, and the list is bounded.
 
 use std::time::Duration;
 
 use tokio::time::Instant;
 
 use super::*;
+use crate::worker::claim_pass::NameWait;
 
 fn answer(name: &str, answer: NameAnswer) -> (String, NameAnswer) {
     (name.to_owned(), answer)
@@ -40,6 +41,38 @@ fn a_name_that_runs_elsewhere_is_skipped_for_its_span() {
     assert_eq!(
         sorted(&skips.current(before_end)),
         vec!["elsewhere".to_owned()]
+    );
+    assert!(skips.current(start + SKIP_SPAN).names().is_empty());
+}
+
+/// A name whose row went back to wait for a capable worker is skipped for
+/// its span, as a name that runs elsewhere.
+#[test]
+fn a_name_that_waits_for_a_capable_worker_is_skipped_for_its_span() {
+    let start = Instant::now();
+    let mut skips = LearnedSkips::new();
+
+    let wait = NameWait {
+        queue: "q".to_owned(),
+        since: chrono::Utc::now(),
+    };
+    let counts = skips.learn(
+        &[answer("new_name", NameAnswer::AwaitingCapableWorker(wait))],
+        start,
+    );
+
+    assert_eq!(
+        counts,
+        LearnedCounts {
+            skipped: 1,
+            ended: 0,
+            refused: 0,
+        }
+    );
+    let before_end = start + SKIP_SPAN - Duration::from_millis(1);
+    assert_eq!(
+        sorted(&skips.current(before_end)),
+        vec!["new_name".to_owned()]
     );
     assert!(skips.current(start + SKIP_SPAN).names().is_empty());
 }

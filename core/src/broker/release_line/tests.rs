@@ -537,6 +537,20 @@ fn the_outage_tolerance_bound_of_the_migration_is_the_largest_declared_duration(
     }
 }
 
+/// A producer refused for a missing history leaf (`55H01`, a reader that
+/// names a leaf whose relation is gone) does not name a missing object: the
+/// refusal is not read against the stored line, and stays retryable.
+#[tokio::test]
+async fn a_refusal_for_a_missing_history_leaf_names_no_missing_object() {
+    let failure = StatementFailure::StatementRefused {
+        statement: "enqueue_task",
+        cause: crate::db::RefusalCause::Server(Box::new(
+            crate::test_support::raised_server_error("55H01", "history leaf missing").await,
+        )),
+    };
+    assert!(!names_a_missing_object(&failure));
+}
+
 /// A failure that is not a server refusal never names a missing object, so
 /// it is never read against the stored line.
 #[test]

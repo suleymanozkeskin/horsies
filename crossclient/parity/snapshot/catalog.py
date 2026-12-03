@@ -514,6 +514,23 @@ _LEAF_CATALOG: Final = TableRules(
     identity=('leaf_name',),
 )
 
+_LEAF_LOSSES: Final = TableRules(
+    name='horsies_task_history_leaf_losses',
+    columns=_columns(
+        ('leaf_name', LEAF_NAME),
+        ('class_key', EXACT),
+        ('lower_anchor', ORDER),
+        ('upper_anchor', ORDER),
+        ('index_schema_version', EXACT),
+        ('leaf_created_at', RUN_CLOCK),
+        ('found_at', RUN_CLOCK),
+    ),
+    order_by=('class_key', 'lower_anchor', 'upper_anchor', 'found_at'),
+    identity=('leaf_name', 'found_at'),
+)
+"""Migration 1030: one row per cataloged leaf whose relation a leaf creation
+found gone; the leaf creation then created the leaf again."""
+
 _LOOKUP_MANIFEST: Final = TableRules(
     name='horsies_task_lookup_manifest',
     columns=_columns(
@@ -650,6 +667,7 @@ _TASKS: Final = TableRules(
         ('trace_id', TRACE),
         ('attempt_claims', EXACT),
         ('first_claimed_at', RUN_CLOCK),
+        ('no_capable_worker_since', RUN_CLOCK),
     ),
     order_by=(
         'id',
@@ -1033,6 +1051,32 @@ send's class, which can be past the run window. ``answer_detail`` (migration
 1021) is the closed reason or the core's detail text of a rerun refusal;
 ``source_task_id`` (migration 1021) is the source task of a rerun command."""
 
+_OWED_NOTICE: Final = Ignored(
+    reason='an owed notice waits for the next drain of any process of the run; '
+    'what a capture finds depends on when the last drain ran',
+)
+
+_NOTICE_OUTBOX: Final = TableRules(
+    name='horsies_notice_outbox',
+    columns=_columns(
+        ('id', _OWED_NOTICE),
+        ('channel', EXACT),
+        ('payload', _OWED_NOTICE),
+    ),
+    order_by=('channel',),
+    identity=('channel',),
+)
+"""The owed notices (migration 1034). The channel names a queue or a fixed
+channel; the payload holds an id or a fixed text."""
+
+_NOTICE_OVERFLOW: Final = TableRules(
+    name='horsies_notice_overflow',
+    columns=_columns(('channel', EXACT)),
+    order_by=('channel',),
+    identity=('channel',),
+)
+"""The channels whose notice the outbox bound refused (migration 1034)."""
+
 BASELINE_CATALOG: Final = SnapshotCatalog(
     tables=(
         _MIGRATIONS,
@@ -1042,6 +1086,7 @@ BASELINE_CATALOG: Final = SnapshotCatalog(
         _INSTALLATION,
         _RETENTION_CLASSES,
         _LEAF_CATALOG,
+        _LEAF_LOSSES,
         _LOOKUP_MANIFEST,
         _WORKFLOWS,
         _WORKFLOW_TASKS,
@@ -1061,9 +1106,11 @@ BASELINE_CATALOG: Final = SnapshotCatalog(
         _COMMAND_ANSWERS,
         _CLOCK_EXCEPTIONS,
         _SCHEDULE_STATE,
+        _NOTICE_OUTBOX,
+        _NOTICE_OVERFLOW,
     ),
 )
-"""The rules of the 26 tables of the migration chain, in labelling order."""
+"""The rules of the 29 tables of the migration chain, in labelling order."""
 
 
 # ---- Notifications ----

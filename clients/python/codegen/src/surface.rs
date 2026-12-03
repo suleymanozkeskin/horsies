@@ -3474,7 +3474,7 @@ const HISTORY_CLASSES: &[StubClass] = &[
     },
     StubClass {
         name: "CoverageEnsuredRecord",
-        doc: "The pass ended with the expected leaves conformant: what it created, whether it published\nthe readers, and how far coverage reaches. absent_leaves names cataloged leaves whose\nrelation is gone.",
+        doc: "The pass ended with the expected leaves conformant: what it created, whether it published\nthe readers, and how far coverage reaches. absent_leaves names cataloged leaves whose\nrelation is gone. recreated_lost_leaves names the leaves whose relation was gone and that\nthe pass created again; the rows that they held are lost.",
         constructor: Constructor::NoConstructor,
         properties: &[
             property("created_history_leaves", "int"),
@@ -3487,12 +3487,13 @@ const HISTORY_CLASSES: &[StubClass] = &[
             ),
             property("heartbeats_covered_through", "datetime.datetime"),
             property("absent_leaves", "list[str]"),
+            property("recreated_lost_leaves", "list[str]"),
         ],
         methods: &[],
     },
     StubClass {
         name: "CoverageEnsureFailedRecord",
-        doc: "The pass stopped at a refusal; stage, class_key and refusal name where and why.",
+        doc: "The pass stopped at a refusal; stage, class_key and refusal name where and why.\nrecreated_lost_leaves names the lost leaves that the pass created again before it stopped.",
         constructor: Constructor::NoConstructor,
         properties: &[
             property("stage", "str"),
@@ -3500,6 +3501,7 @@ const HISTORY_CLASSES: &[StubClass] = &[
             property("refusal", "str"),
             property("heartbeat_covered_now", "bool"),
             property("absent_leaves", "list[str]"),
+            property("recreated_lost_leaves", "list[str]"),
         ],
         methods: &[],
     },
@@ -4788,7 +4790,7 @@ const FUNCTIONS: &[StubFunction] = &[
         name: "decode_send_in",
         parameters: &[positional("prepared", "SendInPrepared"), positional("row", "tuple[object, ...]"), positional("database", "DeclaredAppDatabase")],
         returns: TypeText::Plain(SEND_IN_ANSWER),
-        doc: "The answer of the row of a send in the caller's transaction (a tuple in column order):\nSendInQueued, or the record of the refusal. Pure. A row that does not fit the statement's\ncolumns raises CoreDefect.",
+        doc: "The answer of the row of a send in the caller's transaction (a tuple in column order):\nSendInQueued, or the record of the refusal. A SendInQueued answer starts the watch of the\ncaller's commit on the app's handle, which sends the notices of the task after the commit;\nnothing waits. A row that does not fit the statement's columns raises CoreDefect.",
     },
     StubFunction {
         name: "decide_rerun_in",
@@ -4800,7 +4802,7 @@ const FUNCTIONS: &[StubFunction] = &[
         name: "decode_rerun_in",
         parameters: &[positional("write", "RerunInWritePrepared"), positional("row", "tuple[object, ...]"), positional("database", "DeclaredAppDatabase")],
         returns: TypeText::Plain(RERUN_IN_ANSWER),
-        doc: "The answer of the row of the second statement of a rerun (a tuple in column order):\nSendInQueued, or the record of the refusal. Pure. A row that does not fit the statement's\ncolumns raises CoreDefect.",
+        doc: "The answer of the row of the second statement of a rerun (a tuple in column order):\nSendInQueued, or the record of the refusal. A SendInQueued answer starts the watch of the\ncaller's commit on the app's handle, which sends the notices of the task after the commit;\nnothing waits. A row that does not fit the statement's columns raises CoreDefect.",
     },
     StubFunction {
         name: "parse_command_id",

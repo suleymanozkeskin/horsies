@@ -31,7 +31,7 @@ Every histogram has the same 21 bucket upper bounds, in seconds: `0.005`, `0.01`
 
 ## Series Bounds
 
-A series exists from its first sample. The 28 worker metrics whose labels are all closed sets hold at most 176 series together. The other worker metrics have labels whose values the app declares, so the app decides their count:
+A series exists from its first sample. The 28 worker metrics whose labels are all closed sets hold at most 177 series together. The other worker metrics have labels whose values the app declares, so the app decides their count:
 
 - [`horsies.task.attempts`](#horsiestaskattempts): `task`, `queue`, `error_code`
 - [`horsies.task.attempts.end_not_known`](#horsiestaskattemptsend_not_known): `task`, `queue`
@@ -208,11 +208,11 @@ Claimed tasks that the worker released before they ran, by reason.
 | Prometheus name | `horsies_task_claims_released_total` |
 | Kind | counter |
 | Unit | `1` (a count) |
-| Series | At most 9 |
+| Series | At most 10 |
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `reason` / `horsies.reason` | `pool_stopping`, `pool_failed`, `queue_full`, `no_child_of_its_kind`, `runner_beats_failed_closed`, `held_for_queue_cap`, `workflow_not_runnable`, `returned_as_isolated`, `registered_elsewhere` |
+| `reason` / `horsies.reason` | `pool_stopping`, `pool_failed`, `queue_full`, `no_child_of_its_kind`, `runner_beats_failed_closed`, `held_for_queue_cap`, `workflow_not_runnable`, `returned_as_isolated`, `registered_elsewhere`, `awaiting_capable_worker` |
 
 ### horsies.task.starts.refused
 

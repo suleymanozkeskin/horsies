@@ -4,6 +4,7 @@ use tokio::time::timeout;
 use uuid::Uuid;
 
 use crate::core::lifecycle::{TerminalizationKind, TerminalizationOutcome};
+use crate::test_support::owed_notices::send_every_owed_notice;
 use crate::test_support::sql::{self, TestListener, TestPool};
 use crate::test_support::terminal_writes;
 
@@ -21,7 +22,15 @@ async fn next_notification(listener: &mut TestListener) -> tokio_postgres::Notif
         .expect("monitoring listener failed")
 }
 
-async fn assert_notification(listener: &mut TestListener, channel: &str, payload: &str) {
+/// The next notification after the owed notices of the committed writes
+/// went out (a drain on `pool`) is `payload` on `channel`.
+async fn assert_notification(
+    pool: &TestPool,
+    listener: &mut TestListener,
+    channel: &str,
+    payload: &str,
+) {
+    send_every_owed_notice(pool).await;
     let notification = next_notification(listener).await;
     assert_eq!(notification.channel(), channel);
     assert_eq!(notification.payload(), payload);
@@ -240,6 +249,7 @@ async fn migration_0038_monitoring_triggers_deliver_each_channel() {
         .expect("listen task channel");
     seed_task(&pool, task_id, "w1_trigger_task").await;
     assert_notification(
+        &pool,
         &mut task_listener,
         TASK_STATUS_CHANNEL,
         &task_id.to_string(),
@@ -258,6 +268,7 @@ async fn migration_0038_monitoring_triggers_deliver_each_channel() {
     .await
     .expect("update task status");
     assert_notification(
+        &pool,
         &mut task_listener,
         TASK_STATUS_CHANNEL,
         &task_id.to_string(),
@@ -274,6 +285,7 @@ async fn migration_0038_monitoring_triggers_deliver_each_channel() {
         .expect("listen workflow channel");
     seed_workflow(&pool, workflow_id).await;
     assert_notification(
+        &pool,
         &mut workflow_listener,
         WORKFLOW_STATUS_CHANNEL,
         &workflow_id.to_string(),
@@ -285,6 +297,7 @@ async fn migration_0038_monitoring_triggers_deliver_each_channel() {
         .await
         .expect("update workflow status");
     assert_notification(
+        &pool,
         &mut workflow_listener,
         WORKFLOW_STATUS_CHANNEL,
         &workflow_id.to_string(),
@@ -300,11 +313,17 @@ async fn migration_0038_monitoring_triggers_deliver_each_channel() {
         .await
         .expect("listen worker channel");
     seed_worker_state(&pool, &worker_id).await;
-    assert_notification(&mut worker_listener, WORKER_STATE_CHANNEL, &worker_id).await;
+    assert_notification(
+        &pool,
+        &mut worker_listener,
+        WORKER_STATE_CHANNEL,
+        &worker_id,
+    )
+    .await;
     // The worker-state trigger fires on INSERT only (0001_tables.sql): an
-    // update of a snapshot sends nothing. A marker sent after the update
-    // commits is the next event on the channel; an event of the update
-    // would arrive before it.
+    // update of a snapshot owes nothing. A marker sent after the update
+    // commits and a drain sends the owed notices is the next event on the
+    // channel; an event of the update would arrive before it.
     sql::query(
         "UPDATE horsies_worker_states
          SET tasks_running = 1
@@ -314,6 +333,7 @@ async fn migration_0038_monitoring_triggers_deliver_each_channel() {
     .execute(&pool)
     .await
     .expect("update worker state");
+    send_every_owed_notice(&pool).await;
     let marker = format!("{worker_id}-after-update");
     sql::query("SELECT pg_notify($1, $2)")
         .bind(WORKER_STATE_CHANNEL)
@@ -321,7 +341,7 @@ async fn migration_0038_monitoring_triggers_deliver_each_channel() {
         .execute(&pool)
         .await
         .expect("send the marker event");
-    assert_notification(&mut worker_listener, WORKER_STATE_CHANNEL, &marker).await;
+    assert_notification(&pool, &mut worker_listener, WORKER_STATE_CHANNEL, &marker).await;
 
     sql::query("DELETE FROM horsies_worker_states WHERE worker_id = $1")
         .bind(&worker_id)
@@ -356,7 +376,13 @@ async fn a_start_sends_no_status_event() {
         .expect("listen status channel");
 
     seed_task(&pool, task_id, "status_event_task").await;
-    assert_notification(&mut listener, TASK_STATUS_CHANNEL, &task_id.to_string()).await;
+    assert_notification(
+        &pool,
+        &mut listener,
+        TASK_STATUS_CHANNEL,
+        &task_id.to_string(),
+    )
+    .await;
 
     // Each status change writes the claim columns as the lifecycle writers
     // do: a claim sets its lease and its claim generation, the start keeps
@@ -378,14 +404,23 @@ async fn a_start_sends_no_status_event() {
         .expect("change status");
         match sends_event {
             true => {
-                assert_notification(&mut listener, TASK_STATUS_CHANNEL, &task_id.to_string()).await;
+                assert_notification(
+                    &pool,
+                    &mut listener,
+                    TASK_STATUS_CHANNEL,
+                    &task_id.to_string(),
+                )
+                .await;
             }
-            false => assert!(
-                timeout(Duration::from_millis(250), listener.recv())
-                    .await
-                    .is_err(),
-                "the start must send no status event"
-            ),
+            false => {
+                send_every_owed_notice(&pool).await;
+                assert!(
+                    timeout(Duration::from_millis(250), listener.recv())
+                        .await
+                        .is_err(),
+                    "the start must send no status event"
+                );
+            }
         }
     }
 
@@ -415,7 +450,13 @@ async fn a_terminal_move_sends_task_done_and_the_status_event() {
         .expect("listen task-done channel");
 
     seed_task(&pool, task_id, "w1_terminal_move_task").await;
-    assert_notification(&mut listener, TASK_STATUS_CHANNEL, &task_id.to_string()).await;
+    assert_notification(
+        &pool,
+        &mut listener,
+        TASK_STATUS_CHANNEL,
+        &task_id.to_string(),
+    )
+    .await;
 
     let outcomes = terminal_writes::cancel_live_task(&pool, task_id, false)
         .await
@@ -427,8 +468,20 @@ async fn a_terminal_move_sends_task_done_and_the_status_event() {
             ..
         }]
     ));
-    assert_notification(&mut listener, TASK_DONE_CHANNEL, &task_id.to_string()).await;
-    assert_notification(&mut listener, TASK_STATUS_CHANNEL, &task_id.to_string()).await;
+    assert_notification(
+        &pool,
+        &mut listener,
+        TASK_DONE_CHANNEL,
+        &task_id.to_string(),
+    )
+    .await;
+    assert_notification(
+        &pool,
+        &mut listener,
+        TASK_STATUS_CHANNEL,
+        &task_id.to_string(),
+    )
+    .await;
 
     let live_count: i64 = sql::query_scalar("SELECT count(*) FROM horsies_tasks WHERE id = $1")
         .bind(task_id)

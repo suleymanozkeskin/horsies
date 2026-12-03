@@ -1,6 +1,7 @@
 //! The advance of a parent from its finished child: from a child that is
-//! already COMPLETED, in a recovery pass where one parent's write fails, and
-//! in a phase 2 whose parent write fails once with a connection error.
+//! already COMPLETED, with a level that the fence of a pass refuses, in a
+//! recovery pass where one parent's write fails, and in a phase 2 whose
+//! parent write fails once with a connection error.
 //!
 //! The core advances the parent after the commit that ends the child, one
 //! transaction per level (`horsies_workflow_child_finish`, from phase 2 and
@@ -9,16 +10,21 @@
 use uuid::Uuid;
 
 use super::support::{
-    advance_parent_of, execute, finish_phase1, node, ok, seed_node, seed_node_task, seed_workflow,
-    shared_pool, stored_result, workflow_status, IsolatedDatabase, LiveStatus, NodeSeed,
-    ParentLink, WorkflowSeed,
+    advance_parent_of, broker, execute, finish_phase1, node, ok, seed_node, seed_node_task,
+    seed_workflow, shared_pool, stored_result, workflow_status, IsolatedDatabase, LiveStatus,
+    NodeSeed, ParentLink, WorkflowSeed,
 };
 use crate::broker::PostgresBroker;
 use crate::core::TaskResult;
+use crate::db::CheckoutClass;
 use crate::test_support::child_specs::TestChildSpecs;
 use crate::test_support::sql::{self, TestPool};
 use crate::worker::execution::{run_phase2, Phase2Work, PhaseTwoForm};
+use crate::worker::recovery::fence::{AdmitFirstUnits, Fenced};
 use crate::workflow_engine::recovery::recover_stuck_workflows_observed_with;
+use crate::workflow_engine::steps::{
+    advance_parents_under, DriveBudget, OwedParentAdvances, ParentAdvance,
+};
 
 /// The definition key that the parent nodes name (the tests resolve no child).
 const CHILD_KEY: &str = "tests.port.denest_child.v1";
@@ -128,6 +134,68 @@ async fn a_completed_child_advances_every_ancestor_level() {
 
     assert_eq!(statuses(&pool, parent).await, completed_twice());
     assert_eq!(statuses(&pool, grandparent).await, completed_twice());
+}
+
+/// grandparent <- parent <- child, with the child already COMPLETED, and a
+/// fence that admits one unit. The first level of the advance is admitted:
+/// it advances the parent node and completes the parent. The fence refuses
+/// the second level, which does not run: the grandparent node and the
+/// grandparent stay RUNNING, and the drive ends stopped at the fence.
+/// Recovery case 1.6 advances the grandparent node in a later pass.
+#[tokio::test]
+async fn an_advance_level_that_the_fence_refuses_does_not_run() {
+    let pool = shared_pool().await;
+    let grandparent = seed_workflow(&pool, &WorkflowSeed::running()).await;
+    let parent = seed_workflow(
+        &pool,
+        &WorkflowSeed::child(ParentLink::of_root(grandparent, 0)).output(0),
+    )
+    .await;
+    let child = seed_workflow(
+        &pool,
+        &WorkflowSeed::child(ParentLink {
+            workflow_id: parent,
+            task_index: 0,
+            root_workflow_id: grandparent,
+            depth: 2,
+        })
+        .status("COMPLETED")
+        .output(0)
+        .result(child_result()),
+    )
+    .await;
+    seed_node(
+        &pool,
+        &NodeSeed::sub_workflow(grandparent, 0, "RUNNING", CHILD_KEY, Some(parent)),
+    )
+    .await;
+    seed_node(
+        &pool,
+        &NodeSeed::sub_workflow(parent, 0, "RUNNING", CHILD_KEY, Some(child)),
+    )
+    .await;
+    let fence = AdmitFirstUnits::new(1);
+
+    let advanced = advance_parents_under(
+        &broker(&pool),
+        CheckoutClass::Reserved,
+        OwedParentAdvances::of(ParentAdvance::Owed {
+            child_workflow_id: child,
+        }),
+        &TestChildSpecs::empty(),
+        DriveBudget::OneUnitDeadline,
+        &fence,
+    )
+    .await
+    .expect("no level of the advance fails");
+
+    assert_eq!(advanced, Fenced::Stopped(()));
+    assert_eq!(fence.asked(), 2, "each level asks the fence");
+    assert_eq!(statuses(&pool, parent).await, completed_twice());
+    assert_eq!(
+        statuses(&pool, grandparent).await,
+        ("RUNNING".to_owned(), "RUNNING".to_owned())
+    );
 }
 
 /// `test_recovery_isolates_poison_child_and_continues`: two parents of

@@ -1,6 +1,6 @@
 """Setup shared by the round-trip tests: URLs through a ``RoundTripProxy``,
-the steady-state turns of a statement, and seeded task rows owned by
-``WORKER_ID``.
+the steady-state turns of a statement, seeded task rows owned by
+``WORKER_ID``, and the drain of the notices that raw SQL writes owe.
 """
 
 from __future__ import annotations
@@ -22,6 +22,10 @@ TASK_NAME: Final = 'round_trip_task'
 WORKER_ID: Final = 'round-trip-worker'
 CLAIM_LEASE: Final = timedelta(hours=1)
 """The lease of a seeded CLAIMED row: live for the whole test."""
+
+DRAIN_ROW_LIMIT: Final = 1048
+"""The rows that one drain of the core takes (8 MiB of notices of the largest
+payload)."""
 
 WARM_RUNS: Final = 7
 """psycopg prepares a statement on its sixth use on a connection, with one
@@ -125,3 +129,18 @@ async def steady_state_turns[CaseT](
         case = await arrange()
         turns = await recorded_turns(proxy, act, case)
     return case, turns
+
+
+async def drain_owed_notices(session: AsyncSession) -> None:
+    """Send the notices that committed raw SQL writes owe: one drain
+    (``horsies_send_owed_notices``) in a transaction of its own, committed.
+
+    A write through a horsies handle starts the drain itself; a raw SQL
+    write of a test does not. The session must have no open transaction
+    with a transaction id: the drain refuses one.
+    """
+    _ = await session.execute(
+        text('SELECT notices_sent FROM horsies_send_owed_notices(:row_limit)'),
+        {'row_limit': DRAIN_ROW_LIMIT},
+    )
+    await session.commit()

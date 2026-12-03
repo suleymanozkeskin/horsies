@@ -141,6 +141,14 @@ pub enum LeafCreation {
         leaf_name: String,
         id_index_name: String,
     },
+    /// The catalog recorded the leaf as attached and its relation was gone.
+    /// The old catalog row is in `horsies_task_history_leaf_losses`; the
+    /// leaf, its catalog row and its indexes exist again, and a history leaf
+    /// is published. The rows that the lost relation held are not recovered.
+    RecreatedAfterLoss {
+        leaf_name: String,
+        id_index_name: String,
+    },
     RetentionClassAbsent {
         class_key: String,
     },
@@ -300,6 +308,10 @@ mod tests {
                 leaf_name: "leaf".into(),
                 id_index_name: "leaf_task_idx".into(),
             },
+            LeafCreation::RecreatedAfterLoss {
+                leaf_name: "leaf".into(),
+                id_index_name: "leaf_task_idx".into(),
+            },
             LeafCreation::RetentionClassAbsent {
                 class_key: "finite".into(),
             },
@@ -320,7 +332,7 @@ mod tests {
                 detail: "bound mismatch".into(),
             },
         ];
-        assert_eq!(creations.len(), 9);
+        assert_eq!(creations.len(), 10);
 
         let drops = [
             LeafDrop::Busy {

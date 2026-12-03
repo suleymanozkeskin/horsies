@@ -2,6 +2,8 @@
 //
 // - A reply that the server committed and the client never read (a proxy drops it): `app.resend` and
 //   `app.resendStart` give the first send's task and the first start's workflow, and the database holds one row.
+// - A resend that a dropped history partition refuses (SQLSTATE `55H01`) is `ENQUEUE_FAILED` and retryable; the resend
+//   after the partition is created again gives the first send's task.
 // - A send that fails its contract writes no row.
 // - Concurrent starts of one workflow id write one workflow.
 //
@@ -192,6 +194,83 @@ describe("a send whose reply is lost after the commit", () => {
         assert.equal(resent.value.taskId, lost.taskId);
         assert.equal(await taskRowsOf(lost.taskId), 1, "the resend writes no second row");
         assert.equal(await countOf("rows of the input", `SELECT count(*) FROM horsies_tasks WHERE task_name = '${sentTask.name}' AND id = '${lost.taskId}'`), 1);
+      } finally {
+        await closeApp(app);
+        await proxy.stop();
+      }
+    }),
+  );
+});
+
+/** The SQL text of the name of tomorrow's history partition of the default class `standard_30d`. */
+const TOMORROWS_LEAF_SQL =
+  "SELECT horsies_history_leaf_name('standard_30d', date_trunc('day', now(), 'UTC') + interval '1 day')";
+
+/** Runs `sql` on the session of the test. Fails the test on a database error. */
+async function execute(subject: string, sql: string): Promise<void> {
+  const rows = await world.session.query(sql);
+
+  if (!rows.ok) {
+    assert.fail(`${subject}: ${postgresErrorText(rows.error)}`);
+  }
+}
+
+/** The first value of the first row of `sql`, as text. Fails the test on a database error. */
+async function textOf(subject: string, sql: string): Promise<string> {
+  const rows = await world.session.query(sql);
+
+  if (!rows.ok) {
+    assert.fail(`${subject}: ${postgresErrorText(rows.error)}`);
+  }
+
+  const value = rows.value.rows[0]?.[0];
+
+  if (value === undefined || value === null) {
+    assert.fail(`${subject}: the statement gave no text value`);
+  }
+
+  return value;
+}
+
+describe("a resend that a dropped history partition refuses", () => {
+  test("is ENQUEUE_FAILED with the retryable 55H01, and the resend after the partition is created again gives the first send's task", async () =>
+    withWorld(async () => {
+      const { proxy, app } = await proxiedApp();
+
+      try {
+        proxy.dropReplyOfNext(SEND_STATEMENT_FRAGMENT);
+
+        const lost = enqueueFailedOf(await app.send(sentTask, { n: 1 }));
+        const leaf = await textOf("the name of tomorrow's partition", TOMORROWS_LEAF_SQL);
+
+        await execute("drop tomorrow's partition out of band", `DROP TABLE ${leaf}`);
+
+        const refused = await app.resend(lost);
+
+        assert.ok(!refused.ok, "the resend met the dropped partition");
+
+        const { error } = refused;
+
+        assert.ok(error.code === "ENQUEUE_FAILED", `the refusal is ENQUEUE_FAILED: ${error.code}`);
+        assert.ok(error.retryable, "the refusal is retryable");
+
+        const { cause } = error;
+
+        assert.ok(
+          cause.kind === "coreFailure" && cause.failure === "server" && cause.sqlstate === "55H01" && cause.retryable,
+          `the cause is the retryable server error 55H01: ${JSON.stringify(cause)}`,
+        );
+
+        await execute(
+          "create tomorrow's partition again",
+          "SELECT horsies_create_history_leaf('standard_30d', date_trunc('day', now(), 'UTC') + interval '1 day')",
+        );
+
+        const resent = await app.resend(lost);
+
+        assert.ok(resent.ok, `the resend gives a handle: ${resent.ok ? "" : resent.error.code}`);
+        assert.equal(resent.value.taskId, lost.taskId);
+        assert.equal(await taskRowsOf(lost.taskId), 1, "the resends write no second row");
       } finally {
         await closeApp(app);
         await proxy.stop();

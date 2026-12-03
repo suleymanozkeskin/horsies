@@ -25,6 +25,7 @@ use crate::core::lifecycle::{
     OwnedClaim, TerminalizationCommand, TerminalizationKind, TerminalizationOutcome,
 };
 use crate::db::StatementFailure;
+use crate::test_support::owed_notices::pump_until_idle;
 use crate::test_support::sql::{self, TestPool};
 use crate::worker::execution::{
     finalize_workflow_phase, FinalizeError, FinalizeStage, PhaseTwoForm,
@@ -278,6 +279,15 @@ async fn a_dead_connection_fails_phase_two_as_retryable() {
     let proxied = single_session_pool(&proxy.url(upstream)).await;
     let broker = PostgresBroker::from_test_url(proxied.url(), crate::ClientFamily::Rust);
     plain_phase_two(&broker).await.expect("warm up");
+    let open = broker
+        .core_pools_for_read()
+        .expect("the pools of the broker");
+    pump_until_idle(open.notices()).await;
+    assert_eq!(
+        open.notices().counts().pokes,
+        0,
+        "the wake owes no notice, so it pokes no drain"
+    );
     proxy.reset_round_trips();
 
     proxy.drop_next_reply();

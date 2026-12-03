@@ -25,6 +25,7 @@ use crate::core::lifecycle::{
     TerminalizationOutcome, WorkerOwned,
 };
 use crate::core::types::status::TaskStatus;
+use crate::test_support::owed_notices::send_every_owed_notice;
 use crate::test_support::sql::{self, TestListener, TestPool, TestPoolOptions};
 use crate::test_support::terminal_writes::{self, StaleFailure, TerminalFailure};
 use crate::test_support::{cover_partitions, migrated_pool};
@@ -548,8 +549,10 @@ async fn fused_applies_with_attempt_notify_and_generation_fence() {
     .await;
 
     // The function builds the wake from the locked row: the queue of the
-    // matrix seed and the constant payload.
+    // matrix seed and the constant payload. The notices of the seed go out
+    // before the listener listens.
     let channel = "task_queue_default";
+    send_every_owed_notice(&pool).await;
     let mut listener = TestListener::connect_with(&pool).await.expect("listener");
     listener
         .listen("task_done")
@@ -616,6 +619,8 @@ async fn fused_applies_with_attempt_notify_and_generation_fence() {
         "attempt snapshot is the only retained home"
     );
 
+    // The function owes its notices; a drain sends them after the commit.
+    send_every_owed_notice(&pool).await;
     let first = tokio::time::timeout(std::time::Duration::from_secs(5), listener.recv())
         .await
         .expect("first notify within timeout")

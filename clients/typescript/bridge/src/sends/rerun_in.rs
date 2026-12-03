@@ -39,7 +39,7 @@
 use chrono::{DateTime, Utc};
 use horsies_core::core::config::app_databases::AppDatabaseName;
 use horsies_core::{
-    rerun_in_read, ClientFamily, CommandId, CommandReadError, CommandReadHandleError,
+    rerun_in_read, CallerCommit, ClientFamily, CommandId, CommandReadError, CommandReadHandleError,
     CommandResult, InputDisposition, InstallationId, RegisteredTaskCodes, RerunApplied,
     RerunInError, RerunInErrorCode, RerunInRead, RerunInWrite, RerunRefused, SqlStateOf,
     TaskSendError,
@@ -68,9 +68,10 @@ use crate::sends::early_end::thrown_now;
 use crate::sends::producer_handle::ProducerHandle;
 use crate::sends::send_in::{
     app_database_name, command_id_of, command_read_error_detail, declared_app_database,
-    found_installation, installation_of, line_advance_seen, line_number, CommandReadErrorCodeName,
-    CommandReadErrorDetail, FoundInstallationRecord, KeptByCaller, LineAdvanceSeenRecord,
-    ReleaseLineStageRecord, SendInRetryName, SqlStateRecord, TransactionAfterName,
+    found_installation, installation_of, line_advance_seen, line_number, prepared_broker,
+    CommandReadErrorCodeName, CommandReadErrorDetail, FoundInstallationRecord, KeptByCaller,
+    LineAdvanceSeenRecord, ReleaseLineStageRecord, SendInRetryName, SqlStateRecord,
+    TransactionAfterName,
 };
 use crate::values::boundary::{
     bigint_of_i64, epoch_micros_of, instant_of_epoch_micros, text_of_uuid, uuid_of_text,
@@ -722,9 +723,11 @@ fn checked_step(arguments: StepArguments<'_>) -> Result<RerunInStep, NativeThrow
 
 /// The answer of `writeRow`, the one row that the caller's driver gave for
 /// the second statement, which `decideRerunIn` gave for the same values and
-/// `readRow`. Builds both statements again; does no I/O. A `readRow` for
-/// which the decision gives no second statement is a defect of the package:
-/// `CLIENT_DEFECT`.
+/// `readRow`. Builds both statements again. A queued answer starts the
+/// watch of the caller's commit on the broker of `handle`, which the
+/// prepare connected; nothing waits. A `readRow` for which the decision
+/// gives no second statement, or a handle that never connected, is a defect
+/// of the package: `CLIENT_DEFECT`.
 #[napi(ts_return_type = "NativeEnvelope<RerunInAnswerRecord>")]
 #[allow(
     clippy::needless_pass_by_value,
@@ -732,6 +735,7 @@ fn checked_step(arguments: StepArguments<'_>) -> Result<RerunInStep, NativeThrow
     reason = "napi-rs passes the arguments of a JavaScript call by value, one per value of the rerun"
 )]
 pub fn rerun_in_answer(
+    handle: &CoreHandle,
     command: RerunCommandArg,
     policy: RerunPolicyArg,
     trace: TraceArgument,
@@ -741,6 +745,7 @@ pub fn rerun_in_answer(
     read_row: CallerRowArg,
     write_row: CallerRowArg,
 ) -> Envelope<RerunInAnswerRecord> {
+    let producer = ProducerHandle::of_process(handle);
     sync_call("rerun_in_answer", || {
         let arguments = StepArguments {
             command,
@@ -752,9 +757,17 @@ pub fn rerun_in_answer(
         };
         match checked_step(arguments)
             .and_then(|step| decided_write(&step, read_row).map(|write| (step, write)))
-        {
+            .and_then(|(step, write)| {
+                prepared_broker(producer.lazy_handle(), "rerunInAnswer")
+                    .map(|broker| (step, write, broker))
+            }) {
             Err(thrown) => Envelope::Thrown(thrown),
-            Ok((step, write)) => Envelope::Value(answer_of(&step, &write, write_row)),
+            Ok((step, write, broker)) => Envelope::Value(answer_of(
+                &step,
+                &write,
+                |commit| broker.watch_caller_commit(commit),
+                write_row,
+            )),
         }
     })
 }
@@ -772,10 +785,13 @@ fn decided_write(step: &RerunInStep, read_row: CallerRowArg) -> Result<RerunInWr
     })
 }
 
-/// The answer of `write_row` for `write`. Pure.
+/// The answer of `write_row` for `write`. A queued answer is given to
+/// `watch` (the call sites pass `PostgresBroker::watch_caller_commit`),
+/// which starts the watch of the caller's commit; a refusal calls nothing.
 fn answer_of(
     step: &RerunInStep,
     write: &RerunInWrite,
+    watch: impl FnOnce(CallerCommit<RerunApplied>) -> RerunApplied,
     write_row: CallerRowArg,
 ) -> RerunInAnswerRecord {
     let failed = |error: BridgeRerunError| RerunInAnswerRecord::Failed {
@@ -791,9 +807,12 @@ fn answer_of(
         }
     };
     match write.answer(&row) {
-        Ok(_applied) => RerunInAnswerRecord::Queued {
-            command_id: write.command_id().to_string(),
-        },
+        Ok(commit) => {
+            let _applied = watch(commit);
+            RerunInAnswerRecord::Queued {
+                command_id: write.command_id().to_string(),
+            }
+        }
         Err(stop) => failed(stop.into_error(step.database.clone(), write.command_id())),
     }
 }

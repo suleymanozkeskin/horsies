@@ -1,1 +1,1215 @@
 # Revert checks of the next integration group (every check of the group). Format: ci/README.md.
+
+# ---- Coverage: a cataloged leaf whose relation is gone is created again; the loss row keeps its catalog facts ----
+# Each mutation removes one property of the recreation (migration 1030 and the coverage pass): the recreate arm,
+# the loss row, the index-name guard, the reader publication, the loss write inside the subtransaction, the names
+# in the pass outcome and in the health payload, the decode of the outcome and the lock steps of the leaf creation.
+
+[[check]]
+id = "lost-leaf-recreate-arm"
+file = "core/migrations/1030_history_leaf_losses.sql"
+find = '''
+    IF v_state.state NOT IN ('ABSENT', 'INDEX_DAMAGED')
+       AND v_state.conflict_kind IS DISTINCT FROM 'CATALOG_WITHOUT_RELATION' THEN
+'''
+replace = '''
+    IF v_state.state NOT IN ('ABSENT', 'INDEX_DAMAGED') THEN
+'''
+command = 'cargo test -p horsies-core --lib -- sql_tests::history_maintenance_sql::history_maintenance_cases_pass core::history::partitions::tests::coverage_ports::an_in_horizon_loss_is_created_again_at_worker_startup'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_leaflost1_" }
+
+[[check]]
+id = "lost-leaf-loss-row-written"
+file = "core/migrations/1030_history_leaf_losses.sql"
+find = '''
+                    FROM horsies_task_history_leaf_catalog AS c
+                    WHERE c.leaf_name = p_leaf_name;
+'''
+replace = '''
+                    FROM horsies_task_history_leaf_catalog AS c
+                    WHERE c.leaf_name = p_leaf_name AND FALSE;
+'''
+command = 'cargo test -p horsies-core --lib -- sql_tests::history_maintenance_sql::history_maintenance_cases_pass'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_leaflost2_" }
+
+[[check]]
+id = "lost-leaf-foreign-index-guard"
+file = "core/migrations/1030_history_leaf_losses.sql"
+find = '''
+            AND NOT EXISTS (
+                SELECT 1 FROM horsies_history_leaf_indexes(p_leaf_kind, p_leaf_name) AS i WHERE i.holder <> 'NONE'
+            );
+'''
+replace = '''
+            ;
+'''
+command = 'cargo test -p horsies-core --lib -- sql_tests::history_maintenance_sql::history_maintenance_cases_pass'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_leaflost3_" }
+
+# Only the third SQL case (the in-horizon leaf) proves the publication: it publishes the readers between the drop and
+# the recreation. In the other cases the readers compare as current without a new publication, because the recreated
+# leaf has the old name and bounds. Do not remove that case.
+[[check]]
+id = "lost-leaf-recreated-history-published"
+file = "core/migrations/1030_history_leaf_losses.sql"
+find = "            IF v_outcome IN ('CREATED', 'RECREATED_AFTER_LOSS') AND p_leaf_kind = 'HISTORY' THEN"
+replace = "            IF v_outcome = 'CREATED' AND p_leaf_kind = 'HISTORY' THEN"
+command = 'cargo test -p horsies-core --lib -- sql_tests::history_maintenance_sql::history_maintenance_cases_pass'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_leaflost4_" }
+
+[[check]]
+id = "lost-leaf-move-rolls-back-with-busy"
+file = "core/migrations/1030_history_leaf_losses.sql"
+find = '''
+    BEGIN
+        SELECT * INTO STRICT v_state
+'''
+replace = '''
+    IF v_state.conflict_kind IS NOT DISTINCT FROM 'CATALOG_WITHOUT_RELATION' THEN
+        INSERT INTO horsies_task_history_leaf_losses
+        SELECT c.leaf_name, c.class_key, c.lower_anchor, c.upper_anchor, c.index_schema_version, c.created_at,
+            clock_timestamp()
+        FROM horsies_task_history_leaf_catalog AS c
+        WHERE c.leaf_name = p_leaf_name;
+    END IF;
+    BEGIN
+        SELECT * INTO STRICT v_state
+'''
+command = 'cargo test -p horsies-core --lib -- sql_tests::history_maintenance_sql::history_maintenance_two_session_cases_pass'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_leaflost5_" }
+
+[[check]]
+id = "recreated-history-leaf-named-by-the-pass"
+file = "core/src/core/history/maintenance/coverage.rs"
+find = '''
+                warn_recreated_lost_leaf(&leaf.class_key, &leaf_name);
+                repair.recreated_lost.push(leaf_name);
+'''
+replace = '''
+                warn_recreated_lost_leaf(&leaf.class_key, &leaf_name);
+'''
+command = 'cargo test -p horsies-core --lib -- core::history::partitions::tests::coverage_ports::an_in_horizon_loss_is_created_again_at_worker_startup --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_leaflost6_" }
+
+[[check]]
+id = "recreated-heartbeat-leaf-named-by-the-pass"
+file = "core/src/core/history/maintenance/coverage.rs"
+find = '''
+                warn_recreated_lost_leaf(HEARTBEAT_CLASS_KEY, &leaf_name);
+                repair.recreated_lost.push(leaf_name);
+'''
+replace = '''
+                warn_recreated_lost_leaf(HEARTBEAT_CLASS_KEY, &leaf_name);
+'''
+command = 'cargo test -p horsies-core --lib -- core::history::partitions::tests::coverage_ports::a_lost_current_heartbeat_leaf_is_created_again_at_worker_startup --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_leaflost7_" }
+
+[[check]]
+id = "failed-pass-keeps-recreated-leaves"
+file = "core/src/core/history/maintenance/coverage.rs"
+find = '''
+        absent_leaves: final_probe.absent_leaves,
+        recreated_lost_leaves,
+'''
+replace = '''
+        absent_leaves: final_probe.absent_leaves,
+        recreated_lost_leaves: recreated_lost_leaves.into_iter().take(0).collect(),
+'''
+command = 'cargo test -p horsies-core --lib -- core::history::partitions::tests::coverage_ports::a_failed_pass_names_the_lost_leaves_that_it_created_again --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_leaflost8_" }
+
+[[check]]
+id = "health-names-recreated-leaves"
+file = "core/src/worker/recovery.rs"
+find = '''                "recreated_lost_leaves": ensured.recreated_lost_leaves,'''
+replace = '''                "recreated_lost_leaves": Vec::<String>::new(),'''
+command = 'cargo test -p horsies-core --lib -- worker::recovery::reaper_pass_ports::a_reaper_pass_creates_a_lost_leaf_again_and_names_it_in_the_health_payload --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_leaflost9_" }
+
+[[check]]
+id = "coverage-runs-once-in-a-reaper-pass"
+file = "core/src/worker/recovery.rs"
+find = '        CoverageBeforeTheSteps::Ran(CoveragePassVerdict::Ensured) => {}'
+replace = '''        CoverageBeforeTheSteps::Ran(CoveragePassVerdict::Ensured) => {
+            partition_coverage_part(reaper, state, fence).await?;
+        }'''
+command = 'cargo test -p horsies-core --lib -- worker::recovery::reaper_pass_ports::a_reaper_pass_creates_a_lost_leaf_again_and_names_it_in_the_health_payload --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_onecover_" }
+
+[[check]]
+id = "coverage-runs-again-after-a-failed-early-pass"
+file = "core/src/worker/recovery.rs"
+find = '''        CoverageBeforeTheSteps::Ran(CoveragePassVerdict::NotEnsured) => {
+            partition_coverage_part(reaper, state, fence).await?;
+        }'''
+replace = '        CoverageBeforeTheSteps::Ran(CoveragePassVerdict::NotEnsured) => {}'
+command = 'cargo test -p horsies-core --lib -- worker::recovery::reaper_pass_ports::a_failed_early_pass_leaves_the_coverage_pass_of_the_due_maintenance_to_run --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_coverretry_" }
+
+[[check]]
+id = "coverage-runs-in-maintenance-with-no-early-pass"
+file = "core/src/worker/recovery.rs"
+find = '''        CoverageBeforeTheSteps::NotRun => {
+            partition_coverage_part(reaper, state, fence).await?;
+        }'''
+replace = '        CoverageBeforeTheSteps::NotRun => {}'
+command = 'cargo test -p horsies-core --lib -- worker::recovery::reaper_pass_ports::a_reaper_pass_with_current_readers_runs_the_coverage_pass_of_its_due_maintenance --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_covernorun_" }
+
+[[check]]
+id = "recreated-after-loss-decoded"
+file = "core/src/core/history/maintenance/coverage_functions.rs"
+find = '''        ("RECREATED_AFTER_LOSS", Some(leaf_name)) => Ok(LeafCreation::RecreatedAfterLoss {'''
+replace = '''        ("RECREATED_AFTER_LOSS_REMOVED", Some(leaf_name)) => Ok(LeafCreation::RecreatedAfterLoss {'''
+command = 'cargo test -p horsies-core --lib -- core::history::maintenance::coverage_functions::tests::every_leaf_creation_outcome_maps_onto_its_variant --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "leaf-create-lock-steps-cover-the-loss-move"
+file = "core/src/core/history/maintenance/coverage.rs"
+find = "const LEAF_CREATE_LOCK_STEPS: NonZeroU32 = match NonZeroU32::new(5) {"
+replace = "const LEAF_CREATE_LOCK_STEPS: NonZeroU32 = match NonZeroU32::new(4) {"
+command = 'cargo test -p horsies-core --lib -- core::history::maintenance::coverage::leaf_creation_bound_tests::the_lock_steps_are_the_waiting_statements_of_the_leaf_function --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "python-coverage-record-names-recreated-leaves"
+file = "clients/python/bridge/src/operations/coverage.rs"
+find = "            recreated_lost_leaves: ensured.recreated_lost_leaves,"
+replace = "            recreated_lost_leaves: Vec::new(),"
+command = "cargo test -p horsies-python --lib -- operations::coverage::tests::each_end_of_a_pass_has_its_own_record"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recreated-leaf-not-counted-as-created"
+file = "core/src/core/history/maintenance/coverage.rs"
+find = '''
+            Ok(LeafCreation::RecreatedAfterLoss { leaf_name, .. }) => {
+                warn_recreated_lost_leaf(&leaf.class_key, &leaf_name);
+'''
+replace = '''
+            Ok(LeafCreation::RecreatedAfterLoss { leaf_name, .. }) => {
+                repair.created_history += 1;
+                warn_recreated_lost_leaf(&leaf.class_key, &leaf_name);
+'''
+command = 'cargo test -p horsies-core --lib -- core::history::partitions::tests::coverage_ports::an_in_horizon_loss_is_created_again_at_worker_startup --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_leaflost13_" }
+
+# Two guards hold the property "only CATALOG_WITHOUT_RELATION is repaired": the entry condition and the v_lost
+# condition. One edit that removes one guard changes no outcome, so this mutation removes both.
+[[check]]
+id = "lost-leaf-only-the-lost-state-is-repaired"
+file = "core/migrations/1030_history_leaf_losses.sql"
+find = '''
+    IF v_state.state NOT IN ('ABSENT', 'INDEX_DAMAGED')
+       AND v_state.conflict_kind IS DISTINCT FROM 'CATALOG_WITHOUT_RELATION' THEN
+        RETURN QUERY SELECT CASE v_state.state WHEN 'CONFORMANT' THEN 'ALREADY_CONFORMANT' ELSE v_state.state END,
+            v_state.conflict_kind;
+        RETURN;
+    END IF;
+    IF NOT pg_try_advisory_xact_lock(horsies_task_history_leaf_lock_key(p_class_key, p_lower_anchor)) THEN
+        RETURN QUERY SELECT 'BUSY'::text, NULL::text;
+        RETURN;
+    END IF;
+
+    BEGIN
+        SELECT * INTO STRICT v_state
+        FROM horsies_history_leaf_state(p_leaf_kind, p_class_key, p_parent_name, p_leaf_name, 'AT', p_lower_anchor,
+                                        p_upper_anchor);
+        IF v_state.state = 'ABSENT' OR v_state.conflict_kind IS NOT DISTINCT FROM 'CATALOG_WITHOUT_RELATION' THEN
+            EXECUTE format('LOCK TABLE ONLY %I IN ACCESS EXCLUSIVE MODE NOWAIT', p_parent_name);
+        ELSIF v_state.state = 'INDEX_DAMAGED' THEN
+            EXECUTE format('LOCK TABLE ONLY %I IN ACCESS EXCLUSIVE MODE NOWAIT', p_leaf_name);
+        END IF;
+        SELECT * INTO STRICT v_state
+        FROM horsies_history_leaf_state(p_leaf_kind, p_class_key, p_parent_name, p_leaf_name, 'AT', p_lower_anchor,
+                                        p_upper_anchor);
+        -- The relation is gone, so each canonical index name that a relation holds belongs to another relation: the
+        -- index loop below could not create the index. Such a leaf is a conflict and stays as it is.
+        v_lost := v_state.conflict_kind IS NOT DISTINCT FROM 'CATALOG_WITHOUT_RELATION'
+            AND NOT EXISTS (
+                SELECT 1 FROM horsies_history_leaf_indexes(p_leaf_kind, p_leaf_name) AS i WHERE i.holder <> 'NONE'
+            );
+'''
+replace = '''
+    IF v_state.state NOT IN ('ABSENT', 'INDEX_DAMAGED', 'CATALOG_CONFLICT') THEN
+        RETURN QUERY SELECT CASE v_state.state WHEN 'CONFORMANT' THEN 'ALREADY_CONFORMANT' ELSE v_state.state END,
+            v_state.conflict_kind;
+        RETURN;
+    END IF;
+    IF NOT pg_try_advisory_xact_lock(horsies_task_history_leaf_lock_key(p_class_key, p_lower_anchor)) THEN
+        RETURN QUERY SELECT 'BUSY'::text, NULL::text;
+        RETURN;
+    END IF;
+
+    BEGIN
+        SELECT * INTO STRICT v_state
+        FROM horsies_history_leaf_state(p_leaf_kind, p_class_key, p_parent_name, p_leaf_name, 'AT', p_lower_anchor,
+                                        p_upper_anchor);
+        IF v_state.state = 'ABSENT' OR v_state.conflict_kind IS NOT DISTINCT FROM 'CATALOG_WITHOUT_RELATION' THEN
+            EXECUTE format('LOCK TABLE ONLY %I IN ACCESS EXCLUSIVE MODE NOWAIT', p_parent_name);
+        ELSIF v_state.state = 'INDEX_DAMAGED' THEN
+            EXECUTE format('LOCK TABLE ONLY %I IN ACCESS EXCLUSIVE MODE NOWAIT', p_leaf_name);
+        END IF;
+        SELECT * INTO STRICT v_state
+        FROM horsies_history_leaf_state(p_leaf_kind, p_class_key, p_parent_name, p_leaf_name, 'AT', p_lower_anchor,
+                                        p_upper_anchor);
+        -- The relation is gone, so each canonical index name that a relation holds belongs to another relation: the
+        -- index loop below could not create the index. Such a leaf is a conflict and stays as it is.
+        v_lost := v_state.state = 'CATALOG_CONFLICT'
+            AND NOT EXISTS (
+                SELECT 1 FROM horsies_history_leaf_indexes(p_leaf_kind, p_leaf_name) AS i WHERE i.holder <> 'NONE'
+            );
+'''
+command = 'cargo test -p horsies-core --lib -- sql_tests::history_maintenance_sql::history_maintenance_cases_pass'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_leaflost14_" }
+
+# The narrow form of the check above: both guards widened to METADATA_MISMATCH only. A lost leaf whose catalog row
+# records a detach is then created again. The recorded-detach case of the SQL cases fails on its own assertion.
+[[check]]
+id = "lost-leaf-recorded-detach-is-not-recreated"
+file = "core/migrations/1030_history_leaf_losses.sql"
+find = '''
+    IF v_state.state NOT IN ('ABSENT', 'INDEX_DAMAGED')
+       AND v_state.conflict_kind IS DISTINCT FROM 'CATALOG_WITHOUT_RELATION' THEN
+        RETURN QUERY SELECT CASE v_state.state WHEN 'CONFORMANT' THEN 'ALREADY_CONFORMANT' ELSE v_state.state END,
+            v_state.conflict_kind;
+        RETURN;
+    END IF;
+    IF NOT pg_try_advisory_xact_lock(horsies_task_history_leaf_lock_key(p_class_key, p_lower_anchor)) THEN
+        RETURN QUERY SELECT 'BUSY'::text, NULL::text;
+        RETURN;
+    END IF;
+
+    BEGIN
+        SELECT * INTO STRICT v_state
+        FROM horsies_history_leaf_state(p_leaf_kind, p_class_key, p_parent_name, p_leaf_name, 'AT', p_lower_anchor,
+                                        p_upper_anchor);
+        IF v_state.state = 'ABSENT' OR v_state.conflict_kind IS NOT DISTINCT FROM 'CATALOG_WITHOUT_RELATION' THEN
+            EXECUTE format('LOCK TABLE ONLY %I IN ACCESS EXCLUSIVE MODE NOWAIT', p_parent_name);
+        ELSIF v_state.state = 'INDEX_DAMAGED' THEN
+            EXECUTE format('LOCK TABLE ONLY %I IN ACCESS EXCLUSIVE MODE NOWAIT', p_leaf_name);
+        END IF;
+        SELECT * INTO STRICT v_state
+        FROM horsies_history_leaf_state(p_leaf_kind, p_class_key, p_parent_name, p_leaf_name, 'AT', p_lower_anchor,
+                                        p_upper_anchor);
+        -- The relation is gone, so each canonical index name that a relation holds belongs to another relation: the
+        -- index loop below could not create the index. Such a leaf is a conflict and stays as it is.
+        v_lost := v_state.conflict_kind IS NOT DISTINCT FROM 'CATALOG_WITHOUT_RELATION'
+            AND NOT EXISTS (
+                SELECT 1 FROM horsies_history_leaf_indexes(p_leaf_kind, p_leaf_name) AS i WHERE i.holder <> 'NONE'
+            );
+'''
+replace = '''
+    IF v_state.state NOT IN ('ABSENT', 'INDEX_DAMAGED')
+       AND v_state.conflict_kind IS DISTINCT FROM 'CATALOG_WITHOUT_RELATION'
+       AND v_state.conflict_kind IS DISTINCT FROM 'METADATA_MISMATCH' THEN
+        RETURN QUERY SELECT CASE v_state.state WHEN 'CONFORMANT' THEN 'ALREADY_CONFORMANT' ELSE v_state.state END,
+            v_state.conflict_kind;
+        RETURN;
+    END IF;
+    IF NOT pg_try_advisory_xact_lock(horsies_task_history_leaf_lock_key(p_class_key, p_lower_anchor)) THEN
+        RETURN QUERY SELECT 'BUSY'::text, NULL::text;
+        RETURN;
+    END IF;
+
+    BEGIN
+        SELECT * INTO STRICT v_state
+        FROM horsies_history_leaf_state(p_leaf_kind, p_class_key, p_parent_name, p_leaf_name, 'AT', p_lower_anchor,
+                                        p_upper_anchor);
+        IF v_state.state = 'ABSENT' OR v_state.conflict_kind IS NOT DISTINCT FROM 'CATALOG_WITHOUT_RELATION' THEN
+            EXECUTE format('LOCK TABLE ONLY %I IN ACCESS EXCLUSIVE MODE NOWAIT', p_parent_name);
+        ELSIF v_state.state = 'INDEX_DAMAGED' THEN
+            EXECUTE format('LOCK TABLE ONLY %I IN ACCESS EXCLUSIVE MODE NOWAIT', p_leaf_name);
+        END IF;
+        SELECT * INTO STRICT v_state
+        FROM horsies_history_leaf_state(p_leaf_kind, p_class_key, p_parent_name, p_leaf_name, 'AT', p_lower_anchor,
+                                        p_upper_anchor);
+        -- The relation is gone, so each canonical index name that a relation holds belongs to another relation: the
+        -- index loop below could not create the index. Such a leaf is a conflict and stays as it is.
+        v_lost := v_state.conflict_kind IN ('CATALOG_WITHOUT_RELATION', 'METADATA_MISMATCH')
+            AND NOT EXISTS (
+                SELECT 1 FROM horsies_history_leaf_indexes(p_leaf_kind, p_leaf_name) AS i WHERE i.holder <> 'NONE'
+            );
+'''
+command = 'cargo test -p horsies-core --lib -- sql_tests::history_maintenance_sql::history_maintenance_cases_pass'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_leaflost15_" }
+
+# ---- Coverage: a published history reader refuses a missing leaf with 55H01; the worker runs the coverage pass early ----
+# Each mutation removes one property of the refusal (migration 1031) or of its handling in the worker: the block and
+# its handler, the SQLSTATE, the place of the block, the renderer version, the publication of the migration, the
+# request of an end write, the request rule, the spacing of the early pass, the run outside the reaper gate, the
+# read of the published readers at the start of a reaper pass and its pass before the recovery steps, the retry rule
+# of a send in the caller's transaction, and the resend of an unheld end.
+
+[[check]]
+id = "missing-leaf-reader-refuses"
+file = "core/migrations/1031_history_readers_refuse_a_missing_leaf.sql"
+find = '''
+    EXCEPTION WHEN undefined_table THEN
+        RAISE EXCEPTION 'history leaf missing: %s probes a leaf whose relation does not exist'
+            USING ERRCODE = '55H01', DETAIL = SQLERRM,
+                HINT = 'The next coverage pass creates the leaf again or publishes the readers without it.';
+    END;$section$,
+'''
+replace = '''
+    END;$section$,
+'''
+command = 'cargo test -p horsies-core --lib -- sql_tests::history_maintenance_sql::history_maintenance_cases_pass'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_mlg1_" }
+
+[[check]]
+id = "missing-leaf-refusal-is-55h01"
+file = "core/migrations/1031_history_readers_refuse_a_missing_leaf.sql"
+find = "            USING ERRCODE = '55H01', DETAIL = SQLERRM,"
+replace = "            USING ERRCODE = 'P0001', DETAIL = SQLERRM,"
+command = 'cargo test -p horsies-core --lib -- sql_tests::history_maintenance_sql::history_maintenance_cases_pass'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_mlg2_" }
+
+# The live probe in a block of its own: no SQL case meets a 42P01 of the live probe, so the pairing test of the
+# re-created renderer is the guard of this property.
+[[check]]
+id = "missing-leaf-block-leaves-the-live-probe-out"
+file = "core/migrations/1031_history_readers_refuse_a_missing_leaf.sql"
+find = '''
+BEGIN%s%s
+    %s
+END
+$reader$$function$,
+'''
+replace = '''
+BEGIN
+    BEGIN%s
+    EXCEPTION WHEN undefined_table THEN
+        RAISE EXCEPTION USING ERRCODE = '55H01';
+    END;%s
+    %s
+END
+$reader$$function$,
+'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::migration_1031_changes_only_the_intended_lines_of_each_function'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_mlg3_" }
+
+# The stamp hashes the manifest rows only: without the new renderer version, the stamp of the readers of migration
+# 1030 equals the new one, the publication answers ALREADY_CURRENT, and the old readers stay.
+[[check]]
+id = "missing-leaf-stamp-renderer-version-3"
+file = "core/migrations/1031_history_readers_refuse_a_missing_leaf.sql"
+find = "    SELECT 'horsies:manifest:3:' || encode(sha256(convert_to(COALESCE("
+replace = "    SELECT 'horsies:manifest:2:' || encode(sha256(convert_to(COALESCE("
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::an_upgrade_to_1031_publishes_readers_that_refuse_a_missing_leaf'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_mlg4_" }
+
+[[check]]
+id = "missing-leaf-migration-publishes-the-readers"
+file = "core/src/broker/migrations.rs"
+find = '''
+            LATER_MIGRATION_FILES[30].2,
+        ),
+        admitted_families: &[],
+        readers: ReaderPublication::PublishedWithMigration,
+'''
+replace = '''
+            LATER_MIGRATION_FILES[30].2,
+        ),
+        admitted_families: &[],
+        readers: ReaderPublication::NotPublished,
+'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::an_upgrade_to_1031_publishes_readers_that_refuse_a_missing_leaf'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_mlg5_" }
+
+[[check]]
+id = "missing-leaf-end-write-requests-the-early-pass"
+file = "core/src/worker/executor/slots/outcome.rs"
+find = '''
+                request_early_pass_on_missing_leaf(&self.coverage_wake, &sent);
+                sent
+'''
+replace = '''
+                sent
+'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::missing_leaf_tests::a_held_end_refused_for_a_missing_leaf_requests_the_early_pass_and_applies_after_it'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_mlg6_" }
+
+[[check]]
+id = "missing-leaf-only-a-missing-leaf-requests"
+file = "core/src/worker/executor/slots/outcome.rs"
+find = '''
+        Err(FinalizeError {
+            leaf_refusal: HistoryLeafRefusal::OtherCause,
+            ..
+        })
+        | Ok(_) => {}
+'''
+replace = '''
+        Err(FinalizeError {
+            leaf_refusal: HistoryLeafRefusal::OtherCause,
+            ..
+        }) => wake.request(),
+        Ok(_) => {}
+'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::missing_leaf_tests::only_a_refusal_for_a_missing_leaf_requests_the_early_pass'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_mlg7_" }
+
+[[check]]
+id = "missing-leaf-early-pass-keeps-its-spacing"
+file = "core/src/worker/recovery/early_coverage.rs"
+find = "            LastPass::Ended { ended_at, .. } => since.max(ended_at + self.spacing),"
+replace = "            LastPass::Ended { .. } => since,"
+command = 'cargo test -p horsies-core --lib -- worker::recovery::early_coverage_loop_tests::wakes_inside_the_spacing_run_no_second_early_pass'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_mlg8_" }
+
+[[check]]
+id = "missing-leaf-spacing-doubles-after-a-pass-not-ensured"
+file = "core/src/worker/recovery/early_coverage.rs"
+find = '''
+            CoveragePassVerdict::NotEnsured => {
+                self.grow();
+                true
+            }
+'''
+replace = '''
+            CoveragePassVerdict::NotEnsured => false,
+'''
+command = 'cargo test -p horsies-core --lib -- worker::recovery::early_coverage::tests::a_pass_that_does_not_end_ensured_doubles_the_spacing'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "missing-leaf-spacing-resets-only-after-a-quiet-spacing"
+file = "core/src/worker/recovery/early_coverage.rs"
+find = '''
+            CoveragePassVerdict::Ensured => false,
+            CoveragePassVerdict::NotEnsured => {
+'''
+replace = '''
+            CoveragePassVerdict::Ensured => {
+                self.spacing = EARLY_COVERAGE_FIRST_SPACING;
+                false
+            }
+            CoveragePassVerdict::NotEnsured => {
+'''
+command = 'cargo test -p horsies-core --lib -- worker::recovery::early_coverage::tests::an_ensured_pass_does_not_set_the_spacing_back'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "missing-leaf-early-pass-runs-outside-the-reaper-gate"
+file = "core/src/worker/recovery.rs"
+find = '''
+            () = pass_due => {
+                let early_pass: Result<CoveragePassVerdict, PassEnd<std::convert::Infallible>> =
+                    run_early_coverage_pass(
+                        reaper,
+                        state,
+                        EarlyPassCause::EndWriteRefused,
+                        &Unfenced,
+                    )
+                    .await;
+                match early_pass {
+                    // The spacing of the next early pass took the verdict.
+                    Ok(CoveragePassVerdict::Ensured | CoveragePassVerdict::NotEnsured) => {}
+                    Err(end) => end.completed(),
+                }
+            }
+'''
+replace = '''
+            () = pass_due => {
+                state
+                    .early_coverage
+                    .pass_ended(tokio::time::Instant::now(), CoveragePassVerdict::Ensured);
+            }
+'''
+command = 'cargo test -p horsies-core --lib -- worker::recovery::early_coverage_loop_tests::the_early_pass_runs_while_another_session_holds_the_reaper_gate'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_mlg11_" }
+
+[[check]]
+id = "missing-leaf-reaper-pass-reads-the-readers"
+file = "core/src/worker/recovery.rs"
+find = '''
+    let coverage_before = early_pass_on_readers_not_current(reaper, state, fence).await?;
+'''
+replace = '''
+    let _not_read = &*state;
+    let coverage_before = CoverageBeforeTheSteps::NotRun;
+'''
+command = 'cargo test -p horsies-core --lib -- worker::recovery::reaper_pass_ports::a_reaper_pass_runs_the_coverage_pass_when_the_readers_are_not_current'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_mlg12_" }
+
+# The read alone requests the pass; the pass then runs only in the wait after the reaper pass, after its recovery
+# steps met the old readers.
+[[check]]
+id = "missing-leaf-readers-pass-runs-before-the-recovery-steps"
+file = "core/src/worker/recovery.rs"
+find = "            match due <= now {"
+replace = "            match due < now {"
+command = 'cargo test -p horsies-core --lib -- worker::recovery::reaper_pass_ports::the_coverage_pass_of_readers_that_are_not_current_runs_before_the_recovery_steps'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_mlg13_" }
+
+[[check]]
+id = "missing-leaf-send-in-retries-when-the-cause-clears"
+file = "core/src/core/task/send_in.rs"
+find = '''
+        SqlStateOf::Database(state) if state.as_str() == HISTORY_LEAF_MISSING_SQLSTATE => {
+            SendInRetry::WhenCauseClears
+        }
+'''
+replace = '''
+        SqlStateOf::Database(state) if state.as_str() == HISTORY_LEAF_MISSING_SQLSTATE => {
+            SendInRetry::DriverRule
+        }
+'''
+command = 'cargo test -p horsies-core --lib -- core::task::send_in::tests::a_missing_history_leaf_retries_when_the_cause_clears'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "missing-leaf-unheld-end-is-sent-again-within-its-span"
+file = "core/src/worker/end_write_span.rs"
+find = '''
+                SentSoFar::Failed {
+                    last: HistoryLeafRefusal::LeafMissing,
+                },
+            ) => left_until(ends_at),
+'''
+replace = '''
+                SentSoFar::Failed {
+                    last: HistoryLeafRefusal::LeafMissing,
+                },
+            ) => {
+                let _ = ends_at;
+                None
+            }
+'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::missing_leaf_tests::an_unheld_end_refused_for_a_missing_leaf_is_sent_again_within_its_span'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_mlg15_" }
+
+# ---- Owed child starts: a unit takes a bounded number of child starts; the rest go back to READY and start in later units ----
+# Each mutation removes one property of the units of owed child starts: the count bound of one unit, the time share of
+# its bound, the first child start that each unit takes, the deferral of the rest back to READY in the same
+# transaction, the units after the commit, the stop of the units after the commit at the time budget of recovery, and
+# the owed-only and sub-workflow-only filters of the deferral function.
+
+[[check]]
+id = "child-start-unit-count-bound"
+file = "core/src/workflow_engine/child_start.rs"
+find = '        (taken, _) if taken >= MAX_CHILD_STARTS_PER_UNIT => UnitRoom::CountReached,'
+replace = '        (taken, _) if taken >= usize::MAX => UnitRoom::CountReached,'
+command = 'cargo test -p horsies-core --lib -- workflow_engine::child_start::tests::a_unit_stops_at_its_count_of_child_starts workflow_engine::child_start::tests::a_step_past_one_unit_commits_each_chunk_before_the_next_builds'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_owedcount_" }
+
+[[check]]
+id = "child-start-unit-time-share"
+file = "core/src/workflow_engine/child_start.rs"
+find = '        (_, Some(left)) if left > bound / CHILD_START_WINDOW_DIVISOR => UnitRoom::Take,'
+replace = '        (_, Some(left)) if left > Duration::ZERO => UnitRoom::Take,'
+command = 'cargo test -p horsies-core --lib -- workflow_engine::child_start::tests::a_unit_stops_when_half_its_bound_is_used workflow_engine::child_start::tests::a_step_whose_builds_outlast_one_unit_starts_every_child'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_owedtime_" }
+
+[[check]]
+id = "child-start-unit-takes-its-first"
+file = "core/src/workflow_engine/child_start.rs"
+find = '        (0, _) => UnitRoom::Take,'
+replace = '        (0, None) => UnitRoom::TimeShareUsed,'
+command = 'cargo test -p horsies-core --lib -- workflow_engine::child_start::tests::a_unit_takes_its_first_child_start_with_no_time_left --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "child-start-defer-to-ready"
+file = "core/src/workflow_engine/child_start.rs"
+find = '    let deferred = defer_child_starts(transaction, log, pending, deadline).await?;'
+replace = '    let deferred = DeferredChildStarts::default();'
+command = 'cargo test -p horsies-core --lib -- workflow_engine::child_start::tests::a_step_past_one_unit_commits_each_chunk_before_the_next_builds workflow_engine::child_start::tests::a_failed_unit_after_the_commit_leaves_its_nodes_ready_for_recovery'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_oweddefer_" }
+
+[[check]]
+id = "child-start-units-after-the-commit"
+file = "core/src/workflow_engine/steps.rs"
+find = '''    let drive: DeferredDrive<F::Refusal> = Box::pin(start_deferred_child_starts(
+        broker,
+        class,
+        unit.deferred,
+        build,
+        MAX_DEFERRED_CHILD_START_UNITS,
+        budget,
+        fence,
+    ))
+    .await;'''
+replace = '''    let drive = DeferredDrive::<F::Refusal> {
+        parent_advances: OwedParentAdvances::default(),
+        outcome: DeferredChildStartsOutcome::NoneDeferred,
+    };'''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::child_start::tests::a_step_past_one_unit_commits_each_chunk_before_the_next_builds --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_owedafter_" }
+
+[[check]]
+id = "child-start-drive-stops-at-its-budget"
+file = "core/src/workflow_engine/steps.rs"
+find = '''            DriveRoom::BudgetUsed => NextUnit::Stop(LeftReadyCause::BudgetUsed {
+                budget: budget.bound(),
+            }),'''
+replace = '            DriveRoom::BudgetUsed => NextUnit::Run(UnitDeadline::Whole),'
+command = 'cargo test -p horsies-core --lib -- workflow_engine::steps::tests::a_drive_with_a_budget_cuts_each_unit_and_stops_at_half_its_budget workflow_engine::child_start::tests::a_drive_with_a_time_budget_stops_at_it_and_leaves_the_rest_ready workflow_engine::child_start::tests::a_phase_two_recovery_drive_stops_at_its_budget_and_leaves_the_rest_ready workflow_engine::child_start::tests::a_workflow_recovery_drive_stops_at_its_budget_and_leaves_the_rest_ready'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_owedbudget_" }
+
+[[check]]
+id = "child-start-drive-admits-each-unit-at-the-fence"
+file = "core/src/workflow_engine/steps.rs"
+find = '''        NextUnit::Run(unit_deadline) => match fence.admit(PassUnit::WorkerParentWork) {
+            Ok(()) => NextUnit::Run(unit_deadline),
+            Err(refusal) => NextUnit::Stop(LeftReadyCause::FenceRefused(refusal)),
+        },'''
+replace = '        NextUnit::Run(unit_deadline) => NextUnit::Run(unit_deadline),'
+command = 'cargo test -p horsies-core --lib -- workflow_engine::steps::tests::a_drive_runs_a_unit_only_when_its_fence_admits_it workflow_engine::child_start::tests::a_fenced_pass_whose_fence_refuses_after_the_main_unit_leaves_the_deferred_nodes_ready'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_fencedrive_" }
+
+[[check]]
+id = "parent-advance-admits-each-level-at-the-fence"
+file = "core/src/workflow_engine/steps.rs"
+find = '''        match fence.admit(PassUnit::WorkerParentWork) {
+            Ok(()) => {}
+            Err(refusal) => return Ok(Fenced::Stopped(refusal)),
+        }
+'''
+replace = ''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::port_tests::parent_propagation::an_advance_level_that_the_fence_refuses_does_not_run --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_fenceadv_" }
+
+[[check]]
+id = "contract-protocol-holds-the-gap-notice"
+file = "tools/contract-check/src/lib.rs"
+find = '''        .chain(gap_notice)
+'''
+replace = ''
+command = 'cargo test -p horsies-contract-check -- tests::the_gap_notice_item_is_the_gap_payload_of_the_listener_and_of_the_drain --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "child-start-resume-tree-pass-has-no-time-budget"
+file = "core/src/workflow_engine/lifecycle.rs"
+find = '''        build,
+        workflow_id,
+        DriveBudget::UnitCountOnly,
+    ))'''
+replace = '''        build,
+        workflow_id,
+        DriveBudget::OneUnitDeadline,
+    ))'''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::child_start::tests::a_resume_starts_every_owed_child_start_before_it_returns --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_owedresume_" }
+
+[[check]]
+id = "child-start-defer-function-owed-only"
+file = "core/migrations/1032_workflow_child_starts_defer.sql"
+find = "          AND n.status = 'ENQUEUED'"
+replace = "          AND n.status IN ('ENQUEUED', 'READY')"
+command = 'cargo test -p horsies-core --lib -- workflow_engine::child_start::tests::the_deferral_writes_ready_only_for_an_owed_child_start --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_owedsql_" }
+
+[[check]]
+id = "child-start-defer-function-subworkflow-only"
+file = "core/migrations/1032_workflow_child_starts_defer.sql"
+find = "          AND n.is_subworkflow"
+replace = "          AND TRUE"
+command = 'cargo test -p horsies-core --lib -- workflow_engine::child_start::tests::the_deferral_writes_ready_only_for_an_owed_child_start --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_owedsubwf_" }
+
+# ---- Capability grace: a claimed row that no live worker can run waits for one for a declared grace ----
+
+[[check]]
+id = "capability-grace-awaiting-branch"
+file = "core/migrations/1033_no_capable_worker_grace.sql"
+find = '''
+                   p_no_capable_worker_grace_ms > 0
+                   AND (g.no_capable_worker_since IS NULL OR v_now - g.no_capable_worker_since < v_grace)
+'''
+replace = '''
+                   false
+'''
+command = 'cargo test -p horsies-core --lib -- broker::lifecycle_tests::unregistered_claims::in_its_grace_a_row_that_no_worker_can_run_waits_with_a_growing_wait --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_capgrace_" }
+
+[[check]]
+id = "capability-grace-ends"
+file = "core/migrations/1033_no_capable_worker_grace.sql"
+find = '''
+                   AND (g.no_capable_worker_since IS NULL OR v_now - g.no_capable_worker_since < v_grace)
+'''
+replace = '''
+                   AND true
+'''
+command = 'cargo test -p horsies-core --lib -- broker::lifecycle_tests::unregistered_claims::after_its_grace_a_row_that_no_worker_can_run_keeps_its_claim --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_capgrend_" }
+
+[[check]]
+id = "capability-grace-released-clears-mark"
+file = "core/migrations/1033_no_capable_worker_grace.sql"
+find = '''
+        next_retry_at = v_now + make_interval(secs => r.delay_s),
+        no_capable_worker_since = NULL,
+'''
+replace = '''
+        next_retry_at = v_now + make_interval(secs => r.delay_s),
+'''
+command = 'cargo test -p horsies-core --lib -- broker::lifecycle_tests::unregistered_claims::a_capable_worker_ends_the_wait_and_clears_the_mark --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_capgrrel_" }
+
+[[check]]
+id = "capability-grace-start-clears-mark"
+file = "core/migrations/1033_no_capable_worker_grace.sql"
+find = '''
+        worker_process_name = p_worker_process_name,
+        no_capable_worker_since = NULL,
+'''
+replace = '''
+        worker_process_name = p_worker_process_name,
+'''
+command = 'cargo test -p horsies-core --lib -- broker::lifecycle_tests::unregistered_claims::the_start_clears_the_mark --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_capgrstart_" }
+
+[[check]]
+id = "capability-grace-keeps-the-mark"
+file = "core/migrations/1033_no_capable_worker_grace.sql"
+find = '''
+        no_capable_worker_since = COALESCE(t.no_capable_worker_since, v_now),
+'''
+replace = '''
+        no_capable_worker_since = v_now,
+'''
+command = 'cargo test -p horsies-core --lib -- broker::lifecycle_tests::unregistered_claims::in_its_grace_a_row_that_no_worker_can_run_waits_with_a_growing_wait --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_capgrmark_" }
+
+[[check]]
+id = "capability-grace-wait-grows"
+file = "core/migrations/1033_no_capable_worker_grace.sql"
+find = '''
+            GREATEST(make_interval(secs => r.delay_s), v_now - COALESCE(t.no_capable_worker_since, v_now))
+'''
+replace = '''
+            make_interval(secs => r.delay_s)
+'''
+command = 'cargo test -p horsies-core --lib -- broker::lifecycle_tests::unregistered_claims::in_its_grace_a_row_that_no_worker_can_run_waits_with_a_growing_wait --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_capgrgrow_" }
+
+[[check]]
+id = "capability-grace-wait-cap"
+file = "core/migrations/1033_no_capable_worker_grace.sql"
+find = '''
+        next_retry_at = v_now + LEAST(
+            v_cap,
+'''
+replace = '''
+        next_retry_at = v_now + GREATEST(
+            v_cap - v_cap,
+'''
+command = 'cargo test -p horsies-core --lib -- broker::lifecycle_tests::unregistered_claims::in_its_grace_a_row_that_no_worker_can_run_waits_with_a_growing_wait --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_capgrcap_" }
+
+[[check]]
+id = "capability-grace-claim-steps-send-grace"
+file = "core/src/worker/claim_pass.rs"
+find = '''
+                no_capable_worker_grace: self.no_capable_worker_grace,
+'''
+replace = '''
+                no_capable_worker_grace: NoCapableWorkerGraceMs::SMALLEST,
+'''
+command = 'cargo test -p horsies-core --lib -- broker::lifecycle_tests::unregistered_claims::the_claim_steps_send_their_grace --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_capgrsteps_" }
+
+[[check]]
+id = "capability-grace-awaiting-row-not-dispatched"
+file = "core/src/worker/claim_pass.rs"
+find = '''
+            UnregisteredRowFate::Returned
+        }
+        UnregisteredReturn::NoCapableWorker => {
+'''
+replace = '''
+            UnregisteredRowFate::Dispatched
+        }
+        UnregisteredReturn::NoCapableWorker => {
+'''
+command = 'cargo test -p horsies-core --lib -- worker::claim_pass::tests::an_awaiting_row_is_returned_released_once_and_learned --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "capability-grace-answers-merge-by-rank"
+file = "core/src/worker/claim_pass.rs"
+find = '''
+        Some(earlier) => earlier.merged(answer),
+'''
+replace = '''
+        Some(_earlier) => answer,
+'''
+command = 'cargo test -p horsies-core --lib -- worker::claim_pass::tests::the_answers_of_one_name_merge_by_their_rank --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "capability-grace-awaiting-name-skipped"
+file = "core/src/worker/claim_skips.rs"
+find = '''
+                NameAnswer::RunsElsewhere | NameAnswer::AwaitingCapableWorker(_) => {
+'''
+replace = '''
+                NameAnswer::AwaitingCapableWorker(_) => {}
+                NameAnswer::RunsElsewhere => {
+'''
+command = 'cargo test -p horsies-core --lib -- worker::claim_skips::tests::a_name_that_waits_for_a_capable_worker_is_skipped_for_its_span --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "capability-grace-config-maximum"
+file = "core/src/core/config/recovery.rs"
+find = '''
+pub const MAX_NO_CAPABLE_WORKER_GRACE_MS: u32 = 86_400_000;
+'''
+replace = '''
+pub const MAX_NO_CAPABLE_WORKER_GRACE_MS: u32 = 86_400_001;
+'''
+command = 'cargo test -p horsies-core --lib -- core::config::recovery::tests::no_capable_worker_grace_default_and_bounds_are_exact --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "capability-grace-config-default"
+file = "core/src/core/config/recovery.rs"
+find = '''
+    NoCapableWorkerGraceMs::from_constant(900_000);
+'''
+replace = '''
+    NoCapableWorkerGraceMs::from_constant(0);
+'''
+command = 'cargo test -p horsies-core --lib -- core::config::recovery::tests::no_capable_worker_grace_default_and_bounds_are_exact --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "capability-grace-release-reason-label"
+file = "core/src/telemetry/labels.rs"
+find = '''
+            Self::AwaitingCapableWorker => 9,
+'''
+replace = '''
+            Self::AwaitingCapableWorker => 8,
+'''
+command = 'cargo test -p horsies-core --lib -- worker::claim_pass::tests::an_awaiting_row_is_returned_released_once_and_learned --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "capability-grace-decode-awaiting-needs-time"
+file = "core/src/broker/claims.rs"
+find = '''
+            ("AWAITING_CAPABLE_WORKER", None) => {
+                Err("an AWAITING_CAPABLE_WORKER answer carries no awaiting_since".to_owned())
+            }
+'''
+replace = '''
+            ("AWAITING_CAPABLE_WORKER", None) => Ok(UnregisteredReturn::NoCapableWorker),
+'''
+command = 'cargo test -p horsies-core --lib -- broker::claims::tests::unregistered_return_rows_that_break_the_contract_fail_closed --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "capability-grace-warns-once-per-name"
+file = "core/src/worker/name_waits.rs"
+find = '''
+                    true => {}
+                    false => self.start(name, wait, now, now_utc, &mut learned),
+'''
+replace = '''
+                    true | false => self.start(name, wait, now, now_utc, &mut learned),
+'''
+command = 'cargo test -p horsies-core --lib -- worker::name_waits::tests::a_name_reports_its_wait_once_when_it_starts --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "capability-grace-wait-ends-on-answer"
+file = "core/src/worker/name_waits.rs"
+find = '''
+                    let _ended = self.until.remove(name);
+'''
+replace = '''
+                    let _ended = self.until.get(name);
+'''
+command = 'cargo test -p horsies-core --lib -- worker::name_waits::tests::a_name_that_runs_elsewhere_or_nowhere_ends_its_wait --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "capability-grace-warning-grace-left"
+file = "core/src/worker/name_waits.rs"
+find = '''
+        let grace_left = self.grace.saturating_sub(waited);
+'''
+replace = '''
+        let grace_left = self.grace.saturating_sub(waited * 0);
+'''
+command = 'cargo test -p horsies-core --lib -- worker::name_waits::tests::the_grace_left_is_the_grace_minus_the_time_since_the_mark --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "capability-grace-held-until-grace-end"
+file = "core/src/worker/name_waits.rs"
+find = '''
+                let _previous = self.until.insert(name.to_owned(), now + grace_left);
+'''
+replace = '''
+                let _previous = self.until.insert(name.to_owned(), now + grace_left * 2);
+'''
+command = 'cargo test -p horsies-core --lib -- worker::name_waits::tests::a_held_name_leaves_at_the_end_of_its_grace --exact'
+expect = "fail"
+timeout_minutes = 45
+
+# ---- Owed notices: a write owes its notices; a drain sends them after the commit ----
+# Each mutation removes one rule of the owed notices (migration 1034 and the core's pump): the bound of the
+# outbox, the drain's synchronous_commit off, its SKIP LOCKED, its guard, the refused empty payload, the owing
+# trigger, the poke at the end of a write, the drain at close, the poke of a watched commit, the watch in a
+# client, and the gap notice of the listener.
+
+[[check]]
+id = "owed-notices-bound-overflows"
+file = "core/migrations/1034_notices_after_the_commit.sql"
+find = '''        IF v_id - v_oldest >= c_bound THEN
+            INSERT INTO horsies_notice_overflow (channel) VALUES (p_channel);
+            RETURN;
+        END IF;
+'''
+replace = ''
+command = 'cargo test -p horsies-core --lib -- sql_tests::notices_after_the_commit::at_the_bound_a_write_overflows_and_the_drain_sends_one_gap_notice_per_channel --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_owedbound_" }
+
+[[check]]
+id = "owed-notices-overflow-stores-nothing"
+file = "core/migrations/1034_notices_after_the_commit.sql"
+find = '''    IF EXISTS (SELECT 1 FROM horsies_notice_overflow) THEN
+        IF NOT EXISTS (SELECT 1 FROM horsies_notice_overflow AS f WHERE f.channel = p_channel) THEN
+            INSERT INTO horsies_notice_overflow (channel) VALUES (p_channel);
+        END IF;
+        RETURN;
+    END IF;
+'''
+replace = ''
+command = 'cargo test -p horsies-core --lib -- sql_tests::notices_after_the_commit::at_the_bound_a_write_overflows_and_the_drain_sends_one_gap_notice_per_channel --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_owedfull_" }
+
+[[check]]
+id = "owed-notices-drain-commits-async"
+file = "core/migrations/1034_notices_after_the_commit.sql"
+find = '''    PERFORM set_config('synchronous_commit', 'off', true);
+'''
+replace = ''
+command = 'cargo test -p horsies-core --lib -- sql_tests::notices_after_the_commit::the_drain_commits_with_synchronous_commit_off_and_writes_no_wal --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_owedasync_" }
+
+[[check]]
+id = "owed-notices-drain-skips-locked-rows"
+file = "core/migrations/1034_notices_after_the_commit.sql"
+find = 'SELECT h.id FROM horsies_notice_outbox AS h ORDER BY h.id LIMIT p_limit FOR UPDATE SKIP LOCKED'
+replace = 'SELECT h.id FROM horsies_notice_outbox AS h ORDER BY h.id LIMIT p_limit FOR UPDATE'
+command = 'cargo test -p horsies-core --lib -- sql_tests::notices_after_the_commit::two_drains_at_once_take_disjoint_rows --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_owedskip_" }
+
+[[check]]
+id = "owed-notices-drain-refuses-a-written-transaction"
+file = "core/migrations/1034_notices_after_the_commit.sql"
+find = '    IF pg_current_xact_id_if_assigned() IS NOT NULL THEN'
+replace = '    IF FALSE THEN'
+command = 'cargo test -p horsies-core --lib -- sql_tests::notices_after_the_commit::a_drain_in_a_written_transaction_or_with_no_positive_limit_is_refused --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_owedguard_" }
+
+[[check]]
+id = "owed-notices-refuse-the-empty-payload"
+file = "core/migrations/1034_notices_after_the_commit.sql"
+find = "    IF p_payload IS NULL OR p_payload = '' THEN"
+replace = '    IF p_payload IS NULL THEN'
+command = 'cargo test -p horsies-core --lib -- sql_tests::notices_after_the_commit::owe_refuses_what_pg_notify_refuses_and_the_empty_payload --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_owedempty_" }
+
+[[check]]
+id = "owed-notices-insert-trigger-owes"
+file = "core/migrations/1034_notices_after_the_commit.sql"
+find = "        PERFORM horsies_owe_notice('task_new', NEW.id::text);"
+replace = "        PERFORM pg_notify('task_new', NEW.id::text);"
+command = 'cargo test -p horsies-core --lib -- sql_tests::notices_after_the_commit::each_rewritten_function_is_its_last_definition_with_owed_notices --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_owedpair_" }
+
+[[check]]
+id = "owed-notices-write-end-pokes-the-pump"
+file = "core/src/broker/pools.rs"
+find = '        NoticePump::poke(&self.open);'
+replace = '        let _open = &self.open;'
+command = 'cargo test -p horsies-core --lib -- broker::owed_notices::tests::the_end_of_a_write_sends_the_owed_notices --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_owedpoke_" }
+
+[[check]]
+id = "owed-notices-close-drains"
+file = "core/src/broker/pools.rs"
+find = '                    RunDeadline::Shared(WorkDeadline::caller_work(CLOSE_NOTICE_DRAIN_BOUND)),'
+replace = '                    RunDeadline::Shared(WorkDeadline::caller_work(Duration::ZERO)),'
+command = 'cargo test -p horsies-core --lib -- broker::owed_notices::tests::the_close_of_a_handle_drains_the_owed_notices --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_owedclose_" }
+
+[[check]]
+id = "owed-notices-watched-commit-pokes"
+file = "core/src/broker/owed_notices.rs"
+find = '''            if committed {
+                Self::poke(&owner);
+            }
+'''
+replace = '''            let _committed = committed;
+'''
+command = 'cargo test -p horsies-core --lib -- broker::owed_notices::tests::a_watched_commit_sends_its_notices_well_within_the_listener_poll --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_owedwatch_" }
+
+[[check]]
+id = "owed-notices-rust-client-watches-the-commit"
+file = "clients/rust/horsies/src/send/send_in.rs"
+find = '            Ok(commit) => RowAnswer::Queued(broker.watch_caller_commit(commit)),'
+replace = '            Ok(_commit) => RowAnswer::Queued(statement.command_id()),'
+command = 'cargo test -p horsies --features "tokio-postgres sqlx" --test send_in_caller_transaction -- a_committed_send_wakes_a_listener_well_under_the_listener_poll --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_owedclient_" }
+
+[[check]]
+id = "owed-notices-listener-reads-the-gap-notice"
+file = "core/src/db/listener.rs"
+find = '''                sink if payload == GAP_NOTICE_PAYLOAD => sink.push_gap(),
+'''
+replace = ''
+command = 'cargo test -p horsies-core --lib -- db::listener::tests::the_gap_notice_is_a_gap_for_every_subscriber_of_its_channel --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "owed-notices-notice-only-statement-pokes-nothing"
+file = "core/src/worker/execution.rs"
+find = '            let (open, _notice) = broker.core_pools_for_notice().map_err(wake_error)?;'
+replace = '            let (open, _notice) = broker.core_pools_for_write().map_err(wake_error)?;'
+command = 'cargo test -p horsies-core --lib -- broker::lifecycle_tests::autocommit_outcomes::a_dead_connection_fails_phase_two_as_retryable --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_owednotice_" }

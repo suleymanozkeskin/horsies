@@ -17,11 +17,11 @@ const CONCURRENCY_SQL: &str = include_str!("cases/history_maintenance_concurrenc
 
 /// The checks of `history_maintenance_cases.sql`. A check added to the file
 /// changes it.
-const PASSED_CASES: usize = 124;
+const PASSED_CASES: usize = 148;
 
 /// The checks of `history_maintenance_concurrency.sql`. A check added to the
 /// file changes it.
-const PASSED_CONCURRENCY_CASES: usize = 40;
+const PASSED_CONCURRENCY_CASES: usize = 45;
 
 /// A database with the baseline and dblink, and a session on it in
 /// autocommit with the peer connection set.

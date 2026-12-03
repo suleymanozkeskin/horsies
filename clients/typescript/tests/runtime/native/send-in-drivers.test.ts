@@ -7,6 +7,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { after, before, describe, test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 
 import type { CallerTransaction } from "../../../horsies/src/caller/caller.ts";
 import { pgTransaction } from "../../../horsies/src/caller/pg.ts";
@@ -37,12 +38,19 @@ const UNREGISTERED_DAYS = 1777;
 
 type SendOutcome = Result<Queued<TaskSendApplied<null, string>, TaskSendRefused>, TaskSendInError>;
 
+/** A notification that a `pg` client receives. */
+interface PgNotification {
+  readonly channel: string;
+  readonly payload?: string;
+}
+
 /** The part of a `pg` client that the tests call. */
 interface PgTestClient {
   connect(): Promise<void>;
   query(config: PgTextQuery): Promise<PgTextResult>;
   query(text: string): Promise<object>;
   getTransactionStatus(): string | null;
+  on(event: "notification", listener: (notification: PgNotification) => void): void;
   end(): Promise<void>;
 }
 
@@ -608,4 +616,107 @@ describe("app.sendIn after an installation reset", () => {
       assert.equal(Number(await taskRowsOn(fresh.url)), rowsBefore);
     });
   }
+});
+
+/**
+ * The bound of the wake of a listener after the caller's commit: well under the poll of a listener that reads no notice
+ * (the default `notifyPollIntervalMs`, 5 s).
+ */
+const WAKE_BOUND_MS = 1_000;
+
+/** How long a test waits after a send of the app, so the drains that the writes of the app's handle started have ended. */
+const WARM_UP_DRAINS_END_MS = 1_000;
+
+/**
+ * How long a test waits after the caller's rollback: the watch of the caller's commit reads at about 0, 1, 3 and 7 ms,
+ * and the first read after the rollback ends it.
+ */
+const WATCH_END_WAIT_MS = 500;
+
+/** The time between two reads of the notifications that a listener received. */
+const LISTENER_READ_INTERVAL_MS = 10;
+
+/** The owed rows of the database `url`, as text. */
+async function owedRowsOn(url: string): Promise<string | null | undefined> {
+  const client = new (await pg()).Client({ connectionString: url });
+
+  await client.connect();
+
+  try {
+    const result = await client.query({ text: "SELECT count(*)::text FROM horsies_notice_outbox", rowMode: "array" });
+
+    return result.rows[0]?.[0];
+  } finally {
+    await client.end();
+  }
+}
+
+/** Owes one notice on the database `url` with a raw write, which starts no drain. */
+async function oweOn(url: string): Promise<void> {
+  const client = new (await pg()).Client({ connectionString: url });
+
+  await client.connect();
+
+  try {
+    await client.query("SELECT horsies_owe_notice('send_in_marker', 'owed before the send')");
+  } finally {
+    await client.end();
+  }
+}
+
+describe("app.sendIn and the notices of its task", () => {
+  let fresh: FreshDatabase;
+  let app: Horsies;
+
+  before(async () => {
+    fresh = await createFreshDatabase();
+    app = sendInApp(fresh.url);
+    // The first send installs the horsies schema in the database `fresh`.
+    assert.ok((await app.send(receipt, { orderId: 0 })).ok);
+  });
+
+  after(async () => {
+    await closeApp(app);
+    await fresh.drop();
+  });
+
+  test("pg: a committed send wakes a listener of task_new well under the listener poll", async () => {
+    const listener = new (await pg()).Client({ connectionString: fresh.url });
+    const payloads: string[] = [];
+
+    await listener.connect();
+
+    try {
+      listener.on("notification", (notification) => {
+        payloads.push(notification.payload ?? "");
+      });
+      await listener.query("LISTEN task_new");
+
+      const commandId = queued(await inPg(fresh.url, "commit", async (transaction) =>
+        app.sendIn({ transaction, database: "core" }, receipt, { orderId: 40 }),
+      ));
+
+      const committed = performance.now();
+
+      while (!payloads.includes(commandId.text) && performance.now() - committed < WAKE_BOUND_MS) {
+        await delay(LISTENER_READ_INTERVAL_MS);
+      }
+
+      assert.ok(payloads.includes(commandId.text), `no task_new of ${commandId.text} within ${WAKE_BOUND_MS} ms of the commit`);
+    } finally {
+      await listener.end();
+    }
+  });
+
+  test("pg: a rolled back send ends the watch of its commit with no drain", async () => {
+    await delay(WARM_UP_DRAINS_END_MS);
+    await oweOn(fresh.url);
+
+    queued(await inPg(fresh.url, "rollback", async (transaction) =>
+      app.sendIn({ transaction, database: "core" }, receipt, { orderId: 41 }),
+    ));
+    await delay(WATCH_END_WAIT_MS);
+
+    assert.equal(await owedRowsOn(fresh.url), "1", "no drain ran after the rollback");
+  });
 });

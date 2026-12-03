@@ -84,6 +84,11 @@ _MIGRATION_DESCRIPTIONS: Final[dict[int, str]] = {
     1027: 'commit waits for replication',
     1028: 'schedule refused fires',
     1029: 'command read waits for a found commit',
+    1030: 'history leaf losses',
+    1031: 'history readers refuse a missing leaf',
+    1032: 'workflow child starts defer',
+    1033: 'no capable worker grace',
+    1034: 'notices after the commit',
 }
 """The description that the bookkeeping row of each migration of the chain
 stores (``MIGRATION_SOURCES``, ``core/src/broker/migrations.rs``)."""

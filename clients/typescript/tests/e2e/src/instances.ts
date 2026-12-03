@@ -205,6 +205,9 @@ export function instanceConfig(instance: Instance, connection: Connection): AppC
 
   switch (instance) {
     case "default":
+      // A task that no worker registers fails at its first claim, with no wait for a capable worker (the
+      // WORKER_RESOLUTION_ERROR case of layer 1).
+      return { ...base, recovery: { noCapableWorkerGraceMs: 0 } };
     case "hook_throws":
     case "provider_throws":
     case "hook_past_bound":

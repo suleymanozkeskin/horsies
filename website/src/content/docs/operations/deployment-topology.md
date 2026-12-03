@@ -80,16 +80,15 @@ The repeat applies the write once. A write that reached the new primary is not a
 - Let the failover manager promote only a synchronous standby. On a managed service, use a high-availability mode that the provider states loses no committed transaction at failover.
 - Fence the old primary at failover. A process that still reaches the old primary writes there, and the new primary does not get these writes.
 
-Horsies does not set `synchronous_commit`. The value of the server, the database or the role applies to each horsies connection.
+Horsies sets `synchronous_commit` to `off` only for the transaction of a notice drain and of a statement that only sends a notice (`set_config` with `is_local`). These transactions write no data. Every transaction that writes data uses the value of the server, the database or the role.
 
 With synchronous replication, each commit waits for one round trip to the standby. Each claim pass, attempt start and task end is a commit, so each of them takes this round trip. Put the standby near the primary. While no synchronous standby is connected, each commit waits.
 
-Commits that send a notification have a ceiling of one commit per round trip for the whole PostgreSQL server, not for each connection or each worker:
+A commit that writes data does not send a notification, so it does not hold the notify lock of PostgreSQL across its wait for the standby:
 
-- These are the commits of a send, of a task end that wakes workers, of a workflow advance and of a cancel. A commit that ends several tasks at once counts once.
-- PostgreSQL takes one lock for each transaction that calls `pg_notify`, and holds it until the commit is complete. The lock tag names no database, so all databases of the server share it. With a synchronous standby, the commit is complete only after the standby confirms it. Two notifying commits therefore never wait for the standby at the same time.
-- With a round trip of `R` seconds, the server completes at most `1 / R` notifying commits each second. For example, 5 ms gives about 200 commits each second, and 30 ms gives about 33. More workers or more connections do not raise this number.
-- Commits that send no notification, such as an attempt start, do not wait for this lock.
+- PostgreSQL takes one lock for each transaction that calls `pg_notify`, and holds it until the commit is complete. The lock tag names no database, so all databases of the server share it.
+- A write stores its notices in the `UNLOGGED` table `horsies_notice_outbox`. A drain sends them after the commit, in a transaction of its own that writes no WAL before its commit record and commits with `synchronous_commit` off. The drain holds the lock for its queue insert and its commit record only, not for a round trip to the standby.
+- A notice comes about one client round trip after the commit of its write. See [Notifications](/horsies/internals/database-schema/#notifications).
 
 ### Statement Deadlines Longer Than the Standby Round Trip
 

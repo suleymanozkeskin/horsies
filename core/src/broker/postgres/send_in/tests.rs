@@ -63,15 +63,20 @@ fn core_database() -> AppDatabaseName {
     AppDatabaseName::parse("core").expect("a name")
 }
 
-/// Runs `send` in `transaction` and gives its answer, or the driver error.
+/// Runs `send` in `transaction` and gives its answer through `broker`
+/// ([`PostgresBroker::watch_caller_commit`], as a client does), or the
+/// driver error.
 async fn send_in(
+    broker: &PostgresBroker,
     transaction: &mut crate::db::Transaction<'_>,
     send: &SendInStatement,
 ) -> Result<Result<CommandId, SendInRefusal>, crate::OwnTransactionError> {
     let row = OwnTransaction::new(transaction, test_deadline())
         .query_one(send.statement())
         .await?;
-    Ok(send.answer(&row))
+    Ok(send
+        .answer(&row)
+        .map(|commit| broker.watch_caller_commit(commit)))
 }
 
 /// The count of task rows, answer rows and key reservations that name `id`.
@@ -219,7 +224,9 @@ async fn a_send_commits_with_the_callers_transaction_and_its_answer_is_the_task(
         .await
         .unwrap();
     assert_eq!(
-        send_in(&mut transaction, &send).await.unwrap(),
+        send_in(&fixture.broker, &mut transaction, &send)
+            .await
+            .unwrap(),
         Ok(send.command_id())
     );
     assert_eq!(
@@ -262,7 +269,9 @@ async fn a_rolled_back_send_leaves_nothing() {
         .await
         .unwrap();
     assert_eq!(
-        send_in(&mut transaction, &send).await.unwrap(),
+        send_in(&fixture.broker, &mut transaction, &send)
+            .await
+            .unwrap(),
         Ok(send.command_id())
     );
     let _rolled_back = transaction.rollback(test_deadline()).await;
@@ -306,13 +315,17 @@ async fn a_key_conflict_is_refused_at_the_call_and_the_transaction_stays_usable(
         .await
         .unwrap();
     assert_eq!(
-        send_in(&mut transaction, &conflicting).await.unwrap(),
+        send_in(&fixture.broker, &mut transaction, &conflicting)
+            .await
+            .unwrap(),
         Err(SendInRefusal::Refused(TaskSendRefused::KeyConflict {
             holder_task_id: holder
         }))
     );
     assert_eq!(
-        send_in(&mut transaction, &after).await.unwrap(),
+        send_in(&fixture.broker, &mut transaction, &after)
+            .await
+            .unwrap(),
         Ok(after.command_id())
     );
     transaction.commit(test_deadline()).await.unwrap();
@@ -355,7 +368,9 @@ async fn a_key_replay_is_queued_and_its_answer_names_the_first_task() {
         .await
         .unwrap();
     assert_eq!(
-        send_in(&mut transaction, &replay).await.unwrap(),
+        send_in(&fixture.broker, &mut transaction, &replay)
+            .await
+            .unwrap(),
         Ok(replay.command_id())
     );
     transaction.commit(test_deadline()).await.unwrap();
@@ -389,7 +404,9 @@ async fn a_class_that_is_not_registered_is_refused_at_the_call_and_the_command_s
         class_key: "standard_9d".to_owned(),
     });
     assert_eq!(
-        send_in(&mut transaction, &send).await.unwrap(),
+        send_in(&fixture.broker, &mut transaction, &send)
+            .await
+            .unwrap(),
         Err(refusal.clone())
     );
     assert_eq!(
@@ -424,7 +441,9 @@ async fn a_class_that_is_not_registered_is_refused_at_the_call_and_the_command_s
         .await
         .unwrap();
     assert_eq!(
-        send_in(&mut transaction, &send).await.unwrap(),
+        send_in(&fixture.broker, &mut transaction, &send)
+            .await
+            .unwrap(),
         Ok(send.command_id())
     );
     transaction.commit(test_deadline()).await.unwrap();
@@ -449,7 +468,9 @@ async fn another_installation_is_refused_with_the_stored_id() {
         .await
         .unwrap();
     assert_eq!(
-        send_in(&mut transaction, &send).await.unwrap(),
+        send_in(&fixture.broker, &mut transaction, &send)
+            .await
+            .unwrap(),
         Err(SendInRefusal::OtherInstallation {
             expected: other,
             found: FoundInstallation::Recorded(fixture.installation),
@@ -480,7 +501,9 @@ async fn a_line_refusal_is_a_row_and_the_transaction_commits() {
     let own = RELEASE_LINE;
     let next = crate::ReleaseLine::from_stored(own.as_sql() + 1).unwrap();
     assert_eq!(
-        send_in(&mut transaction, &send).await.unwrap(),
+        send_in(&fixture.broker, &mut transaction, &send)
+            .await
+            .unwrap(),
         Err(SendInRefusal::ReleaseLineSuperseded { to_line: next })
     );
     transaction.commit(test_deadline()).await.unwrap();
@@ -509,7 +532,7 @@ async fn a_missing_function_is_schema_missing_until_the_line_advances() {
         .begin(IsolationLevel::ServerDefault, test_deadline())
         .await
         .unwrap();
-    let failed = send_in(&mut transaction, &send)
+    let failed = send_in(&fixture.broker, &mut transaction, &send)
         .await
         .expect_err("the function is missing");
     let _rolled_back = transaction.rollback(test_deadline()).await;
@@ -622,7 +645,7 @@ async fn refused_send_in(
     let send = checked("{}", SendKey::Unkeyed, EnqueueRetention::Forever)
         .send_in_statement(fixture.installation)
         .unwrap();
-    let refusal = send_in(transaction, &send)
+    let refusal = send_in(&fixture.broker, transaction, &send)
         .await
         .unwrap()
         .expect_err("the fence refuses the send");

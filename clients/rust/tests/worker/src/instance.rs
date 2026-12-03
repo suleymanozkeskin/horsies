@@ -12,9 +12,9 @@ use std::time::Duration;
 use horsies::{
     AppConfig, ChildPreload, ClaimLimits, CronEnumTerm, CronNumericTerm, CronSchedule,
     CustomQueueConfig, DaySelector, IntervalSchedule, IsolatedChildren, IsolatedRecycle,
-    IsolatedSetting, QueueMode, RecoveryConfig, ScheduleConfig, SchedulePattern,
-    SharedAsyncChildren, SharedAsyncSetting, SharedThreadChildren, SharedThreadSetting,
-    TaskLimitSetting, TaskSchedule, WorkerProfile,
+    IsolatedSetting, NoCapableWorkerGraceMs, QueueMode, RecoveryConfig, ScheduleConfig,
+    SchedulePattern, SharedAsyncChildren, SharedAsyncSetting, SharedThreadChildren,
+    SharedThreadSetting, TaskLimitSetting, TaskSchedule, WorkerProfile,
 };
 
 /// The database URL of the worker binary.
@@ -169,7 +169,11 @@ impl Instance {
             .map(|profile| (profile.name().to_owned(), profile.worker_profile()))
             .collect::<BTreeMap<_, _>>();
         match self {
-            Self::Default => {}
+            // A task that no worker registers fails at its first claim, with
+            // no wait for a capable worker (`test_worker_resolution_error`).
+            Self::Default => {
+                config.recovery.no_capable_worker_grace_ms = NoCapableWorkerGraceMs::SMALLEST;
+            }
             Self::CustomQueues => {
                 config.queue_mode = QueueMode::Custom;
                 config.custom_queues = Some(custom_queues(&CUSTOM_QUEUES));

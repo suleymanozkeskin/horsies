@@ -148,7 +148,7 @@ class TestMoveStructure:
         uniqueness = MOVE_BODY.index('horsies_task_history_duplicate_staged')
         insert = MOVE_BODY.index('INSERT INTO horsies_task_history')
         deletes = MOVE_BODY.index('DELETE FROM horsies_task_attempts')
-        notify = MOVE_BODY.index("pg_notify('task_done'")
+        notify = MOVE_BODY.index("horsies_owe_notice('task_done'")
         assert leaf_lock < uniqueness < insert < deletes < notify
 
     def test_uniqueness_guard_uses_the_duplicate_guard(self) -> None:
@@ -285,7 +285,7 @@ class TestExpiryFamily:
         assert 'batch live delete removed' in BATCH_MOVE_BODY
 
     def test_batch_notifies_per_moved_row(self) -> None:
-        assert "pg_notify('task_done', u.id::text)" in BATCH_MOVE_BODY
+        assert "horsies_owe_notice('task_done', u.id::text)" in BATCH_MOVE_BODY
 
     def test_reservation_transition_has_one_owner(self) -> None:
         batch = expiry_family_fragments()[1]
@@ -379,7 +379,7 @@ class TestBatchBuilder:
         insert = BATCH_MOVE_BODY.index('INSERT INTO horsies_task_history')
         reservation = BATCH_MOVE_BODY.index('horsies_key_reservation_terminalize_batch')
         deletes = BATCH_MOVE_BODY.index('DELETE FROM horsies_task_attempts')
-        notify = BATCH_MOVE_BODY.index("pg_notify('task_done'")
+        notify = BATCH_MOVE_BODY.index("horsies_owe_notice('task_done'")
         assert uniqueness < insert < reservation < deletes < notify
 
     @pytest.mark.parametrize(
@@ -710,13 +710,13 @@ class TestAttemptPhaseRecord:
     def test_the_cancel_records_a_running_attempt_before_the_move_and_the_notice(self) -> None:
         """The cancel of a RUNNING task writes the CANCELLED attempt with the
         writer CANCEL, no placement and no last sign of life, then moves the
-        row, then sends the cancel notice."""
+        row, then owes the cancel notice."""
         body = ' '.join(installed_function('horsies_cancel_task').split())
         assert self._PHASE_COLUMNS in body
         assert "v_row.finalizing_at, 'CANCEL', NULL" in body
         insert = body.index("'CANCELLED', FALSE")
         move = body.index('horsies_move_task_to_history(')
-        notice = body.index("pg_notify( 'horsies_task_cancel'")
+        notice = body.index("horsies_owe_notice( 'horsies_task_cancel'")
         assert insert < move < notice
 
     def test_recovery_records_the_last_sign_of_life_and_no_placement(self) -> None:

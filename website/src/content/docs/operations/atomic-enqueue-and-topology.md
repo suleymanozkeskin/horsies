@@ -157,7 +157,7 @@ Install the schema on the app's handle before the first transaction that sends o
 - The call holds `ACCESS SHARE` on `horsies_release_line` until the transaction ends. A release-line transition waits for it. While it waits, every writer of the fleet queues behind it, at most the `lock_timeout` of the transition.
 - The due time of a delayed send counts from the statement, not from the commit. `good_until` is absolute.
 - A worker claims the task only after the commit. The queue wait of the task includes the rest of the caller's transaction.
-- The wake-up of the workers goes out at the commit. A transaction that ran `NOTIFY` cannot `PREPARE TRANSACTION`.
+- The caller's transaction runs no `NOTIFY`: the insert stores the wake-up of the workers, and the app's handle sends it after it reads the commit, a few round trips later. See [Notifications](/horsies/internals/database-schema/#notifications).
 - A transaction pooler in transaction mode serves the call when the driver runs the statement unnamed. Python with psycopg 3 does. Other drivers can prepare a named statement: see the client pages.
 
 ### Inside a Task Body

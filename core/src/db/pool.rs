@@ -335,6 +335,15 @@ impl PoolDeadlines {
         }
     }
 
+    fn worker_parent_work_deadline_within(&self, budget_left: Duration) -> WorkDeadline {
+        match self.loop_work {
+            LoopWork::NoLoops => WorkDeadline::caller_work(self.checkout_wait.min(budget_left)),
+            LoopWork::WorkerParent {
+                runner_heartbeat_interval,
+            } => WorkDeadline::worker_parent_work(runner_heartbeat_interval.min(budget_left)),
+        }
+    }
+
     fn worker_parent_work_bound(&self) -> Duration {
         match self.loop_work {
             LoopWork::NoLoops => self.checkout_wait,
@@ -888,6 +897,17 @@ impl CorePool {
     /// ([`LoopWork::NoLoops`]).
     pub(crate) fn worker_parent_work_deadline(&self) -> WorkDeadline {
         self.deadlines.worker_parent_work_deadline()
+    }
+
+    /// The deadline of a unit of the worker parent that starts now with
+    /// `budget_left` of the time budget of the work it is part of, before
+    /// its checkout: the deadline of [`CorePool::worker_parent_work_deadline`],
+    /// or `budget_left` when that is shorter. The units of deferred child
+    /// starts in recovery use it
+    /// (`workflow_engine::steps::start_deferred_child_starts`).
+    pub(crate) fn worker_parent_work_deadline_within(&self, budget_left: Duration) -> WorkDeadline {
+        self.deadlines
+            .worker_parent_work_deadline_within(budget_left)
     }
 
     /// The bound of the deadline of a unit of the worker parent
@@ -1945,6 +1965,38 @@ mod tests {
         assert_eq!(cut.bound(), POOL_TIMEOUT / 2);
         assert_eq!(
             no_loops.end_write_deadline_within(POOL_TIMEOUT * 2).bound(),
+            POOL_TIMEOUT
+        );
+    }
+
+    /// A unit of the worker parent within a time budget has the deadline of
+    /// a unit of its pool, or the budget left when that is shorter, in the
+    /// class of the pool's units.
+    #[test]
+    fn a_unit_within_a_budget_is_bounded_by_the_budget_left() {
+        use super::super::deadline::DeadlineClass;
+
+        let worker = plan_with(LoopWork::WorkerParent {
+            runner_heartbeat_interval: RUNNER_INTERVAL,
+        });
+        let cut = worker.worker_parent_work_deadline_within(RUNNER_INTERVAL / 4);
+        assert_eq!(cut.class(), DeadlineClass::WorkerParentWork);
+        assert_eq!(cut.bound(), RUNNER_INTERVAL / 4);
+        assert_eq!(
+            worker
+                .worker_parent_work_deadline_within(RUNNER_INTERVAL * 4)
+                .bound(),
+            RUNNER_INTERVAL
+        );
+
+        let no_loops = plan_with(LoopWork::NoLoops);
+        let cut = no_loops.worker_parent_work_deadline_within(POOL_TIMEOUT / 2);
+        assert_eq!(cut.class(), DeadlineClass::CallerWork);
+        assert_eq!(cut.bound(), POOL_TIMEOUT / 2);
+        assert_eq!(
+            no_loops
+                .worker_parent_work_deadline_within(POOL_TIMEOUT * 2)
+                .bound(),
             POOL_TIMEOUT
         );
     }

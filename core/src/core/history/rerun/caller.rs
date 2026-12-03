@@ -759,6 +759,85 @@ fn decode_column(
     Ok(value.unwrap_or(null))
 }
 
+/// The result column of a caller statement that may write a task: the id of
+/// the caller's transaction, `pg_current_xact_id_if_assigned()` read as
+/// `bigint`, NULL when the transaction has none. The function in the FROM
+/// clause runs before the select list, so a statement that wrote has an id.
+pub(crate) const CALLER_TRANSACTION_COLUMN: &str = "caller_transaction_id";
+
+/// The id of a transaction that the caller owns: its `xid8`, read as
+/// `bigint`. Frozen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct CallerTransactionId(i64);
+
+impl CallerTransactionId {
+    /// The id as the statement of the commit watch binds it.
+    pub(crate) fn as_i64(self) -> i64 {
+        self.0
+    }
+
+    /// The id `id`, for a test that builds a row or a watch by hand.
+    #[cfg(test)]
+    pub(crate) fn for_test(id: i64) -> Self {
+        Self(id)
+    }
+}
+
+/// The id in the column [`CALLER_TRANSACTION_COLUMN`] of `row`:
+/// `Some` for a transaction with an id, `None` for one without.
+///
+/// Errors: [`CallerRowRefused`] when `statement` has no such column, or the
+/// row does not fit the columns of `statement`.
+pub(crate) fn caller_transaction(
+    statement: &CallerStatement,
+    row: &CallerRow,
+) -> Result<Option<CallerTransactionId>, CallerRowRefused> {
+    match row.value(statement, CALLER_TRANSACTION_COLUMN)? {
+        StatementValue::Int8(id) => Ok(Some(CallerTransactionId(*id))),
+        StatementValue::Null(_) => Ok(None),
+        other => Err(CallerRowRefused::TypeMismatch {
+            statement: statement.name(),
+            column: CALLER_TRANSACTION_COLUMN,
+            declared: CallerType::Int8,
+            given: other.caller_type(),
+        }),
+    }
+}
+
+/// What the caller's transaction owes at its commit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OwedAtCommit {
+    /// The statement wrote a task: the transaction owes its notices
+    /// (`horsies_owe_notice`), which a drain sends after its commit.
+    Notices(CallerTransactionId),
+    /// The statement wrote no task: the transaction owes no notice.
+    Nothing,
+}
+
+/// The answer of a statement in a transaction that the caller owns, with
+/// what that transaction owes at its commit. Only
+/// [`crate::PostgresBroker::watch_caller_commit`] gives the answer out: it
+/// starts the watch that sends the owed notices once the caller's
+/// transaction commits. Frozen.
+#[must_use = "PostgresBroker::watch_caller_commit gives the answer and watches the caller's commit"]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallerCommit<T> {
+    answer: T,
+    owed: OwedAtCommit,
+}
+
+impl<T> CallerCommit<T> {
+    /// `answer`, whose transaction owes `owed` at its commit.
+    pub(crate) fn new(answer: T, owed: OwedAtCommit) -> Self {
+        Self { answer, owed }
+    }
+
+    /// The answer and what the transaction owes.
+    pub(crate) fn into_parts(self) -> (T, OwedAtCommit) {
+        (self.answer, self.owed)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

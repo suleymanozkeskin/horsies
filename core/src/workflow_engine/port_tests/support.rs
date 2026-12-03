@@ -37,6 +37,9 @@ use crate::core::{
 };
 use crate::db::CheckoutClass;
 use crate::test_support::child_specs::TestChildSpecs;
+use crate::test_support::owed_notices::{
+    round_trips_less_drains, send_every_owed_notice, settled_drains,
+};
 use crate::test_support::sql::{self, TestListener, TestPool, TestPoolOptions};
 use crate::test_support::terminal_writes::{self, TerminalFailure};
 use crate::test_support::{server_url, with_database, TestDatabase};
@@ -55,7 +58,9 @@ use crate::workflow_engine::query::{
     WorkflowEnd, WorkflowWait,
 };
 use crate::workflow_engine::recovery::{complete_in_tree, TreeCompletion};
-use crate::workflow_engine::steps::{advance_parents, OwedParentAdvances, ParentAdvance};
+use crate::workflow_engine::steps::{
+    advance_parents, DriveBudget, OwedParentAdvances, ParentAdvance,
+};
 
 /// The worker that holds every task a test runs.
 pub(super) const WORKER: &str = "workflow-port-worker";
@@ -827,6 +832,12 @@ impl WorkflowOps {
         self.broker.workflow_status(self.workflow_id).await
     }
 
+    /// Waits until the pump of the owed notices of the broker runs no
+    /// drain, and returns its drains so far ([`settled_drains`]).
+    pub(super) async fn settled_drains(&self) -> u64 {
+        settled_drains(&self.broker).await
+    }
+
     /// The nodes of the workflow that store a result
     /// (`PostgresBroker::workflow_node_results`).
     pub(super) async fn node_results(&self) -> HandleResult<NodeResultsRead> {
@@ -1179,14 +1190,20 @@ async fn drive_parent_advances(
     owed: OwedParentAdvances,
     child_specs: &TestChildSpecs,
 ) {
-    advance_parents(broker, CheckoutClass::Reserved, owed, child_specs)
-        .await
-        .unwrap_or_else(|failure| {
-            panic!(
-                "the parent advance of child workflow {} failed: {:?}",
-                failure.failed_child_workflow_id, failure.error
-            )
-        });
+    advance_parents(
+        broker,
+        CheckoutClass::Reserved,
+        owed,
+        child_specs,
+        DriveBudget::UnitCountOnly,
+    )
+    .await
+    .unwrap_or_else(|failure| {
+        panic!(
+            "the parent advance of child workflow {} failed: {:?}",
+            failure.failed_child_workflow_id, failure.error
+        )
+    });
 }
 
 /// A failure outcome with a custom error code.
@@ -1412,11 +1429,19 @@ impl CountedBroker {
     }
 
     /// The round trips that `operation` sends through the proxy, with its
-    /// output.
+    /// output: the round trips at the proxy less the drains of the owed
+    /// notices that the pump of the broker ran in the span
+    /// ([`round_trips_less_drains`]). The pump is settled before the count
+    /// starts and before it is read.
     pub(super) async fn count<T>(&self, operation: impl Future<Output = T>) -> (u32, T) {
+        let drains_at_start = settled_drains(&self.broker).await;
         self.proxy.reset_round_trips();
         let output = operation.await;
-        (self.proxy.round_trips(), output)
+        let drains = settled_drains(&self.broker).await - drains_at_start;
+        (
+            round_trips_less_drains(self.proxy.round_trips(), drains),
+            output,
+        )
     }
 
     /// Closes the test pool that the broker was built from.
@@ -1665,11 +1690,15 @@ const NOTIFICATION_LIMIT: usize = 100;
 
 /// A connection that listens on `workflow_done` (Python's fixture of the same name).
 pub(super) struct WorkflowDoneListener {
+    pool: TestPool,
     listener: TestListener,
 }
 
 impl WorkflowDoneListener {
+    /// Listens after the notices that committed writes owe so far went
+    /// out: it reads only the notices of later writes.
     pub(super) async fn listen(pool: &TestPool) -> Self {
+        send_every_owed_notice(pool).await;
         let mut listener = TestListener::connect_with(pool)
             .await
             .expect("connect the workflow_done listener");
@@ -1677,12 +1706,17 @@ impl WorkflowDoneListener {
             .listen("workflow_done")
             .await
             .expect("LISTEN workflow_done");
-        Self { listener }
+        Self {
+            pool: pool.clone(),
+            listener,
+        }
     }
 
     /// The payloads that arrive within [`NOTIFICATION_WAIT`] of the last one,
-    /// at most [`NOTIFICATION_LIMIT`].
+    /// at most [`NOTIFICATION_LIMIT`], after the notices that committed
+    /// writes owe went out.
     pub(super) async fn received(&mut self) -> Vec<String> {
+        send_every_owed_notice(&self.pool).await;
         let mut payloads = Vec::new();
         while payloads.len() < NOTIFICATION_LIMIT {
             match tokio::time::timeout(NOTIFICATION_WAIT, self.listener.recv()).await {
@@ -1698,11 +1732,15 @@ impl WorkflowDoneListener {
 /// A connection that listens on several channels and keeps each
 /// notification as (channel, payload).
 pub(super) struct Notifications {
+    pool: TestPool,
     listener: TestListener,
 }
 
 impl Notifications {
+    /// Listens after the notices that committed writes owe so far went
+    /// out: it reads only the notices of later writes.
     pub(super) async fn listen(pool: &TestPool, channels: &[&str]) -> Self {
+        send_every_owed_notice(pool).await;
         let mut listener = TestListener::connect_with(pool)
             .await
             .expect("connect the notification listener");
@@ -1710,12 +1748,17 @@ impl Notifications {
             .listen_all(channels.iter().copied())
             .await
             .unwrap_or_else(|error| panic!("LISTEN {channels:?}: {error}"));
-        Self { listener }
+        Self {
+            pool: pool.clone(),
+            listener,
+        }
     }
 
     /// The (channel, payload) pairs that arrive within [`NOTIFICATION_WAIT`]
-    /// of the last one, at most [`NOTIFICATION_LIMIT`], sorted.
+    /// of the last one, at most [`NOTIFICATION_LIMIT`], sorted, after the
+    /// notices that committed writes owe went out.
     pub(super) async fn received(&mut self) -> Vec<(String, String)> {
+        send_every_owed_notice(&self.pool).await;
         let mut received = Vec::new();
         while received.len() < NOTIFICATION_LIMIT {
             match tokio::time::timeout(NOTIFICATION_WAIT, self.listener.recv()).await {

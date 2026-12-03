@@ -343,7 +343,9 @@ SELECT fixture_check(
     $q$) AS t(moved boolean))
 );
 
--- Notifications are delivered at commit: task_done and horsies_task_status for each moved task.
+-- A move owes task_done and horsies_task_status for each moved task; a drain sends them after the commit, in the
+-- order the moves owed them. A drain first sends what the move above owes, before the listener starts.
+SELECT * FROM dblink('a', 'SELECT notices_sent FROM horsies_send_owed_notices(1048)') AS t(sent integer);
 SELECT dblink_exec('listener', 'LISTEN task_done');
 SELECT dblink_exec('listener', 'LISTEN horsies_task_status');
 SELECT * FROM dblink('a', $q$
@@ -355,9 +357,10 @@ SELECT * FROM dblink('a', $q$
         ARRAY[(SELECT id FROM fixture_ids WHERE name = 'batch_1'), (SELECT id FROM fixture_ids WHERE name = 'batch_2')],
         'EXPIRED', 'EXPIRE_PENDING', now(), NULL, 'TASK_EXPIRED', NULL)
 $q$) AS t(done text);
+SELECT * FROM dblink('a', 'SELECT notices_sent FROM horsies_send_owed_notices(1048)') AS t(sent integer);
 SELECT pg_sleep(0.2);
 SELECT fixture_check(
-    'move notifications: one task_done and one horsies_task_status per task, sent at commit, in id order',
+    'move notifications: one task_done and one horsies_task_status per task, sent by the drain, in id order',
     (SELECT array_agg(n.notify_name || ':' || f.name ORDER BY n.position)
      FROM dblink_get_notify('listener') WITH ORDINALITY AS n(notify_name, be_pid, extra, position)
      JOIN dblink('a', 'SELECT name, id::text FROM fixture_ids') AS f(name text, id text) ON f.id = n.extra)
