@@ -2,9 +2,16 @@
 """The revert checks, the fault planner and judge, and the result summary of
 .github/workflows/group-verify.yml.
 
-    group_verify.py plan --file <checks.toml>
+    group_verify.py plan --file <checks.toml> [--matches] [--repository <dir>]
         Reads and checks the revert-check file. Writes `ids` (a JSON list) and
         `count` to $GITHUB_OUTPUT. Exit 0, or 1 with every entry error printed.
+        With --matches it also reads the file of each check in the repository
+        (default: the current directory) and requires that `find` matches
+        exactly once. Each failing check prints `::error::<id>: <file>: <cause>`;
+        every failure is printed and nothing is written to $GITHUB_OUTPUT.
+        The CI plan job runs without --matches: a failing plan there would
+        skip every revert job, while a broken check otherwise fails only its
+        own job.
     group_verify.py run --file <checks.toml> --id <id> --out <dir>
         Runs one revert check (below). Writes <dir>/result.json, baseline.log
         and mutated.log. Exit 0 only for the outcome CAUGHT.
@@ -2283,13 +2290,35 @@ def render_summary(
 # ---------------------------------------------------------------- commands
 
 
-def command_plan(check_file: Path) -> int:
+def match_failures(repository: Path, checks: Sequence[RevertCheck]) -> list[str]:
+    """One `<id>: <file>: <cause>` line per check whose `find` does not match
+    exactly once in its file. Reads files; writes nothing."""
+    failures: list[str] = []
+    for check in checks:
+        match prepare_mutation(repository, check):
+            case Err(error=(_, cause)):
+                # `cause` already starts with `<file>: `.
+                failures.append(f'{check.id}: {cause}')
+            case Ok():
+                pass
+    return failures
+
+
+def command_plan(
+    check_file: Path, repository: Path = Path('.'), matches: bool = False
+) -> int:
     match load_checks(check_file):
         case Err(error=errors):
             for error in errors:
                 print(f'::error::{error.subject}: {error.cause}', flush=True)
             return 1
         case Ok(value=checks):
+            if matches:
+                failures = match_failures(repository, checks)
+                for failure in failures:
+                    print(f'::error::{failure}', flush=True)
+                if failures:
+                    return 1
             ids = [check.id for check in checks]
             _write_github_output({'ids': json.dumps(ids), 'count': str(len(ids))})
             print(f'{len(ids)} revert checks: {ids}')
@@ -2470,6 +2499,12 @@ def main(arguments: Sequence[str]) -> int:
     commands = parser.add_subparsers(dest='command', required=True)
     plan = commands.add_parser('plan')
     plan.add_argument('--file', type=Path, required=True)
+    plan.add_argument(
+        '--matches',
+        action='store_true',
+        help='also require that each check`s `find` matches exactly once in its file',
+    )
+    plan.add_argument('--repository', type=Path, default=Path.cwd())
     run = commands.add_parser('run')
     run.add_argument('--file', type=Path, required=True)
     run.add_argument('--id', required=True)
@@ -2500,7 +2535,7 @@ def main(arguments: Sequence[str]) -> int:
     parsed = parser.parse_args(arguments)
     match parsed.command:
         case 'plan':
-            return command_plan(parsed.file)
+            return command_plan(parsed.file, parsed.repository.resolve(), parsed.matches)
         case 'run':
             return command_run(
                 parsed.repository.resolve(), parsed.file, parsed.id, parsed.out
