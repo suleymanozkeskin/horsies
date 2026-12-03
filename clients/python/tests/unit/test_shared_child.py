@@ -2211,8 +2211,7 @@ class TestFrameWriter:
 
         match written:
             case [SharedResultFrame(end=ResultEnvelope(text=text))]:
-                assert 'result of task fetch is 11 bytes' in text
-                assert 'WORKER_SERIALIZATION_ERROR' in text
+                assert text == core.result_over_bound_envelope_text('fetch')
             case _:
                 raise AssertionError(written)
 
@@ -2233,8 +2232,7 @@ class TestBoundedResultFrame:
         bounded = bounded_result_frame('fetch', frame)
 
         assert isinstance(bounded, LeftoverCancelFrame)
-        assert 'result of task fetch is 11 bytes' in bounded.returned.text
-        assert 'WORKER_SERIALIZATION_ERROR' in bounded.returned.text
+        assert bounded.returned.text == core.result_over_bound_envelope_text('fetch')
 
     def test_a_timed_out_end_passes_unchanged(self) -> None:
         frame = SharedResultFrame(
