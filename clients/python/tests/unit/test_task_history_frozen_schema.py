@@ -82,8 +82,8 @@ reference."""
 _COLUMN_LINE = re.compile(r'^    ([a-z_][a-z0-9_]*) ', re.MULTILINE)
 
 HISTORY_DDL = baseline_table('horsies_task_history')
-PENDING_DDL = baseline_table('horsies_run_phase2_pending')
-QUARANTINE_DDL = baseline_table('horsies_run_phase2_quarantine')
+PENDING_DDL = baseline_table('horsies_workflow_phase2_pending')
+QUARANTINE_DDL = baseline_table('horsies_workflow_phase2_quarantine')
 KEY_RESERVATIONS_DDL = baseline_table('horsies_key_reservations')
 
 
@@ -183,7 +183,7 @@ class TestSupportRelations:
 
     def test_pending_node_key_is_the_composite_node_identity(self) -> None:
         assert 'FOREIGN KEY (workflow_node_row_id, workflow_id)' in PENDING_DDL
-        assert 'REFERENCES horsies_graph_nodes (id, run_id)' in (
+        assert 'REFERENCES horsies_workflow_tasks (id, workflow_id)' in (
             PENDING_DDL
         )
 
