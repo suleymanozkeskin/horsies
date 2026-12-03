@@ -277,9 +277,11 @@ async function transferredSlices(walk: TransferredWalk): Promise<SlicedEnd> {
     const slice = buffer.take();
 
     if (step.done && !step.value.ok) {
-      walk.port.work(slice.work);
+      const refusedProgress = walk.port.work(slice.work);
 
-      return { kind: "refused", refused: step.value.error };
+      return refusedProgress.kind === "stopped"
+        ? { kind: "stopped", cause: refusedProgress.cause }
+        : { kind: "refused", refused: step.value.error };
     }
 
     const pieces = splitPieces(slice.text);

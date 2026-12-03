@@ -26,6 +26,21 @@ export class SliceBuffer {
     this.#work += text.length;
   }
 
+  /**
+   * Write the opening bracket of a container and spend one credit for it. The credit stands for the CPU of opening the
+   * container; it adds no work beyond the character.
+   */
+  writeOpening(text: string): void {
+    this.#text += text;
+    this.#credits += 1;
+    this.#work += text.length;
+  }
+
+  /** Spend one credit for a member that the walk examined: it adds no text and no work. */
+  spendExamined(): void {
+    this.#credits += 1;
+  }
+
   /** Whether the slice used its credits or its characters: the walker yields at its next safe point. */
   spent(): boolean {
     return this.#credits >= END_SLICE_VALUES || this.#text.length >= END_SLICE_BYTES;
