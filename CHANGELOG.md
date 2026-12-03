@@ -31,7 +31,8 @@ and there is no migration contract between pre-1.0 versions.
   a run that a live task names), and the pair `schedule_name` and
   `scheduled_for` (both set or both NULL). `input` is NULL exactly on a
   `DURABLE_TURN` row. The send fingerprint is set exactly on a `PLAIN` row,
-  and the rerun input is kept only on a `PLAIN` row. The terminalization
+  and a history row keeps a rerun input only on `PLAIN` and `RUN_REACTION`
+  (the core writes no `RUN_REACTION` row yet). The terminalization
   kinds `PAUSE_ABANDON_WORKFLOW`, `WORKFLOW_CANCEL_CLAIM`,
   `WORKFLOW_CANCEL_CLAIM_BATCH` and `WORKFLOW_CANCEL_WORKFLOW` are
   `PAUSE_ABANDON_SWEEP`, `RUN_CANCEL_CLAIM`, `RUN_CANCEL_CLAIM_BATCH` and

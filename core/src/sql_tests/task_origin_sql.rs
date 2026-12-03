@@ -8,6 +8,8 @@
 //!   `CLAIMED` `RUN_ACTION` row is requeued under both evidence arms.
 //! - A move to history keeps the origin and the run link, and does not wait
 //!   for the run row that another session holds.
+//! - A history row keeps a rerun input only on `PLAIN` and `RUN_REACTION`:
+//!   an `INLINE` rerun input on `RUN_ACTION` is refused.
 //! - After the whole chain and the reader publication, no function body
 //!   names the old column `is_workflow_task`.
 
@@ -294,6 +296,48 @@ async fn each_history_origin_check_refuses_its_forbidden_combination() {
         .await
         .unwrap_or_else(|error| panic!("a running cancel with no result: {}", describe(&error)));
     assert_eq!(running_cancel, 1);
+}
+
+/// The CHECK `horsies_task_history_rerun_input_shape` admits a stored rerun
+/// input on `PLAIN` and `RUN_REACTION`: a moved `PLAIN` row with its `INLINE`
+/// rerun input becomes a `RUN_REACTION` row with the run link, and is
+/// admitted. As a `RUN_ACTION` row the same rerun input is refused.
+#[tokio::test]
+async fn a_run_reaction_history_row_keeps_a_rerun_input_and_a_run_action_row_does_not() {
+    let database = database_with_a_run().await;
+    let session = database.session().await;
+    let client = session.client();
+    insert_task(client, PLAIN_TASK, "PENDING", "PLAIN", None).await;
+    let moved = client
+        .query(EXPIRE_PENDING_SQL, &[])
+        .await
+        .unwrap_or_else(|error| panic!("move the due row: {}", describe(&error)));
+    assert_eq!(moved.len(), 1);
+    assert_eq!(
+        history_rows(client).await,
+        [(PLAIN_TASK, "PLAIN".to_owned(), None, "INLINE".to_owned())]
+    );
+    let reaction = client
+        .execute(
+            "UPDATE horsies_task_history SET task_origin = 'RUN_REACTION', run_id = $2 \
+             WHERE task_id = $1",
+            &[&PLAIN_TASK, &RUN],
+        )
+        .await
+        .unwrap_or_else(|error| {
+            panic!("an INLINE rerun input on a RUN_REACTION row: {}", describe(&error))
+        });
+    assert_eq!(reaction, 1);
+    assert_check_refused(
+        client
+            .execute(
+                "UPDATE horsies_task_history SET task_origin = 'RUN_ACTION' WHERE task_id = $1",
+                &[&PLAIN_TASK],
+            )
+            .await,
+        &["horsies_task_history_rerun_input_shape"],
+        "an INLINE rerun input on a RUN_ACTION row",
+    );
 }
 
 /// The live run link has one foreign key, to `horsies_runs`, with

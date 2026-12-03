@@ -2121,6 +2121,24 @@ expect = "fail"
 timeout_minutes = 45
 env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
 
+[[check]]
+id = "task-origin-run-reaction-keeps-a-rerun-input"
+file = "core/migrations/1037_task_origin.sql"
+find = '''
+            rerun_input_disposition = 'INLINE'
+            AND status <> 'COMPLETED'
+            AND task_origin IN ('PLAIN', 'RUN_REACTION')
+'''
+replace = '''
+            rerun_input_disposition = 'INLINE'
+            AND status <> 'COMPLETED'
+            AND task_origin = 'PLAIN'
+'''
+command = 'cargo test -p horsies-core --lib -- sql_tests::task_origin_sql::a_run_reaction_history_row_keeps_a_rerun_input_and_a_run_action_row_does_not --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
 # ---- Task origin: the task list route answers the origin under the key that the web UI reads ----
 
 [[check]]

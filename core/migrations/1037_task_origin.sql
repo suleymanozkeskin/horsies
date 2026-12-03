@@ -21,7 +21,8 @@
 -- - History run link: horsies_task_history.workflow_id is run_id. NULL on PLAIN; set on RUN_ACTION, RUN_REACTION and
 --   QUEUED_STEP; on GRAPH_NODE it is copied from the node, and is NULL when the move found no node row (the orphan
 --   kinds). No foreign key: a history row outlives its run by its own retention class.
--- - Rerun input is kept only on PLAIN; every other origin is NEVER_ELIGIBLE.
+-- - Rerun input (INLINE, OVER_BOUND, DECLINED_BY_POLICY) is admitted on PLAIN and RUN_REACTION; every other origin is
+--   NEVER_ELIGIBLE.
 -- - Terminalization kinds: PAUSE_ABANDON_WORKFLOW is PAUSE_ABANDON_SWEEP, WORKFLOW_CANCEL_CLAIM is RUN_CANCEL_CLAIM,
 --   WORKFLOW_CANCEL_CLAIM_BATCH is RUN_CANCEL_CLAIM_BATCH, WORKFLOW_CANCEL_WORKFLOW is RUN_CANCEL_SWEEP, in every
 --   history row and every TASK_MOVED event. The history kind CHECK also admits RUN_CANCEL_RUNNING (a running task that
@@ -1140,7 +1141,7 @@ ALTER TABLE horsies_task_history
         (
             rerun_input_disposition = 'INLINE'
             AND status <> 'COMPLETED'
-            AND task_origin = 'PLAIN'
+            AND task_origin IN ('PLAIN', 'RUN_REACTION')
             AND rerun_input_version IS NOT NULL
             AND rerun_input_digest IS NOT NULL
             AND rerun_input_inline IS NOT NULL
@@ -1148,7 +1149,7 @@ ALTER TABLE horsies_task_history
         OR (
             rerun_input_disposition IN ('OVER_BOUND', 'DECLINED_BY_POLICY')
             AND status <> 'COMPLETED'
-            AND task_origin = 'PLAIN'
+            AND task_origin IN ('PLAIN', 'RUN_REACTION')
             AND rerun_input_version IS NULL
             AND rerun_input_digest IS NULL
             AND rerun_input_inline IS NULL
