@@ -2,7 +2,7 @@ import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { readClockOf, useDrawTime, type ReadClock } from '@/hooks/use-draw-time';
-import { runIsChanging } from '@/hooks/use-workflow-run';
+import { runIsChanging, runViewPollMs } from '@/hooks/use-workflow-run';
 import { instantMs } from '@/lib/time-text';
 import {
   OPEN_RUN_WITH_PAUSES,
@@ -112,5 +112,22 @@ describe('runIsChanging', () => {
   it('is false for an ended run whose timing is closed or unavailable', () => {
     expect(runIsChanging(workflowRun('COMPLETED', [], closedRun))).toBe(false);
     expect(runIsChanging(workflowRun('COMPLETED', [], UNAVAILABLE_RUN))).toBe(false);
+  });
+});
+
+describe('runViewPollMs', () => {
+  it('FAST: polls at 4 s', () => {
+    expect(runViewPollMs(workflowRun('ACTIVE', [], closedRun))).toBe(4_000);
+  });
+
+  it('SLOW: polls at 15 s with no open segment, at 4 s with one', () => {
+    expect(runViewPollMs(workflowRun('PAUSED', [], closedRun))).toBe(15_000);
+    expect(runViewPollMs(workflowRun('BLOCKED', [], closedRun))).toBe(15_000);
+    expect(runViewPollMs(workflowRun('PAUSED', [], OPEN_RUN_WITH_PAUSES))).toBe(4_000);
+  });
+
+  it('NONE: does not poll with no open segment, polls at 4 s with one', () => {
+    expect(runViewPollMs(workflowRun('COMPLETED', [], closedRun))).toBe(false);
+    expect(runViewPollMs(workflowRun('CANCELLED', [], OPEN_RUN_WITH_PAUSES))).toBe(4_000);
   });
 });

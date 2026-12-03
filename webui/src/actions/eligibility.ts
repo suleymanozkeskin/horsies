@@ -108,16 +108,7 @@ export function ownedByRunTitle(origin: TaskOrigin): string | null {
 
 /** True when a run owns the task row: every origin except `PLAIN`. */
 export function isOwnedByRun(origin: TaskOrigin): boolean {
-  switch (origin) {
-    case 'PLAIN':
-      return false;
-    case 'GRAPH_NODE':
-    case 'RUN_ACTION':
-    case 'RUN_REACTION':
-      return true;
-    default:
-      return assertNever(origin, 'task origin');
-  }
+  return ownedByRunTitle(origin) !== null;
 }
 
 export function taskCancelAvailability(
