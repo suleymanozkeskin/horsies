@@ -2536,3 +2536,85 @@ def test_the_contract_check_of_a_program_commit_compares_with_its_checkpoint() -
     assert '--is-ancestor "$checkpoint" origin/main' in run
     assert 'base="$checkpoint"' in run
     assert 'base="$(git merge-base origin/main HEAD)"' in run
+
+
+HELPER_BODY_SQL = 'CREATE FUNCTION h(a int) RETURNS int AS $h$ SELECT a + 1; $h$ LANGUAGE sql;\n'
+
+
+def _stale_failures_of(tmp_path: Path, files: dict[str, str], checked: str) -> list[str]:
+    root = migration_repository(tmp_path, files)
+    return group_verify.match_failures(
+        root, [migration_check(f'core/migrations/{checked}', 'SELECT a + 1')]
+    )
+
+
+def test_a_drop_before_the_body_keeps_the_check_stale(tmp_path: Path) -> None:
+    failures = _stale_failures_of(
+        tmp_path,
+        {'1_a.sql': 'DROP FUNCTION h(int);\n' + HELPER_BODY_SQL, '2_b.sql': LATER_HELPER_SQL},
+        '1_a.sql',
+    )
+    assert len(failures) == 1
+    assert '2_b.sql' in failures[0]
+
+
+def test_a_drop_of_another_name_keeps_the_check_stale(tmp_path: Path) -> None:
+    failures = _stale_failures_of(
+        tmp_path,
+        {'1_a.sql': HELPER_BODY_SQL + 'DROP FUNCTION other(int);\n', '2_b.sql': LATER_HELPER_SQL},
+        '1_a.sql',
+    )
+    assert len(failures) == 1
+    assert '2_b.sql' in failures[0]
+
+
+def test_a_dropped_overload_of_a_live_function_keeps_the_check_stale(tmp_path: Path) -> None:
+    new_form = (
+        'CREATE FUNCTION h(a text) RETURNS int AS $h$ SELECT a + 1; $h$ LANGUAGE sql;\n'
+        'DROP FUNCTION IF EXISTS h(int);\n'
+    )
+    failures = _stale_failures_of(
+        tmp_path,
+        {'1_a.sql': NEWER_FUNCTION_SQL.replace('f(', 'h('), '2_b.sql': new_form, '3_c.sql': LATER_HELPER_SQL},
+        '2_b.sql',
+    )
+    assert len(failures) == 1
+    assert '3_c.sql' in failures[0]
+
+
+def test_a_baseline_function_is_live_before_the_first_migration(tmp_path: Path) -> None:
+    root = migration_repository(
+        tmp_path,
+        {
+            '1_a.sql': 'CREATE FUNCTION h(a text) RETURNS int AS $h$ SELECT a + 1; $h$ LANGUAGE sql;\n'
+            'DROP FUNCTION h(int);\n',
+            '2_b.sql': LATER_HELPER_SQL,
+        },
+    )
+    (root / 'core' / 'baseline').mkdir()
+    (root / 'core' / 'baseline' / '0_base.sql').write_text(HELPER_BODY_SQL, encoding='utf-8')
+    failures = group_verify.match_failures(
+        root, [migration_check('core/migrations/1_a.sql', 'SELECT a + 1')]
+    )
+    assert len(failures) == 1
+    assert '2_b.sql' in failures[0]
+
+
+def test_a_drop_in_a_comment_does_not_count(tmp_path: Path) -> None:
+    failures = _stale_failures_of(
+        tmp_path,
+        {'1_a.sql': HELPER_BODY_SQL + '-- DROP FUNCTION h(int);\n', '2_b.sql': LATER_HELPER_SQL},
+        '1_a.sql',
+    )
+    assert len(failures) == 1
+
+
+def test_a_drop_inside_a_do_block_does_not_count(tmp_path: Path) -> None:
+    conditional = (
+        HELPER_BODY_SQL
+        + 'DO $d$\nBEGIN\n    IF false THEN\n        DROP FUNCTION h(int);\n    END IF;\nEND\n$d$;\n'
+    )
+    failures = _stale_failures_of(
+        tmp_path, {'1_a.sql': conditional, '2_b.sql': LATER_HELPER_SQL}, '1_a.sql'
+    )
+    assert len(failures) == 1
