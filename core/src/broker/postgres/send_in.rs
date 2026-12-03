@@ -8,12 +8,13 @@ use uuid::Uuid;
 
 use crate::broker::core_rows::{column, RowDecodeError};
 use crate::broker::installation::{InstallationId, RecordedInstallation};
+use crate::broker::owed_notices::WatchStart;
 use crate::broker::release_line::{
     missing_function_verdict, read_line_stage, MissingFunctionVerdict, StageReadError, RELEASE_LINE,
 };
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::history::rerun::caller::{
-    CallerRow, CallerStatement, CallerType, SqlStateOf, StatementValue,
+    CallerCommit, CallerRow, CallerStatement, CallerType, OwedAtCommit, SqlStateOf, StatementValue,
 };
 use crate::core::history::rerun::rerun_in::{
     rerun_command_result, RecordedRerunCommand, RerunApplied, RerunRefused,
@@ -52,10 +53,13 @@ impl SendInStatement {
     }
 
     /// The answer of `row`, the one row that the caller's driver gave for
-    /// [`SendInStatement::statement`]: the command id when the send is
-    /// queued, else the [`SendInRefusal`]. Pure.
-    pub fn answer(&self, row: &CallerRow) -> Result<CommandId, SendInRefusal> {
-        send_in_answer(&self.statement, row, self.installation).map(|()| self.command_id)
+    /// [`SendInStatement::statement`]: when the send is queued, the command
+    /// id with what the caller's transaction owes at its commit (pass it to
+    /// [`PostgresBroker::watch_caller_commit`]), else the [`SendInRefusal`].
+    /// Pure.
+    pub fn answer(&self, row: &CallerRow) -> Result<CallerCommit<CommandId>, SendInRefusal> {
+        send_in_answer(&self.statement, row, self.installation)
+            .map(|owed| CallerCommit::new(self.command_id, owed))
     }
 }
 
@@ -265,6 +269,44 @@ fn recorded_rerun_command(rows: &[Row]) -> Result<RecordedRerunCommand, RowDecod
 }
 
 impl PostgresBroker {
+    /// The answer of a statement in the caller's transaction
+    /// ([`SendInStatement::answer`], [`crate::RerunInWrite::answer`]), and
+    /// the watch of that transaction when the statement wrote a task.
+    ///
+    /// The task's notices are owed in the caller's transaction, which this
+    /// handle does not commit. The watch reads the status of the transaction
+    /// on the main core pool, first at once, then after delays that double
+    /// from one round trip, within 5 s; its commit starts a drain of the
+    /// owed notices on this handle, so a listener wakes a few round trips
+    /// after the caller's commit. An abort ends the watch with no drain.
+    ///
+    /// Never waits, and opens no pool. The notices go out with the next
+    /// drain of any process when no watch starts: the statement wrote no
+    /// task, this handle is closed, or 1024 transactions are watched.
+    pub fn watch_caller_commit<T>(&self, commit: CallerCommit<T>) -> T {
+        let (answer, owed) = commit.into_parts();
+        match self.start_commit_watch(owed) {
+            WatchStart::Watching | WatchStart::NothingOwed | WatchStart::RuntimeRefused => {}
+            WatchStart::HandleIdle => tracing::debug!(
+                "the handle is closed: the notices of the caller's transaction wait for the \
+                 next drain",
+            ),
+            WatchStart::ListFull => tracing::debug!(
+                "the handle watches its most caller's transactions: the notices of this one \
+                 wait for the next drain",
+            ),
+        }
+        answer
+    }
+
+    /// Starts the watch of what a caller's transaction owes at its commit.
+    pub(crate) fn start_commit_watch(&self, owed: OwedAtCommit) -> WatchStart {
+        match owed {
+            OwedAtCommit::Notices(transaction) => self.core.watch_commit(transaction),
+            OwedAtCommit::Nothing => WatchStart::NothingOwed,
+        }
+    }
+
     /// What a send in the caller's transaction needs from the app's handle,
     /// as a plain send's handle does it: the schema install by the handle's
     /// schema mode ([`Self::ensure_schema_initialized`]: the migrations and

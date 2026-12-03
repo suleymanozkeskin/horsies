@@ -76,6 +76,15 @@ comparable rates — `horsies_task_attempts`, `horsies_workflows`, and
 `horsies_workflow_tasks` under heavy workflow use, `horsies_heartbeats` and
 `horsies_worker_states` under large worker fleets.
 
+`horsies_notice_outbox` (`UNLOGGED`) takes one insert and one delete for
+each notice, so it leaves one dead tuple per notice while its live rows stay
+near zero. Its trigger with the defaults is about 50 dead tuples, so
+autovacuum visits it at each pass (`autovacuum_naptime`, 1 minute by
+default) under load. The drain and the bound check read the oldest ids
+through the primary key, where the dead entries of the sent notices are.
+When `n_dead_tup` of the outbox stays far above one minute of notices, check
+the vacuum of the outbox as below.
+
 To revert to the PostgreSQL defaults:
 
 ```sql

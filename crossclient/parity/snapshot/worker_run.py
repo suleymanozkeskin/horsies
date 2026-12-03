@@ -56,12 +56,16 @@ UNCOMPARED_TABLES: Final = frozenset({
     'horsies_recovery_scan_cursors',
     'horsies_worker_liveness',
     'horsies_worker_capabilities',
+    'horsies_notice_outbox',
+    'horsies_notice_overflow',
 })
 """Tables whose rows follow the run time: one heartbeat per interval, one
 state sample per interval, and the scan cursors of the reaper, which move
 once per reaper pass. Also the liveness generations and the capabilities
 that each take of a liveness lock writes: only the core worker holds a
-liveness lock, so only its side writes a row."""
+liveness lock, so only its side writes a row. Also the owed notices and the
+overflowed channels: a drain of any process of the run empties them, so what
+a capture finds depends on when the last drain ran."""
 
 PROCESS_ID_COLUMNS: Final = frozenset({
     'worker_pid',

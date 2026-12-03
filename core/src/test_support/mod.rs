@@ -310,6 +310,64 @@ pub(crate) async fn connect_collecting_notices(
     (client, notices)
 }
 
+/// One notification: its channel and its payload.
+pub(crate) type ReceivedNotice = (String, String);
+
+/// Opens one direct connection to `url` that listens on each of `channels`
+/// and hands each notification it receives to the returned receiver, in
+/// arrival order. Its driver runs as a task of the current runtime and ends
+/// with it. The LISTEN statements have returned when this returns.
+///
+/// # Panics
+///
+/// When the URL is refused, the server cannot be reached, or a LISTEN
+/// fails: the test cannot run.
+pub(crate) async fn listening_connection(
+    url: &str,
+    channels: &[&str],
+) -> (
+    tokio_postgres::Client,
+    tokio::sync::mpsc::UnboundedReceiver<ReceivedNotice>,
+) {
+    let environment =
+        ConnectionEnvironment::capture().expect("read the connection environment of the test");
+    let settings = parse_connection_url(url, &environment)
+        .unwrap_or_else(|error| panic!("the test database URL is refused: {error}"));
+    let plan = ConnectPlan::load(
+        &settings,
+        &environment,
+        &DEFAULT_SOCKET_SETTINGS,
+        ConnectPurpose::Writes,
+    )
+    .unwrap_or_else(|error| panic!("the test connection plan does not load: {error}"));
+    let (client, mut connection) = open_connection(&plan)
+        .await
+        .unwrap_or_else(|error| panic!("connecting to the test server failed: {error}"));
+    let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+    drop(tokio::spawn(async move {
+        while let Some(Ok(message)) =
+            std::future::poll_fn(|context| connection.poll_message(context)).await
+        {
+            match message {
+                AsyncMessage::Notification(notification) => {
+                    let _sent = sender.send((
+                        notification.channel().to_owned(),
+                        notification.payload().to_owned(),
+                    ));
+                }
+                _ => {}
+            }
+        }
+    }));
+    for channel in channels {
+        client
+            .batch_execute(&format!("LISTEN \"{channel}\""))
+            .await
+            .unwrap_or_else(|error| panic!("LISTEN {channel}: {error}"));
+    }
+    (client, receiver)
+}
+
 /// The server error of a statement that raises SQLSTATE `code` with the
 /// primary message `message`, on the test database of this test. `code` is
 /// five characters of `[0-9A-Z]` and `message` holds no quote.

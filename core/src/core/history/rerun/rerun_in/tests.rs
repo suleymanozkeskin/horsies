@@ -10,6 +10,7 @@ use super::*;
 use crate::core::config::EnqueueRetention;
 use crate::core::history::archive::attempts::encode_attempt_snapshot;
 use crate::core::history::identity::uuid7::Uuid7Error;
+use crate::core::history::rerun::caller::CallerTransactionId;
 
 const SOURCE: Uuid = Uuid::from_u128(0x0190_f0f0_0000_7000_8000_0000_0000_00e0);
 const ROOT: Uuid = Uuid::from_u128(0x0190_f0f0_0000_7000_8000_0000_0000_00d0);
@@ -19,6 +20,8 @@ const INSTALLATION: Uuid = Uuid::from_u128(0x0000_0000_0000_4000_8000_0000_0000_
 const OTHER_INSTALLATION: Uuid = Uuid::from_u128(0x0000_0000_0000_4000_8000_0000_0000_0002);
 const CLASS: &str = "standard_14d";
 const INPUT: &str = "{\"k\":\"v\"}";
+/// The transaction id of the caller's transaction in each write row.
+const TRANSACTION: i64 = 7_002;
 
 fn command_id() -> CommandId {
     CommandId::of_uuid(COMMAND).expect("a UUIDv7")
@@ -141,9 +144,25 @@ fn decide(row: &CallerRow) -> Result<RerunInWrite, RerunInStop> {
     )
 }
 
-/// A write row: outcome, subject, class key, found installation, then the
-/// three line columns NULL.
+/// A write row in a transaction with the id [`TRANSACTION`]: outcome,
+/// subject, class key, found installation, then the three line columns
+/// NULL.
 fn write_row(outcome: &str, subject: Option<Uuid>, class_key: Option<&str>) -> CallerRow {
+    write_row_in(
+        StatementValue::Int8(TRANSACTION),
+        outcome,
+        subject,
+        class_key,
+    )
+}
+
+/// [`write_row`] whose transaction column is `transaction`.
+fn write_row_in(
+    transaction: StatementValue,
+    outcome: &str,
+    subject: Option<Uuid>,
+    class_key: Option<&str>,
+) -> CallerRow {
     CallerRow::new(vec![
         StatementValue::Text(outcome.to_owned()),
         subject.map_or(StatementValue::Null(CallerType::Uuid), StatementValue::Uuid),
@@ -154,6 +173,7 @@ fn write_row(outcome: &str, subject: Option<Uuid>, class_key: Option<&str>) -> C
         StatementValue::Null(CallerType::Text),
         StatementValue::Null(CallerType::Int4),
         StatementValue::Null(CallerType::Int4),
+        transaction,
     ])
 }
 
@@ -419,17 +439,23 @@ fn each_answer_of_the_new_task_maps_onto_its_result() {
     let write = enqueue_write();
     assert_eq!(
         write.answer(&write_row("ENQUEUED", None, None)),
-        Ok(RerunApplied::Enqueued {
-            new_task_id: COMMAND,
-            source_task_id: SOURCE,
-            rerun_root_task_id: ROOT,
-        })
+        Ok(CallerCommit::new(
+            RerunApplied::Enqueued {
+                new_task_id: COMMAND,
+                source_task_id: SOURCE,
+                rerun_root_task_id: ROOT,
+            },
+            OwedAtCommit::Notices(CallerTransactionId::for_test(TRANSACTION))
+        ))
     );
     assert_eq!(
         write.answer(&write_row("KEY_REPLAYED", Some(HOLDER), None)),
-        Ok(RerunApplied::KeyReplayed {
-            existing_task_id: HOLDER
-        })
+        Ok(CallerCommit::new(
+            RerunApplied::KeyReplayed {
+                existing_task_id: HOLDER
+            },
+            OwedAtCommit::Nothing
+        ))
     );
     assert_eq!(
         write.answer(&write_row("REFUSED_KEY_CONFLICT", Some(HOLDER), None)),
@@ -455,6 +481,27 @@ fn each_answer_of_the_new_task_maps_onto_its_result() {
         write.answer(&write_row("REFUSAL_RECORDED", None, None)),
         Err(RerunInStop::RowRefused { .. })
     ));
+}
+
+/// An ENQUEUED row with no transaction id is a defect: the statement wrote
+/// the new task, so the transaction has an id. A key replay needs none.
+#[test]
+fn an_enqueued_write_row_with_no_transaction_id_is_refused() {
+    let write = enqueue_write();
+    let no_id = || StatementValue::Null(CallerType::Int8);
+    assert!(matches!(
+        write.answer(&write_row_in(no_id(), "ENQUEUED", None, None)),
+        Err(RerunInStop::RowRefused { .. })
+    ));
+    assert_eq!(
+        write.answer(&write_row_in(no_id(), "KEY_REPLAYED", Some(HOLDER), None)),
+        Ok(CallerCommit::new(
+            RerunApplied::KeyReplayed {
+                existing_task_id: HOLDER
+            },
+            OwedAtCommit::Nothing
+        ))
+    );
 }
 
 #[test]
@@ -501,6 +548,7 @@ fn the_fence_answers_of_a_write_stop_the_rerun() {
         StatementValue::Text("SETTLED".to_owned()),
         StatementValue::Int4(RELEASE_LINE.as_sql() + 1),
         StatementValue::Null(CallerType::Int4),
+        StatementValue::Int8(TRANSACTION),
     ]);
     assert!(
         matches!(
@@ -518,6 +566,7 @@ fn the_fence_answers_of_a_write_stop_the_rerun() {
         StatementValue::Text("MIGRATING".to_owned()),
         StatementValue::Int4(RELEASE_LINE.as_sql()),
         StatementValue::Int4(RELEASE_LINE.as_sql() + 1),
+        StatementValue::Int8(TRANSACTION),
     ]);
     assert!(
         matches!(
@@ -535,6 +584,7 @@ fn the_fence_answers_of_a_write_stop_the_rerun() {
         StatementValue::Null(CallerType::Text),
         StatementValue::Null(CallerType::Int4),
         StatementValue::Null(CallerType::Int4),
+        StatementValue::Int8(TRANSACTION),
     ]);
     assert!(
         matches!(

@@ -1033,6 +1033,32 @@ send's class, which can be past the run window. ``answer_detail`` (migration
 1021) is the closed reason or the core's detail text of a rerun refusal;
 ``source_task_id`` (migration 1021) is the source task of a rerun command."""
 
+_OWED_NOTICE: Final = Ignored(
+    reason='an owed notice waits for the next drain of any process of the run; '
+    'what a capture finds depends on when the last drain ran',
+)
+
+_NOTICE_OUTBOX: Final = TableRules(
+    name='horsies_notice_outbox',
+    columns=_columns(
+        ('id', _OWED_NOTICE),
+        ('channel', EXACT),
+        ('payload', _OWED_NOTICE),
+    ),
+    order_by=('channel',),
+    identity=('channel',),
+)
+"""The owed notices (migration 1030). The channel names a queue or a fixed
+channel; the payload holds an id or a fixed text."""
+
+_NOTICE_OVERFLOW: Final = TableRules(
+    name='horsies_notice_overflow',
+    columns=_columns(('channel', EXACT)),
+    order_by=('channel',),
+    identity=('channel',),
+)
+"""The channels whose notice the outbox bound refused (migration 1030)."""
+
 BASELINE_CATALOG: Final = SnapshotCatalog(
     tables=(
         _MIGRATIONS,
@@ -1061,9 +1087,11 @@ BASELINE_CATALOG: Final = SnapshotCatalog(
         _COMMAND_ANSWERS,
         _CLOCK_EXCEPTIONS,
         _SCHEDULE_STATE,
+        _NOTICE_OUTBOX,
+        _NOTICE_OVERFLOW,
     ),
 )
-"""The rules of the 26 tables of the migration chain, in labelling order."""
+"""The rules of the 28 tables of the migration chain, in labelling order."""
 
 
 # ---- Notifications ----

@@ -4,7 +4,9 @@
 //
 // - `prepareSendIn`: the app database as the sending handle declares it, the core's checks of the send, the installation id of the app's handle (the handle installs the
 //   schema once by its schema mode, as for a send), and the statement. Starts the core of the process at the first call.
-// - `sendInAnswer`: the answer of the statement's row, from the same request, trace and installation id. Does no I/O.
+// - `sendInAnswer`: the answer of the statement's row, from the same request, trace and installation id. A queued answer
+//   starts the watch of the caller's commit on the handle's broker (no wait), which sends the notices of the task after
+//   the commit.
 // - `sendInFailure`: the error of a driver failure of the statement by its SQLSTATE; a missing function or table reads
 //   the stored release line on the app's handle.
 // - `sendInRecheck`: after the statement found another installation id, the handle's second read of its own database's
@@ -216,7 +218,10 @@ export async function prepareSendIn(
   return nativeValueAsync("prepareSendIn", () => sendInAddon().prepareSendIn(handle.native, request, trace, database));
 }
 
-/** The answer of the statement's row, from the same request, trace and installation id. Pure. */
+/**
+ * The answer of the statement's row, from the same request, trace and installation id. A queued answer starts the watch
+ * of the caller's commit on the broker of `handle`; nothing waits.
+ */
 export function sendInAnswer(
   handle: CoreHandle,
   request: EnqueueRequest,

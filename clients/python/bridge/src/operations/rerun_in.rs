@@ -28,9 +28,9 @@ use horsies_core::catalog::CodeEnum;
 use horsies_core::{
     classify_send_in_failure, rerun_in_read, BrokerError, CallerTransactionAfter, ClientFamily,
     CommandId, CommandReadError, CommandReadHandleError, CommandResult, DeclaredAppDatabase,
-    FoundInstallation, RecordedFamily, RerunApplied, RerunCommand, RerunEnqueuePolicy,
-    RerunInError, RerunInRead, RerunInStop, RerunInWrite, RerunRefused, SendInFailure,
-    SendInHandleError, SendInRetry, SqlStateCode, SqlStateOf,
+    FoundInstallation, PostgresBroker, RecordedFamily, RerunApplied, RerunCommand,
+    RerunEnqueuePolicy, RerunInError, RerunInRead, RerunInStop, RerunInWrite, RerunRefused,
+    SendInFailure, SendInHandleError, SendInRetry, SqlStateCode, SqlStateOf,
 };
 use pyo3::prelude::*;
 use pyo3::types::PyTuple;
@@ -58,6 +58,9 @@ pub type BridgeRerunError = RerunInError<CallerDriverError>;
 #[pyclass(module = "horsies._core", frozen)]
 pub struct RerunInReadPrepared {
     read: RerunInRead,
+    /// The app's handle, whose watch of the caller's commit sends the
+    /// notices of the new task.
+    broker: std::sync::Arc<PostgresBroker>,
 }
 
 #[pymethods]
@@ -78,11 +81,12 @@ impl RerunInReadPrepared {
 }
 
 /// The second statement of one rerun, for the caller's connection: the new
-/// task of an eligible source, or the recorded refusal of the source. Built
-/// only by `decide_rerun_in`.
+/// task of an eligible source, or the recorded refusal of the source, with
+/// the app's handle of its read. Built only by `decide_rerun_in`.
 #[pyclass(module = "horsies._core", frozen)]
 pub struct RerunInWritePrepared {
     write: RerunInWrite,
+    broker: std::sync::Arc<PostgresBroker>,
 }
 
 #[pymethods]
@@ -176,6 +180,7 @@ pub async fn prepare_rerun_in_operation(
     };
     RerunInPrepareOutcome::Prepared(Box::new(RerunInReadPrepared {
         read: rerun_in_read(&command, &policy, command_id, installation),
+        broker,
     }))
 }
 
@@ -668,11 +673,15 @@ pub fn decide_rerun_in_function(
     pure_call_allowed()?;
     let sent_at: DateTime<Utc> = utc_instant(sent_at)?;
     let codes = self::registered_task_codes(registered_task_codes)?;
-    let read = &read.get().read;
+    let prepared = read.get();
+    let read = &prepared.read;
     let row = caller_row(read.statement(), row)?;
     Ok(
         match read.decide(&row, &codes, ClientFamily::Python, sent_at) {
-            Ok(write) => RerunInDecision::Write(RerunInWritePrepared { write }),
+            Ok(write) => RerunInDecision::Write(RerunInWritePrepared {
+                write,
+                broker: std::sync::Arc::clone(&prepared.broker),
+            }),
             Err(stop) => RerunInDecision::Stopped(stop_record(
                 stop,
                 &database.get().declared(),
@@ -702,27 +711,35 @@ impl<'py> IntoPyObject<'py> for RerunInAnswer {
 }
 
 /// The answer of `row`, the row that the caller's connection gave for the
-/// statement of `write`, on the app database `database`. Pure.
+/// statement of `write`, on the app database `database`. A queued answer
+/// starts the watch of the caller's commit on `broker`
+/// (`PostgresBroker::watch_caller_commit`), which sends the notices of the
+/// new task once the caller's transaction commits; it never waits.
 pub fn rerun_in_answer(
     write: &RerunInWrite,
+    broker: &PostgresBroker,
     row: &horsies_core::CallerRow,
     database: &DeclaredAppDatabase,
 ) -> RerunInAnswer {
     match write.answer(row) {
-        Ok(RerunApplied::Enqueued { .. } | RerunApplied::KeyReplayed { .. }) => {
-            RerunInAnswer::Queued(SendInQueued {
-                command_id: write.command_id().as_uuid(),
-            })
-        }
+        Ok(commit) => match broker.watch_caller_commit(commit) {
+            RerunApplied::Enqueued { .. } | RerunApplied::KeyReplayed { .. } => {
+                RerunInAnswer::Queued(SendInQueued {
+                    command_id: write.command_id().as_uuid(),
+                })
+            }
+        },
         Err(stop) => RerunInAnswer::Refused(stop_record(stop, database, write.command_id())),
     }
 }
 
 /// The answer of the row of the second statement of a rerun (a tuple in
 /// column order): `SendInQueued` (the rerun created its task, or the key
-/// held the same command), or the record of the refusal. Pure. A row whose
-/// length or value types do not fit the statement's columns raises
-/// `CoreDefect`: the caller's reader is defective.
+/// held the same command), or the record of the refusal. A queued answer
+/// starts the watch of the caller's commit on the app's handle of the
+/// rerun; nothing waits. A row whose length or value types do not fit the
+/// statement's columns raises `CoreDefect`: the caller's reader is
+/// defective.
 #[pyfunction(name = "decode_rerun_in")]
 pub fn decode_rerun_in_function(
     write: &Bound<'_, RerunInWritePrepared>,
@@ -730,9 +747,14 @@ pub fn decode_rerun_in_function(
     database: &Bound<'_, DeclaredAppDatabaseRecord>,
 ) -> PyResult<RerunInAnswer> {
     pure_call_allowed()?;
-    let write = &write.get().write;
-    let row = caller_row(write.statement(), row)?;
-    Ok(rerun_in_answer(write, &row, &database.get().declared()))
+    let prepared = write.get();
+    let row = caller_row(prepared.write.statement(), row)?;
+    Ok(rerun_in_answer(
+        &prepared.write,
+        &prepared.broker,
+        &row,
+        &database.get().declared(),
+    ))
 }
 
 /// The record of the failure of an app's handle that could not connect, for

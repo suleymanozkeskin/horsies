@@ -1140,7 +1140,7 @@ pub(crate) async fn finalize_workflow_phase(
 /// The statement of a phase-2 wake: `$1` the channel, `$2` the payload.
 static SEND_PHASE2_WAKE: TypedStatement = TypedStatement::new(
     "send_phase2_wake",
-    "SELECT pg_notify($1, $2)",
+    "SELECT set_config('synchronous_commit', 'off', true), pg_notify($1, $2)",
     &[ParameterType::Text, ParameterType::Text],
 );
 

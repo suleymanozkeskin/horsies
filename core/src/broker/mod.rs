@@ -29,6 +29,7 @@ pub mod migrations;
 mod monitoring_schema_tests;
 #[cfg(test)]
 pub(crate) mod monitoring_test_database;
+pub(crate) mod owed_notices;
 pub mod partition_maintenance;
 #[cfg(test)]
 mod pgbouncer_contract_tests;

@@ -12,9 +12,10 @@ from horsies.core.types.result import Err, Ok, Result
 QUEUE_NAME_MAX_BYTES = 52
 """The longest queue name, in bytes of its UTF-8 text.
 
-The insert trigger of a task sends ``pg_notify('task_queue_' || queue_name)``.
-PostgreSQL refuses a channel name over 63 bytes, and the prefix takes 11, so
-a longer name fails every send to that queue. The schema checks the same
+The insert trigger of a task owes the notice ``task_queue_<queue_name>``
+(``horsies_owe_notice``), which a drain sends with ``pg_notify`` after the
+commit. Both refuse a channel name over 63 bytes, and the prefix takes 11,
+so a longer name fails every send to that queue. The schema checks the same
 bound (``octet_length(queue_name) <= 52``).
 """
 

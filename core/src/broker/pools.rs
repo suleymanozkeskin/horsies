@@ -26,25 +26,39 @@
 //! [`CoreHandle`] holds the pools between `Idle` and `Open`: an operation
 //! opens them when the handle is `Idle`, and [`CoreHandle::close`] returns the
 //! handle to `Idle` after the writes in flight end (bounded by
-//! [`CLOSE_WRITE_BOUND`]).
+//! [`CLOSE_WRITE_BOUND`]) and a final drain of the owed notices (bounded by
+//! [`CLOSE_NOTICE_DRAIN_BOUND`]).
+//!
+//! The open pools carry the pump of the owed notices
+//! ([`crate::broker::owed_notices`]): the end of each write pokes it.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio_util::task::{task_tracker::TaskTrackerToken, TaskTracker};
 
+use crate::broker::owed_notices::{
+    drain_run, log_drain_run_end, NoticePump, PumpPool, RunDeadline, WatchStart,
+};
+use crate::core::history::rerun::caller::CallerTransactionId;
 use crate::core::PostgresConfig;
 use crate::db::{
     parse_connection_url, ConnectPlan, ConnectPlanError, ConnectPurpose, ConnectionAge,
     ConnectionEnvironment, CorePool, EnvironmentError, IdlePing, KeptOpen, LoopWork,
     OversizedEvictions, PoolPlan, PoolRole, PoolSizing, PoolSizingError, Reserve, SocketSettings,
-    StatementProtocol, UrlError, DEFAULT_IDLE_PING_AFTER, WORKER_RESERVED_CONNECTIONS,
+    StatementProtocol, UrlError, WorkDeadline, DEFAULT_IDLE_PING_AFTER,
+    WORKER_RESERVED_CONNECTIONS,
 };
 use crate::manifest::PoolRecycle;
 
 /// The longest [`CoreHandle::close`] waits for the writes in flight
 /// (Python's `CLOSE_HANDOFF_TIMEOUT`).
 pub const CLOSE_WRITE_BOUND: Duration = Duration::from_secs(5);
+
+/// The longest [`CoreHandle::close`] drains the owed notices after the
+/// writes in flight ended. Rows left after it wait for the next drain of any
+/// process.
+pub const CLOSE_NOTICE_DRAIN_BOUND: Duration = Duration::from_secs(5);
 
 /// The process a broker's pools serve.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -250,13 +264,23 @@ impl BrokerPools {
     }
 }
 
-/// The pools of an open handle and the writes that run on them.
+/// The pools of an open handle, the writes that run on them, and the pump
+/// that sends the notices that the writes owe.
 pub(crate) struct OpenPools {
     pools: BrokerPools,
     writes: TaskTracker,
+    notices: NoticePump,
 }
 
 impl OpenPools {
+    fn new(pools: BrokerPools) -> OpenPools {
+        OpenPools {
+            pools,
+            writes: TaskTracker::new(),
+            notices: NoticePump::new(),
+        }
+    }
+
     pub(crate) fn pools(&self) -> &BrokerPools {
         &self.pools
     }
@@ -264,12 +288,37 @@ impl OpenPools {
     pub(crate) fn main(&self) -> &CorePool {
         self.pools.main()
     }
+
+    /// The pump of the owed notices of these pools.
+    pub(crate) fn notices(&self) -> &NoticePump {
+        &self.notices
+    }
+}
+
+/// The pump drains and reads on the main pool.
+impl PumpPool for OpenPools {
+    fn pump(&self) -> &NoticePump {
+        &self.notices
+    }
+
+    fn pool(&self) -> &CorePool {
+        self.pools.main()
+    }
 }
 
 /// A write in flight on an open handle. [`CoreHandle::close`] waits for it,
-/// up to [`CLOSE_WRITE_BOUND`]. Dropping it ends the write.
+/// up to [`CLOSE_WRITE_BOUND`]. Dropping it ends the write and pokes the
+/// pump of the owed notices: the write has committed or rolled back by
+/// then, so a drain sends what it owes.
 pub(crate) struct WriteInFlight {
     _token: TaskTrackerToken,
+    open: Arc<OpenPools>,
+}
+
+impl Drop for WriteInFlight {
+    fn drop(&mut self) {
+        NoticePump::poke(&self.open);
+    }
 }
 
 /// The stage of a broker's core pools.
@@ -338,10 +387,7 @@ impl CoreHandle {
             loops,
             environment,
             evictions,
-            state: Mutex::new(HandleState::Open(Arc::new(OpenPools {
-                pools,
-                writes: TaskTracker::new(),
-            }))),
+            state: Mutex::new(HandleState::Open(Arc::new(OpenPools::new(pools)))),
         })
     }
 
@@ -393,8 +439,31 @@ impl CoreHandle {
         let open = self.open_in(&mut state)?;
         let write = WriteInFlight {
             _token: open.writes.token(),
+            open: Arc::clone(&open),
         };
         Ok((open, write))
+    }
+
+    /// Pokes the pump of the owed notices of the open pools: a drain run
+    /// starts, or the running one drains once more. An `Idle` handle has no
+    /// pump: nothing happens, and no pool opens.
+    pub(crate) fn poke_notices(&self) {
+        let open = match &*self.lock_state() {
+            HandleState::Idle => return,
+            HandleState::Open(open) => Arc::clone(open),
+        };
+        NoticePump::poke(&open);
+    }
+
+    /// Watches the caller's transaction `transaction` on the open pools:
+    /// its commit pokes a drain. An `Idle` handle watches nothing
+    /// ([`WatchStart::HandleIdle`]) and opens no pool.
+    pub(crate) fn watch_commit(&self, transaction: CallerTransactionId) -> WatchStart {
+        let open = match &*self.lock_state() {
+            HandleState::Idle => return WatchStart::HandleIdle,
+            HandleState::Open(open) => Arc::clone(open),
+        };
+        NoticePump::watch(&open, transaction)
     }
 
     /// The pools of an `Open` state; an `Idle` state builds them and becomes
@@ -410,10 +479,7 @@ impl CoreHandle {
                     &self.environment,
                     &self.evictions,
                 )?;
-                let open = Arc::new(OpenPools {
-                    pools,
-                    writes: TaskTracker::new(),
-                });
+                let open = Arc::new(OpenPools::new(pools));
                 *state = HandleState::Open(Arc::clone(&open));
                 Ok(open)
             }
@@ -424,9 +490,12 @@ impl CoreHandle {
     ///
     /// No new operation takes the old pools: the next one opens new pools.
     /// Writes in flight run to their end within [`CLOSE_WRITE_BOUND`]; then
-    /// the old pools close, so a read in flight that checks out again fails
-    /// with `PoolClosed`. Connections checked out at that moment end when
-    /// their guards drop.
+    /// when a write ended or a commit was watched on the old pools (their
+    /// pump was poked), one drain run sends the owed notices, within
+    /// [`CLOSE_NOTICE_DRAIN_BOUND`] (a failure is logged; the rows left wait
+    /// for the next drain of any process); then the old pools close, so a
+    /// read in flight that checks out again fails with `PoolClosed`.
+    /// Connections checked out at that moment end when their guards drop.
     pub(crate) async fn close(&self) -> CloseOutcome {
         let previous = std::mem::replace(&mut *self.lock_state(), HandleState::Idle);
         let open = match previous {
@@ -440,6 +509,19 @@ impl CoreHandle {
                 unfinished: open.writes.len(),
             },
         };
+        match open.notices().counts().pokes {
+            // No write ended and no commit was watched on these pools: they
+            // owe nothing, and a read-only role could not drain.
+            0 => {}
+            _ => {
+                let drained = drain_run(
+                    open.main(),
+                    RunDeadline::Shared(WorkDeadline::caller_work(CLOSE_NOTICE_DRAIN_BOUND)),
+                )
+                .await;
+                log_drain_run_end(&drained);
+            }
+        }
         open.pools.close();
         outcome
     }

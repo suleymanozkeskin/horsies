@@ -133,6 +133,11 @@
 //!   the two command reads call it only in the answers that found a commit
 //!   (`ANSWER`, `TASK`): `NOT_RECORDED` takes no transaction id and writes
 //!   no WAL.
+//!   Version 1030 (`1030_notices_after_the_commit.sql`) makes every write
+//!   owe its notices in `horsies_notice_outbox` (`horsies_owe_notice`) in
+//!   place of `pg_notify`, and adds the drain `horsies_send_owed_notices`,
+//!   which sends them after the commit in a transaction that does not wait
+//!   for the synchronous standbys.
 //!
 //! The released text of a migration never changes: a database that applied
 //! another text of it is refused ([`SchemaRefusal::MigrationEdited`]), so a
@@ -444,13 +449,17 @@ pub(crate) const SCHEDULE_REFUSED_FIRES_MIGRATION_VERSION: i64 = 1028;
 /// synchronous replication only in the answers that found a commit
 /// (`core/migrations/1029_command_read_waits_for_a_found_commit.sql`).
 pub(crate) const COMMAND_READ_WAITS_FOR_A_FOUND_COMMIT_MIGRATION_VERSION: i64 = 1029;
+/// Version of the migration that makes each write owe its notices in
+/// `horsies_notice_outbox` and adds the drain that sends them after the
+/// commit (`core/migrations/1030_notices_after_the_commit.sql`).
+pub(crate) const NOTICES_AFTER_THE_COMMIT_MIGRATION_VERSION: i64 = 1030;
 
 /// The files of `core/migrations/`, one per migration after the baseline,
 /// in apply order: the version of the migration, the file name and the text.
 /// The core includes them by relative path and keeps no copy. A file added to
 /// the folder without a line here fails
 /// `later_migration_list_is_the_whole_folder`.
-pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 29] = [
+pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 30] = [
     (
         LIFECYCLE_RECORD_MIGRATION_VERSION,
         "1001_lifecycle_record.sql",
@@ -595,6 +604,11 @@ pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 29] = [
         COMMAND_READ_WAITS_FOR_A_FOUND_COMMIT_MIGRATION_VERSION,
         "1029_command_read_waits_for_a_found_commit.sql",
         include_str!("../../migrations/1029_command_read_waits_for_a_found_commit.sql"),
+    ),
+    (
+        NOTICES_AFTER_THE_COMMIT_MIGRATION_VERSION,
+        "1030_notices_after_the_commit.sql",
+        include_str!("../../migrations/1030_notices_after_the_commit.sql"),
     ),
 ];
 
@@ -946,7 +960,7 @@ struct MigrationSource {
 /// The embedded chain, in apply order: the baseline, then the migrations of
 /// [`LATER_MIGRATION_FILES`]. The Python client installs through the core,
 /// so both clients apply the same chain.
-const MIGRATION_SOURCES: [MigrationSource; 30] = [
+const MIGRATION_SOURCES: [MigrationSource; 31] = [
     // The baseline creates horsies_client_family with the CHECK
     // horsies_client_family_family_known: family IN ('PYTHON', 'RUST')
     // (baseline `0001_tables.sql`). Online: it runs on an empty database
@@ -1450,6 +1464,26 @@ const MIGRATION_SOURCES: [MigrationSource; 30] = [
         script: SqlScript::new(
             "migration_1029_command_read_waits_for_a_found_commit",
             LATER_MIGRATION_FILES[28].2,
+        ),
+        admitted_families: &[],
+        readers: ReaderPublication::NotPublished,
+        locking: MigrationLocking::Online,
+        exact_indexes: &[],
+        retired_indexes: &[],
+    },
+    // The migration creates two UNLOGGED tables and a sequence, which no
+    // other session can write before the commit; their primary key index
+    // is built in the migration transaction: no exact or retired index
+    // step. It publishes no reader and writes no row. It creates
+    // horsies_owe_notice and horsies_send_owed_notices and replaces eleven
+    // functions in place (CREATE OR REPLACE, same arguments and result).
+    // Online: new objects and function replacements lock no existing table.
+    MigrationSource {
+        version: LATER_MIGRATION_FILES[29].0,
+        description: "notices after the commit",
+        script: SqlScript::new(
+            "migration_1030_notices_after_the_commit",
+            LATER_MIGRATION_FILES[29].2,
         ),
         admitted_families: &[],
         readers: ReaderPublication::NotPublished,

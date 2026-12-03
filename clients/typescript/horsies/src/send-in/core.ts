@@ -213,7 +213,7 @@ export function addonSendInCalls(handle: CoreHandle): SendInAddonCalls {
     commandResult: async (commandId: string) => commandResult(handle, commandId),
     rerunPrepare: async (request: RerunInRequest) => prepareRerunIn(handle, request.command, request.policy, request.database),
     rerunDecide: async (row: RerunInReadRow) => decideRerunIn(row.values, row.readRow),
-    rerunAnswer: async (row: RerunInWriteRow) => rerunInAnswer(row.values, row.readRow, row.writeRow),
+    rerunAnswer: async (row: RerunInWriteRow) => rerunInAnswer(handle, row.values, row.readRow, row.writeRow),
     rerunFailure: async (database: string, sqlState: SqlStateRecord): Promise<RerunInFailureRead> => ({
       kind: "failed",
       error: await rerunInFailure(handle, database, sqlState),

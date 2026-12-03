@@ -4224,8 +4224,9 @@ def key_horizon_text(horizon_micros: int) -> str:
 
 def decode_send_in(prepared: SendInPrepared, row: tuple[object, ...], database: DeclaredAppDatabase) -> SendInQueued | SendInKeyConflict | SendInClassNotRegistered | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | SendInOtherInstallation | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused:
     """The answer of the row of a send in the caller's transaction (a tuple in column order):
-    SendInQueued, or the record of the refusal. Pure. A row that does not fit the statement's
-    columns raises CoreDefect.
+    SendInQueued, or the record of the refusal. A SendInQueued answer starts the watch of the
+    caller's commit on the app's handle, which sends the notices of the task after the commit;
+    nothing waits. A row that does not fit the statement's columns raises CoreDefect.
     """
 
 
@@ -4241,8 +4242,9 @@ def decide_rerun_in(read: RerunInReadPrepared, row: tuple[object, ...], database
 
 def decode_rerun_in(write: RerunInWritePrepared, row: tuple[object, ...], database: DeclaredAppDatabase) -> SendInQueued | RerunInRefusedRecord | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | SendInOtherInstallation | RerunInClientFamilyMismatchRecord | RerunInUnknownStoredFamilyRecord | RerunInIdempotencyKeyRefusedRecord | RerunInRetryCodeNotDeclaredRecord | RerunInTaskNotRegisteredRecord | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused:
     """The answer of the row of the second statement of a rerun (a tuple in column order):
-    SendInQueued, or the record of the refusal. Pure. A row that does not fit the statement's
-    columns raises CoreDefect.
+    SendInQueued, or the record of the refusal. A SendInQueued answer starts the watch of the
+    caller's commit on the app's handle, which sends the notices of the task after the commit;
+    nothing waits. A row that does not fit the statement's columns raises CoreDefect.
     """
 
 

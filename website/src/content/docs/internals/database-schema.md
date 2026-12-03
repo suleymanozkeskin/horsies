@@ -1,7 +1,7 @@
 ---
 title: Database Schema
 section: shared
-summary: PostgreSQL tables for live tasks, the task-history archive, workflows, heartbeats, worker states, and schedules (migration chain 1000 to 1029).
+summary: PostgreSQL tables for live tasks, the task-history archive, workflows, heartbeats, worker states, and schedules (migration chain 1000 to 1030).
 related: [../../configuration/broker-config]
 tags: [internals, database, schema, PostgreSQL, task-history]
 ---
@@ -43,6 +43,7 @@ install into an empty database runs migrations 1000 through 1012 in one transact
 | 1027 | `core/migrations/1027_commit_waits_for_replication.sql` | Each answer that reports an earlier commit and writes no row commits with a wait for synchronous replication: `horsies_commit_waits_for_replication` (new) writes one WAL record, a transactional logical decoding message with the prefix `horsies`, which takes the transaction id. PostgreSQL waits for the synchronous standbys at a commit only when the transaction wrote WAL, and WAL is one sequence, so that wait covers the earlier commit. It is called by `horsies_terminalization_miss` and `horsies_cancel_task` (a task with no live row), `horsies_workflow_node_apply` (no phase-2 record), `horsies_enqueue_task` (a repeated send found in history), `horsies_insert_task_rows` (an id that a live row holds), `horsies_command_result` and `horsies_rerun_command_result` (every answer; both are `VOLATILE` now), `horsies_settle_first_line` (`LINE_RECORDED` before the lock), `horsies_workflow_pause` and `horsies_workflow_resume` (the refusal that reports the status) |
 | 1028 | `core/migrations/1028_schedule_refused_fires.sql` | `horsies_schedule_state` gets the nullable columns `refused_slot_at` (the `next_run_at` of the slot whose fires the database refused last) and `refused_fires` (how many fires of that slot were refused). The scheduler moves a row past a slot at the third refused fire |
 | 1029 | `core/migrations/1029_command_read_waits_for_a_found_commit.sql` | `horsies_command_result` and `horsies_rerun_command_result` call `horsies_commit_waits_for_replication` only in the answers that found a commit (`ANSWER`, `TASK`), after the read that found it. `NOT_RECORDED` reports no commit: it takes no transaction id and writes no WAL. Both stay `VOLATILE`. Replaced in place, same arguments and results |
+| 1030 | `core/migrations/1030_notices_after_the_commit.sql` | A write owes its notices, and a drain sends them after the commit: the `UNLOGGED` tables `horsies_notice_outbox` (one owed notice per row, its id from the sequence `horsies_notice_outbox_id`) and `horsies_notice_overflow` (one row per channel whose notice was not stored at the bound), `horsies_owe_notice` (stores one owed notice in the writing transaction) and `horsies_send_owed_notices` (the drain; see [Notifications](#notifications)). Replaced in place, same arguments and results, with `pg_notify(` replaced by `horsies_owe_notice(` and no other change: the triggers `horsies_notify_task_changes`, `horsies_notify_task_status_change`, `horsies_notify_worker_state_change` and `horsies_notify_workflow_status_change`, and `horsies_complete_task_fused`, `horsies_finish_failed_attempt`, `horsies_release_claims`, `horsies_workflow_node_apply`, `horsies_move_task_to_history`, `horsies_move_tasks_to_history` and `horsies_cancel_task` |
 
 The files of migration 1000:
 
@@ -664,14 +665,74 @@ Scheduler execution tracking.
 
 ## Notifications
 
-A task insert sends `task_new` (the task id), `task_queue_<queue>` (the payload `new`) and
-`horsies_task_status` (the task id). A status change other than the change to `RUNNING` sends
-`horsies_task_status`. The terminalization move sends `task_done` and `horsies_task_status` itself, because the
-move deletes the live row. A workflow insert and each workflow status change send `horsies_workflow_status`; a
-change to a terminal status or `PAUSED` also sends `workflow_done` first. A worker snapshot sends
-`horsies_worker_state`. The cancel of a `RUNNING` task sends `horsies_task_cancel` (the task id and the claim
+A task insert owes `task_new` (the task id), `task_queue_<queue>` (the payload `new`) and
+`horsies_task_status` (the task id). A status change other than the change to `RUNNING` owes
+`horsies_task_status`. The terminalization move owes `task_done` and `horsies_task_status` itself, because the
+move deletes the live row. A workflow insert and each workflow status change owe `horsies_workflow_status`; a
+change to a terminal status or `PAUSED` also owes `workflow_done` first. A worker snapshot owes
+`horsies_worker_state`. The cancel of a `RUNNING` task owes `horsies_task_cancel` (the task id and the claim
 generation); a worker that holds that run gives the cancel to its child. Notifications are internal wake-up
 signals, not a public schema.
+
+### Owed notices
+
+A write calls no `pg_notify`. It calls `horsies_owe_notice(channel, payload)`, which stores one row in
+`horsies_notice_outbox` in the writing transaction. A drain, `horsies_send_owed_notices(limit)`, sends the rows after
+the commit:
+
+- The drain runs in a transaction of its own. It takes at most `limit` committed rows in id order
+  (`FOR UPDATE SKIP LOCKED`), deletes them, calls `pg_notify` for each, and commits with `synchronous_commit` off.
+  A drain in a transaction that already wrote is refused with `55000`; a `limit` below 1 with `22023`.
+- The drain deletes only `UNLOGGED` rows, so it writes no WAL before its commit record, and its commit does not wait
+  for a synchronous standby. PostgreSQL holds its notify lock (one for the whole server) only for the queue insert and
+  the commit record of the drain, not across a replication round trip.
+- A write that rolls back owes nothing. Two drains never send one row twice.
+- `horsies_owe_notice` refuses (`22023`) what `pg_notify` refuses: a `NULL` or empty channel, a channel of 64 bytes or
+  more, a payload of 8000 bytes or more. It also refuses a `NULL` or empty payload: the empty payload is the gap
+  notice (below). A refusal fails the write.
+
+Each horsies process drains with the main pool of its handle. A drain runs when a write of the process ends, at each
+turn of a worker's claim loop, when the handle reads the commit of a send in the caller's transaction (see
+[Send in your transaction](/horsies/operations/send-in-your-transaction/)), and once at the close of a handle on
+which a write ended or a commit was read. One drain takes at most 1048 rows (8 MiB of payloads of the largest size);
+a drain that takes 1048 rows is followed by one more. At most one drain runs at a time on one handle.
+
+### What a listener reads
+
+For every channel above:
+
+- **After the commit.** A notice comes after the commit of its write, about one client round trip later: the process
+  that wrote drains when its write ends. A write that no running process ends (for example a row that another
+  program inserts) is sent by the next drain of any horsies process: at most `notify_poll_interval_ms` later while a
+  worker runs.
+- **No order across tasks.** Two drains can send at the same time and commit in either order. Do not read an order
+  of tasks from the order of the notices.
+- **The empty payload is a gap.** A notice with an empty payload means: notices of this channel were not sent, so
+  read the state again. This holds on `task_new` too, where the gap notice carries no task id. The outbox holds at most
+  65,536 rows. `horsies_owe_notice` reads the bound at each id that is a multiple of 1024 (the oldest owed id, through
+  the primary key): when the new id is 65,536 or more above the oldest owed id, the notice is not stored, and
+  `horsies_notice_overflow` gets one row for its channel. While that table holds a row, every owed notice is not
+  stored, and its channel gets a row. The next drain deletes the overflow rows and sends one notice with an empty
+  payload on each of their channels.
+- **The bound.** With no drain, the outbox holds at most 65,536 rows plus the ids that writes take after the last
+  check (up to 1023), plus the rows of the transactions that were open at that check. The largest single write, a
+  workflow start of 10,000 ready nodes, owes 30,002 rows, so one write does not reach the bound alone.
+- **A crash or a failover.** Both tables are `UNLOGGED`: a crash restart or a promoted standby starts with them empty.
+  The owed notices are lost; each listener reads a gap at its reconnect.
+
+### horsies_notice_outbox
+
+| Column | Type | Description |
+| ------ | ---- | ----------- |
+| `id` | `bigint` PK | From the sequence `horsies_notice_outbox_id`, in the order the writes owe the notices |
+| `channel` | `text` | The channel; fewer than 64 bytes |
+| `payload` | `text` | The payload; 1 to 7999 bytes |
+
+### horsies_notice_overflow
+
+| Column | Type | Description |
+| ------ | ---- | ----------- |
+| `channel` | `text` | A channel whose notice was not stored. At most one row per channel and per transaction that was open when the first row of the channel committed |
 
 ## Trust Boundary
 

@@ -581,8 +581,10 @@ async fn liveness_take_of_a_lock_held_elsewhere_writes_nothing(database: &Baseli
 // Wakes and status events.
 // ---------------------------------------------------------------------------
 
-/// The notifications that arrived within [`NOTIFY_SETTLE`].
+/// The notifications that arrived within [`NOTIFY_SETTLE`] after one drain
+/// of the owed notices on `listener`.
 async fn drain(listener: &Session) -> Vec<(String, String)> {
+    let _taken = listener.drain_owed_notices().await;
     tokio::time::sleep(NOTIFY_SETTLE).await;
     listener.take_notifications()
 }
@@ -601,8 +603,8 @@ fn check(step: &str, mut received: Vec<(String, String)>, mut expected: Vec<(Str
 
 async fn wakes_and_events(database: &BaselineDatabase) {
     let (setup, listener) = (connect(database).await, connect(database).await);
-    // The fixture rows exist before the listener starts, so their insert
-    // events are not received.
+    // The fixture rows exist before the listener starts, and a drain sends
+    // their insert events before it listens, so they are not received.
     let first = insert_task(&setup, "RUNNING", "q_wake").await;
     let second = insert_task(&setup, "RUNNING", "q_wake").await;
     let silent = insert_task(&setup, "RUNNING", "q_wake").await;
@@ -614,6 +616,7 @@ async fn wakes_and_events(database: &BaselineDatabase) {
         insert_task(&setup, "CLAIMED", "q_wake").await,
     ];
     let starting = insert_task(&setup, "CLAIMED", "q_wake").await;
+    let _fixture_notices = setup.drain_owed_notices().await;
     for listen in LISTEN_SQL {
         listener.run_script(listen, listen).await;
     }

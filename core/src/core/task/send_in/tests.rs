@@ -4,11 +4,13 @@
 //! each recorded command.
 
 use super::*;
-use crate::core::history::rerun::caller::{positional_sql, CallerRow};
+use crate::core::history::rerun::caller::{positional_sql, CallerRow, CallerTransactionId};
 
 const INSTALLATION: InstallationId = InstallationId::from_uuid(Uuid::from_u128(0x1001));
 const OTHER: Uuid = Uuid::from_u128(0x1002);
 const HOLDER: Uuid = Uuid::from_u128(0x1003);
+/// The transaction id of the caller's transaction in each row.
+const TRANSACTION: i64 = 7_001;
 
 fn command_id() -> CommandId {
     CommandId::mint().expect("the generator mints")
@@ -52,9 +54,34 @@ fn statement() -> CallerStatement {
     CallerStatement::new(&SEND_IN, parameters, &SEND_IN_COLUMNS).expect("the values fit")
 }
 
-/// One row: the outcome, then the six other columns.
+/// One row in a transaction with the id [`TRANSACTION`]: the outcome, then
+/// the six other columns.
 #[allow(clippy::too_many_arguments)]
 fn row(
+    outcome: &str,
+    holder: Option<Uuid>,
+    class_key: Option<&str>,
+    found: Option<Uuid>,
+    state: Option<&str>,
+    settled: Option<i32>,
+    target: Option<i32>,
+) -> CallerRow {
+    row_in(
+        StatementValue::Int8(TRANSACTION),
+        outcome,
+        holder,
+        class_key,
+        found,
+        state,
+        settled,
+        target,
+    )
+}
+
+/// One row whose transaction column is `transaction`.
+#[allow(clippy::too_many_arguments)]
+fn row_in(
+    transaction: StatementValue,
     outcome: &str,
     holder: Option<Uuid>,
     class_key: Option<&str>,
@@ -75,6 +102,7 @@ fn row(
         }),
         settled.map_or(StatementValue::Null(CallerType::Int4), StatementValue::Int4),
         target.map_or(StatementValue::Null(CallerType::Int4), StatementValue::Int4),
+        transaction,
     ])
 }
 
@@ -86,11 +114,11 @@ fn line_after_build() -> ReleaseLine {
     ReleaseLine::from_stored(RELEASE_LINE.as_sql() + 1).expect("a line")
 }
 
-fn answer(row: &CallerRow) -> Result<(), SendInRefusal> {
+fn answer(row: &CallerRow) -> Result<OwedAtCommit, SendInRefusal> {
     send_in_answer(&statement(), row, INSTALLATION)
 }
 
-fn row_refused(result: &Result<(), SendInRefusal>) -> bool {
+fn row_refused(result: &Result<OwedAtCommit, SendInRefusal>) -> bool {
     matches!(result, Err(SendInRefusal::RowRefused { .. }))
 }
 
@@ -163,11 +191,15 @@ fn the_send_in_statement_casts_each_parameter_to_its_declared_type() {
 // The answer of each row (the outcome map)
 // ---------------------------------------------------------------------------
 
+/// A written task owes its notices at the commit of the caller's
+/// transaction; a key replay wrote no task and owes none.
 #[test]
 fn enqueued_and_key_replayed_are_queued() {
     assert_eq!(
         answer(&row("ENQUEUED", None, None, None, None, None, None)),
-        Ok(())
+        Ok(OwedAtCommit::Notices(CallerTransactionId::for_test(
+            TRANSACTION
+        )))
     );
     assert_eq!(
         answer(&row(
@@ -179,8 +211,48 @@ fn enqueued_and_key_replayed_are_queued() {
             None,
             None
         )),
-        Ok(())
+        Ok(OwedAtCommit::Nothing)
     );
+}
+
+/// An ENQUEUED row with no transaction id is a defect: the statement wrote
+/// the task, so the transaction has an id. A key replay needs none.
+#[test]
+fn an_enqueued_row_with_no_transaction_id_is_refused() {
+    let no_id = || StatementValue::Null(CallerType::Int8);
+    assert!(row_refused(&answer(&row_in(
+        no_id(),
+        "ENQUEUED",
+        None,
+        None,
+        None,
+        None,
+        None,
+        None
+    ))));
+    assert_eq!(
+        answer(&row_in(
+            no_id(),
+            "KEY_REPLAYED",
+            Some(HOLDER),
+            None,
+            None,
+            None,
+            None,
+            None
+        )),
+        Ok(OwedAtCommit::Nothing)
+    );
+    assert!(row_refused(&answer(&row_in(
+        StatementValue::Text("7001".to_owned()),
+        "ENQUEUED",
+        None,
+        None,
+        None,
+        None,
+        None,
+        None
+    ))));
 }
 
 #[test]
@@ -403,6 +475,7 @@ fn a_row_outside_the_contract_is_refused() {
             StatementValue::Null(CallerType::Text),
             StatementValue::Null(CallerType::Int4),
             StatementValue::Null(CallerType::Int4),
+            StatementValue::Int8(TRANSACTION),
         ]),
         CallerRow::new(vec![
             StatementValue::Null(CallerType::Text),
@@ -412,6 +485,7 @@ fn a_row_outside_the_contract_is_refused() {
             StatementValue::Null(CallerType::Text),
             StatementValue::Null(CallerType::Int4),
             StatementValue::Null(CallerType::Int4),
+            StatementValue::Int8(TRANSACTION),
         ]),
     ];
     for (index, case) in cases.iter().enumerate() {

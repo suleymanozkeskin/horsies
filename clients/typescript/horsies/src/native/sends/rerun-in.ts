@@ -8,7 +8,8 @@
 //   and the first statement. Starts the core of the process at the first call.
 // - `decideRerunIn`: the second statement, decided from the row of the first, or the error that ends the rerun. Does
 //   no I/O.
-// - `rerunInAnswer`: the answer of the row of the second statement. Does no I/O.
+// - `rerunInAnswer`: the answer of the row of the second statement. A queued answer starts the watch of the caller's
+//   commit on the handle's broker (no wait), which sends the notices of the new task after the commit.
 // - `rerunInFailure`: the error of a driver failure of either statement by its SQLSTATE; a missing function or table
 //   reads the stored release line on the app's handle.
 // - `rerunCommandResult`: the answer of a rerun command by its command id. Reads only.
@@ -174,6 +175,7 @@ export interface RerunInAddon {
     readRow: CallerRowArg,
   ): NativeEnvelope<RerunInDecision>;
   rerunInAnswer(
+    handle: NativeCoreHandle,
     command: RerunCommandArg,
     policy: RerunPolicyArg,
     trace: TraceArgument,
@@ -224,10 +226,20 @@ export function decideRerunIn(values: RerunInValues, readRow: CallerRowArg): Rer
   );
 }
 
-/** The answer of `writeRow`, the row of the second statement that `readRow` decided. Pure. */
-export function rerunInAnswer(values: RerunInValues, readRow: CallerRowArg, writeRow: CallerRowArg): RerunInAnswerRecord {
+/**
+ * The answer of `writeRow`, the row of the second statement that `readRow` decided. A queued answer starts the watch of
+ * the caller's commit on the broker of `handle`, which sends the notices of the new task once the caller's transaction
+ * commits; nothing waits.
+ */
+export function rerunInAnswer(
+  handle: CoreHandle,
+  values: RerunInValues,
+  readRow: CallerRowArg,
+  writeRow: CallerRowArg,
+): RerunInAnswerRecord {
   return nativeValue("rerunInAnswer", () =>
     rerunInAddon().rerunInAnswer(
+      handle.native,
       values.command,
       values.policy,
       values.trace,

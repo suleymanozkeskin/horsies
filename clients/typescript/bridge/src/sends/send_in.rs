@@ -46,11 +46,11 @@ use horsies_core::core::config::app_databases::{
     MAX_APP_DATABASES,
 };
 use horsies_core::db::Transience;
-use horsies_core::handle::CoreConnection as LazyHandle;
+use horsies_core::handle::{CoreConnection as LazyHandle, HandleConnection};
 use horsies_core::{
     AppDatabases, CallerTransactionAfter, CommandId, CommandReadError, CommandReadErrorCode,
     CommandReadHandleError, CommandResult, FailureCause, FoundInstallation, InstallationId,
-    InstallationRecheck, LineAdvanceSeen, LineReadFailure, LineStage, ReleaseLine,
+    InstallationRecheck, LineAdvanceSeen, LineReadFailure, LineStage, PostgresBroker, ReleaseLine,
     SendInHandleError, SendInRetry, SendInStatement, SqlStateCode, SqlStateOf, TaskSendApplied,
     TaskSendInError, TaskSendInErrorCode, TaskSendRefused,
 };
@@ -713,6 +713,28 @@ pub(crate) async fn installation_of(
     broker.send_in_installation().await
 }
 
+/// The broker of `handle`, which the prepare of a command of the `_in`
+/// family connected, for the watch of the caller's commit
+/// (`PostgresBroker::watch_caller_commit`). `subject` names the call.
+///
+/// Errors: `CLIENT_DEFECT` when the handle never connected: the package
+/// asks for an answer only after the prepare of the same command on the
+/// same handle, and that prepare connects.
+pub(crate) fn prepared_broker(
+    handle: &LazyHandle,
+    subject: &str,
+) -> Result<std::sync::Arc<PostgresBroker>, NativeThrown> {
+    match handle.connection() {
+        HandleConnection::Connected(broker) => Ok(broker),
+        HandleConnection::NeverConnected => Err(NativeThrown::ClientDefect {
+            subject: subject.to_owned(),
+            rule: "the answer follows the prepare of the same command on the same handle, which \
+                   connects the handle"
+                .to_owned(),
+        }),
+    }
+}
+
 /// The statement of `send` on `installation`. Panics when the task id is
 /// not a UUIDv7: `send_in_command` checked it before.
 fn send_in_statement(
@@ -726,7 +748,10 @@ fn send_in_statement(
 /// The answer of `row`, the one row that the caller's driver gave for the
 /// statement of the same `request`, `trace` and `installationId` on
 /// `database` (an app database that the package resolved). Builds the
-/// statement again; reads the handle's manifest; does no I/O.
+/// statement again; reads the handle's manifest. A queued answer starts the
+/// watch of the caller's commit on the handle's broker, which sends the
+/// notices of the task once the caller's transaction commits; nothing
+/// waits.
 #[napi(ts_return_type = "NativeEnvelope<SendInAnswerRecord>")]
 #[allow(
     clippy::needless_pass_by_value,
@@ -750,8 +775,9 @@ pub fn send_in_answer(
     })
 }
 
-/// The answer of `row` for the statement of `request`. Pure apart from the
-/// read of the handle's manifest.
+/// The answer of `row` for the statement of `request`, from the handle's
+/// manifest; a queued answer starts the watch of the caller's commit on the
+/// handle's broker.
 fn answer_of(
     producer: &ProducerHandle,
     request: EnqueueRequest,
@@ -760,6 +786,7 @@ fn answer_of(
     database: &str,
     row: CallerRowArg,
 ) -> Result<SendInAnswerRecord, NativeThrown> {
+    let broker = prepared_broker(producer.lazy_handle(), "sendInAnswer")?;
     let command = send_in_command(request, trace)?;
     let installation = InstallationId::from_uuid(uuid_of_text("installationId", installation_id)?);
     let database = app_database_name(database)?;
@@ -787,8 +814,8 @@ fn answer_of(
         Err(refusal) => return Ok(refused(refusal.to_string())),
     };
     Ok(match statement.answer(&row) {
-        Ok(command_id) => SendInAnswerRecord::Queued {
-            command_id: command_id.to_string(),
+        Ok(commit) => SendInAnswerRecord::Queued {
+            command_id: broker.watch_caller_commit(commit).to_string(),
         },
         Err(refusal) => SendInAnswerRecord::Failed {
             error: error_record(

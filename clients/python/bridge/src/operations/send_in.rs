@@ -31,8 +31,9 @@ use horsies_core::{
     classify_send_in_failure, AppDatabaseLocation, AppDatabases, BrokerError,
     CallerTransactionAfter, CommandId, CommandIdInvalid, CommandReadError, CommandReadHandleError,
     CommandResult, DeclaredAppDatabase, FoundInstallation, InstallationId, InstallationRecheck,
-    LineAdvanceSeen, SendInFailure, SendInHandleError, SendInRefusal, SendInRetry, SendInStatement,
-    SendKind, SqlStateCode, SqlStateOf, TaskSendApplied, TaskSendInError, TaskSendRefused,
+    LineAdvanceSeen, PostgresBroker, SendInFailure, SendInHandleError, SendInRefusal, SendInRetry,
+    SendInStatement, SendKind, SqlStateCode, SqlStateOf, TaskSendApplied, TaskSendInError,
+    TaskSendRefused,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -117,11 +118,13 @@ impl<'py> IntoPyObject<'py> for AppDatabaseAnswer {
 /// The statement of one checked send, for the caller's connection, with
 /// the command id that it carries (the id of the task that it creates).
 /// It keeps the checked command, so the recheck after an installation
-/// reset builds the same send on the new id.
+/// reset builds the same send on the new id, and the app's handle, whose
+/// watch of the caller's commit sends the notices of the task.
 #[pyclass(module = "horsies._core", frozen)]
 pub struct SendInPrepared {
     prepared: SendInStatement,
     command: std::sync::Arc<EnqueueCommand>,
+    broker: std::sync::Arc<PostgresBroker>,
 }
 
 #[pymethods]
@@ -256,7 +259,11 @@ pub async fn prepare_send_in_operation(
     let prepared = send
         .send_in_statement(installation)
         .unwrap_or_else(|invalid| panic!("the command id {command_id} is refused: {invalid}"));
-    SendInPrepareOutcome::Prepared(SendInPrepared { prepared, command })
+    SendInPrepareOutcome::Prepared(SendInPrepared {
+        prepared,
+        command,
+        broker,
+    })
 }
 
 /// The handle's own database does not hold the installation id that the
@@ -340,7 +347,11 @@ pub async fn recheck_send_in_operation(
     let prepared = send.send_in_statement(current).unwrap_or_else(|invalid| {
         panic!("the prepare built this command id, and now it is refused: {invalid}")
     });
-    SendInRecheckOutcome::SendAgain(SendInPrepared { prepared, command })
+    SendInRecheckOutcome::SendAgain(SendInPrepared {
+        prepared,
+        command,
+        broker,
+    })
 }
 
 /// The send is queued: its command id. The caller's commit makes it final.
@@ -695,15 +706,19 @@ pub fn error_record(error: BridgeSendInError) -> SendInErrorRecord {
 }
 
 /// The answer of `row`, the row that the caller's connection gave for the
-/// statement of `prepared`, on the app database `database`. Pure.
+/// statement of `prepared`, on the app database `database`. A queued answer
+/// starts the watch of the caller's commit on `broker`
+/// (`PostgresBroker::watch_caller_commit`), which sends the notices of the
+/// task once the caller's transaction commits; it never waits.
 pub fn send_in_answer(
     prepared: &SendInStatement,
+    broker: &PostgresBroker,
     row: &horsies_core::CallerRow,
     database: &DeclaredAppDatabase,
 ) -> SendInAnswer {
     match prepared.answer(row) {
-        Ok(command_id) => SendInAnswer::Queued(SendInQueued {
-            command_id: command_id.as_uuid(),
+        Ok(commit) => SendInAnswer::Queued(SendInQueued {
+            command_id: broker.watch_caller_commit(commit).as_uuid(),
         }),
         Err(refusal) => {
             SendInAnswer::Refused(refusal_record(refusal, database, prepared.command_id()))
@@ -722,9 +737,11 @@ fn refusal_record(
 }
 
 /// The answer of the row of a send in the caller's transaction (a tuple in
-/// column order): `SendInQueued`, or the record of the refusal. Pure. A row
-/// whose length or value types do not fit the statement's columns raises
-/// `CoreDefect`: the caller's reader is defective.
+/// column order): `SendInQueued`, or the record of the refusal. A queued
+/// answer starts the watch of the caller's commit on the app's handle that
+/// prepared the send; nothing waits. A row whose length or value types do
+/// not fit the statement's columns raises `CoreDefect`: the caller's reader
+/// is defective.
 #[pyfunction(name = "decode_send_in")]
 pub fn decode_send_in_function(
     prepared: &Bound<'_, SendInPrepared>,
@@ -732,9 +749,14 @@ pub fn decode_send_in_function(
     database: &Bound<'_, DeclaredAppDatabaseRecord>,
 ) -> PyResult<SendInAnswer> {
     pure_call_allowed()?;
-    let prepared = &prepared.get().prepared;
-    let row = caller_row(prepared.statement(), row)?;
-    Ok(send_in_answer(prepared, &row, &database.get().declared))
+    let prepared = prepared.get();
+    let row = caller_row(prepared.prepared.statement(), row)?;
+    Ok(send_in_answer(
+        &prepared.prepared,
+        &prepared.broker,
+        &row,
+        &database.get().declared,
+    ))
 }
 
 /// Whether the caller's driver reports the connection of a failed statement

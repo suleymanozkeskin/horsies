@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use tokio_postgres::{AsyncMessage, Client};
 
+use crate::broker::owed_notices::DRAIN_ROW_LIMIT;
 use crate::broker::release_line::RELEASE_LINE;
 use crate::db::{
     open_connection, parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionEnvironment,
@@ -34,6 +35,10 @@ pub(super) const PASSED_PREFIX: &str = "ok: ";
 /// The setting that names the database for the peer sessions of a case file.
 const PEER_CONNECTION_SQL: &str = "SELECT set_config('horsies_test.peer_connstr', $1, false)";
 
+/// One drain of the owed notices: `$1` the most rows to take.
+const DRAIN_OWED_NOTICES_SQL: &str =
+    "SELECT notices_sent, gap_rows_taken FROM horsies_send_owed_notices($1)";
+
 /// The text of the migration chain: every file of every migration in run
 /// order (migration 1000, then each later migration), concatenated with no
 /// separator. A function that a later migration replaces has its last
@@ -41,6 +46,17 @@ const PEER_CONNECTION_SQL: &str = "SELECT set_config('horsies_test.peer_connstr'
 pub(super) fn chain_sql() -> String {
     migration_sql_file_texts()
         .into_iter()
+        .map(|(_, _, text)| text)
+        .collect()
+}
+
+/// The text of the chain before the migration `version`: every file of
+/// every migration with a lower version, in run order. A test applies it
+/// to read the schema as that migration finds it.
+pub(super) fn chain_sql_before(version: i64) -> String {
+    migration_sql_file_texts()
+        .into_iter()
+        .filter(|(file_version, _, _)| *file_version < version)
         .map(|(_, _, text)| text)
         .collect()
 }
@@ -289,6 +305,23 @@ impl Session {
         run(&self.client, "BEGIN", "BEGIN").await;
         run(&self.client, name, text).await;
         run(&self.client, "ROLLBACK", "ROLLBACK").await;
+    }
+
+    /// Runs one drain of the owed notices (`horsies_send_owed_notices`,
+    /// migration 1030) on the session, in autocommit: the committed owed
+    /// notices go out at its commit, so a write's notices reach a listener.
+    /// Returns the outbox rows and the overflow rows that it took.
+    ///
+    /// # Panics
+    ///
+    /// When the drain fails, with the server error.
+    pub(super) async fn drain_owed_notices(&self) -> (i32, i32) {
+        let row = self
+            .client
+            .query_one(DRAIN_OWED_NOTICES_SQL, &[&DRAIN_ROW_LIMIT])
+            .await
+            .unwrap_or_else(|error| panic!("drain the owed notices: {}", describe(&error)));
+        (row.get(0), row.get(1))
     }
 
     /// The notices received so far whose message starts with `prefix`, in

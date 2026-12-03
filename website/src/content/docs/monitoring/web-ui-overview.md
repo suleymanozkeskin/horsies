@@ -549,7 +549,11 @@ unfiltered view and exact under any active filter.
 
 When the listener loses its connection, it reconnects, and each stream then
 gets one event with no ids per topic: notifications sent during the gap may
-be lost, so the browser re-reads every surface. If the app's broker has no
+be lost, so the browser re-reads every surface. A notice with an empty payload
+on a channel of a topic (the notices of that channel were not sent; see
+[Notifications](/horsies/internals/database-schema/#notifications)) gives the
+same event for that topic. A notice comes about one round trip after the commit
+of its write. If the app's broker has no
 listener (a broker of `SchemaMode.ASSUME_INITIALIZED`) or the listener
 stopped, the stream emits a `degraded` event and closes; the client falls
 back to polling and keeps retrying. The server never fabricates events.

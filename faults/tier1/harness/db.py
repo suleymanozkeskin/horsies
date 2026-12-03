@@ -507,6 +507,11 @@ def fetch_migration_max_version(db_url: str) -> int:
 REWIND_DROP_TABLES: Final[tuple[tuple[int, str], ...]] = (
     (1019, 'horsies_command_answers'),
     (1020, 'horsies_worker_capabilities'),
+    (1030, 'horsies_notice_outbox'),
+    (1030, 'horsies_notice_overflow'),
+)
+REWIND_DROP_SEQUENCES: Final[tuple[tuple[int, str], ...]] = (
+    (1030, 'horsies_notice_outbox_id'),
 )
 REWIND_DROP_COLUMNS: Final[tuple[tuple[int, str, str], ...]] = (
     (1020, 'horsies_worker_liveness', 'capability_hash'),
@@ -548,6 +553,8 @@ REWIND_DROP_FUNCTIONS: Final[tuple[tuple[int, str], ...]] = (
     (1026, 'horsies_claim_candidates'),
     (1026, 'horsies_claim'),
     (1027, 'horsies_commit_waits_for_replication'),
+    (1030, 'horsies_owe_notice'),
+    (1030, 'horsies_send_owed_notices'),
 )
 # Pre-1014 function overloads dropped without IF EXISTS by migrations >= 1014.
 # Re-created as minimal no-op stubs during full object rewind (only while no workers are running)
@@ -578,7 +585,7 @@ RESTORE_VERIFY_INDEXES: Final[tuple[tuple[int, str], ...]] = (
 
 
 def verify_l23_restored_objects_present(db_url: str, *, min_version: int) -> list[str]:
-    """Read PostgreSQL catalogs to confirm every rewound table, column, index, and function was restored."""
+    """Read PostgreSQL catalogs to confirm every rewound table, sequence, column, index, and function was restored."""
     missing: list[str] = []
     with psycopg.connect(db_url, autocommit=True) as conn:
         with conn.cursor() as cur:
@@ -598,6 +605,23 @@ def verify_l23_restored_objects_present(db_url: str, *, min_version: int) -> lis
                 )
                 if cur.fetchone() is None:
                     missing.append(f'table:{table_name}')
+
+            for ver, sequence_name in REWIND_DROP_SEQUENCES:
+                if ver < min_version:
+                    continue
+                cur.execute(
+                    """
+                    SELECT 1
+                    FROM pg_class c
+                    JOIN pg_namespace n ON n.oid = c.relnamespace
+                    WHERE n.nspname = current_schema()
+                      AND c.relname = %s
+                      AND c.relkind = 'S'
+                    """,
+                    (sequence_name,),
+                )
+                if cur.fetchone() is None:
+                    missing.append(f'sequence:{sequence_name}')
 
             for ver, table_name, col_name in REWIND_DROP_COLUMNS:
                 if ver < min_version:
@@ -668,7 +692,7 @@ def rewind_migrations_from(
     """Rewind ``horsies_migrations`` rows with ``version >= min_version`` for L23 setup.
 
     When ``drop_objects=True`` (used only while no live workers are connected, e.g. L23 retry
-    and cleanup), drops every non-idempotent table, column, and function introduced at
+    and cleanup), drops every non-idempotent table, sequence, column, and function introduced at
     ``version >= min_version`` and installs minimal stubs for pre-``min_version`` overloads that
     later migrations drop without ``IF EXISTS``, so re-applying the embedded chain via
     ``Horsies.install_schema_async()`` runs cleanly end-to-end.
@@ -706,6 +730,10 @@ def rewind_migrations_from(
                     if ver < min_version:
                         continue
                     cur.execute(f'DROP TABLE IF EXISTS {table_name} CASCADE')
+                for ver, sequence_name in REWIND_DROP_SEQUENCES:
+                    if ver < min_version:
+                        continue
+                    cur.execute(f'DROP SEQUENCE IF EXISTS {sequence_name}')
                 for ver, func_name, args_sql in REWIND_RESTORE_PREDECESSOR_FUNCTION_STUBS:
                     if ver < min_version:
                         continue

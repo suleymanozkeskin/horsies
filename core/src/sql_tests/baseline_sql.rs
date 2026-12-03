@@ -24,13 +24,13 @@ use crate::broker::migrations::{
     COMMIT_WAITS_FOR_REPLICATION_MIGRATION_VERSION, HISTORY_LEAF_DETACHED_MIGRATION_VERSION,
     INSTALLATION_MIGRATION_VERSION, KEY_HORIZON_MIGRATION_VERSION,
     KEY_HORIZON_VALIDATE_MIGRATION_VERSION, LATER_MIGRATION_FILES,
-    LIFECYCLE_RECORD_MIGRATION_VERSION, OUTPUTLESS_PLAIN_RESULT_MIGRATION_VERSION,
-    RELEASE_LINE_MIGRATION_VERSION, RELEASE_UNSTARTED_ATTEMPT_MIGRATION_VERSION,
-    RERUN_IN_MIGRATION_VERSION, RERUN_IN_VALIDATE_MIGRATION_VERSION,
-    RETRY_POLICY_KEYS_AND_CUSTOM_CATEGORY_MIGRATION_VERSION, RUN_CLAIM_STATES_MIGRATION_VERSION,
-    SCHEDULE_REFUSED_FIRES_MIGRATION_VERSION, SEND_IN_MIGRATION_VERSION,
-    START_COMMAND_FINGERPRINT_MIGRATION_VERSION, START_REFUSAL_MIGRATION_VERSION,
-    SUB_WORKFLOW_FAILED_CODE_MIGRATION_VERSION,
+    LIFECYCLE_RECORD_MIGRATION_VERSION, NOTICES_AFTER_THE_COMMIT_MIGRATION_VERSION,
+    OUTPUTLESS_PLAIN_RESULT_MIGRATION_VERSION, RELEASE_LINE_MIGRATION_VERSION,
+    RELEASE_UNSTARTED_ATTEMPT_MIGRATION_VERSION, RERUN_IN_MIGRATION_VERSION,
+    RERUN_IN_VALIDATE_MIGRATION_VERSION, RETRY_POLICY_KEYS_AND_CUSTOM_CATEGORY_MIGRATION_VERSION,
+    RUN_CLAIM_STATES_MIGRATION_VERSION, SCHEDULE_REFUSED_FIRES_MIGRATION_VERSION,
+    SEND_IN_MIGRATION_VERSION, START_COMMAND_FINGERPRINT_MIGRATION_VERSION,
+    START_REFUSAL_MIGRATION_VERSION, SUB_WORKFLOW_FAILED_CODE_MIGRATION_VERSION,
     TERMINALIZATION_MISS_CLAIM_GENERATION_MIGRATION_VERSION,
     TYPESCRIPT_CLIENT_FAMILY_MIGRATION_VERSION, WORKER_CAPABILITIES_MIGRATION_VERSION,
     WORKER_PROFILE_NAME_MIGRATION_VERSION, WORKFLOW_SETTLE_ENDED_NODE_MIGRATION_VERSION,
@@ -544,6 +544,16 @@ const LATER_MIGRATION_OBJECTS: [MigrationObjects; LATER_MIGRATION_FILES.len()] =
         added_tables: &[],
         dropped_tables: &[],
         added_functions: &[],
+        dropped_functions: &[],
+    },
+    // A write owes its notices, and a drain sends them after the commit: the
+    // two UNLOGGED tables and the two functions are new, and eleven
+    // functions are replaced in place under their names.
+    MigrationObjects {
+        version: NOTICES_AFTER_THE_COMMIT_MIGRATION_VERSION,
+        added_tables: &["horsies_notice_outbox", "horsies_notice_overflow"],
+        dropped_tables: &[],
+        added_functions: &["horsies_owe_notice", "horsies_send_owed_notices"],
         dropped_functions: &[],
     },
 ];
@@ -1071,8 +1081,8 @@ async fn forever_leaf_starts_at_minvalue_with_an_open_catalog_bound() {
     assert!(row.get::<_, bool>(2));
 }
 
-/// Every insert sends the status event; only a PENDING insert sends the
-/// task_new and task_queue_<queue> wake.
+/// Every insert owes the status event; only a PENDING insert owes the
+/// task_new and task_queue_<queue> wake. The drain sends them.
 #[tokio::test]
 async fn a_task_insert_wakes_its_queue_only_when_pending() {
     let pending = vec![
@@ -1098,6 +1108,7 @@ async fn a_task_insert_wakes_its_queue_only_when_pending() {
             .execute(TASK_ROW_SQL, &[&task_id, &status])
             .await
             .unwrap_or_else(|error| panic!("{status}: {}", describe(&error)));
+        let _taken = session.drain_owed_notices().await;
         tokio::time::sleep(NOTIFY_WAIT).await;
         let expected: Vec<(String, String)> = expected
             .into_iter()

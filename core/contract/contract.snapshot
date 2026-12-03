@@ -79,6 +79,10 @@ column horsies_migrations.execution_time bigint NOT NULL NO DEFAULT
 column horsies_migrations.installed_on timestamp with time zone NOT NULL NO DEFAULT
 column horsies_migrations.success boolean NOT NULL NO DEFAULT
 column horsies_migrations.version bigint NOT NULL NO DEFAULT
+column horsies_notice_outbox.channel text NOT NULL NO DEFAULT
+column horsies_notice_outbox.id bigint NOT NULL NO DEFAULT
+column horsies_notice_outbox.payload text NOT NULL NO DEFAULT
+column horsies_notice_overflow.channel text NOT NULL NO DEFAULT
 column horsies_recovery_scan_cursors.claim_expires_at timestamp with time zone NULL NO DEFAULT
 column horsies_recovery_scan_cursors.claim_token uuid NULL NO DEFAULT
 column horsies_recovery_scan_cursors.completed_cycles bigint NOT NULL NO DEFAULT
@@ -383,6 +387,7 @@ constraint horsies_key_reservations.horsies_key_reservations_disposition_shape C
 constraint horsies_key_reservations.horsies_key_reservations_pkey PRIMARY KEY (idempotency_key_digest)
 constraint horsies_key_reservations.horsies_key_reservations_window_range CHECK (((reservation_window > '00:00:00'::interval) AND (reservation_window <= '1825 days'::interval)))
 constraint horsies_migrations.horsies_migrations_pkey PRIMARY KEY (version)
+constraint horsies_notice_outbox.horsies_notice_outbox_pkey PRIMARY KEY (id)
 constraint horsies_recovery_scan_cursors.horsies_recovery_cursor_claim_on_audit_only CHECK (((claim_token IS NULL) OR ((scan_name)::text = 'running_workflows'::text)))
 constraint horsies_recovery_scan_cursors.horsies_recovery_cursor_claim_pair CHECK (((claim_token IS NULL) = (claim_expires_at IS NULL)))
 constraint horsies_recovery_scan_cursors.horsies_recovery_cursor_counters CHECK (((completed_cycles >= 0) AND ((last_scan_rows >= 0) AND (last_scan_rows <= 1000)) AND ((last_candidate_rows >= 0) AND (last_candidate_rows <= last_scan_rows))))
@@ -578,6 +583,7 @@ function horsies_notify_task_changes() -> trigger
 function horsies_notify_task_status_change() -> trigger
 function horsies_notify_worker_state_change() -> trigger
 function horsies_notify_workflow_status_change() -> trigger
+function horsies_owe_notice(p_channel text, p_payload text) -> void
 function horsies_phase2_consume(p_task_id uuid, p_terminal_node_status text) -> horsies_phase2_disposition
 function horsies_phase2_quarantine_one(p_task_id uuid) -> horsies_phase2_quarantine_verdict
 function horsies_prune_candidates(p_limit integer) -> TABLE(leaf_name text, class_key text, class_kind text, lower_anchor timestamp with time zone, upper_anchor timestamp with time zone, expires_at timestamp with time zone, attachment text, detach_recorded boolean)
@@ -611,6 +617,7 @@ function horsies_retention_period_days(p_declared_days smallint[]) -> smallint[]
 function horsies_run_claim_states(p_worker_id text, p_task_ids uuid[], p_claimed_ats timestamp with time zone[]) -> TABLE(task_id uuid, claimed_at timestamp with time zone, state text, evidence text)
 function horsies_schedule_slot_task_id(p_schedule_name text, p_slot_at timestamp with time zone) -> uuid
 function horsies_send_in(p_release_line integer, p_installation_id uuid, p_command_id uuid, p_task_name text, p_queue_name text, p_priority integer, p_input text, p_task_options text, p_execution text, p_retention_class_key text, p_retain_rerun_input boolean, p_max_retries integer, p_good_until timestamp with time zone, p_sent_at timestamp with time zone, p_start_kind text, p_start_at timestamp with time zone, p_start_delay_s integer, p_fingerprint_version smallint, p_fingerprint bytea, p_key_kind text, p_key_digest bytea, p_key_scope_version smallint, p_key_window interval, p_trace_kind text, p_trace_carrier text, p_trace_id bytea) -> TABLE(outcome text, holder_task_id uuid, class_key text, found_installation_id uuid, stored_state text, stored_settled_line integer, stored_target_line integer)
+function horsies_send_owed_notices(p_limit integer) -> TABLE(notices_sent integer, gap_rows_taken integer)
 function horsies_settle_first_line(p_line integer) -> text
 function horsies_settle_line_advance(p_to_line integer) -> text
 function horsies_stale_running_scan(p_evidence text, p_stale_after_ms integer, p_finalizing_stale_after_ms integer, p_owner_worker_id text, p_claimed_before timestamp with time zone, p_batch_size integer) -> TABLE(task_id uuid, task_name text, queue_name text, trace_id bytea, retry_count integer, max_retries integer, task_options text, good_until timestamp with time zone, claimed_by_worker_id text, claimed_at timestamp with time zone, worker_pid integer, worker_hostname text, worker_process_name text, started_at timestamp with time zone, db_now timestamp with time zone)

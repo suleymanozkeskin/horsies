@@ -10,7 +10,7 @@ use crate::db::{CheckoutClass, CorePool, ParameterType, StatementFailure, TypedS
 /// task id as text.
 static NOTIFY_TASK_QUEUE: TypedStatement = TypedStatement::new(
     "notify_task_queue",
-    "SELECT pg_notify($1, $2)",
+    "SELECT set_config('synchronous_commit', 'off', true), pg_notify($1, $2)",
     &[ParameterType::Text, ParameterType::Text],
 );
 

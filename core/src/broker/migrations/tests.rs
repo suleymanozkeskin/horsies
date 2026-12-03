@@ -6591,25 +6591,23 @@ fn the_schedule_refused_fires_is_the_twenty_ninth_migration() {
     );
 }
 
-/// Migration 1029 is the newest link of the chain: it publishes no reader,
-/// declares no index step, admits no client family, locks no table
+/// Migration 1029 is the thirtieth link of the chain: it publishes no
+/// reader, declares no index step, admits no client family, locks no table
 /// (`Online`), and its checksum is SHA-384 of its file. Its text names no
 /// schema, holds no transaction control, creates, drops and alters nothing,
 /// builds no index and writes no row at the top level: it replaces the two
 /// command reads in place, each with its argument list and result. Each
 /// answer that found a commit calls `horsies_commit_waits_for_replication`
 /// once: `ANSWER` and `TASK` of `horsies_command_result`, `ANSWER`, `TASK`
-/// and `TASK` from history of `horsies_rerun_command_result`. The file list
-/// of the harnesses ends with this file.
+/// and `TASK` from history of `horsies_rerun_command_result`. Migration
+/// 1030 follows it.
 #[test]
-fn the_command_read_waits_for_a_found_commit_is_the_newest_migration() {
+fn the_command_read_waits_for_a_found_commit_is_the_thirtieth_migration() {
     let chain = embedded_migrations();
-    let (version, name, text) = *LATER_MIGRATION_FILES
-        .last()
-        .expect("the chain has migrations after the baseline");
-    let migration = chain.last().expect("the chain is not empty");
-    assert_eq!(chain.len(), LATER_MIGRATION_FILES.len() + 1);
-    assert_eq!(chain.len() - 1, advance_self_healing_position() + 5);
+    let (version, name, text) = LATER_MIGRATION_FILES[28];
+    let position = advance_self_healing_position() + 5;
+    let migration = &chain[position];
+    assert_eq!(position, 29);
     assert_eq!(
         version,
         COMMAND_READ_WAITS_FOR_A_FOUND_COMMIT_MIGRATION_VERSION
@@ -6626,10 +6624,7 @@ fn the_command_read_waits_for_a_found_commit_is_the_newest_migration() {
         ClientFamily::Rust,
         ClientFamily::TypeScript,
     ] {
-        assert_eq!(
-            family_row_at(chain, chain.len() - 1, own),
-            FamilyRow::NotWritten
-        );
+        assert_eq!(family_row_at(chain, position, own), FamilyRow::NotWritten);
     }
     assert_eq!(migration.readers, ReaderPublication::NotPublished);
     assert!(migration.exact_indexes.is_empty());
@@ -6638,10 +6633,6 @@ fn the_command_read_waits_for_a_found_commit_is_the_newest_migration() {
     assert_eq!(
         migration.checksum.as_slice(),
         Sha384::digest(text.as_bytes()).as_slice()
-    );
-    assert_eq!(
-        expected_schema_version(),
-        COMMAND_READ_WAITS_FOR_A_FOUND_COMMIT_MIGRATION_VERSION
     );
     assert!(
         !text.contains("public."),
@@ -6680,6 +6671,148 @@ fn the_command_read_waits_for_a_found_commit_is_the_newest_migration() {
         5,
         "one call in each answer that found a commit: ANSWER and TASK of the command read, \
          ANSWER, TASK and TASK from history of the rerun command read"
+    );
+    let files = migration_sql_file_texts();
+    assert_eq!(
+        files[BASELINE_SQL_FILE_TEXTS.len() + 28],
+        (version, name, text)
+    );
+}
+
+/// Migration 1030 is the newest link of the chain: it publishes no reader,
+/// declares no index step, admits no client family, locks no existing table
+/// (`Online`), and its checksum is SHA-384 of its file. Its text names no
+/// schema, holds no transaction control, drops and alters nothing, builds no
+/// index outside its two new tables and writes no row at the top level: it
+/// creates the sequence `horsies_notice_outbox_id`, the UNLOGGED tables
+/// `horsies_notice_outbox` and `horsies_notice_overflow`, the functions
+/// `horsies_owe_notice` and `horsies_send_owed_notices`, and replaces the
+/// eleven functions that called `pg_notify` in place. Outside the drain no
+/// function of the file calls `pg_notify`. The file list of the harnesses
+/// ends with this file.
+#[test]
+fn the_notices_after_the_commit_is_the_newest_migration() {
+    let chain = embedded_migrations();
+    let (version, name, text) = *LATER_MIGRATION_FILES
+        .last()
+        .expect("the chain has migrations after the baseline");
+    let migration = chain.last().expect("the chain is not empty");
+    assert_eq!(chain.len(), LATER_MIGRATION_FILES.len() + 1);
+    assert_eq!(chain.len() - 1, advance_self_healing_position() + 6);
+    assert_eq!(version, NOTICES_AFTER_THE_COMMIT_MIGRATION_VERSION);
+    assert_eq!(migration.version, 1030);
+    assert_eq!(migration.description, "notices after the commit");
+    assert_eq!(migration.locking, MigrationLocking::Online);
+    assert!(migration.admitted_families.is_empty());
+    for own in [
+        ClientFamily::Python,
+        ClientFamily::Rust,
+        ClientFamily::TypeScript,
+    ] {
+        assert_eq!(
+            family_row_at(chain, chain.len() - 1, own),
+            FamilyRow::NotWritten
+        );
+    }
+    assert_eq!(migration.readers, ReaderPublication::NotPublished);
+    assert!(migration.exact_indexes.is_empty());
+    assert!(migration.retired_indexes.is_empty());
+    assert_eq!(migration.script.sql(), text);
+    assert_eq!(
+        migration.checksum.as_slice(),
+        Sha384::digest(text.as_bytes()).as_slice()
+    );
+    assert_eq!(
+        expected_schema_version(),
+        NOTICES_AFTER_THE_COMMIT_MIGRATION_VERSION
+    );
+    assert!(
+        !text.contains("public."),
+        "the migration names the public schema"
+    );
+    let statements = top_level_lines(text);
+    for statement in &statements {
+        let upper = statement.to_uppercase();
+        assert!(
+            !["BEGIN;", "COMMIT;", "ROLLBACK;", "START TRANSACTION;"].contains(&upper.as_str()),
+            "the migration holds transaction control: {statement}"
+        );
+        for refused in [
+            "CREATE INDEX",
+            "CREATE UNIQUE INDEX",
+            "DROP ",
+            "ALTER ",
+            "INSERT ",
+            "UPDATE ",
+            "DELETE ",
+        ] {
+            assert!(
+                !upper.starts_with(refused),
+                "the migration does more than create its objects and replace functions: {statement}"
+            );
+        }
+    }
+    let created_relations: Vec<&str> = statements
+        .iter()
+        .filter(|statement| {
+            statement.starts_with("CREATE SEQUENCE ")
+                || statement.starts_with("CREATE UNLOGGED TABLE ")
+                || statement.starts_with("CREATE TABLE ")
+        })
+        .copied()
+        .collect();
+    assert_eq!(
+        created_relations,
+        [
+            "CREATE SEQUENCE horsies_notice_outbox_id AS bigint NO CYCLE;",
+            "CREATE UNLOGGED TABLE horsies_notice_outbox (",
+            "CREATE UNLOGGED TABLE horsies_notice_overflow (",
+        ]
+    );
+    assert_eq!(
+        function_names(text, "CREATE FUNCTION "),
+        ["horsies_owe_notice", "horsies_send_owed_notices"]
+    );
+    assert_eq!(
+        function_names(text, "CREATE OR REPLACE FUNCTION "),
+        [
+            "horsies_notify_task_changes",
+            "horsies_notify_task_status_change",
+            "horsies_notify_worker_state_change",
+            "horsies_notify_workflow_status_change",
+            "horsies_complete_task_fused",
+            "horsies_finish_failed_attempt",
+            "horsies_release_claims",
+            "horsies_workflow_node_apply",
+            "horsies_move_task_to_history",
+            "horsies_move_tasks_to_history",
+            "horsies_cancel_task",
+        ]
+    );
+    let code_lines: Vec<&str> = text
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("--"))
+        .collect();
+    let notify_calls: Vec<&str> = code_lines
+        .iter()
+        .filter(|line| line.contains("pg_notify("))
+        .map(|line| line.trim())
+        .collect();
+    assert_eq!(
+        notify_calls,
+        [
+            "PERFORM pg_notify(v_notice.channel, v_notice.payload);",
+            "PERFORM pg_notify(v_gap.channel, '');",
+        ],
+        "only the drain calls pg_notify"
+    );
+    assert_eq!(
+        code_lines
+            .iter()
+            .map(|line| line.matches("horsies_owe_notice(").count())
+            .sum::<usize>(),
+        16 + 1,
+        "the sixteen notices of the eleven functions, and the definition"
     );
     let files = migration_sql_file_texts();
     assert_eq!(
@@ -9493,6 +9626,7 @@ fn each_migration_declares_how_it_locks() {
             (1027, online),
             (1028, online),
             (1029, online),
+            (1030, online),
         ]
     );
     assert_eq!(
