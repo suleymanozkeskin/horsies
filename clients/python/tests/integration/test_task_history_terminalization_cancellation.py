@@ -95,7 +95,7 @@ async def link_node(
     node_workflow = (
         workflow_id
         if workflow_id is not None
-        else await create_workflow(connection, status='RUNNING')
+        else await create_workflow(connection, status='ACTIVE')
     )
     _ = await link_workflow_node(
         connection,
@@ -214,7 +214,7 @@ class TestOrphanSingle:
                 await connection.execute(
                     text(
                         'SELECT count(*) FROM '
-                        'horsies_workflow_phase2_pending'
+                        'horsies_run_phase2_pending'
                     )
                 )
             ).scalar_one()

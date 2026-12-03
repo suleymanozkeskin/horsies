@@ -465,7 +465,7 @@ async fn an_abandon_waits_for_the_workflow_without_task_locks() {
     let workflow_id = link_workflow_task(&pool, task_id, "ENQUEUED", "PAUSED").await;
     let mut holder = pool.begin().await.expect("begin the workflow holder");
     let holder_pid = backend_pid(&mut holder).await;
-    sql::query("SELECT id FROM horsies_workflows WHERE id = $1 FOR UPDATE")
+    sql::query("SELECT id FROM horsies_runs WHERE id = $1 FOR UPDATE")
         .bind(workflow_id)
         .execute(&mut *holder)
         .await

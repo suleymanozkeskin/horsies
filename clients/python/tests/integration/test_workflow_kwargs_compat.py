@@ -99,7 +99,7 @@ class TestKwargsOnlyWrites:
     ) -> tuple[AsyncSession, PostgresBroker, Horsies]:
         await session.execute(
             text(
-                'TRUNCATE horsies_workflow_tasks, horsies_workflows, horsies_tasks CASCADE'
+                'TRUNCATE horsies_graph_nodes, horsies_runs, horsies_tasks CASCADE'
             )
         )
         await session.commit()
@@ -126,8 +126,8 @@ class TestKwargsOnlyWrites:
         result = await session.execute(
             text("""
                 SELECT input
-                FROM horsies_workflow_tasks
-                WHERE workflow_id = :wf_id AND task_index = 0
+                FROM horsies_graph_nodes
+                WHERE run_id = :wf_id AND node_index = 0
             """),
             {'wf_id': handle.workflow_id},
         )
@@ -162,8 +162,8 @@ class TestKwargsOnlyWrites:
         result = await session.execute(
             text("""
                 SELECT input
-                FROM horsies_workflow_tasks
-                WHERE workflow_id = :wf_id AND task_index = 0
+                FROM horsies_graph_nodes
+                WHERE run_id = :wf_id AND node_index = 0
             """),
             {'wf_id': handle.workflow_id},
         )

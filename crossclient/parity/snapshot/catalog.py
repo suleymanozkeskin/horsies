@@ -529,20 +529,20 @@ _LOOKUP_MANIFEST: Final = TableRules(
 )
 
 _WORKFLOWS: Final = TableRules(
-    name='horsies_workflows',
+    name='horsies_runs',
     columns=_columns(
         ('id', WORKFLOW_ID),
         ('name', EXACT),
         ('definition_key', EXACT),
         ('status', EXACT),
         ('on_error', EXACT),
-        ('output_task_index', EXACT),
+        ('output_node_index', EXACT),
         ('success_policy', JSON),
         ('result', WORKFLOW_RESULT),
         ('error', WORKFLOW_ERROR),
-        ('parent_workflow_id', WORKFLOW_ID),
-        ('parent_task_index', EXACT),
-        ('root_workflow_id', WORKFLOW_ID),
+        ('parent_run_id', WORKFLOW_ID),
+        ('parent_node_index', EXACT),
+        ('root_run_id', WORKFLOW_ID),
         ('depth', EXACT),
         ('sent_at', ORDER),
         ('created_at', RUN_CLOCK),
@@ -557,8 +557,8 @@ _WORKFLOWS: Final = TableRules(
     order_by=(
         'id',
         'depth',
-        'parent_workflow_id',
-        'parent_task_index',
+        'parent_run_id',
+        'parent_node_index',
         'name',
         'definition_key',
         'sent_at',
@@ -570,11 +570,11 @@ _WORKFLOWS: Final = TableRules(
 send time and that differ only in their status."""
 
 _WORKFLOW_TASKS: Final = TableRules(
-    name='horsies_workflow_tasks',
+    name='horsies_graph_nodes',
     columns=_columns(
         ('id', WORKFLOW_NODE_ID),
-        ('workflow_id', WORKFLOW_ID),
-        ('task_index', EXACT),
+        ('run_id', WORKFLOW_ID),
+        ('node_index', EXACT),
         ('node_id', EXACT),
         ('task_name', EXACT),
         ('input', JSON),
@@ -582,7 +582,7 @@ _WORKFLOW_TASKS: Final = TableRules(
         ('priority', EXACT),
         ('dependencies', EXACT),
         ('args_from', JSON),
-        ('workflow_ctx_from', EXACT),
+        ('context_from', EXACT),
         ('allow_failed_deps', EXACT),
         ('join_type', EXACT),
         ('min_success', EXACT),
@@ -591,22 +591,22 @@ _WORKFLOW_TASKS: Final = TableRules(
         ('execution', EXACT),
         ('good_until', ORDER),
         ('retention_class_key', EXACT),
-        ('downstream_subworkflow', EXACT),
+        ('downstream_child_graph', EXACT),
         ('status', EXACT),
         ('task_id', TASK_ID),
-        ('is_subworkflow', EXACT),
-        ('sub_workflow_id', WORKFLOW_ID),
-        ('sub_workflow_name', EXACT),
-        ('sub_definition_key', EXACT),
-        ('sub_workflow_params', EXACT),
-        ('sub_workflow_summary', SUB_WORKFLOW_SUMMARY),
+        ('node_kind', EXACT),
+        ('child_run_id', WORKFLOW_ID),
+        ('child_workflow_name', EXACT),
+        ('child_builder_name', EXACT),
+        ('child_input_given', EXACT),
+        ('child_run_summary', SUB_WORKFLOW_SUMMARY),
         ('result', NODE_RESULT),
         ('error', JSON),
         ('created_at', RUN_CLOCK),
         ('started_at', RUN_CLOCK),
         ('completed_at', RUN_CLOCK),
     ),
-    order_by=('workflow_id', 'task_index'),
+    order_by=('run_id', 'node_index'),
     identity=('id',),
 )
 
@@ -853,11 +853,11 @@ _WORKER_CAPABILITIES: Final = TableRules(
 )
 
 _PHASE2_QUARANTINE: Final = TableRules(
-    name='horsies_workflow_phase2_quarantine',
+    name='horsies_run_phase2_quarantine',
     columns=_columns(
         ('task_id', TASK_ID),
-        ('workflow_id', WORKFLOW_ID),
-        ('workflow_node_row_id', WORKFLOW_NODE_ID),
+        ('run_id', WORKFLOW_ID),
+        ('graph_node_row_id', WORKFLOW_NODE_ID),
         ('terminalization_kind', EXACT),
         ('terminal_at', RUN_CLOCK),
         ('retention_class_key', EXACT),
@@ -881,11 +881,11 @@ _PHASE2_RESULT_DIGEST: Final = Ignored(
 )
 
 _PHASE2_PENDING: Final = TableRules(
-    name='horsies_workflow_phase2_pending',
+    name='horsies_run_phase2_pending',
     columns=_columns(
         ('task_id', TASK_ID),
-        ('workflow_id', WORKFLOW_ID),
-        ('workflow_node_row_id', WORKFLOW_NODE_ID),
+        ('run_id', WORKFLOW_ID),
+        ('graph_node_row_id', WORKFLOW_NODE_ID),
         ('terminalization_kind', EXACT),
         ('recovery_source', EXACT),
         ('history_class', EXACT),
@@ -903,28 +903,28 @@ _PHASE2_PENDING: Final = TableRules(
 )
 
 _WORKFLOW_EVENTS: Final = TableRules(
-    name='horsies_workflow_events',
+    name='horsies_run_events',
     columns=_columns(
-        ('workflow_id', WORKFLOW_ID),
+        ('run_id', WORKFLOW_ID),
         (
             'event_id',
             Ignored(
                 reason=(
-                    'a value of the sequence horsies_workflow_event_id, which no seed reset '
+                    'a value of the sequence horsies_run_event_id, which no seed reset '
                     'rewinds: it counts the events of every earlier run'
                 ),
             ),
         ),
         ('event_kind', EXACT),
         ('occurred_at', RUN_CLOCK),
-        ('workflow_node_row_id', WORKFLOW_NODE_ID),
+        ('graph_node_row_id', WORKFLOW_NODE_ID),
         ('task_id', TASK_ID),
         ('history_class', EXACT),
         ('terminalization_kind', EXACT),
         ('run_workflow_id', WORKFLOW_ID),
     ),
-    order_by=('workflow_id', 'event_kind', 'workflow_node_row_id', 'task_id', 'occurred_at'),
-    identity=('workflow_id', 'event_kind', 'workflow_node_row_id', 'task_id'),
+    order_by=('run_id', 'event_kind', 'graph_node_row_id', 'task_id', 'occurred_at'),
+    identity=('run_id', 'event_kind', 'graph_node_row_id', 'task_id'),
 )
 """The events of a workflow run (migration 1001). A run event has no node and
 no task; a node event has no task; ``TASK_MOVED`` names its task, the class
@@ -934,19 +934,19 @@ returns of one node to READY) compare as a multiset; their order, which
 ``event_id`` holds, is not compared."""
 
 _RECOVERY_FAILURES: Final = TableRules(
-    name='horsies_workflow_recovery_failures',
+    name='horsies_run_recovery_failures',
     columns=_columns(
-        ('workflow_id', WORKFLOW_ID),
+        ('run_id', WORKFLOW_ID),
         ('failed_passes', EXACT),
         ('last_pass_id', NormalisedId(family=IdFamily.RECOVERY_PASS)),
         ('first_failed_at', RUN_CLOCK),
         ('last_failed_at', RUN_CLOCK),
         ('last_case', EXACT),
-        ('last_task_index', EXACT),
+        ('last_node_index', EXACT),
         ('last_error_type', EXACT),
     ),
-    order_by=('workflow_id',),
-    identity=('workflow_id',),
+    order_by=('run_id',),
+    identity=('run_id',),
 )
 
 _SCAN_CURSORS: Final = TableRules(

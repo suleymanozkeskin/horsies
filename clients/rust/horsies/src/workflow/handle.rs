@@ -25,9 +25,9 @@ use horsies_core::JsonText;
 use horsies_core::{
     process_role, wait_inside_task_message, BuiltInTaskCode, CustomCode, HandleOperation,
     HandleResult, NodeResultRead, NodeResultsRead, NodesRead, OperationalCode, OutcomeCode,
-    PostgresBroker, ProcessRole, RetrievalCode, StoredNode, SubWorkflowSummary, TaskResult,
-    TerminalErrorStatus, WaitLimit, WorkflowEnd, WorkflowError, WorkflowHandleError,
-    WorkflowHandleErrorCode, WorkflowNodeStatus, WorkflowStatus, WorkflowWait,
+    PostgresBroker, ProcessRole, RetrievalCode, RunState as WorkflowStatus, StoredNode,
+    SubWorkflowSummary, TaskResult, TerminalErrorStatus, WaitLimit, WorkflowEnd, WorkflowError,
+    WorkflowHandleError, WorkflowHandleErrorCode, WorkflowNodeStatus, WorkflowWait,
 };
 use serde::de::DeserializeOwned;
 use uuid::Uuid;

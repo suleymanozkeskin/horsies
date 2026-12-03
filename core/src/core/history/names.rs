@@ -3,8 +3,8 @@
 pub const LIVE_TASKS: &str = "horsies_tasks";
 pub const LIVE_ATTEMPTS: &str = "horsies_task_attempts";
 pub const RETENTION_CLASSES: &str = "horsies_retention_classes";
-pub const WORKFLOW_PHASE2_PENDING: &str = "horsies_workflow_phase2_pending";
-pub const WORKFLOW_PHASE2_QUARANTINE: &str = "horsies_workflow_phase2_quarantine";
+pub const WORKFLOW_PHASE2_PENDING: &str = "horsies_run_phase2_pending";
+pub const WORKFLOW_PHASE2_QUARANTINE: &str = "horsies_run_phase2_quarantine";
 pub const TASK_HISTORY_PARENT: &str = "horsies_task_history";
 pub const TASK_HISTORY_FOREVER: &str = "horsies_task_history_forever";
 /// The one static `forever` leaf. The first migration creates it with an

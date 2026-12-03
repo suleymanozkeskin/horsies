@@ -217,9 +217,9 @@ async fn seed_task(pool: &TestPool, id: &str, seed: Seed) {
 
 async fn seed_workflow(pool: &TestPool, id: &str, status: &str) {
     sql::query(
-        "INSERT INTO horsies_workflows (
-            id, name, status, on_error, output_task_index,
-            definition_key, depth, root_workflow_id,
+        "INSERT INTO horsies_runs (
+            id, name, status, on_error, output_node_index,
+            definition_key, depth, root_run_id,
             sent_at, created_at, started_at, updated_at
         ) VALUES (
             $1, 'matrix_wf', $2, 'fail', NULL, 'test.matrix.v1', 0, $1,
@@ -235,16 +235,16 @@ async fn seed_workflow(pool: &TestPool, id: &str, status: &str) {
 
 async fn seed_wf_task(pool: &TestPool, wf_id: &str, task_id: &str, status: &str) {
     sql::query(
-        "INSERT INTO horsies_workflow_tasks (
-            downstream_subworkflow, id, workflow_id, task_index, node_id, task_name, input, queue_name, priority,
-            dependencies, allow_failed_deps, join_type, status, is_subworkflow, task_id,
+        "INSERT INTO horsies_graph_nodes (
+            downstream_child_graph, id, run_id, node_index, node_id, task_name, input, queue_name, priority,
+            dependencies, allow_failed_deps, join_type, status, node_kind, task_id,
             created_at, max_retries, execution, retention_class_key
         ) VALUES (
             'NONE', $1, $2,
-            COALESCE((SELECT MAX(task_index) + 1 FROM horsies_workflow_tasks
-                      WHERE workflow_id = $2), 0),
+            COALESCE((SELECT MAX(node_index) + 1 FROM horsies_graph_nodes
+                      WHERE run_id = $2), 0),
             'node_' || $1, 'matrix_task', 'null', 'default', 100, '{}', FALSE, 'all', $3,
-            FALSE, $4, NOW(), 0, 'ISOLATED', 'standard_30d'
+            'TASK', $4, NOW(), 0, 'ISOLATED', 'standard_30d'
         )",
     )
     .bind(Uuid::new_v4())
@@ -325,7 +325,7 @@ async fn post_image(pool: &TestPool, id: &str) -> PostImage {
 async fn assert_phase2_presence(pool: &TestPool, id: &str, expected: bool) {
     let present: bool = sql::query_scalar(
         "SELECT EXISTS (
-             SELECT 1 FROM horsies_workflow_phase2_pending WHERE task_id = $1
+             SELECT 1 FROM horsies_run_phase2_pending WHERE task_id = $1
          )",
     )
     .bind(Uuid::parse_str(id).expect("UUID task id"))
@@ -338,7 +338,7 @@ async fn assert_phase2_presence(pool: &TestPool, id: &str, expected: bool) {
 async fn cleanup(pool: &TestPool, ids: &[&str]) {
     for id in ids {
         let task_id = Uuid::parse_str(id).expect("UUID task id");
-        sql::query("DELETE FROM horsies_workflow_phase2_pending WHERE task_id = $1")
+        sql::query("DELETE FROM horsies_run_phase2_pending WHERE task_id = $1")
             .bind(task_id)
             .execute(pool)
             .await
@@ -348,7 +348,7 @@ async fn cleanup(pool: &TestPool, ids: &[&str]) {
             .execute(pool)
             .await
             .ok();
-        sql::query("DELETE FROM horsies_workflow_tasks WHERE task_id = $1")
+        sql::query("DELETE FROM horsies_graph_nodes WHERE task_id = $1")
             .bind(task_id)
             .execute(pool)
             .await
@@ -373,12 +373,12 @@ async fn cleanup(pool: &TestPool, ids: &[&str]) {
 
 async fn cleanup_workflow(pool: &TestPool, wf_id: &str) {
     let workflow_id = Uuid::parse_str(wf_id).expect("UUID workflow id");
-    sql::query("DELETE FROM horsies_workflow_tasks WHERE workflow_id = $1")
+    sql::query("DELETE FROM horsies_graph_nodes WHERE run_id = $1")
         .bind(workflow_id)
         .execute(pool)
         .await
         .ok();
-    sql::query("DELETE FROM horsies_workflows WHERE id = $1")
+    sql::query("DELETE FROM horsies_runs WHERE id = $1")
         .bind(workflow_id)
         .execute(pool)
         .await
@@ -1536,12 +1536,12 @@ async fn orphan_sweep_cursor_bounds_and_completes_a_fifty_thousand_row_audit() {
     let pool = database.pool.clone();
     let workflow_id = Uuid::parse_str("30000000-0000-7000-8000-000000000001").unwrap();
     let orphan_id = Uuid::parse_str("40000000-0000-7000-8000-00000000c351").unwrap();
-    sql::query("DELETE FROM horsies_workflow_tasks WHERE workflow_id = $1")
+    sql::query("DELETE FROM horsies_graph_nodes WHERE run_id = $1")
         .bind(workflow_id)
         .execute(&pool)
         .await
         .unwrap();
-    sql::query("DELETE FROM horsies_workflows WHERE id = $1")
+    sql::query("DELETE FROM horsies_runs WHERE id = $1")
         .bind(workflow_id)
         .execute(&pool)
         .await
@@ -1569,12 +1569,12 @@ async fn orphan_sweep_cursor_bounds_and_completes_a_fifty_thousand_row_audit() {
     .await
     .unwrap();
     sql::query(
-        "INSERT INTO horsies_workflows (
-             id, name, status, on_error, output_task_index,
-             definition_key, depth, root_workflow_id,
+        "INSERT INTO horsies_runs (
+             id, name, status, on_error, output_node_index,
+             definition_key, depth, root_run_id,
              sent_at, created_at, started_at, updated_at
          ) VALUES (
-             $1, 'bounded_recovery_cursor_workflow', 'RUNNING', 'fail', NULL,
+             $1, 'bounded_recovery_cursor_workflow', 'ACTIVE', 'fail', NULL,
              'test.bounded-recovery.cursor.v1', 0, $1,
              NOW(), NOW(), NOW(), NOW()
          )",
@@ -1622,15 +1622,15 @@ async fn orphan_sweep_cursor_bounds_and_completes_a_fifty_thousand_row_audit() {
                      lpad(to_hex(g), 12, '0'))::uuid AS node_row_id
              FROM generate_series(1, 50000) AS g
          )
-         INSERT INTO horsies_workflow_tasks (
-             downstream_subworkflow, id, workflow_id, task_index, node_id, task_name, input,
+         INSERT INTO horsies_graph_nodes (
+             downstream_child_graph, id, run_id, node_index, node_id, task_name, input,
              queue_name, priority, dependencies, allow_failed_deps,
-             join_type, status, is_subworkflow, max_retries, execution,
+             join_type, status, node_kind, max_retries, execution,
              retention_class_key, task_id, created_at
          )
          SELECT 'NONE', node_row_id, $1, g, 'node_' || g, 'bounded_recovery_cursor_task', 'null',
                 'default', 100, '{}'::integer[], FALSE,
-                'all', 'PENDING', FALSE, 3, 'ISOLATED',
+                'all', 'PENDING', 'TASK', 3, 'ISOLATED',
                 'standard_30d', task_id, NOW()
          FROM generated",
     )
@@ -1638,7 +1638,7 @@ async fn orphan_sweep_cursor_bounds_and_completes_a_fifty_thousand_row_audit() {
     .execute(&pool)
     .await
     .unwrap();
-    sql::query("ANALYZE horsies_tasks, horsies_workflow_tasks")
+    sql::query("ANALYZE horsies_tasks, horsies_graph_nodes")
         .execute(&pool)
         .await
         .unwrap();
@@ -1777,7 +1777,7 @@ async fn orphan_sweep_cursor_bounds_and_completes_a_fifty_thousand_row_audit() {
                  FROM horsies_tasks t
                  LEFT JOIN LATERAL (
                      SELECT TRUE AS found
-                     FROM horsies_workflow_tasks wt
+                     FROM horsies_graph_nodes wt
                      WHERE wt.task_id = t.id
                        AND wt.status IN ('ENQUEUED', 'READY', 'PENDING', 'RUNNING')
                      LIMIT 1
@@ -1841,13 +1841,12 @@ async fn orphan_sweep_cursor_bounds_and_completes_a_fifty_thousand_row_audit() {
     );
     // The baseline name of the unique task_id index (0002_indexes.sql).
     assert!(
-        plan.to_string()
-            .contains("ix_horsies_workflow_tasks_task_id"),
+        plan.to_string().contains("ix_horsies_graph_nodes_task_id"),
         "orphan audit must use workflow-task index probes: {plan}",
     );
     assert!(
         !plan_has_sequential_scan(&plan, "horsies_tasks")
-            && !plan_has_sequential_scan(&plan, "horsies_workflow_tasks"),
+            && !plan_has_sequential_scan(&plan, "horsies_graph_nodes"),
         "orphan audit must not scan complete task tables: {plan}",
     );
     assert!(
@@ -1855,7 +1854,7 @@ async fn orphan_sweep_cursor_bounds_and_completes_a_fifty_thousand_row_audit() {
         "orphan audit must examine one task page, one upper bound, and one identity probe per page row: {plan}",
     );
     assert!(
-        relation_rows_examined(&plan, "horsies_workflow_tasks") <= 500.0,
+        relation_rows_examined(&plan, "horsies_graph_nodes") <= 500.0,
         "orphan audit must use at most one workflow-task probe per page row: {plan}",
     );
     discovery_transaction.rollback().await.unwrap();
@@ -1881,12 +1880,12 @@ async fn orphan_sweep_cursor_bounds_and_completes_a_fifty_thousand_row_audit() {
     .unwrap();
     assert_eq!(linked_live, 50_000);
 
-    sql::query("DELETE FROM horsies_workflow_tasks WHERE workflow_id = $1")
+    sql::query("DELETE FROM horsies_graph_nodes WHERE run_id = $1")
         .bind(workflow_id)
         .execute(&pool)
         .await
         .unwrap();
-    sql::query("DELETE FROM horsies_workflows WHERE id = $1")
+    sql::query("DELETE FROM horsies_runs WHERE id = $1")
         .bind(workflow_id)
         .execute(&pool)
         .await
@@ -1900,7 +1899,7 @@ async fn orphan_sweep_cursor_bounds_and_completes_a_fifty_thousand_row_audit() {
         .execute(&pool)
         .await
         .unwrap();
-    sql::query("ANALYZE horsies_tasks, horsies_workflow_tasks")
+    sql::query("ANALYZE horsies_tasks, horsies_graph_nodes")
         .execute(&pool)
         .await
         .unwrap();
@@ -2031,7 +2030,7 @@ async fn orphan_cycle_watermark_revisits_old_rows_while_new_rows_arrive() {
     };
     assert!(terminalize(&pool, &command).await.unwrap().is_empty());
 
-    sql::query("DELETE FROM horsies_workflow_tasks WHERE task_id = $1")
+    sql::query("DELETE FROM horsies_graph_nodes WHERE task_id = $1")
         .bind(uuid(&task_ids[0]))
         .execute(&pool)
         .await
@@ -2644,8 +2643,8 @@ async fn deferred_projection_table_mints_phase2_for_all_five_deferred_wire_kinds
 
     let pending: Vec<(Uuid, String)> = sql::query_as(
         "SELECT task_id, terminalization_kind
-         FROM horsies_workflow_phase2_pending
-         WHERE workflow_id = $1
+         FROM horsies_run_phase2_pending
+         WHERE run_id = $1
          ORDER BY terminalization_kind",
     )
     .bind(Uuid::parse_str(&workflow_id).unwrap())
@@ -2933,7 +2932,7 @@ async fn assert_terminal_result_digests(pool: &TestPool) {
             assert_eq!(digest, expected_digest);
             if deferred {
                 let deferred: Option<Vec<u8>> = sql::query_scalar(
-                    "SELECT result_digest FROM horsies_workflow_phase2_pending WHERE task_id=$1",
+                    "SELECT result_digest FROM horsies_run_phase2_pending WHERE task_id=$1",
                 )
                 .bind(id)
                 .fetch_one(&mut *tx)

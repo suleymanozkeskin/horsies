@@ -510,9 +510,9 @@ impl RunSeed {
 /// Insert one workflow run. Every baseline column is named.
 pub(super) async fn seed_run(pool: &TestPool, run: &RunSeed) {
     sql::query(
-        "INSERT INTO horsies_workflows (
-            id, name, definition_key, status, on_error, output_task_index, success_policy,
-            result, error, parent_workflow_id, parent_task_index, root_workflow_id, depth,
+        "INSERT INTO horsies_runs (
+            id, name, definition_key, status, on_error, output_node_index, success_policy,
+            result, error, parent_run_id, parent_node_index, root_run_id, depth,
             sent_at, created_at, started_at, completed_at, updated_at
         ) VALUES (
             $1, $2, 'tests.alpha.v1', $3, 'fail', NULL, NULL,
@@ -577,7 +577,7 @@ impl NodeSeed {
 
 /// Insert one workflow node of task `alpha_task`. Every baseline column is
 /// named. A sub-workflow node carries `sub_workflow_params = 'NOT_GIVEN'`
-/// and a task node none (`horsies_workflow_tasks_sub_workflow_params_by_kind`;
+/// and a task node none (`horsies_graph_nodes_child_input_given_by_kind`;
 /// Python `clients/python/tests/integration/monitoring_seeding.py:576-600`).
 pub(super) async fn seed_node(pool: &TestPool, node: &NodeSeed) {
     let (is_subworkflow, task_id, child) = match node.kind {
@@ -585,13 +585,13 @@ pub(super) async fn seed_node(pool: &TestPool, node: &NodeSeed) {
         NodeKind::SubWorkflow { child } => (true, None, child),
     };
     sql::query(
-        "INSERT INTO horsies_workflow_tasks (
-            downstream_subworkflow, sub_workflow_params,
-            id, workflow_id, task_index, node_id, task_name, input, queue_name, priority,
-            dependencies, args_from, workflow_ctx_from, allow_failed_deps, join_type,
+        "INSERT INTO horsies_graph_nodes (
+            downstream_child_graph, child_input_given,
+            id, run_id, node_index, node_id, task_name, input, queue_name, priority,
+            dependencies, args_from, context_from, allow_failed_deps, join_type,
             min_success, task_options, max_retries, execution, good_until,
-            retention_class_key, status, task_id, is_subworkflow, sub_workflow_id,
-            sub_workflow_name, sub_definition_key, sub_workflow_summary, result, error,
+            retention_class_key, status, task_id, node_kind, child_run_id,
+            child_workflow_name, child_builder_name, child_run_summary, result, error,
             created_at, started_at, completed_at
         ) VALUES (
             'NONE', CASE WHEN $8 THEN 'NOT_GIVEN' END,
@@ -599,7 +599,7 @@ pub(super) async fn seed_node(pool: &TestPool, node: &NodeSeed) {
             $5, NULL, NULL, FALSE, 'all',
             NULL, NULL, CASE WHEN $8 THEN NULL ELSE 0 END,
             CASE WHEN $8 THEN NULL ELSE 'ISOLATED' END, NULL,
-            CASE WHEN $8 THEN NULL ELSE 'forever' END, $6, $7, $8, $9,
+            CASE WHEN $8 THEN NULL ELSE 'forever' END, $6, $7, CASE WHEN $8 THEN 'CHILD_GRAPH' ELSE 'TASK' END, $9,
             NULL, NULL, NULL, $10, NULL,
             NOW() - interval '120 seconds',
             CASE WHEN $11::bigint IS NULL THEN NULL ELSE NOW() - make_interval(secs => $11) END,

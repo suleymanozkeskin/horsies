@@ -146,7 +146,7 @@ fn guard_of(evidence: &GuardEvidence) -> &'static str {
         GuardEvidence::Deadline(_) => GuardKind::Deadline.as_str(),
         GuardEvidence::Staleness(_) => GuardKind::Staleness.as_str(),
         GuardEvidence::RetryCount(_) => GuardKind::RetryCount.as_str(),
-        GuardEvidence::WorkflowState(_) => GuardKind::WorkflowStatus.as_str(),
+        GuardEvidence::WorkflowState(_) => GuardKind::RunState.as_str(),
         GuardEvidence::WorkflowLink(link) => match link.node_status {
             None => GuardKind::WorkflowLinkAbsent.as_str(),
             Some(_) => GuardKind::WorkflowLinkState.as_str(),

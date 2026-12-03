@@ -217,7 +217,7 @@ async def test_wide_fanin_join_does_not_create_orphaned_join_tasks(
                             WHERE wt.task_id IS NULL AND t.status = 'CLAIMED'
                         ) AS orphan_claimed_rows
                     FROM itest_task_rows t
-                    LEFT JOIN horsies_workflow_tasks wt ON wt.task_id = t.id
+                    LEFT JOIN horsies_graph_nodes wt ON wt.task_id = t.id
                     WHERE t.task_name = 'e2e_wf_join_barrier'
                 """),
             )

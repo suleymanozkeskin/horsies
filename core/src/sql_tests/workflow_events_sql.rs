@@ -1,6 +1,6 @@
 //! The workflow events of migration 1001
 //! (`core/migrations/1001_lifecycle_record.sql`): the table
-//! `horsies_workflow_events` and the statements that write it.
+//! `horsies_run_events` and the statements that write it.
 //!
 //! - `cases/workflow_events_cases.sql` holds the one-session cases: the
 //!   CHECK and the foreign keys of the table, the event of each writer (the
@@ -36,7 +36,7 @@ const START_TWO_WORKFLOWS_SQL: &str = r#"
 /// workflow rows, FOR UPDATE, in an open transaction.
 const HOLD_WORKFLOW_ROWS_SQL: &str = "
     BEGIN;
-    SELECT 1 FROM horsies_workflows
+    SELECT 1 FROM horsies_runs
     WHERE id IN ('00000000-0000-7000-8000-00000000fa01', '00000000-0000-7000-8000-00000000fa02')
     ORDER BY id
     FOR UPDATE;
@@ -54,8 +54,8 @@ const MOVE_BOTH_TASKS_SQL: &str = "
 ";
 
 const MOVED_EVENTS_SQL: &str = "
-    SELECT count(*) FROM horsies_workflow_events
-    WHERE workflow_id IN ('00000000-0000-7000-8000-00000000fa01', '00000000-0000-7000-8000-00000000fa02')
+    SELECT count(*) FROM horsies_run_events
+    WHERE run_id IN ('00000000-0000-7000-8000-00000000fa01', '00000000-0000-7000-8000-00000000fa02')
       AND event_kind = 'TASK_MOVED'
 ";
 

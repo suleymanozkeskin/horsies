@@ -8,7 +8,7 @@ use crate::test_support::child_specs::TestChildSpecs;
 use crate::test_support::migrated_pool;
 use crate::test_support::sql::{self, TestPool, TestPoolOptions};
 use crate::test_support::terminal_writes::{self, TerminalFailure};
-use crate::{TaskStatus, WorkflowStatus};
+use crate::{RunState, TaskStatus};
 
 use super::*;
 
@@ -49,7 +49,7 @@ impl TaskSeed {
 
 async fn clean_w3(pool: &TestPool) {
     for statement in [
-        "DELETE FROM horsies_workflows WHERE name LIKE 'w3_%'",
+        "DELETE FROM horsies_runs WHERE name LIKE 'w3_%'",
         "DELETE FROM horsies_task_history WHERE task_name LIKE 'w3_%'",
         "DELETE FROM horsies_tasks WHERE task_name LIKE 'w3_%'",
     ] {
@@ -152,12 +152,12 @@ fn body_json(outcome: &ActionOutcome) -> String {
     serde_json::to_string(outcome.body()).expect("serialize action body")
 }
 
-async fn seed_workflow(pool: &TestPool, status: WorkflowStatus) -> Uuid {
+async fn seed_workflow(pool: &TestPool, status: RunState) -> Uuid {
     let workflow_id = Uuid::new_v4();
     sql::query(
-        "INSERT INTO horsies_workflows (
+        "INSERT INTO horsies_runs (
              id, name, status, on_error, definition_key, depth,
-             root_workflow_id, sent_at, created_at, started_at,
+             root_run_id, sent_at, created_at, started_at,
              completed_at, updated_at
          ) VALUES (
              $1, $2, $3, 'fail', 'w3.definition.v1', 0, $1,
@@ -178,7 +178,7 @@ async fn seed_workflow(pool: &TestPool, status: WorkflowStatus) -> Uuid {
 }
 
 async fn workflow_status(pool: &TestPool, workflow_id: Uuid) -> String {
-    sql::query_scalar("SELECT status FROM horsies_workflows WHERE id = $1")
+    sql::query_scalar("SELECT status FROM horsies_runs WHERE id = $1")
         .bind(workflow_id)
         .fetch_one(pool)
         .await
@@ -187,13 +187,13 @@ async fn workflow_status(pool: &TestPool, workflow_id: Uuid) -> String {
 
 async fn seed_workflow_task_link(pool: &TestPool, workflow_id: Uuid, task_id: Uuid, status: &str) {
     sql::query(
-        "INSERT INTO horsies_workflow_tasks (
-            downstream_subworkflow, id, workflow_id, task_index, node_id, task_name, input, queue_name, priority,
-            dependencies, allow_failed_deps, join_type, status, task_id, is_subworkflow,
+        "INSERT INTO horsies_graph_nodes (
+            downstream_child_graph, id, run_id, node_index, node_id, task_name, input, queue_name, priority,
+            dependencies, allow_failed_deps, join_type, status, task_id, node_kind,
             created_at, started_at, max_retries, execution, retention_class_key
         ) VALUES (
             'NONE', $1, $2, 0, 'w3-node', 'w3_node_task', 'null', 'default', 100, ARRAY[]::integer[],
-            FALSE, 'all', $3, $4, FALSE, NOW(),
+            FALSE, 'all', $3, $4, 'TASK', NOW(),
             CASE WHEN $3 = 'RUNNING' THEN NOW() - INTERVAL '30 seconds' END, 0, 'ISOLATED',
             'standard_30d'
         )",
@@ -472,7 +472,7 @@ async fn task_cancel_live_miss_and_workflow_diagnoses_are_exact() {
     let mut workflow_live = TaskSeed::pending();
     workflow_live.is_workflow_task = true;
     seed_task(&pool, &workflow_live).await;
-    let live_workflow = seed_workflow(&pool, WorkflowStatus::Running).await;
+    let live_workflow = seed_workflow(&pool, RunState::Active).await;
     seed_workflow_task_link(&pool, live_workflow, workflow_live.id, "ENQUEUED").await;
     let live_refusal = cancel_task_action(
         &broker,
@@ -497,7 +497,7 @@ async fn task_cancel_live_miss_and_workflow_diagnoses_are_exact() {
     let mut workflow_history = TaskSeed::running();
     workflow_history.is_workflow_task = true;
     seed_task(&pool, &workflow_history).await;
-    let history_workflow = seed_workflow(&pool, WorkflowStatus::Running).await;
+    let history_workflow = seed_workflow(&pool, RunState::Active).await;
     seed_workflow_task_link(&pool, history_workflow, workflow_history.id, "RUNNING").await;
     fail_task(&pool, workflow_history.id).await;
     let history_refusal =
@@ -534,7 +534,7 @@ async fn workflow_actions_resolve_success_noop_and_missing_outcomes() {
     let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
     let children = TestChildSpecs::empty();
 
-    let running_to_pause = seed_workflow(&pool, WorkflowStatus::Running).await;
+    let running_to_pause = seed_workflow(&pool, RunState::Active).await;
     let paused = pause_workflow_action(&broker, running_to_pause).await;
     assert_eq!(paused.status_code(), 200);
     assert_eq!(
@@ -543,7 +543,7 @@ async fn workflow_actions_resolve_success_noop_and_missing_outcomes() {
     );
     assert_eq!(workflow_status(&pool, running_to_pause).await, "PAUSED");
 
-    let paused_to_resume = seed_workflow(&pool, WorkflowStatus::Paused).await;
+    let paused_to_resume = seed_workflow(&pool, RunState::Paused).await;
     let resumed = resume_workflow_action(&broker, paused_to_resume, &children).await;
     assert_eq!(resumed.status_code(), 200);
     assert_eq!(
@@ -551,7 +551,7 @@ async fn workflow_actions_resolve_success_noop_and_missing_outcomes() {
         r#"{"outcome":"resumed","was_status":null,"warning":null}"#
     );
 
-    let running_to_cancel = seed_workflow(&pool, WorkflowStatus::Running).await;
+    let running_to_cancel = seed_workflow(&pool, RunState::Active).await;
     let cancelled = cancel_workflow_action(&broker, running_to_cancel).await;
     assert_eq!(cancelled.status_code(), 200);
     assert_eq!(
@@ -561,7 +561,7 @@ async fn workflow_actions_resolve_success_noop_and_missing_outcomes() {
     assert_eq!(workflow_status(&pool, running_to_cancel).await, "CANCELLED");
 
     for action in ["pause", "resume", "cancel"] {
-        let completed = seed_workflow(&pool, WorkflowStatus::Completed).await;
+        let completed = seed_workflow(&pool, RunState::Completed).await;
         let outcome = match action {
             "pause" => pause_workflow_action(&broker, completed).await,
             "resume" => resume_workflow_action(&broker, completed, &children).await,

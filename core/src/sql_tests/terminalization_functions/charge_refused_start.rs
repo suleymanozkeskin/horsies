@@ -318,7 +318,7 @@ const WORKFLOW_CLAIMED_SQL: &str = "
         WHERE id = CAST($1 AS uuid)
         RETURNING id
     )
-    UPDATE horsies_workflow_tasks SET status = 'ENQUEUED', started_at = NULL
+    UPDATE horsies_graph_nodes SET status = 'ENQUEUED', started_at = NULL
     WHERE task_id = (SELECT id FROM task)
 ";
 

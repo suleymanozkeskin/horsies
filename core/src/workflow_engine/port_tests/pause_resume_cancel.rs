@@ -23,7 +23,7 @@ use crate::core::lifecycle::{
     OwnedClaim, OwnedClaimBatch, TerminalizationCommand, TerminalizationOutcome,
 };
 use crate::core::workflow::handle_types::WorkflowHandleErrorCode;
-use crate::core::{OnError, TaskResult, WorkflowSpec, WorkflowStatus};
+use crate::core::{OnError, RunState, TaskResult, WorkflowSpec};
 use crate::failure_cause::{FailureCause, ServerErrorFacts};
 use crate::test_support::child_specs::TestChildSpecs;
 use crate::test_support::sql::{self, TestPool};
@@ -88,14 +88,14 @@ async fn cancel_of_a_completed_workflow_changes_nothing() {
     let workflow_handle = handle(&pool, workflow_id);
     assert_eq!(
         workflow_handle.status().await.expect("status()"),
-        WorkflowStatus::Completed
+        RunState::Completed
     );
 
     workflow_handle.cancel().await.expect("cancel()");
 
     assert_eq!(
         workflow_handle.status().await.expect("status()"),
-        WorkflowStatus::Completed
+        RunState::Completed
     );
 }
 
@@ -116,12 +116,11 @@ async fn a_descendant_cancel_locks_the_workflow_row_before_its_nodes() {
     let child_node = seed_node(&pool, &NodeSeed::task(child, 0, "PENDING")).await;
 
     let mut peer = pool.begin().await.expect("begin the peer");
-    let _locked: Uuid =
-        sql::query_scalar("SELECT id FROM horsies_workflows WHERE id = $1 FOR UPDATE")
-            .bind(child)
-            .fetch_one(&mut *peer)
-            .await
-            .expect("the peer locks the child workflow row");
+    let _locked: Uuid = sql::query_scalar("SELECT id FROM horsies_runs WHERE id = $1 FOR UPDATE")
+        .bind(child)
+        .fetch_one(&mut *peer)
+        .await
+        .expect("the peer locks the child workflow row");
     let cancel_broker = broker(&pool);
     let cancel = tokio::spawn(async move { cancel_workflow(&cancel_broker, parent).await });
     tokio::time::sleep(BLOCKED_WAIT).await;
@@ -132,7 +131,7 @@ async fn a_descendant_cancel_locks_the_workflow_row_before_its_nodes() {
 
     let node_lock = tokio::time::timeout(
         LOCK_WAIT,
-        sql::query_scalar::<Uuid>("SELECT id FROM horsies_workflow_tasks WHERE id = $1 FOR UPDATE")
+        sql::query_scalar::<Uuid>("SELECT id FROM horsies_graph_nodes WHERE id = $1 FOR UPDATE")
             .bind(child_node)
             .fetch_one(&mut *peer),
     )
@@ -167,7 +166,7 @@ async fn cancel_leaves_no_queueable_node_and_moves_the_root_task_to_history() {
     handle(&pool, workflow_id).cancel().await.expect("cancel()");
 
     let statuses: Vec<String> =
-        sql::query_scalar("SELECT status FROM horsies_workflow_tasks WHERE workflow_id = $1")
+        sql::query_scalar("SELECT status FROM horsies_graph_nodes WHERE run_id = $1")
             .bind(workflow_id)
             .fetch_all(&pool)
             .await
@@ -262,7 +261,7 @@ async fn a_claim_cannot_take_a_task_while_its_cancel_is_uncommitted() {
     .await;
     super::support::execute(
         &db.pool,
-        "CREATE TRIGGER port_test_sleep_on_cancel BEFORE UPDATE OF status ON horsies_workflows
+        "CREATE TRIGGER port_test_sleep_on_cancel BEFORE UPDATE OF status ON horsies_runs
          FOR EACH ROW EXECUTE FUNCTION port_test_sleep_on_cancel()",
     )
     .await;
@@ -374,7 +373,7 @@ async fn a_database_error_before_the_resume_commit_keeps_the_workflow_paused() {
     .await;
     super::support::execute(
         &db.pool,
-        "CREATE TRIGGER port_test_refuse_resume BEFORE UPDATE ON horsies_workflow_tasks
+        "CREATE TRIGGER port_test_refuse_resume BEFORE UPDATE ON horsies_graph_nodes
          FOR EACH ROW EXECUTE FUNCTION port_test_refuse_resume()",
     )
     .await;
@@ -435,7 +434,7 @@ async fn a_database_error_after_the_resume_commit_is_resume_recovery_failed() {
     super::support::execute(
         &db.pool,
         "CREATE CONSTRAINT TRIGGER port_test_lose_search_path
-         AFTER UPDATE ON horsies_workflows
+         AFTER UPDATE ON horsies_runs
          DEFERRABLE INITIALLY DEFERRED
          FOR EACH ROW
          WHEN (OLD.status = 'PAUSED' AND NEW.status = 'RUNNING')
@@ -514,7 +513,7 @@ async fn a_failed_parent_advance_after_the_resume_commit_is_resume_recovery_fail
     .await;
     super::support::execute(
         &db.pool,
-        "CREATE TRIGGER port_test_refuse_parent_advance BEFORE UPDATE ON horsies_workflow_tasks
+        "CREATE TRIGGER port_test_refuse_parent_advance BEFORE UPDATE ON horsies_graph_nodes
          FOR EACH ROW EXECUTE FUNCTION port_test_refuse_parent_advance()",
     )
     .await;
@@ -856,8 +855,8 @@ async fn a_resumed_node_receives_its_dependency_result() {
         "UPDATE horsies_tasks
          SET status = 'CLAIMED', attempt_claims = 1, first_claimed_at = NOW(), claimed_at = NOW(), claimed_by_worker_id = 'w-resume-test',
              claim_expires_at = NOW() + INTERVAL '60 seconds', updated_at = NOW()
-         WHERE id = (SELECT task_id FROM horsies_workflow_tasks
-                     WHERE workflow_id = $1 AND task_index = 1)",
+         WHERE id = (SELECT task_id FROM horsies_graph_nodes
+                     WHERE run_id = $1 AND node_index = 1)",
     )
     .bind(workflow_id)
     .execute(&db.pool)
@@ -969,8 +968,8 @@ async fn a_crashed_worker_fails_its_nodes_and_allow_failed_dependencies_nodes_ru
     for task_index in [4, 5] {
         let task_queue: String = sql::query_scalar(
             "SELECT t.queue_name FROM horsies_tasks t
-             JOIN horsies_workflow_tasks wt ON wt.task_id = t.id
-             WHERE wt.workflow_id = $1 AND wt.task_index = $2",
+             JOIN horsies_graph_nodes wt ON wt.task_id = t.id
+             WHERE wt.run_id = $1 AND wt.node_index = $2",
         )
         .bind(workflow_id)
         .bind(task_index)

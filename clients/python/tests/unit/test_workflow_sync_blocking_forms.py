@@ -190,7 +190,7 @@ FACADES: Final[dict[str, Facade]] = {
         arguments=(WORKFLOW_KEY,),
         keywords={},
         answers={
-            'running': _record(core.WorkflowStatusRead, status='RUNNING'),
+            'running': _record(core.WorkflowStatusRead, status='ACTIVE'),
             'absent': _record(core.WorkflowAbsent),
             **HANDLE_FAILURES,
         },

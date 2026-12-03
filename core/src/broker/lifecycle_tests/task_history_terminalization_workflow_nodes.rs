@@ -74,7 +74,7 @@ async fn paused_sweep_judges_from_the_capture_not_a_reread() {
     let node_row_id = seed_node(&pool, workflow_id, Some(task_id), "ENQUEUED").await;
 
     let mut progress = pool.begin().await.expect("begin node progress");
-    sql::query("UPDATE horsies_workflow_tasks SET status = 'RUNNING' WHERE id = $1")
+    sql::query("UPDATE horsies_graph_nodes SET status = 'RUNNING' WHERE id = $1")
         .bind(node_row_id)
         .execute(&mut *progress)
         .await

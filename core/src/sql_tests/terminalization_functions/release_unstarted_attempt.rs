@@ -57,13 +57,13 @@ const LIVE_STATE_SQL: &str = "
 /// The status and start time of the node that links a task. Parameter `$1`
 /// is the task id.
 const NODE_SQL: &str = "
-    SELECT status, started_at FROM horsies_workflow_tasks WHERE task_id = CAST($1 AS uuid)
+    SELECT status, started_at FROM horsies_graph_nodes WHERE task_id = CAST($1 AS uuid)
 ";
 
 /// Puts the node of a task back to ENQUEUED, as before its first start.
 /// Parameter `$1` is the task id.
 const NODE_ENQUEUED_SQL: &str = "
-    UPDATE horsies_workflow_tasks SET status = 'ENQUEUED', started_at = NULL
+    UPDATE horsies_graph_nodes SET status = 'ENQUEUED', started_at = NULL
     WHERE task_id = CAST($1 AS uuid)
 ";
 

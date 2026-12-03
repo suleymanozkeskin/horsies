@@ -87,7 +87,7 @@ pub(super) enum TimingRecords {
     },
 }
 
-/// One event of the run (`horsies_workflow_events`).
+/// One event of the run (`horsies_run_events`).
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct RunEvent {
     pub(super) event_id: i64,
@@ -182,7 +182,7 @@ pub(super) struct NodeFacts {
     pub(super) work: NodeWork,
 }
 
-/// The status of a node (`horsies_workflow_tasks_status_known`).
+/// The status of a node (`horsies_graph_nodes_status_known`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum NodeStatus {
     Pending,

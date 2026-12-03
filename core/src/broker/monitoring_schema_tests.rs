@@ -58,12 +58,12 @@ async fn seed_task(pool: &TestPool, task_id: Uuid, task_name: &str) {
 
 async fn seed_workflow(pool: &TestPool, workflow_id: Uuid) {
     sql::query(
-        "INSERT INTO horsies_workflows (
-            id, name, status, on_error, output_task_index,
-            definition_key, depth, root_workflow_id,
+        "INSERT INTO horsies_runs (
+            id, name, status, on_error, output_node_index,
+            definition_key, depth, root_run_id,
             sent_at, created_at, started_at, updated_at
         ) VALUES (
-            $1, 'w1_trigger_workflow', 'RUNNING', 'fail', NULL,
+            $1, 'w1_trigger_workflow', 'ACTIVE', 'fail', NULL,
             'test.w1.v1', 0, $1, NOW(), NOW(), NOW(), NOW()
         )",
     )
@@ -279,7 +279,7 @@ async fn migration_0038_monitoring_triggers_deliver_each_channel() {
         &workflow_id.to_string(),
     )
     .await;
-    sql::query("UPDATE horsies_workflows SET status = 'PAUSED' WHERE id = $1")
+    sql::query("UPDATE horsies_runs SET status = 'PAUSED' WHERE id = $1")
         .bind(workflow_id)
         .execute(&pool)
         .await
@@ -328,7 +328,7 @@ async fn migration_0038_monitoring_triggers_deliver_each_channel() {
         .execute(&pool)
         .await
         .expect("clean W1 worker state");
-    sql::query("DELETE FROM horsies_workflows WHERE id = $1")
+    sql::query("DELETE FROM horsies_runs WHERE id = $1")
         .bind(workflow_id)
         .execute(&pool)
         .await

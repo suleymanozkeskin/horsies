@@ -548,7 +548,7 @@ impl Boundary {
             }
             Self::PendingInsert => {
                 "CREATE TRIGGER lifecycle_test_fault BEFORE INSERT
-                 ON horsies_workflow_phase2_pending
+                 ON horsies_run_phase2_pending
                  FOR EACH STATEMENT EXECUTE FUNCTION lifecycle_test_fault()"
             }
             Self::AttemptDelete => {

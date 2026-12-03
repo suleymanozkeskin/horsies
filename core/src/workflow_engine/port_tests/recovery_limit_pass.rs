@@ -88,17 +88,15 @@ async fn phase2_pass(pool: &TestPool) -> Phase2RecoverySummary {
 
 /// The stored count of a workflow, or `None` when it has no row.
 async fn failed_passes(pool: &TestPool, workflow_id: Uuid) -> Option<i32> {
-    sql::query_scalar(
-        "SELECT failed_passes FROM horsies_workflow_recovery_failures WHERE workflow_id = $1",
-    )
-    .bind(workflow_id)
-    .fetch_optional(pool)
-    .await
-    .expect("read the stored count")
+    sql::query_scalar("SELECT failed_passes FROM horsies_run_recovery_failures WHERE run_id = $1")
+        .bind(workflow_id)
+        .fetch_optional(pool)
+        .await
+        .expect("read the stored count")
 }
 
 async fn failure_rows(pool: &TestPool) -> i64 {
-    sql::query_scalar("SELECT count(*) FROM horsies_workflow_recovery_failures")
+    sql::query_scalar("SELECT count(*) FROM horsies_run_recovery_failures")
         .fetch_one(pool)
         .await
         .expect("count the failure rows")
@@ -281,7 +279,7 @@ async fn start_a_then_b(pool: &TestPool) -> (Uuid, Uuid) {
 async fn pending_attempts(pool: &TestPool, task_id: Uuid) -> (i32, Option<String>) {
     sql::query_as(
         "SELECT attempt_count, last_failure_class
-         FROM horsies_workflow_phase2_pending WHERE task_id = $1",
+         FROM horsies_run_phase2_pending WHERE task_id = $1",
     )
     .bind(task_id)
     .fetch_one(pool)
@@ -366,7 +364,7 @@ async fn a_repair_before_the_limit_saves_the_workflow() {
     let workflow_id = seed_poison_ready(&db.pool, WorkflowSeed::running()).await;
     let _reports = passes(&db.pool, &child_specs, LIMIT - 1).await;
 
-    sql::query("UPDATE horsies_workflow_tasks SET task_options = NULL WHERE workflow_id = $1")
+    sql::query("UPDATE horsies_graph_nodes SET task_options = NULL WHERE run_id = $1")
         .bind(workflow_id)
         .execute(&db.pool)
         .await
@@ -425,14 +423,14 @@ async fn a_pass_with_only_a_transient_raise_keeps_the_count() {
     let child_specs = TestChildSpecs::empty();
     let workflow_id = seed_poison_ready(&db.pool, WorkflowSeed::running()).await;
     let _reports = passes(&db.pool, &child_specs, LIMIT - 1).await;
-    sql::query("UPDATE horsies_workflow_tasks SET task_options = NULL WHERE workflow_id = $1")
+    sql::query("UPDATE horsies_graph_nodes SET task_options = NULL WHERE run_id = $1")
         .bind(workflow_id)
         .execute(&db.pool)
         .await
         .expect("repair the node");
     refuse_updates(
         &db.pool,
-        "horsies_workflow_tasks",
+        "horsies_graph_nodes",
         "workflow_id",
         workflow_id,
         "55P03",
@@ -446,7 +444,7 @@ async fn a_pass_with_only_a_transient_raise_keeps_the_count() {
     assert_eq!(node_status(&db.pool, workflow_id, 0).await, "READY");
     assert_eq!(failed_passes(&db.pool, workflow_id).await, Some(2));
 
-    stop_refusing_updates(&db.pool, "horsies_workflow_tasks").await;
+    stop_refusing_updates(&db.pool, "horsies_graph_nodes").await;
     let _report = pass(&db.pool, &child_specs).await;
     assert_eq!(node_status(&db.pool, workflow_id, 0).await, "ENQUEUED");
     assert_eq!(failed_passes(&db.pool, workflow_id).await, None);
@@ -467,9 +465,9 @@ async fn a_pass_that_does_not_select_a_workflow_keeps_its_count() {
     )
     .await;
     sql::query(
-        "INSERT INTO horsies_workflow_recovery_failures (
-             workflow_id, failed_passes, last_pass_id, first_failed_at,
-             last_failed_at, last_case, last_task_index, last_error_type
+        "INSERT INTO horsies_run_recovery_failures (
+             run_id, failed_passes, last_pass_id, first_failed_at,
+             last_failed_at, last_case, last_node_index, last_error_type
          ) VALUES ($1, 2, $2, NOW(), NOW(), 'ready_not_enqueued', 0, 'Validation')",
     )
     .bind(idle)
@@ -524,7 +522,7 @@ async fn a_transient_raise_never_counts() {
         seed_node(&db.pool, &NodeSeed::task(workflow_id, 0, "READY")).await;
         refuse_updates(
             &db.pool,
-            "horsies_workflow_tasks",
+            "horsies_graph_nodes",
             "workflow_id",
             workflow_id,
             sqlstate,
@@ -544,7 +542,7 @@ async fn a_transient_raise_never_counts() {
             assert_eq!(report.metrics.case1.failures_counted, 0, "{sqlstate}");
         }
 
-        stop_refusing_updates(&db.pool, "horsies_workflow_tasks").await;
+        stop_refusing_updates(&db.pool, "horsies_graph_nodes").await;
         let _report = pass(&db.pool, &child_specs).await;
         assert_eq!(node_status(&db.pool, workflow_id, 0).await, "ENQUEUED");
         db.drop().await;
@@ -563,11 +561,11 @@ async fn a_connection_loss_counts_no_candidate_of_the_pass() {
     let second = seed_workflow(&db.pool, &WorkflowSeed::running()).await;
     seed_node(&db.pool, &NodeSeed::task(first, 0, "READY")).await;
     seed_node(&db.pool, &NodeSeed::task(second, 0, "READY")).await;
-    kill_on_update(&db.pool, "horsies_workflow_tasks", None).await;
+    kill_on_update(&db.pool, "horsies_graph_nodes", None).await;
 
     let report = pass(&db.pool, &TestChildSpecs::empty()).await;
 
-    stop_killing(&db.pool, "horsies_workflow_tasks").await;
+    stop_killing(&db.pool, "horsies_graph_nodes").await;
     assert_eq!(report.metrics.case1.errors, 2, "{report:?}");
     assert_eq!(report.metrics.case1.failures_counted, 0, "{report:?}");
     assert_eq!(failure_rows(&db.pool).await, 0);
@@ -982,11 +980,11 @@ async fn a_connection_loss_in_a_completion_is_one_uncounted_error() {
     let child_specs = TestChildSpecs::empty();
     let workflow_id = seed_workflow(&db.pool, &WorkflowSeed::running()).await;
     seed_node(&db.pool, &NodeSeed::task(workflow_id, 0, "COMPLETED")).await;
-    kill_on_update(&db.pool, "horsies_workflows", Some(("id", workflow_id))).await;
+    kill_on_update(&db.pool, "horsies_runs", Some(("id", workflow_id))).await;
 
     let report = pass(&db.pool, &child_specs).await;
 
-    stop_killing(&db.pool, "horsies_workflows").await;
+    stop_killing(&db.pool, "horsies_runs").await;
     assert_eq!(report.metrics.case2_3.errors, 1, "{report:?}");
     assert_eq!(report.errors, 1, "{report:?}");
     assert_eq!(failed_passes(&db.pool, workflow_id).await, None);
@@ -1034,7 +1032,7 @@ async fn a_failed_count_write_changes_nothing_and_the_pass_goes_on() {
     super::support::execute(
         &db.pool,
         "CREATE TRIGGER port_test_refuse_count
-         BEFORE INSERT ON horsies_workflow_recovery_failures
+         BEFORE INSERT ON horsies_run_recovery_failures
          FOR EACH ROW EXECUTE FUNCTION port_test_refuse_count()",
     )
     .await;
@@ -1056,7 +1054,7 @@ async fn a_failed_limit_write_keeps_the_count_and_retries() {
     let db = IsolatedDatabase::create().await;
     let child_specs = TestChildSpecs::empty();
     let workflow_id = seed_poison_ready(&db.pool, WorkflowSeed::running()).await;
-    refuse_updates(&db.pool, "horsies_workflows", "id", workflow_id, "XX000").await;
+    refuse_updates(&db.pool, "horsies_runs", "id", workflow_id, "XX000").await;
 
     let reports = passes(&db.pool, &child_specs, LIMIT).await;
 
@@ -1067,7 +1065,7 @@ async fn a_failed_limit_write_keeps_the_count_and_retries() {
     assert_eq!(last.metrics.case1.limit_reached, 0, "{last:?}");
     assert_eq!(last.over_failure_limit, 1, "{last:?}");
 
-    stop_refusing_updates(&db.pool, "horsies_workflows").await;
+    stop_refusing_updates(&db.pool, "horsies_runs").await;
     let _report = pass(&db.pool, &child_specs).await;
 
     assert_eq!(failed_passes(&db.pool, workflow_id).await, Some(4));
@@ -1085,9 +1083,9 @@ async fn the_limit_write_refuses_a_workflow_that_is_not_running() {
         seed_node(&db.pool, &NodeSeed::task(workflow_id, 0, "READY")).await;
         // A stored count of 2 and a limit of 3 (the lowest limit): this failure reaches it.
         sql::query(
-            "INSERT INTO horsies_workflow_recovery_failures (
-                 workflow_id, failed_passes, last_pass_id, first_failed_at,
-                 last_failed_at, last_case, last_task_index, last_error_type
+            "INSERT INTO horsies_run_recovery_failures (
+                 run_id, failed_passes, last_pass_id, first_failed_at,
+                 last_failed_at, last_case, last_node_index, last_error_type
              ) VALUES ($1, 2, $2, NOW(), NOW(), 'ready_not_enqueued', 0, 'Validation')",
         )
         .bind(workflow_id)
@@ -1147,7 +1145,7 @@ async fn a_transient_phase2_raise_stays_uncounted() {
     let (workflow_id, task_id) = start_a_then_b(&db.pool).await;
     refuse_updates(
         &db.pool,
-        "horsies_workflow_tasks",
+        "horsies_graph_nodes",
         "workflow_id",
         workflow_id,
         "55P03",
@@ -1172,7 +1170,7 @@ async fn a_transient_phase2_raise_stays_uncounted() {
 async fn a_failed_phase2_limit_write_keeps_the_row_under_the_bound() {
     let db = IsolatedDatabase::create().await;
     let (workflow_id, task_id) = start_a_then_b(&db.pool).await;
-    refuse_updates(&db.pool, "horsies_workflows", "id", workflow_id, "XX000").await;
+    refuse_updates(&db.pool, "horsies_runs", "id", workflow_id, "XX000").await;
 
     for _ in 0..LIMIT {
         let _summary = phase2_pass(&db.pool).await;
@@ -1181,7 +1179,7 @@ async fn a_failed_phase2_limit_write_keeps_the_row_under_the_bound() {
     assert_eq!(pending_attempts(&db.pool, task_id).await.0, 2);
     assert_eq!(workflow_status(&db.pool, workflow_id).await, "RUNNING");
 
-    stop_refusing_updates(&db.pool, "horsies_workflows").await;
+    stop_refusing_updates(&db.pool, "horsies_runs").await;
     let _summary = phase2_pass(&db.pool).await;
 
     assert_eq!(workflow_status(&db.pool, workflow_id).await, "FAILED");
@@ -1203,15 +1201,15 @@ async fn count_rows_go_with_their_workflow_and_with_a_cascaded_child() {
     let kept = seed_workflow(&db.pool, &WorkflowSeed::running()).await;
     super::support::execute(
         &db.pool,
-        "UPDATE horsies_workflows SET completed_at = NOW() - INTERVAL '10 days'
+        "UPDATE horsies_runs SET completed_at = NOW() - INTERVAL '10 days'
          WHERE status = 'FAILED'",
     )
     .await;
     for workflow_id in [parent, child, kept] {
         sql::query(
-            "INSERT INTO horsies_workflow_recovery_failures (
-                 workflow_id, failed_passes, last_pass_id, first_failed_at,
-                 last_failed_at, last_case, last_task_index, last_error_type
+            "INSERT INTO horsies_run_recovery_failures (
+                 run_id, failed_passes, last_pass_id, first_failed_at,
+                 last_failed_at, last_case, last_node_index, last_error_type
              ) VALUES ($1, 1, $2, NOW(), NOW(), 'ready_not_enqueued', 0, 'Validation')",
         )
         .bind(workflow_id)

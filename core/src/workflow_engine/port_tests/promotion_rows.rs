@@ -96,7 +96,7 @@ struct NodeAndTask {
 impl sql::FromTestRow for NodeAndTask {
     fn from_row(row: &tokio_postgres::Row) -> Result<Self, sql::Error> {
         Ok(Self {
-            task_index: sql::named(row, "task_index")?,
+            task_index: sql::named(row, "node_index")?,
             status: sql::named(row, "status")?,
             task_id: sql::named(row, "task_id")?,
             started_at: sql::named(row, "started_at")?,
@@ -114,13 +114,13 @@ impl sql::FromTestRow for NodeAndTask {
 /// Every node of `workflow_id` by index (Python's `_node_rows`).
 async fn node_rows(pool: &TestPool, workflow_id: Uuid) -> BTreeMap<i32, NodeAndTask> {
     let rows: Vec<NodeAndTask> = sql::query_as(
-        "SELECT wt.task_index, wt.status, wt.task_id, wt.started_at, wt.completed_at,
+        "SELECT wt.node_index, wt.status, wt.task_id, wt.started_at, wt.completed_at,
                 t.task_name, t.queue_name, t.status AS task_status, t.enqueued_at,
                 t.created_at, t.updated_at
-         FROM horsies_workflow_tasks wt
+         FROM horsies_graph_nodes wt
          LEFT JOIN horsies_tasks t ON t.id = wt.task_id
-         WHERE wt.workflow_id = $1
-         ORDER BY wt.task_index",
+         WHERE wt.run_id = $1
+         ORDER BY wt.node_index",
     )
     .bind(workflow_id)
     .fetch_all(pool)
@@ -283,8 +283,8 @@ async fn the_promotion_moves_only_pending_nodes() {
     )
     .await;
     sql::query(
-        "UPDATE horsies_workflow_tasks SET status = 'SKIPPED'
-         WHERE workflow_id = $1 AND task_index = 3",
+        "UPDATE horsies_graph_nodes SET status = 'SKIPPED'
+         WHERE run_id = $1 AND node_index = 3",
     )
     .bind(workflow_id)
     .execute(&pool)
@@ -400,7 +400,7 @@ async fn a_pause_during_the_case_zero_step_applies_after_its_commit() {
     .await;
     execute(
         &db.pool,
-        "CREATE TRIGGER port_test_hold_step BEFORE UPDATE ON horsies_workflow_tasks
+        "CREATE TRIGGER port_test_hold_step BEFORE UPDATE ON horsies_graph_nodes
          FOR EACH ROW WHEN (OLD.status = 'PENDING' AND NEW.status <> 'PENDING')
          EXECUTE FUNCTION port_test_hold_step()",
     )
@@ -602,8 +602,8 @@ async fn start_with_a_corrupt_dependent(pool: &TestPool, on_error: OnError) -> U
     workflow_spec.on_error = on_error;
     let workflow_id = run(pool, &workflow_spec).await;
     sql::query(
-        "UPDATE horsies_workflow_tasks SET task_options = $2
-         WHERE workflow_id = $1 AND task_index = 2",
+        "UPDATE horsies_graph_nodes SET task_options = $2
+         WHERE run_id = $1 AND node_index = 2",
     )
     .bind(workflow_id)
     .bind(CORRUPT_TASK_OPTIONS)
@@ -707,8 +707,8 @@ async fn a_dependent_whose_stored_deadline_does_not_parse_gets_no_task() {
         )
         .await;
         sql::query(
-            "UPDATE horsies_workflow_tasks SET task_options = $2
-             WHERE workflow_id = $1 AND task_index = 1",
+            "UPDATE horsies_graph_nodes SET task_options = $2
+             WHERE run_id = $1 AND node_index = 1",
         )
         .bind(workflow_id)
         .bind(stored_options)

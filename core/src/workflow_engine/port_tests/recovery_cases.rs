@@ -539,7 +539,7 @@ async fn crash_the_task_of_node_0(pool: &TestPool, workflow_id: Uuid) {
     let _stored = finish_phase1(pool, task_id, &crashed).await;
     assert_eq!(node_status(pool, workflow_id, 0).await, "RUNNING");
     sql::query(
-        "UPDATE horsies_workflow_phase2_pending
+        "UPDATE horsies_run_phase2_pending
          SET created_at = NOW() - INTERVAL '1 hour'
          WHERE task_id = $1",
     )
@@ -1049,7 +1049,7 @@ async fn a_node_whose_task_ended_with_a_non_cancel_kind_raises_and_the_pass_goes
         .await
         .expect("cancel()"));
     let _stored = finish_phase1(&db.pool, running.task_id, &ok(serde_json::json!(1))).await;
-    sql::query("DELETE FROM horsies_workflow_phase2_pending WHERE task_id = $1")
+    sql::query("DELETE FROM horsies_run_phase2_pending WHERE task_id = $1")
         .bind(running.task_id)
         .execute(&db.pool)
         .await
@@ -1090,7 +1090,7 @@ async fn a_node_whose_task_ended_with_a_non_cancel_kind_raises_and_the_pass_goes
     assert_eq!(report.errors, 1, "{report:?}");
     assert_eq!(node_status(&db.pool, workflow_id, 0).await, "RUNNING");
     assert_eq!(node_status(&db.pool, other, 0).await, "SKIPPED");
-    let counted: i64 = sql::query_scalar("SELECT count(*) FROM horsies_workflow_recovery_failures")
+    let counted: i64 = sql::query_scalar("SELECT count(*) FROM horsies_run_recovery_failures")
         .fetch_one(&db.pool)
         .await
         .expect("count the recovery failures");

@@ -94,13 +94,13 @@ class TestWrapStrategy:
 
     def test_a_record_passes_to_the_answer(self) -> None:
         read = MagicMock(spec=core.WorkflowStatusRead)
-        read.status = 'RUNNING'
+        read.status = 'ACTIVE'
         handle, broker = _make_handle('workflow_status', read)
 
         result = handle.status()
 
         assert is_ok(result)
-        assert result.ok_value is WorkflowStatus.RUNNING
+        assert result.ok_value is WorkflowStatus.ACTIVE
         broker._core_handle.workflow_status.assert_called_once_with(WORKFLOW_KEY)
 
 

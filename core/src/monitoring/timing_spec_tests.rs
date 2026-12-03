@@ -62,23 +62,23 @@ async fn start_capture_a_day_ago(pool: &TestPool) {
 fn bulk_run_sql(run_id: Uuid) -> String {
     let last = BULK_NODES - 1;
     format!(
-        "INSERT INTO horsies_workflows (
-            id, name, definition_key, status, on_error, output_task_index, success_policy,
-            result, error, parent_workflow_id, parent_task_index, root_workflow_id, depth,
+        "INSERT INTO horsies_runs (
+            id, name, definition_key, status, on_error, output_node_index, success_policy,
+            result, error, parent_run_id, parent_node_index, root_run_id, depth,
             sent_at, created_at, started_at, completed_at, updated_at
         ) VALUES (
-            '{run_id}', 'timing_bulk_flow', 'tests.alpha.v1', 'RUNNING', 'fail', NULL, NULL,
+            '{run_id}', 'timing_bulk_flow', 'tests.alpha.v1', 'ACTIVE', 'fail', NULL, NULL,
             NULL, NULL, NULL, NULL, '{run_id}', 0,
             NOW() - interval '600 seconds', NOW() - interval '600 seconds',
             NOW() - interval '600 seconds', NULL, NOW()
         );
-        INSERT INTO horsies_workflow_tasks (
-            downstream_subworkflow, sub_workflow_params,
-            id, workflow_id, task_index, node_id, task_name, input, queue_name, priority,
-            dependencies, args_from, workflow_ctx_from, allow_failed_deps, join_type,
+        INSERT INTO horsies_graph_nodes (
+            downstream_child_graph, child_input_given,
+            id, run_id, node_index, node_id, task_name, input, queue_name, priority,
+            dependencies, args_from, context_from, allow_failed_deps, join_type,
             min_success, task_options, max_retries, execution, good_until,
-            retention_class_key, status, task_id, is_subworkflow, sub_workflow_id,
-            sub_workflow_name, sub_definition_key, sub_workflow_summary, result, error,
+            retention_class_key, status, task_id, node_kind, child_run_id,
+            child_workflow_name, child_builder_name, child_run_summary, result, error,
             created_at, started_at, completed_at
         )
         SELECT 'NONE', NULL,
@@ -86,7 +86,7 @@ fn bulk_run_sql(run_id: Uuid) -> String {
                'default', 100,
                '{{}}'::integer[], NULL, NULL, FALSE, 'all',
                NULL, NULL, 3, 'ISOLATED', NULL,
-               'forever', 'ENQUEUED', md5('{run_id}:task:' || i)::uuid, FALSE, NULL,
+               'forever', 'ENQUEUED', md5('{run_id}:task:' || i)::uuid, 'TASK', NULL,
                NULL, NULL, NULL, NULL, NULL,
                NOW() - interval '600 seconds', NOW() - interval '600 seconds', NULL
         FROM generate_series(0, {last}) AS i;

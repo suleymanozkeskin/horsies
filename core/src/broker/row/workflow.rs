@@ -1,7 +1,7 @@
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-/// Row from the `horsies_workflows` table.
+/// Row from the `horsies_runs` table.
 #[derive(Debug, Clone)]
 pub struct WorkflowRow {
     pub id: Uuid,
@@ -24,7 +24,7 @@ pub struct WorkflowRow {
     pub updated_at: DateTime<Utc>,
 }
 
-/// Row from the `horsies_workflow_tasks` table.
+/// Row from the `horsies_graph_nodes` table.
 #[derive(Debug, Clone)]
 pub struct WorkflowTaskRow {
     pub id: Uuid,

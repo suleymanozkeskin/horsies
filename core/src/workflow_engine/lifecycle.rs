@@ -24,12 +24,12 @@ fn test_uuid(value: &str) -> Uuid {
 // ---------------------------------------------------------------------------
 
 /// The PAUSED workflows whose last status change is older than `$1`
-/// microseconds, oldest first, at most `$2` (`idx_horsies_workflows_paused_age`).
+/// microseconds, oldest first, at most `$2` (`idx_horsies_runs_paused_age`).
 /// Python: the candidate read of `expire_paused_workflows`
 /// (`core/workflows/lifecycle.py:1019-1031`).
 static PAUSED_EXPIRY_CANDIDATES: TypedStatement = TypedStatement::new(
     "paused_expiry_candidates",
-    "SELECT id FROM horsies_workflows
+    "SELECT id FROM horsies_runs
      WHERE status = 'PAUSED'
        AND updated_at < now() - $1 * interval '1 microsecond'
      ORDER BY updated_at, id
@@ -548,13 +548,13 @@ mod resume_idempotency_tests {
     use crate::test_support::sql::{self, TestPool};
     use uuid::Uuid;
 
-    /// A child row names its parent node (`horsies_workflows_parent_pair`) and sits one level below its
-    /// parent (`horsies_workflows_root_depth`).
+    /// A child row names its parent node (`horsies_runs_parent_pair`) and sits one level below its
+    /// parent (`horsies_runs_root_depth`).
     async fn insert_workflow(pool: &TestPool, id: &str, status: &str, parent: Option<&str>) {
         sql::query(
-            "INSERT INTO horsies_workflows (
-                id, name, status, on_error, output_task_index,
-                definition_key, depth, root_workflow_id, parent_workflow_id, parent_task_index,
+            "INSERT INTO horsies_runs (
+                id, name, status, on_error, output_node_index,
+                definition_key, depth, root_run_id, parent_run_id, parent_node_index,
                 sent_at, created_at, started_at, updated_at
             ) VALUES (
                 $1::uuid, 'c8_wf', $2, 'fail', NULL,
@@ -576,13 +576,13 @@ mod resume_idempotency_tests {
     // A RUNNING task keeps its workflow non-terminal (untouched by re-evaluation).
     async fn insert_running_task(pool: &TestPool, wf_id: &str) {
         sql::query(
-            "INSERT INTO horsies_workflow_tasks (
-                downstream_subworkflow, id, workflow_id, task_index, node_id, task_name, input, queue_name, priority,
-                dependencies, allow_failed_deps, join_type, status, is_subworkflow, created_at,
+            "INSERT INTO horsies_graph_nodes (
+                downstream_child_graph, id, run_id, node_index, node_id, task_name, input, queue_name, priority,
+                dependencies, allow_failed_deps, join_type, status, node_kind, created_at,
                 max_retries, execution, retention_class_key
             ) VALUES (
                 'NONE', $1, $2, 0, 'node_0', 'c8_task', 'null', 'default', 100, '{}', FALSE, 'all',
-                'RUNNING', FALSE, NOW(), 0, 'ISOLATED', 'standard_30d'
+                'RUNNING', 'TASK', NOW(), 0, 'ISOLATED', 'standard_30d'
             )",
         )
         .bind(Uuid::new_v4())
@@ -593,7 +593,7 @@ mod resume_idempotency_tests {
     }
 
     async fn status_of(pool: &TestPool, id: &str) -> String {
-        sql::query_scalar("SELECT status FROM horsies_workflows WHERE id = $1")
+        sql::query_scalar("SELECT status FROM horsies_runs WHERE id = $1")
             .bind(test_uuid(id))
             .fetch_one(pool)
             .await
@@ -602,7 +602,7 @@ mod resume_idempotency_tests {
 
     async fn cleanup(pool: &TestPool, ids: &[&str]) {
         for id in ids {
-            sql::query("DELETE FROM horsies_workflow_tasks WHERE workflow_id = $1::uuid")
+            sql::query("DELETE FROM horsies_graph_nodes WHERE run_id = $1::uuid")
                 .bind(test_uuid(id))
                 .execute(pool)
                 .await
@@ -610,7 +610,7 @@ mod resume_idempotency_tests {
         }
         // Delete children before parents (FK).
         for id in ids.iter().rev() {
-            sql::query("DELETE FROM horsies_workflows WHERE id = $1::uuid")
+            sql::query("DELETE FROM horsies_runs WHERE id = $1::uuid")
                 .bind(test_uuid(id))
                 .execute(pool)
                 .await
@@ -697,13 +697,13 @@ mod resume_idempotency_tests {
             (1, "READY", "{0}", r#"{"x": 5}"#, Some(r#"{"x": 0}"#)),
         ] {
             sql::query(
-                "INSERT INTO horsies_workflow_tasks (
-                    downstream_subworkflow, id, workflow_id, task_index, node_id, task_name, input, queue_name, priority,
-                    dependencies, args_from, allow_failed_deps, join_type, status, is_subworkflow,
+                "INSERT INTO horsies_graph_nodes (
+                    downstream_child_graph, id, run_id, node_index, node_id, task_name, input, queue_name, priority,
+                    dependencies, args_from, allow_failed_deps, join_type, status, node_kind,
                     created_at, max_retries, execution, retention_class_key
                 ) VALUES (
                     'NONE', $1, $2::uuid, $3, $4, 'conflict_task', $5, 'default', 100, $6::int[],
-                    $7::jsonb, FALSE, 'all', $8, FALSE, NOW(), 0, 'ISOLATED', 'standard_30d'
+                    $7::jsonb, FALSE, 'all', $8, 'TASK', NOW(), 0, 'ISOLATED', 'standard_30d'
                 )",
             )
             .bind(Uuid::new_v4())
@@ -728,8 +728,8 @@ mod resume_idempotency_tests {
         .expect("resume"));
 
         let (status, task_id, result): (String, Option<Uuid>, Option<String>) = sql::query_as(
-            "SELECT status, task_id, result FROM horsies_workflow_tasks
-             WHERE workflow_id = $1::uuid AND task_index = 1",
+            "SELECT status, task_id, result FROM horsies_graph_nodes
+             WHERE run_id = $1::uuid AND node_index = 1",
         )
         .bind(&workflow_id)
         .fetch_one(&pool)
@@ -760,13 +760,13 @@ mod resume_idempotency_tests {
         let workflow_id = Uuid::new_v4().to_string();
         insert_workflow(&pool, &workflow_id, "PAUSED", None).await;
         sql::query(
-            "INSERT INTO horsies_workflow_tasks (
-                downstream_subworkflow, id, workflow_id, task_index, node_id, task_name, input, queue_name, priority,
-                dependencies, allow_failed_deps, join_type, status, is_subworkflow, created_at,
+            "INSERT INTO horsies_graph_nodes (
+                downstream_child_graph, id, run_id, node_index, node_id, task_name, input, queue_name, priority,
+                dependencies, allow_failed_deps, join_type, status, node_kind, created_at,
                 max_retries, execution, retention_class_key
             ) VALUES (
                 'NONE', $1::uuid, $2::uuid, 0, 'p6_resume', 'p6_resume_task', '{\"value\": 1}', 'bulk', 17, '{}',
-                FALSE, 'all', 'READY', FALSE, NOW(), 0, 'ISOLATED', 'standard_7d'
+                FALSE, 'all', 'READY', 'TASK', NOW(), 0, 'ISOLATED', 'standard_7d'
             )",
         )
         .bind(Uuid::new_v4())
@@ -775,7 +775,7 @@ mod resume_idempotency_tests {
         .await
         .expect("insert ready resume node");
         sql::query(
-            "UPDATE horsies_workflows SET sent_at = timestamptz '2026-01-01 00:00:00+00'
+            "UPDATE horsies_runs SET sent_at = timestamptz '2026-01-01 00:00:00+00'
              WHERE id = $1::uuid",
         )
         .bind(&workflow_id)
@@ -793,9 +793,9 @@ mod resume_idempotency_tests {
         // The node holds its enqueue time: the node write and the task insert share a transaction.
         let node_holds_enqueue_time: bool = sql::query_scalar(
             "SELECT wt.started_at IS NOT NULL AND wt.started_at = t.enqueued_at
-             FROM horsies_workflow_tasks wt
+             FROM horsies_graph_nodes wt
              JOIN horsies_tasks t ON t.id = wt.task_id
-             WHERE wt.workflow_id = $1::uuid AND wt.task_index = 0",
+             WHERE wt.run_id = $1::uuid AND wt.node_index = 0",
         )
         .bind(&workflow_id)
         .fetch_one(&pool)
@@ -806,8 +806,8 @@ mod resume_idempotency_tests {
             "SELECT t.retention_class_key, octet_length(t.command_fingerprint),
                     t.command_fingerprint_version, t.retain_rerun_input
              FROM horsies_tasks t
-             JOIN horsies_workflow_tasks wt ON wt.task_id = t.id
-             WHERE wt.workflow_id = $1::uuid AND wt.task_index = 0",
+             JOIN horsies_graph_nodes wt ON wt.task_id = t.id
+             WHERE wt.run_id = $1::uuid AND wt.node_index = 0",
         )
         .bind(&workflow_id)
         .fetch_one(&pool)
@@ -822,8 +822,8 @@ mod resume_idempotency_tests {
         let sent_at_is_the_start_call_time: bool = sql::query_scalar(
             "SELECT t.sent_at = timestamptz '2026-01-01 00:00:00+00'
              FROM horsies_tasks t
-             JOIN horsies_workflow_tasks wt ON wt.task_id = t.id
-             WHERE wt.workflow_id = $1::uuid AND wt.task_index = 0",
+             JOIN horsies_graph_nodes wt ON wt.task_id = t.id
+             WHERE wt.run_id = $1::uuid AND wt.node_index = 0",
         )
         .bind(&workflow_id)
         .fetch_one(&pool)
@@ -833,7 +833,7 @@ mod resume_idempotency_tests {
 
         sql::query(
             "DELETE FROM horsies_tasks WHERE id IN (
-                SELECT task_id FROM horsies_workflow_tasks WHERE workflow_id = $1::uuid
+                SELECT task_id FROM horsies_graph_nodes WHERE run_id = $1::uuid
              )",
         )
         .bind(&workflow_id)
@@ -939,9 +939,9 @@ mod p7_lifecycle_tests {
 
     async fn seed_workflow(pool: &TestPool, id: Uuid, status: &str, parent: Option<Uuid>) {
         sql::query(
-            "INSERT INTO horsies_workflows (
+            "INSERT INTO horsies_runs (
                  id, name, status, on_error, definition_key, depth,
-                 root_workflow_id, parent_workflow_id, parent_task_index,
+                 root_run_id, parent_run_id, parent_node_index,
                  sent_at, created_at, started_at, updated_at
              ) VALUES ($1, 'p7_lifecycle', $2, 'fail', $3, $4, $5, $6, $7,
                        NOW(), NOW(), NOW(), NOW())",
@@ -976,13 +976,13 @@ mod p7_lifecycle_tests {
         .await
         .expect("seed backing task");
         sql::query(
-            "INSERT INTO horsies_workflow_tasks (
-                downstream_subworkflow, id, workflow_id, task_index, node_id, task_name, input, queue_name, priority,
-                dependencies, allow_failed_deps, join_type, status, is_subworkflow, task_id,
+            "INSERT INTO horsies_graph_nodes (
+                downstream_child_graph, id, run_id, node_index, node_id, task_name, input, queue_name, priority,
+                dependencies, allow_failed_deps, join_type, status, node_kind, task_id,
                 created_at, max_retries, execution, retention_class_key
             ) VALUES (
                 'NONE', $1, $2, 0, 'root', 'p7_lifecycle_task', '{}', 'default', 100, '{}', FALSE,
-                'all', 'ENQUEUED', FALSE, $3, NOW(), 0, 'ISOLATED', 'standard_30d'
+                'all', 'ENQUEUED', 'TASK', $3, NOW(), 0, 'ISOLATED', 'standard_30d'
             )",
         )
         .bind(Uuid::new_v4())
@@ -995,13 +995,13 @@ mod p7_lifecycle_tests {
 
     async fn seed_running_node(pool: &TestPool, workflow_id: Uuid) {
         sql::query(
-            "INSERT INTO horsies_workflow_tasks (
-                downstream_subworkflow, id, workflow_id, task_index, node_id, task_name, input, queue_name, priority,
-                dependencies, allow_failed_deps, join_type, status, is_subworkflow, created_at,
+            "INSERT INTO horsies_graph_nodes (
+                downstream_child_graph, id, run_id, node_index, node_id, task_name, input, queue_name, priority,
+                dependencies, allow_failed_deps, join_type, status, node_kind, created_at,
                 max_retries, execution, retention_class_key
             ) VALUES (
                 'NONE', $1, $2, 0, 'root', 'p7_running_node', 'null', 'default', 100, '{}', FALSE,
-                'all', 'RUNNING', FALSE, NOW(), 0, 'ISOLATED', 'standard_30d'
+                'all', 'RUNNING', 'TASK', NOW(), 0, 'ISOLATED', 'standard_30d'
             )",
         )
         .bind(Uuid::new_v4())
@@ -1031,13 +1031,13 @@ mod p7_lifecycle_tests {
         .expect("resume workflow tree"));
 
         let child_status: String =
-            sql::query_scalar("SELECT status FROM horsies_workflows WHERE id = $1")
+            sql::query_scalar("SELECT status FROM horsies_runs WHERE id = $1")
                 .bind(child_id)
                 .fetch_one(&pool)
                 .await
                 .unwrap();
         let unrelated_status: String =
-            sql::query_scalar("SELECT status FROM horsies_workflows WHERE id = $1")
+            sql::query_scalar("SELECT status FROM horsies_runs WHERE id = $1")
                 .bind(unrelated_id)
                 .fetch_one(&pool)
                 .await
@@ -1065,9 +1065,9 @@ mod p7_lifecycle_tests {
         .unwrap());
         let paused: (String, String, Option<Uuid>) = sql::query_as(
             "SELECT w.status, wt.status, wt.task_id
-             FROM horsies_workflows w
-             JOIN horsies_workflow_tasks wt ON wt.workflow_id = w.id
-             WHERE w.id = $1 AND wt.task_index = 0",
+             FROM horsies_runs w
+             JOIN horsies_graph_nodes wt ON wt.run_id = w.id
+             WHERE w.id = $1 AND wt.node_index = 0",
         )
         .bind(workflow_id)
         .fetch_one(&pool)
@@ -1095,8 +1095,8 @@ mod p7_lifecycle_tests {
         .await
         .unwrap());
         let fresh: (String, Uuid) = sql::query_as(
-            "SELECT status, task_id FROM horsies_workflow_tasks
-             WHERE workflow_id = $1 AND task_index = 0",
+            "SELECT status, task_id FROM horsies_graph_nodes
+             WHERE run_id = $1 AND node_index = 0",
         )
         .bind(workflow_id)
         .fetch_one(&pool)
@@ -1114,13 +1114,11 @@ mod p7_lifecycle_tests {
         let task_id = Uuid::new_v4();
         seed_workflow(&pool, workflow_id, "PAUSED", None).await;
         seed_claimed_backing(&pool, workflow_id, task_id).await;
-        sql::query(
-            "UPDATE horsies_workflows SET updated_at = NOW() - INTERVAL '2 hours' WHERE id = $1",
-        )
-        .bind(workflow_id)
-        .execute(&pool)
-        .await
-        .unwrap();
+        sql::query("UPDATE horsies_runs SET updated_at = NOW() - INTERVAL '2 hours' WHERE id = $1")
+            .bind(workflow_id)
+            .execute(&pool)
+            .await
+            .unwrap();
 
         let expired = expire_paused_workflows(
             &PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust),
@@ -1132,9 +1130,9 @@ mod p7_lifecycle_tests {
         assert_eq!(expired, 1);
         let (status, error_json, node_status): (String, String, String) = sql::query_as(
             "SELECT w.status, w.error, wt.status
-             FROM horsies_workflows w
-             JOIN horsies_workflow_tasks wt ON wt.workflow_id = w.id
-             WHERE w.id = $1 AND wt.task_index = 0",
+             FROM horsies_runs w
+             JOIN horsies_graph_nodes wt ON wt.run_id = w.id
+             WHERE w.id = $1 AND wt.node_index = 0",
         )
         .bind(workflow_id)
         .fetch_one(&pool)
@@ -1173,12 +1171,12 @@ mod p7_lifecycle_tests {
         seed_workflow(&pool, parent_id, "RUNNING", None).await;
         seed_workflow(&pool, child_id, "PAUSED", Some(parent_id)).await;
         sql::query(
-            "INSERT INTO horsies_workflow_tasks (
-                 downstream_subworkflow, id, workflow_id, task_index, node_id, task_name, input, queue_name,
+            "INSERT INTO horsies_graph_nodes (
+                 downstream_child_graph, id, run_id, node_index, node_id, task_name, input, queue_name,
                  priority, dependencies, allow_failed_deps, join_type, status,
-                 is_subworkflow, sub_workflow_params, sub_workflow_id, created_at
+                 node_kind, child_input_given, child_run_id, created_at
              ) VALUES ('NONE', $1, $2, 0, 'child', '__sub_workflow:p7_child', '{}',
-                       'default', 100, '{}', FALSE, 'all', 'RUNNING', TRUE, 'NOT_GIVEN',
+                       'default', 100, '{}', FALSE, 'all', 'RUNNING', 'CHILD_GRAPH', 'NOT_GIVEN',
                        $3, NOW())",
         )
         .bind(Uuid::new_v4())
@@ -1188,13 +1186,13 @@ mod p7_lifecycle_tests {
         .await
         .unwrap();
         sql::query(
-            "INSERT INTO horsies_workflow_tasks (
-                downstream_subworkflow, id, workflow_id, task_index, node_id, task_name, input, queue_name, priority,
-                dependencies, allow_failed_deps, join_type, status, is_subworkflow, created_at,
+            "INSERT INTO horsies_graph_nodes (
+                downstream_child_graph, id, run_id, node_index, node_id, task_name, input, queue_name, priority,
+                dependencies, allow_failed_deps, join_type, status, node_kind, created_at,
                 max_retries, execution, retention_class_key
             ) VALUES (
                 'NONE', $1, $2, 0, 'pending', 'p7_child_pending', 'null', 'default', 100, '{}', FALSE,
-                'all', 'PENDING', FALSE, NOW(), 0, 'ISOLATED', 'standard_30d'
+                'all', 'PENDING', 'TASK', NOW(), 0, 'ISOLATED', 'standard_30d'
             )",
         )
         .bind(Uuid::new_v4())
@@ -1202,13 +1200,11 @@ mod p7_lifecycle_tests {
         .execute(&pool)
         .await
         .unwrap();
-        sql::query(
-            "UPDATE horsies_workflows SET updated_at = NOW() - INTERVAL '2 hours' WHERE id = $1",
-        )
-        .bind(child_id)
-        .execute(&pool)
-        .await
-        .unwrap();
+        sql::query("UPDATE horsies_runs SET updated_at = NOW() - INTERVAL '2 hours' WHERE id = $1")
+            .bind(child_id)
+            .execute(&pool)
+            .await
+            .unwrap();
 
         assert_eq!(
             expire_paused_workflows(
@@ -1230,10 +1226,10 @@ mod p7_lifecycle_tests {
         assert_eq!(recovery.case1_6_subworkflow_completed, 1);
         let facts: (String, String, String) = sql::query_as(
             "SELECT child.status, parent.status, node.status
-             FROM horsies_workflows child
-             JOIN horsies_workflows parent ON parent.id = $2
-             JOIN horsies_workflow_tasks node ON node.workflow_id = parent.id
-             WHERE child.id = $1 AND node.task_index = 0",
+             FROM horsies_runs child
+             JOIN horsies_runs parent ON parent.id = $2
+             JOIN horsies_graph_nodes node ON node.run_id = parent.id
+             WHERE child.id = $1 AND node.node_index = 0",
         )
         .bind(child_id)
         .bind(parent_id)
@@ -1258,12 +1254,12 @@ mod p7_lifecycle_tests {
         seed_workflow(&pool, parent_id, "RUNNING", None).await;
         seed_workflow(&pool, child_id, "PAUSED", Some(parent_id)).await;
         sql::query(
-            "INSERT INTO horsies_workflow_tasks (
-                 downstream_subworkflow, id, workflow_id, task_index, node_id, task_name, input, queue_name,
+            "INSERT INTO horsies_graph_nodes (
+                 downstream_child_graph, id, run_id, node_index, node_id, task_name, input, queue_name,
                  priority, dependencies, allow_failed_deps, join_type, status,
-                 is_subworkflow, sub_workflow_params, sub_workflow_id, created_at
+                 node_kind, child_input_given, child_run_id, created_at
              ) VALUES ('NONE', $1, $2, 0, 'child', '__sub_workflow:p7_poison_child', '{}',
-                       'default', 100, '{}', FALSE, 'all', 'RUNNING', TRUE, 'NOT_GIVEN',
+                       'default', 100, '{}', FALSE, 'all', 'RUNNING', 'CHILD_GRAPH', 'NOT_GIVEN',
                        $3, NOW())",
         )
         .bind(Uuid::new_v4())
@@ -1273,13 +1269,13 @@ mod p7_lifecycle_tests {
         .await
         .unwrap();
         sql::query(
-            "INSERT INTO horsies_workflow_tasks (
-                downstream_subworkflow, id, workflow_id, task_index, node_id, task_name, input, queue_name, priority,
-                dependencies, allow_failed_deps, join_type, status, is_subworkflow, created_at,
+            "INSERT INTO horsies_graph_nodes (
+                downstream_child_graph, id, run_id, node_index, node_id, task_name, input, queue_name, priority,
+                dependencies, allow_failed_deps, join_type, status, node_kind, created_at,
                 max_retries, execution, retention_class_key
             ) VALUES (
                 'NONE', $1, $2, 0, 'pending', 'p7_poison_child_pending', 'null', 'default', 100, '{}',
-                FALSE, 'all', 'PENDING', FALSE, NOW(), 0, 'ISOLATED', 'standard_30d'
+                FALSE, 'all', 'PENDING', 'TASK', NOW(), 0, 'ISOLATED', 'standard_30d'
             )",
         )
         .bind(Uuid::new_v4())
@@ -1288,7 +1284,7 @@ mod p7_lifecycle_tests {
         .await
         .unwrap();
         sql::query(
-            "UPDATE horsies_workflows
+            "UPDATE horsies_runs
              SET updated_at = NOW() - INTERVAL '2 hours' WHERE id = $1",
         )
         .bind(child_id)
@@ -1311,7 +1307,7 @@ mod p7_lifecycle_tests {
         .unwrap();
         sql::query(
             "CREATE TRIGGER p7_poison_parent_progression
-             BEFORE UPDATE ON horsies_workflow_tasks FOR EACH ROW
+             BEFORE UPDATE ON horsies_graph_nodes FOR EACH ROW
              EXECUTE FUNCTION p7_poison_parent_progression()",
         )
         .execute(&pool)
@@ -1329,7 +1325,7 @@ mod p7_lifecycle_tests {
             1,
         );
         let child_status: String =
-            sql::query_scalar("SELECT status FROM horsies_workflows WHERE id = $1")
+            sql::query_scalar("SELECT status FROM horsies_runs WHERE id = $1")
                 .bind(child_id)
                 .fetch_one(&pool)
                 .await
@@ -1346,9 +1342,9 @@ mod p7_lifecycle_tests {
         assert_eq!(recovery.errors, 1);
         let facts: (String, String) = sql::query_as(
             "SELECT child.status, node.status
-             FROM horsies_workflows child
-             JOIN horsies_workflow_tasks node ON node.workflow_id = $2
-             WHERE child.id = $1 AND node.task_index = 0",
+             FROM horsies_runs child
+             JOIN horsies_graph_nodes node ON node.run_id = $2
+             WHERE child.id = $1 AND node.node_index = 0",
         )
         .bind(child_id)
         .bind(parent_id)
@@ -1357,7 +1353,7 @@ mod p7_lifecycle_tests {
         .unwrap();
         assert_eq!(facts, ("EXPIRED".to_owned(), "RUNNING".to_owned()));
 
-        sql::query("DROP TRIGGER p7_poison_parent_progression ON horsies_workflow_tasks")
+        sql::query("DROP TRIGGER p7_poison_parent_progression ON horsies_graph_nodes")
             .execute(&pool)
             .await
             .unwrap();
@@ -1383,12 +1379,12 @@ mod cancel_lock_order_tests {
 
     async fn insert_running_workflow(pool: &TestPool, id: &str) {
         sql::query(
-            "INSERT INTO horsies_workflows (
-                id, name, status, on_error, output_task_index,
-                definition_key, depth, root_workflow_id, parent_workflow_id,
+            "INSERT INTO horsies_runs (
+                id, name, status, on_error, output_node_index,
+                definition_key, depth, root_run_id, parent_run_id,
                 sent_at, created_at, started_at, updated_at
             ) VALUES (
-                $1, 'n6_wf', 'RUNNING', 'fail', NULL,
+                $1, 'n6_wf', 'ACTIVE', 'fail', NULL,
                 'test.n6.v1', 0, $1, NULL,
                 NOW(), NOW(), NOW(), NOW()
             )",
@@ -1401,13 +1397,13 @@ mod cancel_lock_order_tests {
 
     async fn insert_wf_task(pool: &TestPool, wf_id: &str) {
         sql::query(
-            "INSERT INTO horsies_workflow_tasks (
-                downstream_subworkflow, id, workflow_id, task_index, node_id, task_name, input, queue_name, priority,
-                dependencies, allow_failed_deps, join_type, status, is_subworkflow, created_at,
+            "INSERT INTO horsies_graph_nodes (
+                downstream_child_graph, id, run_id, node_index, node_id, task_name, input, queue_name, priority,
+                dependencies, allow_failed_deps, join_type, status, node_kind, created_at,
                 max_retries, execution, retention_class_key
             ) VALUES (
                 'NONE', $1, $2, 0, 'node_0', 'n6_task', 'null', 'default', 100, '{}', FALSE, 'all',
-                'RUNNING', FALSE, NOW(), 0, 'ISOLATED', 'standard_30d'
+                'RUNNING', 'TASK', NOW(), 0, 'ISOLATED', 'standard_30d'
             )",
         )
         .bind(Uuid::new_v4())
@@ -1418,12 +1414,12 @@ mod cancel_lock_order_tests {
     }
 
     async fn cleanup(pool: &TestPool, id: &str) {
-        sql::query("DELETE FROM horsies_workflow_tasks WHERE workflow_id = $1")
+        sql::query("DELETE FROM horsies_graph_nodes WHERE run_id = $1")
             .bind(test_uuid(id))
             .execute(pool)
             .await
             .ok();
-        sql::query("DELETE FROM horsies_workflows WHERE id = $1")
+        sql::query("DELETE FROM horsies_runs WHERE id = $1")
             .bind(test_uuid(id))
             .execute(pool)
             .await
@@ -1450,7 +1446,7 @@ mod cancel_lock_order_tests {
         // Conn A simulates an in-flight completion holding its first lock: the
         // workflow row (COMPLETE_WORKFLOW_TASK_SQL's `FOR UPDATE OF w`).
         let mut conn_a = pool.begin().await.expect("begin conn A");
-        sql::query("SELECT id FROM horsies_workflows WHERE id = $1 FOR UPDATE")
+        sql::query("SELECT id FROM horsies_runs WHERE id = $1 FOR UPDATE")
             .bind(test_uuid(&wf))
             .execute(&mut *conn_a)
             .await
@@ -1479,8 +1475,8 @@ mod cancel_lock_order_tests {
         // `upd`). Pre-fix this closes the deadlock cycle; post-fix it succeeds
         // immediately because cancel holds no workflow_task lock while it waits.
         let a_wf_task_lock = sql::query(
-            "SELECT task_index FROM horsies_workflow_tasks
-             WHERE workflow_id = $1 AND task_index = 0 FOR UPDATE",
+            "SELECT node_index FROM horsies_graph_nodes
+             WHERE run_id = $1 AND node_index = 0 FOR UPDATE",
         )
         .bind(test_uuid(&wf))
         .execute(&mut *conn_a)
@@ -1509,7 +1505,7 @@ mod cancel_lock_order_tests {
     }
 
     async fn status_of(pool: &TestPool, id: &str) -> String {
-        sql::query_scalar("SELECT status FROM horsies_workflows WHERE id = $1")
+        sql::query_scalar("SELECT status FROM horsies_runs WHERE id = $1")
             .bind(test_uuid(id))
             .fetch_one(pool)
             .await
@@ -1525,9 +1521,9 @@ mod cancel_tree_tests {
 
     async fn seed_workflow(pool: &TestPool, id: Uuid, status: &str, parent: Option<Uuid>) {
         sql::query(
-            "INSERT INTO horsies_workflows (
+            "INSERT INTO horsies_runs (
                  id, name, status, on_error, definition_key, depth,
-                 root_workflow_id, parent_workflow_id, parent_task_index,
+                 root_run_id, parent_run_id, parent_node_index,
                  sent_at, created_at, started_at, updated_at
              ) VALUES ($1, 'cancel_tree', $2, 'fail', $3, $4, $5, $6, $7,
                        NOW(), NOW(), NOW(), NOW())",
@@ -1546,14 +1542,14 @@ mod cancel_tree_tests {
 
     async fn seed_pending_node(pool: &TestPool, workflow_id: Uuid) {
         sql::query(
-            "INSERT INTO horsies_workflow_tasks (
-                 downstream_subworkflow, id, workflow_id, task_index, node_id, task_name, input,
+            "INSERT INTO horsies_graph_nodes (
+                 downstream_child_graph, id, run_id, node_index, node_id, task_name, input,
                  queue_name, priority, dependencies, allow_failed_deps, join_type,
                  max_retries, execution, retention_class_key, status,
-                 is_subworkflow, created_at
+                 node_kind, created_at
              ) VALUES ('NONE', $1, $2, 1, 'later', 'later_task', '{}', 'default', 100,
                        '{0}', FALSE, 'all', 0, 'ISOLATED', 'forever', 'PENDING',
-                       FALSE, NOW())",
+                       'TASK', NOW())",
         )
         .bind(Uuid::new_v4())
         .bind(workflow_id)
@@ -1563,19 +1559,17 @@ mod cancel_tree_tests {
     }
 
     async fn workflow_state(pool: &TestPool, id: Uuid) -> (String, bool) {
-        sql::query_as(
-            "SELECT status, completed_at IS NOT NULL FROM horsies_workflows WHERE id = $1",
-        )
-        .bind(id)
-        .fetch_one(pool)
-        .await
-        .unwrap()
+        sql::query_as("SELECT status, completed_at IS NOT NULL FROM horsies_runs WHERE id = $1")
+            .bind(id)
+            .fetch_one(pool)
+            .await
+            .unwrap()
     }
 
     async fn node_state(pool: &TestPool, workflow_id: Uuid) -> (String, bool) {
         sql::query_as(
-            "SELECT status, completed_at IS NOT NULL FROM horsies_workflow_tasks
-             WHERE workflow_id = $1 AND task_index = 1",
+            "SELECT status, completed_at IS NOT NULL FROM horsies_graph_nodes
+             WHERE run_id = $1 AND node_index = 1",
         )
         .bind(workflow_id)
         .fetch_one(pool)
@@ -1635,7 +1629,7 @@ mod cancel_tree_tests {
         .await
         .unwrap();
         sql::query(
-            "CREATE TRIGGER cw_refuse_child_cancel BEFORE UPDATE ON horsies_workflows
+            "CREATE TRIGGER cw_refuse_child_cancel BEFORE UPDATE ON horsies_runs
              FOR EACH ROW EXECUTE FUNCTION cw_refuse_child_cancel()",
         )
         .execute(&pool)
@@ -1648,7 +1642,7 @@ mod cancel_tree_tests {
         )
         .await;
 
-        sql::query("DROP TRIGGER cw_refuse_child_cancel ON horsies_workflows")
+        sql::query("DROP TRIGGER cw_refuse_child_cancel ON horsies_runs")
             .execute(&pool)
             .await
             .unwrap();
@@ -1819,7 +1813,7 @@ mod client_family_tests {
     use crate::test_support::sql::{self, TestPool};
 
     async fn workflow_status(pool: &TestPool, workflow_id: Uuid) -> String {
-        sql::query_scalar("SELECT status FROM horsies_workflows WHERE id = $1")
+        sql::query_scalar("SELECT status FROM horsies_runs WHERE id = $1")
             .bind(workflow_id)
             .fetch_one(pool)
             .await
@@ -1834,10 +1828,10 @@ mod client_family_tests {
         let pool = crate::test_support::migrated_pool().await;
         let workflow_id = Uuid::new_v4();
         sql::query(
-            "INSERT INTO horsies_workflows (
-                 id, name, status, on_error, definition_key, depth, root_workflow_id,
+            "INSERT INTO horsies_runs (
+                 id, name, status, on_error, definition_key, depth, root_run_id,
                  sent_at, created_at, started_at, updated_at
-             ) VALUES ($1, 'family_check', 'RUNNING', 'fail', 'tests.family.v1', 0, $1,
+             ) VALUES ($1, 'family_check', 'ACTIVE', 'fail', 'tests.family.v1', 0, $1,
                        NOW(), NOW(), NOW(), NOW())",
         )
         .bind(workflow_id)
@@ -1877,7 +1871,7 @@ mod client_family_tests {
             .expect("pause of the recorded family"));
         assert_eq!(workflow_status(&pool, workflow_id).await, "PAUSED");
 
-        sql::query("DELETE FROM horsies_workflows WHERE id = $1")
+        sql::query("DELETE FROM horsies_runs WHERE id = $1")
             .bind(workflow_id)
             .execute(&pool)
             .await

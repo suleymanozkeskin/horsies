@@ -28,9 +28,9 @@ use crate::broker::migrations::{
     RELEASE_LINE_MIGRATION_VERSION, RELEASE_UNSTARTED_ATTEMPT_MIGRATION_VERSION,
     RERUN_IN_MIGRATION_VERSION, RERUN_IN_VALIDATE_MIGRATION_VERSION,
     RETRY_POLICY_KEYS_AND_CUSTOM_CATEGORY_MIGRATION_VERSION, RUN_CLAIM_STATES_MIGRATION_VERSION,
-    SCHEDULE_REFUSED_FIRES_MIGRATION_VERSION, SEND_IN_MIGRATION_VERSION,
-    START_COMMAND_FINGERPRINT_MIGRATION_VERSION, START_REFUSAL_MIGRATION_VERSION,
-    SUB_WORKFLOW_FAILED_CODE_MIGRATION_VERSION,
+    RUN_TABLES_MIGRATION_VERSION, SCHEDULE_REFUSED_FIRES_MIGRATION_VERSION,
+    SEND_IN_MIGRATION_VERSION, START_COMMAND_FINGERPRINT_MIGRATION_VERSION,
+    START_REFUSAL_MIGRATION_VERSION, SUB_WORKFLOW_FAILED_CODE_MIGRATION_VERSION,
     TERMINALIZATION_MISS_CLAIM_GENERATION_MIGRATION_VERSION,
     TYPESCRIPT_CLIENT_FAMILY_MIGRATION_VERSION, WORKER_CAPABILITIES_MIGRATION_VERSION,
     WORKER_PROFILE_NAME_MIGRATION_VERSION, WORKFLOW_SETTLE_ENDED_NODE_MIGRATION_VERSION,
@@ -546,6 +546,29 @@ const LATER_MIGRATION_OBJECTS: [MigrationObjects; LATER_MIGRATION_FILES.len()] =
         added_functions: &[],
         dropped_functions: &[],
     },
+    // The run tables: six tables take their run names (a rename drops the old
+    // name and adds the new one); every function keeps its name.
+    MigrationObjects {
+        version: RUN_TABLES_MIGRATION_VERSION,
+        added_tables: &[
+            "horsies_graph_nodes",
+            "horsies_run_events",
+            "horsies_run_phase2_pending",
+            "horsies_run_phase2_quarantine",
+            "horsies_run_recovery_failures",
+            "horsies_runs",
+        ],
+        dropped_tables: &[
+            "horsies_workflow_events",
+            "horsies_workflow_phase2_pending",
+            "horsies_workflow_phase2_quarantine",
+            "horsies_workflow_recovery_failures",
+            "horsies_workflow_tasks",
+            "horsies_workflows",
+        ],
+        added_functions: &[],
+        dropped_functions: &[],
+    },
 ];
 
 /// The kind of object that [`chain_names`] collects.
@@ -639,10 +662,10 @@ const UPPER: &str = "2030-01-01T00:00:00+00:00";
 const LOWER: &str = "2029-12-31T00:00:00+00:00";
 
 const WORKFLOW_ROW_SQL: &str = "
-    INSERT INTO horsies_workflows (
-        id, name, status, on_error, depth, root_workflow_id, sent_at, created_at, updated_at
+    INSERT INTO horsies_runs (
+        id, name, status, on_error, depth, root_run_id, sent_at, created_at, updated_at
     ) VALUES (
-        '0193e5c4-0000-7000-8000-000000000001', 'params_case', 'RUNNING', 'fail', 0,
+        '0193e5c4-0000-7000-8000-000000000001', 'params_case', 'ACTIVE', 'fail', 0,
         '0193e5c4-0000-7000-8000-000000000001', now(), now(), now()
     )
 ";
@@ -650,27 +673,27 @@ const WORKFLOW_ROW_SQL: &str = "
 /// Parameters: `$1` max_retries, `$2` execution, `$3` retention_class_key,
 /// `$4` is_subworkflow, `$5` sub_workflow_params.
 const NODE_ROW_SQL: &str = "
-    INSERT INTO horsies_workflow_tasks (downstream_subworkflow,
-        id, workflow_id, task_index, node_id, task_name, input, queue_name, priority, dependencies,
+    INSERT INTO horsies_graph_nodes (downstream_child_graph,
+        id, run_id, node_index, node_id, task_name, input, queue_name, priority, dependencies,
         allow_failed_deps, join_type, max_retries, execution, retention_class_key, status,
-        is_subworkflow, sub_workflow_params, created_at
+        node_kind, child_input_given, created_at
     ) VALUES ('NONE',
         '0193e5c4-0000-7000-8000-000000000002', '0193e5c4-0000-7000-8000-000000000001', 0, 'node_0',
         'params.case', '{}', 'default', 100, '{}', FALSE, 'all', $1, $2,
-        $3, 'PENDING', $4, $5, now()
+        $3, 'PENDING', CASE WHEN $4 THEN 'CHILD_GRAPH' ELSE 'TASK' END, $5, now()
     )
 ";
 
 /// Parameter: `$1` downstream_subworkflow.
 const DOWNSTREAM_NODE_SQL: &str = "
-    INSERT INTO horsies_workflow_tasks (
-        id, workflow_id, task_index, node_id, task_name, input, queue_name, priority, dependencies,
-        allow_failed_deps, join_type, max_retries, execution, retention_class_key, downstream_subworkflow,
-        status, is_subworkflow, created_at
+    INSERT INTO horsies_graph_nodes (
+        id, run_id, node_index, node_id, task_name, input, queue_name, priority, dependencies,
+        allow_failed_deps, join_type, max_retries, execution, retention_class_key, downstream_child_graph,
+        status, node_kind, created_at
     ) VALUES (
         '0193e5c4-0000-7000-8000-000000000002', '0193e5c4-0000-7000-8000-000000000001', 0, 'node_0',
         'downstream.case', '{}', 'default', 100, '{}', FALSE, 'all', 0, 'ISOLATED', 'forever',
-        $1, 'PENDING', FALSE, now()
+        $1, 'PENDING', 'TASK', now()
     )
 ";
 
@@ -977,7 +1000,7 @@ async fn sub_workflow_params_are_set_exactly_on_sub_workflow_nodes() {
     let database = BaselineDatabase::create(&[]).await;
     let session = database.session().await;
     let client = session.client();
-    let violated = Some("horsies_workflow_tasks_sub_workflow_params_by_kind");
+    let violated = Some("horsies_graph_nodes_child_input_given_by_kind");
     let cases: [(bool, Option<&str>, Option<&str>); 7] = [
         (false, None, None),
         (true, Some("NOT_GIVEN"), None),

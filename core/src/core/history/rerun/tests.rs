@@ -210,10 +210,10 @@ async fn seed_source(
     let workflow_id = if workflow_task {
         let workflow_id = Uuid::new_v4();
         sql::query(
-            "INSERT INTO horsies_workflows (
+            "INSERT INTO horsies_runs (
                  id, name, status, on_error, definition_key, depth,
-                 root_workflow_id, sent_at, created_at, started_at, updated_at
-             ) VALUES ($1, 'p8_rerun', 'RUNNING', 'fail', $2, 0, $1,
+                 root_run_id, sent_at, created_at, started_at, updated_at
+             ) VALUES ($1, 'p8_rerun', 'ACTIVE', 'fail', $2, 0, $1,
                        NOW(), NOW(), NOW(), NOW())",
         )
         .bind(workflow_id)
@@ -222,14 +222,14 @@ async fn seed_source(
         .await
         .unwrap();
         sql::query(
-            "INSERT INTO horsies_workflow_tasks (
-                 downstream_subworkflow, id, workflow_id, task_index, node_id, task_name, input,
+            "INSERT INTO horsies_graph_nodes (
+                 downstream_child_graph, id, run_id, node_index, node_id, task_name, input,
                  queue_name, priority, dependencies,
-                 allow_failed_deps, join_type, status, is_subworkflow,
+                 allow_failed_deps, join_type, status, node_kind,
                  max_retries, execution, retention_class_key,
                  task_id, created_at
              ) VALUES ('NONE', $1, $2, 0, 'root', 'p8.rerun', $3, 'default',
-                       50, '{}', FALSE, 'all', 'RUNNING', FALSE,
+                       50, '{}', FALSE, 'all', 'RUNNING', 'TASK',
                        3, 'ISOLATED', 'forever', $4, NOW())",
         )
         .bind(Uuid::new_v4())
@@ -312,7 +312,7 @@ async fn seed_source(
 }
 
 async fn cleanup(pool: &TestPool, task_ids: &[Uuid], workflow_ids: &[Uuid]) {
-    sql::query("DELETE FROM horsies_workflow_phase2_pending WHERE task_id = ANY($1)")
+    sql::query("DELETE FROM horsies_run_phase2_pending WHERE task_id = ANY($1)")
         .bind(task_ids)
         .execute(pool)
         .await
@@ -338,12 +338,12 @@ async fn cleanup(pool: &TestPool, task_ids: &[Uuid], workflow_ids: &[Uuid]) {
         .execute(pool)
         .await
         .ok();
-    sql::query("DELETE FROM horsies_workflow_tasks WHERE workflow_id = ANY($1)")
+    sql::query("DELETE FROM horsies_graph_nodes WHERE run_id = ANY($1)")
         .bind(workflow_ids)
         .execute(pool)
         .await
         .ok();
-    sql::query("DELETE FROM horsies_workflows WHERE id = ANY($1)")
+    sql::query("DELETE FROM horsies_runs WHERE id = ANY($1)")
         .bind(workflow_ids)
         .execute(pool)
         .await

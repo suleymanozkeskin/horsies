@@ -62,16 +62,16 @@ pub use crate::core::{
     PausedAgeRefused, PausedWorkflowAge, PayloadPolicy, PostgresConfig, PostgresConfigError,
     QueueMode, RecoveryConfig, RecoveryConfigError, ResilienceConfigError, ResolvedHeldResults,
     ResultSlot, RetentionChoice, RetentionClassKeyRefused, RetentionConfig, RetentionConfigError,
-    RetrievalCode, RetryPolicy, RetryPolicyError, ScheduleConfig, SchedulePattern, SentKey,
-    StartRefusalCause, SubWorkflowFailure, SubWorkflowParameters, SubWorkflowSummary, SuccessCase,
-    SuccessPolicy, TaskAttemptInfo, TaskAttemptOutcome, TaskError, TaskErrorCode, TaskErrorKind,
-    TaskInfo, TaskOptions, TaskRegistry, TaskResult, TaskSchedule, TaskSendError,
+    RetrievalCode, RetryPolicy, RetryPolicyError, RunState, ScheduleConfig, SchedulePattern,
+    SentKey, StartRefusalCause, SubWorkflowFailure, SubWorkflowParameters, SubWorkflowSummary,
+    SuccessCase, SuccessPolicy, TaskAttemptInfo, TaskAttemptOutcome, TaskError, TaskErrorCode,
+    TaskErrorKind, TaskInfo, TaskOptions, TaskRegistry, TaskResult, TaskSchedule, TaskSendError,
     TaskSendErrorCode, TaskSendPayload, TaskSendResult, TaskStatus, ValidationReport, Weekday,
     WeeklySchedule, WorkerResilienceConfig, WorkflowContext, WorkflowHandleError,
     WorkflowHandleErrorCode, WorkflowMetadata, WorkflowNodeStatus, WorkflowSpec,
-    WorkflowStartError, WorkflowStartErrorCode, WorkflowStartResult, WorkflowStatus,
-    DEFAULT_CANCEL_GRACE_MS, TASK_TERMINAL_STATES, UNDECLARED_LABEL, WF_TASK_TERMINAL_VALUES,
-    WORKFLOW_NODE_TERMINAL_STATES, WORKFLOW_TERMINAL_STATES,
+    WorkflowStartError, WorkflowStartErrorCode, WorkflowStartResult, DEFAULT_CANCEL_GRACE_MS,
+    TASK_TERMINAL_STATES, UNDECLARED_LABEL, WF_TASK_TERMINAL_VALUES, WORKFLOW_NODE_TERMINAL_STATES,
+    WORKFLOW_TERMINAL_STATES,
 };
 pub use crate::core::{AppConfig, HorsiesError};
 // A user value kept as its stored text: a sub-workflow summary output, the `data` of a task error.

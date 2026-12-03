@@ -37,7 +37,7 @@ async fn links_to_distinct_workflows_fail_closed() {
     assert_refused(
         second_link,
         "23505",
-        Constraint::Named("ix_horsies_workflow_tasks_task_id"),
+        Constraint::Named("ix_horsies_graph_nodes_task_id"),
     );
     cleanup_tasks(&pool, &[task_id]).await;
     cleanup_workflows(&pool, &[first_workflow, second_workflow]).await;

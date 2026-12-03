@@ -105,8 +105,8 @@ async fn run_node_a(pool: &TestPool, workflow_id: Uuid) -> RunningNode {
     execute(
         pool,
         &format!(
-            "UPDATE horsies_workflow_tasks SET status = 'RUNNING', started_at = NOW()
-             WHERE workflow_id = '{workflow_id}'::uuid AND task_index = 0"
+            "UPDATE horsies_graph_nodes SET status = 'RUNNING', started_at = NOW()
+             WHERE run_id = '{workflow_id}'::uuid AND node_index = 0"
         ),
     )
     .await;
@@ -242,8 +242,8 @@ fn is_a_finalized_success(result: &Result<FinalizeOutcome, FinalizeError>) -> bo
 /// (task_index, status, linked to a task) of each node (Python's `_nodes`).
 async fn nodes(pool: &TestPool, workflow_id: Uuid) -> Vec<(i32, String, bool)> {
     sql::query_as(
-        "SELECT task_index, status, task_id IS NOT NULL
-         FROM horsies_workflow_tasks WHERE workflow_id = $1 ORDER BY task_index",
+        "SELECT node_index, status, task_id IS NOT NULL
+         FROM horsies_graph_nodes WHERE run_id = $1 ORDER BY node_index",
     )
     .bind(workflow_id)
     .fetch_all(pool)
@@ -260,7 +260,7 @@ fn completed_then_enqueued() -> Vec<(i32, String, bool)> {
 
 /// The phase-2 records of a task.
 async fn pending_rows(pool: &TestPool, task_id: Uuid) -> i64 {
-    sql::query_scalar("SELECT count(*) FROM horsies_workflow_phase2_pending WHERE task_id = $1")
+    sql::query_scalar("SELECT count(*) FROM horsies_run_phase2_pending WHERE task_id = $1")
         .bind(task_id)
         .fetch_one(pool)
         .await
@@ -432,7 +432,7 @@ async fn a_node_of_an_ended_workflow_completes_and_enqueues_nothing() {
                 execute(
                     &pool,
                     &format!(
-                        "UPDATE horsies_workflows
+                        "UPDATE horsies_runs
                          SET status = 'FAILED', completed_at = NOW(), updated_at = NOW()
                          WHERE id = '{}'::uuid",
                         node_a.workflow_id
@@ -637,7 +637,7 @@ async fn a_database_error_in_the_advancement_that_is_not_a_connection_error_is_n
     .await;
     execute(
         &db.pool,
-        "CREATE TRIGGER port_test_refuse_node_write BEFORE UPDATE ON horsies_workflow_tasks
+        "CREATE TRIGGER port_test_refuse_node_write BEFORE UPDATE ON horsies_graph_nodes
          FOR EACH ROW EXECUTE FUNCTION port_test_refuse_node_write()",
     )
     .await;
@@ -721,7 +721,7 @@ async fn a_phase_two_that_fails_sends_no_wake() {
 
     execute(
         &db.pool,
-        &format!("UPDATE horsies_workflows SET success_policy = NULL WHERE id = '{workflow_id}'"),
+        &format!("UPDATE horsies_runs SET success_policy = NULL WHERE id = '{workflow_id}'"),
     )
     .await;
     phase_two(&db.pool, task_id, SEEDED_NODE_QUEUE, true)
@@ -739,8 +739,8 @@ async fn a_phase_two_that_fails_sends_no_wake() {
 /// Every column of node `task_index` of `workflow_id`, as JSON.
 async fn node_image(pool: &TestPool, workflow_id: Uuid, task_index: i32) -> serde_json::Value {
     sql::query_scalar(
-        "SELECT to_jsonb(n) FROM horsies_workflow_tasks n
-         WHERE n.workflow_id = $1 AND n.task_index = $2",
+        "SELECT to_jsonb(n) FROM horsies_graph_nodes n
+         WHERE n.run_id = $1 AND n.node_index = $2",
     )
     .bind(workflow_id)
     .bind(task_index)
@@ -755,7 +755,7 @@ async fn node_image(pool: &TestPool, workflow_id: Uuid, task_index: i32) -> serd
 /// wake is delivered.
 ///
 /// The server cannot refuse the wake: its channel is built from the queue of
-/// the node row, which `horsies_workflow_tasks_queue_name_length` bounds to
+/// the node row, which `horsies_graph_nodes_queue_name_length` bounds to
 /// 52 bytes, and the wake writes no row that a trigger could refuse. So the
 /// broker's core pools connect through the proxy (`WireProxy`), and the proxy
 /// drops the reply to the request that carries the task id, the bound

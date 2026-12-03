@@ -56,7 +56,7 @@ class TestWorkflowStart:
         app: Horsies,
     ) -> tuple[AsyncSession, PostgresBroker, Horsies]:
         """Clean tables and return fixtures."""
-        await session.execute(text('TRUNCATE horsies_workflow_tasks, horsies_workflows, horsies_tasks CASCADE'))
+        await session.execute(text('TRUNCATE horsies_graph_nodes, horsies_runs, horsies_tasks CASCADE'))
         await session.commit()
         return session, broker, app
 
@@ -75,7 +75,7 @@ class TestWorkflowStart:
 
         # Check workflow record
         result = await session.execute(
-            text('SELECT id, name, status FROM horsies_workflows WHERE id = :wf_id'),
+            text('SELECT id, name, status FROM horsies_runs WHERE id = :wf_id'),
             {'wf_id': handle.workflow_id},
         )
         row = result.fetchone()
@@ -102,7 +102,7 @@ class TestWorkflowStart:
 
         # Check workflow_tasks count
         result = await session.execute(
-            text('SELECT COUNT(*) FROM horsies_workflow_tasks WHERE workflow_id = :wf_id'),
+            text('SELECT COUNT(*) FROM horsies_graph_nodes WHERE run_id = :wf_id'),
             {'wf_id': handle.workflow_id},
         )
         count = result.scalar()
@@ -127,7 +127,7 @@ class TestWorkflowStart:
         handle = start_result.ok_value
 
         result = await session.execute(
-            text('SELECT sent_at, created_at FROM horsies_workflows WHERE id = :wf_id'),
+            text('SELECT sent_at, created_at FROM horsies_runs WHERE id = :wf_id'),
             {'wf_id': handle.workflow_id},
         )
         row = result.fetchone()
@@ -153,8 +153,8 @@ class TestWorkflowStart:
 
         result = await session.execute(
             text("""
-                SELECT status, task_id FROM horsies_workflow_tasks
-                WHERE workflow_id = :wf_id AND task_index = 0
+                SELECT status, task_id FROM horsies_graph_nodes
+                WHERE run_id = :wf_id AND node_index = 0
             """),
             {'wf_id': handle.workflow_id},
         )
@@ -188,8 +188,8 @@ class TestWorkflowStart:
         # Child task should be PENDING
         result = await session.execute(
             text("""
-                SELECT status FROM horsies_workflow_tasks
-                WHERE workflow_id = :wf_id AND task_index = 1
+                SELECT status FROM horsies_graph_nodes
+                WHERE run_id = :wf_id AND node_index = 1
             """),
             {'wf_id': handle.workflow_id},
         )
@@ -215,7 +215,7 @@ class TestWorkflowStart:
 
         # Verify in database
         result = await session.execute(
-            text('SELECT id FROM horsies_workflows WHERE id = :wf_id'),
+            text('SELECT id FROM horsies_runs WHERE id = :wf_id'),
             {'wf_id': custom_id},
         )
         row = result.fetchone()
@@ -238,7 +238,7 @@ class TestWorkflowStart:
         handle_fail = await start_ok(spec_fail, broker)
 
         result = await session.execute(
-            text('SELECT on_error FROM horsies_workflows WHERE id = :wf_id'),
+            text('SELECT on_error FROM horsies_runs WHERE id = :wf_id'),
             {'wf_id': handle_fail.workflow_id},
         )
         row = result.fetchone()
@@ -254,7 +254,7 @@ class TestWorkflowStart:
         handle_pause = await start_ok(spec_pause, broker)
 
         result = await session.execute(
-            text('SELECT on_error FROM horsies_workflows WHERE id = :wf_id'),
+            text('SELECT on_error FROM horsies_runs WHERE id = :wf_id'),
             {'wf_id': handle_pause.workflow_id},
         )
         row = result.fetchone()
@@ -280,7 +280,7 @@ class TestWorkflowStart:
         handle = await start_ok(spec, broker)
 
         result = await session.execute(
-            text('SELECT output_task_index FROM horsies_workflows WHERE id = :wf_id'),
+            text('SELECT output_node_index FROM horsies_runs WHERE id = :wf_id'),
             {'wf_id': handle.workflow_id},
         )
         row = result.fetchone()
@@ -309,8 +309,8 @@ class TestWorkflowStart:
 
         result = await session.execute(
             text("""
-                SELECT dependencies FROM horsies_workflow_tasks
-                WHERE workflow_id = :wf_id AND task_index = 2
+                SELECT dependencies FROM horsies_graph_nodes
+                WHERE run_id = :wf_id AND node_index = 2
             """),
             {'wf_id': handle.workflow_id},
         )
@@ -344,8 +344,8 @@ class TestWorkflowStart:
 
         result = await session.execute(
             text("""
-                SELECT args_from FROM horsies_workflow_tasks
-                WHERE workflow_id = :wf_id AND task_index = 1
+                SELECT args_from FROM horsies_graph_nodes
+                WHERE run_id = :wf_id AND node_index = 1
             """),
             {'wf_id': handle.workflow_id},
         )
@@ -378,8 +378,8 @@ class TestWorkflowStart:
 
         result = await session.execute(
             text("""
-                SELECT workflow_ctx_from FROM horsies_workflow_tasks
-                WHERE workflow_id = :wf_id AND task_index = 1
+                SELECT context_from FROM horsies_graph_nodes
+                WHERE run_id = :wf_id AND node_index = 1
             """),
             {'wf_id': handle.workflow_id},
         )
@@ -413,8 +413,8 @@ class TestWorkflowStart:
         # Check node_a (default False)
         result_a = await session.execute(
             text("""
-                SELECT allow_failed_deps FROM horsies_workflow_tasks
-                WHERE workflow_id = :wf_id AND task_index = 0
+                SELECT allow_failed_deps FROM horsies_graph_nodes
+                WHERE run_id = :wf_id AND node_index = 0
             """),
             {'wf_id': handle.workflow_id},
         )
@@ -425,8 +425,8 @@ class TestWorkflowStart:
         # Check node_b (explicit True)
         result_b = await session.execute(
             text("""
-                SELECT allow_failed_deps FROM horsies_workflow_tasks
-                WHERE workflow_id = :wf_id AND task_index = 1
+                SELECT allow_failed_deps FROM horsies_graph_nodes
+                WHERE run_id = :wf_id AND node_index = 1
             """),
             {'wf_id': handle.workflow_id},
         )
@@ -452,8 +452,8 @@ class TestWorkflowStart:
         # 1. Check that task_options is stored in workflow_tasks
         wt_result = await session.execute(
             text("""
-                SELECT task_options FROM horsies_workflow_tasks
-                WHERE workflow_id = :wf_id AND task_index = 0
+                SELECT task_options FROM horsies_graph_nodes
+                WHERE run_id = :wf_id AND node_index = 0
             """),
             {'wf_id': handle.workflow_id},
         )
@@ -467,8 +467,8 @@ class TestWorkflowStart:
             text("""
                 SELECT t.max_retries, t.task_options
                 FROM horsies_tasks t
-                JOIN horsies_workflow_tasks wt ON t.id = wt.task_id
-                WHERE wt.workflow_id = :wf_id AND wt.task_index = 0
+                JOIN horsies_graph_nodes wt ON t.id = wt.task_id
+                WHERE wt.run_id = :wf_id AND wt.node_index = 0
             """),
             {'wf_id': handle.workflow_id},
         )
@@ -503,8 +503,8 @@ class TestWorkflowStart:
             text("""
                 SELECT t.max_retries, t.task_options
                 FROM horsies_tasks t
-                JOIN horsies_workflow_tasks wt ON t.id = wt.task_id
-                WHERE wt.workflow_id = :wf_id AND wt.task_index = 1
+                JOIN horsies_graph_nodes wt ON t.id = wt.task_id
+                WHERE wt.run_id = :wf_id AND wt.node_index = 1
             """),
             {'wf_id': handle.workflow_id},
         )
@@ -539,14 +539,14 @@ class TestWorkflowStart:
             text("""
                 SELECT count(*), min(command_fingerprint_version),
                        min(octet_length(command_fingerprint))
-                FROM horsies_workflows WHERE id = :wf_id
+                FROM horsies_runs WHERE id = :wf_id
             """),
             {'wf_id': custom_id},
         )
         assert result.one() == (1, 1, 32)
 
         task_count = await session.execute(
-            text('SELECT COUNT(*) FROM horsies_workflow_tasks WHERE workflow_id = :wf_id'),
+            text('SELECT COUNT(*) FROM horsies_graph_nodes WHERE run_id = :wf_id'),
             {'wf_id': custom_id},
         )
         assert task_count.scalar() == 1
@@ -579,7 +579,7 @@ class TestWorkflowStart:
         custom_id = '51111111-2222-4333-8444-555555555555'
         await start_ok(first, broker, custom_id)
         stored_sql = text("""
-            SELECT command_fingerprint, updated_at FROM horsies_workflows WHERE id = :wf_id
+            SELECT command_fingerprint, updated_at FROM horsies_runs WHERE id = :wf_id
         """)
         stored_before = (await session.execute(stored_sql, {'wf_id': custom_id})).one()
 
@@ -595,12 +595,12 @@ class TestWorkflowStart:
             assert error.workflow_name == 'idempotent_command_wf'
 
         task_count = await session.execute(
-            text('SELECT COUNT(*) FROM horsies_workflow_tasks WHERE workflow_id = :wf_id'),
+            text('SELECT COUNT(*) FROM horsies_graph_nodes WHERE run_id = :wf_id'),
             {'wf_id': custom_id},
         )
         assert task_count.scalar() == 1
         task_name = await session.execute(
-            text('SELECT task_name FROM horsies_workflow_tasks WHERE workflow_id = :wf_id'),
+            text('SELECT task_name FROM horsies_graph_nodes WHERE run_id = :wf_id'),
             {'wf_id': custom_id},
         )
         assert task_name.scalar() == 'idempotent_command_a'
@@ -626,11 +626,11 @@ class TestWorkflowStart:
         custom_id = '61111111-2222-4333-8444-555555555555'
         await session.execute(
             text("""
-                INSERT INTO horsies_workflows (
-                    id, name, definition_key, status, on_error, depth, root_workflow_id,
+                INSERT INTO horsies_runs (
+                    id, name, definition_key, status, on_error, depth, root_run_id,
                     sent_at, created_at, started_at, updated_at
                 ) VALUES (
-                    :wf_id, 'unrecorded_command_wf', NULL, 'RUNNING', 'fail', 0, :wf_id,
+                    :wf_id, 'unrecorded_command_wf', NULL, 'ACTIVE', 'fail', 0, :wf_id,
                     now(), now(), now(), now()
                 )
             """),
@@ -645,8 +645,8 @@ class TestWorkflowStart:
         stored = await session.execute(
             text("""
                 SELECT command_fingerprint IS NULL,
-                       (SELECT count(*) FROM horsies_workflow_tasks WHERE workflow_id = :wf_id)
-                FROM horsies_workflows WHERE id = :wf_id
+                       (SELECT count(*) FROM horsies_graph_nodes WHERE run_id = :wf_id)
+                FROM horsies_runs WHERE id = :wf_id
             """),
             {'wf_id': custom_id},
         )
@@ -705,13 +705,13 @@ class TestWorkflowStart:
 
         # Exactly one workflow record and one task graph must exist.
         wf_count = await session.execute(
-            text('SELECT COUNT(*) FROM horsies_workflows WHERE id = :wf_id'),
+            text('SELECT COUNT(*) FROM horsies_runs WHERE id = :wf_id'),
             {'wf_id': custom_id},
         )
         assert wf_count.scalar() == 1
 
         task_count = await session.execute(
-            text('SELECT COUNT(*) FROM horsies_workflow_tasks WHERE workflow_id = :wf_id'),
+            text('SELECT COUNT(*) FROM horsies_graph_nodes WHERE run_id = :wf_id'),
             {'wf_id': custom_id},
         )
         assert task_count.scalar() == 1
@@ -756,7 +756,7 @@ class TestWorkflowStart:
         assert refused.err_value.workflow_id == custom_id
 
         task_count = await session.execute(
-            text('SELECT COUNT(*) FROM horsies_workflow_tasks WHERE workflow_id = :wf_id'),
+            text('SELECT COUNT(*) FROM horsies_graph_nodes WHERE run_id = :wf_id'),
             {'wf_id': custom_id},
         )
         assert task_count.scalar() == winner_nodes
@@ -786,7 +786,7 @@ class TestWorkflowStart:
         rows = await session.execute(
             text("""
                 SELECT id
-                FROM horsies_workflows
+                FROM horsies_runs
                 WHERE id IN (:wf_id_1, :wf_id_2)
             """),
             {
@@ -801,7 +801,7 @@ class TestWorkflowStart:
 
         # Two separate workflow rows with the same workflow name
         wf_count = await session.execute(
-            text("SELECT COUNT(*) FROM horsies_workflows WHERE name = 'auto_id_wf'"),
+            text("SELECT COUNT(*) FROM horsies_runs WHERE name = 'auto_id_wf'"),
         )
         assert wf_count.scalar() == 2
 
@@ -821,7 +821,7 @@ class TestWorkflowStart:
         handle = await start_ok(spec, broker)
 
         result = await session.execute(
-            text('SELECT output_task_index FROM horsies_workflows WHERE id = :wf_id'),
+            text('SELECT output_node_index FROM horsies_runs WHERE id = :wf_id'),
             {'wf_id': handle.workflow_id},
         )
         row = result.fetchone()
@@ -846,8 +846,8 @@ class TestWorkflowStart:
 
         result = await session.execute(
             text("""
-                SELECT task_options FROM horsies_workflow_tasks
-                WHERE workflow_id = :wf_id AND task_index = 0
+                SELECT task_options FROM horsies_graph_nodes
+                WHERE run_id = :wf_id AND node_index = 0
             """),
             {'wf_id': handle.workflow_id},
         )
@@ -879,9 +879,9 @@ class TestWorkflowStart:
 
         result = await session.execute(
             text("""
-                SELECT task_index, status FROM horsies_workflow_tasks
-                WHERE workflow_id = :wf_id
-                ORDER BY task_index
+                SELECT node_index, status FROM horsies_graph_nodes
+                WHERE run_id = :wf_id
+                ORDER BY node_index
             """),
             {'wf_id': handle.workflow_id},
         )
@@ -905,7 +905,7 @@ class TestNodeBuilder:
         app: Horsies,
     ) -> tuple[AsyncSession, PostgresBroker, Horsies]:
         """Clean tables and return fixtures."""
-        await session.execute(text('TRUNCATE horsies_workflow_tasks, horsies_workflows, horsies_tasks CASCADE'))
+        await session.execute(text('TRUNCATE horsies_graph_nodes, horsies_runs, horsies_tasks CASCADE'))
         await session.commit()
         return session, broker, app
 
@@ -934,7 +934,7 @@ class TestNodeBuilder:
 
         # Verify workflow was created
         result = await session.execute(
-            text('SELECT id, name, status FROM horsies_workflows WHERE id = :wf_id'),
+            text('SELECT id, name, status FROM horsies_runs WHERE id = :wf_id'),
             {'wf_id': handle.workflow_id},
         )
         row = result.fetchone()
@@ -945,8 +945,8 @@ class TestNodeBuilder:
         # Verify task was created with correct args
         task_result = await session.execute(
             text("""
-                SELECT input FROM horsies_workflow_tasks
-                WHERE workflow_id = :wf_id AND task_index = 0
+                SELECT input FROM horsies_graph_nodes
+                WHERE run_id = :wf_id AND node_index = 0
             """),
             {'wf_id': handle.workflow_id},
         )
@@ -989,8 +989,8 @@ class TestNodeBuilder:
         # Verify root is READY/ENQUEUED, child is PENDING
         root_result = await session.execute(
             text("""
-                SELECT status FROM horsies_workflow_tasks
-                WHERE workflow_id = :wf_id AND node_id = 'root'
+                SELECT status FROM horsies_graph_nodes
+                WHERE run_id = :wf_id AND node_id = 'root'
             """),
             {'wf_id': handle.workflow_id},
         )
@@ -1000,8 +1000,8 @@ class TestNodeBuilder:
 
         child_result = await session.execute(
             text("""
-                SELECT status FROM horsies_workflow_tasks
-                WHERE workflow_id = :wf_id AND node_id = 'child'
+                SELECT status FROM horsies_graph_nodes
+                WHERE run_id = :wf_id AND node_id = 'child'
             """),
             {'wf_id': handle.workflow_id},
         )
@@ -1038,8 +1038,8 @@ class TestNodeBuilder:
         # Verify allow_failed_dependencies was persisted
         result = await session.execute(
             text("""
-                SELECT allow_failed_deps FROM horsies_workflow_tasks
-                WHERE workflow_id = :wf_id AND node_id = 'opts_node'
+                SELECT allow_failed_deps FROM horsies_graph_nodes
+                WHERE run_id = :wf_id AND node_id = 'opts_node'
             """),
             {'wf_id': handle.workflow_id},
         )
@@ -1086,8 +1086,8 @@ class TestNodeBuilder:
 
         result = await session.execute(
             text("""
-                SELECT args_from FROM horsies_workflow_tasks
-                WHERE workflow_id = :wf_id AND node_id = 'cons'
+                SELECT args_from FROM horsies_graph_nodes
+                WHERE run_id = :wf_id AND node_id = 'cons'
             """),
             {'wf_id': handle.workflow_id},
         )
@@ -1127,8 +1127,8 @@ class TestNodeBuilder:
 
         result = await session.execute(
             text("""
-                SELECT workflow_ctx_from FROM horsies_workflow_tasks
-                WHERE workflow_id = :wf_id AND node_id = 'ctx_recv'
+                SELECT context_from FROM horsies_graph_nodes
+                WHERE run_id = :wf_id AND node_id = 'ctx_recv'
             """),
             {'wf_id': handle.workflow_id},
         )
@@ -1165,8 +1165,8 @@ class TestNodeBuilder:
 
         result = await session.execute(
             text("""
-                SELECT task_options FROM horsies_workflow_tasks
-                WHERE workflow_id = :wf_id AND node_id = 'timed'
+                SELECT task_options FROM horsies_graph_nodes
+                WHERE run_id = :wf_id AND node_id = 'timed'
             """),
             {'wf_id': handle.workflow_id},
         )
@@ -1211,8 +1211,8 @@ class TestNodeBuilder:
         # Verify args_from stored correctly
         result = await session.execute(
             text("""
-                SELECT args_from, dependencies FROM horsies_workflow_tasks
-                WHERE workflow_id = :wf_id AND node_id = 'fn_cons'
+                SELECT args_from, dependencies FROM horsies_graph_nodes
+                WHERE run_id = :wf_id AND node_id = 'fn_cons'
             """),
             {'wf_id': handle.workflow_id},
         )
@@ -1263,8 +1263,8 @@ class TestNodeBuilder:
 
         result = await session.execute(
             text("""
-                SELECT args_from, input FROM horsies_workflow_tasks
-                WHERE workflow_id = :wf_id AND node_id = 'mix_cons'
+                SELECT args_from, input FROM horsies_graph_nodes
+                WHERE run_id = :wf_id AND node_id = 'mix_cons'
             """),
             {'wf_id': handle.workflow_id},
         )

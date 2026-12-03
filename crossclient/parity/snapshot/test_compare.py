@@ -1032,17 +1032,17 @@ def test_seeded_tasks_that_differ_only_in_class_or_status_are_ordered_by_them() 
 
 
 def test_seeded_workflows_that_differ_only_in_status_are_ordered_by_it() -> None:
-    statuses = ['PAUSED', 'CANCELLED', 'RUNNING']
+    statuses = ['PAUSED', 'CANCELLED', 'ACTIVE']
     reference = _baseline(
         _baseline_raw(
-            'horsies_workflows',
+            'horsies_runs',
             [_seeded_workflow(f'a{n}', RUN_A, status) for n, status in enumerate(statuses)],
         ),
         RUN_A,
     )
     candidate = _baseline(
         _baseline_raw(
-            'horsies_workflows',
+            'horsies_runs',
             [
                 _seeded_workflow(f'b{n}', RUN_B, status)
                 for n, status in reversed(list(enumerate(statuses)))

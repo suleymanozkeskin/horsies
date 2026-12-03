@@ -75,7 +75,7 @@ async def clean_task_tables(
     """Empty the task and workflow tables so claim caps and counts are exact."""
     await session.execute(
         text(
-            'TRUNCATE horsies_workflow_tasks, horsies_workflows, horsies_tasks, '
+            'TRUNCATE horsies_graph_nodes, horsies_runs, horsies_tasks, '
             'horsies_task_history CASCADE'
         )
     )
@@ -572,7 +572,7 @@ class TestWorkflowBoundRowsAreUntouched:
         workflow = WorkflowRow(
             id=str(uuid.uuid4()),
             name='alpha_flow',
-            status='RUNNING',
+            status='ACTIVE',
             on_error='fail',
             definition_key=None,
             parent=None,

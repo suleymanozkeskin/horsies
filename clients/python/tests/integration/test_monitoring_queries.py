@@ -154,7 +154,7 @@ async def clean_monitoring_tables(
     """Empty every table the monitoring queries read, so counts are exact."""
     await session.execute(
         text(
-            'TRUNCATE horsies_workflow_tasks, horsies_workflows, horsies_tasks, '
+            'TRUNCATE horsies_graph_nodes, horsies_runs, horsies_tasks, '
             'horsies_schedule_state, horsies_task_history CASCADE'
         )
     )
@@ -291,7 +291,7 @@ def make_workflow(
     *,
     workflow_id: str | None = None,
     name: str = 'alpha_flow',
-    status: str = 'RUNNING',
+    status: str = 'ACTIVE',
     definition_key: str | None = 'tests.alpha.v1',
     parent_workflow_id: str | None = None,
     created_at: datetime | None = None,
@@ -2454,7 +2454,7 @@ class TestListWorkflowRuns:
     async def test_unknown_status_yields_empty_list(
         self, app: Horsies, session: AsyncSession
     ) -> None:
-        await insert_rows(session, make_workflow(status='RUNNING'))
+        await insert_rows(session, make_workflow(status='ACTIVE'))
 
         result = await list_workflow_runs(
             app, workflow_name=None, status='NOT_A_STATUS', limit=WorkflowRunsLimit(value=30)
@@ -2985,13 +2985,13 @@ class TestListBounds:
     ) -> None:
         _ = await session.execute(
             text(
-                'INSERT INTO horsies_workflows ('
-                'id, name, definition_key, status, on_error, output_task_index, '
-                'success_policy, result, error, parent_workflow_id, parent_task_index, '
-                'root_workflow_id, depth, sent_at, created_at, started_at, completed_at, '
+                'INSERT INTO horsies_runs ('
+                'id, name, definition_key, status, on_error, output_node_index, '
+                'success_policy, result, error, parent_run_id, parent_node_index, '
+                'root_run_id, depth, sent_at, created_at, started_at, completed_at, '
                 'updated_at'
                 ') SELECT run.id, '
-                "'flow_' || lpad(run.n::text, 6, '0'), NULL, 'RUNNING', 'fail', NULL, "
+                "'flow_' || lpad(run.n::text, 6, '0'), NULL, 'ACTIVE', 'fail', NULL, "
                 'NULL, NULL, NULL, NULL, NULL, run.id, 0, now(), now(), NULL, NULL, now() '
                 'FROM (SELECT horsies_uuidv7() AS id, n FROM generate_series(1, :count) AS n) AS run'
             ),

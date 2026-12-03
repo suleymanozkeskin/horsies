@@ -2114,8 +2114,7 @@ class TestEnums:
 
     def test_workflow_status_values(self) -> None:
         """All status values exist."""
-        assert WorkflowStatus.PENDING == 'PENDING'
-        assert WorkflowStatus.RUNNING == 'RUNNING'
+        assert WorkflowStatus.ACTIVE == 'ACTIVE'
         assert WorkflowStatus.COMPLETED == 'COMPLETED'
         assert WorkflowStatus.FAILED == 'FAILED'
         assert WorkflowStatus.PAUSED == 'PAUSED'
@@ -3667,9 +3666,8 @@ class TestEnumIsTerminal:
         assert WorkflowStatus.CANCELLED.is_terminal is True
 
     def test_workflow_status_non_terminal_states(self) -> None:
-        """PENDING, RUNNING, PAUSED are not terminal."""
-        assert WorkflowStatus.PENDING.is_terminal is False
-        assert WorkflowStatus.RUNNING.is_terminal is False
+        """ACTIVE and PAUSED are not terminal."""
+        assert WorkflowStatus.ACTIVE.is_terminal is False
         assert WorkflowStatus.PAUSED.is_terminal is False
 
     def test_workflow_task_status_terminal_states(self) -> None:

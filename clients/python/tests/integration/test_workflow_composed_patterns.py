@@ -59,7 +59,7 @@ class TestComposedPatterns:
     ) -> tuple[AsyncSession, PostgresBroker, Horsies]:
         """Clean tables and return fixtures."""
         await session.execute(
-            text('TRUNCATE horsies_workflow_tasks, horsies_workflows, horsies_tasks CASCADE')
+            text('TRUNCATE horsies_graph_nodes, horsies_runs, horsies_tasks CASCADE')
         )
         await session.commit()
         return session, broker, app
@@ -77,8 +77,8 @@ class TestComposedPatterns:
         """Get workflow task status by index."""
         result = await session.execute(
             text("""
-                SELECT status FROM horsies_workflow_tasks
-                WHERE workflow_id = :wf_id AND task_index = :idx
+                SELECT status FROM horsies_graph_nodes
+                WHERE run_id = :wf_id AND node_index = :idx
             """),
             {'wf_id': workflow_id, 'idx': task_index},
         )
@@ -92,7 +92,7 @@ class TestComposedPatterns:
     ) -> str:
         """Get workflow status by id."""
         result = await session.execute(
-            text('SELECT status FROM horsies_workflows WHERE id = :wf_id'),
+            text('SELECT status FROM horsies_runs WHERE id = :wf_id'),
             {'wf_id': workflow_id},
         )
         row = result.fetchone()
@@ -108,8 +108,8 @@ class TestComposedPatterns:
         """Get kwargs stored in the tasks table for the workflow task."""
         wt_result = await session.execute(
             text("""
-                SELECT task_id FROM horsies_workflow_tasks
-                WHERE workflow_id = :wf_id AND task_index = :idx
+                SELECT task_id FROM horsies_graph_nodes
+                WHERE run_id = :wf_id AND node_index = :idx
             """),
             {'wf_id': workflow_id, 'idx': task_index},
         )

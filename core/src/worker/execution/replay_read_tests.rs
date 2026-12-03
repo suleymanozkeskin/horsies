@@ -25,10 +25,10 @@ async fn seed_record(pool: &TestPool, kind: &str) -> SeededRecord {
     let workflow_id = Uuid::new_v4();
     let node_row_id = Uuid::new_v4();
     sql::query(
-        "INSERT INTO horsies_workflows (
-             id, name, definition_key, status, on_error, depth, root_workflow_id,
+        "INSERT INTO horsies_runs (
+             id, name, definition_key, status, on_error, depth, root_run_id,
              sent_at, created_at, started_at, updated_at
-         ) VALUES ($1, 'replay_read_workflow', NULL, 'RUNNING', 'fail', 0, $1,
+         ) VALUES ($1, 'replay_read_workflow', NULL, 'ACTIVE', 'fail', 0, $1,
                    NOW(), NOW(), NOW(), NOW())",
     )
     .bind(workflow_id)
@@ -36,13 +36,13 @@ async fn seed_record(pool: &TestPool, kind: &str) -> SeededRecord {
     .await
     .expect("seed workflow");
     sql::query(
-        "INSERT INTO horsies_workflow_tasks (
-             downstream_subworkflow, id, workflow_id, task_index, node_id, task_name, input, queue_name, priority,
+        "INSERT INTO horsies_graph_nodes (
+             downstream_child_graph, id, run_id, node_index, node_id, task_name, input, queue_name, priority,
              dependencies, allow_failed_deps, join_type, max_retries, execution,
-             retention_class_key, status, task_id, is_subworkflow, created_at, started_at
+             retention_class_key, status, task_id, node_kind, created_at, started_at
          ) VALUES ('NONE', $1, $2, 0, 'only', 'replay_read_task', '{}', 'default', 100,
                    '{}', FALSE, 'all', 0, 'ISOLATED',
-                   'forever', 'RUNNING', $3, FALSE, NOW(), NOW())",
+                   'forever', 'RUNNING', $3, 'TASK', NOW(), NOW())",
     )
     .bind(node_row_id)
     .bind(workflow_id)
@@ -51,8 +51,8 @@ async fn seed_record(pool: &TestPool, kind: &str) -> SeededRecord {
     .await
     .expect("seed workflow node");
     sql::query(
-        "INSERT INTO horsies_workflow_phase2_pending (
-             task_id, workflow_id, workflow_node_row_id, terminalization_kind,
+        "INSERT INTO horsies_run_phase2_pending (
+             task_id, run_id, graph_node_row_id, terminalization_kind,
              recovery_source, history_class, history_anchor, history_schema_version,
              result_digest, quarantine_task_id, created_at, attempt_count,
              last_attempt_at, last_failure_class
@@ -77,7 +77,7 @@ async fn seed_record(pool: &TestPool, kind: &str) -> SeededRecord {
 /// Delete the workflow; its node and the phase-2 record go with it (both
 /// foreign keys cascade).
 async fn cleanup(pool: &TestPool, seeded: &SeededRecord) {
-    sql::query("DELETE FROM horsies_workflows WHERE id = $1")
+    sql::query("DELETE FROM horsies_runs WHERE id = $1")
         .bind(seeded.workflow_id)
         .execute(pool)
         .await

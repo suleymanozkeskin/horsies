@@ -46,7 +46,7 @@ def task_node_facts(
 class SubWorkflowParams(Enum):
     """The client's choice for the params of a sub-workflow node.
 
-    Stored in ``horsies_workflow_tasks.sub_workflow_params`` on every
+    Stored in ``horsies_graph_nodes.child_input_given`` on every
     sub-workflow node row, and NULL on task node rows
     (``horsies_workflow_tasks_sub_workflow_params_by_kind``).
     """

@@ -66,9 +66,10 @@ pub use horsies_core::{
 };
 
 /// The workflow types of the core: the error policy, the statuses, the
-/// summary of a child workflow and the workflow meta of a task.
+/// summary of a child workflow and the workflow meta of a task. The run
+/// state of the core (`RunState`) keeps its client name, `WorkflowStatus`.
 pub use horsies_core::{
-    OnError, SubWorkflowSummary, WorkflowMetadata, WorkflowNodeStatus, WorkflowStatus,
+    OnError, RunState as WorkflowStatus, SubWorkflowSummary, WorkflowMetadata, WorkflowNodeStatus,
 };
 
 /// A JSON value kept as its stored text: the `output` of a

@@ -76,15 +76,15 @@ SELECT mt_check('rows: each NODE row holds the node creation and the task it lin
     (SELECT bool_and(r.node_created_at = n.created_at AND r.node_task_id IS NOT DISTINCT FROM n.task_id
                      AND r.child_created_at IS NULL AND r.child_completed_at IS NULL)
      FROM horsies_monitoring_workflow_run('00000000-0000-7000-8000-00000000e010') AS r
-     JOIN horsies_workflow_tasks AS n
-       ON n.workflow_id = '00000000-0000-7000-8000-00000000e010' AND n.task_index = r.task_index
+     JOIN horsies_graph_nodes AS n
+       ON n.run_id = '00000000-0000-7000-8000-00000000e010' AND n.node_index = r.task_index
      WHERE r.row_kind = 'NODE'));
 SELECT mt_check('rows: the TASK_MOVED row holds its event, the node index, the task and the move kind',
     (SELECT r.event_id = e.event_id AND r.occurred_at = e.occurred_at AND r.task_index = 0
             AND r.task_id = wft_task_of('00000000-0000-7000-8000-00000000e010', 0)
             AND r.terminalization_kind = 'COMPLETE_LOCKED'
      FROM horsies_monitoring_workflow_run('00000000-0000-7000-8000-00000000e010') AS r
-     JOIN horsies_workflow_events AS e ON e.workflow_id = '00000000-0000-7000-8000-00000000e010'
+     JOIN horsies_run_events AS e ON e.run_id = '00000000-0000-7000-8000-00000000e010'
      WHERE r.row_kind = 'EVENT'));
 SELECT mt_check('rows: the LIVE row holds the live task and its version-2 archive with the open attempt',
     (SELECT r.task_id = t.id AND r.status = 'PENDING' AND r.created_at = t.created_at
@@ -152,7 +152,7 @@ SELECT mt_check('child: the NODE row of a sub-workflow node holds the times of i
     (SELECT r.node_task_id IS NULL AND r.child_created_at = c.created_at
             AND r.child_completed_at IS NOT DISTINCT FROM c.completed_at
      FROM horsies_monitoring_workflow_run('00000000-0000-7000-8000-00000000e030') AS r
-     JOIN horsies_workflows AS c ON c.id = '00000000-0000-7000-8000-00000000e031'
+     JOIN horsies_runs AS c ON c.id = '00000000-0000-7000-8000-00000000e031'
      WHERE r.row_kind = 'NODE' AND r.task_index = 0));
 SELECT mt_check('child: the child run is read with its own task',
     mt_rows('00000000-0000-7000-8000-00000000e031') = 'RUN,NODE,TASK:LIVE');
@@ -161,7 +161,7 @@ SELECT mt_check('child: the child run is read with its own task',
 -- Runs whose timing rows are not read
 ------------------------------------------------------------------------------------------------------------------------
 
-UPDATE horsies_workflows SET created_at = now() - interval '2 days' WHERE id = '00000000-0000-7000-8000-00000000e020';
+UPDATE horsies_runs SET created_at = now() - interval '2 days' WHERE id = '00000000-0000-7000-8000-00000000e020';
 SELECT mt_check('before capture: a run created before the capture start has its RUN and NODE rows only',
     mt_rows('00000000-0000-7000-8000-00000000e020') = 'RUN,NODE,NODE'
     AND (SELECT r.timing_rows = 'BEFORE_CAPTURE'
@@ -169,11 +169,11 @@ SELECT mt_check('before capture: a run created before the capture start has its 
          WHERE r.row_kind = 'RUN'));
 
 -- 100,001 events: one more than the bound of one read.
-INSERT INTO horsies_workflow_events (
-    workflow_id, event_id, event_kind, occurred_at, workflow_node_row_id, task_id, history_class,
+INSERT INTO horsies_run_events (
+    run_id, event_id, event_kind, occurred_at, graph_node_row_id, task_id, history_class,
     terminalization_kind
 )
-SELECT '00000000-0000-7000-8000-00000000e010', nextval('horsies_workflow_event_id'), 'NODE_READY', now(),
+SELECT '00000000-0000-7000-8000-00000000e010', nextval('horsies_run_event_id'), 'NODE_READY', now(),
        (wft_node('00000000-0000-7000-8000-00000000e010', 1)).id, NULL, NULL, NULL
 FROM generate_series(1, 100000);
 SELECT mt_check('bound: a run with more than 100,000 events has its RUN and NODE rows only, BOUND_EXCEEDED',

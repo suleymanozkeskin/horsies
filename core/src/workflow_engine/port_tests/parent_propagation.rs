@@ -156,7 +156,7 @@ async fn recovery_contains_a_failing_parent_advance_and_completes_the_next_paren
     .await;
     execute(
         &db.pool,
-        "CREATE TRIGGER port_test_refuse_parent_write BEFORE UPDATE ON horsies_workflow_tasks
+        "CREATE TRIGGER port_test_refuse_parent_write BEFORE UPDATE ON horsies_graph_nodes
          FOR EACH ROW EXECUTE FUNCTION port_test_refuse_parent_write()",
     )
     .await;
@@ -229,7 +229,7 @@ async fn a_transient_failure_of_the_parent_advance_is_retried_and_completes_the_
     .await;
     execute(
         &db.pool,
-        "CREATE TRIGGER port_test_refuse_first_parent_write BEFORE UPDATE ON horsies_workflow_tasks
+        "CREATE TRIGGER port_test_refuse_first_parent_write BEFORE UPDATE ON horsies_graph_nodes
          FOR EACH ROW EXECUTE FUNCTION port_test_refuse_first_parent_write()",
     )
     .await;
@@ -255,13 +255,12 @@ async fn a_transient_failure_of_the_parent_advance_is_retried_and_completes_the_
         .await
         .expect("read the parent write count");
     assert_eq!(parent_writes, 2, "the refused write and its retry");
-    let records: i64 = sql::query_scalar(
-        "SELECT count(*) FROM horsies_workflow_phase2_pending WHERE task_id = $1",
-    )
-    .bind(child_task)
-    .fetch_one(&db.pool)
-    .await
-    .expect("count the phase-2 records");
+    let records: i64 =
+        sql::query_scalar("SELECT count(*) FROM horsies_run_phase2_pending WHERE task_id = $1")
+            .bind(child_task)
+            .fetch_one(&db.pool)
+            .await
+            .expect("count the phase-2 records");
     assert_eq!(records, 0, "the retry consumed the phase-2 record");
     db.drop().await;
 }

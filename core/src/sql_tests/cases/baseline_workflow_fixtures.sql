@@ -234,15 +234,15 @@ RETURNS SETOF horsies_workflow_step_row LANGUAGE sql AS $$
 $$;
 
 CREATE FUNCTION wft_task_of(p_workflow uuid, p_index integer) RETURNS uuid LANGUAGE sql AS $$
-    SELECT task_id FROM horsies_workflow_tasks WHERE workflow_id = p_workflow AND task_index = p_index
+    SELECT task_id FROM horsies_graph_nodes WHERE run_id = p_workflow AND node_index = p_index
 $$;
 
-CREATE FUNCTION wft_node(p_workflow uuid, p_index integer) RETURNS horsies_workflow_tasks LANGUAGE sql AS $$
-    SELECT * FROM horsies_workflow_tasks WHERE workflow_id = p_workflow AND task_index = p_index
+CREATE FUNCTION wft_node(p_workflow uuid, p_index integer) RETURNS horsies_graph_nodes LANGUAGE sql AS $$
+    SELECT * FROM horsies_graph_nodes WHERE run_id = p_workflow AND node_index = p_index
 $$;
 
-CREATE FUNCTION wft_workflow(p_workflow uuid) RETURNS horsies_workflows LANGUAGE sql AS $$
-    SELECT * FROM horsies_workflows WHERE id = p_workflow
+CREATE FUNCTION wft_workflow(p_workflow uuid) RETURNS horsies_runs LANGUAGE sql AS $$
+    SELECT * FROM horsies_runs WHERE id = p_workflow
 $$;
 
 -- A value result envelope, and an error envelope with a custom code.

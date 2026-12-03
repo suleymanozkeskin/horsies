@@ -50,16 +50,16 @@ pub const TASK_WORKFLOW_NODE_READ_END: Duration = TASK_WORKFLOW_NODE_CHECKOUT_WA
     .saturating_add(CANCEL_REQUEST_BOUND)
     .saturating_add(CANCEL_GRACE);
 
-/// The node that links task `$1` (`ix_horsies_workflow_tasks_task_id`, one
+/// The node that links task `$1` (`ix_horsies_graph_nodes_task_id`, one
 /// row at most), with its workflow by primary key: the workflow id, the node
 /// index, and the root of the tree, `coalesce(root_workflow_id, id)` as the
 /// start write reads it. Reads only; locks nothing.
 static TASK_WORKFLOW_NODE: TypedStatement = TypedStatement::new(
     "task_workflow_node",
-    "SELECT n.workflow_id, n.task_index, \
-            coalesce(w.root_workflow_id, w.id) AS root_workflow_id \
-     FROM horsies_workflow_tasks n \
-     JOIN horsies_workflows w ON w.id = n.workflow_id \
+    "SELECT n.run_id, n.node_index, \
+            coalesce(w.root_run_id, w.id) AS root_workflow_id \
+     FROM horsies_graph_nodes n \
+     JOIN horsies_runs w ON w.id = n.run_id \
      WHERE n.task_id = $1",
     &[ParameterType::Uuid],
 );
@@ -135,8 +135,8 @@ pub(crate) async fn read_task_workflow_node(
 fn node_columns(row: &Row) -> Result<(Uuid, i32, Uuid), BrokerError> {
     let statement = &TASK_WORKFLOW_NODE;
     Ok((
-        column::<Uuid>(row, statement, "workflow_id")?,
-        column::<i32>(row, statement, "task_index")?,
+        column::<Uuid>(row, statement, "run_id")?,
+        column::<i32>(row, statement, "node_index")?,
         column::<Uuid>(row, statement, "root_workflow_id")?,
     ))
 }

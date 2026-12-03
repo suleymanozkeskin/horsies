@@ -1033,7 +1033,7 @@ async fn fail_task(pool: &TestPool, task_id: Uuid, code: &str) {
 async fn clean_w2(pool: &TestPool, scope: &TestScope) {
     let pattern = scope.pattern();
     for statement in [
-        "DELETE FROM horsies_workflows WHERE name LIKE $1",
+        "DELETE FROM horsies_runs WHERE name LIKE $1",
         "DELETE FROM horsies_schedule_state WHERE schedule_name LIKE $1",
         "DELETE FROM horsies_task_history WHERE task_name LIKE $1",
         "DELETE FROM horsies_tasks WHERE task_name LIKE $1",
@@ -1572,8 +1572,8 @@ async fn the_stored_allow_failed_deps_column_reads_as_allow_failed_dependencies(
     seed_node(&pool, &scope, workflow_id, 0, "COMPLETED", &[], None, None).await;
     seed_node(&pool, &scope, workflow_id, 1, "FAILED", &[0], None, None).await;
     sql::query(
-        "UPDATE horsies_workflow_tasks SET allow_failed_deps = TRUE
-         WHERE workflow_id = $1 AND task_index = 1",
+        "UPDATE horsies_graph_nodes SET allow_failed_deps = TRUE
+         WHERE run_id = $1 AND node_index = 1",
     )
     .bind(workflow_id)
     .execute(&pool)
@@ -1601,9 +1601,9 @@ async fn the_stored_allow_failed_deps_column_reads_as_allow_failed_dependencies(
 
 async fn seed_workflow(pool: &TestPool, workflow_id: Uuid, name: &str, status: &str) {
     sql::query(
-        "INSERT INTO horsies_workflows (
+        "INSERT INTO horsies_runs (
              id, name, status, on_error, definition_key, depth,
-             root_workflow_id, sent_at, created_at, started_at, updated_at
+             root_run_id, sent_at, created_at, started_at, updated_at
          ) VALUES (
              $1, $2, $3, 'fail', 'w2.definition.v1', 0, $1,
              NOW(), NOW() - INTERVAL '120 seconds',
@@ -1629,15 +1629,15 @@ async fn seed_node(
     child_id: Option<Uuid>,
 ) {
     sql::query(
-        "INSERT INTO horsies_workflow_tasks (
-            downstream_subworkflow, id, workflow_id, task_index, node_id, task_name, input, queue_name, priority,
-            dependencies, allow_failed_deps, join_type, status, task_id, is_subworkflow,
-            sub_workflow_params, sub_workflow_id, created_at, started_at, completed_at,
+        "INSERT INTO horsies_graph_nodes (
+            downstream_child_graph, id, run_id, node_index, node_id, task_name, input, queue_name, priority,
+            dependencies, allow_failed_deps, join_type, status, task_id, node_kind,
+            child_input_given, child_run_id, created_at, started_at, completed_at,
             max_retries, execution,
             retention_class_key
         ) VALUES (
             'NONE', $1, $2, $3, $8 || $3, $8 || 'node_task', 'null', $9, 100, $4, FALSE, 'all', $5, $6,
-            $7 IS NOT NULL, CASE WHEN $7 IS NOT NULL THEN 'NOT_GIVEN' END, $7, NOW(),
+            CASE WHEN $7 IS NOT NULL THEN 'CHILD_GRAPH' ELSE 'TASK' END, CASE WHEN $7 IS NOT NULL THEN 'NOT_GIVEN' END, $7, NOW(),
             CASE WHEN $5 IN ('RUNNING', 'COMPLETED', 'FAILED')
                   THEN NOW() - INTERVAL '30 seconds' ELSE NULL END,
             CASE WHEN $5 IN ('COMPLETED', 'FAILED')
@@ -1780,8 +1780,8 @@ async fn workflow_graph_node_and_schedule_reads_match_the_contract() {
     seed_workflow(&pool, root, &root_name, "RUNNING").await;
     seed_workflow(&pool, child, &child_name, "FAILED").await;
     sql::query(
-        "UPDATE horsies_workflows
-         SET parent_workflow_id = $1, parent_task_index = 2, root_workflow_id = $1, depth = 1
+        "UPDATE horsies_runs
+         SET parent_run_id = $1, parent_node_index = 2, root_run_id = $1, depth = 1
          WHERE id = $2",
     )
     .bind(root)

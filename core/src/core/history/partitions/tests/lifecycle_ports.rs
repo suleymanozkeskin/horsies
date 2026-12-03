@@ -123,10 +123,10 @@ async fn seed_history_pending_row(pool: &TestPool, class_key: &str, leaf_lower: 
     let node_row_id = Uuid::new_v4();
     let mut transaction = pool.begin().await.expect("begin pending seed");
     sql::query(
-        "INSERT INTO horsies_workflows (
-             id, name, definition_key, status, on_error, depth, root_workflow_id,
+        "INSERT INTO horsies_runs (
+             id, name, definition_key, status, on_error, depth, root_run_id,
              sent_at, created_at, started_at, updated_at
-         ) VALUES ($1, 'port pending', NULL, 'RUNNING', 'fail', 0, $1,
+         ) VALUES ($1, 'port pending', NULL, 'ACTIVE', 'fail', 0, $1,
                    NOW(), NOW(), NOW(), NOW())",
     )
     .bind(workflow_id)
@@ -134,14 +134,14 @@ async fn seed_history_pending_row(pool: &TestPool, class_key: &str, leaf_lower: 
     .await
     .expect("insert pending workflow");
     sql::query(
-        "INSERT INTO horsies_workflow_tasks (
-             downstream_subworkflow,
-             id, workflow_id, task_index, task_name, input, queue_name, priority,
+        "INSERT INTO horsies_graph_nodes (
+             downstream_child_graph,
+             id, run_id, node_index, task_name, input, queue_name, priority,
              dependencies, allow_failed_deps, join_type, max_retries, execution,
-             retention_class_key, status, is_subworkflow, created_at
+             retention_class_key, status, node_kind, created_at
          ) VALUES ('NONE', $1, $2, 0, 'port pending node', '{}', 'default', 100,
                    '{}', FALSE, 'all', 0, 'ISOLATED',
-                   $3, 'RUNNING', FALSE, NOW())",
+                   $3, 'RUNNING', 'TASK', NOW())",
     )
     .bind(node_row_id)
     .bind(workflow_id)
@@ -150,8 +150,8 @@ async fn seed_history_pending_row(pool: &TestPool, class_key: &str, leaf_lower: 
     .await
     .expect("insert pending node");
     sql::query(
-        "INSERT INTO horsies_workflow_phase2_pending (
-             task_id, workflow_id, workflow_node_row_id, terminalization_kind,
+        "INSERT INTO horsies_run_phase2_pending (
+             task_id, run_id, graph_node_row_id, terminalization_kind,
              recovery_source, history_class, history_anchor, history_schema_version,
              result_digest, quarantine_task_id, created_at, attempt_count,
              last_attempt_at, last_failure_class

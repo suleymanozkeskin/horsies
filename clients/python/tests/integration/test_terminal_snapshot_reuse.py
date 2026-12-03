@@ -50,7 +50,7 @@ class TestDeferredDigestReuse:
             await link_workflow_node(
                 connection,
                 task_id,
-                workflow_id=await create_workflow(connection, status='RUNNING'),
+                workflow_id=await create_workflow(connection, status='ACTIVE'),
                 node_status='RUNNING',
             )
             outcome = await complete_workflow_task(
@@ -62,7 +62,7 @@ class TestDeferredDigestReuse:
                     SELECT h.result_digest AS history_digest,
                            p.result_digest AS deferred_digest
                     FROM horsies_task_history h
-                    JOIN horsies_workflow_phase2_pending p
+                    JOIN horsies_run_phase2_pending p
                         ON p.task_id = h.task_id
                     WHERE h.task_id = CAST(:task_id AS uuid)
                 """),

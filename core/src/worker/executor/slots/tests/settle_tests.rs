@@ -144,11 +144,11 @@ async fn seed_running_workflow_task(
 ) -> Uuid {
     let workflow_id = Uuid::new_v4();
     sql::query(
-        "INSERT INTO horsies_workflows (
-            id, name, status, on_error, output_task_index,
-            definition_key, depth, root_workflow_id,
+        "INSERT INTO horsies_runs (
+            id, name, status, on_error, output_node_index,
+            definition_key, depth, root_run_id,
             sent_at, created_at, started_at, updated_at
-         ) VALUES ($1, 'settle_phase2', 'RUNNING', 'fail', NULL,
+         ) VALUES ($1, 'settle_phase2', 'ACTIVE', 'fail', NULL,
                    'test.settle.phase2.v1', 0, $1,
                    NOW(), NOW(), NOW(), NOW())",
     )
@@ -184,14 +184,14 @@ async fn seed_running_workflow_task(
     .await
     .unwrap();
     sql::query(
-        "INSERT INTO horsies_workflow_tasks (
-            downstream_subworkflow, id, workflow_id, task_index, node_id, task_name, input,
+        "INSERT INTO horsies_graph_nodes (
+            downstream_child_graph, id, run_id, node_index, node_id, task_name, input,
             queue_name, priority, dependencies, allow_failed_deps, join_type, status,
-            is_subworkflow, task_id, created_at, max_retries, execution, retention_class_key
+            node_kind, task_id, created_at, max_retries, execution, retention_class_key
         ) VALUES (
             'NONE', $1, $2, 0, 'root', 'settle_test', 'null',
             'default', 100, '{}', FALSE, 'all', 'RUNNING',
-            FALSE, $3, NOW(), 0, 'ISOLATED', 'standard_30d'
+            'TASK', $3, NOW(), 0, 'ISOLATED', 'standard_30d'
         )",
     )
     .bind(Uuid::new_v4())
@@ -226,7 +226,7 @@ impl NodeUpdateRefusal {
     async fn remove(self, pool: &TestPool) {
         for statement in [
             format!(
-                "DROP TRIGGER IF EXISTS {} ON horsies_workflow_tasks",
+                "DROP TRIGGER IF EXISTS {} ON horsies_graph_nodes",
                 self.trigger
             ),
             format!("DROP FUNCTION IF EXISTS {}()", self.function),
@@ -264,7 +264,7 @@ async fn refuse_node_updates(pool: &TestPool, task_id: Uuid, refused: i64) -> No
             counter = refusal.counter,
         ),
         format!(
-            "CREATE TRIGGER {trigger} BEFORE UPDATE ON horsies_workflow_tasks
+            "CREATE TRIGGER {trigger} BEFORE UPDATE ON horsies_graph_nodes
              FOR EACH ROW WHEN (OLD.task_id = '{task_id}'::uuid)
              EXECUTE FUNCTION {function}()",
             trigger = refusal.trigger,
@@ -280,8 +280,8 @@ async fn refuse_node_updates(pool: &TestPool, task_id: Uuid, refused: i64) -> No
 async fn node_and_workflow(pool: &TestPool, task_id: Uuid) -> (String, String) {
     sql::query_as(
         "SELECT n.status, w.status
-         FROM horsies_workflow_tasks n
-         JOIN horsies_workflows w ON w.id = n.workflow_id
+         FROM horsies_graph_nodes n
+         JOIN horsies_runs w ON w.id = n.run_id
          WHERE n.task_id = $1",
     )
     .bind(task_id)
@@ -292,7 +292,7 @@ async fn node_and_workflow(pool: &TestPool, task_id: Uuid) -> (String, String) {
 
 /// The phase-2 records of `task_id` that are still owed.
 async fn phase_two_records(pool: &TestPool, task_id: Uuid) -> i64 {
-    sql::query_scalar("SELECT count(*) FROM horsies_workflow_phase2_pending WHERE task_id = $1")
+    sql::query_scalar("SELECT count(*) FROM horsies_run_phase2_pending WHERE task_id = $1")
         .bind(task_id)
         .fetch_one(pool)
         .await

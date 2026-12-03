@@ -38,9 +38,9 @@ async def _get_linked_task_kwargs(
         await session.execute(
             text("""
                 SELECT t.input
-                FROM horsies_workflow_tasks wt
+                FROM horsies_graph_nodes wt
                 JOIN horsies_tasks t ON t.id = wt.task_id
-                WHERE wt.workflow_id = :wf_id AND wt.task_index = :idx
+                WHERE wt.run_id = :wf_id AND wt.node_index = :idx
             """),
             {'wf_id': workflow_id, 'idx': task_index},
         )
@@ -109,8 +109,8 @@ async def test_resume_injects_real_dependency_results(
                 first_claimed_at = NOW(),
                 updated_at = NOW()
             WHERE id = (
-                SELECT task_id FROM horsies_workflow_tasks
-                WHERE workflow_id = :wf_id AND task_index = 1
+                SELECT task_id FROM horsies_graph_nodes
+                WHERE run_id = :wf_id AND node_index = 1
             )
         """),
         {'wf_id': handle.workflow_id},
@@ -125,8 +125,8 @@ async def test_resume_injects_real_dependency_results(
     node_b_status = (
         await session.execute(
             text("""
-                SELECT status FROM horsies_workflow_tasks
-                WHERE workflow_id = :wf_id AND task_index = 1
+                SELECT status FROM horsies_graph_nodes
+                WHERE run_id = :wf_id AND node_index = 1
             """),
             {'wf_id': handle.workflow_id},
         )

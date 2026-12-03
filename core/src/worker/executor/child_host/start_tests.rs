@@ -208,8 +208,8 @@ async fn make_workflow_task(pool: &TestPool, task_id: Uuid) {
 async fn link_to_workflow(pool: &TestPool, task_id: Uuid, workflow_status: &str) -> Uuid {
     let workflow_id = Uuid::new_v4();
     sql::query(
-        "INSERT INTO horsies_workflows (
-             id, name, definition_key, status, on_error, depth, root_workflow_id,
+        "INSERT INTO horsies_runs (
+             id, name, definition_key, status, on_error, depth, root_run_id,
              sent_at, created_at, started_at, updated_at
          ) VALUES ($1, 'start_workflow', NULL, $2, 'fail', 0, $1,
                    NOW(), NOW(), NOW(), NOW())",
@@ -220,13 +220,13 @@ async fn link_to_workflow(pool: &TestPool, task_id: Uuid, workflow_status: &str)
     .await
     .expect("seed the workflow");
     sql::query(
-        "INSERT INTO horsies_workflow_tasks (
-             downstream_subworkflow, id, workflow_id, task_index, node_id, task_name, input,
+        "INSERT INTO horsies_graph_nodes (
+             downstream_child_graph, id, run_id, node_index, node_id, task_name, input,
              queue_name, priority, dependencies, allow_failed_deps, join_type, max_retries,
-             execution, retention_class_key, status, task_id, is_subworkflow, created_at
+             execution, retention_class_key, status, task_id, node_kind, created_at
          ) VALUES ('NONE', $1, $2, 0, 'only', 'app.tasks.start', '{}',
                    'default', 100, '{}', FALSE, 'all', 0,
-                   'ISOLATED', 'forever', 'ENQUEUED', $3, FALSE, NOW())",
+                   'ISOLATED', 'forever', 'ENQUEUED', $3, 'TASK', NOW())",
     )
     .bind(Uuid::new_v4())
     .bind(workflow_id)
@@ -240,7 +240,7 @@ async fn link_to_workflow(pool: &TestPool, task_id: Uuid, workflow_status: &str)
 /// Set the status of `workflow_id` on `connection`; in an open transaction
 /// the write holds the workflow row until the transaction ends.
 async fn set_workflow_status(connection: &mut TestConnection, workflow_id: Uuid, status: &str) {
-    sql::query("UPDATE horsies_workflows SET status = $2, updated_at = NOW() WHERE id = $1")
+    sql::query("UPDATE horsies_runs SET status = $2, updated_at = NOW() WHERE id = $1")
         .bind(workflow_id)
         .bind(status)
         .execute(connection)
@@ -249,7 +249,7 @@ async fn set_workflow_status(connection: &mut TestConnection, workflow_id: Uuid,
 }
 
 async fn node_status(pool: &TestPool, workflow_id: Uuid) -> String {
-    sql::query_scalar("SELECT status::text FROM horsies_workflow_tasks WHERE workflow_id = $1")
+    sql::query_scalar("SELECT status::text FROM horsies_graph_nodes WHERE run_id = $1")
         .bind(workflow_id)
         .fetch_one(pool)
         .await
@@ -261,9 +261,9 @@ async fn node_status(pool: &TestPool, workflow_id: Uuid) -> String {
 async fn node_and_workflow(pool: &TestPool, workflow_id: Uuid) -> (String, Option<Uuid>, String) {
     sql::query_as(
         "SELECT n.status::text, n.task_id, w.status::text
-         FROM horsies_workflow_tasks n
-         JOIN horsies_workflows w ON w.id = n.workflow_id
-         WHERE n.workflow_id = $1",
+         FROM horsies_graph_nodes n
+         JOIN horsies_runs w ON w.id = n.run_id
+         WHERE n.run_id = $1",
     )
     .bind(workflow_id)
     .fetch_one(pool)
@@ -272,7 +272,7 @@ async fn node_and_workflow(pool: &TestPool, workflow_id: Uuid) -> (String, Optio
 }
 
 async fn remove_workflow(pool: &TestPool, workflow_id: Uuid) {
-    sql::query("DELETE FROM horsies_workflows WHERE id = $1")
+    sql::query("DELETE FROM horsies_runs WHERE id = $1")
         .bind(workflow_id)
         .execute(pool)
         .await

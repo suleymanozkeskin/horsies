@@ -69,7 +69,7 @@ fn stored_status(status: WorkflowNodeStatus) -> &'static str {
 /// Rows of a start: the workflow rows with `workflow_id`, and the task rows of `task_name`.
 async fn start_rows(pool: &TestPool, workflow_id: Uuid, task_name: &str) -> (i64, i64) {
     sql::query_as(
-        "SELECT (SELECT count(*) FROM horsies_workflows WHERE id = $1),
+        "SELECT (SELECT count(*) FROM horsies_runs WHERE id = $1),
                 (SELECT count(*) FROM horsies_tasks WHERE task_name = $2)",
     )
     .bind(workflow_id)
@@ -213,7 +213,7 @@ async fn the_start_stores_a_success_policy_that_names_sub_workflow_nodes() {
     let workflow_id = start(&pool, &parent, &child_specs).await;
 
     let stored: Option<serde_json::Value> =
-        sql::query_scalar("SELECT success_policy FROM horsies_workflows WHERE id = $1")
+        sql::query_scalar("SELECT success_policy FROM horsies_runs WHERE id = $1")
             .bind(workflow_id)
             .fetch_one(&pool)
             .await
@@ -262,18 +262,17 @@ async fn the_child_start_stores_a_success_policy_that_names_sub_workflow_nodes()
 
     let child_id = child_of(&pool, workflow_id, 0).await;
     let stored: Option<serde_json::Value> =
-        sql::query_scalar("SELECT success_policy FROM horsies_workflows WHERE id = $1")
+        sql::query_scalar("SELECT success_policy FROM horsies_runs WHERE id = $1")
             .bind(child_id)
             .fetch_one(&pool)
             .await
             .expect("read the stored policy of the child");
-    let tree: Vec<Uuid> = sql::query_scalar(
-        "SELECT id FROM horsies_workflows WHERE id = $1 OR root_workflow_id = $1",
-    )
-    .bind(workflow_id)
-    .fetch_all(&pool)
-    .await
-    .expect("read the workflow tree");
+    let tree: Vec<Uuid> =
+        sql::query_scalar("SELECT id FROM horsies_runs WHERE id = $1 OR root_run_id = $1")
+            .bind(workflow_id)
+            .fetch_all(&pool)
+            .await
+            .expect("read the workflow tree");
     end_workflows(&pool, &tree).await;
     let stored = stored.expect("the child stores its policy");
     assert_eq!(
@@ -385,13 +384,13 @@ async fn the_node_status_check_accepts_each_status_of_the_enum_and_refuses_anoth
     let workflow_id = seed_one_node_per_status(&pool).await;
 
     let refused = sql::query(
-        "INSERT INTO horsies_workflow_tasks (
-             downstream_subworkflow, id, workflow_id, task_index, node_id, task_name, input,
+        "INSERT INTO horsies_graph_nodes (
+             downstream_child_graph, id, run_id, node_index, node_id, task_name, input,
              queue_name, priority, dependencies, allow_failed_deps, join_type, status,
-             is_subworkflow, max_retries, execution, retention_class_key, created_at
+             node_kind, max_retries, execution, retention_class_key, created_at
          ) VALUES (
              'NONE', $1, $2, 99, 'node_99', 'port_task', '{}', 'default', 100, '{}', FALSE,
-             'all', 'BOGUS', FALSE, 0, 'ISOLATED', 'forever', NOW()
+             'all', 'BOGUS', 'TASK', 0, 'ISOLATED', 'forever', NOW()
          )",
     )
     .bind(Uuid::new_v4())
@@ -400,7 +399,7 @@ async fn the_node_status_check_accepts_each_status_of_the_enum_and_refuses_anoth
     .await;
 
     let stored: i64 =
-        sql::query_scalar("SELECT count(*) FROM horsies_workflow_tasks WHERE workflow_id = $1")
+        sql::query_scalar("SELECT count(*) FROM horsies_graph_nodes WHERE run_id = $1")
             .bind(workflow_id)
             .fetch_one(&pool)
             .await
@@ -412,7 +411,7 @@ async fn the_node_status_check_accepts_each_status_of_the_enum_and_refuses_anoth
         error
             .as_database_error()
             .and_then(|database_error| database_error.constraint()),
-        Some("horsies_workflow_tasks_status_known"),
+        Some("horsies_graph_nodes_status_known"),
         "{error}"
     );
 }
@@ -445,7 +444,7 @@ async fn a_node_status_outside_the_enum_is_read_as_stored() {
     let db = IsolatedDatabase::create().await;
     execute(
         &db.pool,
-        "ALTER TABLE horsies_workflow_tasks DROP CONSTRAINT horsies_workflow_tasks_status_known",
+        "ALTER TABLE horsies_graph_nodes DROP CONSTRAINT horsies_graph_nodes_status_known",
     )
     .await;
     let workflow_id = seed_workflow(&db.pool, &WorkflowSeed::running()).await;

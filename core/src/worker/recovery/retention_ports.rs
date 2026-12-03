@@ -274,17 +274,17 @@ async fn expired_worker_states_go_and_recent_ones_stay() {
 async fn seed_workflow(pool: &TestPool, status: &str, age_hours: i32) -> Uuid {
     let workflow_id = Uuid::new_v4();
     sql::query(
-        "INSERT INTO horsies_workflows (
-             id, name, definition_key, status, on_error, output_task_index,
-             success_policy, result, error, parent_workflow_id, parent_task_index,
-             root_workflow_id, depth, sent_at, created_at, started_at, completed_at,
+        "INSERT INTO horsies_runs (
+             id, name, definition_key, status, on_error, output_node_index,
+             success_policy, result, error, parent_run_id, parent_node_index,
+             root_run_id, depth, sent_at, created_at, started_at, completed_at,
              updated_at
          ) VALUES (
              $1, 'port_retention', NULL, $2, 'fail', NULL,
              NULL, NULL, NULL, NULL, NULL,
              $1, 0, NOW() - make_interval(hours => $3), NOW() - make_interval(hours => $3),
              NOW() - make_interval(hours => $3),
-             CASE WHEN $2 = 'RUNNING' THEN NULL ELSE NOW() - make_interval(hours => $3) END,
+             CASE WHEN $2 = 'ACTIVE' THEN NULL ELSE NOW() - make_interval(hours => $3) END,
              NOW() - make_interval(hours => $3)
          )",
     )
@@ -299,18 +299,18 @@ async fn seed_workflow(pool: &TestPool, status: &str, age_hours: i32) -> Uuid {
 
 async fn seed_node(pool: &TestPool, workflow_id: Uuid) {
     sql::query(
-        "INSERT INTO horsies_workflow_tasks (
-             downstream_subworkflow, id, workflow_id, task_index, node_id, task_name, input, queue_name, priority,
-             dependencies, args_from, workflow_ctx_from, allow_failed_deps, join_type,
+        "INSERT INTO horsies_graph_nodes (
+             downstream_child_graph, id, run_id, node_index, node_id, task_name, input, queue_name, priority,
+             dependencies, args_from, context_from, allow_failed_deps, join_type,
              min_success, task_options, max_retries, execution, good_until,
-             retention_class_key, status, task_id, is_subworkflow, sub_workflow_id,
-             sub_workflow_name, sub_definition_key, sub_workflow_summary, result, error,
+             retention_class_key, status, task_id, node_kind, child_run_id,
+             child_workflow_name, child_builder_name, child_run_summary, result, error,
              created_at, started_at, completed_at
          ) VALUES (
              'NONE', $1, $2, 0, 'node_0', 'retention_test', '{}', 'default', 100,
              '{}', NULL, NULL, FALSE, 'all',
              NULL, NULL, 0, 'ISOLATED', NULL,
-             'standard_30d', 'COMPLETED', NULL, FALSE, NULL,
+             'standard_30d', 'COMPLETED', NULL, 'TASK', NULL,
              NULL, NULL, NULL, NULL, NULL,
              NOW(), NULL, NULL
          )",
@@ -328,7 +328,7 @@ async fn seed_node(pool: &TestPool, workflow_id: Uuid) {
 async fn expired_terminal_workflows_go_and_running_or_recent_ones_stay() {
     let database = RetentionDatabase::create().await;
     let old_completed = seed_workflow(&database.pool, "COMPLETED", 48).await;
-    let old_running = seed_workflow(&database.pool, "RUNNING", 48).await;
+    let old_running = seed_workflow(&database.pool, "ACTIVE", 48).await;
     let recent_completed = seed_workflow(&database.pool, "COMPLETED", 1).await;
     seed_node(&database.pool, old_completed).await;
     seed_node(&database.pool, old_running).await;
@@ -348,7 +348,7 @@ async fn expired_terminal_workflows_go_and_running_or_recent_ones_stay() {
     )
     .await;
 
-    let mut workflows: Vec<Uuid> = sql::query_scalar("SELECT id FROM horsies_workflows")
+    let mut workflows: Vec<Uuid> = sql::query_scalar("SELECT id FROM horsies_runs")
         .fetch_all(&database.pool)
         .await
         .expect("read workflows");
@@ -356,7 +356,7 @@ async fn expired_terminal_workflows_go_and_running_or_recent_ones_stay() {
     let mut expected = vec![old_running, recent_completed];
     expected.sort();
     assert_eq!(workflows, expected);
-    let nodes: Vec<Uuid> = sql::query_scalar("SELECT workflow_id FROM horsies_workflow_tasks")
+    let nodes: Vec<Uuid> = sql::query_scalar("SELECT run_id FROM horsies_graph_nodes")
         .fetch_all(&database.pool)
         .await
         .expect("read workflow nodes");

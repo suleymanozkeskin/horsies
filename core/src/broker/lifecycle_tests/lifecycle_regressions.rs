@@ -424,7 +424,7 @@ async fn pause_resets_retry_window_claimed_workflow_task() {
 
     assert!(paused);
     let workflow_status: String =
-        sql::query_scalar("SELECT status::text FROM horsies_workflows WHERE id = $1")
+        sql::query_scalar("SELECT status::text FROM horsies_runs WHERE id = $1")
             .bind(workflow_id)
             .fetch_one(&pool)
             .await

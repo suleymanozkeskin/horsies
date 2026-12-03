@@ -418,7 +418,7 @@ mod tests {
         let failure = SubWorkflowFailure {
             sub_workflow_id: uuid::Uuid::nil(),
             sub_workflow_summary: SubWorkflowSummary {
-                status: horsies_core::WorkflowStatus::Failed,
+                status: horsies_core::RunState::Failed,
                 output: None,
                 total_nodes: 2,
                 completed_nodes: 1,

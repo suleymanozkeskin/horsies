@@ -380,11 +380,11 @@ async def nodes_async(self) -> HandleResult[list[WorkflowNodeInfo]]
 def cancel(self) -> HandleResult[None]
 async def cancel_async(self) -> HandleResult[None]
 
-# Pause — RUNNING → PAUSED
+# Pause — ACTIVE → PAUSED
 def pause(self) -> HandleResult[bool]    # Ok(True)=paused, Ok(False)=no-op
 async def pause_async(self) -> HandleResult[bool]
 
-# Resume — PAUSED → RUNNING
+# Resume — PAUSED → ACTIVE
 def resume(self) -> HandleResult[bool]   # Ok(True)=resumed, Ok(False)=no-op
 async def resume_async(self) -> HandleResult[bool]
 ```
@@ -446,8 +446,8 @@ match handle.resume():
 ### WorkflowStatus
 
 ```
-PENDING → RUNNING → COMPLETED | FAILED | PAUSED | CANCELLED
-                             PAUSED → EXPIRED (age policy)
+ACTIVE → COMPLETED | FAILED | PAUSED | CANCELLED
+PAUSED → ACTIVE (resume) | CANCELLED | EXPIRED (age policy)
 ```
 
 `is_terminal` is `True` for `COMPLETED`, `FAILED`, `CANCELLED`, `EXPIRED`.
@@ -625,7 +625,7 @@ A recovery repair that raises rolls back, and the next reaper pass runs it again
 
 - Transient: `OperationalError`, `InterfaceError`, a pool timeout, a disconnect, and the error after a lost connection. It does not count, so a database outage cannot fail a workflow.
 - Persistent: a defect, stored data that the engine cannot use, and a SQL error outside `OperationalError`. It counts once per pass, for the workflow.
-- The count is stored in `horsies_workflow_recovery_failures`, so a restart keeps it. A reaper pass in which a repair of the workflow finished and no repair of it raised a persistent error resets the count, so a raise after a repair counts from one. A pass that does not select the workflow, or whose repairs of it raised only transient errors, keeps the count.
+- The count is stored in `horsies_run_recovery_failures`, so a restart keeps it. A reaper pass in which a repair of the workflow finished and no repair of it raised a persistent error resets the count, so a raise after a repair counts from one. A pass that does not select the workflow, or whose repairs of it raised only transient errors, keeps the count.
 - At the limit: the node that raised goes `FAILED`, other `PENDING` and `READY` nodes go `SKIPPED`, and a stored first error stays. Live nodes finish, and the workflow goes `FAILED` at the last one. A `success_policy` that nodes met can then end it `COMPLETED`. With no live node it goes `FAILED` at once, with no `success_policy` evaluation.
 - A child at the limit fails its parent node with `SUB_WORKFLOW_FAILED`.
 - A phase-2 row whose progression raises counts toward `finalization_quarantine_after_attempts`. At that bound the row moves to quarantine and the workflow fails the same way.

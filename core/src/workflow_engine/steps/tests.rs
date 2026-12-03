@@ -35,9 +35,9 @@ async fn rows_of(broker: &PostgresBroker, statement: &BoundStatement<'_>) -> Vec
 
 async fn seed_workflow(pool: &TestPool, id: Uuid, status: &str, parent: Option<Uuid>) {
     sql::query(
-        "INSERT INTO horsies_workflows (
+        "INSERT INTO horsies_runs (
              id, name, status, on_error, definition_key, depth,
-             root_workflow_id, parent_workflow_id, parent_task_index,
+             root_run_id, parent_run_id, parent_node_index,
              sent_at, created_at, started_at, updated_at
          ) VALUES ($1, 'workflow_steps', $2, 'fail', $3, $4, $5, $6, $7,
                    NOW(), NOW(), NOW(), NOW())",
@@ -73,13 +73,13 @@ async fn seed_claimed_node(pool: &TestPool, workflow_id: Uuid, task_id: Uuid) {
     .await
     .expect("seed claimed task");
     sql::query(
-        "INSERT INTO horsies_workflow_tasks (
-             downstream_subworkflow, id, workflow_id, task_index, node_id, task_name, input,
+        "INSERT INTO horsies_graph_nodes (
+             downstream_child_graph, id, run_id, node_index, node_id, task_name, input,
              queue_name, priority, dependencies, allow_failed_deps, join_type, status,
-             is_subworkflow, task_id, created_at, max_retries, execution, retention_class_key
+             node_kind, task_id, created_at, max_retries, execution, retention_class_key
          ) VALUES (
              'NONE', $1, $2, 0, 'root', 'workflow_steps_task', '{}', 'default', 100, '{}',
-             FALSE, 'all', 'ENQUEUED', FALSE, $3, NOW(), 0, 'ISOLATED', 'forever'
+             FALSE, 'all', 'ENQUEUED', 'TASK', $3, NOW(), 0, 'ISOLATED', 'forever'
          )",
     )
     .bind(Uuid::new_v4())
@@ -94,13 +94,13 @@ async fn seed_claimed_node(pool: &TestPool, workflow_id: Uuid, task_id: Uuid) {
 /// `seed_workflow` names for a child.
 async fn seed_running_subworkflow_node(pool: &TestPool, workflow_id: Uuid, child_id: Uuid) {
     sql::query(
-        "INSERT INTO horsies_workflow_tasks (
-             downstream_subworkflow, id, workflow_id, task_index, node_id, task_name, input,
+        "INSERT INTO horsies_graph_nodes (
+             downstream_child_graph, id, run_id, node_index, node_id, task_name, input,
              queue_name, priority, dependencies, allow_failed_deps, join_type, status,
-             is_subworkflow, sub_workflow_params, sub_workflow_id, created_at
+             node_kind, child_input_given, child_run_id, created_at
          ) VALUES (
              'NONE', $1, $2, 0, 'child', '__sub_workflow:workflow_steps_child', '{}', 'default',
-             100, '{}', FALSE, 'all', 'RUNNING', TRUE, 'NOT_GIVEN', $3, NOW()
+             100, '{}', FALSE, 'all', 'RUNNING', 'CHILD_GRAPH', 'NOT_GIVEN', $3, NOW()
          )",
     )
     .bind(Uuid::new_v4())
@@ -112,7 +112,7 @@ async fn seed_running_subworkflow_node(pool: &TestPool, workflow_id: Uuid, child
 }
 
 async fn workflow_status(pool: &TestPool, id: Uuid) -> String {
-    sql::query_scalar("SELECT status FROM horsies_workflows WHERE id = $1")
+    sql::query_scalar("SELECT status FROM horsies_runs WHERE id = $1")
         .bind(id)
         .fetch_one(pool)
         .await
@@ -122,8 +122,8 @@ async fn workflow_status(pool: &TestPool, id: Uuid) -> String {
 /// Status and task id of the node at index 0.
 async fn root_node(pool: &TestPool, workflow_id: Uuid) -> (String, Option<Uuid>) {
     sql::query_as(
-        "SELECT status, task_id FROM horsies_workflow_tasks
-         WHERE workflow_id = $1 AND task_index = 0",
+        "SELECT status, task_id FROM horsies_graph_nodes
+         WHERE run_id = $1 AND node_index = 0",
     )
     .bind(workflow_id)
     .fetch_one(pool)

@@ -100,7 +100,7 @@ class TestTaskDetailFromHistory:
                     )
                     _ = await session.execute(
                         text(
-                            'INSERT INTO horsies_workflows '
+                            'INSERT INTO horsies_runs '
                             '(id, name, status, on_error, depth, '
                             'created_at, updated_at, sent_at) VALUES '
                             "(:w, 'legacy-wf', 'COMPLETED', 'fail', 0, "
@@ -112,15 +112,15 @@ class TestTaskDetailFromHistory:
                     )
                     _ = await session.execute(
                         text(
-                            'INSERT INTO horsies_workflow_tasks '
-                            '(downstream_subworkflow, id, workflow_id, task_id, task_index, '
+                            'INSERT INTO horsies_graph_nodes '
+                            '(downstream_child_graph, id, run_id, task_id, node_index, '
                             'task_name, input, queue_name, priority, '
                             'dependencies, allow_failed_deps, join_type, '
-                            'status, is_subworkflow, created_at, '
+                            'status, node_kind, created_at, '
                             'max_retries, execution, retention_class_key) '
                             'VALUES '
                             "('NONE', :n, :w, :t, 0, 'legacy.task', '{}', 'default', "
-                            "50, '{}', FALSE, 'all', 'COMPLETED', FALSE, "
+                            "50, '{}', FALSE, 'all', 'COMPLETED', 'TASK', "
                             "statement_timestamp(), 0, 'ISOLATED', "
                             "'standard_30d')"
                         ),

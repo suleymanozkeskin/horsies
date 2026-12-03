@@ -2007,7 +2007,7 @@ async fn clean_w4(pool: &TestPool, prefix: &str) {
     for statement in [
         "DELETE FROM horsies_task_history WHERE task_name LIKE $1",
         "DELETE FROM horsies_tasks WHERE task_name LIKE $1",
-        "DELETE FROM horsies_workflows WHERE name LIKE $1",
+        "DELETE FROM horsies_runs WHERE name LIKE $1",
     ] {
         sql::query(statement)
             .bind(&pattern)
@@ -2858,9 +2858,9 @@ async fn the_run_route_answers_the_run_its_failed_indices_and_its_edges() {
     let pool = migrated_pool().await;
     let run_id = Uuid::new_v4();
     sql::query(
-        "INSERT INTO horsies_workflows (
-            id, name, definition_key, status, on_error, output_task_index, success_policy,
-            result, error, parent_workflow_id, parent_task_index, root_workflow_id, depth,
+        "INSERT INTO horsies_runs (
+            id, name, definition_key, status, on_error, output_node_index, success_policy,
+            result, error, parent_run_id, parent_node_index, root_run_id, depth,
             sent_at, created_at, started_at, completed_at, updated_at
         ) VALUES (
             $1, 'web_run_detail_flow', 'tests.alpha.v1', 'FAILED', 'fail', NULL, NULL,
@@ -2874,19 +2874,19 @@ async fn the_run_route_answers_the_run_its_failed_indices_and_its_edges() {
     .await
     .unwrap();
     sql::query(
-        "INSERT INTO horsies_workflow_tasks (
-            downstream_subworkflow,
-            id, workflow_id, task_index, node_id, task_name, input, queue_name, priority,
-            dependencies, args_from, workflow_ctx_from, allow_failed_deps, join_type,
+        "INSERT INTO horsies_graph_nodes (
+            downstream_child_graph,
+            id, run_id, node_index, node_id, task_name, input, queue_name, priority,
+            dependencies, args_from, context_from, allow_failed_deps, join_type,
             min_success, task_options, max_retries, execution, good_until,
-            retention_class_key, status, task_id, is_subworkflow, sub_workflow_id,
-            sub_workflow_name, sub_definition_key, sub_workflow_summary, result, error,
+            retention_class_key, status, task_id, node_kind, child_run_id,
+            child_workflow_name, child_builder_name, child_run_summary, result, error,
             created_at, started_at, completed_at
         ) VALUES (
             'NONE', $1, $2, 0, NULL, 'web_run_detail_task', '{}', 'default', 100,
             '{}'::integer[], NULL, NULL, FALSE, 'all',
             NULL, NULL, 0, 'ISOLATED', NULL,
-            'forever', 'FAILED', NULL, FALSE, NULL,
+            'forever', 'FAILED', NULL, 'TASK', NULL,
             NULL, NULL, NULL, NULL, NULL,
             NOW() - interval '120 seconds', NULL, NULL
         )",
@@ -2903,7 +2903,7 @@ async fn the_run_route_answers_the_run_its_failed_indices_and_its_edges() {
         .unwrap();
     let status = response.status();
     let body = json(response).await;
-    sql::query("DELETE FROM horsies_workflows WHERE id = $1")
+    sql::query("DELETE FROM horsies_runs WHERE id = $1")
         .bind(run_id)
         .execute(&pool)
         .await
@@ -3127,9 +3127,9 @@ impl crate::ChildSpecSource for RaisingChildBuild {
 async fn seed_paused_parent_of_a_ready_child(pool: &TestPool, prefix: &str) -> Uuid {
     let workflow_id = Uuid::new_v4();
     sql::query(
-        "INSERT INTO horsies_workflows (
+        "INSERT INTO horsies_runs (
              id, name, status, on_error, definition_key, depth,
-             root_workflow_id, sent_at, created_at, started_at,
+             root_run_id, sent_at, created_at, started_at,
              completed_at, updated_at
          ) VALUES (
              $1, $2, 'PAUSED', 'fail', 'web.resume.parent.v1', 0, $1,
@@ -3142,19 +3142,19 @@ async fn seed_paused_parent_of_a_ready_child(pool: &TestPool, prefix: &str) -> U
     .await
     .expect("seed the PAUSED workflow");
     sql::query(
-        "INSERT INTO horsies_workflow_tasks (
-             id, workflow_id, task_index, node_id, task_name, input, queue_name, priority,
-             dependencies, args_from, workflow_ctx_from, allow_failed_deps, join_type,
+        "INSERT INTO horsies_graph_nodes (
+             id, run_id, node_index, node_id, task_name, input, queue_name, priority,
+             dependencies, args_from, context_from, allow_failed_deps, join_type,
              min_success, task_options, max_retries, execution, good_until,
-             retention_class_key, status, task_id, is_subworkflow, sub_workflow_id,
-             sub_workflow_name, sub_definition_key, sub_workflow_params,
-             downstream_subworkflow, sub_workflow_summary, result,
+             retention_class_key, status, task_id, node_kind, child_run_id,
+             child_workflow_name, child_builder_name, child_input_given,
+             downstream_child_graph, child_run_summary, result,
              created_at, started_at, completed_at
          ) VALUES (
              $1, $2, 0, 'node_0', 'web_resume_child', '{}', 'default', 100,
              '{}', NULL, NULL, FALSE, 'all',
              NULL, NULL, NULL, NULL, NULL,
-             NULL, 'READY', NULL, TRUE, NULL,
+             NULL, 'READY', NULL, 'CHILD_GRAPH', NULL,
              'web_resume_child', 'web.resume.child.v1', 'NOT_GIVEN',
              'NONE', NULL, NULL,
              NOW(), NULL, NULL
@@ -3200,8 +3200,8 @@ async fn a_resume_whose_child_build_raised_is_python_s_internal_server_error() {
         .expect("response body");
     let (workflow_status, node_status): (String, String) = sql::query_as(
         "SELECT w.status, t.status
-         FROM horsies_workflows w
-         JOIN horsies_workflow_tasks t ON t.workflow_id = w.id AND t.task_index = 0
+         FROM horsies_runs w
+         JOIN horsies_graph_nodes t ON t.run_id = w.id AND t.node_index = 0
          WHERE w.id = $1",
     )
     .bind(workflow_id)

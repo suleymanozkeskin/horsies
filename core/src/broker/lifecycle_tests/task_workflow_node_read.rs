@@ -46,7 +46,7 @@ async fn a_workflow_with_no_stored_root_is_its_own_root() {
     let pool = pool().await;
     let workflow_id = Uuid::new_v4();
     seed_workflow(&pool, workflow_id, "RUNNING").await;
-    sql::query("UPDATE horsies_workflows SET root_workflow_id = NULL WHERE id = $1")
+    sql::query("UPDATE horsies_runs SET root_run_id = NULL WHERE id = $1")
         .bind(workflow_id)
         .execute(&pool)
         .await

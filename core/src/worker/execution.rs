@@ -1102,7 +1102,7 @@ pub(crate) async fn finalize_workflow_phase(
     phase_two: PhaseTwoForm,
 ) -> Result<OwedParentAdvances, FinalizeError> {
     // Workflow membership is carried on the task row (is_workflow_task), set at
-    // insert time — no per-task JOIN to horsies_workflow_tasks needed here.
+    // insert time — no per-task JOIN to horsies_graph_nodes needed here.
     match is_workflow_task {
         true => {
             Box::pin(finish_workflow_node(
@@ -1292,7 +1292,7 @@ fn node_finish_outcome(
 /// Whether a task has a phase-2 record. Its status is not read: the node
 /// finish takes the node status from the record's kind.
 const PENDING_PHASE_TWO_EXISTS_SQL: &str =
-    "SELECT EXISTS (SELECT 1 FROM horsies_workflow_phase2_pending WHERE task_id = $1)";
+    "SELECT EXISTS (SELECT 1 FROM horsies_run_phase2_pending WHERE task_id = $1)";
 
 /// What the phase-2 record of a committed workflow write owes, as a replay
 /// reads it.

@@ -79,6 +79,18 @@ impl MigrationTestDatabase {
             .await
     }
 
+    /// Runs the install of `horsies upgrade` for `own` with the fleet lock
+    /// after it requests and begins the advance from the line before this
+    /// build's to this build's line ([`begin_advance_to_this_build`]): the
+    /// install applies the rest of the chain and settles the advance in its
+    /// last migration. A database settled at the line before this build's
+    /// gets the run-tables migration (`Exclusive`, the first migration of
+    /// this build's line) only through an advance.
+    async fn advance_install(&self, own: ClientFamily) -> Result<(), SchemaInstallError> {
+        begin_advance_to_this_build(self).await;
+        self.upgrade_install(own, InstallLockPlan::fleet()).await
+    }
+
     /// Runs the install for `own` with `lock`, `rule` and `log` through a new
     /// core handle, and closes the handle.
     async fn install_with(
@@ -117,7 +129,9 @@ impl MigrationTestDatabase {
 
     /// Applies the migrations of the embedded chain at positions `first` up
     /// to `end` (not included), in order, with `own` as the family
-    /// ([`apply_chain`] on the first `end` migrations, from `first`).
+    /// ([`apply_chain`] on the first `end` migrations, from `first`). The
+    /// first line it settles is the line of a build whose chain is those
+    /// `end` migrations ([`line_of_a_chain_of`]).
     async fn apply_embedded(&self, own: ClientFamily, first: usize, end: usize) {
         let handle = core_handle(self.database.url());
         let open = handle
@@ -135,7 +149,7 @@ impl MigrationTestDatabase {
             &embedded_migrations()[..end],
             first,
             own,
-            ChainSettle::FirstLine(RELEASE_LINE),
+            ChainSettle::FirstLine(line_of_a_chain_of(end)),
             StatementLog::Off,
         )
         .await
@@ -182,6 +196,18 @@ impl MigrationTestDatabase {
 
     async fn drop(self) {
         self.database.drop().await;
+    }
+}
+
+/// The release line of a build whose chain is the first `end` migrations
+/// of the embedded chain: this build's line when that chain holds the
+/// run-tables migration, the first migration of this build's line; the
+/// line before this build's otherwise.
+fn line_of_a_chain_of(end: usize) -> ReleaseLine {
+    match end > position_of_version(RUN_TABLES_MIGRATION_VERSION) {
+        true => RELEASE_LINE,
+        false => ReleaseLine::from_stored(line_before_this_build())
+            .unwrap_or_else(|cause| panic!("the line before this build's: {cause}")),
     }
 }
 
@@ -6591,7 +6617,7 @@ fn the_schedule_refused_fires_is_the_twenty_ninth_migration() {
     );
 }
 
-/// Migration 1029 is the newest link of the chain: it publishes no reader,
+/// Migration 1029 is the thirtieth link of the chain: it publishes no reader,
 /// declares no index step, admits no client family, locks no table
 /// (`Online`), and its checksum is SHA-384 of its file. Its text names no
 /// schema, holds no transaction control, creates, drops and alters nothing,
@@ -6599,17 +6625,15 @@ fn the_schedule_refused_fires_is_the_twenty_ninth_migration() {
 /// command reads in place, each with its argument list and result. Each
 /// answer that found a commit calls `horsies_commit_waits_for_replication`
 /// once: `ANSWER` and `TASK` of `horsies_command_result`, `ANSWER`, `TASK`
-/// and `TASK` from history of `horsies_rerun_command_result`. The file list
-/// of the harnesses ends with this file.
+/// and `TASK` from history of `horsies_rerun_command_result`. Migration
+/// 1030 follows it.
 #[test]
-fn the_command_read_waits_for_a_found_commit_is_the_newest_migration() {
+fn the_command_read_waits_for_a_found_commit_is_the_thirtieth_migration() {
     let chain = embedded_migrations();
-    let (version, name, text) = *LATER_MIGRATION_FILES
-        .last()
-        .expect("the chain has migrations after the baseline");
-    let migration = chain.last().expect("the chain is not empty");
-    assert_eq!(chain.len(), LATER_MIGRATION_FILES.len() + 1);
-    assert_eq!(chain.len() - 1, advance_self_healing_position() + 5);
+    let (version, name, text) = LATER_MIGRATION_FILES[28];
+    let position = advance_self_healing_position() + 5;
+    let migration = &chain[position];
+    assert_eq!(position, 29);
     assert_eq!(
         version,
         COMMAND_READ_WAITS_FOR_A_FOUND_COMMIT_MIGRATION_VERSION
@@ -6626,10 +6650,7 @@ fn the_command_read_waits_for_a_found_commit_is_the_newest_migration() {
         ClientFamily::Rust,
         ClientFamily::TypeScript,
     ] {
-        assert_eq!(
-            family_row_at(chain, chain.len() - 1, own),
-            FamilyRow::NotWritten
-        );
+        assert_eq!(family_row_at(chain, position, own), FamilyRow::NotWritten);
     }
     assert_eq!(migration.readers, ReaderPublication::NotPublished);
     assert!(migration.exact_indexes.is_empty());
@@ -6638,10 +6659,6 @@ fn the_command_read_waits_for_a_found_commit_is_the_newest_migration() {
     assert_eq!(
         migration.checksum.as_slice(),
         Sha384::digest(text.as_bytes()).as_slice()
-    );
-    assert_eq!(
-        expected_schema_version(),
-        COMMAND_READ_WAITS_FOR_A_FOUND_COMMIT_MIGRATION_VERSION
     );
     assert!(
         !text.contains("public."),
@@ -6683,12 +6700,101 @@ fn the_command_read_waits_for_a_found_commit_is_the_newest_migration() {
     );
     let files = migration_sql_file_texts();
     assert_eq!(
+        files[BASELINE_SQL_FILE_TEXTS.len() + 28],
+        (version, name, text)
+    );
+}
+
+/// Migration 1030 is the newest link of the chain: it publishes no reader,
+/// declares no index step outside its transaction, admits no client family,
+/// and locks the six run tables (`Exclusive`: the renames and the CHECK on
+/// the run state take ACCESS EXCLUSIVE and the CHECK reads every run row).
+/// Its checksum is SHA-384 of its file. Its text names no schema and holds
+/// no transaction control. It renames the six run tables, drops and
+/// re-creates the functions that read them under their own names, and
+/// creates and drops no table. The file list of the harnesses ends with
+/// this file.
+#[test]
+fn the_run_tables_is_the_newest_migration() {
+    let chain = embedded_migrations();
+    let (version, name, text) = *LATER_MIGRATION_FILES
+        .last()
+        .expect("the chain has migrations after the baseline");
+    let migration = chain.last().expect("the chain is not empty");
+    assert_eq!(chain.len(), LATER_MIGRATION_FILES.len() + 1);
+    assert_eq!(chain.len() - 1, advance_self_healing_position() + 6);
+    assert_eq!(version, RUN_TABLES_MIGRATION_VERSION);
+    assert_eq!(migration.version, 1030);
+    assert_eq!(migration.description, "run tables");
+    assert_eq!(migration.locking, MigrationLocking::Exclusive);
+    assert!(migration.admitted_families.is_empty());
+    for own in [
+        ClientFamily::Python,
+        ClientFamily::Rust,
+        ClientFamily::TypeScript,
+    ] {
+        assert_eq!(
+            family_row_at(chain, chain.len() - 1, own),
+            FamilyRow::NotWritten
+        );
+    }
+    assert_eq!(migration.readers, ReaderPublication::NotPublished);
+    assert!(migration.exact_indexes.is_empty());
+    assert!(migration.retired_indexes.is_empty());
+    assert_eq!(migration.script.sql(), text);
+    assert_eq!(
+        migration.checksum.as_slice(),
+        Sha384::digest(text.as_bytes()).as_slice()
+    );
+    assert_eq!(expected_schema_version(), RUN_TABLES_MIGRATION_VERSION);
+    assert!(
+        !text.contains("public."),
+        "the migration names the public schema"
+    );
+    for statement in top_level_lines(text) {
+        let upper = statement.to_uppercase();
+        assert!(
+            !["BEGIN;", "COMMIT;", "ROLLBACK;", "START TRANSACTION;"].contains(&upper.as_str()),
+            "the migration holds transaction control: {statement}"
+        );
+        for refused in ["CREATE TABLE", "DROP TABLE", "INSERT ", "DELETE "] {
+            assert!(
+                !upper.starts_with(refused),
+                "the migration creates, drops or writes a table: {statement}"
+            );
+        }
+    }
+    for (old, new) in [
+        ("horsies_workflows", "horsies_runs"),
+        ("horsies_workflow_tasks", "horsies_graph_nodes"),
+        ("horsies_workflow_events", "horsies_run_events"),
+        (
+            "horsies_workflow_phase2_pending",
+            "horsies_run_phase2_pending",
+        ),
+        (
+            "horsies_workflow_phase2_quarantine",
+            "horsies_run_phase2_quarantine",
+        ),
+        (
+            "horsies_workflow_recovery_failures",
+            "horsies_run_recovery_failures",
+        ),
+    ] {
+        assert_eq!(
+            text.matches(&format!("ALTER TABLE {old} RENAME TO {new};"))
+                .count(),
+            1,
+            "the migration renames {old} to {new} once"
+        );
+    }
+    let files = migration_sql_file_texts();
+    assert_eq!(
         files.len(),
         BASELINE_SQL_FILE_TEXTS.len() + LATER_MIGRATION_FILES.len()
     );
     assert_eq!(files.last(), Some(&(version, name, text)));
 }
-
 /// A build whose chain ends before migration 1021 meets a database that
 /// applied migration 1021: the classification finds a version above its chain, which the stored
 /// release line decides.
@@ -6925,9 +7031,9 @@ async fn the_key_horizon_migration_admits_1825_days_over_stored_reservations() {
     assert!(added.contains("NOT VALID"), "{added}");
     assert!(!added_validated, "1014 adds the CHECK NOT VALID");
     database
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
+        .advance_install(ClientFamily::Rust)
         .await
-        .expect("apply migration 1015");
+        .expect("apply migration 1015 and the rest of the chain");
     let (after, after_validated) = window_check(&database).await;
     assert!(after.contains("1825 days"), "{after}");
     assert!(!after.contains("NOT VALID"), "{after}");
@@ -7044,9 +7150,9 @@ async fn each_install_writes_one_installation_id_that_a_second_install_keeps() {
         .get(0);
     assert_eq!(absent, None);
     before_1013
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
+        .advance_install(ClientFamily::Rust)
         .await
-        .expect("apply migration 1013");
+        .expect("apply migration 1013 and the rest of the chain");
     let (upgraded_id, _) = installation_row(&before_1013).await;
     assert_ne!(upgraded_id, first_id);
     first.drop().await;
@@ -7381,7 +7487,7 @@ async fn a_0_8_0_database_with_workflows_gets_the_event_table_with_no_event() {
 
     let events: i64 = database
         .client()
-        .query_one("SELECT count(*) FROM horsies_workflow_events", &[])
+        .query_one("SELECT count(*) FROM horsies_run_events", &[])
         .await
         .expect("count the events")
         .get(0);
@@ -7390,7 +7496,7 @@ async fn a_0_8_0_database_with_workflows_gets_the_event_table_with_no_event() {
         .client()
         .query(
             "SELECT conname::text, convalidated FROM pg_constraint
-             WHERE conrelid = 'horsies_workflow_events'::regclass AND contype IN ('c', 'f')
+             WHERE conrelid = 'horsies_run_events'::regclass AND contype IN ('c', 'f')
              ORDER BY conname",
             &[],
         )
@@ -7402,9 +7508,9 @@ async fn a_0_8_0_database_with_workflows_gets_the_event_table_with_no_event() {
     assert_eq!(
         constraints,
         vec![
-            ("horsies_workflow_events_kind_shape".to_owned(), true),
-            ("horsies_workflow_events_node_fkey".to_owned(), true),
-            ("horsies_workflow_events_run_fkey".to_owned(), true),
+            ("horsies_run_events_kind_shape".to_owned(), true),
+            ("horsies_run_events_node_fkey".to_owned(), true),
+            ("horsies_run_events_run_fkey".to_owned(), true),
         ]
     );
 
@@ -7417,7 +7523,7 @@ async fn a_0_8_0_database_with_workflows_gets_the_event_table_with_no_event() {
     let paused: Vec<(String, String)> = database
         .client()
         .query(
-            "SELECT workflow_id::text, event_kind::text FROM horsies_workflow_events ORDER BY event_id",
+            "SELECT run_id::text, event_kind::text FROM horsies_run_events ORDER BY event_id",
             &[],
         )
         .await
@@ -7464,7 +7570,7 @@ async fn a_1001_database_with_workflows_gets_the_start_command_columns_with_no_v
         .client()
         .query(
             "SELECT name::text, num_nonnulls(command_fingerprint_version, command_fingerprint)
-             FROM horsies_workflows ORDER BY name",
+             FROM horsies_runs ORDER BY name",
             &[],
         )
         .await
@@ -7483,7 +7589,7 @@ async fn a_1001_database_with_workflows_gets_the_start_command_columns_with_no_v
         .client()
         .query_one(
             "SELECT convalidated FROM pg_constraint
-             WHERE conname = 'horsies_workflows_command_fingerprint_by_origin'",
+             WHERE conname = 'horsies_runs_command_fingerprint_by_origin'",
             &[],
         )
         .await
@@ -7632,9 +7738,9 @@ async fn a_fresh_install_and_an_upgraded_database_end_in_the_same_shape() {
         .install_first_migrations(ClientFamily::Rust, installation_position())
         .await;
     before_1013
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
+        .advance_install(ClientFamily::Rust)
         .await
-        .expect("apply migration 1013");
+        .expect("apply migration 1013 and the rest of the chain");
 
     let fresh_shape = schema_shape(&fresh).await;
     assert_eq!(fresh_shape, schema_shape(&upgraded).await);
@@ -9493,11 +9599,12 @@ fn each_migration_declares_how_it_locks() {
             (1027, online),
             (1028, online),
             (1029, online),
+            (1030, exclusive),
         ]
     );
     assert_eq!(
         exclusive_migration_versions(),
-        vec![1001, 1002, 1003, 1004, 1005, 1006, 1012]
+        vec![1001, 1002, 1003, 1004, 1005, 1006, 1012, 1030]
     );
 }
 

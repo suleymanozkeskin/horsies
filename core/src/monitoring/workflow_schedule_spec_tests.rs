@@ -231,7 +231,7 @@ async fn the_run_and_its_node_carry_the_trace_id_of_their_start() {
     let untraced = RunSeed::running("beta_flow");
     seed_run(&database.pool, &untraced).await;
     sql::query(
-        "UPDATE horsies_workflows SET trace_carrier = '{\"traceparent\":\"c3\"}', \
+        "UPDATE horsies_runs SET trace_carrier = '{\"traceparent\":\"c3\"}', \
          trace_id = decode(repeat('c3', 16), 'hex') WHERE id = $1",
     )
     .bind(traced.id)

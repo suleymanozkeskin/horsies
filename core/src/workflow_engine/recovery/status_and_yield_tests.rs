@@ -39,7 +39,7 @@ const DISCOVERY_ROW_LIMIT: i64 = 1_000;
 const AUDIT_PAGE_ROWS: i64 = 200;
 
 /// The partial index of nonterminal nodes (`0002_indexes.sql`).
-const NONTERMINAL_NODE_INDEX: &str = "idx_horsies_workflow_tasks_nonterminal";
+const NONTERMINAL_NODE_INDEX: &str = "idx_horsies_graph_nodes_nonterminal";
 
 /// Every node status with the text that the enum writes for it. The match
 /// does not compile when a status is added.
@@ -89,10 +89,10 @@ async fn owned_database() -> (TestDatabase, TestPool) {
 async fn seed_running_workflow(pool: &TestPool) -> Uuid {
     let workflow_id = Uuid::new_v4();
     sql::query(
-        "INSERT INTO horsies_workflows (
-             id, name, status, on_error, definition_key, depth, root_workflow_id,
+        "INSERT INTO horsies_runs (
+             id, name, status, on_error, definition_key, depth, root_run_id,
              sent_at, created_at, started_at, updated_at
-         ) VALUES ($1, 'recovery_status', 'RUNNING', 'fail', $2, 0, $1,
+         ) VALUES ($1, 'recovery_status', 'ACTIVE', 'fail', $2, 0, $1,
                    NOW(), NOW(), NOW(), NOW())",
     )
     .bind(workflow_id)
@@ -112,13 +112,13 @@ async fn seed_node(
     status: &str,
 ) {
     sql::query(
-        "INSERT INTO horsies_workflow_tasks (
-             downstream_subworkflow, id, workflow_id, task_index, node_id, task_name, input,
+        "INSERT INTO horsies_graph_nodes (
+             downstream_child_graph, id, run_id, node_index, node_id, task_name, input,
              queue_name, priority, dependencies, allow_failed_deps, join_type, status,
-             is_subworkflow, max_retries, execution, retention_class_key, created_at
+             node_kind, max_retries, execution, retention_class_key, created_at
          ) VALUES (
              'NONE', $1, $2, $3, $4, 'recovery_status_task', '{}', 'default', 100, $5, FALSE,
-             'all', $6, FALSE, 0, 'ISOLATED', 'forever', NOW()
+             'all', $6, 'TASK', 0, 'ISOLATED', 'forever', NOW()
          )",
     )
     .bind(Uuid::new_v4())
@@ -262,7 +262,7 @@ async fn the_nonterminal_node_index_holds_exactly_the_nonterminal_statuses() {
     .await
     .expect("read the predicate of the partial index");
     let evaluation = format!(
-        "SELECT ({predicate}) FROM (SELECT $1::character varying AS status) AS horsies_workflow_tasks"
+        "SELECT ({predicate}) FROM (SELECT $1::character varying AS status) AS horsies_graph_nodes"
     );
 
     for (status, text) in every_node_status() {

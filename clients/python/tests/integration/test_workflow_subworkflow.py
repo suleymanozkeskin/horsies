@@ -224,7 +224,7 @@ class TestSubworkflowIntegration:
         broker: PostgresBroker,
         app: Horsies,
     ) -> tuple[AsyncSession, PostgresBroker, Horsies]:
-        await session.execute(text('TRUNCATE horsies_workflow_tasks, horsies_workflows, horsies_tasks CASCADE'))
+        await session.execute(text('TRUNCATE horsies_graph_nodes, horsies_runs, horsies_tasks CASCADE'))
         await session.commit()
         return session, broker, app
 
@@ -236,9 +236,9 @@ class TestSubworkflowIntegration:
     ) -> tuple[Any, ...] | None:
         res = await session.execute(
             text("""
-                SELECT status, sub_workflow_id, result
-                FROM horsies_workflow_tasks
-                WHERE workflow_id = :wf_id AND task_index = :idx
+                SELECT status, child_run_id, result
+                FROM horsies_graph_nodes
+                WHERE run_id = :wf_id AND node_index = :idx
             """),
             {'wf_id': workflow_id, 'idx': task_index},
         )
@@ -303,12 +303,12 @@ class TestSubworkflowIntegration:
         handle = await start_ok(spec, broker)
 
         # Sanity: the persisted subworkflow row's task_name collides with
-        # the registered task name, and sub_definition_key is the unique key.
+        # the registered task name, and child_builder_name is the unique key.
         row = await session.execute(
             text(
-                'SELECT task_name, sub_definition_key, is_subworkflow '
-                'FROM horsies_workflow_tasks '
-                'WHERE workflow_id = :wf_id AND task_index = 0'
+                'SELECT task_name, child_builder_name, node_kind '
+                'FROM horsies_graph_nodes '
+                'WHERE run_id = :wf_id AND node_index = 0'
             ),
             {'wf_id': handle.workflow_id},
         )
@@ -316,7 +316,7 @@ class TestSubworkflowIntegration:
         assert meta is not None
         assert meta[0] == 'collision_shared_name'  # collides with the task
         assert meta[1] == 'tests.collision_child.v1'  # unique key
-        assert meta[2] is True
+        assert meta[2] == 'CHILD_GRAPH'
 
         # Complete the child workflow's inner task (returns int 42).
         await self._complete_child_workflow(
@@ -388,7 +388,7 @@ class TestSubworkflowIntegration:
 
         # Check parent depth
         parent_depth = await session.execute(
-            text('SELECT depth FROM horsies_workflows WHERE id = :wf_id'),
+            text('SELECT depth FROM horsies_runs WHERE id = :wf_id'),
             {'wf_id': handle.workflow_id},
         )
         assert parent_depth.scalar_one() == 0
@@ -400,7 +400,7 @@ class TestSubworkflowIntegration:
         assert isinstance(child_id, str)
 
         child_depth = await session.execute(
-            text('SELECT depth FROM horsies_workflows WHERE id = :wf_id'),
+            text('SELECT depth FROM horsies_runs WHERE id = :wf_id'),
             {'wf_id': child_id},
         )
         assert child_depth.scalar_one() == 1
@@ -433,7 +433,7 @@ class TestSubworkflowIntegration:
 
         # Check root_workflow_id
         child_row = await session.execute(
-            text('SELECT root_workflow_id FROM horsies_workflows WHERE id = :wf_id'),
+            text('SELECT root_run_id FROM horsies_runs WHERE id = :wf_id'),
             {'wf_id': child_id},
         )
         root_id = child_row.scalar_one()
@@ -465,7 +465,7 @@ class TestSubworkflowIntegration:
 
         # Parent depth = 0
         parent_depth_row = await session.execute(
-            text('SELECT depth FROM horsies_workflows WHERE id = :wf_id'),
+            text('SELECT depth FROM horsies_runs WHERE id = :wf_id'),
             {'wf_id': handle.workflow_id},
         )
         assert parent_depth_row.scalar_one() == 0
@@ -477,7 +477,7 @@ class TestSubworkflowIntegration:
         assert isinstance(middle_id, str)
 
         middle_depth_row = await session.execute(
-            text('SELECT depth, root_workflow_id FROM horsies_workflows WHERE id = :wf_id'),
+            text('SELECT depth, root_run_id FROM horsies_runs WHERE id = :wf_id'),
             {'wf_id': middle_id},
         )
         middle_info = middle_depth_row.fetchone()
@@ -488,8 +488,8 @@ class TestSubworkflowIntegration:
         # Grandchild workflow: depth = 2, same root
         grandchild_row = await session.execute(
             text("""
-                SELECT sub_workflow_id FROM horsies_workflow_tasks
-                WHERE workflow_id = :wf_id AND task_index = 0
+                SELECT child_run_id FROM horsies_graph_nodes
+                WHERE run_id = :wf_id AND node_index = 0
             """),
             {'wf_id': middle_id},
         )
@@ -499,7 +499,7 @@ class TestSubworkflowIntegration:
         assert isinstance(grandchild_id, str)
 
         grandchild_depth_row = await session.execute(
-            text('SELECT depth, root_workflow_id FROM horsies_workflows WHERE id = :wf_id'),
+            text('SELECT depth, root_run_id FROM horsies_runs WHERE id = :wf_id'),
             {'wf_id': grandchild_id},
         )
         grandchild_info = grandchild_depth_row.fetchone()
@@ -637,7 +637,7 @@ class TestSubworkflowKwargsTypedSerde:
     ) -> tuple[AsyncSession, PostgresBroker, Horsies]:
         await session.execute(
             text(
-                'TRUNCATE horsies_workflow_tasks, horsies_workflows, '
+                'TRUNCATE horsies_graph_nodes, horsies_runs, '
                 'horsies_tasks CASCADE',
             ),
         )
@@ -708,8 +708,8 @@ class TestSubworkflowKwargsTypedSerde:
 
         res = await session.execute(
             text(
-                'SELECT input FROM horsies_workflow_tasks '
-                'WHERE workflow_id = :wf_id AND task_index = 0',
+                'SELECT input FROM horsies_graph_nodes '
+                'WHERE run_id = :wf_id AND node_index = 0',
             ),
             {'wf_id': handle.workflow_id},
         )

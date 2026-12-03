@@ -409,8 +409,8 @@ async fn end_the_node(database: &TestDatabase, worker: &PostgresBroker, workflow
     let task_id: Option<Uuid> = database
         .client()
         .query_one(
-            "SELECT task_id FROM horsies_workflow_tasks
-             WHERE workflow_id = $1 AND task_index = 0",
+            "SELECT task_id FROM horsies_graph_nodes
+             WHERE run_id = $1 AND node_index = 0",
             &[&workflow_id],
         )
         .await
@@ -445,7 +445,7 @@ async fn node_ids(database: &TestDatabase, workflow_id: Uuid) -> Vec<String> {
     database
         .client()
         .query(
-            "SELECT node_id FROM horsies_workflow_tasks WHERE workflow_id = $1 ORDER BY task_index",
+            "SELECT node_id FROM horsies_graph_nodes WHERE run_id = $1 ORDER BY node_index",
             &[&workflow_id],
         )
         .await
@@ -460,7 +460,7 @@ async fn workflow_rows(database: &TestDatabase) -> Vec<(Uuid, String, String)> {
     database
         .client()
         .query(
-            "SELECT id, name, status FROM horsies_workflows ORDER BY name",
+            "SELECT id, name, status FROM horsies_runs ORDER BY name",
             &[],
         )
         .await
@@ -908,7 +908,7 @@ async fn blocking_app_starts_write_find_or_refuse_by_the_workflow_id() {
         vec![(
             started,
             "blocking_views_app_start".to_owned(),
-            "RUNNING".to_owned()
+            "ACTIVE".to_owned()
         )]
     );
     assert_eq!(
@@ -969,10 +969,10 @@ async fn a_run_with_no_stored_start_command_is_returned_to_a_start_with_its_id()
     database
         .client()
         .execute(
-            "INSERT INTO horsies_workflows (
-                 id, name, definition_key, status, on_error, depth, root_workflow_id, sent_at,
+            "INSERT INTO horsies_runs (
+                 id, name, definition_key, status, on_error, depth, root_run_id, sent_at,
                  created_at, started_at, updated_at
-             ) VALUES ($1, 'start_once_unrecorded', NULL, 'RUNNING', 'fail', 0, $1, NOW(), NOW(),
+             ) VALUES ($1, 'start_once_unrecorded', NULL, 'ACTIVE', 'fail', 0, $1, NOW(), NOW(),
                        NOW(), NOW())",
             &[&workflow_id],
         )
@@ -1035,9 +1035,9 @@ async fn blocking_function_and_template_starts_write_their_workflows() {
     .await;
 
     let mut expected = vec![
-        (nightly, Nightly::name().to_owned(), "RUNNING".to_owned()),
-        (regional, Regional::name().to_owned(), "RUNNING".to_owned()),
-        (chosen, Regional::name().to_owned(), "RUNNING".to_owned()),
+        (nightly, Nightly::name().to_owned(), "ACTIVE".to_owned()),
+        (regional, Regional::name().to_owned(), "ACTIVE".to_owned()),
+        (chosen, Regional::name().to_owned(), "ACTIVE".to_owned()),
     ];
     let mut rows = workflow_rows(&database).await;
     expected.sort();
@@ -1080,12 +1080,12 @@ async fn blocking_starts_by_type_write_their_workflows() {
         (
             nightly,
             ByTypeNightly::name().to_owned(),
-            "RUNNING".to_owned(),
+            "ACTIVE".to_owned(),
         ),
         (
             regional,
             ByTypeRegional::name().to_owned(),
-            "RUNNING".to_owned(),
+            "ACTIVE".to_owned(),
         ),
     ];
     let mut rows = workflow_rows(&database).await;
@@ -1128,7 +1128,7 @@ async fn a_blocking_resend_start_writes_the_refused_start_with_its_workflow_id()
 
     assert_eq!(
         workflow_rows(&database).await,
-        vec![(refused_id, Nightly::name().to_owned(), "RUNNING".to_owned())]
+        vec![(refused_id, Nightly::name().to_owned(), "ACTIVE".to_owned())]
     );
     worker.close().await;
     database.drop().await;
@@ -1151,7 +1151,7 @@ async fn blocking_handle_reads_of_a_running_workflow() {
         let view = handle.blocking();
 
         let status = view.status();
-        assert!(matches!(status, Ok(WorkflowStatus::Running)), "{status:?}");
+        assert!(matches!(status, Ok(WorkflowStatus::Active)), "{status:?}");
         let nodes = view.nodes().expect("the nodes of the workflow");
         match nodes.as_slice() {
             [node] => {
@@ -1223,7 +1223,7 @@ async fn blocking_pause_and_resume_move_the_workflow_between_running_and_paused(
         let resumed = view.resume();
         assert!(matches!(resumed, Ok(true)), "{resumed:?}");
         let status = view.status();
-        assert!(matches!(status, Ok(WorkflowStatus::Running)), "{status:?}");
+        assert!(matches!(status, Ok(WorkflowStatus::Active)), "{status:?}");
         let resumed_again = view.resume();
         assert!(matches!(resumed_again, Ok(false)), "{resumed_again:?}");
     })

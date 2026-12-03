@@ -64,7 +64,7 @@ impl sql::FromTestRow for StoredNode {
             dependencies: sql::named(row, "dependencies")?,
             args_from: sql::named(row, "args_from")?,
             // The stored column names differ from the public names on purpose.
-            workflow_context_from: sql::named(row, "workflow_ctx_from")?,
+            workflow_context_from: sql::named(row, "context_from")?,
             allow_failed_dependencies: sql::named(row, "allow_failed_deps")?,
             task_options: sql::named(row, "task_options")?,
             max_retries: sql::named(row, "max_retries")?,
@@ -74,9 +74,9 @@ impl sql::FromTestRow for StoredNode {
 
 async fn stored_node(pool: &TestPool, workflow_id: Uuid, task_index: i32) -> StoredNode {
     sql::query_as(
-        "SELECT dependencies, args_from, workflow_ctx_from::text[] AS workflow_ctx_from,
+        "SELECT dependencies, args_from, context_from::text[] AS context_from,
                 allow_failed_deps, task_options, max_retries
-         FROM horsies_workflow_tasks WHERE workflow_id = $1 AND task_index = $2",
+         FROM horsies_graph_nodes WHERE run_id = $1 AND node_index = $2",
     )
     .bind(workflow_id)
     .bind(task_index)
@@ -97,20 +97,18 @@ impl sql::FromTestRow for StoredWorkflow {
     fn from_row(row: &tokio_postgres::Row) -> Result<Self, sql::Error> {
         Ok(Self {
             on_error: sql::named(row, "on_error")?,
-            output_task_index: sql::named(row, "output_task_index")?,
+            output_task_index: sql::named(row, "output_node_index")?,
             sent_at: sql::named(row, "sent_at")?,
         })
     }
 }
 
 async fn stored_workflow(pool: &TestPool, workflow_id: Uuid) -> StoredWorkflow {
-    sql::query_as(
-        "SELECT on_error, output_task_index, sent_at FROM horsies_workflows WHERE id = $1",
-    )
-    .bind(workflow_id)
-    .fetch_one(pool)
-    .await
-    .expect("read the stored workflow")
+    sql::query_as("SELECT on_error, output_node_index, sent_at FROM horsies_runs WHERE id = $1")
+        .bind(workflow_id)
+        .fetch_one(pool)
+        .await
+        .expect("read the stored workflow")
 }
 
 /// The live task row of a node: (status, max_retries, good_until, task_options).
@@ -122,8 +120,8 @@ async fn node_task_row(
     sql::query_as(
         "SELECT t.status, t.max_retries, t.good_until, t.task_options
          FROM horsies_tasks t
-         JOIN horsies_workflow_tasks wt ON wt.task_id = t.id
-         WHERE wt.workflow_id = $1 AND wt.task_index = $2",
+         JOIN horsies_graph_nodes wt ON wt.task_id = t.id
+         WHERE wt.run_id = $1 AND wt.node_index = $2",
     )
     .bind(workflow_id)
     .bind(task_index)
@@ -133,7 +131,7 @@ async fn node_task_row(
 }
 
 async fn workflow_rows_named(pool: &TestPool, name: &str) -> i64 {
-    sql::query_scalar("SELECT count(*) FROM horsies_workflows WHERE name = $1")
+    sql::query_scalar("SELECT count(*) FROM horsies_runs WHERE name = $1")
         .bind(name)
         .fetch_one(pool)
         .await
@@ -141,7 +139,7 @@ async fn workflow_rows_named(pool: &TestPool, name: &str) -> i64 {
 }
 
 async fn node_count(pool: &TestPool, workflow_id: Uuid) -> i64 {
-    sql::query_scalar("SELECT count(*) FROM horsies_workflow_tasks WHERE workflow_id = $1")
+    sql::query_scalar("SELECT count(*) FROM horsies_graph_nodes WHERE run_id = $1")
         .bind(workflow_id)
         .fetch_one(pool)
         .await
@@ -346,7 +344,7 @@ async fn a_promoted_node_task_gets_its_max_retries() {
 async fn stored_command(pool: &TestPool, workflow_id: Uuid) -> (Option<i16>, Option<Vec<u8>>) {
     sql::query_as(
         "SELECT command_fingerprint_version, command_fingerprint
-         FROM horsies_workflows WHERE id = $1",
+         FROM horsies_runs WHERE id = $1",
     )
     .bind(workflow_id)
     .fetch_one(pool)
@@ -572,7 +570,7 @@ async fn another_child_build_on_a_repeat_is_the_same_start_command() {
         ClientStartOutcome::Exists(ExistingRun::SameCommand)
     );
     let child_rows: i64 =
-        sql::query_scalar("SELECT count(*) FROM horsies_workflows WHERE parent_workflow_id = $1")
+        sql::query_scalar("SELECT count(*) FROM horsies_runs WHERE parent_run_id = $1")
             .bind(workflow_id)
             .fetch_one(&pool)
             .await
@@ -605,7 +603,7 @@ async fn two_concurrent_starts_with_one_id_make_one_workflow() {
             ClientStartOutcome::Exists(ExistingRun::SameCommand)
         ]
     );
-    let rows: i64 = sql::query_scalar("SELECT count(*) FROM horsies_workflows WHERE id = $1")
+    let rows: i64 = sql::query_scalar("SELECT count(*) FROM horsies_runs WHERE id = $1")
         .bind(workflow_id)
         .fetch_one(&pool)
         .await
@@ -744,7 +742,7 @@ async fn a_restart_with_the_same_id_writes_nothing_more() {
     assert_eq!(node_count(&pool, workflow_id).await, 4);
     let tasks: i64 = sql::query_scalar(
         "SELECT count(*) FROM horsies_tasks t
-         JOIN horsies_workflow_tasks wt ON wt.task_id = t.id WHERE wt.workflow_id = $1",
+         JOIN horsies_graph_nodes wt ON wt.task_id = t.id WHERE wt.run_id = $1",
     )
     .bind(workflow_id)
     .fetch_one(&pool)
@@ -836,7 +834,7 @@ fn broken_build() -> TestChildBuild {
 async fn linked_task_count(pool: &TestPool, workflow_id: Uuid) -> i64 {
     sql::query_scalar(
         "SELECT count(*) FROM horsies_tasks t
-         JOIN horsies_workflow_tasks wt ON wt.task_id = t.id WHERE wt.workflow_id = $1",
+         JOIN horsies_graph_nodes wt ON wt.task_id = t.id WHERE wt.run_id = $1",
     )
     .bind(workflow_id)
     .fetch_one(pool)
@@ -1221,8 +1219,8 @@ async fn a_child_built_by_its_builder_binds_the_queue_priority_on_node_and_task(
 
     let (task_queue, task_priority, node_priority): (String, i32, i32) = sql::query_as(
         "SELECT t.queue_name, t.priority, wt.priority
-         FROM horsies_workflow_tasks wt JOIN horsies_tasks t ON t.id = wt.task_id
-         WHERE wt.workflow_id = $1 AND wt.node_id = 'scrape'",
+         FROM horsies_graph_nodes wt JOIN horsies_tasks t ON t.id = wt.task_id
+         WHERE wt.run_id = $1 AND wt.node_id = 'scrape'",
     )
     .bind(child_id)
     .fetch_one(&db.pool)

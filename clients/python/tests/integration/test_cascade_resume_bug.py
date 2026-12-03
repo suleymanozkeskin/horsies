@@ -103,7 +103,7 @@ class TestCascadeResumeMissingCompletionCheck:
         app: Horsies,
     ) -> tuple[AsyncSession, PostgresBroker, Horsies]:
         await session.execute(
-            text('TRUNCATE horsies_workflow_tasks, horsies_workflows, horsies_tasks CASCADE'),
+            text('TRUNCATE horsies_graph_nodes, horsies_runs, horsies_tasks CASCADE'),
         )
         await session.commit()
         return session, broker, app
@@ -142,8 +142,8 @@ class TestCascadeResumeMissingCompletionCheck:
         # Get child workflow ID from parent's SubWorkflowNode (task_index=1)
         row_res = await session.execute(
             text("""
-                SELECT sub_workflow_id FROM horsies_workflow_tasks
-                WHERE workflow_id = :wf_id AND task_index = 1
+                SELECT child_run_id FROM horsies_graph_nodes
+                WHERE run_id = :wf_id AND node_index = 1
             """),
             {'wf_id': handle.workflow_id},
         )
@@ -164,7 +164,7 @@ class TestCascadeResumeMissingCompletionCheck:
         session.expire_all()
 
         child_status_res = await session.execute(
-            text('SELECT status FROM horsies_workflows WHERE id = :wf_id'),
+            text('SELECT status FROM horsies_runs WHERE id = :wf_id'),
             {'wf_id': child_wf_id},
         )
         child_status = child_status_res.scalar_one()
@@ -182,7 +182,7 @@ class TestCascadeResumeMissingCompletionCheck:
         session.expire_all()
 
         parent_status_res = await session.execute(
-            text('SELECT status FROM horsies_workflows WHERE id = :wf_id'),
+            text('SELECT status FROM horsies_runs WHERE id = :wf_id'),
             {'wf_id': handle.workflow_id},
         )
         parent_status = parent_status_res.scalar_one()
@@ -198,8 +198,8 @@ class TestCascadeResumeMissingCompletionCheck:
         # Child task D should be SKIPPED (dep C failed, allow_failed_dependencies=False)
         child_d_res = await session.execute(
             text("""
-                SELECT status FROM horsies_workflow_tasks
-                WHERE workflow_id = :wf_id AND task_index = 1
+                SELECT status FROM horsies_graph_nodes
+                WHERE run_id = :wf_id AND node_index = 1
             """),
             {'wf_id': child_wf_id},
         )
@@ -211,7 +211,7 @@ class TestCascadeResumeMissingCompletionCheck:
         # BUG: child workflow should be FAILED (all tasks terminal)
         # but _cascade_resume_to_children doesn't call check_workflow_completion
         child_final_res = await session.execute(
-            text('SELECT status FROM horsies_workflows WHERE id = :wf_id'),
+            text('SELECT status FROM horsies_runs WHERE id = :wf_id'),
             {'wf_id': child_wf_id},
         )
         child_final_status = child_final_res.scalar_one()

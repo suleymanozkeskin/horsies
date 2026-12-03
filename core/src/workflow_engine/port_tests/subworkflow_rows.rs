@@ -13,7 +13,7 @@ use super::support::{
 };
 use crate::core::workflow::node::{JoinType, SubWorkflowParameters};
 use crate::core::{
-    AnyNode, HorsiesError, SubWorkflowSummary, TaskError, TaskResult, WorkflowSpec, WorkflowStatus,
+    AnyNode, HorsiesError, RunState, SubWorkflowSummary, TaskError, TaskResult, WorkflowSpec,
 };
 use crate::test_support::child_specs::{TestBuildRefused, TestChildBuild, TestChildSpecs};
 use crate::test_support::sql::{self, TestPool};
@@ -86,7 +86,7 @@ async fn complete_child(
 }
 
 async fn children_of(pool: &TestPool, parent_id: Uuid) -> i64 {
-    sql::query_scalar("SELECT count(*) FROM horsies_workflows WHERE parent_workflow_id = $1")
+    sql::query_scalar("SELECT count(*) FROM horsies_runs WHERE parent_run_id = $1")
         .bind(parent_id)
         .fetch_one(pool)
         .await
@@ -121,7 +121,7 @@ async fn a_dependency_completion_starts_the_child_and_links_it() {
         Option<i32>,
         Option<chrono::DateTime<chrono::Utc>>,
     ) = sql::query_as(
-        "SELECT parent_workflow_id, parent_task_index, sent_at FROM horsies_workflows WHERE id = $1",
+        "SELECT parent_run_id, parent_node_index, sent_at FROM horsies_runs WHERE id = $1",
     )
     .bind(child_id)
     .fetch_one(&pool)
@@ -149,10 +149,10 @@ async fn a_replayed_child_completion_does_not_rewrite_a_terminal_parent_node() {
         let child_id = child_of(&pool, parent_id, 0).await;
         let preserved = serde_json::to_string(&ok(serde_json::json!(11))).expect("encode");
         sql::query(
-            "UPDATE horsies_workflow_tasks
+            "UPDATE horsies_graph_nodes
              SET status = 'COMPLETED', result = $2,
                  completed_at = TIMESTAMPTZ '2026-01-01 00:00:00+00'
-             WHERE workflow_id = $1 AND task_index = 0",
+             WHERE run_id = $1 AND node_index = 0",
         )
         .bind(parent_id)
         .bind(&preserved)
@@ -177,7 +177,7 @@ async fn a_replayed_child_completion_does_not_rewrite_a_terminal_parent_node() {
             _ => None,
         };
         sql::query(
-            "UPDATE horsies_workflows
+            "UPDATE horsies_runs
              SET status = $2, result = $3, error = $4, completed_at = NOW()
              WHERE id = $1",
         )
@@ -283,7 +283,7 @@ fn nesting_level(input: &str) -> Result<i64, TestBuildRefused> {
 }
 
 async fn workflows_at_depth(pool: &TestPool, depth: i32) -> Vec<Uuid> {
-    sql::query_scalar("SELECT id FROM horsies_workflows WHERE depth = $1")
+    sql::query_scalar("SELECT id FROM horsies_runs WHERE depth = $1")
         .bind(depth)
         .fetch_all(pool)
         .await
@@ -291,7 +291,7 @@ async fn workflows_at_depth(pool: &TestPool, depth: i32) -> Vec<Uuid> {
 }
 
 async fn deeper_workflow_count(pool: &TestPool, depth: i32) -> i64 {
-    sql::query_scalar("SELECT count(*) FROM horsies_workflows WHERE depth > $1")
+    sql::query_scalar("SELECT count(*) FROM horsies_runs WHERE depth > $1")
         .bind(depth)
         .fetch_one(pool)
         .await
@@ -495,7 +495,7 @@ async fn a_failure_while_the_child_start_writes_a_nested_node_rolls_the_step_bac
     .await;
     execute(
         &db.pool,
-        "CREATE TRIGGER port_test_refuse_nested_nodes BEFORE INSERT ON horsies_workflow_tasks
+        "CREATE TRIGGER port_test_refuse_nested_nodes BEFORE INSERT ON horsies_graph_nodes
          FOR EACH ROW WHEN (NEW.is_subworkflow) EXECUTE FUNCTION port_test_refuse_nested_nodes()",
     )
     .await;
@@ -687,7 +687,7 @@ async fn a_failed_child_summary_holds_its_counts_and_error_summary() {
             .expect("the node stores the child summary"),
     )
     .expect("the summary decodes");
-    assert_eq!(summary.status, WorkflowStatus::Failed);
+    assert_eq!(summary.status, RunState::Failed);
     assert!(summary.failed_nodes >= 1);
     assert!(summary.total_nodes >= 1);
     assert!(summary.error_summary.is_some_and(|text| !text.is_empty()));
@@ -944,8 +944,8 @@ async fn a_child_whose_root_task_has_a_deadline_starts_with_the_deadline_merged(
     let (options, task_deadline): (Option<String>, Option<chrono::DateTime<chrono::Utc>>) =
         sql::query_as(
             "SELECT wt.task_options, t.good_until
-             FROM horsies_workflow_tasks wt JOIN horsies_tasks t ON t.id = wt.task_id
-             WHERE wt.workflow_id = $1 AND wt.task_index = 0",
+             FROM horsies_graph_nodes wt JOIN horsies_tasks t ON t.id = wt.task_id
+             WHERE wt.run_id = $1 AND wt.node_index = 0",
         )
         .bind(child_id)
         .fetch_one(&pool)

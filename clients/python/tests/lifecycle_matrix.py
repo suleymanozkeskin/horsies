@@ -169,7 +169,7 @@ MATRIX: tuple[TerminalWriter, ...] = (
         shape=Shape.SET_WISE,
         emits_notify=EmitsNotify.MOVE_EVENTS_ONLY,
         driver=Driver.ASYNC_SQLALCHEMY,
-        coupled_write='horsies_workflow_tasks -> READY',
+        coupled_write='horsies_graph_nodes -> READY',
         operation='AbandonForWorkflowPause',
     ),
     TerminalWriter(
@@ -185,7 +185,7 @@ MATRIX: tuple[TerminalWriter, ...] = (
         shape=Shape.SET_WISE,
         emits_notify=EmitsNotify.MOVE_EVENTS_ONLY,
         driver=Driver.ASYNC_SQLALCHEMY,
-        coupled_write='horsies_workflow_tasks -> SKIPPED',
+        coupled_write='horsies_graph_nodes -> SKIPPED',
         operation='CancelForWorkflow',
     ),
     TerminalWriter(
@@ -281,7 +281,7 @@ MATRIX: tuple[TerminalWriter, ...] = (
         shape=Shape.SET_WISE_SKIP_LOCKED,
         emits_notify=EmitsNotify.MOVE_EVENTS_ONLY,
         driver=Driver.ASYNC_SQLALCHEMY,
-        coupled_write='horsies_workflow_tasks -> READY',
+        coupled_write='horsies_graph_nodes -> READY',
         operation='AbandonForWorkflowPause',
     ),
     TerminalWriter(
@@ -297,7 +297,7 @@ MATRIX: tuple[TerminalWriter, ...] = (
         shape=Shape.SINGLE,
         emits_notify=EmitsNotify.MOVE_EVENTS_ONLY,
         driver=Driver.SYNC_PSYCOPG,
-        coupled_write='horsies_workflow_tasks -> READY',
+        coupled_write='horsies_graph_nodes -> READY',
         operation='AbandonForWorkflowPause',
     ),
     TerminalWriter(
@@ -313,7 +313,7 @@ MATRIX: tuple[TerminalWriter, ...] = (
         shape=Shape.SINGLE,
         emits_notify=EmitsNotify.MOVE_EVENTS_ONLY,
         driver=Driver.SYNC_PSYCOPG,
-        coupled_write='horsies_workflow_tasks -> SKIPPED',
+        coupled_write='horsies_graph_nodes -> SKIPPED',
         operation='CancelForWorkflow',
     ),
     TerminalWriter(
@@ -393,7 +393,7 @@ MATRIX: tuple[TerminalWriter, ...] = (
         shape=Shape.SET_WISE_SKIP_LOCKED,
         emits_notify=EmitsNotify.MOVE_EVENTS_ONLY,
         driver=Driver.ASYNC_SQLALCHEMY,
-        coupled_write='horsies_workflow_tasks -> SKIPPED',
+        coupled_write='horsies_graph_nodes -> SKIPPED',
         operation='CancelForWorkflow',
     ),
 )
