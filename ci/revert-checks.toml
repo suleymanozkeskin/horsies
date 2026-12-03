@@ -1221,7 +1221,7 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_owednotice_" }
 
 [[check]]
 id = "run-tables-blocked-sends-the-done-notice"
-file = "core/migrations/1031_run_function_names.sql"
+file = "core/migrations/1036_run_function_names.sql"
 find = '''    IF TG_OP = 'UPDATE' AND NEW.status IN ('COMPLETED', 'FAILED', 'CANCELLED', 'PAUSED', 'EXPIRED', 'BLOCKED') THEN'''
 replace = '''    IF TG_OP = 'UPDATE' AND NEW.status IN ('COMPLETED', 'FAILED', 'CANCELLED', 'PAUSED', 'EXPIRED') THEN'''
 command = 'cargo test -p horsies-core --lib -- sql_tests::baseline_sql::a_run_status_update_sends_the_done_notice_for_blocked_and_each_end --exact'
@@ -1230,7 +1230,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "run-tables-allowed-failures-map-to-all"
-file = "core/migrations/1030_run_tables.sql"
+file = "core/migrations/1035_run_tables.sql"
 find = '''    ALTER COLUMN allow_failed_deps TYPE text USING CASE WHEN allow_failed_deps THEN 'ALL' ELSE 'NONE' END;'''
 replace = '''    ALTER COLUMN allow_failed_deps TYPE text USING CASE WHEN allow_failed_deps THEN 'NONE' ELSE 'NONE' END;'''
 command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_database_before_the_run_tables_gets_its_rows_mapped_to_the_run_facts --exact'
@@ -1239,7 +1239,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "run-tables-failed-action-block-needs-intended-end"
-file = "core/migrations/1030_run_tables.sql"
+file = "core/migrations/1035_run_tables.sql"
 find = '''            OR (status = 'BLOCKED' AND blocked_reason IS NOT DISTINCT FROM 'IF_NOT_COMPLETE_ACTION_FAILED')
 '''
 replace = ''
@@ -1249,7 +1249,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "run-tables-skipped-action-needs-operator-reason"
-file = "core/migrations/1032_task_origin.sql"
+file = "core/migrations/1037_task_origin.sql"
 find = '''                    event_kind = 'ACTION_SKIPPED'
                     AND task_id IS NOT NULL AND operator_reason IS NOT NULL'''
 replace = '''                    event_kind = 'ACTION_SKIPPED'
@@ -1270,7 +1270,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "run-tables-audit-case-4-marks-built-graphs-only"
-file = "core/migrations/1031_run_function_names.sql"
+file = "core/migrations/1036_run_function_names.sql"
 find = '''coalesce(array_agg(k.id ORDER BY k.created_at, k.id) FILTER (WHERE NOT k.has_tasks AND k.build_stage = 'BUILT'),'''
 replace = '''coalesce(array_agg(k.id ORDER BY k.created_at, k.id) FILTER (WHERE NOT k.has_tasks),'''
 command = 'cargo test -p horsies-core --lib -- workflow_engine::recovery::cap_tests::recovery_case_4_of_the_audit_skips_a_run_that_awaits_its_build_and_a_durable_run --exact'
@@ -1285,7 +1285,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "run-tables-stored-codes-of-the-runs"
-file = "core/migrations/1030_run_tables.sql"
+file = "core/migrations/1035_run_tables.sql"
 find = '''           (horsies_stored_document_keys_renamed(horsies_stored_code_tags_renamed(result))).renamed AS new_result,'''
 replace = '''           (horsies_stored_document_keys_renamed(result)).renamed AS new_result,'''
 command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::the_run_tables_migration_writes_the_new_code_texts_of_the_runs --exact'
@@ -1294,7 +1294,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "run-tables-stored-codes-of-a-node-retry-list"
-file = "core/migrations/1030_run_tables.sql"
+file = "core/migrations/1035_run_tables.sql"
 find = '''        USING horsies_stored_retry_codes_renamed(task_options, 'the node ' || id::text),'''
 replace = '''        USING task_options,'''
 command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::the_run_tables_migration_writes_the_new_code_texts_of_the_nodes --exact'
@@ -1303,7 +1303,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "run-tables-stored-codes-pending-digest-follows-the-quarantine"
-file = "core/migrations/1030_run_tables.sql"
+file = "core/migrations/1035_run_tables.sql"
 find = '''SET result_digest = rewritten.new_digest
 '''
 replace = '''SET result_digest = rewritten.old_digest
@@ -1314,7 +1314,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "run-tables-stored-codes-end-check-finds-another-form"
-file = "core/migrations/1030_run_tables.sql"
+file = "core/migrations/1035_run_tables.sql"
 find = '''    SELECT '\{\s*"__builtin_task_code__"\s*:\s*"(' || string_agg(r.old_code, '|') || ')"','''
 replace = '''    SELECT '\{"__builtin_task_code__":"(' || string_agg(r.old_code, '|') || ')"','''
 command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::an_old_code_text_that_the_rewrite_leaves_stops_the_run_tables_migration --exact'
@@ -1323,7 +1323,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "run-tables-stored-codes-retry-list-in-the-compact-form"
-file = "core/migrations/1030_run_tables.sql"
+file = "core/migrations/1035_run_tables.sql"
 find = '''       OR (length(p_options) - length(replace(p_options, v_needle, ''))) / length(v_needle) <> 1 THEN'''
 replace = '''       OR (length(p_options) - length(replace(p_options, v_needle, ''))) / length(v_needle) > 1 THEN'''
 command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_retry_list_not_in_the_compact_form_stops_the_run_tables_migration --exact'
@@ -1332,7 +1332,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "run-tables-stored-codes-retry-list-rebuilt-unchanged"
-file = "core/migrations/1030_run_tables.sql"
+file = "core/migrations/1035_run_tables.sql"
 find = '''    IF v_kept <> v_stored
        OR (length(p_options)'''
 replace = '''    IF (length(p_options)'''
@@ -1342,7 +1342,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "run-tables-stored-keys-of-the-runs"
-file = "core/migrations/1030_run_tables.sql"
+file = "core/migrations/1035_run_tables.sql"
 find = '''           (horsies_stored_error_keys_renamed(horsies_stored_code_tags_renamed(error))).renamed AS new_error'''
 replace = '''           horsies_stored_code_tags_renamed(error) AS new_error'''
 command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::the_run_tables_migration_writes_the_new_keys_of_the_runs --exact'
@@ -1351,7 +1351,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "run-tables-stored-keys-of-the-nodes"
-file = "core/migrations/1030_run_tables.sql"
+file = "core/migrations/1035_run_tables.sql"
 find = '''        USING (horsies_stored_document_keys_renamed(horsies_stored_code_tags_renamed(result))).renamed,'''
 replace = '''        USING horsies_stored_code_tags_renamed(result),'''
 command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::the_run_tables_migration_writes_the_new_keys_of_the_nodes --exact'
@@ -1360,7 +1360,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "run-tables-stored-keys-of-a-quarantine-record"
-file = "core/migrations/1030_run_tables.sql"
+file = "core/migrations/1035_run_tables.sql"
 find = '''                   (horsies_stored_document_keys_renamed(
                        horsies_stored_code_tags_renamed(convert_from(r.result_payload, 'UTF8'))
                    )).renamed,'''
@@ -1371,7 +1371,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "run-tables-stored-keys-recovery-cases"
-file = "core/migrations/1030_run_tables.sql"
+file = "core/migrations/1035_run_tables.sql"
 find = '''  AND f.last_case = v.old_value;'''
 replace = '''  AND FALSE;'''
 command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::the_run_tables_migration_writes_the_new_recovery_cases --exact'
@@ -1380,7 +1380,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "run-tables-stored-keys-form-check"
-file = "core/migrations/1030_run_tables.sql"
+file = "core/migrations/1035_run_tables.sql"
 find = '''    IF v_refused IS NOT NULL THEN'''
 replace = '''    IF FALSE AND v_refused IS NOT NULL THEN'''
 command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_stored_key_not_in_the_form_of_the_writers_stops_the_run_tables_migration --exact'
@@ -1389,7 +1389,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "run-tables-stored-keys-data-rebuild-gives-the-stored-text"
-file = "core/migrations/1030_run_tables.sql"
+file = "core/migrations/1035_run_tables.sql"
 find = '''    IF v_kept <> p_data::text THEN'''
 replace = '''    IF FALSE AND v_kept <> p_data::text THEN'''
 command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_stored_key_not_in_the_form_of_the_writers_stops_the_run_tables_migration --exact'
@@ -1398,7 +1398,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "run-tables-stored-keys-error-rebuild-gives-the-stored-text"
-file = "core/migrations/1030_run_tables.sql"
+file = "core/migrations/1035_run_tables.sql"
 find = '''    IF v_kept <> p_error::text THEN'''
 replace = '''    IF FALSE AND v_kept <> p_error::text THEN'''
 command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_stored_key_not_in_the_form_of_the_writers_stops_the_run_tables_migration --exact'
@@ -1407,7 +1407,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "run-tables-stored-keys-end-check"
-file = "core/migrations/1030_run_tables.sql"
+file = "core/migrations/1035_run_tables.sql"
 find = '''        RAISE EXCEPTION 'a stored key with its old text is left after the key rewrite: %', v_left'''
 replace = '''        RAISE NOTICE 'a stored key with its old text is left after the key rewrite: %', v_left'''
 command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::an_old_engine_key_that_the_rewrite_leaves_stops_the_run_tables_migration --exact'
@@ -1416,7 +1416,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "run-tables-custom-code-check-of-the-migration"
-file = "core/migrations/1030_run_tables.sql"
+file = "core/migrations/1035_run_tables.sql"
 find = '''    IF v_held IS NOT NULL THEN'''
 replace = '''    IF FALSE AND v_held IS NOT NULL THEN'''
 command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_custom_code_named_as_a_built_in_code_stops_the_run_tables_migration --exact'
@@ -1425,7 +1425,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "run-tables-custom-code-check-reports-an-unread-archive"
-file = "core/migrations/1030_run_tables.sql"
+file = "core/migrations/1035_run_tables.sql"
 find = '''    WHERE h.attempt_archive_version NOT IN (1, 2)'''
 replace = '''    WHERE FALSE AND h.attempt_archive_version NOT IN (1, 2)'''
 command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_custom_code_named_as_a_built_in_code_stops_the_run_tables_migration --exact'
@@ -1451,7 +1451,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "run-names-an-unrenamed-function-remains"
-file = "core/migrations/1031_run_function_names.sql"
+file = "core/migrations/1036_run_function_names.sql"
 find = '''ALTER FUNCTION horsies_workflow_pause RENAME TO horsies_run_pause;
 '''
 replace = ''
@@ -1462,7 +1462,7 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_runnames_" }
 
 [[check]]
 id = "run-names-trigger-sends-the-run-done-channel"
-file = "core/migrations/1031_run_function_names.sql"
+file = "core/migrations/1036_run_function_names.sql"
 find = '''        PERFORM pg_notify('horsies_run_done', NEW.id::text);'''
 replace = '''        PERFORM pg_notify('workflow_done', NEW.id::text);'''
 command = 'cargo test -p horsies-core --lib -- sql_tests::run_function_names_sql::the_core_listens_on_the_run_done_channel --exact'
@@ -1533,7 +1533,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "run-names-enqueue-takes-the-original-lineage"
-file = "core/migrations/1032_task_origin.sql"
+file = "core/migrations/1037_task_origin.sql"
 find = '''        WHEN 'ORIGINAL' THEN'''
 replace = '''        WHEN 'FIRST_RUN' THEN'''
 command = 'cargo test -p horsies-core --lib -- sql_tests::run_function_names_sql::the_enqueue_refuses_first_run_and_takes_original --exact'
@@ -1583,7 +1583,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "task-origin-live-run-link-by-origin"
-file = "core/migrations/1032_task_origin.sql"
+file = "core/migrations/1037_task_origin.sql"
 find = '''        (task_origin IN ('RUN_ACTION', 'RUN_REACTION', 'DURABLE_TURN', 'QUEUED_STEP')) = (run_id IS NOT NULL)'''
 replace = '''        task_origin IS NOT NULL'''
 command = 'cargo test -p horsies-core --lib -- sql_tests::task_origin_sql::each_live_origin_check_refuses_its_forbidden_combination --exact'
@@ -1593,7 +1593,7 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
 
 [[check]]
 id = "task-origin-history-run-link-by-origin"
-file = "core/migrations/1032_task_origin.sql"
+file = "core/migrations/1037_task_origin.sql"
 find = '''        OR (task_origin IN ('RUN_ACTION', 'RUN_REACTION', 'QUEUED_STEP') AND run_id IS NOT NULL)'''
 replace = '''        OR task_origin IN ('RUN_ACTION', 'RUN_REACTION', 'QUEUED_STEP')'''
 command = 'cargo test -p horsies-core --lib -- sql_tests::task_origin_sql::each_history_origin_check_refuses_its_forbidden_combination --exact'
@@ -1603,7 +1603,7 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
 
 [[check]]
 id = "task-origin-run-link-key-takes-no-action"
-file = "core/migrations/1032_task_origin.sql"
+file = "core/migrations/1037_task_origin.sql"
 find = '''REFERENCES horsies_runs (id) ON DELETE NO ACTION;'''
 replace = '''REFERENCES horsies_runs (id) ON DELETE CASCADE;'''
 command = 'cargo test -p horsies-core --lib -- sql_tests::task_origin_sql::the_live_run_link_has_a_no_action_foreign_key_and_the_history_link_has_none --exact'
@@ -1613,7 +1613,7 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
 
 [[check]]
 id = "task-origin-stale-requeue-reads-the-node-only-for-graph-nodes"
-file = "core/migrations/1032_task_origin.sql"
+file = "core/migrations/1037_task_origin.sql"
 find = '''                  ) IS NULL
                   AND (
                       t.task_origin <> 'GRAPH_NODE''''
@@ -1627,7 +1627,7 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
 
 [[check]]
 id = "task-origin-batch-move-keeps-the-run-link"
-file = "core/migrations/1032_task_origin.sql"
+file = "core/migrations/1037_task_origin.sql"
 find = '''CASE WHEN t.task_origin = 'GRAPH_NODE' THEN n.run_id ELSE t.run_id END, t.task_origin,'''
 replace = '''CASE WHEN t.task_origin = 'GRAPH_NODE' THEN n.run_id ELSE NULL END, t.task_origin,'''
 command = 'cargo test -p horsies-core --lib -- sql_tests::task_origin_sql::a_move_keeps_the_origin_and_the_run_link_and_does_not_wait_for_the_run_row --exact'
@@ -1637,7 +1637,7 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
 
 [[check]]
 id = "task-origin-single-move-keeps-the-run-link"
-file = "core/migrations/1032_task_origin.sql"
+file = "core/migrations/1037_task_origin.sql"
 find = '''CASE WHEN p_task.task_origin = 'GRAPH_NODE' THEN v_workflow_id ELSE p_task.run_id END, p_task.task_origin,'''
 replace = '''CASE WHEN p_task.task_origin = 'GRAPH_NODE' THEN v_workflow_id ELSE NULL END, p_task.task_origin,'''
 command = 'cargo test -p horsies-core --lib -- sql_tests::task_origin_sql::a_move_keeps_the_origin_and_the_run_link_and_does_not_wait_for_the_run_row --exact'
@@ -1647,7 +1647,7 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
 
 [[check]]
 id = "task-origin-sweep-kind-takes-its-run-name"
-file = "core/migrations/1032_task_origin.sql"
+file = "core/migrations/1037_task_origin.sql"
 find = '''            WHEN 'WORKFLOW_CANCEL_WORKFLOW' THEN 'RUN_CANCEL_SWEEP'
             ELSE terminalization_kind'''
 replace = '''            WHEN 'WORKFLOW_CANCEL_WORKFLOW' THEN 'RUN_CANCEL_CLAIM'
@@ -1659,7 +1659,7 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
 
 [[check]]
 id = "task-origin-answer-check-is-validated"
-file = "core/migrations/1032_task_origin.sql"
+file = "core/migrations/1037_task_origin.sql"
 find = '''                        OR (answer IN ('SOURCE_CORRUPT', 'INPUT_CORRUPT') AND answer_detail IS NOT NULL)
                     )
                 )
@@ -1700,7 +1700,7 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
 
 [[check]]
 id = "task-origin-stored-codes-of-the-task-inputs"
-file = "core/migrations/1032_task_origin.sql"
+file = "core/migrations/1037_task_origin.sql"
 find = '''        horsies_stored_code_tags_renamed(input, 'horsies_tasks.input of the task ' || id::text),'''
 replace = '''        input,'''
 command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::the_task_origin_migration_writes_the_new_code_texts_of_the_live_tasks --exact'
@@ -1710,7 +1710,7 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
 
 [[check]]
 id = "task-origin-stored-codes-of-the-task-retry-lists"
-file = "core/migrations/1032_task_origin.sql"
+file = "core/migrations/1037_task_origin.sql"
 find = '''    ALTER COLUMN task_options TYPE text USING horsies_stored_retry_codes_renamed(
         task_options, 'the task ' || id::text
     ),'''
@@ -1722,7 +1722,7 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
 
 [[check]]
 id = "task-origin-stored-codes-of-the-attempt-rows"
-file = "core/migrations/1032_task_origin.sql"
+file = "core/migrations/1037_task_origin.sql"
 find = '''UPDATE horsies_task_attempts AS a
 SET error_code = r.new_code'''
 replace = '''UPDATE horsies_task_attempts AS a
@@ -1734,7 +1734,7 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
 
 [[check]]
 id = "task-origin-stored-codes-of-the-history-results"
-file = "core/migrations/1032_task_origin.sql"
+file = "core/migrations/1037_task_origin.sql"
 find = '''    v_coded bytea := horsies_stored_code_payload_renamed(p_payload, p_subject);'''
 replace = '''    v_coded bytea := p_payload;'''
 command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::the_task_origin_migration_writes_the_new_code_texts_of_the_history_results_and_their_digests --exact'
@@ -1744,7 +1744,7 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
 
 [[check]]
 id = "task-origin-stored-codes-pending-digest-follows-history"
-file = "core/migrations/1032_task_origin.sql"
+file = "core/migrations/1037_task_origin.sql"
 find = '''UPDATE horsies_run_phase2_pending AS p
 SET result_digest = c.new_digest'''
 replace = '''UPDATE horsies_run_phase2_pending AS p
@@ -1756,7 +1756,7 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
 
 [[check]]
 id = "task-origin-stored-codes-digest-mismatch-stays"
-file = "core/migrations/1032_task_origin.sql"
+file = "core/migrations/1037_task_origin.sql"
 find = '''        WHEN p_digest IS DISTINCT FROM sha256(p_old) THEN p_digest
 '''
 replace = ''
@@ -1767,7 +1767,7 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
 
 [[check]]
 id = "task-origin-stored-codes-orphan-code-only-on-the-orphan-kinds"
-file = "core/migrations/1032_task_origin.sql"
+file = "core/migrations/1037_task_origin.sql"
 find = '''        WHEN p_code = 'WORKFLOW_CHECK_FAILED' AND p_kind IN ('CANCEL_ORPHAN', 'CANCEL_ORPHAN_SWEEP')'''
 replace = '''        WHEN p_code = 'WORKFLOW_CHECK_FAILED''''
 command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::the_task_origin_migration_writes_the_new_code_texts_of_the_history_error_codes --exact'
@@ -1777,7 +1777,7 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
 
 [[check]]
 id = "task-origin-stored-codes-of-the-archived-attempts"
-file = "core/migrations/1032_task_origin.sql"
+file = "core/migrations/1037_task_origin.sql"
 find = '''            ON e.position = 6 AND json_typeof(e.value) = 'string' AND to_json(r.old_code)::text = e.value::text'''
 replace = '''            ON e.position = 7 AND json_typeof(e.value) = 'string' AND to_json(r.old_code)::text = e.value::text'''
 command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::the_task_origin_migration_writes_the_new_code_texts_of_the_history_attempt_archives --exact'
@@ -1787,7 +1787,7 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
 
 [[check]]
 id = "task-origin-stored-codes-archive-form-assertion"
-file = "core/migrations/1032_task_origin.sql"
+file = "core/migrations/1037_task_origin.sql"
 find = '''    IF v_kept IS DISTINCT FROM v_text THEN
         RAISE EXCEPTION 'the attempt archive of % (version %) is not in the form that the code rewrite reads','''
 replace = '''    IF FALSE THEN
@@ -1799,7 +1799,7 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
 
 [[check]]
 id = "task-origin-stored-codes-of-the-rerun-retry-lists"
-file = "core/migrations/1032_task_origin.sql"
+file = "core/migrations/1037_task_origin.sql"
 find = '''        WHEN 'object' THEN horsies_stored_retry_codes_renamed(v_options, 'the rerun input of ' || p_subject)'''
 replace = '''        WHEN 'object' THEN v_options'''
 command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::the_task_origin_migration_writes_the_new_code_texts_of_the_history_rerun_inputs --exact'
@@ -1809,7 +1809,7 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
 
 [[check]]
 id = "task-origin-stored-codes-rerun-form-assertion"
-file = "core/migrations/1032_task_origin.sql"
+file = "core/migrations/1037_task_origin.sql"
 find = '''    IF ('{"input":' || v_input || ',"options":' || v_options || '}') IS DISTINCT FROM v_text THEN'''
 replace = '''    IF FALSE THEN'''
 command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_rerun_input_not_in_the_form_of_its_writer_stops_the_task_origin_migration --exact'
@@ -1819,7 +1819,7 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
 
 [[check]]
 id = "task-origin-stored-codes-end-check-finds-another-form"
-file = "core/migrations/1032_task_origin.sql"
+file = "core/migrations/1037_task_origin.sql"
 find = '''    IF v_text ~ v_old_object THEN'''
 replace = '''    IF FALSE THEN'''
 command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::an_old_code_text_that_the_rewrite_leaves_stops_the_task_origin_migration --exact'
@@ -1829,7 +1829,7 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
 
 [[check]]
 id = "task-origin-orphan-cancel-writes-the-run-check-code"
-file = "core/migrations/1032_task_origin.sql"
+file = "core/migrations/1037_task_origin.sql"
 find = '''                v_task, 'CANCELLED', 'CANCEL_ORPHAN', v_terminal_at,
                 NULL, 'RUN_CHECK_FAILED','''
 replace = '''                v_task, 'CANCELLED', 'CANCEL_ORPHAN', v_terminal_at,
@@ -1841,7 +1841,7 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
 
 [[check]]
 id = "task-origin-claim-short-row-has-a-text-origin"
-file = "core/migrations/1032_task_origin.sql"
+file = "core/migrations/1037_task_origin.sql"
 find = '''        SELECT 'SHORT'::text, NULL::uuid, NULL::text, NULL::text, NULL::text, NULL::text, NULL::text,
                NULL::text, NULL::timestamptz,'''
 replace = '''        SELECT 'SHORT'::text, NULL::uuid, NULL::text, NULL::text, NULL::text, NULL::text, NULL::text,
@@ -1853,7 +1853,7 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
 
 [[check]]
 id = "task-origin-failed-attempt-retry-row-has-a-text-origin"
-file = "core/migrations/1032_task_origin.sql"
+file = "core/migrations/1037_task_origin.sql"
 find = '''            v_ctx.status::text, v_ctx.claimed_by_worker_id::text, v_ctx.claimed_at, NULL::text, NULL::jsonb,
             NULL::text, v_ctx.retry_count + 1, v_next_retry_at, NULL::timestamptz,
             NULL::text, v_ctx.queue_name::text,'''
@@ -1867,7 +1867,7 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
 
 [[check]]
 id = "task-origin-absent-rerun-source-row-has-a-text-origin"
-file = "core/migrations/1032_task_origin.sql"
+file = "core/migrations/1037_task_origin.sql"
 find = '''            v_registered, v_family, 'ABSENT'::text, horsies_task_absence_reason(p_source_task_id),
             NULL::uuid, NULL::text, NULL::text, NULL::integer, NULL::integer, NULL::text, NULL::text,
             NULL::timestamptz, NULL::text,'''
@@ -1880,12 +1880,12 @@ timeout_minutes = 45
 env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
 
 # ---- Task origin: the stored keys of the task tables take their new texts ----
-# Each mutation removes one rule of the key rewrite of 1032: the rewrite of a live task input, the rewrite of a
+# Each mutation removes one rule of the key rewrite of 1037: the rewrite of a live task input, the rewrite of a
 # history result, the pending digest that follows its rewritten history result, the form check and the end check.
 
 [[check]]
 id = "task-origin-stored-keys-of-the-task-inputs"
-file = "core/migrations/1032_task_origin.sql"
+file = "core/migrations/1037_task_origin.sql"
 find = '''    ALTER COLUMN input TYPE text USING horsies_stored_document_renamed(
         horsies_stored_code_tags_renamed(input, 'horsies_tasks.input of the task ' || id::text),
         'horsies_tasks.input of the task ' || id::text
@@ -1900,7 +1900,7 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
 
 [[check]]
 id = "task-origin-stored-keys-of-the-history-results"
-file = "core/migrations/1032_task_origin.sql"
+file = "core/migrations/1037_task_origin.sql"
 find = '''    IF NOT horsies_stored_key_candidate(v_text) THEN'''
 replace = '''    IF TRUE THEN'''
 command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::the_task_origin_migration_writes_the_new_keys_of_the_history_results_and_their_digests --exact'
@@ -1910,7 +1910,7 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
 
 [[check]]
 id = "task-origin-stored-keys-pending-digest-follows-history"
-file = "core/migrations/1032_task_origin.sql"
+file = "core/migrations/1037_task_origin.sql"
 find = '''        horsies_stored_result_renamed(
             h.result_payload,'''
 replace = '''        horsies_stored_code_payload_renamed(
@@ -1922,7 +1922,7 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
 
 [[check]]
 id = "task-origin-stored-keys-form-check"
-file = "core/migrations/1032_task_origin.sql"
+file = "core/migrations/1037_task_origin.sql"
 find = '''    IF v_refused IS NOT NULL THEN'''
 replace = '''    IF FALSE THEN'''
 command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_stored_key_not_in_the_form_of_the_writers_stops_the_task_origin_migration --exact'
@@ -1932,7 +1932,7 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
 
 [[check]]
 id = "task-origin-stored-keys-end-check"
-file = "core/migrations/1032_task_origin.sql"
+file = "core/migrations/1037_task_origin.sql"
 find = '''    IF v_first.renamed ~ horsies_stored_old_engine_key_pattern()'''
 replace = '''    IF FALSE'''
 command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::an_old_engine_key_that_the_rewrite_leaves_stops_the_task_origin_migration --exact'
@@ -1948,7 +1948,7 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
 
 [[check]]
 id = "task-origin-0-8-2-graph-task-reads-its-context"
-file = "core/migrations/1032_task_origin.sql"
+file = "core/migrations/1037_task_origin.sql"
 find = '''    ALTER COLUMN input TYPE text USING horsies_stored_document_renamed(
         horsies_stored_code_tags_renamed(input, 'horsies_tasks.input of the task ' || id::text),
         'horsies_tasks.input of the task ' || id::text
@@ -1963,7 +1963,7 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
 
 [[check]]
 id = "task-origin-key-walk-reads-to-the-strict-read-bound"
-file = "core/migrations/1032_task_origin.sql"
+file = "core/migrations/1037_task_origin.sql"
 find = '''    IF p_depth > 300 THEN'''
 replace = '''    IF p_depth > 150 THEN'''
 command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_user_value_at_its_depth_bound_passes_the_key_walk_of_the_task_origin_migration --exact'
@@ -2037,7 +2037,7 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
 
 [[check]]
 id = "task-origin-monitoring-list-totals-row-has-a-text-origin"
-file = "core/migrations/1032_task_origin.sql"
+file = "core/migrations/1037_task_origin.sql"
 find = '''               NULL::text, NULL::integer, NULL::integer, NULL::text, NULL::text, NULL::character varying,'''
 replace = '''               NULL::text, NULL::integer, NULL::integer, NULL::boolean, NULL::text, NULL::character varying,'''
 command = 'cargo test -p horsies-core --lib -- monitoring::list_detail_spec_tests::a_claimed_task_counts_its_queue_time_up --exact'
@@ -2047,7 +2047,7 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
 
 [[check]]
 id = "task-origin-monitoring-detail-absent-row-has-a-text-origin"
-file = "core/migrations/1032_task_origin.sql"
+file = "core/migrations/1037_task_origin.sql"
 find = '''    SELECT 'ABSENT'::text, p_task_id, NULL::character varying, NULL::character varying, NULL::integer, NULL::text,
            NULL::text, NULL::integer,'''
 replace = '''    SELECT 'ABSENT'::text, p_task_id, NULL::character varying, NULL::character varying, NULL::integer, NULL::text,
@@ -2059,7 +2059,7 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
 
 [[check]]
 id = "task-origin-monitoring-node-without-task-row-has-a-text-origin"
-file = "core/migrations/1032_task_origin.sql"
+file = "core/migrations/1037_task_origin.sql"
 find = '''               v_node.node_kind = 'CHILD_GRAPH', v_node.task_id, v_node.result,
                NULL::text, NULL::uuid, NULL::character varying, NULL::character varying, NULL::integer, NULL::text,
                NULL::text, NULL::integer,'''
@@ -2088,7 +2088,7 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
 
 [[check]]
 id = "task-origin-no-result-row-gives-a-boolean-origin"
-file = "core/migrations/1032_task_origin.sql"
+file = "core/migrations/1037_task_origin.sql"
 find = '''                'evaluated_at', v_ctx.evaluated_at
             ),
             NULL::text, NULL::integer, NULL::timestamptz, NULL::timestamptz,

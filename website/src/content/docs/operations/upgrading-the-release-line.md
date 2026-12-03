@@ -189,7 +189,7 @@ The fingerprint of a send holds its task options, with `retry_for`. The advance 
 
 ## Stored Keys in the Advance to Line 3
 
-Line 3 also renames the keys that the engine writes into stored values, for example `sub_workflow_id` to `child_run_id` in the error of a failed child, and two recovery case texts. The [changelog](/horsies/changelog/) lists all of them. The run-table migration writes the new keys at the places of the codes: the result and the error of a run, the result of a graph node, and the payload of a phase-2 quarantine record, with its digest and the digest of the pending record that names it. It also writes the new case of each stored recovery failure. The task-origin migration (1032) writes the new keys of each live task input and each history result, with the digest of the result and of a pending record that names it.
+Line 3 also renames the keys that the engine writes into stored values, for example `sub_workflow_id` to `child_run_id` in the error of a failed child, and two recovery case texts. The [changelog](/horsies/changelog/) lists all of them. The run-table migration writes the new keys at the places of the codes: the result and the error of a run, the result of a graph node, and the payload of a phase-2 quarantine record, with its digest and the digest of the pending record that names it. It also writes the new case of each stored recovery failure. The task-origin migration (1037) writes the new keys of each live task input and each history result, with the digest of the result and of a pending record that names it.
 
 The migration changes a key only where the engine writes it:
 

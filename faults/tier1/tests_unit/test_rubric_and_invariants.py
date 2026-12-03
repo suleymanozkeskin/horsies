@@ -5905,8 +5905,8 @@ def _sample_l23_base() -> tuple[Any, Any]:
         first_wait_episode_completed_before_release=True,
         upgrade_outcome='SETTLED',
         upgrade_report_text='horsies upgrade: SETTLED: the database advanced from release line 2 to 3',
-        migrations_max_version_after=1030,
-        expected_final_version=1030,
+        migrations_max_version_after=1037,
+        expected_final_version=1037,
     )
     return exhausted_ok, retry_ok
 

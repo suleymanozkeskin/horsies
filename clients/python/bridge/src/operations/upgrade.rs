@@ -179,7 +179,7 @@ mod tests {
             1999,
             Err(InstallThroughError::AboveChain {
                 version: 1999,
-                newest: 1030,
+                newest: 1037,
             }),
         );
         let UpgradeEnd::Refused(refused) = above else {

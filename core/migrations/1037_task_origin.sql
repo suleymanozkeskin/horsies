@@ -1,8 +1,8 @@
--- horsies schema migration 1032: the task origin.
+-- horsies schema migration 1037: the task origin.
 --
 -- The install applies this text after the migration before it in the chain (MIGRATION_SOURCES,
 -- core/src/broker/migrations.rs), in one READ COMMITTED transaction with its bookkeeping row. A database that applied
--- an older text of migration 1032 is refused by the checksum. The migration changes the contract, so it belongs to
+-- an older text of migration 1037 is refused by the checksum. The migration changes the contract, so it belongs to
 -- release line 3, after the run tables and the run function names. The transaction publishes the history readers
 -- again (their provenance reader returns the origin).
 --
@@ -28,7 +28,7 @@
 --   a run cancel stops), which has no result, as CANCEL_ADMIN.
 -- - The answer detail WORKFLOW_TASK of a refused rerun is NOT_A_PLAIN_TASK, in every stored answer.
 -- - The orphan scan index idx_horsies_tasks_orphan_recovery_scan reads task_origin = 'GRAPH_NODE'.
--- - Stored built-in codes (the 14 codes that migration 1030 renamed; tools/run-tables-migration/stored_codes.py writes
+-- - Stored built-in codes (the 14 codes that migration 1035 renamed; tools/run-tables-migration/stored_codes.py writes
 --   their map from edits.CODE_RENAMES): the code objects of horsies_tasks.input and of the history result_payload,
 --   each retry_for element of horsies_tasks.task_options and of the options of the history rerun_input_inline, the
 --   code of each horsies_task_attempts row, the code of each attempt of the history attempt_snapshot, and the history
@@ -39,7 +39,7 @@
 --   writes, where the rewrite would leave an old code, stops the migration (22000). The send fingerprints are not
 --   rewritten.
 -- - Stored keys (the map of tools/run-tables-migration/edits.py, KEY_RENAMES; the functions of stored_keys.py): after
---   its codes, each live task input and each history result takes the new keys, with the rules of migration 1030; a
+--   its codes, each live task input and each history result takes the new keys, with the rules of migration 1035; a
 --   history result digest and a pending record digest follow as for the codes. These are the only places of this
 --   migration that hold a renamed key: the engine keys (__h_workflow_ctx__, __h_workflow_meta__) are in the input of a
 --   graph node task, and the error keys and data keys are in an engine error of a task result (a history result, a
@@ -113,7 +113,7 @@ DROP FUNCTION IF EXISTS horsies_task_provenance_staged(uuid);
 -- Stored built-in codes: the map and the rewrite functions
 ------------------------------------------------------------------------------------------------------------------------
 
--- Migration 1030 renamed 14 built-in codes and rewrote their stored texts in the run tables. This migration rewrites
+-- Migration 1035 renamed 14 built-in codes and rewrote their stored texts in the run tables. This migration rewrites
 -- them in the task tables: the code objects of the live task inputs and of the history results, each retry_for
 -- element of the live task options and of the history rerun inputs, the code of each attempt row and of each attempt
 -- of a history archive, the history error codes, and the digests of the rewritten values. The rewrite changes a code
@@ -403,7 +403,7 @@ $$;
 -- Stored keys: the map and the rewrite functions
 ------------------------------------------------------------------------------------------------------------------------
 
--- Migration 1030 renamed the stored keys of the run tables. This migration renames them in the live task inputs and
+-- Migration 1035 renamed the stored keys of the run tables. This migration renames them in the live task inputs and
 -- in the history results, after the code rewrite of the same value: a data form names the new text of its code.
 
 -- BEGIN STORED KEYS made by tools/run-tables-migration/stored_codes.py
@@ -870,7 +870,7 @@ $$;
 -- - when the document must change and is not in the form of the writers. The form check below refuses such a
 --   document before the first write, so here it is a defect of that check;
 -- - when, after the rewrite, an old engine key opens a member (white space allowed), or the rewrite run again would
---   change the text or cannot read it (the end check of migration 1030, here for each row: it finds a defect of the
+--   change the text or cannot read it (the end check of migration 1035, here for each row: it finds a defect of the
 --   rewrite, so it stops at the first row).
 -- NULL gives NULL.
 CREATE FUNCTION horsies_stored_document_renamed(p_document text, p_subject text) RETURNS text
@@ -1211,7 +1211,7 @@ WHERE event_kind = 'TASK_MOVED'
       'PAUSE_ABANDON_WORKFLOW', 'WORKFLOW_CANCEL_CLAIM', 'WORKFLOW_CANCEL_CLAIM_BATCH', 'WORKFLOW_CANCEL_WORKFLOW'
   );
 
--- The CHECK of migration 1030 with the new kind names in the TASK_MOVED arm.
+-- The CHECK of migration 1035 with the new kind names in the TASK_MOVED arm.
 ALTER TABLE horsies_run_events
     ADD CONSTRAINT horsies_run_events_kind_shape CHECK (
         (

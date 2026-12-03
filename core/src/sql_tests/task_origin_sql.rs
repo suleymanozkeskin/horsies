@@ -1,4 +1,4 @@
-//! The task origin of migration 1032 (`core/migrations/1032_task_origin.sql`).
+//! The task origin of migration 1037 (`core/migrations/1037_task_origin.sql`).
 //!
 //! - Each CHECK of the origin refuses its forbidden combination, on the live
 //!   table and on the history table.

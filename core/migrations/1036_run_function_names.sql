@@ -1,8 +1,8 @@
--- horsies schema migration 1031: the run names of the SQL functions and the notify channels.
+-- horsies schema migration 1036: the run names of the SQL functions and the notify channels.
 --
 -- The install applies this text after the migration before it in the chain (MIGRATION_SOURCES,
 -- core/src/broker/migrations.rs), in one READ COMMITTED transaction with its bookkeeping row. A database that applied
--- an older text of migration 1031 is refused by the checksum. The migration changes the contract (function names,
+-- an older text of migration 1036 is refused by the checksum. The migration changes the contract (function names,
 -- notify channels and one call value), so it belongs to release line 3, after the run tables.
 --
 -- Changes (tools/run-tables-migration/function_names.py holds the names; generate.py writes the section below):

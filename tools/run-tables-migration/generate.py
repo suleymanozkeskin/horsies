@@ -4,19 +4,19 @@
 Usage (from the repository root):
     python3 tools/run-tables-migration/generate.py                      write every section
     python3 tools/run-tables-migration/generate.py --check              exit 1 when a file differs
-    python3 tools/run-tables-migration/generate.py --migration 1031     only this migration
+    python3 tools/run-tables-migration/generate.py --migration 1036     only this migration
 
 Each target migration (`TARGETS`, in chain order) holds one generated section between two marker
 lines. Its data module names its renames:
-- `1030_run_tables.sql` (`edits.py`): the workflow tables and their columns take their run names,
+- `1035_run_tables.sql` (`edits.py`): the workflow tables and their columns take their run names,
   the run states and `is_subworkflow` change. Every SQL function whose body names a renamed table or
   column, or reads a changed run state or node kind, is created again under its own name.
-- `1031_run_function_names.sql` (`function_names.py`): the SQL functions, their row type and the
+- `1036_run_function_names.sql` (`function_names.py`): the SQL functions, their row type and the
   notify channels take their run names, and the lineage value `FIRST_RUN` is `ORIGINAL`. The section
   renames the type and each function (`ALTER ... RENAME`: the object id stays, so triggers keep their
   function), then creates again every renamed function and every function whose text names a renamed
   function, type, channel or value.
-- `1032_task_origin.sql` (`task_origin.py`): the boolean `is_workflow_task` is the text
+- `1037_task_origin.sql` (`task_origin.py`): the boolean `is_workflow_task` is the text
   `task_origin`, the history column `workflow_id` is `run_id`, four terminalization kinds take
   their run names, and the value `WORKFLOW_TASK` is `NOT_A_PLAIN_TASK`. Each test of the boolean
   names the origin that it means (`FUNCTION_EDITS`). The functions whose parameters or result
@@ -216,8 +216,8 @@ FUNCTION_NAME_RENAMES: Final[dict[str, str]] = {
 
 TARGETS: Final[tuple[Target, ...]] = (
     Target(
-        key="1030",
-        migration=Path("core/migrations/1030_run_tables.sql"),
+        key="1035",
+        migration=Path("core/migrations/1035_run_tables.sql"),
         section_label="FUNCTIONS",
         renames=Renames(
             head=edits.TABLE_RENAMES,
@@ -233,8 +233,8 @@ TARGETS: Final[tuple[Target, ...]] = (
         objects=NO_OBJECT_RENAMES,
     ),
     Target(
-        key="1031",
-        migration=Path("core/migrations/1031_run_function_names.sql"),
+        key="1036",
+        migration=Path("core/migrations/1036_run_function_names.sql"),
         section_label="RENAMES AND FUNCTIONS",
         renames=Renames(
             head={**FUNCTION_NAME_RENAMES, **function_names.CHANNEL_RENAMES, **function_names.VALUE_RENAMES},
@@ -264,8 +264,8 @@ TARGETS: Final[tuple[Target, ...]] = (
         ),
     ),
     Target(
-        key="1032",
-        migration=Path("core/migrations/1032_task_origin.sql"),
+        key="1037",
+        migration=Path("core/migrations/1037_task_origin.sql"),
         section_label="FUNCTIONS",
         renames=Renames(
             # Comments name the kinds and the value as the code does.
@@ -273,7 +273,7 @@ TARGETS: Final[tuple[Target, ...]] = (
             identifiers={},
             literals={**task_origin.KIND_RENAMES, **task_origin.VALUE_RENAMES},
             literal_tokens={},
-            # The newest texts write the new stored keys (1030); no key changes here.
+            # The newest texts write the new stored keys (1035); no key changes here.
             json_keys={},
             residue=(task_origin.OLD_COLUMN,),
             literal_residue=(*task_origin.KIND_RENAMES, *task_origin.VALUE_RENAMES, task_origin.OLD_COLUMN),

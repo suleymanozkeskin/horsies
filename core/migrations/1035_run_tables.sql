@@ -1,8 +1,8 @@
--- horsies schema migration 1030: the run tables.
+-- horsies schema migration 1035: the run tables.
 --
 -- The install applies this text after the migration before it in the chain (MIGRATION_SOURCES,
 -- core/src/broker/migrations.rs), in one READ COMMITTED transaction with its bookkeeping row. A database that applied
--- an older text of migration 1030 is refused by the checksum. The migration changes the contract, so it belongs to
+-- an older text of migration 1035 is refused by the checksum. The migration changes the contract, so it belongs to
 -- release line 3: a database settled at line 2 runs it only through an advance to line 3.
 --
 -- Changes:

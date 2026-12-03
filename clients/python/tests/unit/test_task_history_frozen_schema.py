@@ -80,7 +80,7 @@ result, nothing read the input digest, and no envelope is stored by
 reference."""
 
 BASELINE_RENAMED_COLUMNS = {'task_origin': 'is_workflow_task', 'run_id': 'workflow_id'}
-"""The history columns that migration 1032 renames, by their name after the
+"""The history columns that migration 1037 renames, by their name after the
 chain: the baseline creates them under the old name."""
 
 BASELINE_HISTORY_COLUMNS = {

@@ -20,7 +20,7 @@ and there is no migration contract between pre-1.0 versions.
   `switch` on `WorkflowStatus` needs the new arm.
 
 - **Breaking: a task row stores its origin in place of a boolean
-  (migration 1032).** The column `is_workflow_task` of `horsies_tasks` and
+  (migration 1037).** The column `is_workflow_task` of `horsies_tasks` and
   `horsies_task_history` is `task_origin`, a text: `PLAIN` (was false) or
   `GRAPH_NODE` (was true); the CHECK of the live table also admits
   `RUN_ACTION`, `RUN_REACTION`, `DURABLE_TURN` and `QUEUED_STEP`, and the
@@ -50,8 +50,8 @@ and there is no migration contract between pre-1.0 versions.
   `RerunNotEligibleReason`. The monitoring routes answer `task_origin` in
   place of `is_workflow_task`. The migration is `Exclusive`: it rewrites
   `horsies_tasks` and every history leaf under an ACCESS EXCLUSIVE lock,
-  and it runs in the advance to release line 3, with migrations 1030 and
-  1031. In the same pass it writes the new text of each of the 14 renamed
+  and it runs in the advance to release line 3, with migrations 1035 and
+  1036. In the same pass it writes the new text of each of the 14 renamed
   built-in codes stored in the task tables: the code objects of a live
   task input and of a history result, each `retry_for` element of the live
   task options and of a stored rerun input, the code of each attempt row
@@ -159,7 +159,7 @@ and there is no migration contract between pre-1.0 versions.
   code by its text, and a `retry_for` list, take the new texts.
 
 - **Breaking: the SQL functions, their row type and the notify channels of
-  workflows take run names (migration 1031).** Each function
+  workflows take run names (migration 1036).** Each function
   `horsies_workflow_<rest>` is `horsies_run_<rest>` (for example
   `horsies_run_start`, `horsies_run_pause`, `horsies_run_resume`,
   `horsies_run_cancel`). The other renamed functions:
@@ -191,7 +191,7 @@ and there is no migration contract between pre-1.0 versions.
   kind. The migration renames each function in place and creates again
   each function whose text names a renamed function, the type, a channel
   or the lineage kind. It runs in the advance to release line 3, with
-  migration 1030; it reads and writes no table row.
+  migration 1035; it reads and writes no table row.
 - **Breaking: a run that is `PENDING` or `RUNNING` is now `ACTIVE`
   (Python, Rust, TypeScript).** A run has one state while it is in
   progress. The run state types hold `ACTIVE` in place of `PENDING` and

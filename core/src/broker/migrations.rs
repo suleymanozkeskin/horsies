@@ -162,19 +162,19 @@
 //!   place of `pg_notify`, and adds the drain `horsies_send_owed_notices`,
 //!   which sends them after the commit in a transaction that does not wait
 //!   for the synchronous standbys.
-//!   Version 1030 (`1030_run_tables.sql`) gives the six workflow tables their
+//!   Version 1035 (`1035_run_tables.sql`) gives the six workflow tables their
 //!   run names (`horsies_runs`, `horsies_graph_nodes`, `horsies_run_events`,
 //!   `horsies_run_phase2_pending`, `horsies_run_phase2_quarantine`,
 //!   `horsies_run_recovery_failures`) with their columns, constraints and
 //!   indexes; maps the run states `PENDING` and `RUNNING` to `ACTIVE`;
 //!   replaces the boolean `is_subworkflow` with the text `node_kind`; and
 //!   creates again every function that reads them.
-//!   Version 1031 (`1031_run_function_names.sql`) gives the SQL functions,
+//!   Version 1036 (`1036_run_function_names.sql`) gives the SQL functions,
 //!   their row type and the notify channels their run names
 //!   (`horsies_workflow_<rest>` is `horsies_run_<rest>`; `workflow_done` is
 //!   `horsies_run_done`, `horsies_workflow_status` is `horsies_run_status`)
 //!   and creates again every function whose text names them.
-//!   Version 1032 (`1032_task_origin.sql`) replaces the boolean
+//!   Version 1037 (`1037_task_origin.sql`) replaces the boolean
 //!   `is_workflow_task` of the live and history task rows with the text
 //!   `task_origin`, adds the run link, the schedule slot pair and the CHECKs
 //!   by origin, renames four terminalization kinds and the rerun answer
@@ -518,15 +518,15 @@ pub(crate) const NO_CAPABLE_WORKER_GRACE_MIGRATION_VERSION: i64 = 1033;
 pub(crate) const NOTICES_AFTER_THE_COMMIT_MIGRATION_VERSION: i64 = 1034;
 /// Version of the migration that renames the workflow tables to the run
 /// tables, maps the run states to `ACTIVE` and stores the node kind
-/// (`core/migrations/1030_run_tables.sql`).
-pub(crate) const RUN_TABLES_MIGRATION_VERSION: i64 = 1030;
+/// (`core/migrations/1035_run_tables.sql`).
+pub(crate) const RUN_TABLES_MIGRATION_VERSION: i64 = 1035;
 /// Version of the migration that gives the SQL functions, their row type and
 /// the notify channels their run names
-/// (`core/migrations/1031_run_function_names.sql`).
-pub(crate) const RUN_FUNCTION_NAMES_MIGRATION_VERSION: i64 = 1031;
+/// (`core/migrations/1036_run_function_names.sql`).
+pub(crate) const RUN_FUNCTION_NAMES_MIGRATION_VERSION: i64 = 1036;
 /// Version of the migration that stores the closed task origin in place of
-/// the boolean `is_workflow_task` (`core/migrations/1032_task_origin.sql`).
-pub(crate) const TASK_ORIGIN_MIGRATION_VERSION: i64 = 1032;
+/// the boolean `is_workflow_task` (`core/migrations/1037_task_origin.sql`).
+pub(crate) const TASK_ORIGIN_MIGRATION_VERSION: i64 = 1037;
 
 /// The files of `core/migrations/`, one per migration after the baseline,
 /// in apply order: the version of the migration, the file name and the text.
@@ -706,18 +706,18 @@ pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 37] = [
     ),
     (
         RUN_TABLES_MIGRATION_VERSION,
-        "1030_run_tables.sql",
-        include_str!("../../migrations/1030_run_tables.sql"),
+        "1035_run_tables.sql",
+        include_str!("../../migrations/1035_run_tables.sql"),
     ),
     (
         RUN_FUNCTION_NAMES_MIGRATION_VERSION,
-        "1031_run_function_names.sql",
-        include_str!("../../migrations/1031_run_function_names.sql"),
+        "1036_run_function_names.sql",
+        include_str!("../../migrations/1036_run_function_names.sql"),
     ),
     (
         TASK_ORIGIN_MIGRATION_VERSION,
-        "1032_task_origin.sql",
-        include_str!("../../migrations/1032_task_origin.sql"),
+        "1037_task_origin.sql",
+        include_str!("../../migrations/1037_task_origin.sql"),
     ),
 ];
 
@@ -1011,7 +1011,7 @@ enum ReaderPublication {
     /// function, so a recorded version 1000 always has them. Migration 1031
     /// changes the rendered text of the readers (renderer version 3), so its
     /// readers refuse a missing leaf from its commit on, before any coverage
-    /// pass. Migration 1032 changes the columns that the provenance reader
+    /// pass. Migration 1037 changes the columns that the provenance reader
     /// returns and drops it; its transaction publishes the readers again.
     PublishedWithMigration,
     /// The migration does not change the readers or what they read.
@@ -1779,7 +1779,7 @@ const MIGRATION_SOURCES: [MigrationSource; 38] = [
     MigrationSource {
         version: LATER_MIGRATION_FILES[34].0,
         description: "run tables",
-        script: SqlScript::new("migration_1030_run_tables", LATER_MIGRATION_FILES[34].2),
+        script: SqlScript::new("migration_1035_run_tables", LATER_MIGRATION_FILES[34].2),
         admitted_families: &[],
         readers: ReaderPublication::NotPublished,
         locking: MigrationLocking::Exclusive,
@@ -1794,11 +1794,11 @@ const MIGRATION_SOURCES: [MigrationSource; 38] = [
     // rename and a function change the catalog only; no table is read or
     // written.
     MigrationSource {
-        version: LATER_MIGRATION_FILES[30].0,
+        version: LATER_MIGRATION_FILES[35].0,
         description: "run function names",
         script: SqlScript::new(
-            "migration_1031_run_function_names",
-            LATER_MIGRATION_FILES[30].2,
+            "migration_1036_run_function_names",
+            LATER_MIGRATION_FILES[35].2,
         ),
         admitted_families: &[],
         readers: ReaderPublication::NotPublished,
@@ -1813,9 +1813,9 @@ const MIGRATION_SOURCES: [MigrationSource; 38] = [
     // Its transaction publishes the history readers again: the provenance
     // reader returns the origin.
     MigrationSource {
-        version: LATER_MIGRATION_FILES[31].0,
+        version: LATER_MIGRATION_FILES[36].0,
         description: "task origin",
-        script: SqlScript::new("migration_1032_task_origin", LATER_MIGRATION_FILES[31].2),
+        script: SqlScript::new("migration_1037_task_origin", LATER_MIGRATION_FILES[36].2),
         admitted_families: &[],
         readers: ReaderPublication::PublishedWithMigration,
         locking: MigrationLocking::Exclusive,

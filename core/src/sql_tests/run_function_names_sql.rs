@@ -1,5 +1,5 @@
-//! The run names of migration 1031
-//! (`core/migrations/1031_run_function_names.sql`).
+//! The run names of migration 1036
+//! (`core/migrations/1036_run_function_names.sql`).
 //!
 //! - After the whole chain, no function, row type, function call or notify
 //!   channel keeps a workflow name. The one function whose name keeps the

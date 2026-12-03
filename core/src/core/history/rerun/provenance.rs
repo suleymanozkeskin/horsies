@@ -11,8 +11,8 @@ pub enum FieldProvenance {
     FreshRuntimeState,
 }
 
-/// One entry per column of the `horsies_tasks` table (migrations 1000, 1001
-/// and 1032).
+/// One entry per column of the `horsies_tasks` table (migrations 1000, 1001,
+/// 1033 and 1037).
 pub const RERUN_FIELD_PROVENANCE: &[(&str, FieldProvenance)] = &[
     ("id", FieldProvenance::NewIdentity),
     ("created_at", FieldProvenance::NewIdentity),

@@ -46,8 +46,8 @@ import edits  # noqa: E402  (the data module next to this file)
 import stored_keys  # noqa: E402  (the SQL text of the stored-key rewrite, next to this file)
 
 DESCRIPTION: Final = "Write the stored-code and stored-key sections of two migrations from the maps of edits.py."
-MIGRATION_PATH: Final = Path("core/migrations/1030_run_tables.sql")
-TASK_ORIGIN_PATH: Final = Path("core/migrations/1032_task_origin.sql")
+MIGRATION_PATH: Final = Path("core/migrations/1035_run_tables.sql")
+TASK_ORIGIN_PATH: Final = Path("core/migrations/1037_task_origin.sql")
 SCRIPT_PATH: Final = "tools/run-tables-migration/stored_codes.py"
 QUERY_BEGIN_MARKER: Final = "-- BEGIN CUSTOM CODE QUERY"
 QUERY_END_MARKER: Final = "-- END CUSTOM CODE QUERY"

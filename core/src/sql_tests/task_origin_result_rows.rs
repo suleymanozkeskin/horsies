@@ -1,5 +1,5 @@
 //! The `task_origin` column of every function result after the migration
-//! chain is text (migration 1032): no row of a function body gives a boolean
+//! chain is text (migration 1037): no row of a function body gives a boolean
 //! there.
 //!
 //! - The test reads each live function whose result has a `task_origin`

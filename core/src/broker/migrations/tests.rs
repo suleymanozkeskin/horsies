@@ -7165,14 +7165,14 @@ fn the_notices_after_the_commit_is_the_thirty_fifth_migration() {
     );
 }
 
-/// Migration 1030 is the thirty-sixth link of the chain: it publishes no
+/// Migration 1035 is the thirty-sixth link of the chain: it publishes no
 /// reader, declares no index step outside its transaction, admits no client
 /// family, and locks the six run tables (`Exclusive`: the renames and the
 /// CHECK on the run state take ACCESS EXCLUSIVE and the CHECK reads every
 /// run row). Its checksum is SHA-384 of its file. Its text names no schema
 /// and holds no transaction control. It renames the six run tables, drops
 /// and re-creates the functions that read them under their own names, and
-/// creates and drops no table. Migration 1031 follows it.
+/// creates and drops no table. Migration 1036 follows it.
 #[test]
 fn the_run_tables_is_the_thirty_sixth_migration() {
     let chain = embedded_migrations();
@@ -7181,7 +7181,7 @@ fn the_run_tables_is_the_thirty_sixth_migration() {
     let migration = &chain[position];
     assert_eq!(position, 35);
     assert_eq!(version, RUN_TABLES_MIGRATION_VERSION);
-    assert_eq!(migration.version, 1030);
+    assert_eq!(migration.version, 1035);
     assert_eq!(migration.description, "run tables");
     assert_eq!(migration.locking, MigrationLocking::Exclusive);
     assert_eq!(migration.contract, ContractChange::NeedsAdvance);
@@ -7249,8 +7249,8 @@ fn the_run_tables_is_the_thirty_sixth_migration() {
     );
 }
 
-/// Migration 1031 is the thirty-seventh link of the chain: it publishes no reader,
-/// declares no index step, admits no client family, locks no table
+/// Migration 1036 is the thirty-seventh link of the chain: it publishes no
+/// reader, declares no index step, admits no client family, locks no table
 /// (`Online`: a rename and a function change the catalog only), and its
 /// checksum is SHA-384 of its file. Its text names no schema and holds no
 /// transaction control. At the top level it renames one type
@@ -7268,7 +7268,7 @@ fn the_run_function_names_is_the_thirty_seventh_migration() {
     let migration = &chain[position];
     assert_eq!(position, 36);
     assert_eq!(version, RUN_FUNCTION_NAMES_MIGRATION_VERSION);
-    assert_eq!(migration.version, 1031);
+    assert_eq!(migration.version, 1036);
     assert_eq!(migration.description, "run function names");
     assert_eq!(migration.locking, MigrationLocking::Online);
     assert_eq!(migration.contract, ContractChange::NeedsAdvance);
@@ -7367,7 +7367,7 @@ fn the_run_function_names_is_the_thirty_seventh_migration() {
     );
 }
 
-/// Migration 1032 is the newest link of the chain: it publishes the history
+/// Migration 1037 is the newest link of the chain: it publishes the history
 /// readers again (the provenance reader returns the origin), declares no
 /// index step, admits no client family, takes the exclusive lock, and its
 /// checksum is SHA-384 of its file. Its text names no schema and holds no
@@ -7387,7 +7387,7 @@ fn the_task_origin_is_the_newest_migration() {
     assert_eq!(chain.len(), LATER_MIGRATION_FILES.len() + 1);
     assert_eq!(chain.len() - 1, advance_self_healing_position() + 13);
     assert_eq!(version, TASK_ORIGIN_MIGRATION_VERSION);
-    assert_eq!(migration.version, 1032);
+    assert_eq!(migration.version, 1037);
     assert_eq!(migration.description, "task origin");
     assert_eq!(migration.locking, MigrationLocking::Exclusive);
     assert_eq!(migration.contract, ContractChange::NeedsAdvance);
@@ -8541,7 +8541,7 @@ INSERT INTO horsies_command_answers (
 ";
 
 /// A database before the run tables that holds task rows gets the task
-/// origin through the advance (1030, 1031 and 1032). The boolean maps true
+/// origin through the advance (1035, 1036 and 1037). The boolean maps true
 /// to GRAPH_NODE and false to PLAIN; no live row gets a run link, a schedule
 /// slot or a NULL input. A history row keeps its run link (`workflow_id` is
 /// `run_id`), and each renamed kind takes its run name, in history and in
@@ -9277,7 +9277,7 @@ fn upgraded_graph_task_input() -> UpgradedGraphTaskInput {
 /// A graph node task that 0.8.2 enqueued holds the old context keys in its
 /// input, and the input build of a worker of this build (the Rust and the
 /// TypeScript worker) refuses them with `WORKER_SERIALIZATION_ERROR`. After
-/// `horsies upgrade` (migrations 1010 to 1032), the claim of a worker of
+/// `horsies upgrade` (migrations 1010 to 1037), the claim of a worker of
 /// this build reads the input with the new keys, and the input that the task
 /// gets holds the public context: `workflow_id` (the run) and `task_index`
 /// (the node).
@@ -12694,9 +12694,9 @@ fn each_migration_declares_how_it_locks() {
             (1032, online),
             (1033, online),
             (1034, online),
-            (1030, exclusive),
-            (1031, online),
-            (1032, exclusive),
+            (1035, exclusive),
+            (1036, online),
+            (1037, exclusive),
         ]
     );
 }
@@ -12705,8 +12705,8 @@ fn each_migration_declares_how_it_locks() {
 /// version: the migrations of 0.8.1 and 0.8.2 (released as stop-all
 /// upgrades); the release line (1012); a constraint added to an existing
 /// table (1014, 1021, 1024); a function form that an earlier build calls
-/// dropped (1018, 1020, 1026); the run tables, the run names and the task
-/// origin (1030, 1031, 1032). A new migration adds its line.
+/// dropped (1018, 1020, 1026, 1033); the run tables, the run names and the
+/// task origin (1035, 1036, 1037). A new migration adds its line.
 #[test]
 fn each_migration_declares_its_contract_change() {
     let needs_advance: Vec<i64> = embedded_migrations()
@@ -12721,7 +12721,7 @@ fn each_migration_declares_its_contract_change() {
         needs_advance,
         vec![
             1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008, 1009, 1012, 1014, 1018, 1020, 1021,
-            1024, 1026, 1033, 1030, 1031, 1032,
+            1024, 1026, 1033, 1035, 1036, 1037,
         ]
     );
 }
@@ -12734,7 +12734,7 @@ fn the_migrations_of_an_advance_are_the_exclusive_and_the_needs_advance_ones() {
         advance_migration_versions(),
         vec![
             1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008, 1009, 1012, 1014, 1018, 1020, 1021,
-            1024, 1026, 1033, 1030, 1031, 1032,
+            1024, 1026, 1033, 1035, 1036, 1037,
         ]
     );
 }

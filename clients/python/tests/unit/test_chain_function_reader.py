@@ -1,6 +1,6 @@
 """The function reader of the chain (``tests/baseline_sql.py``) follows a rename.
 
-Migration 1031 renames functions with ``ALTER FUNCTION <old> RENAME TO
+Migration 1036 renames functions with ``ALTER FUNCTION <old> RENAME TO
 <new>;`` and then creates each again under its new name. The reader keeps
 one function per name and overload: the old name is not installed, and the
 new name reads the text of the newest ``CREATE``.

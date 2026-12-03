@@ -1,5 +1,5 @@
 -- Cases for the workflow events of migration 1001 (core/migrations/1001_lifecycle_record.sql), with the event kinds
--- and the run-level link of migration 1030 (core/migrations/1030_run_tables.sql), one session.
+-- and the run-level link of migration 1035 (core/migrations/1035_run_tables.sql), one session.
 --
 -- Run on a database that holds the migration chain and the workflow fixtures (baseline_workflow_fixtures.sql), in one
 -- transaction that the caller rolls back (core/src/sql_tests/workflow_events_sql.rs). Each case prints

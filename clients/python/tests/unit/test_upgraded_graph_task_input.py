@@ -2,7 +2,7 @@
 
 The fixture ``core/tests/fixtures/upgrade_from_0_8_2/graph_node_task_input.json``
 holds the input that a 0.8.2 enqueue stored and the text that a claim reads
-after the upgrade (migration 1032 writes the new stored keys). The core test
+after the upgrade (migration 1037 writes the new stored keys). The core test
 ``broker::migrations::tests::a_graph_task_of_0_8_2_reads_its_context_after_the_upgrade``
 writes the first text with the 0.8.2 writer, runs ``horsies upgrade``, claims
 the task and checks the second text. The Python claim reads the same column
