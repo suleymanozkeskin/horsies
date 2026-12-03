@@ -329,6 +329,22 @@ Defined authoritatively by the closed `Verdict` enum in `faults/tier1/harness/re
 - **`SETUP_FAILED`**: Harness setup failed *before* fault injection started (pytest setup phase, injection-tool error, or invariant-check DB failure). Post-injection product exceptions record `RED`.
 - **`NOT_EXERCISED`**: No run reached the fault (row not built, skipped due to an unmet host requirement, or a row precondition/retry budget did not reach fault injection).
 
+## L23 rewind floor
+
+`L23` rewinds migrations by lists (`REWIND_DROP_TABLES`, `REWIND_DROP_COLUMNS`,
+`REWIND_DROP_FUNCTIONS`, `REWIND_RESTORE_PREDECESSOR_FUNCTION_STUBS`, `RESTORE_VERIFY_INDEXES` in
+`harness/db.py`) and applies the chain again. A drop list cannot undo a rename. The rule:
+
+- The floor is the version just before the first migration at or after `1014` that renames a
+  table, an index or a sequence (`rewind_floor_version`; `l23_rewind_floor()` reads it from the
+  chain that the build embeds, with no literal version).
+- Every non-idempotent migration from `1014` up to the floor is in a rewind list. No migration
+  after the floor is in any list. A unit test pins both sides.
+- The rewind runs on a database whose newest migration is at most the floor. It refuses a
+  database above the floor with a `RuntimeError` before it changes anything.
+- The row applies `1014` up to the floor again, then every later migration forward, and runs its
+  checks on the final schema.
+
 ## Shared Invariants
 
 Every test runs the shared invariant checker (`faults/tier1/harness/invariants.py`)

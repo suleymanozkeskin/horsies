@@ -504,6 +504,47 @@ def fetch_migration_max_version(db_url: str) -> int:
             return int(row[0]) if row is not None and row[0] is not None else 0
 
 
+# A statement that renames a table, an index or a sequence. A rename cannot be undone by a drop
+# list, so the L23 rewind never reaches the migration that holds one.
+RENAME_STATEMENT_RE: Final = re.compile(
+    r'^\s*ALTER\s+(?:TABLE|INDEX|SEQUENCE)\s+(?:IF\s+EXISTS\s+)?[a-zA-Z_][a-zA-Z0-9_]*\s+RENAME\b',
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def rewind_floor_version(
+    migrations: Sequence[tuple[int, str]],
+    *,
+    first_version: int,
+) -> int:
+    """Return the newest migration version that the L23 rewind may reach. Pure.
+
+    ``migrations`` is ``(version, text)`` of every migration of the chain. The floor is the
+    version just before the first migration at or after ``first_version`` that renames a table,
+    an index or a sequence. A chain with no such migration has its newest version as floor.
+    """
+    ordered = sorted(migrations)
+    floor = first_version - 1
+    for version, text in ordered:
+        if version < first_version:
+            continue
+        if RENAME_STATEMENT_RE.search(text) is not None:
+            return floor
+        floor = version
+    return floor
+
+
+def l23_rewind_floor() -> int:
+    """Return the L23 rewind floor of the chain that this build embeds (``horsies._core``)."""
+    from horsies import _core
+    from faults.tier1.app.config import MIGRATION_ONLINE_LOCK_VERSION
+
+    texts: dict[int, str] = {}
+    for version, _name, text in _core.migration_sql_files():
+        texts[version] = texts.get(version, '') + text
+    return rewind_floor_version(list(texts.items()), first_version=MIGRATION_ONLINE_LOCK_VERSION)
+
+
 REWIND_DROP_TABLES: Final[tuple[tuple[int, str], ...]] = (
     (1019, 'horsies_command_answers'),
     (1020, 'horsies_worker_capabilities'),
@@ -677,7 +718,20 @@ def rewind_migrations_from(
     blocked behind an ``AccessShareLock`` reader so later migrations never execute), deletes only
     the ``horsies_migrations`` bookkeeping rows so live workers keep calling current functions
     without interruption. A unit test pins all rewind lists against ``core/migrations/*.sql``.
+
+    Errors: ``RuntimeError`` (a harness defect, nothing changed) when ``drop_objects`` is set and
+    the database holds a migration above ``l23_rewind_floor()``. The lists name only migrations
+    up to the floor.
     """
+    if drop_objects:
+        newest = fetch_migration_max_version(db_url)
+        floor = l23_rewind_floor()
+        if newest > floor:
+            raise RuntimeError(
+                f'L23 rewind refused: the database holds migration {newest}, above the rewind '
+                f'floor {floor} (a migration after the floor renames objects; the rewind lists '
+                'cannot undo it). Build the row database at the floor first.',
+            )
     with psycopg.connect(db_url, autocommit=False) as conn:
         with conn.cursor() as cur:
             if drop_objects:

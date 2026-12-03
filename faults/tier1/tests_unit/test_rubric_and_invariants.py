@@ -6142,6 +6142,7 @@ def test_l23_rewind_drop_lists_cover_all_non_idempotent_migrations_from_1014() -
 
     migrations_dir = REPO_ROOT / 'core' / 'migrations'
     assert migrations_dir.is_dir()
+    floor = _rewind_floor_of(migrations_dir)
 
     listed_tables = {name for _ver, name in REWIND_DROP_TABLES}
     listed_columns = {(tbl, col) for _ver, tbl, col in REWIND_DROP_COLUMNS}
@@ -6155,7 +6156,11 @@ def test_l23_rewind_drop_lists_cover_all_non_idempotent_migrations_from_1014() -
 
     for path in sorted(migrations_dir.glob('*.sql')):
         prefix = path.name.split('_', 1)[0]
-        if not prefix.isdigit() or int(prefix) < MIGRATION_ONLINE_LOCK_VERSION:
+        if (
+            not prefix.isdigit()
+            or int(prefix) < MIGRATION_ONLINE_LOCK_VERSION
+            or int(prefix) > floor
+        ):
             continue
         ver = int(prefix)
         sql_text = path.read_text(encoding='utf-8')
@@ -6243,6 +6248,66 @@ def test_l23_rewind_drop_lists_cover_all_non_idempotent_migrations_from_1014() -
                     f'{path.name} adds column {alter_table}.{col_name} without IF NOT EXISTS; '
                     'add it to REWIND_DROP_COLUMNS in faults/tier1/harness/db.py'
                 )
+
+
+def _rewind_floor_of(migrations_dir: Path) -> int:
+    """The L23 rewind floor of the migration files in ``migrations_dir``."""
+    from faults.tier1.app.config import MIGRATION_ONLINE_LOCK_VERSION
+    from faults.tier1.harness.db import rewind_floor_version
+
+    migrations = [
+        (int(path.name.split('_', 1)[0]), path.read_text(encoding='utf-8'))
+        for path in sorted(migrations_dir.glob('*.sql'))
+        if path.name.split('_', 1)[0].isdigit()
+    ]
+    return rewind_floor_version(migrations, first_version=MIGRATION_ONLINE_LOCK_VERSION)
+
+
+def test_l23_rewind_lists_name_no_migration_after_the_floor() -> None:
+    from faults.tier1.app.config import MIGRATION_ONLINE_LOCK_VERSION
+    from faults.tier1.harness.db import (
+        RESTORE_VERIFY_INDEXES,
+        REWIND_DROP_COLUMNS,
+        REWIND_DROP_FUNCTIONS,
+        REWIND_DROP_TABLES,
+        REWIND_RESTORE_PREDECESSOR_FUNCTION_STUBS,
+        RENAME_STATEMENT_RE,
+    )
+
+    migrations_dir = REPO_ROOT / 'core' / 'migrations'
+    floor = _rewind_floor_of(migrations_dir)
+    assert floor >= MIGRATION_ONLINE_LOCK_VERSION
+    listed_versions = [
+        *(ver for ver, _name in REWIND_DROP_TABLES),
+        *(ver for ver, _tbl, _col in REWIND_DROP_COLUMNS),
+        *(ver for ver, _name in REWIND_DROP_FUNCTIONS),
+        *(ver for ver, _name, _args in REWIND_RESTORE_PREDECESSOR_FUNCTION_STUBS),
+        *(ver for ver, _name in RESTORE_VERIFY_INDEXES),
+    ]
+    assert all(MIGRATION_ONLINE_LOCK_VERSION <= ver <= floor for ver in listed_versions)
+    # The floor is the version before the first migration that renames an object; every later
+    # migration is applied forward only.
+    renaming = [
+        int(path.name.split('_', 1)[0])
+        for path in sorted(migrations_dir.glob('*.sql'))
+        if path.name.split('_', 1)[0].isdigit()
+        and int(path.name.split('_', 1)[0]) >= MIGRATION_ONLINE_LOCK_VERSION
+        and RENAME_STATEMENT_RE.search(path.read_text(encoding='utf-8')) is not None
+    ]
+    assert all(version > floor for version in renaming)
+
+
+def test_rewind_floor_is_the_version_before_the_first_rename() -> None:
+    from faults.tier1.harness.db import rewind_floor_version
+
+    chain = [(1013, 'x'), (1014, 'CREATE TABLE a (id int);'), (1015, 'ALTER TABLE a RENAME TO b;')]
+    assert rewind_floor_version(chain, first_version=1014) == 1014
+    assert rewind_floor_version(chain[:2], first_version=1014) == 1014
+    assert rewind_floor_version(chain[:1], first_version=1014) == 1013
+    commented = [(1014, '-- ALTER TABLE a RENAME TO b;\nSELECT 1;'), (1015, 'SELECT 2;')]
+    assert rewind_floor_version(commented, first_version=1014) == 1015
+    multiline = [(1014, 'SELECT 1;'), (1015, 'ALTER TABLE a\n    RENAME COLUMN c TO d;')]
+    assert rewind_floor_version(multiline, first_version=1014) == 1014
 
 
 def test_parse_cgroup_memory_snapshot_safety_sole_worker_and_bounds() -> None:
