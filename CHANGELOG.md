@@ -45,9 +45,10 @@ and there is no migration contract between pre-1.0 versions.
   it ends the walk when a stop (an operator cancel or a lost claim) reaches it.
   The deadline does not stop an end path after the latch. The result message
   `value` of a seat is replaced by `blocks`, sent after the last acknowledgement.
-  A blocking run of the TypeScript bridge (a `SHARED_THREAD` run) now answers
-  `bodyReturned`, `endPathWork` and `appendResultPiece` on its seat thread of
-  the core; the answer `notAnAsyncRun` is removed from these three calls. New
+  A blocking run of the TypeScript bridge (a `SHARED_THREAD` run) answers
+  `bodyReturned` and `endPathWork` on its seat thread of the core. A latch
+  that answers `latched` opens the result blocks of the run, as for an async
+  run, and `appendResultPiece` and `appendResultBytes` append to them. New
   public names: in the addon, `appendResultBytes` and `ResultBytesAppend`; in
   the seat protocol, the messages `latch`, `piece`, `work`,
   `latchAnswer`, `pieceAck` and `workAck`, and the constants
@@ -97,20 +98,22 @@ and there is no migration contract between pre-1.0 versions.
     keys come from the core through the generated catalog.
   - TypeScript, a run of a blocking body of the core (a `SHARED_THREAD`
     task in a seat isolate, and a blocking run on the main thread of a
-    child): the encode still writes the whole text into one string, and the
-    addon copies it into the blocks. A text above the JavaScript string
-    limit makes that encode throw a `RangeError`, which ends the task as an
-    exception that the body threw (`UNHANDLED_EXCEPTION`, or the code that
-    the task maps the exception to).
+    child): the same walk in slices. A seat isolate sends the pieces to the
+    main thread as `ArrayBuffer` pieces of at most 1 MiB, by transfer, and
+    the main thread copies their bytes into the blocks with
+    `appendResultBytes`. A blocking run on the main thread appends its
+    pieces with `appendResultPiece`, as an async run does. No step joins the
+    text into one JavaScript string.
 
   New public names: `ResultBlocks`, `ResultOverBound`, the variants of
   `RawTaskResult`, `MAX_RESULT_VALUE_BYTES`, `RESULT_OVER_BOUND_TASK_NAME_KEY`,
   `RESULT_OVER_BOUND_BYTES_KEY`, `result_over_bound_message`, and, in the
   TypeScript addon, `appendResultPiece`, `settleBodyBlocks` and
   `ResultAppend`. The answer `latched` of `bodyReturned` opens the result
-  blocks of the run and no longer holds `resultBytesBound`. A piece of a run
-  whose latch has not answered `latched` is `notLatched`, a piece of a run
-  that settled is `unknownRun`, and the core keeps neither.
+  blocks of the run and no longer holds `resultBytesBound`. A piece of
+  `appendResultPiece` or `appendResultBytes` for a run whose latch has not
+  answered `latched` is `notLatched`, a piece of a run that settled is
+  `unknownRun`, and the core keeps neither.
 
 - **Rust: a plain result is encoded once, and each pass of the end path
   counts its work and reads the stop.** The output types `bool`, the integer
