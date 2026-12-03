@@ -1724,10 +1724,30 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
 [[check]]
 id = "task-origin-rerun-provenance-names-the-run-link"
 file = "core/src/core/history/rerun/provenance.rs"
-find = '''    ("run_id", FieldProvenance::FreshRuntimeState),
+find = '''    ("run_id", FieldProvenance::ResolvedAtEnqueue),
 '''
 replace = ''''''
 command = 'cargo test -p horsies-core --lib -- core::history::rerun::tests::provenance_table_is_exhaustive_over_the_live_schema --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+# ---- Task origin: no result row of a function gives a boolean origin ----
+# The mutation puts the boolean NULL back at the origin column of a refusal row of the stale finish, a row that no
+# other revert check covers: the scan of every function whose result has a task_origin column finds it.
+
+[[check]]
+id = "task-origin-no-result-row-gives-a-boolean-origin"
+file = "core/migrations/1032_task_origin.sql"
+find = '''                'evaluated_at', v_ctx.evaluated_at
+            ),
+            NULL::text, NULL::integer, NULL::timestamptz, NULL::timestamptz,
+            NULL::text, NULL::text, NULL::text, NULL::boolean, NULL::text;'''
+replace = '''                'evaluated_at', v_ctx.evaluated_at
+            ),
+            NULL::text, NULL::integer, NULL::timestamptz, NULL::timestamptz,
+            NULL::boolean, NULL::text, NULL::text, NULL::boolean, NULL::text;'''
+command = 'cargo test -p horsies-core --lib -- sql_tests::task_origin_result_rows::no_result_row_of_a_function_gives_a_boolean_task_origin --exact'
 expect = "fail"
 timeout_minutes = 45
 env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }

@@ -61,12 +61,13 @@ pub const RERUN_FIELD_PROVENANCE: &[(&str, FieldProvenance)] = &[
     // insert (`horsies_insert_task_rows`), never the source's.
     ("attempt_claims", FieldProvenance::FreshRuntimeState),
     ("first_claimed_at", FieldProvenance::FreshRuntimeState),
-    // NULL at the insert (`horsies_insert_task_rows` writes none of the
-    // three), never the source's: a rerun row is `PLAIN`, which the run link
-    // CHECK keeps without a run, and it is not the task of a schedule slot.
-    ("run_id", FieldProvenance::FreshRuntimeState),
-    ("schedule_name", FieldProvenance::FreshRuntimeState),
-    ("scheduled_for", FieldProvenance::FreshRuntimeState),
+    // Decided at the enqueue from the origin of the rerun row, never the
+    // source's: a rerun row is `PLAIN`, which the run link CHECK keeps
+    // without a run, and it is not the task of a schedule slot. All three
+    // are NULL.
+    ("run_id", FieldProvenance::ResolvedAtEnqueue),
+    ("schedule_name", FieldProvenance::ResolvedAtEnqueue),
+    ("scheduled_for", FieldProvenance::ResolvedAtEnqueue),
 ];
 
 pub fn field_provenance(field: &str) -> Option<FieldProvenance> {

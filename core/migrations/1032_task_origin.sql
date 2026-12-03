@@ -58,8 +58,9 @@
 -- Rules of the file, as migration 1000: no database default (every insert names every value), objects in the current
 -- schema, no transaction control.
 --
--- Locks: ACCESS EXCLUSIVE on horsies_tasks, every history leaf, horsies_run_events, horsies_command_answers and
--- horsies_runs (the foreign key) until the migration commits. One statement rewrites horsies_tasks and its indexes;
+-- Locks: ACCESS EXCLUSIVE on horsies_tasks, every history leaf, horsies_run_events and horsies_command_answers until
+-- the migration commits. The foreign key takes SHARE ROW EXCLUSIVE on horsies_runs until the migration commits: reads
+-- of horsies_runs continue, and writes wait. One statement rewrites horsies_tasks and its indexes;
 -- one statement rewrites every history leaf and its indexes; the new CHECKs and the stored-code and stored-key
 -- rewrites are part of the same pass. The UPDATEs write one row version per attempt row with a renamed code, per
 -- pending record whose digest changes, per TASK_MOVED event with a renamed kind and per answer WORKFLOW_TASK; they take
