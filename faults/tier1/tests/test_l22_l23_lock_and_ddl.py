@@ -220,10 +220,16 @@ L23_EPISODE_LOWER_SLACK_S: Final = 0.5
 L23_EPISODE_UPPER_SLACK_S: Final = 1.5
 L23_RETRY_FIRST_WAIT_TIMEOUT_S: Final = 20.0
 L23_RETRY_UPGRADE_TIMEOUT_S: Final = 30.0
+# Bound of the poll loop of the exhausted sub-case: far above the derived elapsed upper bound.
+L23_EXHAUSTED_POLL_MAX_S: Final = 120.0
 L23_EXHAUSTED_CASE_ID: Final = 'exhausted_caller_bound'
 L23_RETRY_CASE_ID: Final = 'retry_succeeds_after_reader_ends'
 # Outcome name of CoreHandle.fault_harness_install_chain_through on success.
 INSTALLED_THROUGH_OUTCOME: Final = 'INSTALLED_THROUGH'
+
+
+class _UpgradeDidNotEndError(RuntimeError):
+    """The upgrade of an L23 sub-case did not end within its poll bound."""
 
 
 class _PreFaultSetupError(RuntimeError):
@@ -1273,7 +1279,13 @@ async def _run_l23_exhausted_subcase(
         )
         started = time.monotonic()
         upgrade_task = asyncio.create_task(asyncio.to_thread(_upgrade_blocking, handle))
+        poll_deadline = started + L23_EXHAUSTED_POLL_MAX_S
         while not upgrade_task.done():
+            if time.monotonic() >= poll_deadline:
+                raise _UpgradeDidNotEndError(
+                    f'the upgrade of sub-case {L23_EXHAUSTED_CASE_ID} did not end within '
+                    f'{L23_EXHAUSTED_POLL_MAX_S:g}s',
+                )
             _poll_l23_episodes_once(run, tracker)
             await asyncio.sleep(L23_POLL_S)
         report = await upgrade_task

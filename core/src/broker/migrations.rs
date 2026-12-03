@@ -3786,8 +3786,8 @@ async fn apply_embedded_prefix(
 /// before a migration that cannot be undone.
 ///
 /// Errors ([`InstallThroughError`]): `BelowChain`, `AboveChain`, `NotInChain`
-/// and `DatabaseNotEmpty` changed nothing. `Install` carries the failure of
-/// the connection, the state read, the lock or a statement; the migrations
+/// and `DatabaseNotEmpty` (read under the lock) changed nothing. `Install`
+/// carries the failure of the connection, the state read, the lock or a statement; the migrations
 /// that committed before it stay.
 pub(crate) async fn install_chain_through_on(
     pool: &CorePool,
@@ -3801,29 +3801,14 @@ pub(crate) async fn install_chain_through_on(
         cause,
     };
     let end = end_of_chain_through(&shipped_versions(), through)?;
-    let state = read_state_unlocked(pool, &embedded_migrations()[..end], log)
-        .await
-        .map_err(install)?;
-    match state {
-        DatabaseState::Empty => {}
-        _ => return Err(InstallThroughError::DatabaseNotEmpty { version: through }),
-    }
     let mut session = LockSession::acquire(pool, lock, log)
         .await
         .map_err(install)?;
-    let applied = apply_embedded_prefix(
-        &mut session.attempt.connection,
-        &session.held,
-        own,
-        0,
-        end,
-        log,
-    )
-    .await;
+    let installed = install_prefix_under_lock(&mut session, own, through, end, log).await;
     let released = session.release(lock.key, log).await;
-    match (applied, released) {
+    match (installed, released) {
         (Ok(()), released) => released.map_err(install),
-        (Err(failure), released) => {
+        (Err(error), released) => {
             if let Err(lost) = released {
                 tracing::warn!(
                     error = %lost,
@@ -3831,9 +3816,52 @@ pub(crate) async fn install_chain_through_on(
                      through a version: {lost}",
                 );
             }
-            Err(install(run_failure_cause(failure)))
+            Err(error)
         }
     }
+}
+
+/// Reads the state on the connection that holds the install lock, then
+/// applies the first `end` migrations of the embedded chain when the database
+/// is empty. The read is under the lock: an installer that held the lock
+/// before this one has finished, so an empty answer stays true until the
+/// lock is released.
+///
+/// Errors: `DatabaseNotEmpty` changed nothing; `Install` carries the failure
+/// of the read or of a statement.
+async fn install_prefix_under_lock(
+    session: &mut LockSession,
+    own: ClientFamily,
+    through: i64,
+    end: usize,
+    log: StatementLog,
+) -> Result<(), InstallThroughError> {
+    let install = |cause: SchemaInstallError| InstallThroughError::Install {
+        version: through,
+        cause,
+    };
+    let state = read_state(
+        &mut session.attempt.connection,
+        &embedded_migrations()[..end],
+        log,
+        session.held.step_deadline(),
+    )
+    .await
+    .map_err(install)?;
+    match state {
+        DatabaseState::Empty => {}
+        _ => return Err(InstallThroughError::DatabaseNotEmpty { version: through }),
+    }
+    apply_embedded_prefix(
+        &mut session.attempt.connection,
+        &session.held,
+        own,
+        0,
+        end,
+        log,
+    )
+    .await
+    .map_err(|failure| install(run_failure_cause(failure)))
 }
 
 /// The install error of a failed run: a met lock wait is the exhausted

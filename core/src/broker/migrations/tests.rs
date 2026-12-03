@@ -11823,6 +11823,103 @@ fn a_version_inside_the_chain_with_no_migration_is_not_in_the_chain() {
     assert_eq!(end_of_chain_through(&versions, 1003).ok(), Some(3));
 }
 
+/// A statement of a migration that fails names that migration in the
+/// error; the migrations before it stay, and nothing of it remains.
+#[tokio::test]
+async fn the_install_through_a_version_names_the_migration_whose_statement_failed() {
+    let database = MigrationTestDatabase::create().await;
+    // A view is not a table, so the state read sees an empty schema; the
+    // baseline's CREATE TABLE horsies_tasks then fails.
+    database
+        .execute("CREATE VIEW horsies_tasks AS SELECT 1 AS id")
+        .await;
+
+    let failed = database
+        .install_through(ClientFamily::Rust, THROUGH_THE_LINE_BEFORE)
+        .await;
+
+    match failed {
+        Err(InstallThroughError::Install {
+            version,
+            cause:
+                SchemaInstallError::InMigration {
+                    version: failed_version,
+                    ..
+                },
+        }) => assert_eq!(
+            (version, failed_version),
+            (THROUGH_THE_LINE_BEFORE, BASELINE_MIGRATION_VERSION)
+        ),
+        other => panic!("expected Install with the failed migration, got {other:?}"),
+    }
+    assert!(!relation_exists(&database, MIGRATIONS_TABLE).await);
+    database.drop().await;
+}
+
+/// A met lock wait is the exhausted lock wait of its migration (the install
+/// through a version runs once); any other failure stays as it is.
+#[test]
+fn the_failure_cause_of_an_install_through_a_version_keeps_the_lock_wait_and_the_failure() {
+    match run_failure_cause(met_lock_wait()) {
+        SchemaInstallError::LockWaitExhausted {
+            version,
+            lock_wait,
+            failure,
+        } => {
+            assert_eq!(version, 1014);
+            assert_eq!(lock_wait, LOCK_WAIT_FLOOR);
+            assert_eq!(failure.statement(), "migration_1014_test");
+        }
+        other => panic!("expected LockWaitExhausted, got {other:?}"),
+    }
+    match run_failure_cause(RunFailure::Install(SchemaInstallError::Statement(
+        carried_failure(),
+    ))) {
+        SchemaInstallError::Statement(failure) => {
+            assert_eq!(failure.statement(), carried_failure().statement());
+        }
+        other => panic!("expected the statement failure, got {other:?}"),
+    }
+}
+
+/// A second installer that waited for the lock reads the state under it: the
+/// database the first one filled is refused, not installed again.
+#[tokio::test]
+async fn the_install_through_a_version_reads_the_state_under_the_lock() {
+    let database = MigrationTestDatabase::create().await;
+    let holder = database.hold_lock(InstallLockPlan::fleet().key).await;
+    let waiting = {
+        let database_url = database.url().to_owned();
+        tokio::spawn(async move {
+            let handle = core_handle(&database_url);
+            let open = handle.pools().expect("the test URL is accepted");
+            let ended = install_chain_through_on(
+                open.pools().session_work(),
+                ClientFamily::Rust,
+                THROUGH_THE_LINE_BEFORE,
+                InstallLockPlan::fleet(),
+                StatementLog::Off,
+            )
+            .await;
+            drop(open);
+            let _closed = handle.close().await;
+            ended
+        })
+    };
+    // The waiting installer holds no lock yet; the database is filled by
+    // another installer before the lock is released.
+    database.execute("CREATE TABLE horsies_tasks (id int)").await;
+    drop(holder);
+
+    match waiting.await.expect("the waiting installer ends") {
+        Err(InstallThroughError::DatabaseNotEmpty { version }) => {
+            assert_eq!(version, THROUGH_THE_LINE_BEFORE);
+        }
+        other => panic!("expected DatabaseNotEmpty, got {other:?}"),
+    }
+    database.drop().await;
+}
+
 /// A database that holds horsies tables is refused and keeps them.
 #[tokio::test]
 async fn the_install_through_a_version_refuses_a_database_that_is_not_empty() {
