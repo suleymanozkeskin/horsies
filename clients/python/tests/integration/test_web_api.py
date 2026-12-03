@@ -56,6 +56,7 @@ from tests.integration.monitoring_seeding import (
     insert_rows,
     task_row,
 )
+from tests.integration.autocommit_support import drain_owed_notices
 from tests.session_database import database_name_prefix
 from tests.web_event_stream import AsgiEventStream
 
@@ -1021,11 +1022,19 @@ class TestEventStream:
     async def test_a_real_task_change_produces_a_tasks_event(
         self, monitoring: FastAPI, session: AsyncSession
     ) -> None:
-        """Driven through the installed trigger, not a synthesized notify."""
+        """Driven through the installed trigger, not a synthesized notify.
+
+        The trigger owes the ``horsies_task_status`` notice in the insert's
+        transaction (migration 1034), and a drain sends it after the commit.
+        A write through a horsies handle starts the drain itself; the raw
+        SQL insert of this test does not, so the writer drains after each
+        insert.
+        """
 
         async def keep_changing() -> None:
             for _ in range(EVENT_STREAM_CHANGES):
                 await persist(session, make_task())
+                await drain_owed_notices(session)
                 await asyncio.sleep(EVENT_STREAM_CHANGE_SPACING_S)
 
         async with AsgiEventStream(monitoring, '/api/events') as stream:
