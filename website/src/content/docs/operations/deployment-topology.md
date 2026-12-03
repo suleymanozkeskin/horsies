@@ -331,7 +331,16 @@ The environment variable `MALLOC_MMAP_THRESHOLD_=131072` sets a fixed threshold 
 
 The finalize queue holds at most `max(2 x B, H + B + 1)` rows, where `B` is the claim budget: `max(seats + prefetch_buffer, claimed_per_worker)`. A submit on a full queue is answered at once. A held end sends again within its span.
 
-A TypeScript shared async child writes the text of a result into blocks of 1 MiB in the child process, as the slices of its encode are written. At the end of a run the child holds the returned value, the text of the result in blocks, and one piece of at most 1 MiB in JavaScript. The text is never one JavaScript string, so the V8 string limit does not bound it. A unit that keeps a read-back (a `conversion`, a `checked` rule, an object with a default function) holds its own text and two decoded trees until its read-back ends. The only size bound of a result in a shared child is `MAX_BODY_BYTES`. The worker process does not hold this memory.
+A TypeScript `SHARED_ASYNC` or `ISOLATED` child writes the text of a result into blocks of 1 MiB in the child process, as the slices of its encode are written. While it writes, the child holds:
+
+- the returned value;
+- the text written so far, in the blocks;
+- the text of the slice that runs, as JavaScript strings: about 1 MiB of characters, and the text of the last value that the slice wrote. A value with a read-back gives its whole text to its slice. One string is at most 1 MiB of characters, or one escaped chunk of a long string (at most 6 characters for each of its 1 MiB characters);
+- the pieces of one of those strings, each of at most 1 MiB of UTF-8, before they go to the addon;
+- a Rust copy of one piece: the addon transcodes the piece into a Rust string, and then copies its bytes into the blocks;
+- for a value with a read-back (a `conversion`, a `checked` rule, a `lazy` kind, an object with a default function), until its read-back ends: its text two times in pieces (as written, and as written again from the value that was read), its parsed tree, and the two values that its decodes give.
+
+The text is never one JavaScript string, so the V8 string limit does not bound it. The bound of the value text of a result is `MAX_RESULT_VALUE_BYTES` (`MAX_BODY_BYTES` less the 43 bytes of the ok result envelope). A `SHARED_THREAD` task writes the whole text of its result into one JavaScript string, and then copies it into the core. The worker process does not hold this memory.
 
 A Python shared async or shared thread child also holds the result of each end while it encodes it. For an ASCII result the peak is about 3 times the result size; a result with other characters, or one made of many objects, peaks higher (a text of 10 MB with non-ASCII characters peaks at about 4.5 times). A shared async child encodes one end at a time on its loop. A shared thread child can encode one end for each seat at once. A frame that waits in the writer of the child holds its text until it is written. An isolated child builds the bytes of its frame from the text too, so it holds more again. The worker process does not hold this memory.
 

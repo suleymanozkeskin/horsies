@@ -203,11 +203,14 @@ describe("the bound of the result", () => {
     const body = implementationParts(implementationOf(textTask, (_input, { ok: value }) => value("x".repeat(3 * END_SLICE_BYTES)), []));
     const run = await adapterRun(body, "{}", undefined, undefined, sliced(port));
 
-    // The core ends the run with its own error: the outcome is the run's blocks, as for a written result.
-    assert.deepEqual(run.outcome, { kind: "blocks" });
+    // The core ends the run with its own error: the outcome names the over-bound ending, and the run settles with its
+    // blocks.
+    assert.deepEqual(run.outcome, { kind: "overBound" });
+    assert.deepEqual(run.observation.ends, [{ kind: "failed", code: "WORKER_SERIALIZATION_ERROR" }]);
     assert(port.overBound);
-    // The first slice was refused: the later slices of the string were not written, and no work call went after it.
-    assert.equal(port.pieceCount, 0);
+    // The first slice ended at its refused piece: the core took only the opening quote (the piece before the first chunk
+    // of the string), the later slices of the string were not written, and no work call went after it.
+    assert.deepEqual(port.pieces, ['"']);
     assert.deepEqual(port.works, []);
   });
 
@@ -447,6 +450,8 @@ describe("the port on the addon", () => {
     assert.deepEqual(native.appended, [[7n, "[1,"]]);
     native.append = "overBound";
     assert.deepEqual(port.append("2]"), { kind: "overBound" });
+    native.append = "notLatched";
+    assert.throws(() => port.append("3"), /notLatched/u);
     native.append = "unknownRun";
     assert.throws(() => port.append("4"), /unknownRun/u);
   });

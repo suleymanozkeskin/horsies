@@ -2,8 +2,10 @@
 // stop request of spawned work, and the start hook runner, which the core calls with the index of each start hook.
 //
 // - `runBody`: find the implementation, enter the run in the run table, run the body through the adapter, then settle
-//   the run: `settleBodyValue` with the stored text, `settleBodyBlocks` when the pieces of the text went to the core as the walk wrote them, or `settleBodyError` with the core's task error. An `err` code
-//   that the core refuses is stored as `RETURN_TYPE_MISMATCH` (`refusedCodeParts`).
+//   the run: `settleBodyValue` with the stored text; `settleBodyBlocks` when the pieces of the text went to the core
+//   as the walk wrote them, or when the core kept a piece out (the core then ends the run with its own over-bound
+//   `WORKER_SERIALIZATION_ERROR`); or `settleBodyError` with the core's task error. An `err` code that the core refuses
+//   is stored as `RETURN_TYPE_MISMATCH` (`refusedCodeParts`).
 // - `cancelRun` and `stopWork` abort the signals of the run table; `cancelRun` also reaches the body observation of the
 //   run (its `cancelled`), so the observer can end the run's span at the core's decision.
 // - `bodyEnded` gives the body observation of the run that it names (the task id and the attempt) the core's end of
@@ -244,7 +246,9 @@ export function settleRun(serve: ChildServe, runKey: bigint, taskName: string, o
 
         return;
       case "blocks":
-        // The text is in the run's blocks in the core already: the settle copies nothing.
+      case "overBound":
+        // The text, or its over-bound ending, is in the run's blocks in the core already: the settle copies nothing,
+        // and the core builds the error of an over-bound text.
         settledOnce(serve.native.settleBodyBlocks(runKey));
 
         return;

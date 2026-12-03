@@ -2,8 +2,10 @@
 //! blocks, and the ok envelope that wraps them.
 
 use super::result_blocks::OkEnvelopeBlocks;
-use crate::core::task::result_blocks::{ResultBlocks, ResultOverBound, RESULT_BLOCK_BYTES};
-use crate::worker::executor::protocol::ResultEnvelopeText;
+use crate::core::task::result_blocks::{
+    ResultBlocks, ResultOverBound, MAX_RESULT_VALUE_BYTES, RESULT_BLOCK_BYTES,
+};
+use crate::worker::executor::protocol::{ResultEnvelopeText, MAX_BODY_BYTES};
 use std::sync::Arc;
 
 const PREFIX: &str = r#"{"__h_task_result__":true,"ok":"#;
@@ -51,17 +53,32 @@ fn an_append_never_grows_a_block_past_the_block_size() {
     assert_eq!(output.block_capacity(1), None);
 }
 
-/// An append that would pass the bound appends nothing and reports the bound
-/// of its own builder, not the bound of a frame body.
+/// An append that would pass the bound of its builder is refused and
+/// appends nothing; a later append that fits still goes in.
 #[test]
 fn an_append_above_the_bound_is_refused_and_appends_nothing() {
     let mut output = ResultBlocks::with_bound(10);
-    output.append(b"0123456789").unwrap();
+    output.append(b"0123456").unwrap();
 
-    let refused = output.append(b"x").unwrap_err();
+    let refused: Result<(), ResultOverBound> = output.append(b"xxxx");
 
-    assert_eq!(refused, ResultOverBound { bytes_above: 10 });
+    assert!(refused.is_err());
+    assert_eq!(output.len(), 7);
+    output.append(b"789").unwrap();
     assert_eq!(output.len(), 10);
+}
+
+/// The default builder holds at most the bound of a result value: the frame
+/// body bound less the 43 bytes of the ok envelope.
+#[test]
+fn the_default_bound_is_the_frame_bound_less_the_ok_envelope() {
+    let envelope = format!("{PREFIX}{SUFFIX}");
+
+    assert_eq!(envelope.len(), 43);
+    assert_eq!(
+        MAX_RESULT_VALUE_BYTES,
+        MAX_BODY_BYTES - u64::try_from(envelope.len()).unwrap()
+    );
 }
 
 /// `from_vec` keeps the bytes of the vector as its only block: no copy.

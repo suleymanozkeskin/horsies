@@ -412,9 +412,9 @@ mod bound_and_work {
         }
     }
 
-    /// A result above the bound ends the encode at the bound: the failure
-    /// is `OverBound`, the elements after the bound are never asked for, and
-    /// the stored error names the bound.
+    /// A result above the bound of its blocks ends the encode at the bound:
+    /// the failure is `OverBound`, and the elements after the bound are
+    /// never asked for.
     #[test]
     fn a_result_over_the_bound_stops_the_encode_early() {
         let seen = AtomicU64::new(0);
@@ -437,12 +437,19 @@ mod bound_and_work {
         assert!(steps.work <= 100);
     }
 
-    /// An encode that ended at the bound is the over-bound outcome of the
-    /// result, with no error text and no task name: the core writes the error.
+    /// An encode of a value whose text passes the bound of its blocks (64
+    /// items of `7,`, in blocks of 8 bytes) ends with the over-bound outcome
+    /// of the result, with no error text and no task name: the core writes
+    /// the error with its own bound.
     #[test]
     fn an_encode_ended_at_the_bound_is_the_over_bound_outcome() {
-        let mut blocks = ResultBlocks::with_bound(2);
-        let over: ResultOverBound = blocks.append(b"123").unwrap_err();
+        let items = [7_u8; 64];
+        let mut steps = ScriptedSteps::counting();
+        let outcome = encode_first(&items[..], &mut steps, ResultBlocks::with_bound(8));
+        let over: ResultOverBound = match outcome {
+            Err(EndFailure::OverBound(over)) => over,
+            other => panic!("expected the over-bound end of the encode, got {other:?}"),
+        };
         let result = super::super::end_path::failure_result::<Vec<u8>>(EndFailure::OverBound(over));
         assert!(matches!(result, RawTaskResult::OverBound(ended) if ended == over));
     }

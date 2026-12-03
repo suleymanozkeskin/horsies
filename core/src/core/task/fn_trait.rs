@@ -9,9 +9,11 @@ use crate::core::task::result_blocks::{ResultBlocks, ResultOverBound};
 /// Type-erased result from task execution.
 ///
 /// - `Ok`: the serialized value, as result blocks.
-/// - `OverBound`: the serialized value passed the bound of a frame body, and
-///   the encode stopped there. The child host writes the run's
-///   `WORKER_SERIALIZATION_ERROR` from it; a client does not build that error.
+/// - `OverBound`: the serialized value passed the bound of its result blocks,
+///   and the encode stopped there. The child host writes the run's
+///   `WORKER_SERIALIZATION_ERROR` with its own bound
+///   ([`crate::core::task::MAX_RESULT_VALUE_BYTES`]); a client does not build
+///   that error.
 /// - `Err`: the task's own error.
 #[derive(Debug)]
 pub enum RawTaskResult {
@@ -23,8 +25,9 @@ pub enum RawTaskResult {
 /// Async task function trait.
 ///
 /// Implemented by task functions that are async (IO-bound work).
-/// The serde boundary lives here: args come in as `&[u8]` (JSON),
-/// result goes out as `Vec<u8>` (JSON) or `TaskError`.
+/// The serde boundary lives here: args come in as `&[u8]` (JSON), and the
+/// result goes out as a [`RawTaskResult`]: the JSON text in result blocks,
+/// the over-bound ending of it, or a `TaskError`.
 pub trait AsyncTaskFn: Send + Sync + 'static {
     /// Execute the task with serialized arguments, returning serialized result.
     fn execute(&self, args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>>;

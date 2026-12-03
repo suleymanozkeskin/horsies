@@ -25,6 +25,10 @@ use horsies_core::core::task::error::{
     DATA_REFUSED_KEY, ERROR_DATA_DEPTH_LIMIT, SUMMARY_OUTPUT_DEPTH_LIMIT,
 };
 use horsies_core::core::task::result::TASK_RESULT_ENVELOPE_KEY;
+use horsies_core::core::task::{
+    result_over_bound_message, MAX_RESULT_VALUE_BYTES, RESULT_OVER_BOUND_BYTES_KEY,
+    RESULT_OVER_BOUND_TASK_NAME_KEY,
+};
 use horsies_core::core::workflow::spec::MAX_WORKFLOW_NODES;
 use horsies_core::events::{
     MAX_ATTEMPT, MAX_EVENT_CUSTOM_CODE_CHARS, MAX_EVENT_QUEUE_NAME_CHARS,
@@ -366,7 +370,35 @@ fn codec_constants() -> Vec<PublishedConstant> {
                 value: refusal.stored_cause(),
             }),
     );
+    constants.extend(result_over_bound_constants());
     constants
+}
+
+/// The bound of a result value and the parts of the core's over-bound error
+/// of a result: a test run of the TypeScript client, which has no core,
+/// ends an over-bound result with the core's text and keys.
+fn result_over_bound_constants() -> [PublishedConstant; 4] {
+    // The message is built from the bound at run time. One leak per call of
+    // the generator gives it the `'static` life of the other texts.
+    let message: &'static str = Box::leak(result_over_bound_message().into_boxed_str());
+    [
+        PublishedConstant::Integer {
+            name: "MAX_RESULT_VALUE_BYTES",
+            value: i128::from(MAX_RESULT_VALUE_BYTES),
+        },
+        PublishedConstant::Text {
+            name: "RESULT_OVER_BOUND_MESSAGE",
+            value: message,
+        },
+        PublishedConstant::Text {
+            name: "RESULT_OVER_BOUND_TASK_NAME_KEY",
+            value: RESULT_OVER_BOUND_TASK_NAME_KEY,
+        },
+        PublishedConstant::Text {
+            name: "RESULT_OVER_BOUND_BYTES_KEY",
+            value: RESULT_OVER_BOUND_BYTES_KEY,
+        },
+    ]
 }
 
 /// The stem of the module of the send bounds and of the default route of a
@@ -860,9 +892,22 @@ mod tests {
             ("BUILTIN_CODE_KEY", BUILTIN_CODE_KEY),
             ("TASK_RESULT_ENVELOPE_KEY", TASK_RESULT_ENVELOPE_KEY),
             ("DATA_REFUSED_KEY", DATA_REFUSED_KEY),
+            (
+                "RESULT_OVER_BOUND_TASK_NAME_KEY",
+                RESULT_OVER_BOUND_TASK_NAME_KEY,
+            ),
+            ("RESULT_OVER_BOUND_BYTES_KEY", RESULT_OVER_BOUND_BYTES_KEY),
         ] {
             assert!(text.contains(&text_statement(name, value)), "{name}");
         }
+        assert!(text.contains(&integer_statement(
+            "MAX_RESULT_VALUE_BYTES",
+            i128::from(MAX_RESULT_VALUE_BYTES)
+        )));
+        assert!(text.contains(&text_statement(
+            "RESULT_OVER_BOUND_MESSAGE",
+            &result_over_bound_message()
+        )));
         let prefixes: Vec<String> = ENGINE_KEY_PREFIXES
             .iter()
             .map(|prefix| string_literal(prefix))
@@ -871,7 +916,7 @@ mod tests {
             "\nexport const ENGINE_KEY_PREFIXES: ReadonlyArray<string> = Object.freeze([{}]);\n",
             prefixes.join(", ")
         )));
-        assert_eq!(text.matches("export const ").count(), 12);
+        assert_eq!(text.matches("export const ").count(), 16);
     }
 
     /// Each refusal of a user value has its stored cause under the constant

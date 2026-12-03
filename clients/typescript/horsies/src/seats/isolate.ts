@@ -407,6 +407,9 @@ function abortCause(signal: AbortSignal): CancelCauseName | undefined {
 function seatOutcomeOf(outcome: StoredBodyOutcome): SeatOutcome {
   switch (outcome.kind) {
     case "blocks":
+    case "overBound":
+      // The core holds the text, or its over-bound ending, in the run's blocks: the seat protocol gives both as
+      // `blocks`.
       return { kind: "blocks" };
     case "error":
       return { kind: "error", parts: outcome.parts };

@@ -169,6 +169,53 @@ describe("the core's end of a body", () => {
   });
 });
 
+describe("a result above the bound of the core's blocks", () => {
+  test("an over-bound run settles with its blocks, keeps no text, and its observation fails with WORKER_SERIALIZATION_ERROR", async () => {
+    // The fake core takes 16 bytes of result text per run: the text of 40 digits passes it at its first piece.
+    const native = new FakeChildNative();
+    const observations: RecordingObservation[] = [];
+    const digits = defineTask({ name: "digits", input: {}, output: h.string() });
+
+    native.blocksBound = 16;
+
+    const observer: BodyObserver = {
+      enter: () => {
+        const observation = new RecordingObservation();
+
+        observations.push(observation);
+
+        return observation;
+      },
+      flush: async () => undefined,
+    };
+
+    const child = served([implementationParts(implementationOf(digits, (_input, { ok }) => ok("1".repeat(40)), []))], native, observer);
+
+    child.post(runBody(9n, "digits", "{}"));
+    await settled();
+    assert.deepEqual(native.blocksSettled, [9n]);
+    assert.deepEqual(native.overBoundSettled, [9n]);
+    assert.deepEqual(native.values, []);
+    assert.deepEqual(native.builds, []);
+    assert.deepEqual(observations[0]?.ends, [{ kind: "failed", code: "WORKER_SERIALIZATION_ERROR" }]);
+    assert.deepEqual(child.defects, []);
+  });
+
+  test("a result within the bound settles with its text", async () => {
+    const native = new FakeChildNative();
+
+    native.blocksBound = 42;
+
+    const digits = defineTask({ name: "digits", input: {}, output: h.string() });
+    const child = served([implementationParts(implementationOf(digits, (_input, { ok }) => ok("1".repeat(40)), []))], native);
+
+    child.post(runBody(9n, "digits", "{}"));
+    await settled();
+    assert.deepEqual(native.values, [[9n, `"${"1".repeat(40)}"`]]);
+    assert.deepEqual(native.overBoundSettled, []);
+  });
+});
+
 describe("the post dispatcher", () => {
   test("a body that returns settles with the stored text of its value, and the run leaves the table", async () => {
     const child = served([implementationParts(implementationOf(double, ({ n }, { ok }) => ok(n * 2), []))]);

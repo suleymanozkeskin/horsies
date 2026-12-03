@@ -20,7 +20,7 @@ use super::*;
 use crate::core::task::error::{OperationalCode, TaskError};
 use crate::core::task::fn_trait::RawTaskResult;
 use crate::core::task::result::TaskResult;
-use crate::core::task::ResultBlocks;
+use crate::core::task::{result_over_bound_message, ResultBlocks, MAX_RESULT_VALUE_BYTES};
 use crate::events::AttemptStart;
 use crate::process_exit::{ExitDrain, ProcessExit};
 use crate::test_support::allocator::{
@@ -199,61 +199,74 @@ fn the_white_space_around_a_returned_value_is_not_in_its_envelope() {
     );
 }
 
-/// A result above `MAX_BODY_BYTES` ends `WORKER_SERIALIZATION_ERROR` with
-/// `result_bytes_above` in its data, not a worker failure. The bytes are
-/// zeros that nothing reads: the length decides before the text is read.
-#[test]
-fn a_result_above_the_frame_bound_is_a_serialization_error_with_result_bytes_above() {
-    let above = usize::try_from(MAX_BODY_BYTES).expect("the bound fits the address space") + 1;
-    let envelope = envelope_of(result_end(
-        RESULT_TASK_NAME,
-        RawTaskResult::Ok(ResultBlocks::from_vec(vec![0_u8; above])),
-    ));
-    let parsed: TaskResult<serde_json::Value> = serde_json::from_str(&envelope).unwrap();
+/// The data and the message of the over-bound error of `RESULT_TASK_NAME`
+/// in `envelope`. Panics when the envelope is not that error.
+fn over_bound_parts(envelope: &str) -> (serde_json::Value, String) {
+    let parsed: TaskResult<serde_json::Value> = serde_json::from_str(envelope).unwrap();
     match parsed {
         TaskResult::Err(error) => {
             assert_eq!(error.error_code.to_string(), "WORKER_SERIALIZATION_ERROR");
-            let data = error.data.expect("the error names the bound");
-            let data: serde_json::Value = data.decode().expect("the data is JSON");
-            assert_eq!(
-                data,
-                serde_json::json!({
-                    "task_name": RESULT_TASK_NAME,
-                    "result_bytes_above": MAX_BODY_BYTES,
-                })
-            );
+            let message = error.message.expect("the error has a message");
+            let data: serde_json::Value = error
+                .data
+                .expect("the error names the bound")
+                .decode()
+                .expect("the data is JSON");
+            (data, message)
         }
         TaskResult::Ok(_) => panic!("expected an error envelope"),
     }
 }
 
-/// A body that ended its output at the bound ([`RawTaskResult::OverBound`])
-/// ends the run with the same error as a result that is read to be above it:
-/// the task name comes from the host, and the bound is the one the builder hit.
+/// A value text above `MAX_RESULT_VALUE_BYTES` and still within the frame
+/// body bound (its envelope is 1 byte over) ends `WORKER_SERIALIZATION_ERROR`
+/// with the bound of the host in its data and its message. The bytes are
+/// zeros, which are not JSON: the length decides before a byte is read.
+#[test]
+fn a_value_within_the_envelope_of_the_frame_bound_is_refused_by_its_length() {
+    let above =
+        usize::try_from(MAX_RESULT_VALUE_BYTES).expect("the bound fits the address space") + 1;
+    assert!(u64::try_from(above).unwrap() <= MAX_BODY_BYTES);
+    let envelope = envelope_of(result_end(
+        RESULT_TASK_NAME,
+        RawTaskResult::Ok(ResultBlocks::from_vec(vec![0_u8; above])),
+    ));
+
+    let (data, message) = over_bound_parts(&envelope);
+
+    assert_eq!(
+        data,
+        serde_json::json!({
+            "task_name": RESULT_TASK_NAME,
+            "result_bytes_above": MAX_RESULT_VALUE_BYTES,
+        })
+    );
+    assert_eq!(
+        message,
+        format!("the result is above the {MAX_RESULT_VALUE_BYTES} byte bound")
+    );
+}
+
+/// A body that ended its output at the bound of its blocks
+/// ([`RawTaskResult::OverBound`]) ends the run with the same error as a value
+/// that is read to be above it: the task name and the bound come from the
+/// host. The blocks had a bound of 4, and the stored bound is the host's.
 #[test]
 fn an_over_bound_outcome_is_a_serialization_error_with_the_task_name_of_the_host() {
     let mut output = ResultBlocks::with_bound(4);
     let over = output.append(b"12345").unwrap_err();
     let envelope = envelope_of(result_end(RESULT_TASK_NAME, RawTaskResult::OverBound(over)));
-    let parsed: TaskResult<serde_json::Value> = serde_json::from_str(&envelope).unwrap();
-    match parsed {
-        TaskResult::Err(error) => {
-            assert_eq!(error.error_code.to_string(), "WORKER_SERIALIZATION_ERROR");
-            let data: serde_json::Value = error
-                .data
-                .expect("the error names the bound")
-                .decode()
-                .unwrap();
-            assert_eq!(
-                data,
-                serde_json::json!({
-                    "task_name": RESULT_TASK_NAME,
-                    "result_bytes_above": 4,
-                })
-            );
-        }
-        TaskResult::Ok(_) => panic!("expected an error envelope"),
-    }
+
+    let (data, message) = over_bound_parts(&envelope);
+
+    assert_eq!(
+        data,
+        serde_json::json!({
+            "task_name": RESULT_TASK_NAME,
+            "result_bytes_above": MAX_RESULT_VALUE_BYTES,
+        })
+    );
+    assert_eq!(message, result_over_bound_message());
 }
 
 #[test]

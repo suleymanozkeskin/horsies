@@ -7,14 +7,19 @@
 // - a float text (`.`, `e` or `E`) with a non-integral value is a `number`;
 // - a float text with an integral value (`7.0`, `1e+16`, `-0.0`) is an `IntegralFloat`.
 //
-// Precondition: the text is a `JsonText` (see `json-text.ts`). A text that is not JSON, or deeper than the core's
-// bound, is a defect of the path that made the `JsonText`: the reader throws a `TypeError`. The reader does not look
-// for repeated keys (the last one wins) or lone surrogate escapes: the core refuses them first.
+// Precondition: the text is a `JsonText`, or `JsonPieces` whose joined text is one (see `json-text.ts`). A text that is
+// not JSON, or deeper than the core's bound, is a defect of the path that made it: the reader throws a `TypeError`.
+// The reader does not look for repeated keys (the last one wins) or lone surrogate escapes: the core refuses them
+// first.
+//
+// The reader reads pieces in place, through a window: the characters from its place to the end of the last piece it
+// took. It takes the next piece only when a step needs more characters than the window holds (a word, a number, an
+// escape, or the end of the window), so the text is never one string.
 
 import { MAX_JSON_DEPTH } from "../_catalog/codec_bounds.ts";
 import { END_SLICE_BYTES, END_SLICE_VALUES } from "./end-path-bounds.ts";
 import { unreachable } from "../wire/unreachable.ts";
-import type { JsonText } from "./json-text.ts";
+import { type JsonPieces, type JsonText, piecesOfJsonText } from "./json-text.ts";
 
 /** A float text whose value is an integer: `h.float()` takes `value`, `h.int()` refuses it. */
 export class IntegralFloat {
@@ -63,6 +68,10 @@ const LOWER_R = 114;
 const LOWER_T = 116;
 const LOWER_U = 117;
 const DOT = 46;
+const MINUS = 45;
+const PLUS = 43;
+const DIGIT_ZERO = 48;
+const DIGIT_NINE = 57;
 const LOWER_E = 101;
 const UPPER_E = 69;
 const UNICODE_ESCAPE_LENGTH = 6;
@@ -70,12 +79,17 @@ const SHORT_ESCAPE_LENGTH = 2;
 
 /** The tree of `text`. Throws a `TypeError` when the text is not JSON (a defect; see the file comment). Pure. */
 export function readTree(text: JsonText): TreeValue {
-  const reader = new TreeReader(text);
+  return readTreeOfPieces(piecesOfJsonText(text));
+}
+
+/** The tree of the text in `text`, read across its pieces: the tree of `readTree` of the joined text. Pure. */
+export function readTreeOfPieces(text: JsonPieces): TreeValue {
+  const reader = new TreeReader(text.pieces);
   const value = reader.value(0);
 
   reader.skipSpace();
 
-  if (reader.at !== text.length) {
+  if (!reader.reachedEnd()) {
     reader.fail("data after the value");
   }
 
@@ -97,8 +111,8 @@ type ReadStep =
 /** What a string literal of the sliced reader is: a value, or the key of the object on top of the stack. */
 type StringRole = "value" | "key";
 
-/** A string literal that the sliced reader scans in parts: the offset it reached, the text built so far, its start. */
-type StringScan = { at: number; start: number; built: string };
+/** A string literal that the sliced reader scans in parts: the text built so far. The reader's place is the scan's. */
+type StringScan = { built: string };
 
 /**
  * The tree of `text`, read in slices: the same tree as `readTree`, with an explicit stack in place of recursion. It
@@ -106,8 +120,8 @@ type StringScan = { at: number; start: number; built: string };
  * whichever comes first; `addWork` gets the characters read since the last yield, before each yield and at the end.
  * Precondition and failure as `readTree`. Pure but for `addWork`.
  */
-export function* readTreeInSlices(text: JsonText, addWork: (characters: number) => void): Generator<void, TreeValue> {
-  const reader = new TreeReader(text);
+export function* readTreeInSlices(text: JsonPieces, addWork: (characters: number) => void): Generator<void, TreeValue> {
+  const reader = new TreeReader(text.pieces);
   const stack: OpenContainer[] = [];
   let step: ReadStep = { kind: "readValue" };
   let sliceStart = 0;
@@ -122,7 +136,7 @@ export function* readTreeInSlices(text: JsonText, addWork: (characters: number) 
         step = reader.beginKey();
         break;
       case "scanString":
-        step = reader.scanStep(stack, step, Math.max(1, END_SLICE_BYTES - (reader.at - sliceStart)));
+        step = reader.scanStep(stack, step, Math.max(1, END_SLICE_BYTES - (reader.offset() - sliceStart)));
         break;
       case "finished":
         step = reader.attach(stack, step.value);
@@ -137,19 +151,19 @@ export function* readTreeInSlices(text: JsonText, addWork: (characters: number) 
       if (stack.length === 0) {
         reader.skipSpace();
 
-        if (reader.at !== text.length) {
+        if (!reader.reachedEnd()) {
           reader.fail("data after the value");
         }
 
-        addWork(reader.at - sliceStart);
+        addWork(reader.offset() - sliceStart);
 
         return step.value;
       }
     }
 
-    if (sliceValues >= END_SLICE_VALUES || reader.at - sliceStart >= END_SLICE_BYTES) {
-      addWork(reader.at - sliceStart);
-      sliceStart = reader.at;
+    if (sliceValues >= END_SLICE_VALUES || reader.offset() - sliceStart >= END_SLICE_BYTES) {
+      addWork(reader.offset() - sliceStart);
+      sliceStart = reader.offset();
       sliceValues = 0;
 
       yield;
@@ -213,28 +227,110 @@ function newTreeObject(): Record<string, TreeValue> {
   return Object.create(null) as Record<string, TreeValue>;
 }
 
-/** One pass over one text. `at` is the offset of the next character. */
+/** Whether `code` can be a character of a number text. */
+function isNumberCharacter(code: number): boolean {
+  const digit = code >= DIGIT_ZERO && code <= DIGIT_NINE;
+
+  return digit || code === MINUS || code === PLUS || code === DOT || code === LOWER_E || code === UPPER_E;
+}
+
+/**
+ * One pass over one text in pieces. `text` is the window and `at` the offset of the next character in it; the window
+ * starts at `base` in the whole text.
+ */
 class TreeReader {
-  readonly text: string;
+  readonly #pieces: readonly string[];
+  /** The index of the first piece that the window has not taken. */
+  #next = 1;
+  /** The offset in the whole text of the first character of the window. */
+  #base = 0;
+  text: string;
   at = 0;
 
-  constructor(text: string) {
-    this.text = text;
+  constructor(pieces: readonly string[]) {
+    this.#pieces = pieces;
+    this.text = pieces[0] ?? "";
+  }
+
+  /** The offset of the next character in the whole text. */
+  offset(): number {
+    return this.#base + this.at;
+  }
+
+  /** Whether every character was read. It may take an empty piece, which moves nothing. */
+  reachedEnd(): boolean {
+    return this.at >= this.text.length && !this.#grow();
+  }
+
+  /**
+   * Drop the characters before `at` from the window and add the next piece that has characters. False when no piece
+   * with characters is left; the window is unchanged then. Bounded by the count of pieces.
+   */
+  #grow(): boolean {
+    while (this.#next < this.#pieces.length) {
+      const piece = this.#pieces[this.#next] ?? "";
+
+      this.#next += 1;
+
+      if (piece.length > 0) {
+        this.#base += this.at;
+        this.text = this.text.slice(this.at) + piece;
+        this.at = 0;
+
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  /** Make the window hold `count` characters from `at`, or every character that is left. */
+  #ensure(count: number): void {
+    let grown = true;
+
+    while (grown && this.text.length - this.at < count) {
+      grown = this.#grow();
+    }
+  }
+
+  /** Make the window hold the number characters from `at` and the character after them, or every character left. */
+  #ensureNumberText(): void {
+    let end = this.at;
+
+    for (;;) {
+      while (end < this.text.length && isNumberCharacter(this.text.charCodeAt(end))) {
+        end += 1;
+      }
+
+      const reached = end - this.at;
+
+      if (end < this.text.length || !this.#grow()) {
+        return;
+      }
+
+      end = this.at + reached;
+    }
   }
 
   fail(cause: string): never {
     throw new TypeError(
-      `readTree: the JsonText is not JSON at offset ${this.at} (${cause}); ` +
+      `readTree: the JsonText is not JSON at offset ${this.offset()} (${cause}); ` +
         "the path that made it skipped the core's strict read rule",
     );
   }
 
   skipSpace(): void {
-    let code = this.text.charCodeAt(this.at);
+    for (;;) {
+      let code = this.text.charCodeAt(this.at);
 
-    while (code === SPACE || code === LINE_FEED || code === CARRIAGE_RETURN || code === TAB) {
-      this.at += 1;
-      code = this.text.charCodeAt(this.at);
+      while (code === SPACE || code === LINE_FEED || code === CARRIAGE_RETURN || code === TAB) {
+        this.at += 1;
+        code = this.text.charCodeAt(this.at);
+      }
+
+      if (this.at < this.text.length || !this.#grow()) {
+        return;
+      }
     }
   }
 
@@ -367,6 +463,8 @@ class TreeReader {
   }
 
   word(word: string, value: boolean | null): boolean | null {
+    this.#ensure(word.length);
+
     if (!this.text.startsWith(word, this.at)) {
       this.fail("an unknown word");
     }
@@ -377,6 +475,7 @@ class TreeReader {
   }
 
   number(): number | bigint | IntegralFloat {
+    this.#ensureNumberText();
     NUMBER_TEXT.lastIndex = this.at;
     const match = NUMBER_TEXT.exec(this.text);
 
@@ -397,9 +496,11 @@ class TreeReader {
     return scan.built;
   }
 
-  /** A scan at the opening quote of the string literal at `at`. */
+  /** A scan of the string literal whose opening quote is at `at`: the reader moves past the quote. */
   beginString(): StringScan {
-    return { at: this.at + 1, start: this.at + 1, built: "" };
+    this.at += 1;
+
+    return { built: "" };
   }
 
   /** The key that the sliced reader starts on: the object on top of the stack waits for it. */
@@ -449,49 +550,58 @@ class TreeReader {
   }
 
   /**
-   * Scan at most `limit` characters of the literal. True when the closing quote was read: `this.at` is after it and
-   * `scan.built` is the string. False when the limit came first: `this.at` is the offset reached and `scan` keeps the
-   * state for the next call.
+   * Scan at most `limit` characters of the literal from `at`. True when the closing quote was read: `this.at` is after
+   * it and `scan.built` is the string. False when the limit came first: `this.at` is the offset reached and `scan` keeps
+   * the text for the next call. The window takes the next piece when fewer than one escape of characters is left in
+   * it, so an escape is never cut.
    */
   scanChunk(scan: StringScan, limit: number): boolean {
-    const text = this.text;
-    const stop = scan.at + limit;
-    let at = scan.at;
-    let start = scan.start;
-    let built = scan.built;
+    let left = limit;
 
-    while (at < stop) {
-      const code = text.charCodeAt(at);
+    for (;;) {
+      this.#ensure(UNICODE_ESCAPE_LENGTH);
+      const text = this.text;
+      const holdsRest = text.length - this.at < UNICODE_ESCAPE_LENGTH;
+      const windowStop = holdsRest ? Number.POSITIVE_INFINITY : text.length - UNICODE_ESCAPE_LENGTH + 1;
+      const stop = Math.min(windowStop, this.at + left);
+      let at = this.at;
+      let start = at;
+      let built = scan.built;
 
-      if (code === QUOTE) {
-        scan.built = built + text.slice(start, at);
-        this.at = at + 1;
+      while (at < stop) {
+        const code = text.charCodeAt(at);
 
-        return true;
+        if (code === QUOTE) {
+          scan.built = built + text.slice(start, at);
+          this.at = at + 1;
+
+          return true;
+        }
+
+        if (code === BACKSLASH) {
+          built += text.slice(start, at) + this.escape(at);
+          at += text.charCodeAt(at + 1) === LOWER_U ? UNICODE_ESCAPE_LENGTH : SHORT_ESCAPE_LENGTH;
+          start = at;
+          continue;
+        }
+
+        // A control character, or the end of the text (`NaN`).
+        if (!(code >= SPACE)) {
+          this.at = at;
+          this.fail("an unterminated string or a control character");
+        }
+
+        at += 1;
       }
 
-      if (code === BACKSLASH) {
-        built += text.slice(start, at) + this.escape(at);
-        at += text.charCodeAt(at + 1) === LOWER_U ? UNICODE_ESCAPE_LENGTH : SHORT_ESCAPE_LENGTH;
-        start = at;
-        continue;
-      }
+      scan.built = built + text.slice(start, at);
+      left -= at - this.at;
+      this.at = at;
 
-      // A control character, or the end of the text (`NaN`).
-      if (!(code >= SPACE)) {
-        this.at = at;
-        this.fail("an unterminated string or a control character");
+      if (left <= 0) {
+        return false;
       }
-
-      at += 1;
     }
-
-    scan.built = built + text.slice(start, at);
-    scan.at = at;
-    scan.start = at;
-    this.at = at;
-
-    return false;
   }
 
   escape(at: number): string {
