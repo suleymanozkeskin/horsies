@@ -21,6 +21,7 @@ import threading
 import tracemalloc
 import uuid
 from collections import namedtuple
+from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Annotated, Any, Final, Literal, Optional, Union
 
@@ -906,6 +907,242 @@ def test_a_tagged_union_with_a_callable_discriminator_is_a_unit() -> None:
     assert written.decoded_text() == today(value, CallableUnion)[1]
 
 
+@dataclasses.dataclass
+class DcA:
+    kind: Literal['a']
+    x: int
+
+
+@dataclasses.dataclass
+class DcB(DcA):
+    kind: Literal['b']  # pyright: ignore[reportIncompatibleVariableOverride]
+
+
+@dataclasses.dataclass
+class DcC(DcA):
+    kind: Literal['c']  # pyright: ignore[reportIncompatibleVariableOverride]
+    y: int = 0
+
+
+class BranchA(BaseModel):
+    kind: Literal['a']
+    x: int
+
+
+class BranchB(BranchA):
+    kind: Literal['b']  # pyright: ignore[reportIncompatibleVariableOverride]
+
+
+class BranchC(BranchA):
+    kind: Literal['c']  # pyright: ignore[reportIncompatibleVariableOverride]
+    y: int = 0
+
+
+DcUnion = Annotated[Union[DcA, DcB, DcC], Field(discriminator='kind')]
+DcUnionReversed = Annotated[Union[DcC, DcB, DcA], Field(discriminator='kind')]
+BranchUnion = Annotated[Union[BranchA, BranchB, BranchC], Field(discriminator='kind')]
+BranchUnionReversed = Annotated[
+    Union[BranchC, BranchB, BranchA], Field(discriminator='kind'),
+]
+
+
+@dataclasses.dataclass
+class DcHolder:
+    item: DcUnion
+
+
+def _missing_kind_dataclass() -> DcA:
+    value = DcA(kind='a', x=1)
+    del value.kind
+    return value
+
+
+def _subclass_value_cases() -> list[tuple[str, Any, Any]]:
+    """Values of unions whose variants subclass each other: the type of the
+    union, and a value of a variant class with the tag of another variant,
+    with an unknown tag, or with no tag."""
+    cases: list[tuple[str, Any, Any]] = []
+    for union in (DcUnion, DcUnionReversed):
+        cases.extend([
+            ('dc-child-with-parent-tag', union, DcB(kind='a', x=1)),  # pyright: ignore[reportArgumentType]
+            ('dc-child-with-own-tag', union, DcB(kind='b', x=1)),
+            ('dc-parent-with-own-tag', union, DcA(kind='a', x=1)),
+            ('dc-parent-with-child-tag', union, DcA(kind='b', x=1)),  # pyright: ignore[reportArgumentType]
+            ('dc-other-child-with-parent-tag', union, DcC(kind='a', x=1, y=2)),  # pyright: ignore[reportArgumentType]
+            ('dc-other-child-with-own-tag', union, DcC(kind='c', x=1, y=2)),
+            ('dc-unknown-tag', union, DcA(kind='z', x=1)),  # pyright: ignore[reportArgumentType]
+            ('dc-missing-tag', union, _missing_kind_dataclass()),
+        ])
+    for union in (BranchUnion, BranchUnionReversed):
+        cases.extend([
+            ('model-child-with-parent-tag', union, BranchB.model_construct(kind='a', x=1)),
+            ('model-child-with-own-tag', union, BranchB(kind='b', x=1)),
+            ('model-parent-with-own-tag', union, BranchA(kind='a', x=1)),
+            ('model-parent-with-child-tag', union, BranchA.model_construct(kind='b', x=1)),
+            ('model-other-child-with-parent-tag', union, BranchC.model_construct(kind='a', x=1, y=2)),
+            ('model-other-child-with-own-tag', union, BranchC(kind='c', x=1, y=2)),
+            ('model-unknown-tag', union, BranchA.model_construct(kind='z', x=1)),
+            ('model-missing-tag', union, BranchA.model_construct(x=1)),
+        ])
+    return cases
+
+
+@pytest.mark.parametrize(
+    ('label', 'union', 'value'),
+    _subclass_value_cases(),
+    ids=lambda case: case if isinstance(case, str) else '',
+)
+def test_a_union_of_variants_that_subclass_each_other_has_the_outcome_of_the_python_codec(
+    label: str, union: Any, value: Any,
+) -> None:
+    """The variant is the one that the tag of the value names (as pydantic
+    chooses it), not the class of the value: a value of a subclass with the
+    tag of its parent is the parent's, as the Python codec takes it."""
+    old = today(value, union)
+    new = outcome_of(union, value)
+    match old:
+        case ('text', text):
+            assert new == ('text', text, ''), f'{label} {new}'
+        case ('refused', _):
+            assert new[0] in ('error', 'raised'), f'{label} {new}'
+            if new[0] == 'error':
+                assert new[1] == SERIALIZATION_ERROR
+
+
+def test_a_variant_that_subclasses_another_has_the_outcome_of_the_python_codec_in_a_field() -> None:
+    value = DcHolder(item=DcB(kind='a', x=1))  # pyright: ignore[reportArgumentType]
+
+    assert today(value, DcHolder)[0] == 'text'
+    assert outcome_of(DcHolder, value) == ('text', today(value, DcHolder)[1], '')
+
+
+def test_a_value_of_a_subclass_with_the_tag_of_its_parent_is_given_to_the_codec() -> None:
+    value = DcB(kind='a', x=1)  # pyright: ignore[reportArgumentType]
+
+    written = written_of(value, DcUnion)
+
+    assert isinstance(written, core.EncodedText), f'{written!r}'
+    assert written.unit_calls == 1
+    assert written.decoded_text() == today(value, DcUnion)[1]
+    assert '"kind":"a"' in written.decoded_text()
+
+
+def test_a_value_of_a_variant_class_with_the_tag_of_that_variant_is_walked() -> None:
+    for value, union in (
+        (DcB(kind='b', x=1), DcUnion),
+        (DcA(kind='a', x=1), DcUnionReversed),
+        (BranchC(kind='c', x=1, y=2), BranchUnion),
+    ):
+        written = written_of(value, union)
+
+        assert isinstance(written, core.EncodedText), f'{written!r}'
+        assert written.unit_calls == 0
+        assert written.decoded_text() == today(value, union)[1]
+
+
+def test_a_tag_that_no_variant_holds_is_given_to_the_codec_and_refused() -> None:
+    value = BranchA.model_construct(kind='z', x=1)
+
+    written = written_of(value, BranchUnion)
+
+    assert ran_pydantic(written), f'{written!r}'
+    assert today(value, BranchUnion)[0] == 'refused'
+    assert outcome_of(BranchUnion, value)[:2] == ('error', SERIALIZATION_ERROR)
+
+
+def _union_with_choices_edited(edit: Callable[[dict[str, Any]], None]) -> Any:
+    """A tagged union of ``DropA`` and ``DropB`` whose core schema has its
+    ``choices`` edited by ``edit``."""
+    def schema_of(source: Any, handler: Any) -> Any:
+        schema = handler(source)
+        union = schema['schema'] if schema['type'] == 'definitions' else schema
+        edit(union['choices'])
+        return schema
+    return Annotated[
+        Union[DropA, DropB], Field(discriminator='kind'),
+        pydantic.GetPydanticSchema(schema_of),
+    ]
+
+
+def _drop_the_tag_extra(choices: dict[str, Any]) -> None:
+    del choices['extra']
+
+
+def _map_a_second_tag_to_the_variant_b(choices: dict[str, Any]) -> None:
+    choices['zz'] = choices['b']
+
+
+class DropA(BaseModel):
+    kind: Literal['a', 'extra']
+    x: int
+
+
+class DropB(BaseModel):
+    kind: Literal['b']
+    x: int
+
+
+def test_a_tagged_union_whose_tags_are_not_the_values_of_its_literal_is_a_unit() -> None:
+    ok_type = list[_union_with_choices_edited(_drop_the_tag_extra)]
+    value = [DropA.model_construct(kind='extra', x=1)]
+
+    written = written_of(value, ok_type)
+
+    assert today(value, ok_type)[0] == 'refused'
+    assert ran_pydantic(written), f'{written!r}'
+    assert outcome_of(ok_type, value)[:2] == ('error', SERIALIZATION_ERROR)
+
+
+def test_a_tagged_union_with_a_tag_that_its_literal_does_not_hold_is_refused_as_the_python_codec_refuses_it() -> None:
+    ok_type = list[_union_with_choices_edited(_map_a_second_tag_to_the_variant_b)]
+    value = [DropB.model_construct(kind='zz', x=1)]
+
+    assert today(value, ok_type)[0] == 'refused'
+    assert outcome_of(ok_type, value)[:2] == ('error', SERIALIZATION_ERROR)
+
+
+def test_a_tagged_union_whose_tags_are_the_values_of_its_literal_is_walked() -> None:
+    ok_type = list[Annotated[Union[DropA, DropB], Field(discriminator='kind')]]
+    value = [DropA(kind='extra', x=1), DropB(kind='b', x=2)]
+
+    written = written_of(value, ok_type)
+
+    assert isinstance(written, core.EncodedText), f'{written!r}'
+    assert written.unit_calls == 0
+    assert written.decoded_text() == today(value, ok_type)[1]
+
+
+type RecursiveJsonDict = dict[str, tuple[JsonValue, RecursiveJsonDict]]
+
+
+class SubclassedDict(dict[str, Any]):
+    """Not an exact ``dict``: the walk gives it to the codec, and the fence
+    of the codec descends it."""
+
+
+def test_the_fence_ends_on_data_that_holds_itself_below_a_recursive_definition() -> None:
+    cycle = SubclassedDict()
+    cycle['next'] = (1, cycle)
+
+    assert isinstance(encode_plan_of(RecursiveJsonDict), EncodePlanCompiled)
+    assert today(cycle, RecursiveJsonDict)[0] == 'refused'
+    outcome = outcome_of(RecursiveJsonDict, cycle)
+    assert outcome[:2] == ('error', SERIALIZATION_ERROR), outcome
+
+
+class TwiceHooked(BaseModel):
+    first: Hooked
+    second: Hooked
+    anything: JsonValue
+
+
+def test_a_unit_that_holds_no_json_value_does_not_refuse_a_plan_for_a_json_value_beside_it() -> None:
+    value = TwiceHooked(first=Hooked(a=1), second=Hooked(a=2), anything={'k': [1]})
+
+    assert isinstance(encode_plan_of(TwiceHooked), EncodePlanCompiled)
+    assert outcome_of(TwiceHooked, value) == ('text', today(value, TwiceHooked)[1], '')
+
+
 # ---- 15. A union shape that registration refuses ----
 
 
@@ -1045,7 +1282,7 @@ def test_a_unit_that_raises_is_named_by_its_position() -> None:
     refused = outcome_of(list[Holder], [wrong])
 
     assert refused[:2] == ('error', SERIALIZATION_ERROR)
-    assert 'result value at $[0].item.kind: ' in refused[2]
+    assert 'result value at $[0].item: ' in refused[2]
 
 
 SERIALIZER_CALLS: list[int] = []

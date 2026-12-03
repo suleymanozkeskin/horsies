@@ -1364,6 +1364,30 @@ command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder
 expect = "fail"
 
 [[check]]
+id = "encoder-tagged-union-takes-the-variant-by-class"
+file = "clients/python/bridge/src/encode/walk.rs"
+find = '''            Some(named) if named.class.as_ptr() == class.as_ptr() => {'''
+replace = '''            Some(_) | None if true => {'''
+command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder.py -k "subclass_each_other or subclass_with_the_tag_of_its_parent" -q'''
+expect = "fail"
+
+[[check]]
+id = "encoder-fence-follows-a-cycle-of-definitions"
+file = "clients/python/horsies/core/codec/encode_plan.py"
+find = '''    if entered in visited:'''
+replace = '''    if False:'''
+command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder.py -k "fence_ends_on_data_that_holds_itself" -q'''
+expect = "fail"
+
+[[check]]
+id = "encoder-unit-reach-takes-every-definition"
+file = "clients/python/horsies/core/codec/encode_plan.py"
+find = '''        reachable = list(self._reachable(self._unit_body(schema)))'''
+replace = '''        reachable = list(self._reachable(unit_schema))'''
+command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder.py -k "unit_that_holds_no_json_value_does_not_refuse" -q'''
+expect = "fail"
+
+[[check]]
 id = "codec-record-class-compared-at-the-top-record"
 file = "clients/python/horsies/core/codec/typed.py"
 find = '''    if not issubclass(type(held), type(read)):'''

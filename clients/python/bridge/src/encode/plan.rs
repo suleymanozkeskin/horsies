@@ -52,16 +52,19 @@ pub(super) struct Record {
     pub(super) fields: Vec<Field>,
 }
 
-/// One class of a tagged union and its record.
+/// One class of a tagged union: its record, the tags that choose it, and the
+/// position of the discriminator among the fields of the record.
 pub(super) struct TaggedChoice {
     pub(super) class: Py<PyAny>,
     pub(super) record: usize,
+    pub(super) discriminator_field: usize,
+    pub(super) tags: Vec<LiteralValue>,
 }
 
-/// A union of records that one field of each tells apart. The walk chooses
-/// the record by the exact class of the value. It does not read the tag: the
-/// node of the discriminator field (a `Literal`) refuses a tag that is not
-/// its own.
+/// A union of records that one field of each tells apart. The walk takes the
+/// choice that the tag of the value names, as pydantic does, and writes the
+/// value as that record when the value is an exact instance of the class of
+/// the choice. Any other value is the codec's.
 pub(super) struct Tagged {
     pub(super) choices: Vec<TaggedChoice>,
 }
@@ -176,7 +179,8 @@ fn record_of(py: Python<'_>, args: &Bound<'_, PyTuple>, count: usize) -> PyResul
     })
 }
 
-/// The classes of a tagged union, each with the node of its record.
+/// The classes of a tagged union, each with the node of its record, the
+/// position of its discriminator field and its tags.
 fn tagged_of(args: &Bound<'_, PyTuple>, count: usize) -> PyResult<Tagged> {
     let mut choices = Vec::new();
     for entry in args.get_item(0)?.try_iter()? {
@@ -184,6 +188,8 @@ fn tagged_of(args: &Bound<'_, PyTuple>, count: usize) -> PyResult<Tagged> {
         choices.push(TaggedChoice {
             class: entry.get_item(0)?.unbind(),
             record: index_of(&entry.get_item(1)?, count)?,
+            discriminator_field: entry.get_item(2)?.extract()?,
+            tags: literals_of(&entry.get_item(3)?)?,
         });
     }
     Ok(Tagged { choices })

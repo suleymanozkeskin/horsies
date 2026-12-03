@@ -269,11 +269,17 @@ def _fence_json_value_positions(value: object, schema: SchemaNode) -> None:
     _fence_node(value, schema, _definitions_by_ref(schema), frozenset(), 0)
 
 
+_FencePath = frozenset['type | tuple[str, int]']
+"""What the descent of the fence has entered on its path: a class (each class
+once), or a definition with the value it holds (the same object under the
+same definition is a cycle of the data)."""
+
+
 def _fence_node(
     value: object,
     node: SchemaNode,
     definitions: Mapping[str, SchemaNode],
-    visited: frozenset[type],
+    visited: _FencePath,
     depth: int,
 ) -> None:
     assert depth <= MAX_PLAN_NODES, 'the fence went deeper than the schema is'
@@ -309,7 +315,7 @@ def _fence_reference(
     value: object,
     node: SchemaNode,
     definitions: Mapping[str, SchemaNode],
-    visited: frozenset[type],
+    visited: _FencePath,
     depth: int,
 ) -> None:
     ref = cast(str, node['schema_ref'])
@@ -320,14 +326,17 @@ def _fence_reference(
         return
     target = definitions.get(ref)
     assert target is not None, 'a definition-ref names no definition'
-    _fence_node(value, target, definitions, visited, depth)
+    entered = (ref, id(value))
+    if entered in visited:
+        return
+    _fence_node(value, target, definitions, visited | {entered}, depth)
 
 
 def _fence_tuple(
     value: tuple[object, ...],
     node: SchemaNode,
     definitions: Mapping[str, SchemaNode],
-    visited: frozenset[type],
+    visited: _FencePath,
     depth: int,
 ) -> None:
     items = cast('list[SchemaNode]', node['items_schema'])
@@ -343,7 +352,7 @@ def _fence_model(
     value: object,
     node: SchemaNode,
     definitions: Mapping[str, SchemaNode],
-    visited: frozenset[type],
+    visited: _FencePath,
     depth: int,
 ) -> None:
     cls = cast(type, node['cls'])
@@ -361,7 +370,7 @@ def _fence_dataclass(
     value: object,
     node: SchemaNode,
     definitions: Mapping[str, SchemaNode],
-    visited: frozenset[type],
+    visited: _FencePath,
     depth: int,
 ) -> None:
     cls = cast(type, node['cls'])
@@ -564,7 +573,7 @@ class _Compiler:
         of ``JsonValue`` first (``_fence_json_value_positions``), as the
         encode of ``typed`` does for the whole result."""
         unit_schema = self._unit_schema(schema)
-        reachable = list(self._reachable(unit_schema))
+        reachable = list(self._reachable(self._unit_body(schema)))
         return NodeCodec(
             unit_schema,
             validates=not under_record,
@@ -586,16 +595,22 @@ class _Compiler:
             str, node['schema_ref'],
         ).startswith(JSON_VALUE_REF_PREFIX)
 
-    def _unit_schema(self, schema: SchemaNode) -> SchemaNode:
-        """The schema that a validator and a serializer of this position are
-        built from. A node that has a definition is built through its
-        reference, so the ref is not defined twice. A node with a reference
-        inside it carries the definitions."""
+    def _unit_body(self, schema: SchemaNode) -> SchemaNode:
+        """The node of a position that its validator and serializer are
+        built from: a node that has a definition is built through its
+        reference, so the ref is not defined twice."""
         ref = schema.get('ref')
         if isinstance(ref, str) and ref in self._definitions:
-            body: SchemaNode = {'type': 'definition-ref', 'schema_ref': ref}
-        else:
-            body = schema
+            return {'type': 'definition-ref', 'schema_ref': ref}
+        return schema
+
+    def _unit_schema(self, schema: SchemaNode) -> SchemaNode:
+        """The schema that a validator and a serializer of this position are
+        built from. A node with a reference inside it carries the
+        definitions. The nodes that the position reaches are those of
+        ``_unit_body`` and the definitions that its references name, not all
+        the definitions that the schema carries."""
+        body = self._unit_body(schema)
         if not self._definitions:
             return body
         if body is schema and not any(
@@ -758,44 +773,54 @@ class _Compiler:
                 return self._unit(schema, under_record)
             index = self.node(choice, under_record=under_record)
             tagged.setdefault(index, []).append(tag)
-        entries: list[tuple[object, int]] = []
+        entries: list[tuple[object, int, int, tuple[object, ...]]] = []
         for index, tags in tagged.items():
             entry = self._tagged_entry(index, discriminator, tags)
             if entry is None:
                 return self._unit(schema, under_record)
             entries.append(entry)
-        return self._direct('tagged', (tuple(entries),), schema, under_record)
+        return self._direct(
+            'tagged', (tuple(entries),), schema, under_record,
+        )
 
     def _tagged_entry(
         self,
         index: int,
         discriminator: str,
         tags: list[object],
-    ) -> tuple[object, int] | None:
-        """The class and the record node of one choice, or None when the
-        choice is not a walkable record whose discriminator field is a
-        literal node that holds a tag of the choice. The walk reads no tag:
-        that literal node refuses a tag that is not its own."""
+    ) -> tuple[object, int, int, tuple[object, ...]] | None:
+        """The class, the record node, the position of the discriminator
+        among the fields of the record, and the tags of one choice. None when
+        the choice is not a walkable record whose discriminator field is a
+        literal node that holds exactly the tags of the choice: the walk
+        takes the choice by the tag of the value, and the literal node of the
+        record must then hold that tag, so a tag of the choice that the
+        literal does not hold (or a value of the literal that no tag maps to
+        the choice) is a shape that the walk does not carry."""
         spec = self._nodes[index]
         if spec is None or spec[0] != 'record':
             return None
         cls, _access, fields = cast(
             'tuple[object, str, tuple[tuple[str, int], ...]]', spec[1],
         )
-        for name, field_index in fields:
+        for position, (name, field_index) in enumerate(fields):
             if name != discriminator:
                 continue
             field_spec = self._nodes[field_index]
             if field_spec is None or field_spec[0] != 'literal':
                 return None
-            literal_values = field_spec[1]
-            allowed = tuple(
-                tag for tag in tags
-                if any(_same_literal(tag, value) for value in literal_values)
+            literal_values = cast('tuple[object, ...]', field_spec[1])
+            tags_in_literal = all(
+                any(_same_literal(tag, value) for value in literal_values)
+                for tag in tags
             )
-            if not allowed:
+            literal_in_tags = all(
+                any(_same_literal(value, tag) for tag in tags)
+                for value in literal_values
+            )
+            if not (tags_in_literal and literal_in_tags):
                 return None
-            return (cls, index)
+            return (cls, index, position, tuple(tags))
         return None
 
     def _record(self, schema: SchemaNode, under_record: bool) -> NodeSpec:

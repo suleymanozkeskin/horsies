@@ -22,7 +22,9 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple};
 
 use super::blocks::{OutputBlocks, OverBound, BLOCK_BYTES};
-use super::plan::{FieldAccess, Kind, LiteralValue, Plan, Record, ScalarMembers, Tagged};
+use super::plan::{
+    FieldAccess, Kind, LiteralValue, Plan, Record, ScalarMembers, Tagged, TaggedChoice,
+};
 use super::text::{
     push_bool, push_escaped, push_float, push_i64, push_u64, FloatStop, WalkRefusal,
 };
@@ -405,6 +407,20 @@ fn literal_matches(values: &[LiteralValue], value: &Bound<'_, PyAny>) -> PyResul
         });
     }
     Ok(false)
+}
+
+/// The choice that `tag` names: the one whose tags hold it. None when no
+/// choice holds it.
+fn tag_names<'c>(
+    choices: &'c [TaggedChoice],
+    tag: &Bound<'_, PyAny>,
+) -> PyResult<Option<&'c TaggedChoice>> {
+    for choice in choices {
+        if literal_matches(&choice.tags, tag)? {
+            return Ok(Some(choice));
+        }
+    }
+    Ok(None)
 }
 
 impl<'a, 'py> Walker<'a, 'py> {
@@ -797,10 +813,12 @@ impl<'a, 'py> Walker<'a, 'py> {
         Ok(self.out.push_byte(b'}')?)
     }
 
-    /// A tagged union: the record of the exact class of the value. Any other
-    /// value is the codec's. The tag is not read here: the node of the
-    /// discriminator field of the record is a `Literal` (the compile allows
-    /// no other), and it refuses a tag that is not its own.
+    /// A tagged union. The tag of the value (the discriminator field of the
+    /// record of its exact class) names a choice, as it does for pydantic.
+    /// The value is written as that record when it is an exact instance of
+    /// the class of that choice. Any other value is the codec's: a value
+    /// whose class is no choice, a tag that no choice holds, and a value of
+    /// another class than the one its tag names (a subclass of a choice).
     fn write_tagged(
         &mut self,
         index: usize,
@@ -822,7 +840,16 @@ impl<'a, 'py> Walker<'a, 'py> {
             return self.fallback(index, value, depth);
         };
         let fields = self.read_fields(record, value)?;
-        self.write_fields(record, &fields, depth)
+        let named = match fields.get(choice.discriminator_field) {
+            Some(tag) => tag_names(&tagged.choices, tag)?,
+            None => None,
+        };
+        match named {
+            Some(named) if named.class.as_ptr() == class.as_ptr() => {
+                self.write_fields(record, &fields, depth)
+            }
+            Some(_) | None => self.fallback(index, value, depth),
+        }
     }
 
     /// A value shaped like JSON: what a position of `JsonValue` holds, and
