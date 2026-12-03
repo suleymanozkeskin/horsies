@@ -431,7 +431,7 @@ async fn a_pass_with_only_a_transient_raise_keeps_the_count() {
     refuse_updates(
         &db.pool,
         "horsies_graph_nodes",
-        "workflow_id",
+        "run_id",
         workflow_id,
         "55P03",
     )
@@ -523,7 +523,7 @@ async fn a_transient_raise_never_counts() {
         refuse_updates(
             &db.pool,
             "horsies_graph_nodes",
-            "workflow_id",
+            "run_id",
             workflow_id,
             sqlstate,
         )
@@ -1146,7 +1146,7 @@ async fn a_transient_phase2_raise_stays_uncounted() {
     refuse_updates(
         &db.pool,
         "horsies_graph_nodes",
-        "workflow_id",
+        "run_id",
         workflow_id,
         "55P03",
     )
