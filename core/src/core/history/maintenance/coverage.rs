@@ -97,6 +97,12 @@ pub struct CoverageEnsureFailed {
     /// The lost leaves that the pass created again before it stopped, as
     /// [`CoverageEnsured::recreated_lost_leaves`]. Empty when the pass
     /// stopped before the leaf repair.
+    ///
+    /// A pass whose fence (the reaper gate) refuses a unit during the leaf
+    /// repair ends with neither outcome, so the names of the leaves that it
+    /// created again before the refusal are not in the health of the pass.
+    /// Their loss rows stay committed, and each recreation logged its
+    /// warning.
     pub recreated_lost_leaves: Vec<String>,
 }
 

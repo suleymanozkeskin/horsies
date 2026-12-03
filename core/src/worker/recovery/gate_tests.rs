@@ -251,7 +251,7 @@ async fn an_idle_bound_above_the_server_maximum_runs_the_pass_ungated() {
 async fn the_fence_admits_a_unit_only_when_its_own_bound_fits_the_lease() {
     let bounds = PassUnitBounds {
         worker_parent_work: Duration::from_secs(5),
-        leaf_creation: Duration::from_secs(38),
+        leaf_creation: Duration::from_secs(40),
         detach_statement: Duration::from_secs(15),
     };
     let lease = GateLease::held_until(Instant::now() + Duration::from_secs(20), bounds);
