@@ -747,6 +747,26 @@ fn a_server_state_answer_retries_the_whole_transaction() {
     }
 }
 
+/// A refusal for a missing history leaf (`55H01`): the send can succeed
+/// once the next coverage pass of a worker clears the cause, so it is
+/// `WhenCauseClears`, not a retry of the whole transaction at once. It is a
+/// statement failure, not a missing schema object (`42P01`).
+#[test]
+fn a_missing_history_leaf_retries_when_the_cause_clears() {
+    assert_eq!(
+        statement_retry(state("55H01")),
+        SendInRetry::WhenCauseClears
+    );
+    assert_eq!(
+        classify_send_in_failure(state("55H01")),
+        SendInFailure::Statement {
+            sql_state: state("55H01")
+        }
+    );
+    // The other states of class 55 keep the driver rule.
+    assert_eq!(statement_retry(state("55P03")), SendInRetry::DriverRule);
+}
+
 #[test]
 fn query_canceled_keeps_the_driver_rule() {
     assert_eq!(statement_retry(state("57014")), SendInRetry::DriverRule);

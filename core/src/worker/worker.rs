@@ -91,6 +91,7 @@ use crate::worker::liveness::{
 use crate::worker::metrics_endpoint::WorkerEndpoint;
 use crate::worker::profile_fit::{log_connection_fit_at_boot, log_memory_fit_at_boot};
 use crate::worker::queue_cap_hold::{admit_held_rows, QueueCapHold, StartCheckCaps, StartCount};
+use crate::worker::recovery::early_coverage::EarlyCoverageWake;
 use crate::worker::recovery::{new_reaper_health, spawn_reaper, ReaperHealth};
 use crate::worker::retry::read_stored_options;
 use crate::worker::run_end::{
@@ -1661,6 +1662,10 @@ pub struct Worker {
     /// How the liveness and runner heartbeat watches end the process when
     /// they fail closed (exits 79 and 77).
     process_exit: ProcessExit,
+    /// The wake of the early coverage pass: the outcome writer requests it
+    /// for an end write refused because a history leaf is missing, and the
+    /// reaper runs the pass.
+    coverage_wake: EarlyCoverageWake,
 }
 
 impl Worker {
@@ -1728,6 +1733,7 @@ impl Worker {
             endpoint: WorkerEndpoint::NoMetricsEndpoint,
             handler_child: HandlerChildSetup::NoHandlerChild,
             process_exit: ProcessExit::Standard,
+            coverage_wake: EarlyCoverageWake::new(),
         })
     }
 
@@ -2185,6 +2191,7 @@ impl Worker {
             self.app_config.retention.clone(),
             health,
             self.telemetry.clone(),
+            self.coverage_wake.clone(),
             self.cancel.clone(),
         )
     }
@@ -2879,7 +2886,8 @@ impl Worker {
                 holding,
                 ClaimHolder::of_process(self.hostname.clone(), worker_pid),
             )
-            .with_telemetry(self.telemetry.clone()),
+            .with_telemetry(self.telemetry.clone())
+            .with_coverage_wake(self.coverage_wake.clone()),
         );
         let stops = ChildrenStopCell::default();
         let services = match self.spawn_services(

@@ -304,18 +304,36 @@ reported and left for an operator:
 The reaper runs the pass every `partition_maintenance_interval_seconds`
 (900 s by default), and each worker start runs it too.
 
-When an in-horizon partition is dropped out of band, the gap lasts until
-the next pass:
+When an in-horizon partition is dropped out of band, the published
+readers still name it until the next pass:
 
-- Each terminal write of every class fails with SQLSTATE `42P01` at the
-  duplicate guard. The failure is not retried.
-- A repeat send also probes history, so it fails the same way.
-- SQLSTATE `55H01` occurs only when a reader publication ran between the
-  drop and the recreation. Then only the class and day of the partition
-  fail with `55H01`, until the next pass.
+- A read of history that probes the dropped partition fails with SQLSTATE
+  `55H01` (history leaf missing, class 55). Every client reads it as
+  retryable. This applies to each terminal write of every class (the
+  duplicate guard), a repeat send, a cancel, a send or a rerun in the
+  caller's transaction, and the result and detail reads of an id that the
+  live table does not hold. Nothing of the refused statement commits.
+- A worker sends a refused end write again within its span. A worker with
+  `database_outage_tolerance` `None` holds no end, but it also sends an end
+  again within its one span when the send was refused with `55H01`.
+- A worker that meets the refusal runs the coverage pass early, outside
+  the reaper gate. Each reaper pass also reads
+  `horsies_history_readers_current()` first. Readers that are not current
+  run the coverage pass in that reaper pass, before the recovery steps.
+- A worker runs at most one early pass per spacing. The spacing starts at
+  5 s. It doubles after a pass that does not end `Ensured`, and after a pass
+  that another refusal follows within the spacing. It stops at
+  `partition_maintenance_interval_seconds`. It goes back to 5 s only after
+  one spacing with no refusal.
+- With N workers, up to N reaper reads per check interval and up to N
+  early passes per spacing run. The per-leaf locks of the pass serialize
+  the repairs.
+- A send or a rerun in the caller's transaction that meets `55H01` has the
+  retry rule `WHEN_CAUSE_CLEARS`: roll back, and send again in a new
+  transaction after the next coverage pass.
 
-The pass ends the gap. Issue #2903 tracks the fix for the gap before the
-pass.
+The pass ends the refusal: it creates the partition again, or publishes
+the readers without it.
 
 To remove partitions on purpose, delete the catalog rows first, let the
 readers republish, and drop the relations last. A partition removed in

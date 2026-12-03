@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 
-use crate::broker::core_rows::{one_row, query_in, scalar, StatementLog};
+use crate::broker::core_rows::{one_row, query_in, query_on, scalar, StatementLog};
 
 use crate::core::history::ddl::classes::DEFAULT_RETENTION_DAYS;
 use crate::core::history::errors::HistoryError;
@@ -403,6 +403,48 @@ async fn probe_in_pool(
     let deadline = pool.worker_parent_work_deadline();
     let mut connection = maintenance_connection(pool, &COVERAGE_PROBE, deadline).await?;
     probe_coverage(&mut connection, log, request, deadline).await
+}
+
+/// `horsies_history_readers_current()` (baseline `0008`): whether the
+/// published readers serve the current leaf catalog. Reads only; takes no
+/// lock.
+static HISTORY_READERS_CURRENT: TypedStatement = TypedStatement::new(
+    "history_readers_current",
+    "SELECT horsies_history_readers_current()",
+    &[],
+);
+
+/// Whether the published history readers serve the current leaf catalog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReadersCurrency {
+    /// The manifest table equals the catalog and each reader carries its
+    /// stamp.
+    Current,
+    /// A reader is missing or carries another stamp, or the manifest differs
+    /// from the catalog: for example a leaf that the readers name and whose
+    /// relation is gone. A coverage pass publishes the readers again.
+    NotCurrent,
+}
+
+/// One read of `horsies_history_readers_current()` on a connection of
+/// `pool`, as reserved work. Reads only.
+///
+/// Errors: [`HistoryError::Statement`] for the failed checkout or
+/// statement; [`HistoryError::RowDecode`] for a reply that is not one
+/// boolean.
+pub(crate) async fn read_readers_currency(
+    pool: &CorePool,
+    log: StatementLog,
+) -> Result<ReadersCurrency, HistoryError> {
+    let deadline = pool.worker_parent_work_deadline();
+    let statement = &HISTORY_READERS_CURRENT;
+    let mut connection = maintenance_connection(pool, statement, deadline).await?;
+    let rows = query_on(&mut connection, log, &statement.bind().finish(), deadline).await?;
+    let current: bool = scalar(&one_row(rows, statement)?, statement)?;
+    Ok(match current {
+        true => ReadersCurrency::Current,
+        false => ReadersCurrency::NotCurrent,
+    })
 }
 
 /// A healthy probe as the outcome of a pass that changed nothing.

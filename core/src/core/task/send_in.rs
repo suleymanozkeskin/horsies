@@ -51,6 +51,7 @@ use crate::broker::release_line::{
 };
 use crate::broker::{BrokerError, BrokerRefusalCause};
 use crate::core::config::app_databases::{AppDatabaseName, AppDatabaseNotDeclared};
+use crate::core::history::errors::HISTORY_LEAF_MISSING_SQLSTATE;
 use crate::core::history::identity::uuid7::{mint_task_id, Uuid7Error};
 use crate::core::history::rerun::caller::{
     CallerColumn, CallerRow, CallerRowRefused, CallerStatement, CallerType, SqlStateCode,
@@ -920,9 +921,14 @@ const SERVER_SHUTDOWN_SQLSTATES: [&str; 3] = ["57P01", "57P02", "57P03"];
 /// new transaction can reach the promoted primary. A transaction that the
 /// caller opened `READ ONLY`, or one that its router sends to a replica,
 /// meets `25006` at every retry. Any other state of class `57`, for example
-/// `57014`, follows the driver.
+/// `57014`, follows the driver. `55H01` ([`HISTORY_LEAF_MISSING_SQLSTATE`],
+/// a history leaf that the statement needs is missing) clears at the next
+/// coverage pass of a worker, so a retry at once meets the same refusal.
 pub fn statement_retry(sql_state: SqlStateOf) -> SendInRetry {
     match sql_state {
+        SqlStateOf::Database(state) if state.as_str() == HISTORY_LEAF_MISSING_SQLSTATE => {
+            SendInRetry::WhenCauseClears
+        }
         SqlStateOf::Database(state) if WHOLE_TRANSACTION_RETRY_CLASSES.contains(&state.class()) => {
             SendInRetry::WholeTransaction
         }

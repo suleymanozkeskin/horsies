@@ -52,6 +52,19 @@ fn error(failure: WriteFailure) -> FinalizeError {
         task_id: Uuid::nil(),
         message: format!("scripted {failure:?}"),
         failure,
+        leaf_refusal: HistoryLeafRefusal::OtherCause,
+    }
+}
+
+/// The error of a send that the database refused with `55H01`: a history
+/// leaf is missing. Nothing of it committed.
+fn leaf_missing() -> FinalizeError {
+    FinalizeError {
+        stage: FinalizeStage::Phase1Persist,
+        task_id: Uuid::nil(),
+        message: "scripted 55H01".to_owned(),
+        failure: WriteFailure::RowUnchanged,
+        leaf_refusal: HistoryLeafRefusal::LeafMissing,
     }
 }
 
@@ -1325,4 +1338,102 @@ async fn a_regain_in_the_last_second_wakes_the_end_and_its_send_applies() {
         .is_some_and(|last_timed| *last_timed > 24 * SECOND && *last_timed < regain_at));
     assert_eq!(starts.last().copied(), Some(regain_at));
     assert!(matches!(outcome, StageOutcome::Applied(10)), "{outcome:?}");
+}
+
+/// An end that is not held, with no budget: the hold of one send.
+fn unheld_hold(ends: &HeldEnds) -> EndHold {
+    let hold = holding(ends).hold(ByteSize::from_bytes(1), &WorkerTelemetry::Off);
+    assert_eq!(hold.span(), EndWriteSpan::SingleSend);
+    hold
+}
+
+fn no_budget_ends() -> HeldEnds {
+    HeldEnds::new(
+        capacity(1),
+        ResolvedHeldResults::NotHeld,
+        crate::worker::reconnect_flush::LockRegains::new(),
+        WorkerTelemetry::Off,
+    )
+}
+
+/// An end that is not held whose send a missing history leaf refuses
+/// (`55H01`) is sent again within its one span, with the waits of a held
+/// end; the send after the cause cleared applies. Each send has the time
+/// left in the same span, from the read.
+#[tokio::test(start_paused = true)]
+async fn an_unheld_end_refused_for_a_missing_leaf_is_sent_again_within_its_span() {
+    let ends = no_budget_ends();
+    let hold = unheld_hold(&ends);
+    let (outcome, sends) = run_stage(
+        &hold,
+        &ends,
+        StageSends::WithinSpan,
+        |number| match number {
+            0 | 1 => Err(leaf_missing()),
+            _ => Ok(number),
+        },
+    )
+    .await;
+    assert!(matches!(outcome, StageOutcome::Applied(2)), "{outcome:?}");
+    assert_eq!(sends.len(), 3);
+    for (at, left) in &sends {
+        assert_eq!(
+            *at + *left,
+            SINGLE_SEND_BOUND,
+            "a send at {at:?} has {left:?} left"
+        );
+    }
+}
+
+/// An end that is not held, refused for a missing leaf at every send, ends
+/// with its one span: no send starts after `min(I, F)` from the read.
+#[tokio::test(start_paused = true)]
+async fn an_unheld_end_refused_for_a_missing_leaf_ends_with_its_span() {
+    let ends = no_budget_ends();
+    let hold = unheld_hold(&ends);
+    let started = Instant::now();
+    let (outcome, sends) = run_stage(
+        &hold,
+        &ends,
+        StageSends::WithinSpan,
+        |_| Err(leaf_missing()),
+    )
+    .await;
+    match outcome {
+        StageOutcome::SpanEnded(FailedSends { left, .. }) => {
+            assert_eq!(left, SpanEndState::RowUnchanged);
+        }
+        other => panic!("the span did not end: {other:?}"),
+    }
+    assert!(sends.len() > 1, "the end was not sent again: {sends:?}");
+    assert_eq!(started.elapsed(), SINGLE_SEND_BOUND);
+}
+
+/// The resend of an end that is not held is only for a missing leaf: a
+/// later send that fails for another cause (not sent, lost reply, another
+/// refusal that may clear) ends the span at once.
+#[tokio::test(start_paused = true)]
+async fn an_unheld_end_is_not_sent_again_after_a_failure_of_another_cause() {
+    for other in [WriteFailure::RowUnchanged, WriteFailure::CommitUnknown] {
+        let ends = no_budget_ends();
+        let hold = unheld_hold(&ends);
+        let (outcome, sends) = run_stage(
+            &hold,
+            &ends,
+            StageSends::WithinSpan,
+            |number| match number {
+                0 => Err(leaf_missing()),
+                _ => Err(error(other)),
+            },
+        )
+        .await;
+        assert!(
+            matches!(
+                outcome,
+                StageOutcome::SpanEnded(FailedSends { sends: 2, .. })
+            ),
+            "{other:?}: {outcome:?}"
+        );
+        assert_eq!(sends.len(), 2, "{other:?}");
+    }
 }

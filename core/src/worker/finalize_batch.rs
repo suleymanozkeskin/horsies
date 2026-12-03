@@ -78,6 +78,7 @@ use uuid::Uuid;
 
 use crate::core::config::child_sizing::{FINALIZE_BATCH_FLUSHERS, PARENT_POOL_CLAIM_CONNECTIONS};
 use crate::core::config::ByteSize;
+use crate::core::history::errors::HistoryLeafRefusal;
 use crate::core::lifecycle::{AttemptPlacement, TerminalizationOutcome};
 use crate::db::{PoolSizing, RefusalCause, StatementFailure, Transience, WORST_END_AFTER_DEADLINE};
 use crate::failure_cause::{FailureCause, ServerErrorFacts};
@@ -225,6 +226,20 @@ impl BatchWriteError {
             Self::NotSent { transience, .. } | Self::Refused { transience, .. } => *transience,
             Self::CommitUnknown { .. } => Transience::Transient,
             Self::ContractBroken { .. } => Transience::Permanent,
+        }
+    }
+
+    /// Whether the server refused the batch because a history leaf that a
+    /// row needs is missing (SQLSTATE `55H01`). Every other error is
+    /// [`HistoryLeafRefusal::OtherCause`]. Pure.
+    pub(crate) fn history_leaf_refusal(&self) -> HistoryLeafRefusal {
+        match self {
+            Self::Refused { server_error, .. } => {
+                HistoryLeafRefusal::of_sqlstate(server_error.sqlstate().code())
+            }
+            Self::NotSent { .. } | Self::CommitUnknown { .. } | Self::ContractBroken { .. } => {
+                HistoryLeafRefusal::OtherCause
+            }
         }
     }
 }

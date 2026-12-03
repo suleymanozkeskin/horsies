@@ -243,6 +243,7 @@ mod tests {
             crate::core::RetentionConfig::default(),
             new_reaper_health(),
             crate::telemetry::worker::WorkerTelemetry::Off,
+            crate::worker::recovery::early_coverage::EarlyCoverageWake::new(),
             cancel.clone(),
         );
         run_loop_death_case("reaper", cancel, handle).await;

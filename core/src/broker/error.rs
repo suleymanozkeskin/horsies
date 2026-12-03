@@ -535,7 +535,7 @@ mod tests {
     async fn every_sqlstate_of_the_five_classes_is_retryable() {
         for code in [
             "08000", "08006", "08P01", "40001", "40P01", "53000", "53300", "55P03", "55006",
-            "57014", "57P01", "57P02", "57P03",
+            "55H01", "57014", "57P01", "57P02", "57P03",
         ] {
             assert!(
                 refused(server_error(code).await).is_retryable(),
