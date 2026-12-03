@@ -14,6 +14,7 @@
 use std::fmt::Debug;
 
 use horsies_core::core::codec::task_result_to_json_string;
+use horsies_core::core::task::ResultBlocks;
 use horsies_core::{
     CustomCode, RawResultRecord, StoredEnvelopeText, TaskErrorCode, TaskResult, TaskStatus,
 };
@@ -88,10 +89,10 @@ impl OkValue<'_> {
     /// read-back encode.
     fn check_plain_encode<T: PlainOutput>(&self, value: &T) {
         let name = self.name;
-        let plain = encode_plain(value, &mut NoRunSteps, u64::MAX)
+        let plain = encode_plain(value, &mut NoRunSteps, ResultBlocks::new())
             .unwrap_or_else(|failure| panic!("{name}: the plain encode failed: {failure:?}"));
         assert_eq!(
-            envelope_of_value(name, &plain),
+            envelope_of_value(name, &plain.into_vec()),
             self.expected,
             "{name}: plain encode"
         );
