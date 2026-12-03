@@ -98,6 +98,8 @@ mod host_link_tests;
 #[cfg(test)]
 pub(crate) mod in_process;
 #[cfg(test)]
+mod isolated_end_path_tests;
+#[cfg(test)]
 mod result_blocks_tests;
 #[cfg(test)]
 mod run_lease_tests;

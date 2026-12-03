@@ -379,6 +379,20 @@ class EndProgressFrame:
 
 
 @dataclass(frozen=True, slots=True)
+class IsolatedEndPathFrame:
+    """The body of the isolated run ``task_id`` returned before any stop, and
+    the encode of its result works. ``work`` is the work of that encode so far,
+    as in ``EndProgressFrame``. The child sends the first frame at its latch
+    (``Latched``), before the encode starts, with ``work`` 0: the deadline of
+    the run no longer applies. It sends each later frame at most once per
+    ``END_PROGRESS_INTERVAL_S``, and only with a larger ``work`` than the
+    frame before it; it sends none once a stop reached the encode."""
+
+    task_id: uuid.UUID
+    work: int
+
+
+@dataclass(frozen=True, slots=True)
 class RunCancelledFrame:
     """An isolated run that an operator cancelled has ended, in place of
     ``ResultFrame``. ``task_loop`` holds the work that the body left on the
@@ -561,6 +575,7 @@ type ChildFrame = (
     | LeftoverCancelFrame
     | LeftoverStuckFrame
     | EndProgressFrame
+    | IsolatedEndPathFrame
     | LoopBlockedFrame
     | HandlerStatsFrame
 )
@@ -805,6 +820,7 @@ type CoreChildFrame = (
     | core.LeftoverCancelFrame
     | core.LeftoverStuckFrame
     | core.EndProgressFrame
+    | core.IsolatedEndPathFrame
     | core.LoopBlockedFrame
     | core.HandlerStatsFrame
 )
@@ -862,6 +878,8 @@ def core_child_frame(frame: ChildFrame) -> CoreChildFrame:
             return core.DeadlineFiredFrame(dispatch=dispatch, task_id=task_id)
         case EndProgressFrame(dispatch=dispatch, task_id=task_id, work=work):
             return core.EndProgressFrame(dispatch=dispatch, task_id=task_id, work=work)
+        case IsolatedEndPathFrame(task_id=task_id, work=work):
+            return core.IsolatedEndPathFrame(task_id=task_id, work=work)
         case SecondCancelFrame(dispatch=dispatch, task_id=task_id):
             return core.SecondCancelFrame(dispatch=dispatch, task_id=task_id)
         case CancelFiredFrame(dispatch=dispatch, task_id=task_id):

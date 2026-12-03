@@ -5,6 +5,16 @@
 //! - The deadline starts when the run frame is sent. At the deadline the
 //!   child is killed with its session and the end is `TimedOut` once its
 //!   exit is seen; a result after the deadline is never read.
+//! - A child whose body returned before the deadline sends
+//!   `isolated_end_path` at its latch, before its end path (the encode of
+//!   the result) starts. The deadline no longer applies to the run. In its
+//!   place the slot holds a progress bound: the later of the deadline and
+//!   one [`SHARED_BACKSTOP_MARGIN`] after the frame. Each later frame with a
+//!   larger work count moves the bound to one margin after that frame, never
+//!   earlier. A child that sends none for the bound is killed, and the end
+//!   is `TimedOut`, as at the deadline. A count that is not larger than the
+//!   count before is a protocol violation. A run with no deadline has no
+//!   bound.
 //! - A body that returned with work left on its loop keeps what it
 //!   returned: the deadline no longer applies, and every later end of the
 //!   child whose exit is seen writes what the body returned.
@@ -69,8 +79,8 @@ use crate::events::{AttemptStart, LostClaimEnd};
 use crate::telemetry::labels::ReplaceReason;
 use crate::worker::executor::protocol::{
     CancelGraceMs, CancelRunCause, CancelTarget, CancelledLoop, ChildAfterFrame, ChildFrame,
-    IsolatedWork, ParentFrame, ProcessId, RssReading, RunCancelledFrame, RunFrame, TaskTimeoutMs,
-    ISOLATED_LEFTOVER_GRACE, STUCK_REPORT_DELAY,
+    EndWork, IsolatedEndPathFrame, IsolatedWork, ParentFrame, ProcessId, RssReading,
+    RunCancelledFrame, RunFrame, TaskTimeoutMs, ISOLATED_LEFTOVER_GRACE, STUCK_REPORT_DELAY,
 };
 use crate::worker::executor::supervisor::{
     log_core_stopped_child, ChildChannel, ChildExit, ChildLost, EndWithoutTask, ExitState,
@@ -766,6 +776,60 @@ async fn first_answer_or_cancel(
     }
 }
 
+/// The bound on the wait of one isolated run: its deadline, or after the
+/// child reported its end path, the progress bound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RunClock {
+    /// The body has not reported a return: `until` is the deadline.
+    Deadline { until: Option<Instant> },
+    /// The child latched: `until` is the progress bound, and `last` is the
+    /// largest work count it reported.
+    EndPath {
+        until: Option<Instant>,
+        last: EndWork,
+    },
+}
+
+/// An `isolated_end_path` frame whose count is not larger than the count of
+/// the frame before it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ProgressNotGrowing;
+
+impl RunClock {
+    /// The instant that bounds the wait, if any.
+    pub(super) fn until(self) -> Option<Instant> {
+        match self {
+            Self::Deadline { until } | Self::EndPath { until, .. } => until,
+        }
+    }
+
+    /// The clock after the child sent `frame` at `now`. The first frame
+    /// (the latch) takes any count; a later frame needs a larger count than
+    /// the frame before it. The bound is the later of its old value and
+    /// `now` plus one [`SHARED_BACKSTOP_MARGIN`]. Pure.
+    pub(super) fn after(
+        self,
+        frame: &IsolatedEndPathFrame,
+        now: Instant,
+    ) -> Result<Self, ProgressNotGrowing> {
+        let moved =
+            |until: Option<Instant>| until.map(|until| until.max(now + SHARED_BACKSTOP_MARGIN));
+        match self {
+            Self::Deadline { until } => Ok(Self::EndPath {
+                until: moved(until),
+                last: frame.work,
+            }),
+            Self::EndPath { until, last } => match frame.work > last {
+                true => Ok(Self::EndPath {
+                    until: moved(until),
+                    last: frame.work,
+                }),
+                false => Err(ProgressNotGrowing),
+            },
+        }
+    }
+}
+
 /// The bounds that the parent holds for one isolated run: its deadline, and
 /// the stop of an operator cancel.
 #[derive(Debug, Clone, Copy)]
@@ -836,17 +900,32 @@ async fn run_one(
         Ok(()) => {
             let until =
                 timeout.map(|timeout| Instant::now() + Duration::from_millis(timeout.get()));
-            match first_answer_or_cancel(shared, channel, until, watch).await {
-                RunWait::Answer(first) => first,
-                RunWait::StopRequested(cause) => {
-                    let stop = StopPhase {
-                        task_id,
-                        log,
-                        until,
-                        cancel_stop: bounds.cancel_stop,
-                        cause,
-                    };
-                    return end_after_stop(shared, channel, stop, held, answer).await;
+            let mut clock = RunClock::Deadline { until };
+            loop {
+                match first_answer_or_cancel(shared, channel, clock.until(), watch).await {
+                    RunWait::Answer(FirstAnswer::Wait(FrameWait::Frame(
+                        ChildFrame::IsolatedEndPath(end_path),
+                    ))) if end_path.task_id == task_id => {
+                        match clock.after(&end_path, Instant::now()) {
+                            Ok(next) => clock = next,
+                            Err(ProgressNotGrowing) => {
+                                break FirstAnswer::Wait(FrameWait::Frame(
+                                    ChildFrame::IsolatedEndPath(end_path),
+                                ))
+                            }
+                        }
+                    }
+                    RunWait::Answer(first) => break first,
+                    RunWait::StopRequested(cause) => {
+                        let stop = StopPhase {
+                            task_id,
+                            log,
+                            until: clock.until(),
+                            cancel_stop: bounds.cancel_stop,
+                            cause,
+                        };
+                        return end_after_stop(shared, channel, stop, held, answer).await;
+                    }
                 }
             }
         }
@@ -1087,7 +1166,16 @@ async fn end_after_stop(
         }
     }
     let bound = CancelBound::of(until, grace_end_of(cause, cancel_stop, sent_at));
-    match first_answer(shared, channel, bound.until()).await {
+    let first = loop {
+        // A frame of the end path that the child sent before it read the
+        // stop is not out of turn, and it moves no bound.
+        match first_answer(shared, channel, bound.until()).await {
+            FirstAnswer::Wait(FrameWait::Frame(ChildFrame::IsolatedEndPath(end_path)))
+                if end_path.task_id == task_id => {}
+            other => break other,
+        }
+    };
+    match first {
         FirstAnswer::Wait(FrameWait::Frame(ChildFrame::RunCancelled(cancelled)))
             if cancelled.task_id == task_id =>
         {

@@ -1737,11 +1737,104 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
-id = "protocol-version-is-nine"
+id = "protocol-version-is-ten"
 file = "core/src/worker/executor/protocol/mod.rs"
-find = '''pub const PROTOCOL_VERSION: u32 = 9;'''
-replace = '''pub const PROTOCOL_VERSION: u32 = 8;'''
-command = 'cargo test -p horsies-core --lib -- worker::executor::protocol::tests::version_nine::this_build_speaks_version_nine --exact'
+find = '''pub const PROTOCOL_VERSION: u32 = 10;'''
+replace = '''pub const PROTOCOL_VERSION: u32 = 9;'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::protocol::tests::version_ten::this_build_speaks_version_ten --exact'
+expect = "fail"
+timeout_minutes = 45
+
+# ---- Isolated run: the deadline stops at the latch frame of the child, and a progress bound follows ----
+# Each mutation removes one rule of the slot or of the child host; the named test fails.
+
+[[check]]
+id = "isolated-latch-frame-stops-the-deadline"
+file = "core/src/worker/executor/slots/isolated.rs"
+find = '''Ok(next) => clock = next,'''
+replace = '''Ok(_next) => {}'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::isolated_end_path_tests::a_deadline_after_the_latch_keeps_the_result --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "isolated-progress-bound-is-one-margin-after-the-latest-frame"
+file = "core/src/worker/executor/slots/isolated.rs"
+find = '''until.map(|until| until.max(now + SHARED_BACKSTOP_MARGIN))'''
+replace = '''until'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::isolated_end_path_tests::a_frozen_end_path_past_the_progress_bound_is_a_timeout worker::executor::slots::isolated_end_path_tests::a_moving_end_path_lives_past_one_margin_after_its_latch'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "isolated-progress-bound-never-moves-earlier"
+file = "core/src/worker/executor/slots/isolated.rs"
+find = '''until.map(|until| until.max(now + SHARED_BACKSTOP_MARGIN))'''
+replace = '''until.map(|_until| now + SHARED_BACKSTOP_MARGIN)'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::isolated_end_path_tests::a_larger_count_moves_the_bound_and_never_earlier --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "isolated-progress-count-must-grow"
+file = "core/src/worker/executor/slots/isolated.rs"
+find = '''Self::EndPath { until, last } => match frame.work > last {'''
+replace = '''Self::EndPath { until, last } => match frame.work >= last {'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::isolated_end_path_tests::a_count_that_is_not_larger_is_refused --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "isolated-stop-phase-skips-the-progress-frames-of-its-run"
+file = "core/src/worker/executor/slots/isolated.rs"
+find = '''            FirstAnswer::Wait(FrameWait::Frame(ChildFrame::IsolatedEndPath(end_path)))
+                if end_path.task_id == task_id => {}'''
+replace = '''            FirstAnswer::Wait(FrameWait::Frame(ChildFrame::IsolatedEndPath(end_path)))
+                if end_path.task_id != task_id => {}'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::isolated_end_path_tests::an_operator_cancel_during_the_end_path_ends_the_run_cancelled --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "isolated-latch-reports-to-the-parent"
+file = "core/src/worker/executor/child_host/run_work.rs"
+find = '''            Ok(_) => {
+                self.report_latch();'''
+replace = '''            Ok(_) => {'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::isolated_end_path_tests::'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_isolatch_" }
+
+[[check]]
+id = "isolated-python-latch-goes-to-the-parent"
+file = "clients/python/horsies/core/worker/end_path.py"
+find = '''                self._report.latched()'''
+replace = '''                pass'''
+command = 'cd clients/python && uv run pytest tests/unit/test_isolated_end_path.py::TestTheLatchFrame::test_the_latch_is_reported_before_the_first_slice -q'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "isolated-python-work-goes-to-the-parent"
+file = "clients/python/horsies/core/worker/end_path.py"
+find = '''        self._report.work(work)'''
+replace = '''        return'''
+command = 'cd clients/python && uv run pytest tests/unit/test_isolated_end_path.py::TestTheProgressFrames -q'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "isolated-typescript-latch-lost-writes-nothing"
+file = "clients/typescript/horsies/src/child/body.ts"
+find = '''        case "alreadyStopped":
+          return stoppedEnd(run, latch.cause);
+        case "latched":
+          return await slicedOutcome(run, host.port, result);'''
+replace = '''        case "alreadyStopped":
+        case "latched":
+          return await slicedOutcome(run, host.port, result);'''
+command = 'cd clients/typescript && bun test tests/unit/child/isolated-end-path.test.ts'
 expect = "fail"
 timeout_minutes = 45
 

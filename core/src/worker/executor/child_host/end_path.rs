@@ -30,7 +30,9 @@ use tokio::time::{interval_at, Instant, Interval, MissedTickBehavior};
 use super::frame_writer::{FrameWriter, ProgressSet};
 use super::run_work::{CancelCause, RunCancelSignal, SignalState};
 use super::seats::RunGate;
-use crate::worker::executor::protocol::{EndProgressFrame, EndWork, RunRef, END_PROGRESS_INTERVAL};
+use crate::worker::executor::protocol::{
+    EndProgressFrame, EndWork, IsolatedEndPathFrame, RunRef, END_PROGRESS_INTERVAL,
+};
 
 /// The answer of the latch at the return of a body.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,15 +87,36 @@ pub(super) enum ProgressReport {
 /// grow. The first entry may carry any count: it tells the parent that the
 /// body returned.
 pub(super) struct ProgressSender {
-    run: RunRef,
+    target: ProgressFor,
     last_set: Option<EndWork>,
+}
+
+/// The run that a sender reports for: a run of a shared child, or the run
+/// of an isolated child.
+#[derive(Debug, Clone, Copy)]
+enum ProgressFor {
+    Shared(RunRef),
+    Isolated(uuid::Uuid),
 }
 
 impl ProgressSender {
     pub(super) fn new(run: RunRef) -> Self {
         Self {
-            run,
+            target: ProgressFor::Shared(run),
             last_set: None,
+        }
+    }
+
+    /// A sender for the run of task `task_id` of an isolated child. Its
+    /// latch set the first entry, with the count 0
+    /// ([`RunCancelSignal::reporting_latch`]), so a later entry needs a
+    /// larger count.
+    pub(super) fn isolated(task_id: uuid::Uuid) -> Self {
+        let at_latch = EndWork::new(0)
+            .unwrap_or_else(|| unreachable!("0 is within the bound of the end-path work"));
+        Self {
+            target: ProgressFor::Isolated(task_id),
+            last_set: Some(at_latch),
         }
     }
 
@@ -104,18 +127,20 @@ impl ProgressSender {
             Some(last) if work <= last => return ProgressReport::NotLarger,
             Some(_) | None => {}
         }
-        match writer.set_progress(EndProgressFrame {
-            run: self.run,
-            work,
-        }) {
+        let set = match self.target {
+            ProgressFor::Shared(run) => writer.set_progress(EndProgressFrame { run, work }),
+            ProgressFor::Isolated(task_id) => {
+                writer.set_isolated_progress(IsolatedEndPathFrame { task_id, work })
+            }
+        };
+        match set {
             ProgressSet::Set => {
                 self.last_set = Some(work);
                 ProgressReport::Set
             }
             ProgressSet::SlotsFull => {
                 tracing::warn!(
-                    dispatch = self.run.dispatch.get(),
-                    task_id = %self.run.task_id,
+                    target = ?self.target,
                     "the progress slot of the child writer is full; no progress report of the \
                      end path of the run was set",
                 );
@@ -126,7 +151,8 @@ impl ProgressSender {
     }
 }
 
-/// The progress reports of a shared async run, from its seat task: one more
+/// The progress reports of a shared async run, from its seat task, or of an
+/// isolated run, from the serve loop of its child: one more
 /// branch of its wait. Armed when the run enters its end path; one tick of
 /// [`END_PROGRESS_INTERVAL`] later, and each interval after, it reads the
 /// run's count.
@@ -148,6 +174,16 @@ enum Armed {
 
 impl AsyncProgress {
     pub(super) fn new(run: RunRef, signal: RunCancelSignal) -> Self {
+        Self::with_sender(ProgressSender::new(run), signal)
+    }
+
+    /// The progress reports of the run of task `task_id` of an isolated
+    /// child, from its serve loop.
+    pub(super) fn isolated(task_id: uuid::Uuid, signal: RunCancelSignal) -> Self {
+        Self::with_sender(ProgressSender::isolated(task_id), signal)
+    }
+
+    fn with_sender(sender: ProgressSender, signal: RunCancelSignal) -> Self {
         let mut ticks = interval_at(
             Instant::now() + END_PROGRESS_INTERVAL,
             END_PROGRESS_INTERVAL,
@@ -155,7 +191,7 @@ impl AsyncProgress {
         ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
         Self {
             signal,
-            sender: ProgressSender::new(run),
+            sender,
             ticks,
             armed: Armed::WaitingForEntry,
         }
@@ -340,6 +376,55 @@ impl BlockingLatch {
         match self {
             Self::Gate(end_path) => end_path.enter(),
             Self::Signal => cancel.enter_end_path(),
+        }
+    }
+}
+
+/// The progress reports of the run of an isolated child while its body and
+/// its end path work. The serve loop of the child owns it for one run.
+pub(super) enum IsolatedReports<'a> {
+    /// No parent reads the child (a test of the body scope): nothing is
+    /// reported.
+    #[cfg(test)]
+    NoParent,
+    Parent {
+        progress: AsyncProgress,
+        writer: &'a FrameWriter,
+    },
+}
+
+impl<'a> IsolatedReports<'a> {
+    /// The reports of the run of task `task_id`, whose cancel signal is that
+    /// of `scope`, to the parent through `writer`.
+    pub(super) fn to(
+        writer: &'a FrameWriter,
+        task_id: uuid::Uuid,
+        scope: &super::run_work::RunScope,
+    ) -> Self {
+        Self::Parent {
+            progress: AsyncProgress::isolated(task_id, scope.cancel_signal()),
+            writer,
+        }
+    }
+
+    /// Wait for `work`, and set the progress entry of the run at each tick
+    /// of its end path while it waits. No report follows the return of this
+    /// call, so none follows a later frame of the run.
+    pub(super) async fn until<T>(&mut self, work: impl std::future::Future<Output = T>) -> T {
+        match self {
+            #[cfg(test)]
+            Self::NoParent => work.await,
+            Self::Parent { progress, writer } => {
+                tokio::pin!(work);
+                loop {
+                    tokio::select! {
+                        done = &mut work => return done,
+                        () = progress.next_tick() => {
+                            let _report = progress.report(writer);
+                        }
+                    }
+                }
+            }
         }
     }
 }

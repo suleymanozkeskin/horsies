@@ -381,6 +381,21 @@ pub struct EndProgressFrame {
     pub work: EndWork,
 }
 
+/// The body of an isolated run returned before its deadline, and its end
+/// path works. `work` is the count of that end path so far, as in
+/// [`EndProgressFrame`].
+///
+/// The child sends the first frame of a run at its latch, before the end
+/// path starts, with `work` 0: the deadline no longer applies to the run.
+/// Each later frame comes at most once per `END_PROGRESS_INTERVAL`, and only
+/// with a larger `work` than the frame before. A shared child sends
+/// [`EndProgressFrame`] in its place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IsolatedEndPathFrame {
+    pub task_id: Uuid,
+    pub work: EndWork,
+}
+
 /// The body of a run returned before its deadline, and work with its mark
 /// was still alive one cancel grace later; the child cancels it in rounds.
 /// The body ran, so the attempt started at `started_at`.
@@ -528,6 +543,9 @@ pub enum ChildFrame {
     LeftoverStuck(LeftoverStuckFrame),
     /// The end path of a run that returned before its deadline still works.
     EndProgress(EndProgressFrame),
+    /// The end path of an isolated run that returned before its deadline
+    /// works; the first frame is the latch of the run.
+    IsolatedEndPath(IsolatedEndPathFrame),
     LoopBlocked(LoopBlockedFrame),
     HandlerStats(HandlerStatsFrame),
 }
@@ -641,6 +659,10 @@ enum ChildWire<'a> {
     },
     EndProgress {
         dispatch: u64,
+        task_id: Uuid,
+        work: u64,
+    },
+    IsolatedEndPath {
         task_id: Uuid,
         work: u64,
     },
@@ -999,6 +1021,13 @@ pub fn encode_child_frame(frame: &ChildFrame) -> Result<EncodedFrame<'_>, FrameE
             },
             NO_BODY,
         ),
+        ChildFrame::IsolatedEndPath(end_path) => pack(
+            &ChildWire::IsolatedEndPath {
+                task_id: end_path.task_id,
+                work: end_path.work.get(),
+            },
+            NO_BODY,
+        ),
         ChildFrame::LoopBlocked(blocked) => pack(
             &ChildWire::LoopBlocked {
                 culprit: culprit_wire(blocked.culprit),
@@ -1050,6 +1079,9 @@ pub fn decode_child_frame(meta: &[u8], body: Vec<u8>) -> Result<ChildFrame, Chil
         "leftover_cancel" => ChildFrame::LeftoverCancel(decode_leftover_cancel(&fields, body)?),
         "leftover_stuck" => ChildFrame::LeftoverStuck(decode_leftover_stuck(&fields, body)?),
         "end_progress" => ChildFrame::EndProgress(decode_end_progress(&fields, &body)?),
+        "isolated_end_path" => {
+            ChildFrame::IsolatedEndPath(decode_isolated_end_path(&fields, &body)?)
+        }
         "loop_blocked" => ChildFrame::LoopBlocked(decode_loop_blocked(&fields, &body)?),
         "handler_stats" => ChildFrame::HandlerStats(decode_handler_stats(&fields, &body)?),
         other => return Err(fields.unknown_kind(other).into()),
@@ -1471,6 +1503,19 @@ fn decode_end_progress(
     let work = EndWork::new(fields.whole("work")?).ok_or_else(|| fields.out_of_bounds("work"))?;
     Ok(EndProgressFrame {
         run: decode_run_ref(fields)?,
+        work,
+    })
+}
+
+fn decode_isolated_end_path(
+    fields: &Fields<'_>,
+    body: &[u8],
+) -> Result<IsolatedEndPathFrame, MalformedFrame> {
+    fields.only(&["kind", "task_id", "work"])?;
+    no_body("isolated_end_path", body)?;
+    let work = EndWork::new(fields.whole("work")?).ok_or_else(|| fields.out_of_bounds("work"))?;
+    Ok(IsolatedEndPathFrame {
+        task_id: fields.task_id("task_id")?,
         work,
     })
 }

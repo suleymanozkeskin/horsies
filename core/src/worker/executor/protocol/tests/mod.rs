@@ -11,6 +11,7 @@ mod version_four;
 mod version_nine;
 mod version_seven;
 mod version_six;
+mod version_ten;
 mod version_three;
 
 use std::num::NonZeroU64;
@@ -402,7 +403,7 @@ fn the_ready_frame_names_the_protocol() {
             rss: rss(27.25),
         }),
         &framed(
-            r#"{"kind":"ready","protocol":9,"pid":4242,"rss_mb":27.25}"#,
+            r#"{"kind":"ready","protocol":10,"pid":4242,"rss_mb":27.25}"#,
             b"",
         ),
     );
@@ -421,7 +422,7 @@ fn the_init_frame_of_a_host_child() {
         }),
         &framed(
             concat!(
-                r#"{"kind":"init","protocol":9,"program":{"kind":"host"},"log_level":"info","#,
+                r#"{"kind":"init","protocol":10,"program":{"kind":"host"},"log_level":"info","#,
                 r#""database_url":"postgresql://u@h/db","#,
                 r#""connection":{"tcp_keepalives":{"kind":"on","idle_seconds":30,"#,
                 r#""interval_seconds":10,"probes":3},"tcp_user_timeout":{"kind":"after","#,
@@ -459,7 +460,7 @@ fn the_init_frame_of_a_python_child() {
         }),
         &framed(
             concat!(
-                r#"{"kind":"init","protocol":9,"program":{"kind":"python","#,
+                r#"{"kind":"init","protocol":10,"program":{"kind":"python","#,
                 r#""app_locator":"app:app","imports":["app.tasks"],"sys_path_roots":["/srv"],"#,
                 r#""parent_sys_path":["/srv","/usr/lib"],"parent_argv":["horsies","worker"]},"#,
                 r#""log_level":"warning","database_url":"postgresql://u@h/db","#,
@@ -500,7 +501,7 @@ fn shared_thread_init_bytes(recycle_above: Option<&str>) -> Vec<u8> {
     framed(
         &format!(
             concat!(
-                r#"{{"kind":"init","protocol":9,"program":{{"kind":"host"}},"log_level":"info","#,
+                r#"{{"kind":"init","protocol":10,"program":{{"kind":"host"}},"log_level":"info","#,
                 r#""database_url":"postgresql://u@h/db","#,
                 r#""connection":{{"tcp_keepalives":{{"kind":"on","idle_seconds":30,"#,
                 r#""interval_seconds":10,"probes":3}},"tcp_user_timeout":{{"kind":"after","#,
@@ -582,7 +583,7 @@ fn the_init_frame_carries_keepalives_off_and_transaction_mode() {
         &ParentFrame::Init(init_with(transaction_mode_connection())),
         &framed(
             concat!(
-                r#"{"kind":"init","protocol":9,"program":{"kind":"host"},"log_level":"info","#,
+                r#"{"kind":"init","protocol":10,"program":{"kind":"host"},"log_level":"info","#,
                 r#""database_url":"postgresql://u@pooler/db","#,
                 r#""connection":{"tcp_keepalives":{"kind":"off"},"#,
                 r#""tcp_user_timeout":{"kind":"system_default"},"#,
@@ -633,7 +634,7 @@ fn init_bytes_with_connection(connection: &str) -> Vec<u8> {
     framed(
         &format!(
             concat!(
-                r#"{{"kind":"init","protocol":9,"program":{{"kind":"host"}},"#,
+                r#"{{"kind":"init","protocol":10,"program":{{"kind":"host"}},"#,
                 r#""log_level":"info","database_url":"postgresql://u@h/db","#,
                 r#""connection":{},"process_name":"c","#,
                 r#""child_kind":{{"kind":"isolated","pool":{{"min_size":0,"max_size":1,"#,
@@ -679,7 +680,7 @@ fn a_keepalive_value_outside_its_bounds_is_refused() {
 fn an_init_frame_without_its_connection_settings_is_refused() {
     let init = framed(
         concat!(
-            r#"{"kind":"init","protocol":9,"program":{"kind":"host"},"log_level":"info","#,
+            r#"{"kind":"init","protocol":10,"program":{"kind":"host"},"log_level":"info","#,
             r#""database_url":"postgresql://u@h/db","process_name":"c","#,
             r#""child_kind":{"kind":"isolated","pool":{"min_size":0,"max_size":1,"#,
             r#""check":true},"task_send_pool":2}}"#,
@@ -1371,7 +1372,7 @@ fn an_unknown_kind_is_malformed() {
 fn the_program_kind_rust_is_an_unknown_kind() {
     let init = framed(
         concat!(
-            r#"{"kind":"init","protocol":9,"program":{"kind":"rust"},"log_level":"info","#,
+            r#"{"kind":"init","protocol":10,"program":{"kind":"rust"},"log_level":"info","#,
             r#""database_url":"postgresql://u@h/db","process_name":"c"}"#,
         ),
         b"",
@@ -1545,7 +1546,7 @@ fn seat_work_outside_its_bounds_is_refused() {
 #[test]
 fn a_negative_or_fractional_number_is_refused() {
     let negative = framed(
-        r#"{"kind":"ready","protocol":9,"pid":-1,"rss_mb":null}"#,
+        r#"{"kind":"ready","protocol":10,"pid":-1,"rss_mb":null}"#,
         b"",
     );
     assert_eq!(
@@ -1555,7 +1556,7 @@ fn a_negative_or_fractional_number_is_refused() {
         },
     );
     let fraction = framed(
-        r#"{"kind":"ready","protocol":9,"pid":1.5,"rss_mb":null}"#,
+        r#"{"kind":"ready","protocol":10,"pid":1.5,"rss_mb":null}"#,
         b"",
     );
     assert_eq!(
@@ -1566,7 +1567,7 @@ fn a_negative_or_fractional_number_is_refused() {
         },
     );
     let negative_rss = framed(
-        r#"{"kind":"ready","protocol":9,"pid":1,"rss_mb":-1.0}"#,
+        r#"{"kind":"ready","protocol":10,"pid":1,"rss_mb":-1.0}"#,
         b"",
     );
     assert_eq!(

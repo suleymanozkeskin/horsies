@@ -8,7 +8,9 @@ slices: the event loop turns, or another thread takes the GIL. So the encode
 of a large result delays the deadline of another run, and its report, by one
 slice at most, one codec call, or the read of the entries of one container.
 
-The rules of the end path, for both child kinds:
+The rules of the end path, for the shared child kinds and for an isolated
+child (``IsolatedEndPath``; it encodes on its main thread, as a shared thread
+child does):
 
 - The latch. When the body returns, the run asks its seat for the latch
   (``EndPath.latch``), in the step that the body returned in. ``Latched``: the
@@ -130,6 +132,33 @@ class CancelOnlyEndPath:
 
     def walk_stopped(self, cause: ParentStopCause) -> None:
         """Nobody reports the cancel."""
+
+
+class IsolatedEndPath(CancelOnlyEndPath):
+    """The end path of an isolated child: the latch and the work go to the
+    parent through ``RunCancel.end_report``. The first report is the latch,
+    sent before the encode starts: the parent then holds no deadline for the
+    run, and keeps it while the work grows."""
+
+    def __init__(self, cancel: RunCancel) -> None:
+        super().__init__(cancel)
+        self._report = cancel.end_report
+
+    def latch(self) -> EndPathLatch:
+        """``RunCancel.enter_end_path``; on ``Latched``, the first report."""
+        answer = super().latch()
+        match answer:
+            case Latched():
+                self._report.latched()
+            case AlreadyStopped():
+                pass
+            case _ as unreachable:
+                assert_never(unreachable)
+        return answer
+
+    def report_work(self, work: int) -> None:
+        """Send the work of the encode so far to the parent."""
+        self._report.work(work)
 
 
 def end_path_of(cancel: RunCancel, given: EndPath | NoEndPath) -> EndPath:

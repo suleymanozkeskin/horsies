@@ -6,12 +6,6 @@ use serde_json::json;
 
 use super::*;
 
-/// The one place that pins the number of the version of this build.
-#[test]
-fn this_build_speaks_version_nine() {
-    assert_eq!(PROTOCOL_VERSION, 9);
-}
-
 /// A version-8 child: its ready frame is named as a mismatch, so the parent
 /// refuses it at boot.
 #[test]

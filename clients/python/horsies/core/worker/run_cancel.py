@@ -22,7 +22,7 @@ The phases of a run, in order:
   gets ``asyncio.CancelledError`` at its next ``await``; a ``def`` body reads
   ``cancel_state``.
 - ``END_PATH``: the body returned before any stop, and its result is being
-  encoded (the end path of a shared child). The deadline no longer applies. A
+  encoded (the end path of a shared child, or of an isolated child). The deadline no longer applies. A
   stop now makes the end cancelled and ends the encode at its next slice.
 - ``AFTER_BODY``: the body ended; the run reports its end next. A cancel now
   makes the end cancelled.
@@ -43,7 +43,7 @@ import threading
 import uuid
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Literal, assert_never
+from typing import Any, Literal, Protocol, assert_never
 
 from horsies.core.task_runtime import (
     CancelAlreadySet,
@@ -217,13 +217,40 @@ class _BodyTask:
     task: asyncio.Task[Any]
 
 
+class EndPathReport(Protocol):
+    """Where a run of an isolated child tells the parent about its end path:
+    the latch, then the work of the encode. The parent holds the deadline of
+    the run until it reads the first call."""
+
+    def latched(self) -> None:
+        """The latch answered ``Latched``; the encode has not started."""
+        ...
+
+    def work(self, work: int) -> None:
+        """The work of the encode so far; larger than at the call before."""
+        ...
+
+
+class NoEndPathReport:
+    """A run that nobody reads: it reports nothing (a shared child, which
+    reports through its seat, and a test run)."""
+
+    def latched(self) -> None:
+        """Reports nothing."""
+
+    def work(self, work: int) -> None:
+        """Reports nothing."""
+
+
 class RunCancel:
     """The cancel of one run: its state (``cell``, which the runtime of the
-    run reads) and its phase. Safe between threads."""
+    run reads) and its phase. Safe between threads. ``end_report`` is where
+    an isolated run tells the parent about its end path."""
 
-    __slots__ = ('_body_task', '_cell', '_lock', '_phase')
+    __slots__ = ('_body_task', '_cell', '_lock', '_phase', 'end_report')
 
-    def __init__(self) -> None:
+    def __init__(self, end_report: EndPathReport | None = None) -> None:
+        self.end_report: EndPathReport = end_report or NoEndPathReport()
         self._lock = threading.Lock()
         self._cell = RunCancelCell()
         self._phase = BodyPhase.BEFORE_BODY
@@ -543,10 +570,11 @@ class IsolatedRuns:
         self._lock = threading.Lock()
         self._now: _NoRunNow | _RunNow = _NoRunNow()
 
-    def begin(self, task_id: uuid.UUID) -> RunCancel:
-        """Main thread: the run of ``task_id`` starts; its cancel is new. A
-        run while another runs is a defect: ``AssertionError``."""
-        cancel = RunCancel()
+    def begin(self, task_id: uuid.UUID, end_report: EndPathReport | None = None) -> RunCancel:
+        """Main thread: the run of ``task_id`` starts; its cancel is new, and
+        reports the end path of the run to ``end_report``. A run while another
+        runs is a defect: ``AssertionError``."""
+        cancel = RunCancel(end_report)
         with self._lock:
             match self._now:
                 case _NoRunNow():
