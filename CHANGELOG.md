@@ -253,7 +253,8 @@ and there is no migration contract between pre-1.0 versions.
   transaction wakes the workers a few round trips after the commit, and the
   caller's transaction runs no `NOTIFY`. The role of a caller's connection
   that sends needs `SELECT` and `INSERT` on the two new tables and `USAGE` on
-  the sequence `horsies_notice_outbox_id`.
+  the sequence `horsies_notice_outbox_id`. Migration 1034 runs in the
+  advance to release line 3.
 - **Core: a claimed task that no live worker can run waits for one for a
   grace (Python, Rust, TypeScript).** A claim selects rows by queue,
   execution class and due time, not by task name. Before, a worker that
@@ -280,7 +281,8 @@ and there is no migration contract between pre-1.0 versions.
   `horsies_release_unregistered_claims` the arguments
   `p_no_capable_worker_grace_ms` and `p_awaiting_delay_cap_ms`, the outcome
   `AWAITING_CAPABLE_WORKER` and the result column `awaiting_since`, and
-  makes `horsies_start_attempt` clear the column. Breaking: an exhaustive
+  makes `horsies_start_attempt` clear the column; it runs in the advance to
+  release line 3. Breaking: an exhaustive
   `match` or `switch` on `ReleaseReason` needs the new arm. Each worker
   logs one warning when a task name starts to wait, with the task name,
   the queue and the grace that is left, and no warning for the other rows
@@ -307,7 +309,8 @@ and there is no migration contract between pre-1.0 versions.
   unit, so it takes longer for a large fan-out; workflow recovery and phase-2
   recovery start units after the commit for at most one deadline and leave
   the rest `READY` for the next pass. Migration 1032 adds the function
-  `horsies_workflow_child_starts_defer`.
+  `horsies_workflow_child_starts_defer`; it runs in the advance to release
+  line 3.
 
 - **Core: a history or heartbeat partition dropped outside the library is
   created again by the next coverage pass (migration 1030).** A leaf whose
@@ -333,9 +336,9 @@ and there is no migration contract between pre-1.0 versions.
   disagreement between the catalog and the database is still reported and
   left for an operator, also a lost partition whose index name another
   relation holds (`FOREIGN_INDEX`). A partition older than the horizon stays
-  under `absent_leaves`. Migration 1030 is `Online`. A build before it that
-  meets a lost partition after the migration refuses the outcome and commits
-  nothing; a build with it creates the partition again.
+  under `absent_leaves`. Migration 1030 is `Online` and is the first
+  migration of release line 3: it runs in the advance to line 3, with
+  migrations 1031 to 1037.
   Until that pass, the published readers refuse the dropped partition with
   the retryable `55H01`, and a worker that meets the refusal runs the pass
   early (migration 1031, next entry).
@@ -377,8 +380,7 @@ and there is no migration contract between pre-1.0 versions.
   `55H01` is a statement failure (not `HORSIES_SCHEMA_MISSING`) with the retry
   rule `WHEN_CAUSE_CLEARS`: roll back, and send again in a new transaction
   after the next coverage pass. The monitoring API answers 503 in place of
-  500. A build before migration 1031 meets `55H01` from the new readers:
-  class 55 is transient in its catalog too.
+  500. Migration 1031 runs in the advance to release line 3.
 
 - **Python, Rust and TypeScript: a lab bench measures the end path of a
   returned result.** `tools/end-path-bench/` runs the worker of each client in

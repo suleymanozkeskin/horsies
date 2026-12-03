@@ -84,8 +84,8 @@ impl MigrationTestDatabase {
     /// build's to this build's line ([`begin_advance_to_this_build`]): the
     /// install applies the rest of the chain and settles the advance in its
     /// last migration. A database settled at the line before this build's
-    /// gets the run-tables migration (`Exclusive`, the first migration of
-    /// this build's line) only through an advance.
+    /// gets the migrations of this build's line (from
+    /// [`RELEASE_LINE_START_MIGRATION_VERSION`]) only through an advance.
     async fn advance_install(&self, own: ClientFamily) -> Result<(), SchemaInstallError> {
         begin_advance_to_this_build(self).await;
         self.upgrade_install(own, InstallLockPlan::fleet()).await
@@ -7579,7 +7579,7 @@ async fn a_database_before_the_run_tables_gets_its_rows_mapped_to_the_run_facts(
     database
         .install_first_migrations(
             ClientFamily::Rust,
-            position_of_version(RUN_TABLES_MIGRATION_VERSION),
+            position_of_version(RELEASE_LINE_START_MIGRATION_VERSION),
         )
         .await;
     database.execute(RUN_ROWS_BEFORE_THE_RUN_TABLES).await;
@@ -7908,23 +7908,24 @@ async fn guard_sqlstate(database: &MigrationTestDatabase) -> String {
     }
 }
 
-/// An upgrade (the advance to this build's line) from the migration before
-/// 1031, with readers of renderer version 2 that name a leaf: migration 1031
-/// publishes the readers in its transaction, so right after the advance,
-/// before any coverage pass, each reader
-/// carries version 3, and a leaf dropped out of band then is refused with
-/// `55H01`, where the readers of version 2 failed with `42P01`.
+/// An upgrade (the advance to this build's line) from the last migration of
+/// the line before this build's, with readers of renderer version 2 that
+/// name a leaf: migration 1031 publishes the readers in its transaction, so
+/// right after the advance, before any coverage pass, each reader carries
+/// version 3, and a leaf dropped out of band then is refused with `55H01`,
+/// where the readers of version 2 failed with `42P01`.
 #[tokio::test]
 async fn an_upgrade_to_1031_publishes_readers_that_refuse_a_missing_leaf() {
     let database = MigrationTestDatabase::create().await;
-    let before_1031 = embedded_migrations()
-        .iter()
-        .position(|migration| {
-            migration.version == HISTORY_READERS_REFUSE_A_MISSING_LEAF_MIGRATION_VERSION
-        })
-        .expect("migration 1031 is a link of the chain");
+    assert!(
+        RELEASE_LINE_START_MIGRATION_VERSION
+            < HISTORY_READERS_REFUSE_A_MISSING_LEAF_MIGRATION_VERSION
+    );
     database
-        .install_first_migrations(ClientFamily::Rust, before_1031)
+        .install_first_migrations(
+            ClientFamily::Rust,
+            position_of_version(RELEASE_LINE_START_MIGRATION_VERSION),
+        )
         .await;
     database
         .client()
@@ -8196,14 +8197,15 @@ fn custom_code_findings_of(
     }
 }
 
-/// A database settled at the line before this build's, at the migration
-/// before the run tables, that holds `rows`.
+/// A database settled at the line before this build's, at its last
+/// migration (before [`RELEASE_LINE_START_MIGRATION_VERSION`], so before the
+/// run tables), that holds `rows`.
 async fn database_before_the_run_tables_with(rows: &str) -> MigrationTestDatabase {
     let database = MigrationTestDatabase::create().await;
     database
         .install_first_migrations(
             ClientFamily::Rust,
-            position_of_version(RUN_TABLES_MIGRATION_VERSION),
+            position_of_version(RELEASE_LINE_START_MIGRATION_VERSION),
         )
         .await;
     database.execute(rows).await;
@@ -8462,7 +8464,7 @@ async fn an_upgrade_over_a_custom_code_named_as_a_built_in_code_writes_nothing()
     assert_eq!(stored_release_line(&database).await, line_before);
     assert_eq!(
         bookkeeping_rows(&database).await,
-        chain_rows(position_of_version(RUN_TABLES_MIGRATION_VERSION))
+        chain_rows(position_of_version(RELEASE_LINE_START_MIGRATION_VERSION))
     );
     database.drop().await;
 }
@@ -8553,7 +8555,7 @@ async fn a_database_before_the_task_origin_gets_its_rows_mapped_to_the_origin() 
     database
         .install_first_migrations(
             ClientFamily::Rust,
-            position_of_version(RUN_TABLES_MIGRATION_VERSION),
+            position_of_version(RELEASE_LINE_START_MIGRATION_VERSION),
         )
         .await;
     database.execute(RUN_ROWS_BEFORE_THE_RUN_TABLES).await;
@@ -12704,8 +12706,9 @@ fn each_migration_declares_how_it_locks() {
 /// version: the migrations of 0.8.1 and 0.8.2 (released as stop-all
 /// upgrades); the release line (1012); a constraint added to an existing
 /// table (1014, 1021, 1024); a function form that an earlier build calls
-/// dropped (1018, 1020, 1026, 1033); the run tables, the run names and the
-/// task origin (1035, 1036, 1037). A new migration adds its line.
+/// dropped (1018, 1020, 1026); every migration of release line 3 (1030 to
+/// 1037, from [`RELEASE_LINE_START_MIGRATION_VERSION`]). A new migration adds
+/// its line.
 #[test]
 fn each_migration_declares_its_contract_change() {
     let needs_advance: Vec<i64> = embedded_migrations()
@@ -12720,7 +12723,7 @@ fn each_migration_declares_its_contract_change() {
         needs_advance,
         vec![
             1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008, 1009, 1012, 1014, 1018, 1020, 1021,
-            1024, 1026, 1033, 1035, 1036, 1037,
+            1024, 1026, 1030, 1031, 1032, 1033, 1034, 1035, 1036, 1037,
         ]
     );
 }
@@ -12733,7 +12736,7 @@ fn the_migrations_of_an_advance_are_the_exclusive_and_the_needs_advance_ones() {
         advance_migration_versions(),
         vec![
             1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008, 1009, 1012, 1014, 1018, 1020, 1021,
-            1024, 1026, 1033, 1035, 1036, 1037,
+            1024, 1026, 1030, 1031, 1032, 1033, 1034, 1035, 1036, 1037,
         ]
     );
 }
@@ -14587,9 +14590,9 @@ async fn a_first_install_confirms_the_ready_schema_once() {
 
 // ---- The install through a version ----
 
-/// The version of the migration just before the run-tables migration: the
-/// last migration of the line before this build's.
-const THROUGH_THE_LINE_BEFORE: i64 = RUN_TABLES_MIGRATION_VERSION - 1;
+/// The version of the migration just before the first migration of this
+/// build's line: the last migration of the line before this build's (1029).
+const THROUGH_THE_LINE_BEFORE: i64 = RELEASE_LINE_START_MIGRATION_VERSION - 1;
 
 impl MigrationTestDatabase {
     /// Runs the install through migration `through` for `own` with the fleet
@@ -14617,8 +14620,8 @@ impl MigrationTestDatabase {
     }
 }
 
-/// An install through the migration before the run-tables migration writes
-/// the version rows up to it, the family row and the line before this
+/// An install through the last migration of the line before this build's
+/// writes the version rows up to it, the family row and the line before this
 /// build's, and leaves the tables under their old names.
 #[tokio::test]
 async fn the_install_through_the_line_before_writes_the_chain_up_to_it() {
@@ -14715,6 +14718,86 @@ fn a_version_inside_the_chain_with_no_migration_is_not_in_the_chain() {
         Err(InstallThroughError::NotInChain { version: 1002 })
     ));
     assert_eq!(end_of_chain_through(&versions, 1003).ok(), Some(3));
+}
+
+/// The first migration of this build's line follows the chain of the line
+/// before (1029). A chain through 1029 is of the line before this build's;
+/// a chain through the first migration of the line is of this build's line.
+#[test]
+fn the_line_of_a_chain_starts_at_the_first_migration_of_this_line() {
+    let start = position_of_version(RELEASE_LINE_START_MIGRATION_VERSION);
+    assert_eq!(
+        embedded_migrations()[start - 1].version,
+        COMMAND_READ_WAITS_FOR_A_FOUND_COMMIT_MIGRATION_VERSION
+    );
+    assert_eq!(
+        release_line_of_chain_of(start).as_sql(),
+        line_before_this_build()
+    );
+    assert_eq!(release_line_of_chain_of(start + 1), RELEASE_LINE);
+}
+
+/// An install through a migration of this build's line other than the
+/// newest (1030 to 1036) is refused with the next migration, which runs
+/// only in an advance; an install through any migration of the line before
+/// or through the newest one is not.
+#[test]
+fn an_install_through_a_migration_inside_this_line_is_refused() {
+    let chain = embedded_migrations();
+    for (position, migration) in chain.iter().enumerate() {
+        let refused = refuse_a_stop_inside_this_line(migration.version, position + 1);
+        match (
+            migration.version >= RELEASE_LINE_START_MIGRATION_VERSION,
+            position + 1 < chain.len(),
+        ) {
+            (true, true) => match refused {
+                Err(InstallThroughError::InsideThisLine {
+                    version,
+                    line_start,
+                    pending,
+                }) => assert_eq!(
+                    (version, line_start, pending),
+                    (
+                        migration.version,
+                        RELEASE_LINE_START_MIGRATION_VERSION,
+                        chain[position + 1].version
+                    )
+                ),
+                other => panic!(
+                    "{}: expected InsideThisLine, got {other:?}",
+                    migration.version
+                ),
+            },
+            (true, false) | (false, _) => {
+                assert!(refused.is_ok(), "{}: {refused:?}", migration.version);
+            }
+        }
+    }
+}
+
+/// An install through the run-tables migration, inside this build's line,
+/// is refused and writes nothing.
+#[tokio::test]
+async fn the_install_through_a_migration_inside_this_line_changes_nothing() {
+    let database = MigrationTestDatabase::create().await;
+    let refused = database
+        .install_through(ClientFamily::Rust, RUN_TABLES_MIGRATION_VERSION)
+        .await;
+
+    match refused {
+        Err(InstallThroughError::InsideThisLine {
+            version, pending, ..
+        }) => assert_eq!(
+            (version, pending),
+            (
+                RUN_TABLES_MIGRATION_VERSION,
+                RUN_FUNCTION_NAMES_MIGRATION_VERSION
+            )
+        ),
+        other => panic!("expected InsideThisLine, got {other:?}"),
+    }
+    assert_empty(&database, "after the refusal").await;
+    database.drop().await;
 }
 
 /// A statement of a migration that fails names that migration in the

@@ -169,8 +169,9 @@ class CoreHandle:
         """Fault harness only: install the migration chain of this build on an empty database
         through migration version (included), with the bookkeeping of an install and no advance.
         Outcome INSTALLED_THROUGH, or a refusal: BELOW_CHAIN, ABOVE_CHAIN, NOT_IN_CHAIN,
-        DATABASE_NOT_EMPTY, POOLS_REFUSED, INSTALL_FAILED. Its only caller is the L23 row of
-        faults/tier1. Not a public name.
+        INSIDE_THIS_LINE (a migration of this build's line before the newest), DATABASE_NOT_EMPTY,
+        POOLS_REFUSED, INSTALL_FAILED. Its only caller is the L23 row of faults/tier1. Not a
+        public name.
         """
     def check_worker_connections(self, profiles_json: str) -> list[WorkerConnectionError]:
         """The worker connection step of the live check: each profile against the server connection

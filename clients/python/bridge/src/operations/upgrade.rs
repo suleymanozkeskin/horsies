@@ -86,8 +86,8 @@ pub async fn withdraw_operation(connection: BrokerConnection) -> UpgradeEnd {
 /// The record of an install through a version. Pure.
 ///
 /// The outcome is `INSTALLED_THROUGH` for a done record; a refusal names its
-/// cause: `BELOW_CHAIN`, `ABOVE_CHAIN`, `NOT_IN_CHAIN`, `DATABASE_NOT_EMPTY`,
-/// `POOLS_REFUSED` or `INSTALL_FAILED`.
+/// cause: `BELOW_CHAIN`, `ABOVE_CHAIN`, `NOT_IN_CHAIN`, `INSIDE_THIS_LINE`,
+/// `DATABASE_NOT_EMPTY`, `POOLS_REFUSED` or `INSTALL_FAILED`.
 pub fn install_through_record(through: i64, ended: Result<(), InstallThroughError>) -> UpgradeEnd {
     match ended {
         Ok(()) => UpgradeEnd::Done(UpgradeDone {
@@ -99,6 +99,7 @@ pub fn install_through_record(through: i64, ended: Result<(), InstallThroughErro
                 InstallThroughError::BelowChain { .. } => "BELOW_CHAIN",
                 InstallThroughError::AboveChain { .. } => "ABOVE_CHAIN",
                 InstallThroughError::NotInChain { .. } => "NOT_IN_CHAIN",
+                InstallThroughError::InsideThisLine { .. } => "INSIDE_THIS_LINE",
                 InstallThroughError::DatabaseNotEmpty { .. } => "DATABASE_NOT_EMPTY",
                 InstallThroughError::PoolSettingsRefused { .. } => "POOLS_REFUSED",
                 InstallThroughError::Install { .. } => "INSTALL_FAILED",
@@ -186,6 +187,18 @@ mod tests {
             panic!("a version above the chain is refused");
         };
         assert_eq!(refused.outcome, "ABOVE_CHAIN");
+        let inside = install_through_record(
+            1035,
+            Err(InstallThroughError::InsideThisLine {
+                version: 1035,
+                line_start: 1030,
+                pending: 1036,
+            }),
+        );
+        let UpgradeEnd::Refused(refused) = inside else {
+            panic!("a version inside this build's line is refused");
+        };
+        assert_eq!(refused.outcome, "INSIDE_THIS_LINE");
         let done = install_through_record(1029, Ok(()));
         assert_eq!(
             done,

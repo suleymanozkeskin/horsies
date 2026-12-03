@@ -732,7 +732,7 @@ const CORE_HANDLE_METHODS: &[StubFunction] = &[
         name: "fault_harness_install_chain_through",
         parameters: &[positional("version", "int")],
         returns: TypeText::Plain("UpgradeDone | UpgradeRefused"),
-        doc: "Fault harness only: install the migration chain of this build on an empty database\nthrough migration version (included), with the bookkeeping of an install and no advance.\nOutcome INSTALLED_THROUGH, or a refusal: BELOW_CHAIN, ABOVE_CHAIN, NOT_IN_CHAIN,\nDATABASE_NOT_EMPTY, POOLS_REFUSED, INSTALL_FAILED. Its only caller is the L23 row of\nfaults/tier1. Not a public name.",
+        doc: "Fault harness only: install the migration chain of this build on an empty database\nthrough migration version (included), with the bookkeeping of an install and no advance.\nOutcome INSTALLED_THROUGH, or a refusal: BELOW_CHAIN, ABOVE_CHAIN, NOT_IN_CHAIN,\nINSIDE_THIS_LINE (a migration of this build's line before the newest), DATABASE_NOT_EMPTY,\nPOOLS_REFUSED, INSTALL_FAILED. Its only caller is the L23 row of faults/tier1. Not a\npublic name.",
     },
     StubFunction {
         name: "check_worker_connections",
