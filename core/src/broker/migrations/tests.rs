@@ -7643,6 +7643,80 @@ async fn an_upgrade_over_a_custom_code_named_as_a_built_in_code_writes_nothing()
     database.drop().await;
 }
 
+/// A database that 0.8.2 installed: its chain to migration 1009, no line
+/// table, and `rows`.
+async fn database_of_0_8_2_with(rows: &str) -> MigrationTestDatabase {
+    let database = MigrationTestDatabase::create().await;
+    database
+        .install_first_migrations(
+            ClientFamily::Rust,
+            position_of_version(OUTPUTLESS_PLAIN_RESULT_MIGRATION_VERSION) + 1,
+        )
+        .await;
+    database.execute(rows).await;
+    database
+}
+
+/// The first upgrade of a 0.8.2 database (chain end 1009, no line table)
+/// runs the custom-code check read-only before any write: over a custom
+/// code with the new text of a renamed built-in code at each place and an
+/// attempt archive of a version that the check does not read, the run ends
+/// with each finding, no migration is applied and no line table is made.
+#[tokio::test]
+async fn a_first_upgrade_of_a_0_8_2_database_over_a_custom_code_named_as_a_built_in_code_writes_nothing(
+) {
+    let database = database_of_0_8_2_with(CUSTOM_CODES_BEFORE_THE_RUN_TABLES).await;
+
+    let ended = run_upgrade_on(database.url(), &tokio_util::sync::CancellationToken::new()).await;
+
+    assert_eq!(custom_code_findings_of(ended), CUSTOM_CODES_FOUND);
+    assert_eq!(
+        bookkeeping_rows(&database).await,
+        chain_rows(position_of_version(OUTPUTLESS_PLAIN_RESULT_MIGRATION_VERSION) + 1)
+    );
+    assert!(!relation_exists(&database, "horsies_release_line").await);
+    database.drop().await;
+}
+
+/// The first upgrade of a 0.8.2 database (chain end 1009, no line table)
+/// that holds built-in codes with their old texts and no custom code with
+/// a new text: the custom-code check finds nothing, the run applies the
+/// chain and settles the first line, and the run-table migration writes
+/// the new code texts.
+#[tokio::test]
+async fn a_first_upgrade_of_a_0_8_2_database_with_old_built_in_code_texts_settles_and_writes_the_new_texts(
+) {
+    let database = database_of_0_8_2_with(STORED_CODES_BEFORE_THE_RUN_TABLES).await;
+
+    let ended = run_upgrade_on(database.url(), &tokio_util::sync::CancellationToken::new()).await;
+
+    assert!(
+        matches!(
+            ended,
+            Ok(crate::broker::release_line::UpgradeOutcome::FirstLineSettled { line })
+                if line == RELEASE_LINE
+        ),
+        "{ended:?}"
+    );
+    assert_eq!(
+        bookkeeping_rows(&database).await,
+        chain_rows(embedded_migrations().len())
+    );
+    assert_eq!(
+        first_column_texts(
+            &database,
+            "SELECT r.name || ' ' || coalesce(r.error, '-') FROM horsies_runs AS r
+             WHERE r.name IN ('codes.expired', 'codes.failed') ORDER BY r.name",
+        )
+        .await,
+        [
+            r#"codes.expired {"error_code":{"__builtin_task_code__":"RUN_EXPIRED"},"message":"m","data":{"policy":"p"}}"#,
+            r#"codes.failed {"error_code":{"__builtin_task_code__":"RUN_SUCCESS_CASE_NOT_MET"},"message":"m","data":null}"#,
+        ],
+    );
+    database.drop().await;
+}
+
 /// A build whose chain ends before migration 1021 meets a database that
 /// applied migration 1021: the classification finds a version above its chain, which the stored
 /// release line decides.
