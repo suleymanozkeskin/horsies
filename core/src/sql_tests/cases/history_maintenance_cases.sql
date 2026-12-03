@@ -1319,7 +1319,7 @@ SELECT fixture_expect_leaf_missing(
     $sql$SELECT * FROM horsies_enqueue_task(
         (SELECT id FROM ids WHERE name = 'repeat'), 'fixture.task', 'default', 50, '{"c":1}', NULL, 'ISOLATED',
         'standard_7d', TRUE, 3, NULL, now(), 'NOW', NULL, NULL, 1::smallint, sha256('repeat'::bytea),
-        'FIRST_RUN', NULL, NULL, 'KEYED', sha256('missing-leaf-key'::bytea), 1::smallint, interval '1 hour',
+        'ORIGINAL', NULL, NULL, 'KEYED', sha256('missing-leaf-key'::bytea), 1::smallint, interval '1 hour',
         'REPEAT', 'NO_CARRIER', NULL, NULL, build_release_line()
     )$sql$,
     'horsies_task_provenance_staged(uuid)', current_setting('fixture.tomorrow')
@@ -1358,7 +1358,7 @@ SELECT fixture_check(
     AND (SELECT outcome FROM horsies_enqueue_task(
         (SELECT id FROM ids WHERE name = 'repeat'), 'fixture.task', 'default', 50, '{"c":1}', NULL, 'ISOLATED',
         'standard_7d', TRUE, 3, NULL, now(), 'NOW', NULL, NULL, 1::smallint, sha256('repeat'::bytea),
-        'FIRST_RUN', NULL, NULL, 'KEYED', sha256('missing-leaf-key'::bytea), 1::smallint, interval '1 hour',
+        'ORIGINAL', NULL, NULL, 'KEYED', sha256('missing-leaf-key'::bytea), 1::smallint, interval '1 hour',
         'REPEAT', 'NO_CARRIER', NULL, NULL, build_release_line()
     )) = 'INSERTED'
 );

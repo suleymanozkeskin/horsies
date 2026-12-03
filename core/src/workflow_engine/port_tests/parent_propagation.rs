@@ -140,8 +140,9 @@ async fn a_completed_child_advances_every_ancestor_level() {
 /// grandparent <- parent <- child, with the child already COMPLETED, and a
 /// fence that admits one unit. The first level of the advance is admitted:
 /// it advances the parent node and completes the parent. The fence refuses
-/// the second level, which does not run: the grandparent node and the
-/// grandparent stay RUNNING, and the drive ends stopped at the fence.
+/// the second level, which does not run: the grandparent node stays
+/// RUNNING and the grandparent stays ACTIVE, and the drive ends stopped at
+/// the fence.
 /// Recovery case 1.6 advances the grandparent node in a later pass.
 #[tokio::test]
 async fn an_advance_level_that_the_fence_refuses_does_not_run() {
@@ -195,7 +196,7 @@ async fn an_advance_level_that_the_fence_refuses_does_not_run() {
     assert_eq!(statuses(&pool, parent).await, completed_twice());
     assert_eq!(
         statuses(&pool, grandparent).await,
-        ("RUNNING".to_owned(), "RUNNING".to_owned())
+        ("RUNNING".to_owned(), "ACTIVE".to_owned())
     );
 }
 

@@ -977,7 +977,7 @@ fn a_deferral_that_writes_a_node_it_was_not_given_breaks_the_contract() {
     );
     assert!(matches!(
         written_within_given(vec![4], &[1, 2, 3]),
-        Err(RowDecodeError::Shape { statement, .. }) if statement == "horsies_workflow_child_starts_defer"
+        Err(RowDecodeError::Shape { statement, .. }) if statement == "horsies_run_child_starts_defer"
     ));
 }
 
@@ -1204,7 +1204,7 @@ fn unit_count() -> i32 {
 async fn seed_fan_out(pool: &TestPool, count: i32) -> (Uuid, Uuid) {
     let workflow_id = Uuid::new_v4();
     let task_id = Uuid::new_v4();
-    seed_workflow(pool, workflow_id, "RUNNING", None, None).await;
+    seed_workflow(pool, workflow_id, "ACTIVE", None, None).await;
     seed_running_task_node(pool, workflow_id, task_id).await;
     for index in 1..=count {
         seed_subworkflow_node(pool, workflow_id, index, "PENDING", "{0}", None, CHILD_KEY).await;
@@ -1217,8 +1217,8 @@ async fn seed_fan_out(pool: &TestPool, count: i32) -> (Uuid, Uuid) {
 /// connection of `pool`: the links that committed.
 async fn linked_nodes(pool: &TestPool, workflow_id: Uuid) -> i64 {
     sql::query_scalar(
-        "SELECT count(*) FROM horsies_workflow_tasks
-         WHERE workflow_id = $1 AND sub_workflow_id IS NOT NULL",
+        "SELECT count(*) FROM horsies_graph_nodes
+         WHERE run_id = $1 AND child_run_id IS NOT NULL",
     )
     .bind(workflow_id)
     .fetch_one(pool)
@@ -1230,10 +1230,10 @@ async fn linked_nodes(pool: &TestPool, workflow_id: Uuid) -> i64 {
 /// child and no start time, in index order.
 async fn ready_unstarted_nodes(pool: &TestPool, workflow_id: Uuid) -> Vec<i32> {
     sql::query_scalar(
-        "SELECT task_index FROM horsies_workflow_tasks
-         WHERE workflow_id = $1 AND status = 'READY' AND is_subworkflow
-           AND sub_workflow_id IS NULL AND started_at IS NULL
-         ORDER BY task_index",
+        "SELECT node_index FROM horsies_graph_nodes
+         WHERE run_id = $1 AND status = 'READY' AND node_kind = 'CHILD_GRAPH'
+           AND child_run_id IS NULL AND started_at IS NULL
+         ORDER BY node_index",
     )
     .bind(workflow_id)
     .fetch_all(pool)
@@ -1448,8 +1448,8 @@ async fn a_deferred_chunk_that_another_unit_started_is_done() {
     let pool = crate::test_support::migrated_pool().await;
     let workflow_id = Uuid::new_v4();
     let child = Uuid::new_v4();
-    seed_workflow(&pool, workflow_id, "RUNNING", None, None).await;
-    seed_workflow(&pool, child, "RUNNING", Some(workflow_id), None).await;
+    seed_workflow(&pool, workflow_id, "ACTIVE", None, None).await;
+    seed_workflow(&pool, child, "ACTIVE", Some(workflow_id), None).await;
     seed_subworkflow_node(
         &pool,
         workflow_id,
@@ -1499,7 +1499,7 @@ async fn a_deferred_chunk_of_a_paused_workflow_is_left_to_the_resume() {
     let broker = test_broker().await;
     let pool = crate::test_support::migrated_pool().await;
     let workflow_id = Uuid::new_v4();
-    seed_workflow(&pool, workflow_id, "RUNNING", None, None).await;
+    seed_workflow(&pool, workflow_id, "ACTIVE", None, None).await;
     seed_subworkflow_node(&pool, workflow_id, 1, "READY", "{}", None, CHILD_KEY).await;
     assert!(pause_workflow(&broker, workflow_id).await.expect("pause"));
     let mut deferred = DeferredChildStarts::default();
@@ -1579,7 +1579,7 @@ async fn a_drive_at_its_unit_bound_leaves_the_rest_ready() {
     let second = Uuid::new_v4();
     let mut deferred = DeferredChildStarts::default();
     for workflow_id in [first, second] {
-        seed_workflow(&pool, workflow_id, "RUNNING", None, None).await;
+        seed_workflow(&pool, workflow_id, "ACTIVE", None, None).await;
         seed_subworkflow_node(&pool, workflow_id, 1, "READY", "{}", None, CHILD_KEY).await;
         deferred.add(DeferredWorkflowNodes {
             workflow_id,
@@ -1664,8 +1664,8 @@ async fn a_deferred_chunk_that_recovery_took_in_part_starts_the_rest() {
     let pool = crate::test_support::migrated_pool().await;
     let workflow_id = Uuid::new_v4();
     let child = Uuid::new_v4();
-    seed_workflow(&pool, workflow_id, "RUNNING", None, None).await;
-    seed_workflow(&pool, child, "RUNNING", Some(workflow_id), None).await;
+    seed_workflow(&pool, workflow_id, "ACTIVE", None, None).await;
+    seed_workflow(&pool, child, "ACTIVE", Some(workflow_id), None).await;
     seed_subworkflow_node(
         &pool,
         workflow_id,
@@ -1782,7 +1782,7 @@ async fn a_drive_with_a_time_budget_stops_at_it_and_leaves_the_rest_ready() {
     let pool = crate::test_support::migrated_pool().await;
     let broker = budget_worker_broker(&pool).await;
     let workflow_id = Uuid::new_v4();
-    seed_workflow(&pool, workflow_id, "RUNNING", None, None).await;
+    seed_workflow(&pool, workflow_id, "ACTIVE", None, None).await;
     for index in 1..=BUDGET_FAN_OUT {
         seed_subworkflow_node(&pool, workflow_id, index, "READY", "{}", None, CHILD_KEY).await;
     }
@@ -1865,7 +1865,7 @@ async fn a_workflow_recovery_drive_stops_at_its_budget_and_leaves_the_rest_ready
     let broker = budget_worker_broker(&pool).await;
     let parent = Uuid::new_v4();
     let ended_child = Uuid::new_v4();
-    seed_workflow(&pool, parent, "RUNNING", None, None).await;
+    seed_workflow(&pool, parent, "ACTIVE", None, None).await;
     seed_workflow(
         &pool,
         ended_child,
@@ -1950,14 +1950,14 @@ async fn a_resume_starts_every_owed_child_start_before_it_returns() {
 /// and the task `task_id`: a task node that is not a child start.
 async fn seed_enqueued_task_node(pool: &TestPool, workflow_id: Uuid, index: i32, task_id: Uuid) {
     sql::query(
-        "INSERT INTO horsies_workflow_tasks (
-             downstream_subworkflow, id, workflow_id, task_index, node_id, task_name, input,
-             queue_name, priority, dependencies, allow_failed_deps, join_type, status,
-             is_subworkflow, task_id, created_at, started_at, max_retries, execution,
+        "INSERT INTO horsies_graph_nodes (
+             downstream_child_graph, id, run_id, node_index, node_id, task_name, input,
+             queue_name, priority, dependencies, allow_failed_dependencies, join_type, status,
+             node_kind, task_id, created_at, started_at, max_retries, execution,
              retention_class_key
          ) VALUES (
              'NONE', $1, $2, $3, $4, 'child_start_enqueued', '{}', 'default', 100, '{}',
-             FALSE, 'all', 'ENQUEUED', FALSE, $5, NOW(), NOW(), 0, 'ISOLATED', 'standard_30d'
+             'NONE', 'all', 'ENQUEUED', 'TASK', $5, NOW(), NOW(), 0, 'ISOLATED', 'standard_30d'
          )",
     )
     .bind(Uuid::new_v4())
@@ -1980,8 +1980,8 @@ async fn the_deferral_writes_ready_only_for_an_owed_child_start() {
     let child = Uuid::new_v4();
     let task_id = Uuid::new_v4();
     let enqueued_task_id = Uuid::new_v4();
-    seed_workflow(&pool, workflow_id, "RUNNING", None, None).await;
-    seed_workflow(&pool, child, "RUNNING", Some(workflow_id), None).await;
+    seed_workflow(&pool, workflow_id, "ACTIVE", None, None).await;
+    seed_workflow(&pool, child, "ACTIVE", Some(workflow_id), None).await;
     seed_running_task_node(&pool, workflow_id, task_id).await;
     seed_subworkflow_node(&pool, workflow_id, 1, "ENQUEUED", "{}", None, CHILD_KEY).await;
     seed_enqueued_task_node(&pool, workflow_id, 3, enqueued_task_id).await;
@@ -1996,8 +1996,8 @@ async fn the_deferral_writes_ready_only_for_an_owed_child_start() {
     )
     .await;
     sql::query(
-        "UPDATE horsies_workflow_tasks SET started_at = NOW()
-         WHERE workflow_id = $1 AND task_index = 1",
+        "UPDATE horsies_graph_nodes SET started_at = NOW()
+         WHERE run_id = $1 AND node_index = 1",
     )
     .bind(workflow_id)
     .execute(&pool)
@@ -2005,7 +2005,7 @@ async fn the_deferral_writes_ready_only_for_an_owed_child_start() {
     .expect("give the owed node its start time");
 
     let written: Vec<i32> =
-        sql::query_scalar("SELECT horsies_workflow_child_starts_defer($1, ARRAY[0, 1, 2, 3, 9])")
+        sql::query_scalar("SELECT horsies_run_child_starts_defer($1, ARRAY[0, 1, 2, 3, 9])")
             .bind(workflow_id)
             .fetch_one(&pool)
             .await
@@ -2019,8 +2019,8 @@ async fn the_deferral_writes_ready_only_for_an_owed_child_start() {
         ("RUNNING".to_owned(), Some(child))
     );
     let (status, task, started): (String, Option<Uuid>, bool) = sql::query_as(
-        "SELECT status, task_id, started_at IS NOT NULL FROM horsies_workflow_tasks
-         WHERE workflow_id = $1 AND task_index = 3",
+        "SELECT status, task_id, started_at IS NOT NULL FROM horsies_graph_nodes
+         WHERE run_id = $1 AND node_index = 3",
     )
     .bind(workflow_id)
     .fetch_one(&pool)
@@ -2032,7 +2032,7 @@ async fn the_deferral_writes_ready_only_for_an_owed_child_start() {
         "a task node is not a child start, also when it is ENQUEUED"
     );
     let again: Vec<i32> =
-        sql::query_scalar("SELECT horsies_workflow_child_starts_defer($1, ARRAY[1])")
+        sql::query_scalar("SELECT horsies_run_child_starts_defer($1, ARRAY[1])")
             .bind(workflow_id)
             .fetch_one(&pool)
             .await
@@ -2046,10 +2046,10 @@ async fn the_deferral_writes_ready_only_for_an_owed_child_start() {
 async fn the_deferral_refuses_bad_arguments() {
     let pool = crate::test_support::migrated_pool().await;
     for call in [
-        "SELECT horsies_workflow_child_starts_defer(NULL, ARRAY[1])",
-        "SELECT horsies_workflow_child_starts_defer(gen_random_uuid(), ARRAY[]::integer[])",
-        "SELECT horsies_workflow_child_starts_defer(gen_random_uuid(), ARRAY[1, NULL])",
-        "SELECT horsies_workflow_child_starts_defer(gen_random_uuid(), ARRAY[1, 1])",
+        "SELECT horsies_run_child_starts_defer(NULL, ARRAY[1])",
+        "SELECT horsies_run_child_starts_defer(gen_random_uuid(), ARRAY[]::integer[])",
+        "SELECT horsies_run_child_starts_defer(gen_random_uuid(), ARRAY[1, NULL])",
+        "SELECT horsies_run_child_starts_defer(gen_random_uuid(), ARRAY[1, 1])",
     ] {
         let refused = sql::query(call)
             .execute(&pool)

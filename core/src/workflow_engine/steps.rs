@@ -1403,7 +1403,7 @@ fn log_drive_outcome<R: Debug>(outcome: &DeferredChildStartsOutcome<R>) {
 }
 
 /// Starts the child starts that committed units deferred, one unit per
-/// chunk, after the commit: `BEGIN`, `horsies_workflow_nodes_enqueue_ready`
+/// chunk, after the commit: `BEGIN`, `horsies_run_nodes_enqueue_ready`
 /// with the chunk (at most
 /// [`crate::workflow_engine::child_start::MAX_CHILD_STARTS_PER_UNIT`] nodes
 /// of one workflow), the child starts that the unit has room for, the

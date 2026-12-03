@@ -197,13 +197,12 @@ pub(crate) const MAX_CHILD_STARTS_PER_UNIT: usize = 32;
 /// builds of the others are.
 pub(crate) const CHILD_START_WINDOW_DIVISOR: u32 = 2;
 
-/// `horsies_workflow_child_starts_defer(workflow_id, task_indexes)`: in the
-/// unit's transaction, the owed child starts of one workflow that the unit
-/// does not take go back to READY with no child. Returns the indexes
-/// written.
+/// `horsies_run_child_starts_defer(run_id, node_indexes)`: in the unit's
+/// transaction, the owed child starts of one run that the unit does not
+/// take go back to READY with no child. Returns the indexes written.
 pub(crate) static DEFER_CHILD_STARTS: TypedStatement = TypedStatement::new(
-    "horsies_workflow_child_starts_defer",
-    "SELECT horsies_workflow_child_starts_defer($1, $2) AS deferred",
+    "horsies_run_child_starts_defer",
+    "SELECT horsies_run_child_starts_defer($1, $2) AS deferred",
     &[ParameterType::Uuid, ParameterType::Int4Array],
 );
 

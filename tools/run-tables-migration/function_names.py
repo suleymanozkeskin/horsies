@@ -33,6 +33,7 @@ FUNCTION_RENAMES: Final[dict[str, str]] = {
     "horsies_workflow_child_node_result": "horsies_run_child_node_result",
     "horsies_workflow_child_start": "horsies_run_child_start",
     "horsies_workflow_child_start_rows": "horsies_run_child_start_rows",
+    "horsies_workflow_child_starts_defer": "horsies_run_child_starts_defer",
     "horsies_workflow_claimed_tasks_settle": "horsies_run_claimed_tasks_settle",
     "horsies_workflow_err_slot": "horsies_run_err_slot",
     "horsies_workflow_execution_refusal": "horsies_run_execution_refusal",
