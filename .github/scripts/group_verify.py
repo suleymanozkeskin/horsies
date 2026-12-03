@@ -15,6 +15,18 @@
         The CI plan job runs without --matches: a failing plan there would
         skip every revert job, while a broken check otherwise fails only its
         own job.
+        With --scope changed --base <commit> --sha <commit> it keeps only the
+        checks of the scope (below): `ids` and the parts hold those ids; the
+        default --scope full keeps every check.
+    group_verify.py scope --scope <changed|full> --since <ref> --sha <commit>
+            --only-faults <true|false> --fault-rows <selector> [--repository <dir>]
+        Maps the paths that changed since `since` (empty: the merge base of
+        --sha and origin/program/durable-execution) to the jobs of the run
+        (below). Writes `scope_mode`, `scope_base` (the merge base commit),
+        `changed_count`, `scope_jobs` (a JSON list), `unmatched_paths` (a JSON
+        list) and one `run_<job>` (`true` or `false`, dashes as underscores)
+        for each job of SCOPED_JOBS to $GITHUB_OUTPUT. Exit 1 when `since`
+        does not resolve. Scope `full` reads no git data.
     group_verify.py run --file <checks.toml> --id <id> --out <dir>
         Runs one revert check (below). Writes <dir>/result.json, baseline.log
         and mutated.log. Exit 0 only for the outcome CAUGHT.
@@ -34,12 +46,21 @@
         Exit 0 only when the job passes.
     group_verify.py summary --artifacts <dir> --out <file>
         Reads NEEDS_JSON (the `needs` context), PLANNED_IDS, ONLY_FAULTS,
-        FAULT_ROWS and PLANNED_FAULT_MATRIX, the step tables, the revert
+        FAULT_ROWS, PLANNED_FAULT_MATRIX, SCOPE_JOBS, SCOPE_MODE, SCOPE_BASE
+        and SCOPE_CHANGED_COUNT, the step tables, the revert
         results and the fault reports under <dir>. Writes a Markdown table of
         every job, revert check and fault row to <file>. Exit 1 when the run
         fails a gate: a failed or cancelled job, a skipped job that the run
         requires, a revert check that is not CAUGHT, a fault job that the
         judge fails.
+
+The scope. Scope `changed` puts a job in scope when a changed path is in
+PATH_RULES for it, and every job in scope when no rule names a changed path.
+A job in scope pulls in the jobs that it needs (SCOPED_JOB_NEEDS). A revert
+check is in scope when its `file` is a changed path, or when its entry is new
+or differs from the entry of the same id at the base. Scope `full` puts every
+job and every check in scope. A job that is out of scope is skipped and is
+not a gate failure; a job in scope that is skipped fails the run.
 
 One revert check: the mutation (`find` -> `replace`, literal) must match its
 file exactly once. The command runs on the unchanged tree and must pass (the
@@ -63,6 +84,7 @@ import re
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from collections.abc import Mapping, Sequence
@@ -1958,6 +1980,435 @@ def _table_text(text: str) -> str:
     return text.replace('|', '/').replace('\n', ' ')
 
 
+# ---------------------------------------------------------------- the scope
+
+
+class ScopeMode(enum.Enum):
+    """The `scope` input of the workflow."""
+
+    CHANGED = 'changed'
+    FULL = 'full'
+
+
+@dataclass(frozen=True)
+class EveryPath:
+    """Scope `full`: every job and every revert check is in scope."""
+
+
+@dataclass(frozen=True)
+class ChangedSince:
+    """Scope `changed`: the paths that differ between `base` and the tested
+    commit. `base` is a commit id."""
+
+    base: str
+    paths: tuple[str, ...]
+
+
+type ScopeBasis = EveryPath | ChangedSince
+
+
+@dataclass(frozen=True)
+class ScopeError:
+    """The changed paths cannot be read. `subject` names the ref or command."""
+
+    subject: str
+    cause: str
+
+
+# The jobs that the scope selects, in workflow order. A job that needs
+# another job comes after it.
+SCOPED_JOBS = (
+    'static-checks',
+    'rust-core',
+    'rust-client',
+    'rust-e2e',
+    'python-wheel',
+    'python',
+    'typescript-unit',
+    'typescript-addon',
+    'typescript-native',
+    'crossclient',
+    'docs-website',
+    'fault-unit',
+)
+
+# The scoped jobs that a scoped job downloads from or waits for. The job graph
+# test holds this table equal to the `needs` of the workflow.
+SCOPED_JOB_NEEDS: Mapping[str, tuple[str, ...]] = {
+    'python': ('python-wheel',),
+    'typescript-native': ('typescript-addon',),
+    'crossclient': ('python-wheel', 'typescript-addon'),
+    'fault-unit': ('python-wheel',),
+}
+
+BASE_REF = 'origin/program/durable-execution'
+MAX_CHANGED_PATHS = 100_000
+GIT_TIMEOUT = timedelta(minutes=2)
+
+
+@dataclass(frozen=True)
+class PathRule:
+    """`pattern` ends in `/` for a folder, or is the exact path of a file."""
+
+    pattern: str
+    jobs: tuple[str, ...]
+
+    def matches(self, path: str) -> bool:
+        if self.pattern.endswith('/'):
+            return path.startswith(self.pattern)
+        return path == self.pattern
+
+
+# The first rule that matches a path decides. A folder rule names the jobs
+# that read the folder; the jobs are listed in full, never added to a rule
+# below.
+PATH_RULES: tuple[PathRule, ...] = (
+    # Only the revert-check plan reads these two files.
+    PathRule('ci/revert-checks.toml', ()),
+    PathRule('ci/revert-checks-merged.toml', ()),
+    # A change of the CI or of the toolchain proves itself on every job. The
+    # core feeds every client.
+    PathRule('.github/', SCOPED_JOBS),
+    PathRule('ci/', SCOPED_JOBS),
+    PathRule('core/', SCOPED_JOBS),
+    PathRule('Cargo.toml', SCOPED_JOBS),
+    PathRule('Cargo.lock', SCOPED_JOBS),
+    PathRule('rust-toolchain', SCOPED_JOBS),
+    PathRule('rust-toolchain.toml', SCOPED_JOBS),
+    # The Rust client: the workspace checks, its suites, its parity binary.
+    PathRule(
+        'clients/rust/',
+        ('static-checks', 'rust-client', 'rust-e2e', 'crossclient'),
+    ),
+    # The bridge and the generator are workspace crates: static-checks and
+    # rust-core build and test them, and the wheel or the addon builds them.
+    PathRule(
+        'clients/python/bridge/',
+        ('static-checks', 'rust-core', 'python-wheel', 'python', 'crossclient', 'fault-unit'),
+    ),
+    PathRule(
+        'clients/python/codegen/',
+        ('static-checks', 'rust-core', 'python-wheel', 'python', 'crossclient', 'fault-unit'),
+    ),
+    PathRule(
+        'clients/python/',
+        ('static-checks', 'python-wheel', 'python', 'crossclient', 'fault-unit'),
+    ),
+    PathRule(
+        'clients/typescript/bridge/',
+        (
+            'static-checks',
+            'rust-core',
+            'typescript-unit',
+            'typescript-addon',
+            'typescript-native',
+            'crossclient',
+        ),
+    ),
+    PathRule(
+        'clients/typescript/codegen/',
+        (
+            'static-checks',
+            'rust-core',
+            'typescript-unit',
+            'typescript-addon',
+            'typescript-native',
+            'crossclient',
+        ),
+    ),
+    PathRule(
+        'clients/typescript/',
+        (
+            'static-checks',
+            'typescript-unit',
+            'typescript-addon',
+            'typescript-native',
+            'crossclient',
+        ),
+    ),
+    PathRule('crossclient/', ('crossclient',)),
+    PathRule('faults/', ('fault-unit',)),
+    # The code blocks of a docs page are built by the job of its language:
+    # the Rust blocks by static-checks, the TypeScript blocks by
+    # typescript-unit, the Python blocks of every page by python.
+    PathRule('website/src/content/docs/rust/', ('docs-website', 'static-checks', 'python')),
+    PathRule(
+        'website/src/content/docs/typescript/',
+        ('docs-website', 'typescript-unit', 'python'),
+    ),
+    PathRule('website/src/content/docs/', ('docs-website', 'python')),
+    PathRule('website/', ('docs-website',)),
+    # static-checks builds and tests the contract tool.
+    PathRule('tools/', ('static-checks',)),
+    PathRule('rustfmt.toml', ('static-checks',)),
+    PathRule('clippy.toml', ('static-checks',)),
+    # No job reads these root files; the site build is the nearest check of a
+    # text that the site shows.
+    PathRule('CHANGELOG.md', ('docs-website',)),
+    PathRule('CONTRIBUTING.md', ('docs-website',)),
+    PathRule('README.md', ('docs-website',)),
+    PathRule('LICENSE', ('docs-website',)),
+    PathRule('.gitignore', ('docs-website',)),
+)
+
+
+@dataclass(frozen=True)
+class ScopedJobs:
+    """The jobs that a scope selects, with their needs, in workflow order.
+    `unmatched`: the paths that no rule names; they select every job."""
+
+    jobs: tuple[str, ...]
+    unmatched: tuple[str, ...]
+
+
+def close_over_needs(jobs: Sequence[str]) -> tuple[str, ...]:
+    """`jobs` and every scoped job that they need, in workflow order. Pure."""
+    selected = set(jobs)
+    for _ in range(len(SCOPED_JOBS)):
+        needed = {need for job in selected for need in SCOPED_JOB_NEEDS.get(job, ())}
+        if needed <= selected:
+            break
+        selected |= needed
+    assert selected <= set(SCOPED_JOBS), f'unknown scoped jobs {sorted(selected - set(SCOPED_JOBS))}'
+    return tuple(job for job in SCOPED_JOBS if job in selected)
+
+
+def select_jobs(basis: ScopeBasis) -> ScopedJobs:
+    """The jobs that the basis puts in scope. A path that no rule matches
+    selects every job and is named in `unmatched`. Pure."""
+    match basis:
+        case EveryPath():
+            return ScopedJobs(SCOPED_JOBS, ())
+        case ChangedSince(paths=paths):
+            pass
+    selected: set[str] = set()
+    unmatched: list[str] = []
+    for path in paths:
+        rule = next((rule for rule in PATH_RULES if rule.matches(path)), None)
+        if rule is None:
+            unmatched.append(path)
+            selected.update(SCOPED_JOBS)
+        else:
+            selected.update(rule.jobs)
+    return ScopedJobs(close_over_needs(tuple(selected)), tuple(unmatched))
+
+
+def jobs_of_run(selection: ScopedJobs, only_faults: bool, has_fault_rows: bool) -> tuple[str, ...]:
+    """The scoped jobs that the run starts. `only_faults` runs the fault-unit
+    job and its needs only; a run with fault rows also needs the wheel, which
+    the `fault` jobs install. Pure."""
+    if only_faults:
+        return close_over_needs(('fault-unit',))
+    if has_fault_rows:
+        return close_over_needs((*selection.jobs, 'python-wheel'))
+    return selection.jobs
+
+
+REVERT_CHECK_FILES = frozenset({'ci/revert-checks.toml', 'ci/revert-checks-merged.toml'})
+
+
+def changes_how_a_revert_check_runs(path: str) -> bool:
+    """True for a path under `.github/` or `ci/` other than the two
+    revert-check files: the workflows, the plan and run script, and the CI
+    scripts that a check command calls. Pure."""
+    return path.startswith(('.github/', 'ci/')) and path not in REVERT_CHECK_FILES
+
+
+def select_revert_checks(
+    checks: Sequence[RevertCheck],
+    basis: ScopeBasis,
+    base_checks: Mapping[str, RevertCheck],
+) -> list[RevertCheck]:
+    """The checks to run, in file order. Scope `full` selects every check.
+    Scope `changed` selects every check when a changed path is under
+    `.github/` or `ci/` (other than the two revert-check files), because such
+    a change can change how a check runs. Otherwise it selects a check whose
+    `file` is a changed path, and a check whose entry is new or differs from
+    the entry of the same id in `base_checks`. Pure."""
+    match basis:
+        case EveryPath():
+            return list(checks)
+        case ChangedSince(paths=paths):
+            changed = frozenset(paths)
+    if any(changes_how_a_revert_check_runs(path) for path in changed):
+        return list(checks)
+    return [
+        check
+        for check in checks
+        if check.file.as_posix() in changed or base_checks.get(check.id) != check
+    ]
+
+
+def _git(repository: Path, arguments: Sequence[str]) -> Result[str, ScopeError]:
+    command = ['git', '-C', str(repository), *arguments]
+    subject = ' '.join(command[3:])
+    try:
+        finished = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            encoding='utf-8',
+            errors='replace',
+            timeout=GIT_TIMEOUT.total_seconds(),
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return Err(ScopeError(f'git {subject}', f'did not finish: {error}'))
+    if finished.returncode != 0:
+        return Err(
+            ScopeError(f'git {subject}', f'exit {finished.returncode}: {finished.stderr.strip()}')
+        )
+    return Ok(finished.stdout)
+
+
+def resolve_base(repository: Path, since: str, sha: str) -> Result[str, ScopeError]:
+    """The commit that the changed paths start from: the merge base of the
+    tested commit `sha` and `since`. An empty `since` means BASE_REF. A
+    `since` that is not a commit is tried as a remote branch of origin."""
+    candidates = (BASE_REF,) if since == '' else (since, f'origin/{since}')
+    failures: list[str] = []
+    for candidate in candidates:
+        match _git(repository, ['rev-parse', '--verify', '--quiet', f'{candidate}^{{commit}}']):
+            case Err(error=error):
+                failures.append(error.cause)
+                continue
+            case Ok(value=resolved):
+                pass
+        match _git(repository, ['merge-base', resolved.strip(), sha]):
+            case Err(error=error):
+                return Err(
+                    ScopeError(
+                        f'since {candidate}',
+                        f'no merge base with the tested commit {sha}: {error.cause}',
+                    )
+                )
+            case Ok(value=base):
+                return Ok(base.strip())
+    shown = BASE_REF if since == '' else since
+    return Err(
+        ScopeError(
+            f'since {shown}',
+            'does not resolve to a commit in this checkout; pass a commit id or a branch of the repository',
+        )
+    )
+
+
+def changed_paths(repository: Path, base: str, sha: str) -> Result[ChangedSince, ScopeError]:
+    """The paths that differ between `base` and `sha`, both sides of a rename
+    included. Reads the repository; writes nothing."""
+    match _git(repository, ['diff', '--name-only', '--no-renames', '-z', base, sha]):
+        case Err(error=error):
+            return Err(error)
+        case Ok(value=output):
+            pass
+    paths = sorted({path for path in output.split('\0') if path})
+    if len(paths) > MAX_CHANGED_PATHS:
+        return Err(
+            ScopeError(
+                f'git diff {base} {sha}',
+                f'{len(paths)} changed paths; the bound is {MAX_CHANGED_PATHS}; run scope full',
+            )
+        )
+    return Ok(ChangedSince(base, tuple(paths)))
+
+
+def read_scope_basis(
+    repository: Path, mode: ScopeMode, since: str, sha: str
+) -> Result[ScopeBasis, ScopeError]:
+    """The basis of the scope. Scope `full` reads no git data."""
+    match mode:
+        case ScopeMode.FULL:
+            return Ok(EveryPath())
+        case ScopeMode.CHANGED:
+            pass
+    match resolve_base(repository, since, sha):
+        case Err(error=error):
+            return Err(error)
+        case Ok(value=base):
+            return changed_paths(repository, base, sha)
+
+
+def read_base_checks(
+    repository: Path, base: str, check_file: Path
+) -> Mapping[str, RevertCheck]:
+    """The entries of the revert-check file at `base`, by id. A file that is
+    missing or invalid at `base` yields no entry: every entry then counts as
+    new and is selected."""
+    shown = _git(repository, ['show', f'{base}:{check_file.as_posix()}'])
+    match shown:
+        case Err():
+            return {}
+        case Ok(value=text):
+            pass
+    with tempfile.TemporaryDirectory() as folder:
+        base_file = Path(folder) / 'revert-checks.toml'
+        base_file.write_text(text, encoding='utf-8')
+        match load_checks(base_file):
+            case Err():
+                return {}
+            case Ok(value=checks):
+                return {check.id: check for check in checks}
+
+
+def scope_output_name(job: str) -> str:
+    return 'run_' + job.replace('-', '_')
+
+
+def scope_outputs(
+    mode: ScopeMode, basis: ScopeBasis, selection: ScopedJobs, run_jobs: Sequence[str]
+) -> dict[str, str]:
+    """The $GITHUB_OUTPUT entries of the scope command. Pure."""
+    match basis:
+        case EveryPath():
+            base, count = '', 0
+        case ChangedSince(base=base, paths=paths):
+            count = len(paths)
+    outputs = {
+        'scope_mode': mode.value,
+        'scope_base': base,
+        'changed_count': str(count),
+        'scope_jobs': json.dumps(list(run_jobs)),
+        'unmatched_paths': json.dumps(list(selection.unmatched)),
+    }
+    for job in SCOPED_JOBS:
+        outputs[scope_output_name(job)] = 'true' if job in run_jobs else 'false'
+    return outputs
+
+
+def command_scope(
+    repository: Path,
+    mode: ScopeMode,
+    since: str,
+    sha: str,
+    only_faults: bool,
+    fault_rows: str,
+) -> int:
+    match read_scope_basis(repository, mode, since, sha):
+        case Err(error=error):
+            print(f'::error::scope: {error.subject}: {error.cause}', flush=True)
+            return 1
+        case Ok(value=basis):
+            pass
+    selection = select_jobs(basis)
+    run_jobs = jobs_of_run(selection, only_faults, fault_rows != '')
+    _write_github_output(scope_outputs(mode, basis, selection, run_jobs))
+    match basis:
+        case EveryPath():
+            print('scope full: every job and every revert check')
+        case ChangedSince(base=base, paths=paths):
+            print(f'scope changed since {base}: {len(paths)} changed paths')
+            for path in paths:
+                print(f'  {path}')
+    for path in selection.unmatched:
+        print(
+            f'::notice::scope: no rule names the path {path}; every job is in scope',
+            flush=True,
+        )
+    print(f'jobs in scope: {list(run_jobs)}')
+    print(f'jobs out of scope: {[job for job in SCOPED_JOBS if job not in run_jobs]}')
+    return 0
+
+
 # ---------------------------------------------------------------- the summary
 
 
@@ -2016,8 +2467,27 @@ type FaultScope = NoFaultRows | FaultRowsPlanned | FaultRowsNotPlanned
 
 @dataclass(frozen=True)
 class RunScope:
+    """`scoped_jobs`: the scoped jobs that this run starts (SCOPED_JOBS)."""
+
     suites: SuiteScope
     faults: FaultScope
+    scoped_jobs: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class FullScopeNote:
+    """The summary note of a run with scope `full`."""
+
+
+@dataclass(frozen=True)
+class ChangedScopeNote:
+    """The summary note of a run with scope `changed`."""
+
+    base: str
+    changed_count: int
+
+
+type ScopeNote = FullScopeNote | ChangedScopeNote
 
 
 @dataclass(frozen=True)
@@ -2028,21 +2498,10 @@ class GateFailure:
     cause: str
 
 
-# The jobs that every run needs, and the jobs of the suites (not only_faults).
-ALWAYS_REQUIRED_JOBS = ('resolve', 'python-wheel', 'fault-unit')
-SUITE_JOBS = (
-    'static-checks',
-    'rust-core',
-    'rust-client',
-    'rust-e2e',
-    'python',
-    'typescript-unit',
-    'typescript-addon',
-    'typescript-native',
-    'crossclient',
-    'docs-website',
-    'revert-plan',
-)
+# The job that every run needs, and the job of the suites (not only_faults)
+# that no scope removes. The other jobs of the suites are SCOPED_JOBS.
+ALWAYS_REQUIRED_JOBS = ('resolve',)
+SUITE_JOBS = ('revert-plan',)
 
 
 def read_job_results(needs_json: str) -> Result[dict[str, JobResult], str]:
@@ -2066,11 +2525,45 @@ def read_job_results(needs_json: str) -> Result[dict[str, JobResult], str]:
     return Ok(results)
 
 
+def read_scoped_jobs(scope_jobs: str) -> Result[tuple[str, ...], str]:
+    """The jobs of SCOPE_JOBS (a JSON list of SCOPED_JOBS names). Pure."""
+    try:
+        listed: Any = json.loads(scope_jobs)
+    except json.JSONDecodeError as error:
+        return Err(f'SCOPE_JOBS is not JSON: {error}')
+    if not isinstance(listed, list) or not all(isinstance(job, str) for job in listed):
+        return Err('SCOPE_JOBS is not a list of job names')
+    names: list[str] = listed
+    unknown = sorted(set(names) - set(SCOPED_JOBS))
+    if unknown:
+        return Err(f'SCOPE_JOBS names unknown jobs {unknown}')
+    return Ok(tuple(job for job in SCOPED_JOBS if job in names))
+
+
+def read_scope_note(mode: str, base: str, changed_count: str) -> Result[ScopeNote, str]:
+    """The summary note from SCOPE_MODE, SCOPE_BASE and SCOPE_CHANGED_COUNT. Pure."""
+    match mode:
+        case ScopeMode.FULL.value:
+            return Ok(FullScopeNote())
+        case ScopeMode.CHANGED.value:
+            pass
+        case other:
+            return Err(f'SCOPE_MODE is {other!r}, not changed or full')
+    if not changed_count.isdecimal():
+        return Err(f'SCOPE_CHANGED_COUNT is {changed_count!r}, not a count')
+    return Ok(ChangedScopeNote(base, int(changed_count)))
+
+
 def read_run_scope(
-    only_faults: str, fault_rows: str, fault_matrix: str
+    only_faults: str, fault_rows: str, fault_matrix: str, scope_jobs: str
 ) -> Result[RunScope, str]:
     """The scope of the run from its inputs and the fault-plan matrix. Pure.
     An empty `fault_rows` skips fault-plan, as the workflow's `if` does."""
+    match read_scoped_jobs(scope_jobs):
+        case Err(error=cause):
+            return Err(cause)
+        case Ok(value=scoped_jobs):
+            pass
     match only_faults:
         case 'true':
             suites = SuiteScope.FAULTS_ONLY
@@ -2079,16 +2572,29 @@ def read_run_scope(
         case other:
             return Err(f'ONLY_FAULTS is {other!r}, not true or false')
     if fault_rows == '':
-        return Ok(RunScope(suites, NoFaultRows()))
+        return Ok(RunScope(suites, NoFaultRows(), scoped_jobs))
     if fault_matrix == '':
         return Ok(
-            RunScope(suites, FaultRowsNotPlanned('fault-plan wrote no matrix for the selector'))
+            RunScope(
+                suites,
+                FaultRowsNotPlanned('fault-plan wrote no matrix for the selector'),
+                scoped_jobs,
+            )
         )
     match parse_fault_matrix(fault_matrix):
         case Err(error=cause):
-            return Ok(RunScope(suites, FaultRowsNotPlanned(cause)))
+            return Ok(RunScope(suites, FaultRowsNotPlanned(cause), scoped_jobs))
         case Ok(value=entries):
-            return Ok(RunScope(suites, FaultRowsPlanned(entries)))
+            return Ok(RunScope(suites, FaultRowsPlanned(entries), scoped_jobs))
+
+
+def out_of_scope_jobs(scope: RunScope, required: Sequence[str]) -> frozenset[str]:
+    """The scoped jobs that the scope leaves out of a run with suites. Pure."""
+    match scope.suites:
+        case SuiteScope.ALL_SUITES:
+            return frozenset(SCOPED_JOBS) - frozenset(required)
+        case SuiteScope.FAULTS_ONLY:
+            return frozenset()
 
 
 def required_jobs(scope: RunScope, planned_revert_ids: Sequence[str]) -> tuple[str, ...]:
@@ -2114,7 +2620,7 @@ def required_jobs(scope: RunScope, planned_revert_ids: Sequence[str]) -> tuple[s
                 + (('typescript-addon',) if any(e.needs_ts for e in entries) else ())
                 + (('release-line-wheels',) if any(e.needs_release_line for e in entries) else ())
             )
-    return tuple(dict.fromkeys(ALWAYS_REQUIRED_JOBS + suites + faults))
+    return tuple(dict.fromkeys(ALWAYS_REQUIRED_JOBS + scope.scoped_jobs + suites + faults))
 
 
 def gate_failures(
@@ -2245,17 +2751,30 @@ def render_summary(
     *,
     fault_judgements: Sequence[FaultJobJudgement] = (),
     failures: Sequence[GateFailure] = (),
+    scope_note: ScopeNote = FullScopeNote(),
+    out_of_scope: frozenset[str] = frozenset(),
 ) -> str:
     """The Markdown summary of the run. `checks` holds the planned checks; it
-    is empty when the plan lists none and when the plan job did not succeed."""
-    lines = [
-        f'# Group verify: `{ref}` at `{sha}`',
-        '',
-        '| Job | Result | Steps not passed |',
-        '|---|---|---|',
-    ]
+    is empty when the plan lists none and when the plan job did not succeed.
+    A skipped job of `out_of_scope` shows `out of scope` as its result."""
+    lines = [f'# Group verify: `{ref}` at `{sha}`', '']
+    match scope_note:
+        case FullScopeNote():
+            lines.append('Scope: full')
+        case ChangedScopeNote(base=base, changed_count=count):
+            lines += [
+                'Scope: changed',
+                f'Since: `{base}`',
+                f'Changed paths: {count}',
+            ]
+    lines += ['', '| Job | Result | Steps not passed |', '|---|---|---|']
     for job, result in jobs.items():
-        lines.append(f'| {job} | {result.value} | {_step_cell(steps.get(job, []))} |')
+        shown = (
+            'out of scope'
+            if result is JobResult.SKIPPED and job in out_of_scope
+            else result.value
+        )
+        lines.append(f'| {job} | {shown} | {_step_cell(steps.get(job, []))} |')
     lines += ['', f'## Revert checks ({len(checks)})', '']
     if not checks:
         match jobs.get(PLAN_JOB):
@@ -2336,7 +2855,12 @@ def revert_plan_outputs(ids: Sequence[str]) -> dict[str, str]:
 
 
 def command_plan(
-    check_file: Path, repository: Path = Path('.'), matches: bool = False
+    check_file: Path,
+    repository: Path = Path('.'),
+    matches: bool = False,
+    mode: ScopeMode = ScopeMode.FULL,
+    base: str = '',
+    sha: str = 'HEAD',
 ) -> int:
     match load_checks(check_file):
         case Err(error=errors):
@@ -2344,16 +2868,56 @@ def command_plan(
                 print(f'::error::{error.subject}: {error.cause}', flush=True)
             return 1
         case Ok(value=checks):
-            if matches:
-                failures = match_failures(repository, checks)
-                for failure in failures:
-                    print(f'::error::{failure}', flush=True)
-                if failures:
-                    return 1
-            ids = [check.id for check in checks]
-            _write_github_output(revert_plan_outputs(ids))
-            print(f'{len(ids)} revert checks: {ids}')
-            return 0
+            pass
+    if matches:
+        failures = match_failures(repository, checks)
+        for failure in failures:
+            print(f'::error::{failure}', flush=True)
+        if failures:
+            return 1
+    match _plan_basis(repository, mode, base, sha):
+        case Err(error=error):
+            print(f'::error::plan: {error.subject}: {error.cause}', flush=True)
+            return 1
+        case Ok(value=basis):
+            pass
+    base_checks = _base_checks_of(repository, basis, check_file)
+    chosen = select_revert_checks(checks, basis, base_checks)
+    ids = [check.id for check in chosen]
+    _write_github_output(revert_plan_outputs(ids))
+    print(f'{len(ids)} of {len(checks)} revert checks: {ids}')
+    return 0
+
+
+def _base_checks_of(
+    repository: Path, basis: ScopeBasis, check_file: Path
+) -> Mapping[str, RevertCheck]:
+    """The entries of `check_file` at the base of a `changed` basis. Scope
+    `full` and a file outside the repository yield none: every entry is then
+    selected."""
+    match basis:
+        case EveryPath():
+            return {}
+        case ChangedSince(base=base):
+            pass
+    resolved = check_file.resolve()
+    if repository not in resolved.parents:
+        return {}
+    return read_base_checks(repository, base, resolved.relative_to(repository))
+
+
+def _plan_basis(
+    repository: Path, mode: ScopeMode, base: str, sha: str
+) -> Result[ScopeBasis, ScopeError]:
+    """The basis of the plan. Scope `changed` needs the commit `base` that
+    the scope command resolved."""
+    match mode:
+        case ScopeMode.FULL:
+            return Ok(EveryPath())
+        case ScopeMode.CHANGED:
+            if base == '':
+                return Err(ScopeError('plan --scope changed', '--base is empty'))
+            return changed_paths(repository, base, sha)
 
 
 def command_run(
@@ -2473,11 +3037,22 @@ def command_summary(artifacts: Path, out_file: Path) -> int:
         os.environ.get('ONLY_FAULTS', ''),
         os.environ.get('FAULT_ROWS', ''),
         os.environ.get('PLANNED_FAULT_MATRIX', ''),
+        os.environ.get('SCOPE_JOBS', ''),
     ):
         case Err(error=cause):
             print(f'::error::summary: {cause}', flush=True)
             return 1
         case Ok(value=scope):
+            pass
+    match read_scope_note(
+        os.environ.get('SCOPE_MODE', ''),
+        os.environ.get('SCOPE_BASE', ''),
+        os.environ.get('SCOPE_CHANGED_COUNT', ''),
+    ):
+        case Err(error=cause):
+            print(f'::error::summary: {cause}', flush=True)
+            return 1
+        case Ok(value=scope_note):
             pass
     planned: Any = json.loads(os.environ.get('PLANNED_IDS') or '[]')
     planned_ids = (
@@ -2486,9 +3061,8 @@ def command_summary(artifacts: Path, out_file: Path) -> int:
     sha = os.environ.get('TESTED_SHA', '')
     checks = read_check_results(artifacts, planned_ids)
     judgements = judge_fault_artifacts(artifacts, scope, sha)
-    failures = gate_failures(
-        jobs, required_jobs(scope, planned_ids), scope, checks, judgements
-    )
+    required = required_jobs(scope, planned_ids)
+    failures = gate_failures(jobs, required, scope, checks, judgements)
     text = render_summary(
         jobs,
         read_step_records(artifacts),
@@ -2497,6 +3071,8 @@ def command_summary(artifacts: Path, out_file: Path) -> int:
         sha,
         fault_judgements=judgements,
         failures=failures,
+        scope_note=scope_note,
+        out_of_scope=out_of_scope_jobs(scope, required),
     )
     out_file.write_text(text, encoding='utf-8')
     _append_step_summary(text)
@@ -2536,6 +3112,18 @@ def main(arguments: Sequence[str]) -> int:
         help='also require that each check`s `find` matches exactly once in its file',
     )
     plan.add_argument('--repository', type=Path, default=Path.cwd())
+    plan.add_argument(
+        '--scope', type=ScopeMode, choices=list(ScopeMode), default=ScopeMode.FULL
+    )
+    plan.add_argument('--base', default='')
+    plan.add_argument('--sha', default='HEAD')
+    scope = commands.add_parser('scope')
+    scope.add_argument('--repository', type=Path, default=Path.cwd())
+    scope.add_argument('--scope', type=ScopeMode, choices=list(ScopeMode), required=True)
+    scope.add_argument('--since', default='')
+    scope.add_argument('--sha', required=True)
+    scope.add_argument('--only-faults', choices=['true', 'false'], required=True)
+    scope.add_argument('--fault-rows', default='')
     run = commands.add_parser('run')
     run.add_argument('--file', type=Path, required=True)
     run.add_argument('--id', required=True)
@@ -2566,7 +3154,23 @@ def main(arguments: Sequence[str]) -> int:
     parsed = parser.parse_args(arguments)
     match parsed.command:
         case 'plan':
-            return command_plan(parsed.file, parsed.repository.resolve(), parsed.matches)
+            return command_plan(
+                parsed.file,
+                parsed.repository.resolve(),
+                parsed.matches,
+                parsed.scope,
+                parsed.base,
+                parsed.sha,
+            )
+        case 'scope':
+            return command_scope(
+                parsed.repository.resolve(),
+                parsed.scope,
+                parsed.since,
+                parsed.sha,
+                parsed.only_faults == 'true',
+                parsed.fault_rows,
+            )
         case 'run':
             return command_run(
                 parsed.repository.resolve(), parsed.file, parsed.id, parsed.out
