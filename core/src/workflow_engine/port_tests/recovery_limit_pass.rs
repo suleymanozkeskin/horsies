@@ -727,10 +727,7 @@ async fn the_limit_bounds_case_1_5() {
             .error
             .expect("the limit stores its error"),
     );
-    assert_eq!(
-        code(&error).as_deref(),
-        Some("RUN_RECOVERY_LIMIT_REACHED")
-    );
+    assert_eq!(code(&error).as_deref(), Some("RUN_RECOVERY_LIMIT_REACHED"));
     let data = error
         .data_value()
         .expect("the limit error carries its facts");

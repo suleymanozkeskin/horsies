@@ -1501,9 +1501,7 @@ async fn the_start_of_a_task_of_an_expired_workflow_misses() {
 
     assert_eq!(
         started,
-        crate::broker::claims::StartOutcome::Missed(
-            crate::broker::claims::StartMiss::RunExpired
-        )
+        crate::broker::claims::StartOutcome::Missed(crate::broker::claims::StartMiss::RunExpired)
     );
     assert_eq!(
         live_status(&db.pool, task_id).await.as_deref(),

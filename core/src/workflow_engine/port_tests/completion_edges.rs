@@ -712,10 +712,7 @@ async fn a_case_that_requires_no_node_is_never_met() {
     let row = workflow(&pool, workflow_id).await;
     assert_eq!(row.status, "FAILED");
     let error = stored_error(row.error.as_deref().expect("the workflow stores its error"));
-    assert_eq!(
-        code(&error).as_deref(),
-        Some("RUN_SUCCESS_CASE_NOT_MET")
-    );
+    assert_eq!(code(&error).as_deref(), Some("RUN_SUCCESS_CASE_NOT_MET"));
 }
 
 /// `TestDecodeErrOnly::test_returns_none_on_ok_only_envelope`: a first

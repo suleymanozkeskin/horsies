@@ -1458,10 +1458,7 @@ mod tests {
         let error: crate::core::TaskError =
             serde_json::from_str(&error_json.expect("the limit stores the workflow error"))
                 .unwrap();
-        assert_eq!(
-            error.error_code.to_string(),
-            "RUN_RECOVERY_LIMIT_REACHED"
-        );
+        assert_eq!(error.error_code.to_string(), "RUN_RECOVERY_LIMIT_REACHED");
         assert_eq!(
             error
                 .data_value()
@@ -1775,10 +1772,7 @@ mod tests {
         );
         let (node_status, node_result) = record_node(&pool, workflow_id).await;
         assert_eq!(node_status, "FAILED");
-        assert_eq!(
-            limit_code_of(node_result),
-            "RUN_RECOVERY_LIMIT_REACHED"
-        );
+        assert_eq!(limit_code_of(node_result), "RUN_RECOVERY_LIMIT_REACHED");
         assert_eq!(ended_workflow(&pool, workflow_id).await.0, "CANCELLED");
         assert_eq!(
             (
