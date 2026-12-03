@@ -800,8 +800,8 @@ def test_a_tie_that_a_change_breaks_still_reports_the_change() -> None:
 
 # ---- Ties in blocks ----
 
-STATUS_EVENT: Final = 'horsies_workflow_status'
-DONE_EVENT: Final = 'workflow_done'
+STATUS_EVENT: Final = 'horsies_run_status'
+DONE_EVENT: Final = 'horsies_run_done'
 
 
 def _workflow_events(

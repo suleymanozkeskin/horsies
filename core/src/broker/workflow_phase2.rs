@@ -83,7 +83,7 @@ fn disposition_text(disposition: NodeFinishDisposition) -> &'static str {
 
 impl PostgresBroker {
     /// Phase 2 of the finished workflow task `task_id`:
-    /// `horsies_workflow_node_finish` in the form `form`, with the capacity
+    /// `horsies_run_node_finish` in the form `form`, with the capacity
     /// wake of the node's queue when `wake` (delivered at the commit). The
     /// child starts that the transaction form owes build their children
     /// through `source`. Does not run the parent advances.
@@ -141,7 +141,7 @@ impl PostgresBroker {
     }
 
     /// Advance the parent nodes above `child_workflow_ids`:
-    /// `horsies_workflow_child_finish` with the child starts that each level
+    /// `horsies_run_child_finish` with the child starts that each level
     /// owes (children from `source`), one transaction per level, while the
     /// levels name further ended children; at most one level per depth of a
     /// tree (`MAX_PARENT_ADVANCES`).
@@ -192,7 +192,7 @@ impl PostgresBroker {
     /// One phase-2 recovery pass of the reaper:
     /// the phase-2 records older than `grace_ms` and under
     /// `quarantine_after_attempts`, oldest first, at most `max_rows`, each in
-    /// its own transaction (`horsies_workflow_phase2_recover` with the child
+    /// its own transaction (`horsies_run_phase2_recover` with the child
     /// starts it owes, children from `source`), then the parent advances of
     /// each. A persistent failure of a record is counted toward the bound; a
     /// child build that did not run, or an interrupt, is not.

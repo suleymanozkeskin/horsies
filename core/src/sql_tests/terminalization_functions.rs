@@ -6,14 +6,14 @@
 //!   ([`TestDatabase::create`]), and seeds one task row. The function call
 //!   fails with its error, and the task row keeps its status.
 //! - The outcomes of the writers of COMPLETE_LOCKED
-//!   (`horsies_finish_workflow_success`), FAIL_RUNNING
+//!   (`horsies_finish_graph_node_task_success`), FAIL_RUNNING
 //!   (`horsies_finish_failed_attempt`), FAIL_STALE
 //!   (`horsies_finish_stale_attempt`) and CANCEL_ADMIN
 //!   (`horsies_cancel_task`). Each test has a copy of the installed schema
 //!   with one coverage pass ([`covered`]) and seeds its rows. It calls the
 //!   writer with its own SQL and decodes the one outcome row with the
 //!   decoder of the core ([`decode_outcome_row`]).
-//! - The claim state of each run (`horsies_run_claim_states`) and the
+//! - The claim state of each run (`horsies_claim_states`) and the
 //!   release of an attempt whose child ran no task code
 //!   (`horsies_release_unstarted_attempt`).
 
@@ -190,7 +190,7 @@ const WORKFLOW_SUCCESS_SQL: &str = "
     SELECT task_id, ordinality, outcome, terminal_at, terminalization_kind,
            observed_status, observed_worker_id, observed_claimed_at,
            guard_kind, observed_guard
-    FROM horsies_finish_workflow_success(
+    FROM horsies_finish_graph_node_task_success(
         CAST($1 AS uuid), $2, CAST($3 AS TIMESTAMPTZ), $4, 'NOT_OBSERVED', NULL
     )
 ";
@@ -521,13 +521,13 @@ async fn outcome_of(
     decode_outcome_row(&rows[0]).unwrap_or_else(|error| panic!("{name}: {error}"))
 }
 
-/// The writer of COMPLETE_LOCKED (`horsies_finish_workflow_success`) under
+/// The writer of COMPLETE_LOCKED (`horsies_finish_graph_node_task_success`) under
 /// [`WORKER`] at [`generation`]. A miss is classified before the function
 /// asks whether the task is a workflow task.
 async fn locked(session: &Session, task_id: Uuid) -> TerminalizationOutcome {
     outcome_of(
         session,
-        "horsies_finish_workflow_success",
+        "horsies_finish_graph_node_task_success",
         WORKFLOW_SUCCESS_SQL,
         &[&task_id, &WORKER, &generation(), &LOCKED_RESULT],
     )

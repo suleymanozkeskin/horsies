@@ -277,7 +277,7 @@ async fn v35_catalog_has_only_move_program_terminal_writers_and_a_live_only_chec
     // four of the lifecycle writes with the arguments of the attempt
     // placement; migration 1003 replaces horsies_cancel_task in place, with
     // the same arguments, so that it records a cancelled RUNNING attempt; its
-    // read horsies_cancelled_runs writes nothing; migration 1012 adds the
+    // read horsies_cancelled_claims writes nothing; migration 1012 adds the
     // writer's release line as its last argument). Any other function with
     // one of those properties, or any function that updates live storage to a
     // terminal status, is an unreviewed terminal writer and changes the
@@ -299,7 +299,7 @@ async fn v35_catalog_has_only_move_program_terminal_writers_and_a_live_only_chec
             false,
         ),
         (
-            "horsies_finish_workflow_success(uuid,text,timestamp with time zone,text,text,bigint)",
+            "horsies_finish_graph_node_task_success(uuid,text,timestamp with time zone,text,text,bigint)",
             true,
             false,
         ),
@@ -349,7 +349,7 @@ async fn v35_catalog_has_only_move_program_terminal_writers_and_a_live_only_chec
             false,
         ),
         (
-            "horsies_abandon_nodes_of_paused_workflows(uuid[])",
+            "horsies_abandon_nodes_of_paused_runs(uuid[])",
             true,
             false,
         ),
@@ -364,7 +364,7 @@ async fn v35_catalog_has_only_move_program_terminal_writers_and_a_live_only_chec
             false,
         ),
         (
-            "horsies_cancel_nodes_of_cancelled_workflow(uuid[])",
+            "horsies_cancel_nodes_of_cancelled_run(uuid[])",
             true,
             false,
         ),

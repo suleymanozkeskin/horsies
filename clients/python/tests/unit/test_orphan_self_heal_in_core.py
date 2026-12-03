@@ -1,7 +1,7 @@
 """The single-row end records of the core and the orphan self-heal of the
 child's stop before start: the outcome Python builds from each record of
 ``horsies._core`` (``task_row_end_of``), and the wire reason of each step of
-``horsies_workflow_task_stop_before_start`` (``stopped_before_start_of``).
+``horsies_run_task_stop_before_start`` (``stopped_before_start_of``).
 The worker's finalize sends no orphan cancel: the child's stop cancels the
 orphan when the self-heal of its run is on.
 

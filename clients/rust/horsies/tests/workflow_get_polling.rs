@@ -1,7 +1,7 @@
 //! The polling fallback of `WorkflowHandle::get` (Python
 //! `TestListenerFallbackContract`, `clients/python/tests/integration/test_workflow_handle.py`):
 //! the reading app's session URL refuses each connect, so the wait cannot
-//! subscribe on `workflow_done` and reads the workflow row again every
+//! subscribe on `horsies_run_done` and reads the workflow row again every
 //! second.
 //!
 //! Each test runs on a database of its own, a copy of the core's test

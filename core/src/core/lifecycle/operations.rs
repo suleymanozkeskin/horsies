@@ -219,12 +219,12 @@ pub fn function_name_of(command: &TerminalizationCommand) -> &'static str {
         TerminalizationCommand::AbandonOwnedNode { .. } => "horsies_abandon_owned_node",
         TerminalizationCommand::AbandonOwnedNodes { .. } => "horsies_abandon_owned_nodes",
         TerminalizationCommand::AbandonNodesOfPausedWorkflows { .. } => {
-            "horsies_abandon_nodes_of_paused_workflows"
+            "horsies_abandon_nodes_of_paused_runs"
         }
         TerminalizationCommand::CancelOwnedNode { .. } => "horsies_cancel_owned_node",
         TerminalizationCommand::CancelOwnedNodes { .. } => "horsies_cancel_owned_nodes",
         TerminalizationCommand::CancelNodesOfCancelledWorkflow { .. } => {
-            "horsies_cancel_nodes_of_cancelled_workflow"
+            "horsies_cancel_nodes_of_cancelled_run"
         }
     }
 }

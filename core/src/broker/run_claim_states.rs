@@ -1,5 +1,5 @@
 //! The read of the claim state of each run that a worker holds
-//! (`horsies_run_claim_states`).
+//! (`horsies_claim_states`).
 //!
 //! A run is held while its live row is CLAIMED or RUNNING at the worker and
 //! at the claim generation of the run, whatever its finalizing marker
@@ -21,7 +21,7 @@
 //! The worker's cancel router reads the claim states of its beat misses and,
 //! after its listener lost notices, of every held run
 //! (`crate::worker::cancel_router`). The SQL function
-//! `horsies_cancelled_runs` stays in the schema for a worker of an earlier
+//! `horsies_cancelled_claims` stays in the schema for a worker of an earlier
 //! build; this core does not call it.
 
 use std::collections::HashSet;
@@ -39,7 +39,7 @@ use crate::db::{
 };
 
 /// The most runs of one read statement: the bound of
-/// `horsies_run_claim_states`. A caller with more runs reads them in parts
+/// `horsies_claim_states`. A caller with more runs reads them in parts
 /// of this size.
 pub(crate) const MAX_RUN_CLAIM_STATES_READ: usize = 1_000;
 
@@ -116,11 +116,11 @@ pub(crate) struct ClaimStateOfRun {
 }
 
 /// The claim state of each pair of `$2` and `$3` (in matching order) for the
-/// worker `$1`: `horsies_run_claim_states`. Reads only; locks nothing.
+/// worker `$1`: `horsies_claim_states`. Reads only; locks nothing.
 static RUN_CLAIM_STATES: TypedStatement = TypedStatement::new(
     "run_claim_states",
     "SELECT task_id, claimed_at, state, evidence \
-     FROM horsies_run_claim_states($1::text, $2::uuid[], $3::timestamptz[])",
+     FROM horsies_claim_states($1::text, $2::uuid[], $3::timestamptz[])",
     &[
         ParameterType::Text,
         ParameterType::UuidArray,
@@ -263,7 +263,7 @@ fn claim_state_of_row(row: &Row) -> Result<ClaimStateOfRun, RowDecodeError> {
 /// The claim state of the text pair `state`, `evidence` of a row. Pure.
 ///
 /// Errors: [`RowDecodeError::Shape`] for a pair outside the contract of
-/// `horsies_run_claim_states`.
+/// `horsies_claim_states`.
 fn parse_claim_state(state: &str, evidence: &str) -> Result<RunClaimState, RowDecodeError> {
     match (state, evidence) {
         ("HELD", "NOT_STARTED") => Ok(RunClaimState::Held(HeldPhase::NotStarted)),
@@ -285,7 +285,7 @@ fn parse_claim_state(state: &str, evidence: &str) -> Result<RunClaimState, RowDe
 
 /// `answers` when they are the distinct runs of `runs`, each once, in the
 /// order of its first position: the result contract of
-/// `horsies_run_claim_states`. Pure.
+/// `horsies_claim_states`. Pure.
 ///
 /// Errors: [`RowDecodeError::Shape`] naming the first position where the
 /// answers and the runs differ. A run with no answer is never taken as held

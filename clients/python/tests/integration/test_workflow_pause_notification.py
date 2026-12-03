@@ -1,8 +1,8 @@
-"""Workflow pause: the workflow_done notification comes from the status trigger.
+"""Workflow pause: the horsies_run_done notification comes from the status trigger.
 
 Both pause paths (the handle's pause_workflow_async and the engine's on_error=pause)
 change each paused workflow from RUNNING to PAUSED in one transaction. The
-status trigger owes one workflow_done per paused workflow in that
+status trigger owes one horsies_run_done per paused workflow in that
 transaction, and a drain sends it after the commit; the pause paths send no
 NOTIFY of their own. The handle's pause runs on a broker
 whose connections go through a proxy that refuses every client statement that
@@ -41,7 +41,7 @@ async def workflow_done_listener() -> AsyncGenerator[psycopg.AsyncConnection, No
     connection = await psycopg.AsyncConnection.connect(
         to_psycopg_url(DB_URL), autocommit=True,
     )
-    await connection.execute('LISTEN workflow_done')
+    await connection.execute('LISTEN horsies_run_done')
     yield connection
     await connection.close()
 

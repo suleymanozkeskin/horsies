@@ -120,9 +120,9 @@ fn lock_order_cases() -> Vec<LockOrderCase> {
         LockOrderCase {
             name: r#"a cancel waits for a phase 2 that holds the workflow row, then cancels the tree"#,
             setup: r#"SELECT count(*) FROM wft_start1('00000000-0000-7000-8000-00000000a011', 'fail', '[{"idx":0},{"idx":1},{"idx":2,"deps":[0]}]'); SELECT wft_phase1(wft_task_of('00000000-0000-7000-8000-00000000a011', 0), wft_ok('1'))"#,
-            hold: r#"SELECT disposition FROM horsies_workflow_node_finish(wft_task_of('00000000-0000-7000-8000-00000000a011', 0), TRUE, 'READ') WHERE row_kind = 'OUTCOME'"#,
+            hold: r#"SELECT disposition FROM horsies_run_node_finish(wft_task_of('00000000-0000-7000-8000-00000000a011', 0), TRUE, 'READ') WHERE row_kind = 'OUTCOME'"#,
             held: vec![Cell::text("APPLIED")],
-            contend: r#"SELECT outcome, cardinality(cancelled_task_ids) FROM horsies_workflow_cancel('00000000-0000-7000-8000-00000000a011', build_release_line())"#,
+            contend: r#"SELECT outcome, cardinality(cancelled_task_ids) FROM horsies_run_cancel('00000000-0000-7000-8000-00000000a011', build_release_line())"#,
             contended: vec![Cell::text("CANCELLED"), Cell::Integer(2)],
             check: Some((
                 r#"SELECT string_agg(node_index || '=' || status, ',' ORDER BY node_index) FROM horsies_graph_nodes WHERE run_id = '00000000-0000-7000-8000-00000000a011'"#,
@@ -132,9 +132,9 @@ fn lock_order_cases() -> Vec<LockOrderCase> {
         LockOrderCase {
             name: r#"a root pause waits for a child phase 2 that pauses the child and its child, in (depth, id) order"#,
             setup: r#"SELECT count(*) FROM wft_start('[{"id":"00000000-0000-7000-8000-00000000a021","on_error":"fail"},{"id":"00000000-0000-7000-8000-00000000a022","on_error":"pause","parent":"00000000-0000-7000-8000-00000000a021","parent_index":0,"depth":1},{"id":"00000000-0000-7000-8000-00000000a023","on_error":"fail","parent":"00000000-0000-7000-8000-00000000a022","parent_index":1,"depth":2}]', '[{"idx":0,"sub":true},{"wf":"00000000-0000-7000-8000-00000000a022","idx":0},{"wf":"00000000-0000-7000-8000-00000000a022","idx":1,"sub":true},{"wf":"00000000-0000-7000-8000-00000000a023","idx":0}]'); SELECT wft_phase1(wft_task_of('00000000-0000-7000-8000-00000000a022', 0), wft_err('USER'))"#,
-            hold: r#"SELECT disposition FROM horsies_workflow_node_finish(wft_task_of('00000000-0000-7000-8000-00000000a022', 0), TRUE, 'READ') WHERE row_kind = 'OUTCOME'"#,
+            hold: r#"SELECT disposition FROM horsies_run_node_finish(wft_task_of('00000000-0000-7000-8000-00000000a022', 0), TRUE, 'READ') WHERE row_kind = 'OUTCOME'"#,
             held: vec![Cell::text("APPLIED")],
-            contend: r#"SELECT outcome, cardinality(paused_workflow_ids) FROM horsies_workflow_pause('00000000-0000-7000-8000-00000000a021', build_release_line())"#,
+            contend: r#"SELECT outcome, cardinality(paused_workflow_ids) FROM horsies_run_pause('00000000-0000-7000-8000-00000000a021', build_release_line())"#,
             contended: vec![Cell::text("PAUSED"), Cell::Integer(1)],
             check: Some((
                 r#"SELECT string_agg(depth || '=' || status, ',' ORDER BY depth) FROM horsies_runs WHERE root_run_id = '00000000-0000-7000-8000-00000000a021'"#,
@@ -144,18 +144,18 @@ fn lock_order_cases() -> Vec<LockOrderCase> {
         LockOrderCase {
             name: r#"a phase 2 waits for the raise record on the workflow row, then applies the record"#,
             setup: r#"SELECT count(*) FROM wft_start1('00000000-0000-7000-8000-00000000a031', 'fail', '[{"idx":0}]'); SELECT wft_phase1(wft_task_of('00000000-0000-7000-8000-00000000a031', 0), wft_ok('1'))"#,
-            hold: r#"SELECT outcome FROM horsies_workflow_phase2_record_raise(wft_task_of('00000000-0000-7000-8000-00000000a031', 0), 25, '{}', '{}')"#,
+            hold: r#"SELECT outcome FROM horsies_run_phase2_record_raise(wft_task_of('00000000-0000-7000-8000-00000000a031', 0), 25, '{}', '{}')"#,
             held: vec![Cell::text("COUNTED")],
-            contend: r#"SELECT disposition FROM horsies_workflow_node_finish(wft_task_of('00000000-0000-7000-8000-00000000a031', 0), TRUE, 'READ') WHERE row_kind = 'OUTCOME'"#,
+            contend: r#"SELECT disposition FROM horsies_run_node_finish(wft_task_of('00000000-0000-7000-8000-00000000a031', 0), TRUE, 'READ') WHERE row_kind = 'OUTCOME'"#,
             contended: vec![Cell::text("APPLIED")],
             check: None,
         },
         LockOrderCase {
             name: r#"a child phase 2 waits for a pause that holds the child row, then promotes nothing"#,
             setup: r#"SELECT count(*) FROM wft_start('[{"id":"00000000-0000-7000-8000-00000000a041","on_error":"fail"},{"id":"00000000-0000-7000-8000-00000000a042","on_error":"fail","parent":"00000000-0000-7000-8000-00000000a041","parent_index":0,"depth":1}]', '[{"idx":0,"sub":true},{"wf":"00000000-0000-7000-8000-00000000a042","idx":0},{"wf":"00000000-0000-7000-8000-00000000a042","idx":1,"deps":[0]}]'); SELECT wft_phase1(wft_task_of('00000000-0000-7000-8000-00000000a042', 0), wft_ok('1'))"#,
-            hold: r#"SELECT outcome FROM horsies_workflow_pause('00000000-0000-7000-8000-00000000a041', build_release_line())"#,
+            hold: r#"SELECT outcome FROM horsies_run_pause('00000000-0000-7000-8000-00000000a041', build_release_line())"#,
             held: vec![Cell::text("PAUSED")],
-            contend: r#"SELECT disposition FROM horsies_workflow_node_finish(wft_task_of('00000000-0000-7000-8000-00000000a042', 0), TRUE, 'READ') WHERE row_kind = 'OUTCOME'"#,
+            contend: r#"SELECT disposition FROM horsies_run_node_finish(wft_task_of('00000000-0000-7000-8000-00000000a042', 0), TRUE, 'READ') WHERE row_kind = 'OUTCOME'"#,
             contended: vec![Cell::text("APPLIED")],
             check: Some((
                 r#"SELECT string_agg(node_index || '=' || status, ',' ORDER BY node_index) FROM horsies_graph_nodes WHERE run_id = '00000000-0000-7000-8000-00000000a042'"#,
@@ -164,10 +164,10 @@ fn lock_order_cases() -> Vec<LockOrderCase> {
         },
         LockOrderCase {
             name: r#"a claim-time settle waits for a resume that holds the workflow row, then dispatches the task"#,
-            setup: r#"SELECT count(*) FROM wft_start1('00000000-0000-7000-8000-00000000a051', 'fail', '[{"idx":0}]'); SELECT horsies_workflow_pause('00000000-0000-7000-8000-00000000a051', build_release_line()); SELECT wft_claim(wft_task_of('00000000-0000-7000-8000-00000000a051', 0), '2030-01-01 00:00:00+00')"#,
-            hold: r#"SELECT disposition FROM horsies_workflow_resume('00000000-0000-7000-8000-00000000a051', build_release_line()) WHERE row_kind = 'OUTCOME'"#,
+            setup: r#"SELECT count(*) FROM wft_start1('00000000-0000-7000-8000-00000000a051', 'fail', '[{"idx":0}]'); SELECT horsies_run_pause('00000000-0000-7000-8000-00000000a051', build_release_line()); SELECT wft_claim(wft_task_of('00000000-0000-7000-8000-00000000a051', 0), '2030-01-01 00:00:00+00')"#,
+            hold: r#"SELECT disposition FROM horsies_run_resume('00000000-0000-7000-8000-00000000a051', build_release_line()) WHERE row_kind = 'OUTCOME'"#,
             held: vec![Cell::text("RESUMED")],
-            contend: r#"SELECT disposition FROM horsies_workflow_claimed_tasks_settle(ARRAY[wft_task_of('00000000-0000-7000-8000-00000000a051', 0)], ARRAY['2030-01-01 00:00:00+00'::timestamptz], 'worker-1')"#,
+            contend: r#"SELECT disposition FROM horsies_run_claimed_tasks_settle(ARRAY[wft_task_of('00000000-0000-7000-8000-00000000a051', 0)], ARRAY['2030-01-01 00:00:00+00'::timestamptz], 'worker-1')"#,
             contended: vec![Cell::text("DISPATCH")],
             check: Some((
                 r#"SELECT t.status || ',' || n.status FROM horsies_graph_nodes n JOIN horsies_tasks t ON t.id = n.task_id WHERE n.run_id = '00000000-0000-7000-8000-00000000a051'"#,
@@ -176,10 +176,10 @@ fn lock_order_cases() -> Vec<LockOrderCase> {
         },
         LockOrderCase {
             name: r#"a stop before start waits for a resume that holds the workflow row, then reports RESUMED"#,
-            setup: r#"SELECT count(*) FROM wft_start1('00000000-0000-7000-8000-00000000a061', 'fail', '[{"idx":0}]'); SELECT horsies_workflow_pause('00000000-0000-7000-8000-00000000a061', build_release_line()); SELECT wft_claim(wft_task_of('00000000-0000-7000-8000-00000000a061', 0), '2030-01-01 00:00:00+00')"#,
-            hold: r#"SELECT disposition FROM horsies_workflow_resume('00000000-0000-7000-8000-00000000a061', build_release_line()) WHERE row_kind = 'OUTCOME'"#,
+            setup: r#"SELECT count(*) FROM wft_start1('00000000-0000-7000-8000-00000000a061', 'fail', '[{"idx":0}]'); SELECT horsies_run_pause('00000000-0000-7000-8000-00000000a061', build_release_line()); SELECT wft_claim(wft_task_of('00000000-0000-7000-8000-00000000a061', 0), '2030-01-01 00:00:00+00')"#,
+            hold: r#"SELECT disposition FROM horsies_run_resume('00000000-0000-7000-8000-00000000a061', build_release_line()) WHERE row_kind = 'OUTCOME'"#,
             held: vec![Cell::text("RESUMED")],
-            contend: r#"SELECT outcome FROM horsies_workflow_task_stop_before_start(wft_task_of('00000000-0000-7000-8000-00000000a061', 0), 'worker-1', '2030-01-01 00:00:00+00', '{}', TRUE)"#,
+            contend: r#"SELECT outcome FROM horsies_run_task_stop_before_start(wft_task_of('00000000-0000-7000-8000-00000000a061', 0), 'worker-1', '2030-01-01 00:00:00+00', '{}', TRUE)"#,
             contended: vec![Cell::text("RESUMED")],
             check: Some((
                 r#"SELECT t.status || ',' || n.status FROM horsies_graph_nodes n JOIN horsies_tasks t ON t.id = n.task_id WHERE n.run_id = '00000000-0000-7000-8000-00000000a061'"#,
@@ -188,10 +188,10 @@ fn lock_order_cases() -> Vec<LockOrderCase> {
         },
         LockOrderCase {
             name: r#"a paused expiry waits for a resume that holds the workflow row, then expires nothing"#,
-            setup: r#"SELECT count(*) FROM wft_start1('00000000-0000-7000-8000-00000000a071', 'fail', '[{"idx":0}]'); SELECT horsies_workflow_pause('00000000-0000-7000-8000-00000000a071', build_release_line()); UPDATE horsies_runs SET updated_at = now() - interval '2 hours' WHERE id = '00000000-0000-7000-8000-00000000a071'"#,
-            hold: r#"SELECT disposition FROM horsies_workflow_resume('00000000-0000-7000-8000-00000000a071', build_release_line()) WHERE row_kind = 'OUTCOME'"#,
+            setup: r#"SELECT count(*) FROM wft_start1('00000000-0000-7000-8000-00000000a071', 'fail', '[{"idx":0}]'); SELECT horsies_run_pause('00000000-0000-7000-8000-00000000a071', build_release_line()); UPDATE horsies_runs SET updated_at = now() - interval '2 hours' WHERE id = '00000000-0000-7000-8000-00000000a071'"#,
+            hold: r#"SELECT disposition FROM horsies_run_resume('00000000-0000-7000-8000-00000000a071', build_release_line()) WHERE row_kind = 'OUTCOME'"#,
             held: vec![Cell::text("RESUMED")],
-            contend: r#"SELECT outcome, observed_status FROM horsies_workflow_expire_paused('00000000-0000-7000-8000-00000000a071', 3600000000, '{}')"#,
+            contend: r#"SELECT outcome, observed_status FROM horsies_run_expire_paused('00000000-0000-7000-8000-00000000a071', 3600000000, '{}')"#,
             contended: vec![Cell::text("NOT_EXPIRED"), Cell::text("ACTIVE")],
             check: Some((
                 r#"SELECT t.status || ',' || n.status FROM horsies_graph_nodes n JOIN horsies_tasks t ON t.id = n.task_id WHERE n.run_id = '00000000-0000-7000-8000-00000000a071'"#,
@@ -203,7 +203,7 @@ fn lock_order_cases() -> Vec<LockOrderCase> {
             setup: r#"SELECT count(*) FROM wft_start1('00000000-0000-7000-8000-00000000a081', 'fail', '[{"idx":0},{"idx":1,"deps":[0],"sub":true}]'); SELECT wft_phase1(wft_task_of('00000000-0000-7000-8000-00000000a081', 0), wft_ok('1'))"#,
             hold: r#"SELECT wft_finish_with_child('00000000-0000-7000-8000-00000000a081', 0, '00000000-0000-7000-8000-00000000a082')"#,
             held: vec![Cell::text("STARTED")],
-            contend: r#"SELECT outcome, cardinality(paused_workflow_ids) FROM horsies_workflow_pause('00000000-0000-7000-8000-00000000a081', build_release_line())"#,
+            contend: r#"SELECT outcome, cardinality(paused_workflow_ids) FROM horsies_run_pause('00000000-0000-7000-8000-00000000a081', build_release_line())"#,
             contended: vec![Cell::text("PAUSED"), Cell::Integer(2)],
             check: Some((
                 r#"SELECT string_agg(depth || '=' || status, ',' ORDER BY depth) FROM horsies_runs WHERE root_run_id = '00000000-0000-7000-8000-00000000a081'"#,
@@ -212,19 +212,19 @@ fn lock_order_cases() -> Vec<LockOrderCase> {
         },
         LockOrderCase {
             name: r#"a recovery completion waits for a phase 2 that completes the workflow, then changes nothing"#,
-            setup: r#"SELECT count(*) FROM wft_start1('00000000-0000-7000-8000-00000000a091', 'fail', '[{"idx":0}]'); SELECT wft_phase1(wft_task_of('00000000-0000-7000-8000-00000000a091', 0), wft_ok('1')); SELECT count(*) FROM wft_start1('00000000-0000-7000-8000-00000000a092', 'fail', '[{"idx":0}]'); UPDATE horsies_graph_nodes SET status = 'COMPLETED', result = wft_ok('2'), completed_at = now() WHERE run_id = '00000000-0000-7000-8000-00000000a092'; SELECT outcome FROM horsies_workflow_recovery_audit_page(1000, '00000000-0000-7000-8000-00000000a0ee', 300000)"#,
-            hold: r#"SELECT disposition FROM horsies_workflow_node_finish(wft_task_of('00000000-0000-7000-8000-00000000a091', 0), TRUE, 'NONE') WHERE row_kind = 'OUTCOME'"#,
+            setup: r#"SELECT count(*) FROM wft_start1('00000000-0000-7000-8000-00000000a091', 'fail', '[{"idx":0}]'); SELECT wft_phase1(wft_task_of('00000000-0000-7000-8000-00000000a091', 0), wft_ok('1')); SELECT count(*) FROM wft_start1('00000000-0000-7000-8000-00000000a092', 'fail', '[{"idx":0}]'); UPDATE horsies_graph_nodes SET status = 'COMPLETED', result = wft_ok('2'), completed_at = now() WHERE run_id = '00000000-0000-7000-8000-00000000a092'; SELECT outcome FROM horsies_run_recovery_audit_page(1000, '00000000-0000-7000-8000-00000000a0ee', 300000)"#,
+            hold: r#"SELECT disposition FROM horsies_run_node_finish(wft_task_of('00000000-0000-7000-8000-00000000a091', 0), TRUE, 'NONE') WHERE row_kind = 'OUTCOME'"#,
             held: vec![Cell::text("APPLIED")],
-            contend: r#"SELECT outcome, workflow_status FROM horsies_workflow_recover_completion('00000000-0000-7000-8000-00000000a091', '00000000-0000-7000-8000-00000000a0ee', 300000)"#,
+            contend: r#"SELECT outcome, workflow_status FROM horsies_run_recover_completion('00000000-0000-7000-8000-00000000a091', '00000000-0000-7000-8000-00000000a0ee', 300000)"#,
             contended: vec![Cell::text("UNCHANGED"), Cell::text("COMPLETED")],
             check: None,
         },
         LockOrderCase {
             name: r#"a recovery raise record waits for a phase 2 on the workflow row, then counts"#,
             setup: r#"SELECT count(*) FROM wft_start1('00000000-0000-7000-8000-00000000a0a1', 'fail', '[{"idx":0},{"idx":1,"deps":[0]}]'); SELECT wft_phase1(wft_task_of('00000000-0000-7000-8000-00000000a0a1', 0), wft_ok('1'))"#,
-            hold: r#"SELECT disposition FROM horsies_workflow_node_finish(wft_task_of('00000000-0000-7000-8000-00000000a0a1', 0), TRUE, 'READ') WHERE row_kind = 'OUTCOME'"#,
+            hold: r#"SELECT disposition FROM horsies_run_node_finish(wft_task_of('00000000-0000-7000-8000-00000000a0a1', 0), TRUE, 'READ') WHERE row_kind = 'OUTCOME'"#,
             held: vec![Cell::text("APPLIED")],
-            contend: r#"SELECT outcome, failed_passes FROM horsies_workflow_recovery_record_raise('00000000-0000-7000-8000-00000000a0a1', '00000000-0000-7000-8000-00000000a0f1', 'pending_terminal_deps', 1, 'KeyError', 'boom', 25)"#,
+            contend: r#"SELECT outcome, failed_passes FROM horsies_run_recovery_record_raise('00000000-0000-7000-8000-00000000a0a1', '00000000-0000-7000-8000-00000000a0f1', 'pending_terminal_deps', 1, 'KeyError', 'boom', 25)"#,
             contended: vec![Cell::text("COUNTED"), Cell::Integer(1)],
             check: None,
         },

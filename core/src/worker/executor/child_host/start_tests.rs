@@ -42,7 +42,7 @@ const POLL_INTERVAL: Duration = Duration::from_millis(50);
 const UNREACHABLE_BOUND: Duration = Duration::from_secs(30);
 /// The miss path of a workflow task whose workflow stopped: one statement
 /// that takes the workflow row and abandons the claim of a paused workflow.
-const STOP_BEFORE_START_FUNCTION: &str = "horsies_workflow_task_stop_before_start";
+const STOP_BEFORE_START_FUNCTION: &str = "horsies_run_task_stop_before_start";
 /// The expiry of an owned claim whose deadline passed.
 const EXPIRY_FUNCTION: &str = "horsies_expire_owned_claim";
 

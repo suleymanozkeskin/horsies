@@ -12,7 +12,7 @@ use crate::test_support::migrated_pool;
 
 const TASK_STATUS_CHANNEL: &str = "horsies_task_status";
 const TASK_DONE_CHANNEL: &str = "task_done";
-const WORKFLOW_STATUS_CHANNEL: &str = "horsies_workflow_status";
+const RUN_STATUS_CHANNEL: &str = "horsies_run_status";
 const WORKER_STATE_CHANNEL: &str = "horsies_worker_state";
 
 async fn next_notification(listener: &mut TestListener) -> tokio_postgres::Notification {
@@ -280,14 +280,14 @@ async fn migration_0038_monitoring_triggers_deliver_each_channel() {
         .await
         .expect("connect workflow listener");
     workflow_listener
-        .listen(WORKFLOW_STATUS_CHANNEL)
+        .listen(RUN_STATUS_CHANNEL)
         .await
         .expect("listen workflow channel");
     seed_workflow(&pool, workflow_id).await;
     assert_notification(
         &pool,
         &mut workflow_listener,
-        WORKFLOW_STATUS_CHANNEL,
+        RUN_STATUS_CHANNEL,
         &workflow_id.to_string(),
     )
     .await;
@@ -299,7 +299,7 @@ async fn migration_0038_monitoring_triggers_deliver_each_channel() {
     assert_notification(
         &pool,
         &mut workflow_listener,
-        WORKFLOW_STATUS_CHANNEL,
+        RUN_STATUS_CHANNEL,
         &workflow_id.to_string(),
     )
     .await;

@@ -89,6 +89,8 @@ _MIGRATION_DESCRIPTIONS: Final[dict[int, str]] = {
     1032: 'workflow child starts defer',
     1033: 'no capable worker grace',
     1034: 'notices after the commit',
+    1030: 'run tables',
+    1031: 'run function names',
 }
 """The description that the bookkeeping row of each migration of the chain
 stores (``MIGRATION_SOURCES``, ``core/src/broker/migrations.rs``)."""

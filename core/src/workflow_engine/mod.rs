@@ -71,7 +71,7 @@ fn node_options_refused(
 /// which refuses what it cannot read, `clients/python/horsies/core/workflows/lifecycle.py:181-183`).
 /// A promotion or a recovery case reads the stored copy of the options
 /// instead: its task insert casts the stored `good_until` text, as
-/// `horsies_workflow_node_tasks_insert` does, and a text that the database
+/// `horsies_run_node_tasks_insert` does, and a text that the database
 /// cannot read raises from that insert (`clients/python/horsies/core/workflows/engine.py:831-835`).
 /// Pure.
 pub(crate) fn node_good_until(

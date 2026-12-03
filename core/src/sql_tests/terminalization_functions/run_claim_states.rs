@@ -1,17 +1,17 @@
 //! The read of the claim state of each run of a worker,
-//! `horsies_run_claim_states` (migration 1011): one case per state and
+//! `horsies_claim_states` (migration 1011): one case per state and
 //! evidence, the order and the duplicates of the input, and the refusals.
 
 use super::*;
 
-/// The most pairs that one call of `horsies_run_claim_states` takes.
+/// The most pairs that one call of `horsies_claim_states` takes.
 const RUN_CLAIM_STATES_MAX_PAIRS: usize = 1000;
 
 /// The read of the claim states. Parameters: `$1` worker id, `$2` task ids,
 /// `$3` claim generations.
 const RUN_CLAIM_STATES_SQL: &str = "
     SELECT task_id, claimed_at, state, evidence
-    FROM horsies_run_claim_states(
+    FROM horsies_claim_states(
         CAST($1 AS text), CAST($2 AS uuid[]), CAST($3 AS timestamptz[])
     )
 ";
@@ -27,7 +27,7 @@ const MARK_FINALIZING_SQL: &str = "
 /// One answer row: the pair, the state and the evidence.
 type ClaimStateRow = (Uuid, DateTime<Utc>, String, String);
 
-/// The rows that `horsies_run_claim_states` returns for `worker_id` and
+/// The rows that `horsies_claim_states` returns for `worker_id` and
 /// `pairs`.
 async fn claim_states(
     session: &Session,

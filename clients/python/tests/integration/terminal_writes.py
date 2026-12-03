@@ -40,7 +40,7 @@ _COMPLETE_PLAIN_TASK_SQL: Final = text(
 records no placement (``NOT_OBSERVED``)."""
 
 _COMPLETE_WORKFLOW_TASK_SQL: Final = text(
-    'SELECT outcome FROM horsies_finish_workflow_success('
+    'SELECT outcome FROM horsies_finish_graph_node_task_success('
     f'CAST(:task_id AS uuid), :worker_id, {_CLAIM_OF_ROW}, :result, '
     "'NOT_OBSERVED', NULL)"
 )

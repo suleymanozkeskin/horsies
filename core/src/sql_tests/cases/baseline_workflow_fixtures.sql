@@ -47,7 +47,7 @@ BEGIN
 END;
 $$;
 
--- The arguments of a tree, as the arrays of horsies_workflow_start, from a JSON description. p_workflows: [{"id",
+-- The arguments of a tree, as the arrays of horsies_run_start, from a JSON description. p_workflows: [{"id",
 -- "name", "on_error", "parent", "parent_index", "depth", "output", "policy"}], the top row first. p_nodes: [{"wf",
 -- "idx", "deps", "args_from", "ctx", "join", "min", "allow", "sub", "params", "input", "node_id", "good_until"}]; "wf"
 -- defaults to the top row's id; "params" is the sub_workflow_params of a sub-workflow node (NOT_GIVEN when absent).
@@ -140,9 +140,9 @@ $$;
 -- description (wft_command).
 CREATE FUNCTION wft_start(p_workflows jsonb, p_nodes jsonb, p_failed jsonb DEFAULT '[]',
                           p_trace_carrier text DEFAULT NULL, p_trace_id bytea DEFAULT NULL)
-RETURNS SETOF horsies_workflow_step_row LANGUAGE sql AS $$
+RETURNS SETOF horsies_run_advance_row LANGUAGE sql AS $$
     SELECT s.* FROM wft_tree(p_workflows, p_nodes, p_failed) AS a
-    CROSS JOIN LATERAL horsies_workflow_start(
+    CROSS JOIN LATERAL horsies_run_start(
         a.workflow_ids, a.names, a.definition_keys, a.on_errors, a.output_task_indexes, a.success_policies,
         a.parent_workflow_ids, a.parent_task_indexes, a.depths, '2030-01-01 00:00:00+00',
         a.node_workflow_ids, a.node_task_indexes, a.node_ids, a.node_task_names, a.node_inputs, a.node_queue_names,
@@ -159,9 +159,9 @@ $$;
 -- child, with "parent", "parent_index" and "depth" set.
 CREATE FUNCTION wft_child_start(p_parent uuid, p_index integer, p_workflows jsonb, p_nodes jsonb,
                                 p_failed jsonb DEFAULT '[]')
-RETURNS SETOF horsies_workflow_step_row LANGUAGE sql AS $$
+RETURNS SETOF horsies_run_advance_row LANGUAGE sql AS $$
     SELECT s.* FROM wft_tree(p_workflows, p_nodes, p_failed) AS a
-    CROSS JOIN LATERAL horsies_workflow_child_start(
+    CROSS JOIN LATERAL horsies_run_child_start(
         p_parent, p_index, 'TREE', NULL, '2030-01-02 00:00:00+00',
         a.workflow_ids, a.names, a.definition_keys, a.on_errors, a.output_task_indexes, a.success_policies,
         a.parent_workflow_ids, a.parent_task_indexes, a.depths,
@@ -176,8 +176,8 @@ $$;
 
 -- The FAILURE child start of node p_index of p_parent, with the error envelope p_result.
 CREATE FUNCTION wft_child_fail(p_parent uuid, p_index integer, p_result text)
-RETURNS SETOF horsies_workflow_step_row LANGUAGE sql AS $$
-    SELECT * FROM horsies_workflow_child_start(
+RETURNS SETOF horsies_run_advance_row LANGUAGE sql AS $$
+    SELECT * FROM horsies_run_child_start(
         p_parent, p_index, 'FAILURE', p_result, NULL,
         NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
         NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
@@ -188,11 +188,11 @@ $$;
 
 -- A one-node workflow p_id started with the trace arguments as given, for the refusals of the trace variant.
 CREATE FUNCTION wft_start_traced(p_id uuid, p_trace_kind text, p_trace_carrier text, p_trace_id bytea)
-RETURNS SETOF horsies_workflow_step_row LANGUAGE sql AS $$
+RETURNS SETOF horsies_run_advance_row LANGUAGE sql AS $$
     SELECT s.* FROM wft_tree(
         jsonb_build_array(jsonb_build_object('id', p_id, 'on_error', 'fail')), '[{"idx":0}]', '[]'
     ) AS a
-    CROSS JOIN LATERAL horsies_workflow_start(
+    CROSS JOIN LATERAL horsies_run_start(
         a.workflow_ids, a.names, a.definition_keys, a.on_errors, a.output_task_indexes, a.success_policies,
         a.parent_workflow_ids, a.parent_task_indexes, a.depths, '2030-01-01 00:00:00+00',
         a.node_workflow_ids, a.node_task_indexes, a.node_ids, a.node_task_names, a.node_inputs, a.node_queue_names,
@@ -207,11 +207,11 @@ $$;
 
 -- A one-node workflow p_id started with the start command pair as given, for the refusals of the pair.
 CREATE FUNCTION wft_start_commanded(p_id uuid, p_version smallint, p_fingerprint bytea)
-RETURNS SETOF horsies_workflow_step_row LANGUAGE sql AS $$
+RETURNS SETOF horsies_run_advance_row LANGUAGE sql AS $$
     SELECT s.* FROM wft_tree(
         jsonb_build_array(jsonb_build_object('id', p_id, 'on_error', 'fail')), '[{"idx":0}]', '[]'
     ) AS a
-    CROSS JOIN LATERAL horsies_workflow_start(
+    CROSS JOIN LATERAL horsies_run_start(
         a.workflow_ids, a.names, a.definition_keys, a.on_errors, a.output_task_indexes, a.success_policies,
         a.parent_workflow_ids, a.parent_task_indexes, a.depths, '2030-01-01 00:00:00+00',
         a.node_workflow_ids, a.node_task_indexes, a.node_ids, a.node_task_names, a.node_inputs, a.node_queue_names,
@@ -226,7 +226,7 @@ $$;
 -- One workflow, no children.
 CREATE FUNCTION wft_start1(p_id uuid, p_on_error text, p_nodes jsonb, p_output integer DEFAULT NULL,
                            p_policy text DEFAULT NULL)
-RETURNS SETOF horsies_workflow_step_row LANGUAGE sql AS $$
+RETURNS SETOF horsies_run_advance_row LANGUAGE sql AS $$
     SELECT * FROM wft_start(
         jsonb_build_array(jsonb_build_object('id', p_id, 'on_error', p_on_error, 'output', p_output, 'policy', p_policy)),
         p_nodes
@@ -255,7 +255,7 @@ CREATE FUNCTION wft_err(p_code text) RETURNS text LANGUAGE sql AS $$
 $$;
 
 -- Runs phase 1 of a workflow task: the task becomes RUNNING and moves to history with the phase-2 record
--- (COMPLETE_LOCKED for a value, FAIL_RUNNING for an error), as horsies_finish_workflow_success and
+-- (COMPLETE_LOCKED for a value, FAIL_RUNNING for an error), as horsies_finish_graph_node_task_success and
 -- horsies_finish_failed_attempt do.
 CREATE FUNCTION wft_phase1(p_task_id uuid, p_result text) RETURNS void LANGUAGE plpgsql AS $$
 DECLARE
@@ -290,7 +290,7 @@ BEGIN
     PERFORM wft_check(v_task IS NOT NULL, format('node %s of %s has a task', p_index, p_workflow));
     PERFORM wft_phase1(v_task, p_result);
     SELECT disposition INTO v_disposition
-    FROM horsies_workflow_node_finish(v_task, TRUE, 'READ') WHERE row_kind = 'OUTCOME';
+    FROM horsies_run_node_finish(v_task, TRUE, 'READ') WHERE row_kind = 'OUTCOME';
     RETURN v_disposition;
 END;
 $$;
@@ -318,10 +318,10 @@ $$;
 CREATE FUNCTION wft_finish_with_child(p_workflow uuid, p_index integer, p_child uuid) RETURNS text
 LANGUAGE plpgsql AS $$
 DECLARE
-    v_owed horsies_workflow_step_row;
+    v_owed horsies_run_advance_row;
     v_disposition text;
 BEGIN
-    SELECT * INTO v_owed FROM horsies_workflow_node_finish(wft_task_of(p_workflow, p_index), TRUE, 'READ') AS r
+    SELECT * INTO v_owed FROM horsies_run_node_finish(wft_task_of(p_workflow, p_index), TRUE, 'READ') AS r
     WHERE r.row_kind = 'CHILD_START';
     PERFORM wft_check(v_owed.task_index IS NOT NULL, 'the phase 2 of node ' || p_index || ' owes a child start');
     SELECT s.disposition INTO v_disposition

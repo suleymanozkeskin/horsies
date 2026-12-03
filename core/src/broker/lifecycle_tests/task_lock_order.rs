@@ -256,7 +256,7 @@ async fn the_stale_move_waits_for_a_workflow_success_that_holds_its_locks() {
     let mut holder = pool.begin().await.expect("begin the success");
     let holder_pid = backend_pid(&mut holder).await;
     let applied: String = sql::query_scalar(
-        "SELECT outcome FROM horsies_finish_workflow_success($1, $2, $3, $4, 'NOT_OBSERVED', NULL)",
+        "SELECT outcome FROM horsies_finish_graph_node_task_success($1, $2, $3, $4, 'NOT_OBSERVED', NULL)",
     )
     .bind(task_id)
     .bind(WORKER)

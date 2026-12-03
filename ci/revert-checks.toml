@@ -1215,13 +1215,13 @@ timeout_minutes = 45
 env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_owednotice_" }
 
 # ---- Run tables: the run facts, the event shapes, the done notice and Case 4 of the recovery ----
-# Each mutation removes one rule of the run tables: BLOCKED in the done set of the workflow_done notice, the
+# Each mutation removes one rule of the run tables: BLOCKED in the done set of the horsies_run_done notice, the
 # mapping of an allowed failure tolerance to ALL, the intended end of a failed action block, the operator reason
 # of a skipped action, and the build stage filter of Case 4 in the tree pass and in the global audit.
 
 [[check]]
 id = "run-tables-blocked-sends-the-done-notice"
-file = "core/migrations/1030_run_tables.sql"
+file = "core/migrations/1031_run_function_names.sql"
 find = '''    IF TG_OP = 'UPDATE' AND NEW.status IN ('COMPLETED', 'FAILED', 'CANCELLED', 'PAUSED', 'EXPIRED', 'BLOCKED') THEN'''
 replace = '''    IF TG_OP = 'UPDATE' AND NEW.status IN ('COMPLETED', 'FAILED', 'CANCELLED', 'PAUSED', 'EXPIRED') THEN'''
 command = 'cargo test -p horsies-core --lib -- sql_tests::baseline_sql::a_run_status_update_sends_the_done_notice_for_blocked_and_each_end --exact'
@@ -1270,9 +1270,141 @@ timeout_minutes = 45
 
 [[check]]
 id = "run-tables-audit-case-4-marks-built-graphs-only"
-file = "core/migrations/1030_run_tables.sql"
+file = "core/migrations/1031_run_function_names.sql"
 find = '''coalesce(array_agg(k.id ORDER BY k.created_at, k.id) FILTER (WHERE NOT k.has_tasks AND k.build_stage = 'BUILT'),'''
 replace = '''coalesce(array_agg(k.id ORDER BY k.created_at, k.id) FILTER (WHERE NOT k.has_tasks),'''
 command = 'cargo test -p horsies-core --lib -- workflow_engine::recovery::cap_tests::recovery_case_4_of_the_audit_skips_a_run_that_awaits_its_build_and_a_durable_run --exact'
+expect = "fail"
+timeout_minutes = 45
+
+# ---- Run function names: no function, type, call or channel keeps a workflow name ----
+# Each mutation brings back one old name: a function that is not renamed, the old done channel in the run status
+# trigger, in the listener constant of the core and in the run topic of the web events, the old done channel in the
+# contract list, the scan of every replaced function text in the contract test, a chain reader of the Python
+# tests that does not follow a rename, and the old lineage kind FIRST_RUN in the enqueue.
+
+[[check]]
+id = "run-names-an-unrenamed-function-remains"
+file = "core/migrations/1031_run_function_names.sql"
+find = '''ALTER FUNCTION horsies_workflow_pause RENAME TO horsies_run_pause;
+'''
+replace = ''
+command = 'cargo test -p horsies-core --lib -- sql_tests::run_function_names_sql::no_function_type_call_or_channel_keeps_an_old_name --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_runnames_" }
+
+[[check]]
+id = "run-names-trigger-sends-the-run-done-channel"
+file = "core/migrations/1031_run_function_names.sql"
+find = '''        PERFORM pg_notify('horsies_run_done', NEW.id::text);'''
+replace = '''        PERFORM pg_notify('workflow_done', NEW.id::text);'''
+command = 'cargo test -p horsies-core --lib -- sql_tests::run_function_names_sql::the_core_listens_on_the_run_done_channel --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_runnames_" }
+
+[[check]]
+id = "run-names-core-listens-on-the-run-done-channel"
+file = "core/src/broker/process_listener.rs"
+find = '''pub const RUN_DONE_CHANNEL: &str = "horsies_run_done";'''
+replace = '''pub const RUN_DONE_CHANNEL: &str = "workflow_done";'''
+command = 'cargo test -p horsies-core --lib -- sql_tests::run_function_names_sql::the_core_listens_on_the_run_done_channel --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_runnames_" }
+
+[[check]]
+id = "run-names-web-events-listen-on-run-status"
+file = "core/src/web/events.rs"
+find = '''    ("horsies_run_status", "workflows"),'''
+replace = '''    ("horsies_workflow_status", "workflows"),'''
+command = 'cargo test -p horsies-core --lib --features web -- sql_tests::run_function_names_sql::the_web_events_listen_on_the_run_status_channel --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_runnames_" }
+
+[[check]]
+id = "run-names-contract-lists-the-run-done-channel"
+file = "tools/contract-check/src/lib.rs"
+find = '''        channel: NotifyChannel::Exact("horsies_run_done"),'''
+replace = '''        channel: NotifyChannel::Exact("workflow_done"),'''
+command = 'cargo test -p horsies-contract-check --lib -- tests::every_pg_notify_channel_of_the_chain_is_listed --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "run-names-contract-reads-the-functions-in-force"
+file = "tools/contract-check/src/tests.rs"
+find = '''    let mut found: Vec<NotifyChannel> = live_function_texts(&files)
+        .values()
+        .flat_map(|text| notify_channels(text))'''
+replace = '''    let mut found: Vec<NotifyChannel> = files
+        .iter()
+        .flat_map(|(_, _, text)| notify_channels(text))'''
+command = 'cargo test -p horsies-contract-check --lib -- tests::every_pg_notify_channel_of_the_chain_is_listed --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "run-names-contract-scan-moves-a-renamed-text"
+file = "tools/contract-check/src/tests.rs"
+find = '''                    let _replaced = live.insert(renamed, body);'''
+replace = '''                    let _replaced = (renamed, body);'''
+command = 'cargo test -p horsies-contract-check --lib -- tests::the_function_scan_follows_creates_renames_and_drops --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "run-names-python-chain-reader-follows-a-rename"
+file = "clients/python/tests/baseline_sql.py"
+find = '''            installed = _renamed(installed, renamed, event.group('new_name'))
+            continue'''
+replace = '''            continue'''
+command = "cd clients/python && uv run pytest tests/unit/test_chain_function_reader.py -q"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "run-names-enqueue-takes-the-original-lineage"
+file = "core/migrations/1031_run_function_names.sql"
+find = '''        WHEN 'ORIGINAL' THEN'''
+replace = '''        WHEN 'FIRST_RUN' THEN'''
+command = 'cargo test -p horsies-core --lib -- sql_tests::run_function_names_sql::the_enqueue_refuses_first_run_and_takes_original --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_runnames_" }
+
+[[check]]
+id = "run-names-a-contract-change-runs-only-in-an-advance"
+file = "core/src/broker/migrations.rs"
+find = '''        (MigrationLocking::Online, ContractChange::NeedsAdvance) => AdvanceRule::OnlyInAnAdvance,'''
+replace = '''        (MigrationLocking::Online, ContractChange::NeedsAdvance) => AdvanceRule::AnyStage,'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_needs_advance_migration_at_the_own_settled_line_is_a_release_defect --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_runnames_" }
+
+[[check]]
+id = "run-names-snapshot-lists-the-migrations-of-an-advance"
+file = "core/src/broker/migrations.rs"
+find = '''            |migration| match advance_rule(migration.locking, migration.contract) {
+                AdvanceRule::OnlyInAnAdvance => true,
+                AdvanceRule::AnyStage => false,
+            },'''
+replace = '''            |migration| migration.locking == MigrationLocking::Exclusive,'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::the_migrations_of_an_advance_are_the_exclusive_and_the_needs_advance_ones --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_runnames_" }
+
+[[check]]
+id = "run-names-contract-check-finds-an-added-advance-migration"
+file = "tools/contract-check/src/lib.rs"
+find = '''            ContractItem::AdvanceMigration { version } => {
+                Some(ContractChange::AdvanceMigrationAdded { version })
+            }'''
+replace = '''            ContractItem::AdvanceMigration { .. } => None,'''
+command = 'cargo test -p horsies-contract-check --lib -- tests::each_change_of_the_contract_is_found --exact'
 expect = "fail"
 timeout_minutes = 45

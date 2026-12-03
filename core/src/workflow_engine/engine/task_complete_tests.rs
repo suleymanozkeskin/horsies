@@ -1,5 +1,5 @@
 //! Tests of `on_workflow_task_complete`: phase 2 of a finished workflow task
-//! through `horsies_workflow_node_finish` (database, needs
+//! through `horsies_run_node_finish` (database, needs
 //! `0005_workflow_functions.sql`). One test per outcome of its catalog that a
 //! seed can reach: `Applied`, `AppliedWorkflowEnded` (CANCELLED and FAILED),
 //! `AlreadyApplied`, `PendingAbsent`, `RecordKept` and `NodeFinish`. Two
@@ -428,7 +428,7 @@ async fn fail_task(pool: &TestPool, task_id: Uuid, error: &TaskError) {
 
 /// The node that phase 2 writes FAILED pauses its workflow (`on_error`
 /// `pause`), and the workflow takes the error of that node, not the error of
-/// the node that failed before it (`horsies_workflow_record_failure`).
+/// the node that failed before it (`horsies_run_record_failure`).
 #[tokio::test]
 async fn a_pausing_workflow_records_the_error_of_the_node_that_phase_two_failed() {
     let broker = test_broker().await;

@@ -35,7 +35,7 @@ use crate::test_support::sql::{self, TestPool};
 const ONE_STATEMENT: u32 = 1;
 
 /// The round trips of a step that owes one child start: `BEGIN`, the step,
-/// `horsies_workflow_child_start`, `COMMIT`.
+/// `horsies_run_child_start`, `COMMIT`.
 const STEP_WITH_CHILD_START: u32 = 4;
 
 /// The dependents of node A in the `fanout` shape.
@@ -209,7 +209,7 @@ async fn node_statuses(pool: &TestPool, workflow_id: Uuid) -> Vec<String> {
 // ---------------------------------------------------------------------------
 
 /// `test_phase_one_of_a_success_is_one_statement` (`chain`, `single`): phase 1
-/// of a success is one round trip, `horsies_finish_workflow_success`.
+/// of a success is one round trip, `horsies_finish_graph_node_task_success`.
 #[tokio::test]
 async fn phase_one_of_a_success_is_one_round_trip() {
     let db = IsolatedDatabase::create().await;
@@ -385,7 +385,7 @@ fn child_of_shape(name: &str, chained: bool) -> WorkflowSpec {
 }
 
 /// `TestBatchedStartShape.test_statement_count_flat_in_root_count`: a start
-/// of plain roots is one round trip (`horsies_workflow_start`), for one root
+/// of plain roots is one round trip (`horsies_run_start`), for one root
 /// and for 50.
 #[tokio::test]
 async fn a_start_is_one_round_trip_for_one_root_and_for_fifty() {

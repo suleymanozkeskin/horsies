@@ -1,6 +1,6 @@
 """The phase-2 apply functions plan their history lookup once per connection.
 
-horsies_workflow_node_apply (the apply step of the node finish) and
+horsies_run_node_apply (the apply step of the node finish) and
 horsies_phase2_consume carry plan_cache_mode = force_generic_plan, so the
 lookup through the partitioned history parent prunes leaves at run time
 instead of planning over every leaf on each call. The setting is
@@ -28,7 +28,7 @@ async def test_function_forces_a_generic_plan(broker: PostgresBroker) -> None:
                 text("""
                 SELECT array_to_string(proconfig, ',')
                 FROM pg_proc
-                WHERE oid = to_regprocedure('horsies_workflow_node_apply(uuid,boolean)')
+                WHERE oid = to_regprocedure('horsies_run_node_apply(uuid,boolean)')
             """)
             )
         ).scalar_one()

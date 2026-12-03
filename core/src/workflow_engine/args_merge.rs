@@ -191,7 +191,7 @@ pub(crate) enum ArgsFromRead {
     /// An object with a value that is not a JSON integer: the node fails
     /// with `args_from has non-int values for subworkflow task <index>`.
     /// `true` and `false` are refused, as Python's `_args_from_map` refuses a
-    /// `bool` and `horsies_workflow_task_node_refusal` refuses them for a
+    /// `bool` and `horsies_run_task_node_refusal` refuses them for a
     /// task node.
     NotIndexes,
 }
@@ -553,7 +553,7 @@ pub(crate) struct StoredInputRefused {
 ///   such a node, so it is stored data that does not parse).
 /// - A dependency that is not terminal: `None`, and the key is left out. Python reads the dependency results
 ///   from terminal rows only (`core/workflows/sql.py:523-530`), and the baseline input builder
-///   (`horsies_workflow_task_input`) does the same.
+///   (`horsies_run_task_input`) does the same.
 fn dependency_result(dep_idx: i32, dep: &DepResult) -> Option<DependencyEnvelope<'_>> {
     match (dep.status.as_str(), dep.result.as_deref()) {
         ("SKIPPED", _) => Some(DependencyEnvelope::Written(TaskResult::Err(
@@ -604,7 +604,7 @@ pub(crate) fn upstream_skipped_error(dep_idx: i32) -> TaskError {
 /// The entry of a COMPLETED or FAILED dependency whose stored result is NULL or empty:
 /// `RESULT_DESERIALIZATION_ERROR` naming the source node (its id, or `-` when it has none, its index and its
 /// task) and its status, with `data` `{"dependency_index": <index>}`. One form for the three readers: the
-/// baseline function `horsies_workflow_source_value` (`0005_workflow_functions.sql`) and Python
+/// baseline function `horsies_run_source_value` (`0005_workflow_functions.sql`) and Python
 /// `_missing_result_entry` (`core/workflows/engine.py`) build the same entry. Pure.
 pub(crate) fn missing_result_error(
     dep_idx: i32,
@@ -1029,7 +1029,7 @@ mod tests {
         assert_eq!(error.data_value(), Some(json!({"dependency_index": 3})));
     }
 
-    /// The entry of `horsies_workflow_source_value` (0005) and Python `_missing_result_entry`, for a NULL and an
+    /// The entry of `horsies_run_source_value` (0005) and Python `_missing_result_entry`, for a NULL and an
     /// empty stored result.
     #[test]
     fn a_terminal_dependency_with_no_result_gives_result_deserialization_error() {

@@ -12,7 +12,8 @@
 //! (with parameter defaults) and procedures of the schema, the columns, the
 //! attributes of the composite types, the CHECK, UNIQUE, PRIMARY KEY and
 //! FOREIGN KEY constraints, the unique indexes that no constraint owns, the
-//! triggers, the `Exclusive` migrations and the cross-build protocol
+//! triggers, the migrations that run only in an advance and the cross-build
+//! protocol
 //! ([`protocol_items`]). [`compute_snapshot`] applies the embedded migration
 //! chain to an empty database and reads the catalog.
 //!
@@ -242,8 +243,10 @@ pub enum ContractItem {
     UniqueIndex(TableObjectItem),
     Trigger(TableObjectItem),
     TypeAttribute(TypeAttributeItem),
-    /// A migration that takes `Exclusive` locks.
-    ExclusiveMigration {
+    /// A migration that runs only in an advance: an `Exclusive` lock or a
+    /// `NeedsAdvance` contract change
+    /// ([`horsies_core::advance_migration_versions`]).
+    AdvanceMigration {
         version: i64,
     },
     Protocol(ProtocolItem),
@@ -301,7 +304,7 @@ impl ContractItem {
                 "attribute {}.{} {} {}",
                 item.type_name, item.position, item.name, item.data_type
             ),
-            Self::ExclusiveMigration { version } => format!("migration {version} EXCLUSIVE"),
+            Self::AdvanceMigration { version } => format!("migration {version} ADVANCE"),
             Self::Protocol(item) => format!("protocol {}", item.0),
         }
     }
@@ -317,8 +320,8 @@ impl ContractItem {
             "trigger" => Self::parse_table_object(rest).map(Self::Trigger),
             "attribute" => Self::parse_attribute(rest),
             "migration" => {
-                let version = rest.strip_suffix(" EXCLUSIVE")?;
-                Some(Self::ExclusiveMigration {
+                let version = rest.strip_suffix(" ADVANCE")?;
+                Some(Self::AdvanceMigration {
                     version: version.parse().ok()?,
                 })
             }
@@ -503,7 +506,7 @@ impl Snapshot {
                 | ContractItem::UniqueIndex(_)
                 | ContractItem::Trigger(_)
                 | ContractItem::TypeAttribute(_)
-                | ContractItem::ExclusiveMigration { .. }
+                | ContractItem::AdvanceMigration { .. }
                 | ContractItem::Protocol(_) => None,
             })
             .collect()
@@ -520,7 +523,7 @@ impl Snapshot {
                 | ContractItem::Constraint(_)
                 | ContractItem::UniqueIndex(_)
                 | ContractItem::Trigger(_)
-                | ContractItem::ExclusiveMigration { .. }
+                | ContractItem::AdvanceMigration { .. }
                 | ContractItem::Protocol(_) => None,
             })
             .collect()
@@ -546,7 +549,9 @@ pub enum ContractChange {
     AttributeAddedToExistingType(TypeAttributeItem),
     /// A NOT NULL column with no default on a table that existed.
     RequiredColumnAddedToExistingTable(ColumnItem),
-    ExclusiveMigrationAdded {
+    /// A migration that runs only in an advance: a database settled at the
+    /// older line refuses it, so the change needs the next line.
+    AdvanceMigrationAdded {
         version: i64,
     },
     ProtocolItemAdded(ProtocolItem),
@@ -581,8 +586,11 @@ impl fmt::Display for ContractChange {
                 "NOT NULL column with no default added to an existing table: {}",
                 ContractItem::Column(item.clone()).render()
             ),
-            Self::ExclusiveMigrationAdded { version } => {
-                write!(formatter, "Exclusive migration added: {version}")
+            Self::AdvanceMigrationAdded { version } => {
+                write!(
+                    formatter,
+                    "migration that runs only in an advance added: {version}"
+                )
             }
             Self::ProtocolItemAdded(item) => {
                 write!(formatter, "protocol item added: {}", item.0)
@@ -634,8 +642,8 @@ pub fn contract_changes(base: &Snapshot, computed: &Snapshot) -> Vec<ContractCha
                 | (Nullability::Nullable, DefaultState::NoDefault)
                 | (Nullability::Nullable, DefaultState::HasDefault) => None,
             },
-            ContractItem::ExclusiveMigration { version } => {
-                Some(ContractChange::ExclusiveMigrationAdded { version })
+            ContractItem::AdvanceMigration { version } => {
+                Some(ContractChange::AdvanceMigrationAdded { version })
             }
             ContractItem::Protocol(protocol) => Some(ContractChange::ProtocolItemAdded(protocol)),
             ContractItem::Function(_) => None,
@@ -909,7 +917,7 @@ pub enum NotifyChannel {
 pub enum NotifyPayload {
     TaskId,
     WorkerId,
-    WorkflowId,
+    RunId,
     /// The task id, a space and the claim generation (`claimed_at`) as epoch
     /// microseconds.
     CancelNotice,
@@ -953,12 +961,12 @@ pub const NOTIFY_DECLARATIONS: [NotifyDeclaration; 8] = [
         payload: NotifyPayload::WorkerId,
     },
     NotifyDeclaration {
-        channel: NotifyChannel::Exact("workflow_done"),
-        payload: NotifyPayload::WorkflowId,
+        channel: NotifyChannel::Exact("horsies_run_done"),
+        payload: NotifyPayload::RunId,
     },
     NotifyDeclaration {
-        channel: NotifyChannel::Exact("horsies_workflow_status"),
-        payload: NotifyPayload::WorkflowId,
+        channel: NotifyChannel::Exact("horsies_run_status"),
+        payload: NotifyPayload::RunId,
     },
 ];
 
@@ -970,7 +978,7 @@ fn notify_item(declaration: &NotifyDeclaration) -> ProtocolItem {
     let payload = match declaration.payload {
         NotifyPayload::TaskId => "task_id".to_owned(),
         NotifyPayload::WorkerId => "worker_id".to_owned(),
-        NotifyPayload::WorkflowId => "workflow_id".to_owned(),
+        NotifyPayload::RunId => "run_id".to_owned(),
         NotifyPayload::CancelNotice => "task_id claim_generation_epoch_microseconds".to_owned(),
         NotifyPayload::Words(words) => format!("one of {}", words.join(",")),
     };
@@ -1337,12 +1345,12 @@ async fn require_empty_schema(client: &Client) -> Result<(), ComputeSnapshotErro
     }
 }
 
-/// One item per migration of the embedded chain that declares `Exclusive`
-/// locking ([`horsies_core::exclusive_migration_versions`]). Pure.
-pub fn exclusive_migration_items() -> Vec<ContractItem> {
-    horsies_core::exclusive_migration_versions()
+/// One item per migration of the embedded chain that runs only in an
+/// advance ([`horsies_core::advance_migration_versions`]). Pure.
+pub fn advance_migration_items() -> Vec<ContractItem> {
+    horsies_core::advance_migration_versions()
         .into_iter()
-        .map(|version| ContractItem::ExclusiveMigration { version })
+        .map(|version| ContractItem::AdvanceMigration { version })
         .collect()
 }
 
@@ -1362,7 +1370,7 @@ pub async fn compute_snapshot(url: &str) -> Result<Snapshot, ComputeSnapshotErro
     broker.close().await;
     migrated.map_err(|cause| ComputeSnapshotError::Migrate { cause })?;
     let mut items = read_catalog_items(&client).await?;
-    items.extend(exclusive_migration_items());
+    items.extend(advance_migration_items());
     items.extend(protocol_items());
     Snapshot::new(items).map_err(|cause| ComputeSnapshotError::Snapshot { cause })
 }

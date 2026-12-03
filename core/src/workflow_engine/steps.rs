@@ -16,7 +16,7 @@
 //!   pools again. A row that breaks the outcome contract of its function is a
 //!   [`StepContractError`].
 //! - A step that owes child starts runs in a transaction: the step, then
-//!   `horsies_workflow_child_start` for each owed child start that the unit
+//!   `horsies_run_child_start` for each owed child start that the unit
 //!   has room for (`child_start.rs`), then the deferral of the rest back to
 //!   READY with no child, then `COMMIT`. Each child that starts commits with
 //!   its node and link. After the commit, the same call starts the deferred
@@ -67,29 +67,29 @@ use crate::workflow_engine::start::MAX_SUBWORKFLOW_DEPTH;
 // Statements
 // ---------------------------------------------------------------------------
 
-/// `horsies_workflow_pause(workflow_id, release_line)`: pauses a RUNNING
+/// `horsies_run_pause(workflow_id, release_line)`: pauses a RUNNING
 /// workflow and its RUNNING descendants, abandons the CLAIMED tasks behind
 /// their live nodes and puts those nodes back to READY, in one statement. The
 /// release line of the build ([`RELEASE_LINE`]) is checked first.
 pub(crate) static PAUSE: TypedStatement = TypedStatement::new(
-    "horsies_workflow_pause",
+    "horsies_run_pause",
     "SELECT outcome, paused_workflow_ids, abandoned_task_ids
-     FROM horsies_workflow_pause($1, $2)",
+     FROM horsies_run_pause($1, $2)",
     &[ParameterType::Uuid, ParameterType::Int4],
 );
 
-/// `horsies_workflow_cancel(workflow_id, release_line)`: cancels a workflow
+/// `horsies_run_cancel(workflow_id, release_line)`: cancels a workflow
 /// tree, the tasks behind its ENQUEUED nodes, and skips its waiting nodes, in
 /// one statement. The release line of the build ([`RELEASE_LINE`]) is checked
 /// first.
 pub(crate) static CANCEL: TypedStatement = TypedStatement::new(
-    "horsies_workflow_cancel",
+    "horsies_run_cancel",
     "SELECT outcome, cancelled_workflow_ids, cancelled_task_ids
-     FROM horsies_workflow_cancel($1, $2)",
+     FROM horsies_run_cancel($1, $2)",
     &[ParameterType::Uuid, ParameterType::Int4],
 );
 
-/// The columns that the core reads from a row of `horsies_workflow_step_row`:
+/// The columns that the core reads from a row of `horsies_run_advance_row`:
 /// the `OUTCOME` columns, the `CHILD_START` columns that the host build of a
 /// child reads (`workflow_name`: the name of the parent workflow), and the
 /// `SOURCE` columns that its `args_from` members take.
@@ -107,12 +107,12 @@ macro_rules! step_row_select {
 }
 pub(crate) use step_row_select;
 
-/// `horsies_workflow_node_finish(task_id, wake, dependents)`: phase 2 of a
+/// `horsies_run_node_finish(task_id, wake, dependents)`: phase 2 of a
 /// finished workflow task. Parameters: the task id, whether the statement
 /// sends the capacity wake of the task's queue, and [`Dependents`].
 pub(crate) static NODE_FINISH: TypedStatement = TypedStatement::new(
-    "horsies_workflow_node_finish",
-    step_row_select!("horsies_workflow_node_finish($1, $2, $3)"),
+    "horsies_run_node_finish",
+    step_row_select!("horsies_run_node_finish($1, $2, $3)"),
     &[
         ParameterType::Uuid,
         ParameterType::Bool,
@@ -120,30 +120,30 @@ pub(crate) static NODE_FINISH: TypedStatement = TypedStatement::new(
     ],
 );
 
-/// `horsies_workflow_child_finish(child_workflow_id)`: advances the parent
+/// `horsies_run_child_finish(child_workflow_id)`: advances the parent
 /// node of a terminal child workflow, one level.
 pub(crate) static CHILD_FINISH: TypedStatement = TypedStatement::new(
-    "horsies_workflow_child_finish",
-    step_row_select!("horsies_workflow_child_finish($1)"),
+    "horsies_run_child_finish",
+    step_row_select!("horsies_run_child_finish($1)"),
     &[ParameterType::Uuid],
 );
 
-/// `horsies_workflow_phase2_recover(task_id, attempt_bound)`: phase-2
+/// `horsies_run_phase2_recover(task_id, attempt_bound)`: phase-2
 /// recovery of one record, in the caller's transaction. A retaining
 /// disposition adds one attempt to the record and, at the bound, quarantines
 /// its evidence (`detail`: the verdict).
 pub(crate) static PHASE2_RECOVER: TypedStatement = TypedStatement::new(
-    "horsies_workflow_phase2_recover",
-    step_row_select!("horsies_workflow_phase2_recover($1, $2)"),
+    "horsies_run_phase2_recover",
+    step_row_select!("horsies_run_phase2_recover($1, $2)"),
     &[ParameterType::Uuid, ParameterType::Int4],
 );
 
-/// `horsies_workflow_resume(workflow_id, release_line)`: resumes a PAUSED
+/// `horsies_run_resume(workflow_id, release_line)`: resumes a PAUSED
 /// workflow tree, in the caller's transaction. The release line of the build
 /// ([`RELEASE_LINE`]) is checked first.
 pub(crate) static RESUME: TypedStatement = TypedStatement::new(
-    "horsies_workflow_resume",
-    step_row_select!("horsies_workflow_resume($1, $2)"),
+    "horsies_run_resume",
+    step_row_select!("horsies_run_resume($1, $2)"),
     &[ParameterType::Uuid, ParameterType::Int4],
 );
 
@@ -211,7 +211,7 @@ pub(crate) trait StepDisposition: Sized {
     fn from_text(text: &str) -> Option<Self>;
 }
 
-/// Whether `horsies_workflow_node_finish` reads the dependents of the node.
+/// Whether `horsies_run_node_finish` reads the dependents of the node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Dependents {
     /// Phase 1 reported that no node depends on this node: the function
@@ -231,7 +231,7 @@ impl Dependents {
     }
 }
 
-/// Why `horsies_workflow_node_apply` kept a phase-2 record and wrote nothing:
+/// Why `horsies_run_node_apply` kept a phase-2 record and wrote nothing:
 /// the stored result did not pass its check. Public through
 /// `WorkflowTaskCompletionError::RecordKept`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -258,9 +258,9 @@ impl SourceFailure {
     }
 }
 
-/// The disposition of `horsies_workflow_node_finish` and
-/// `horsies_workflow_phase2_recover` (the dispositions of
-/// `horsies_workflow_node_apply`).
+/// The disposition of `horsies_run_node_finish` and
+/// `horsies_run_phase2_recover` (the dispositions of
+/// `horsies_run_node_apply`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NodeFinishDisposition {
     /// The node was written and the workflow is live: the failure policy,
@@ -293,7 +293,7 @@ impl StepDisposition for NodeFinishDisposition {
     }
 }
 
-/// The disposition of `horsies_workflow_child_finish`.
+/// The disposition of `horsies_run_child_finish`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ChildFinishDisposition {
     /// The parent node was written, then the parent's progression ran.
@@ -324,7 +324,7 @@ impl StepDisposition for ChildFinishDisposition {
     }
 }
 
-/// The disposition of `horsies_workflow_resume`.
+/// The disposition of `horsies_run_resume`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ResumeDisposition {
     /// The workflow and its PAUSED descendants are RUNNING.
@@ -772,7 +772,7 @@ impl ParentAdvanceDrive {
     }
 }
 
-/// What `horsies_workflow_pause` did.
+/// What `horsies_run_pause` did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PauseOutcome {
     /// The workflow and its RUNNING descendants are PAUSED (the root first).
@@ -788,7 +788,7 @@ pub(crate) enum PauseOutcome {
     NotFound,
 }
 
-/// What `horsies_workflow_cancel` did.
+/// What `horsies_run_cancel` did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CancelOutcome {
     /// The workflow and its PENDING, RUNNING and PAUSED descendants are
@@ -920,7 +920,7 @@ pub(crate) async fn node_finish_alone(
 
 /// Phase 2 of a finished workflow task in a transaction, on the worker
 /// reserve: `BEGIN`, the step with the dependents read, one
-/// `horsies_workflow_child_start` per owed child start, `COMMIT`. The form
+/// `horsies_run_child_start` per owed child start, `COMMIT`. The form
 /// for a node from which a sub-workflow node is reachable, and for a phase 2
 /// whose phase-1 outcome is not at hand. The units after the commit have
 /// no time bound ([`DriveBudget::UnitCountOnly`]): a phase 2 has no deadline
@@ -951,8 +951,8 @@ pub(crate) async fn node_finish_in_transaction(
 
 /// Phase-2 recovery of one record in a transaction, on the reserve
 /// ([`CheckoutClass::Reserved`], the reaper's class): `BEGIN`,
-/// `horsies_workflow_phase2_recover` (the body of the node finish with no
-/// wake and the dependents read), one `horsies_workflow_child_start` per
+/// `horsies_run_phase2_recover` (the body of the node finish with no
+/// wake and the dependents read), one `horsies_run_child_start` per
 /// owed child start, `COMMIT`. `attempt_bound` is the quarantine bound of a
 /// retaining record (3 to 1000; the function refuses others with 22023).
 /// The units after the commit take at most one unit deadline in sum
@@ -1000,7 +1000,7 @@ pub(crate) async fn advance_parents(
 }
 
 /// Advances the parent nodes above child workflows that committed steps
-/// ended: `horsies_workflow_child_finish`, one transaction per level (with
+/// ended: `horsies_run_child_finish`, one transaction per level (with
 /// the child starts that the level owes), while the levels name further
 /// ended children.
 ///
@@ -1173,7 +1173,7 @@ pub(crate) async fn checkout(
 }
 
 /// Runs one step statement in a transaction on the broker's main core pool:
-/// `BEGIN`, the step, `horsies_workflow_child_start` for each owed child
+/// `BEGIN`, the step, `horsies_run_child_start` for each owed child
 /// start that the unit has room for (and for each that those owe in turn),
 /// the deferral of the rest back to READY with no child, then `COMMIT`. The
 /// write token of the broker handle is held until the transaction ends.
@@ -1606,7 +1606,7 @@ async fn run_in_transaction_on<D: StepDisposition>(
 // Decoders
 // ---------------------------------------------------------------------------
 
-/// Decodes the one row of `horsies_workflow_pause`. Pure.
+/// Decodes the one row of `horsies_run_pause`. Pure.
 pub(crate) fn pause_outcome(rows: Vec<Row>) -> Result<PauseOutcome, StepContractError> {
     let row = one_row(rows, &PAUSE)?;
     let outcome: String = column(&row, &PAUSE, "outcome")?;
@@ -1624,7 +1624,7 @@ pub(crate) fn pause_outcome(rows: Vec<Row>) -> Result<PauseOutcome, StepContract
     }
 }
 
-/// Decodes the one row of `horsies_workflow_cancel`. Pure.
+/// Decodes the one row of `horsies_run_cancel`. Pure.
 pub(crate) fn cancel_outcome(rows: Vec<Row>) -> Result<CancelOutcome, StepContractError> {
     let row = one_row(rows, &CANCEL)?;
     let outcome: String = column(&row, &CANCEL, "outcome")?;
@@ -1642,7 +1642,7 @@ pub(crate) fn cancel_outcome(rows: Vec<Row>) -> Result<CancelOutcome, StepContra
     }
 }
 
-/// Decodes the rows of a step function (`SETOF horsies_workflow_step_row`):
+/// Decodes the rows of a step function (`SETOF horsies_run_advance_row`):
 /// exactly one `OUTCOME` row, any number of `CHILD_START` rows, and the
 /// `SOURCE` rows of the owed child starts, each attached to the
 /// `CHILD_START` row of its node. Row order does not matter. Pure.

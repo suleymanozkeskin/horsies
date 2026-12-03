@@ -80,7 +80,7 @@ use self::parse::workflow_ctx_text;
 // ---------------------------------------------------------------------------
 
 /// The form of a workflow task's phase-2 statement
-/// (`horsies_workflow_node_finish`).
+/// (`horsies_run_node_finish`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PhaseTwoForm {
     /// The phase-1 outcome named the step from the node facts.
@@ -484,7 +484,7 @@ fn input_refused(refusal: &InputRefused) -> TaskError {
 /// Phase 1 of finalization: write the outcome of the attempt in one statement.
 ///
 /// - The success of a plain task: `horsies_complete_task_fused`.
-/// - The success of a workflow task: `horsies_finish_workflow_success`.
+/// - The success of a workflow task: `horsies_finish_graph_node_task_success`.
 /// - A failure, and a result that is not valid JSON:
 ///   `horsies_finish_failed_attempt`, with the retry that the policy admits.
 ///
@@ -1086,7 +1086,7 @@ fn envelope_error(task_id: Uuid, error: &serde_json::Error) -> FinalizeError {
 /// task result and its phase-2 record are durable and phase-2 recovery
 /// applies them.
 ///
-/// A workflow task runs `horsies_workflow_node_finish` on the worker reserve
+/// A workflow task runs `horsies_run_node_finish` on the worker reserve
 /// ([`finish_workflow_node`]), which sends the capacity wake when phase 1 did
 /// not. A plain task sends the wake as one statement on the main core pool,
 /// on the reserve, when phase 1 did not; an error of the wake is a phase-2
@@ -1202,14 +1202,14 @@ pub(crate) fn capacity_wake(queue_name: &str) -> Phase2Wake {
 ///
 /// | Form | Statements |
 /// |---|---|
-/// | `NoDependents` | `horsies_workflow_node_finish(task, wake, 'NONE')`, one statement in autocommit |
-/// | `DependentsWithoutSubworkflow` | `horsies_workflow_node_finish(task, wake, 'READ')`, one statement in autocommit |
-/// | `SubworkflowReachable`, `NotKnown` | `BEGIN`; `horsies_workflow_node_finish(task, wake, 'READ')`; `horsies_workflow_child_start` per owed child start; `COMMIT` |
+/// | `NoDependents` | `horsies_run_node_finish(task, wake, 'NONE')`, one statement in autocommit |
+/// | `DependentsWithoutSubworkflow` | `horsies_run_node_finish(task, wake, 'READ')`, one statement in autocommit |
+/// | `SubworkflowReachable`, `NotKnown` | `BEGIN`; `horsies_run_node_finish(task, wake, 'READ')`; `horsies_run_child_start` per owed child start; `COMMIT` |
 ///
 /// `wake` is true when phase 1 did not send the capacity wake; the statement
 /// sends it on the channel of the node row's queue, delivered at its commit.
 /// A call that finds no phase-2 record (a replay) sends no wake
-/// (`horsies_workflow_node_apply`, `0005_workflow_functions.sql:1914-1919`).
+/// (`horsies_run_node_apply`, `0005_workflow_functions.sql:1914-1919`).
 ///
 /// A retaining disposition (the stored result did not pass its check) writes
 /// nothing and is a phase-2 error that is not retried; phase-2 recovery

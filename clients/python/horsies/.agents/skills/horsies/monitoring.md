@@ -266,7 +266,7 @@ A task that reaches a terminal status leaves `horsies_tasks` for the
 `horsies_task_history` archive in the same transaction. Detail, result, and
 attempt-history reads resolve on **both** sides, so a moved task still
 answers. `get_task_detail` and `get_workflow_node` each send one statement
-(`horsies_monitoring_task_detail`, `horsies_monitoring_workflow_node`), so
+(`horsies_monitoring_task_detail`, `horsies_monitoring_graph_node`), so
 the live read and the history read see the same rows.
 
 `TaskDetailNotFound.reason` is a `TaskAbsenceReason`. The web route answers
@@ -432,7 +432,7 @@ an outcome.
 
 The web app subscribes on the process listener of its broker (no connection
 of its own; subscriptions start at the first stream) to `horsies_task_status`,
-`horsies_workflow_status`, and `horsies_worker_state`, coalesces notifies
+`horsies_run_status`, and `horsies_worker_state`, coalesces notifies
 (250 ms), and fans out over `GET /api/events` (SSE). After a listener
 reconnect each stream gets one event with no ids per topic; a broker with
 `SchemaMode.ASSUME_INITIALIZED` has no listener, and its stream sends `degraded`.

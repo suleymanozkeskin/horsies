@@ -73,7 +73,7 @@ class TestWorkflowStatusTerminal:
         assert WorkflowStatus.EXPIRED.is_terminal is True
 
     def test_expired_status_notifies_result_waiters(self) -> None:
-        sql = installed_function('horsies_notify_workflow_status_change')
+        sql = installed_function('horsies_notify_run_status_change')
         assert "'COMPLETED', 'FAILED', 'CANCELLED', 'PAUSED', 'EXPIRED'" in sql
 
     def test_non_terminal_members(self) -> None:

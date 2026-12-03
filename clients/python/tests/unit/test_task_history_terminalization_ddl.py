@@ -37,7 +37,7 @@ COMPLETE_FUSED_FUNCTION = 'horsies_complete_task_fused'
 COMPLETE_FUSED_BATCH_FUNCTION = 'horsies_complete_tasks_fused'
 FINISH_FAILED_ATTEMPT_FUNCTION = 'horsies_finish_failed_attempt'
 FINISH_STALE_ATTEMPT_FUNCTION = 'horsies_finish_stale_attempt'
-FINISH_WORKFLOW_SUCCESS_FUNCTION = 'horsies_finish_workflow_success'
+FINISH_WORKFLOW_SUCCESS_FUNCTION = 'horsies_finish_graph_node_task_success'
 
 
 def _functions(*names: str) -> list[str]:
@@ -75,8 +75,8 @@ def workflow_node_family_fragments() -> list[str]:
         'horsies_cancel_owned_node',
         'horsies_abandon_owned_nodes',
         'horsies_cancel_owned_nodes',
-        'horsies_abandon_nodes_of_paused_workflows',
-        'horsies_cancel_nodes_of_cancelled_workflow',
+        'horsies_abandon_nodes_of_paused_runs',
+        'horsies_cancel_nodes_of_cancelled_run',
     )
 
 

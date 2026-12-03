@@ -91,7 +91,7 @@ CREATE FUNCTION sin_plain_keyed(p_id uuid, p_fingerprint_seed text, p_key_seed t
     SELECT outcome FROM horsies_enqueue_task(
         p_id, 'sin.task', 'q_sin', 100, '{"x":1}', NULL, 'ISOLATED', 'forever', TRUE, 3, NULL,
         now(), 'NOW', NULL, NULL, 1::smallint, sha256(p_fingerprint_seed::bytea),
-        'FIRST_RUN', NULL, NULL, 'KEYED', sha256(p_key_seed::bytea), 1::smallint, interval '1 hour', 'FIRST',
+        'ORIGINAL', NULL, NULL, 'KEYED', sha256(p_key_seed::bytea), 1::smallint, interval '1 hour', 'FIRST',
         'NO_CARRIER', NULL, NULL, build_release_line()
     )
 $$;

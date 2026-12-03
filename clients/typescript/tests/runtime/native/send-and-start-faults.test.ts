@@ -48,7 +48,7 @@ void requireDevAddon();
 const SEND_STATEMENT_FRAGMENT = "horsies_enqueue_task";
 
 /** The SQL text that the core's workflow start statement holds. */
-const START_STATEMENT_FRAGMENT = "horsies_workflow_start";
+const START_STATEMENT_FRAGMENT = "horsies_run_start";
 
 /** The starts that run at once in the concurrent-start tests: more than the 5 connections of the test pool. */
 const CONCURRENT_STARTS = 8;

@@ -2,7 +2,7 @@
 //!
 //! `horsies_finish_failed_attempt` and `horsies_finish_stale_attempt` return
 //! the ten shared outcome columns and the same nine more;
-//! `horsies_finish_workflow_success` returns the ten and four more. The last
+//! `horsies_finish_graph_node_task_success` returns the ten and four more. The last
 //! two of each are the node facts that phase 1 reads after the move of a
 //! workflow task: `node_has_dependents` and `downstream_subworkflow`. A miss
 //! carries the shared classifier's row unchanged with the extra columns NULL,
@@ -232,7 +232,7 @@ pub enum StaleAttemptOutcome {
     Refused(AttemptWriteRefusal),
 }
 
-/// What `horsies_finish_workflow_success` reported.
+/// What `horsies_finish_graph_node_task_success` reported.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorkflowSuccessOutcome {
     /// The attempt row, the history row and the phase-2 record of the node
@@ -733,7 +733,7 @@ fn decode_stale_attempt(
     }
 }
 
-/// Decode the one row of `horsies_finish_workflow_success`.
+/// Decode the one row of `horsies_finish_graph_node_task_success`.
 pub fn decode_workflow_success_row(
     row: &Row,
 ) -> Result<WorkflowSuccessOutcome, OutcomeDecodeError> {

@@ -38,12 +38,12 @@ static PAUSED_EXPIRY_CANDIDATES: TypedStatement = TypedStatement::new(
     &[ParameterType::Int8, ParameterType::Int8],
 );
 
-/// `horsies_workflow_expire_paused(workflow_id, older_than_us, error)`: expires
+/// `horsies_run_expire_paused(workflow_id, older_than_us, error)`: expires
 /// one PAUSED workflow older than the age, in one statement in autocommit.
 static EXPIRE_PAUSED: TypedStatement = TypedStatement::new(
-    "horsies_workflow_expire_paused",
+    "horsies_run_expire_paused",
     "SELECT outcome, observed_status, expired_task_ids
-     FROM horsies_workflow_expire_paused($1, $2, $3)",
+     FROM horsies_run_expire_paused($1, $2, $3)",
     &[
         ParameterType::Uuid,
         ParameterType::Int8,
@@ -55,7 +55,7 @@ static EXPIRE_PAUSED: TypedStatement = TypedStatement::new(
 // Outcomes
 // ---------------------------------------------------------------------------
 
-/// What `horsies_workflow_expire_paused` did with one candidate.
+/// What `horsies_run_expire_paused` did with one candidate.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum PausedExpiry {
     /// The workflow is EXPIRED; the tasks behind its ENQUEUED nodes moved to
@@ -69,7 +69,7 @@ enum PausedExpiry {
     NotFound,
 }
 
-/// Decodes the one row of `horsies_workflow_expire_paused`. Pure.
+/// Decodes the one row of `horsies_run_expire_paused`. Pure.
 fn paused_expiry_outcome(rows: Vec<Row>) -> Result<PausedExpiry, StepContractError> {
     let row = one_row(rows, &EXPIRE_PAUSED)?;
     let outcome: String = column(&row, &EXPIRE_PAUSED, "outcome")?;
@@ -164,14 +164,14 @@ async fn admit_workflow_write(
 // Public API
 // ---------------------------------------------------------------------------
 
-/// Cancels a workflow tree: `horsies_workflow_cancel`, one statement in autocommit (Python
+/// Cancels a workflow tree: `horsies_run_cancel`, one statement in autocommit (Python
 /// `WorkflowHandle.cancel_async`, `core/models/workflow/handle.py:1588-1765`).
 ///
 /// The function locks the root row, then its PENDING, RUNNING and PAUSED descendants in `(depth, id)`
 /// order, then the live tasks behind their nodes in id order, then their live nodes; it sets every locked
 /// workflow CANCELLED with `completed_at`, moves the tasks behind ENQUEUED nodes to history as cancelled,
 /// and skips the waiting nodes. A node whose task already started stays RUNNING until the task ends. The
-/// CANCELLED status change fires the `workflow_done` trigger per row.
+/// CANCELLED status change fires the `horsies_run_done` trigger per row.
 ///
 /// Outcomes:
 /// - `Ok(true)`: the tree is cancelled.
@@ -212,7 +212,7 @@ pub async fn cancel_workflow(broker: &PostgresBroker, workflow_id: Uuid) -> Hand
 /// `expire_paused_workflows`, `core/workflows/lifecycle.py:964-1096`).
 ///
 /// - One read of the candidates, oldest first ([`PAUSED_EXPIRY_CANDIDATES`]), then
-///   `horsies_workflow_expire_paused` per candidate, each one statement in autocommit. Every statement runs on
+///   `horsies_run_expire_paused` per candidate, each one statement in autocommit. Every statement runs on
 ///   the main core pool of `broker` with the reserve ([`CheckoutClass::Reserved`]): the reaper calls this.
 /// - The function locks the workflow row, then the live tasks behind its nodes, then its live nodes; it writes
 ///   EXPIRED only while the workflow is PAUSED and older than the age, so a resume that committed first wins.
@@ -363,14 +363,14 @@ fn python_timedelta_text(total_micros: u64) -> String {
     }
 }
 
-/// Pauses a workflow tree: `horsies_workflow_pause`, one statement in autocommit (Python
+/// Pauses a workflow tree: `horsies_run_pause`, one statement in autocommit (Python
 /// `pause_workflow`, `core/workflows/lifecycle.py:886-994`, with `cascade_pause_to_children`).
 ///
 /// The function moves the workflow RUNNING -> PAUSED, then its RUNNING descendants level by level in
 /// `(depth, id)` order; it abandons every CLAIMED task behind an ENQUEUED or RUNNING node of the paused tree
 /// (`PAUSE_ABANDON_WORKFLOW`) and puts the nodes of the abandoned tasks back to READY with no task, so a
 /// resume enqueues new task rows for them. Tasks that already run go on; their results do not enqueue
-/// new work until a resume. The status trigger sends one `workflow_done` per paused workflow at commit.
+/// new work until a resume. The status trigger sends one `horsies_run_done` per paused workflow at commit.
 ///
 /// Outcomes:
 /// - `Ok(true)`: the workflow was RUNNING and is PAUSED with its RUNNING descendants.
@@ -406,8 +406,8 @@ pub async fn pause_workflow(broker: &PostgresBroker, workflow_id: Uuid) -> Handl
     }
 }
 
-/// Resumes a workflow tree: `horsies_workflow_resume`, in a transaction (`BEGIN`, the step, one
-/// `horsies_workflow_child_start` per owed child start, `COMMIT`) on the main core pool as producer work (Python
+/// Resumes a workflow tree: `horsies_run_resume`, in a transaction (`BEGIN`, the step, one
+/// `horsies_run_child_start` per owed child start, `COMMIT`) on the main core pool as producer work (Python
 /// `resume_workflow`, `core/workflows/lifecycle.py:1084-1263`).
 ///
 /// The function moves the workflow PAUSED -> RUNNING with its PAUSED descendants, promotes their PENDING nodes,
@@ -570,7 +570,7 @@ fn resume_recovery_failed(
 
 #[cfg(test)]
 mod resume_idempotency_tests {
-    //! Resume outcomes through `horsies_workflow_resume`.
+    //! Resume outcomes through `horsies_run_resume`.
     use super::*;
     use crate::broker::PostgresBroker;
     use crate::test_support::sql::{self, TestPool};

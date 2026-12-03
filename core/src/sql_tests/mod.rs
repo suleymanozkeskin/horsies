@@ -26,6 +26,7 @@ mod notices_after_the_commit;
 mod release_line_sql;
 mod rerun_in_sql;
 mod retry_count_rule;
+mod run_function_names_sql;
 mod send_in_sql;
 mod terminalization_functions;
 mod workflow_events_sql;

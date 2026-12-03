@@ -1,5 +1,5 @@
 //! The workflow start on the core statement layer: the whole tree in one call
-//! of `horsies_workflow_start` (`0005_workflow_functions.sql`; the form of
+//! of `horsies_run_start` (`0005_workflow_functions.sql`; the form of
 //! migration 1002, `1002_workflow_start_command_fingerprint.sql`, takes the
 //! start command fingerprint of the top-level row).
 //!
@@ -12,7 +12,7 @@
 //! pre-built child.
 //!
 //! The same arrays describe the child tree of an owed child start
-//! (`horsies_workflow_child_start`, `child_start.rs`).
+//! (`horsies_run_child_start`, `child_start.rs`).
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -47,16 +47,16 @@ use crate::workflow_engine::steps::{
     ChildStartSource, OwedParentAdvances, StepContractError, StepDisposition,
 };
 
-/// `horsies_workflow_start`: the workflow rows of the tree (top-level first),
+/// `horsies_run_start`: the workflow rows of the tree (top-level first),
 /// the start call time, the node rows, the failed-node records, the trace
 /// kind, carrier text and trace id (`StoredTrace::columns`), the version
 /// and digest of the start command fingerprint of the top-level row
 /// ([`StartFingerprint`]), and the release line of the build
 /// ([`RELEASE_LINE`]), which the function checks first.
 pub(crate) static START: TypedStatement = TypedStatement::new(
-    "horsies_workflow_start",
+    "horsies_run_start",
     step_row_select!(
-        "horsies_workflow_start($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, \
+        "horsies_run_start($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, \
          $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, \
          $33, $34, $35, $36, $37, $38, $39, $40, $41)"
     ),
@@ -112,7 +112,7 @@ pub(crate) static START: TypedStatement = TypedStatement::new(
     ],
 );
 
-/// The disposition of `horsies_workflow_start`. Each disposition but
+/// The disposition of `horsies_run_start`. Each disposition but
 /// `Started` wrote nothing; `detail` holds the stored name of the row with the
 /// top-level id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -187,8 +187,8 @@ pub(crate) struct StartedTree {
     pub(crate) parent_advances: OwedParentAdvances,
 }
 
-/// The parallel arrays of `horsies_workflow_start` (and of the `TREE` kind of
-/// `horsies_workflow_child_start`), one element per workflow row, node row or
+/// The parallel arrays of `horsies_run_start` (and of the `TREE` kind of
+/// `horsies_run_child_start`), one element per workflow row, node row or
 /// failed-node record of the tree. Only [`client_start_arguments`] and
 /// [`child_tree_arguments`] build it.
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -1141,8 +1141,8 @@ fn start_statement<'a>(
 ///
 /// | Arguments | Statements |
 /// |---|---|
-/// | no failed-node record | `horsies_workflow_start`, one statement in autocommit |
-/// | failed-node records | `BEGIN`; `horsies_workflow_start`; `horsies_workflow_child_start` per owed child start; `COMMIT` |
+/// | no failed-node record | `horsies_run_start`, one statement in autocommit |
+/// | failed-node records | `BEGIN`; `horsies_run_start`; `horsies_run_child_start` per owed child start; `COMMIT` |
 ///
 /// Without failed-node records the function owes no child start: every
 /// sub-workflow root has its pre-built child. A failed record runs the

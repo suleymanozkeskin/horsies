@@ -662,7 +662,7 @@ enum WakeCase {
 /// Phase 2 sends one capacity wake on the channel of
 /// the task's queue, whether or not the task has a node. As in Python, the
 /// node and its task are on the queue that phase 2 is given: the node finish
-/// wakes the queue of the node row (`horsies_workflow_node_apply`). The wake
+/// wakes the queue of the node row (`horsies_run_node_apply`). The wake
 /// is channel `task_queue_<queue>` with payload `capacity`, as every baseline
 /// write sends it; no receiver reads the payload on a queue channel.
 #[tokio::test]
@@ -703,7 +703,7 @@ async fn phase_two_wakes_the_queue_of_the_task_once() {
 
 /// A phase 2 that fails after the node write rolls the write back, keeps the
 /// phase-2 record and sends no wake. The node finish wakes the queue of the
-/// node row (`horsies_workflow_node_apply`), so the listener is on the
+/// node row (`horsies_run_node_apply`), so the listener is on the
 /// channel of the seeded node's queue. Control: after the stored success
 /// policy is repaired, the retry of phase 2 commits, and the same listener
 /// hears its wake.
@@ -760,7 +760,7 @@ async fn node_image(pool: &TestPool, workflow_id: Uuid, task_index: i32) -> serd
 /// 52 bytes, and the wake writes no row that a trigger could refuse. So the
 /// broker's core pools connect through the proxy (`WireProxy`), and the proxy
 /// drops the reply to the request that carries the task id, the bound
-/// parameter of `horsies_workflow_node_finish`. The step runs in the
+/// parameter of `horsies_run_node_finish`. The step runs in the
 /// transaction form (`PhaseTwoForm::NotKnown`: `BEGIN`, the step, `COMMIT`),
 /// so the proxy closes the connection before the `COMMIT` is sent, and the
 /// server rolls the transaction back. The retry on a direct connection is

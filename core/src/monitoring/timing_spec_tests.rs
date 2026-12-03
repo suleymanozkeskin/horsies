@@ -151,7 +151,7 @@ fn the_run_read_is_one_call_of_the_run_function() {
     assert_eq!(
         MONITORING_WORKFLOW_RUN
             .sql()
-            .matches("horsies_monitoring_workflow_run(")
+            .matches("horsies_monitoring_run(")
             .count(),
         1
     );

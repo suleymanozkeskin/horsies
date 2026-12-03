@@ -636,7 +636,7 @@ fn an_args_from_value_that_the_builder_refuses_fails_the_node_as_a_serialization
 
 /// A COMPLETED dependency with no stored result gives its `args_from` member
 /// a `RESULT_DESERIALIZATION_ERROR` that names the node id of the `SOURCE`
-/// row, the same text as `horsies_workflow_source_value` and Python
+/// row, the same text as `horsies_run_source_value` and Python
 /// `_missing_result_entry` (`core/workflows/engine.py:169-194`).
 #[test]
 fn a_source_with_no_stored_result_is_named_by_its_node_id() {
