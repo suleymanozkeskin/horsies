@@ -7392,7 +7392,7 @@ fn custom_code_findings_of(
     >,
 ) -> Vec<String> {
     match ended {
-        Err(crate::broker::release_line::UpgradeError::CustomCodesNamedAsBuiltIn { findings }) => {
+        Err(crate::broker::release_line::UpgradeError::CustomCodeCheckRefused { findings }) => {
             findings.iter().map(ToString::to_string).collect()
         }
         other => panic!("expected the custom-code refusal, got {other:?}"),

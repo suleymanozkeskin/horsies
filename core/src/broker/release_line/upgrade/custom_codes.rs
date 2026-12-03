@@ -2,7 +2,7 @@
 //! custom codes whose text is the new text of a renamed built-in code, and
 //! the attempt archives that the check cannot read. `horsies upgrade` runs
 //! the check read-only before any write
-//! ([`super::UpgradeError::CustomCodesNamedAsBuiltIn`]).
+//! ([`super::UpgradeError::CustomCodeCheckRefused`]).
 
 use std::fmt;
 use std::num::NonZeroU64;

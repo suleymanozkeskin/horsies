@@ -15,7 +15,7 @@
 //!    that migration runs read-only: a stored custom code with the text of a
 //!    renamed built-in code, or an attempt archive of a version that the
 //!    check does not read, ends the run with
-//!    [`UpgradeError::CustomCodesNamedAsBuiltIn`] before any write.
+//!    [`UpgradeError::CustomCodeCheckRefused`] before any write.
 //! 2. Read the stored line and decide ([`start_step`]):
 //!    - no line (an empty database, a schema before the release line, or the
 //!      table with no row): when a live worker exists (a liveness row whose
@@ -466,7 +466,7 @@ pub enum UpgradeError {
         "stored custom error codes have the text of a built-in code of this build, or the check \
          cannot read their place: {findings}; nothing was written"
     )]
-    CustomCodesNamedAsBuiltIn { findings: CustomCodeFindings },
+    CustomCodeCheckRefused { findings: CustomCodeFindings },
     /// The caller cancelled the run.
     #[error("horsies upgrade was interrupted: {at}")]
     Interrupted { at: AdvanceState },
@@ -498,7 +498,7 @@ impl UpgradeError {
             Self::LockWaitExhausted { .. } => "LOCK_WAIT_EXHAUSTED",
             Self::InstallFailed { .. } => "INSTALL_FAILED",
             Self::LineChanged => "LINE_CHANGED",
-            Self::CustomCodesNamedAsBuiltIn { .. } => "CUSTOM_CODES_NAMED_AS_BUILT_IN",
+            Self::CustomCodeCheckRefused { .. } => "CUSTOM_CODE_CHECK_REFUSED",
             Self::Interrupted { .. } => "INTERRUPTED",
             Self::DatabaseUnavailable { .. } => "DATABASE_UNAVAILABLE",
             Self::RowDecode(_) => "ROW_DECODE",

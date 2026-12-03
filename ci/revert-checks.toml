@@ -1218,7 +1218,7 @@ timeout_minutes = 45
 id = "upgrade-custom-code-check-before-any-write"
 file = "core/src/broker/release_line/upgrade/run.rs"
 find = '''        CustomCodeCheck::Found(findings) => {
-            return Err(UpgradeError::CustomCodesNamedAsBuiltIn { findings });
+            return Err(UpgradeError::CustomCodeCheckRefused { findings });
         }'''
 replace = '''        CustomCodeCheck::Found(_findings) => {}'''
 command = 'cargo test -p horsies-core --lib -- broker::release_line::upgrade::tests::a_custom_code_named_as_a_built_in_code_ends_the_run_before_any_write broker::migrations::tests::an_upgrade_over_a_custom_code_named_as_a_built_in_code_writes_nothing'

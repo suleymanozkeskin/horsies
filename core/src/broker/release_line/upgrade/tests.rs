@@ -360,7 +360,7 @@ async fn a_custom_code_named_as_a_built_in_code_ends_the_run_before_any_write() 
     };
     let ended = run(&mut database).await;
     let error = ended.expect_err("a held custom code ends the run");
-    assert_eq!(error.name(), "CUSTOM_CODES_NAMED_AS_BUILT_IN");
+    assert_eq!(error.name(), "CUSTOM_CODE_CHECK_REFUSED");
     assert_eq!(
         error.to_string(),
         "stored custom error codes have the text of a built-in code of this build, or the check \
@@ -372,7 +372,7 @@ async fn a_custom_code_named_as_a_built_in_code_ends_the_run_before_any_write() 
     assert!(
         matches!(
             &error,
-            UpgradeError::CustomCodesNamedAsBuiltIn { findings: named }
+            UpgradeError::CustomCodeCheckRefused { findings: named }
                 if named.iter().cloned().collect::<Vec<_>>() == findings
         ),
         "{error:?}"

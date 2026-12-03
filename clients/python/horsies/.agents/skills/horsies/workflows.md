@@ -411,7 +411,7 @@ appearing during a pause are expected, not a fault.
 
 ### `result_for()` semantics
 
-Non-blocking single DB query. Returns `Err(ReadWorkflowNotFound(...))` if no workflow has the id of the handle, `Err(ReadNodeNotFound(...))` if the workflow has no node of the node id (the same id gives the same error on every read), and `Err(ReadResultNotReady(...))` if the node exists and has no result yet. A node of a source that this process does not register reads its stored error as a `Failed` outcome; a stored value needs the registered type, so it is `Err(ReadResultDeserializationError(...))`. Always call `handle.get()` first to wait for completion. A node with no `node_id` returns `Err(ReadWorkflowContextMissingId(...))`.
+Non-blocking single DB query. Returns `Err(ReadWorkflowNotFound(...))` if no workflow has the id of the handle, `Err(ReadNodeNotFound(...))` if the workflow has no node of the node id (the same id gives the same error on every read), and `Err(ReadResultNotReady(...))` if the node exists and has no result yet. A node of a source that this process does not register reads its stored error as a `Failed` outcome; a stored value needs the registered type, so it is `Err(ReadResultDeserializationError(...))`. Always call `handle.get()` first to wait for completion. A node with no `node_id` returns `Err(ReadGraphContextMissingId(...))`.
 
 ### WorkflowHandleError / WorkflowHandleErrorCode
 
@@ -768,6 +768,6 @@ from horsies import (
     TaskOutcome, Succeeded, Failed, ReadResult, ReadError,
     ReadWaitTimeout, ReadWorkflowNotFound, ReadNodeNotFound, ReadResultNotReady, ReadResultDeserializationError,
     ReadDatabaseError, ReadNoTypeAvailable, ReadAsyncContext, ReadWaitInsideTask, ReadInvalidInput,
-    ReadWorkflowContextMissingId,
+    ReadGraphContextMissingId,
 )
 ```

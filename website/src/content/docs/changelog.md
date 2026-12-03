@@ -29,10 +29,11 @@ there is no migration contract between pre-1.0 versions.
   `WORKFLOW_OUTPUT_SKIPPED` is `RUN_OUTPUT_SKIPPED`. The catalog members
   take the same names (Python and TypeScript `RUN_ENQUEUE_FAILED`, ...;
   Rust `RunEnqueueFailed`, ...). The Python exception
-  `WorkflowContextMissingId` is `GraphContextMissingId`. The start-miss
-  reasons of a paused,
-  cancelled or expired run are `RUN_PAUSED`, `RUN_CANCELLED` and
-  `RUN_EXPIRED`. The handle error code `WORKFLOW_NOT_FOUND` and the
+  `WorkflowContextMissingId` is `GraphContextMissingId`, and the Python
+  read error `ReadWorkflowContextMissingId` is `ReadGraphContextMissingId`.
+  The start-miss reasons of a paused, cancelled or expired run are
+  `RUN_PAUSED`, `RUN_CANCELLED` and `RUN_EXPIRED`. The handle error code
+  `WORKFLOW_NOT_FOUND` and the
   monitoring event kinds do not change. Upgrade: the run-table migration
   writes the new text of each stored built-in code of a run result, a run
   error, a node result, a node `retry_for` list and a phase-2 quarantine
@@ -42,7 +43,7 @@ there is no migration contract between pre-1.0 versions.
   whose text is one of the 14 new texts (an error code, an attempt code, a
   history code, a `retry_for` element), or an attempt archive of a version
   that the check does not read, ends the run with
-  `CUSTOM_CODES_NAMED_AS_BUILT_IN`, which names each code or archive
+  `CUSTOM_CODE_CHECK_REFUSED`, which names each code or archive
   version, its place and its row count; nothing is written. The migration
   runs the same check as its first step. A custom code written after the
   check of the command makes the migration refuse with SQLSTATE 23514, and
