@@ -4237,6 +4237,13 @@ def encode_ok_value(plan: EncodePlan, value: object, spans: object) -> EncodedTe
     """
 
 
+def result_over_bound_envelope_text(task_name: str) -> str:
+    """The text of the stored envelope of a result of the task that is above the bound of a
+    frame body: WORKER_SERIALIZATION_ERROR with the task name and the bound in its data. The
+    core writes it, the same text as for a Rust or TypeScript task. Pure.
+    """
+
+
 def migration_sql_files() -> list[tuple[int, str, str]]:
     """Every SQL file of the migration chain as (migration version, file name, text), in run
     order. Starts nothing.
