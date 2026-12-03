@@ -1054,18 +1054,16 @@ mod own_claims_at_stop {
     /// cut, or of a claim whose commit was unknown) go back to PENDING with
     /// their claim fields cleared. Its RUNNING row and the claim of another
     /// worker stay. A batch above the rows comes back short. The queue of
-    /// the requeued rows gets one `new` wake.
+    /// the requeued rows gets one `new` wake: the requeue owes it
+    /// (`horsies_owe_notice`, migration 1034), and a drain sends it after
+    /// the commit. The core pool of the test has no pump; [`Wakes`] drains
+    /// before it reads, as the pump of a worker's broker drains after the
+    /// write.
     #[tokio::test]
     async fn a_stopping_worker_requeues_every_row_it_still_claims() {
         let pool = pool().await;
         let core = core_pool_for_test_url(pool.url());
-        let mut listener = sql::TestListener::connect_with(&pool)
-            .await
-            .expect("connect the listener");
-        listener
-            .listen(&format!("task_queue_{STOP_QUEUE}"))
-            .await
-            .expect("listen to the queue of the test rows");
+        let mut wakes = Wakes::listen(&pool, &format!("task_queue_{STOP_QUEUE}")).await;
         let worker_id = format!("stopping-worker-{}", Uuid::new_v4().simple());
         let old_claim = row_of(&pool, &worker_id, LiveStatus::Claimed).await;
         let cut_pass_claim = row_of(&pool, &worker_id, LiveStatus::Claimed).await;
@@ -1102,17 +1100,11 @@ mod own_claims_at_stop {
         for cleared in ["claimed_at", "claimed_by_worker_id", "claim_expires_at"] {
             assert!(row[cleared].is_null(), "the requeue clears {cleared}");
         }
-        let wake = tokio::time::timeout(std::time::Duration::from_secs(5), listener.recv())
-            .await
-            .expect("the queue wake arrives")
-            .expect("the listener session is open");
         assert_eq!(
-            (wake.channel(), wake.payload()),
-            (format!("task_queue_{STOP_QUEUE}").as_str(), "new"),
+            wakes.payloads(&pool).await,
+            vec!["new".to_owned()],
+            "one wake per queue",
         );
-        let no_second =
-            tokio::time::timeout(std::time::Duration::from_millis(300), listener.recv()).await;
-        assert!(no_second.is_err(), "one wake per queue: {no_second:?}");
         core.close();
         cleanup_tasks(&pool, &[old_claim, cut_pass_claim, running, other_worker]).await;
     }
