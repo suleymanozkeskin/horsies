@@ -118,12 +118,12 @@ async fn pending_isolated_row(pool: &TestPool) {
         "INSERT INTO horsies_tasks (
             id, task_name, queue_name, priority, input, execution, retention_class_key,
             sent_at, created_at, command_fingerprint_version, command_fingerprint,
-            status, enqueued_at, retry_count, max_retries, is_workflow_task, updated_at,
+            status, enqueued_at, retry_count, max_retries, task_origin, updated_at,
             retain_rerun_input
         ) VALUES (
             $1, 'class_task', 'a', 100, 'null', 'ISOLATED', 'forever',
             now(), now(), 1, decode(repeat('0c', 32), 'hex'),
-            'PENDING', now() - interval '10 seconds', 0, 0, FALSE, now(),
+            'PENDING', now() - interval '10 seconds', 0, 0, 'PLAIN', now(),
             FALSE
         )",
     )

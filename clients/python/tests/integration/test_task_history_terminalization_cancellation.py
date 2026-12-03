@@ -164,7 +164,7 @@ class TestAdministrativeCancel:
                 connection,
                 class_key=CLASS_KEY,
                 worker=WORKER,
-                is_workflow_task=True,
+                task_origin='GRAPH_NODE',
             )
             refused = await cancel_admin(connection, task_id, include_running=True)
             assert refused.outcome == 'SOURCE_STATE_CONFLICT'
@@ -182,7 +182,7 @@ class TestAdministrativeCancel:
 
 class TestOrphanSingle:
     @pytest.mark.asyncio
-    async def test_no_linkage_cancels_with_null_workflow_id(
+    async def test_no_linkage_cancels_with_null_run_id(
         self, terminalization_schema: HistorySchema
     ) -> None:
         async with terminalization_schema.engine.begin() as connection:
@@ -192,14 +192,14 @@ class TestOrphanSingle:
                 class_key=CLASS_KEY,
                 status='CLAIMED',
                 worker=WORKER,
-                is_workflow_task=True,
+                task_origin='GRAPH_NODE',
             )
             outcome = await cancel_orphan(connection, task_id)
             assert outcome.outcome == 'APPLIED'
             row = (
                 await connection.execute(
                     text(
-                        'SELECT workflow_id, is_workflow_task, '
+                        'SELECT run_id, task_origin, '
                         'rerun_input_disposition '
                         'FROM horsies_task_history '
                         'WHERE task_id = CAST(:task_id AS uuid)'
@@ -207,8 +207,8 @@ class TestOrphanSingle:
                     {'task_id': task_id},
                 )
             ).one()
-            assert row.workflow_id is None
-            assert row.is_workflow_task is True
+            assert row.run_id is None
+            assert row.task_origin == 'GRAPH_NODE'
             assert row.rerun_input_disposition == 'NEVER_ELIGIBLE'
             pending = (
                 await connection.execute(
@@ -231,7 +231,7 @@ class TestOrphanSingle:
                 class_key=CLASS_KEY,
                 status='CLAIMED',
                 worker=WORKER,
-                is_workflow_task=True,
+                task_origin='GRAPH_NODE',
             )
             workflow_id = await link_node(
                 connection, task_id, status='COMPLETED'
@@ -241,7 +241,7 @@ class TestOrphanSingle:
             archived = (
                 await connection.execute(
                     text(
-                        'SELECT workflow_id FROM horsies_task_history '
+                        'SELECT run_id FROM horsies_task_history '
                         'WHERE task_id = CAST(:task_id AS uuid)'
                     ),
                     {'task_id': task_id},
@@ -260,7 +260,7 @@ class TestOrphanSingle:
                 class_key=CLASS_KEY,
                 status='CLAIMED',
                 worker=WORKER,
-                is_workflow_task=True,
+                task_origin='GRAPH_NODE',
             )
             await link_node(connection, task_id, status='RUNNING')
             refusal = await cancel_orphan(connection, task_id)
@@ -279,7 +279,7 @@ class TestOrphanSingle:
                 class_key=CLASS_KEY,
                 status='CLAIMED',
                 worker='worker-other',
-                is_workflow_task=True,
+                task_origin='GRAPH_NODE',
             )
             await link_node(connection, task_id, status='RUNNING')
             outcome = await cancel_orphan(connection, task_id)
@@ -300,7 +300,7 @@ class TestOrphanSingle:
                 class_key=CLASS_KEY,
                 status='CLAIMED',
                 worker=WORKER,
-                is_workflow_task=True,
+                task_origin='GRAPH_NODE',
             )
             await link_node(connection, task_id, status='COMPLETED')
             with pytest.raises(IntegrityError) as refused:
@@ -327,21 +327,21 @@ class TestOrphanSweep:
                 class_key=CLASS_KEY,
                 status='CLAIMED',
                 worker=WORKER,
-                is_workflow_task=True,
+                task_origin='GRAPH_NODE',
             )
             pending_orphan = await insert_live_task(
                 connection,
                 class_key=CLASS_KEY,
                 status='PENDING',
                 worker=None,
-                is_workflow_task=True,
+                task_origin='GRAPH_NODE',
             )
             linked = await insert_live_task(
                 connection,
                 class_key=CLASS_KEY,
                 status='CLAIMED',
                 worker=WORKER,
-                is_workflow_task=True,
+                task_origin='GRAPH_NODE',
             )
             await link_node(connection, linked, status='RUNNING')
             plain = await insert_live_task(

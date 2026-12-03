@@ -163,6 +163,8 @@ pub use crate::broker::{
 };
 pub use crate::core::history::enqueue::SendPart;
 pub use crate::worker::execution::FinalizingMark;
+/// The origin of a claimed task row ([`ClaimedRow::task_origin`]).
+pub use crate::worker::executor::protocol::{TaskOrigin, UnknownTaskOrigin};
 pub use crate::worker::finalize_batch::{
     BatchOutcomes, BatchWriteError, PlainSuccess, SuccessBatch, SuccessBatchError,
     FUSED_BATCH_MAX_ROWS,

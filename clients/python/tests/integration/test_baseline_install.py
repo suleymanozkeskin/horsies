@@ -91,6 +91,7 @@ _MIGRATION_DESCRIPTIONS: Final[dict[int, str]] = {
     1034: 'notices after the commit',
     1030: 'run tables',
     1031: 'run function names',
+    1032: 'task origin',
 }
 """The description that the bookkeeping row of each migration of the chain
 stores (``MIGRATION_SOURCES``, ``core/src/broker/migrations.rs``)."""

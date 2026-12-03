@@ -109,7 +109,7 @@ pub const HISTORY_COLUMN_RULES: [HistoryColumnRule; 24] = [
     },
     HistoryColumnRule {
         name: "horsies_task_history_terminalization_kind_check",
-        predicate: "((terminalization_kind)::text = ANY ((ARRAY['COMPLETE_LOCKED'::character varying, 'COMPLETE_FUSED'::character varying, 'FAIL_RUNNING'::character varying, 'FAIL_STALE'::character varying, 'EXPIRE_CLAIMED'::character varying, 'EXPIRE_PENDING'::character varying, 'CANCEL_ADMIN'::character varying, 'CANCEL_ORPHAN'::character varying, 'CANCEL_ORPHAN_SWEEP'::character varying, 'PAUSE_ABANDON_CLAIM'::character varying, 'PAUSE_ABANDON_CLAIM_BATCH'::character varying, 'PAUSE_ABANDON_WORKFLOW'::character varying, 'WORKFLOW_CANCEL_CLAIM'::character varying, 'WORKFLOW_CANCEL_CLAIM_BATCH'::character varying, 'WORKFLOW_CANCEL_WORKFLOW'::character varying])::text[]))",
+        predicate: "((terminalization_kind)::text = ANY ((ARRAY['COMPLETE_LOCKED'::character varying, 'COMPLETE_FUSED'::character varying, 'FAIL_RUNNING'::character varying, 'FAIL_STALE'::character varying, 'EXPIRE_CLAIMED'::character varying, 'EXPIRE_PENDING'::character varying, 'CANCEL_ADMIN'::character varying, 'CANCEL_ORPHAN'::character varying, 'CANCEL_ORPHAN_SWEEP'::character varying, 'PAUSE_ABANDON_CLAIM'::character varying, 'PAUSE_ABANDON_CLAIM_BATCH'::character varying, 'PAUSE_ABANDON_SWEEP'::character varying, 'RUN_CANCEL_CLAIM'::character varying, 'RUN_CANCEL_CLAIM_BATCH'::character varying, 'RUN_CANCEL_SWEEP'::character varying])::text[]))",
     },
 ];
 
@@ -130,10 +130,10 @@ mod tests {
         "CANCEL_ORPHAN_SWEEP",
         "PAUSE_ABANDON_CLAIM",
         "PAUSE_ABANDON_CLAIM_BATCH",
-        "PAUSE_ABANDON_WORKFLOW",
-        "WORKFLOW_CANCEL_CLAIM",
-        "WORKFLOW_CANCEL_CLAIM_BATCH",
-        "WORKFLOW_CANCEL_WORKFLOW",
+        "PAUSE_ABANDON_SWEEP",
+        "RUN_CANCEL_CLAIM",
+        "RUN_CANCEL_CLAIM_BATCH",
+        "RUN_CANCEL_SWEEP",
     ];
 
     #[test]

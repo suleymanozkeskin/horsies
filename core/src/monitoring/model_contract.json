@@ -662,10 +662,18 @@
     "error_category": {
       "nullable": "string"
     },
-    "is_workflow_task": "boolean",
     "priority": "integer",
     "queue": "string",
     "task_name": "string",
+    "task_origin": {
+      "enum": {
+        "name": "TaskOrigin",
+        "values": [
+          "PLAIN",
+          "GRAPH_NODE"
+        ]
+      }
+    },
     "task_row": {
       "model": {
         "fields": {
@@ -752,7 +760,6 @@
             "failed_at": {
               "nullable": "date-time"
             },
-            "is_workflow_task": "boolean",
             "max_retries": "integer",
             "priority": "integer",
             "queue": "string",
@@ -766,6 +773,15 @@
             "status": "string",
             "task_id": "uuid",
             "task_name": "string",
+            "task_origin": {
+              "enum": {
+                "name": "TaskOrigin",
+                "values": [
+                  "PLAIN",
+                  "GRAPH_NODE"
+                ]
+              }
+            },
             "worker_hostname": {
               "nullable": "string"
             },
@@ -849,7 +865,6 @@
     "failed_at": {
       "nullable": "date-time"
     },
-    "is_workflow_task": "boolean",
     "max_retries": "integer",
     "priority": "integer",
     "queue": "string",
@@ -863,6 +878,15 @@
     "status": "string",
     "task_id": "uuid",
     "task_name": "string",
+    "task_origin": {
+      "enum": {
+        "name": "TaskOrigin",
+        "values": [
+          "PLAIN",
+          "GRAPH_NODE"
+        ]
+      }
+    },
     "worker_hostname": {
       "nullable": "string"
     },

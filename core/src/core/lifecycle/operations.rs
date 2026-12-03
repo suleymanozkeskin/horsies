@@ -31,10 +31,10 @@ pub enum TerminalizationKind {
     CancelOrphanSweep,
     PauseAbandonClaim,
     PauseAbandonClaimBatch,
-    PauseAbandonWorkflow,
-    WorkflowCancelClaim,
-    WorkflowCancelClaimBatch,
-    WorkflowCancelWorkflow,
+    PauseAbandonSweep,
+    RunCancelClaim,
+    RunCancelClaimBatch,
+    RunCancelSweep,
 }
 
 impl TerminalizationKind {
@@ -52,10 +52,10 @@ impl TerminalizationKind {
             Self::CancelOrphanSweep => "CANCEL_ORPHAN_SWEEP",
             Self::PauseAbandonClaim => "PAUSE_ABANDON_CLAIM",
             Self::PauseAbandonClaimBatch => "PAUSE_ABANDON_CLAIM_BATCH",
-            Self::PauseAbandonWorkflow => "PAUSE_ABANDON_WORKFLOW",
-            Self::WorkflowCancelClaim => "WORKFLOW_CANCEL_CLAIM",
-            Self::WorkflowCancelClaimBatch => "WORKFLOW_CANCEL_CLAIM_BATCH",
-            Self::WorkflowCancelWorkflow => "WORKFLOW_CANCEL_WORKFLOW",
+            Self::PauseAbandonSweep => "PAUSE_ABANDON_SWEEP",
+            Self::RunCancelClaim => "RUN_CANCEL_CLAIM",
+            Self::RunCancelClaimBatch => "RUN_CANCEL_CLAIM_BATCH",
+            Self::RunCancelSweep => "RUN_CANCEL_SWEEP",
         }
     }
 
@@ -74,10 +74,10 @@ impl TerminalizationKind {
             "CANCEL_ORPHAN_SWEEP" => Some(Self::CancelOrphanSweep),
             "PAUSE_ABANDON_CLAIM" => Some(Self::PauseAbandonClaim),
             "PAUSE_ABANDON_CLAIM_BATCH" => Some(Self::PauseAbandonClaimBatch),
-            "PAUSE_ABANDON_WORKFLOW" => Some(Self::PauseAbandonWorkflow),
-            "WORKFLOW_CANCEL_CLAIM" => Some(Self::WorkflowCancelClaim),
-            "WORKFLOW_CANCEL_CLAIM_BATCH" => Some(Self::WorkflowCancelClaimBatch),
-            "WORKFLOW_CANCEL_WORKFLOW" => Some(Self::WorkflowCancelWorkflow),
+            "PAUSE_ABANDON_SWEEP" => Some(Self::PauseAbandonSweep),
+            "RUN_CANCEL_CLAIM" => Some(Self::RunCancelClaim),
+            "RUN_CANCEL_CLAIM_BATCH" => Some(Self::RunCancelClaimBatch),
+            "RUN_CANCEL_SWEEP" => Some(Self::RunCancelSweep),
             _ => None,
         }
     }
@@ -95,10 +95,10 @@ impl TerminalizationKind {
         Self::CancelOrphanSweep,
         Self::PauseAbandonClaim,
         Self::PauseAbandonClaimBatch,
-        Self::PauseAbandonWorkflow,
-        Self::WorkflowCancelClaim,
-        Self::WorkflowCancelClaimBatch,
-        Self::WorkflowCancelWorkflow,
+        Self::PauseAbandonSweep,
+        Self::RunCancelClaim,
+        Self::RunCancelClaimBatch,
+        Self::RunCancelSweep,
     ];
 }
 
@@ -131,12 +131,12 @@ pub const EQUIVALENCE_CLASSES: [&[TerminalizationKind]; 8] = [
     &[
         TerminalizationKind::PauseAbandonClaim,
         TerminalizationKind::PauseAbandonClaimBatch,
-        TerminalizationKind::PauseAbandonWorkflow,
+        TerminalizationKind::PauseAbandonSweep,
     ],
     &[
-        TerminalizationKind::WorkflowCancelClaim,
-        TerminalizationKind::WorkflowCancelClaimBatch,
-        TerminalizationKind::WorkflowCancelWorkflow,
+        TerminalizationKind::RunCancelClaim,
+        TerminalizationKind::RunCancelClaimBatch,
+        TerminalizationKind::RunCancelSweep,
     ],
 ];
 
@@ -160,10 +160,10 @@ pub fn equivalence_class_of(kind: TerminalizationKind) -> &'static [Terminalizat
         }
         TerminalizationKind::PauseAbandonClaim
         | TerminalizationKind::PauseAbandonClaimBatch
-        | TerminalizationKind::PauseAbandonWorkflow => EQUIVALENCE_CLASSES[6],
-        TerminalizationKind::WorkflowCancelClaim
-        | TerminalizationKind::WorkflowCancelClaimBatch
-        | TerminalizationKind::WorkflowCancelWorkflow => EQUIVALENCE_CLASSES[7],
+        | TerminalizationKind::PauseAbandonSweep => EQUIVALENCE_CLASSES[6],
+        TerminalizationKind::RunCancelClaim
+        | TerminalizationKind::RunCancelClaimBatch
+        | TerminalizationKind::RunCancelSweep => EQUIVALENCE_CLASSES[7],
     }
 }
 
@@ -191,14 +191,12 @@ pub fn kind_of(command: &TerminalizationCommand) -> TerminalizationKind {
             TerminalizationKind::PauseAbandonClaimBatch
         }
         TerminalizationCommand::AbandonNodesOfPausedWorkflows { .. } => {
-            TerminalizationKind::PauseAbandonWorkflow
+            TerminalizationKind::PauseAbandonSweep
         }
-        TerminalizationCommand::CancelOwnedNode { .. } => TerminalizationKind::WorkflowCancelClaim,
-        TerminalizationCommand::CancelOwnedNodes { .. } => {
-            TerminalizationKind::WorkflowCancelClaimBatch
-        }
+        TerminalizationCommand::CancelOwnedNode { .. } => TerminalizationKind::RunCancelClaim,
+        TerminalizationCommand::CancelOwnedNodes { .. } => TerminalizationKind::RunCancelClaimBatch,
         TerminalizationCommand::CancelNodesOfCancelledWorkflow { .. } => {
-            TerminalizationKind::WorkflowCancelWorkflow
+            TerminalizationKind::RunCancelSweep
         }
     }
 }

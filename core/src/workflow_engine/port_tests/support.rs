@@ -47,6 +47,7 @@ use crate::worker::execution::{
     finalize_workflow_phase, persist_failed_attempt, persist_ok_result, FinalizeOutcome,
     PhaseTwoForm,
 };
+use crate::worker::executor::protocol::TaskOrigin;
 use crate::worker::executor::slots::AttemptLog;
 use crate::workflow_engine::engine::{
     on_workflow_task_complete_with, WorkflowTaskCompletion, WorkflowTaskCompletionError,
@@ -600,7 +601,7 @@ pub(super) async fn seed_node_task(
              claimed_at, claimed_by_worker_id, claim_expires_at, started_at,
              finalizing_at, finalizing_by_worker_id, worker_pid, worker_hostname,
              worker_process_name, retry_count, max_retries, next_retry_at, good_until,
-             is_workflow_task, updated_at, retain_rerun_input, rerun_of_task_id,
+             task_origin, updated_at, retain_rerun_input, rerun_of_task_id,
              rerun_root_task_id
          ) VALUES (
              $1, 'port_task', 'default', 100, '{}', NULL, 'ISOLATED', 'forever',
@@ -613,7 +614,7 @@ pub(super) async fn seed_node_task(
              CASE WHEN $2 = 'RUNNING' THEN $4 END,
              CASE WHEN $2 = 'RUNNING' THEN $5 END,
              CASE WHEN $2 = 'RUNNING' THEN $6 END,
-             0, 0, NULL, NULL, TRUE, NOW(), FALSE, NULL, NULL
+             0, 0, NULL, NULL, 'GRAPH_NODE', NOW(), FALSE, NULL, NULL
          )
          RETURNING claimed_at",
     )
@@ -1323,7 +1324,7 @@ pub(super) async fn worker_phase_one(
                 AttemptLog::FIRST_UNTRACED,
                 b"1",
                 fence,
-                true,
+                TaskOrigin::GraphNode,
                 crate::core::lifecycle::AttemptPlacement::NotObserved,
                 crate::worker::execution::test_end_write_deadline(broker),
             )
@@ -1349,7 +1350,7 @@ pub(super) async fn worker_phase_one(
                 broker,
                 &failure,
                 AttemptLog::FIRST_UNTRACED,
-                true,
+                TaskOrigin::GraphNode,
                 crate::worker::execution::test_end_write_deadline(broker),
             )
             .await
@@ -1389,7 +1390,7 @@ pub(super) async fn worker_phase_two(
         task.task_id,
         AttemptLog::FIRST_UNTRACED,
         &task.queue_name,
-        true,
+        TaskOrigin::GraphNode,
         done.capacity_notified,
         done.phase_two,
     )

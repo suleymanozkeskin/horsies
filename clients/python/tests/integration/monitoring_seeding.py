@@ -98,7 +98,7 @@ class TaskRow:
     priority: int
     retry_count: int
     max_retries: int
-    is_workflow_task: bool
+    task_origin: str
     execution: Execution
     sent_at: datetime
     created_at: datetime
@@ -223,7 +223,7 @@ def task_row(
     priority: int,
     retry_count: int,
     max_retries: int,
-    is_workflow_task: bool,
+    task_origin: str,
     enqueued_at: datetime,
     claimed_at: datetime | None,
     started_at: datetime | None,
@@ -282,7 +282,7 @@ def task_row(
         priority=priority,
         retry_count=retry_count,
         max_retries=max_retries,
-        is_workflow_task=is_workflow_task,
+        task_origin=task_origin,
         execution=Execution.ISOLATED,
         sent_at=now,
         created_at=now,
@@ -310,7 +310,7 @@ _INSERT_TASK_SQL = text(
         status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
         started_at, finalizing_at, finalizing_by_worker_id,
         worker_pid, worker_hostname, worker_process_name,
-        retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+        retry_count, max_retries, next_retry_at, good_until, task_origin,
         updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
     ) VALUES (
         CAST(:id AS uuid), :task_name, :queue_name, :priority, :input, NULL,
@@ -319,7 +319,7 @@ _INSERT_TASK_SQL = text(
         :status, :enqueued_at, :claimed_at, :worker_id, :claim_expires_at,
         :started_at, NULL, NULL,
         :worker_pid, :worker_hostname, :worker_process_name,
-        :retry_count, :max_retries, NULL, :good_until, :is_workflow_task,
+        :retry_count, :max_retries, NULL, :good_until, :task_origin,
         :created_at, FALSE, NULL, NULL
     )
     """
@@ -330,7 +330,7 @@ _INSERT_HISTORY_SQL = text(
     INSERT INTO horsies_task_history (
         task_id, task_name, queue_name, priority,
         command_fingerprint_version, command_fingerprint, retention_class_key,
-        is_workflow_task, workflow_id, rerun_of_task_id, rerun_root_task_id,
+        task_origin, run_id, rerun_of_task_id, rerun_root_task_id,
         sent_at, created_at, enqueued_at, claimed_at, started_at, good_until,
         terminal_at, status, terminalization_kind, retry_count, max_retries,
         last_claimed_worker_id, last_worker_hostname, last_worker_pid,
@@ -342,7 +342,7 @@ _INSERT_HISTORY_SQL = text(
     ) VALUES (
         CAST(:task_id AS uuid), :task_name, :queue_name, :priority,
         :fingerprint_version, :fingerprint, :retention_class_key,
-        :is_workflow_task, CAST(:workflow_id AS uuid), NULL, NULL,
+        :task_origin, CAST(:workflow_id AS uuid), NULL, NULL,
         :sent_at, :created_at, :enqueued_at, :claimed_at, :started_at,
         :good_until, :terminal_at, :status, :terminalization_kind,
         :retry_count, :max_retries,
@@ -427,7 +427,7 @@ _INSERT_SCHEDULE_SQL = text(
 # --------------------------------------------------------------------------- #
 def _fingerprint(task: TaskRow) -> tuple[int | None, bytes | None]:
     """A workflow task carries no fingerprint; a sent task carries one."""
-    if task.is_workflow_task:
+    if task.task_origin == 'GRAPH_NODE':
         return None, None
     return _COMMAND_FINGERPRINT_VERSION, sha256(task.id.encode()).digest()
 
@@ -458,7 +458,7 @@ def _live_task_params(task: TaskRow, live: LiveTask) -> dict[str, object]:
         'retry_count': task.retry_count,
         'max_retries': task.max_retries,
         'good_until': task.good_until,
-        'is_workflow_task': task.is_workflow_task,
+        'task_origin': task.task_origin,
     }
 
 
@@ -502,7 +502,7 @@ def _history_params(
         'fingerprint_version': version,
         'fingerprint': fingerprint,
         'retention_class_key': HISTORY_SEED_CLASS_KEY,
-        'is_workflow_task': task.is_workflow_task,
+        'task_origin': task.task_origin,
         'workflow_id': workflow_id,
         'sent_at': task.sent_at,
         'created_at': task.created_at,

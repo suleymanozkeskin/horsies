@@ -48,7 +48,7 @@ async fn seed_running_task(
              status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
              started_at, finalizing_at, finalizing_by_worker_id,
              worker_pid, worker_hostname, worker_process_name,
-             retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+             retry_count, max_retries, next_retry_at, good_until, task_origin,
              updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
          ) VALUES (
              $1, 'port.reads', 'default', 100, $3, NULL, 'ISOLATED',
@@ -57,7 +57,7 @@ async fn seed_running_task(
              'RUNNING', NOW(), NOW(), $4, NULL,
              NOW(), NULL, NULL,
              7, 'port-host', 'port-process',
-             0, 0, NULL, NULL, FALSE,
+             0, 0, NULL, NULL, 'PLAIN',
              NOW(), $5, NULL, NULL
          )",
     )
@@ -250,12 +250,12 @@ async fn one_republish_heals_a_stale_provenance_body() {
     sql::query(
         "CREATE OR REPLACE FUNCTION horsies_task_provenance_staged(p_task_id uuid)
          RETURNS TABLE(task_id uuid, status text, terminal_at timestamp with time zone,
-                       terminalization_kind text, is_workflow_task boolean,
+                       terminalization_kind text, task_origin text,
                        command_fingerprint_version smallint, command_fingerprint bytea,
                        sent_at timestamp with time zone)
          LANGUAGE sql STABLE STRICT AS $$
              SELECT h.task_id, h.status::text, h.terminal_at, h.terminalization_kind::text,
-                 h.is_workflow_task, h.command_fingerprint_version, h.command_fingerprint, h.sent_at
+                 h.task_origin, h.command_fingerprint_version, h.command_fingerprint, h.sent_at
              FROM horsies_task_history AS h
              WHERE h.retention_class_key = 'standard_30d' AND h.task_id = p_task_id
          $$",

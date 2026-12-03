@@ -23,7 +23,7 @@ use crate::broker::{OrphanSelfHeal, PostgresBroker};
 use crate::core::registry::task::TaskRegistry;
 use crate::process_exit::ProcessExit;
 use crate::test_support::sql::{self, TestPool};
-use crate::worker::executor::protocol::StopReason;
+use crate::worker::executor::protocol::{StopReason, TaskOrigin};
 
 const WORKER_ID: &str = "w1";
 const TASK_NAME: &str = "p1_task";
@@ -60,7 +60,7 @@ fn context(pool: &TestPool) -> (HostContext, UnixStream) {
 
 /// A CLAIMED row of [`WORKER_ID`]; a workflow task carries no command
 /// fingerprint. Returns the claim generation.
-async fn seed_claimed(pool: &TestPool, task_id: Uuid, is_workflow_task: bool) -> DateTime<Utc> {
+async fn seed_claimed(pool: &TestPool, task_id: Uuid, origin: TaskOrigin) -> DateTime<Utc> {
     sql::query_scalar(
         "INSERT INTO horsies_tasks (
             id, task_name, queue_name, priority, input, task_options, execution,
@@ -69,13 +69,13 @@ async fn seed_claimed(pool: &TestPool, task_id: Uuid, is_workflow_task: bool) ->
             status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
             started_at, finalizing_at, finalizing_by_worker_id,
             worker_pid, worker_hostname, worker_process_name,
-            retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+            retry_count, max_retries, next_retry_at, good_until, task_origin,
             updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
         ) VALUES (
             $1, 'p1_task', 'default', 100, 'null', NULL, 'ISOLATED',
             'standard_30d', NOW(), NOW(),
-            CASE WHEN $2 THEN NULL ELSE 1 END,
-            CASE WHEN $2 THEN NULL ELSE decode(repeat('00', 32), 'hex') END, NULL,
+            CASE WHEN $2 = 'GRAPH_NODE' THEN NULL ELSE 1 END,
+            CASE WHEN $2 = 'GRAPH_NODE' THEN NULL ELSE decode(repeat('00', 32), 'hex') END, NULL,
             'CLAIMED', NOW(), NOW(), $3, NOW() + interval '1 minute',
             NULL, NULL, NULL,
             NULL, NULL, NULL,
@@ -84,7 +84,7 @@ async fn seed_claimed(pool: &TestPool, task_id: Uuid, is_workflow_task: bool) ->
         ) RETURNING claimed_at",
     )
     .bind(task_id)
-    .bind(is_workflow_task)
+    .bind(origin.as_str())
     .bind(WORKER_ID)
     .fetch_one(pool)
     .await
@@ -202,7 +202,7 @@ async fn workflow_task_still_transitions_node_to_running() {
         None,
     )
     .await;
-    let claimed_at = seed_claimed(&pool, task_id, true).await;
+    let claimed_at = seed_claimed(&pool, task_id, TaskOrigin::GraphNode).await;
     let (context, _peer) = context(&pool);
 
     let started = start_attempt(&context, &facts(task_id, claimed_at)).await;
@@ -256,7 +256,7 @@ async fn running_replay_preserves_the_first_node_start() {
         Some(first_started_at),
     )
     .await;
-    let claimed_at = seed_claimed(&pool, task_id, true).await;
+    let claimed_at = seed_claimed(&pool, task_id, TaskOrigin::GraphNode).await;
     let before: String =
         sql::query_scalar("SELECT ctid::text FROM horsies_graph_nodes WHERE run_id = $1")
             .bind(workflow_id)
@@ -293,7 +293,7 @@ async fn running_replay_preserves_the_first_node_start() {
 async fn plain_task_starts_running_without_workflow_update() {
     let pool = crate::test_support::migrated_pool().await;
     let task_id = Uuid::new_v4();
-    let claimed_at = seed_claimed(&pool, task_id, false).await;
+    let claimed_at = seed_claimed(&pool, task_id, TaskOrigin::Plain).await;
     let (context, _peer) = context(&pool);
 
     let started = start_attempt(&context, &facts(task_id, claimed_at)).await;
@@ -335,7 +335,7 @@ async fn handoff_preserves_link_states_and_observes_terminal_nodes() {
             let started_at = DateTime::<Utc>::from_timestamp(1_767_225_600, 0);
             seed_node(&pool, node_id, workflow_id, task_id, status, started_at).await;
         }
-        let claimed_at = seed_claimed(&pool, task_id, true).await;
+        let claimed_at = seed_claimed(&pool, task_id, TaskOrigin::GraphNode).await;
         let (context, _peer) = context(&pool);
 
         let started = start_attempt(&context, &facts(task_id, claimed_at)).await;
@@ -386,7 +386,7 @@ async fn handoff_preserves_link_states_and_observes_terminal_nodes() {
     let node_id = Uuid::new_v4();
     seed_workflow(&pool, workflow_id).await;
     seed_node(&pool, node_id, workflow_id, task_id, "ENQUEUED", None).await;
-    let claimed_at = seed_claimed(&pool, task_id, true).await;
+    let claimed_at = seed_claimed(&pool, task_id, TaskOrigin::GraphNode).await;
     let mut held = pool.begin().await.expect("begin the node update");
     sql::query("UPDATE horsies_graph_nodes SET status = 'FAILED' WHERE id = $1")
         .bind(node_id)
@@ -430,13 +430,13 @@ async fn handoff_preserves_link_states_and_observes_terminal_nodes() {
 
 /// With the orphan self-heal of the run on, the start of a workflow task
 /// that no node links ends `ORPHAN_CANCELLED`, and the stop before start
-/// moved the row to history as CANCELLED with `WORKFLOW_CHECK_FAILED`, in
+/// moved the row to history as CANCELLED with `RUN_CHECK_FAILED`, in
 /// the child.
 #[tokio::test]
 async fn an_unlinked_task_is_cancelled_in_the_child_when_the_self_heal_is_on() {
     let pool = crate::test_support::migrated_pool().await;
     let task_id = Uuid::new_v4();
-    let claimed_at = seed_claimed(&pool, task_id, true).await;
+    let claimed_at = seed_claimed(&pool, task_id, TaskOrigin::GraphNode).await;
     let (context, _peer) = context(&pool);
 
     let started = start_attempt(
@@ -457,7 +457,7 @@ async fn an_unlinked_task_is_cancelled_in_the_child_when_the_self_heal_is_on() {
     .await
     .expect("read the history row");
     assert_eq!(status, "CANCELLED");
-    assert_eq!(error_code.as_deref(), Some("WORKFLOW_CHECK_FAILED"));
+    assert_eq!(error_code.as_deref(), Some("RUN_CHECK_FAILED"));
     remove_case(&pool, None, task_id).await;
 }
 
@@ -468,7 +468,7 @@ async fn an_unlinked_task_is_cancelled_in_the_child_when_the_self_heal_is_on() {
 async fn an_unlinked_task_stays_claimed_when_the_self_heal_is_off() {
     let pool = crate::test_support::migrated_pool().await;
     let task_id = Uuid::new_v4();
-    let claimed_at = seed_claimed(&pool, task_id, true).await;
+    let claimed_at = seed_claimed(&pool, task_id, TaskOrigin::GraphNode).await;
     let (context, _peer) = context(&pool);
 
     let started = start_attempt(
@@ -513,7 +513,7 @@ async fn a_node_update_refused_for_good_refuses_the_start() {
     let node_id = Uuid::new_v4();
     seed_workflow(&pool, workflow_id).await;
     seed_node(&pool, node_id, workflow_id, task_id, "ENQUEUED", None).await;
-    let claimed_at = seed_claimed(&pool, task_id, true).await;
+    let claimed_at = seed_claimed(&pool, task_id, TaskOrigin::GraphNode).await;
     let _refusal = sql::raw_sql(&format!(
         "CREATE FUNCTION test_refuse_node_running() RETURNS trigger LANGUAGE plpgsql AS $$
          BEGIN

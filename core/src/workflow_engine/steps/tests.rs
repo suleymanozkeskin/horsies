@@ -63,12 +63,12 @@ async fn seed_claimed_node(pool: &TestPool, workflow_id: Uuid, task_id: Uuid) {
     sql::query(
         "INSERT INTO horsies_tasks (
              id, task_name, queue_name, priority, input, status, sent_at, enqueued_at,
-             claimed_at, claimed_by_worker_id, max_retries, retry_count, is_workflow_task,
+             claimed_at, claimed_by_worker_id, max_retries, retry_count, task_origin,
              command_fingerprint_version, command_fingerprint, retention_class_key,
              retain_rerun_input, created_at, updated_at, execution, claim_expires_at
          ) VALUES (
              $1, 'workflow_steps_task', 'default', 100, 'null', 'CLAIMED', NOW(), NOW(),
-             NOW(), 'steps-worker', 0, 0, TRUE, NULL, NULL, 'forever', FALSE, NOW(), NOW(),
+             NOW(), 'steps-worker', 0, 0, 'GRAPH_NODE', NULL, NULL, 'forever', FALSE, NOW(), NOW(),
              'ISOLATED', NOW() + interval '1 hour'
          )",
     )
@@ -330,7 +330,7 @@ async fn pause_pauses_the_running_tree_and_abandons_its_claimed_tasks() {
     .fetch_one(&pool)
     .await
     .expect("abandoned task in history");
-    assert_eq!(archived, "PAUSE_ABANDON_WORKFLOW");
+    assert_eq!(archived, "PAUSE_ABANDON_SWEEP");
 }
 
 /// A workflow that is not RUNNING is not paused (`false`, nothing written);

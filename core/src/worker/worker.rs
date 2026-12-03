@@ -71,7 +71,7 @@ use crate::worker::executor::slots::{
     describe_claim_plan, guard_new_kind_baselines, start_children, unserved_classes_line,
     watched_placement, AttemptEnd, BaselineOverLimit, ChildrenStart, ChildrenStartFailed,
     ClaimRoute, Claimed, ClaimedTask, NotRunCause, OrphanSelfHeal, OutcomeWriter, PlacementReceipt,
-    PoolBoard, PoolFailure, PoolStopReport, RetryFacts, Settlement, Submitted, TaskKind,
+    PoolBoard, PoolFailure, PoolStopReport, RetryFacts, Settlement, Submitted,
 };
 use crate::worker::executor::supervisor::{
     PreloadMode, PreloadStart, PreloadUnsupported, Spawner, SpawnerHandle, SpawnerStopReport,
@@ -987,10 +987,6 @@ impl Services {
 /// The claimed task and its input, from a claimed row. The stored options
 /// are read once, here.
 fn claimed_of(row: ClaimedRow) -> Claimed {
-    let kind = match row.is_workflow_task {
-        true => TaskKind::WorkflowTask,
-        false => TaskKind::Plain,
-    };
     Claimed {
         task: ClaimedTask {
             task_id: row.id,
@@ -998,7 +994,7 @@ fn claimed_of(row: ClaimedRow) -> Claimed {
             queue_name: row.queue_name,
             claimed_at: row.claimed_at,
             execution: row.execution,
-            kind,
+            task_origin: row.task_origin,
             retry: RetryFacts {
                 retry_count: row.retry_count,
                 max_retries: row.max_retries,
@@ -3530,6 +3526,7 @@ mod tests {
         capacity_wake, persist_ok_result, persist_terminal_state, run_phase2, send_phase2_wake,
         FinalizeOutcome, FinalizeStage, Phase2Work,
     };
+    use crate::worker::executor::slots::TaskOrigin;
 
     use crate::broker::PostgresBroker;
     use crate::core::config::recovery::RecoveryConfig;
@@ -3978,7 +3975,7 @@ mod tests {
                     status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
                     started_at, finalizing_at, finalizing_by_worker_id,
                     worker_pid, worker_hostname, worker_process_name,
-                    retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+                    retry_count, max_retries, next_retry_at, good_until, task_origin,
                     updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
                 ) VALUES (
                     $1, 'finalize_test', $2, 100, 'null', $5, 'ISOLATED',
@@ -3987,7 +3984,7 @@ mod tests {
                     'CLAIMED', NOW(), $6, 'worker-1', NOW() + interval '1 minute',
                     NULL, NULL, NULL,
                     NULL, NULL, NULL,
-                    $3, $4, NULL, NULL, FALSE,
+                    $3, $4, NULL, NULL, 'PLAIN',
                     NOW(), FALSE, NULL, NULL
                 )",
         )
@@ -4018,7 +4015,7 @@ mod tests {
                     status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
                     started_at, finalizing_at, finalizing_by_worker_id,
                     worker_pid, worker_hostname, worker_process_name,
-                    retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+                    retry_count, max_retries, next_retry_at, good_until, task_origin,
                     updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
                 ) VALUES (
                     $1, 'finalize_test', $2, 100, 'null', $5, 'ISOLATED',
@@ -4027,7 +4024,7 @@ mod tests {
                     'RUNNING', NOW(), $6, NULL, NULL,
                     NOW(), NULL, NULL,
                     NULL, NULL, NULL,
-                    $3, $4, NULL, NULL, FALSE,
+                    $3, $4, NULL, NULL, 'PLAIN',
                     NOW(), FALSE, NULL, NULL
                 )",
         )
@@ -4057,7 +4054,7 @@ mod tests {
             queue_name: queue_name.to_owned(),
             claimed_at: test_claim_generation(),
             execution: crate::core::task::Execution::SharedAsync,
-            kind: TaskKind::Plain,
+            task_origin: TaskOrigin::Plain,
             retry,
             options: crate::worker::retry::read_stored_options(task_options),
             trace: crate::events::RunTrace::NoCarrier,
@@ -4108,11 +4105,11 @@ mod tests {
         .unwrap();
 
         // A task linked into a workflow is a workflow task; mirror production
-        // (workflow inserts set is_workflow_task = TRUE) so phase-2 routing,
+        // (workflow inserts set task_origin = 'GRAPH_NODE') so phase-2 routing,
         // which now reads the carried column, advances the workflow.
         sql::query(
             "UPDATE horsies_tasks
-             SET is_workflow_task = TRUE,
+             SET task_origin = 'GRAPH_NODE',
                  command_fingerprint = NULL,
                  command_fingerprint_version = NULL
              WHERE id = $1",
@@ -4869,7 +4866,7 @@ mod tests {
             input: r#"{"n": 1}"#.to_owned(),
             task_options: Some(r#"{"timeout_ms": 2000}"#.to_owned()),
             execution: Execution::SharedThread,
-            is_workflow_task: true,
+            task_origin: TaskOrigin::GraphNode,
             claimed_at,
             retry_count: 1,
             max_retries: 3,
@@ -4890,7 +4887,7 @@ mod tests {
                 queue_name: "q".to_owned(),
                 claimed_at,
                 execution: Execution::SharedThread,
-                kind: TaskKind::WorkflowTask,
+                task_origin: TaskOrigin::GraphNode,
                 retry: RetryFacts {
                     retry_count: 1,
                     max_retries: 3,
@@ -5793,7 +5790,7 @@ mod tests {
             input,
             task_options,
             execution,
-            is_workflow_task,
+            task_origin,
             claimed_at,
             retry_count,
             max_retries,
@@ -5803,13 +5800,13 @@ mod tests {
             String,
             Option<String>,
             String,
-            bool,
+            String,
             chrono::DateTime<Utc>,
             i32,
             i32,
         ) = sql::query_as(
             "SELECT task_name, queue_name, input::text, task_options::text, execution::text,
-                    is_workflow_task, claimed_at, retry_count, max_retries
+                    task_origin, claimed_at, retry_count, max_retries
              FROM horsies_tasks WHERE id = $1",
         )
         .bind(task_id)
@@ -5827,7 +5824,7 @@ mod tests {
             input,
             task_options,
             execution: crate::core::task::Execution::Isolated,
-            is_workflow_task,
+            task_origin: TaskOrigin::parse(&task_origin).expect("a stored task origin"),
             claimed_at,
             retry_count,
             max_retries,
@@ -5952,7 +5949,7 @@ mod tests {
             worker_id: "worker-1".to_owned(),
             claimed_at: task.claimed_at,
         };
-        let is_workflow_task = task.kind.is_workflow_task();
+        let task_origin = task.task_origin;
         let log = task.log();
         match persist_ok_result(
             broker,
@@ -5960,7 +5957,7 @@ mod tests {
             log,
             &value,
             fence,
-            is_workflow_task,
+            task_origin,
             crate::core::lifecycle::AttemptPlacement::NotObserved,
             crate::worker::execution::test_end_write_deadline(broker),
         )
@@ -5973,7 +5970,7 @@ mod tests {
                 task_id,
                 log,
                 queue_name: task.queue_name,
-                is_workflow_task,
+                task_origin,
                 capacity_notified,
                 phase_two,
             },
@@ -6022,7 +6019,7 @@ mod tests {
                     status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
                     started_at, finalizing_at, finalizing_by_worker_id,
                     worker_pid, worker_hostname, worker_process_name,
-                    retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+                    retry_count, max_retries, next_retry_at, good_until, task_origin,
                     updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
                 ) VALUES (
                     $1, 'finalize_test', 'default', 100, 'null', NULL, 'ISOLATED',
@@ -6031,7 +6028,7 @@ mod tests {
                     'RUNNING', NOW(), NOW(), $2, NULL,
                     NOW(), NULL, NULL,
                     4242, 'finalize-host', 'finalize-process',
-                    0, 3, NULL, NULL, FALSE,
+                    0, 3, NULL, NULL, 'PLAIN',
                     NOW(), FALSE, NULL, NULL
                 )",
         )
@@ -6432,7 +6429,7 @@ mod tests {
         // (`horsies_tasks_command_fingerprint_by_origin`).
         sql::query(
             "UPDATE horsies_tasks
-             SET is_workflow_task = TRUE,
+             SET task_origin = 'GRAPH_NODE',
                  command_fingerprint = NULL,
                  command_fingerprint_version = NULL
              WHERE id = $1",
@@ -7026,7 +7023,7 @@ mod tests {
                  status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
                  started_at, finalizing_at, finalizing_by_worker_id,
                  worker_pid, worker_hostname, worker_process_name,
-                 retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+                 retry_count, max_retries, next_retry_at, good_until, task_origin,
                  updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
              ) VALUES (
                  $1, 'start_test', 'default', 100, '{}', NULL, 'ISOLATED',
@@ -7035,7 +7032,7 @@ mod tests {
                  'PENDING', NOW(), NULL, NULL, NULL,
                  NULL, NULL, NULL,
                  NULL, NULL, NULL,
-                 0, 0, NULL, NULL, FALSE,
+                 0, 0, NULL, NULL, 'PLAIN',
                  NOW(), FALSE, NULL, NULL
              )",
         )
@@ -7701,7 +7698,7 @@ mod tests {
                  status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
                  started_at, finalizing_at, finalizing_by_worker_id,
                  worker_pid, worker_hostname, worker_process_name,
-                 retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+                 retry_count, max_retries, next_retry_at, good_until, task_origin,
                  updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
              ) VALUES (
                  $1, 'start_test', 'default', 100, '{}', NULL, 'ISOLATED',
@@ -7710,7 +7707,7 @@ mod tests {
                  'CLAIMED', NOW(), NOW(), $2, NOW() + interval '10 seconds',
                  NULL, NULL, NULL,
                  NULL, NULL, NULL,
-                 0, 0, NULL, NULL, FALSE,
+                 0, 0, NULL, NULL, 'PLAIN',
                  NOW(), FALSE, NULL, NULL
              )",
         )

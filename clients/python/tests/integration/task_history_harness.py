@@ -192,7 +192,7 @@ def frozen_history_row(
         'result_envelope_version': 1,
         'result_payload': payload,
         'result_digest': sha256(payload).digest(),
-        'is_workflow_task': False,
+        'task_origin': 'PLAIN',
         'history_schema_version': 1,
         'attempt_archive_version': snapshot.version,
         'attempt_snapshot': snapshot.payload,
@@ -210,7 +210,7 @@ INSERT INTO horsies_task_history (
     retry_count, max_retries,
     result_envelope_version,
     result_payload, result_digest,
-    is_workflow_task, history_schema_version,
+    task_origin, history_schema_version,
     attempt_archive_version, attempt_snapshot, attempt_snapshot_digest,
     rerun_input_disposition
 ) VALUES (
@@ -221,7 +221,7 @@ INSERT INTO horsies_task_history (
     :retry_count, :max_retries,
     :result_envelope_version,
     :result_payload, :result_digest,
-    :is_workflow_task, :history_schema_version,
+    :task_origin, :history_schema_version,
     :attempt_archive_version, :attempt_snapshot, :attempt_snapshot_digest,
     :rerun_input_disposition
 )
@@ -304,7 +304,7 @@ async def insert_live_task(
     retain: bool = False,
     input_text: str = '{}',
     task_options: str | None = None,
-    is_workflow_task: bool = False,
+    task_origin: str = 'PLAIN',
     started_at_offset: timedelta = timedelta(0),
     good_until_offset: timedelta | None = None,
     task_id: str | None = None,
@@ -329,7 +329,7 @@ async def insert_live_task(
                 claimed_by_worker_id, claim_expires_at, started_at,
                 finalizing_at, finalizing_by_worker_id, worker_pid,
                 worker_hostname, worker_process_name, retry_count,
-                max_retries, next_retry_at, good_until, is_workflow_task,
+                max_retries, next_retry_at, good_until, task_origin,
                 updated_at, retain_rerun_input, rerun_of_task_id,
                 rerun_root_task_id
             ) VALUES (
@@ -340,7 +340,7 @@ async def insert_live_task(
                 :worker, :claim_expires_at, :started_at,
                 NULL, NULL, 4242,
                 'it-host', 'it-proc', 0,
-                0, NULL, :good_until, :is_workflow_task,
+                0, NULL, :good_until, :task_origin,
                 :now, :retain, NULL,
                 NULL
             )
@@ -352,9 +352,9 @@ async def insert_live_task(
             'task_options': task_options,
             'class_key': class_key,
             'now': now,
-            'fingerprint_version': None if is_workflow_task else 1,
+            'fingerprint_version': None if task_origin == 'GRAPH_NODE' else 1,
             'fingerprint': (
-                None if is_workflow_task else sha256(task_id.encode()).digest()
+                None if task_origin == 'GRAPH_NODE' else sha256(task_id.encode()).digest()
             ),
             'key_digest': key_digest,
             'status': status,
@@ -368,7 +368,7 @@ async def insert_live_task(
                 if good_until_offset is not None
                 else None
             ),
-            'is_workflow_task': is_workflow_task,
+            'task_origin': task_origin,
             'retain': retain,
         },
     )

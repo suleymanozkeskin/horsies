@@ -26,14 +26,14 @@ async fn seed_plain_claimed_task(pool: &TestPool, task_id: Uuid) -> DateTime<Utc
              claimed_at, claimed_by_worker_id, claim_expires_at, started_at,
              finalizing_at, finalizing_by_worker_id, worker_pid, worker_hostname,
              worker_process_name, retry_count, max_retries, next_retry_at, good_until,
-             is_workflow_task, updated_at, retain_rerun_input, rerun_of_task_id,
+             task_origin, updated_at, retain_rerun_input, rerun_of_task_id,
              rerun_root_task_id
          ) VALUES (
              $1, 'filter_test', 'default', 100, '{}', NULL, 'ISOLATED', 'forever',
              NOW(), NOW(), 1, $2, NULL, 'CLAIMED', NOW(),
              NOW(), $3, NOW() + INTERVAL '1 minute', NULL,
              NULL, NULL, NULL, NULL, NULL, 0, 0, NULL, NULL,
-             FALSE, NOW(), FALSE, NULL, NULL
+             'PLAIN', NOW(), FALSE, NULL, NULL
          )
          RETURNING claimed_at",
     )
@@ -121,7 +121,7 @@ async fn a_cancelled_claim_ends_and_its_node_is_skipped() {
     assert_eq!(live_status(&db.pool, task_id).await, None);
     assert_eq!(
         history_row(&db.pool, task_id).await,
-        moved("CANCELLED", "WORKFLOW_CANCEL_CLAIM_BATCH")
+        moved("CANCELLED", "RUN_CANCEL_CLAIM_BATCH")
     );
     assert_eq!(node(&db.pool, workflow_id, 0).await.status, "SKIPPED");
     db.drop().await;

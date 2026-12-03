@@ -109,7 +109,7 @@
 //!   `stopped_before_running` with a named reason, or `worker_failure` with
 //!   a detail. Version 1 sent `ok` and one free text field for both a
 //!   reason and a detail.
-//! - The run frames do not carry `is_workflow_task`: the start statement
+//! - The run frames do not carry `task_origin`: the start statement
 //!   reads it from the locked row.
 //! - The init frame names the child program (`python` with the import
 //!   facts, or `rust`), a closed log level, and no driver option map: the
@@ -176,7 +176,7 @@ pub use parent_frames::{
     ChildKind, ChildLogLevel, ChildPool, ChildProgram, DatabaseUrl, EventsFrame, HandlerChild,
     InitFrame, IsolatedChild, IsolatedWork, ParentFrame, ParentFrameRefusal, PythonProgram,
     RunFrame, RunLease, ServerSessions, SharedAsyncChild, SharedRunFrame, SharedThreadChild,
-    SharedWork, StoredOptionsRefusal, TaskKind,
+    SharedWork, StoredOptionsRefusal, TaskOrigin, UnknownTaskOrigin,
 };
 pub use preload_frames::{
     decode_preload_frame, encode_preload_frame, PreloadFrame, SPAWN_REQUEST_BYTE,

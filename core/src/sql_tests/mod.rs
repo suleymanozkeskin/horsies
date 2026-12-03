@@ -28,5 +28,7 @@ mod rerun_in_sql;
 mod retry_count_rule;
 mod run_function_names_sql;
 mod send_in_sql;
+mod task_origin_result_rows;
+mod task_origin_sql;
 mod terminalization_functions;
 mod workflow_events_sql;

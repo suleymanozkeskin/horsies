@@ -25,6 +25,7 @@ use crate::monitoring::{
 };
 use crate::test_support::connect_collecting_notices;
 use crate::test_support::sql::{self, TestPool};
+use crate::worker::executor::protocol::TaskOrigin;
 
 /// Upper bound of a span that counts up to now (Python
 /// `_LIVE_SPAN_CEILING_S`).
@@ -221,7 +222,7 @@ async fn the_run_and_its_node_carry_the_trace_id_of_their_start() {
     let traced = RunSeed::running("alpha_flow");
     seed_run(&database.pool, &traced).await;
     let mut task = LiveTask::pending("alpha_task");
-    task.is_workflow_task = true;
+    task.origin = TaskOrigin::GraphNode;
     let mut node = NodeSeed::task(traced.id, 0);
     node.kind = NodeKind::Task {
         task_id: Some(task.id),
@@ -397,7 +398,7 @@ async fn a_node_reports_its_id_error_backing_task_and_attempts() {
     // The second run fails: attempt 1 is the earlier failure that was
     // retried, and the end writes attempt 2.
     let mut task = LiveTask::pending("alpha_task").with_retry_count(1);
-    task.is_workflow_task = true;
+    task.origin = TaskOrigin::GraphNode;
     let empty = AttemptText {
         error_code: None,
         error_message: None,
@@ -446,7 +447,7 @@ async fn an_unknown_status_of_the_backing_history_row_is_a_contract_violation() 
     let run = RunSeed::running("alpha_flow");
     seed_run(&database.pool, &run).await;
     let mut task = LiveTask::pending("alpha_task");
-    task.is_workflow_task = true;
+    task.origin = TaskOrigin::GraphNode;
     // The node comes first: the move of a failed workflow task reads its
     // node (`horsies_move_task_to_history`, deferred phase 2).
     let mut node = NodeSeed::task(run.id, 0);
@@ -603,7 +604,7 @@ async fn seed_plan_population(pool: &TestPool) {
                 status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
                 started_at, finalizing_at, finalizing_by_worker_id,
                 worker_pid, worker_hostname, worker_process_name,
-                retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+                retry_count, max_retries, next_retry_at, good_until, task_origin,
                 updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
             )
             SELECT gen_random_uuid(), {task_name}, 'default', 100, '{{}}', NULL,
@@ -612,7 +613,7 @@ async fn seed_plan_population(pool: &TestPool) {
                    '{status}', NOW() - make_interval(secs => g), {claimed_at}, NULL, NULL,
                    {started_at}, NULL, NULL,
                    NULL, NULL, NULL,
-                   0, 0, NULL, NULL, FALSE,
+                   0, 0, NULL, NULL, 'PLAIN',
                    NOW(), FALSE, NULL, NULL
             FROM generate_series(1, $1) AS g"
         ))
@@ -709,7 +710,7 @@ async fn seed_history_population(pool: &TestPool) {
             status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
             started_at, finalizing_at, finalizing_by_worker_id,
             worker_pid, worker_hostname, worker_process_name,
-            retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+            retry_count, max_retries, next_retry_at, good_until, task_origin,
             updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
         )
         SELECT gen_random_uuid(), 'history_task_' || g, 'default', 100, '{}', NULL,
@@ -719,7 +720,7 @@ async fn seed_history_population(pool: &TestPool) {
                'RUNNING', NOW() - make_interval(secs => 600 + g), NOW(), 'spec-worker', NULL,
                NOW() - make_interval(secs => 30), NULL, NULL,
                NULL, NULL, NULL,
-               0, 3, NULL, NULL, FALSE,
+               0, 3, NULL, NULL, 'PLAIN',
                NOW(), FALSE, NULL, NULL
         FROM generate_series(1, 600) AS g",
     )

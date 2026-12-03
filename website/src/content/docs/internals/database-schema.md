@@ -277,7 +277,7 @@ Live task storage.
 | `retention_class_key` | `varchar(64)` | `forever` or `standard_<days>d`, days 1-1825 |
 | `sent_at` | `timestamptz` | Call time of the send (the slot time for a schedule, the start call time for a workflow task) |
 | `created_at` | `timestamptz` | Row creation |
-| `command_fingerprint_version`, `command_fingerprint` | `smallint`, `bytea` | The command fingerprint; set on a sent task, empty on a workflow task |
+| `command_fingerprint_version`, `command_fingerprint` | `smallint`, `bytea` | The command fingerprint; set on a `PLAIN` task, empty on every other origin |
 | `idempotency_key_digest` | `bytea` | Scoped idempotency key digest, 32 bytes |
 | `status` | `varchar(9)` | `PENDING`, `CLAIMED` or `RUNNING`; `claim_expires_at` is set exactly when `CLAIMED` |
 | `enqueued_at` | `timestamptz` | Dispatch time (moves on retry) |
@@ -286,7 +286,9 @@ Live task storage.
 | `worker_pid`, `worker_hostname`, `worker_process_name` | | Executing process identity |
 | `retry_count`, `max_retries`, `next_retry_at` | | Automatic retry state; `max_retries` 0-20. `next_retry_at` is the time before which no claim takes the row: a scheduled retry (`retry_count` + 1), or the reclaim wait after the release of an unstarted attempt (`retry_count` unchanged). A claim does not clear it |
 | `good_until` | `timestamptz` | Expiry deadline |
-| `is_workflow_task` | `boolean` | Whether a workflow node owns the row |
+| `task_origin` | `text` | What created the row. The core writes `PLAIN` (a sent task) and `GRAPH_NODE` (a task of a workflow node). A `CHECK` also admits `RUN_ACTION`, `RUN_REACTION`, `DURABLE_TURN` and `QUEUED_STEP`; the core writes none of them yet |
+| `run_id` | `uuid` | The run link, with a foreign key to `horsies_runs`. Set exactly on `RUN_ACTION`, `RUN_REACTION`, `DURABLE_TURN` and `QUEUED_STEP`; empty on `PLAIN` and `GRAPH_NODE` (a graph node task reaches its run through its node) |
+| `schedule_name`, `scheduled_for` | `varchar(255)`, `timestamptz` | Both set or both empty. The core writes neither yet |
 | `updated_at` | `timestamptz` | Last write |
 | `retain_rerun_input` | `boolean` | Whether history keeps the input for a rerun |
 | `rerun_of_task_id`, `rerun_root_task_id` | `uuid` | Rerun lineage, both set or both empty |
@@ -313,6 +315,8 @@ The terminal archive. Partitioned `LIST (retention_class_key)`; each retention c
 `RANGE (terminal_at)` into daily leaves. The `forever` class has one static leaf,
 `horsies_task_history_forever_open`, from `-infinity`. A record is immutable once written; retention drops
 whole partitions and never deletes rows.
+
+A record holds `task_origin` (`PLAIN`, `GRAPH_NODE`, `RUN_ACTION`, `RUN_REACTION` or `QUEUED_STEP`) and `run_id`, the run link. `run_id` is empty on `PLAIN`, set on `RUN_ACTION`, `RUN_REACTION` and `QUEUED_STEP`, and copied from the node on `GRAPH_NODE` (empty when the node row was gone at the move). Only a `PLAIN` record can keep a rerun input.
 
 A record holds the task's terminal projection (status, `terminalization_kind`, `terminal_at`, the final error
 code and failed reason, the last worker), the result envelope (`result_envelope_version`, `result_payload`,

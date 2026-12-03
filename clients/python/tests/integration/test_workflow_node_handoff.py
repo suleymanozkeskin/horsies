@@ -43,13 +43,13 @@ async def _seed_claimed_workflow_task(
                 (
                     id, task_name, queue_name, priority, input, status, sent_at,
                     enqueued_at, created_at, updated_at, retry_count, max_retries,
-                    claimed_at, claimed_by_worker_id, is_workflow_task,
+                    claimed_at, claimed_by_worker_id, task_origin,
                     retention_class_key, command_fingerprint_version,
                     command_fingerprint, retain_rerun_input, execution,
                     claim_expires_at
                 ) VALUES (
                     :id, 'node_handoff', 'default', 100, '{}', 'CLAIMED', :sent_at,
-                    NOW(), NOW(), NOW(), 0, 0, :claimed_at, :worker_id, TRUE,
+                    NOW(), NOW(), NOW(), 0, 0, :claimed_at, :worker_id, 'GRAPH_NODE',
                     'standard_30d', NULL, NULL, FALSE, 'ISOLATED',
                     NOW() + INTERVAL '5 minutes'
                 )

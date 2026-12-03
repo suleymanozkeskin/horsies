@@ -514,7 +514,7 @@ async fn pairwise_cancel_batch_skips_the_node() {
 
     let image = history_row(&pool, task_id).await.expect("history row");
     assert_eq!(image.status, "CANCELLED");
-    assert_eq!(image.terminalization_kind, "WORKFLOW_CANCEL_CLAIM_BATCH");
+    assert_eq!(image.terminalization_kind, "RUN_CANCEL_CLAIM_BATCH");
     assert_eq!(
         node_state(&pool, workflow_id).await,
         ("SKIPPED".to_owned(), Some(task_id))

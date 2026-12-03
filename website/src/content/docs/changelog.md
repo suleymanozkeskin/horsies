@@ -13,6 +13,65 @@ there is no migration contract between pre-1.0 versions.
 
 ## Unreleased
 
+- **Breaking: a task row stores its origin in place of a boolean
+  (migration 1032).** The column `is_workflow_task` of `horsies_tasks` and
+  `horsies_task_history` is `task_origin`, a text: `PLAIN` (was false) or
+  `GRAPH_NODE` (was true); the CHECK of the live table also admits
+  `RUN_ACTION`, `RUN_REACTION`, `DURABLE_TURN` and `QUEUED_STEP`, and the
+  CHECK of the history table admits the same values except `DURABLE_TURN`.
+  The column `workflow_id` of `horsies_task_history` is `run_id`. New
+  columns of `horsies_tasks`: `run_id` (the run of a task of these four
+  origins, with a foreign key to `horsies_runs` that refuses the delete of
+  a run that a live task names), and the pair `schedule_name` and
+  `scheduled_for` (both set or both NULL). `input` is NULL exactly on a
+  `DURABLE_TURN` row. The send fingerprint is set exactly on a `PLAIN` row,
+  and the rerun input is kept only on a `PLAIN` row. The terminalization
+  kinds `PAUSE_ABANDON_WORKFLOW`, `WORKFLOW_CANCEL_CLAIM`,
+  `WORKFLOW_CANCEL_CLAIM_BATCH` and `WORKFLOW_CANCEL_WORKFLOW` are
+  `PAUSE_ABANDON_SWEEP`, `RUN_CANCEL_CLAIM`, `RUN_CANCEL_CLAIM_BATCH` and
+  `RUN_CANCEL_SWEEP`, in every history row and every `TASK_MOVED` event;
+  the history kind CHECK also admits `RUN_CANCEL_RUNNING`. The answer
+  `WORKFLOW_TASK` of a refused rerun or cancel is `NOT_A_PLAIN_TASK`, also
+  in every stored rerun answer. Client names: Python
+  `NotEligibleReason.NOT_A_PLAIN_TASK`, `GuardKind.NOT_A_PLAIN_TASK`, the
+  four `TerminalizationKind` members, and `task_origin` (`'PLAIN'` or
+  `'GRAPH_NODE'`) on `TaskSummary`, `TaskDetail` and `ClaimedRowRecord` in
+  place of `is_workflow_task`; Rust `horsies_core::TaskOrigin` (`Plain`,
+  `GraphNode`), `UnknownTaskOrigin`, `NotEligibleReason::NotAPlainTask`,
+  `GuardKind::NotAPlainTask` and the four `TerminalizationKind` variants;
+  TypeScript `TaskOrigin`, `taskOrigin` on the task summary and detail in
+  place of `isWorkflowTask`, and `"NOT_A_PLAIN_TASK"` in
+  `RerunNotEligibleReason`. The monitoring routes answer `task_origin` in
+  place of `is_workflow_task`. The migration is `Exclusive`: it rewrites
+  `horsies_tasks` and every history leaf under an ACCESS EXCLUSIVE lock,
+  and it runs in the advance to release line 3, with migrations 1030 and
+  1031. In the same pass it writes the new text of each of the 14 renamed
+  built-in codes stored in the task tables: the code objects of a live
+  task input and of a history result, each `retry_for` element of the live
+  task options and of a stored rerun input, the code of each attempt row
+  and of each attempt in a history attempt archive, and the history
+  `error_code`. A digest of a rewritten value is the digest of the new
+  value, and a phase-2 pending record that named a rewritten history
+  result takes its new digest; a digest that did not match its value
+  stays as it was. A stored value that holds an old code in a form that no
+  writer writes stops the migration (SQLSTATE 22000) with the task and the
+  place. After the codes, the same pass writes the new stored keys of a
+  live task input and of a history result (the engine keys of a graph node
+  task input and the keys in them, the keys of a child failure, and the
+  keys and values of the error data of an engine code), with the digests as
+  for the codes. So a graph node task that 0.8.2 enqueued is read with its
+  context by a worker of this build. Before the first write, a value that
+  must change and is not in the compact form that horsies writes stops the
+  migration (SQLSTATE 22000) with each place and its row count; after the
+  rewrite, an old engine key that the rewrite leaves stops it (SQLSTATE
+  22000) with the task and the place. A rerun of a history row of origin
+  `RUN_ACTION`, `RUN_REACTION` or `QUEUED_STEP` answers not eligible with
+  `NOT_A_PLAIN_TASK`, as a `GRAPH_NODE` row does. **Breaking:**
+  the error code of the two orphan cancels
+  (`CANCEL_ORPHAN`, `CANCEL_ORPHAN_SWEEP`) is `RUN_CHECK_FAILED` (was
+  `WORKFLOW_CHECK_FAILED`), in new rows and in the history rows of these
+  two kinds; the same text on another kind is a custom code and stays.
+
 - **Breaking: the keys that the engine writes into stored values take run
   names, and the advance to release line 3 rewrites them (Python, Rust,
   TypeScript).** The engine keys of a graph node task input:

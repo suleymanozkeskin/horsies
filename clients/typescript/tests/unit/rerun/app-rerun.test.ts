@@ -71,7 +71,7 @@ describe("app.rerunTask", () => {
       { kind: "sourceLive", sourceTaskId: SOURCE_TASK_ID },
       { kind: "sourceAbsent", sourceTaskId: SOURCE_TASK_ID, reason: "WITHIN_RETAINED_HISTORY" },
       { kind: "sourceCorrupt", sourceTaskId: SOURCE_TASK_ID, detail: "digest" },
-      { kind: "notEligible", sourceTaskId: SOURCE_TASK_ID, reason: "WORKFLOW_TASK" },
+      { kind: "notEligible", sourceTaskId: SOURCE_TASK_ID, reason: "NOT_A_PLAIN_TASK" },
       { kind: "inputUnavailable", sourceTaskId: SOURCE_TASK_ID, disposition: "DECLINED_BY_POLICY" },
       { kind: "inputCorrupt", sourceTaskId: SOURCE_TASK_ID, detail: "envelope" },
       { kind: "keyReplay", existingTaskId: NEW_TASK_ID },

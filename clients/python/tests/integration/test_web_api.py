@@ -113,7 +113,7 @@ def make_task(
     task_name: str = 'api_task',
     queue_name: str = 'default',
     status: TaskStatus = TaskStatus.PENDING,
-    is_workflow_task: bool = False,
+    task_origin: str = 'PLAIN',
     good_until: datetime | None = None,
     error_code: str | None = None,
     worker_id: str | None = None,
@@ -146,7 +146,7 @@ def make_task(
         priority=100,
         retry_count=0,
         max_retries=3,
-        is_workflow_task=is_workflow_task,
+        task_origin=task_origin,
         enqueued_at=datetime.now(UTC) - timedelta(seconds=60),
         claimed_at=None,
         started_at=None,
@@ -180,7 +180,7 @@ def make_running_task(*, worker_id: str = RUNNING_WORKER_ID) -> TaskRow:
         priority=100,
         retry_count=0,
         max_retries=3,
-        is_workflow_task=False,
+        task_origin='PLAIN',
         enqueued_at=now - timedelta(seconds=60),
         claimed_at=now - timedelta(seconds=40),
         started_at=now - timedelta(seconds=30),
@@ -700,7 +700,7 @@ class TestTaskActionMapping:
         self, api: AsyncClient, session: AsyncSession
     ) -> None:
         """The UI hides these buttons; reaching here means a stale client."""
-        task = make_task(status=TaskStatus.FAILED, is_workflow_task=True)
+        task = make_task(status=TaskStatus.FAILED, task_origin='GRAPH_NODE')
         await persist(session, task)
 
         response = await api.post(f'/api/tasks/{task.id}/cancel', headers=ACT)

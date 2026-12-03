@@ -441,11 +441,12 @@ fn the_baseline_text_names_no_schema_and_holds_no_transaction_control() {
     }
 }
 
-/// The chain starts at the baseline and ascends; only the baseline and
-/// migration 1031 (the readers refuse a missing leaf) publish the history
+/// The chain starts at the baseline and ascends; only the baseline,
+/// migration 1031 (the readers refuse a missing leaf) and the task origin
+/// (its provenance reader returns the origin) publish the history
 /// readers; each checksum is SHA-384 of its text.
 #[test]
-fn the_chain_ascends_from_the_baseline_and_only_the_baseline_and_1031_publish_the_readers() {
+fn the_chain_ascends_and_the_baseline_1031_and_the_task_origin_publish_the_readers() {
     let chain = embedded_migrations();
     let versions: Vec<i64> = chain.iter().map(EmbeddedMigration::version).collect();
     let mut sorted = versions.clone();
@@ -458,7 +459,8 @@ fn the_chain_ascends_from_the_baseline_and_only_the_baseline_and_1031_publish_th
     for migration in chain {
         let readers = match migration.version {
             BASELINE_MIGRATION_VERSION
-            | HISTORY_READERS_REFUSE_A_MISSING_LEAF_MIGRATION_VERSION => {
+            | HISTORY_READERS_REFUSE_A_MISSING_LEAF_MIGRATION_VERSION
+            | TASK_ORIGIN_MIGRATION_VERSION => {
                 ReaderPublication::PublishedWithMigration
             }
             _ => ReaderPublication::NotPublished,
@@ -7260,7 +7262,7 @@ fn the_run_tables_is_the_thirty_sixth_migration() {
     );
 }
 
-/// Migration 1031 is the newest link of the chain: it publishes no reader,
+/// Migration 1031 is the thirty-seventh link of the chain: it publishes no reader,
 /// declares no index step, admits no client family, locks no table
 /// (`Online`: a rename and a function change the catalog only), and its
 /// checksum is SHA-384 of its file. Its text names no schema and holds no
@@ -7270,16 +7272,14 @@ fn the_run_tables_is_the_thirty_sixth_migration() {
 /// creates, drops and writes nothing else. Each renamed function is created
 /// again under its new name after the renames; no new name holds the word
 /// `workflow`; no function text of the file names an old notify channel.
-/// The file list of the harnesses ends with this file.
+/// The file list of the harnesses holds this file at its place.
 #[test]
-fn the_run_function_names_is_the_newest_migration() {
+fn the_run_function_names_is_the_thirty_seventh_migration() {
     let chain = embedded_migrations();
-    let (version, name, text) = *LATER_MIGRATION_FILES
-        .last()
-        .expect("the chain has migrations after the baseline");
-    let migration = chain.last().expect("the chain is not empty");
-    assert_eq!(chain.len(), LATER_MIGRATION_FILES.len() + 1);
-    assert_eq!(chain.len() - 1, advance_self_healing_position() + 12);
+    let (version, name, text) = LATER_MIGRATION_FILES[35];
+    let position = advance_self_healing_position() + 12;
+    let migration = &chain[position];
+    assert_eq!(position, 36);
     assert_eq!(version, RUN_FUNCTION_NAMES_MIGRATION_VERSION);
     assert_eq!(migration.version, 1031);
     assert_eq!(migration.description, "run function names");
@@ -7291,10 +7291,7 @@ fn the_run_function_names_is_the_newest_migration() {
         ClientFamily::Rust,
         ClientFamily::TypeScript,
     ] {
-        assert_eq!(
-            family_row_at(chain, chain.len() - 1, own),
-            FamilyRow::NotWritten
-        );
+        assert_eq!(family_row_at(chain, position, own), FamilyRow::NotWritten);
     }
     assert_eq!(migration.readers, ReaderPublication::NotPublished);
     assert!(migration.exact_indexes.is_empty());
@@ -7303,10 +7300,6 @@ fn the_run_function_names_is_the_newest_migration() {
     assert_eq!(
         migration.checksum.as_slice(),
         Sha384::digest(text.as_bytes()).as_slice()
-    );
-    assert_eq!(
-        expected_schema_version(),
-        RUN_FUNCTION_NAMES_MIGRATION_VERSION
     );
     assert!(
         !text.contains("public."),
@@ -7380,6 +7373,104 @@ fn the_run_function_names_is_the_newest_migration() {
             "the migration sends on {old_channel}"
         );
     }
+    let files = migration_sql_file_texts();
+    assert_eq!(
+        files[BASELINE_SQL_FILE_TEXTS.len() + 35],
+        (version, name, text)
+    );
+}
+
+/// Migration 1032 is the newest link of the chain: it publishes the history
+/// readers again (the provenance reader returns the origin), declares no
+/// index step, admits no client family, takes the exclusive lock, and its
+/// checksum is SHA-384 of its file. Its text names no schema and holds no
+/// transaction control; at the top level it creates, drops, inserts and
+/// deletes no table. Each function that it drops is created again in its
+/// function section, except the staged provenance reader, which the reader
+/// publication creates, and the functions of the stored-code and stored-key
+/// rewrites (`horsies_stored_*`), which it creates (`CREATE FUNCTION`) and
+/// drops. The file list of the harnesses ends with this file.
+#[test]
+fn the_task_origin_is_the_newest_migration() {
+    let chain = embedded_migrations();
+    let (version, name, text) = *LATER_MIGRATION_FILES
+        .last()
+        .expect("the chain has migrations after the baseline");
+    let migration = chain.last().expect("the chain is not empty");
+    assert_eq!(chain.len(), LATER_MIGRATION_FILES.len() + 1);
+    assert_eq!(chain.len() - 1, advance_self_healing_position() + 13);
+    assert_eq!(version, TASK_ORIGIN_MIGRATION_VERSION);
+    assert_eq!(migration.version, 1032);
+    assert_eq!(migration.description, "task origin");
+    assert_eq!(migration.locking, MigrationLocking::Exclusive);
+    assert_eq!(migration.contract, ContractChange::NeedsAdvance);
+    assert!(migration.admitted_families.is_empty());
+    for own in [
+        ClientFamily::Python,
+        ClientFamily::Rust,
+        ClientFamily::TypeScript,
+    ] {
+        assert_eq!(
+            family_row_at(chain, chain.len() - 1, own),
+            FamilyRow::NotWritten
+        );
+    }
+    assert_eq!(migration.readers, ReaderPublication::PublishedWithMigration);
+    assert!(migration.exact_indexes.is_empty());
+    assert!(migration.retired_indexes.is_empty());
+    assert_eq!(migration.script.sql(), text);
+    assert_eq!(
+        migration.checksum.as_slice(),
+        Sha384::digest(text.as_bytes()).as_slice()
+    );
+    assert_eq!(expected_schema_version(), TASK_ORIGIN_MIGRATION_VERSION);
+    assert!(
+        !text.contains("public."),
+        "the migration names the public schema"
+    );
+    for statement in top_level_lines(text) {
+        let upper = statement.to_uppercase();
+        assert!(
+            !["BEGIN;", "COMMIT;", "ROLLBACK;", "START TRANSACTION;"].contains(&upper.as_str()),
+            "the migration holds transaction control: {statement}"
+        );
+        for refused in ["CREATE TABLE", "DROP TABLE", "INSERT ", "DELETE "] {
+            assert!(
+                !upper.starts_with(refused),
+                "the migration creates, drops or writes a table: {statement}"
+            );
+        }
+    }
+    let created = function_names(text, "CREATE OR REPLACE FUNCTION ");
+    let mut rewrite_functions = function_names(text, "CREATE FUNCTION ");
+    rewrite_functions.sort_unstable();
+    assert!(
+        rewrite_functions
+            .iter()
+            .all(|name| name.starts_with("horsies_stored_")),
+        "{rewrite_functions:?}"
+    );
+    for map in ["horsies_stored_code_renames", "horsies_stored_key_renames"] {
+        assert!(rewrite_functions.contains(&map), "{rewrite_functions:?}");
+    }
+    let all_dropped = function_names(text, "DROP FUNCTION ");
+    let (mut dropped_rewrite, dropped): (Vec<&str>, Vec<&str>) = all_dropped
+        .into_iter()
+        .filter(|name| !name.starts_with("IF EXISTS "))
+        .partition(|name| rewrite_functions.contains(name));
+    dropped_rewrite.sort_unstable();
+    assert_eq!(dropped_rewrite, rewrite_functions);
+    assert_eq!(dropped.len(), 11, "{dropped:?}");
+    for name in &dropped {
+        assert!(
+            created.contains(name),
+            "{name} is dropped and not created again"
+        );
+    }
+    assert_eq!(
+        function_names(text, "DROP FUNCTION IF EXISTS "),
+        ["horsies_task_provenance_staged"]
+    );
     let files = migration_sql_file_texts();
     assert_eq!(
         files.len(),
@@ -8386,6 +8477,1052 @@ async fn an_upgrade_over_a_custom_code_named_as_a_built_in_code_writes_nothing()
     assert_eq!(
         bookkeeping_rows(&database).await,
         chain_rows(position_of_version(RUN_TABLES_MIGRATION_VERSION))
+    );
+    database.drop().await;
+}
+
+/// Rows of a database before the task origin, on top of
+/// [`RUN_ROWS_BEFORE_THE_RUN_TABLES`]: a plain and a graph node live task,
+/// history rows of a plain task, of graph node tasks of run `c002` with each
+/// renamed terminalization kind, and of an orphan graph node task with no
+/// run link; two TASK_MOVED events with a renamed kind; and a refused rerun
+/// answer with the detail `WORKFLOW_TASK`.
+const TASK_ROWS_BEFORE_THE_TASK_ORIGIN: &str = "
+INSERT INTO horsies_tasks (
+    id, task_name, queue_name, priority, input, task_options, execution, retention_class_key, sent_at,
+    created_at, command_fingerprint_version, command_fingerprint, idempotency_key_digest, status,
+    enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at, started_at, finalizing_at,
+    finalizing_by_worker_id, worker_pid, worker_hostname, worker_process_name, retry_count, max_retries,
+    next_retry_at, good_until, is_workflow_task, updated_at, retain_rerun_input, rerun_of_task_id,
+    rerun_root_task_id, trace_carrier, trace_id
+)
+SELECT t.id::uuid, 'origin.' || t.label, 'default', 100, '{}', NULL, 'ISOLATED', 'forever', now(), now(),
+       CASE WHEN t.workflow THEN NULL ELSE 1 END,
+       CASE WHEN t.workflow THEN NULL ELSE sha256(t.label::bytea) END,
+       NULL, 'PENDING', now(), NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0, 0, NULL, NULL,
+       t.workflow, now(), TRUE, NULL, NULL, NULL, NULL
+FROM (VALUES
+    ('00000000-0000-4000-8000-00000000d001', 'plain', FALSE),
+    ('00000000-0000-4000-8000-00000000d002', 'node', TRUE)
+) AS t(id, label, workflow);
+INSERT INTO horsies_task_history (
+    task_id, task_name, queue_name, priority, command_fingerprint_version, command_fingerprint,
+    retention_class_key, is_workflow_task, workflow_id, rerun_of_task_id, rerun_root_task_id,
+    sent_at, created_at, enqueued_at, claimed_at, started_at, good_until, terminal_at, status,
+    terminalization_kind, retry_count, max_retries, last_claimed_worker_id, last_worker_hostname,
+    last_worker_pid, last_worker_process_name, error_code, final_failed_reason, result_envelope_version,
+    result_payload, result_digest, history_schema_version, attempt_archive_version, attempt_snapshot,
+    attempt_snapshot_digest, rerun_input_disposition, rerun_input_version, rerun_input_digest,
+    rerun_input_inline
+)
+SELECT h.id::uuid, 'origin.' || h.label, 'default', 100,
+       CASE WHEN h.workflow THEN NULL ELSE 1 END,
+       CASE WHEN h.workflow THEN NULL ELSE sha256(h.label::bytea) END,
+       'forever', h.workflow, h.workflow_id::uuid, NULL, NULL,
+       now(), now(), now(), NULL, NULL, NULL, now(), 'CANCELLED',
+       h.kind, 0, 0, NULL, NULL, NULL, NULL, 'TASK_CANCELLED', NULL, 1,
+       NULL, NULL, 1, 2, convert_to('[[],[null,null,null]]', 'UTF8'),
+       sha256(convert_to('[[],[null,null,null]]', 'UTF8')), h.disposition, NULL, NULL, NULL
+FROM (VALUES
+    ('00000000-0000-4000-8000-00000000d101', 'plain', FALSE, NULL, 'CANCEL_ADMIN', 'DECLINED_BY_POLICY'),
+    ('00000000-0000-4000-8000-00000000d102', 'sweep', TRUE, '00000000-0000-4000-8000-00000000c002',
+     'WORKFLOW_CANCEL_WORKFLOW', 'NEVER_ELIGIBLE'),
+    ('00000000-0000-4000-8000-00000000d103', 'claim', TRUE, '00000000-0000-4000-8000-00000000c002',
+     'WORKFLOW_CANCEL_CLAIM', 'NEVER_ELIGIBLE'),
+    ('00000000-0000-4000-8000-00000000d104', 'batch', TRUE, '00000000-0000-4000-8000-00000000c002',
+     'WORKFLOW_CANCEL_CLAIM_BATCH', 'NEVER_ELIGIBLE'),
+    ('00000000-0000-4000-8000-00000000d105', 'pause', TRUE, '00000000-0000-4000-8000-00000000c002',
+     'PAUSE_ABANDON_WORKFLOW', 'NEVER_ELIGIBLE'),
+    ('00000000-0000-4000-8000-00000000d106', 'orphan', TRUE, NULL, 'CANCEL_ORPHAN', 'NEVER_ELIGIBLE')
+) AS h(id, label, workflow, workflow_id, kind, disposition);
+INSERT INTO horsies_workflow_events (
+    workflow_id, event_id, event_kind, occurred_at, workflow_node_row_id, task_id, history_class,
+    terminalization_kind
+) VALUES
+    ('00000000-0000-4000-8000-00000000c002', nextval('horsies_workflow_event_id'), 'TASK_MOVED', now(),
+     '00000000-0000-4000-8000-00000000c106', '00000000-0000-4000-8000-00000000d102', 'forever',
+     'WORKFLOW_CANCEL_WORKFLOW'),
+    ('00000000-0000-4000-8000-00000000c002', nextval('horsies_workflow_event_id'), 'TASK_MOVED', now(),
+     '00000000-0000-4000-8000-00000000c107', '00000000-0000-4000-8000-00000000d105', 'forever',
+     'PAUSE_ABANDON_WORKFLOW');
+INSERT INTO horsies_command_answers (
+    command_id, command_kind, answer, subject_task_id, recorded_at, expires_at, answer_detail, source_task_id
+) VALUES (
+    '00000000-0000-4000-8000-00000000d201', 'TASK_RERUN', 'NOT_ELIGIBLE', NULL, now(), NULL, 'WORKFLOW_TASK',
+    '00000000-0000-4000-8000-00000000d102'
+);
+";
+
+/// A database before the run tables that holds task rows gets the task
+/// origin through the advance (1030, 1031 and 1032). The boolean maps true
+/// to GRAPH_NODE and false to PLAIN; no live row gets a run link, a schedule
+/// slot or a NULL input. A history row keeps its run link (`workflow_id` is
+/// `run_id`), and each renamed kind takes its run name, in history and in
+/// the TASK_MOVED events. The answer detail `WORKFLOW_TASK` is
+/// `NOT_A_PLAIN_TASK`. Every CHECK and foreign key of the four tables is
+/// validated, and the orphan scan index reads `task_origin`.
+#[tokio::test]
+async fn a_database_before_the_task_origin_gets_its_rows_mapped_to_the_origin() {
+    let database = MigrationTestDatabase::create().await;
+    database
+        .install_first_migrations(
+            ClientFamily::Rust,
+            position_of_version(RUN_TABLES_MIGRATION_VERSION),
+        )
+        .await;
+    database.execute(RUN_ROWS_BEFORE_THE_RUN_TABLES).await;
+    database.execute(TASK_ROWS_BEFORE_THE_TASK_ORIGIN).await;
+
+    database
+        .advance_install(ClientFamily::Rust)
+        .await
+        .expect("apply the task origin migration over the task rows");
+
+    assert_eq!(
+        first_column_texts(
+            &database,
+            "SELECT task_name || ' ' || task_origin || ' '
+                 || num_nonnulls(run_id, schedule_name, scheduled_for) || ' ' || num_nulls(input) || ' '
+                 || num_nonnulls(command_fingerprint, command_fingerprint_version)
+             FROM horsies_tasks WHERE task_name LIKE 'origin.%' ORDER BY task_name",
+        )
+        .await,
+        ["origin.node GRAPH_NODE 0 0 0", "origin.plain PLAIN 0 0 2"],
+    );
+    assert_eq!(
+        first_column_texts(
+            &database,
+            "SELECT task_name || ' ' || task_origin || ' ' || coalesce(run_id::text, 'none') || ' '
+                 || terminalization_kind || ' ' || rerun_input_disposition
+             FROM horsies_task_history ORDER BY task_name",
+        )
+        .await,
+        [
+            "origin.batch GRAPH_NODE 00000000-0000-4000-8000-00000000c002 RUN_CANCEL_CLAIM_BATCH NEVER_ELIGIBLE",
+            "origin.claim GRAPH_NODE 00000000-0000-4000-8000-00000000c002 RUN_CANCEL_CLAIM NEVER_ELIGIBLE",
+            "origin.orphan GRAPH_NODE none CANCEL_ORPHAN NEVER_ELIGIBLE",
+            "origin.pause GRAPH_NODE 00000000-0000-4000-8000-00000000c002 PAUSE_ABANDON_SWEEP NEVER_ELIGIBLE",
+            "origin.plain PLAIN none CANCEL_ADMIN DECLINED_BY_POLICY",
+            "origin.sweep GRAPH_NODE 00000000-0000-4000-8000-00000000c002 RUN_CANCEL_SWEEP NEVER_ELIGIBLE",
+        ],
+    );
+    assert_eq!(
+        first_column_texts(
+            &database,
+            "SELECT coalesce(task_id::text, 'none') || ' ' || terminalization_kind
+             FROM horsies_run_events WHERE event_kind = 'TASK_MOVED' ORDER BY event_id",
+        )
+        .await,
+        [
+            "00000000-0000-4000-8000-00000000c204 COMPLETE_LOCKED",
+            "00000000-0000-4000-8000-00000000d102 RUN_CANCEL_SWEEP",
+            "00000000-0000-4000-8000-00000000d105 PAUSE_ABANDON_SWEEP",
+        ],
+    );
+    assert_eq!(
+        first_column_texts(
+            &database,
+            "SELECT answer || ' ' || answer_detail FROM horsies_command_answers",
+        )
+        .await,
+        ["NOT_ELIGIBLE NOT_A_PLAIN_TASK"],
+    );
+    assert_eq!(
+        first_column_texts(
+            &database,
+            "SELECT conrelid::regclass::text || ' ' || conname FROM pg_constraint
+             WHERE (
+                 conrelid IN (
+                     'horsies_tasks'::regclass, 'horsies_run_events'::regclass,
+                     'horsies_command_answers'::regclass
+                 )
+                 OR conrelid IN (SELECT relid FROM pg_partition_tree('horsies_task_history'))
+             )
+               AND contype IN ('c', 'f') AND NOT convalidated
+             ORDER BY 1",
+        )
+        .await,
+        Vec::<String>::new(),
+        "every CHECK and foreign key of the four tables is validated",
+    );
+    assert_eq!(
+        first_column_texts(
+            &database,
+            "SELECT (position('task_origin = ''GRAPH_NODE''' IN pg_get_expr(i.indpred, i.indrelid)) > 0)::text
+             FROM pg_index AS i
+             WHERE i.indexrelid = 'idx_horsies_tasks_orphan_recovery_scan'::regclass",
+        )
+        .await,
+        ["true"],
+    );
+    database.drop().await;
+}
+
+/// Rows of a database before the run tables that store built-in codes with
+/// their old text at the places of the task origin migration: a graph node
+/// task input with code objects (a dependency result and a context result)
+/// and a user key that ends in the code key; a plain task retry list with
+/// an old code and an old code text outside the list; attempt rows; history
+/// rows of a plain and of graph node tasks with a result, an attempt archive
+/// of version 1 and 2 and a rerun input that hold old codes; an orphan
+/// cancel with `WORKFLOW_CHECK_FAILED` and a custom code of the same text on
+/// another kind; an archive whose digest is not its own; and two pending
+/// records that name a history result, one with its digest and one with
+/// another digest.
+const STORED_CODES_BEFORE_THE_TASK_ORIGIN: &str = r##"
+INSERT INTO horsies_workflows (
+    id, name, definition_key, status, on_error, output_task_index, success_policy, result, error,
+    parent_workflow_id, parent_task_index, root_workflow_id, depth, sent_at, created_at, started_at,
+    completed_at, updated_at, trace_carrier, trace_id, command_fingerprint_version, command_fingerprint
+) VALUES (
+    '00000000-0000-4000-8000-00000000f001', 'codes.run', NULL, 'RUNNING', 'fail', NULL, NULL, NULL, NULL,
+    NULL, NULL, '00000000-0000-4000-8000-00000000f001', 0, now(), now(), now(), NULL, now(), NULL, NULL, NULL, NULL
+);
+INSERT INTO horsies_workflow_tasks (
+    id, workflow_id, task_index, node_id, task_name, input, queue_name, priority, dependencies, args_from,
+    workflow_ctx_from, allow_failed_deps, join_type, min_success, task_options, max_retries, execution,
+    good_until, retention_class_key, downstream_subworkflow, status, task_id, is_subworkflow, sub_workflow_id,
+    sub_workflow_name, sub_definition_key, sub_workflow_params, sub_workflow_summary, result, error,
+    created_at, started_at, completed_at
+)
+SELECT ('00000000-0000-4000-8000-00000000f1' || lpad(n.position::text, 2, '0'))::uuid,
+       '00000000-0000-4000-8000-00000000f001', n.position, 'n' || n.position, 'codes.task', '{}', 'default', 50,
+       '{}', NULL, NULL, FALSE, 'all', NULL, NULL, 0, 'ISOLATED', NULL, 'forever', 'NONE', 'FAILED', NULL,
+       FALSE, NULL, NULL, NULL, NULL, NULL, NULL, NULL, now(), NULL, NULL
+FROM generate_series(0, 1) AS n(position);
+INSERT INTO horsies_tasks (
+    id, task_name, queue_name, priority, input, task_options, execution, retention_class_key, sent_at,
+    created_at, command_fingerprint_version, command_fingerprint, idempotency_key_digest, status,
+    enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at, started_at, finalizing_at,
+    finalizing_by_worker_id, worker_pid, worker_hostname, worker_process_name, retry_count, max_retries,
+    next_retry_at, good_until, is_workflow_task, updated_at, retain_rerun_input, rerun_of_task_id,
+    rerun_root_task_id, trace_carrier, trace_id
+)
+SELECT t.id::uuid, 'codes.' || t.label, 'default', 100, t.input, t.options, 'ISOLATED', 'forever', now(), now(),
+       CASE WHEN t.node THEN NULL ELSE 1 END,
+       CASE WHEN t.node THEN NULL ELSE sha256(t.label::bytea) END,
+       NULL, 'PENDING', now(), NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0, 1, NULL, NULL,
+       t.node, now(), TRUE, NULL, NULL, NULL, NULL
+FROM (VALUES
+    ('00000000-0000-4000-8000-00000000f201', 'node', TRUE,
+     '{"__h_workflow_ctx__":{"results_by_id":{"n0":{"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":{"__builtin_task_code__":"WORKFLOW_ENQUEUE_FAILED"},"data":null,"message":"m"}}}},"dep":{"__h_taskresult_envelope__":{"inner":{"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":{"__builtin_task_code__":"SUB_WORKFLOW_FAILED"},"data":null,"message":"m"}}}},"x\"__builtin_task_code__":"WORKFLOW_FAILED"}',
+     NULL),
+    ('00000000-0000-4000-8000-00000000f202', 'plain', FALSE, '{"a":"WORKFLOW_FAILED"}',
+     '{"retry_policy":{"max_retries":1,"intervals_seconds":[1],"retry_for":["WORKFLOW_FAILED","TASK_EXCEPTION"]},"note":"WORKFLOW_PAUSED"}'),
+    ('00000000-0000-4000-8000-00000000f203', 'kept', FALSE, '{"a":1}',
+     '{"retry_policy":{"max_retries":1,"intervals_seconds":[1],"retry_for":["TASK_EXCEPTION"]}}')
+) AS t(id, label, node, input, options);
+INSERT INTO horsies_task_attempts (
+    task_id, attempt, outcome, will_retry, started_at, finished_at, error_code, error_message, failed_reason,
+    worker_id, worker_hostname, worker_pid, worker_process_name
+) VALUES
+    ('00000000-0000-4000-8000-00000000f202', 1, 'FAILED', TRUE, now(), now(), 'WORKFLOW_FAILED', 'm', NULL,
+     'w', 'h', 1, 'p'),
+    ('00000000-0000-4000-8000-00000000f203', 1, 'FAILED', TRUE, now(), now(), 'TASK_EXCEPTION', 'm', NULL,
+     'w', 'h', 1, 'p');
+INSERT INTO horsies_task_history (
+    task_id, task_name, queue_name, priority, command_fingerprint_version, command_fingerprint,
+    retention_class_key, is_workflow_task, workflow_id, rerun_of_task_id, rerun_root_task_id,
+    sent_at, created_at, enqueued_at, claimed_at, started_at, good_until, terminal_at, status,
+    terminalization_kind, retry_count, max_retries, last_claimed_worker_id, last_worker_hostname,
+    last_worker_pid, last_worker_process_name, error_code, final_failed_reason, result_envelope_version,
+    result_payload, result_digest, history_schema_version, attempt_archive_version, attempt_snapshot,
+    attempt_snapshot_digest, rerun_input_disposition, rerun_input_version, rerun_input_digest,
+    rerun_input_inline
+)
+SELECT h.id::uuid, 'codes.' || h.label, 'default', 100,
+       CASE WHEN h.node THEN NULL ELSE 1 END,
+       CASE WHEN h.node THEN NULL ELSE sha256(h.label::bytea) END,
+       'forever', h.node, CASE WHEN h.node AND h.kind <> 'CANCEL_ORPHAN' THEN '00000000-0000-4000-8000-00000000f001'::uuid END,
+       NULL, NULL, now(), now(), now(), NULL, NULL, NULL, now(), h.status, h.kind, 0, 0, NULL, NULL, NULL, NULL,
+       h.code, NULL, 1,
+       convert_to(h.payload, 'UTF8'), COALESCE(sha256(convert_to(h.payload, 'UTF8')), NULL), 1, h.archive_version,
+       convert_to(h.archive, 'UTF8'),
+       CASE WHEN h.archive_digest_holds THEN sha256(convert_to(h.archive, 'UTF8')) ELSE sha256('x'::bytea) END,
+       CASE WHEN h.rerun IS NULL THEN CASE WHEN h.node THEN 'NEVER_ELIGIBLE' ELSE 'DECLINED_BY_POLICY' END ELSE 'INLINE' END,
+       CASE WHEN h.rerun IS NOT NULL THEN 1 END, sha256(convert_to(h.rerun, 'UTF8')), convert_to(h.rerun, 'UTF8')
+FROM (VALUES
+    ('00000000-0000-4000-8000-00000000f301', 'plain.failed', FALSE, 'FAILED', 'FAIL_RUNNING', 'SUB_WORKFLOW_FAILED',
+     '{"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":{"__builtin_task_code__":"SUB_WORKFLOW_FAILED"},"data":null,"message":"m"}}',
+     2::smallint,
+     '[[[1,"FAILED",false,1,2,"SUB_WORKFLOW_FAILED","m \"WORKFLOW_FAILED\"",null,"w","h",1,"p",null,null,null,null,null,null,null,null,null]],null]',
+     TRUE,
+     '{"input":{"a":"WORKFLOW_FAILED"},"options":{"retry_policy":{"max_retries":1,"intervals_seconds":[1],"retry_for":["WORKFLOW_FAILED"]}}}'),
+    ('00000000-0000-4000-8000-00000000f302', 'node.failed', TRUE, 'FAILED', 'FAIL_RUNNING', 'WORKFLOW_ENQUEUE_FAILED',
+     '{"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":{"__builtin_task_code__":"WORKFLOW_ENQUEUE_FAILED"},"data":null,"message":"m"}}',
+     1::smallint, '[[1,"FAILED",false,1,2,"WORKFLOW_ENQUEUE_FAILED","m",null,"w","h",1,"p"]]', FALSE, NULL),
+    ('00000000-0000-4000-8000-00000000f303', 'node.mismatch', TRUE, 'FAILED', 'FAIL_RUNNING', 'WORKFLOW_FAILED',
+     '{"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":{"__builtin_task_code__":"WORKFLOW_FAILED"},"data":null,"message":"m"}}',
+     2::smallint, '[[],[null,null,null]]', TRUE, NULL),
+    ('00000000-0000-4000-8000-00000000f304', 'node.orphan', TRUE, 'CANCELLED', 'CANCEL_ORPHAN', 'WORKFLOW_CHECK_FAILED',
+     NULL, 2::smallint, '[[],[null,null,null]]', TRUE, NULL),
+    ('00000000-0000-4000-8000-00000000f305', 'plain.custom', FALSE, 'FAILED', 'FAIL_RUNNING', 'WORKFLOW_CHECK_FAILED',
+     '{"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":"WORKFLOW_CHECK_FAILED","data":null,"message":"m"}}',
+     2::smallint,
+     '[[[1,"FAILED",false,1,2,"WORKFLOW_CHECK_FAILED","m",null,"w","h",1,"p",null,null,null,null,null,null,null,null,null]],null]',
+     TRUE, NULL)
+) AS h(id, label, node, status, kind, code, payload, archive_version, archive, archive_digest_holds, rerun);
+INSERT INTO horsies_workflow_phase2_pending (
+    task_id, workflow_id, workflow_node_row_id, terminalization_kind, recovery_source, history_class,
+    history_anchor, history_schema_version, result_digest, quarantine_task_id, created_at, attempt_count,
+    last_attempt_at, last_failure_class
+)
+SELECT h.task_id, '00000000-0000-4000-8000-00000000f001', p.node::uuid, 'FAIL_RUNNING', 'HISTORY', 'forever',
+       h.terminal_at, 1, CASE WHEN p.digest_holds THEN h.result_digest ELSE sha256('other'::bytea) END, NULL, now(),
+       0, NULL, NULL
+FROM (VALUES
+    ('00000000-0000-4000-8000-00000000f302', '00000000-0000-4000-8000-00000000f100', TRUE),
+    ('00000000-0000-4000-8000-00000000f303', '00000000-0000-4000-8000-00000000f101', FALSE)
+) AS p(task_id, node, digest_holds)
+JOIN horsies_task_history AS h ON h.task_id = p.task_id::uuid;
+"##;
+
+/// The server error with which the task origin migration in `stopped` was
+/// refused. Asserts that the migration rolled back: the live task table
+/// keeps its boolean.
+async fn task_origin_refusal(
+    database: &MigrationTestDatabase,
+    stopped: Result<(), SchemaInstallError>,
+) -> tokio_postgres::error::DbError {
+    let refusal = match stopped {
+        Err(SchemaInstallError::InMigration {
+            version,
+            failure: StatementFailure::StatementRefused { cause, .. },
+        }) if version == TASK_ORIGIN_MIGRATION_VERSION => cause.server_error().clone(),
+        other => panic!("expected the refusal of the task origin migration, got {other:?}"),
+    };
+    assert_eq!(
+        first_column_texts(
+            database,
+            "SELECT column_name::text FROM information_schema.columns
+             WHERE table_name = 'horsies_tasks' AND column_name IN ('is_workflow_task', 'task_origin')",
+        )
+        .await,
+        ["is_workflow_task"],
+    );
+    refusal
+}
+
+/// The task origin migration writes the new text of each renamed built-in
+/// code object of a live task input (a dependency result and a context
+/// result) and of each retry_for element of the task options, in place. A
+/// user key that ends in the code key, an old code text that is a plain
+/// value or sits outside the retry list, and a retry list with no old code
+/// stay as they were.
+#[tokio::test]
+async fn the_task_origin_migration_writes_the_new_code_texts_of_the_live_tasks() {
+    let database = database_before_the_run_tables_with(STORED_CODES_BEFORE_THE_TASK_ORIGIN).await;
+
+    database
+        .advance_install(ClientFamily::Rust)
+        .await
+        .expect("apply the task origin migration over the stored codes");
+
+    assert_eq!(
+        first_column_texts(
+            &database,
+            "SELECT task_name || ' ' || coalesce(input, '-') || ' ' || coalesce(task_options, '-')
+             FROM horsies_tasks WHERE task_name LIKE 'codes.%' ORDER BY task_name",
+        )
+        .await,
+        [
+            r#"codes.kept {"a":1} {"retry_policy":{"max_retries":1,"intervals_seconds":[1],"retry_for":["TASK_EXCEPTION"]}}"#,
+            r#"codes.node {"__h_graph_context__":{"results_by_id":{"n0":{"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":{"__builtin_task_code__":"RUN_ENQUEUE_FAILED"},"data":null,"message":"m"}}}},"dep":{"__h_taskresult_envelope__":{"inner":{"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":{"__builtin_task_code__":"CHILD_RUN_FAILED"},"data":null,"message":"m"}}}},"x\"__builtin_task_code__":"WORKFLOW_FAILED"} -"#,
+            r#"codes.plain {"a":"WORKFLOW_FAILED"} {"retry_policy":{"max_retries":1,"intervals_seconds":[1],"retry_for":["RUN_FAILED","TASK_EXCEPTION"]},"note":"WORKFLOW_PAUSED"}"#,
+        ],
+    );
+    database.drop().await;
+}
+
+/// The task origin migration writes the new text of an attempt code that
+/// is a renamed built-in code; another code stays.
+#[tokio::test]
+async fn the_task_origin_migration_writes_the_new_code_texts_of_the_attempt_rows() {
+    let database = database_before_the_run_tables_with(STORED_CODES_BEFORE_THE_TASK_ORIGIN).await;
+
+    database
+        .advance_install(ClientFamily::Rust)
+        .await
+        .expect("apply the task origin migration over the stored codes");
+
+    assert_eq!(
+        first_column_texts(
+            &database,
+            "SELECT t.task_name || ' ' || a.attempt || ' ' || a.error_code
+             FROM horsies_task_attempts AS a
+             JOIN horsies_tasks AS t ON t.id = a.task_id
+             WHERE t.task_name LIKE 'codes.%'
+             ORDER BY t.task_name",
+        )
+        .await,
+        ["codes.kept 1 TASK_EXCEPTION", "codes.plain 1 RUN_FAILED"],
+    );
+    database.drop().await;
+}
+
+/// The task origin migration writes the new code object into a history
+/// result, and its digest is the digest of the new result. A pending record
+/// that held the digest of the old result holds the digest of the new one;
+/// a pending record with another digest keeps it (the mismatch stays). A
+/// result with a custom code of an old text stays.
+#[tokio::test]
+async fn the_task_origin_migration_writes_the_new_code_texts_of_the_history_results_and_their_digests(
+) {
+    let database = database_before_the_run_tables_with(STORED_CODES_BEFORE_THE_TASK_ORIGIN).await;
+
+    database
+        .advance_install(ClientFamily::Rust)
+        .await
+        .expect("apply the task origin migration over the stored codes");
+
+    assert_eq!(
+        first_column_texts(
+            &database,
+            "SELECT task_name || ' ' || coalesce(convert_from(result_payload, 'UTF8'), '-') || ' '
+                 || coalesce((result_digest = sha256(result_payload))::text, '-')
+             FROM horsies_task_history WHERE task_name LIKE 'codes.%' ORDER BY task_name",
+        )
+        .await,
+        [
+            r#"codes.node.failed {"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":{"__builtin_task_code__":"RUN_ENQUEUE_FAILED"},"data":null,"message":"m"}} true"#,
+            r#"codes.node.mismatch {"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":{"__builtin_task_code__":"RUN_FAILED"},"data":null,"message":"m"}} true"#,
+            "codes.node.orphan - -",
+            r#"codes.plain.custom {"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":"WORKFLOW_CHECK_FAILED","data":null,"message":"m"}} true"#,
+            r#"codes.plain.failed {"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":{"__builtin_task_code__":"CHILD_RUN_FAILED"},"data":null,"message":"m"}} true"#,
+        ],
+    );
+    assert_eq!(
+        first_column_texts(
+            &database,
+            "SELECT h.task_name || ' ' || CASE
+                     WHEN p.result_digest = h.result_digest THEN 'history digest'
+                     WHEN p.result_digest = sha256('other'::bytea) THEN 'own digest'
+                     ELSE 'another digest'
+                 END
+             FROM horsies_run_phase2_pending AS p
+             JOIN horsies_task_history AS h ON h.task_id = p.task_id
+             ORDER BY h.task_name",
+        )
+        .await,
+        [
+            "codes.node.failed history digest",
+            "codes.node.mismatch own digest"
+        ],
+    );
+    database.drop().await;
+}
+
+/// The task origin migration writes the new text of a history error code
+/// that is a renamed built-in code, and `RUN_CHECK_FAILED` for
+/// `WORKFLOW_CHECK_FAILED` on an orphan kind. The same text on another kind
+/// is a custom code and stays.
+#[tokio::test]
+async fn the_task_origin_migration_writes_the_new_code_texts_of_the_history_error_codes() {
+    let database = database_before_the_run_tables_with(STORED_CODES_BEFORE_THE_TASK_ORIGIN).await;
+
+    database
+        .advance_install(ClientFamily::Rust)
+        .await
+        .expect("apply the task origin migration over the stored codes");
+
+    assert_eq!(
+        first_column_texts(
+            &database,
+            "SELECT task_name || ' ' || terminalization_kind || ' ' || coalesce(error_code, '-')
+             FROM horsies_task_history WHERE task_name LIKE 'codes.%' ORDER BY task_name",
+        )
+        .await,
+        [
+            "codes.node.failed FAIL_RUNNING RUN_ENQUEUE_FAILED",
+            "codes.node.mismatch FAIL_RUNNING RUN_FAILED",
+            "codes.node.orphan CANCEL_ORPHAN RUN_CHECK_FAILED",
+            "codes.plain.custom FAIL_RUNNING WORKFLOW_CHECK_FAILED",
+            "codes.plain.failed FAIL_RUNNING CHILD_RUN_FAILED",
+        ],
+    );
+    database.drop().await;
+}
+
+/// The task origin migration writes the new text of the code of each
+/// attempt of a history attempt archive, of version 1 and 2, with every
+/// other byte kept (an old code text inside a message stays). The digest
+/// is the digest of the new archive; a digest that was not the digest of
+/// the old archive is kept.
+#[tokio::test]
+async fn the_task_origin_migration_writes_the_new_code_texts_of_the_history_attempt_archives() {
+    let database = database_before_the_run_tables_with(STORED_CODES_BEFORE_THE_TASK_ORIGIN).await;
+
+    database
+        .advance_install(ClientFamily::Rust)
+        .await
+        .expect("apply the task origin migration over the stored codes");
+
+    assert_eq!(
+        first_column_texts(
+            &database,
+            "SELECT task_name || ' ' || attempt_archive_version || ' ' || convert_from(attempt_snapshot, 'UTF8')
+                 || ' ' || CASE
+                     WHEN attempt_snapshot_digest = sha256(attempt_snapshot) THEN 'own digest'
+                     WHEN attempt_snapshot_digest = sha256('x'::bytea) THEN 'kept digest'
+                     ELSE 'another digest'
+                 END
+             FROM horsies_task_history WHERE task_name LIKE 'codes.%' ORDER BY task_name",
+        )
+        .await,
+        [
+            r#"codes.node.failed 1 [[1,"FAILED",false,1,2,"RUN_ENQUEUE_FAILED","m",null,"w","h",1,"p"]] kept digest"#,
+            "codes.node.mismatch 2 [[],[null,null,null]] own digest",
+            "codes.node.orphan 2 [[],[null,null,null]] own digest",
+            r#"codes.plain.custom 2 [[[1,"FAILED",false,1,2,"WORKFLOW_CHECK_FAILED","m",null,"w","h",1,"p",null,null,null,null,null,null,null,null,null]],null] own digest"#,
+            r#"codes.plain.failed 2 [[[1,"FAILED",false,1,2,"CHILD_RUN_FAILED","m \"WORKFLOW_FAILED\"",null,"w","h",1,"p",null,null,null,null,null,null,null,null,null]],null] own digest"#,
+        ],
+    );
+    database.drop().await;
+}
+
+/// The task origin migration writes the new text of each retry_for element
+/// of the options of a history rerun input, and the digest of the new
+/// envelope. The input of the envelope stays, an old code text in it
+/// included.
+#[tokio::test]
+async fn the_task_origin_migration_writes_the_new_code_texts_of_the_history_rerun_inputs() {
+    let database = database_before_the_run_tables_with(STORED_CODES_BEFORE_THE_TASK_ORIGIN).await;
+
+    database
+        .advance_install(ClientFamily::Rust)
+        .await
+        .expect("apply the task origin migration over the stored codes");
+
+    assert_eq!(
+        first_column_texts(
+            &database,
+            "SELECT task_name || ' ' || convert_from(rerun_input_inline, 'UTF8') || ' '
+                 || (rerun_input_digest = sha256(rerun_input_inline))::text
+             FROM horsies_task_history
+             WHERE task_name LIKE 'codes.%' AND rerun_input_inline IS NOT NULL
+             ORDER BY task_name",
+        )
+        .await,
+        [
+            r#"codes.plain.failed {"input":{"a":"WORKFLOW_FAILED"},"options":{"retry_policy":{"max_retries":1,"intervals_seconds":[1],"retry_for":["RUN_FAILED"]}}} true"#,
+        ],
+    );
+    database.drop().await;
+}
+
+/// Rows of a database before the run tables that store renamed keys with
+/// their old text at the places of the task origin migration: a graph node
+/// task input with the context and meta keys and a dependency result whose
+/// engine error has its data form; a plain task input with user keys of an
+/// old text (one key that ends in an engine key); a history result with an
+/// engine error and its data form, which a pending record names by its
+/// digest; and a history result of a custom code whose data holds old keys.
+const STORED_KEYS_BEFORE_THE_TASK_ORIGIN: &str = r#"
+INSERT INTO horsies_workflows (
+    id, name, definition_key, status, on_error, output_task_index, success_policy, result, error,
+    parent_workflow_id, parent_task_index, root_workflow_id, depth, sent_at, created_at, started_at,
+    completed_at, updated_at, trace_carrier, trace_id, command_fingerprint_version, command_fingerprint
+) VALUES (
+    '00000000-0000-4000-8000-00000000f401', 'keys.run', NULL, 'RUNNING', 'fail', NULL, NULL, NULL, NULL,
+    NULL, NULL, '00000000-0000-4000-8000-00000000f401', 0, now(), now(), now(), NULL, now(), NULL, NULL, NULL, NULL
+);
+INSERT INTO horsies_workflow_tasks (
+    id, workflow_id, task_index, node_id, task_name, input, queue_name, priority, dependencies, args_from,
+    workflow_ctx_from, allow_failed_deps, join_type, min_success, task_options, max_retries, execution,
+    good_until, retention_class_key, downstream_subworkflow, status, task_id, is_subworkflow, sub_workflow_id,
+    sub_workflow_name, sub_definition_key, sub_workflow_params, sub_workflow_summary, result, error,
+    created_at, started_at, completed_at
+) VALUES (
+    '00000000-0000-4000-8000-00000000f410', '00000000-0000-4000-8000-00000000f401', 0, 'n0', 'keys.up', '{}',
+    'default', 50, '{}', NULL, NULL, FALSE, 'all', NULL, NULL, 0, 'ISOLATED', NULL, 'forever', 'NONE', 'FAILED',
+    NULL, FALSE, NULL, NULL, NULL, NULL, NULL, NULL, NULL, now(), NULL, NULL
+);
+INSERT INTO horsies_tasks (
+    id, task_name, queue_name, priority, input, task_options, execution, retention_class_key, sent_at,
+    created_at, command_fingerprint_version, command_fingerprint, idempotency_key_digest, status,
+    enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at, started_at, finalizing_at,
+    finalizing_by_worker_id, worker_pid, worker_hostname, worker_process_name, retry_count, max_retries,
+    next_retry_at, good_until, is_workflow_task, updated_at, retain_rerun_input, rerun_of_task_id,
+    rerun_root_task_id, trace_carrier, trace_id
+)
+SELECT t.id::uuid, 'keys.' || t.label, 'default', 100, t.input, NULL, 'ISOLATED', 'forever', now(), now(),
+       CASE WHEN t.node THEN NULL ELSE 1 END,
+       CASE WHEN t.node THEN NULL ELSE sha256(t.label::bytea) END,
+       NULL, 'PENDING', now(), NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0, 0, NULL, NULL,
+       t.node, now(), TRUE, NULL, NULL, NULL, NULL
+FROM (VALUES
+    ('00000000-0000-4000-8000-00000000f402', 'down', TRUE,
+     '{"dep":{"__h_taskresult_envelope__":true,"source_task_name":"keys.up","inner":{"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":{"__builtin_task_code__":"WORKFLOW_ENQUEUE_FAILED"},"data":{"workflow_id":"00000000-0000-4000-8000-00000000f401","task_index":0},"message":"m"}}},"__h_workflow_ctx__":{"workflow_id":"00000000-0000-4000-8000-00000000f401","task_index":1,"task_name":"keys.down","results_by_id":{"n0":{"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":{"__builtin_task_code__":"WORKFLOW_ENQUEUE_FAILED"},"data":{"workflow_id":"00000000-0000-4000-8000-00000000f401","task_index":0},"message":"m"}}},"task_name_by_id":{"n0":"keys.up"},"definition_key_by_id":{"n0":null},"summaries_by_id":{}},"__h_workflow_meta__":{"workflow_id":"00000000-0000-4000-8000-00000000f401","task_index":1,"task_name":"keys.down"}}'),
+    ('00000000-0000-4000-8000-00000000f403', 'plain', FALSE,
+     '{"workflow_id":"u","task_index":1,"y\"__h_workflow_ctx__":{"workflow_id":"u"}}')
+) AS t(id, label, node, input);
+INSERT INTO horsies_task_history (
+    task_id, task_name, queue_name, priority, command_fingerprint_version, command_fingerprint,
+    retention_class_key, is_workflow_task, workflow_id, rerun_of_task_id, rerun_root_task_id,
+    sent_at, created_at, enqueued_at, claimed_at, started_at, good_until, terminal_at, status,
+    terminalization_kind, retry_count, max_retries, last_claimed_worker_id, last_worker_hostname,
+    last_worker_pid, last_worker_process_name, error_code, final_failed_reason, result_envelope_version,
+    result_payload, result_digest, history_schema_version, attempt_archive_version, attempt_snapshot,
+    attempt_snapshot_digest, rerun_input_disposition, rerun_input_version, rerun_input_digest,
+    rerun_input_inline
+)
+SELECT h.id::uuid, 'keys.' || h.label, 'default', 100,
+       CASE WHEN h.node THEN NULL ELSE 1 END,
+       CASE WHEN h.node THEN NULL ELSE sha256(h.label::bytea) END,
+       'forever', h.node, CASE WHEN h.node THEN '00000000-0000-4000-8000-00000000f401'::uuid END,
+       NULL, NULL, now(), now(), now(), NULL, NULL, NULL, now(), 'FAILED', 'FAIL_RUNNING', 0, 0, NULL, NULL, NULL,
+       NULL, h.code, NULL, 1, convert_to(h.payload, 'UTF8'), sha256(convert_to(h.payload, 'UTF8')), 1, 1::smallint,
+       convert_to('[[1,"FAILED",false,1,2,"' || h.code || '","m",null,"w","h",1,"p"]]', 'UTF8'),
+       sha256(convert_to('[[1,"FAILED",false,1,2,"' || h.code || '","m",null,"w","h",1,"p"]]', 'UTF8')),
+       CASE WHEN h.node THEN 'NEVER_ELIGIBLE' ELSE 'DECLINED_BY_POLICY' END, NULL, NULL, NULL
+FROM (VALUES
+    ('00000000-0000-4000-8000-00000000f404', 'node.failed', TRUE, 'WORKFLOW_ENQUEUE_FAILED',
+     '{"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":{"__builtin_task_code__":"WORKFLOW_ENQUEUE_FAILED"},"data":{"workflow_id":"00000000-0000-4000-8000-00000000f401","task_index":0},"message":"m"}}'),
+    ('00000000-0000-4000-8000-00000000f405', 'plain.custom', FALSE, 'KEYS_CUSTOM',
+     '{"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":"KEYS_CUSTOM","data":{"workflow_id":"u","task_index":1},"message":"m"}}')
+) AS h(id, label, node, code, payload);
+INSERT INTO horsies_workflow_phase2_pending (
+    task_id, workflow_id, workflow_node_row_id, terminalization_kind, recovery_source, history_class,
+    history_anchor, history_schema_version, result_digest, quarantine_task_id, created_at, attempt_count,
+    last_attempt_at, last_failure_class
+)
+SELECT h.task_id, '00000000-0000-4000-8000-00000000f401', '00000000-0000-4000-8000-00000000f410', 'FAIL_RUNNING',
+       'HISTORY', 'forever', h.terminal_at, 1, h.result_digest, NULL, now(), 0, NULL, NULL
+FROM horsies_task_history AS h
+WHERE h.task_id = '00000000-0000-4000-8000-00000000f404';
+"#;
+
+/// The task origin migration writes the new keys of a graph node task input:
+/// the context and meta keys, the run and node keys in them, and the keys
+/// of the error data of an engine code in each dependency result. The user
+/// keys of a plain task input stay.
+#[tokio::test]
+async fn the_task_origin_migration_writes_the_new_keys_of_the_live_tasks() {
+    let database = database_before_the_run_tables_with(STORED_KEYS_BEFORE_THE_TASK_ORIGIN).await;
+
+    database
+        .advance_install(ClientFamily::Rust)
+        .await
+        .expect("apply the task origin migration over the stored keys");
+
+    assert_eq!(
+        first_column_texts(
+            &database,
+            "SELECT task_name || ' ' || input FROM horsies_tasks WHERE task_name LIKE 'keys.%' ORDER BY task_name",
+        )
+        .await,
+        [
+            r#"keys.down {"dep":{"__h_taskresult_envelope__":true,"source_task_name":"keys.up","inner":{"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":{"__builtin_task_code__":"RUN_ENQUEUE_FAILED"},"data":{"run_id":"00000000-0000-4000-8000-00000000f401","node_index":0},"message":"m"}}},"__h_graph_context__":{"run_id":"00000000-0000-4000-8000-00000000f401","node_index":1,"task_name":"keys.down","results_by_id":{"n0":{"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":{"__builtin_task_code__":"RUN_ENQUEUE_FAILED"},"data":{"run_id":"00000000-0000-4000-8000-00000000f401","node_index":0},"message":"m"}}},"task_name_by_id":{"n0":"keys.up"},"definition_key_by_id":{"n0":null},"summaries_by_id":{}},"__h_graph_meta__":{"run_id":"00000000-0000-4000-8000-00000000f401","node_index":1,"task_name":"keys.down"}}"#,
+            r#"keys.plain {"workflow_id":"u","task_index":1,"y\"__h_workflow_ctx__":{"workflow_id":"u"}}"#,
+        ],
+    );
+    database.drop().await;
+}
+
+/// The task origin migration writes the new keys of the error data of an
+/// engine code in a history result, with the digest of the new result; the
+/// pending record that named the old digest takes the new one. The data of
+/// a custom code keeps its keys.
+#[tokio::test]
+async fn the_task_origin_migration_writes_the_new_keys_of_the_history_results_and_their_digests() {
+    let database = database_before_the_run_tables_with(STORED_KEYS_BEFORE_THE_TASK_ORIGIN).await;
+
+    database
+        .advance_install(ClientFamily::Rust)
+        .await
+        .expect("apply the task origin migration over the stored keys");
+
+    assert_eq!(
+        first_column_texts(
+            &database,
+            "SELECT h.task_name || ' ' || convert_from(h.result_payload, 'UTF8')
+                    || ' ' || (h.result_digest = sha256(h.result_payload))::text
+                    || ' ' || coalesce((p.result_digest = h.result_digest)::text, '-')
+             FROM horsies_task_history AS h
+             LEFT JOIN horsies_run_phase2_pending AS p ON p.task_id = h.task_id
+             WHERE h.task_name LIKE 'keys.%'
+             ORDER BY h.task_name",
+        )
+        .await,
+        [
+            r#"keys.node.failed {"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":{"__builtin_task_code__":"RUN_ENQUEUE_FAILED"},"data":{"run_id":"00000000-0000-4000-8000-00000000f401","node_index":0},"message":"m"}} true true"#,
+            r#"keys.plain.custom {"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":"KEYS_CUSTOM","data":{"workflow_id":"u","task_index":1},"message":"m"}} true -"#,
+        ],
+    );
+    database.drop().await;
+}
+
+/// A graph node task input whose context object must change and a history
+/// result whose engine error data must change, each not in the compact form
+/// of the writer (white space after a separator), stop the task origin
+/// migration before its first write: the form check names each place with
+/// its row count, and the migration rolls back.
+#[tokio::test]
+async fn a_stored_key_not_in_the_form_of_the_writers_stops_the_task_origin_migration() {
+    let database = database_before_the_run_tables_with(STORED_KEYS_BEFORE_THE_TASK_ORIGIN).await;
+    database
+        .execute(
+            r#"UPDATE horsies_tasks
+               SET input = '{"__h_workflow_ctx__":{"workflow_id": "x","task_index":1}}'
+               WHERE task_name = 'keys.down';
+               UPDATE horsies_task_history
+               SET result_payload = convert_to(
+                   '{"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":{"__builtin_task_code__":"WORKFLOW_ENQUEUE_FAILED"},"data":{"workflow_id": "x","task_index":0},"message":"m"}}',
+                   'UTF8'
+               )
+               WHERE task_name = 'keys.node.failed'"#,
+        )
+        .await;
+
+    let stopped = database.advance_install(ClientFamily::Rust).await;
+
+    let refusal = task_origin_refusal(&database, stopped).await;
+    assert_eq!(refusal.code(), &SqlState::DATA_EXCEPTION, "{refusal}");
+    assert_eq!(
+        refusal.message(),
+        "stored values that the key rewrite cannot read in the form of the writers: \
+         horsies_task_history.result_payload (1 rows); horsies_tasks.input (1 rows)",
+    );
+    database.drop().await;
+}
+
+/// An old engine key that the rewrite leaves (inside the ok value of a
+/// history result, where no writer writes it) stops the task origin
+/// migration with the task, and the migration rolls back.
+#[tokio::test]
+async fn an_old_engine_key_that_the_rewrite_leaves_stops_the_task_origin_migration() {
+    let database = database_before_the_run_tables_with(STORED_KEYS_BEFORE_THE_TASK_ORIGIN).await;
+    database
+        .execute(
+            r#"UPDATE horsies_task_history
+               SET result_payload = convert_to(
+                   '{"__h_task_result__":true,"ok":{"__h_workflow_meta__":{"workflow_id":"u"}},"err":null}', 'UTF8'
+               )
+               WHERE task_name = 'keys.plain.custom'"#,
+        )
+        .await;
+
+    let stopped = database.advance_install(ClientFamily::Rust).await;
+
+    let refusal = task_origin_refusal(&database, stopped).await;
+    assert_eq!(refusal.code(), &SqlState::DATA_EXCEPTION, "{refusal}");
+    assert_eq!(
+        refusal.message(),
+        "a stored key with its old text is left after the key rewrite: \
+         horsies_task_history.result_payload of the task 00000000-0000-4000-8000-00000000f405",
+    );
+    database.drop().await;
+}
+
+/// A 0.8.2 graph run: node `n0` completed, node `n1` enqueued and reading
+/// the result of `n0` from its run context. The task of `n1` holds the
+/// input that the 0.8.2 enqueue writes: the 0.8.2 writer
+/// (`horsies_workflow_task_input`) writes it here.
+const A_GRAPH_TASK_OF_0_8_2: &str = r#"
+INSERT INTO horsies_workflows (
+    id, name, definition_key, status, on_error, output_task_index, success_policy, result, error,
+    parent_workflow_id, parent_task_index, root_workflow_id, depth, sent_at, created_at, started_at,
+    completed_at, updated_at, trace_carrier, trace_id, command_fingerprint_version, command_fingerprint
+) VALUES (
+    '00000000-0000-4000-8000-00000000f501', 'upgrade.run', NULL, 'RUNNING', 'fail', NULL, NULL, NULL, NULL,
+    NULL, NULL, '00000000-0000-4000-8000-00000000f501', 0, now(), now(), now(), NULL, now(), NULL, NULL, NULL, NULL
+);
+INSERT INTO horsies_workflow_tasks (
+    id, workflow_id, task_index, node_id, task_name, input, queue_name, priority, dependencies, args_from,
+    workflow_ctx_from, allow_failed_deps, join_type, min_success, task_options, max_retries, execution,
+    good_until, retention_class_key, downstream_subworkflow, status, task_id, is_subworkflow, sub_workflow_id,
+    sub_workflow_name, sub_definition_key, sub_workflow_params, sub_workflow_summary, result, error,
+    created_at, started_at, completed_at
+) VALUES (
+    '00000000-0000-4000-8000-00000000f510', '00000000-0000-4000-8000-00000000f501', 0, 'n0', 'upgrade.source',
+    '{}', 'default', 50, '{}', NULL, NULL, FALSE, 'all', NULL, NULL, 0, 'ISOLATED', NULL, 'forever', 'NONE',
+    'COMPLETED', NULL, FALSE, NULL, NULL, NULL, NULL, NULL, '{"__h_task_result__":true,"ok":"upstream","err":null}',
+    NULL, now(), now(), now()
+), (
+    '00000000-0000-4000-8000-00000000f511', '00000000-0000-4000-8000-00000000f501', 1, 'n1', 'upgrade.reads_context',
+    '{"value":5}', 'default', 50, '{0}', NULL, '{n0}', FALSE, 'all', NULL, NULL, 0, 'ISOLATED', NULL, 'forever',
+    'NONE', 'READY', NULL, FALSE, NULL, NULL, NULL, NULL, NULL, NULL, NULL, now(), NULL, NULL
+);
+-- The task of node n1, with the input that the 0.8.2 enqueue writes (horsies_workflow_task_input).
+INSERT INTO horsies_tasks (
+    id, task_name, queue_name, priority, input, task_options, execution, retention_class_key, sent_at,
+    created_at, command_fingerprint_version, command_fingerprint, idempotency_key_digest, status,
+    enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at, started_at, finalizing_at,
+    finalizing_by_worker_id, worker_pid, worker_hostname, worker_process_name, retry_count, max_retries,
+    next_retry_at, good_until, is_workflow_task, updated_at, retain_rerun_input, rerun_of_task_id,
+    rerun_root_task_id, trace_carrier, trace_id
+)
+SELECT '00000000-0000-4000-8000-00000000f502', n.task_name, n.queue_name, n.priority,
+       horsies_workflow_task_input(n), NULL, 'ISOLATED', 'forever', now(), now(), NULL, NULL, NULL, 'PENDING',
+       now(), NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0, 0, NULL, NULL, TRUE, now(), FALSE, NULL,
+       NULL, NULL, NULL
+FROM horsies_workflow_tasks AS n
+WHERE n.id = '00000000-0000-4000-8000-00000000f511';
+UPDATE horsies_workflow_tasks
+SET status = 'ENQUEUED', task_id = '00000000-0000-4000-8000-00000000f502'
+WHERE id = '00000000-0000-4000-8000-00000000f511';
+"#;
+
+/// The task of node `n1` of [`A_GRAPH_TASK_OF_0_8_2`].
+const GRAPH_TASK_OF_0_8_2: &str = "00000000-0000-4000-8000-00000000f502";
+
+/// The shared fixture `core/tests/fixtures/upgrade_from_0_8_2/graph_node_task_input.json`: the input of the task
+/// of [`A_GRAPH_TASK_OF_0_8_2`] as 0.8.2 stored it, and as a claim reads it after the upgrade. The Python worker
+/// test reads the same file.
+#[derive(serde::Deserialize)]
+struct UpgradedGraphTaskInput {
+    run_id: uuid::Uuid,
+    node_index: i64,
+    value: i64,
+    stored_by_0_8_2: String,
+    after_the_upgrade: String,
+}
+
+fn upgraded_graph_task_input() -> UpgradedGraphTaskInput {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/upgrade_from_0_8_2/graph_node_task_input.json");
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("read the fixture {}: {error}", path.display()));
+    serde_json::from_str(&text)
+        .unwrap_or_else(|error| panic!("parse the fixture {}: {error}", path.display()))
+}
+
+/// A graph node task that 0.8.2 enqueued holds the old context keys in its
+/// input, and the input build of a worker of this build (the Rust and the
+/// TypeScript worker) refuses them with `WORKER_SERIALIZATION_ERROR`. After
+/// `horsies upgrade` (migrations 1010 to 1032), the claim of a worker of
+/// this build reads the input with the new keys, and the input that the task
+/// gets holds the public context: `workflow_id` (the run) and `task_index`
+/// (the node).
+#[tokio::test]
+async fn a_graph_task_of_0_8_2_reads_its_context_after_the_upgrade() {
+    use crate::broker::claims::claim_pass;
+    use crate::broker::lifecycle_tests::support::claim_request;
+    use crate::core::TaskRegistry;
+    use crate::worker::execution::build_task_input;
+    use crate::worker::executor::protocol::TaskOrigin;
+
+    let vector = upgraded_graph_task_input();
+    let database = database_of_0_8_2_with(A_GRAPH_TASK_OF_0_8_2).await;
+    assert_eq!(
+        first_column_texts(
+            &database,
+            &format!("SELECT input FROM horsies_tasks WHERE id = '{GRAPH_TASK_OF_0_8_2}'"),
+        )
+        .await,
+        [vector.stored_by_0_8_2.clone()],
+    );
+    let refused = build_task_input(&vector.stored_by_0_8_2, true, &TaskRegistry::new())
+        .expect_err("a worker of this build does not read the old context keys");
+    assert_eq!(refused.error_code.to_string(), "WORKER_SERIALIZATION_ERROR");
+
+    let upgraded =
+        run_upgrade_on(database.url(), &tokio_util::sync::CancellationToken::new()).await;
+    assert!(
+        matches!(
+            upgraded,
+            Ok(crate::broker::release_line::UpgradeOutcome::FirstLineSettled { line })
+                if line == RELEASE_LINE
+        ),
+        "{upgraded:?}"
+    );
+    let pool = crate::broker::pools::core_pool_for_test_url(database.url());
+    let pass = claim_pass(&pool, StatementLog::Off, &claim_request("default")).await;
+    pool.close();
+    let pass = pass.expect("the claim pass of a worker of this build");
+    let claimed = pass
+        .claimed
+        .iter()
+        .find(|row| row.id.to_string() == GRAPH_TASK_OF_0_8_2)
+        .expect("the pass claims the task of the 0.8.2 node");
+    assert_eq!(claimed.task_origin, TaskOrigin::GraphNode);
+    assert_eq!(claimed.input, vector.after_the_upgrade);
+
+    let task_input = build_task_input(&claimed.input, true, &TaskRegistry::new())
+        .expect("a worker of this build reads the upgraded input");
+    let task_input: serde_json::Value =
+        serde_json::from_slice(&task_input).expect("the task input is JSON");
+    assert_eq!(
+        task_input["workflow_context"]["workflow_id"],
+        serde_json::json!(vector.run_id.to_string()),
+        "{task_input}"
+    );
+    assert_eq!(
+        task_input["workflow_context"]["task_index"],
+        serde_json::json!(vector.node_index),
+        "{task_input}"
+    );
+    assert_eq!(
+        task_input["value"],
+        serde_json::json!(vector.value),
+        "{task_input}"
+    );
+    database.drop().await;
+}
+
+/// The key walk of the task origin migration reads each member whose text
+/// holds an engine key prefix, a user value too. Its depth bound is the
+/// strict read bound of the core ([`MAX_JSON_DEPTH`]: the generator writes
+/// it into the migration), and that bound holds a user value at its own
+/// bound ([`MAX_VALUE_JSON_DEPTH`]) with the levels of the engine around it
+/// (a compile-time assert of `core/src/core/codec/user_value.rs`): such a
+/// value passes the migration with its text.
+///
+/// [`MAX_JSON_DEPTH`]: crate::core::codec::MAX_JSON_DEPTH
+/// [`MAX_VALUE_JSON_DEPTH`]: crate::core::codec::user_value::MAX_VALUE_JSON_DEPTH
+#[tokio::test]
+async fn a_user_value_at_its_depth_bound_passes_the_key_walk_of_the_task_origin_migration() {
+    use crate::core::codec::user_value::MAX_VALUE_JSON_DEPTH;
+    use crate::core::codec::MAX_JSON_DEPTH;
+
+    let (_, _, task_origin) = LATER_MIGRATION_FILES
+        .iter()
+        .find(|(version, _, _)| *version == TASK_ORIGIN_MIGRATION_VERSION)
+        .expect("the chain holds the task origin migration");
+    assert_eq!(
+        task_origin
+            .matches(&format!("    IF p_depth > {MAX_JSON_DEPTH} THEN\n"))
+            .count(),
+        1
+    );
+    assert_eq!(task_origin.matches("IF p_depth > ").count(), 1);
+
+    // A user string that starts with the engine key prefix, at the depth bound of a user value, beside a user key
+    // that holds an old engine key text (so the rewrite reads the input).
+    let input = format!(
+        r#"{{"deep":{}"__h_x"{},"y\"__h_workflow_ctx__":{{"workflow_id":"u"}}}}"#,
+        "[".repeat(MAX_VALUE_JSON_DEPTH),
+        "]".repeat(MAX_VALUE_JSON_DEPTH),
+    );
+    let database = database_before_the_run_tables_with(STORED_KEYS_BEFORE_THE_TASK_ORIGIN).await;
+    database
+        .execute(&format!(
+            "UPDATE horsies_tasks SET input = '{input}' WHERE task_name = 'keys.plain'"
+        ))
+        .await;
+
+    database
+        .advance_install(ClientFamily::Rust)
+        .await
+        .expect("apply the task origin migration over a user value at its depth bound");
+
+    assert_eq!(
+        first_column_texts(
+            &database,
+            "SELECT input FROM horsies_tasks WHERE task_name = 'keys.plain'",
+        )
+        .await,
+        [input],
+    );
+    database.drop().await;
+}
+
+/// A built-in code object with an old text in a form that no writer writes
+/// (white space inside the object) is left by the rewrite of a history
+/// result: the task origin migration names the task and rolls back.
+#[tokio::test]
+async fn an_old_code_text_that_the_rewrite_leaves_stops_the_task_origin_migration() {
+    let database = database_before_the_run_tables_with(STORED_CODES_BEFORE_THE_TASK_ORIGIN).await;
+    database
+        .execute(
+            r#"UPDATE horsies_task_history
+               SET result_payload = convert_to(
+                   '{"err":{"error_code":{ "__builtin_task_code__" : "WORKFLOW_FAILED" }}}', 'UTF8'
+               )
+               WHERE task_name = 'codes.plain.custom'"#,
+        )
+        .await;
+
+    let stopped = database.advance_install(ClientFamily::Rust).await;
+
+    let refusal = task_origin_refusal(&database, stopped).await;
+    assert_eq!(refusal.code(), &SqlState::DATA_EXCEPTION, "{refusal}");
+    assert_eq!(
+        refusal.message(),
+        "a stored built-in code with its old text is left after the code rewrite: \
+         horsies_task_history.result_payload of the task 00000000-0000-4000-8000-00000000f305",
+    );
+    database.drop().await;
+}
+
+/// An attempt archive that holds an old code and is not in the form of its
+/// writer (white space after a separator) stops the task origin migration
+/// with the task and the version, and the migration rolls back.
+#[tokio::test]
+async fn an_attempt_archive_not_in_the_form_of_its_writer_stops_the_task_origin_migration() {
+    let database = database_before_the_run_tables_with(STORED_CODES_BEFORE_THE_TASK_ORIGIN).await;
+    database
+        .execute(
+            r#"UPDATE horsies_task_history
+               SET attempt_archive_version = 1,
+                   attempt_snapshot = convert_to(
+                       '[[1, "FAILED",false,1,2,"WORKFLOW_FAILED","m",null,"w","h",1,"p"]]', 'UTF8'
+                   )
+               WHERE task_name = 'codes.plain.custom'"#,
+        )
+        .await;
+
+    let stopped = database.advance_install(ClientFamily::Rust).await;
+
+    let refusal = task_origin_refusal(&database, stopped).await;
+    assert_eq!(refusal.code(), &SqlState::DATA_EXCEPTION, "{refusal}");
+    assert_eq!(
+        refusal.message(),
+        "the attempt archive of the task 00000000-0000-4000-8000-00000000f305 (version 1) is not in the form \
+         that the code rewrite reads",
+    );
+    database.drop().await;
+}
+
+/// A rerun input that holds an old code and is not in the form of its
+/// writer (white space before the options) stops the task origin migration
+/// with the task, and the migration rolls back.
+#[tokio::test]
+async fn a_rerun_input_not_in_the_form_of_its_writer_stops_the_task_origin_migration() {
+    let database = database_before_the_run_tables_with(STORED_CODES_BEFORE_THE_TASK_ORIGIN).await;
+    database
+        .execute(
+            r#"UPDATE horsies_task_history
+               SET rerun_input_inline = convert_to(
+                   '{"input":{},"options": {"retry_policy":{"retry_for":["WORKFLOW_FAILED"]}}}', 'UTF8'
+               )
+               WHERE task_name = 'codes.plain.failed'"#,
+        )
+        .await;
+
+    let stopped = database.advance_install(ClientFamily::Rust).await;
+
+    let refusal = task_origin_refusal(&database, stopped).await;
+    assert_eq!(refusal.code(), &SqlState::DATA_EXCEPTION, "{refusal}");
+    assert_eq!(
+        refusal.message(),
+        "the rerun input of the task 00000000-0000-4000-8000-00000000f301 (version 1) is not in the form that \
+         the code rewrite reads",
+    );
+    database.drop().await;
+}
+
+/// A live task retry list with an old code text in a form that no writer
+/// writes (white space after the separators) stops the task origin
+/// migration with the task and the list, and the migration rolls back.
+#[tokio::test]
+async fn a_task_retry_list_not_in_the_compact_form_stops_the_task_origin_migration() {
+    let database = database_before_the_run_tables_with(STORED_CODES_BEFORE_THE_TASK_ORIGIN).await;
+    database
+        .execute(
+            r#"UPDATE horsies_tasks
+               SET task_options = '{"retry_policy": {"retry_for": ["WORKFLOW_FAILED"]}}'
+               WHERE task_name = 'codes.kept'"#,
+        )
+        .await;
+
+    let stopped = database.advance_install(ClientFamily::Rust).await;
+
+    let refusal = task_origin_refusal(&database, stopped).await;
+    assert_eq!(refusal.code(), &SqlState::DATA_EXCEPTION, "{refusal}");
+    assert_eq!(
+        refusal.message(),
+        r#"the retry_for list of the task 00000000-0000-4000-8000-00000000f203 is not in the compact form that the code rewrite reads: ["WORKFLOW_FAILED"]"#,
     );
     database.drop().await;
 }
@@ -11572,6 +12709,7 @@ fn each_migration_declares_how_it_locks() {
             (1034, online),
             (1030, exclusive),
             (1031, online),
+            (1032, exclusive),
         ]
     );
 }
@@ -11580,8 +12718,8 @@ fn each_migration_declares_how_it_locks() {
 /// version: the migrations of 0.8.1 and 0.8.2 (released as stop-all
 /// upgrades); the release line (1012); a constraint added to an existing
 /// table (1014, 1021, 1024); a function form that an earlier build calls
-/// dropped (1018, 1020, 1026); the run tables and the run names (1030,
-/// 1031). A new migration adds its line.
+/// dropped (1018, 1020, 1026); the run tables, the run names and the task
+/// origin (1030, 1031, 1032). A new migration adds its line.
 #[test]
 fn each_migration_declares_its_contract_change() {
     let needs_advance: Vec<i64> = embedded_migrations()
@@ -11596,7 +12734,7 @@ fn each_migration_declares_its_contract_change() {
         needs_advance,
         vec![
             1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008, 1009, 1012, 1014, 1018, 1020, 1021,
-            1024, 1026, 1033, 1030, 1031,
+            1024, 1026, 1033, 1030, 1031, 1032,
         ]
     );
 }
@@ -11609,7 +12747,7 @@ fn the_migrations_of_an_advance_are_the_exclusive_and_the_needs_advance_ones() {
         advance_migration_versions(),
         vec![
             1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008, 1009, 1012, 1014, 1018, 1020, 1021,
-            1024, 1026, 1033, 1030, 1031,
+            1024, 1026, 1033, 1030, 1031, 1032,
         ]
     );
 }

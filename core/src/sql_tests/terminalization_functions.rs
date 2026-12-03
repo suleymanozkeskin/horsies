@@ -94,7 +94,7 @@ const DEFAULT_RETENTION_CLASS_KEY: &str = "standard_30d";
 /// Every baseline column is named. A sent task carries a command
 /// fingerprint; a workflow task carries none. A CLAIMED row carries a lease.
 /// A row with a worker carries the worker identity that the start write
-/// records. Parameters: `$1` id, `$2` retention class, `$3` workflow task,
+/// records. Parameters: `$1` id, `$2` retention class, `$3` task origin,
 /// `$4` status, `$5` claimed_at, `$6` worker id.
 const SEED_SQL: &str = "
     INSERT INTO horsies_tasks (
@@ -105,16 +105,16 @@ const SEED_SQL: &str = "
         claimed_by_worker_id, claim_expires_at, started_at, finalizing_at,
         finalizing_by_worker_id, worker_pid, worker_hostname,
         worker_process_name, retry_count, max_retries, next_retry_at,
-        good_until, is_workflow_task, updated_at, retain_rerun_input,
+        good_until, task_origin, updated_at, retain_rerun_input,
         rerun_of_task_id, rerun_root_task_id
     )
     VALUES (
         CAST($1 AS uuid), 'terminalization.test', 'default', 100, '{}', NULL,
         'ISOLATED',
         $2, NOW(), NOW(),
-        CASE WHEN $3 THEN NULL ELSE 1 END,
+        CASE WHEN CAST($3 AS text) = 'GRAPH_NODE' THEN NULL ELSE 1 END,
         CASE
-            WHEN $3 THEN NULL
+            WHEN CAST($3 AS text) = 'GRAPH_NODE' THEN NULL
             ELSE sha256(convert_to(CAST(CAST($1 AS uuid) AS text), 'UTF8'))
         END,
         NULL, CAST($4 AS text), NOW(), $5,
@@ -340,7 +340,7 @@ const HISTORY_COPY_SQL: &str = "
         last_claimed_worker_id, last_worker_hostname,
         result_envelope_version,
         error_code, final_failed_reason,
-        is_workflow_task, history_schema_version,
+        task_origin, history_schema_version,
         attempt_archive_version, attempt_snapshot,
         attempt_snapshot_digest, rerun_input_disposition
     )
@@ -353,7 +353,7 @@ const HISTORY_COPY_SQL: &str = "
            claimed_by_worker_id, worker_hostname,
            1,
            NULL, NULL,
-           is_workflow_task, 1,
+           task_origin, 1,
            $4, $5,
            $6, 'NEVER_ELIGIBLE'
     FROM horsies_tasks WHERE id = CAST($1 AS uuid)
@@ -399,17 +399,17 @@ struct Seed {
     status: &'static str,
     worker_id: Option<&'static str>,
     claimed_at: Option<DateTime<Utc>>,
-    is_workflow_task: bool,
+    task_origin: &'static str,
 }
 
 impl Seed {
     /// A row of `status` that [`WORKER`] claimed at [`generation`].
-    fn claimed_by_this_worker(status: &'static str, is_workflow_task: bool) -> Seed {
+    fn claimed_by_this_worker(status: &'static str, task_origin: &'static str) -> Seed {
         Seed {
             status,
             worker_id: Some(WORKER),
             claimed_at: Some(generation()),
-            is_workflow_task,
+            task_origin,
         }
     }
 }
@@ -431,7 +431,7 @@ async fn seed(session: &Session, task: &Seed) -> Uuid {
             &[
                 &task_id,
                 &DEFAULT_RETENTION_CLASS_KEY,
-                &task.is_workflow_task,
+                &task.task_origin,
                 &task.status,
                 &task.claimed_at,
                 &task.worker_id,
@@ -675,7 +675,11 @@ async fn heartbeat(
 /// A RUNNING workflow task of [`WORKER`] with its RUNNING node in a RUNNING
 /// workflow. Returns the task id.
 async fn workflow_task(session: &Session) -> Uuid {
-    let task_id = seed(session, &Seed::claimed_by_this_worker("RUNNING", true)).await;
+    let task_id = seed(
+        session,
+        &Seed::claimed_by_this_worker("RUNNING", "GRAPH_NODE"),
+    )
+    .await;
     let workflow_id = Uuid::new_v4();
     let node_id = Uuid::new_v4();
     session.run_script("BEGIN", "BEGIN").await;
@@ -845,7 +849,7 @@ mod live_status_invariant {
                 status: "PENDING",
                 worker_id: None,
                 claimed_at: None,
-                is_workflow_task: false,
+                task_origin: "PLAIN",
             },
         )
         .await;
@@ -899,7 +903,7 @@ mod expire_pending_tasks {
     async fn an_unbounded_or_absurd_batch_mutates_nothing() {
         for batch_size in INVALID_BATCH_SIZES {
             let (_database, session) = installed().await;
-            let task_id = seed(&session, &Seed::claimed_by_this_worker("PENDING", false)).await;
+            let task_id = seed(&session, &Seed::claimed_by_this_worker("PENDING", "PLAIN")).await;
             let _rows = session
                 .client()
                 .execute(DEADLINE_SQL, &[&task_id, &60_i32])
@@ -933,7 +937,11 @@ mod cancel_orphaned_tasks {
     async fn an_invalid_bound_raises_before_mutation() {
         for batch_size in INVALID_BATCH_SIZES {
             let (_database, session) = installed().await;
-            let task_id = seed(&session, &Seed::claimed_by_this_worker("CLAIMED", true)).await;
+            let task_id = seed(
+                &session,
+                &Seed::claimed_by_this_worker("CLAIMED", "GRAPH_NODE"),
+            )
+            .await;
 
             let cancelled = session
                 .client()
@@ -987,7 +995,11 @@ mod id_keyed_workflow_batches {
             for (ids_sql, generations_sql, message) in INVALID_ARRAYS {
                 let case = format!("{function_name} {ids_sql} {generations_sql}");
                 let (_database, session) = installed().await;
-                let task_id = seed(&session, &Seed::claimed_by_this_worker("CLAIMED", true)).await;
+                let task_id = seed(
+                    &session,
+                    &Seed::claimed_by_this_worker("CLAIMED", "GRAPH_NODE"),
+                )
+                .await;
                 let ids = ids_sql.replace("one", &task_id.to_string());
 
                 let refused = session

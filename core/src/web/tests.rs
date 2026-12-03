@@ -1938,12 +1938,12 @@ async fn class_report_answers_with_streams_and_budgets() {
     sql::query(
         "INSERT INTO horsies_tasks (
             id, task_name, queue_name, priority, input, status, sent_at, enqueued_at,
-            is_workflow_task, retry_count, max_retries, command_fingerprint_version,
+            task_origin, retry_count, max_retries, command_fingerprint_version,
             command_fingerprint, retention_class_key, retain_rerun_input, created_at,
             updated_at, execution
         ) VALUES (
             $1, 'class_report_task', $2, 100, 'null', 'PENDING', NOW(), NOW() - interval '5 seconds',
-            FALSE, 0, 3, 1, decode(repeat('0d', 32), 'hex'), 'forever', FALSE, NOW(),
+            'PLAIN', 0, 3, 1, decode(repeat('0d', 32), 'hex'), 'forever', FALSE, NOW(),
             NOW(), 'ISOLATED'
         )",
     )
@@ -2052,11 +2052,11 @@ async fn seed_pending(pool: &TestPool, prefix: &str) -> Uuid {
     sql::query(
         "INSERT INTO horsies_tasks (
             id, task_name, queue_name, priority, input, status, sent_at, enqueued_at,
-            is_workflow_task, retry_count, max_retries, command_fingerprint_version,
+            task_origin, retry_count, max_retries, command_fingerprint_version,
             command_fingerprint, retention_class_key, retain_rerun_input, created_at,
             updated_at, execution
         ) VALUES (
-            $1, $2, 'default', 100, 'null', 'PENDING', NOW(), NOW(), FALSE, 0, 3, 1,
+            $1, $2, 'default', 100, 'null', 'PENDING', NOW(), NOW(), 'PLAIN', 0, 3, 1,
             decode(repeat('0d', 32), 'hex'), 'forever', FALSE, NOW(), NOW(), 'ISOLATED'
         )",
     )
@@ -2949,7 +2949,7 @@ async fn the_task_route_answers_the_phase_record_of_each_attempt() {
             status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
             started_at, finalizing_at, finalizing_by_worker_id,
             worker_pid, worker_hostname, worker_process_name,
-            retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+            retry_count, max_retries, next_retry_at, good_until, task_origin,
             updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
         ) VALUES (
             $1, 'web_phases_task', 'default', 100, '{}', NULL, 'ISOLATED',
@@ -2958,7 +2958,7 @@ async fn the_task_route_answers_the_phase_record_of_each_attempt() {
             'RUNNING', NOW() - interval '60 seconds', NOW(), 'web-phases-worker', NULL,
             NOW() - interval '30 seconds', NULL, NULL,
             4242, 'web-phases-host', 'web-phases-process',
-            0, 0, NULL, NULL, FALSE,
+            0, 0, NULL, NULL, 'PLAIN',
             NOW(), FALSE, NULL, NULL
         )",
     )
@@ -3012,6 +3012,87 @@ async fn the_task_route_answers_the_phase_record_of_each_attempt() {
     );
 }
 
+/// The task route and the task list route answer the origin of the row
+/// under the key `task_origin`: `PLAIN` for a plain task and `GRAPH_NODE`
+/// for a graph node task. The web UI reads this key (`TaskDetail` and
+/// `TaskSummary` of `webui/src/types/tasks.ts`). The old key
+/// `is_workflow_task` is gone.
+#[tokio::test]
+async fn the_task_route_answers_the_task_origin() {
+    let state = migrated_state().await;
+    let pool = migrated_pool().await;
+    let plain_task = Uuid::new_v4();
+    let graph_node_task = Uuid::new_v4();
+    for (task_id, origin) in [(plain_task, "PLAIN"), (graph_node_task, "GRAPH_NODE")] {
+        sql::query(
+            "INSERT INTO horsies_tasks (
+                id, task_name, queue_name, priority, input, task_options, execution,
+                retention_class_key, sent_at, created_at,
+                command_fingerprint_version, command_fingerprint, idempotency_key_digest,
+                status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
+                started_at, finalizing_at, finalizing_by_worker_id,
+                worker_pid, worker_hostname, worker_process_name,
+                retry_count, max_retries, next_retry_at, good_until, task_origin,
+                updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
+            ) VALUES (
+                $1, 'web_origin_task', 'default', 100, '{}', NULL, 'ISOLATED',
+                'forever', NOW(), NOW(),
+                CASE WHEN $2 = 'PLAIN' THEN 1::smallint END,
+                CASE WHEN $2 = 'PLAIN' THEN decode(repeat('0f', 32), 'hex') END, NULL,
+                'PENDING', NOW(), NULL, NULL, NULL,
+                NULL, NULL, NULL,
+                NULL, NULL, NULL,
+                0, 0, NULL, NULL, $2,
+                NOW(), FALSE, NULL, NULL
+            )",
+        )
+        .bind(task_id)
+        .bind(origin)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    let router = build_router(state);
+    let mut answers = Vec::new();
+    for task_id in [plain_task, graph_node_task] {
+        let response = router
+            .clone()
+            .oneshot(request(Method::GET, &format!("/api/tasks/{task_id}")))
+            .await
+            .unwrap();
+        let status = response.status();
+        answers.push((status, json(response).await));
+    }
+    let list = router
+        .oneshot(request(Method::GET, "/api/tasks?task_name=web_origin_task"))
+        .await
+        .unwrap();
+    let list_status = list.status();
+    let list = json(list).await;
+    sql::query("DELETE FROM horsies_tasks WHERE id = ANY($1)")
+        .bind(vec![plain_task, graph_node_task])
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    for ((status, body), origin) in answers.iter().zip(["PLAIN", "GRAPH_NODE"]) {
+        assert_eq!(*status, StatusCode::OK, "{body}");
+        assert_eq!(body["task_origin"], origin, "{body}");
+        assert!(body.get("is_workflow_task").is_none(), "{body}");
+    }
+    assert_eq!(list_status, StatusCode::OK, "{list}");
+    let rows = list["rows"].as_array().expect("the rows of the task list");
+    for (task_id, origin) in [(plain_task, "PLAIN"), (graph_node_task, "GRAPH_NODE")] {
+        let row = rows
+            .iter()
+            .find(|row| row["task_id"] == task_id.to_string())
+            .unwrap_or_else(|| panic!("the task list holds {task_id}: {list}"));
+        assert_eq!(row["task_origin"], origin, "{row}");
+        assert!(row.get("is_workflow_task").is_none(), "{row}");
+    }
+}
+
 /// Python `test_web_api.py::TestTaskActionMapping::test_stored_data_that_does_not_parse_is_a_server_error`,
 /// the cancel: a history status that is not a task status makes the cancel
 /// route answer 500 with the stored value in the detail. The detail route
@@ -3029,7 +3110,7 @@ async fn a_cancel_of_stored_data_that_does_not_parse_is_a_server_error() {
             status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
             started_at, finalizing_at, finalizing_by_worker_id,
             worker_pid, worker_hostname, worker_process_name,
-            retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+            retry_count, max_retries, next_retry_at, good_until, task_origin,
             updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
         ) VALUES (
             $1, 'web_stored_data_task', 'default', 100, '{}', NULL, 'ISOLATED',
@@ -3038,7 +3119,7 @@ async fn a_cancel_of_stored_data_that_does_not_parse_is_a_server_error() {
             'RUNNING', NOW() - interval '60 seconds', NOW(), 'web-stored-worker', NULL,
             NOW() - interval '30 seconds', NULL, NULL,
             4242, 'web-stored-host', 'web-stored-process',
-            0, 0, NULL, NULL, FALSE,
+            0, 0, NULL, NULL, 'PLAIN',
             NOW(), FALSE, NULL, NULL
         )",
     )

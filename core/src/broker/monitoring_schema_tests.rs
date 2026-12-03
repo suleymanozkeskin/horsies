@@ -45,7 +45,7 @@ async fn seed_task(pool: &TestPool, task_id: Uuid, task_name: &str) {
             status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
             started_at, finalizing_at, finalizing_by_worker_id,
             worker_pid, worker_hostname, worker_process_name,
-            retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+            retry_count, max_retries, next_retry_at, good_until, task_origin,
             updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
         ) VALUES (
             $1, $2, 'default', 100, 'null', NULL, 'ISOLATED',
@@ -54,7 +54,7 @@ async fn seed_task(pool: &TestPool, task_id: Uuid, task_name: &str) {
             'PENDING', NOW(), NULL, NULL, NULL,
             NULL, NULL, NULL,
             NULL, NULL, NULL,
-            0, 0, NULL, NULL, FALSE,
+            0, 0, NULL, NULL, 'PLAIN',
             NOW(), FALSE, NULL, NULL
         )",
     )
@@ -169,14 +169,14 @@ async fn monitoring_indexes_match_v16_and_serve_reads_without_stealing_claims() 
     sql::query(
         "INSERT INTO horsies_tasks (
             id, task_name, queue_name, priority, input, execution, status,
-            sent_at, enqueued_at, is_workflow_task,
+            sent_at, enqueued_at, task_origin,
             retry_count, max_retries,
             command_fingerprint_version, command_fingerprint,
             retention_class_key, retain_rerun_input, created_at, updated_at
         )
         SELECT gen_random_uuid(), 'w1_plan_task_' || (g % 5), 'default',
                100, 'null', 'ISOLATED', 'PENDING', NOW(),
-               NOW() - (g || ' seconds')::interval, FALSE,
+               NOW() - (g || ' seconds')::interval, 'PLAIN',
                0, 0, 1,
                decode(repeat('08', 32), 'hex'), 'forever', FALSE, NOW(), NOW()
         FROM generate_series(1, 2500) AS g",

@@ -375,14 +375,18 @@ export interface AttemptPhasesNotCapturedInfo {
 export interface TaskDetail {
   readonly attempts: ReadonlyArray<TaskAttemptDetail>;
   readonly errorCategory: string | null;
-  readonly isWorkflowTask: boolean;
   readonly priority: number;
   readonly queue: string;
   readonly taskName: string;
+  readonly taskOrigin: TaskOrigin;
   readonly taskRow: TaskRowInfo;
   readonly workflowId: string | null;
   readonly workflowNodeIndex: number | null;
 }
+
+export type TaskOrigin =
+  | "PLAIN"
+  | "GRAPH_NODE";
 
 export interface TaskListPage {
   readonly rows: ReadonlyArray<TaskSummary>;
@@ -415,7 +419,6 @@ export interface TaskSummary {
   readonly errorCode: string | null;
   readonly executionSeconds: number | null;
   readonly failedAt: Temporal.Instant | null;
-  readonly isWorkflowTask: boolean;
   readonly maxRetries: number;
   readonly priority: number;
   readonly queue: string;
@@ -425,6 +428,7 @@ export interface TaskSummary {
   readonly status: string;
   readonly taskId: string;
   readonly taskName: string;
+  readonly taskOrigin: TaskOrigin;
   readonly workerHostname: string | null;
   readonly workerId: string | null;
 }
@@ -2515,10 +2519,10 @@ function readTaskDetail(
   const results = {
     attempts: fields.value.read("attempts", listOf(readTaskAttemptDetail)),
     errorCategory: fields.value.read("error_category", nullableOf(decodeString)),
-    isWorkflowTask: fields.value.read("is_workflow_task", decodeBoolean),
     priority: fields.value.read("priority", decodeInteger),
     queue: fields.value.read("queue", decodeString),
     taskName: fields.value.read("task_name", decodeString),
+    taskOrigin: fields.value.read("task_origin", readTaskOrigin),
     taskRow: fields.value.read("task_row", readTaskRowInfo),
     workflowId: fields.value.read("workflow_id", nullableOf(decodeString)),
     workflowNodeIndex: fields.value.read("workflow_node_index", nullableOf(decodeInteger)),
@@ -2538,15 +2542,28 @@ function readTaskDetail(
     Object.freeze({
       attempts: results.attempts.value,
       errorCategory: results.errorCategory.value,
-      isWorkflowTask: results.isWorkflowTask.value,
       priority: results.priority.value,
       queue: results.queue.value,
       taskName: results.taskName.value,
+      taskOrigin: results.taskOrigin.value,
       taskRow: results.taskRow.value,
       workflowId: results.workflowId.value,
       workflowNodeIndex: results.workflowNodeIndex.value,
     }),
   );
+}
+
+function readTaskOrigin(
+  value: WireJson,
+  place: DecodePlace,
+): DecodeResult<TaskOrigin, MonitoringDecodeError> {
+  switch (value) {
+    case "PLAIN":
+    case "GRAPH_NODE":
+      return ok(value);
+    default:
+      return enumValueUnknown(value, place);
+  }
 }
 
 export function decodeTaskListPage(
@@ -2678,7 +2695,6 @@ function readTaskSummary(
     errorCode: fields.value.read("error_code", nullableOf(decodeString)),
     executionSeconds: fields.value.read("execution_seconds", nullableOf(decodeNumber)),
     failedAt: fields.value.read("failed_at", nullableOf(decodeDateTime)),
-    isWorkflowTask: fields.value.read("is_workflow_task", decodeBoolean),
     maxRetries: fields.value.read("max_retries", decodeInteger),
     priority: fields.value.read("priority", decodeInteger),
     queue: fields.value.read("queue", decodeString),
@@ -2688,6 +2704,7 @@ function readTaskSummary(
     status: fields.value.read("status", decodeString),
     taskId: fields.value.read("task_id", decodeUuid),
     taskName: fields.value.read("task_name", decodeString),
+    taskOrigin: fields.value.read("task_origin", readTaskOrigin),
     workerHostname: fields.value.read("worker_hostname", nullableOf(decodeString)),
     workerId: fields.value.read("worker_id", nullableOf(decodeString)),
   };
@@ -2710,7 +2727,6 @@ function readTaskSummary(
       errorCode: results.errorCode.value,
       executionSeconds: results.executionSeconds.value,
       failedAt: results.failedAt.value,
-      isWorkflowTask: results.isWorkflowTask.value,
       maxRetries: results.maxRetries.value,
       priority: results.priority.value,
       queue: results.queue.value,
@@ -2720,6 +2736,7 @@ function readTaskSummary(
       status: results.status.value,
       taskId: results.taskId.value,
       taskName: results.taskName.value,
+      taskOrigin: results.taskOrigin.value,
       workerHostname: results.workerHostname.value,
       workerId: results.workerId.value,
     }),

@@ -23,7 +23,7 @@ const HOLDER_PROCESS: &str = "worker-777";
 /// count, `$6` retry delay in seconds, `$7` retry placement, `$8` worker
 /// hostname, `$9` worker pid, `$10` worker process name.
 const CHARGE_SQL: &str = "
-    SELECT outcome, observed_status, retry_count, next_retry_at, is_workflow_task,
+    SELECT outcome, observed_status, retry_count, next_retry_at, task_origin,
            node_has_dependents
     FROM horsies_charge_refused_start(
         CAST($1 AS uuid), CAST($2 AS text), CAST($3 AS timestamptz),
@@ -157,10 +157,10 @@ async fn charge(session: &Session, task_id: Uuid, retry: ChargeRetry) -> Row {
 
 /// A CLAIMED row of [`WORKER`] at [`generation`], as a claim leaves it: no
 /// worker identity, no start time, one claim counted.
-async fn claimed_row(session: &Session, is_workflow_task: bool) -> Uuid {
+async fn claimed_row(session: &Session, task_origin: &'static str) -> Uuid {
     let task_id = seed(
         session,
-        &Seed::claimed_by_this_worker("CLAIMED", is_workflow_task),
+        &Seed::claimed_by_this_worker("CLAIMED", task_origin),
     )
     .await;
     let _cleared = run(
@@ -201,13 +201,16 @@ async fn row_text(session: &Session, task_id: Uuid) -> String {
 #[tokio::test]
 async fn a_claimed_row_with_no_retry_is_charged_and_fails() {
     let session = covered().await;
-    let task_id = claimed_row(&session, false).await;
+    let task_id = claimed_row(&session, "PLAIN").await;
 
     let row = charge(&session, task_id, ChargeRetry::NoRetry).await;
 
     assert_eq!(row.get::<_, String>("outcome"), "APPLIED");
     assert_eq!(row.get::<_, String>("observed_status"), "CLAIMED");
-    assert_eq!(row.get::<_, Option<bool>>("is_workflow_task"), Some(false));
+    assert_eq!(
+        row.get::<_, Option<String>>("task_origin").as_deref(),
+        Some("PLAIN")
+    );
     assert_eq!(status_of(&session, task_id).await, "FAILED");
     let history = session
         .client()
@@ -233,7 +236,7 @@ async fn a_claimed_row_with_no_retry_is_charged_and_fails() {
 #[tokio::test]
 async fn a_claimed_row_with_a_retry_is_charged_and_waits_for_the_backoff() {
     let session = covered().await;
-    let task_id = claimed_row(&session, false).await;
+    let task_id = claimed_row(&session, "PLAIN").await;
     let delay_s = 30.0;
 
     let row = charge(&session, task_id, ChargeRetry::After { delay_s }).await;
@@ -290,7 +293,7 @@ async fn a_claimed_row_with_a_retry_is_charged_and_waits_for_the_backoff() {
 #[tokio::test]
 async fn a_running_row_is_charged_with_the_identity_of_its_start() {
     let session = covered().await;
-    let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", false)).await;
+    let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", "PLAIN")).await;
 
     let row = charge(&session, task_id, ChargeRetry::After { delay_s: 1.0 }).await;
 
@@ -341,7 +344,10 @@ async fn a_claimed_workflow_task_is_charged_and_owes_phase_two() {
 
     assert_eq!(row.get::<_, String>("outcome"), "APPLIED");
     assert_eq!(row.get::<_, String>("observed_status"), "CLAIMED");
-    assert_eq!(row.get::<_, Option<bool>>("is_workflow_task"), Some(true));
+    assert_eq!(
+        row.get::<_, Option<String>>("task_origin").as_deref(),
+        Some("GRAPH_NODE")
+    );
     assert!(row.get::<_, Option<bool>>("node_has_dependents").is_some());
     assert_eq!(status_of(&session, task_id).await, "FAILED");
 }
@@ -356,7 +362,7 @@ async fn a_row_of_another_claim_is_not_charged() {
         ("another claim generation", WORKER, earlier),
         ("another owner", OTHER_WORKER, generation()),
     ] {
-        let task_id = claimed_row(&session, false).await;
+        let task_id = claimed_row(&session, "PLAIN").await;
         let before = row_text(&session, task_id).await;
 
         let row = charge_at(
@@ -384,7 +390,7 @@ async fn a_row_of_another_claim_is_not_charged() {
 #[tokio::test]
 async fn a_retry_charge_at_another_retry_count_writes_no_identity() {
     let session = covered().await;
-    let task_id = claimed_row(&session, false).await;
+    let task_id = claimed_row(&session, "PLAIN").await;
     let before = row_text(&session, task_id).await;
 
     let row = charge(
@@ -408,13 +414,13 @@ async fn a_retry_charge_at_another_retry_count_writes_no_identity() {
 #[tokio::test]
 async fn the_charge_sent_again_answers_its_replay() {
     let session = covered().await;
-    let failed = claimed_row(&session, false).await;
+    let failed = claimed_row(&session, "PLAIN").await;
     let first = charge(&session, failed, ChargeRetry::NoRetry).await;
     assert_eq!(first.get::<_, String>("outcome"), "APPLIED");
     let again = charge(&session, failed, ChargeRetry::NoRetry).await;
     assert_eq!(again.get::<_, String>("outcome"), "ALREADY_APPLIED");
 
-    let retried = claimed_row(&session, false).await;
+    let retried = claimed_row(&session, "PLAIN").await;
     let first = charge(&session, retried, ChargeRetry::After { delay_s: 1.0 }).await;
     assert_eq!(first.get::<_, String>("outcome"), "RETRY_SCHEDULED");
     let before = row_text(&session, retried).await;
@@ -428,7 +434,7 @@ async fn the_charge_sent_again_answers_its_replay() {
 #[tokio::test]
 async fn a_null_identity_is_refused() {
     let session = covered().await;
-    let task_id = claimed_row(&session, false).await;
+    let task_id = claimed_row(&session, "PLAIN").await;
     let before = row_text(&session, task_id).await;
     let no_host: Option<&str> = None;
     let refused = session
@@ -470,7 +476,7 @@ async fn a_null_identity_is_refused() {
 #[tokio::test]
 async fn charge_on_a_claimed_row_with_no_identity_is_refused() {
     let session = covered().await;
-    let task_id = claimed_row(&session, false).await;
+    let task_id = claimed_row(&session, "PLAIN").await;
     let before = row_text(&session, task_id).await;
 
     let refused = session
@@ -501,7 +507,7 @@ async fn charge_on_a_claimed_row_with_no_identity_is_refused() {
 #[tokio::test]
 async fn charge_at_another_retry_count_on_a_claimed_row_with_no_identity_is_a_miss() {
     let session = covered().await;
-    let task_id = claimed_row(&session, false).await;
+    let task_id = claimed_row(&session, "PLAIN").await;
     let before = row_text(&session, task_id).await;
     let another_retry_count: i32 = 5;
 

@@ -252,13 +252,13 @@ async fn seed_running_task_node(pool: &TestPool, workflow_id: Uuid, task_id: Uui
     sql::query(
         "INSERT INTO horsies_tasks (
              id, task_name, queue_name, priority, input, status, sent_at, enqueued_at,
-             started_at, claimed_at, claimed_by_worker_id, is_workflow_task, retry_count,
+             started_at, claimed_at, claimed_by_worker_id, task_origin, retry_count,
              max_retries, command_fingerprint_version, command_fingerprint,
              retention_class_key, retain_rerun_input, created_at, updated_at, execution,
              worker_pid, worker_hostname, worker_process_name
          ) VALUES (
              $1, 'child_start_root', 'default', 100, '{}', 'RUNNING', NOW(), NOW(), NOW(),
-             NOW(), $2, TRUE, 0, 0, NULL, NULL, 'standard_30d', FALSE, NOW(), NOW(),
+             NOW(), $2, 'GRAPH_NODE', 0, 0, NULL, NULL, 'standard_30d', FALSE, NOW(), NOW(),
              'ISOLATED', 4242, 'child-start-host', 'child-start-process'
          )",
     )

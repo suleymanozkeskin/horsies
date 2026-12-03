@@ -52,7 +52,7 @@ fn claimed_now() -> ClaimedTask {
         queue_name: "default".to_owned(),
         claimed_at: Utc::now(),
         execution: ExecutionClass::Isolated,
-        kind: TaskKind::Plain,
+        task_origin: TaskOrigin::Plain,
         retry: RetryFacts {
             retry_count: 0,
             max_retries: 0,
@@ -73,7 +73,7 @@ async fn seed_running(pool: &TestPool, task_id: Uuid, owner: &str, claimed_at: D
             claimed_at, claimed_by_worker_id, claim_expires_at, started_at,
             finalizing_at, finalizing_by_worker_id, worker_pid, worker_hostname,
             worker_process_name, retry_count, max_retries, next_retry_at, good_until,
-            is_workflow_task, updated_at, retain_rerun_input, rerun_of_task_id,
+            task_origin, updated_at, retain_rerun_input, rerun_of_task_id,
             rerun_root_task_id
         ) VALUES (
             $1, 'plain_success_test', 'default', 100, '{}', NULL, 'ISOLATED',
@@ -82,7 +82,7 @@ async fn seed_running(pool: &TestPool, task_id: Uuid, owner: &str, claimed_at: D
             $2, $3, NULL, NOW(),
             NULL, NULL, 1, 'host',
             'worker', 0, 0, NULL, NULL,
-            FALSE, NOW(), FALSE, NULL,
+            'PLAIN', NOW(), FALSE, NULL,
             NULL
         )",
     )
@@ -242,7 +242,7 @@ async fn seed_workflow_node_task(
             claimed_at, claimed_by_worker_id, claim_expires_at, started_at,
             finalizing_at, finalizing_by_worker_id, worker_pid, worker_hostname,
             worker_process_name, retry_count, max_retries, next_retry_at, good_until,
-            is_workflow_task, updated_at, retain_rerun_input, rerun_of_task_id,
+            task_origin, updated_at, retain_rerun_input, rerun_of_task_id,
             rerun_root_task_id
         ) VALUES (
             $1, 'plain_success_test', 'default', 100, '{}', NULL, 'ISOLATED',
@@ -251,7 +251,7 @@ async fn seed_workflow_node_task(
             $2, $3, NULL, NOW(),
             NULL, NULL, 1, 'host',
             'worker', 0, 0, NULL, NULL,
-            TRUE, NOW(), FALSE, NULL,
+            'GRAPH_NODE', NOW(), FALSE, NULL,
             NULL
         )",
     )
@@ -302,7 +302,7 @@ async fn two_flushers_and_workflow_node_successes_do_not_deadlock() {
     let mut nodes = Vec::with_capacity(4);
     for index in 0..4 {
         let task = ClaimedTask {
-            kind: TaskKind::WorkflowTask,
+            task_origin: TaskOrigin::GraphNode,
             ..claimed_now()
         };
         seed_workflow_node_task(&pool, workflow_id, index, task.task_id, task.claimed_at).await;
@@ -421,7 +421,7 @@ async fn a_stop_for_a_node_not_linked_sends_no_statement() {
         crate::ClientFamily::Rust,
     )));
     let task = ClaimedTask {
-        kind: TaskKind::WorkflowTask,
+        task_origin: TaskOrigin::GraphNode,
         ..claimed_now()
     };
 
@@ -595,7 +595,7 @@ async fn seed_workflow_task(pool: &TestPool) -> ClaimedTask {
     let workflow_id = Uuid::new_v4();
     seed_running_workflow(pool, workflow_id).await;
     let task = ClaimedTask {
-        kind: TaskKind::WorkflowTask,
+        task_origin: TaskOrigin::GraphNode,
         ..claimed_now()
     };
     seed_workflow_node_task(pool, workflow_id, 0, task.task_id, task.claimed_at).await;

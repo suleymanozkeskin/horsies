@@ -13,11 +13,11 @@
 -- history parent: one row when history holds the id, no row otherwise.
 CREATE FUNCTION horsies_task_provenance_staged(p_task_id uuid)
 RETURNS TABLE (
-    task_id uuid, status text, terminal_at timestamptz, terminalization_kind text, is_workflow_task boolean,
+    task_id uuid, status text, terminal_at timestamptz, terminalization_kind text, task_origin text,
     command_fingerprint_version smallint, command_fingerprint bytea, sent_at timestamptz
 )
 LANGUAGE sql STABLE AS $$
-    SELECT h.task_id, h.status::text, h.terminal_at, h.terminalization_kind::text, h.is_workflow_task,
+    SELECT h.task_id, h.status::text, h.terminal_at, h.terminalization_kind::text, h.task_origin,
         h.command_fingerprint_version, h.command_fingerprint, h.sent_at
     FROM horsies_task_history h
     WHERE h.task_id = p_task_id
@@ -78,7 +78,7 @@ RETURNS void LANGUAGE sql AS $$
         created_at, command_fingerprint_version, command_fingerprint, idempotency_key_digest, status, enqueued_at,
         claimed_at, claimed_by_worker_id, claim_expires_at, started_at, finalizing_at, finalizing_by_worker_id,
         worker_pid, worker_hostname, worker_process_name, retry_count, max_retries, next_retry_at, good_until,
-        is_workflow_task, updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
+        task_origin, updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
     ) VALUES (
         p_id, 'lc.task', 'q_lc', 100, '{"x":1}', NULL, 'ISOLATED', 'forever', now(),
         now(),
@@ -94,7 +94,7 @@ RETURNS void LANGUAGE sql AS $$
         CASE WHEN p_status = 'RUNNING' THEN 'host-a' END,
         CASE WHEN p_status = 'RUNNING' THEN 'worker-7' END,
         0, 3, NULL, NULL,
-        p_is_workflow, now(), TRUE, NULL, NULL
+        CASE WHEN p_is_workflow THEN 'GRAPH_NODE' ELSE 'PLAIN' END, now(), TRUE, NULL, NULL
     )
 $$;
 
@@ -180,7 +180,7 @@ SELECT lc_expect(
         ARRAY['lc.task', 'lc.task'], ARRAY['q_lc', 'q_lc'], ARRAY[100, 50], ARRAY['{}', '{"a":1}'],
         ARRAY[NULL, '{"o":1}'], ARRAY['ISOLATED', 'SHARED_ASYNC'], ARRAY['forever', 'forever'],
         ARRAY[TRUE, FALSE], ARRAY[0, 2], ARRAY[NULL, now() + interval '1 hour']::timestamptz[],
-        ARRAY[now(), now()], ARRAY[now(), now() + interval '5 seconds'], ARRAY[FALSE, FALSE],
+        ARRAY[now(), now()], ARRAY[now(), now() + interval '5 seconds'], ARRAY['PLAIN', 'PLAIN'],
         ARRAY[1, 1]::smallint[], ARRAY[sha256('a2'::bytea), sha256('a1'::bytea)], ARRAY[NULL, NULL]::bytea[],
         ARRAY[NULL, NULL]::uuid[], ARRAY[NULL, NULL]::uuid[], ARRAY[NULL, NULL]::text[], ARRAY[NULL, NULL]::bytea[],
         now() - interval '7 seconds', 'NONE')),
@@ -204,7 +204,7 @@ SELECT lc_expect(
         ARRAY['{}', '{}', '{}'], ARRAY[NULL, NULL, NULL]::text[], ARRAY['ISOLATED', 'ISOLATED', 'ISOLATED'],
         ARRAY['forever', 'forever', 'forever'], ARRAY[TRUE, TRUE, TRUE], ARRAY[0, 0, 0],
         ARRAY[NULL, NULL, NULL]::timestamptz[], ARRAY[now(), now(), now()], ARRAY[now(), now(), now()],
-        ARRAY[FALSE, FALSE, FALSE], ARRAY[1, 1, 1]::smallint[],
+        ARRAY['PLAIN', 'PLAIN', 'PLAIN'], ARRAY[1, 1, 1]::smallint[],
         ARRAY[sha256('a1'::bytea), sha256('other'::bytea), sha256('a3'::bytea)], ARRAY[NULL, NULL, NULL]::bytea[],
         ARRAY[NULL, NULL, NULL]::uuid[], ARRAY[NULL, NULL, NULL]::uuid[], ARRAY[NULL, NULL, NULL]::text[],
         ARRAY[NULL, NULL, NULL]::bytea[], now(), 'FOR_UPDATE')),
@@ -224,7 +224,7 @@ SELECT lc_expect(
         ARRAY['{"x":1}'], ARRAY[NULL]::text[], ARRAY['ISOLATED'], ARRAY['forever'], ARRAY[TRUE], ARRAY[3],
         ARRAY[NULL]::timestamptz[], ARRAY[(SELECT sent_at FROM horsies_tasks
                                            WHERE id = '00000000-0000-7000-8000-000000000a04')],
-        ARRAY[now()], ARRAY[TRUE], ARRAY[NULL]::smallint[], ARRAY[NULL]::bytea[], ARRAY[NULL]::bytea[],
+        ARRAY[now()], ARRAY['GRAPH_NODE'], ARRAY[NULL]::smallint[], ARRAY[NULL]::bytea[], ARRAY[NULL]::bytea[],
         ARRAY[NULL]::uuid[], ARRAY[NULL]::uuid[], ARRAY[NULL]::text[], ARRAY[NULL]::bytea[], now(), 'NONE')),
     'PAYLOAD_MISMATCH'
 );
@@ -233,7 +233,7 @@ SELECT lc_expect(
     (SELECT count(*)::text FROM horsies_insert_task_rows(
         ARRAY[]::uuid[], ARRAY[]::text[], ARRAY[]::text[], ARRAY[]::integer[], ARRAY[]::text[], ARRAY[]::text[],
         ARRAY[]::text[], ARRAY[]::text[], ARRAY[]::boolean[], ARRAY[]::integer[], ARRAY[]::timestamptz[],
-        ARRAY[]::timestamptz[], ARRAY[]::timestamptz[], ARRAY[]::boolean[], ARRAY[]::smallint[], ARRAY[]::bytea[],
+        ARRAY[]::timestamptz[], ARRAY[]::timestamptz[], ARRAY[]::text[], ARRAY[]::smallint[], ARRAY[]::bytea[],
         ARRAY[]::bytea[], ARRAY[]::uuid[], ARRAY[]::uuid[], ARRAY[]::text[], ARRAY[]::bytea[], now(), 'NONE')),
     '0'
 );
@@ -242,7 +242,7 @@ SELECT lc_expect_sqlstate(
     $q$SELECT * FROM horsies_insert_task_rows(
         ARRAY[gen_random_uuid()], ARRAY['lc.task', 'lc.task'], ARRAY['q_lc'], ARRAY[1], ARRAY['{}'],
         ARRAY[NULL]::text[], ARRAY['ISOLATED'], ARRAY['forever'], ARRAY[TRUE], ARRAY[0], ARRAY[NULL]::timestamptz[],
-        ARRAY[now()], ARRAY[now()], ARRAY[FALSE], ARRAY[1]::smallint[], ARRAY[sha256('x'::bytea)],
+        ARRAY[now()], ARRAY[now()], ARRAY['PLAIN'], ARRAY[1]::smallint[], ARRAY[sha256('x'::bytea)],
         ARRAY[NULL]::bytea[], ARRAY[NULL]::uuid[], ARRAY[NULL]::uuid[], ARRAY[NULL]::text[], ARRAY[NULL]::bytea[],
         now(), 'NONE')$q$,
     '22023'
@@ -252,7 +252,7 @@ SELECT lc_expect(
     (SELECT outcome FROM horsies_insert_task_rows(
         ARRAY['00000000-0000-7000-8000-000000000a05']::uuid[], ARRAY['lc.task'], ARRAY['q_trace'], ARRAY[1],
         ARRAY['{}'], ARRAY[NULL]::text[], ARRAY['ISOLATED'], ARRAY['forever'], ARRAY[TRUE], ARRAY[0],
-        ARRAY[NULL]::timestamptz[], ARRAY[now()], ARRAY[now()], ARRAY[FALSE], ARRAY[1]::smallint[],
+        ARRAY[NULL]::timestamptz[], ARRAY[now()], ARRAY[now()], ARRAY['PLAIN'], ARRAY[1]::smallint[],
         ARRAY[sha256('a05'::bytea)], ARRAY[NULL]::bytea[], ARRAY[NULL]::uuid[], ARRAY[NULL]::uuid[],
         ARRAY['{"traceparent":"t"}'], ARRAY[decode('4bf92f3577b34da6a3ce929d0e0e4736', 'hex')], now(), 'NONE')),
     'INSERTED'
@@ -268,7 +268,7 @@ SELECT lc_expect_sqlstate(
     $q$SELECT * FROM horsies_insert_task_rows(
         ARRAY[gen_random_uuid()], ARRAY['lc.task'], ARRAY['q_trace'], ARRAY[1], ARRAY['{}'],
         ARRAY[NULL]::text[], ARRAY['ISOLATED'], ARRAY['forever'], ARRAY[TRUE], ARRAY[0], ARRAY[NULL]::timestamptz[],
-        ARRAY[now()], ARRAY[now()], ARRAY[FALSE], ARRAY[1]::smallint[], ARRAY[sha256('x'::bytea)],
+        ARRAY[now()], ARRAY[now()], ARRAY['PLAIN'], ARRAY[1]::smallint[], ARRAY[sha256('x'::bytea)],
         ARRAY[NULL]::bytea[], ARRAY[NULL]::uuid[], ARRAY[NULL]::uuid[], ARRAY[NULL, NULL]::text[],
         ARRAY[NULL]::bytea[], now(), 'NONE')$q$,
     '22023'
@@ -278,7 +278,7 @@ SELECT lc_expect_sqlstate(
     $q$SELECT * FROM horsies_insert_task_rows(
         ARRAY[gen_random_uuid()], ARRAY['lc.task'], ARRAY['q_trace'], ARRAY[1], ARRAY['{}'],
         ARRAY[NULL]::text[], ARRAY['ISOLATED'], ARRAY['forever'], ARRAY[TRUE], ARRAY[0], ARRAY[NULL]::timestamptz[],
-        ARRAY[now()], ARRAY[now()], ARRAY[FALSE], ARRAY[1]::smallint[], ARRAY[sha256('x'::bytea)],
+        ARRAY[now()], ARRAY[now()], ARRAY['PLAIN'], ARRAY[1]::smallint[], ARRAY[sha256('x'::bytea)],
         ARRAY[NULL]::bytea[], ARRAY[NULL]::uuid[], ARRAY[NULL]::uuid[], ARRAY['{}']::text[],
         ARRAY[NULL]::bytea[], now(), 'NONE')$q$,
     '23514'
@@ -288,7 +288,7 @@ SELECT lc_expect_sqlstate(
     $q$SELECT * FROM horsies_insert_task_rows(
         ARRAY[gen_random_uuid()], ARRAY['lc.task'], ARRAY['q_trace'], ARRAY[1], ARRAY['{}'],
         ARRAY[NULL]::text[], ARRAY['ISOLATED'], ARRAY['forever'], ARRAY[TRUE], ARRAY[0], ARRAY[NULL]::timestamptz[],
-        ARRAY[now()], ARRAY[now()], ARRAY[FALSE], ARRAY[1]::smallint[], ARRAY[sha256('x'::bytea)],
+        ARRAY[now()], ARRAY[now()], ARRAY['PLAIN'], ARRAY[1]::smallint[], ARRAY[sha256('x'::bytea)],
         ARRAY[NULL]::bytea[], ARRAY[NULL]::uuid[], ARRAY[NULL]::uuid[], ARRAY['{}']::text[],
         ARRAY['\x00'::bytea], now(), 'NONE')$q$,
     '23514'
@@ -298,7 +298,7 @@ SELECT lc_expect_sqlstate(
     $q$SELECT * FROM horsies_insert_task_rows(
         ARRAY[gen_random_uuid()], ARRAY[NULL]::text[], ARRAY['q_lc'], ARRAY[1], ARRAY['{}'],
         ARRAY[NULL]::text[], ARRAY['ISOLATED'], ARRAY['forever'], ARRAY[TRUE], ARRAY[0], ARRAY[NULL]::timestamptz[],
-        ARRAY[now()], ARRAY[now()], ARRAY[FALSE], ARRAY[1]::smallint[], ARRAY[sha256('x'::bytea)],
+        ARRAY[now()], ARRAY[now()], ARRAY['PLAIN'], ARRAY[1]::smallint[], ARRAY[sha256('x'::bytea)],
         ARRAY[NULL]::bytea[], ARRAY[NULL]::uuid[], ARRAY[NULL]::uuid[], ARRAY[NULL]::text[], ARRAY[NULL]::bytea[],
         now(), 'NONE')$q$,
     '22023'
@@ -310,7 +310,7 @@ SELECT lc_expect_sqlstate(
         ARRAY['lc.task', 'lc.task'], ARRAY['q_lc', 'q_lc'], ARRAY[1, 1], ARRAY['{}', '{}'],
         ARRAY[NULL, NULL]::text[], ARRAY['ISOLATED', 'ISOLATED'], ARRAY['forever', 'forever'], ARRAY[TRUE, TRUE],
         ARRAY[0, 0], ARRAY[NULL, NULL]::timestamptz[], ARRAY[now(), now()], ARRAY[now(), now()],
-        ARRAY[FALSE, FALSE], ARRAY[1, 1]::smallint[], ARRAY[sha256('x'::bytea), sha256('x'::bytea)],
+        ARRAY['PLAIN', 'PLAIN'], ARRAY[1, 1]::smallint[], ARRAY[sha256('x'::bytea), sha256('x'::bytea)],
         ARRAY[NULL, NULL]::bytea[], ARRAY[NULL, NULL]::uuid[], ARRAY[NULL, NULL]::uuid[], ARRAY[NULL, NULL]::text[],
         ARRAY[NULL, NULL]::bytea[], now(), 'NONE')$q$,
     '22023'
@@ -320,7 +320,7 @@ SELECT lc_expect_sqlstate(
     $q$SELECT * FROM horsies_insert_task_rows(
         ARRAY[gen_random_uuid()], ARRAY['lc.task'], ARRAY['q_lc'], ARRAY[1], ARRAY['{}'],
         ARRAY[NULL]::text[], ARRAY['ISOLATED'], ARRAY['forever'], ARRAY[TRUE], ARRAY[0], ARRAY[NULL]::timestamptz[],
-        ARRAY[now()], ARRAY[now()], ARRAY[FALSE], ARRAY[1]::smallint[], ARRAY[sha256('x'::bytea)],
+        ARRAY[now()], ARRAY[now()], ARRAY['PLAIN'], ARRAY[1]::smallint[], ARRAY[sha256('x'::bytea)],
         ARRAY[NULL]::bytea[], ARRAY[NULL]::uuid[], ARRAY[NULL]::uuid[], ARRAY[NULL]::text[], ARRAY[NULL]::bytea[],
         NULL, 'NONE')$q$,
     '22023'
@@ -330,7 +330,7 @@ SELECT lc_expect_sqlstate(
     $q$SELECT * FROM horsies_insert_task_rows(
         ARRAY[]::uuid[], ARRAY[]::text[], ARRAY[]::text[], ARRAY[]::integer[], ARRAY[]::text[], ARRAY[]::text[],
         ARRAY[]::text[], ARRAY[]::text[], ARRAY[]::boolean[], ARRAY[]::integer[], ARRAY[]::timestamptz[],
-        ARRAY[]::timestamptz[], ARRAY[]::timestamptz[], ARRAY[]::boolean[], ARRAY[]::smallint[], ARRAY[]::bytea[],
+        ARRAY[]::timestamptz[], ARRAY[]::timestamptz[], ARRAY[]::text[], ARRAY[]::smallint[], ARRAY[]::bytea[],
         ARRAY[]::bytea[], ARRAY[]::uuid[], ARRAY[]::uuid[], ARRAY[]::text[], ARRAY[]::bytea[], now(), 'SKIP')$q$,
     '22023'
 );
@@ -346,11 +346,11 @@ SELECT lc_expect(
     'enqueue: the row names every value',
     (SELECT concat_ws('|', status, task_name, queue_name, priority, input, execution, retention_class_key,
         retain_rerun_input, max_retries, retry_count, enqueued_at = statement_timestamp(), sent_at = now(),
-        is_workflow_task,
+        task_origin,
         command_fingerprint_version, command_fingerprint = sha256('b01'::bytea), idempotency_key_digest IS NULL,
         rerun_of_task_id IS NULL AND rerun_root_task_id IS NULL, claimed_at IS NULL AND claim_expires_at IS NULL)
      FROM horsies_tasks WHERE id = '00000000-0000-7000-8000-000000000b01'),
-    'PENDING|lc.task|q_lc|100|{"x":1}|ISOLATED|forever|t|3|0|t|t|f|1|t|t|t|t'
+    'PENDING|lc.task|q_lc|100|{"x":1}|ISOLATED|forever|t|3|0|t|t|PLAIN|1|t|t|t|t'
 );
 -- The script is one message after its BEGIN, so statement_timestamp() is one instant later than NOW().
 SELECT lc_expect(
@@ -732,9 +732,9 @@ SELECT * FROM horsies_claim(
 );
 SELECT lc_expect(
     'claim: due rows and the expired claim, in priority order, with the retry facts',
-    (SELECT string_agg(concat_ws('|', row_kind, right(id::text, 3), input, execution, is_workflow_task,
+    (SELECT string_agg(concat_ws('|', row_kind, right(id::text, 3), input, execution, task_origin,
         claimed_at = now(), retry_count, max_retries), ',') FROM lc_claimed),
-    'CLAIMED|c02|{"x":1}|ISOLATED|f|t|1|4,CLAIMED|c01|{"x":1}|ISOLATED|f|t|1|4,CLAIMED|c06|{"x":1}|ISOLATED|f|t|1|4'
+    'CLAIMED|c02|{"x":1}|ISOLATED|PLAIN|t|1|4,CLAIMED|c01|{"x":1}|ISOLATED|PLAIN|t|1|4,CLAIMED|c06|{"x":1}|ISOLATED|PLAIN|t|1|4'
 );
 SELECT lc_expect(
     'claim: each CLAIMED row returns its priority, its due time and its trace pair',
@@ -1483,13 +1483,13 @@ SELECT lc_expect_sqlstate('success: the plain success refuses a workflow task (t
 SELECT lc_task('00000000-0000-7000-8000-000000002001', 'RUNNING');
 SELECT lc_expect(
     'failed attempt: no retry fails the task',
-    (SELECT concat_ws('|', outcome, terminalization_kind, retry_disposition, is_workflow_task, queue_name,
+    (SELECT concat_ws('|', outcome, terminalization_kind, retry_disposition, task_origin, queue_name,
         task_name, coalesce(node_has_dependents::text, 'null'))
      FROM horsies_finish_failed_attempt(
         '00000000-0000-7000-8000-000000002001', 'w1', now() - interval '1 second', 'NONE', NULL, NULL, NULL,
         '{"err":1}', 'BOOM', 'final reason', 'FAILED', 'attempt message', 'attempt reason', 'REFUSE', TRUE,
         'NOT_OBSERVED', NULL)),
-    'APPLIED|FAIL_RUNNING|NOT_REQUESTED|f|q_lc|lc.task|null'
+    'APPLIED|FAIL_RUNNING|NOT_REQUESTED|PLAIN|q_lc|lc.task|null'
 );
 SELECT lc_expect(
     'failed attempt: the history row',
@@ -1617,10 +1617,10 @@ SELECT lc_node('00000000-0000-7000-8000-000000002f09', '00000000-0000-7000-8000-
                NULL, ARRAY[4]);
 SELECT lc_expect(
     'failed attempt: a workflow task owes phase 2 and reports its dependents',
-    (SELECT concat_ws('|', outcome, is_workflow_task, node_has_dependents) FROM horsies_finish_failed_attempt(
+    (SELECT concat_ws('|', outcome, task_origin, node_has_dependents) FROM horsies_finish_failed_attempt(
         '00000000-0000-7000-8000-000000002008', 'w1', now() - interval '1 second', 'NONE', NULL, NULL, NULL,
         '{"err":8}', 'BOOM', 'r', 'FAILED', 'm', 'r', 'REFUSE', TRUE, 'NOT_OBSERVED', NULL)),
-    'APPLIED|t|t'
+    'APPLIED|GRAPH_NODE|t'
 );
 SELECT lc_expect(
     'failed attempt: the phase-2 record of the workflow task',
@@ -1812,10 +1812,10 @@ SELECT lc_node('00000000-0000-7000-8000-000000003f07', '00000000-0000-7000-8000-
                '00000000-0000-7000-8000-000000003007');
 SELECT lc_expect(
     'stale attempt: a workflow task owes phase 2 and reports its dependents',
-    (SELECT concat_ws('|', outcome, is_workflow_task, node_has_dependents) FROM horsies_finish_stale_attempt(
+    (SELECT concat_ws('|', outcome, task_origin, node_has_dependents) FROM horsies_finish_stale_attempt(
         '00000000-0000-7000-8000-000000003007', 'BEAT_AGE', 60000, 600000, NULL, NULL, 'NONE', NULL, NULL,
         '{"err":"crashed"}', 'WORKER_CRASHED', 'r', 'm', 'r')),
-    'APPLIED|t|f'
+    'APPLIED|GRAPH_NODE|f'
 );
 SELECT lc_expect_sqlstate('stale attempt: NONE with a delay', $q$SELECT * FROM horsies_finish_stale_attempt(
     gen_random_uuid(), 'BEAT_AGE', 0, 0, NULL, NULL, 'NONE', NULL, 1.0, '{}', 'E', 'r', 'm', 'r')$q$, '22023');
@@ -2401,13 +2401,13 @@ SELECT lc_expect(
     'cancel: a live workflow task is refused',
     (SELECT concat_ws('|', outcome, observed_status, guard_kind) FROM horsies_cancel_task(
         '00000000-0000-7000-8000-000000006005', TRUE, build_release_line())),
-    'SOURCE_STATE_CONFLICT|PENDING|WORKFLOW_TASK'
+    'SOURCE_STATE_CONFLICT|PENDING|NOT_A_PLAIN_TASK'
 );
 SELECT lc_expect(
     'cancel: a finished workflow task is refused too',
     (SELECT concat_ws('|', outcome, observed_status, guard_kind) FROM horsies_cancel_task(
         '00000000-0000-7000-8000-000000001021', TRUE, build_release_line())),
-    'SOURCE_STATE_CONFLICT|COMPLETED|WORKFLOW_TASK'
+    'SOURCE_STATE_CONFLICT|COMPLETED|NOT_A_PLAIN_TASK'
 );
 SELECT lc_expect(
     'cancel: an absent task',
@@ -2514,7 +2514,7 @@ SELECT lc_expect(
 CREATE FUNCTION lc_history_row(p_kind text) RETURNS void LANGUAGE sql AS $$
     INSERT INTO horsies_task_history (
         task_id, task_name, queue_name, priority, command_fingerprint_version, command_fingerprint,
-        retention_class_key, is_workflow_task, workflow_id, rerun_of_task_id, rerun_root_task_id, sent_at, created_at,
+        retention_class_key, task_origin, run_id, rerun_of_task_id, rerun_root_task_id, sent_at, created_at,
         enqueued_at, claimed_at, started_at, good_until, terminal_at, status, terminalization_kind, retry_count,
         max_retries, last_claimed_worker_id, last_worker_hostname, last_worker_pid, last_worker_process_name,
         error_code, final_failed_reason, result_envelope_version, result_payload, result_digest,
@@ -2522,7 +2522,7 @@ CREATE FUNCTION lc_history_row(p_kind text) RETURNS void LANGUAGE sql AS $$
         rerun_input_disposition, rerun_input_version, rerun_input_digest, rerun_input_inline
     ) VALUES (
         gen_random_uuid(), 'lc.task', 'q_lc', 100, 1, sha256('k'::bytea),
-        'forever', FALSE, NULL, NULL, NULL, now(), now(),
+        'forever', 'PLAIN', NULL, NULL, NULL, now(), now(),
         now(), NULL, NULL, NULL, now(), 'CANCELLED', p_kind, 0,
         0, NULL, NULL, NULL, NULL,
         'TASK_CANCELLED', NULL, 1, NULL, NULL,
@@ -2544,7 +2544,7 @@ SELECT lc_expect(
         SELECT count(*) FROM unnest(ARRAY[
             'COMPLETE_LOCKED', 'COMPLETE_FUSED', 'FAIL_RUNNING', 'FAIL_STALE', 'EXPIRE_CLAIMED', 'EXPIRE_PENDING',
             'CANCEL_ADMIN', 'CANCEL_ORPHAN', 'CANCEL_ORPHAN_SWEEP', 'PAUSE_ABANDON_CLAIM', 'PAUSE_ABANDON_CLAIM_BATCH',
-            'PAUSE_ABANDON_WORKFLOW', 'WORKFLOW_CANCEL_CLAIM', 'WORKFLOW_CANCEL_CLAIM_BATCH', 'WORKFLOW_CANCEL_WORKFLOW'
+            'PAUSE_ABANDON_SWEEP', 'RUN_CANCEL_CLAIM', 'RUN_CANCEL_CLAIM_BATCH', 'RUN_CANCEL_SWEEP'
         ]) AS k(kind)
         WHERE position('''' || k.kind || '''' IN pg_get_constraintdef(c.oid)) > 0
     )::text
@@ -2662,10 +2662,10 @@ SELECT lc_expect(
     'APPLIED|CANCEL_ORPHAN|CLAIMED|w1|text'
 );
 SELECT lc_expect(
-    'cancel orphan: the row is in history as CANCELLED with WORKFLOW_CHECK_FAILED',
+    'cancel orphan: the row is in history as CANCELLED with RUN_CHECK_FAILED',
     (SELECT h.status || ':' || h.error_code FROM horsies_task_history h
      WHERE h.task_id = '00000000-0000-7000-8000-000000009021'),
-    'CANCELLED:WORKFLOW_CHECK_FAILED'
+    'CANCELLED:RUN_CHECK_FAILED'
 );
 SELECT lc_workflow('00000000-0000-7000-8000-000000009e01', 'ACTIVE');
 SELECT lc_task('00000000-0000-7000-8000-000000009022', 'CLAIMED', 'w1', TRUE);

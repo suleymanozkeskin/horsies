@@ -5,6 +5,7 @@
 //! `TestEncodings`. The statements run in
 //! `broker::lifecycle_tests::claim_start_release`.
 
+use crate::worker::executor::protocol::TaskOrigin;
 use chrono::TimeZone;
 
 use super::*;
@@ -41,7 +42,7 @@ fn claimed_wire(n: u128) -> ClaimWireRow {
         input: Some("{}".to_owned()),
         task_options: None,
         execution: Some("SHARED_ASYNC".to_owned()),
-        is_workflow_task: Some(false),
+        task_origin: Some("PLAIN".to_owned()),
         claimed_at: Some(instant()),
         retry_count: Some(1),
         max_retries: Some(3),
@@ -81,7 +82,7 @@ fn claimed_rows_come_in_claim_order_with_no_short_take() {
             input: "{}".to_owned(),
             task_options: None,
             execution: Execution::SharedAsync,
-            is_workflow_task: false,
+            task_origin: TaskOrigin::Plain,
             claimed_at: instant(),
             retry_count: 1,
             max_retries: 3,

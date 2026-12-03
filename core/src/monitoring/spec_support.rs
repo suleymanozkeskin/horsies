@@ -24,6 +24,7 @@ use crate::test_support::history::{covered_history_instant, stored_class_key, Se
 use crate::test_support::sql::{self, TestPool, TestPoolOptions};
 use crate::test_support::terminal_writes::{self, TerminalFailure};
 use crate::test_support::TestDatabase;
+use crate::worker::executor::protocol::TaskOrigin;
 
 /// The worker that moves a row when the seed names none: the move fences on
 /// the claim holder, and the history row then drops the worker again.
@@ -121,7 +122,7 @@ pub(super) struct LiveTask {
     pub(super) enqueued_seconds_ago: i64,
     pub(super) started_seconds_ago: Option<i64>,
     pub(super) good_until: Option<DateTime<Utc>>,
-    pub(super) is_workflow_task: bool,
+    pub(super) origin: TaskOrigin,
 }
 
 impl LiveTask {
@@ -139,7 +140,7 @@ impl LiveTask {
             enqueued_seconds_ago: 60,
             started_seconds_ago: None,
             good_until: None,
-            is_workflow_task: false,
+            origin: TaskOrigin::Plain,
         }
     }
 
@@ -189,13 +190,13 @@ pub(super) async fn seed_live(pool: &TestPool, task: &LiveTask) {
             status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
             started_at, finalizing_at, finalizing_by_worker_id,
             worker_pid, worker_hostname, worker_process_name,
-            retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+            retry_count, max_retries, next_retry_at, good_until, task_origin,
             updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
         ) VALUES (
             $1, $2, $3, 100, '{}', NULL, 'ISOLATED',
             'forever', NOW(), NOW(),
-            CASE WHEN $9 THEN NULL ELSE 1 END,
-            CASE WHEN $9 THEN NULL ELSE decode(repeat('0a', 32), 'hex') END, NULL,
+            CASE WHEN $9 = 'GRAPH_NODE' THEN NULL ELSE 1 END,
+            CASE WHEN $9 = 'GRAPH_NODE' THEN NULL ELSE decode(repeat('0a', 32), 'hex') END, NULL,
             $4, NOW() - make_interval(secs => $5),
             CASE WHEN $6::text IS NULL THEN NULL ELSE NOW() END, $6,
             CASE WHEN $4 = 'CLAIMED' THEN NOW() + interval '1 hour' END,
@@ -215,7 +216,7 @@ pub(super) async fn seed_live(pool: &TestPool, task: &LiveTask) {
     .bind(&task.worker)
     .bind(task.started_seconds_ago)
     .bind(task.retry_count)
-    .bind(task.is_workflow_task)
+    .bind(task.origin.as_str())
     .bind(&task.worker_hostname)
     .bind(task.good_until)
     .execute(pool)
@@ -320,12 +321,12 @@ pub(super) async fn seed_terminal_with_attempts(
         Ending::Completed => {
             let worker = seed_running(pool, task).await;
             seed_attempts(pool, task.id, attempts).await;
-            match task.is_workflow_task {
-                false => {
+            match task.origin {
+                TaskOrigin::Plain => {
                     terminal_writes::complete_plain_task(pool, task.id, &worker, COMPLETED_RESULT)
                         .await
                 }
-                true => {
+                TaskOrigin::GraphNode => {
                     terminal_writes::complete_workflow_task(
                         pool,
                         task.id,

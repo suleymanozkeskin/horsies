@@ -39,24 +39,25 @@ pub struct TaskRow {
     pub started_at: Option<DateTime<Utc>>,
     /// The time of the terminal status; only a history row has one.
     pub terminal_at: Option<DateTime<Utc>>,
-    pub is_workflow_task: bool,
+    /// The stored task origin text: `PLAIN` or `GRAPH_NODE`.
+    pub task_origin: String,
 }
 
 const TASK_COLUMNS: &str = "task_id, task_name, queue_name, priority, status, retry_count, \
                             max_retries, error_code, worker_id, sent_at, claimed_at, started_at, \
-                            terminal_at, is_workflow_task";
+                            terminal_at, task_origin";
 
 /// Both tables as one relation with the columns of [`TaskRow`].
 const TASK_ROWS: &str = "(SELECT id AS task_id, task_name::text, queue_name::text, priority, \
                          status::text, retry_count, max_retries, NULL::text AS error_code, \
                          claimed_by_worker_id::text AS worker_id, sent_at, claimed_at, \
-                         started_at, NULL::timestamptz AS terminal_at, is_workflow_task \
+                         started_at, NULL::timestamptz AS terminal_at, task_origin \
                          FROM horsies_tasks \
                          UNION ALL \
                          SELECT task_id, task_name::text, queue_name::text, priority, \
                          status::text, retry_count, max_retries, error_code, \
                          last_claimed_worker_id::text AS worker_id, sent_at, claimed_at, \
-                         started_at, terminal_at, is_workflow_task \
+                         started_at, terminal_at, task_origin \
                          FROM horsies_task_history) AS task_rows";
 
 fn task_row(row: &Row) -> TaskRow {
@@ -74,7 +75,7 @@ fn task_row(row: &Row) -> TaskRow {
         claimed_at: row.get(10),
         started_at: row.get(11),
         terminal_at: row.get(12),
-        is_workflow_task: row.get(13),
+        task_origin: row.get(13),
     }
 }
 

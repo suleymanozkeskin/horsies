@@ -220,10 +220,7 @@ async fn cancel_moves_a_claimed_task_that_did_not_start_to_history() {
     assert!(!live, "nothing claimable stays in the live table");
     assert_eq!(
         history_row(&pool, task_id).await,
-        Some((
-            "CANCELLED".to_owned(),
-            "WORKFLOW_CANCEL_WORKFLOW".to_owned()
-        ))
+        Some(("CANCELLED".to_owned(), "RUN_CANCEL_SWEEP".to_owned()))
     );
     assert_eq!(node_status(&pool, workflow_id, 0).await, "SKIPPED");
 }

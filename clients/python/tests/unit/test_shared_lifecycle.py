@@ -181,7 +181,7 @@ class TestSetRunning:
         ]
 
     def test_a_workflow_task_starts_with_the_same_call(self) -> None:
-        """The function reads is_workflow_task from the locked row and
+        """The function reads task_origin from the locked row and
         writes the node in the same statement."""
         handle = _Handle(starts=[_STARTED])
 

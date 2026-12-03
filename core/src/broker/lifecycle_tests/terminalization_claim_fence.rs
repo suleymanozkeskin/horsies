@@ -221,7 +221,7 @@ async fn child_prestart_fences_on_claim_generation_paused() {
 async fn child_prestart_fences_on_claim_generation_cancelled() {
     child_prestart_fences(PrestartCase {
         workflow_status: "CANCELLED",
-        kind: "WORKFLOW_CANCEL_CLAIM",
+        kind: "RUN_CANCEL_CLAIM",
         fresh_node_status: "SKIPPED",
         fresh_node_link: NodeLink::Linked,
     })
@@ -255,10 +255,7 @@ async fn child_prestart_orphan_cancel_fences_on_claim_generation() {
     let fresh_image = history_row(&pool, fresh).await.expect("fresh history row");
     assert_eq!(fresh_image.status, "CANCELLED");
     assert_eq!(fresh_image.terminalization_kind, "CANCEL_ORPHAN");
-    assert_eq!(
-        fresh_image.error_code.as_deref(),
-        Some("WORKFLOW_CHECK_FAILED")
-    );
+    assert_eq!(fresh_image.error_code.as_deref(), Some("RUN_CHECK_FAILED"));
 
     cleanup_tasks(&pool, &[stale, fresh]).await;
 }

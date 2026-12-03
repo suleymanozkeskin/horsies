@@ -82,7 +82,7 @@ MESSAGE: Final = 'task list query failed: message-marker-4c1e'
 PAGE_JSON: Final = (
     '{"rows": [{"task_id": "0190a1b2-c3d4-7e5f-8a6b-7c8d9e0f1a2b", "task_name": "t", '
     '"queue": "default", "status": "FAILED", "priority": 100, "retry_count": 1, '
-    '"max_retries": 3, "is_workflow_task": false, "error_code": "ORDER_REJECTED", '
+    '"max_retries": 3, "task_origin": "PLAIN", "error_code": "ORDER_REJECTED", '
     '"error_category": "CUSTOM", "worker_hostname": "host-1", "worker_id": "worker-1", '
     '"enqueued_at": "2026-11-17T11:00:00Z", "started_at": "2026-11-17T11:00:05.250000Z", '
     '"completed_at": null, "failed_at": "2026-11-17T11:00:09Z", "queue_seconds": 5.25, "execution_seconds": 3.75}], '
@@ -101,7 +101,7 @@ DETAIL_JSON: Final = (
     '"completed_at": null, "failed_at": null, "queue_seconds": 1.0, "execution_seconds": 42.5, '
     '"worker_hostname": "host-1", "good_until": null, "execution": "SHARED_THREAD", '
     '"trace_id": "0af7651916cd43dd8448eb211c80319c"}, '
-    '"task_name": "t", "queue": "default", "priority": 100, "is_workflow_task": true, '
+    '"task_name": "t", "queue": "default", "priority": 100, "task_origin": "GRAPH_NODE", '
     '"error_category": null, "attempts": [], '
     '"workflow_id": "0190a1b2-c3d4-7e5f-8a6b-000000000001", "workflow_node_index": 2}'
 )

@@ -47,7 +47,7 @@ async def insert_task(
     session: AsyncSession,
     *,
     status: Literal['PENDING', 'CLAIMED', 'RUNNING'],
-    is_workflow_task: bool = False,
+    task_origin: str = 'PLAIN',
 ) -> tuple[str, datetime]:
     """Insert a task of ``QUEUE`` that ``WORKER_ID`` owns (none when
     PENDING), and commit. Returns its id and claim generation.
@@ -67,7 +67,7 @@ async def insert_task(
                     id, task_name, queue_name, priority, input, status, sent_at,
                     enqueued_at, created_at, updated_at, retry_count, max_retries,
                     started_at, claimed_at, claim_expires_at, claimed_by_worker_id,
-                    is_workflow_task, retention_class_key, command_fingerprint_version,
+                    task_origin, retention_class_key, command_fingerprint_version,
                     command_fingerprint, retain_rerun_input, execution, worker_pid,
                     worker_hostname, worker_process_name
                 ) VALUES (
@@ -75,9 +75,9 @@ async def insert_task(
                     NOW(), NOW(), 0, 0, CAST(:started_at AS timestamptz),
                     CAST(:claimed_at AS timestamptz),
                     CAST(:claim_expires_at AS timestamptz), :worker_id,
-                    :is_workflow_task, 'standard_30d',
-                    CASE WHEN CAST(:is_workflow_task AS boolean) THEN NULL ELSE 1 END,
-                    CASE WHEN CAST(:is_workflow_task AS boolean) THEN NULL ELSE :command_fingerprint END,
+                    :task_origin, 'standard_30d',
+                    CASE WHEN CAST(:task_origin AS text) = 'GRAPH_NODE' THEN NULL ELSE 1 END,
+                    CASE WHEN CAST(:task_origin AS text) = 'GRAPH_NODE' THEN NULL ELSE :command_fingerprint END,
                     FALSE, 'ISOLATED',
                     CASE WHEN CAST(:status AS varchar) = 'RUNNING' THEN 4242 END,
                     CASE WHEN CAST(:status AS varchar) = 'RUNNING' THEN 'host-1' END,
@@ -95,7 +95,7 @@ async def insert_task(
             'claim_expires_at': claimed_at + CLAIM_LEASE if status == 'CLAIMED' else None,
             'worker_id': WORKER_ID if owned else None,
             'command_fingerprint': fingerprint,
-            'is_workflow_task': is_workflow_task,
+            'task_origin': task_origin,
         },
     )
     await session.commit()

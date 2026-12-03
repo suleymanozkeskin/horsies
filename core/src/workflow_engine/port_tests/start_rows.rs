@@ -1257,14 +1257,14 @@ async fn a_built_child_task_keeps_fifo_order_with_a_later_send_on_its_queue() {
              claimed_at, claimed_by_worker_id, claim_expires_at, started_at,
              finalizing_at, finalizing_by_worker_id, worker_pid, worker_hostname,
              worker_process_name, retry_count, max_retries, next_retry_at, good_until,
-             is_workflow_task, updated_at, retain_rerun_input, rerun_of_task_id,
+             task_origin, updated_at, retain_rerun_input, rerun_of_task_id,
              rerun_root_task_id
          ) VALUES (
              $1, 'direct_task', $2, $3, '{}', NULL, 'ISOLATED', 'forever',
              NOW(), NOW(), 1, sha256(convert_to($1::text, 'UTF8')), NULL, 'PENDING',
              clock_timestamp() + INTERVAL '1 second',
              NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0, 0, NULL, NULL,
-             FALSE, NOW(), FALSE, NULL, NULL
+             'PLAIN', NOW(), FALSE, NULL, NULL
          )",
     )
     .bind(direct_task)

@@ -1,27 +1,29 @@
 #!/usr/bin/env python3
-"""Write the stored-code and stored-key sections of the run table migration from the maps of `edits.py`.
+"""Write the stored-code and stored-key sections of two migrations from the maps of `edits.py`.
 
 Usage (from the repository root):
-    python3 tools/run-tables-migration/stored_codes.py            write the section
-    python3 tools/run-tables-migration/stored_codes.py --check    exit 1 when the file differs
+    python3 tools/run-tables-migration/stored_codes.py            write the sections
+    python3 tools/run-tables-migration/stored_codes.py --check    exit 1 when a file differs
 
 The run table migration (`MIGRATION_PATH`) changes the text of the built-in codes of
-`edits.CODE_RENAMES`, the one map of these codes. Its stored-code section, between the two
-marker lines (`CODE_SECTION`), holds the two texts that need the map:
+`edits.CODE_RENAMES`, the one map of these codes, and rewrites the stored codes of the run tables.
+The task origin migration (`TASK_ORIGIN_PATH`) rewrites the stored codes of the task tables. The
+stored-code section of each, between the two marker lines (`CODE_SECTION`), holds the texts that
+need the map:
 
-1. The custom-code check, the first statement of the migration: a DO block that refuses the
-   migration when a stored custom code has the text of a new built-in code. Its query sits between
-   the two query marker lines (`QUERY_BEGIN_MARKER`, `QUERY_END_MARKER`); `horsies upgrade` reads
-   that query from the migration text and runs it read-only before the first pending migration
-   (`core/src/broker/release_line/upgrade/database.rs`).
-2. `horsies_stored_code_renames()`: the map as a table of the old and the new text, which the
-   rewrite statements of the migration read. The migration drops it at its end.
+1. Run table migration only: the custom-code check, the first statement of the migration: a DO
+   block that refuses the migration when a stored custom code has the text of a new built-in code.
+   Its query sits between the two query marker lines (`QUERY_BEGIN_MARKER`, `QUERY_END_MARKER`);
+   `horsies upgrade` reads that query from the migration text and runs it read-only before the
+   first pending migration (`core/src/broker/release_line/upgrade/database.rs`).
+2. Both: `horsies_stored_code_renames()`: the map as a table of the old and the new text, which the
+   rewrite statements of the migration read. Each migration drops it at its end.
 
-The migration also changes the stored keys and key values of `edits.KEY_RENAMES`. Its stored-key
-section (`KEY_SECTION`) holds the map functions and the rewrite functions of `stored_keys.py`, and
-its key drop section (`KEY_DROP_SECTION`) drops them.
+Both migrations also change the stored keys and key values of `edits.KEY_RENAMES`, each at its own
+places. The stored-key section of each (`KEY_SECTION`) holds the map functions and the rewrite
+functions of `stored_keys.py`, and its key drop section (`KEY_DROP_SECTION`) drops them.
 
-Effects: reads the migration file; writes only the migration file (not with `--check`). Exit
+Effects: reads the migration files; writes only the migration files (not with `--check`). Exit
 status: 0 done or equal; 1 `--check` found a difference; 2 a read failed or a marker is missing;
 3 a code text of the map is not a plain upper-case code name, a new text equals an old text, or the
 key map breaks a rule of `stored_keys.checked_renames`.
@@ -34,6 +36,7 @@ import re
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 from typing import Final
 
@@ -42,8 +45,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import edits  # noqa: E402  (the data module next to this file)
 import stored_keys  # noqa: E402  (the SQL text of the stored-key rewrite, next to this file)
 
-DESCRIPTION: Final = "Write the stored-code section of the run table migration from the code map of edits.py."
+DESCRIPTION: Final = "Write the stored-code and stored-key sections of two migrations from the maps of edits.py."
 MIGRATION_PATH: Final = Path("core/migrations/1030_run_tables.sql")
+TASK_ORIGIN_PATH: Final = Path("core/migrations/1032_task_origin.sql")
 SCRIPT_PATH: Final = "tools/run-tables-migration/stored_codes.py"
 QUERY_BEGIN_MARKER: Final = "-- BEGIN CUSTOM CODE QUERY"
 QUERY_END_MARKER: Final = "-- END CUSTOM CODE QUERY"
@@ -77,6 +81,19 @@ class Section:
 CODE_SECTION: Final = Section("STORED CODES")
 KEY_SECTION: Final = Section("STORED KEYS")
 KEY_DROP_SECTION: Final = Section("STORED KEY DROPS")
+
+
+class CodeSectionForm(Enum):
+    """What the stored-code section of a migration holds."""
+
+    CHECK_AND_MAP = "the custom-code check and the map function"
+    MAP_ONLY = "the map function"
+
+
+TARGETS: Final[tuple[tuple[Path, CodeSectionForm], ...]] = (
+    (MIGRATION_PATH, CodeSectionForm.CHECK_AND_MAP),
+    (TASK_ORIGIN_PATH, CodeSectionForm.MAP_ONLY),
+)
 
 
 class ReadFailure(Exception):
@@ -237,9 +254,22 @@ FROM (
 ORDER BY found.place COLLATE "C", found.code COLLATE "C", found.archive_version"""
 
 
-def section_text(pairs: Sequence[tuple[str, str]]) -> str:
-    """The stored-code section: the custom-code check and the map function."""
+def map_function_text(pairs: Sequence[tuple[str, str]]) -> str:
+    """`horsies_stored_code_renames()`: one row per pair, the old and the new text."""
     map_rows = ",\n".join(f"        ('{old}', '{new}')" for old, new in pairs)
+    return f"""\
+-- horsies_stored_code_renames(): the built-in codes whose text this migration changes, with the old and the new
+-- text. The rewrite statements below read it; the migration drops it at its end.
+CREATE FUNCTION horsies_stored_code_renames() RETURNS TABLE(old_code text, new_code text)
+    LANGUAGE sql IMMUTABLE
+AS $$
+    VALUES
+{map_rows}
+$$;"""
+
+
+def custom_code_check_text(pairs: Sequence[tuple[str, str]]) -> str:
+    """The DO block of the custom-code check, with the query between the two query marker lines."""
     return f"""\
 -- The custom-code check, the first step of this migration. A custom code is any text that is not a built-in or a
 -- reserved code. A stored custom code whose text is the new text of a renamed built-in code would read as that
@@ -277,68 +307,90 @@ BEGIN
             USING ERRCODE = 'check_violation';
     END IF;
 END
-$custom_code_check$;
-
--- horsies_stored_code_renames(): the built-in codes whose text this migration changes, with the old and the new
--- text. The rewrite statements below read it; the migration drops it at its end.
-CREATE FUNCTION horsies_stored_code_renames() RETURNS TABLE(old_code text, new_code text)
-    LANGUAGE sql IMMUTABLE
-AS $$
-    VALUES
-{map_rows}
-$$;"""
+$custom_code_check$;"""
 
 
-def replace_section(migration: str, section: Section, text: str) -> str:
-    """`migration` with the text between the markers of `section` replaced by `text`."""
+def section_text(form: CodeSectionForm, pairs: Sequence[tuple[str, str]]) -> str:
+    """The stored-code section of the form `form`."""
+    match form:
+        case CodeSectionForm.CHECK_AND_MAP:
+            return custom_code_check_text(pairs) + "\n\n" + map_function_text(pairs)
+        case CodeSectionForm.MAP_ONLY:
+            return map_function_text(pairs)
+
+
+def replace_section(path: Path, migration: str, section: Section, text: str) -> str:
+    """`migration` (the text of `path`) with the text between the markers of `section` replaced by `text`."""
     begin = migration.find(section.begin_marker() + "\n")
     end = migration.find("\n" + section.end_marker())
     if begin < 0 or end < 0 or end < begin:
-        raise ReadFailure(f"{MIGRATION_PATH}: the {section.label} marker lines are missing or out of order")
+        raise ReadFailure(f"{path}: the {section.label} marker lines are missing or out of order")
     head = migration[: begin + len(section.begin_marker()) + 1]
     return head + text + migration[end:]
 
 
-def updated_migration(migration: str, pairs: Sequence[tuple[str, str]]) -> str:
-    """`migration` with each generated section made again. Raises ReadFailure, stored_keys.MapFailure."""
-    updated = replace_section(migration, CODE_SECTION, section_text(pairs))
-    updated = replace_section(updated, KEY_SECTION, stored_keys.section_text(edits.KEY_RENAMES))
-    return replace_section(updated, KEY_DROP_SECTION, stored_keys.drop_statements())
+def updated_migration(
+    path: Path,
+    migration: str,
+    form: CodeSectionForm,
+    pairs: Sequence[tuple[str, str]],
+    key_section: str,
+) -> str:
+    """`migration` (the text of `path`) with each generated section made again. Raises ReadFailure."""
+    updated = replace_section(path, migration, CODE_SECTION, section_text(form, pairs))
+    updated = replace_section(path, updated, KEY_SECTION, key_section)
+    return replace_section(path, updated, KEY_DROP_SECTION, stored_keys.drop_statements())
 
 
-def main(argv: Sequence[str]) -> int:
-    parser = argparse.ArgumentParser(description=DESCRIPTION)
-    parser.add_argument("--check", action="store_true", help="exit 1 when the migration differs")
-    check: bool = parser.parse_args(argv).check
+def write_target(
+    path: Path,
+    form: CodeSectionForm,
+    pairs: Sequence[tuple[str, str]],
+    key_section: str,
+    check: bool,
+) -> int:
+    """Write (or with `check`, compare) the sections of one migration; the exit status of this target."""
     try:
-        pairs = checked_map(edits.CODE_RENAMES)
-        migration = MIGRATION_PATH.read_text(encoding="utf-8")
-        updated = updated_migration(migration, pairs)
-    except (MapFailure, stored_keys.MapFailure) as failure:
-        print(f"stored_codes: {failure}", file=sys.stderr)
-        return 3
+        migration = path.read_text(encoding="utf-8")
+        updated = updated_migration(path, migration, form, pairs, key_section)
     except ReadFailure as failure:
         print(f"stored_codes: {failure}", file=sys.stderr)
         return 2
     except OSError as error:
-        print(f"stored_codes: {MIGRATION_PATH}: {error}", file=sys.stderr)
+        print(f"stored_codes: {path}: {error}", file=sys.stderr)
         return 2
     match check:
         case True if updated != migration:
-            print(f"stored_codes: {MIGRATION_PATH} differs from the script output", file=sys.stderr)
+            print(f"stored_codes: {path} differs from the script output", file=sys.stderr)
             return 1
         case True:
             print(
-                f"stored_codes: {MIGRATION_PATH} is equal to the script output "
+                f"stored_codes: {path} is equal to the script output "
                 f"({len(pairs)} codes, {len(edits.KEY_RENAMES.keys)} keys)"
             )
             return 0
         case False:
-            MIGRATION_PATH.write_text(updated, encoding="utf-8")
-            print(
-                f"stored_codes: wrote {len(pairs)} codes and {len(edits.KEY_RENAMES.keys)} keys into {MIGRATION_PATH}",
-            )
+            try:
+                path.write_text(updated, encoding="utf-8")
+            except OSError as error:
+                print(f"stored_codes: {path}: {error}", file=sys.stderr)
+                return 2
+            print(f"stored_codes: wrote {len(pairs)} codes and {len(edits.KEY_RENAMES.keys)} keys into {path}")
             return 0
+
+
+def main(argv: Sequence[str]) -> int:
+    parser = argparse.ArgumentParser(description=DESCRIPTION)
+    parser.add_argument("--check", action="store_true", help="exit 1 when a migration differs")
+    check: bool = parser.parse_args(argv).check
+    try:
+        pairs = checked_map(edits.CODE_RENAMES)
+        key_section = stored_keys.section_text(edits.KEY_RENAMES)
+    except (MapFailure, stored_keys.MapFailure) as failure:
+        print(f"stored_codes: {failure}", file=sys.stderr)
+        return 3
+    statuses = [write_target(path, form, pairs, key_section, check) for path, form in TARGETS]
+    return max(statuses)
 
 
 if __name__ == "__main__":

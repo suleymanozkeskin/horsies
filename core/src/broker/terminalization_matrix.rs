@@ -29,6 +29,7 @@ use crate::test_support::owed_notices::send_every_owed_notice;
 use crate::test_support::sql::{self, TestListener, TestPool, TestPoolOptions};
 use crate::test_support::terminal_writes::{self, StaleFailure, TerminalFailure};
 use crate::test_support::{cover_partitions, migrated_pool};
+use crate::worker::executor::protocol::TaskOrigin;
 
 pub(super) const WIRE_PHASE2_EXPECTATIONS: [(&str, bool); 15] = [
     ("COMPLETE_LOCKED", true),
@@ -42,10 +43,10 @@ pub(super) const WIRE_PHASE2_EXPECTATIONS: [(&str, bool); 15] = [
     ("CANCEL_ORPHAN_SWEEP", false),
     ("PAUSE_ABANDON_CLAIM", false),
     ("PAUSE_ABANDON_CLAIM_BATCH", false),
-    ("PAUSE_ABANDON_WORKFLOW", false),
-    ("WORKFLOW_CANCEL_CLAIM", false),
-    ("WORKFLOW_CANCEL_CLAIM_BATCH", false),
-    ("WORKFLOW_CANCEL_WORKFLOW", false),
+    ("PAUSE_ABANDON_SWEEP", false),
+    ("RUN_CANCEL_CLAIM", false),
+    ("RUN_CANCEL_CLAIM_BATCH", false),
+    ("RUN_CANCEL_SWEEP", false),
 ];
 
 fn uuid(value: &str) -> Uuid {
@@ -155,7 +156,7 @@ struct Seed {
     worker: Option<String>,
     claimed_at: Option<DateTime<Utc>>,
     good_until: Option<DateTime<Utc>>,
-    is_workflow_task: bool,
+    task_origin: TaskOrigin,
     started_at: Option<DateTime<Utc>>,
     idempotency_key_digest: Option<Vec<u8>>,
 }
@@ -167,7 +168,7 @@ impl Default for Seed {
             worker: Some("w1".to_owned()),
             claimed_at: Some(Utc::now()),
             good_until: None,
-            is_workflow_task: false,
+            task_origin: TaskOrigin::Plain,
             started_at: Some(Utc::now()),
             idempotency_key_digest: None,
         }
@@ -187,12 +188,13 @@ async fn seed_task(pool: &TestPool, id: &str, seed: Seed) {
             status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
             started_at, finalizing_at, finalizing_by_worker_id,
             worker_pid, worker_hostname, worker_process_name,
-            retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+            retry_count, max_retries, next_retry_at, good_until, task_origin,
             updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
         ) VALUES (
             $1, 'matrix_task', 'default', 100, 'null', NULL, 'ISOLATED',
             'forever', NOW(), NOW(),
-            CASE WHEN $7 THEN NULL ELSE 1 END, CASE WHEN $7 THEN NULL ELSE $8 END, $9,
+            CASE WHEN $7::text = 'GRAPH_NODE' THEN NULL ELSE 1 END,
+            CASE WHEN $7::text = 'GRAPH_NODE' THEN NULL ELSE $8 END, $9,
             $2, NOW(), $5, $4, CASE WHEN $2 = 'CLAIMED' THEN NOW() + interval '1 minute' END,
             $3, NULL, NULL,
             CASE WHEN $2 = 'RUNNING' THEN 4242 END,
@@ -208,7 +210,7 @@ async fn seed_task(pool: &TestPool, id: &str, seed: Seed) {
     .bind(&seed.worker)
     .bind(seed.claimed_at)
     .bind(seed.good_until)
-    .bind(seed.is_workflow_task)
+    .bind(seed.task_origin.as_str())
     .bind(vec![7_u8; 32])
     .bind(seed.idempotency_key_digest)
     .execute(pool)
@@ -268,7 +270,7 @@ async fn seed_linked_workflow_task_at(
         task_id,
         Seed {
             status: "PENDING",
-            is_workflow_task: true,
+            task_origin: TaskOrigin::GraphNode,
             ..Seed::default()
         },
     )
@@ -420,7 +422,7 @@ async fn complete_locked_moves_to_history_and_preserves_last_claim_evidence() {
         &id,
         Seed {
             claimed_at: Some(claimed_at),
-            is_workflow_task: true,
+            task_origin: TaskOrigin::GraphNode,
             ..Seed::default()
         },
     )
@@ -499,7 +501,7 @@ async fn complete_locked_wrong_worker_is_lost_claim_and_absent_is_absent() {
         &pool,
         &id,
         Seed {
-            is_workflow_task: true,
+            task_origin: TaskOrigin::GraphNode,
             ..Seed::default()
         },
     )
@@ -1320,7 +1322,7 @@ async fn cancel_task_refuses_workflow_tasks_and_never_overwrites_terminal() {
             status: "PENDING",
             worker: None,
             claimed_at: None,
-            is_workflow_task: true,
+            task_origin: TaskOrigin::GraphNode,
             ..Seed::default()
         },
     )
@@ -1388,7 +1390,7 @@ async fn cancel_owned_orphan_applies_only_without_runnable_linkage() {
         Seed {
             status: "CLAIMED",
             claimed_at: Some(claimed_at),
-            is_workflow_task: true,
+            task_origin: TaskOrigin::GraphNode,
             ..Seed::default()
         },
     )
@@ -1399,7 +1401,7 @@ async fn cancel_owned_orphan_applies_only_without_runnable_linkage() {
         Seed {
             status: "CLAIMED",
             claimed_at: Some(claimed_at),
-            is_workflow_task: true,
+            task_origin: TaskOrigin::GraphNode,
             ..Seed::default()
         },
     )
@@ -1423,7 +1425,7 @@ async fn cancel_owned_orphan_applies_only_without_runnable_linkage() {
     ));
     let image = post_image(&pool, &orphan).await;
     assert_eq!(image.status, "CANCELLED");
-    assert_eq!(image.error_code.as_deref(), Some("WORKFLOW_CHECK_FAILED"));
+    assert_eq!(image.error_code.as_deref(), Some("RUN_CHECK_FAILED"));
     assert_phase2_presence(&pool, &orphan, false).await;
 
     // Revert-proof: the runnable-link guard retains linked tasks, and names
@@ -1491,7 +1493,7 @@ async fn orphan_sweep_cancels_unlinked_and_retains_linked() {
         &orphan,
         Seed {
             status: "CLAIMED",
-            is_workflow_task: true,
+            task_origin: TaskOrigin::GraphNode,
             ..Seed::default()
         },
     )
@@ -1501,7 +1503,7 @@ async fn orphan_sweep_cancels_unlinked_and_retains_linked() {
         &linked,
         Seed {
             status: "CLAIMED",
-            is_workflow_task: true,
+            task_origin: TaskOrigin::GraphNode,
             ..Seed::default()
         },
     )
@@ -1602,7 +1604,7 @@ async fn orphan_sweep_cursor_bounds_and_completes_a_fifty_thousand_row_audit() {
              status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
              started_at, finalizing_at, finalizing_by_worker_id,
              worker_pid, worker_hostname, worker_process_name,
-             retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+             retry_count, max_retries, next_retry_at, good_until, task_origin,
              updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
          )
          SELECT task_id, 'bounded_recovery_cursor_task', 'default', 100, 'null', NULL,
@@ -1611,7 +1613,7 @@ async fn orphan_sweep_cursor_bounds_and_completes_a_fifty_thousand_row_audit() {
                 'PENDING', NOW(), NULL, NULL, NULL,
                 NULL, NULL, NULL,
                 NULL, NULL, NULL,
-                0, 3, NULL, NULL, TRUE,
+                0, 3, NULL, NULL, 'GRAPH_NODE',
                 NOW(), TRUE, NULL, NULL
          FROM generated",
     )
@@ -1668,7 +1670,7 @@ async fn orphan_sweep_cursor_bounds_and_completes_a_fifty_thousand_row_audit() {
         "WITH lower_bound AS (
              SELECT created_at, id
              FROM horsies_tasks
-             WHERE is_workflow_task = TRUE
+             WHERE task_origin = 'GRAPH_NODE'
                AND status IN ('CLAIMED', 'PENDING')
              ORDER BY created_at, id
              OFFSET 49499 LIMIT 1
@@ -1676,7 +1678,7 @@ async fn orphan_sweep_cursor_bounds_and_completes_a_fifty_thousand_row_audit() {
          upper_bound AS (
              SELECT created_at, id
              FROM horsies_tasks
-             WHERE is_workflow_task = TRUE
+             WHERE task_origin = 'GRAPH_NODE'
                AND status IN ('CLAIMED', 'PENDING')
              ORDER BY created_at DESC, id DESC
              LIMIT 1
@@ -1723,7 +1725,7 @@ async fn orphan_sweep_cursor_bounds_and_completes_a_fifty_thousand_row_audit() {
                  SELECT t.created_at, t.id
                  FROM horsies_tasks t
                  WHERE c.cycle_upper_id IS NULL
-                   AND t.is_workflow_task = TRUE
+                   AND t.task_origin = 'GRAPH_NODE'
                    AND t.status IN ('CLAIMED', 'PENDING')
                  ORDER BY t.created_at DESC, t.id DESC
                  LIMIT 1
@@ -1740,7 +1742,7 @@ async fn orphan_sweep_cursor_bounds_and_completes_a_fifty_thousand_row_audit() {
                          SELECT t.created_at, t.id
                          FROM horsies_tasks t
                          WHERE c.last_id IS NULL
-                           AND t.is_workflow_task = TRUE
+                           AND t.task_origin = 'GRAPH_NODE'
                            AND t.status IN ('CLAIMED', 'PENDING')
                            AND u.id IS NOT NULL
                            AND (t.created_at, t.id) <= (u.created_at, u.id)
@@ -1752,7 +1754,7 @@ async fn orphan_sweep_cursor_bounds_and_completes_a_fifty_thousand_row_audit() {
                          SELECT t.created_at, t.id
                          FROM horsies_tasks t
                          WHERE c.last_id IS NOT NULL
-                           AND t.is_workflow_task = TRUE
+                           AND t.task_origin = 'GRAPH_NODE'
                            AND t.status IN ('CLAIMED', 'PENDING')
                            AND u.id IS NOT NULL
                            AND (t.created_at, t.id)
@@ -1788,7 +1790,7 @@ async fn orphan_sweep_cursor_bounds_and_completes_a_fifty_thousand_row_audit() {
                      LIMIT 1
                  ) runnable_link ON TRUE
                  WHERE t.id = scanned.id
-                   AND t.is_workflow_task = TRUE
+                   AND t.task_origin = 'GRAPH_NODE'
                    AND t.status IN ('CLAIMED', 'PENDING')
                    AND runnable_link.found IS NULL
                  LIMIT 1
@@ -1935,7 +1937,7 @@ async fn orphan_sweep_rollback_keeps_the_candidate_for_the_next_audit() {
         task_id,
         Seed {
             status: "PENDING",
-            is_workflow_task: true,
+            task_origin: TaskOrigin::GraphNode,
             ..Seed::default()
         },
     )
@@ -2099,7 +2101,7 @@ async fn abandon_owned_node_applies_and_fences_generation() {
         Seed {
             status: "CLAIMED",
             claimed_at: Some(claimed_at),
-            is_workflow_task: true,
+            task_origin: TaskOrigin::GraphNode,
             ..Seed::default()
         },
     )
@@ -2161,7 +2163,7 @@ async fn abandon_owned_nodes_reports_per_ordinal_in_caller_order() {
         Seed {
             status: "CLAIMED",
             claimed_at: Some(claimed_at),
-            is_workflow_task: true,
+            task_origin: TaskOrigin::GraphNode,
             ..Seed::default()
         },
     )
@@ -2173,7 +2175,7 @@ async fn abandon_owned_nodes_reports_per_ordinal_in_caller_order() {
             status: "CLAIMED",
             worker: Some("w-other".to_owned()),
             claimed_at: Some(claimed_at),
-            is_workflow_task: true,
+            task_origin: TaskOrigin::GraphNode,
             ..Seed::default()
         },
     )
@@ -2184,7 +2186,7 @@ async fn abandon_owned_nodes_reports_per_ordinal_in_caller_order() {
         Seed {
             status: "CLAIMED",
             claimed_at: Some(claimed_at),
-            is_workflow_task: true,
+            task_origin: TaskOrigin::GraphNode,
             ..Seed::default()
         },
     )
@@ -2294,7 +2296,7 @@ async fn abandon_nodes_of_paused_workflows_reaches_only_paused_enqueued() {
         Seed {
             status: "CLAIMED",
             worker: Some("w-remote".to_owned()),
-            is_workflow_task: true,
+            task_origin: TaskOrigin::GraphNode,
             ..Seed::default()
         },
     )
@@ -2304,7 +2306,7 @@ async fn abandon_nodes_of_paused_workflows_reaches_only_paused_enqueued() {
         &running_task,
         Seed {
             status: "CLAIMED",
-            is_workflow_task: true,
+            task_origin: TaskOrigin::GraphNode,
             ..Seed::default()
         },
     )
@@ -2328,7 +2330,7 @@ async fn abandon_nodes_of_paused_workflows_reaches_only_paused_enqueued() {
     );
     assert!(matches!(
         &outcomes[0],
-        TerminalizationOutcome::Applied { kind: TerminalizationKind::PauseAbandonWorkflow, observed, .. }
+        TerminalizationOutcome::Applied { kind: TerminalizationKind::PauseAbandonSweep, observed, .. }
             if observed.worker_id.as_deref() == Some("w-remote")
     ));
     assert_eq!(
@@ -2358,7 +2360,7 @@ async fn cancel_owned_node_honors_requeued_pending_carveout() {
             status: "PENDING",
             worker: None,
             claimed_at: None,
-            is_workflow_task: true,
+            task_origin: TaskOrigin::GraphNode,
             ..Seed::default()
         },
     )
@@ -2393,7 +2395,7 @@ async fn cancel_owned_node_honors_requeued_pending_carveout() {
     assert!(matches!(
         outcomes.as_slice(),
         [TerminalizationOutcome::Applied {
-            kind: TerminalizationKind::WorkflowCancelClaim,
+            kind: TerminalizationKind::RunCancelClaim,
             ..
         }]
     ));
@@ -2416,7 +2418,7 @@ async fn cancel_owned_nodes_batch_applies_owned_claims() {
         Seed {
             status: "CLAIMED",
             claimed_at: Some(gen_a),
-            is_workflow_task: true,
+            task_origin: TaskOrigin::GraphNode,
             ..Seed::default()
         },
     )
@@ -2427,7 +2429,7 @@ async fn cancel_owned_nodes_batch_applies_owned_claims() {
         Seed {
             status: "CLAIMED",
             claimed_at: Some(gen_b),
-            is_workflow_task: true,
+            task_origin: TaskOrigin::GraphNode,
             ..Seed::default()
         },
     )
@@ -2442,7 +2444,7 @@ async fn cancel_owned_nodes_batch_applies_owned_claims() {
     assert!(outcomes.iter().all(|o| matches!(
         o,
         TerminalizationOutcome::Applied {
-            kind: TerminalizationKind::WorkflowCancelClaimBatch,
+            kind: TerminalizationKind::RunCancelClaimBatch,
             ..
         }
     )));
@@ -2473,7 +2475,7 @@ async fn cancel_nodes_of_cancelled_workflow_reaches_briefly_running_enqueued() {
         &pool,
         &briefly_running,
         Seed {
-            is_workflow_task: true,
+            task_origin: TaskOrigin::GraphNode,
             ..Seed::default()
         },
     )
@@ -2484,7 +2486,7 @@ async fn cancel_nodes_of_cancelled_workflow_reaches_briefly_running_enqueued() {
         &pool,
         &started,
         Seed {
-            is_workflow_task: true,
+            task_origin: TaskOrigin::GraphNode,
             ..Seed::default()
         },
     )
@@ -2503,7 +2505,7 @@ async fn cancel_nodes_of_cancelled_workflow_reaches_briefly_running_enqueued() {
     assert_eq!(outcomes.len(), 1);
     assert!(matches!(
         &outcomes[0],
-        TerminalizationOutcome::Applied { kind: TerminalizationKind::WorkflowCancelWorkflow, observed, .. }
+        TerminalizationOutcome::Applied { kind: TerminalizationKind::RunCancelSweep, observed, .. }
             if observed.status == Some(TaskStatus::Running)
     ));
     assert_eq!(
@@ -2542,7 +2544,7 @@ async fn deferred_projection_table_mints_phase2_for_all_five_deferred_wire_kinds
             Seed {
                 claimed_at: Some(claimed_at),
                 started_at: Some(claimed_at),
-                is_workflow_task: true,
+                task_origin: TaskOrigin::GraphNode,
                 ..Seed::default()
             },
         )
@@ -2557,7 +2559,7 @@ async fn deferred_projection_table_mints_phase2_for_all_five_deferred_wire_kinds
                 status: "CLAIMED",
                 claimed_at: Some(claimed_at),
                 good_until: Some(Utc::now() - Duration::minutes(1)),
-                is_workflow_task: true,
+                task_origin: TaskOrigin::GraphNode,
                 ..Seed::default()
             },
         )
@@ -2572,7 +2574,7 @@ async fn deferred_projection_table_mints_phase2_for_all_five_deferred_wire_kinds
             worker: None,
             claimed_at: None,
             good_until: Some(Utc::now() - Duration::minutes(1)),
-            is_workflow_task: true,
+            task_origin: TaskOrigin::GraphNode,
             ..Seed::default()
         },
     )
@@ -2754,7 +2756,7 @@ async fn assert_batch_snapshot_encoding(pool: &TestPool) {
                         "expiry" => Some(Utc::now() - Duration::seconds(60)),
                         _ => None,
                     },
-                    is_workflow_task: true,
+                    task_origin: TaskOrigin::GraphNode,
                     ..Seed::default()
                 },
             )
@@ -2888,7 +2890,10 @@ async fn assert_terminal_result_digests(pool: &TestPool) {
                 pool,
                 &id.to_string(),
                 Seed {
-                    is_workflow_task: deferred,
+                    task_origin: match deferred {
+                        true => TaskOrigin::GraphNode,
+                        false => TaskOrigin::Plain,
+                    },
                     ..Seed::default()
                 },
             )

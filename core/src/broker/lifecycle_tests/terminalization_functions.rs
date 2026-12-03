@@ -1190,7 +1190,7 @@ mod cancel_owned_orphan {
         );
         let image = history_row(&pool, task_id).await.expect("history row");
         assert_eq!(image.status, "CANCELLED");
-        assert_eq!(image.workflow_id, Some(workflow_id));
+        assert_eq!(image.run_id, Some(workflow_id));
         cleanup_tasks(&pool, &[task_id]).await;
         cleanup_workflows(&pool, &[workflow_id]).await;
     }
@@ -1421,9 +1421,9 @@ mod abandon_owned_node {
     async fn pause_kinds_are_equivalent_but_workflow_cancel_is_not() {
         let pool = pool().await;
         let same = seed_task(&pool, &claimed_workflow_task()).await;
-        force_terminal(&pool, same, "CANCELLED", "PAUSE_ABANDON_WORKFLOW").await;
+        force_terminal(&pool, same, "CANCELLED", "PAUSE_ABANDON_SWEEP").await;
         let foreign = seed_task(&pool, &claimed_workflow_task()).await;
-        force_terminal(&pool, foreign, "CANCELLED", "WORKFLOW_CANCEL_CLAIM").await;
+        force_terminal(&pool, foreign, "CANCELLED", "RUN_CANCEL_CLAIM").await;
 
         let same_outcomes = terminalize(&pool, &abandon_owned(same, owned_claim()))
             .await
@@ -1436,7 +1436,7 @@ mod abandon_owned_node {
             matches!(
                 same_outcomes.as_slice(),
                 [TerminalizationOutcome::AlreadyApplied {
-                    kind: TerminalizationKind::PauseAbandonWorkflow,
+                    kind: TerminalizationKind::PauseAbandonSweep,
                     ..
                 }]
             ),
@@ -1451,7 +1451,7 @@ mod abandon_owned_node {
         };
         assert_eq!(
             foreign_kind.committed_kind,
-            TerminalizationKind::WorkflowCancelClaim
+            TerminalizationKind::RunCancelClaim
         );
         cleanup_tasks(&pool, &[same, foreign]).await;
     }
@@ -1493,7 +1493,7 @@ mod cancel_owned_node {
             matches!(
                 outcomes.as_slice(),
                 [TerminalizationOutcome::Applied {
-                    kind: TerminalizationKind::WorkflowCancelClaim,
+                    kind: TerminalizationKind::RunCancelClaim,
                     ..
                 }]
             ),
@@ -1535,7 +1535,7 @@ mod cancel_owned_node {
     async fn replay_foreign_kind_wrong_source_and_absence_are_distinct() {
         let pool = pool().await;
         let replay_id = seed_task(&pool, &claimed_workflow_task()).await;
-        force_terminal(&pool, replay_id, "CANCELLED", "WORKFLOW_CANCEL_WORKFLOW").await;
+        force_terminal(&pool, replay_id, "CANCELLED", "RUN_CANCEL_SWEEP").await;
         let foreign_id = seed_task(&pool, &claimed_workflow_task()).await;
         force_terminal(&pool, foreign_id, "CANCELLED", "PAUSE_ABANDON_CLAIM").await;
         let running_id = seed_task(
@@ -1564,7 +1564,7 @@ mod cancel_owned_node {
             matches!(
                 replay.as_slice(),
                 [TerminalizationOutcome::AlreadyApplied {
-                    kind: TerminalizationKind::WorkflowCancelWorkflow,
+                    kind: TerminalizationKind::RunCancelSweep,
                     ..
                 }]
             ),
@@ -1620,14 +1620,14 @@ mod id_keyed_workflow_batches {
         fn kinds(self) -> (&'static str, &'static str, TerminalizationKind) {
             match self {
                 Self::Abandon => (
-                    "PAUSE_ABANDON_WORKFLOW",
-                    "WORKFLOW_CANCEL_WORKFLOW",
+                    "PAUSE_ABANDON_SWEEP",
+                    "RUN_CANCEL_SWEEP",
                     TerminalizationKind::PauseAbandonClaimBatch,
                 ),
                 Self::Cancel => (
-                    "WORKFLOW_CANCEL_WORKFLOW",
-                    "PAUSE_ABANDON_WORKFLOW",
-                    TerminalizationKind::WorkflowCancelClaimBatch,
+                    "RUN_CANCEL_SWEEP",
+                    "PAUSE_ABANDON_SWEEP",
+                    TerminalizationKind::RunCancelClaimBatch,
                 ),
             }
         }
@@ -1865,7 +1865,7 @@ mod workflow_scoped_batches {
             matches!(
                 eligible_outcome,
                 TerminalizationOutcome::Applied {
-                    kind: TerminalizationKind::PauseAbandonWorkflow,
+                    kind: TerminalizationKind::PauseAbandonSweep,
                     ordinality: None,
                     ..
                 }
@@ -1874,7 +1874,7 @@ mod workflow_scoped_batches {
         );
         let image = history_row(&pool, eligible).await.expect("history row");
         assert_eq!(image.status, "CANCELLED");
-        assert_eq!(image.terminalization_kind, "PAUSE_ABANDON_WORKFLOW");
+        assert_eq!(image.terminalization_kind, "PAUSE_ABANDON_SWEEP");
         assert_eq!(image.error_code.as_deref(), Some("TASK_CANCELLED"));
         assert_eq!(
             image.final_failed_reason.as_deref(),
@@ -1955,7 +1955,7 @@ mod workflow_scoped_batches {
                 matches!(
                     outcome,
                     TerminalizationOutcome::Applied {
-                        kind: TerminalizationKind::WorkflowCancelWorkflow,
+                        kind: TerminalizationKind::RunCancelSweep,
                         ordinality: None,
                         ..
                     }

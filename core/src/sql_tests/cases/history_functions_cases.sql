@@ -17,12 +17,12 @@ SET client_min_messages = notice;
 
 CREATE FUNCTION horsies_task_provenance_staged(p_task_id uuid)
 RETURNS TABLE (
-    task_id uuid, status text, terminal_at timestamptz, terminalization_kind text, is_workflow_task boolean,
+    task_id uuid, status text, terminal_at timestamptz, terminalization_kind text, task_origin text,
     command_fingerprint_version smallint, command_fingerprint bytea, sent_at timestamptz
 )
 LANGUAGE plpgsql STABLE AS $$
 BEGIN
-    RETURN QUERY SELECT h.task_id, h.status::text, h.terminal_at, h.terminalization_kind::text, h.is_workflow_task,
+    RETURN QUERY SELECT h.task_id, h.status::text, h.terminal_at, h.terminalization_kind::text, h.task_origin,
         h.command_fingerprint_version, h.command_fingerprint, h.sent_at
     FROM horsies_task_history AS h WHERE h.task_id = p_task_id LIMIT 1;
 END
@@ -110,7 +110,7 @@ CREATE FUNCTION fixture_task(
         created_at, command_fingerprint_version, command_fingerprint, idempotency_key_digest, status, enqueued_at,
         claimed_at, claimed_by_worker_id, claim_expires_at, started_at, finalizing_at, finalizing_by_worker_id,
         worker_pid, worker_hostname, worker_process_name, retry_count, max_retries, next_retry_at, good_until,
-        is_workflow_task, updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
+        task_origin, updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
     ) VALUES (
         p_id, 'fixture.task', 'default', 50, p_input, p_options, 'ISOLATED', p_class, now(),
         now(),
@@ -126,7 +126,7 @@ CREATE FUNCTION fixture_task(
         CASE WHEN p_status = 'RUNNING' THEN 'host' END,
         CASE WHEN p_status = 'RUNNING' THEN 'proc' END,
         0, 3, NULL, now() + interval '1 hour',
-        p_is_workflow, now(), p_retain, NULL, NULL
+        CASE WHEN p_is_workflow THEN 'GRAPH_NODE' ELSE 'PLAIN' END, now(), p_retain, NULL, NULL
     )
 $$;
 
@@ -302,7 +302,7 @@ SELECT fixture_check(
                          AND h.attempt_snapshot_digest = sha256(h.attempt_snapshot)
                          AND jsonb_array_length(convert_from(h.attempt_snapshot, 'UTF8')::jsonb -> 0) = 2
                          AND (convert_from(h.attempt_snapshot, 'UTF8')::jsonb -> 1) = 'null'::jsonb)
-            AND bool_and(h.last_claimed_worker_id = 'w1' AND h.last_worker_pid = 7 AND h.workflow_id IS NULL)
+            AND bool_and(h.last_claimed_worker_id = 'w1' AND h.last_worker_pid = 7 AND h.run_id IS NULL)
      FROM horsies_task_history AS h WHERE h.task_id = (SELECT id FROM ids WHERE name = 'plain'))
 );
 SELECT fixture_check(
@@ -364,10 +364,10 @@ SELECT fixture_move((SELECT id FROM ids WHERE name = 'deferred'), 'FAILED', 'FAI
     'r');
 SELECT fixture_check(
     'move: a deferred kind of a workflow task writes the phase-2 pending row with the history digest',
-    (SELECT h.workflow_id = (SELECT id FROM ids WHERE name = 'workflow')
+    (SELECT h.run_id = (SELECT id FROM ids WHERE name = 'workflow')
             AND h.rerun_input_disposition = 'NEVER_ELIGIBLE'
             AND p.graph_node_row_id = (SELECT id FROM ids WHERE name = 'node')
-            AND p.run_id = h.workflow_id AND p.terminalization_kind = 'FAIL_RUNNING'
+            AND p.run_id = h.run_id AND p.terminalization_kind = 'FAIL_RUNNING'
             AND p.recovery_source = 'HISTORY' AND p.history_class = 'forever' AND p.history_anchor = h.terminal_at
             AND p.result_digest = h.result_digest AND p.attempt_count = 0
      FROM horsies_task_history AS h
@@ -378,10 +378,10 @@ SELECT fixture_check(
 SELECT fixture_task((SELECT id FROM ids WHERE name = 'orphan'), 'CLAIMED', 'forever', TRUE, TRUE, '{"a":6}',
     NULL, NULL);
 SELECT fixture_move((SELECT id FROM ids WHERE name = 'orphan'), 'CANCELLED', 'CANCEL_ORPHAN', now(), NULL,
-    'WORKFLOW_CHECK_FAILED', 'orphan');
+    'RUN_CHECK_FAILED', 'orphan');
 SELECT fixture_check(
     'move: an orphan kind moves a workflow task with no node row, with no workflow id and no pending row',
-    (SELECT h.workflow_id IS NULL AND h.result_payload IS NULL
+    (SELECT h.run_id IS NULL AND h.result_payload IS NULL
      FROM horsies_task_history AS h WHERE h.task_id = (SELECT id FROM ids WHERE name = 'orphan'))
     AND NOT EXISTS (
         SELECT 1 FROM horsies_run_phase2_pending WHERE task_id = (SELECT id FROM ids WHERE name = 'orphan')
@@ -396,7 +396,7 @@ SELECT fixture_move((SELECT id FROM ids WHERE name = 'abandon'), 'CANCELLED', 'P
     'TASK_CANCELLED', 'paused');
 SELECT fixture_check(
     'move: a non-deferred kind with a node row stores the workflow id and writes no pending row',
-    (SELECT h.workflow_id = (SELECT id FROM ids WHERE name = 'workflow')
+    (SELECT h.run_id = (SELECT id FROM ids WHERE name = 'workflow')
      FROM horsies_task_history AS h WHERE h.task_id = (SELECT id FROM ids WHERE name = 'abandon'))
     AND NOT EXISTS (
         SELECT 1 FROM horsies_run_phase2_pending WHERE task_id = (SELECT id FROM ids WHERE name = 'abandon')
@@ -637,7 +637,7 @@ SELECT fixture_check(
     AND (SELECT h.rerun_input_disposition = 'DECLINED_BY_POLICY' AND h.rerun_input_inline IS NULL
          FROM horsies_task_history AS h WHERE h.task_id = (SELECT id FROM ids WHERE name = 'batch_declined'))
     AND (SELECT h.rerun_input_disposition = 'NEVER_ELIGIBLE'
-                AND h.workflow_id = (SELECT id FROM ids WHERE name = 'workflow')
+                AND h.run_id = (SELECT id FROM ids WHERE name = 'workflow')
          FROM horsies_task_history AS h WHERE h.task_id = (SELECT id FROM ids WHERE name = 'batch_workflow'))
 );
 SELECT fixture_check(
@@ -685,11 +685,11 @@ SELECT fixture_task((SELECT id FROM ids WHERE name = 'sweep_orphan'), 'CLAIMED',
     NULL, NULL);
 SELECT horsies_move_tasks_to_history(
     ARRAY[(SELECT id FROM ids WHERE name = 'sweep_orphan')], 'CANCELLED', 'CANCEL_ORPHAN_SWEEP', now(), NULL,
-    'WORKFLOW_CHECK_FAILED', 'Workflow task orphaned: no live workflow_task linkage'
+    'RUN_CHECK_FAILED', 'Workflow task orphaned: no live workflow_task linkage'
 );
 SELECT fixture_check(
     'batch: a non-deferred kind moves a workflow task with no node row and writes no pending row',
-    (SELECT h.workflow_id IS NULL AND h.status = 'CANCELLED'
+    (SELECT h.run_id IS NULL AND h.status = 'CANCELLED'
      FROM horsies_task_history AS h WHERE h.task_id = (SELECT id FROM ids WHERE name = 'sweep_orphan'))
     AND NOT EXISTS (
         SELECT 1 FROM horsies_run_phase2_pending WHERE task_id = (SELECT id FROM ids WHERE name = 'sweep_orphan')
@@ -875,7 +875,7 @@ SELECT fixture_check(
             AND r.task_name = h.task_name AND r.queue_name = h.queue_name AND r.priority = h.priority
             AND r.max_retries = h.max_retries AND r.status = h.status
             AND r.terminalization_kind = h.terminalization_kind AND r.terminal_at = h.terminal_at
-            AND NOT r.is_workflow_task AND r.rerun_root_task_id IS NULL
+            AND r.task_origin = 'PLAIN' AND r.rerun_root_task_id IS NULL
             AND r.attempt_archive_version = h.attempt_archive_version AND r.attempt_snapshot = h.attempt_snapshot
             AND r.attempt_snapshot_digest = h.attempt_snapshot_digest
             AND r.rerun_input_disposition = 'INLINE' AND r.rerun_input_version = 1

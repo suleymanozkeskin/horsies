@@ -193,10 +193,10 @@ pub(crate) fn terminal_status_of_pending_kind(
             | TerminalizationKind::CancelOrphanSweep
             | TerminalizationKind::PauseAbandonClaim
             | TerminalizationKind::PauseAbandonClaimBatch
-            | TerminalizationKind::PauseAbandonWorkflow
-            | TerminalizationKind::WorkflowCancelClaim
-            | TerminalizationKind::WorkflowCancelClaimBatch
-            | TerminalizationKind::WorkflowCancelWorkflow,
+            | TerminalizationKind::PauseAbandonSweep
+            | TerminalizationKind::RunCancelClaim
+            | TerminalizationKind::RunCancelClaimBatch
+            | TerminalizationKind::RunCancelSweep,
         )
         | None => Err(PendingKindWithoutPhase2 {
             kind: kind.to_owned(),
@@ -738,13 +738,13 @@ mod tests {
         sql::query(
             "INSERT INTO horsies_tasks (
                 id, task_name, queue_name, priority, input, status, sent_at, enqueued_at,
-                started_at, claimed_at, claimed_by_worker_id, is_workflow_task, retry_count,
+                started_at, claimed_at, claimed_by_worker_id, task_origin, retry_count,
                 max_retries, command_fingerprint_version, command_fingerprint,
                 retention_class_key, retain_rerun_input, created_at, updated_at, execution,
                 worker_pid, worker_hostname, worker_process_name
             ) VALUES (
                 $1, 'p7_phase2_root', 'default', 100, 'null', 'RUNNING', NOW(), NOW(), NOW(),
-                NOW(), 'p7-worker', TRUE, 0, 0, NULL, NULL, 'forever', FALSE, NOW(), NOW(),
+                NOW(), 'p7-worker', 'GRAPH_NODE', 0, 0, NULL, NULL, 'forever', FALSE, NOW(), NOW(),
                 'ISOLATED', 4242, 'p7-host', 'p7-process'
             )",
         )

@@ -20,7 +20,7 @@ fn seconds(value: i32) -> chrono::Duration {
 #[tokio::test]
 async fn a_silent_runner_is_failed() {
     let session = covered().await;
-    let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", false)).await;
+    let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", "PLAIN")).await;
     let now = database_now(&session).await;
     age(
         &session,
@@ -42,7 +42,7 @@ async fn a_silent_runner_is_failed() {
 #[tokio::test]
 async fn a_stale_heartbeat_is_failed() {
     let session = covered().await;
-    let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", false)).await;
+    let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", "PLAIN")).await;
     let now = database_now(&session).await;
     age(
         &session,
@@ -75,7 +75,7 @@ async fn a_stale_heartbeat_is_failed() {
 #[tokio::test]
 async fn a_stale_heartbeat_seeded_at_thirty_seconds_past_the_hour_is_failed() {
     let session = covered().await;
-    let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", false)).await;
+    let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", "PLAIN")).await;
     let seeded_at = first_heartbeat_hour(&session).await + seconds(30);
     age(
         &session,
@@ -108,7 +108,7 @@ async fn a_stale_heartbeat_seeded_at_thirty_seconds_past_the_hour_is_failed() {
 #[tokio::test]
 async fn a_recent_heartbeat_refuses_with_the_evidence() {
     let session = covered().await;
-    let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", false)).await;
+    let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", "PLAIN")).await;
     let now = database_now(&session).await;
     age(
         &session,
@@ -152,7 +152,7 @@ async fn a_recent_heartbeat_refuses_with_the_evidence() {
 #[tokio::test]
 async fn fractional_second_threshold_is_not_truncated() {
     let session = covered().await;
-    let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", false)).await;
+    let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", "PLAIN")).await;
 
     session.run_script("BEGIN", "BEGIN").await;
     let now = database_now(&session).await;
@@ -184,7 +184,7 @@ async fn fractional_second_threshold_is_not_truncated() {
 #[tokio::test]
 async fn a_heartbeat_from_another_role_does_not_count() {
     let session = covered().await;
-    let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", false)).await;
+    let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", "PLAIN")).await;
     let now = database_now(&session).await;
     age(
         &session,
@@ -208,7 +208,7 @@ async fn a_heartbeat_from_another_role_does_not_count() {
 #[tokio::test]
 async fn a_row_that_never_started_refuses() {
     let session = covered().await;
-    let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", false)).await;
+    let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", "PLAIN")).await;
     age(&session, task_id, None, None).await;
 
     match fail_stale(&session, task_id).await {
@@ -230,7 +230,7 @@ async fn a_row_that_never_started_refuses() {
 #[tokio::test]
 async fn an_active_finalizer_defers() {
     let session = covered().await;
-    let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", false)).await;
+    let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", "PLAIN")).await;
     let now = database_now(&session).await;
     age(
         &session,
@@ -262,7 +262,7 @@ async fn an_active_finalizer_defers() {
 #[tokio::test]
 async fn a_stale_finalizer_does_not_defer() {
     let session = covered().await;
-    let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", false)).await;
+    let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", "PLAIN")).await;
     let now = database_now(&session).await;
     age(
         &session,
@@ -282,7 +282,7 @@ async fn a_stale_finalizer_does_not_defer() {
 #[tokio::test]
 async fn replay_is_already_applied() {
     let session = covered().await;
-    let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", false)).await;
+    let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", "PLAIN")).await;
     let now = database_now(&session).await;
     age(
         &session,
@@ -304,7 +304,7 @@ async fn replay_is_already_applied() {
 #[tokio::test]
 async fn a_locked_failure_is_a_conflict_not_a_replay() {
     let session = covered().await;
-    let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", false)).await;
+    let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", "PLAIN")).await;
     force_terminal(&session, task_id, "FAILED", "FAIL_RUNNING").await;
 
     match fail_stale(&session, task_id).await {
@@ -323,7 +323,7 @@ async fn a_locked_failure_is_a_conflict_not_a_replay() {
 #[tokio::test]
 async fn the_source_status_is_wrong() {
     let session = covered().await;
-    let task_id = seed(&session, &Seed::claimed_by_this_worker("CLAIMED", false)).await;
+    let task_id = seed(&session, &Seed::claimed_by_this_worker("CLAIMED", "PLAIN")).await;
 
     match fail_stale(&session, task_id).await {
         TerminalizationOutcome::SourceStateConflict {

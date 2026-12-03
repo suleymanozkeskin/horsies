@@ -25,6 +25,7 @@ use uuid::Uuid;
 
 use crate::core::types::status::TaskStatus;
 use crate::db::{FromSql, Row};
+use crate::worker::executor::protocol::TaskOrigin;
 
 use super::operations::TerminalizationKind;
 use super::outcomes::{
@@ -50,7 +51,7 @@ const FAILED_ATTEMPT_COLUMNS: [&str; 9] = [
     "retry_count",
     "next_retry_at",
     "good_until",
-    "is_workflow_task",
+    "task_origin",
     "queue_name",
     "task_name",
     "node_has_dependents",
@@ -300,7 +301,7 @@ struct FailedAttemptColumns {
     retry_count: Option<i32>,
     next_retry_at: Option<DateTime<Utc>>,
     good_until: Option<DateTime<Utc>>,
-    is_workflow_task: Option<bool>,
+    task_origin: Option<String>,
     queue_name: Option<String>,
     task_name: Option<String>,
     facts: NodeFactColumns,
@@ -377,8 +378,8 @@ impl FailedAttemptColumns {
         if self.good_until.is_some() {
             populated.push("good_until");
         }
-        if self.is_workflow_task.is_some() {
-            populated.push("is_workflow_task");
+        if self.task_origin.is_some() {
+            populated.push("task_origin");
         }
         if self.queue_name.is_some() {
             populated.push("queue_name");
@@ -411,7 +412,7 @@ pub fn decode_failed_attempt_row(
         retry_count: get(row, "retry_count")?,
         next_retry_at: get(row, "next_retry_at")?,
         good_until: get(row, "good_until")?,
-        is_workflow_task: get(row, "is_workflow_task")?,
+        task_origin: get(row, "task_origin")?,
         queue_name: get(row, "queue_name")?,
         task_name: get(row, "task_name")?,
         facts: NodeFactColumns::read(row)?,
@@ -529,13 +530,16 @@ fn decode_applied_failure(
             ))
         }
     };
-    let task = match require(extra.is_workflow_task, "is_workflow_task")? {
-        true => FailedTask::Workflow(PhaseTwoOwed {
+    let task_origin_text = require(extra.task_origin, "task_origin")?;
+    let task_origin = TaskOrigin::parse(&task_origin_text)
+        .map_err(|refusal| OutcomeDecodeError(refusal.to_string()))?;
+    let task = match task_origin {
+        TaskOrigin::GraphNode => FailedTask::Workflow(PhaseTwoOwed {
             step: extra.facts.phase_two_step()?,
             task_name: require(extra.task_name, "task_name")?,
             queue_name: require(extra.queue_name, "queue_name")?,
         }),
-        false => {
+        TaskOrigin::Plain => {
             require_null(
                 &extra.facts.populated(),
                 "APPLIED plain-task failed-attempt",
@@ -600,8 +604,8 @@ fn decode_scheduled_retry(
     if extra.good_until.is_some() {
         populated.push("good_until");
     }
-    if extra.is_workflow_task.is_some() {
-        populated.push("is_workflow_task");
+    if extra.task_origin.is_some() {
+        populated.push("task_origin");
     }
     if extra.task_name.is_some() {
         populated.push("task_name");
@@ -641,7 +645,7 @@ fn decode_released(
         retry_count,
         next_retry_at,
         good_until,
-        is_workflow_task,
+        task_origin,
         queue_name,
         task_name,
         facts,
@@ -651,7 +655,7 @@ fn decode_released(
         ("retry_count", retry_count.is_some()),
         ("next_retry_at", next_retry_at.is_some()),
         ("good_until", good_until.is_some()),
-        ("is_workflow_task", is_workflow_task.is_some()),
+        ("task_origin", task_origin.is_some()),
         ("task_name", task_name.is_some()),
     ];
     populated.extend(
@@ -687,7 +691,7 @@ pub fn decode_stale_attempt_row(row: &Row) -> Result<StaleAttemptOutcome, Outcom
         retry_count: get(row, "retry_count")?,
         next_retry_at: get(row, "next_retry_at")?,
         good_until: get(row, "good_until")?,
-        is_workflow_task: get(row, "is_workflow_task")?,
+        task_origin: get(row, "task_origin")?,
         queue_name: get(row, "queue_name")?,
         task_name: get(row, "task_name")?,
         facts: NodeFactColumns::read(row)?,

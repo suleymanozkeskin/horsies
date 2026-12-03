@@ -16,6 +16,11 @@ lines. Its data module names its renames:
   renames the type and each function (`ALTER ... RENAME`: the object id stays, so triggers keep their
   function), then creates again every renamed function and every function whose text names a renamed
   function, type, channel or value.
+- `1032_task_origin.sql` (`task_origin.py`): the boolean `is_workflow_task` is the text
+  `task_origin`, the history column `workflow_id` is `run_id`, four terminalization kinds take
+  their run names, and the value `WORKFLOW_TASK` is `NOT_A_PLAIN_TASK`. Each test of the boolean
+  names the origin that it means (`FUNCTION_EDITS`). The functions whose parameters or result
+  columns change are dropped by hand-written lines before the section.
 
 This script makes each text from the newest text of the function in the chain before the target,
 so the reviewer reads one diff per function against its newest text:
@@ -67,6 +72,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import edits  # noqa: E402  (the data module of the run tables, next to this file)
 import function_names  # noqa: E402  (the data module of the function names, next to this file)
+import task_origin  # noqa: E402  (the data module of the task origin, next to this file)
 
 DESCRIPTION: Final = "Write the generated sections of the run table migrations from the newest texts of the chain."
 CHAIN_DIRECTORIES: Final = ("core/baseline", "core/migrations")
@@ -256,6 +262,24 @@ TARGETS: Final[tuple[Target, ...]] = (
             rename_words=function_names.RENAME_WORDS,
             kept_functions=function_names.KEPT_FUNCTION_NAMES,
         ),
+    ),
+    Target(
+        key="1032",
+        migration=Path("core/migrations/1032_task_origin.sql"),
+        section_label="FUNCTIONS",
+        renames=Renames(
+            # Comments name the kinds and the value as the code does.
+            head={**task_origin.KIND_RENAMES, **task_origin.VALUE_RENAMES},
+            identifiers={},
+            literals={**task_origin.KIND_RENAMES, **task_origin.VALUE_RENAMES},
+            literal_tokens={},
+            # The newest texts write the new stored keys (1030); no key changes here.
+            json_keys={},
+            residue=(task_origin.OLD_COLUMN,),
+            literal_residue=(*task_origin.KIND_RENAMES, *task_origin.VALUE_RENAMES, task_origin.OLD_COLUMN),
+            function_edits=task_origin.FUNCTION_EDITS,
+        ),
+        objects=NO_OBJECT_RENAMES,
     ),
 )
 

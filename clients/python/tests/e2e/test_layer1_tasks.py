@@ -982,11 +982,11 @@ async def test_argument_deserialization_error(
                         retry_count, max_retries, retention_class_key,
                         command_fingerprint_version, command_fingerprint,
                         retain_rerun_input, execution, enqueued_at, created_at,
-                        updated_at, is_workflow_task
+                        updated_at, task_origin
                     ) VALUES (
                         :tid, 'e2e_simple', 'default', 'PENDING', :input, 100,
                         :sent_at, 0, 0, 'standard_30d', 1, :command_fingerprint, FALSE,
-                        'ISOLATED', NOW(), NOW(), NOW(), FALSE
+                        'ISOLATED', NOW(), NOW(), NOW(), 'PLAIN'
                     )
             """),
             {
@@ -1030,11 +1030,11 @@ async def test_malformed_pydantic_args(
                         retry_count, max_retries, retention_class_key,
                         command_fingerprint_version, command_fingerprint,
                         retain_rerun_input, execution, enqueued_at, created_at,
-                        updated_at, is_workflow_task
+                        updated_at, task_origin
                     ) VALUES (
                         :tid, 'e2e_pydantic', 'default', 'PENDING', :input, 100,
                         :sent_at, 0, 0, 'standard_30d', 1, :command_fingerprint, FALSE,
-                        'ISOLATED', NOW(), NOW(), NOW(), FALSE
+                        'ISOLATED', NOW(), NOW(), NOW(), 'PLAIN'
                     )
             """),
             {
@@ -1327,12 +1327,12 @@ async def test_legacy_pydantic_result_envelope_rejected(
                         retry_count, max_retries, retention_class_key,
                         command_fingerprint_version, command_fingerprint,
                         retain_rerun_input, execution, enqueued_at, created_at,
-                        updated_at, is_workflow_task, claimed_at, worker_pid,
+                        updated_at, task_origin, claimed_at, worker_pid,
                         worker_hostname, worker_process_name
                     ) VALUES (
                         :tid, 'e2e_simple', 'default', 'RUNNING', 100, '{}', :sent_at,
                         0, 0, 'standard_30d', 1, :command_fingerprint, FALSE,
-                        'ISOLATED', NOW(), NOW(), NOW(), FALSE, NOW(), 4242,
+                        'ISOLATED', NOW(), NOW(), NOW(), 'PLAIN', NOW(), 4242,
                         'host-1', 'child-1'
                     )
             """),

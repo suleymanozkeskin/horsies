@@ -987,7 +987,7 @@ one reaper pass (``CHECK_INTERVAL_MS`` of the recovery instance, 1 s), plus the
 polling margin."""
 
 _WORKFLOW_CANCEL_KINDS = frozenset(
-    {'WORKFLOW_CANCEL_CLAIM', 'WORKFLOW_CANCEL_CLAIM_BATCH', 'WORKFLOW_CANCEL_WORKFLOW'},
+    {'RUN_CANCEL_CLAIM', 'RUN_CANCEL_CLAIM_BATCH', 'RUN_CANCEL_SWEEP'},
 )
 _TERMINAL_NODE_STATUSES = frozenset({'COMPLETED', 'FAILED', 'SKIPPED'})
 

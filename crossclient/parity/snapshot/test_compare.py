@@ -975,7 +975,7 @@ def _seeded_task(raw_id: str, run: datetime, execution: str, status: str) -> dic
         'enqueued_at': at,
         'retry_count': '0',
         'max_retries': '0',
-        'is_workflow_task': 'false',
+        'task_origin': 'PLAIN',
         'updated_at': at,
         'retain_rerun_input': 'false',
     }

@@ -44,12 +44,12 @@ async def _insert_retry_window_workflow_task(
                     id, task_name, queue_name, priority, input, status, sent_at,
                     enqueued_at, created_at, updated_at, claimed_at,
                     claimed_by_worker_id, claim_expires_at, retry_count, max_retries,
-                    is_workflow_task, retention_class_key, command_fingerprint_version,
+                    task_origin, retention_class_key, command_fingerprint_version,
                     command_fingerprint, retain_rerun_input, execution
                 ) VALUES (
                     :task_id, 'lifecycle_regression_task', 'default', 100, '{}',
                     'CLAIMED', :sent_at, NOW(), NOW(), NOW(), NOW(), :worker_id,
-                    NOW() + INTERVAL '60 seconds', 1, 3, TRUE, 'standard_30d', NULL,
+                    NOW() + INTERVAL '60 seconds', 1, 3, 'GRAPH_NODE', 'standard_30d', NULL,
                     NULL, FALSE, 'ISOLATED'
                 )
         """),
@@ -129,6 +129,6 @@ async def test_pause_resets_retry_window_claimed_workflow_task(
     assert row.workflow_task_task_id is None
     assert row.task_status == 'CANCELLED'
     assert row.error_code == 'TASK_CANCELLED'
-    assert row.terminalization_kind == 'PAUSE_ABANDON_WORKFLOW'
+    assert row.terminalization_kind == 'PAUSE_ABANDON_SWEEP'
 
 

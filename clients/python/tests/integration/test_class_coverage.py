@@ -130,7 +130,7 @@ async def _task(
               (
                   id, task_name, queue_name, priority, input, status, enqueued_at,
                   claimed_by_worker_id, claimed_at, claim_expires_at, started_at,
-                  is_workflow_task, created_at, updated_at, retry_count, max_retries,
+                  task_origin, created_at, updated_at, retry_count, max_retries,
                   retention_class_key, command_fingerprint_version,
                   command_fingerprint, retain_rerun_input, execution, sent_at,
                   worker_pid, worker_hostname, worker_process_name
@@ -142,7 +142,7 @@ async def _task(
                   CASE WHEN CAST(:lease AS integer) IS NULL THEN NULL
                     ELSE now() + make_interval(secs => CAST(:lease AS integer)) END,
                   CASE WHEN CAST(:status AS varchar) = 'RUNNING' THEN now() ELSE NULL END,
-                  false, now(), now(), 0, 0, 'standard_30d', 1,
+                  'PLAIN', now(), now(), 0, 0, 'standard_30d', 1,
                   sha256(convert_to(CAST(CAST(:id AS uuid) AS text), 'UTF8')), false,
                   :execution, NOW(),
                   CASE WHEN CAST(:status AS varchar) = 'RUNNING' THEN 4242 END,

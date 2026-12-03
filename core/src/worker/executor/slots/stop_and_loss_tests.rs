@@ -191,7 +191,7 @@ async fn seed_running(pool: &TestPool, queue: &str) -> (Uuid, DateTime<Utc>) {
             status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
             started_at, finalizing_at, finalizing_by_worker_id,
             worker_pid, worker_hostname, worker_process_name,
-            retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+            retry_count, max_retries, next_retry_at, good_until, task_origin,
             updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
          ) VALUES (
             $1, 'app.tasks.scripted', $2, 100, '{}', NULL, 'ISOLATED',
@@ -202,7 +202,7 @@ async fn seed_running(pool: &TestPool, queue: &str) -> (Uuid, DateTime<Utc>) {
             date_trunc('milliseconds', NOW()) - interval '30 minutes', $3, NULL,
             NOW() - interval '30 minutes', NULL, NULL,
             4242, 'slots-host', 'slots-process',
-            0, 0, NULL, NULL, FALSE,
+            0, 0, NULL, NULL, 'PLAIN',
             NOW(), FALSE, NULL, NULL
          ) RETURNING claimed_at",
     )

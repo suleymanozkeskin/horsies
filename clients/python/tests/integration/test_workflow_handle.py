@@ -1231,7 +1231,7 @@ class TestWorkflowHandleCancel:
         ).fetchone()
         assert history_row is not None
         assert history_row[0] == 'CANCELLED'
-        assert history_row[1] == 'WORKFLOW_CANCEL_WORKFLOW'
+        assert history_row[1] == 'RUN_CANCEL_SWEEP'
 
         wf_task_row = (
             await session.execute(

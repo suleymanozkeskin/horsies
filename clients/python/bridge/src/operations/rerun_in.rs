@@ -1026,10 +1026,10 @@ mod tests {
         assert!(matches!(
             refusal_record(RerunRefused::NotEligible {
                 source_task_id: SOURCE,
-                reason: NotEligibleReason::WorkflowTask,
+                reason: NotEligibleReason::NotAPlainTask,
             }),
             RerunRefusalRecord::NotEligible(RerunNotEligibleRecord {
-                reason: "WORKFLOW_TASK",
+                reason: "NOT_A_PLAIN_TASK",
                 ..
             })
         ));

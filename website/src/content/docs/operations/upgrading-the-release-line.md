@@ -152,10 +152,19 @@ Line 3 renames 14 built-in error codes, for example `WORKFLOW_FAILED` to `RUN_FA
 - the result and each `retry_for` element of the task options of a graph node;
 - the payload of a phase-2 quarantine record, with its digest, and the digest of the pending record that names it.
 
+The task-origin migration of the same advance writes them in the task tables:
+
+- the input and each `retry_for` element of the task options of a live task;
+- the code of each attempt row;
+- in the history: the error code, the result, the code of each attempt in the attempt archive, and each `retry_for` element of a stored rerun input, each with its digest; and the digest of a phase-2 pending record that names a rewritten result.
+
+A digest that did not match its value before the advance stays as it was. The error code of an orphan cancel (`CANCEL_ORPHAN`, `CANCEL_ORPHAN_SWEEP`) is `RUN_CHECK_FAILED` (was `WORKFLOW_CHECK_FAILED`), in the history rows of these two kinds too.
+
 Every other byte of these values stays. horsies writes each value in compact JSON. A value in another form makes the migration roll back, and the server error names the place:
 
 - a built-in code object with white space inside it: `a stored built-in code with its old text is left after the code rewrite`;
-- a `retry_for` list with white space: `the retry_for list of the node <id> is not in the compact form that the code rewrite reads`.
+- a `retry_for` list with white space: `the retry_for list of the node <id> is not in the compact form that the code rewrite reads` (`of the task <id>` for a live task, `of the rerun input of the task <id>` for a stored rerun input);
+- an attempt archive or a rerun input that holds an old code and is not in the form of its writer: `the attempt archive of the task <id> (version <n>) is not in the form that the code rewrite reads`, `the rerun input of the task <id> (version 1) is not in the form that the code rewrite reads`.
 
 ### The Custom-Code Check
 
@@ -180,7 +189,7 @@ The fingerprint of a send holds its task options, with `retry_for`. The advance 
 
 ## Stored Keys in the Advance to Line 3
 
-Line 3 also renames the keys that the engine writes into stored values, for example `sub_workflow_id` to `child_run_id` in the error of a failed child, and two recovery case texts. The [changelog](/horsies/changelog/) lists all of them. The run-table migration writes the new keys at the places of the codes: the result and the error of a run, the result of a graph node, and the payload of a phase-2 quarantine record, with its digest and the digest of the pending record that names it. It also writes the new case of each stored recovery failure.
+Line 3 also renames the keys that the engine writes into stored values, for example `sub_workflow_id` to `child_run_id` in the error of a failed child, and two recovery case texts. The [changelog](/horsies/changelog/) lists all of them. The run-table migration writes the new keys at the places of the codes: the result and the error of a run, the result of a graph node, and the payload of a phase-2 quarantine record, with its digest and the digest of the pending record that names it. It also writes the new case of each stored recovery failure. The task-origin migration (1032) writes the new keys of each live task input and each history result, with the digest of the result and of a pending record that names it.
 
 The migration changes a key only where the engine writes it:
 
@@ -188,10 +197,10 @@ The migration changes a key only where the engine writes it:
 - a data key in the data of an error whose built-in code the engine writes with that key, when the data has the members that the engine writes, in their order;
 - the `policy` of a `RUN_EXPIRED` error and the `case` of a `RUN_RECOVERY_LIMIT_REACHED` error, in the same data.
 
-An `ok` value, the data of a custom code and data with other members keep their keys and values. A user value under a built-in engine code, in the engine data form, takes the new keys too: the rewrite cannot tell it from engine data. The migration rebuilds each object that it changes from its members, and every value keeps its text. A value in another form makes the migration roll back, and the server error names each place with its row count:
+An `ok` value, the data of a custom code and data with other members keep their keys and values. A user value under a built-in engine code, in the engine data form, takes the new keys too: the rewrite cannot tell it from engine data. The migration rebuilds each object that it changes from its members, and every value keeps its text. A value in another form makes the migration roll back, and the server error names the place:
 
-- before any write, an object that must change and is not in the compact JSON form that horsies writes: `stored values that the key rewrite cannot read in the form of the writers`;
-- after the rewrite, an old engine key (`__h_workflow_ctx__`, `__h_workflow_meta__`) in one of these values, or a value that the rewrite would change again: `a stored key with its old text is left after the key rewrite`.
+- before any write, an object that must change and is not in the compact JSON form that horsies writes: `stored values that the key rewrite cannot read in the form of the writers`, with each place and its row count;
+- after the rewrite, an old engine key (`__h_workflow_ctx__`, `__h_workflow_meta__`) in one of these values, or a value that the rewrite would change again: `a stored key with its old text is left after the key rewrite`. The run-table migration names each place with its row count. The task-origin migration names the place and the first task that holds it (`horsies_tasks.input of the task <id>`, `horsies_task_history.result_payload of the task <id>`).
 
 ## Deploy Order
 

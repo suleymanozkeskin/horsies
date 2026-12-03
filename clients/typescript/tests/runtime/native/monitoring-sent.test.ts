@@ -71,7 +71,7 @@ describe("the monitoring reads and the cancel on sent tasks", () => {
     assert.equal(read.value.taskDetail.taskRow.status, "PENDING");
     assert.equal(read.value.taskDetail.taskName, sentTask.name);
     assert.equal(read.value.taskDetail.queue, "default");
-    assert.equal(read.value.taskDetail.isWorkflowTask, false);
+    assert.equal(read.value.taskDetail.taskOrigin, "PLAIN");
     assert.deepEqual(read.value.taskDetail.attempts, []);
   });
 

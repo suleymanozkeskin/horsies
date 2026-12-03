@@ -234,7 +234,7 @@ async fn seed_history_row_with_payload(
              last_worker_hostname, last_worker_pid,
              result_envelope_version, result_payload, result_digest,
              error_code, final_failed_reason,
-             is_workflow_task, history_schema_version,
+             task_origin, history_schema_version,
              attempt_archive_version, attempt_snapshot,
              attempt_snapshot_digest, rerun_input_disposition
          ) VALUES (
@@ -242,7 +242,7 @@ async fn seed_history_row_with_payload(
              1, $2, $3, $4, $5, $6,
              $5, $5, $5, $5, 1, 3, 'worker-p4', 'host-p4', 42,
              1, $7, $8, 'BOOM', 'failed',
-             FALSE, 1, $9, $10, $11, 'NEVER_ELIGIBLE'
+             'PLAIN', 1, $9, $10, $11, 'NEVER_ELIGIBLE'
          )"
     );
     sql::query(&sql)
@@ -274,13 +274,13 @@ async fn seed_live_row(
              id, task_name, queue_name, priority, input, task_options, execution,
              retention_class_key, sent_at, created_at,
              command_fingerprint_version, command_fingerprint, idempotency_key_digest,
-             status, enqueued_at, retry_count, max_retries, is_workflow_task, updated_at,
+             status, enqueued_at, retry_count, max_retries, task_origin, updated_at,
              retain_rerun_input, rerun_of_task_id, rerun_root_task_id
          ) VALUES (
              $1, 'p4.live', 'default', 100, '{}', NULL, 'ISOLATED',
              $4, $2, $2,
              1, $3, NULL,
-             'PENDING', $2, 0, 0, FALSE, $2,
+             'PENDING', $2, 0, 0, 'PLAIN', $2,
              FALSE, NULL, NULL
          )",
     )
@@ -1333,7 +1333,7 @@ fn detail_wire_row(archive: &StoredAttemptSnapshot) -> HistoryDetailWireRow {
         rerun_of_task_id: None,
         rerun_root_task_id: None,
         workflow_id: None,
-        is_workflow_task: false,
+        task_origin: "PLAIN".to_owned(),
         rerun_input_disposition: "NEVER_ELIGIBLE".to_owned(),
         rerun_input_version: None,
         rerun_input_digest: None,

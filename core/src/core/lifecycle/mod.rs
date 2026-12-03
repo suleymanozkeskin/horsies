@@ -243,11 +243,11 @@ pub(crate) mod tests {
         ));
         assert!(is_already_applied(
             TerminalizationKind::PauseAbandonClaim,
-            TerminalizationKind::PauseAbandonWorkflow,
+            TerminalizationKind::PauseAbandonSweep,
         ));
         assert!(!is_already_applied(
             TerminalizationKind::CancelOrphan,
-            TerminalizationKind::WorkflowCancelClaim,
+            TerminalizationKind::RunCancelClaim,
         ));
     }
 

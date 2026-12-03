@@ -47,9 +47,9 @@ pub enum GuardKind {
     WorkflowLinkAbsent,
     WorkflowLinkState,
     ForeignTerminalization,
-    /// The task belongs to a workflow, live or finished, and the operation
+    /// The task is not a plain task, live or finished, and the operation
     /// acts on plain tasks only (`horsies_cancel_task`).
-    WorkflowTask,
+    NotAPlainTask,
 }
 
 impl GuardKind {
@@ -62,7 +62,7 @@ impl GuardKind {
             Self::WorkflowLinkAbsent => "WORKFLOW_LINK_ABSENT",
             Self::WorkflowLinkState => "WORKFLOW_LINK_STATE",
             Self::ForeignTerminalization => "FOREIGN_TERMINALIZATION",
-            Self::WorkflowTask => "WORKFLOW_TASK",
+            Self::NotAPlainTask => "NOT_A_PLAIN_TASK",
         }
     }
 
@@ -75,7 +75,7 @@ impl GuardKind {
             "WORKFLOW_LINK_ABSENT" => Some(Self::WorkflowLinkAbsent),
             "WORKFLOW_LINK_STATE" => Some(Self::WorkflowLinkState),
             "FOREIGN_TERMINALIZATION" => Some(Self::ForeignTerminalization),
-            "WORKFLOW_TASK" => Some(Self::WorkflowTask),
+            "NOT_A_PLAIN_TASK" => Some(Self::NotAPlainTask),
             _ => None,
         }
     }
@@ -159,7 +159,7 @@ pub struct ObservedForeignTerminalization {
     pub terminal_at: Option<DateTime<Utc>>,
 }
 
-/// The task belongs to a workflow, live or finished, and the operation acts
+/// The task is not a plain task, live or finished, and the operation acts
 /// on plain tasks only. `observed_status` is the task's status: the live
 /// status, or the history status of a finished task.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -545,7 +545,7 @@ fn decode_evidence(
                 },
             ))
         }
-        GuardKind::WorkflowTask => {
+        GuardKind::NotAPlainTask => {
             require_payload(raw, guard_kind, &[])?;
             let Some(observed_status) = observed.status else {
                 return Err(OutcomeDecodeError(
@@ -859,14 +859,14 @@ mod tests {
         assert!(err.to_string().contains("must not send a payload"));
     }
 
-    /// Python `outcomes._decode_evidence`, `GuardKind.WORKFLOW_TASK`: the
+    /// Python `outcomes._decode_evidence`, `GuardKind.NOT_A_PLAIN_TASK`: the
     /// refusal of a workflow task by `horsies_cancel_task`, live (no kind)
     /// or finished (the history kind and time).
     #[test]
     fn a_workflow_task_refusal_decodes_the_status_of_the_task() {
         let mut live = base_raw("SOURCE_STATE_CONFLICT");
         live.observed_status = Some("PENDING".to_owned());
-        live.guard_kind = Some("WORKFLOW_TASK".to_owned());
+        live.guard_kind = Some("NOT_A_PLAIN_TASK".to_owned());
         let mut finished = live.clone();
         finished.observed_status = Some("FAILED".to_owned());
         finished.terminal_at = Some(Utc::now());
@@ -890,7 +890,7 @@ mod tests {
     #[test]
     fn a_workflow_task_refusal_without_a_status_or_with_a_payload_fails_closed() {
         let mut raw = base_raw("SOURCE_STATE_CONFLICT");
-        raw.guard_kind = Some("WORKFLOW_TASK".to_owned());
+        raw.guard_kind = Some("NOT_A_PLAIN_TASK".to_owned());
         let err = decode_raw(&raw).unwrap_err();
         assert!(
             err.to_string().contains("without an observed status"),

@@ -115,7 +115,7 @@ def make_task(
     task_name: str = 'action_task',
     queue_name: str = 'default',
     status: TaskStatus = TaskStatus.PENDING,
-    is_workflow_task: bool = False,
+    task_origin: str = 'PLAIN',
     retry_count: int = 0,
     max_retries: int = 3,
     good_until: datetime | None = None,
@@ -140,7 +140,7 @@ def make_task(
         priority=100,
         retry_count=retry_count,
         max_retries=max_retries,
-        is_workflow_task=is_workflow_task,
+        task_origin=task_origin,
         enqueued_at=ago(120),
         claimed_at=claimed_at,
         started_at=started_at,
@@ -470,7 +470,7 @@ class TestCancelTaskRefuses:
     async def test_workflow_bound_task(
         self, app: Horsies, session: AsyncSession
     ) -> None:
-        task = make_task(status=TaskStatus.PENDING, is_workflow_task=True)
+        task = make_task(status=TaskStatus.PENDING, task_origin='GRAPH_NODE')
         await persist(session, task)
 
         result = await cancel_task(app, uuid.UUID(task.id))
@@ -581,7 +581,7 @@ class TestWorkflowBoundRowsAreUntouched:
             completed_at=None,
         )
         await persist(session, workflow)
-        task = make_task(status=TaskStatus.FAILED, is_workflow_task=True)
+        task = make_task(status=TaskStatus.FAILED, task_origin='GRAPH_NODE')
         await persist(session, task)
         await persist(
             session,

@@ -902,7 +902,7 @@ pub(crate) static RERUN_IN_READ: TypedStatement = TypedStatement::new(
     "SELECT outcome, found_installation_id, stored_state, stored_settled_line, stored_target_line, \
             migration_failed_at, migration_failed_version, migration_failed_sqlstate, \
             migration_failure, class_registered, client_family, location, absence_reason, task_id, task_name, \
-            queue_name, priority, max_retries, status, is_workflow_task, rerun_root_task_id, \
+            queue_name, priority, max_retries, status, task_origin, rerun_root_task_id, \
             attempt_archive_version, attempt_snapshot, attempt_snapshot_digest, \
             rerun_input_disposition, rerun_input_version, rerun_input_digest, \
             rerun_input_inline \

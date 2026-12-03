@@ -173,7 +173,7 @@ class TestMoveStructure:
 
     def test_completed_status_is_never_eligible(self) -> None:
         assert (
-            "p_task.is_workflow_task OR p_terminal_status = 'COMPLETED'"
+            "p_task.task_origin <> 'PLAIN' OR p_terminal_status = 'COMPLETED'"
             in MOVE_BODY
         )
 
@@ -187,7 +187,7 @@ class TestMoveStructure:
 
     def test_pending_written_only_for_deferred_variants(self) -> None:
         assert (
-            'IF v_requires_deferred_phase2 AND p_task.is_workflow_task'
+            "IF v_requires_deferred_phase2 AND p_task.task_origin = 'GRAPH_NODE'"
             in MOVE_BODY
         )
 
@@ -297,7 +297,7 @@ class TestExpiryFamily:
         self,
     ) -> None:
         assert (
-            'CASE WHEN t.is_workflow_task THEN n.run_id END'
+            "CASE WHEN t.task_origin = 'GRAPH_NODE' THEN n.run_id ELSE t.run_id END"
             in BATCH_MOVE_BODY
         )
 
@@ -511,8 +511,8 @@ class TestCancellationFamily:
         """A workflow task is refused on the locked row, before the move."""
         admin = cancellation_family_fragments()[0]
         assert "'TASK_CANCELLED', 'Cancelled via monitoring API'" in admin
-        refusal = admin.index('IF v_task.is_workflow_task THEN')
-        assert "'WORKFLOW_TASK'::text" in admin[refusal:]
+        refusal = admin.index("IF v_task.task_origin <> 'PLAIN' THEN")
+        assert "'NOT_A_PLAIN_TASK'::text" in admin[refusal:]
         assert refusal < admin.index('horsies_move_task_to_history(')
 
     def test_node_lookup_shape_derives_from_deferral(self) -> None:

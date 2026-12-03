@@ -26,7 +26,7 @@ use crate::core::task::result::TaskResult;
 use crate::core::task::Execution;
 use crate::test_support::owed_notices::send_every_owed_notice;
 use crate::test_support::sql::{self, TestListener, TestPool};
-use crate::worker::executor::slots::{AttemptLog, ClaimedTask, RetryFacts, TaskKind};
+use crate::worker::executor::slots::{AttemptLog, ClaimedTask, RetryFacts, TaskOrigin};
 use crate::worker::recovery::on_test_pool::mark_stale_running_as_failed;
 use crate::worker::retry::read_stored_options;
 
@@ -113,7 +113,7 @@ async fn seed_task(pool: &TestPool, seed: &TaskSeed<'_>) -> Seeded {
             status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
             started_at, finalizing_at, finalizing_by_worker_id,
             worker_pid, worker_hostname, worker_process_name,
-            retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+            retry_count, max_retries, next_retry_at, good_until, task_origin,
             updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
          ) VALUES (
             $1, $2, $3, 100, '{}', $4, 'ISOLATED',
@@ -138,7 +138,10 @@ async fn seed_task(pool: &TestPool, seed: &TaskSeed<'_>) -> Seeded {
     .bind(seed.retry_count)
     .bind(seed.max_retries)
     .bind(seed.good_until)
-    .bind(seed.origin == Origin::Workflow)
+    .bind(match seed.origin {
+        Origin::Plain => "PLAIN",
+        Origin::Workflow => "GRAPH_NODE",
+    })
     .execute(pool)
     .await
     .expect("seed RUNNING task");
@@ -194,7 +197,7 @@ async fn claimed_task(pool: &TestPool, task_id: Uuid) -> ClaimedTask {
         queue_name,
         claimed_at,
         execution,
-        is_workflow_task,
+        task_origin_text,
         retry_count,
         max_retries,
         task_options,
@@ -203,12 +206,12 @@ async fn claimed_task(pool: &TestPool, task_id: Uuid) -> ClaimedTask {
         String,
         DateTime<Utc>,
         String,
-        bool,
+        String,
         i32,
         i32,
         Option<String>,
     ) = sql::query_as(
-        "SELECT task_name, queue_name, claimed_at, execution, is_workflow_task,
+        "SELECT task_name, queue_name, claimed_at, execution, task_origin,
                 retry_count, max_retries, task_options
          FROM horsies_tasks WHERE id = $1",
     )
@@ -222,10 +225,7 @@ async fn claimed_task(pool: &TestPool, task_id: Uuid) -> ClaimedTask {
         queue_name,
         claimed_at,
         execution: Execution::from_stored(&execution).expect("a stored execution class"),
-        kind: match is_workflow_task {
-            true => TaskKind::WorkflowTask,
-            false => TaskKind::Plain,
-        },
+        task_origin: TaskOrigin::parse(&task_origin_text).expect("a stored task origin"),
         retry: RetryFacts {
             retry_count,
             max_retries,
@@ -868,13 +868,13 @@ async fn phase_two(
     pool: &TestPool,
     task_id: Uuid,
     queue: &str,
-    is_workflow_task: bool,
+    task_origin: TaskOrigin,
 ) -> Result<(), FinalizeError> {
     phase_two_on(
         &PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust),
         task_id,
         queue,
-        is_workflow_task,
+        task_origin,
     )
     .await
 }
@@ -886,7 +886,7 @@ async fn phase_two_on(
     broker: &PostgresBroker,
     task_id: Uuid,
     queue: &str,
-    is_workflow_task: bool,
+    task_origin: TaskOrigin,
 ) -> Result<(), FinalizeError> {
     finalize_workflow_phase(
         broker,
@@ -894,7 +894,7 @@ async fn phase_two_on(
         task_id,
         AttemptLog::FIRST_UNTRACED,
         queue,
-        is_workflow_task,
+        task_origin,
         false,
         PhaseTwoForm::NotKnown,
     )
@@ -951,7 +951,7 @@ async fn phase_two_of_a_workflow_task_wakes_its_queue_once() {
     );
     let mut listener = listen_on_queue(&pool, &queue).await;
 
-    let result = phase_two(&pool, seeded.task_id, &queue, true).await;
+    let result = phase_two(&pool, seeded.task_id, &queue, TaskOrigin::GraphNode).await;
 
     assert!(result.is_ok(), "{result:?}");
     assert_eq!(
@@ -973,7 +973,7 @@ async fn phase_two_of_a_plain_task_wakes_its_queue_once() {
     let queue = test_queue();
     let mut listener = listen_on_queue(&pool, &queue).await;
 
-    let result = phase_two(&pool, Uuid::new_v4(), &queue, false).await;
+    let result = phase_two(&pool, Uuid::new_v4(), &queue, TaskOrigin::Plain).await;
 
     assert!(result.is_ok(), "{result:?}");
     assert_eq!(
@@ -994,7 +994,7 @@ async fn phase_two_of_a_workflow_task_with_no_record_sends_no_wake() {
     let queue = test_queue();
     let mut listener = listen_on_queue(&pool, &queue).await;
 
-    let result = phase_two(&pool, Uuid::new_v4(), &queue, true).await;
+    let result = phase_two(&pool, Uuid::new_v4(), &queue, TaskOrigin::GraphNode).await;
 
     assert!(result.is_ok(), "{result:?}");
     assert_eq!(
@@ -1069,7 +1069,13 @@ async fn the_node_finish_wakes_the_queue_of_the_node_row() {
     );
     let mut listener = listen_on_queue(&pool, &queue).await;
 
-    let result = phase_two(&pool, seeded.task_id, &too_long_queue(), true).await;
+    let result = phase_two(
+        &pool,
+        seeded.task_id,
+        &too_long_queue(),
+        TaskOrigin::GraphNode,
+    )
+    .await;
 
     assert!(result.is_ok(), "{result:?}");
     assert_eq!(
@@ -1090,7 +1096,7 @@ async fn the_node_finish_wakes_the_queue_of_the_node_row() {
 async fn a_refused_wake_of_a_plain_task_is_a_phase_two_error_not_retried() {
     let pool = crate::test_support::migrated_pool().await;
 
-    let result = phase_two(&pool, Uuid::new_v4(), &too_long_queue(), false).await;
+    let result = phase_two(&pool, Uuid::new_v4(), &too_long_queue(), TaskOrigin::Plain).await;
 
     match result {
         Err(error) => {
@@ -1164,7 +1170,12 @@ async fn a_transient_error_at_the_consume_is_a_retryable_phase_two_error() {
 
     let bounded = tokio::time::timeout(
         CONSUME_WAIT_BOUND,
-        phase_two_on(&timeout_broker, seeded.task_id, &queue, true),
+        phase_two_on(
+            &timeout_broker,
+            seeded.task_id,
+            &queue,
+            TaskOrigin::GraphNode,
+        ),
     )
     .await;
 
@@ -1182,7 +1193,7 @@ async fn a_transient_error_at_the_consume_is_a_retryable_phase_two_error() {
         node_and_phase_two_record(&pool, workflow_id, seeded.task_id).await,
         ("RUNNING".to_owned(), true)
     );
-    let retry = phase_two(&pool, seeded.task_id, &queue, true).await;
+    let retry = phase_two(&pool, seeded.task_id, &queue, TaskOrigin::GraphNode).await;
     assert!(retry.is_ok(), "{retry:?}");
     assert_eq!(
         node_and_phase_two_record(&pool, workflow_id, seeded.task_id).await,

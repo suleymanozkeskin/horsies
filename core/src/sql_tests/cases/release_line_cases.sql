@@ -271,13 +271,13 @@ INSERT INTO horsies_tasks (
     created_at, command_fingerprint_version, command_fingerprint, idempotency_key_digest, status, enqueued_at,
     claimed_at, claimed_by_worker_id, claim_expires_at, started_at, finalizing_at, finalizing_by_worker_id,
     worker_pid, worker_hostname, worker_process_name, retry_count, max_retries, next_retry_at, good_until,
-    is_workflow_task, updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
+    task_origin, updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
 )
 SELECT v.id, 'rl.task', 'q_rl', 100, '{"x":1}', NULL, 'ISOLATED', 'forever', now(),
     now(), 1::smallint, sha256('rl'::bytea), NULL, 'RUNNING', now() - interval '1 minute',
     now() - interval '1 second', v.worker_id, NULL, now() - interval '1 second', NULL, NULL,
     7, 'host-a', 'worker-7', 0, 3, NULL, NULL,
-    FALSE, now(), TRUE, NULL, NULL
+    'PLAIN', now(), TRUE, NULL, NULL
 FROM (VALUES
     ('00000000-0000-7000-8000-00000000f001'::uuid, 'R-c'),
     ('00000000-0000-7000-8000-00000000f002'::uuid, 'R-old'),
@@ -308,13 +308,13 @@ INSERT INTO horsies_tasks (
     created_at, command_fingerprint_version, command_fingerprint, idempotency_key_digest, status, enqueued_at,
     claimed_at, claimed_by_worker_id, claim_expires_at, started_at, finalizing_at, finalizing_by_worker_id,
     worker_pid, worker_hostname, worker_process_name, retry_count, max_retries, next_retry_at, good_until,
-    is_workflow_task, updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
+    task_origin, updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
 ) VALUES (
     '00000000-0000-7000-8000-00000000f011', 'rl.task', 'q_rl', 100, '{"x":1}', NULL, 'ISOLATED', 'forever', now(),
     now(), 1::smallint, sha256('rl'::bytea), NULL, 'CLAIMED', now() - interval '1 minute',
     now() - interval '1 second', 'R-a', now() + interval '1 minute', NULL, NULL, NULL,
     NULL, NULL, NULL, 0, 3, NULL, NULL,
-    FALSE, now(), TRUE, NULL, NULL
+    'PLAIN', now(), TRUE, NULL, NULL
 );
 SELECT rl_expect('end liveness: a worker that owns a CLAIMED row keeps its row',
     horsies_end_worker_liveness('R-a', (SELECT r.generation FROM horsies_worker_liveness r WHERE r.worker_id = 'R-a')),

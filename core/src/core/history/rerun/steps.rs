@@ -54,7 +54,7 @@ pub(super) const RERUN_READ_COLUMNS: [CallerColumn; 19] = [
     column("priority", CallerType::Int4),
     column("max_retries", CallerType::Int4),
     column("status", CallerType::Text),
-    column("is_workflow_task", CallerType::Bool),
+    column("task_origin", CallerType::Text),
     column("rerun_root_task_id", CallerType::Uuid),
     column("attempt_archive_version", CallerType::Int2),
     column("attempt_snapshot", CallerType::Bytea),
@@ -279,6 +279,50 @@ pub fn rerun_read(command: &RerunCommand, policy: &RerunEnqueuePolicy) -> Caller
     .expect("the source read declares a uuid and a text parameter")
 }
 
+/// The origin of a history row: each value that the history CHECK
+/// `horsies_task_history_task_origin_known` admits (a driver turn does not
+/// reach history). Only a `Plain` row can keep a rerun input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HistoryOrigin {
+    Plain,
+    GraphNode,
+    RunAction,
+    RunReaction,
+    QueuedStep,
+}
+
+/// The stored origin of a history row is not a value of the history CHECK.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct UnknownHistoryOrigin {
+    text: String,
+}
+
+impl std::fmt::Display for UnknownHistoryOrigin {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "task_origin '{}' is not PLAIN, GRAPH_NODE, RUN_ACTION, RUN_REACTION or QUEUED_STEP",
+            self.text,
+        )
+    }
+}
+
+impl HistoryOrigin {
+    /// Decodes the stored text. Any other text is an error that names it.
+    fn parse(text: &str) -> Result<Self, UnknownHistoryOrigin> {
+        match text {
+            "PLAIN" => Ok(Self::Plain),
+            "GRAPH_NODE" => Ok(Self::GraphNode),
+            "RUN_ACTION" => Ok(Self::RunAction),
+            "RUN_REACTION" => Ok(Self::RunReaction),
+            "QUEUED_STEP" => Ok(Self::QueuedStep),
+            other => Err(UnknownHistoryOrigin {
+                text: other.to_owned(),
+            }),
+        }
+    }
+}
+
 /// The facts of a history source that the rerun decides on and copies
 /// (Python `RerunSource`).
 struct RerunSource {
@@ -288,7 +332,7 @@ struct RerunSource {
     priority: i32,
     max_retries: i32,
     status: TaskStatus,
-    is_workflow_task: bool,
+    task_origin: HistoryOrigin,
     rerun_root_task_id: Option<Uuid>,
     rerun_input_disposition: String,
     rerun_input_version: Option<i16>,
@@ -533,6 +577,16 @@ fn history_source(
             }));
         }
     }
+    let task_origin_text = required(text(row, read, "task_origin")?, read, "task_origin")?;
+    let task_origin = match HistoryOrigin::parse(&task_origin_text) {
+        Ok(task_origin) => task_origin,
+        Err(refusal) => {
+            return Ok(SourceRead::Refused(RerunRefusal::SourceCorrupt {
+                task_id: source_task_id,
+                detail: format!("history row {task_id}: {refusal}"),
+            }));
+        }
+    };
     Ok(SourceRead::History(RerunSource {
         task_id,
         task_name: required(text(row, read, "task_name")?, read, "task_name")?,
@@ -540,11 +594,7 @@ fn history_source(
         priority: required(int4(row, read, "priority")?, read, "priority")?,
         max_retries: required(int4(row, read, "max_retries")?, read, "max_retries")?,
         status,
-        is_workflow_task: required(
-            boolean(row, read, "is_workflow_task")?,
-            read,
-            "is_workflow_task",
-        )?,
+        task_origin,
         rerun_root_task_id: uuid(row, read, "rerun_root_task_id")?,
         rerun_input_disposition: required(
             text(row, read, "rerun_input_disposition")?,
@@ -669,11 +719,17 @@ fn decide_history_source(
     codes: &RegisteredTaskCodes,
 ) -> SourceDecision {
     let source_task_id = command.source_task_id();
-    if source.is_workflow_task {
-        return SourceDecision::Refused(RerunRefusal::NotEligible {
-            task_id: source_task_id,
-            reason: NotEligibleReason::WorkflowTask,
-        });
+    match source.task_origin {
+        HistoryOrigin::Plain => {}
+        HistoryOrigin::GraphNode
+        | HistoryOrigin::RunAction
+        | HistoryOrigin::RunReaction
+        | HistoryOrigin::QueuedStep => {
+            return SourceDecision::Refused(RerunRefusal::NotEligible {
+                task_id: source_task_id,
+                reason: NotEligibleReason::NotAPlainTask,
+            });
+        }
     }
     if source.status == TaskStatus::Completed {
         return SourceDecision::Refused(RerunRefusal::NotEligible {

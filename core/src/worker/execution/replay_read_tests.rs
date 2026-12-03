@@ -9,6 +9,7 @@ use uuid::Uuid;
 use super::{replay_of_committed_write, FinalizeError, FinalizeOutcome, PhaseTwoForm};
 use crate::broker::PostgresBroker;
 use crate::test_support::sql::{self, TestPool};
+use crate::worker::executor::protocol::TaskOrigin;
 
 /// The ids of one seeded workflow node and its task.
 struct SeededRecord {
@@ -107,7 +108,7 @@ async fn a_complete_locked_record_owes_phase_two() {
     let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
     let seeded = seed_record(&pool, "COMPLETE_LOCKED").await;
 
-    let outcome = replay_of_committed_write(&broker, seeded.task_id, true).await;
+    let outcome = replay_of_committed_write(&broker, seeded.task_id, TaskOrigin::GraphNode).await;
 
     cleanup(&pool, &seeded).await;
     assert!(
@@ -136,7 +137,8 @@ async fn failure_and_expiry_records_owe_phase_two() {
     ] {
         let seeded = seed_record(&pool, kind).await;
 
-        let outcome = replay_of_committed_write(&broker, seeded.task_id, true).await;
+        let outcome =
+            replay_of_committed_write(&broker, seeded.task_id, TaskOrigin::GraphNode).await;
 
         cleanup(&pool, &seeded).await;
         assert!(
@@ -159,7 +161,7 @@ async fn a_consumed_record_owes_nothing() {
     let pool = crate::test_support::migrated_pool().await;
     let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
 
-    let outcome = replay_of_committed_write(&broker, Uuid::new_v4(), true).await;
+    let outcome = replay_of_committed_write(&broker, Uuid::new_v4(), TaskOrigin::GraphNode).await;
 
     assert!(
         matches!(outcome, Ok(FinalizeOutcome::Finalized)),
@@ -174,7 +176,7 @@ async fn a_plain_task_replay_owes_nothing() {
     let pool = crate::test_support::migrated_pool().await;
     let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
 
-    let outcome = replay_of_committed_write(&broker, Uuid::new_v4(), false).await;
+    let outcome = replay_of_committed_write(&broker, Uuid::new_v4(), TaskOrigin::Plain).await;
 
     assert!(
         matches!(outcome, Ok(FinalizeOutcome::Finalized)),

@@ -61,6 +61,7 @@ use crate::db::{
 use crate::events::{Priority, RunTrace, TraceCarrierText};
 use crate::telemetry::trace_carrier::{StoredTraceId, TRACE_ID_BYTES};
 use crate::worker::claim_skips::SKIP_SPAN;
+use crate::worker::executor::protocol::TaskOrigin;
 use crate::worker::retry::RECLAIM_FLOOR;
 
 /// The most rows one release statement takes (the bound of
@@ -525,7 +526,7 @@ pub struct ClaimedRow {
     pub input: String,
     pub task_options: Option<String>,
     pub execution: Execution,
-    pub is_workflow_task: bool,
+    pub task_origin: TaskOrigin,
     /// The claim generation of this claim.
     pub claimed_at: DateTime<Utc>,
     /// The retries the row used before this claim, from 0.
@@ -594,7 +595,7 @@ struct ClaimWireRow {
     input: Option<String>,
     task_options: Option<String>,
     execution: Option<String>,
-    is_workflow_task: Option<bool>,
+    task_origin: Option<String>,
     claimed_at: Option<DateTime<Utc>>,
     retry_count: Option<i32>,
     max_retries: Option<i32>,
@@ -698,7 +699,7 @@ fn claim_wire_row(row: &Row, statement: &TypedStatement) -> Result<ClaimWireRow,
         input: column(row, statement, "input")?,
         task_options: column(row, statement, "task_options")?,
         execution: column(row, statement, "execution")?,
-        is_workflow_task: column(row, statement, "is_workflow_task")?,
+        task_origin: column(row, statement, "task_origin")?,
         claimed_at: column(row, statement, "claimed_at")?,
         retry_count: column(row, statement, "retry_count")?,
         max_retries: column(row, statement, "max_retries")?,
@@ -755,6 +756,10 @@ fn decode_claimed_row(row: ClaimWireRow, read: ClaimRead) -> Result<ClaimedRow, 
              {execution_text:?}, which is not an Execution value"
         )
     })?;
+    let task_origin_text = row.task_origin.ok_or_else(|| required("task_origin"))?;
+    let task_origin = TaskOrigin::parse(&task_origin_text).map_err(|refusal| {
+        format!("a CLAIMED row of horsies_claim: claimed task {id}: {refusal}")
+    })?;
     // The table holds `retry_count >= 0` and `priority BETWEEN 1 AND 100`.
     let retry_count = row.retry_count.ok_or_else(|| required("retry_count"))?;
     if retry_count < 0 {
@@ -779,9 +784,7 @@ fn decode_claimed_row(row: ClaimWireRow, read: ClaimRead) -> Result<ClaimedRow, 
         input: row.input.ok_or_else(|| required("input"))?,
         task_options: row.task_options,
         execution,
-        is_workflow_task: row
-            .is_workflow_task
-            .ok_or_else(|| required("is_workflow_task"))?,
+        task_origin,
         claimed_at: row.claimed_at.ok_or_else(|| required("claimed_at"))?,
         retry_count,
         max_retries: row.max_retries.ok_or_else(|| required("max_retries"))?,
@@ -855,7 +858,7 @@ fn decode_short_row(row: ClaimWireRow) -> Result<NonZeroU32, String> {
         input,
         task_options,
         execution,
-        is_workflow_task,
+        task_origin,
         claimed_at,
         retry_count,
         max_retries,
@@ -872,7 +875,7 @@ fn decode_short_row(row: ClaimWireRow) -> Result<NonZeroU32, String> {
         input.is_some(),
         task_options.is_some(),
         execution.is_some(),
-        is_workflow_task.is_some(),
+        task_origin.is_some(),
         claimed_at.is_some(),
         retry_count.is_some(),
         max_retries.is_some(),

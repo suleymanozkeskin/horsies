@@ -14,7 +14,7 @@
 //!   and the node of an abandoned task is READY again with no task,
 //!   [`StopBeforeStart::Abandoned`];
 //! - the workflow is CANCELLED: the claim is cancelled
-//!   (`WORKFLOW_CANCEL_CLAIM`, also a row requeued to PENDING), and the node
+//!   (`RUN_CANCEL_CLAIM`, also a row requeued to PENDING), and the node
 //!   of a cancelled task is skipped, [`StopBeforeStart::Cancelled`];
 //! - the claim is still startable and a node links it live in a RUNNING
 //!   workflow: nothing is written; a resume came first, and the caller runs

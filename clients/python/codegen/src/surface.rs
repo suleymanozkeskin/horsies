@@ -502,7 +502,7 @@ const FINISH_WORKFLOW_SUCCESS_OUTCOME: &str = "WorkflowSuccessApplied | AttemptA
      AttemptLostClaim | AttemptSourceStateConflict | AttemptTaskAbsent | AttemptWriteFailed";
 const GUARD_TEXT: &str = "Literal['CLAIM', 'DEADLINE', 'STALENESS', 'RETRY_COUNT', \
      'WORKFLOW_STATUS', 'WORKFLOW_LINK_ABSENT', 'WORKFLOW_LINK_STATE', \
-     'FOREIGN_TERMINALIZATION', 'WORKFLOW_TASK']";
+     'FOREIGN_TERMINALIZATION', 'NOT_A_PLAIN_TASK']";
 const MARK_STALE_RUNNING_OUTCOME: &str =
     "StaleRunningRecovered | StaleRunningScanFull | StaleRunningScanFailed";
 const ENSURE_PARTITION_COVERAGE_OUTCOME: &str =
@@ -2198,7 +2198,7 @@ const RECORD_CLASSES: &[StubClass] = &[
                 "execution",
                 "Literal['ISOLATED', 'SHARED_ASYNC', 'SHARED_THREAD']",
             ),
-            property("is_workflow_task", "bool"),
+            property("task_origin", "Literal['PLAIN', 'GRAPH_NODE']"),
             property("claimed_at", "datetime.datetime"),
             property("retry_count", "int"),
             property("max_retries", "int"),
@@ -3600,7 +3600,7 @@ const HISTORY_CLASSES: &[StubClass] = &[
         name: "RerunNotEligibleRecord",
         doc: "The source is not eligible for a rerun.",
         constructor: Constructor::NoConstructor,
-        properties: &[property("source_task_id", "uuid.UUID"), property("reason", "Literal['COMPLETED_SOURCE', 'WORKFLOW_TASK']")],
+        properties: &[property("source_task_id", "uuid.UUID"), property("reason", "Literal['COMPLETED_SOURCE', 'NOT_A_PLAIN_TASK']")],
         methods: &[],
     },
     StubClass {

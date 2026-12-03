@@ -190,7 +190,7 @@ async fn seed_running(pool: &TestPool, finalizing: bool) -> RunClaim {
             claimed_at, claimed_by_worker_id, claim_expires_at, started_at,
             finalizing_at, finalizing_by_worker_id, worker_pid, worker_hostname,
             worker_process_name, retry_count, max_retries, next_retry_at, good_until,
-            is_workflow_task, updated_at, retain_rerun_input, rerun_of_task_id,
+            task_origin, updated_at, retain_rerun_input, rerun_of_task_id,
             rerun_root_task_id
         ) VALUES (
             $1, 'run_claim_states_spec', 'default', 100, '{}', NULL, 'ISOLATED',
@@ -199,7 +199,7 @@ async fn seed_running(pool: &TestPool, finalizing: bool) -> RunClaim {
             $2, $3, NULL, NOW(),
             CASE WHEN $4 THEN NOW() END, CASE WHEN $4 THEN $3 END, 4242, 'claim-host',
             'claim-process', 0, 0, NULL, NULL,
-            FALSE, NOW(), FALSE, NULL,
+            'PLAIN', NOW(), FALSE, NULL,
             NULL
         )",
     )

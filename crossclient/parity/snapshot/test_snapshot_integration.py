@@ -143,7 +143,7 @@ def test_catalog_covers_every_column_of_a_fresh_install(
     # and a horizon of 6) and 4 daily standard_30d leaves (today and a horizon
     # of 3); the lookup manifest of the forever leaf and the 4 daily leaves.
     assert {name: count for name, count in rows.items() if count} == {
-        'horsies_migrations': 37,
+        'horsies_migrations': 38,
         'horsies_schema_version': 1,
         'horsies_client_family': 1,
         'horsies_release_line': 1,

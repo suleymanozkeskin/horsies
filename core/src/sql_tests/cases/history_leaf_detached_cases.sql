@@ -14,12 +14,12 @@ SET client_min_messages = notice;
 -- The published history readers, as stand-ins that probe the history parent.
 CREATE FUNCTION horsies_task_provenance_staged(p_task_id uuid)
 RETURNS TABLE (
-    task_id uuid, status text, terminal_at timestamptz, terminalization_kind text, is_workflow_task boolean,
+    task_id uuid, status text, terminal_at timestamptz, terminalization_kind text, task_origin text,
     command_fingerprint_version smallint, command_fingerprint bytea, sent_at timestamptz
 )
 LANGUAGE plpgsql STABLE AS $$
 BEGIN
-    RETURN QUERY SELECT h.task_id, h.status::text, h.terminal_at, h.terminalization_kind::text, h.is_workflow_task,
+    RETURN QUERY SELECT h.task_id, h.status::text, h.terminal_at, h.terminalization_kind::text, h.task_origin,
         h.command_fingerprint_version, h.command_fingerprint, h.sent_at
     FROM horsies_task_history AS h WHERE h.task_id = p_task_id LIMIT 1;
 END
@@ -86,7 +86,7 @@ CREATE FUNCTION fixture_task(p_id uuid, p_status text, p_class text) RETURNS voi
         created_at, command_fingerprint_version, command_fingerprint, idempotency_key_digest, status, enqueued_at,
         claimed_at, claimed_by_worker_id, claim_expires_at, started_at, finalizing_at, finalizing_by_worker_id,
         worker_pid, worker_hostname, worker_process_name, retry_count, max_retries, next_retry_at, good_until,
-        is_workflow_task, updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
+        task_origin, updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
     ) VALUES (
         p_id, 'fixture.task', 'default', 50, '{"a":1}', NULL, 'ISOLATED', p_class, now(),
         now(), 1::smallint, sha256(convert_to(p_id::text, 'UTF8')), NULL, p_status, now(),
@@ -99,7 +99,7 @@ CREATE FUNCTION fixture_task(p_id uuid, p_status text, p_class text) RETURNS voi
         CASE WHEN p_status = 'RUNNING' THEN 'host' END,
         CASE WHEN p_status = 'RUNNING' THEN 'proc' END,
         0, 3, NULL, now() + interval '1 hour',
-        FALSE, now(), TRUE, NULL, NULL
+        'PLAIN', now(), TRUE, NULL, NULL
     )
 $$;
 

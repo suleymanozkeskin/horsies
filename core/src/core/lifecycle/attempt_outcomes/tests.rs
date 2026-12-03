@@ -69,7 +69,7 @@ fn applied_extra() -> FailedAttemptColumns {
         retry_count: None,
         next_retry_at: None,
         good_until: None,
-        is_workflow_task: Some(false),
+        task_origin: Some("PLAIN".to_owned()),
         queue_name: Some("q1".to_owned()),
         task_name: Some("task_a".to_owned()),
         facts: no_facts(),
@@ -91,7 +91,7 @@ fn retry_extra() -> FailedAttemptColumns {
         retry_count: Some(2),
         next_retry_at: Some(later()),
         good_until: None,
-        is_workflow_task: None,
+        task_origin: None,
         queue_name: Some("q1".to_owned()),
         task_name: None,
         facts: no_facts(),
@@ -113,7 +113,7 @@ fn miss_extra() -> FailedAttemptColumns {
         retry_count: None,
         next_retry_at: None,
         good_until: None,
-        is_workflow_task: None,
+        task_origin: None,
         queue_name: None,
         task_name: None,
         facts: no_facts(),
@@ -171,7 +171,7 @@ fn a_plain_failure_is_applied_and_woken() {
 #[test]
 fn a_workflow_failure_owes_phase_two() {
     let extra = FailedAttemptColumns {
-        is_workflow_task: Some(true),
+        task_origin: Some("GRAPH_NODE".to_owned()),
         facts: facts(true, Some("NONE")),
         ..applied_extra()
     };
@@ -204,7 +204,7 @@ fn the_node_facts_give_the_phase_two_step() {
     ];
     for (node_facts, step) in cases {
         let extra = FailedAttemptColumns {
-            is_workflow_task: Some(true),
+            task_origin: Some("GRAPH_NODE".to_owned()),
             facts: node_facts,
             ..applied_extra()
         };
@@ -227,7 +227,7 @@ fn node_facts_that_disagree_or_are_unknown_fail_closed() {
         facts(true, Some("SOMETIMES")),
     ] {
         let extra = FailedAttemptColumns {
-            is_workflow_task: Some(true),
+            task_origin: Some("GRAPH_NODE".to_owned()),
             facts: node_facts,
             ..applied_extra()
         };
@@ -414,7 +414,7 @@ fn a_column_against_its_outcome_fails_closed() {
             "applied_without_the_task_kind",
             applied_raw(),
             FailedAttemptColumns {
-                is_workflow_task: None,
+                task_origin: None,
                 ..applied_extra()
             },
         ),
@@ -422,7 +422,7 @@ fn a_column_against_its_outcome_fails_closed() {
             "phase_two_without_a_task_name",
             applied_raw(),
             FailedAttemptColumns {
-                is_workflow_task: Some(true),
+                task_origin: Some("GRAPH_NODE".to_owned()),
                 task_name: None,
                 ..applied_extra()
             },
@@ -484,7 +484,7 @@ fn a_column_against_its_outcome_fails_closed() {
             "workflow_failure_without_the_dependents_fact",
             applied_raw(),
             FailedAttemptColumns {
-                is_workflow_task: Some(true),
+                task_origin: Some("GRAPH_NODE".to_owned()),
                 ..applied_extra()
             },
         ),
@@ -581,7 +581,7 @@ fn a_stale_plain_failure_owes_nothing() {
 #[test]
 fn a_stale_workflow_failure_owes_phase_two() {
     let extra = FailedAttemptColumns {
-        is_workflow_task: Some(true),
+        task_origin: Some("GRAPH_NODE".to_owned()),
         facts: facts(false, Some("NONE")),
         ..applied_extra()
     };
@@ -673,7 +673,7 @@ fn a_stale_row_against_its_outcome_fails_closed() {
             "workflow_failure_without_dependents_fact",
             stale_applied_raw(),
             FailedAttemptColumns {
-                is_workflow_task: Some(true),
+                task_origin: Some("GRAPH_NODE".to_owned()),
                 ..applied_extra()
             },
         ),

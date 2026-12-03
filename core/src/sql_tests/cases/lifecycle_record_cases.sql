@@ -93,7 +93,7 @@ CREATE FUNCTION lr_task(
         created_at, command_fingerprint_version, command_fingerprint, idempotency_key_digest, status, enqueued_at,
         claimed_at, claimed_by_worker_id, claim_expires_at, started_at, finalizing_at, finalizing_by_worker_id,
         worker_pid, worker_hostname, worker_process_name, retry_count, max_retries, next_retry_at, good_until,
-        is_workflow_task, updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id, trace_carrier,
+        task_origin, updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id, trace_carrier,
         trace_id, attempt_claims, first_claimed_at
     ) VALUES (
         p_id, 'lr.task', p_queue, 100, '{"x":1}', NULL, 'ISOLATED', 'forever', now(),
@@ -110,7 +110,7 @@ CREATE FUNCTION lr_task(
         CASE WHEN p_status = 'RUNNING' THEN 'host-a' END,
         CASE WHEN p_status = 'RUNNING' THEN 'worker-7' END,
         0, 3, NULL, NULL,
-        p_is_workflow, now(), TRUE, NULL, NULL, NULL,
+        CASE WHEN p_is_workflow THEN 'GRAPH_NODE' ELSE 'PLAIN' END, now(), TRUE, NULL, NULL, NULL,
         NULL, p_claims, p_first_claimed_at
     )
 $$;

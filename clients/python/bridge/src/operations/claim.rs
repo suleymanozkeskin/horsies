@@ -155,7 +155,8 @@ pub struct ClaimedRowRecord {
     pub task_options: Option<String>,
     /// `ISOLATED`, `SHARED_ASYNC` or `SHARED_THREAD`.
     pub execution: String,
-    pub is_workflow_task: bool,
+    /// `PLAIN` or `GRAPH_NODE`: the origin of the task row.
+    pub task_origin: &'static str,
     pub claimed_at: DateTime<Utc>,
     pub retry_count: i32,
     pub max_retries: i32,
@@ -170,7 +171,7 @@ impl From<ClaimedRow> for ClaimedRowRecord {
             input: row.input,
             task_options: row.task_options,
             execution: row.execution.as_str().to_owned(),
-            is_workflow_task: row.is_workflow_task,
+            task_origin: row.task_origin.as_str(),
             claimed_at: row.claimed_at,
             retry_count: row.retry_count,
             max_retries: row.max_retries,
@@ -275,6 +276,8 @@ pub async fn claim_pass_operation(
 
 #[cfg(test)]
 mod tests {
+    use horsies_core::TaskOrigin;
+
     use super::*;
 
     #[test]
@@ -304,7 +307,7 @@ mod tests {
             input: "{}".to_owned(),
             task_options: None,
             execution: Execution::SharedAsync,
-            is_workflow_task: false,
+            task_origin: TaskOrigin::Plain,
             claimed_at: Utc::now(),
             retry_count: 0,
             max_retries: 3,

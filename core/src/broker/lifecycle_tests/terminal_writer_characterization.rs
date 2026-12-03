@@ -95,19 +95,19 @@ fn scenarios_of(kind: TerminalizationKind) -> (Scenario, Scenario) {
             matrix("abandon_owned_nodes_reports_per_ordinal_in_caller_order"),
             functions("one_ordered_outcome_per_input_across_every_outcome_abandon"),
         ),
-        TerminalizationKind::PauseAbandonWorkflow => (
+        TerminalizationKind::PauseAbandonSweep => (
             functions("pause_applies_only_under_both_live_guards"),
             matrix("abandon_nodes_of_paused_workflows_reaches_only_paused_enqueued"),
         ),
-        TerminalizationKind::WorkflowCancelClaim => (
+        TerminalizationKind::RunCancelClaim => (
             matrix("cancel_owned_node_honors_requeued_pending_carveout"),
             functions("a_stale_claim_is_lost"),
         ),
-        TerminalizationKind::WorkflowCancelClaimBatch => (
+        TerminalizationKind::RunCancelClaimBatch => (
             matrix("cancel_owned_nodes_batch_applies_owned_claims"),
             functions("one_ordered_outcome_per_input_across_every_outcome_cancel"),
         ),
-        TerminalizationKind::WorkflowCancelWorkflow => (
+        TerminalizationKind::RunCancelSweep => (
             functions("cancel_accepts_all_three_legacy_task_source_states"),
             functions("cancel_refuses_a_live_workflow_or_non_enqueued_link"),
         ),
