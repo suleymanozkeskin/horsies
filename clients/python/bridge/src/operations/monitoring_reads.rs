@@ -710,8 +710,8 @@ mod tests {
     #[test]
     fn a_run_state_is_read_by_its_stored_text() {
         assert_eq!(run_state(None), Ok(None));
-        for state in RunState::ALL {
-            assert_eq!(run_state(Some(state.stored_text())), Ok(Some(state)));
+        for state in RunState::VARIANTS.iter().copied() {
+            assert_eq!(run_state(Some(state.wire_value())), Ok(Some(state)));
         }
         let refused = run_state(Some("PENDING")).expect_err("PENDING is no run state");
         assert!(refused.contains("\"PENDING\""), "{refused}");

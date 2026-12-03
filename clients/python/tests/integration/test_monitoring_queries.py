@@ -30,7 +30,7 @@ from typing import Any, AsyncGenerator
 import pytest
 import pytest_asyncio
 
-from horsies._catalog.status import WorkflowStatus
+from horsies import WorkflowStatus
 from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.monitoring import MonitoringWindow
 from tests.integration.autocommit_support import proxied_url, steady_state_turns, upstream_of

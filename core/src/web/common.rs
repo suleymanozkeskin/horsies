@@ -8,6 +8,7 @@ use axum::Json;
 use serde::Serialize;
 
 use crate::broker::DatabaseOperationError;
+use crate::catalog::CodeEnum;
 use crate::db::Transience;
 use crate::monitoring::{
     database_failure_status, ErrorCategory, MonitoringQueryError, PageRefused, SortDirection,
@@ -438,7 +439,10 @@ pub(crate) fn parse_run_state(raw: Option<&str>) -> Result<Option<RunState>, Api
         return Ok(None);
     };
     RunState::try_from(text).map(Some).map_err(|unknown| {
-        let accepted: Vec<&str> = RunState::ALL.into_iter().map(RunState::stored_text).collect();
+        let accepted: Vec<&str> = <RunState as CodeEnum>::VARIANTS
+            .iter()
+            .map(CodeEnum::wire_value)
+            .collect();
         ApiError::InvalidInput(format!(
             "Query parameter status: '{unknown}' is not a run state. Accepted: {}.",
             accepted.join(", ")

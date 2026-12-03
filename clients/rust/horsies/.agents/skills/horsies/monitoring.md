@@ -153,7 +153,7 @@ Query builders:
 | `TaskFacetsQuery::new(window)` | `.with_filters`, `.with_statuses`, `.with_error_categories` |
 | `TaskBreakdownQuery::new(window, group_by)` | `.with_filters`, `.with_limit(1..=500)` (default 50) |
 | `TaskListQuery::new(window)` | `.with_filters`, `.with_sort(TaskSortField, SortDirection)`, `.with_pagination(offset, limit)`: limit 1 to 200, `offset + limit` at most 500 (`MAX_TASK_PAGE_REACH`) |
-| `WorkflowRunsQuery::new()` | `.with_workflow_name(Option<String>)`, `.with_status(Option<WorkflowStatus>)`, `.with_limit(n)` (default 30) |
+| `WorkflowRunsQuery::new()` | `.with_workflow_name(Option<String>)`, `.with_status(Option<WorkflowStatus>)`, `.with_limit(n)` (default 30); `WorkflowStatus` is `horsies::workflow::WorkflowStatus` |
 
 - `TaskFilters` has `statuses`, `task_names`, `queues`, `workers`,
   `error_codes`, `error_categories` and `retried_only`.
