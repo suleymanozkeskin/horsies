@@ -582,7 +582,7 @@ async fn two_failed_children_keep_the_first_error_on_the_parent() {
     .await;
 
     let row = workflow(&pool, parent_id).await;
-    assert_eq!(row.status, "RUNNING");
+    assert_eq!(row.status, "ACTIVE");
     let error = row.error.expect("the parent stores the first error");
     assert!(error.contains(&child1.to_string()), "{error}");
     assert!(!error.contains(&child2.to_string()), "{error}");

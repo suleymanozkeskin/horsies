@@ -76,6 +76,7 @@ RESIDUE_TOKENS: Final[tuple[str, ...]] = (
     *TABLE_RENAMES,
     *COLUMN_RENAMES,
     "is_subworkflow",
+    "allow_failed_deps",
 )
 
 CHILD_GRAPH: Final = "node_kind = 'CHILD_GRAPH'"
@@ -89,6 +90,42 @@ TASK_DETAIL_RESULT: Final = "result column of horsies_monitoring_task_detail (fu
 FAILED_ATTEMPT_RESULT: Final = "result column of horsies_finish_failed_attempt (function results keep their names)"
 HISTORY_COLUMN: Final = "column of horsies_task_history: its run link is renamed with the task origin, not here"
 PARAMETER_ARRAY: Final = "column of the unnest of the parameter p_node_is_subworkflow (parameters keep their names)"
+TOLERANCE_PARAMETER_ARRAY: Final = (
+    "column of the unnest of the parameter p_node_allow_failed_deps (parameters keep their names)"
+)
+
+# allow_failed_deps becomes allow_failed_dependencies: true is ALL, false is NONE. A body reads ALL as it read true.
+ALL_FAILED_ALLOWED: Final = "allow_failed_dependencies = 'ALL'"
+TOLERANCE_OF_FLAG: Final = "CASE WHEN n.allow_failed_deps THEN 'ALL' ELSE 'NONE' END"
+
+# A new run is a GRAPH run with its graph BUILT: the start writes its nodes in the same statement.
+RUN_COLUMNS_END: Final = "trace_carrier, trace_id, command_fingerprint_version, command_fingerprint\n    ) VALUES ("
+RUN_COLUMNS_END_NEW: Final = (
+    "trace_carrier, trace_id, command_fingerprint_version, command_fingerprint, form, build_stage\n    ) VALUES ("
+)
+
+# A run-level event sets its run-level link to its run.
+RUN_EVENT_COLUMNS: Final = "terminalization_kind\n{indent})\n{indent}SELECT p.id, nextval('horsies_run_event_id'), "
+
+
+def run_level_event(indent: str, old_kind: str, new_kind: str) -> tuple[Edit, Edit]:
+    """The edits of one run-level event insert: the link column and the renamed kind."""
+    return (
+        Edit(
+            RUN_EVENT_COLUMNS.format(indent=indent),
+            RUN_EVENT_COLUMNS.format(indent=indent).replace("terminalization_kind\n", "terminalization_kind, run_level_run_id\n"),
+        ),
+        Edit(f"'{old_kind}', now(), NULL, NULL, NULL, NULL\n", f"'{new_kind}', now(), NULL, NULL, NULL, NULL, p.id\n"),
+    )
+
+
+# The phase-2 record writers write GRAPH_NODE: no other origin has a record yet.
+PENDING_COLUMNS: Final = "quarantine_task_id, created_at, attempt_count, last_attempt_at, last_failure_class\n        )"
+PENDING_COLUMNS_NEW: Final = (
+    "quarantine_task_id, created_at, attempt_count, last_attempt_at, last_failure_class, task_origin\n        )"
+)
+PENDING_VALUES: Final = "NULL, statement_timestamp(), 0, NULL, NULL\n"
+PENDING_VALUES_NEW: Final = "NULL, statement_timestamp(), 0, NULL, NULL, 'GRAPH_NODE'\n"
 
 
 def run_state(old: str, new: str, count: int = 1) -> Edit:
@@ -125,12 +162,35 @@ FUNCTION_EDITS: Final[dict[str, FunctionEdits]] = {
         keeps=(Keep("downstream_subworkflow", 1, FAILED_ATTEMPT_RESULT),),
     ),
     "horsies_move_task_to_history": FunctionEdits(
-        edits=(Edit("rerun_root_task_id, run_id, is_workflow_task,", "rerun_root_task_id, workflow_id, is_workflow_task,"),),
+        edits=(
+            Edit("rerun_root_task_id, run_id, is_workflow_task,", "rerun_root_task_id, workflow_id, is_workflow_task,"),
+            Edit(PENDING_COLUMNS, PENDING_COLUMNS_NEW),
+            Edit(PENDING_VALUES + "        );", PENDING_VALUES_NEW + "        );"),
+        ),
         keeps=(Keep("workflow_id", 1, HISTORY_COLUMN),),
     ),
     "horsies_move_tasks_to_history": FunctionEdits(
-        edits=(Edit("rerun_root_task_id, run_id, is_workflow_task,", "rerun_root_task_id, workflow_id, is_workflow_task,"),),
+        edits=(
+            Edit("rerun_root_task_id, run_id, is_workflow_task,", "rerun_root_task_id, workflow_id, is_workflow_task,"),
+            Edit(PENDING_COLUMNS, PENDING_COLUMNS_NEW),
+            Edit(PENDING_VALUES + "        FROM horsies_tasks AS t", PENDING_VALUES_NEW + "        FROM horsies_tasks AS t"),
+        ),
         keeps=(Keep("workflow_id", 1, HISTORY_COLUMN),),
+    ),
+    "horsies_phase2_quarantine_one": FunctionEdits(
+        edits=(
+            Edit("            quarantined_at\n        ) VALUES (", "            quarantined_at, task_origin\n        ) VALUES ("),
+            Edit("            statement_timestamp()\n        );", "            statement_timestamp(), 'GRAPH_NODE'\n        );"),
+        ),
+    ),
+    # BLOCKED waits for an operator: the done notice wakes a waiting get, which answers with the blocked outcome.
+    "horsies_notify_workflow_status_change": FunctionEdits(
+        edits=(
+            Edit(
+                "NEW.status IN ('COMPLETED', 'FAILED', 'CANCELLED', 'PAUSED', 'EXPIRED')",
+                "NEW.status IN ('COMPLETED', 'FAILED', 'CANCELLED', 'PAUSED', 'EXPIRED', 'BLOCKED')",
+            ),
+        ),
     ),
     "horsies_monitoring_workflow_node": FunctionEdits(
         edits=(
@@ -153,8 +213,13 @@ FUNCTION_EDITS: Final[dict[str, FunctionEdits]] = {
                 "NULL, n.is_subworkflow, NULL, n.child_workflow_name,",
                 "NULL, CASE WHEN n.is_subworkflow THEN 'CHILD_GRAPH' ELSE 'TASK' END, NULL, n.child_workflow_name,",
             ),
+            Edit("context_from, allow_failed_deps, join_type,", "context_from, allow_failed_dependencies, join_type,"),
+            Edit("n.allow_failed_deps, n.join_type,", f"{TOLERANCE_OF_FLAG}, n.join_type,"),
         ),
-        keeps=(Keep("is_subworkflow", 3, PARAMETER_ARRAY),),
+        keeps=(
+            Keep("is_subworkflow", 3, PARAMETER_ARRAY),
+            Keep("allow_failed_deps", 2, TOLERANCE_PARAMETER_ARRAY),
+        ),
     ),
     "horsies_workflow_start_failed_node": FunctionEdits(edits=(Edit("n.is_subworkflow", f"n.{CHILD_GRAPH}"),)),
     "horsies_workflow_start_tree": FunctionEdits(
@@ -176,6 +241,7 @@ FUNCTION_EDITS: Final[dict[str, FunctionEdits]] = {
         edits=(
             Edit("RETURNING n.id, n.node_index, n.is_subworkflow", "RETURNING n.id, n.node_index, n.node_kind"),
             Edit("q.is_subworkflow", f"q.{CHILD_GRAPH}"),
+            Edit("NOT d.allow_failed_deps AS skip_after_ready", "d.allow_failed_dependencies <> 'ALL' AS skip_after_ready"),
         ),
     ),
     "horsies_workflow_promote": FunctionEdits(
@@ -185,11 +251,21 @@ FUNCTION_EDITS: Final[dict[str, FunctionEdits]] = {
             run_state("v_wf.status <> 'RUNNING'", "v_wf.status <> 'ACTIVE'"),
         ),
     ),
-    "horsies_monitoring_workflow_run": FunctionEdits(edits=(Edit("n.is_subworkflow", f"n.{CHILD_GRAPH}", 2),)),
+    "horsies_monitoring_workflow_run": FunctionEdits(
+        edits=(
+            Edit("n.is_subworkflow", f"n.{CHILD_GRAPH}", 2),
+            Edit("n.dependencies, n.allow_failed_deps,", f"n.dependencies, (n.{ALL_FAILED_ALLOWED}),"),
+        ),
+    ),
     "horsies_workflow_start_child_row": FunctionEdits(
         edits=(
             Edit("n.is_subworkflow", f"n.{CHILD_GRAPH}"),
             run_state("p_definition_keys[p_position], 'RUNNING',", "p_definition_keys[p_position], 'ACTIVE',"),
+            Edit(RUN_COLUMNS_END, RUN_COLUMNS_END_NEW),
+            Edit(
+                "p_trace_carrier, p_trace_id, NULL, NULL\n    );",
+                "p_trace_carrier, p_trace_id, NULL, NULL, 'GRAPH', 'BUILT'\n    );",
+            ),
         ),
     ),
     "horsies_workflow_child_start": FunctionEdits(
@@ -220,7 +296,15 @@ FUNCTION_EDITS: Final[dict[str, FunctionEdits]] = {
             run_state("AND status = 'RUNNING';", "AND status = 'ACTIVE';", 2),
         ),
     ),
-    "horsies_workflow_fail_orphaned": FunctionEdits(edits=(run_state("AND w.status = 'RUNNING'", "AND w.status = 'ACTIVE'"),)),
+    # Case 4 fails a GRAPH run whose graph is BUILT and has no node: an AWAITING_BUILD run has no node yet.
+    "horsies_workflow_fail_orphaned": FunctionEdits(
+        edits=(
+            run_state(
+                "      AND w.status = 'RUNNING'\n",
+                "      AND w.status = 'ACTIVE'\n      AND w.form = 'GRAPH'\n      AND w.build_stage = 'BUILT'\n",
+            ),
+        ),
+    ),
     "horsies_workflow_move_descendants": FunctionEdits(
         edits=(
             run_state(
@@ -236,18 +320,21 @@ FUNCTION_EDITS: Final[dict[str, FunctionEdits]] = {
         edits=(
             run_state("w.status = 'RUNNING'", "w.status = 'ACTIVE'"),
             run_state("move_descendants(p_workflow_id, 'RUNNING', 'PAUSED')", "move_descendants(p_workflow_id, 'ACTIVE', 'PAUSED')"),
+            *run_level_event("    ", "WORKFLOW_PAUSED", "RUN_PAUSED"),
         ),
     ),
     "horsies_workflow_resume": FunctionEdits(
         edits=(
             run_state("SET status = 'RUNNING', updated_at = now()", "SET status = 'ACTIVE', updated_at = now()"),
             run_state("move_descendants(p_workflow_id, 'PAUSED', 'RUNNING')", "move_descendants(p_workflow_id, 'PAUSED', 'ACTIVE')"),
+            *run_level_event("    ", "WORKFLOW_RESUMED", "RUN_RESUMED"),
         ),
     ),
     "horsies_workflow_record_failure": FunctionEdits(
         edits=(
             run_state("AND status = 'RUNNING';", "AND status = 'ACTIVE';", 2),
             run_state("move_descendants(p_workflow_id, 'RUNNING', 'PAUSED')", "move_descendants(p_workflow_id, 'ACTIVE', 'PAUSED')"),
+            *run_level_event("                ", "WORKFLOW_PAUSED", "RUN_PAUSED"),
         ),
     ),
     "horsies_workflow_phase2_record_raise": FunctionEdits(
@@ -262,11 +349,34 @@ FUNCTION_EDITS: Final[dict[str, FunctionEdits]] = {
     "horsies_workflow_recovery_record_raise": FunctionEdits(
         edits=(run_state("IF v_status <> 'RUNNING' THEN", "IF v_status <> 'ACTIVE' THEN"),),
     ),
+    # The audit reads GRAPH runs on the recovery scan index. A run with no node is an orphan only when its graph is
+    # BUILT.
     "horsies_workflow_recovery_audit_page": FunctionEdits(
-        edits=(run_state("AND w.status = 'RUNNING'", "AND w.status = 'ACTIVE'", 3),),
+        edits=(
+            run_state("            WHERE c.cycle_upper_id IS NULL\n              AND w.status = 'RUNNING'\n",
+                      "            WHERE c.cycle_upper_id IS NULL\n              AND w.status = 'ACTIVE'\n"
+                      "              AND w.form = 'GRAPH'\n"),
+            run_state("                      AND w.status = 'RUNNING'\n",
+                      "                      AND w.status = 'ACTIVE'\n                      AND w.form = 'GRAPH'\n", 2),
+            Edit("        SELECT page.created_at, page.id, page.name\n",
+                 "        SELECT page.created_at, page.id, page.name, page.build_stage\n"),
+            Edit("            SELECT bounded.created_at, bounded.id, bounded.name\n",
+                 "            SELECT bounded.created_at, bounded.id, bounded.name, bounded.build_stage\n"),
+            Edit("                    SELECT w.created_at, w.id, w.name\n",
+                 "                    SELECT w.created_at, w.id, w.name, w.build_stage\n", 2),
+            Edit("        SELECT s.created_at, s.id, s.name,\n", "        SELECT s.created_at, s.id, s.name, s.build_stage,\n"),
+            Edit("FILTER (WHERE NOT k.has_tasks)", "FILTER (WHERE NOT k.has_tasks AND k.build_stage = 'BUILT')", 2),
+        ),
     ),
     "horsies_workflow_start_top_row": FunctionEdits(
-        edits=(run_state("p_definition_keys[1], 'RUNNING',", "p_definition_keys[1], 'ACTIVE',"),),
+        edits=(
+            run_state("p_definition_keys[1], 'RUNNING',", "p_definition_keys[1], 'ACTIVE',"),
+            Edit(RUN_COLUMNS_END, RUN_COLUMNS_END_NEW),
+            Edit(
+                "p_command_fingerprint_version, p_command_fingerprint\n    )",
+                "p_command_fingerprint_version, p_command_fingerprint, 'GRAPH', 'BUILT'\n    )",
+            ),
+        ),
     ),
     "horsies_workflow_task_stop_before_start": FunctionEdits(
         edits=(run_state("AND v_workflow_status = 'RUNNING'", "AND v_workflow_status = 'ACTIVE'"),),

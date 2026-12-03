@@ -748,20 +748,20 @@ SELECT test_attempt('00000000-0000-4000-8000-0000000000c1', 1, 'WORKER_FAILURE',
 INSERT INTO horsies_runs (
     id, name, definition_key, status, on_error, output_node_index, success_policy, result, error,
     parent_run_id, parent_node_index, root_run_id, depth, sent_at, created_at, started_at, completed_at,
-    updated_at
+    updated_at, form, build_stage
 ) VALUES (
     '00000000-0000-4000-8000-0000000000f1', 'wf', NULL, 'ACTIVE', 'fail', NULL, NULL, NULL, NULL,
-    NULL, NULL, '00000000-0000-4000-8000-0000000000f1', 0, now(), now(), now(), NULL, now()
+    NULL, NULL, '00000000-0000-4000-8000-0000000000f1', 0, now(), now(), now(), NULL, now(), 'GRAPH', 'BUILT'
 );
 INSERT INTO horsies_graph_nodes (
     id, run_id, node_index, node_id, task_name, input, queue_name, priority, dependencies, args_from,
-    context_from, allow_failed_deps, join_type, min_success, task_options, max_retries, execution,
+    context_from, allow_failed_dependencies, join_type, min_success, task_options, max_retries, execution,
     good_until, retention_class_key, downstream_child_graph, status, task_id, node_kind, child_run_id,
     child_workflow_name, child_builder_name, child_input_given, child_run_summary, result, error, created_at,
     started_at, completed_at
 ) VALUES (
     gen_random_uuid(), '00000000-0000-4000-8000-0000000000f1', 3, 'node_3', 'app.live', '{}', 'default', 50, '{}',
-    NULL, NULL, FALSE, 'all', NULL, NULL, 3, 'SHARED_ASYNC', NULL, 'forever', 'NONE', 'RUNNING',
+    NULL, NULL, 'NONE', 'all', NULL, NULL, 3, 'SHARED_ASYNC', NULL, 'forever', 'NONE', 'RUNNING',
     '00000000-0000-4000-8000-0000000000c1', 'TASK', NULL, NULL, NULL, NULL, NULL, NULL, NULL, now(), now(), NULL
 );
 UPDATE horsies_tasks SET trace_carrier = '{"traceparent":"c1"}', trace_id = decode(repeat('c1', 16), 'hex')

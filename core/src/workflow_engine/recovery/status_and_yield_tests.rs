@@ -91,9 +91,9 @@ async fn seed_running_workflow(pool: &TestPool) -> Uuid {
     sql::query(
         "INSERT INTO horsies_runs (
              id, name, status, on_error, definition_key, depth, root_run_id,
-             sent_at, created_at, started_at, updated_at
+             sent_at, created_at, started_at, updated_at, form, build_stage
          ) VALUES ($1, 'recovery_status', 'ACTIVE', 'fail', $2, 0, $1,
-                   NOW(), NOW(), NOW(), NOW())",
+                   NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')",
     )
     .bind(workflow_id)
     .bind(format!("tests.recovery_status.{}", workflow_id.simple()))
@@ -114,10 +114,10 @@ async fn seed_node(
     sql::query(
         "INSERT INTO horsies_graph_nodes (
              downstream_child_graph, id, run_id, node_index, node_id, task_name, input,
-             queue_name, priority, dependencies, allow_failed_deps, join_type, status,
+             queue_name, priority, dependencies, allow_failed_dependencies, join_type, status,
              node_kind, max_retries, execution, retention_class_key, created_at
          ) VALUES (
-             'NONE', $1, $2, $3, $4, 'recovery_status_task', '{}', 'default', 100, $5, FALSE,
+             'NONE', $1, $2, $3, $4, 'recovery_status_task', '{}', 'default', 100, $5, 'NONE',
              'all', $6, 'TASK', 0, 'ISOLATED', 'forever', NOW()
          )",
     )

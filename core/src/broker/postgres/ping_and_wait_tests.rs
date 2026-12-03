@@ -202,9 +202,9 @@ async fn a_workflow_wait_dropped_while_it_waits_unlistens_its_channel() {
     sql::query(
         "INSERT INTO horsies_runs (
              id, name, status, on_error, definition_key, depth,
-             root_run_id, sent_at, created_at, started_at, updated_at
+             root_run_id, sent_at, created_at, started_at, updated_at, form, build_stage
          ) VALUES ($1, 'workflow_wait_drop', 'ACTIVE', 'fail', $2, 0, $1,
-                   NOW(), NOW(), NOW(), NOW())",
+                   NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')",
     )
     .bind(workflow_id)
     .bind(format!("test.workflow-wait-drop.{workflow_id}"))

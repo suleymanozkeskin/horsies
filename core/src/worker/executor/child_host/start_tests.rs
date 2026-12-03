@@ -210,9 +210,9 @@ async fn link_to_workflow(pool: &TestPool, task_id: Uuid, workflow_status: &str)
     sql::query(
         "INSERT INTO horsies_runs (
              id, name, definition_key, status, on_error, depth, root_run_id,
-             sent_at, created_at, started_at, updated_at
+             sent_at, created_at, started_at, updated_at, form, build_stage
          ) VALUES ($1, 'start_workflow', NULL, $2, 'fail', 0, $1,
-                   NOW(), NOW(), NOW(), NOW())",
+                   NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')",
     )
     .bind(workflow_id)
     .bind(workflow_status)
@@ -222,10 +222,10 @@ async fn link_to_workflow(pool: &TestPool, task_id: Uuid, workflow_status: &str)
     sql::query(
         "INSERT INTO horsies_graph_nodes (
              downstream_child_graph, id, run_id, node_index, node_id, task_name, input,
-             queue_name, priority, dependencies, allow_failed_deps, join_type, max_retries,
+             queue_name, priority, dependencies, allow_failed_dependencies, join_type, max_retries,
              execution, retention_class_key, status, task_id, node_kind, created_at
          ) VALUES ('NONE', $1, $2, 0, 'only', 'app.tasks.start', '{}',
-                   'default', 100, '{}', FALSE, 'all', 0,
+                   'default', 100, '{}', 'NONE', 'all', 0,
                    'ISOLATED', 'forever', 'ENQUEUED', $3, 'TASK', NOW())",
     )
     .bind(Uuid::new_v4())
@@ -771,7 +771,7 @@ async fn a_resume_before_the_abandon_starts_the_task_on_the_next_attempt() {
     let (context, _peer) = context(&pool);
     let run = workflow_facts(task_id, generation);
     let mut resume = pool.begin().await.expect("begin the resume");
-    set_workflow_status(&mut resume, workflow_id, "RUNNING").await;
+    set_workflow_status(&mut resume, workflow_id, "ACTIVE").await;
     let driver = async {
         until_a_backend_waits_in(&pool, STOP_BEFORE_START_FUNCTION).await;
         resume.commit().await.expect("commit the resume");
@@ -790,7 +790,7 @@ async fn a_resume_before_the_abandon_starts_the_task_on_the_next_attempt() {
     assert_eq!(row["status"], "RUNNING");
     assert_eq!(
         node_and_workflow(&pool, workflow_id).await,
-        ("RUNNING".to_owned(), Some(task_id), "RUNNING".to_owned()),
+        ("RUNNING".to_owned(), Some(task_id), "ACTIVE".to_owned()),
     );
     remove_task(&pool, task_id).await;
     remove_workflow(&pool, workflow_id).await;
@@ -820,7 +820,7 @@ async fn a_resume_on_every_attempt_leaves_the_claim_to_its_lease() {
     let main = pools.main();
     let run = workflow_facts(task_id, generation);
     let mut first_resume = pool.begin().await.expect("begin the first resume");
-    set_workflow_status(&mut first_resume, workflow_id, "RUNNING").await;
+    set_workflow_status(&mut first_resume, workflow_id, "ACTIVE").await;
     let driver = async {
         until_a_backend_waits_in(&pool, STOP_BEFORE_START_FUNCTION).await;
         let (held, ()) = tokio::join!(main.checkout(CheckoutClass::Reserved), async {
@@ -836,7 +836,7 @@ async fn a_resume_on_every_attempt_leaves_the_claim_to_its_lease() {
         set_workflow_status(&mut pause, workflow_id, "PAUSED").await;
         drop(pause);
         let mut second_resume = pool.begin().await.expect("begin the second resume");
-        set_workflow_status(&mut second_resume, workflow_id, "RUNNING").await;
+        set_workflow_status(&mut second_resume, workflow_id, "ACTIVE").await;
         drop(held);
         until_a_backend_waits_in(&pool, STOP_BEFORE_START_FUNCTION).await;
         second_resume

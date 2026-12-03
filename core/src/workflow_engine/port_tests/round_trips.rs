@@ -260,7 +260,7 @@ async fn phase_two_round_trips_follow_the_shape() {
                     statuses[1..].iter().all(|each| each == "ENQUEUED"),
                     "{shape:?}: {statuses:?}"
                 );
-                assert_eq!(workflow, "RUNNING", "{shape:?}");
+                assert_eq!(workflow, "ACTIVE", "{shape:?}");
             }
             (Shape::Single, NodeReport::Success) => assert_eq!(workflow, "COMPLETED"),
             (Shape::Subworkflow, NodeReport::Success) => {

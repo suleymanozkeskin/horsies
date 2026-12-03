@@ -56,7 +56,8 @@ column horsies_command_answers.expires_at timestamp with time zone NULL NO DEFAU
 column horsies_command_answers.recorded_at timestamp with time zone NOT NULL NO DEFAULT
 column horsies_command_answers.source_task_id uuid NULL NO DEFAULT
 column horsies_command_answers.subject_task_id uuid NULL NO DEFAULT
-column horsies_graph_nodes.allow_failed_deps boolean NOT NULL NO DEFAULT
+column horsies_graph_nodes.allow_failed_dependencies text NOT NULL NO DEFAULT
+column horsies_graph_nodes.allow_failed_dependency_indices integer[] NULL NO DEFAULT
 column horsies_graph_nodes.args_from jsonb NULL NO DEFAULT
 column horsies_graph_nodes.child_builder_name character varying(255) NULL NO DEFAULT
 column horsies_graph_nodes.child_input_given character varying(9) NULL NO DEFAULT
@@ -72,22 +73,27 @@ column horsies_graph_nodes.error text NULL NO DEFAULT
 column horsies_graph_nodes.execution text NULL NO DEFAULT
 column horsies_graph_nodes.good_until timestamp with time zone NULL NO DEFAULT
 column horsies_graph_nodes.id uuid NOT NULL NO DEFAULT
-column horsies_graph_nodes.input text NOT NULL NO DEFAULT
+column horsies_graph_nodes.input text NULL NO DEFAULT
 column horsies_graph_nodes.join_type text NOT NULL NO DEFAULT
 column horsies_graph_nodes.max_retries integer NULL NO DEFAULT
 column horsies_graph_nodes.min_success integer NULL NO DEFAULT
 column horsies_graph_nodes.node_id character varying(128) NULL NO DEFAULT
 column horsies_graph_nodes.node_index integer NOT NULL NO DEFAULT
 column horsies_graph_nodes.node_kind text NOT NULL NO DEFAULT
-column horsies_graph_nodes.priority integer NOT NULL NO DEFAULT
-column horsies_graph_nodes.queue_name character varying(100) NOT NULL NO DEFAULT
+column horsies_graph_nodes.priority integer NULL NO DEFAULT
+column horsies_graph_nodes.publish_status_key text NULL NO DEFAULT
+column horsies_graph_nodes.queue_name character varying(100) NULL NO DEFAULT
 column horsies_graph_nodes.result text NULL NO DEFAULT
 column horsies_graph_nodes.retention_class_key character varying(64) NULL NO DEFAULT
 column horsies_graph_nodes.run_id uuid NOT NULL NO DEFAULT
+column horsies_graph_nodes.signal_timeout interval NULL NO DEFAULT
+column horsies_graph_nodes.signal_type text NULL NO DEFAULT
+column horsies_graph_nodes.sleep_duration interval NULL NO DEFAULT
+column horsies_graph_nodes.sleep_until timestamp with time zone NULL NO DEFAULT
 column horsies_graph_nodes.started_at timestamp with time zone NULL NO DEFAULT
 column horsies_graph_nodes.status text NOT NULL NO DEFAULT
 column horsies_graph_nodes.task_id uuid NULL NO DEFAULT
-column horsies_graph_nodes.task_name character varying(255) NOT NULL NO DEFAULT
+column horsies_graph_nodes.task_name character varying(255) NULL NO DEFAULT
 column horsies_graph_nodes.task_options text NULL NO DEFAULT
 column horsies_heartbeats.hostname character varying(255) NOT NULL NO DEFAULT
 column horsies_heartbeats.pid integer NOT NULL NO DEFAULT
@@ -141,18 +147,22 @@ column horsies_retention_classes.class_kind character varying(9) NOT NULL NO DEF
 column horsies_retention_classes.created_at timestamp with time zone NOT NULL NO DEFAULT
 column horsies_retention_classes.heartbeat_horizon_hours smallint NULL NO DEFAULT
 column horsies_retention_classes.retention_days smallint NULL NO DEFAULT
+column horsies_run_events.blocked_reason text NULL NO DEFAULT
 column horsies_run_events.event_id bigint NOT NULL NO DEFAULT
-column horsies_run_events.event_kind character varying(16) NOT NULL NO DEFAULT
+column horsies_run_events.event_kind text NOT NULL NO DEFAULT
 column horsies_run_events.graph_node_row_id uuid NULL NO DEFAULT
 column horsies_run_events.history_class character varying(64) NULL NO DEFAULT
 column horsies_run_events.occurred_at timestamp with time zone NOT NULL NO DEFAULT
+column horsies_run_events.operator_reason text NULL NO DEFAULT
 column horsies_run_events.run_id uuid NOT NULL NO DEFAULT
-column horsies_run_events.run_workflow_id uuid NULL DEFAULT
+column horsies_run_events.run_level_run_id uuid NULL NO DEFAULT
+column horsies_run_events.signal_dedup_key text NULL NO DEFAULT
+column horsies_run_events.status_key text NULL NO DEFAULT
 column horsies_run_events.task_id uuid NULL NO DEFAULT
 column horsies_run_events.terminalization_kind character varying(32) NULL NO DEFAULT
 column horsies_run_phase2_pending.attempt_count integer NOT NULL NO DEFAULT
 column horsies_run_phase2_pending.created_at timestamp with time zone NOT NULL NO DEFAULT
-column horsies_run_phase2_pending.graph_node_row_id uuid NOT NULL NO DEFAULT
+column horsies_run_phase2_pending.graph_node_row_id uuid NULL NO DEFAULT
 column horsies_run_phase2_pending.history_anchor timestamp with time zone NULL NO DEFAULT
 column horsies_run_phase2_pending.history_class character varying(64) NULL NO DEFAULT
 column horsies_run_phase2_pending.history_schema_version smallint NOT NULL NO DEFAULT
@@ -163,8 +173,9 @@ column horsies_run_phase2_pending.recovery_source character varying(10) NOT NULL
 column horsies_run_phase2_pending.result_digest bytea NOT NULL NO DEFAULT
 column horsies_run_phase2_pending.run_id uuid NOT NULL NO DEFAULT
 column horsies_run_phase2_pending.task_id uuid NOT NULL NO DEFAULT
+column horsies_run_phase2_pending.task_origin text NOT NULL NO DEFAULT
 column horsies_run_phase2_pending.terminalization_kind character varying(16) NOT NULL NO DEFAULT
-column horsies_run_phase2_quarantine.graph_node_row_id uuid NOT NULL NO DEFAULT
+column horsies_run_phase2_quarantine.graph_node_row_id uuid NULL NO DEFAULT
 column horsies_run_phase2_quarantine.history_schema_version smallint NOT NULL NO DEFAULT
 column horsies_run_phase2_quarantine.quarantined_at timestamp with time zone NOT NULL NO DEFAULT
 column horsies_run_phase2_quarantine.result_digest bytea NOT NULL NO DEFAULT
@@ -173,6 +184,7 @@ column horsies_run_phase2_quarantine.result_payload bytea NOT NULL NO DEFAULT
 column horsies_run_phase2_quarantine.retention_class_key character varying(64) NOT NULL NO DEFAULT
 column horsies_run_phase2_quarantine.run_id uuid NOT NULL NO DEFAULT
 column horsies_run_phase2_quarantine.task_id uuid NOT NULL NO DEFAULT
+column horsies_run_phase2_quarantine.task_origin text NOT NULL NO DEFAULT
 column horsies_run_phase2_quarantine.terminal_at timestamp with time zone NOT NULL NO DEFAULT
 column horsies_run_phase2_quarantine.terminalization_kind character varying(16) NOT NULL NO DEFAULT
 column horsies_run_recovery_failures.failed_passes integer NOT NULL NO DEFAULT
@@ -183,14 +195,20 @@ column horsies_run_recovery_failures.last_failed_at timestamp with time zone NOT
 column horsies_run_recovery_failures.last_node_index integer NULL NO DEFAULT
 column horsies_run_recovery_failures.last_pass_id uuid NOT NULL NO DEFAULT
 column horsies_run_recovery_failures.run_id uuid NOT NULL NO DEFAULT
+column horsies_runs.blocked_detail text NULL NO DEFAULT
+column horsies_runs.blocked_reason text NULL NO DEFAULT
+column horsies_runs.build_stage text NULL NO DEFAULT
 column horsies_runs.command_fingerprint bytea NULL NO DEFAULT
 column horsies_runs.command_fingerprint_version smallint NULL NO DEFAULT
 column horsies_runs.completed_at timestamp with time zone NULL NO DEFAULT
+column horsies_runs.concurrency_scope text NULL NO DEFAULT
 column horsies_runs.created_at timestamp with time zone NOT NULL NO DEFAULT
 column horsies_runs.definition_key character varying(255) NULL NO DEFAULT
 column horsies_runs.depth integer NOT NULL NO DEFAULT
 column horsies_runs.error text NULL NO DEFAULT
+column horsies_runs.form text NOT NULL NO DEFAULT
 column horsies_runs.id uuid NOT NULL NO DEFAULT
+column horsies_runs.intended_end text NULL NO DEFAULT
 column horsies_runs.name character varying(255) NOT NULL NO DEFAULT
 column horsies_runs.on_error text NOT NULL NO DEFAULT
 column horsies_runs.output_node_index integer NULL NO DEFAULT
@@ -198,7 +216,10 @@ column horsies_runs.parent_node_index integer NULL NO DEFAULT
 column horsies_runs.parent_run_id uuid NULL NO DEFAULT
 column horsies_runs.result text NULL NO DEFAULT
 column horsies_runs.root_run_id uuid NULL NO DEFAULT
+column horsies_runs.run_key text NULL NO DEFAULT
 column horsies_runs.sent_at timestamp with time zone NOT NULL NO DEFAULT
+column horsies_runs.start_input text NULL NO DEFAULT
+column horsies_runs.start_input_digest bytea NULL NO DEFAULT
 column horsies_runs.started_at timestamp with time zone NULL NO DEFAULT
 column horsies_runs.status text NOT NULL NO DEFAULT
 column horsies_runs.success_policy jsonb NULL NO DEFAULT
@@ -376,20 +397,27 @@ constraint horsies_client_family.horsies_client_family_pkey PRIMARY KEY (only_ro
 constraint horsies_command_answers.horsies_command_answers_answer_shape CHECK ((((answer_detail IS NULL) OR (octet_length(answer_detail) <= 1024)) AND ((((command_kind)::text = 'TASK_SEND'::text) AND ((answer)::text = ANY ((ARRAY['KEY_REPLAYED'::character varying, 'KEY_CONFLICT'::character varying])::text[])) AND (subject_task_id IS NOT NULL) AND (answer_detail IS NULL) AND (source_task_id IS NULL)) OR (((command_kind)::text = 'TASK_RERUN'::text) AND (source_task_id IS NOT NULL) AND ((((answer)::text = ANY ((ARRAY['KEY_REPLAYED'::character varying, 'KEY_CONFLICT'::character varying])::text[])) AND (subject_task_id IS NOT NULL) AND (answer_detail IS NULL)) OR ((subject_task_id IS NULL) AND ((((answer)::text = 'SOURCE_LIVE'::text) AND (answer_detail IS NULL)) OR (((answer)::text = 'SOURCE_ABSENT'::text) AND (answer_detail = ANY (ARRAY['PREDATES_RETAINED_HISTORY'::text, 'WITHIN_RETAINED_HISTORY'::text, 'NOT_CLASSIFIED'::text]))) OR (((answer)::text = 'NOT_ELIGIBLE'::text) AND (answer_detail = ANY (ARRAY['COMPLETED_SOURCE'::text, 'WORKFLOW_TASK'::text]))) OR (((answer)::text = 'INPUT_UNAVAILABLE'::text) AND (answer_detail = ANY (ARRAY['OVER_BOUND'::text, 'DECLINED_BY_POLICY'::text, 'NEVER_ELIGIBLE'::text]))) OR (((answer)::text = ANY ((ARRAY['SOURCE_CORRUPT'::character varying, 'INPUT_CORRUPT'::character varying])::text[])) AND (answer_detail IS NOT NULL)))))))))
 constraint horsies_command_answers.horsies_command_answers_expiry_after_record CHECK (((expires_at IS NULL) OR (expires_at > recorded_at)))
 constraint horsies_command_answers.horsies_command_answers_pkey PRIMARY KEY (command_id)
+constraint horsies_graph_nodes.horsies_graph_nodes_allow_failed_dependencies_known CHECK ((allow_failed_dependencies = ANY (ARRAY['NONE'::text, 'ALL'::text, 'ONLY'::text])))
+constraint horsies_graph_nodes.horsies_graph_nodes_allow_failed_only_on_join_all CHECK (((allow_failed_dependencies <> 'ONLY'::text) OR (join_type = 'all'::text)))
 constraint horsies_graph_nodes.horsies_graph_nodes_child_graph_fields CHECK (((node_kind <> 'CHILD_GRAPH'::text) OR (task_id IS NULL)))
-constraint horsies_graph_nodes.horsies_graph_nodes_child_input_given_by_kind CHECK ((((node_kind = 'CHILD_GRAPH'::text) AND (child_input_given IS NOT NULL) AND ((child_input_given)::text = ANY ((ARRAY['NOT_GIVEN'::character varying, 'GIVEN'::character varying])::text[]))) OR ((node_kind = 'TASK'::text) AND (child_input_given IS NULL))))
+constraint horsies_graph_nodes.horsies_graph_nodes_child_input_given_by_kind CHECK ((((node_kind = 'CHILD_GRAPH'::text) AND (child_input_given IS NOT NULL) AND ((child_input_given)::text = ANY ((ARRAY['NOT_GIVEN'::character varying, 'GIVEN'::character varying])::text[]))) OR ((node_kind <> 'CHILD_GRAPH'::text) AND (child_input_given IS NULL))))
 constraint horsies_graph_nodes.horsies_graph_nodes_child_run_id_fkey FOREIGN KEY (child_run_id) REFERENCES horsies_runs(id) ON DELETE SET NULL
 constraint horsies_graph_nodes.horsies_graph_nodes_downstream_child_graph_known CHECK (((downstream_child_graph)::text = ANY ((ARRAY['NONE'::character varying, 'REACHABLE'::character varying])::text[])))
+constraint horsies_graph_nodes.horsies_graph_nodes_failed_dependency_indices_by_tolerance CHECK ((((allow_failed_dependencies = 'ONLY'::text) AND (allow_failed_dependency_indices IS NOT NULL) AND (cardinality(allow_failed_dependency_indices) >= 1) AND (array_position(allow_failed_dependency_indices, NULL::integer) IS NULL)) OR ((allow_failed_dependencies <> 'ONLY'::text) AND (allow_failed_dependency_indices IS NULL))))
 constraint horsies_graph_nodes.horsies_graph_nodes_id_run_id_key UNIQUE (id, run_id)
 constraint horsies_graph_nodes.horsies_graph_nodes_join_known CHECK ((join_type = ANY (ARRAY[('all'::character varying)::text, ('any'::character varying)::text, ('quorum'::character varying)::text])))
 constraint horsies_graph_nodes.horsies_graph_nodes_node_kind_known CHECK ((node_kind = ANY (ARRAY['TASK'::text, 'CHILD_GRAPH'::text, 'SLEEP'::text, 'SIGNAL_WAIT'::text])))
 constraint horsies_graph_nodes.horsies_graph_nodes_pkey PRIMARY KEY (id)
 constraint horsies_graph_nodes.horsies_graph_nodes_priority_range CHECK (((priority >= 1) AND (priority <= 100)))
+constraint horsies_graph_nodes.horsies_graph_nodes_publish_status_key_by_kind CHECK (((publish_status_key IS NULL) OR (node_kind = ANY (ARRAY['TASK'::text, 'CHILD_GRAPH'::text]))))
 constraint horsies_graph_nodes.horsies_graph_nodes_queue_name_length CHECK ((octet_length((queue_name)::text) <= 52))
 constraint horsies_graph_nodes.horsies_graph_nodes_quorum_pair CHECK ((((join_type = 'quorum'::text) AND (min_success IS NOT NULL) AND (min_success >= 1)) OR ((join_type <> 'quorum'::text) AND (min_success IS NULL))))
 constraint horsies_graph_nodes.horsies_graph_nodes_run_id_fkey FOREIGN KEY (run_id) REFERENCES horsies_runs(id) ON DELETE CASCADE
+constraint horsies_graph_nodes.horsies_graph_nodes_signal_facts_by_kind CHECK ((((node_kind = 'SIGNAL_WAIT'::text) AND (signal_type IS NOT NULL) AND (signal_timeout IS NOT NULL)) OR ((node_kind <> 'SIGNAL_WAIT'::text) AND (signal_type IS NULL) AND (signal_timeout IS NULL))))
+constraint horsies_graph_nodes.horsies_graph_nodes_sleep_facts_by_kind CHECK ((((node_kind = 'SLEEP'::text) AND (num_nonnulls(sleep_duration, sleep_until) = 1)) OR ((node_kind <> 'SLEEP'::text) AND (sleep_duration IS NULL) AND (sleep_until IS NULL))))
 constraint horsies_graph_nodes.horsies_graph_nodes_status_known CHECK ((status = ANY (ARRAY[('PENDING'::character varying)::text, ('READY'::character varying)::text, ('ENQUEUED'::character varying)::text, ('RUNNING'::character varying)::text, ('COMPLETED'::character varying)::text, ('FAILED'::character varying)::text, ('SKIPPED'::character varying)::text])))
-constraint horsies_graph_nodes.horsies_graph_nodes_task_facts_by_kind CHECK ((((node_kind = 'TASK'::text) AND (max_retries IS NOT NULL) AND ((max_retries >= 0) AND (max_retries <= 20)) AND (execution IS NOT NULL) AND (execution = ANY (ARRAY['ISOLATED'::text, 'SHARED_ASYNC'::text, 'SHARED_THREAD'::text])) AND (retention_class_key IS NOT NULL) AND (((retention_class_key)::text = 'forever'::text) OR ((retention_class_key)::text ~ '^standard_([1-9][0-9]{0,2}|1[0-7][0-9]{2}|18[01][0-9]|182[0-5])d$'::text))) OR ((node_kind = 'CHILD_GRAPH'::text) AND (max_retries IS NULL) AND (execution IS NULL) AND (good_until IS NULL) AND (retention_class_key IS NULL))))
+constraint horsies_graph_nodes.horsies_graph_nodes_task_columns_by_kind CHECK ((((node_kind = ANY (ARRAY['TASK'::text, 'CHILD_GRAPH'::text])) AND (task_name IS NOT NULL) AND (input IS NOT NULL) AND (queue_name IS NOT NULL) AND (priority IS NOT NULL)) OR ((node_kind = ANY (ARRAY['SLEEP'::text, 'SIGNAL_WAIT'::text])) AND (task_name IS NULL) AND (input IS NULL) AND (queue_name IS NULL) AND (priority IS NULL) AND (task_options IS NULL) AND (task_id IS NULL))))
+constraint horsies_graph_nodes.horsies_graph_nodes_task_facts_by_kind CHECK ((((node_kind = 'TASK'::text) AND (max_retries IS NOT NULL) AND ((max_retries >= 0) AND (max_retries <= 20)) AND (execution IS NOT NULL) AND (execution = ANY (ARRAY['ISOLATED'::text, 'SHARED_ASYNC'::text, 'SHARED_THREAD'::text])) AND (retention_class_key IS NOT NULL) AND (((retention_class_key)::text = 'forever'::text) OR ((retention_class_key)::text ~ '^standard_([1-9][0-9]{0,2}|1[0-7][0-9]{2}|18[01][0-9]|182[0-5])d$'::text))) OR ((node_kind <> 'TASK'::text) AND (max_retries IS NULL) AND (execution IS NULL) AND (good_until IS NULL) AND (retention_class_key IS NULL))))
 constraint horsies_graph_nodes.horsies_graph_nodes_task_node_fields CHECK (((node_kind = 'CHILD_GRAPH'::text) OR ((child_run_id IS NULL) AND (child_workflow_name IS NULL) AND (child_builder_name IS NULL) AND (child_run_summary IS NULL))))
 constraint horsies_graph_nodes.uq_horsies_graph_node_index UNIQUE (run_id, node_index)
 constraint horsies_heartbeats.horsies_heartbeats_role_known CHECK (((role)::text = ANY ((ARRAY['claimer'::character varying, 'runner'::character varying])::text[])))
@@ -418,10 +446,10 @@ constraint horsies_release_line.horsies_release_line_state_known CHECK ((state =
 constraint horsies_release_line.horsies_release_line_target_line_range CHECK (((target_line IS NULL) OR (((target_line >= 1) AND (target_line <= 65535)) AND (target_line > settled_line))))
 constraint horsies_retention_classes.horsies_retention_classes_kind_shape CHECK (((((class_kind)::text = 'FOREVER'::text) AND ((class_key)::text = 'forever'::text) AND (retention_days IS NULL) AND (heartbeat_horizon_hours IS NULL)) OR (((class_kind)::text = 'PERIOD'::text) AND (retention_days IS NOT NULL) AND ((retention_days >= 1) AND (retention_days <= 1825)) AND ((class_key)::text = (('standard_'::text || retention_days) || 'd'::text)) AND (heartbeat_horizon_hours IS NULL)) OR (((class_kind)::text = 'HEARTBEAT'::text) AND ((class_key)::text = 'heartbeats'::text) AND (heartbeat_horizon_hours IS NOT NULL) AND ((heartbeat_horizon_hours >= 2) AND (heartbeat_horizon_hours <= 48)) AND (retention_days IS NULL))))
 constraint horsies_retention_classes.horsies_retention_classes_pkey PRIMARY KEY (class_key)
-constraint horsies_run_events.horsies_run_events_kind_shape CHECK (((((event_kind)::text = ANY ((ARRAY['WORKFLOW_PAUSED'::character varying, 'WORKFLOW_RESUMED'::character varying])::text[])) AND (graph_node_row_id IS NULL) AND (task_id IS NULL) AND (history_class IS NULL) AND (terminalization_kind IS NULL)) OR (((event_kind)::text = ANY ((ARRAY['NODE_READY'::character varying, 'NODE_ENQUEUED'::character varying])::text[])) AND (graph_node_row_id IS NOT NULL) AND (task_id IS NULL) AND (history_class IS NULL) AND (terminalization_kind IS NULL)) OR (((event_kind)::text = 'TASK_MOVED'::text) AND (graph_node_row_id IS NOT NULL) AND (task_id IS NOT NULL) AND (history_class IS NOT NULL) AND (((history_class)::text = 'forever'::text) OR ((history_class)::text ~ '^standard_([1-9][0-9]{0,2}|1[0-7][0-9]{2}|18[01][0-9]|182[0-5])d$'::text)) AND (terminalization_kind IS NOT NULL) AND ((terminalization_kind)::text = ANY ((ARRAY['COMPLETE_LOCKED'::character varying, 'FAIL_RUNNING'::character varying, 'FAIL_STALE'::character varying, 'EXPIRE_CLAIMED'::character varying, 'EXPIRE_PENDING'::character varying, 'CANCEL_ORPHAN'::character varying, 'CANCEL_ORPHAN_SWEEP'::character varying, 'PAUSE_ABANDON_CLAIM'::character varying, 'PAUSE_ABANDON_CLAIM_BATCH'::character varying, 'PAUSE_ABANDON_WORKFLOW'::character varying, 'WORKFLOW_CANCEL_CLAIM'::character varying, 'WORKFLOW_CANCEL_CLAIM_BATCH'::character varying, 'WORKFLOW_CANCEL_WORKFLOW'::character varying])::text[])))))
+constraint horsies_run_events.horsies_run_events_kind_shape CHECK ((((event_kind = ANY (ARRAY['RUN_STARTED'::text, 'RUN_ENDED'::text, 'RUN_PAUSED'::text, 'RUN_RESUMED'::text, 'RUN_BLOCKED'::text, 'ACTIONS_STARTED'::text, 'ACTIONS_ENDED'::text, 'ACTION_SKIPPED'::text, 'ACTION_RETRYING'::text, 'SIGNAL_RECEIVED'::text, 'STATUS_VALUE_SET'::text])) AND (run_level_run_id IS NOT NULL) AND (run_level_run_id = run_id) AND (graph_node_row_id IS NULL) AND (history_class IS NULL) AND (terminalization_kind IS NULL) AND (((event_kind = ANY (ARRAY['RUN_STARTED'::text, 'RUN_ENDED'::text, 'RUN_PAUSED'::text, 'RUN_RESUMED'::text, 'ACTIONS_STARTED'::text, 'ACTIONS_ENDED'::text])) AND (task_id IS NULL) AND (blocked_reason IS NULL) AND (operator_reason IS NULL) AND (signal_dedup_key IS NULL) AND (status_key IS NULL)) OR ((event_kind = 'RUN_BLOCKED'::text) AND (blocked_reason IS NOT NULL) AND (blocked_reason = ANY (ARRAY['IF_NOT_COMPLETE_ACTION_FAILED'::text, 'GRAPH_BUILDER_NOT_REGISTERED'::text, 'RECORD_UNREADABLE'::text, 'UNHANDLED_EXCEPTION'::text, 'JOURNAL_MISMATCH'::text, 'INPUT_CHANGED'::text, 'STEP_NOT_IN_USES'::text, 'SEGMENT_FULL'::text, 'CONSECUTIVE_TURN_CRASH_LIMIT_REACHED'::text])) AND (task_id IS NULL) AND (operator_reason IS NULL) AND (signal_dedup_key IS NULL) AND (status_key IS NULL)) OR ((event_kind = 'ACTION_SKIPPED'::text) AND (task_id IS NOT NULL) AND (operator_reason IS NOT NULL) AND (blocked_reason IS NULL) AND (signal_dedup_key IS NULL) AND (status_key IS NULL)) OR ((event_kind = 'ACTION_RETRYING'::text) AND (task_id IS NOT NULL) AND (blocked_reason IS NULL) AND (operator_reason IS NULL) AND (signal_dedup_key IS NULL) AND (status_key IS NULL)) OR ((event_kind = 'SIGNAL_RECEIVED'::text) AND (signal_dedup_key IS NOT NULL) AND (task_id IS NULL) AND (blocked_reason IS NULL) AND (operator_reason IS NULL) AND (status_key IS NULL)) OR ((event_kind = 'STATUS_VALUE_SET'::text) AND (status_key IS NOT NULL) AND (task_id IS NULL) AND (blocked_reason IS NULL) AND (operator_reason IS NULL) AND (signal_dedup_key IS NULL)))) OR ((event_kind = ANY (ARRAY['NODE_READY'::text, 'NODE_ENQUEUED'::text, 'WAIT_OPENED'::text, 'WAIT_RESOLVED'::text])) AND (graph_node_row_id IS NOT NULL) AND (run_level_run_id IS NULL) AND (task_id IS NULL) AND (history_class IS NULL) AND (terminalization_kind IS NULL) AND (blocked_reason IS NULL) AND (operator_reason IS NULL) AND (signal_dedup_key IS NULL) AND (status_key IS NULL)) OR ((event_kind = 'TASK_MOVED'::text) AND (graph_node_row_id IS NOT NULL) AND (run_level_run_id IS NULL) AND (task_id IS NOT NULL) AND (blocked_reason IS NULL) AND (operator_reason IS NULL) AND (signal_dedup_key IS NULL) AND (status_key IS NULL) AND (history_class IS NOT NULL) AND (((history_class)::text = 'forever'::text) OR ((history_class)::text ~ '^standard_([1-9][0-9]{0,2}|1[0-7][0-9]{2}|18[01][0-9]|182[0-5])d$'::text)) AND (terminalization_kind IS NOT NULL) AND ((terminalization_kind)::text = ANY ((ARRAY['COMPLETE_LOCKED'::character varying, 'FAIL_RUNNING'::character varying, 'FAIL_STALE'::character varying, 'EXPIRE_CLAIMED'::character varying, 'EXPIRE_PENDING'::character varying, 'CANCEL_ORPHAN'::character varying, 'CANCEL_ORPHAN_SWEEP'::character varying, 'PAUSE_ABANDON_CLAIM'::character varying, 'PAUSE_ABANDON_CLAIM_BATCH'::character varying, 'PAUSE_ABANDON_WORKFLOW'::character varying, 'WORKFLOW_CANCEL_CLAIM'::character varying, 'WORKFLOW_CANCEL_CLAIM_BATCH'::character varying, 'WORKFLOW_CANCEL_WORKFLOW'::character varying, 'RUN_CANCEL_RUNNING'::character varying])::text[])))))
 constraint horsies_run_events.horsies_run_events_node_fkey FOREIGN KEY (graph_node_row_id, run_id) REFERENCES horsies_graph_nodes(id, run_id) ON DELETE CASCADE
 constraint horsies_run_events.horsies_run_events_pkey PRIMARY KEY (run_id, event_id)
-constraint horsies_run_events.horsies_run_events_run_fkey FOREIGN KEY (run_workflow_id) REFERENCES horsies_runs(id) ON DELETE CASCADE
+constraint horsies_run_events.horsies_run_events_run_fkey FOREIGN KEY (run_level_run_id) REFERENCES horsies_runs(id) ON DELETE CASCADE
 constraint horsies_run_phase2_pending.horsies_run_phase2_pending_attempts CHECK ((((attempt_count >= 0) AND (attempt_count <= 1000)) AND ((attempt_count = 0) = (last_attempt_at IS NULL)) AND ((attempt_count = 0) = (last_failure_class IS NULL))))
 constraint horsies_run_phase2_pending.horsies_run_phase2_pending_digest_length CHECK ((octet_length(result_digest) = 32))
 constraint horsies_run_phase2_pending.horsies_run_phase2_pending_failure_known CHECK (((last_failure_class IS NULL) OR ((last_failure_class)::text = ANY ((ARRAY['SOURCE_STATE_CONFLICT'::character varying, 'SOURCE_ABSENT'::character varying, 'SOURCE_VERSION_CONFLICT'::character varying, 'SOURCE_DIGEST_MISMATCH'::character varying, 'RAISED'::character varying])::text[]))))
@@ -429,14 +457,18 @@ constraint horsies_run_phase2_pending.horsies_run_phase2_pending_history_class_f
 constraint horsies_run_phase2_pending.horsies_run_phase2_pending_history_version_positive CHECK ((history_schema_version > 0))
 constraint horsies_run_phase2_pending.horsies_run_phase2_pending_kind_known CHECK (((terminalization_kind)::text = ANY ((ARRAY['COMPLETE_LOCKED'::character varying, 'FAIL_RUNNING'::character varying, 'FAIL_STALE'::character varying, 'EXPIRE_CLAIMED'::character varying, 'EXPIRE_PENDING'::character varying])::text[])))
 constraint horsies_run_phase2_pending.horsies_run_phase2_pending_locator CHECK (((((recovery_source)::text = 'HISTORY'::text) AND (history_class IS NOT NULL) AND (history_anchor IS NOT NULL) AND (quarantine_task_id IS NULL)) OR (((recovery_source)::text = 'QUARANTINE'::text) AND (history_class IS NULL) AND (history_anchor IS NULL) AND (quarantine_task_id IS NOT NULL) AND (quarantine_task_id = task_id))))
+constraint horsies_run_phase2_pending.horsies_run_phase2_pending_node_by_origin CHECK (((task_origin = 'GRAPH_NODE'::text) = (graph_node_row_id IS NOT NULL)))
 constraint horsies_run_phase2_pending.horsies_run_phase2_pending_node_fkey FOREIGN KEY (graph_node_row_id, run_id) REFERENCES horsies_graph_nodes(id, run_id) ON DELETE CASCADE
 constraint horsies_run_phase2_pending.horsies_run_phase2_pending_pkey PRIMARY KEY (task_id)
 constraint horsies_run_phase2_pending.horsies_run_phase2_pending_quarantine_fkey FOREIGN KEY (quarantine_task_id) REFERENCES horsies_run_phase2_quarantine(task_id)
+constraint horsies_run_phase2_pending.horsies_run_phase2_pending_task_origin_known CHECK ((task_origin = ANY (ARRAY['GRAPH_NODE'::text, 'RUN_ACTION'::text, 'QUEUED_STEP'::text])))
 constraint horsies_run_phase2_quarantine.horsies_run_phase2_quarantine_class_form CHECK ((((retention_class_key)::text = 'forever'::text) OR ((retention_class_key)::text ~ '^standard_([1-9][0-9]{0,2}|1[0-7][0-9]{2}|18[01][0-9]|182[0-5])d$'::text)))
 constraint horsies_run_phase2_quarantine.horsies_run_phase2_quarantine_digest_matches CHECK ((result_digest = sha256(result_payload)))
 constraint horsies_run_phase2_quarantine.horsies_run_phase2_quarantine_kind_known CHECK (((terminalization_kind)::text = ANY ((ARRAY['COMPLETE_LOCKED'::character varying, 'FAIL_RUNNING'::character varying, 'FAIL_STALE'::character varying, 'EXPIRE_CLAIMED'::character varying, 'EXPIRE_PENDING'::character varying])::text[])))
+constraint horsies_run_phase2_quarantine.horsies_run_phase2_quarantine_node_by_origin CHECK (((task_origin = 'GRAPH_NODE'::text) = (graph_node_row_id IS NOT NULL)))
 constraint horsies_run_phase2_quarantine.horsies_run_phase2_quarantine_node_fkey FOREIGN KEY (graph_node_row_id, run_id) REFERENCES horsies_graph_nodes(id, run_id) ON DELETE CASCADE
 constraint horsies_run_phase2_quarantine.horsies_run_phase2_quarantine_pkey PRIMARY KEY (task_id)
+constraint horsies_run_phase2_quarantine.horsies_run_phase2_quarantine_task_origin_known CHECK ((task_origin = ANY (ARRAY['GRAPH_NODE'::text, 'RUN_ACTION'::text, 'QUEUED_STEP'::text])))
 constraint horsies_run_phase2_quarantine.horsies_run_phase2_quarantine_versions_positive CHECK (((history_schema_version > 0) AND (result_envelope_version > 0)))
 constraint horsies_run_recovery_failures.horsies_run_recovery_failures_case_known CHECK (((last_case)::text = ANY ((ARRAY['pending_terminal_deps'::character varying, 'ready_not_enqueued'::character varying, 'ready_subworkflow_not_started'::character varying, 'completed_child_parent_not_updated'::character varying, 'terminal_workflow_running'::character varying])::text[])))
 constraint horsies_run_recovery_failures.horsies_run_recovery_failures_case_node CHECK (((((last_case)::text = 'terminal_workflow_running'::text) = (last_node_index IS NULL)) AND ((last_node_index IS NULL) OR (last_node_index >= 0))))
@@ -444,13 +476,24 @@ constraint horsies_run_recovery_failures.horsies_run_recovery_failures_passes_po
 constraint horsies_run_recovery_failures.horsies_run_recovery_failures_pkey PRIMARY KEY (run_id)
 constraint horsies_run_recovery_failures.horsies_run_recovery_failures_run_fkey FOREIGN KEY (run_id) REFERENCES horsies_runs(id) ON DELETE CASCADE
 constraint horsies_run_recovery_failures.horsies_run_recovery_failures_time_order CHECK ((first_failed_at <= last_failed_at))
+constraint horsies_runs.horsies_runs_blocked_detail_by_state CHECK (((status = 'BLOCKED'::text) = (blocked_detail IS NOT NULL)))
+constraint horsies_runs.horsies_runs_blocked_reason_by_state CHECK (((status = 'BLOCKED'::text) = (blocked_reason IS NOT NULL)))
+constraint horsies_runs.horsies_runs_blocked_reason_known CHECK ((blocked_reason = ANY (ARRAY['IF_NOT_COMPLETE_ACTION_FAILED'::text, 'GRAPH_BUILDER_NOT_REGISTERED'::text, 'RECORD_UNREADABLE'::text, 'UNHANDLED_EXCEPTION'::text, 'JOURNAL_MISMATCH'::text, 'INPUT_CHANGED'::text, 'STEP_NOT_IN_USES'::text, 'SEGMENT_FULL'::text, 'CONSECUTIVE_TURN_CRASH_LIMIT_REACHED'::text])))
+constraint horsies_runs.horsies_runs_build_stage_known CHECK ((build_stage = ANY (ARRAY['BUILT'::text, 'AWAITING_BUILD'::text])))
 constraint horsies_runs.horsies_runs_command_fingerprint_by_origin CHECK ((((command_fingerprint IS NULL) AND (command_fingerprint_version IS NULL)) OR ((parent_run_id IS NULL) AND (command_fingerprint IS NOT NULL) AND (command_fingerprint_version IS NOT NULL) AND (octet_length(command_fingerprint) = 32) AND (command_fingerprint_version > 0))))
+constraint horsies_runs.horsies_runs_concurrency_scope_length CHECK ((octet_length(concurrency_scope) <= 1280))
 constraint horsies_runs.horsies_runs_depth_range CHECK (((depth >= 0) AND (depth <= 32)))
+constraint horsies_runs.horsies_runs_form_known CHECK ((form = ANY (ARRAY['GRAPH'::text, 'DURABLE'::text])))
+constraint horsies_runs.horsies_runs_graph_facts_by_form CHECK ((((form = 'GRAPH'::text) AND (build_stage IS NOT NULL)) OR ((form <> 'GRAPH'::text) AND (build_stage IS NULL) AND (output_node_index IS NULL) AND (success_policy IS NULL))))
+constraint horsies_runs.horsies_runs_intended_end_by_state CHECK (((intended_end IS NOT NULL) = ((status = 'RUNNING_IF_NOT_COMPLETE_ACTIONS'::text) OR ((status = 'BLOCKED'::text) AND (NOT (blocked_reason IS DISTINCT FROM 'IF_NOT_COMPLETE_ACTION_FAILED'::text))))))
+constraint horsies_runs.horsies_runs_intended_end_known CHECK ((intended_end = ANY (ARRAY['FAILED'::text, 'CANCELLED'::text, 'EXPIRED'::text])))
 constraint horsies_runs.horsies_runs_on_error_known CHECK ((on_error = ANY (ARRAY[('fail'::character varying)::text, ('pause'::character varying)::text])))
 constraint horsies_runs.horsies_runs_parent_pair CHECK (((parent_run_id IS NULL) = (parent_node_index IS NULL)))
 constraint horsies_runs.horsies_runs_parent_run_id_fkey FOREIGN KEY (parent_run_id) REFERENCES horsies_runs(id) ON DELETE CASCADE
 constraint horsies_runs.horsies_runs_pkey PRIMARY KEY (id)
 constraint horsies_runs.horsies_runs_root_depth CHECK (((depth = 0) = (parent_run_id IS NULL)))
+constraint horsies_runs.horsies_runs_run_key_length CHECK ((octet_length(run_key) <= 1280))
+constraint horsies_runs.horsies_runs_start_input_pair CHECK ((((start_input IS NULL) AND (start_input_digest IS NULL)) OR ((start_input IS NOT NULL) AND (start_input_digest IS NOT NULL) AND (octet_length(start_input_digest) = 32))))
 constraint horsies_runs.horsies_runs_status_known CHECK ((status = ANY (ARRAY['ACTIVE'::text, 'PAUSED'::text, 'BLOCKED'::text, 'RUNNING_IF_NOT_COMPLETE_ACTIONS'::text, 'COMPLETED'::text, 'FAILED'::text, 'CANCELLED'::text, 'EXPIRED'::text])))
 constraint horsies_runs.horsies_runs_trace_pair CHECK ((((trace_carrier IS NULL) AND (trace_id IS NULL)) OR ((trace_carrier IS NOT NULL) AND (trace_id IS NOT NULL) AND (octet_length(trace_id) = 16))))
 constraint horsies_schedule_state.horsies_schedule_state_config_hash_length CHECK ((octet_length(config_hash) = 32))

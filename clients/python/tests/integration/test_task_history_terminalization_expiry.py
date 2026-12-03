@@ -297,7 +297,7 @@ class TestDiscoveryBatch:
                 connection,
                 wf_task,
                 workflow_id=await create_workflow(
-                    connection, status='RUNNING'
+                    connection, status='ACTIVE'
                 ),
                 node_status='ENQUEUED',
             )

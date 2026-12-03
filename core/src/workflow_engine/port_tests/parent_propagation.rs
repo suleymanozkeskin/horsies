@@ -173,7 +173,7 @@ async fn recovery_contains_a_failing_parent_advance_and_completes_the_next_paren
     assert_eq!(report.errors, 1, "{report:?}");
     assert_eq!(
         statuses(&db.pool, poison_parent).await,
-        ("RUNNING".to_owned(), "RUNNING".to_owned())
+        ("RUNNING".to_owned(), "ACTIVE".to_owned())
     );
     assert_eq!(statuses(&db.pool, ok_parent).await, completed_twice());
     db.drop().await;

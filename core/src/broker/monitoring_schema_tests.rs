@@ -61,10 +61,10 @@ async fn seed_workflow(pool: &TestPool, workflow_id: Uuid) {
         "INSERT INTO horsies_runs (
             id, name, status, on_error, output_node_index,
             definition_key, depth, root_run_id,
-            sent_at, created_at, started_at, updated_at
+            sent_at, created_at, started_at, updated_at, form, build_stage
         ) VALUES (
             $1, 'w1_trigger_workflow', 'ACTIVE', 'fail', NULL,
-            'test.w1.v1', 0, $1, NOW(), NOW(), NOW(), NOW()
+            'test.w1.v1', 0, $1, NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT'
         )",
     )
     .bind(workflow_id)

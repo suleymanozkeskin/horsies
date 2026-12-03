@@ -546,7 +546,7 @@ class TestTypedRefusals:
                 is_workflow_task=True,
             )
             workflow_id = await create_workflow(
-                connection, status='RUNNING'
+                connection, status='ACTIVE'
             )
             await link_workflow_node(
                 connection,

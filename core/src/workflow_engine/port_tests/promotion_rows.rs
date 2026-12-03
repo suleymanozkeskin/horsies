@@ -433,7 +433,7 @@ async fn a_pause_during_the_case_zero_step_applies_after_its_commit() {
             let _pause_pid = sole_waiter_on(&db.pool, step_pid).await;
             assert_eq!(
                 workflow_status(&db.pool, workflow_id).await,
-                "RUNNING",
+                "ACTIVE",
                 "the pause applied while the step held the workflow row"
             );
             holder.commit().await.expect("release the step");

@@ -389,7 +389,7 @@ class TestMoveInvariants:
                 connection,
                 task_id,
                 workflow_id=await create_workflow(
-                    connection, status='RUNNING'
+                    connection, status='ACTIVE'
                 ),
                 node_status='RUNNING',
             )

@@ -38,9 +38,9 @@ async fn seed_workflow(pool: &TestPool, id: Uuid, status: &str, parent: Option<U
         "INSERT INTO horsies_runs (
              id, name, status, on_error, definition_key, depth,
              root_run_id, parent_run_id, parent_node_index,
-             sent_at, created_at, started_at, updated_at
+             sent_at, created_at, started_at, updated_at, form, build_stage
          ) VALUES ($1, 'workflow_steps', $2, 'fail', $3, $4, $5, $6, $7,
-                   NOW(), NOW(), NOW(), NOW())",
+                   NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')",
     )
     .bind(id)
     .bind(status)
@@ -75,11 +75,11 @@ async fn seed_claimed_node(pool: &TestPool, workflow_id: Uuid, task_id: Uuid) {
     sql::query(
         "INSERT INTO horsies_graph_nodes (
              downstream_child_graph, id, run_id, node_index, node_id, task_name, input,
-             queue_name, priority, dependencies, allow_failed_deps, join_type, status,
+             queue_name, priority, dependencies, allow_failed_dependencies, join_type, status,
              node_kind, task_id, created_at, max_retries, execution, retention_class_key
          ) VALUES (
              'NONE', $1, $2, 0, 'root', 'workflow_steps_task', '{}', 'default', 100, '{}',
-             FALSE, 'all', 'ENQUEUED', 'TASK', $3, NOW(), 0, 'ISOLATED', 'forever'
+             'NONE', 'all', 'ENQUEUED', 'TASK', $3, NOW(), 0, 'ISOLATED', 'forever'
          )",
     )
     .bind(Uuid::new_v4())
@@ -96,11 +96,11 @@ async fn seed_running_subworkflow_node(pool: &TestPool, workflow_id: Uuid, child
     sql::query(
         "INSERT INTO horsies_graph_nodes (
              downstream_child_graph, id, run_id, node_index, node_id, task_name, input,
-             queue_name, priority, dependencies, allow_failed_deps, join_type, status,
+             queue_name, priority, dependencies, allow_failed_dependencies, join_type, status,
              node_kind, child_input_given, child_run_id, created_at
          ) VALUES (
              'NONE', $1, $2, 0, 'child', '__sub_workflow:workflow_steps_child', '{}', 'default',
-             100, '{}', FALSE, 'all', 'RUNNING', 'CHILD_GRAPH', 'NOT_GIVEN', $3, NOW()
+             100, '{}', 'NONE', 'all', 'RUNNING', 'CHILD_GRAPH', 'NOT_GIVEN', $3, NOW()
          )",
     )
     .bind(Uuid::new_v4())
@@ -305,8 +305,8 @@ async fn pause_pauses_the_running_tree_and_abandons_its_claimed_tasks() {
     let running_child = Uuid::new_v4();
     let completed_child = Uuid::new_v4();
     let claimed_task = Uuid::new_v4();
-    seed_workflow(&pool, root, "RUNNING", None).await;
-    seed_workflow(&pool, running_child, "RUNNING", Some(root)).await;
+    seed_workflow(&pool, root, "ACTIVE", None).await;
+    seed_workflow(&pool, running_child, "ACTIVE", Some(root)).await;
     seed_workflow(&pool, completed_child, "COMPLETED", Some(root)).await;
     seed_claimed_node(&pool, running_child, claimed_task).await;
 
@@ -360,7 +360,7 @@ async fn cancel_cancels_the_tree_and_the_tasks_behind_its_enqueued_nodes() {
     let root = Uuid::new_v4();
     let paused_child = Uuid::new_v4();
     let claimed_task = Uuid::new_v4();
-    seed_workflow(&pool, root, "RUNNING", None).await;
+    seed_workflow(&pool, root, "ACTIVE", None).await;
     seed_workflow(&pool, paused_child, "PAUSED", Some(root)).await;
     seed_claimed_node(&pool, paused_child, claimed_task).await;
 
@@ -823,8 +823,8 @@ async fn resume_resumes_the_paused_tree_and_answers_the_other_outcomes() {
     let root = Uuid::new_v4();
     let child = Uuid::new_v4();
     let claimed_task = Uuid::new_v4();
-    seed_workflow(&pool, root, "RUNNING", None).await;
-    seed_workflow(&pool, child, "RUNNING", Some(root)).await;
+    seed_workflow(&pool, root, "ACTIVE", None).await;
+    seed_workflow(&pool, child, "ACTIVE", Some(root)).await;
     seed_running_subworkflow_node(&pool, root, child).await;
     seed_claimed_node(&pool, child, claimed_task).await;
     assert!(pause_workflow(&broker, root).await.expect("pause"));
@@ -835,8 +835,8 @@ async fn resume_resumes_the_paused_tree_and_answers_the_other_outcomes() {
             .await
             .expect("resume")
     );
-    assert_eq!(workflow_status(&pool, root).await, "RUNNING");
-    assert_eq!(workflow_status(&pool, child).await, "RUNNING");
+    assert_eq!(workflow_status(&pool, root).await, "ACTIVE");
+    assert_eq!(workflow_status(&pool, child).await, "ACTIVE");
     let (node_status, new_task) = root_node(&pool, child).await;
     assert_eq!(node_status, "ENQUEUED");
     assert_ne!(new_task, Some(claimed_task), "a new task row is minted");

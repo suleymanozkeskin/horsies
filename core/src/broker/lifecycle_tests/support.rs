@@ -579,13 +579,13 @@ pub(super) async fn seed_workflow(pool: &TestPool, workflow_id: Uuid, status: &s
             id, name, definition_key, status, on_error, output_node_index,
             success_policy, result, error, parent_run_id, parent_node_index,
             root_run_id, depth, sent_at, created_at, started_at, completed_at,
-            updated_at
+            updated_at, form, build_stage
         ) VALUES (
             $1, 'lifecycle_workflow', 'lifecycle.workflow.v1', $2, 'fail', NULL,
             NULL, NULL, NULL, NULL, NULL,
             $1, 0, NOW(), NOW(), NOW(),
             CASE WHEN $2 IN ('COMPLETED', 'FAILED', 'CANCELLED', 'EXPIRED') THEN NOW() END,
-            NOW()
+            NOW(), 'GRAPH', 'BUILT'
         )",
     )
     .bind(workflow_id)
@@ -619,7 +619,7 @@ pub(super) async fn try_seed_node(
     sql::query(
         "INSERT INTO horsies_graph_nodes (
             downstream_child_graph, id, run_id, node_index, node_id, task_name, input, queue_name,
-            priority, dependencies, args_from, context_from, allow_failed_deps,
+            priority, dependencies, args_from, context_from, allow_failed_dependencies,
             join_type, min_success, task_options, max_retries, execution, good_until,
             retention_class_key, status, task_id, node_kind, child_run_id,
             child_workflow_name, child_builder_name, child_run_summary, result, error,
@@ -629,7 +629,7 @@ pub(super) async fn try_seed_node(
             COALESCE((SELECT MAX(node_index) + 1 FROM horsies_graph_nodes
                       WHERE run_id = $2), 0),
             'node_' || $1::text, 'lifecycle.test', '{}', 'default',
-            100, '{}', NULL, NULL, FALSE,
+            100, '{}', NULL, NULL, 'NONE',
             'all', NULL, NULL, 0, 'ISOLATED', NULL,
             'forever', $3, $4, 'TASK', NULL,
             NULL, NULL, NULL, NULL, NULL,

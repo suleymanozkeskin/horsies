@@ -555,11 +555,11 @@ mod resume_idempotency_tests {
             "INSERT INTO horsies_runs (
                 id, name, status, on_error, output_node_index,
                 definition_key, depth, root_run_id, parent_run_id, parent_node_index,
-                sent_at, created_at, started_at, updated_at
+                sent_at, created_at, started_at, updated_at, form, build_stage
             ) VALUES (
                 $1::uuid, 'c8_wf', $2, 'fail', NULL,
                 'test.c8.v1', $3, $4::uuid, $5::uuid, $6,
-                NOW(), NOW(), NOW(), NOW()
+                NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT'
             )",
         )
         .bind(test_uuid(id))
@@ -578,10 +578,10 @@ mod resume_idempotency_tests {
         sql::query(
             "INSERT INTO horsies_graph_nodes (
                 downstream_child_graph, id, run_id, node_index, node_id, task_name, input, queue_name, priority,
-                dependencies, allow_failed_deps, join_type, status, node_kind, created_at,
+                dependencies, allow_failed_dependencies, join_type, status, node_kind, created_at,
                 max_retries, execution, retention_class_key
             ) VALUES (
-                'NONE', $1, $2, 0, 'node_0', 'c8_task', 'null', 'default', 100, '{}', FALSE, 'all',
+                'NONE', $1, $2, 0, 'node_0', 'c8_task', 'null', 'default', 100, '{}', 'NONE', 'all',
                 'RUNNING', 'TASK', NOW(), 0, 'ISOLATED', 'standard_30d'
             )",
         )
@@ -634,7 +634,7 @@ mod resume_idempotency_tests {
         let parent = Uuid::new_v4().to_string();
         let child = Uuid::new_v4().to_string();
         // A RUNNING parent with a child that paused on its own.
-        insert_workflow(&pool, &parent, "RUNNING", None).await;
+        insert_workflow(&pool, &parent, "ACTIVE", None).await;
         insert_running_task(&pool, &parent).await;
         insert_workflow(&pool, &child, "PAUSED", Some(&parent)).await;
         insert_running_task(&pool, &child).await;
@@ -647,7 +647,7 @@ mod resume_idempotency_tests {
         .await
         .expect("resume");
         assert!(!resumed, "a resume of a RUNNING workflow changes nothing");
-        assert_eq!(status_of(&pool, &parent).await, "RUNNING");
+        assert_eq!(status_of(&pool, &parent).await, "ACTIVE");
         assert_eq!(
             status_of(&pool, &child).await,
             "PAUSED",
@@ -665,7 +665,7 @@ mod resume_idempotency_tests {
         let child_specs = TestChildSpecs::empty();
 
         let id = Uuid::new_v4().to_string();
-        insert_workflow(&pool, &id, "RUNNING", None).await;
+        insert_workflow(&pool, &id, "ACTIVE", None).await;
         insert_running_task(&pool, &id).await;
 
         // No paused children, no ready nodes → genuinely nothing to do.
@@ -699,11 +699,11 @@ mod resume_idempotency_tests {
             sql::query(
                 "INSERT INTO horsies_graph_nodes (
                     downstream_child_graph, id, run_id, node_index, node_id, task_name, input, queue_name, priority,
-                    dependencies, args_from, allow_failed_deps, join_type, status, node_kind,
+                    dependencies, args_from, allow_failed_dependencies, join_type, status, node_kind,
                     created_at, max_retries, execution, retention_class_key
                 ) VALUES (
                     'NONE', $1, $2::uuid, $3, $4, 'conflict_task', $5, 'default', 100, $6::int[],
-                    $7::jsonb, FALSE, 'all', $8, 'TASK', NOW(), 0, 'ISOLATED', 'standard_30d'
+                    $7::jsonb, 'NONE', 'all', $8, 'TASK', NOW(), 0, 'ISOLATED', 'standard_30d'
                 )",
             )
             .bind(Uuid::new_v4())
@@ -762,11 +762,11 @@ mod resume_idempotency_tests {
         sql::query(
             "INSERT INTO horsies_graph_nodes (
                 downstream_child_graph, id, run_id, node_index, node_id, task_name, input, queue_name, priority,
-                dependencies, allow_failed_deps, join_type, status, node_kind, created_at,
+                dependencies, allow_failed_dependencies, join_type, status, node_kind, created_at,
                 max_retries, execution, retention_class_key
             ) VALUES (
                 'NONE', $1::uuid, $2::uuid, 0, 'p6_resume', 'p6_resume_task', '{\"value\": 1}', 'bulk', 17, '{}',
-                FALSE, 'all', 'READY', 'TASK', NOW(), 0, 'ISOLATED', 'standard_7d'
+                'NONE', 'all', 'READY', 'TASK', NOW(), 0, 'ISOLATED', 'standard_7d'
             )",
         )
         .bind(Uuid::new_v4())
@@ -942,9 +942,9 @@ mod p7_lifecycle_tests {
             "INSERT INTO horsies_runs (
                  id, name, status, on_error, definition_key, depth,
                  root_run_id, parent_run_id, parent_node_index,
-                 sent_at, created_at, started_at, updated_at
+                 sent_at, created_at, started_at, updated_at, form, build_stage
              ) VALUES ($1, 'p7_lifecycle', $2, 'fail', $3, $4, $5, $6, $7,
-                       NOW(), NOW(), NOW(), NOW())",
+                       NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')",
         )
         .bind(id)
         .bind(status)
@@ -978,10 +978,10 @@ mod p7_lifecycle_tests {
         sql::query(
             "INSERT INTO horsies_graph_nodes (
                 downstream_child_graph, id, run_id, node_index, node_id, task_name, input, queue_name, priority,
-                dependencies, allow_failed_deps, join_type, status, node_kind, task_id,
+                dependencies, allow_failed_dependencies, join_type, status, node_kind, task_id,
                 created_at, max_retries, execution, retention_class_key
             ) VALUES (
-                'NONE', $1, $2, 0, 'root', 'p7_lifecycle_task', '{}', 'default', 100, '{}', FALSE,
+                'NONE', $1, $2, 0, 'root', 'p7_lifecycle_task', '{}', 'default', 100, '{}', 'NONE',
                 'all', 'ENQUEUED', 'TASK', $3, NOW(), 0, 'ISOLATED', 'standard_30d'
             )",
         )
@@ -997,10 +997,10 @@ mod p7_lifecycle_tests {
         sql::query(
             "INSERT INTO horsies_graph_nodes (
                 downstream_child_graph, id, run_id, node_index, node_id, task_name, input, queue_name, priority,
-                dependencies, allow_failed_deps, join_type, status, node_kind, created_at,
+                dependencies, allow_failed_dependencies, join_type, status, node_kind, created_at,
                 max_retries, execution, retention_class_key
             ) VALUES (
-                'NONE', $1, $2, 0, 'root', 'p7_running_node', 'null', 'default', 100, '{}', FALSE,
+                'NONE', $1, $2, 0, 'root', 'p7_running_node', 'null', 'default', 100, '{}', 'NONE',
                 'all', 'RUNNING', 'TASK', NOW(), 0, 'ISOLATED', 'standard_30d'
             )",
         )
@@ -1019,8 +1019,8 @@ mod p7_lifecycle_tests {
         let unrelated_id = Uuid::new_v4();
         seed_workflow(&pool, root_id, "PAUSED", None).await;
         seed_running_node(&pool, root_id).await;
-        seed_workflow(&pool, child_id, "RUNNING", Some(root_id)).await;
-        seed_workflow(&pool, unrelated_id, "RUNNING", None).await;
+        seed_workflow(&pool, child_id, "ACTIVE", Some(root_id)).await;
+        seed_workflow(&pool, unrelated_id, "ACTIVE", None).await;
 
         assert!(resume_client_workflow(
             &PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust),
@@ -1044,7 +1044,7 @@ mod p7_lifecycle_tests {
                 .unwrap();
         assert_eq!(child_status, "FAILED", "tree-local orphan must recover");
         assert_eq!(
-            unrelated_status, "RUNNING",
+            unrelated_status, "ACTIVE",
             "resume must not run global workflow recovery",
         );
     }
@@ -1054,7 +1054,7 @@ mod p7_lifecycle_tests {
         let pool = crate::test_support::migrated_pool().await;
         let workflow_id = Uuid::new_v4();
         let old_task_id = Uuid::new_v4();
-        seed_workflow(&pool, workflow_id, "RUNNING", None).await;
+        seed_workflow(&pool, workflow_id, "ACTIVE", None).await;
         seed_claimed_backing(&pool, workflow_id, old_task_id).await;
 
         assert!(pause_workflow(
@@ -1168,15 +1168,15 @@ mod p7_lifecycle_tests {
         let pool = crate::test_support::migrated_pool().await;
         let parent_id = Uuid::new_v4();
         let child_id = Uuid::new_v4();
-        seed_workflow(&pool, parent_id, "RUNNING", None).await;
+        seed_workflow(&pool, parent_id, "ACTIVE", None).await;
         seed_workflow(&pool, child_id, "PAUSED", Some(parent_id)).await;
         sql::query(
             "INSERT INTO horsies_graph_nodes (
                  downstream_child_graph, id, run_id, node_index, node_id, task_name, input, queue_name,
-                 priority, dependencies, allow_failed_deps, join_type, status,
+                 priority, dependencies, allow_failed_dependencies, join_type, status,
                  node_kind, child_input_given, child_run_id, created_at
              ) VALUES ('NONE', $1, $2, 0, 'child', '__sub_workflow:p7_child', '{}',
-                       'default', 100, '{}', FALSE, 'all', 'RUNNING', 'CHILD_GRAPH', 'NOT_GIVEN',
+                       'default', 100, '{}', 'NONE', 'all', 'RUNNING', 'CHILD_GRAPH', 'NOT_GIVEN',
                        $3, NOW())",
         )
         .bind(Uuid::new_v4())
@@ -1188,10 +1188,10 @@ mod p7_lifecycle_tests {
         sql::query(
             "INSERT INTO horsies_graph_nodes (
                 downstream_child_graph, id, run_id, node_index, node_id, task_name, input, queue_name, priority,
-                dependencies, allow_failed_deps, join_type, status, node_kind, created_at,
+                dependencies, allow_failed_dependencies, join_type, status, node_kind, created_at,
                 max_retries, execution, retention_class_key
             ) VALUES (
-                'NONE', $1, $2, 0, 'pending', 'p7_child_pending', 'null', 'default', 100, '{}', FALSE,
+                'NONE', $1, $2, 0, 'pending', 'p7_child_pending', 'null', 'default', 100, '{}', 'NONE',
                 'all', 'PENDING', 'TASK', NOW(), 0, 'ISOLATED', 'standard_30d'
             )",
         )
@@ -1251,15 +1251,15 @@ mod p7_lifecycle_tests {
         let pool = crate::test_support::migrated_pool().await;
         let parent_id = Uuid::new_v4();
         let child_id = Uuid::new_v4();
-        seed_workflow(&pool, parent_id, "RUNNING", None).await;
+        seed_workflow(&pool, parent_id, "ACTIVE", None).await;
         seed_workflow(&pool, child_id, "PAUSED", Some(parent_id)).await;
         sql::query(
             "INSERT INTO horsies_graph_nodes (
                  downstream_child_graph, id, run_id, node_index, node_id, task_name, input, queue_name,
-                 priority, dependencies, allow_failed_deps, join_type, status,
+                 priority, dependencies, allow_failed_dependencies, join_type, status,
                  node_kind, child_input_given, child_run_id, created_at
              ) VALUES ('NONE', $1, $2, 0, 'child', '__sub_workflow:p7_poison_child', '{}',
-                       'default', 100, '{}', FALSE, 'all', 'RUNNING', 'CHILD_GRAPH', 'NOT_GIVEN',
+                       'default', 100, '{}', 'NONE', 'all', 'RUNNING', 'CHILD_GRAPH', 'NOT_GIVEN',
                        $3, NOW())",
         )
         .bind(Uuid::new_v4())
@@ -1271,11 +1271,11 @@ mod p7_lifecycle_tests {
         sql::query(
             "INSERT INTO horsies_graph_nodes (
                 downstream_child_graph, id, run_id, node_index, node_id, task_name, input, queue_name, priority,
-                dependencies, allow_failed_deps, join_type, status, node_kind, created_at,
+                dependencies, allow_failed_dependencies, join_type, status, node_kind, created_at,
                 max_retries, execution, retention_class_key
             ) VALUES (
                 'NONE', $1, $2, 0, 'pending', 'p7_poison_child_pending', 'null', 'default', 100, '{}',
-                FALSE, 'all', 'PENDING', 'TASK', NOW(), 0, 'ISOLATED', 'standard_30d'
+                'NONE', 'all', 'PENDING', 'TASK', NOW(), 0, 'ISOLATED', 'standard_30d'
             )",
         )
         .bind(Uuid::new_v4())
@@ -1382,11 +1382,11 @@ mod cancel_lock_order_tests {
             "INSERT INTO horsies_runs (
                 id, name, status, on_error, output_node_index,
                 definition_key, depth, root_run_id, parent_run_id,
-                sent_at, created_at, started_at, updated_at
+                sent_at, created_at, started_at, updated_at, form, build_stage
             ) VALUES (
                 $1, 'n6_wf', 'ACTIVE', 'fail', NULL,
                 'test.n6.v1', 0, $1, NULL,
-                NOW(), NOW(), NOW(), NOW()
+                NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT'
             )",
         )
         .bind(test_uuid(id))
@@ -1399,10 +1399,10 @@ mod cancel_lock_order_tests {
         sql::query(
             "INSERT INTO horsies_graph_nodes (
                 downstream_child_graph, id, run_id, node_index, node_id, task_name, input, queue_name, priority,
-                dependencies, allow_failed_deps, join_type, status, node_kind, created_at,
+                dependencies, allow_failed_dependencies, join_type, status, node_kind, created_at,
                 max_retries, execution, retention_class_key
             ) VALUES (
-                'NONE', $1, $2, 0, 'node_0', 'n6_task', 'null', 'default', 100, '{}', FALSE, 'all',
+                'NONE', $1, $2, 0, 'node_0', 'n6_task', 'null', 'default', 100, '{}', 'NONE', 'all',
                 'RUNNING', 'TASK', NOW(), 0, 'ISOLATED', 'standard_30d'
             )",
         )
@@ -1524,9 +1524,9 @@ mod cancel_tree_tests {
             "INSERT INTO horsies_runs (
                  id, name, status, on_error, definition_key, depth,
                  root_run_id, parent_run_id, parent_node_index,
-                 sent_at, created_at, started_at, updated_at
+                 sent_at, created_at, started_at, updated_at, form, build_stage
              ) VALUES ($1, 'cancel_tree', $2, 'fail', $3, $4, $5, $6, $7,
-                       NOW(), NOW(), NOW(), NOW())",
+                       NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')",
         )
         .bind(id)
         .bind(status)
@@ -1544,11 +1544,11 @@ mod cancel_tree_tests {
         sql::query(
             "INSERT INTO horsies_graph_nodes (
                  downstream_child_graph, id, run_id, node_index, node_id, task_name, input,
-                 queue_name, priority, dependencies, allow_failed_deps, join_type,
+                 queue_name, priority, dependencies, allow_failed_dependencies, join_type,
                  max_retries, execution, retention_class_key, status,
                  node_kind, created_at
              ) VALUES ('NONE', $1, $2, 1, 'later', 'later_task', '{}', 'default', 100,
-                       '{0}', FALSE, 'all', 0, 'ISOLATED', 'forever', 'PENDING',
+                       '{0}', 'NONE', 'all', 0, 'ISOLATED', 'forever', 'PENDING',
                        'TASK', NOW())",
         )
         .bind(Uuid::new_v4())
@@ -1582,7 +1582,7 @@ mod cancel_tree_tests {
         let pool = crate::test_support::migrated_pool().await;
         let parent_id = Uuid::new_v4();
         let child_id = Uuid::new_v4();
-        seed_workflow(&pool, parent_id, "RUNNING", None).await;
+        seed_workflow(&pool, parent_id, "ACTIVE", None).await;
         seed_workflow(&pool, child_id, "PAUSED", Some(parent_id)).await;
         seed_pending_node(&pool, parent_id).await;
         seed_pending_node(&pool, child_id).await;
@@ -1611,8 +1611,8 @@ mod cancel_tree_tests {
         let pool = crate::test_support::migrated_pool().await;
         let parent_id = Uuid::new_v4();
         let child_id = Uuid::new_v4();
-        seed_workflow(&pool, parent_id, "RUNNING", None).await;
-        seed_workflow(&pool, child_id, "RUNNING", Some(parent_id)).await;
+        seed_workflow(&pool, parent_id, "ACTIVE", None).await;
+        seed_workflow(&pool, child_id, "ACTIVE", Some(parent_id)).await;
         seed_pending_node(&pool, parent_id).await;
         sql::query(&format!(
             "CREATE FUNCTION cw_refuse_child_cancel() RETURNS trigger
@@ -1660,7 +1660,7 @@ mod cancel_tree_tests {
         assert!(!error.retryable());
         assert_eq!(
             workflow_state(&pool, parent_id).await,
-            ("RUNNING".to_owned(), false)
+            ("ACTIVE".to_owned(), false)
         );
         assert_eq!(
             node_state(&pool, parent_id).await,
@@ -1668,7 +1668,7 @@ mod cancel_tree_tests {
         );
         assert_eq!(
             workflow_state(&pool, child_id).await,
-            ("RUNNING".to_owned(), false)
+            ("ACTIVE".to_owned(), false)
         );
     }
 
@@ -1830,9 +1830,9 @@ mod client_family_tests {
         sql::query(
             "INSERT INTO horsies_runs (
                  id, name, status, on_error, definition_key, depth, root_run_id,
-                 sent_at, created_at, started_at, updated_at
+                 sent_at, created_at, started_at, updated_at, form, build_stage
              ) VALUES ($1, 'family_check', 'ACTIVE', 'fail', 'tests.family.v1', 0, $1,
-                       NOW(), NOW(), NOW(), NOW())",
+                       NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')",
         )
         .bind(workflow_id)
         .execute(&pool)
@@ -1863,7 +1863,7 @@ mod client_family_tests {
                 refused.message()
             );
         }
-        assert_eq!(workflow_status(&pool, workflow_id).await, "RUNNING");
+        assert_eq!(workflow_status(&pool, workflow_id).await, "ACTIVE");
 
         let rust = PostgresBroker::from_test_url(pool.url(), ClientFamily::Rust);
         assert!(pause_workflow(&rust, workflow_id)

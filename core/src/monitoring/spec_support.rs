@@ -499,7 +499,7 @@ impl RunSeed {
         Self {
             id: Uuid::new_v4(),
             name: name.to_owned(),
-            status: "RUNNING".to_owned(),
+            status: "ACTIVE".to_owned(),
             parent: None,
             created_seconds_ago: 120,
             completed_seconds_ago: None,
@@ -513,7 +513,7 @@ pub(super) async fn seed_run(pool: &TestPool, run: &RunSeed) {
         "INSERT INTO horsies_runs (
             id, name, definition_key, status, on_error, output_node_index, success_policy,
             result, error, parent_run_id, parent_node_index, root_run_id, depth,
-            sent_at, created_at, started_at, completed_at, updated_at
+            sent_at, created_at, started_at, completed_at, updated_at, form, build_stage
         ) VALUES (
             $1, $2, 'tests.alpha.v1', $3, 'fail', NULL, NULL,
             NULL, NULL, $4, CASE WHEN $4::uuid IS NULL THEN NULL ELSE 0 END,
@@ -521,7 +521,7 @@ pub(super) async fn seed_run(pool: &TestPool, run: &RunSeed) {
             NOW() - make_interval(secs => $5), NOW() - make_interval(secs => $5),
             NOW() - make_interval(secs => $5),
             CASE WHEN $6::bigint IS NULL THEN NULL ELSE NOW() - make_interval(secs => $6) END,
-            NOW()
+            NOW(), 'GRAPH', 'BUILT'
         )",
     )
     .bind(run.id)
@@ -588,7 +588,7 @@ pub(super) async fn seed_node(pool: &TestPool, node: &NodeSeed) {
         "INSERT INTO horsies_graph_nodes (
             downstream_child_graph, child_input_given,
             id, run_id, node_index, node_id, task_name, input, queue_name, priority,
-            dependencies, args_from, context_from, allow_failed_deps, join_type,
+            dependencies, args_from, context_from, allow_failed_dependencies, join_type,
             min_success, task_options, max_retries, execution, good_until,
             retention_class_key, status, task_id, node_kind, child_run_id,
             child_workflow_name, child_builder_name, child_run_summary, result, error,
@@ -596,7 +596,7 @@ pub(super) async fn seed_node(pool: &TestPool, node: &NodeSeed) {
         ) VALUES (
             'NONE', CASE WHEN $8 THEN 'NOT_GIVEN' END,
             $1, $2, $3, $4, 'alpha_task', '{}', 'default', 100,
-            $5, NULL, NULL, FALSE, 'all',
+            $5, NULL, NULL, 'NONE', 'all',
             NULL, NULL, CASE WHEN $8 THEN NULL ELSE 0 END,
             CASE WHEN $8 THEN NULL ELSE 'ISOLATED' END, NULL,
             CASE WHEN $8 THEN NULL ELSE 'forever' END, $6, $7, CASE WHEN $8 THEN 'CHILD_GRAPH' ELSE 'TASK' END, $9,

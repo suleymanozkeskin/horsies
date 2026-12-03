@@ -251,7 +251,7 @@ async fn a_ready_sub_workflow_node_with_no_child_starts_its_child() {
     let sub = node(&db.pool, workflow_id, 1).await;
     assert_eq!(sub.status, "RUNNING");
     let child_id = sub.sub_workflow_id.expect("the child started");
-    assert_eq!(workflow_status(&db.pool, child_id).await, "RUNNING");
+    assert_eq!(workflow_status(&db.pool, child_id).await, "ACTIVE");
     db.drop().await;
 }
 

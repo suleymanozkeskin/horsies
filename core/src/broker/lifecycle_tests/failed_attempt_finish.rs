@@ -166,7 +166,7 @@ mod terminal_failure {
             },
         )
         .await;
-        let workflow_id = link_workflow_task(&pool, task_id, "RUNNING", "RUNNING").await;
+        let workflow_id = link_workflow_task(&pool, task_id, "RUNNING", "ACTIVE").await;
 
         let outcome = write_failed_attempt(&pool, &failure(task_id, RetryRequest::NoRetry))
             .await

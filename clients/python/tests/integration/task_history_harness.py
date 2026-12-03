@@ -390,12 +390,12 @@ async def create_workflow(
                 id, name, definition_key, status, on_error, output_node_index,
                 success_policy, result, error, parent_run_id,
                 parent_node_index, root_run_id, depth, sent_at,
-                created_at, started_at, completed_at, updated_at
+                created_at, started_at, completed_at, updated_at, form, build_stage
             ) VALUES (
                 CAST(:workflow_id AS uuid), 'it.workflow', NULL, :status,
                 'fail', NULL, NULL, NULL, NULL, NULL,
                 NULL, CAST(:workflow_id AS uuid), 0, now(),
-                now(), now(), NULL, now()
+                now(), now(), NULL, now(), 'GRAPH', 'BUILT'
             )
             """
         ),
@@ -423,7 +423,7 @@ async def link_workflow_node(
             INSERT INTO horsies_graph_nodes (downstream_child_graph,
                 id, run_id, node_index, node_id, task_name, input,
                 queue_name, priority, dependencies, args_from,
-                context_from, allow_failed_deps, join_type, min_success,
+                context_from, allow_failed_dependencies, join_type, min_success,
                 task_options, max_retries, execution, good_until,
                 retention_class_key, status, task_id, node_kind,
                 child_run_id, child_workflow_name, child_builder_name,
@@ -433,7 +433,7 @@ async def link_workflow_node(
                 CAST(:node_id AS uuid), CAST(:workflow_id AS uuid), :task_index,
                 :node_key, 'it.move', '{}',
                 'default', 50, '{}', NULL,
-                NULL, FALSE, 'all', NULL,
+                NULL, 'NONE', 'all', NULL,
                 NULL, 0, 'ISOLATED', NULL,
                 'forever', :node_status, CAST(:task_id AS uuid), 'TASK',
                 NULL, NULL, NULL,

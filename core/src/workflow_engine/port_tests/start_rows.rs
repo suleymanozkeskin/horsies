@@ -53,7 +53,7 @@ struct StoredNode {
     dependencies: Vec<i32>,
     args_from: Option<serde_json::Value>,
     workflow_context_from: Option<Vec<String>>,
-    allow_failed_dependencies: bool,
+    allow_failed_dependencies: String,
     task_options: Option<String>,
     max_retries: Option<i32>,
 }
@@ -65,7 +65,7 @@ impl sql::FromTestRow for StoredNode {
             args_from: sql::named(row, "args_from")?,
             // The stored column names differ from the public names on purpose.
             workflow_context_from: sql::named(row, "context_from")?,
-            allow_failed_dependencies: sql::named(row, "allow_failed_deps")?,
+            allow_failed_dependencies: sql::named(row, "allow_failed_dependencies")?,
             task_options: sql::named(row, "task_options")?,
             max_retries: sql::named(row, "max_retries")?,
         })
@@ -75,7 +75,7 @@ impl sql::FromTestRow for StoredNode {
 async fn stored_node(pool: &TestPool, workflow_id: Uuid, task_index: i32) -> StoredNode {
     sql::query_as(
         "SELECT dependencies, args_from, context_from::text[] AS context_from,
-                allow_failed_deps, task_options, max_retries
+                allow_failed_dependencies, task_options, max_retries
          FROM horsies_graph_nodes WHERE run_id = $1 AND node_index = $2",
     )
     .bind(workflow_id)
@@ -206,7 +206,7 @@ async fn start_uses_the_caller_workflow_id() {
 
     assert_eq!(started.expect("start"), ClientStartOutcome::Started);
     assert_eq!(started_id, workflow_id);
-    assert_eq!(workflow_status(&pool, workflow_id).await, "RUNNING");
+    assert_eq!(workflow_status(&pool, workflow_id).await, "ACTIVE");
 }
 
 /// `TestWorkflowStart.test_on_error_stored`
@@ -273,7 +273,7 @@ async fn start_stores_the_edges_and_the_dataflow_of_each_node() {
     assert!(root.dependencies.is_empty());
     assert_eq!(root.args_from, None);
     assert_eq!(root.workflow_context_from, None);
-    assert!(!root.allow_failed_dependencies);
+    assert_eq!(root.allow_failed_dependencies, "NONE");
     let stored_join = stored_node(&pool, workflow_id, 2).await;
     assert_eq!(stored_join.dependencies, vec![0, 1]);
     assert_eq!(stored_join.args_from, Some(serde_json::json!({"left": 0})));
@@ -281,7 +281,7 @@ async fn start_stores_the_edges_and_the_dataflow_of_each_node() {
         stored_join.workflow_context_from,
         Some(vec!["node_1".to_owned()])
     );
-    assert!(stored_join.allow_failed_dependencies);
+    assert_eq!(stored_join.allow_failed_dependencies, "ALL");
 }
 
 /// `TestWorkflowStart.test_retry_policy_honored_in_workflow_tasks`

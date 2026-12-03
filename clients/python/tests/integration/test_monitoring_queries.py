@@ -2989,10 +2989,11 @@ class TestListBounds:
                 'id, name, definition_key, status, on_error, output_node_index, '
                 'success_policy, result, error, parent_run_id, parent_node_index, '
                 'root_run_id, depth, sent_at, created_at, started_at, completed_at, '
-                'updated_at'
+                'updated_at, form, build_stage'
                 ') SELECT run.id, '
                 "'flow_' || lpad(run.n::text, 6, '0'), NULL, 'ACTIVE', 'fail', NULL, "
-                'NULL, NULL, NULL, NULL, NULL, run.id, 0, now(), now(), NULL, NULL, now() '
+                'NULL, NULL, NULL, NULL, NULL, run.id, 0, now(), now(), NULL, NULL, now(), '
+                "'GRAPH', 'BUILT' "
                 'FROM (SELECT horsies_uuidv7() AS id, n FROM generate_series(1, :count) AS n) AS run'
             ),
             {'count': LIST_ROW_BOUND + 1},

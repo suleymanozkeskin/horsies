@@ -32,6 +32,6 @@ def test_ctrl_c_ends_a_blocking_workflow_get(tmp_path: Path, extension_database:
     )
     assert seconds_of(report, 'seconds_after_signal') <= SIGNAL_CHECK_SLICE_S + SCHEDULING_TOLERANCE_S
     # The left wait changed nothing, and the handle and the broker still work.
-    assert text_of(report, 'status_after') == 'RUNNING'
+    assert text_of(report, 'status_after') == 'ACTIVE'
     assert text_of(report, 'cancelled') == 'Ok'
     assert text_of(report, 'closed') == 'Ok'

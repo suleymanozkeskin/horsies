@@ -685,9 +685,9 @@ mod wait_tests {
         sql::query(
             "INSERT INTO horsies_runs (
                 id, name, status, on_error, output_node_index, definition_key, depth,
-                root_run_id, sent_at, created_at, started_at, updated_at
+                root_run_id, sent_at, created_at, started_at, updated_at, form, build_stage
             ) VALUES ($1, 'p2_wf', 'ACTIVE', 'fail', NULL, 'test.p2.v1', 0, $1,
-                      NOW(), NOW(), NOW(), NOW())",
+                      NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')",
         )
         .bind(workflow_id)
         .execute(&pool)
@@ -755,9 +755,9 @@ mod wait_tests {
         sql::query(
             "INSERT INTO horsies_runs (
                  id, name, status, on_error, definition_key, depth,
-                 root_run_id, sent_at, created_at, started_at, updated_at
+                 root_run_id, sent_at, created_at, started_at, updated_at, form, build_stage
              ) VALUES ($1, 'zero_timeout_get', 'ACTIVE', 'fail', $2, 0, $1,
-                       NOW(), NOW(), NOW(), NOW())",
+                       NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')",
         )
         .bind(workflow_id)
         .bind(format!("test.zero-timeout-get.{workflow_id}"))
@@ -814,9 +814,9 @@ mod wait_tests {
         sql::query(
             "INSERT INTO horsies_runs (
                  id, name, status, on_error, definition_key, depth,
-                 root_run_id, sent_at, created_at, started_at, updated_at
+                 root_run_id, sent_at, created_at, started_at, updated_at, form, build_stage
              ) VALUES ($1, 'p7_paused_get', 'PAUSED', 'fail', $2, 0, $1,
-                       NOW(), NOW(), NOW(), NOW())",
+                       NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')",
         )
         .bind(workflow_id)
         .bind(format!("test.p7.paused-get.{workflow_id}"))
@@ -867,9 +867,9 @@ mod wait_tests {
             "INSERT INTO horsies_runs (
                  id, name, status, on_error, error, definition_key, depth,
                  root_run_id, sent_at, created_at, started_at,
-                 completed_at, updated_at
+                 completed_at, updated_at, form, build_stage
              ) VALUES ($1, 'p7_expired_get', 'EXPIRED', 'fail', $2, $3, 0, $1,
-                       NOW(), NOW(), NOW(), NOW(), NOW())",
+                       NOW(), NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')",
         )
         .bind(workflow_id)
         .bind(&stored)
@@ -914,9 +914,9 @@ mod wait_tests {
             "INSERT INTO horsies_runs (
                  id, name, status, on_error, error, definition_key, depth,
                  root_run_id, sent_at, created_at, started_at,
-                 completed_at, updated_at
+                 completed_at, updated_at, form, build_stage
              ) VALUES ($1, 'p7_expired_corrupt_get', 'EXPIRED', 'fail',
-                       '{corrupt', $2, 0, $1, NOW(), NOW(), NOW(), NOW(), NOW())",
+                       '{corrupt', $2, 0, $1, NOW(), NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')",
         )
         .bind(workflow_id)
         .bind(format!("test.p7.expired-corrupt-get.{workflow_id}"))

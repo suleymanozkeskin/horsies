@@ -164,13 +164,13 @@ CREATE FUNCTION test_workflow(
     INSERT INTO horsies_runs (
         id, name, definition_key, status, on_error, output_node_index, success_policy, result, error,
         parent_run_id, parent_node_index, root_run_id, depth, sent_at, created_at, started_at,
-        completed_at, updated_at
+        completed_at, updated_at, form, build_stage
     ) VALUES (
         p_id, p_name, CASE WHEN p_parent_id IS NULL THEN 'defs.' || p_name || '.v1' END, p_status, 'fail', NULL,
         NULL, NULL, NULL, p_parent_id, p_parent_index, p_parent_id,
         CASE WHEN p_parent_id IS NULL THEN 0 ELSE 1 END, p_created_at, p_created_at, p_created_at,
         CASE WHEN p_status IN ('COMPLETED', 'FAILED', 'CANCELLED') THEN p_created_at + interval '5 minutes' END,
-        p_created_at
+        p_created_at, 'GRAPH', 'BUILT'
     )
 $$;
 
@@ -188,13 +188,13 @@ CREATE FUNCTION test_node(
     INSERT INTO horsies_graph_nodes (
         downstream_child_graph, child_input_given,
         id, run_id, node_index, node_id, task_name, input, queue_name, priority, dependencies, args_from,
-        context_from, allow_failed_deps, join_type, min_success, task_options, max_retries, execution,
+        context_from, allow_failed_dependencies, join_type, min_success, task_options, max_retries, execution,
         good_until, retention_class_key, status, task_id, node_kind, child_run_id, child_workflow_name,
         child_builder_name, child_run_summary, result, error, created_at, started_at, completed_at
     ) VALUES (
         'NONE', CASE WHEN p_kind = 'SUB' THEN 'NOT_GIVEN' END,
         gen_random_uuid(), p_workflow_id, p_index, CASE WHEN p_index % 2 = 0 THEN 'node-' || p_index END,
-        'step_' || p_index, '{}', 'default', 50, p_dependencies, NULL, NULL, p_index = 1, 'all', NULL, NULL,
+        'step_' || p_index, '{}', 'default', 50, p_dependencies, NULL, NULL, CASE WHEN p_index = 1 THEN 'ALL' ELSE 'NONE' END, 'all', NULL, NULL,
         CASE WHEN p_kind = 'TASK' THEN 3 END, CASE WHEN p_kind = 'TASK' THEN 'SHARED_ASYNC' END, NULL,
         CASE WHEN p_kind = 'TASK' THEN 'forever' END, p_status,
         CASE WHEN p_kind = 'TASK' THEN p_ref END, CASE WHEN p_kind = 'SUB' THEN 'CHILD_GRAPH' ELSE 'TASK' END, CASE WHEN p_kind = 'SUB' THEN p_ref END,
@@ -868,10 +868,10 @@ ROLLBACK;
 BEGIN;
 INSERT INTO horsies_runs (
     id, name, definition_key, status, on_error, output_node_index, success_policy, result, error, parent_run_id,
-    parent_node_index, root_run_id, depth, sent_at, created_at, started_at, completed_at, updated_at
+    parent_node_index, root_run_id, depth, sent_at, created_at, started_at, completed_at, updated_at, form, build_stage
 )
 SELECT gen_random_uuid(), 'bulk-' || lpad(i::text, 5, '0'), NULL, 'COMPLETED', 'fail', NULL, NULL, NULL, NULL,
-       NULL, NULL, NULL, 0, test_base(), test_base(), NULL, test_base(), test_base()
+       NULL, NULL, NULL, 0, test_base(), test_base(), NULL, test_base(), test_base(), 'GRAPH', 'BUILT'
 FROM generate_series(1, 10000) AS i;
 SELECT test_check(
     'workflow names: past 10,000 names the list is cut at the bound and says TRUNCATED',
@@ -912,13 +912,13 @@ BEGIN;
 INSERT INTO horsies_graph_nodes (
     downstream_child_graph,
     id, run_id, node_index, node_id, task_name, input, queue_name, priority, dependencies, args_from,
-    context_from, allow_failed_deps, join_type, min_success, task_options, max_retries, execution, good_until,
+    context_from, allow_failed_dependencies, join_type, min_success, task_options, max_retries, execution, good_until,
     retention_class_key, status, task_id, node_kind, child_run_id, child_workflow_name, child_builder_name,
     child_run_summary, result, error, created_at, started_at, completed_at
 )
 SELECT 'NONE',
        gen_random_uuid(), '00000000-0000-4000-8000-00000000f002', i, NULL, 'bulk', '{}', 'default', 50, '{}', NULL,
-       NULL, FALSE, 'all', NULL, NULL, 0, 'SHARED_ASYNC', NULL, 'forever', 'PENDING', NULL, 'TASK', NULL, NULL, NULL,
+       NULL, 'NONE', 'all', NULL, NULL, 0, 'SHARED_ASYNC', NULL, 'forever', 'PENDING', NULL, 'TASK', NULL, NULL, NULL,
        NULL, NULL, NULL, test_base(), NULL, NULL
 FROM generate_series(0, 10000) AS i;
 SELECT test_raises('workflow run: a run past the 10,000-node bound of the workflow start is data_corrupted',

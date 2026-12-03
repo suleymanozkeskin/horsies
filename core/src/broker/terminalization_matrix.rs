@@ -220,10 +220,10 @@ async fn seed_workflow(pool: &TestPool, id: &str, status: &str) {
         "INSERT INTO horsies_runs (
             id, name, status, on_error, output_node_index,
             definition_key, depth, root_run_id,
-            sent_at, created_at, started_at, updated_at
+            sent_at, created_at, started_at, updated_at, form, build_stage
         ) VALUES (
             $1, 'matrix_wf', $2, 'fail', NULL, 'test.matrix.v1', 0, $1,
-            NOW(), NOW(), NOW(), NOW()
+            NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT'
         )",
     )
     .bind(Uuid::parse_str(id).expect("UUID workflow id"))
@@ -237,13 +237,13 @@ async fn seed_wf_task(pool: &TestPool, wf_id: &str, task_id: &str, status: &str)
     sql::query(
         "INSERT INTO horsies_graph_nodes (
             downstream_child_graph, id, run_id, node_index, node_id, task_name, input, queue_name, priority,
-            dependencies, allow_failed_deps, join_type, status, node_kind, task_id,
+            dependencies, allow_failed_dependencies, join_type, status, node_kind, task_id,
             created_at, max_retries, execution, retention_class_key
         ) VALUES (
             'NONE', $1, $2,
             COALESCE((SELECT MAX(node_index) + 1 FROM horsies_graph_nodes
                       WHERE run_id = $2), 0),
-            'node_' || $1, 'matrix_task', 'null', 'default', 100, '{}', FALSE, 'all', $3,
+            'node_' || $1, 'matrix_task', 'null', 'default', 100, '{}', 'NONE', 'all', $3,
             'TASK', $4, NOW(), 0, 'ISOLATED', 'standard_30d'
         )",
     )
@@ -413,7 +413,7 @@ async fn complete_locked_moves_to_history_and_preserves_last_claim_evidence() {
     let id = Uuid::new_v4().to_string();
     let workflow_id = Uuid::new_v4().to_string();
     let claimed_at = Utc::now();
-    seed_workflow(&pool, &workflow_id, "RUNNING").await;
+    seed_workflow(&pool, &workflow_id, "ACTIVE").await;
     seed_task(
         &pool,
         &id,
@@ -493,7 +493,7 @@ async fn complete_locked_wrong_worker_is_lost_claim_and_absent_is_absent() {
     let pool = migrated_pool().await;
     let id = Uuid::new_v4().to_string();
     let workflow_id = Uuid::new_v4().to_string();
-    seed_workflow(&pool, &workflow_id, "RUNNING").await;
+    seed_workflow(&pool, &workflow_id, "ACTIVE").await;
     seed_task(
         &pool,
         &id,
@@ -1376,7 +1376,7 @@ async fn cancel_owned_orphan_applies_only_without_runnable_linkage() {
     let orphan = Uuid::new_v4().to_string();
     let linked = Uuid::new_v4().to_string();
     let claimed_at = Utc::now();
-    seed_workflow(&pool, &wf_id, "RUNNING").await;
+    seed_workflow(&pool, &wf_id, "ACTIVE").await;
     seed_task(
         &pool,
         &orphan,
@@ -1480,7 +1480,7 @@ async fn orphan_sweep_cancels_unlinked_and_retains_linked() {
     let wf_id = Uuid::new_v4().to_string();
     let orphan = Uuid::new_v4().to_string();
     let linked = Uuid::new_v4().to_string();
-    seed_workflow(&pool, &wf_id, "RUNNING").await;
+    seed_workflow(&pool, &wf_id, "ACTIVE").await;
     seed_task(
         &pool,
         &orphan,
@@ -1572,11 +1572,11 @@ async fn orphan_sweep_cursor_bounds_and_completes_a_fifty_thousand_row_audit() {
         "INSERT INTO horsies_runs (
              id, name, status, on_error, output_node_index,
              definition_key, depth, root_run_id,
-             sent_at, created_at, started_at, updated_at
+             sent_at, created_at, started_at, updated_at, form, build_stage
          ) VALUES (
              $1, 'bounded_recovery_cursor_workflow', 'ACTIVE', 'fail', NULL,
              'test.bounded-recovery.cursor.v1', 0, $1,
-             NOW(), NOW(), NOW(), NOW()
+             NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT'
          )",
     )
     .bind(workflow_id)
@@ -1624,12 +1624,12 @@ async fn orphan_sweep_cursor_bounds_and_completes_a_fifty_thousand_row_audit() {
          )
          INSERT INTO horsies_graph_nodes (
              downstream_child_graph, id, run_id, node_index, node_id, task_name, input,
-             queue_name, priority, dependencies, allow_failed_deps,
+             queue_name, priority, dependencies, allow_failed_dependencies,
              join_type, status, node_kind, max_retries, execution,
              retention_class_key, task_id, created_at
          )
          SELECT 'NONE', node_row_id, $1, g, 'node_' || g, 'bounded_recovery_cursor_task', 'null',
-                'default', 100, '{}'::integer[], FALSE,
+                'default', 100, '{}'::integer[], 'NONE',
                 'all', 'PENDING', 'TASK', 3, 'ISOLATED',
                 'standard_30d', task_id, NOW()
          FROM generated",
@@ -2001,7 +2001,7 @@ async fn orphan_cycle_watermark_revisits_old_rows_while_new_rows_arrive() {
         &task_ids.iter().map(String::as_str).collect::<Vec<_>>(),
     )
     .await;
-    seed_workflow(&pool, &workflow_id, "RUNNING").await;
+    seed_workflow(&pool, &workflow_id, "ACTIVE").await;
     sql::query(
         "UPDATE horsies_recovery_scan_cursors
          SET last_created_at = NULL, last_id = NULL,
@@ -2281,7 +2281,7 @@ async fn abandon_nodes_of_paused_workflows_reaches_only_paused_enqueued() {
     let paused_task = Uuid::new_v4().to_string();
     let running_task = Uuid::new_v4().to_string();
     seed_workflow(&pool, &paused_wf, "PAUSED").await;
-    seed_workflow(&pool, &running_wf, "RUNNING").await;
+    seed_workflow(&pool, &running_wf, "ACTIVE").await;
     // Claims held by another worker are exactly what must be abandoned.
     seed_task(
         &pool,
@@ -2521,7 +2521,7 @@ async fn deferred_projection_table_mints_phase2_for_all_five_deferred_wire_kinds
     let pool = migrated_pool().await;
     drain_pending_expiry(&pool).await;
     let workflow_id = Uuid::new_v4().to_string();
-    seed_workflow(&pool, &workflow_id, "RUNNING").await;
+    seed_workflow(&pool, &workflow_id, "ACTIVE").await;
     let claimed_at = Utc::now() - Duration::hours(2);
     let complete = Uuid::new_v4().to_string();
     let failed = Uuid::new_v4().to_string();
@@ -2729,7 +2729,7 @@ async fn assert_batch_snapshot_encoding(pool: &TestPool) {
         let workflow_status = match operation {
             "abandon_owned" | "paused" => "PAUSED",
             "cancelled" => "CANCELLED",
-            _ => "RUNNING",
+            _ => "ACTIVE",
         };
         seed_workflow(pool, &workflow.to_string(), workflow_status).await;
         let ids = vec![Uuid::new_v4(), Uuid::new_v4()];
@@ -2878,7 +2878,7 @@ async fn assert_terminal_result_digests(pool: &TestPool) {
             let deferred = !admin && payload.is_some();
             let id = Uuid::new_v4();
             let workflow = Uuid::new_v4();
-            seed_workflow(pool, &workflow.to_string(), "RUNNING").await;
+            seed_workflow(pool, &workflow.to_string(), "ACTIVE").await;
             seed_task(
                 pool,
                 &id.to_string(),

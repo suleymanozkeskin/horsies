@@ -254,7 +254,7 @@ impl WorkflowSeed {
             id,
             name: format!("port_{}", id.simple()),
             definition_key: Some(format!("tests.port.{}.v1", id.simple())),
-            status: "RUNNING",
+            status: "ACTIVE",
             on_error: "fail",
             output_task_index: None,
             success_policy: None,
@@ -319,12 +319,12 @@ pub(super) async fn seed_workflow(pool: &TestPool, seed: &WorkflowSeed) -> Uuid 
              id, name, definition_key, status, on_error, output_node_index,
              success_policy, result, error, parent_run_id, parent_node_index,
              root_run_id, depth, sent_at, created_at, started_at, completed_at,
-             updated_at
+             updated_at, form, build_stage
          ) VALUES (
              $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
              NOW(), NOW(), NOW(),
              CASE WHEN $4 IN ('COMPLETED', 'FAILED', 'CANCELLED', 'EXPIRED') THEN NOW() END,
-             NOW()
+             NOW(), 'GRAPH', 'BUILT'
          )",
     )
     .bind(seed.id)
@@ -512,14 +512,14 @@ pub(super) async fn seed_node(pool: &TestPool, seed: &NodeSeed) -> Uuid {
     sql::query(
         "INSERT INTO horsies_graph_nodes (
              id, run_id, node_index, node_id, task_name, input, queue_name, priority,
-             dependencies, args_from, context_from, allow_failed_deps, join_type,
+             dependencies, args_from, context_from, allow_failed_dependencies, join_type,
              min_success, task_options, max_retries, execution, good_until,
              retention_class_key, status, task_id, node_kind, child_run_id,
              child_workflow_name, child_builder_name, child_input_given,
              downstream_child_graph, child_run_summary, result,
              created_at, started_at, completed_at
          ) VALUES (
-             $1, $2, $3, $4, $5, $6, $27, 100, $7, $8, $9, $10, $11, $12, $13,
+             $1, $2, $3, $4, $5, $6, $27, 100, $7, $8, $9, CASE WHEN $10 THEN 'ALL' ELSE 'NONE' END, $11, $12, $13,
              $14, $15, NULL, $16, $17, $18, CASE WHEN $19 THEN 'CHILD_GRAPH' ELSE 'TASK' END, $20, $21, $22, $23, $24, $25, $26,
              NOW(),
              CASE WHEN $17 IN ('ENQUEUED', 'RUNNING', 'COMPLETED', 'FAILED') THEN NOW() END,

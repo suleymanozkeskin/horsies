@@ -270,13 +270,13 @@ const WORKFLOW_SQL: &str = "
         id, name, definition_key, status, on_error, output_node_index,
         success_policy, result, error, parent_run_id,
         parent_node_index, root_run_id, depth, sent_at,
-        created_at, started_at, completed_at, updated_at
+        created_at, started_at, completed_at, updated_at, form, build_stage
     )
     VALUES (
         $1, 'terminalization.test', NULL, 'ACTIVE', 'fail',
         NULL, NULL, NULL, NULL, NULL,
         NULL, $1, 0, NOW(),
-        NOW(), NOW(), NULL, NOW()
+        NOW(), NOW(), NULL, NOW(), 'GRAPH', 'BUILT'
     )
 ";
 
@@ -286,7 +286,7 @@ const WORKFLOW_NODE_SQL: &str = "
     INSERT INTO horsies_graph_nodes (downstream_child_graph,
         id, run_id, node_index, node_id, task_name, input,
         queue_name, priority, dependencies, args_from,
-        context_from, allow_failed_deps, join_type, min_success,
+        context_from, allow_failed_dependencies, join_type, min_success,
         task_options, max_retries, execution, good_until,
         retention_class_key, status, task_id, node_kind,
         child_run_id, child_workflow_name, child_builder_name,
@@ -296,7 +296,7 @@ const WORKFLOW_NODE_SQL: &str = "
     VALUES ('NONE',
         $1, $2, 0, 'node_0', 'terminalization.test', '{}',
         'default', 100, '{}', NULL,
-        NULL, FALSE, 'all', NULL,
+        NULL, 'NONE', 'all', NULL,
         NULL, 0, 'ISOLATED', NULL,
         $3, 'RUNNING', $4, 'TASK',
         NULL, NULL, NULL,
