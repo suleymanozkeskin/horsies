@@ -422,7 +422,7 @@ static NODE_REEVALUATE: TypedStatement = TypedStatement::new(
 
 /// `horsies_workflow_nodes_enqueue_ready(workflow_id, task_indexes)`: recovery cases 1 and 1.5, in the caller's
 /// transaction.
-static NODES_ENQUEUE_READY: TypedStatement = TypedStatement::new(
+pub(crate) static NODES_ENQUEUE_READY: TypedStatement = TypedStatement::new(
     "horsies_workflow_nodes_enqueue_ready",
     step_row_select!("horsies_workflow_nodes_enqueue_ready($1, $2)"),
     &[ParameterType::Uuid, ParameterType::Int4Array],

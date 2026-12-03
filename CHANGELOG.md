@@ -8,6 +8,21 @@ and there is no migration contract between pre-1.0 versions.
 
 ## [Unreleased]
 
+- **A step that starts many child workflows commits them in units (Python,
+  Rust, TypeScript).** A step that promotes sub-workflow nodes started every
+  owed child in its own transaction, under one deadline
+  (`runner_heartbeat_interval_ms` on a worker, `pool_timeout_seconds` on a
+  producer). When the child starts took longer than the deadline, the
+  transaction was cut and rolled back at each try, and the workflow did not
+  advance. A step that owed more than 10,000 child starts failed at each try
+  too. Now one unit of work takes at most 32 child starts, and a child start
+  after its first only while more than half of its deadline is left. The
+  `SubWorkflowNode`s that a unit does not start go back to `READY` with no
+  child in the same transaction, and the same call starts them in later
+  units, each with its own deadline. After a crash, workflow recovery starts
+  them; a paused workflow starts them at its resume. Migration 1030 adds the
+  function `horsies_workflow_child_starts_defer`.
+
 - **Breaking: `RELEASE_LINE_ADVANCED` is removed; every call gives
   `RELEASE_LINE_NEWER` or `RELEASE_LINE_SUPERSEDED` (Python, Rust,
   TypeScript).** A send, a workflow start, a send in the caller's

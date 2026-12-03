@@ -1877,6 +1877,8 @@ mod tests {
             disposition,
             detail: detail.map(str::to_owned),
             parent_advances: crate::workflow_engine::steps::OwedParentAdvances::default(),
+            deferred_child_starts:
+                crate::workflow_engine::steps::DeferredChildStartsOutcome::NoneDeferred,
         };
         let mut summary = Phase2RecoverySummary::default();
         count_recovered(

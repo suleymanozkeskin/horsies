@@ -6,6 +6,12 @@
 //!   transaction form, the parent advance, the start with a failed-node
 //!   record, and the resume. Each checks the parent node RUNNING with its
 //!   `sub_workflow_id` and the child rows present.
+//! - The room of one unit (pure), and the owed child starts past one unit
+//!   (database, needs migration 1030): each unit commits before the next
+//!   builds, slow builds past one unit's bound, a failed unit after the
+//!   commit and the recovery that follows, the answers of a deferred chunk
+//!   (STALE, NOT_RUNNING, NOT_FOUND), the bound of a drive, and the
+//!   deferral function.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -20,12 +26,16 @@ use crate::db::CheckoutClass;
 use crate::test_support::child_specs::{TestBuildRefused, TestChildBuild, TestChildSpecs};
 use crate::test_support::sql::{self, TestPool};
 use crate::test_support::terminal_writes;
-use crate::workflow_engine::child_spec::{ChildSpecRequest, ChildSpecSource};
+use crate::workflow_engine::child_spec::{
+    ChildSpecFuture, ChildSpecRequest, ChildSpecSource, ChildSpecUnavailable,
+};
 use crate::workflow_engine::lifecycle::{pause_workflow, resume_client_workflow};
+use crate::workflow_engine::recovery::recover_workflow_tree;
 use crate::workflow_engine::start_statement::{merged_child_input, NodeInput};
 use crate::workflow_engine::steps::{
-    advance_parents, node_finish_in_transaction, ChildStartSource, NodeFinishDisposition,
-    ParentAdvance,
+    advance_parents, node_finish_in_transaction, start_deferred_child_starts, ChildStartSource,
+    DeferredChildStartsOutcome, LeftReadyCause, NodeFinishDisposition, ParentAdvance,
+    MAX_DEFERRED_CHILD_START_UNITS,
 };
 
 const CHILD_KEY: &str = "tests.child_start.child.v1";
@@ -832,30 +842,134 @@ fn stored_data_that_python_reads_as_no_members_builds_the_input() {
         assert_eq!(members, serde_json::json!({}), "{input} {args_from:?}");
     }
 }
+// ---------------------------------------------------------------------------
+// The room of one unit
+// ---------------------------------------------------------------------------
+
+/// The bound of the units of the gate tests.
+const GATE_BOUND: Duration = Duration::from_secs(30);
+
+/// The first child start of a unit is taken with no time left, so each
+/// unit starts at least one child.
 #[test]
-fn a_step_takes_child_starts_up_to_the_node_bound() {
-    let start = owed(Uuid::new_v4(), 0, CHILD_KEY);
-    let mut owed_starts = OwedChildStarts::new(vec![start.clone(); MAX_WORKFLOW_NODES - 1]);
-    owed_starts.extend(vec![start]);
-    for _ in 0..MAX_WORKFLOW_NODES {
-        assert!(owed_starts.next().expect("within the bound").is_some());
-    }
-    assert!(matches!(owed_starts.next(), Ok(None)));
+fn a_unit_takes_its_first_child_start_with_no_time_left() {
+    assert_eq!(unit_room(0, None, GATE_BOUND), UnitRoom::Take);
+    assert_eq!(
+        unit_room(0, Some(Duration::from_millis(1)), GATE_BOUND),
+        UnitRoom::Take
+    );
 }
 
-/// One child start past the bound fails the step closed with
-/// `TooManyChildStarts`.
+/// A further child start is taken while more than half of the bound is left
+/// and fewer than `MAX_CHILD_STARTS_PER_UNIT` were taken.
 #[test]
-fn a_step_past_the_node_bound_fails_closed() {
-    let start = owed(Uuid::new_v4(), 0, CHILD_KEY);
-    let mut owed_starts = OwedChildStarts::new(vec![start.clone(); MAX_WORKFLOW_NODES]);
-    owed_starts.extend(vec![start]);
-    for _ in 0..MAX_WORKFLOW_NODES {
-        assert!(owed_starts.next().expect("within the bound").is_some());
-    }
+fn a_unit_takes_a_further_child_start_with_room_left() {
+    let more_than_half = GATE_BOUND / CHILD_START_WINDOW_DIVISOR + Duration::from_millis(1);
+    assert_eq!(
+        unit_room(1, Some(more_than_half), GATE_BOUND),
+        UnitRoom::Take
+    );
+    assert_eq!(
+        unit_room(MAX_CHILD_STARTS_PER_UNIT - 1, Some(GATE_BOUND), GATE_BOUND),
+        UnitRoom::Take
+    );
+}
+
+/// A unit that took `MAX_CHILD_STARTS_PER_UNIT` child starts takes no more,
+/// with the whole bound left.
+#[test]
+fn a_unit_stops_at_its_count_of_child_starts() {
+    assert_eq!(
+        unit_room(MAX_CHILD_STARTS_PER_UNIT, Some(GATE_BOUND), GATE_BOUND),
+        UnitRoom::CountReached
+    );
+}
+
+/// A unit with half of its bound or less left takes no further child start.
+#[test]
+fn a_unit_stops_when_half_its_bound_is_used() {
+    let half = GATE_BOUND / CHILD_START_WINDOW_DIVISOR;
+    assert_eq!(
+        unit_room(1, Some(half), GATE_BOUND),
+        UnitRoom::TimeShareUsed
+    );
+    assert_eq!(unit_room(1, None, GATE_BOUND), UnitRoom::TimeShareUsed);
+}
+
+/// A deferred list of more than `MAX_CHILD_STARTS_PER_UNIT` nodes of one
+/// workflow gives chunks of that size, in order; then the next workflow.
+#[test]
+fn deferred_nodes_come_in_chunks_of_one_workflow() {
+    let first = Uuid::new_v4();
+    let second = Uuid::new_v4();
+    let count = i32::try_from(MAX_CHILD_STARTS_PER_UNIT).expect("the bound fits i32") + 2;
+    let mut deferred = DeferredChildStarts::default();
+    deferred.add(DeferredWorkflowNodes {
+        workflow_id: first,
+        task_indexes: (1..=count).collect(),
+    });
+    deferred.add(DeferredWorkflowNodes {
+        workflow_id: second,
+        task_indexes: vec![4],
+    });
+    deferred.add(DeferredWorkflowNodes {
+        workflow_id: second,
+        task_indexes: Vec::new(),
+    });
+    assert_eq!(deferred.node_count(), MAX_CHILD_STARTS_PER_UNIT + 3);
+
+    let chunk = deferred.take_chunk().expect("a first chunk");
+    assert_eq!(chunk.workflow_id, first);
+    assert_eq!(chunk.task_indexes, (1..count - 1).collect::<Vec<i32>>());
+    assert_eq!(
+        deferred.take_chunk(),
+        Some(DeferredWorkflowNodes {
+            workflow_id: first,
+            task_indexes: vec![count - 1, count],
+        })
+    );
+    assert_eq!(
+        deferred.take_chunk(),
+        Some(DeferredWorkflowNodes {
+            workflow_id: second,
+            task_indexes: vec![4],
+        })
+    );
+    assert_eq!(deferred.take_chunk(), None);
+    assert!(deferred.is_empty());
+}
+
+/// The left owed child starts group by workflow, in the order of each
+/// workflow's first node; each workflow's indexes in order, each once.
+#[test]
+fn left_child_starts_group_by_workflow_in_owed_order() {
+    let first = Uuid::new_v4();
+    let second = Uuid::new_v4();
+    let left: VecDeque<OwedChildStart> = [(second, 7), (first, 3), (second, 2), (second, 7)]
+        .into_iter()
+        .map(|(workflow_id, task_index)| OwedChildStart {
+            task_index,
+            ..owed(workflow_id, 0, CHILD_KEY)
+        })
+        .collect();
+
+    assert_eq!(
+        nodes_by_workflow(left),
+        vec![(second, vec![2, 7]), (first, vec![3])]
+    );
+}
+
+/// A deferral row that names an index the call was not given breaks the
+/// contract of the function.
+#[test]
+fn a_deferral_that_writes_a_node_it_was_not_given_breaks_the_contract() {
+    assert_eq!(
+        written_within_given(vec![1, 3], &[1, 2, 3]).expect("within the given indexes"),
+        vec![1, 3]
+    );
     assert!(matches!(
-        owed_starts.next(),
-        Err(StepContractError::TooManyChildStarts { bound }) if bound == MAX_WORKFLOW_NODES
+        written_within_given(vec![4], &[1, 2, 3]),
+        Err(RowDecodeError::Shape { statement, .. }) if statement == "horsies_workflow_child_starts_defer"
     ));
 }
 
@@ -883,6 +997,14 @@ async fn phase_two_commits_the_child_of_the_node_it_promotes() {
 
     assert_eq!(committed.disposition, NodeFinishDisposition::Applied);
     assert!(committed.parent_advances.is_empty());
+    assert!(
+        matches!(
+            committed.deferred_child_starts,
+            DeferredChildStartsOutcome::NoneDeferred
+        ),
+        "{:?}",
+        committed.deferred_child_starts
+    );
     assert_eq!(node(&pool, workflow_id, 0).await.0, "COMPLETED");
     assert_child_started(&pool, workflow_id, 1, 0).await;
 }
@@ -1063,4 +1185,497 @@ async fn a_resume_commits_the_child_of_a_ready_subworkflow_node() {
     );
 
     assert_child_started(&pool, workflow_id, 1, 0).await;
+}
+
+// ---------------------------------------------------------------------------
+// Owed child starts past one unit
+// ---------------------------------------------------------------------------
+
+/// `MAX_CHILD_STARTS_PER_UNIT` as a node index.
+fn unit_count() -> i32 {
+    i32::try_from(MAX_CHILD_STARTS_PER_UNIT).expect("the bound fits i32")
+}
+
+/// A RUNNING workflow whose RUNNING task node 0 has `count` PENDING
+/// sub-workflow dependents (nodes 1 to `count`), each with its child under
+/// [`CHILD_KEY`]. The task completed (phase 1), so phase 2 promotes every
+/// dependent at once. Returns the workflow and the task.
+async fn seed_fan_out(pool: &TestPool, count: i32) -> (Uuid, Uuid) {
+    let workflow_id = Uuid::new_v4();
+    let task_id = Uuid::new_v4();
+    seed_workflow(pool, workflow_id, "RUNNING", None, None).await;
+    seed_running_task_node(pool, workflow_id, task_id).await;
+    for index in 1..=count {
+        seed_subworkflow_node(pool, workflow_id, index, "PENDING", "{0}", None, CHILD_KEY).await;
+    }
+    complete_task(pool, task_id).await;
+    (workflow_id, task_id)
+}
+
+/// The count of nodes of `workflow_id` that are linked to a child, read on a
+/// connection of `pool`: the links that committed.
+async fn linked_nodes(pool: &TestPool, workflow_id: Uuid) -> i64 {
+    sql::query_scalar(
+        "SELECT count(*) FROM horsies_workflow_tasks
+         WHERE workflow_id = $1 AND sub_workflow_id IS NOT NULL",
+    )
+    .bind(workflow_id)
+    .fetch_one(pool)
+    .await
+    .expect("count the linked nodes")
+}
+
+/// The nodes of `workflow_id` that are READY sub-workflow nodes with no
+/// child and no start time, in index order.
+async fn ready_unstarted_nodes(pool: &TestPool, workflow_id: Uuid) -> Vec<i32> {
+    sql::query_scalar(
+        "SELECT task_index FROM horsies_workflow_tasks
+         WHERE workflow_id = $1 AND status = 'READY' AND is_subworkflow
+           AND sub_workflow_id IS NULL AND started_at IS NULL
+         ORDER BY task_index",
+    )
+    .bind(workflow_id)
+    .fetch_all(pool)
+    .await
+    .expect("read the READY nodes")
+}
+
+/// Builds as [`TestChildSpecs`] does, after it records the count of linked
+/// nodes of one workflow that another connection reads.
+struct CommittedLinksAtEachBuild<'p> {
+    inner: TestChildSpecs,
+    pool: &'p TestPool,
+    workflow_id: Uuid,
+    seen: std::sync::Mutex<Vec<i64>>,
+}
+
+impl ChildSpecSource for CommittedLinksAtEachBuild<'_> {
+    fn child_spec(&self, request: ChildSpecRequest) -> ChildSpecFuture<'_> {
+        Box::pin(async move {
+            let linked = linked_nodes(self.pool, self.workflow_id).await;
+            self.seen.lock().expect("the record of links").push(linked);
+            self.inner.child_spec(request).await
+        })
+    }
+}
+
+/// Builds as [`TestChildSpecs`] does, after `delay`.
+struct SlowBuild {
+    inner: TestChildSpecs,
+    delay: Duration,
+}
+
+impl ChildSpecSource for SlowBuild {
+    fn child_spec(&self, request: ChildSpecRequest) -> ChildSpecFuture<'_> {
+        Box::pin(async move {
+            tokio::time::sleep(self.delay).await;
+            self.inner.child_spec(request).await
+        })
+    }
+}
+
+/// Builds as [`TestChildSpecs`] does until its call `refused_from`; that
+/// call and every later one gives no answer.
+struct RefusedFromCall {
+    inner: TestChildSpecs,
+    refused_from: usize,
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+impl ChildSpecSource for RefusedFromCall {
+    fn child_spec(&self, request: ChildSpecRequest) -> ChildSpecFuture<'_> {
+        let call = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        match call >= self.refused_from {
+            true => Box::pin(async move {
+                Err(ChildSpecUnavailable::NotRun {
+                    subject: format!("the build of node {}", request.task_index),
+                    cause: "the test source refuses it".to_owned(),
+                })
+            }),
+            false => self.inner.child_spec(request),
+        }
+    }
+}
+
+/// A step that owes two child starts past one unit commits the first
+/// `MAX_CHILD_STARTS_PER_UNIT` before the next build runs, then starts the
+/// rest in one unit after the commit.
+#[tokio::test]
+async fn a_step_past_one_unit_commits_each_chunk_before_the_next_builds() {
+    let broker = test_broker().await;
+    let pool = crate::test_support::migrated_pool().await;
+    let count = unit_count() + 2;
+    let (workflow_id, task_id) = seed_fan_out(&pool, count).await;
+    let children = CommittedLinksAtEachBuild {
+        inner: children_with_child(),
+        pool: &pool,
+        workflow_id,
+        seen: std::sync::Mutex::new(Vec::new()),
+    };
+
+    let committed = node_finish_in_transaction(&broker, task_id, false, &children)
+        .await
+        .expect("phase 2");
+
+    assert_eq!(committed.disposition, NodeFinishDisposition::Applied);
+    assert!(
+        matches!(
+            committed.deferred_child_starts,
+            DeferredChildStartsOutcome::AllRan { units: 1 }
+        ),
+        "{:?}",
+        committed.deferred_child_starts
+    );
+    let unit = i64::from(unit_count());
+    let mut expected = vec![0_i64; MAX_CHILD_STARTS_PER_UNIT];
+    expected.extend([unit, unit]);
+    assert_eq!(
+        *children.seen.lock().expect("the record of links"),
+        expected,
+        "the builds of the first unit see no link; those after its commit see its links"
+    );
+    for index in 1..=count {
+        assert_child_started(&pool, workflow_id, index, 0).await;
+    }
+}
+
+/// A step whose child builds take longer in sum than the bound of one unit
+/// starts every child: each unit stops taking child starts at half its
+/// bound and commits, and the next unit goes on.
+#[tokio::test]
+async fn a_step_whose_builds_outlast_one_unit_starts_every_child() {
+    let pool = crate::test_support::migrated_pool().await;
+    let broker = PostgresBroker::connect_worker_with_loops(
+        &crate::core::config::PostgresConfig::from_database_url(pool.url()),
+        crate::db::LoopWork::WorkerParent {
+            runner_heartbeat_interval: Duration::from_secs(2),
+        },
+        crate::ClientFamily::Rust,
+    )
+    .await
+    .expect("the broker of a worker with a unit bound of 2 s");
+    let (workflow_id, task_id) = seed_fan_out(&pool, 4).await;
+    let children = SlowBuild {
+        inner: children_with_child(),
+        delay: Duration::from_millis(600),
+    };
+
+    let committed = node_finish_in_transaction(&broker, task_id, false, &children)
+        .await
+        .expect("phase 2 within the bound of each unit");
+
+    assert_eq!(committed.disposition, NodeFinishDisposition::Applied);
+    assert!(
+        matches!(
+            committed.deferred_child_starts,
+            DeferredChildStartsOutcome::AllRan { units } if units >= 1
+        ),
+        "{:?}",
+        committed.deferred_child_starts
+    );
+    for index in 1..=4 {
+        assert_child_started(&pool, workflow_id, index, 0).await;
+    }
+}
+
+/// A unit after the commit that fails leaves its nodes READY with no child;
+/// the step and the first unit's children stay committed, and the recovery
+/// pass of the tree starts the rest.
+#[tokio::test]
+async fn a_failed_unit_after_the_commit_leaves_its_nodes_ready_for_recovery() {
+    let broker = test_broker().await;
+    let pool = crate::test_support::migrated_pool().await;
+    let count = unit_count() + 2;
+    let (workflow_id, task_id) = seed_fan_out(&pool, count).await;
+    let children = RefusedFromCall {
+        inner: children_with_child(),
+        refused_from: MAX_CHILD_STARTS_PER_UNIT + 1,
+        calls: std::sync::atomic::AtomicUsize::new(0),
+    };
+
+    let committed = node_finish_in_transaction(&broker, task_id, false, &children)
+        .await
+        .expect("the step and its first unit commit");
+
+    assert_eq!(committed.disposition, NodeFinishDisposition::Applied);
+    assert!(
+        matches!(
+            &committed.deferred_child_starts,
+            DeferredChildStartsOutcome::LeftReady {
+                nodes: 2,
+                cause: LeftReadyCause::UnitFailed(error),
+            } if matches!(**error, WorkflowError::ChildSpecSource(_))
+        ),
+        "{:?}",
+        committed.deferred_child_starts
+    );
+    assert_eq!(node(&pool, workflow_id, 0).await.0, "COMPLETED");
+    for index in 1..=unit_count() {
+        assert_child_started(&pool, workflow_id, index, 0).await;
+    }
+    assert_eq!(
+        ready_unstarted_nodes(&pool, workflow_id).await,
+        vec![count - 1, count]
+    );
+
+    let report = recover_workflow_tree(&broker, &children_with_child(), workflow_id)
+        .await
+        .expect("the recovery pass of the tree");
+
+    assert_eq!(report.case1_5_subworkflow_started, 2);
+    for index in 1..=count {
+        assert_child_started(&pool, workflow_id, index, 0).await;
+    }
+}
+
+/// A deferred chunk whose nodes another unit started is done: its unit
+/// answers STALE and writes nothing.
+#[tokio::test]
+async fn a_deferred_chunk_that_another_unit_started_is_done() {
+    let broker = test_broker().await;
+    let pool = crate::test_support::migrated_pool().await;
+    let workflow_id = Uuid::new_v4();
+    let child = Uuid::new_v4();
+    seed_workflow(&pool, workflow_id, "RUNNING", None, None).await;
+    seed_workflow(&pool, child, "RUNNING", Some(workflow_id), None).await;
+    seed_subworkflow_node(
+        &pool,
+        workflow_id,
+        1,
+        "RUNNING",
+        "{}",
+        Some(child),
+        CHILD_KEY,
+    )
+    .await;
+    let mut deferred = DeferredChildStarts::default();
+    deferred.add(DeferredWorkflowNodes {
+        workflow_id,
+        task_indexes: vec![1],
+    });
+
+    let drive = start_deferred_child_starts(
+        &broker,
+        CheckoutClass::Batch,
+        deferred,
+        &children_with_child(),
+        MAX_DEFERRED_CHILD_START_UNITS,
+    )
+    .await;
+
+    assert!(
+        matches!(
+            drive.outcome,
+            DeferredChildStartsOutcome::AllRan { units: 1 }
+        ),
+        "{:?}",
+        drive.outcome
+    );
+    assert!(drive.parent_advances.is_empty());
+    assert_eq!(
+        node(&pool, workflow_id, 1).await,
+        ("RUNNING".to_owned(), Some(child))
+    );
+}
+
+/// A deferred chunk of a paused workflow is left to the resume: its unit
+/// answers NOT_RUNNING and writes nothing, and the resume starts the child.
+#[tokio::test]
+async fn a_deferred_chunk_of_a_paused_workflow_is_left_to_the_resume() {
+    let broker = test_broker().await;
+    let pool = crate::test_support::migrated_pool().await;
+    let workflow_id = Uuid::new_v4();
+    seed_workflow(&pool, workflow_id, "RUNNING", None, None).await;
+    seed_subworkflow_node(&pool, workflow_id, 1, "READY", "{}", None, CHILD_KEY).await;
+    assert!(pause_workflow(&broker, workflow_id).await.expect("pause"));
+    let mut deferred = DeferredChildStarts::default();
+    deferred.add(DeferredWorkflowNodes {
+        workflow_id,
+        task_indexes: vec![1],
+    });
+
+    let drive = start_deferred_child_starts(
+        &broker,
+        CheckoutClass::Batch,
+        deferred,
+        &children_with_child(),
+        MAX_DEFERRED_CHILD_START_UNITS,
+    )
+    .await;
+
+    assert!(
+        matches!(
+            drive.outcome,
+            DeferredChildStartsOutcome::AllRan { units: 1 }
+        ),
+        "{:?}",
+        drive.outcome
+    );
+    assert_eq!(ready_unstarted_nodes(&pool, workflow_id).await, vec![1]);
+    assert!(
+        resume_client_workflow(&broker, workflow_id, &children_with_child())
+            .await
+            .expect("resume")
+    );
+    assert_child_started(&pool, workflow_id, 1, 0).await;
+}
+
+/// A deferred chunk of a workflow that does not exist is done: its unit
+/// answers NOT_FOUND.
+#[tokio::test]
+async fn a_deferred_chunk_of_a_missing_workflow_is_done() {
+    let broker = test_broker().await;
+    let mut deferred = DeferredChildStarts::default();
+    deferred.add(DeferredWorkflowNodes {
+        workflow_id: Uuid::new_v4(),
+        task_indexes: vec![1],
+    });
+
+    let drive = start_deferred_child_starts(
+        &broker,
+        CheckoutClass::Batch,
+        deferred,
+        &children_with_child(),
+        MAX_DEFERRED_CHILD_START_UNITS,
+    )
+    .await;
+
+    assert!(
+        matches!(
+            drive.outcome,
+            DeferredChildStartsOutcome::AllRan { units: 1 }
+        ),
+        "{:?}",
+        drive.outcome
+    );
+}
+
+/// A drive at its bound of units ends with the rest READY with no child;
+/// a drive with nothing deferred runs no unit.
+#[tokio::test]
+async fn a_drive_at_its_unit_bound_leaves_the_rest_ready() {
+    let broker = test_broker().await;
+    let pool = crate::test_support::migrated_pool().await;
+    let first = Uuid::new_v4();
+    let second = Uuid::new_v4();
+    let mut deferred = DeferredChildStarts::default();
+    for workflow_id in [first, second] {
+        seed_workflow(&pool, workflow_id, "RUNNING", None, None).await;
+        seed_subworkflow_node(&pool, workflow_id, 1, "READY", "{}", None, CHILD_KEY).await;
+        deferred.add(DeferredWorkflowNodes {
+            workflow_id,
+            task_indexes: vec![1],
+        });
+    }
+
+    let drive = start_deferred_child_starts(
+        &broker,
+        CheckoutClass::Batch,
+        deferred,
+        &children_with_child(),
+        1,
+    )
+    .await;
+
+    assert!(
+        matches!(
+            drive.outcome,
+            DeferredChildStartsOutcome::LeftReady {
+                nodes: 1,
+                cause: LeftReadyCause::DriveBound { bound: 1 },
+            }
+        ),
+        "{:?}",
+        drive.outcome
+    );
+    assert_child_started(&pool, first, 1, 0).await;
+    assert_eq!(ready_unstarted_nodes(&pool, second).await, vec![1]);
+
+    let nothing = start_deferred_child_starts(
+        &broker,
+        CheckoutClass::Batch,
+        DeferredChildStarts::default(),
+        &children_with_child(),
+        MAX_DEFERRED_CHILD_START_UNITS,
+    )
+    .await;
+    assert!(
+        matches!(nothing.outcome, DeferredChildStartsOutcome::NoneDeferred),
+        "{:?}",
+        nothing.outcome
+    );
+}
+
+/// The deferral writes READY with no start time only for an ENQUEUED
+/// sub-workflow node with no child; a linked node and a task node of the
+/// given indexes stay as they are.
+#[tokio::test]
+async fn the_deferral_writes_ready_only_for_an_owed_child_start() {
+    let pool = crate::test_support::migrated_pool().await;
+    let workflow_id = Uuid::new_v4();
+    let child = Uuid::new_v4();
+    let task_id = Uuid::new_v4();
+    seed_workflow(&pool, workflow_id, "RUNNING", None, None).await;
+    seed_workflow(&pool, child, "RUNNING", Some(workflow_id), None).await;
+    seed_running_task_node(&pool, workflow_id, task_id).await;
+    seed_subworkflow_node(&pool, workflow_id, 1, "ENQUEUED", "{}", None, CHILD_KEY).await;
+    seed_subworkflow_node(
+        &pool,
+        workflow_id,
+        2,
+        "RUNNING",
+        "{}",
+        Some(child),
+        CHILD_KEY,
+    )
+    .await;
+    sql::query(
+        "UPDATE horsies_workflow_tasks SET started_at = NOW()
+         WHERE workflow_id = $1 AND task_index = 1",
+    )
+    .bind(workflow_id)
+    .execute(&pool)
+    .await
+    .expect("give the owed node its start time");
+
+    let written: Vec<i32> =
+        sql::query_scalar("SELECT horsies_workflow_child_starts_defer($1, ARRAY[0, 1, 2, 9])")
+            .bind(workflow_id)
+            .fetch_one(&pool)
+            .await
+            .expect("the deferral");
+
+    assert_eq!(written, vec![1]);
+    assert_eq!(ready_unstarted_nodes(&pool, workflow_id).await, vec![1]);
+    assert_eq!(node(&pool, workflow_id, 0).await.0, "RUNNING");
+    assert_eq!(
+        node(&pool, workflow_id, 2).await,
+        ("RUNNING".to_owned(), Some(child))
+    );
+    let again: Vec<i32> =
+        sql::query_scalar("SELECT horsies_workflow_child_starts_defer($1, ARRAY[1])")
+            .bind(workflow_id)
+            .fetch_one(&pool)
+            .await
+            .expect("the deferral again");
+    assert!(again.is_empty(), "a READY node is not owed: {again:?}");
+}
+
+/// The deferral refuses a NULL workflow id, no index, a NULL index and a
+/// repeated index with 22023, and writes nothing.
+#[tokio::test]
+async fn the_deferral_refuses_bad_arguments() {
+    let pool = crate::test_support::migrated_pool().await;
+    for call in [
+        "SELECT horsies_workflow_child_starts_defer(NULL, ARRAY[1])",
+        "SELECT horsies_workflow_child_starts_defer(gen_random_uuid(), ARRAY[]::integer[])",
+        "SELECT horsies_workflow_child_starts_defer(gen_random_uuid(), ARRAY[1, NULL])",
+        "SELECT horsies_workflow_child_starts_defer(gen_random_uuid(), ARRAY[1, 1])",
+    ] {
+        let refused = sql::query(call)
+            .execute(&pool)
+            .await
+            .expect_err("the deferral refuses the arguments");
+        assert_eq!(refused.sqlstate(), Some("22023"), "{call}: {refused:?}");
+    }
 }

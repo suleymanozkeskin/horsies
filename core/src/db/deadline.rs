@@ -306,8 +306,9 @@ impl WorkDeadline {
         self.class
     }
 
-    /// The time the unit had when the deadline was built.
-    #[cfg(test)]
+    /// The time the unit had when the deadline was built. The room of a
+    /// unit of owed child starts compares the time left with it
+    /// (`workflow_engine::child_start::unit_room`).
     pub(crate) fn bound(self) -> Duration {
         self.bound
     }

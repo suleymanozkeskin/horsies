@@ -33,7 +33,8 @@ use crate::broker::migrations::{
     SUB_WORKFLOW_FAILED_CODE_MIGRATION_VERSION,
     TERMINALIZATION_MISS_CLAIM_GENERATION_MIGRATION_VERSION,
     TYPESCRIPT_CLIENT_FAMILY_MIGRATION_VERSION, WORKER_CAPABILITIES_MIGRATION_VERSION,
-    WORKER_PROFILE_NAME_MIGRATION_VERSION, WORKFLOW_SETTLE_ENDED_NODE_MIGRATION_VERSION,
+    WORKER_PROFILE_NAME_MIGRATION_VERSION, WORKFLOW_CHILD_STARTS_DEFER_MIGRATION_VERSION,
+    WORKFLOW_SETTLE_ENDED_NODE_MIGRATION_VERSION,
 };
 
 const FUNCTION_CALLS_SQL: &str = include_str!("cases/baseline_function_calls.sql");
@@ -544,6 +545,14 @@ const LATER_MIGRATION_OBJECTS: [MigrationObjects; LATER_MIGRATION_FILES.len()] =
         added_tables: &[],
         dropped_tables: &[],
         added_functions: &[],
+        dropped_functions: &[],
+    },
+    // The deferral of owed child starts to a later unit.
+    MigrationObjects {
+        version: WORKFLOW_CHILD_STARTS_DEFER_MIGRATION_VERSION,
+        added_tables: &[],
+        dropped_tables: &[],
+        added_functions: &["horsies_workflow_child_starts_defer"],
         dropped_functions: &[],
     },
 ];
