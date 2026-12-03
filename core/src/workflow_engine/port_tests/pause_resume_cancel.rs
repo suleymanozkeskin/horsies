@@ -565,7 +565,7 @@ fn sorted(mut ids: Vec<String>) -> Vec<String> {
 }
 
 /// `test_workflow_pause_notification.py::test_handle_pause_notifies_each_paused_workflow_through_the_trigger`:
-/// one `workflow_done` per paused workflow. (The Python test also checks that
+/// one `horsies_run_done` per paused workflow. (The Python test also checks that
 /// the pause path sends no `pg_notify` of its own; that is #551.)
 #[tokio::test]
 async fn a_handle_pause_notifies_each_paused_workflow_once() {

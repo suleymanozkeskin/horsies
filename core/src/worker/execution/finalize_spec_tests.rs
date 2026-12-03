@@ -978,7 +978,7 @@ async fn phase_two_of_a_plain_task_wakes_its_queue_once() {
 }
 
 /// A workflow task with no phase-2 record is a replay: the node finish
-/// writes nothing and sends no wake (`horsies_workflow_node_apply`,
+/// writes nothing and sends no wake (`horsies_run_node_apply`,
 /// `0005_workflow_functions.sql:1914-1915`). The wake is the baseline's
 /// single source. Python's phase 2
 /// (`test_phase_two_wakes_the_queue_of_the_task_once[no_node]`) sends the
@@ -1012,7 +1012,7 @@ fn longest_queue() -> String {
 }
 
 /// The node finish sends its wake on the channel of the node row's queue,
-/// not on a queue that the caller names (`horsies_workflow_node_apply`,
+/// not on a queue that the caller names (`horsies_run_node_apply`,
 /// `0005_workflow_functions.sql:1919`, `:1972`). The schema bounds a node's
 /// queue at [`LONGEST_QUEUE_BYTES`], so `task_queue_<queue>` always fits
 /// PostgreSQL's channel limit and the server cannot refuse the wake for its

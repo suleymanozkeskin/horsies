@@ -168,8 +168,8 @@ async fn recovery_decides_by_the_success_policy() {
 }
 
 /// `test_recover_pending_deps_failed_skip` (case 0): the node is skipped and
-/// the workflow fails. One step does both: `horsies_workflow_node_reevaluate`
-/// runs the completion check (`horsies_workflow_try_complete`) in the
+/// the workflow fails. One step does both: `horsies_run_node_reevaluate`
+/// runs the completion check (`horsies_run_try_complete`) in the
 /// transaction of the skip, so the pass counts one case-0 recovery and case
 /// 2/3 finds no workflow left.
 #[tokio::test]
@@ -692,7 +692,7 @@ async fn end_while_draining(pool: &TestPool, workflow_id: Uuid, end: DrainEnd) {
             })
             .expect("encode the expiry error");
             let expired: String =
-                sql::query_scalar("SELECT outcome FROM horsies_workflow_expire_paused($1, 0, $2)")
+                sql::query_scalar("SELECT outcome FROM horsies_run_expire_paused($1, 0, $2)")
                     .bind(workflow_id)
                     .bind(expiry_error)
                     .fetch_one(pool)
@@ -1019,7 +1019,7 @@ async fn an_absent_workflow_or_node_is_not_found() {
 async fn a_null_argument_is_refused() {
     let db = IsolatedDatabase::create().await;
 
-    let refused = sql::query("SELECT * FROM horsies_workflow_settle_ended_node(NULL, 0)")
+    let refused = sql::query("SELECT * FROM horsies_run_settle_ended_node(NULL, 0)")
         .execute(&db.pool)
         .await
         .expect_err("a NULL workflow id is refused");
@@ -1275,14 +1275,14 @@ async fn cancelled_parent_of_an_ended_child(pool: &TestPool, ended: EndedChild) 
     (parent, child_id)
 }
 
-/// What `horsies_workflow_child_node_result` gives for `child_id`: the node
+/// What `horsies_run_child_node_result` gives for `child_id`: the node
 /// status, result and summary that the parent advance writes.
 async fn child_node_answer(
     pool: &TestPool,
     child_id: Uuid,
 ) -> (String, Option<String>, Option<String>) {
     sql::query_as(
-        "SELECT node_status, node_result, summary FROM horsies_workflow_child_node_result($1)",
+        "SELECT node_status, node_result, summary FROM horsies_run_child_node_result($1)",
     )
     .bind(child_id)
     .fetch_one(pool)
@@ -1356,9 +1356,9 @@ async fn a_sub_workflow_node_whose_child_ended_before_the_cancel_gets_the_child_
 
 /// The two writers of a RUNNING sub-workflow node of a cancelled parent
 /// whose child COMPLETED or FAILED give one row: the parent advance that
-/// runs after the cancel (`horsies_workflow_child_finish`) and the settle of
+/// runs after the cancel (`horsies_run_child_finish`) and the settle of
 /// case 5 (`CHILD_RESULT_APPLIED`) both write the status, result and summary
-/// of `horsies_workflow_child_node_result`.
+/// of `horsies_run_child_node_result`.
 #[tokio::test]
 async fn the_parent_advance_and_the_settle_give_one_row_for_a_cancelled_parent() {
     let db = IsolatedDatabase::create().await;

@@ -426,7 +426,7 @@ async def finish_phase_one(
 
     Commits ``session`` first. A PENDING or CLAIMED task is claimed and run
     by ``FINISH_WORKER_ID``; then phase 1 writes the success, or the failure
-    of an error result with no retry (``horsies_finish_workflow_success``,
+    of an error result with no retry (``horsies_finish_graph_node_task_success``,
     ``horsies_finish_failed_attempt``), and returns the node facts it read.
     A task that is no longer live (its phase 1 committed earlier) returns
     ``UNKNOWN``: phase 2 replays in the transaction form. Fails the test

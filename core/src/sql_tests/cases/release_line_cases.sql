@@ -151,42 +151,42 @@ SELECT rl_expect_sqlstate('schedule fire: the admitted line reaches the argument
     $q$SELECT * FROM horsies_fire_schedule(NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
         NULL, NULL, NULL, 2)$q$, '22004');
 SELECT rl_expect_sqlstate('workflow start: an older line is HR001',
-    $q$SELECT * FROM horsies_workflow_start(NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+    $q$SELECT * FROM horsies_run_start(NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
         NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
         NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 1)$q$, 'HR001');
 SELECT rl_expect_sqlstate('workflow start: a newer line is 55H02',
-    $q$SELECT * FROM horsies_workflow_start(NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+    $q$SELECT * FROM horsies_run_start(NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
         NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
         NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 3)$q$, '55H02');
 SELECT rl_expect_sqlstate('workflow start: the admitted line reaches the argument checks',
-    $q$SELECT * FROM horsies_workflow_start(NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+    $q$SELECT * FROM horsies_run_start(NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
         NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
         NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 2)$q$, '22023');
 SELECT rl_expect_sqlstate('workflow pause: an older line is HR001',
-    $q$SELECT * FROM horsies_workflow_pause(NULL, 1)$q$, 'HR001');
+    $q$SELECT * FROM horsies_run_pause(NULL, 1)$q$, 'HR001');
 SELECT rl_expect_sqlstate('workflow pause: a newer line is 55H02',
-    $q$SELECT * FROM horsies_workflow_pause(NULL, 3)$q$, '55H02');
+    $q$SELECT * FROM horsies_run_pause(NULL, 3)$q$, '55H02');
 SELECT rl_expect_sqlstate('workflow pause: the admitted line reaches the argument checks',
-    $q$SELECT * FROM horsies_workflow_pause(NULL, 2)$q$, '22023');
+    $q$SELECT * FROM horsies_run_pause(NULL, 2)$q$, '22023');
 SELECT rl_expect_sqlstate('workflow resume: an older line is HR001',
-    $q$SELECT * FROM horsies_workflow_resume(NULL, 1)$q$, 'HR001');
+    $q$SELECT * FROM horsies_run_resume(NULL, 1)$q$, 'HR001');
 SELECT rl_expect_sqlstate('workflow resume: a newer line is 55H02',
-    $q$SELECT * FROM horsies_workflow_resume(NULL, 3)$q$, '55H02');
+    $q$SELECT * FROM horsies_run_resume(NULL, 3)$q$, '55H02');
 SELECT rl_expect_sqlstate('workflow resume: the admitted line reaches the argument checks',
-    $q$SELECT * FROM horsies_workflow_resume(NULL, 2)$q$, '22023');
+    $q$SELECT * FROM horsies_run_resume(NULL, 2)$q$, '22023');
 SELECT rl_expect_sqlstate('workflow cancel: an older line is HR001',
-    $q$SELECT * FROM horsies_workflow_cancel(NULL, 1)$q$, 'HR001');
+    $q$SELECT * FROM horsies_run_cancel(NULL, 1)$q$, 'HR001');
 SELECT rl_expect_sqlstate('workflow cancel: a newer line is 55H02',
-    $q$SELECT * FROM horsies_workflow_cancel(NULL, 3)$q$, '55H02');
+    $q$SELECT * FROM horsies_run_cancel(NULL, 3)$q$, '55H02');
 SELECT rl_expect_sqlstate('workflow cancel: the admitted line reaches the argument checks',
-    $q$SELECT * FROM horsies_workflow_cancel(NULL, 2)$q$, '22023');
+    $q$SELECT * FROM horsies_run_cancel(NULL, 2)$q$, '22023');
 SELECT rl_expect('producers: the forms without the line are gone',
     (SELECT string_agg(p.proname || '/' || p.pronargs, ',' ORDER BY p.proname) FROM pg_proc p
      WHERE p.proname IN ('horsies_enqueue_task', 'horsies_cancel_task', 'horsies_fire_schedule',
-                         'horsies_workflow_start', 'horsies_workflow_pause', 'horsies_workflow_resume',
-                         'horsies_workflow_cancel')),
-    'horsies_cancel_task/3,horsies_enqueue_task/29,horsies_fire_schedule/16,horsies_workflow_cancel/2,'
-        || 'horsies_workflow_pause/2,horsies_workflow_resume/2,horsies_workflow_start/41');
+                         'horsies_run_start', 'horsies_run_pause', 'horsies_run_resume',
+                         'horsies_run_cancel')),
+    'horsies_cancel_task/3,horsies_enqueue_task/29,horsies_fire_schedule/16,horsies_run_cancel/2,'
+        || 'horsies_run_pause/2,horsies_run_resume/2,horsies_run_start/41');
 
 ------------------------------------------------------------------------------------------------------------------------
 -- The liveness take at the seeded state, and the recorded line and bounds

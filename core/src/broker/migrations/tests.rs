@@ -7516,7 +7516,7 @@ async fn a_0_8_0_database_with_workflows_gets_the_event_table_with_no_event() {
 
     database
         .execute(&format!(
-            "SELECT * FROM horsies_workflow_pause('00000000-0000-4000-8000-00000000b001', {})",
+            "SELECT * FROM horsies_run_pause('00000000-0000-4000-8000-00000000b001', {})",
             crate::broker::release_line::RELEASE_LINE.get()
         ))
         .await;
@@ -7851,7 +7851,7 @@ async fn a_1002_database_with_live_rows_gets_the_cancelled_attempt() {
         .query(
             "SELECT p.proname::text || '(' || pg_get_function_identity_arguments(p.oid) || ')'
              FROM pg_proc AS p
-             WHERE p.proname IN ('horsies_cancel_task', 'horsies_cancelled_runs')
+             WHERE p.proname IN ('horsies_cancel_task', 'horsies_cancelled_claims')
              ORDER BY p.proname",
             &[],
         )
@@ -7866,7 +7866,7 @@ async fn a_1002_database_with_live_rows_gets_the_cancelled_attempt() {
             // Migration 1012 adds the writer's release line.
             "horsies_cancel_task(p_task_id uuid, p_include_running boolean, p_release_line integer)"
                 .to_owned(),
-            "horsies_cancelled_runs(p_task_ids uuid[], p_claimed_ats timestamp with time zone[])"
+            "horsies_cancelled_claims(p_task_ids uuid[], p_claimed_ats timestamp with time zone[])"
                 .to_owned(),
         ]
     );
@@ -9600,6 +9600,7 @@ fn each_migration_declares_how_it_locks() {
             (1028, online),
             (1029, online),
             (1030, exclusive),
+            (1031, online),
         ]
     );
     assert_eq!(

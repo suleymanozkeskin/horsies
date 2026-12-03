@@ -69,7 +69,7 @@ pub(crate) const READ_ONLY_START: &str = "
 
 /// Moves the stop of a workflow task whose start missed aside.
 const MOVE_THE_STOP_BEFORE_START_ASIDE: &str = "
-    ALTER FUNCTION horsies_workflow_task_stop_before_start(uuid, text, timestamptz, text, boolean)
+    ALTER FUNCTION horsies_run_task_stop_before_start(uuid, text, timestamptz, text, boolean)
     RENAME TO horsies_workflow_task_stop_before_start_in_test
 ";
 
@@ -92,12 +92,12 @@ impl StopRefusal {
     }
 }
 
-/// Puts a stand-in of `horsies_workflow_task_stop_before_start` in place of
+/// Puts a stand-in of `horsies_run_task_stop_before_start` in place of
 /// the function of the database of `pool`: the server refuses each call
 /// with the SQLSTATE of `refusal`, and nothing is written.
 pub(crate) async fn refuse_the_stop_before_start(pool: &TestPool, refusal: StopRefusal) {
     let stand_in = format!(
-        "CREATE FUNCTION horsies_workflow_task_stop_before_start(
+        "CREATE FUNCTION horsies_run_task_stop_before_start(
              p_task_id uuid, p_worker_id text, p_claimed_at timestamptz,
              p_expiry_result text, p_orphan_self_heal boolean
          ) RETURNS TABLE(outcome text, move_outcome text) LANGUAGE plpgsql AS $$

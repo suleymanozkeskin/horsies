@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from horsies.core.brokers.postgres import PostgresBroker
 from horsies.core.models.broker import PostgresConfig
 # The audit statement before the redesign is the body of
-# horsies_workflow_recovery_audit_page; the plan and lock tests read it here.
+# horsies_run_recovery_audit_page; the plan and lock tests read it here.
 from tests.integration.conftest import DB_URL
 from tests.integration.isolated_database import isolated_test_database
 from tests.broker_resources_support import current_resources

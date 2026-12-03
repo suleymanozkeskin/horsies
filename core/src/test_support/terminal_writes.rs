@@ -43,13 +43,13 @@ pub(super) const COMPLETE_PLAIN_TASK_SQL: &str = "SELECT task_id, ordinality, ou
          $1, $2, (SELECT t.claimed_at FROM horsies_tasks t WHERE t.id = $1), $3, TRUE,
          'NOT_OBSERVED', NULL)";
 
-/// `horsies_finish_workflow_success`, phase 1 of a workflow task's success.
+/// `horsies_finish_graph_node_task_success`, phase 1 of a workflow task's success.
 /// Parameters: task id, worker id, result.
 pub(super) const COMPLETE_WORKFLOW_TASK_SQL: &str =
     "SELECT task_id, ordinality, outcome, terminal_at,
         terminalization_kind, observed_status, observed_worker_id, observed_claimed_at,
         guard_kind, observed_guard
-     FROM horsies_finish_workflow_success(
+     FROM horsies_finish_graph_node_task_success(
          $1, $2, (SELECT t.claimed_at FROM horsies_tasks t WHERE t.id = $1), $3, 'NOT_OBSERVED',
          NULL)";
 
@@ -59,7 +59,7 @@ pub(super) const COMPLETE_WORKFLOW_TASK_AT_SQL: &str =
     "SELECT task_id, ordinality, outcome, terminal_at,
         terminalization_kind, observed_status, observed_worker_id, observed_claimed_at,
         guard_kind, observed_guard
-     FROM horsies_finish_workflow_success($1, $2, $3, $4, 'NOT_OBSERVED', NULL)";
+     FROM horsies_finish_graph_node_task_success($1, $2, $3, $4, 'NOT_OBSERVED', NULL)";
 
 /// `horsies_finish_failed_attempt` with no retry, under the claimed-row rule
 /// `REFUSE` and with the capacity wake, as the worker's failure of a task
@@ -192,7 +192,7 @@ pub(crate) async fn complete_workflow_task<'e>(
         .bind(result_json)
         .fetch_all(target)
         .await?;
-    Ok(decoded("horsies_finish_workflow_success", task_id, &rows))
+    Ok(decoded("horsies_finish_graph_node_task_success", task_id, &rows))
 }
 
 /// [`complete_workflow_task`] under the fence of `worker_id` at
@@ -217,7 +217,7 @@ pub(crate) async fn complete_workflow_task_at<'e>(
         .bind(result_json)
         .fetch_all(target)
         .await?;
-    Ok(decoded("horsies_finish_workflow_success", task_id, &rows))
+    Ok(decoded("horsies_finish_graph_node_task_success", task_id, &rows))
 }
 
 /// The terminal failure of the RUNNING task `task_id` that `worker_id`

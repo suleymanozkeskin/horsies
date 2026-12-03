@@ -2,7 +2,7 @@
 //! worker claims it again: the row is CLAIMED by that worker once more, so
 //! only the claim generation tells the two dispatches apart. The post-claim
 //! workflow check (`PostgresBroker::filter_non_runnable_workflow_tasks`) and
-//! the pre-start stop (`horsies_workflow_task_stop_before_start`) fence on
+//! the pre-start stop (`horsies_run_task_stop_before_start`) fence on
 //! it.
 
 use chrono::{DateTime, Duration, Utc};

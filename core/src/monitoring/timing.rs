@@ -1,5 +1,5 @@
 //! The composer of the phase timing of a workflow run and of each of its
-//! nodes, from the rows of `horsies_monitoring_workflow_run`.
+//! nodes, from the rows of `horsies_monitoring_run`.
 //!
 //! Pure: no I/O and no clock read. The read time is `as_of` of the run row.
 //! It takes the facts that the row decoder built ([`RunFacts`],
@@ -50,11 +50,11 @@ use super::timing_models::{
 };
 
 /// The most nodes of one run read: `c_max_nodes` of
-/// `horsies_monitoring_workflow_run`, the bound of the workflow start.
+/// `horsies_monitoring_run`, the bound of the workflow start.
 pub(super) const MAX_RUN_NODES: usize = 10_000;
 
 /// The most events of one run read: `c_max_events` of
-/// `horsies_monitoring_workflow_run`. A run with more is `unavailable`.
+/// `horsies_monitoring_run`. A run with more is `unavailable`.
 pub(super) const MAX_RUN_EVENTS: usize = 100_000;
 
 /// The most attempts of one task (`horsies_task_attempts_attempt_range`).

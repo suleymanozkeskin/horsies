@@ -848,7 +848,7 @@ pub async fn list_workflow_names(broker: &PostgresBroker) -> MonitoringResult<Ve
     Ok(list_items(list, "workflow names", "root workflow names"))
 }
 
-/// The newest root runs, read by `horsies_monitoring_workflow_runs` in one
+/// The newest root runs, read by `horsies_monitoring_runs` in one
 /// statement. Runs created at one time come by id, highest first, so a page
 /// does not reorder between polls. The workflow name and the status are
 /// exact filters that combine with AND; a status that no run has gives an empty
@@ -877,7 +877,7 @@ pub async fn list_workflow_runs(
 }
 
 /// A run, root or child, with its nodes, edges, failed nodes and phase
-/// timing, read by `horsies_monitoring_workflow_run` in one statement (one
+/// timing, read by `horsies_monitoring_run` in one statement (one
 /// snapshot), or `None` when no run has the id. An edge to an index that the
 /// run does not have is dropped.
 ///
@@ -907,7 +907,7 @@ pub async fn get_workflow_run(
 }
 
 /// One node with its error, its backing task and the task's attempts, read
-/// by `horsies_monitoring_workflow_node` in one statement (one snapshot), or
+/// by `horsies_monitoring_graph_node` in one statement (one snapshot), or
 /// `None` when the run has no node at the index. A sub-workflow node, and a
 /// node whose task no table holds, have no task row and no attempt. A stored
 /// node result or a history row that does not decode is

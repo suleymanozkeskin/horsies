@@ -2,14 +2,14 @@
 //!
 //! Each candidate is one step on the core statement layer:
 //!
-//! - case 0: `horsies_workflow_node_reevaluate`, in a transaction with its owed child starts;
-//! - cases 1 and 1.5: `horsies_workflow_nodes_enqueue_ready`, in a transaction with its owed child starts;
-//! - case 1.6: `horsies_workflow_child_finish`, in a transaction with its owed child starts;
-//! - cases 2/3 and 4 of the global pass: the audit page (`horsies_workflow_recovery_audit_page`), then
-//!   `horsies_workflow_recover_completion` or `horsies_workflow_fail_orphaned` per candidate, each one statement
+//! - case 0: `horsies_run_node_reevaluate`, in a transaction with its owed child starts;
+//! - cases 1 and 1.5: `horsies_run_nodes_enqueue_ready`, in a transaction with its owed child starts;
+//! - case 1.6: `horsies_run_child_finish`, in a transaction with its owed child starts;
+//! - cases 2/3 and 4 of the global pass: the audit page (`horsies_run_recovery_audit_page`), then
+//!   `horsies_run_recover_completion` or `horsies_run_fail_orphaned` per candidate, each one statement
 //!   in autocommit that renews the page claim with its work;
 //! - cases 2/3 and 4 of the tree pass: the completion check under the workflow row lock, and the orphan write;
-//! - case 5, global pass only: `horsies_workflow_settle_ended_node` per RUNNING node of a CANCELLED or EXPIRED
+//! - case 5, global pass only: `horsies_run_settle_ended_node` per RUNNING node of a CANCELLED or EXPIRED
 //!   workflow whose task or child workflow has ended, one statement in autocommit. A cancelled tree is never
 //!   resumed, so the tree pass has no case 5.
 //!
@@ -315,11 +315,11 @@ WHERE wt.status = 'RUNNING'
 LIMIT $1";
 
 /// One page of the audit of RUNNING workflows (cases 2/3 and 4 of the global pass):
-/// `horsies_workflow_recovery_audit_page(max_rows, claim_token, claim_ttl_ms)`. `$1` (1 to 1000) and `$3` (1 to
+/// `horsies_run_recovery_audit_page(max_rows, claim_token, claim_ttl_ms)`. `$1` (1 to 1000) and `$3` (1 to
 /// 3,600,000) are cast to the function's integers.
 const GLOBAL_WORKFLOW_AUDIT_SQL: &str = "\
 SELECT outcome, scanned_count, completion_ids, orphan_ids, orphan_names, claim_token
-FROM horsies_workflow_recovery_audit_page(CAST($1 AS integer), $2, CAST($3 AS integer))";
+FROM horsies_run_recovery_audit_page(CAST($1 AS integer), $2, CAST($3 AS integer))";
 
 static CASE0_GLOBAL: TypedStatement = TypedStatement::new(
     "recovery_case0_global",
@@ -377,7 +377,7 @@ static CASE4_TREE: TypedStatement = TypedStatement::new(
     &[ParameterType::UuidArray, ParameterType::Int8],
 );
 static AUDIT_PAGE: TypedStatement = TypedStatement::new(
-    "horsies_workflow_recovery_audit_page",
+    "horsies_run_recovery_audit_page",
     GLOBAL_WORKFLOW_AUDIT_SQL,
     &[
         ParameterType::Int8,
@@ -413,27 +413,27 @@ static RELEASE_AUDIT_CLAIM: TypedStatement = TypedStatement::new(
 // Step statements
 // ---------------------------------------------------------------------------
 
-/// `horsies_workflow_node_reevaluate(workflow_id, task_index)`: recovery case 0, in the caller's transaction.
+/// `horsies_run_node_reevaluate(workflow_id, task_index)`: recovery case 0, in the caller's transaction.
 static NODE_REEVALUATE: TypedStatement = TypedStatement::new(
-    "horsies_workflow_node_reevaluate",
-    step_row_select!("horsies_workflow_node_reevaluate($1, $2)"),
+    "horsies_run_node_reevaluate",
+    step_row_select!("horsies_run_node_reevaluate($1, $2)"),
     &[ParameterType::Uuid, ParameterType::Int4],
 );
 
-/// `horsies_workflow_nodes_enqueue_ready(workflow_id, task_indexes)`: recovery cases 1 and 1.5, in the caller's
+/// `horsies_run_nodes_enqueue_ready(workflow_id, task_indexes)`: recovery cases 1 and 1.5, in the caller's
 /// transaction.
 static NODES_ENQUEUE_READY: TypedStatement = TypedStatement::new(
-    "horsies_workflow_nodes_enqueue_ready",
-    step_row_select!("horsies_workflow_nodes_enqueue_ready($1, $2)"),
+    "horsies_run_nodes_enqueue_ready",
+    step_row_select!("horsies_run_nodes_enqueue_ready($1, $2)"),
     &[ParameterType::Uuid, ParameterType::Int4Array],
 );
 
-/// `horsies_workflow_recover_completion(workflow_id, claim_token, claim_ttl_ms)`: cases 2/3 of one audit
+/// `horsies_run_recover_completion(workflow_id, claim_token, claim_ttl_ms)`: cases 2/3 of one audit
 /// candidate, one statement in autocommit.
 static RECOVER_COMPLETION: TypedStatement = TypedStatement::new(
-    "horsies_workflow_recover_completion",
+    "horsies_run_recover_completion",
     "SELECT outcome, workflow_status, advance_child_workflow_id
-     FROM horsies_workflow_recover_completion($1, $2, CAST($3 AS integer))",
+     FROM horsies_run_recover_completion($1, $2, CAST($3 AS integer))",
     &[
         ParameterType::Uuid,
         ParameterType::Uuid,
@@ -441,12 +441,12 @@ static RECOVER_COMPLETION: TypedStatement = TypedStatement::new(
     ],
 );
 
-/// `horsies_workflow_fail_orphaned(workflow_id, claim_token, claim_ttl_ms, error)`: case 4 of one audit
+/// `horsies_run_fail_orphaned(workflow_id, claim_token, claim_ttl_ms, error)`: case 4 of one audit
 /// candidate, one statement in autocommit.
 static FAIL_ORPHANED: TypedStatement = TypedStatement::new(
-    "horsies_workflow_fail_orphaned",
+    "horsies_run_fail_orphaned",
     "SELECT outcome, workflow_status, advance_child_workflow_id
-     FROM horsies_workflow_fail_orphaned($1, $2, CAST($3 AS integer), $4)",
+     FROM horsies_run_fail_orphaned($1, $2, CAST($3 AS integer), $4)",
     &[
         ParameterType::Uuid,
         ParameterType::Uuid,
@@ -455,15 +455,15 @@ static FAIL_ORPHANED: TypedStatement = TypedStatement::new(
     ],
 );
 
-/// `horsies_workflow_settle_ended_node(workflow_id, task_index)`: case 5 of one node, one statement in autocommit.
+/// `horsies_run_settle_ended_node(workflow_id, task_index)`: case 5 of one node, one statement in autocommit.
 static SETTLE_ENDED_NODE: TypedStatement = TypedStatement::new(
-    "horsies_workflow_settle_ended_node",
-    "SELECT outcome FROM horsies_workflow_settle_ended_node($1, $2)",
+    "horsies_run_settle_ended_node",
+    "SELECT outcome FROM horsies_run_settle_ended_node($1, $2)",
     &[ParameterType::Uuid, ParameterType::Int4],
 );
 
 /// The tree pass's lock of one completion candidate, before its completion check: the workflow row
-/// `FOR UPDATE` (the precondition of `horsies_workflow_try_complete`), and its parent.
+/// `FOR UPDATE` (the precondition of `horsies_run_try_complete`), and its parent.
 static LOCK_TREE_CANDIDATE: TypedStatement = TypedStatement::new(
     "recovery_lock_tree_candidate",
     "SELECT w.parent_run_id FROM horsies_runs w WHERE w.id = $1 FOR UPDATE",
@@ -471,10 +471,10 @@ static LOCK_TREE_CANDIDATE: TypedStatement = TypedStatement::new(
 );
 
 /// The completion check of a RUNNING workflow with no live node, under the caller's row lock
-/// (`horsies_workflow_try_complete`): the status it wrote, or NULL.
+/// (`horsies_run_try_complete`): the status it wrote, or NULL.
 static TRY_COMPLETE: TypedStatement = TypedStatement::new(
-    "horsies_workflow_try_complete",
-    "SELECT horsies_workflow_try_complete($1) AS written",
+    "horsies_run_try_complete",
+    "SELECT horsies_run_try_complete($1) AS written",
     &[ParameterType::Uuid],
 );
 
@@ -549,8 +549,8 @@ enum AuditPage {
     CursorHeld,
 }
 
-/// What an audit candidate statement did (`horsies_workflow_recover_completion`,
-/// `horsies_workflow_fail_orphaned`).
+/// What an audit candidate statement did (`horsies_run_recover_completion`,
+/// `horsies_run_fail_orphaned`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AuditAction {
     /// This call wrote the workflow terminal. `advance` names the workflow when it has a parent.
@@ -561,7 +561,7 @@ enum AuditAction {
     ClaimLost,
 }
 
-/// The disposition of `horsies_workflow_node_reevaluate`.
+/// The disposition of `horsies_run_node_reevaluate`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ReevaluateDisposition {
     /// The node left PENDING (`detail`: its status).
@@ -589,7 +589,7 @@ impl StepDisposition for ReevaluateDisposition {
     }
 }
 
-/// The disposition of `horsies_workflow_nodes_enqueue_ready`.
+/// The disposition of `horsies_run_nodes_enqueue_ready`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EnqueueReadyDisposition {
     /// The nodes left READY (`detail`: their indexes): a task node with its task row, or failed by its build;
@@ -622,7 +622,7 @@ struct EndedWorkflowNodeRow {
     task_index: i32,
 }
 
-/// The answer of `horsies_workflow_settle_ended_node`, one closed set. An unknown text is a
+/// The answer of `horsies_run_settle_ended_node`, one closed set. An unknown text is a
 /// [`StepContractError::UnknownOutcome`], not a guess.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EndedNodeSettle {
@@ -635,7 +635,7 @@ pub(crate) enum EndedNodeSettle {
     /// completion time.
     SkippedChildEnded,
     /// The child workflow of the sub-workflow node was COMPLETED or FAILED: the node has the status, result and
-    /// summary that the parent advance writes (`horsies_workflow_child_node_result`), at the child's completion
+    /// summary that the parent advance writes (`horsies_run_child_node_result`), at the child's completion
     /// time, with no failure policy and no promotion.
     ChildResultApplied,
     /// The task is live: the node drains; nothing written.
@@ -990,7 +990,7 @@ async fn advance_after_candidate(
 // ---------------------------------------------------------------------------
 
 /// Case 0: each PENDING node whose dependencies are all terminal, as its own transaction:
-/// `horsies_workflow_node_reevaluate` with its owed child starts.
+/// `horsies_run_node_reevaluate` with its owed child starts.
 async fn recover_case0(
     pass: &PassContext<'_>,
     report: &mut RecoveryReport,
@@ -1123,7 +1123,7 @@ impl ReadyCase {
 }
 
 /// Cases 1 and 1.5: each READY node with no work, as its own transaction:
-/// `horsies_workflow_nodes_enqueue_ready` with the node's index, then the child start it owes (case 1.5). A
+/// `horsies_run_nodes_enqueue_ready` with the node's index, then the child start it owes (case 1.5). A
 /// node whose build fails is written FAILED by the step and its workflow's `on_error` applies (Python
 /// `enqueue_workflow_task` and `enqueue_subworkflow_task`).
 async fn recover_ready_nodes(
@@ -1218,7 +1218,7 @@ async fn recover_ready_nodes(
 }
 
 /// Case 1.6: each RUNNING parent node of a terminal child, as its own transaction:
-/// `horsies_workflow_child_finish` with its owed child starts. A failure counts on the parent workflow.
+/// `horsies_run_child_finish` with its owed child starts. A failure counts on the parent workflow.
 async fn recover_case1_6(
     pass: &PassContext<'_>,
     report: &mut RecoveryReport,
@@ -1311,7 +1311,7 @@ async fn recover_case1_6(
 
 /// Case 5 of the global pass: each RUNNING node of a CANCELLED or EXPIRED workflow whose task or child workflow
 /// has ended, at most `max_rows` per pass, as one statement in autocommit:
-/// `horsies_workflow_settle_ended_node`. A failed candidate (a failed statement, or the raise of a task ended with a
+/// `horsies_run_settle_ended_node`. A failed candidate (a failed statement, or the raise of a task ended with a
 /// kind that never leaves such a node) is logged with its subject and cause and counted in the case's errors; it is
 /// never counted toward the recovery limit, which writes only RUNNING workflows. The node stays RUNNING and the
 /// next pass selects it again.
@@ -1405,7 +1405,7 @@ async fn recover_case5(
     Ok(())
 }
 
-/// Case 5 of one node: `horsies_workflow_settle_ended_node`, one statement in autocommit on the reserve.
+/// Case 5 of one node: `horsies_run_settle_ended_node`, one statement in autocommit on the reserve.
 ///
 /// Errors: [`WorkflowError::Broker`] for a failed statement (nothing written, or `OutcomeUnknown`: the same call
 /// sent again answers `Stale` for a node that the first call settled), a raise of the function included;
@@ -1428,7 +1428,7 @@ pub(crate) async fn settle_ended_node(
     Ok(ended_node_settle(rows)?)
 }
 
-/// Decodes the one row of `horsies_workflow_settle_ended_node`. Pure.
+/// Decodes the one row of `horsies_run_settle_ended_node`. Pure.
 fn ended_node_settle(rows: Vec<Row>) -> Result<EndedNodeSettle, StepContractError> {
     let row = one_row(rows, &SETTLE_ENDED_NODE)?;
     let outcome: String = column(&row, &SETTLE_ENDED_NODE, "outcome")?;
@@ -1590,7 +1590,7 @@ enum ClaimHold {
     Lost,
 }
 
-/// Cases 2/3 of one audit candidate: `horsies_workflow_recover_completion`, one statement in autocommit, then
+/// Cases 2/3 of one audit candidate: `horsies_run_recover_completion`, one statement in autocommit, then
 /// the parent advance it owes. A failure of the statement counts toward the limit on the workflow
 /// (`terminal_workflow_running`).
 async fn recover_completion_candidate(
@@ -1652,7 +1652,7 @@ async fn recover_completion_candidate(
     }
 }
 
-/// Case 4 of one audit candidate: `horsies_workflow_fail_orphaned`, one statement in autocommit, then the
+/// Case 4 of one audit candidate: `horsies_run_fail_orphaned`, one statement in autocommit, then the
 /// parent advance it owes. A failure is logged and counted as an error of the case, not toward the limit
 /// (Python `_recover_global_orphan_candidate`).
 async fn recover_orphan_candidate(
@@ -1739,7 +1739,7 @@ async fn audit_page(
     Ok(audit_page_row(rows)?)
 }
 
-/// Decodes the one row of `horsies_workflow_recovery_audit_page`. Pure.
+/// Decodes the one row of `horsies_run_recovery_audit_page`. Pure.
 fn audit_page_row(rows: Vec<Row>) -> Result<AuditPage, StepContractError> {
     let row = one_row(rows, &AUDIT_PAGE)?;
     let outcome: String = column(&row, &AUDIT_PAGE, "outcome")?;
@@ -1759,7 +1759,7 @@ fn audit_page_row(rows: Vec<Row>) -> Result<AuditPage, StepContractError> {
     }
 }
 
-/// Decodes the one row of `horsies_workflow_recover_completion` or `horsies_workflow_fail_orphaned`
+/// Decodes the one row of `horsies_run_recover_completion` or `horsies_run_fail_orphaned`
 /// (`outcome`, `workflow_status`, `advance_child_workflow_id`). Pure.
 fn audit_action(
     rows: Vec<Row>,
@@ -1787,9 +1787,9 @@ fn audit_action(
 }
 
 /// Cases 2/3 of the tree pass: each RUNNING workflow of the tree whose nodes are all terminal, as its own
-/// transaction: the workflow row lock, then the completion check (`horsies_workflow_try_complete`), then the
+/// transaction: the workflow row lock, then the completion check (`horsies_run_try_complete`), then the
 /// parent advance it owes. The tree pass holds no audit claim, so it does not use
-/// `horsies_workflow_recover_completion` (Python's tree pass calls `check_workflow_completion` the same way).
+/// `horsies_run_recover_completion` (Python's tree pass calls `check_workflow_completion` the same way).
 async fn recover_tree_case2_3(
     pass: &PassContext<'_>,
     workflow_ids: &[Uuid],
@@ -2092,7 +2092,7 @@ mod ended_node_settle_tests {
     use super::{ended_node_settle_of, EndedNodeSettle};
     use crate::workflow_engine::steps::StepContractError;
 
-    /// Each answer text of `horsies_workflow_settle_ended_node` reads as its variant.
+    /// Each answer text of `horsies_run_settle_ended_node` reads as its variant.
     #[test]
     fn each_answer_text_reads_as_its_variant() {
         for (text, answer) in [
@@ -2122,7 +2122,7 @@ mod ended_node_settle_tests {
     fn an_unknown_answer_is_a_contract_error() {
         match ended_node_settle_of("SETTLED".to_owned()) {
             Err(StepContractError::UnknownOutcome { function, outcome }) => {
-                assert_eq!(function, "horsies_workflow_settle_ended_node");
+                assert_eq!(function, "horsies_run_settle_ended_node");
                 assert_eq!(outcome, "SETTLED");
             }
             other => panic!("an unknown answer is UnknownOutcome, got {other:?}"),
@@ -2176,7 +2176,7 @@ mod cap_tests {
         )
     }
 
-    /// The step of a case 1 or 1.5 candidate for node `task_index`: `horsies_workflow_nodes_enqueue_ready` in a
+    /// The step of a case 1 or 1.5 candidate for node `task_index`: `horsies_run_nodes_enqueue_ready` in a
     /// transaction with its owed child starts, on the reserve.
     async fn enqueue_ready_node(
         broker: &PostgresBroker,
@@ -2198,7 +2198,7 @@ mod cap_tests {
         .await
     }
 
-    /// The step of a case 0 candidate for node `task_index`: `horsies_workflow_node_reevaluate` in a
+    /// The step of a case 0 candidate for node `task_index`: `horsies_run_node_reevaluate` in a
     /// transaction with its owed child starts, on the reserve.
     async fn reevaluate_node(
         broker: &PostgresBroker,
@@ -2516,7 +2516,7 @@ mod cap_tests {
         .await
         .unwrap();
         // A node input is a JSON object text: the task row minted at ENQUEUED
-        // refuses any other (horsies_workflow_task_input).
+        // refuses any other (horsies_run_task_input).
         for (task_index, dependencies) in [(0_i32, vec![]), (1_i32, vec![2_i32])] {
             sql::query(
                 "INSERT INTO horsies_graph_nodes (
@@ -2652,7 +2652,7 @@ mod cap_tests {
     /// The text before the JSON plan in an `auto_explain` message.
     const PLAN_MARKER: &str = "plan:\n";
 
-    /// A text that only the page statement of `horsies_workflow_recovery_audit_page` has.
+    /// A text that only the page statement of `horsies_run_recovery_audit_page` has.
     const AUDIT_PAGE_STATEMENT_MARKER: &str = "cursor_row AS MATERIALIZED";
 
     /// The workflow-task indexes that a node probe of the audit may read.
@@ -2671,7 +2671,7 @@ mod cap_tests {
             .sum()
     }
 
-    /// One audit page of 200 rows: `horsies_workflow_recovery_audit_page` on `client`, inside the transaction
+    /// One audit page of 200 rows: `horsies_run_recovery_audit_page` on `client`, inside the transaction
     /// that the caller opened with [`AUTO_EXPLAIN_SETTINGS`]. Returns the completion ids of the page and the
     /// root plan node of the page statement inside the function. A plain `EXPLAIN` of the call shows a
     /// Function Scan only; `auto_explain` with `log_nested_statements` sends the plan of each statement inside
@@ -2687,7 +2687,7 @@ mod cap_tests {
         let row = client
             .query_one(
                 "SELECT outcome, completion_ids
-                 FROM horsies_workflow_recovery_audit_page(200, $1, 30000)",
+                 FROM horsies_run_recovery_audit_page(200, $1, 30000)",
                 &[&Uuid::new_v4()],
             )
             .await
@@ -3424,7 +3424,7 @@ mod cap_tests {
                      WHERE datname = current_database()
                        AND pid <> pg_backend_pid()
                        AND wait_event_type = 'Lock'
-                       AND query LIKE '%horsies_workflow_recover_completion%'
+                       AND query LIKE '%horsies_run_recover_completion%'
                  )",
             )
             .fetch_one(&pool)
@@ -3672,7 +3672,7 @@ mod cap_tests {
 
     /// Recovery case 1 fails a READY task node whose `args_from` names a member of its static input,
     /// with Python's conflict error and no task row (`core/workflows/engine.py:834-839`). The node left
-    /// READY, so the step is `APPLIED` (`horsies_workflow_unbuildable_nodes`).
+    /// READY, so the step is `APPLIED` (`horsies_run_unbuildable_nodes`).
     #[tokio::test]
     async fn case_1_fails_a_ready_node_whose_args_from_names_a_static_member() {
         let pool = crate::broker::enqueue_history_tests::migrated_pool().await;
@@ -3792,7 +3792,7 @@ mod cap_tests {
 
     /// Recovery case 1 enqueues a READY node with the reader of a task row. A stored retry policy that does
     /// not read, or stored options that are not a JSON object, fail that node alone with
-    /// `WORKER_SERIALIZATION_ERROR` with Python's message (`horsies_workflow_task_options_refusal`), the node
+    /// `WORKER_SERIALIZATION_ERROR` with Python's message (`horsies_run_task_options_refusal`), the node
     /// index and the workflow id in `data`, and no task row (Python's case 1 through `enqueue_workflow_task`,
     /// `clients/python/horsies/core/workflows/engine.py:634-705`, `:798-818`); the
     /// workflow, with `on_error = fail` and no other node, ends FAILED. A reader that guesses a limit

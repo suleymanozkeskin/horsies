@@ -69,7 +69,7 @@ pub(super) const PORT_QUEUE: &str = "port_workflow_q";
 /// - stored on a promoted task node, they fail that node alone with
 ///   `WORKER_SERIALIZATION_ERROR` (Python `_build_enqueued_task_params`,
 ///   `clients/python/horsies/core/workflows/engine.py:798-805`; the baseline
-///   `horsies_workflow_task_options_refusal`);
+///   `horsies_run_task_options_refusal`);
 /// - on the task of a child node that has a `good_until`, the merge of the
 ///   deadline into them raises at each child start (Python
 ///   `_child_task_options_json`, `clients/python/horsies/core/workflows/engine.py:425-475`).
@@ -1137,7 +1137,7 @@ pub(super) async fn finish_node(
 
 /// The completion check of `workflow_id` as the tree recovery pass runs it
 /// (`recovery::complete_in_tree`): the workflow row `FOR UPDATE`, then
-/// `horsies_workflow_try_complete`, in one transaction. Then the parent
+/// `horsies_run_try_complete`, in one transaction. Then the parent
 /// advance that a child it ends owes ([`advance_parent_of`]). Python:
 /// `check_workflow_completion`, which queues the parent propagation of a
 /// child that it ends.
@@ -1158,7 +1158,7 @@ pub(super) async fn complete_workflow(
 }
 
 /// Advances the parent node above the terminal child `child_workflow_id`,
-/// and each level above that the advance ends: `horsies_workflow_child_finish`,
+/// and each level above that the advance ends: `horsies_run_child_finish`,
 /// one transaction per level (`steps::advance_parents`), as phase 2 and
 /// recovery case 1.6 run it. Python: `on_subworkflow_complete`.
 pub(super) async fn advance_parent_of(
@@ -1284,7 +1284,7 @@ pub(super) struct PhaseOneDone {
 }
 
 /// Phase 1 of the worker's finalize of `task` on `broker`: one statement,
-/// `horsies_finish_workflow_success` for a success,
+/// `horsies_finish_graph_node_task_success` for a success,
 /// `horsies_finish_failed_attempt` with no retry for a failure (the worker's
 /// `persist_ok_result` and `persist_failed_attempt`).
 ///
@@ -1663,7 +1663,7 @@ const NOTIFICATION_WAIT: std::time::Duration = std::time::Duration::from_millis(
 /// Bound of the notifications one collection reads.
 const NOTIFICATION_LIMIT: usize = 100;
 
-/// A connection that listens on `workflow_done` (Python's fixture of the same name).
+/// A connection that listens on `horsies_run_done` (Python's fixture of the same name).
 pub(super) struct WorkflowDoneListener {
     listener: TestListener,
 }
@@ -1672,11 +1672,11 @@ impl WorkflowDoneListener {
     pub(super) async fn listen(pool: &TestPool) -> Self {
         let mut listener = TestListener::connect_with(pool)
             .await
-            .expect("connect the workflow_done listener");
+            .expect("connect the horsies_run_done listener");
         listener
-            .listen("workflow_done")
+            .listen("horsies_run_done")
             .await
-            .expect("LISTEN workflow_done");
+            .expect("LISTEN horsies_run_done");
         Self { listener }
     }
 
@@ -1687,7 +1687,7 @@ impl WorkflowDoneListener {
         while payloads.len() < NOTIFICATION_LIMIT {
             match tokio::time::timeout(NOTIFICATION_WAIT, self.listener.recv()).await {
                 Ok(Ok(notification)) => payloads.push(notification.payload().to_owned()),
-                Ok(Err(error)) => panic!("the workflow_done listener failed: {error}"),
+                Ok(Err(error)) => panic!("the horsies_run_done listener failed: {error}"),
                 Err(_) => break,
             }
         }

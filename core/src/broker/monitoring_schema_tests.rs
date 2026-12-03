@@ -11,7 +11,7 @@ use crate::test_support::migrated_pool;
 
 const TASK_STATUS_CHANNEL: &str = "horsies_task_status";
 const TASK_DONE_CHANNEL: &str = "task_done";
-const WORKFLOW_STATUS_CHANNEL: &str = "horsies_workflow_status";
+const WORKFLOW_STATUS_CHANNEL: &str = "horsies_run_status";
 const WORKER_STATE_CHANNEL: &str = "horsies_worker_state";
 
 async fn next_notification(listener: &mut TestListener) -> tokio_postgres::Notification {

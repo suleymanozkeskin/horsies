@@ -274,8 +274,8 @@ class TestWorkflowStateMatrix:
                 connection, workflow_status='ACTIVE', node_status='ENQUEUED'
             )
             for sweep in (
-                'horsies_abandon_nodes_of_paused_workflows',
-                'horsies_cancel_nodes_of_cancelled_workflow',
+                'horsies_abandon_nodes_of_paused_runs',
+                'horsies_cancel_nodes_of_cancelled_run',
             ):
                 outcomes = (
                     await connection.execute(
@@ -332,7 +332,7 @@ class TestWorkflowStateMatrix:
                     await connection.execute(
                         text(
                             'SELECT * FROM '
-                            'horsies_abandon_nodes_of_paused_workflows('
+                            'horsies_abandon_nodes_of_paused_runs('
                             'ARRAY[CAST(:workflow_id AS uuid)])'
                         ),
                         {'workflow_id': workflow_id},
@@ -398,7 +398,7 @@ class TestWorkflowStateMatrix:
                         await connection.execute(
                             text(
                                 'SELECT * FROM '
-                                'horsies_abandon_nodes_of_paused_workflows('
+                                'horsies_abandon_nodes_of_paused_runs('
                                 'ARRAY[CAST(:workflow_id AS uuid)])'
                             ),
                             {'workflow_id': workflow_id},
@@ -458,7 +458,7 @@ class TestWorkflowStateMatrix:
                     await connection.execute(
                         text(
                             'SELECT * FROM '
-                            'horsies_cancel_nodes_of_cancelled_workflow('
+                            'horsies_cancel_nodes_of_cancelled_run('
                             'ARRAY[CAST(:workflow_id AS uuid)])'
                         ),
                         {'workflow_id': workflow_id},
@@ -506,7 +506,7 @@ class TestWorkflowStateMatrix:
                     await connection.execute(
                         text(
                             'SELECT * FROM '
-                            'horsies_abandon_nodes_of_paused_workflows('
+                            'horsies_abandon_nodes_of_paused_runs('
                             'ARRAY[CAST(:workflow_id AS uuid)])'
                         ),
                         {'workflow_id': named_workflow},

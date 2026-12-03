@@ -1,5 +1,5 @@
 //! Tests of the start arguments (pure) and of the one-statement start
-//! (database, needs `horsies_workflow_start`).
+//! (database, needs `horsies_run_start`).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -144,7 +144,7 @@ fn a_task_chain_gives_one_workflow_row_and_one_row_per_node() {
 /// A node defined with an empty `workflow_context_from` takes no context: its row stores NULL,
 /// as for no list (Python `_graph_columns`,
 /// `clients/python/horsies/core/workflows/child_build.py:479-485`). The task input of the
-/// baseline mint adds the context member for any stored array (`horsies_workflow_task_input`).
+/// baseline mint adds the context member for any stored array (`horsies_run_task_input`).
 #[test]
 fn an_empty_context_list_is_stored_as_null() {
     let workflow_id = Uuid::new_v4();
@@ -931,7 +931,7 @@ async fn a_start_that_meets_a_dropped_function_after_the_advance_is_release_line
         .expect("the line admits the handle before the advance");
     crate::test_support::begin_advance_past_this_build(&pool).await;
     sql::raw_sql(
-        "ALTER FUNCTION horsies_workflow_start RENAME TO horsies_workflow_start_of_next_line",
+        "ALTER FUNCTION horsies_run_start RENAME TO horsies_workflow_start_of_next_line",
     )
     .execute(&pool)
     .await
@@ -994,7 +994,7 @@ async fn a_start_while_the_advance_migrates_is_release_line_advanced_with_the_ta
 async fn a_start_that_meets_a_dropped_function_with_no_advance_keeps_the_refusal() {
     let pool = crate::test_support::migrated_pool().await;
     sql::raw_sql(
-        "ALTER FUNCTION horsies_workflow_start RENAME TO horsies_workflow_start_elsewhere",
+        "ALTER FUNCTION horsies_run_start RENAME TO horsies_workflow_start_elsewhere",
     )
     .execute(&pool)
     .await

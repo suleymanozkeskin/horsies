@@ -1273,7 +1273,7 @@ SELECT lc_expect_sqlstate('marker: a NULL task', $q$SELECT * FROM horsies_mark_f
     NULL, 'w1', now() - interval '1 second')$q$, '22023');
 
 ------------------------------------------------------------------------------------------------------------------------
--- Success: horsies_complete_task_fused, horsies_complete_tasks_fused, horsies_finish_workflow_success
+-- Success: horsies_complete_task_fused, horsies_complete_tasks_fused, horsies_finish_graph_node_task_success
 ------------------------------------------------------------------------------------------------------------------------
 
 SELECT lc_task('00000000-0000-7000-8000-000000001001', 'RUNNING');
@@ -1440,7 +1440,7 @@ SELECT lc_node('00000000-0000-7000-8000-000000001f23', '00000000-0000-7000-8000-
 SELECT lc_expect(
     'workflow success: applied, with a dependent node',
     (SELECT concat_ws('|', outcome, terminalization_kind, queue_name, task_name, node_has_dependents)
-     FROM horsies_finish_workflow_success(
+     FROM horsies_finish_graph_node_task_success(
         '00000000-0000-7000-8000-000000001021', 'w1', now() - interval '1 second', '{"ok":21}', 'NOT_OBSERVED', NULL)),
     'APPLIED|COMPLETE_LOCKED|q_lc|lc.task|t'
 );
@@ -1452,21 +1452,21 @@ SELECT lc_expect(
 );
 SELECT lc_expect(
     'workflow success: applied, with no dependent node',
-    (SELECT outcome || ':' || node_has_dependents FROM horsies_finish_workflow_success(
+    (SELECT outcome || ':' || node_has_dependents FROM horsies_finish_graph_node_task_success(
         '00000000-0000-7000-8000-000000001023', 'w1', now() - interval '1 second', '{"ok":23}', 'NOT_OBSERVED', NULL)),
     'APPLIED:false'
 );
 SELECT lc_expect(
     'workflow success: a replay is already applied with no dependents fact',
-    (SELECT outcome || ':' || coalesce(node_has_dependents::text, 'null') FROM horsies_finish_workflow_success(
+    (SELECT outcome || ':' || coalesce(node_has_dependents::text, 'null') FROM horsies_finish_graph_node_task_success(
         '00000000-0000-7000-8000-000000001023', 'w1', now() - interval '1 second', '{"ok":23}', 'NOT_OBSERVED', NULL)),
     'ALREADY_APPLIED:null'
 );
-SELECT lc_expect_sqlstate('workflow success: a plain task', $q$SELECT * FROM horsies_finish_workflow_success(
+SELECT lc_expect_sqlstate('workflow success: a plain task', $q$SELECT * FROM horsies_finish_graph_node_task_success(
     '00000000-0000-7000-8000-000000001002', 'w1', now() - interval '1 second', '{}', 'NOT_OBSERVED', NULL)$q$, '22023');
-SELECT lc_expect_sqlstate('workflow success: a NULL result', $q$SELECT * FROM horsies_finish_workflow_success(
+SELECT lc_expect_sqlstate('workflow success: a NULL result', $q$SELECT * FROM horsies_finish_graph_node_task_success(
     '00000000-0000-7000-8000-000000001002', 'w2', now() - interval '1 second', NULL, 'NOT_OBSERVED', NULL)$q$, '23502');
-SELECT lc_expect_sqlstate('workflow success: a NULL claim generation', $q$SELECT * FROM horsies_finish_workflow_success(
+SELECT lc_expect_sqlstate('workflow success: a NULL claim generation', $q$SELECT * FROM horsies_finish_graph_node_task_success(
     '00000000-0000-7000-8000-000000001002', 'w2', NULL, '{}', 'NOT_OBSERVED', NULL)$q$, '22023');
 SELECT lc_task('00000000-0000-7000-8000-000000001024', 'RUNNING', 'w1', TRUE);
 SELECT lc_node('00000000-0000-7000-8000-000000001f24', '00000000-0000-7000-8000-000000001e01', 3, 'RUNNING',

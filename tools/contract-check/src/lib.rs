@@ -952,11 +952,11 @@ pub const NOTIFY_DECLARATIONS: [NotifyDeclaration; 8] = [
         payload: NotifyPayload::WorkerId,
     },
     NotifyDeclaration {
-        channel: NotifyChannel::Exact("workflow_done"),
+        channel: NotifyChannel::Exact("horsies_run_done"),
         payload: NotifyPayload::WorkflowId,
     },
     NotifyDeclaration {
-        channel: NotifyChannel::Exact("horsies_workflow_status"),
+        channel: NotifyChannel::Exact("horsies_run_status"),
         payload: NotifyPayload::WorkflowId,
     },
 ];

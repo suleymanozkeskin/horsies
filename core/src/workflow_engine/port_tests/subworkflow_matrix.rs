@@ -619,7 +619,7 @@ async fn a_failed_child_reaches_its_dependent_through_args_from_and_the_context(
     let _through_ctx = assert_subworkflow_error(&ctx_result(&input, "node_0"), Some(child_id));
     // The context holds the stored summary text as a JSON string (Python
     // `_build_workflow_context_data`, `clients/python/horsies/core/workflows/engine.py:1666-1677`;
-    // the baseline `horsies_workflow_task_input`); the worker parses it.
+    // the baseline `horsies_run_task_input`); the worker parses it.
     let summary_text = input[WORKFLOW_CTX_KWARG]["summaries_by_id"]["node_0"]
         .as_str()
         .unwrap_or_else(|| panic!("the context holds the child summary as text: {input}"));

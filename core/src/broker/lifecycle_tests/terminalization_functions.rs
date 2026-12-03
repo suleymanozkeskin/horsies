@@ -3,7 +3,7 @@
 //! The rows that a matrix test of `broker/terminalization_matrix.rs` already
 //! checks in full are not repeated here. The rows run against the 0004
 //! writers that keep their kinds:
-//! `horsies_finish_workflow_success` writes `COMPLETE_LOCKED`,
+//! `horsies_finish_graph_node_task_success` writes `COMPLETE_LOCKED`,
 //! `horsies_finish_failed_attempt` writes `FAIL_RUNNING`,
 //! `horsies_finish_stale_attempt` (with no retry) writes `FAIL_STALE` and
 //! `horsies_cancel_task` writes `CANCEL_ADMIN`.
@@ -196,7 +196,7 @@ mod applied_transitions {
     }
 
     /// Python `TestAppliedTransitions::test_completion_clears_an_earlier_attempts_failure_summary`,
-    /// locked arm, on `horsies_finish_workflow_success` (kind
+    /// locked arm, on `horsies_finish_graph_node_task_success` (kind
     /// `COMPLETE_LOCKED`). The one-statement writer records the completion as
     /// attempt two; Python's locked writer wrote no attempt of its own.
     #[tokio::test]

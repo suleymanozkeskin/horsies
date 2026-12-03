@@ -1238,7 +1238,7 @@ fn coalescer_pins_channel_topics_order_dedup_and_cap() {
         CHANNEL_TOPICS,
         [
             ("horsies_task_status", "tasks"),
-            ("horsies_workflow_status", "workflows"),
+            ("horsies_run_status", "workflows"),
             ("horsies_worker_state", "workers"),
         ]
     );
@@ -2210,7 +2210,7 @@ async fn broadcaster_subscribes_on_the_broker_listener_and_batches_real_notify_b
         ("horsies_task_status", "t1"),
         ("horsies_task_status", "t1"),
         ("horsies_task_status", "t2"),
-        ("horsies_workflow_status", "w1"),
+        ("horsies_run_status", "w1"),
         ("horsies_worker_state", "worker-1"),
     ] {
         sql::query("SELECT pg_notify($1, $2)")

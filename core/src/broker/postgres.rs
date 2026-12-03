@@ -2651,7 +2651,7 @@ impl PostgresBroker {
     /// The claimed tasks of a claim pass that must not be dispatched because
     /// their workflow is PAUSED or CANCELLED, after the settle wrote what
     /// each of them needs, through
-    /// `horsies_workflow_claimed_tasks_settle`
+    /// `horsies_run_claimed_tasks_settle`
     /// ([`crate::broker::workflow_claim_settle`]):
     /// - PAUSED: this worker's claim at its claim generation is abandoned,
     ///   and the node of an abandoned task goes back to READY with no task;
@@ -4322,7 +4322,7 @@ mod filter_non_runnable_tests {
 
     /// The bounded lookup of the interim function.
     const FIND_NON_RUNNABLE_WORKFLOW_TASKS_SQL: &str =
-        "SELECT id, status FROM horsies_find_non_runnable_workflow_tasks($1)";
+        "SELECT id, status FROM horsies_find_non_runnable_graph_node_tasks($1)";
 
     #[tokio::test]
     async fn bounded_lookup_preserves_rows_for_duplicates_missing_links_and_status_changes() {

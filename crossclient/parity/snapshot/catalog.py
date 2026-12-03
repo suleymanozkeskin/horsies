@@ -1080,7 +1080,7 @@ class NotificationPayload(Enum):
 TASK_CHANNELS: Final = ('task_new', 'task_done', 'horsies_task_status')
 """Channels whose payload is a task id (``0001_tables.sql`` triggers, ``0006_history_functions.sql`` moves)."""
 
-WORKFLOW_CHANNELS: Final = ('workflow_done', 'horsies_workflow_status')
+WORKFLOW_CHANNELS: Final = ('horsies_run_done', 'horsies_run_status')
 """Channels whose payload is a workflow id."""
 
 QUEUE_CHANNEL_PREFIX: Final = 'task_queue_'

@@ -42,7 +42,7 @@ use crate::db::{
 pub const TASK_DONE_CHANNEL: &str = "task_done";
 
 /// The channel of workflow ends and pauses; the payload is the workflow id.
-pub const WORKFLOW_DONE_CHANNEL: &str = "workflow_done";
+pub const WORKFLOW_DONE_CHANNEL: &str = "horsies_run_done";
 
 /// The prefix of a worker ping's reply channel; a 32-digit hex correlation id
 /// follows it.

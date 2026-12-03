@@ -147,12 +147,12 @@ async def complete_locked(
     result: str = '{"ok":true}',
 ) -> Any:
     """The other member of the completion class: phase 1 of a workflow
-    task's success (``horsies_finish_workflow_success``, kind
+    task's success (``horsies_finish_graph_node_task_success``, kind
     COMPLETE_LOCKED) under the claim ``worker`` held at ``claimed_at``."""
     return (
         await connection.execute(
             text(
-                'SELECT * FROM horsies_finish_workflow_success('
+                'SELECT * FROM horsies_finish_graph_node_task_success('
                 'CAST(:task_id AS uuid), :worker, '
                 "CAST(:claimed_at AS TIMESTAMPTZ), :result, 'NOT_OBSERVED', NULL)"
             ),

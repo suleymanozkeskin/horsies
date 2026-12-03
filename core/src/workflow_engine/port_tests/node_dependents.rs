@@ -5,7 +5,7 @@
 //! dependencies (`horsies_node_has_dependents`). Dependencies are written at
 //! the workflow start and never change, so the fact holds for phase 2. A
 //! node with no dependents gets [`PhaseTwoStep::NoDependents`]: its phase 2
-//! calls `horsies_workflow_node_finish` with dependents `NONE`, which reads
+//! calls `horsies_run_node_finish` with dependents `NONE`, which reads
 //! none. Every node here runs through the worker's finalize: phase 1, then
 //! phase 2 in the form that phase 1 named.
 

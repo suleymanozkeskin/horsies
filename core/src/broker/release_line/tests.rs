@@ -494,9 +494,9 @@ async fn a_workflow_pause_resume_or_cancel_that_meets_a_dropped_function_is_rele
     let pool = migrated_pool().await;
     begin_advance_past_this_build(&pool).await;
     sql::raw_sql(
-        "ALTER FUNCTION horsies_workflow_pause RENAME TO horsies_workflow_pause_of_next_line;
-         ALTER FUNCTION horsies_workflow_cancel RENAME TO horsies_workflow_cancel_of_next_line;
-         ALTER FUNCTION horsies_workflow_resume RENAME TO horsies_workflow_resume_of_next_line;",
+        "ALTER FUNCTION horsies_run_pause RENAME TO horsies_run_pause_of_next_line;
+         ALTER FUNCTION horsies_run_cancel RENAME TO horsies_run_cancel_of_next_line;
+         ALTER FUNCTION horsies_run_resume RENAME TO horsies_run_resume_of_next_line;",
     )
     .execute(&pool)
     .await
