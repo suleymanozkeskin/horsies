@@ -9,6 +9,9 @@
 // Main thread to seat:
 // - `run`: run the body of `taskName` for the run `runKey` with the stored input text, the task id, the attempt (the
 //   fencing token's value, from 1) and the facts for the seat body observer. The answer is `result`.
+// - `latchAnswer`: the answer to `latch`: the body returned first, or a stop came first with a cause.
+// - `pieceAck`: the main thread appended a `piece` to the core: it was kept, or it passed the bound of a frame body.
+// - `workAck`: the main thread added the `work` of the end path: the run goes on, or a stop with a cause ended it.
 // - `cancel`: the cancel signal of the run `runKey` fired with `cause`. No answer: the isolate aborts the run's signal.
 // - `bodyEnded`: the verdict of the run `runKey` (how its body ended, from the run's cancel cause and its outcome)
 //   and the main thread's time of its settle, for the seat body observer. No answer.
@@ -19,7 +22,15 @@
 // Seat to main thread:
 // - `ready`: the isolate ran every provider of the app; it takes runs.
 // - `bootFailed`: the provider `hookName` threw or rejected; the child ends with 173.
-// - `result`: the stored outcome of the run `runKey`.
+// - `result`: the outcome of the run `runKey`: `blocks` (the text of its value went to the core as pieces, and every
+//   piece was acknowledged first) or the parts of its error. This is the return of the end path.
+// - `latch`: the body of the run `runKey` returned an `ok` or `err`: ask the core's latch. The isolate encodes only
+//   after the answer `latchAnswer`, and drops the value when a stop came first.
+// - `piece`: one piece of the result text of the run, at most `END_SLICE_BYTES` bytes of UTF-8, as an `ArrayBuffer`
+//   in the transfer list (the buffer moves; no copy and no structured clone of a string). At most `END_PIECES_IN_FLIGHT`
+//   pieces are in transit; the isolate waits for `pieceAck` before it sends more.
+// - `work`: the work of the end path since the last `work`: at most twice per `END_PROGRESS_INTERVAL_MS`. The answer is
+//   `workAck`.
 // - `op`: one core operation of an app area (a send, a task read, a facade call) for the main thread to run. The answer
 //   is `opReply`.
 // - `defect`: a defect of the package in the isolate; the main thread applies the defect rule (the child aborts).
@@ -97,10 +108,34 @@ export type SeatAnswer =
   | { readonly kind: "reply"; readonly reply: SeatReply }
   | { readonly kind: "refused"; readonly refusal: RelayedRefusal };
 
-/** The stored outcome of a run, as the isolate gives it: the stored text of the value, or the parts of the error. */
-export type SeatOutcome =
-  | { readonly kind: "value"; readonly json: string }
-  | { readonly kind: "error"; readonly parts: TaskErrorParts };
+/**
+ * The most pieces of one run's result text in transit between a seat isolate and the main thread: sent and not yet
+ * acknowledged. The isolate waits for an acknowledgement before it sends another.
+ */
+export const END_PIECES_IN_FLIGHT = 2;
+
+/** The core's `END_PROGRESS_INTERVAL` in milliseconds: the parent hears of an end path that moves once per interval. */
+export const END_PROGRESS_INTERVAL_MS = 1_000;
+
+/** The most `work` messages of one run's end path in one `END_PROGRESS_INTERVAL_MS`. */
+export const END_WORK_POSTS_PER_INTERVAL = 2;
+
+/**
+ * The outcome of a run, as the isolate gives it: `blocks` (the text of the value went to the core as pieces; the core
+ * holds it, or its over-bound ending), or the parts of the error.
+ */
+export type SeatOutcome = { readonly kind: "blocks" } | { readonly kind: "error"; readonly parts: TaskErrorParts };
+
+/** The answer of the core's latch, as the main thread gives it to the isolate. */
+export type SeatLatchAnswer =
+  | { readonly kind: "latched" }
+  | { readonly kind: "alreadyStopped"; readonly cause: CancelCauseName };
+
+/** What the append of one piece found. */
+export type SeatPieceAnswer = "appended" | "overBound";
+
+/** What the work of the end path found: the run goes on, or a stop with `cause` ended it. */
+export type SeatProgress = { readonly kind: "continue" } | { readonly kind: "stopped"; readonly cause: CancelCauseName };
 
 /** A message of the main thread to a seat isolate. */
 export type MainToSeat =
@@ -135,7 +170,25 @@ export type MainToSeat =
       readonly requestId: number;
       readonly answer: SeatAnswer;
     }
-  | { readonly kind: "flush"; readonly protocol: SeatProtocolVersion };
+  | { readonly kind: "flush"; readonly protocol: SeatProtocolVersion }
+  | {
+      readonly kind: "latchAnswer";
+      readonly protocol: SeatProtocolVersion;
+      readonly runKey: bigint;
+      readonly answer: SeatLatchAnswer;
+    }
+  | {
+      readonly kind: "pieceAck";
+      readonly protocol: SeatProtocolVersion;
+      readonly runKey: bigint;
+      readonly answer: SeatPieceAnswer;
+    }
+  | {
+      readonly kind: "workAck";
+      readonly protocol: SeatProtocolVersion;
+      readonly runKey: bigint;
+      readonly progress: SeatProgress;
+    };
 
 /** A message of a seat isolate to the main thread. */
 export type SeatToMain =
@@ -152,6 +205,20 @@ export type SeatToMain =
       readonly protocol: SeatProtocolVersion;
       readonly runKey: bigint;
       readonly outcome: SeatOutcome;
+    }
+  | { readonly kind: "latch"; readonly protocol: SeatProtocolVersion; readonly runKey: bigint }
+  | {
+      readonly kind: "piece";
+      readonly protocol: SeatProtocolVersion;
+      readonly runKey: bigint;
+      readonly bytes: ArrayBuffer;
+    }
+  | {
+      readonly kind: "work";
+      readonly protocol: SeatProtocolVersion;
+      readonly runKey: bigint;
+      /** The work of the end path since the last `work` message: a whole number. */
+      readonly units: number;
     }
   | {
       readonly kind: "op";
@@ -188,6 +255,12 @@ export function parseSeatToMain(message: object): SeatToMain {
       };
     case "result":
       return { kind, protocol, runKey: runKeyField(message), outcome: outcomeOf(objectField(message, "outcome")) };
+    case "latch":
+      return { kind, protocol, runKey: runKeyField(message) };
+    case "piece":
+      return { kind, protocol, runKey: runKeyField(message), bytes: bytesField(message) };
+    case "work":
+      return { kind, protocol, runKey: runKeyField(message), units: wholeNumberField(message, "units") };
     case "op":
       return { kind, protocol, requestId: requestIdField(message), request: requestOf(objectField(message, "request")) };
     case "defect":
@@ -241,6 +314,12 @@ export function parseMainToSeat(message: object): MainToSeat {
       return { kind, protocol, requestId: requestIdField(message), answer: answerOf(objectField(message, "answer")) };
     case "flush":
       return { kind, protocol };
+    case "latchAnswer":
+      return { kind, protocol, runKey: runKeyField(message), answer: latchAnswerOf(objectField(message, "answer")) };
+    case "pieceAck":
+      return { kind, protocol, runKey: runKeyField(message), answer: pieceAnswerField(message) };
+    case "workAck":
+      return { kind, protocol, runKey: runKeyField(message), progress: progressOf(objectField(message, "progress")) };
     default:
       throw protocolDefect(`a message of the main thread has the unknown kind ${String(kind)}`);
   }
@@ -419,12 +498,60 @@ function causeField(message: object): CancelCauseName {
   }
 }
 
+function bytesField(message: object): ArrayBuffer {
+  const value: unknown = Reflect.get(message, "bytes");
+
+  if (!(value instanceof ArrayBuffer)) {
+    throw protocolDefect("the field bytes of a seat message is not an ArrayBuffer");
+  }
+
+  return value;
+}
+
+function latchAnswerOf(answer: object): SeatLatchAnswer {
+  const kind: unknown = Reflect.get(answer, "kind");
+
+  switch (kind) {
+    case "latched":
+      return { kind };
+    case "alreadyStopped":
+      return { kind, cause: causeField(answer) };
+    default:
+      throw protocolDefect(`the answer of the latch has the unknown kind ${String(kind)}`);
+  }
+}
+
+function pieceAnswerField(message: object): SeatPieceAnswer {
+  const value: unknown = Reflect.get(message, "answer");
+
+  switch (value) {
+    case "appended":
+    case "overBound":
+      return value;
+    default:
+      throw protocolDefect(`the answer to a piece is ${String(value)}, not appended or overBound`);
+  }
+}
+
+function progressOf(progress: object): SeatProgress {
+  const kind: unknown = Reflect.get(progress, "kind");
+
+  switch (kind) {
+    case "continue":
+      return { kind };
+    case "stopped":
+      return { kind, cause: causeField(progress) };
+    default:
+      throw protocolDefect(`the progress of the end path has the unknown kind ${String(kind)}`);
+  }
+}
+
 function outcomeOf(outcome: object): SeatOutcome {
   const kind: unknown = Reflect.get(outcome, "kind");
 
   switch (kind) {
-    case "value":
-      return { kind, json: textField(outcome, "json") };
+    case "blocks":
+      return { kind };
     case "error":
       // SAFETY: the isolate's body adapter built the parts (`TaskErrorParts`) with the code of this package.
       return { kind, parts: objectField(outcome, "parts") as TaskErrorParts };

@@ -26,6 +26,7 @@ export {
   type TaskSendInHandleConnectFailed,
   type TaskSendInHorsiesSchemaMissing,
   type TaskSendInRefused,
+  type TaskSendInReleaseLineMigrationFailed,
   type TaskSendInReleaseLineNewer,
   type TaskSendInReleaseLineNotRead,
   type TaskSendInReleaseLineNotYetAdvanced,

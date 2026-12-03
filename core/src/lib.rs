@@ -89,11 +89,11 @@ pub use crate::broker::{
     WorkerStateSnapshot, WorkflowRow, WorkflowTaskRow, MIGRATIONS_TABLE, WORKER_PING_CHANNEL,
 };
 pub use crate::broker::{PoolProfile, PoolSettingsError, RowDecodeError};
-// The release line of a build and of a database (`BrokerError::ReleaseLineAdvanced`,
-// `BrokerError::ReleaseLine`).
+// The release line of a build and of a database (`BrokerError::ReleaseLineNewer`,
+// `BrokerError::ReleaseLineSuperseded`, `BrokerError::ReleaseLine`).
 pub use crate::broker::release_line::{
     upgrade_connect_failed_report, upgrade_report, withdraw_report, AdvanceRequester, AdvanceState,
-    AdvanceWithdrawn, LineStage, LivenessLock, PastLine, ReleaseLine, ReleaseLineMigrationFailed,
+    AdvanceWithdrawn, LineStage, LivenessLock, ReleaseLine, ReleaseLineMigrationFailed,
     ReleaseLineRefusal, StoredLine, UpgradeCancel, UpgradeError, UpgradeOutcome, UpgradeReport,
     WaitedRecord, WaitedWorker, WithdrawError, WorkerListReach, RELEASE_LINE,
 };
@@ -179,25 +179,27 @@ pub use crate::worker::finalize_batch::{
 // the same binary (`HandlerChildApp`), which also makes the span of each
 // attempt that the worker ended through the client's `EndedSpanMaker`. A
 // host that reads the parent's frames itself (the Python child) reads them
-// through `start_host_frame_link`, which keeps the run lease native.
+// through `start_host_frame_link`, which keeps the run lease native, and
+// takes the text of the over-bound result error from
+// `core::task::result_over_bound_envelope_text`.
 pub use crate::worker::executor::child_host::{
-    child_command, child_handle_setup, child_mode, child_producer, current_run, process_role,
-    run_cancel_signal, run_cancel_state, run_child_host, run_fencing_token, run_task_attempt,
-    spawn_in_run, start_host_frame_link, thread_role, wait_inside_task_message,
-    with_test_blocking_run_scope, with_test_run_scope, BodyCarrier, BodyOutcome, BodyRun,
-    BodyRunKey, BodyScope, BodySpans, CancelCause, ChildApp, ChildArgs, ChildArgsError,
-    ChildHandleSetup, ChildHookFailure, ChildHostExit, ChildLogSetup, ChildMode, ChildProducer,
-    ChildStartFacts, ChildStartFuture, ChildStartHook, EndedAttempt, EndedSpanMaker,
-    EndedSpanScope, EndedWorkflow, EventHandlerRefused, EventHandlerSet, EventLoopWatch,
-    HandlerChildApp, HandlerChildHasNoHandle, HandlerError, HostCoreRead, HostCoreState,
-    HostCoreStop, HostCoreWatch, HostFrameLink, HostLinkEnd, HostLinkItem, HostLoop, HostStopState,
-    HostWork, HostWorkRefused, NamedChildStartHook, NoItemWithin, NoRunHeld, ProcessRole,
-    RunCancelSignal, RunCancelState, RunHandle, RunHandleRefused, RunSignalRefused,
-    RunSpawnRefused, TestRunCancel, TestRunFacts, ThreadRole, WorkStopCause, CHILD_MODE_ARGUMENT,
-    CHILD_START_HOOK_BOUND, CORE_STOPPED_FLUSH_BOUND, HANDLER_DRAIN, HANDLER_ERROR_LOG_EVERY,
-    HANDLER_LAST_STATS_BOUND, HANDLER_QUEUE_EVENTS, HANDLER_STATISTICS_INTERVAL,
-    HOST_LINK_FRAME_BOUND, HOST_LOOP_TURN_TICK, MAX_RUN_WORK, NODE_READER_STOP_BOUND,
-    NODE_READ_QUEUE_SPANS,
+    child_command, child_handle_setup, child_mode, child_producer, current_run, end_path_step,
+    enter_end_path, in_end_path, process_role, run_cancel_signal, run_cancel_state, run_child_host,
+    run_fencing_token, run_task_attempt, spawn_in_run, start_host_frame_link, thread_role,
+    wait_inside_task_message, with_test_blocking_run_scope, with_test_run_scope, BodyCarrier,
+    BodyOutcome, BodyRun, BodyRunKey, BodyScope, BodySpans, CancelCause, ChildApp, ChildArgs,
+    ChildArgsError, ChildHandleSetup, ChildHookFailure, ChildHostExit, ChildLogSetup, ChildMode,
+    ChildProducer, ChildStartFacts, ChildStartFuture, ChildStartHook, EndPathEntry, EndPathRefused,
+    EndPathStep, EndedAttempt, EndedSpanMaker, EndedSpanScope, EndedWorkflow, EventHandlerRefused,
+    EventHandlerSet, EventLoopWatch, HandlerChildApp, HandlerChildHasNoHandle, HandlerError,
+    HostCoreRead, HostCoreState, HostCoreStop, HostCoreWatch, HostFrameLink, HostLinkEnd,
+    HostLinkItem, HostLoop, HostStopState, HostWork, HostWorkRefused, LoopSpanDefect,
+    NamedChildStartHook, NoItemWithin, NoRunHeld, ProcessRole, RunCancelSignal, RunCancelState,
+    RunHandle, RunHandleRefused, RunSignalRefused, RunSpawnRefused, TestRunCancel, TestRunFacts,
+    ThreadRole, WorkStopCause, CHILD_MODE_ARGUMENT, CHILD_START_HOOK_BOUND,
+    CORE_STOPPED_FLUSH_BOUND, HANDLER_DRAIN, HANDLER_ERROR_LOG_EVERY, HANDLER_LAST_STATS_BOUND,
+    HANDLER_QUEUE_EVENTS, HANDLER_STATISTICS_INTERVAL, HOST_LINK_FRAME_BOUND, HOST_LOOP_TURN_TICK,
+    MAX_RUN_WORK, NODE_READER_STOP_BOUND, NODE_READ_QUEUE_SPANS,
 };
 // The fencing token of a run, which `run_fencing_token` gives, and the
 // attempt facts, which `run_task_attempt` gives.

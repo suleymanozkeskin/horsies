@@ -30,15 +30,18 @@ use uuid::Uuid;
 
 use crate::broker::client_family::{ClientFamily, RecordedFamily, UnknownStoredFamily};
 use crate::broker::installation::InstallationId;
-use crate::broker::release_line::{LineStage, PastLine, ReleaseLine, RELEASE_LINE};
+use crate::broker::release_line::{
+    LineStage, ReleaseLine, ReleaseLineMigrationFailed, RELEASE_LINE,
+};
 use crate::broker::BrokerRefusalCause;
 use crate::core::config::app_databases::{AppDatabaseName, AppDatabaseNotDeclared};
 use crate::core::history::identity::keys::IdempotencyKeyError;
 use crate::core::history::identity::uuid7::Uuid7Error;
 use crate::core::history::reads::detail::TaskAbsenceReason;
 use crate::core::task::send_in::{
-    statement_retry, CallerStatementFailure, CallerTransactionAfter, CommandId, CommandReadError,
-    CommandResult, FoundInstallation, LineAdvanceSeen, LineReadFailure, SendInHandleError,
+    newer_line, not_yet_advanced_answer, statement_retry, CallerStatementFailure,
+    CallerTransactionAfter, CommandId, CommandReadError, CommandResult, FoundInstallation,
+    LineAdvanceSeen, LineFailureColumns, LineReadFailure, NotYetAdvancedAnswer, SendInHandleError,
     SendInRetry, TransactionNotUsableReason,
 };
 use crate::db::{ParameterType, Transience, TypedStatement};
@@ -429,6 +432,9 @@ pub enum RerunInErrorCode {
     ReleaseLineSuperseded,
     /// The database does not admit this build's release line yet.
     ReleaseLineNotYetAdvanced,
+    /// An advance from a line below this build's release line stopped: the
+    /// stored line records a migration of the advance that failed for good.
+    ReleaseLineMigrationFailed,
     /// The statements ran on a horsies database of another installation.
     TransactionOnOtherDatabase,
     /// The statements refused the rerun: a refusal of the source, a key
@@ -518,6 +524,17 @@ pub enum RerunInError<E, I = CommandId> {
     ReleaseLineNotYetAdvanced {
         stored: LineStage,
         own_line: ReleaseLine,
+    },
+    /// An advance from a line below this build's line migrates, and the
+    /// stored line records a migration of the advance that failed for good
+    /// (`failed`). The statement wrote nothing. The same rerun is refused
+    /// again until an operator fixes the cause and runs `horsies upgrade`
+    /// with a build of the target line. The statement answers the record
+    /// with the refusal, from the snapshot of the caller's statement: no
+    /// other read runs.
+    #[error("{failed}")]
+    ReleaseLineMigrationFailed {
+        failed: Box<ReleaseLineMigrationFailed>,
     },
     /// The statements ran on a horsies database of another installation
     /// than the app's handle.
@@ -618,6 +635,7 @@ impl<E, I> RerunInError<E, I> {
             Self::ReleaseLineNewer { .. } => RerunInErrorCode::ReleaseLineNewer,
             Self::ReleaseLineSuperseded { .. } => RerunInErrorCode::ReleaseLineSuperseded,
             Self::ReleaseLineNotYetAdvanced { .. } => RerunInErrorCode::ReleaseLineNotYetAdvanced,
+            Self::ReleaseLineMigrationFailed { .. } => RerunInErrorCode::ReleaseLineMigrationFailed,
             Self::TransactionOnOtherDatabase { .. } => RerunInErrorCode::TransactionOnOtherDatabase,
             Self::Refused { .. } => RerunInErrorCode::Refused,
             Self::ClientFamilyMismatch { .. } => RerunInErrorCode::ClientFamilyMismatch,
@@ -653,6 +671,7 @@ impl<E, I> RerunInError<E, I> {
                 ..
             }
             | Self::ReleaseLineNotYetAdvanced { .. }
+            | Self::ReleaseLineMigrationFailed { .. }
             | Self::TransactionOnOtherDatabase { .. }
             | Self::ClientFamilyMismatch { .. }
             | Self::UnknownStoredFamily(_)
@@ -689,6 +708,7 @@ impl<E, I> RerunInError<E, I> {
             | Self::ValidationFailed { .. }
             | Self::ReleaseLineNewer { .. }
             | Self::ReleaseLineSuperseded { .. }
+            | Self::ReleaseLineMigrationFailed { .. }
             | Self::TransactionOnOtherDatabase { .. }
             | Self::ClientFamilyMismatch { .. }
             | Self::UnknownStoredFamily(_)
@@ -746,6 +766,9 @@ impl<E, I> RerunInError<E, I> {
                 stored,
                 own_line: own,
             },
+            Self::ReleaseLineMigrationFailed { failed } => {
+                RerunInError::ReleaseLineMigrationFailed { failed }
+            }
             Self::TransactionOnOtherDatabase {
                 database,
                 expected,
@@ -801,8 +824,8 @@ impl<E, I> RerunInError<E, I> {
 impl<E> From<CallerStatementFailure<E>> for RerunInError<E> {
     fn from(failure: CallerStatementFailure<E>) -> Self {
         match failure {
-            CallerStatementFailure::ReleaseLineAdvanced {
-                past: PastLine::Newer { stored },
+            CallerStatementFailure::ReleaseLineNewer {
+                stored,
                 own_line: own,
                 seen,
             } => Self::ReleaseLineNewer {
@@ -810,9 +833,9 @@ impl<E> From<CallerStatementFailure<E>> for RerunInError<E> {
                 own_line: own,
                 seen,
             },
-            CallerStatementFailure::ReleaseLineAdvanced {
-                past: PastLine::Superseded { to_line },
+            CallerStatementFailure::ReleaseLineSuperseded {
                 own_line: own,
+                to_line,
                 seen,
             } => Self::ReleaseLineSuperseded {
                 own_line: own,
@@ -876,7 +899,8 @@ fn retry_of(transience: Transience) -> SendInRetry {
 pub(crate) static RERUN_IN_READ: TypedStatement = TypedStatement::new(
     "rerun_in_read",
     "SELECT outcome, found_installation_id, stored_state, stored_settled_line, stored_target_line, \
-            class_registered, client_family, location, absence_reason, task_id, task_name, \
+            migration_failed_at, migration_failed_version, migration_failed_sqlstate, \
+            migration_failure, class_registered, client_family, location, absence_reason, task_id, task_name, \
             queue_name, priority, max_retries, status, is_workflow_task, rerun_root_task_id, \
             attempt_archive_version, attempt_snapshot, attempt_snapshot_digest, \
             rerun_input_disposition, rerun_input_version, rerun_input_digest, \
@@ -892,19 +916,23 @@ pub(crate) static RERUN_IN_READ: TypedStatement = TypedStatement::new(
 
 /// The columns of the answer of a statement of the `_in` family that ran
 /// before the source columns of [`RERUN_IN_READ`]: outcome, found
-/// installation, the stored line.
-const READ_ANSWER_COLUMNS: [CallerColumn; 5] = [
+/// installation, the stored line, the recorded migration failure.
+const READ_ANSWER_COLUMNS: [CallerColumn; 9] = [
     column("outcome", CallerType::Text),
     column("found_installation_id", CallerType::Uuid),
     column("stored_state", CallerType::Text),
     column("stored_settled_line", CallerType::Int4),
     column("stored_target_line", CallerType::Int4),
+    column("migration_failed_at", CallerType::Timestamptz),
+    column("migration_failed_version", CallerType::Int8),
+    column("migration_failed_sqlstate", CallerType::Text),
+    column("migration_failure", CallerType::Text),
 ];
 
 /// The columns of [`RERUN_IN_READ`], in the order of its row: the answer
 /// columns, then the source columns of the rerun read.
-pub(crate) static RERUN_IN_READ_COLUMNS: [CallerColumn; 24] = {
-    let mut columns = [column("outcome", CallerType::Text); 24];
+pub(crate) static RERUN_IN_READ_COLUMNS: [CallerColumn; 28] = {
+    let mut columns = [column("outcome", CallerType::Text); 28];
     let mut index = 0;
     while index < READ_ANSWER_COLUMNS.len() {
         columns[index] = READ_ANSWER_COLUMNS[index];
@@ -926,7 +954,8 @@ pub(crate) static RERUN_IN_READ_COLUMNS: [CallerColumn; 24] = {
 pub(crate) static RERUN_IN: TypedStatement = TypedStatement::new(
     "rerun_in",
     "SELECT outcome, subject_task_id, class_key, found_installation_id, stored_state, \
-            stored_settled_line, stored_target_line \
+            stored_settled_line, stored_target_line, migration_failed_at, \
+            migration_failed_version, migration_failed_sqlstate, migration_failure \
      FROM horsies_rerun_in(\
      $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, \
      $21, $22::bigint * interval '1 microsecond', $23, $24, $25)",
@@ -967,7 +996,8 @@ pub(crate) static RERUN_IN: TypedStatement = TypedStatement::new(
 pub(crate) static RERUN_IN_REFUSAL: TypedStatement = TypedStatement::new(
     "rerun_in_refusal",
     "SELECT outcome, subject_task_id, class_key, found_installation_id, stored_state, \
-            stored_settled_line, stored_target_line \
+            stored_settled_line, stored_target_line, migration_failed_at, \
+            migration_failed_version, migration_failed_sqlstate, migration_failure \
      FROM horsies_rerun_in_refusal($1, $2, $3, $4, $5, $6, $7)",
     &[
         ParameterType::Int4,
@@ -982,7 +1012,7 @@ pub(crate) static RERUN_IN_REFUSAL: TypedStatement = TypedStatement::new(
 
 /// The columns of [`RERUN_IN`] and [`RERUN_IN_REFUSAL`], in the order of
 /// their row.
-pub(crate) static RERUN_IN_WRITE_COLUMNS: [CallerColumn; 7] = [
+pub(crate) static RERUN_IN_WRITE_COLUMNS: [CallerColumn; 11] = [
     column("outcome", CallerType::Text),
     column("subject_task_id", CallerType::Uuid),
     column("class_key", CallerType::Text),
@@ -990,6 +1020,10 @@ pub(crate) static RERUN_IN_WRITE_COLUMNS: [CallerColumn; 7] = [
     column("stored_state", CallerType::Text),
     column("stored_settled_line", CallerType::Int4),
     column("stored_target_line", CallerType::Int4),
+    column("migration_failed_at", CallerType::Timestamptz),
+    column("migration_failed_version", CallerType::Int8),
+    column("migration_failed_sqlstate", CallerType::Text),
+    column("migration_failure", CallerType::Text),
 ];
 
 const fn column(name: &'static str, value_type: CallerType) -> CallerColumn {
@@ -1010,6 +1044,11 @@ pub enum RerunInStop {
     ReleaseLineSuperseded { to_line: ReleaseLine },
     /// `RELEASE_LINE_NOT_YET_ADVANCED`, with the stored line of the row.
     ReleaseLineNotYetAdvanced { stored: LineStage },
+    /// `RELEASE_LINE_NOT_YET_ADVANCED` whose row also records the failed
+    /// migration of the advance that it names.
+    ReleaseLineMigrationFailed {
+        failed: Box<ReleaseLineMigrationFailed>,
+    },
     /// `OTHER_INSTALLATION`: the database holds `found`, not `expected`.
     OtherInstallation {
         expected: InstallationId,
@@ -1066,6 +1105,9 @@ impl RerunInStop {
                 stored,
                 own_line: RELEASE_LINE,
             },
+            Self::ReleaseLineMigrationFailed { failed } => {
+                RerunInError::ReleaseLineMigrationFailed { failed }
+            }
             Self::OtherInstallation { expected, found } => {
                 RerunInError::TransactionOnOtherDatabase {
                     database,
@@ -1398,6 +1440,7 @@ struct AnswerColumns<'r> {
     stored_state: &'r StatementValue,
     stored_settled_line: &'r StatementValue,
     stored_target_line: &'r StatementValue,
+    failure: LineFailureColumns<'r>,
 }
 
 impl<'r> AnswerColumns<'r> {
@@ -1415,10 +1458,12 @@ impl<'r> AnswerColumns<'r> {
             stored_state: value("stored_state")?,
             stored_settled_line: value("stored_settled_line")?,
             stored_target_line: value("stored_target_line")?,
+            failure: LineFailureColumns::read(statement, row)
+                .map_err(|refused| row_refused(refused.to_string()))?,
         })
     }
 
-    /// Whether the line columns are all NULL.
+    /// Whether the line columns and the failure columns are all NULL.
     fn no_stored_line(&self) -> bool {
         [
             self.stored_state,
@@ -1427,6 +1472,7 @@ impl<'r> AnswerColumns<'r> {
         ]
         .iter()
         .all(|value| matches!(value, StatementValue::Null(_)))
+            && self.failure.is_absent()
     }
 
     /// Whether the found installation is NULL.
@@ -1452,13 +1498,44 @@ impl<'r> AnswerColumns<'r> {
         .map_err(row_refused)
     }
 
+    /// The stop of the answer `RELEASE_LINE_NOT_YET_ADVANCED`: the refusal,
+    /// or the recorded failure of the advance that it names. Pure.
+    fn not_yet_advanced(&self) -> RerunInStop {
+        let stored = match self.stored_line() {
+            Ok(stored) => stored,
+            Err(refused) => return refused,
+        };
+        let recorded = match self.failure.recorded() {
+            Ok(recorded) => recorded,
+            Err(detail) => return row_refused(detail),
+        };
+        match not_yet_advanced_answer(stored, recorded) {
+            Ok(NotYetAdvancedAnswer::Stands { stored }) => {
+                RerunInStop::ReleaseLineNotYetAdvanced { stored }
+            }
+            Ok(NotYetAdvancedAnswer::MigrationFailed(failed)) => {
+                RerunInStop::ReleaseLineMigrationFailed { failed }
+            }
+            Err(detail) => row_refused(detail),
+        }
+    }
+
     /// The stop of an answer of the fence or of the installation check:
     /// `outcome` with the columns of this row; `expected` is the installation
     /// id that the statement carried. Pure.
     fn fence_or_installation(&self, outcome: &str, expected: InstallationId) -> RerunInStop {
+        if outcome != "RELEASE_LINE_NOT_YET_ADVANCED" && !self.failure.is_absent() {
+            return row_refused(format!(
+                "outcome {outcome:?} with a recorded migration failure, which only \
+                 RELEASE_LINE_NOT_YET_ADVANCED carries"
+            ));
+        }
         match (outcome, self.no_found_installation(), self.no_stored_line()) {
             ("RELEASE_LINE_NEWER", true, _) => match self.stored_line() {
-                Ok(stored) => RerunInStop::ReleaseLineNewer { stored },
+                Ok(stored) => match newer_line(stored) {
+                    Ok(stored) => RerunInStop::ReleaseLineNewer { stored },
+                    Err(detail) => row_refused(detail),
+                },
                 Err(refused) => refused,
             },
             ("RELEASE_LINE_SUPERSEDED", true, _) => match self.stored_line() {
@@ -1471,10 +1548,7 @@ impl<'r> AnswerColumns<'r> {
                 )),
                 Err(refused) => refused,
             },
-            ("RELEASE_LINE_NOT_YET_ADVANCED", true, _) => match self.stored_line() {
-                Ok(stored) => RerunInStop::ReleaseLineNotYetAdvanced { stored },
-                Err(refused) => refused,
-            },
+            ("RELEASE_LINE_NOT_YET_ADVANCED", true, _) => self.not_yet_advanced(),
             ("OTHER_INSTALLATION", _, true) => {
                 other_installation(expected, self.found_installation_id)
             }

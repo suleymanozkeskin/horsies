@@ -111,7 +111,7 @@ mod tests {
 
     impl BlockingTaskFn for DummyTask {
         fn execute(&self, args: &[u8]) -> RawTaskResult {
-            crate::core::task::result::TaskResult::Ok(args.to_vec())
+            RawTaskResult::Ok(crate::core::task::ResultBlocks::from_vec(args.to_vec()))
         }
     }
 

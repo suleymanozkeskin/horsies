@@ -212,13 +212,13 @@ class CoreHandle:
         """
     def recheck_send_in_async(self, prepared: SendInPrepared, found: uuid.UUID | None) -> asyncio.Future[SendInPrepared | SendInRefusalStands | SendInHandleFailed]:
         """The awaitable form of the method above."""
-    def send_in_failure(self, database: DeclaredAppDatabase, sql_state: str | None, *, connection_lost: bool) -> SendInKeyConflict | SendInClassNotRegistered | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | SendInOtherInstallation | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused:
+    def send_in_failure(self, database: DeclaredAppDatabase, sql_state: str | None, *, connection_lost: bool) -> SendInKeyConflict | SendInClassNotRegistered | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | SendInLineMigrationFailed | SendInOtherInstallation | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused:
         """The send error of a send statement that the caller's driver failed on database, with the
         SQLSTATE that the driver gave (None: it gave none); connection_lost is true when the driver
         reports its connection gone after the error. A missing function or table reads the stored
         release line once on the handle. Reads only.
         """
-    def send_in_failure_async(self, database: DeclaredAppDatabase, sql_state: str | None, *, connection_lost: bool) -> asyncio.Future[SendInKeyConflict | SendInClassNotRegistered | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | SendInOtherInstallation | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused]:
+    def send_in_failure_async(self, database: DeclaredAppDatabase, sql_state: str | None, *, connection_lost: bool) -> asyncio.Future[SendInKeyConflict | SendInClassNotRegistered | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | SendInLineMigrationFailed | SendInOtherInstallation | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused]:
         """The awaitable form of the method above."""
     def task_send_command_result(self, command_id: uuid.UUID) -> CommandEnqueuedRecord | CommandKeyReplayedRecord | CommandKeyConflictRecord | CommandClassNotRegisteredRecord | CommandPendingRecord | CommandNotRecordedRecord | CommandReadHandleFailedRecord | CommandReadFailedRecord | CommandAnswerUnreadableRecord:
         """The answer of the task send command_id (a UUIDv7): one read on the handle. Reads only;
@@ -233,13 +233,13 @@ class CoreHandle:
         """
     def prepare_rerun_in_async(self, command: RerunCommandRecord, policy: RerunPolicyRecord) -> asyncio.Future[RerunInReadPrepared | RerunInValidationFailedRecord | SendInHandleFailed]:
         """The awaitable form of the method above."""
-    def rerun_in_failure(self, database: DeclaredAppDatabase, sql_state: str | None, *, connection_lost: bool) -> RerunInRefusedRecord | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | SendInOtherInstallation | RerunInClientFamilyMismatchRecord | RerunInUnknownStoredFamilyRecord | RerunInIdempotencyKeyRefusedRecord | RerunInRetryCodeNotDeclaredRecord | RerunInTaskNotRegisteredRecord | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused:
+    def rerun_in_failure(self, database: DeclaredAppDatabase, sql_state: str | None, *, connection_lost: bool) -> RerunInRefusedRecord | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | RerunInLineMigrationFailed | SendInOtherInstallation | RerunInClientFamilyMismatchRecord | RerunInUnknownStoredFamilyRecord | RerunInIdempotencyKeyRefusedRecord | RerunInRetryCodeNotDeclaredRecord | RerunInTaskNotRegisteredRecord | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused:
         """The rerun error of a rerun statement that the caller's driver failed on database, with
         the SQLSTATE that the driver gave (None: it gave none); connection_lost is true when the
         driver reports its connection gone after the error. A missing function or table reads the
         stored release line once on the handle. Reads only.
         """
-    def rerun_in_failure_async(self, database: DeclaredAppDatabase, sql_state: str | None, *, connection_lost: bool) -> asyncio.Future[RerunInRefusedRecord | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | SendInOtherInstallation | RerunInClientFamilyMismatchRecord | RerunInUnknownStoredFamilyRecord | RerunInIdempotencyKeyRefusedRecord | RerunInRetryCodeNotDeclaredRecord | RerunInTaskNotRegisteredRecord | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused]:
+    def rerun_in_failure_async(self, database: DeclaredAppDatabase, sql_state: str | None, *, connection_lost: bool) -> asyncio.Future[RerunInRefusedRecord | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | RerunInLineMigrationFailed | SendInOtherInstallation | RerunInClientFamilyMismatchRecord | RerunInUnknownStoredFamilyRecord | RerunInIdempotencyKeyRefusedRecord | RerunInRetryCodeNotDeclaredRecord | RerunInTaskNotRegisteredRecord | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused]:
         """The awaitable form of the method above."""
     def rerun_command_result(self, command_id: uuid.UUID) -> RerunCommandEnqueuedRecord | RerunCommandKeyReplayedRecord | RerunSourceLiveRecord | RerunSourceAbsentRecord | RerunSourceCorruptRecord | RerunNotEligibleRecord | RerunInputUnavailableRecord | RerunInputCorruptRecord | RerunKeyConflictRecord | RerunClassNotRegisteredRecord | CommandPendingRecord | CommandNotRecordedRecord | CommandReadHandleFailedRecord | CommandReadFailedRecord | CommandAnswerUnreadableRecord:
         """The answer of the rerun command command_id (a UUIDv7): one read on the handle. Reads
@@ -3243,6 +3243,64 @@ class SendInLineNotYetAdvanced:
 
 
 @final
+class SendInLineMigrationFailed:
+    """An advance (from_line to to_line) from a line below this build's release line (own_line)
+    stopped: the stored line records a migration of it that failed for good. The server refused
+    schema migration version with the SQLSTATE sqlstate and the text failure; failed_at is the
+    time of the record, in UTC, as text. Nothing written.
+    """
+    @property
+    def from_line(self) -> int: ...
+    @property
+    def to_line(self) -> int: ...
+    @property
+    def own_line(self) -> int: ...
+    @property
+    def version(self) -> int: ...
+    @property
+    def sqlstate(self) -> str: ...
+    @property
+    def failure(self) -> str: ...
+    @property
+    def failed_at(self) -> str: ...
+    @property
+    def message(self) -> str: ...
+    @property
+    def transaction_after(self) -> Literal['UNCHANGED', 'USABLE_NOTHING_WRITTEN', 'USABLE_ANSWER_WRITTEN', 'ABORTED', 'MAY_HAVE_WRITTEN']: ...
+    @property
+    def retry(self) -> Literal['NEVER', 'USE_ASYNC_FORM', 'WHEN_CAUSE_CLEARS', 'AFTER_LINE_SETTLES', 'IN_NEW_TRANSACTION', 'WHOLE_TRANSACTION', 'DRIVER_RULE']: ...
+
+
+@final
+class RerunInLineMigrationFailed:
+    """An advance (from_line to to_line) from a line below this build's release line (own_line)
+    stopped: the stored line records a migration of it that failed for good. The server refused
+    schema migration version with the SQLSTATE sqlstate and the text failure; failed_at is the
+    time of the record, in UTC, as text. Nothing written.
+    """
+    @property
+    def from_line(self) -> int: ...
+    @property
+    def to_line(self) -> int: ...
+    @property
+    def own_line(self) -> int: ...
+    @property
+    def version(self) -> int: ...
+    @property
+    def sqlstate(self) -> str: ...
+    @property
+    def failure(self) -> str: ...
+    @property
+    def failed_at(self) -> str: ...
+    @property
+    def message(self) -> str: ...
+    @property
+    def transaction_after(self) -> Literal['UNCHANGED', 'USABLE_NOTHING_WRITTEN', 'USABLE_ANSWER_WRITTEN', 'ABORTED', 'MAY_HAVE_WRITTEN']: ...
+    @property
+    def retry(self) -> Literal['NEVER', 'USE_ASYNC_FORM', 'WHEN_CAUSE_CLEARS', 'AFTER_LINE_SETTLES', 'IN_NEW_TRANSACTION', 'WHOLE_TRANSACTION', 'DRIVER_RULE']: ...
+
+
+@final
 class SendInOtherInstallation:
     """The statement ran on a horsies database of another installation than the app's handle
     (expected); found is the id that the database holds, or None when it holds no row.
@@ -3711,6 +3769,100 @@ class FrameTooLarge:
 
 
 @final
+class EncodePlan:
+    """The plan of one declared ok type, built by build_encode_plan: what the encoder writes
+    at each position of a result.
+    """
+
+
+@final
+class EncodedText:
+    """The JSON text of a result envelope that the encoder wrote, held in the extension as
+    blocks. Python holds no str of it: the frame writer writes the blocks in order, and nothing
+    joins them.
+    """
+    @property
+    def unit_calls(self) -> int: ...
+    @property
+    def byte_count(self) -> int: ...
+    @property
+    def block_count(self) -> int: ...
+    def decoded_text(self) -> str:
+        """The text as a str: a copy of every block. For tests and logs."""
+
+
+@final
+class WalkRefused:
+    """The encoder did not write the value. The caller refuses the result with the position
+    and the reason; the encoder ran no other path on the value.
+    """
+    @property
+    def reason(self) -> Literal['TOO_DEEP', 'NON_FINITE_FLOAT', 'LONE_SURROGATE', 'RESERVED_KEY', 'INTEGER_DIGITS', 'NOT_JSON_NATIVE', 'MISSING_FIELD', 'CHANGED_WHILE_WALKED']: ...
+    @property
+    def position(self) -> str: ...
+
+
+@final
+class UnitRaised:
+    """A codec of the plan raised while it ran one position (pydantic, with the checks of the
+    Python codec). error is the exception as it was raised; position is the path to the value,
+    as in WalkRefused.
+    """
+    @property
+    def error(self) -> BaseException: ...
+    @property
+    def position(self) -> str: ...
+
+
+@final
+class ResultOverBound:
+    """The result is over the bound of a frame body. The encoder stopped when it passed the
+    bound, so the size of the whole result is not known.
+    """
+
+
+@final
+class EncodeYielded:
+    """A walk that gave the thread back with more to write. work is the count of the walk so far:
+    the values that it begun, the bytes that it wrote and the bytes that its codecs read back. It
+    grows at every step.
+    """
+    @property
+    def work(self) -> int: ...
+
+
+@final
+class EncodeRun:
+    """The walk of one result, in steps. step writes until its budget is spent and then gives
+    the thread back, so the caller runs other work between two steps. The walk keeps the value
+    and what it has not written yet. After step gave a result other than EncodeYielded, or
+    raised, the walk is over: release drops what it still holds.
+    """
+    def __init__(self, plan: EncodePlan, value: object, spans: object) -> None: ...
+    @property
+    def work(self) -> int: ...
+    def step(self, values: int, bytes: int, unit_weight: int) -> EncodeYielded | EncodedText | WalkRefused | UnitRaised | ResultOverBound:
+        """Write until values credits or bytes bytes are spent, or the result is whole. A value
+        costs one credit, and a position that goes to a codec costs unit_weight more. Raises what a
+        call of the walk itself raises (not what a codec raises), and RuntimeError for a step after
+        the walk was over.
+        """
+    def release(self, values: int) -> bool:
+        """Drop at most values of the entries that the walk still holds. True when it holds
+        nothing. Call it after the walk is over and its result is not used.
+        """
+
+
+@final
+class FrameWriteFailed:
+    """A write of a child frame that failed with an error of the operating system that no other
+    outcome of write_child_frame names. Part of the frame may have reached the channel.
+    """
+    @property
+    def errno(self) -> int: ...
+
+
+@final
 class ProtocolNumbers:
     """The protocol version, the exit codes of a child, the spawn request byte, and the bounds
     that a child applies before it builds a frame: the names of a report of left work, the
@@ -3748,6 +3900,10 @@ class ProtocolNumbers:
     def max_event_handlers(self) -> int: ...
     @property
     def max_handler_name_chars(self) -> int: ...
+    @property
+    def end_progress_interval_ms(self) -> int: ...
+    @property
+    def end_work_bound(self) -> int: ...
 
 
 @final
@@ -3793,7 +3949,7 @@ class ChildFrameLink:
 @final
 class TaskResult:
     """The task produced a result envelope: a value or a task error."""
-    def __init__(self, *, envelope: str) -> None: ...
+    def __init__(self, *, envelope: str | EncodedText) -> None: ...
 
 
 @final
@@ -3945,6 +4101,23 @@ class LeftoverStuckFrame:
 
 
 @final
+class EndProgressFrame:
+    """The body of a run returned before its deadline, and its end path still works: work is the
+    count of that end path so far, from 0 to the end_work_bound of protocol_numbers.
+    """
+    def __init__(self, *, dispatch: int, task_id: uuid.UUID, work: int) -> None: ...
+
+
+@final
+class IsolatedEndPathFrame:
+    """The body of an isolated run returned before its deadline, and its end path works: work is
+    the count of that end path so far, from 0 to the end_work_bound of protocol_numbers. The first
+    frame is the latch of the run, with work 0.
+    """
+    def __init__(self, *, task_id: uuid.UUID, work: int) -> None: ...
+
+
+@final
 class LoopBlockedFrame:
     """The event loop of a shared async child has not turned for blocked_ms. The location
     is cut to its bound.
@@ -4050,7 +4223,7 @@ class WorkerFailed:
     subject and the cause; exit_code is the core's exit code of the end.
     """
     @property
-    def cause(self) -> Literal['SERVICE_LOOP_DIED', 'RUNNER_HEARTBEAT_LOST', 'POOL_FAILED', 'BASELINE_OVER_LIMIT', 'CLAIM_FAILED', 'RELEASE_LINE_NOT_YET_ADVANCED']: ...
+    def cause(self) -> Literal['SERVICE_LOOP_DIED', 'RUNNER_HEARTBEAT_LOST', 'POOL_FAILED', 'BASELINE_OVER_LIMIT', 'CLAIM_FAILED', 'RELEASE_LINE_NOT_YET_ADVANCED', 'RELEASE_LINE_MIGRATION_FAILED']: ...
     @property
     def message(self) -> str: ...
     @property
@@ -4133,7 +4306,7 @@ def decode_parent_frame(meta: bytes, body: bytes) -> InitFrame | RunFrame | Shar
     """Decode one parent frame from its metadata and its body. Pure."""
 
 
-def encode_child_frame(frame: ReadyFrame | BootFailedFrame | ResultFrame | BodyReturnedFrame | LeftWorkEndedFrame | LeftWorkStuckFrame | SharedResultFrame | DeadlineFiredFrame | SecondCancelFrame | CancelFiredFrame | RunCancelledFrame | RunStuckFrame | LeftoverCancelFrame | LeftoverStuckFrame | LoopBlockedFrame | HandlerStatsFrame) -> bytes | FrameTooLarge:
+def encode_child_frame(frame: ReadyFrame | BootFailedFrame | ResultFrame | BodyReturnedFrame | LeftWorkEndedFrame | LeftWorkStuckFrame | SharedResultFrame | DeadlineFiredFrame | SecondCancelFrame | CancelFiredFrame | RunCancelledFrame | RunStuckFrame | LeftoverCancelFrame | LeftoverStuckFrame | EndProgressFrame | IsolatedEndPathFrame | LoopBlockedFrame | HandlerStatsFrame) -> bytes | FrameTooLarge:
     """Encode a child frame: its bytes, or FrameTooLarge when it is over a bound of the
     header. Pure.
     """
@@ -4141,6 +4314,43 @@ def encode_child_frame(frame: ReadyFrame | BootFailedFrame | ResultFrame | BodyR
 
 def encode_preload_frame(frame: PreloadReadyFrame | ChildForkedFrame | ForkFailedFrame | PreloadRefusedFrame) -> bytes:
     """Encode a preload frame: its bytes. Pure."""
+
+
+def write_child_frame(fd: int, frame: ReadyFrame | BootFailedFrame | ResultFrame | BodyReturnedFrame | LeftWorkEndedFrame | LeftWorkStuckFrame | SharedResultFrame | DeadlineFiredFrame | SecondCancelFrame | CancelFiredFrame | RunCancelledFrame | RunStuckFrame | LeftoverCancelFrame | LeftoverStuckFrame | EndProgressFrame | IsolatedEndPathFrame | LoopBlockedFrame | HandlerStatsFrame) -> Literal['WRITTEN', 'PARENT_GONE', 'CHANNEL_NOT_BLOCKING'] | FrameWriteFailed | FrameTooLarge:
+    """Write a child frame to the descriptor fd of the channel to the worker parent, with the GIL
+    released: 'WRITTEN'; 'PARENT_GONE' when the worker closed its end (broken pipe, reset
+    connection, zero write); 'CHANNEL_NOT_BLOCKING' when the write found no room, so fd is
+    not blocking (a defect of the caller); FrameWriteFailed with the errno of any other failed
+    write; or FrameTooLarge when the frame is over a bound of the header (nothing is written
+    then). A failed write may have written part of the frame. fd must be an open, blocking
+    descriptor that the caller keeps open; the call never closes it. The text of a result is
+    written from the memory that holds it, with no copy: the blocks of an EncodedText, or the
+    str of the task (an ASCII str is read in place, any other str has one UTF-8 copy that the
+    str keeps). Raises ValueError for a negative fd.
+    """
+
+
+def build_encode_plan(description: list[tuple[str, tuple[object, ...], object | None]], root: int) -> EncodePlan:
+    """Build the plan of a declared ok type from its description: a list of (kind, args,
+    codec) nodes and the index of the root. Raises ValueError for a description that does not
+    fit.
+    """
+
+
+def encode_ok_value(plan: EncodePlan, value: object, spans: object) -> EncodedText | WalkRefused | UnitRaised | ResultOverBound:
+    """Write the result envelope of the ok value by the plan, in one pass: EncodedText,
+    WalkRefused when the value is not written, UnitRaised when a codec of the plan raised, or
+    ResultOverBound when the text passes the bound of a frame body. Raises what a call of the
+    walk itself raises, not what a codec raises. spans is the ExcludedSpans of the run: the walk
+    keeps its span open and shuts it around a codec that can run task code.
+    """
+
+
+def result_over_bound_envelope_text(task_name: str) -> str:
+    """The text of the stored envelope of a result of the task that is above the bound of a
+    frame body: WORKER_SERIALIZATION_ERROR with the task name and the bound in its data. The
+    core writes it, the same text as for a Rust or TypeScript task. Pure.
+    """
 
 
 def migration_sql_files() -> list[tuple[int, str, str]]:
@@ -4222,14 +4432,14 @@ def key_horizon_text(horizon_micros: int) -> str:
     """
 
 
-def decode_send_in(prepared: SendInPrepared, row: tuple[object, ...], database: DeclaredAppDatabase) -> SendInQueued | SendInKeyConflict | SendInClassNotRegistered | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | SendInOtherInstallation | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused:
+def decode_send_in(prepared: SendInPrepared, row: tuple[object, ...], database: DeclaredAppDatabase) -> SendInQueued | SendInKeyConflict | SendInClassNotRegistered | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | SendInLineMigrationFailed | SendInOtherInstallation | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused:
     """The answer of the row of a send in the caller's transaction (a tuple in column order):
     SendInQueued, or the record of the refusal. Pure. A row that does not fit the statement's
     columns raises CoreDefect.
     """
 
 
-def decide_rerun_in(read: RerunInReadPrepared, row: tuple[object, ...], database: DeclaredAppDatabase, *, registered_task_codes: dict[str, tuple[str, ...]], sent_at: datetime.datetime) -> RerunInWritePrepared | RerunInRefusedRecord | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | SendInOtherInstallation | RerunInClientFamilyMismatchRecord | RerunInUnknownStoredFamilyRecord | RerunInIdempotencyKeyRefusedRecord | RerunInRetryCodeNotDeclaredRecord | RerunInTaskNotRegisteredRecord | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused:
+def decide_rerun_in(read: RerunInReadPrepared, row: tuple[object, ...], database: DeclaredAppDatabase, *, registered_task_codes: dict[str, tuple[str, ...]], sent_at: datetime.datetime) -> RerunInWritePrepared | RerunInRefusedRecord | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | RerunInLineMigrationFailed | SendInOtherInstallation | RerunInClientFamilyMismatchRecord | RerunInUnknownStoredFamilyRecord | RerunInIdempotencyKeyRefusedRecord | RerunInRetryCodeNotDeclaredRecord | RerunInTaskNotRegisteredRecord | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused:
     """Decide the rerun from the row of its first statement (a tuple in column order): the
     second statement, or the record of the error that ends the rerun. registered_task_codes
     maps the name of each task that the calling app registers to the custom codes that it
@@ -4239,7 +4449,7 @@ def decide_rerun_in(read: RerunInReadPrepared, row: tuple[object, ...], database
     """
 
 
-def decode_rerun_in(write: RerunInWritePrepared, row: tuple[object, ...], database: DeclaredAppDatabase) -> SendInQueued | RerunInRefusedRecord | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | SendInOtherInstallation | RerunInClientFamilyMismatchRecord | RerunInUnknownStoredFamilyRecord | RerunInIdempotencyKeyRefusedRecord | RerunInRetryCodeNotDeclaredRecord | RerunInTaskNotRegisteredRecord | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused:
+def decode_rerun_in(write: RerunInWritePrepared, row: tuple[object, ...], database: DeclaredAppDatabase) -> SendInQueued | RerunInRefusedRecord | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | RerunInLineMigrationFailed | SendInOtherInstallation | RerunInClientFamilyMismatchRecord | RerunInUnknownStoredFamilyRecord | RerunInIdempotencyKeyRefusedRecord | RerunInRetryCodeNotDeclaredRecord | RerunInTaskNotRegisteredRecord | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused:
     """The answer of the row of the second statement of a rerun (a tuple in column order):
     SendInQueued, or the record of the refusal. Pure. A row that does not fit the statement's
     columns raises CoreDefect.

@@ -852,6 +852,16 @@ async fn a_line_not_yet_admitted_is_refused_and_the_transaction_stays_usable() {
     .execute(&pool)
     .await
     .unwrap();
+    // The stage of that body: no line has settled, so the stage has no row.
+    sqlx::query(
+        "CREATE OR REPLACE FUNCTION horsies_release_line_fence_stage() \
+         RETURNS TABLE(state text, settled_line integer, target_line integer) \
+         LANGUAGE plpgsql VOLATILE AS $$ \
+         BEGIN RETURN; END $$",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
 
     let mut transaction = pool.begin().await.unwrap();
     let refused = send_in_sqlx(
@@ -1239,4 +1249,83 @@ fn the_send_in_futures_of_both_adapters_are_send(
         1,
     ));
     assert_send(&app.command_result(command_id));
+}
+
+/// Moves the database of `pool` to an advance from the line before its
+/// settled line (this build's line) to that line that migrates behind the
+/// fence, as `horsies_begin_line_migration` leaves it, and records a failed
+/// migration of that advance (version 1024, SQLSTATE `23505`). Returns this
+/// build's line.
+async fn record_a_failed_advance_to_this_line(pool: &PgPool, writer: &str) -> i32 {
+    let own = settled_line(pool).await;
+    let from = own - 1;
+    assert!(from >= 1, "this build's line is 1; no older line exists");
+    let _migrating = sqlx::query(
+        "UPDATE horsies_release_line SET state = 'MIGRATING', settled_line = $1, \
+         target_line = $2, requested_at = now(), requested_by = $3, migrating_at = now()",
+    )
+    .bind(from)
+    .bind(own)
+    .bind(writer)
+    .execute(pool)
+    .await
+    .unwrap();
+    let _fence = sqlx::query("SELECT horsies_release_line_fence_migrating($1, $2)")
+        .bind(from)
+        .bind(own)
+        .execute(pool)
+        .await
+        .unwrap();
+    let recorded: String = sqlx::query_scalar(
+        "SELECT horsies_record_line_migration_failure($1, 1024, '23505', 'a test refusal')",
+    )
+    .bind(own)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(recorded, "RECORDED");
+    own
+}
+
+/// While the advance to this build's line migrates and the line records a
+/// failed migration of it, the fence refuses the statement as not yet
+/// advanced and the row of the statement carries the record:
+/// `ReleaseLineMigrationFailed` with the record, not retryable, and the
+/// transaction stays usable.
+#[tokio::test]
+async fn a_recorded_failure_of_the_advance_to_this_line_is_release_line_migration_failed() {
+    let database = TestDatabase::create().await;
+    let pool = pool_of(database.url()).await;
+    let (_app, function, core) = app_on(database.url());
+    warm_up(&function, &pool, &core).await;
+    let own = record_a_failed_advance_to_this_line(&pool, "send in test").await;
+
+    let mut transaction = pool.begin().await.unwrap();
+    let refused = send_in_sqlx(
+        &function,
+        &mut transaction,
+        &core,
+        TaskSendOptions::new(),
+        7,
+    )
+    .await
+    .unwrap_err();
+    match &refused {
+        TaskSendInError::ReleaseLineMigrationFailed { failed } => {
+            assert_eq!(i32::from(failed.from.get()), own - 1);
+            assert_eq!(i32::from(failed.to.get()), own);
+            assert_eq!(failed.version, 1024);
+            assert_eq!(failed.failure, "a test refusal");
+        }
+        other => panic!("expected ReleaseLineMigrationFailed, got {other:?}"),
+    }
+    assert_eq!(
+        refused.transaction_after(),
+        CallerTransactionAfter::UsableNothingWritten
+    );
+    assert_eq!(refused.retry(), SendInRetry::Never);
+    assert_usable(&mut transaction).await;
+    transaction.commit().await.unwrap();
+    pool.close().await;
+    database.drop().await;
 }

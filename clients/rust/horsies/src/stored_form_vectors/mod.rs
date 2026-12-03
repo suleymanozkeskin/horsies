@@ -28,6 +28,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
+use crate::task::end_path::PlainOutput;
 use crate::{StoredDateTime, StoredTime};
 
 /// The text of the vector file `name` of the core's vector folder.
@@ -177,6 +178,16 @@ trait TypedCheck {
     fn check<T>(&mut self, value: T)
     where
         T: Serialize + DeserializeOwned + PartialEq + Debug;
+
+    /// [`Self::check`] for a value of a [`PlainOutput`] type, which the end
+    /// path also encodes without a read-back. A check that has an end path
+    /// encode overrides this to run it.
+    fn check_plain<T>(&mut self, value: T)
+    where
+        T: PlainOutput + Serialize + DeserializeOwned + PartialEq + Debug,
+    {
+        self.check(value);
+    }
 }
 
 /// Run `check` on the Rust value of `notation` under the vector type
@@ -186,19 +197,19 @@ fn check_typed(name: &str, type_name: &str, notation: &Value, check: &mut impl T
     match type_name {
         "none" => {
             assert!(notation.is_null(), "{name}: the none type holds null");
-            check.check(());
+            check.check_plain(());
         }
-        "bool" => check.check(
+        "bool" => check.check_plain(
             notation
                 .as_bool()
                 .unwrap_or_else(|| panic!("{name}: expected a bool")),
         ),
-        "i64" => check.check(parsed::<i64>(name, notation)),
-        "u64" => check.check(parsed::<u64>(name, notation)),
+        "i64" => check.check_plain(parsed::<i64>(name, notation)),
+        "u64" => check.check_plain(parsed::<u64>(name, notation)),
         "i128" => check.check(parsed::<i128>(name, notation)),
         "u128" => check.check(parsed::<u128>(name, notation)),
-        "f64" => check.check(parsed::<f64>(name, notation)),
-        "str" => check.check(notation_text(name, notation).to_owned()),
+        "f64" => check.check_plain(parsed::<f64>(name, notation)),
+        "str" => check.check_plain(notation_text(name, notation).to_owned()),
         // chrono's own serde form writes a whole millisecond with 3 digits;
         // `StoredDateTime` writes Python's text.
         "datetime_utc" => check.check(StoredDateTime(
@@ -211,13 +222,13 @@ fn check_typed(name: &str, type_name: &str, notation: &Value, check: &mut impl T
         "time" => check.check(StoredTime(parsed::<NaiveTime>(name, notation))),
         "uuid" => check.check(parsed::<Uuid>(name, notation)),
         "str_enum" => check.check(color(name, notation)),
-        "optional_i64" => check.check(match notation {
+        "optional_i64" => check.check_plain(match notation {
             Value::Null => None,
             given => Some(parsed::<i64>(name, given)),
         }),
-        "list_i64" => check.check(list(name, notation)),
-        "map_str_i64" => check.check(sorted_map(name, notation)),
-        "json" => check.check(notation.clone()),
+        "list_i64" => check.check_plain(list(name, notation)),
+        "map_str_i64" => check.check_plain(sorted_map(name, notation)),
+        "json" => check.check_plain(notation.clone()),
         "record_order" => check.check(order(name, notation)),
         other => panic!("{name}: the vector type {other} has no Rust type here"),
     }

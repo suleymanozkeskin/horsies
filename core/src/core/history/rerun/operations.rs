@@ -250,19 +250,31 @@ pub enum RerunError {
     #[error("database error: {0}")]
     Statement(#[from] StatementFailure),
     /// A statement of the rerun met a missing function or table (SQLSTATE
-    /// `42883` or `42P01`), and the stored release line moved past this
-    /// build's line (`own_line`): an advance dropped a function that this build
-    /// calls. `past` says whether the database settled a newer line or
-    /// migrates an advance away from this build's line. Nothing committed.
-    /// Not retryable: this build cannot write into the database until a
-    /// build of the line replaces it.
+    /// `42883` or `42P01`), and the database is at a release line above this
+    /// build's line (`own_line`): an advance dropped a function that this
+    /// build calls. `stored` is the stage that the read after the refusal
+    /// found. Nothing committed. Not retryable: this build cannot write into
+    /// the database until a build of the line replaces it.
     #[error(
-        "the database moved past release line {own_line}: {past}; this build cannot \
-         rerun here ({cause})"
+        "the database moved past release line {own_line}: it is at {stored}; this build \
+         cannot rerun here ({cause})"
     )]
-    ReleaseLineAdvanced {
-        past: crate::broker::release_line::PastLine,
+    ReleaseLineNewer {
+        stored: crate::broker::release_line::LineStage,
         own_line: crate::broker::release_line::ReleaseLine,
+        cause: StatementFailure,
+    },
+    /// A statement of the rerun met a missing function or table, as
+    /// [`Self::ReleaseLineNewer`], and an advance away from this build's
+    /// line (`own_line`) migrates: `to_line` is its target. Nothing
+    /// committed. Not retryable: a build of `to_line` replaces this one.
+    #[error(
+        "the database moved past release line {own_line}: an advance to release line \
+         {to_line} migrates; this build cannot rerun here ({cause})"
+    )]
+    ReleaseLineSuperseded {
+        own_line: crate::broker::release_line::ReleaseLine,
+        to_line: crate::broker::release_line::ReleaseLine,
         cause: StatementFailure,
     },
     /// A row of the source read or the key claim does not have the shape its

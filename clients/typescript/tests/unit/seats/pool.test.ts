@@ -30,7 +30,7 @@ import {
 import { ClientDefect, type CoreDefect } from "../../../horsies/src/thrown-errors.ts";
 import { unreachable } from "../../../horsies/src/wire/unreachable.ts";
 import { PREPARED, TASK_ID } from "../app/support.ts";
-import { ENDED_AT, settled, TEST_RELAY_BOUNDS, TEST_SEAT_BOUNDS, testPoolSize, UNREAD_MEMORY } from "./support.ts";
+import { ENDED_AT, FakeEndPathCalls, settled, TEST_RELAY_BOUNDS, TEST_SEAT_BOUNDS, testPoolSize, UNREAD_MEMORY } from "./support.ts";
 
 /** The name of the operation of `request`, for the record of the served operations. */
 function operationName(request: SeatRequest): string {
@@ -71,9 +71,12 @@ class PoolFakes {
   now = 0;
   /** The seat whose next start the runtime refuses, if any. */
   refuseStart: number | undefined = undefined;
+  /** The calls on the core that the end path of a run makes. */
+  readonly endPath = new FakeEndPathCalls();
 
   deps(): SeatPoolDeps {
     return {
+      endPath: this.endPath,
       start: (marker, events) => {
         if (this.refuseStart === marker.seatIndex) {
           return { kind: "notStarted", cause: "Error: the OS refused a thread" };
@@ -151,8 +154,8 @@ function runPost(runKey: bigint, taskName = "crunch"): SeatRunPost {
   return { kind: "runBody", runKey, taskName, inputJson: '{"n":1}', taskId: TASK_ID, attempt: 2, maxRetries: 3, facts: { kind: "notRecorded" } };
 }
 
-function result(runKey: bigint, json: string): SeatToMain {
-  return { kind: "result", protocol: SEAT_PROTOCOL_VERSION, runKey, outcome: { kind: "value", json } };
+function result(runKey: bigint): SeatToMain {
+  return { kind: "result", protocol: SEAT_PROTOCOL_VERSION, runKey, outcome: { kind: "blocks" } };
 }
 
 async function bootedPool(seats: number): Promise<{ readonly pool: SeatPool; readonly fakes: PoolFakes }> {
@@ -217,8 +220,8 @@ describe("runs on the seat pool", () => {
     assert.deepEqual(kinds(fakes.isolate(0).posts), ["run"]);
     assert.deepEqual(kinds(fakes.isolate(1).posts), ["run"]);
     assert.deepEqual(cancelStateOf(fakes.isolate(0).marker.cancelCells, 0), { kind: "notRequested" });
-    fakes.send(1, result(6n, "42"));
-    assert.deepEqual(fakes.settles, [[6n, "crunch", { kind: "value", json: "42" }]]);
+    fakes.send(1, result(6n));
+    assert.deepEqual(fakes.settles, [[6n, "crunch", { kind: "blocks" }]]);
     assert.deepEqual(pool.stages(), ["running", "free"]);
   });
 
@@ -231,7 +234,7 @@ describe("runs on the seat pool", () => {
     pool.cancel(6n, "OPERATOR");
     assert.deepEqual(cancelStateOf(cells, 1), { kind: "requested", cause: "OPERATOR" });
     assert.deepEqual(fakes.isolate(1).posts.at(-1), { kind: "cancel", protocol: 1, runKey: 6n, cause: "OPERATOR" });
-    fakes.send(0, result(5n, "1"));
+    fakes.send(0, result(5n));
     pool.cancel(5n, "DEADLINE");
     assert.deepEqual(kinds(fakes.isolate(0).posts), ["run", "bodyEnded"]);
     assert.deepEqual(cancelStateOf(cells, 0), { kind: "notRequested" });
@@ -251,19 +254,19 @@ describe("runs on the seat pool", () => {
     };
 
     pool.run(runPost(1n));
-    fakes.send(0, result(1n, "1"));
+    fakes.send(0, result(1n));
     pool.run(runPost(2n));
     fakes.send(0, failed);
     pool.run(runPost(3n));
     pool.cancel(3n, "DEADLINE");
     pool.cancel(3n, "OPERATOR");
-    fakes.send(0, result(3n, "1"));
+    fakes.send(0, result(3n));
     pool.run(runPost(4n));
     pool.cancel(4n, "OPERATOR");
-    fakes.send(0, result(4n, "1"));
+    fakes.send(0, result(4n));
     pool.run(runPost(5n));
     pool.cancel(5n, "CLAIM_LOST");
-    fakes.send(0, result(5n, "1"));
+    fakes.send(0, result(5n));
 
     const verdicts = fakes.isolate(0).posts.flatMap((post) => (post.kind === "bodyEnded" ? [post.end] : []));
 
@@ -288,8 +291,8 @@ describe("runs on the seat pool", () => {
     const settledAt = fakes.wall;
 
     pool.run({ ...runPost(1n), facts: RECORDED_FACTS });
-    fakes.send(0, result(1n, "1"));
-    assert.deepEqual(fakes.settles, [[1n, "crunch", { kind: "value", json: "1" }]]);
+    fakes.send(0, result(1n));
+    assert.deepEqual(fakes.settles, [[1n, "crunch", { kind: "blocks" }]]);
     assert.deepEqual(kinds(fakes.isolate(0).posts), ["run"]);
     assert.deepEqual(pool.stages(), ["settled"]);
     fakes.wall = settledAt.add({ seconds: 5 });
@@ -308,9 +311,9 @@ describe("runs on the seat pool", () => {
     const { pool, fakes } = await bootedPool(2);
 
     pool.run({ ...runPost(1n), facts: RECORDED_FACTS });
-    fakes.send(0, result(1n, "1"));
+    fakes.send(0, result(1n));
     pool.run(runPost(2n));
-    fakes.send(1, result(2n, "1"));
+    fakes.send(1, result(2n));
     pool.bodyEnded(TASK_ID, 3, { kind: "returned" });
     pool.bodyEnded("0190a5b2-0000-7000-8000-000000000000", 2, { kind: "returned" });
     assert.deepEqual(kinds(fakes.isolate(0).posts), ["run"]);
@@ -323,7 +326,7 @@ describe("runs on the seat pool", () => {
     const { pool, fakes } = await bootedPool(1);
 
     pool.run({ ...runPost(1n), facts: RECORDED_FACTS });
-    fakes.send(0, result(1n, "1"));
+    fakes.send(0, result(1n));
     fakes.isolate(0).events.exit(1);
     assert.deepEqual(fakes.endedRuns, []);
     assert.equal(fakes.isolates.length, 2);
@@ -369,7 +372,7 @@ describe("runs on the seat pool", () => {
   test("a result of a run that does not run on the seat is a defect", async () => {
     const { fakes } = await bootedPool(1);
 
-    fakes.send(0, result(9n, "1"));
+    fakes.send(0, result(9n));
     assert.ok(fakes.defects[0] instanceof ClientDefect);
   });
 });
@@ -381,7 +384,7 @@ describe("the runs that the child holds, for its memory watch", () => {
     assert.equal(pool.holdsRuns(), false);
     pool.run(runPost(1n));
     assert.equal(pool.holdsRuns(), true);
-    fakes.send(0, result(1n, "1"));
+    fakes.send(0, result(1n));
     assert.deepEqual([pool.stages(), pool.holdsRuns()], [["free"], false]);
   });
 
@@ -399,7 +402,7 @@ describe("the runs that the child holds, for its memory watch", () => {
     const { pool, fakes } = await bootedPool(1);
 
     pool.run({ ...runPost(1n), facts: RECORDED_FACTS });
-    fakes.send(0, result(1n, "1"));
+    fakes.send(0, result(1n));
     assert.deepEqual([pool.stages(), pool.holdsRuns()], [["settled"], true]);
     pool.bodyEnded(TASK_ID, 2, { kind: "returned" });
     assert.deepEqual([pool.stages(), pool.holdsRuns()], [["free"], false]);
@@ -611,5 +614,140 @@ describe("the flush of the seat isolates at the child's stop", () => {
 
     await started.pool.flush();
     assert.deepEqual(kinds(fakes.isolate(0).posts), []);
+  });
+});
+
+/** A `piece` message of the run `runKey` that carries `text` as UTF-8 in its own buffer. */
+function pieceMessage(runKey: bigint, text: string): SeatToMain {
+  return { kind: "piece", protocol: SEAT_PROTOCOL_VERSION, runKey, bytes: new TextEncoder().encode(text).buffer };
+}
+
+describe("the end path of a run through the seat pool", () => {
+  test("the latch of the core answers latchAnswer: latched, or the cause of the stop that came first", async () => {
+    const { pool, fakes } = await bootedPool(1);
+
+    pool.run(runPost(5n));
+    fakes.send(0, { kind: "latch", protocol: SEAT_PROTOCOL_VERSION, runKey: 5n });
+    fakes.endPath.latchAnswer = { kind: "alreadyStopped", cause: "OPERATOR" };
+    fakes.send(0, { kind: "latch", protocol: SEAT_PROTOCOL_VERSION, runKey: 5n });
+    assert.deepEqual(fakes.endPath.latches, [5n, 5n]);
+    assert.deepEqual(fakes.isolate(0).posts.slice(1), [
+      { kind: "latchAnswer", protocol: SEAT_PROTOCOL_VERSION, runKey: 5n, answer: { kind: "latched" } },
+      { kind: "latchAnswer", protocol: SEAT_PROTOCOL_VERSION, runKey: 5n, answer: { kind: "alreadyStopped", cause: "OPERATOR" } },
+    ]);
+  });
+
+  test("the main thread appends one piece for each turn of its loop, then answers pieceAck", async () => {
+    const { pool, fakes } = await bootedPool(1);
+
+    fakes.endPath.holdTurns = true;
+    pool.run(runPost(5n));
+    fakes.send(0, pieceMessage(5n, "[1,"));
+    fakes.send(0, pieceMessage(5n, "2]"));
+    await settled();
+    assert.deepEqual(fakes.endPath.appended, []);
+    fakes.endPath.releaseTurn();
+    await settled();
+    assert.deepEqual(fakes.endPath.appended, [[5n, "[1,"]]);
+    assert.deepEqual(kinds(fakes.isolate(0).posts), ["run", "pieceAck"]);
+    fakes.endPath.releaseTurn();
+    await settled();
+    assert.deepEqual(fakes.endPath.appended, [[5n, "[1,"], [5n, "2]"]]);
+    assert.deepEqual(kinds(fakes.isolate(0).posts), ["run", "pieceAck", "pieceAck"]);
+    assert.equal(fakes.endPath.heldTurns(), 0);
+  });
+
+  test("a piece that the core keeps out is acknowledged overBound; a piece decodes as UTF-8 and keeps a leading BOM", async () => {
+    const { pool, fakes } = await bootedPool(1);
+
+    pool.run(runPost(5n));
+    fakes.send(0, pieceMessage(5n, "\uFEFF\u00e9\u{1F600}"));
+    await settled();
+    assert.deepEqual(fakes.endPath.appended, [[5n, "\uFEFF\u00e9\u{1F600}"]]);
+    fakes.endPath.appendAnswer = "overBound";
+    fakes.send(0, pieceMessage(5n, "x"));
+    await settled();
+    assert.deepEqual(fakes.isolate(0).posts.slice(1), [
+      { kind: "pieceAck", protocol: SEAT_PROTOCOL_VERSION, runKey: 5n, answer: "appended" },
+      { kind: "pieceAck", protocol: SEAT_PROTOCOL_VERSION, runKey: 5n, answer: "overBound" },
+    ]);
+  });
+
+  test("the pool hands a piece to the core as bytes, never decoded: pieces that split a 2-, 3- and 4-byte character join intact", async () => {
+    const { pool, fakes } = await bootedPool(1);
+    const bytes = new TextEncoder().encode("a\u00e9\u20ac\u{1F600}z");
+    const decode = TextDecoder.prototype.decode;
+    let decodes = 0;
+
+    TextDecoder.prototype.decode = function counted(this: TextDecoder, ...input: Parameters<TextDecoder["decode"]>): string {
+      decodes += 1;
+
+      return decode.apply(this, input);
+    };
+
+    try {
+      pool.run(runPost(5n));
+
+      // The cuts at 2, 4 and 8 bytes split the 2-, 3- and 4-byte characters.
+      let from = 0;
+
+      for (const cut of [2, 4, 8, bytes.length]) {
+        fakes.send(0, { kind: "piece", protocol: SEAT_PROTOCOL_VERSION, runKey: 5n, bytes: bytes.slice(from, cut).buffer });
+        from = cut;
+        await settled();
+      }
+    } finally {
+      TextDecoder.prototype.decode = decode;
+    }
+
+    assert.equal(decodes, 0);
+    assert.equal(fakes.endPath.chunks.length, 4);
+    assert.equal(fakes.endPath.textOf(5n), "a\u00e9\u20ac\u{1F600}z");
+  });
+
+  test("the work goes to the core's count, and the run's stop comes back as workAck", async () => {
+    const { pool, fakes } = await bootedPool(1);
+
+    pool.run(runPost(5n));
+    fakes.send(0, { kind: "work", protocol: SEAT_PROTOCOL_VERSION, runKey: 5n, units: 40 });
+    fakes.endPath.workAnswer = { kind: "stopped", cause: "CLAIM_LOST" };
+    fakes.send(0, { kind: "work", protocol: SEAT_PROTOCOL_VERSION, runKey: 5n, units: 2 });
+    assert.deepEqual(fakes.endPath.works, [[5n, 40], [5n, 2]]);
+    assert.deepEqual(fakes.isolate(0).posts.slice(1), [
+      { kind: "workAck", protocol: SEAT_PROTOCOL_VERSION, runKey: 5n, progress: { kind: "continue" } },
+      { kind: "workAck", protocol: SEAT_PROTOCOL_VERSION, runKey: 5n, progress: { kind: "stopped", cause: "CLAIM_LOST" } },
+    ]);
+  });
+
+  test("a piece, a latch or work of a run that does not run there is a defect; so are a third piece in transit and a result with a piece in transit", async () => {
+    const { pool, fakes } = await bootedPool(1);
+
+    fakes.send(0, pieceMessage(9n, "x"));
+    fakes.send(0, { kind: "latch", protocol: SEAT_PROTOCOL_VERSION, runKey: 9n });
+    fakes.send(0, { kind: "work", protocol: SEAT_PROTOCOL_VERSION, runKey: 9n, units: 1 });
+    assert.equal(fakes.defects.length, 3);
+    pool.run(runPost(5n));
+    fakes.endPath.holdTurns = true;
+    fakes.send(0, pieceMessage(5n, "a"));
+    fakes.send(0, pieceMessage(5n, "b"));
+    fakes.send(0, pieceMessage(5n, "c"));
+    assert.equal(fakes.defects.length, 4);
+    assert.match(fakes.defects[3]?.message ?? "", /more than 2 pieces of the run 5 in transit/);
+    fakes.send(0, result(5n));
+    assert.equal(fakes.defects.length, 5);
+    assert.match(fakes.defects[4]?.message ?? "", /with a piece still in transit/);
+    assert.deepEqual(fakes.settles, []);
+  });
+
+  test("an isolate that ends during a run drops its pieces in transit: no append after the exit", async () => {
+    const { pool, fakes } = await bootedPool(1);
+
+    fakes.endPath.holdTurns = true;
+    pool.run(runPost(5n));
+    fakes.send(0, pieceMessage(5n, "a"));
+    fakes.isolate(0).events.exit(3);
+    fakes.endPath.releaseTurn();
+    await settled();
+    assert.deepEqual(fakes.endPath.appended, []);
   });
 });

@@ -470,7 +470,10 @@ fn registered_task(
                     #runtime_clone
                     ::std::boxed::Box::pin(async move {
                         #decode
-                        ::horsies::__private::body_result(#call.await)
+                        ::horsies::__private::async_end_path(
+                            #call.await,
+                            ::horsies::__horsies_end_output!(),
+                        )
                     })
                 }
 
@@ -491,7 +494,10 @@ fn registered_task(
                 fn execute(&self, input: &[u8]) -> ::horsies::__private::RawTaskResult {
                     #runtime_clone
                     #decode
-                    ::horsies::__private::body_result(#call)
+                    ::horsies::__private::blocking_end_path(
+                        #call,
+                        ::horsies::__horsies_end_output!(),
+                    )
                 }
 
                 #validate
@@ -526,7 +532,7 @@ fn decode_statement(signature: &Signature, input_type: &Type) -> TokenStream {
         let #pattern = match #decode {
             ::std::result::Result::Ok(decoded) => decoded,
             ::std::result::Result::Err(refused) => {
-                return ::horsies::__private::TaskResult::Err(refused);
+                return ::horsies::__private::RawTaskResult::Err(refused);
             }
         };
     }

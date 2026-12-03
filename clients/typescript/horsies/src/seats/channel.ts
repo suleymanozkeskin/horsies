@@ -4,10 +4,15 @@
 //   read in the thread (`Horsies.create` reads it for the app's core access): it parses the marker, makes the relay,
 //   and listens on the port of the thread.
 // - The channel gives each message of the main thread to its owner: `opReply` to the relay, `run`, `cancel`,
-//   `bodyEnded` and `flush` to the runs of the seat once the isolate serves (`serve`).
+//   `bodyEnded`, `flush`, `latchAnswer`, `pieceAck` and `workAck` to the runs of the seat once the isolate serves
+//   (`serve`).
 // - A defect of the package in the isolate follows the defect rule of a worker process: the channel sends it to the
 //   main thread of the child (`defect`), which aborts the child; then the isolate throws. A `run` before the serve, a
 //   message outside the protocol, and any throw while the channel handles a message are such defects.
+// - The text of a result never crosses as a string: the isolate posts it as `ArrayBuffer` pieces in the transfer list of
+//   the post (`post`), so the buffer moves and nothing is cloned. The other messages are received on the main thread by
+//   the structured clone of Node, before any JavaScript of the main thread runs; they are small. Only the copy of a
+//   piece into the core, which the main thread makes one piece for each turn of its loop, is bracketed.
 // - Another worker thread has no channel and no core.
 
 import { isMainThread, parentPort, workerData } from "node:worker_threads";
@@ -30,13 +35,17 @@ import { IsolateRelay } from "./relay.ts";
 
 /** The port of a seat isolate to the main thread of its child. */
 export interface IsolatePort {
-  post(message: SeatToMain): void;
+  /** Post `message`; each buffer in `transfer` moves to the receiver and is empty here afterwards. */
+  post(message: SeatToMain, transfer: readonly ArrayBuffer[]): void;
   /** Give each message that comes to `listener`. A message that is not an object is a defect of the package. */
   onMessage(listener: (message: object) => void): void;
 }
 
-/** What serves the runs of a seat: the `run`, `cancel`, `bodyEnded` and `flush` messages. */
+/** What serves the runs of a seat: the `run`, `cancel`, `bodyEnded`, `flush` and end-path answer messages. */
 export interface SeatRunHandler {
+  latchAnswer(message: Extract<MainToSeat, { readonly kind: "latchAnswer" }>): void;
+  pieceAck(message: Extract<MainToSeat, { readonly kind: "pieceAck" }>): void;
+  workAck(message: Extract<MainToSeat, { readonly kind: "workAck" }>): void;
   run(message: Extract<MainToSeat, { readonly kind: "run" }>): void;
   cancel(message: Extract<MainToSeat, { readonly kind: "cancel" }>): void;
   bodyEnded(message: Extract<MainToSeat, { readonly kind: "bodyEnded" }>): void;
@@ -45,6 +54,9 @@ export interface SeatRunHandler {
 
 /** Whether the isolate serves runs yet. */
 type RunsSlot = { readonly kind: "notServing" } | { readonly kind: "serving"; readonly handler: SeatRunHandler };
+
+/** The transfer list of a post that moves no buffer. */
+const NO_TRANSFER: readonly ArrayBuffer[] = Object.freeze([]);
 
 /** The channel of one seat isolate. */
 export class SeatChannel {
@@ -59,7 +71,7 @@ export class SeatChannel {
     this.marker = marker;
     this.#port = port;
     this.relay = new IsolateRelay((message) => {
-      port.post(message);
+      port.post(message, NO_TRANSFER);
     }, marker.relayBounds);
     port.onMessage((message) => {
       this.#guarded(message);
@@ -75,15 +87,18 @@ export class SeatChannel {
     this.#reported.add(defect);
 
     try {
-      this.#port.post({ kind: "defect", protocol: SEAT_PROTOCOL_VERSION, code: defect.code, name: defect.name, message: defect.message });
+      this.#port.post(
+        { kind: "defect", protocol: SEAT_PROTOCOL_VERSION, code: defect.code, name: defect.name, message: defect.message },
+        NO_TRANSFER,
+      );
     } catch {
       // The port of an ending isolate refuses posts; the throw that follows ends the isolate.
     }
   }
 
-  /** Send `message` to the main thread. */
-  post(message: SeatToMain): void {
-    this.#port.post(message);
+  /** Send `message` to the main thread; each buffer in `transfer` moves with it. */
+  post(message: SeatToMain, transfer: readonly ArrayBuffer[] = NO_TRANSFER): void {
+    this.#port.post(message, transfer);
   }
 
   /** Give the runs of the seat to `handler`, once. A second serve is a defect: `ClientDefect`. */
@@ -120,6 +135,18 @@ export class SeatChannel {
         return;
       case "flush":
         this.#handler(message.kind).flush();
+
+        return;
+      case "latchAnswer":
+        this.#handler(message.kind).latchAnswer(message);
+
+        return;
+      case "pieceAck":
+        this.#handler(message.kind).pieceAck(message);
+
+        return;
+      case "workAck":
+        this.#handler(message.kind).workAck(message);
 
         return;
       default:
@@ -239,8 +266,8 @@ function threadPort(): IsolatePort {
   }
 
   return {
-    post: (message) => {
-      port.postMessage(message);
+    post: (message, transfer) => {
+      port.postMessage(message, [...transfer]);
     },
     onMessage: (listener) => {
       port.on("message", (message) => {

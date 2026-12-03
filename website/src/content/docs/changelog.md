@@ -38,6 +38,357 @@ there is no migration contract between pre-1.0 versions.
   in. The gate serializes the passes of a cluster; it does not give one
   pass per interval.
 
+- **Python, Rust and TypeScript: the deadline of an `ISOLATED` task stops at
+  the return of the body.** The child now sends a new frame, `isolated_end_path`
+  (protocol version 10), at the latch of the end path, before the encode of the
+  result starts. The worker then holds no deadline for the run: a result that
+  the body returned before `timeout_ms` is kept, and the encode does not count
+  toward `timeout_ms`. While the end path works, the child reports its work
+  count at most once per second. The worker kills the child, and the run ends
+  as `TASK_TIMEOUT`, when the count does not grow for one `SHARED_BACKSTOP_MARGIN`
+  (10 s), counted from the latest report or from the deadline when that is
+  later. An operator cancel or a lost claim during the end path still ends the
+  run as cancelled. A child that sends no such frame keeps the earlier rule: the
+  deadline applies. The stored result bytes do not change. A child and a worker
+  of different builds are a protocol mismatch, as for each earlier version. New
+  public names: `IsolatedEndPathFrame`, `ChildFrame::IsolatedEndPath`, the wire
+  kind `isolated_end_path`, and, in Python, `EndPathReport`, `NoEndPathReport`,
+  `IsolatedEndPath` and the `end_report` argument of `RunCancel`.
+
+- **TypeScript shared thread: a seat sends its result to the main thread as
+  moved buffers, after the core's latch.** A seat isolate posted the whole
+  stored text of a result as one string. The main thread received it with a
+  structured clone that Node runs before any JavaScript and that no loop mark
+  covers, and then copied it into the core. Now the seat asks the main thread
+  for the core's latch (`bodyReturned`) and waits for the answer before it
+  encodes. When a stop came first (`alreadyStopped`), the seat drops the value
+  and encodes nothing. After `latched`, the seat walks the result in slices and
+  sends the text as `ArrayBuffer` pieces of at most 1 MiB in the transfer list
+  of the post, so no buffer is copied and no string of the result is cloned. At
+  most 2 pieces are in transit for each seat: the seat waits for an
+  acknowledgement before it sends the next. The main thread appends one piece
+  to the core for each turn of its loop, as a `Uint8Array` that the new addon
+  call `appendResultBytes` copies into the result blocks before it returns: the
+  main thread decodes nothing, and the core checks the UTF-8 of the whole text
+  at the settle (the addon takes a piece that ends inside a multi-byte character; a seat never cuts one). The seat posts its work at most twice
+  per second, which keeps the end path of a long unit alive in the parent, and
+  it ends the walk when a stop (an operator cancel or a lost claim) reaches it.
+  The deadline does not stop an end path after the latch. The result message
+  `value` of a seat is replaced by `blocks`, sent after the last acknowledgement.
+  A blocking run of the TypeScript bridge (a `SHARED_THREAD` run) answers
+  `bodyReturned` and `endPathWork` on its seat thread of the core. A latch
+  that answers `latched` opens the result blocks of the run, as for an async
+  run, and `appendResultPiece` and `appendResultBytes` append to them. New
+  public names: in the addon, `appendResultBytes` and `ResultBytesAppend`; in
+  the seat protocol, the messages `latch`, `piece`, `work`,
+  `latchAnswer`, `pieceAck` and `workAck`, and the constants
+  `END_PIECES_IN_FLIGHT`, `END_PROGRESS_INTERVAL_MS` and
+  `END_WORK_POSTS_PER_INTERVAL`.
+
+- **Python: the over-bound error of a result is written by the core.** A
+  Python task whose result passed `MAX_BODY_BYTES` stored the message
+  `result of task <name> is <size> bytes, above the 1073741823 byte bound` and
+  the error data `task_name` and `result_bytes`, built by the Python child.
+  Now the core writes the error: `WORKER_SERIALIZATION_ERROR` with the message
+  `the result is above the 1073741780 byte bound` and the error data
+  `task_name` and `result_bytes_above`, the text that the Rust and TypeScript
+  clients store. The error data of Python no longer holds `result_bytes`. New
+  public name: `horsies_core::core::task::result_over_bound_envelope_text`.
+
+- **Rust and TypeScript: the text of a result goes into result blocks in the
+  core, and the core writes the over-bound error.** A task body gave the core
+  its result as one `Vec<u8>`. Now `RawTaskResult` is an enum: `Ok` holds the
+  text in `ResultBlocks` (an append-only sequence of blocks of 1 MiB),
+  `OverBound` holds `ResultOverBound` (the text passed the bound of its
+  blocks), and `Err` holds the task error. The bound of the value text of a
+  result is `MAX_RESULT_VALUE_BYTES`: `MAX_BODY_BYTES` less the 43 bytes of
+  the ok result envelope, 1,073,741,780 bytes. The core checks the length of
+  a value text against this bound before it reads a byte of it, so the bound
+  of the blocks of a client does not change the outcome. A value text above
+  the bound ends the task with `WORKER_SERIALIZATION_ERROR`, the message
+  `the result is above the 1073741780 byte bound`, and the error data
+  `task_name` and `result_bytes_above` (the value of
+  `MAX_RESULT_VALUE_BYTES`). The core builds this error; no client builds
+  its text. The data of this error holds only `task_name` and
+  `result_bytes_above`. What holds on each path:
+  - Rust: the encode writes into the blocks as it runs, so no buffer
+    doubles. The peak memory of a plain 64 MiB `String` is its text plus one
+    block.
+  - TypeScript, a task in a `SHARED_ASYNC` or `ISOLATED` child: the text of
+    each slice of the encode goes into the blocks in pieces of at most 1 MiB.
+    The addon transcodes each piece into a Rust string, and copies its bytes
+    into the blocks. A value with a read-back (a `conversion`, a `checked`
+    rule, a `lazy` kind, an object with a default) is written, parsed and
+    compared in pieces too. No step joins the text into one JavaScript
+    string, so the JavaScript string limit (V8: 2^29 - 24 UTF-16 code units)
+    does not change the outcome.
+  - TypeScript, `implementation.run`: the same walk in pieces, with the
+    pieces kept in JavaScript under `MAX_RESULT_VALUE_BYTES`. A value text
+    above the bound ends with the core's error. Its message and its data
+    keys come from the core through the generated catalog.
+  - TypeScript, a run of a blocking body of the core (a `SHARED_THREAD`
+    task in a seat isolate, and a blocking run on the main thread of a
+    child): the same walk in slices. A seat isolate sends the pieces to the
+    main thread as `ArrayBuffer` pieces of at most 1 MiB, by transfer, and
+    the main thread copies their bytes into the blocks with
+    `appendResultBytes`. A blocking run on the main thread appends its
+    pieces with `appendResultPiece`, as an async run does. No step joins the
+    text into one JavaScript string.
+
+  New public names: `ResultBlocks`, `ResultOverBound`, the variants of
+  `RawTaskResult`, `MAX_RESULT_VALUE_BYTES`, `RESULT_OVER_BOUND_TASK_NAME_KEY`,
+  `RESULT_OVER_BOUND_BYTES_KEY`, `result_over_bound_message`, and, in the
+  TypeScript addon, `appendResultPiece`, `settleBodyBlocks` and
+  `ResultAppend`. The answer `latched` of `bodyReturned` opens the result
+  blocks of the run. A piece of `appendResultPiece` or `appendResultBytes`
+  for a run whose latch has not answered `latched` is `notLatched`, a piece
+  of a run that settled is `unknownRun`, and the core keeps neither.
+
+- **Rust: a plain result is encoded once, and each pass of the end path
+  counts its work and reads the stop.** The output types `bool`, the integer
+  types up to 64 bits, `f32`, `f64`, `String`, `()`, `serde_json::Value`,
+  and `Option`, `Vec`, `Box` and `BTreeMap<String, _>` of these are encoded in
+  one pass, with the rules of a stored value (at most 200 levels, no engine
+  key; bytes count one level, as in the text) checked while the value is
+  written. They are not decoded and not
+  encoded a second time. Any other output type, such as a struct of your own,
+  keeps the read-back: the encode, the rule check, the decode and a second
+  encode compared byte for byte with the first, in that order. The rule check
+  and the decode read the text in blocks of at most 64 KiB, and the second
+  encode compares each byte as it is written. Each write and each block adds
+  its bytes to the work count of the run and reads the run's stop, so an
+  operator cancel or a lost claim ends the end path at its next write or
+  block, and the parent keeps a run whose count grows. When the latch finds
+  that a stop came first, the body's value is not encoded. A result above
+  `MAX_RESULT_VALUE_BYTES` ends the encode at the bound. New public names:
+  `check_json_reader_with`, `ReaderCheckError`, `to_json_writer_strict`,
+  `to_json_writer_user_value`, `UserValueEncodeError`, `ValueRuleRefused`.
+
+- **Rust: the strict encode writes the numbers of `serde_json` with
+  `arbitrary_precision` as the other clients write them.** The strict encode (`to_json_bytes_strict`, `to_json_writer_strict`
+  and `to_json_writer_user_value`) is the one encode of task inputs, task
+  results, workflow node values and the end path. When `serde_json` runs with `arbitrary_precision` (any crate
+  of the build can turn it on), the encode now does this for each number of a
+  `serde_json::Value`: a float is written as every other float (`1e-05`, not
+  the text `0.00001`; `100000.0`, not `1E5`). An integer that 64 bits hold is
+  written as an integer, and `-0` is `0`. A longer integer keeps its digits.
+  An integer of more than 4300 digits, a float that is not finite (`1e400`),
+  and text that is not a JSON number are refused at the encode. Before, the
+  encode wrote the text of each number as it was, so the stored bytes of an
+  app with the flag on change. The result of a Rust task that is refused
+  this way ends `WORKER_SERIALIZATION_ERROR`, with a message that names the
+  reason (`a number is refused: ...`) and no digit of the number. Without the
+  flag, no stored byte changes. The encode finds out at run time how
+  `serde_json` writes a number, so the same code gives the right bytes in
+  both builds.
+
+- **Rust: the end path of a run has one decision point and reports its
+  progress.** When a body returns, the child latches the run in one atomic
+  step. If the body returned first, the deadline no longer applies to the
+  run, and an operator cancel or a lost claim still stops the end path at its
+  next block. If the deadline, an operator cancel or a lost claim came first,
+  the end path does not encode and sends no progress. While the end path
+  works, the child sends at most one `end_progress` frame per second for each
+  run, only with a larger work count than the frame before. The frame writer
+  keeps a body lane, a control lane and a progress slot behind one lock: a
+  progress entry replaces the entry of its run, never waits, and never
+  follows a later frame of its run. New public names: `enter_end_path`,
+  `end_path_step`, `EndPathEntry`, `EndPathStep`, `EndPathRefused`.
+
+- **Rust and TypeScript: a result above the frame body bound ends
+  `WORKER_SERIALIZATION_ERROR`.** A result above `MAX_BODY_BYTES` (1 GiB
+  less one byte) ended as a worker failure. Now a result whose value text is
+  above `MAX_RESULT_VALUE_BYTES` (`MAX_BODY_BYTES` less the 43 bytes of the
+  ok result envelope) ends the task with `WORKER_SERIALIZATION_ERROR`, and
+  its error data holds `task_name` and `result_bytes_above`, the bound that
+  the value text is above. The value is a lower bound of the size of the
+  result, not its size. A value text above the bound is refused by its
+  length before it is read.
+
+- **Rust: the encode of a returned result no longer holds a runtime thread
+  of a shared async child.** After an async body returned, the child
+  encoded the value, read it back, and wrapped it in the result envelope on
+  a runtime worker thread. For a large result that work held the thread: the
+  poll watch could report it as `TASK_BLOCKED_LOOP`, and the timers and
+  deadlines of the other runs on that thread waited for it. Now the encode
+  of `async_task_fn!` and `#[horsies::task]` bodies, and the envelope of
+  the result, run under `block_in_place` on a multi-thread runtime: the
+  worker hands its other tasks to another thread, and the poll watch does
+  not time the poll in which the result is encoded. The rest of that poll
+  is timed again. A body that is polled on a current-thread runtime (a unit
+  test) runs the encode in place. Blocking bodies are unchanged: they run
+  on a thread of their own. The result envelope is no longer built as one
+  text: the frame carries the bytes that the body returned as one block,
+  between the envelope prefix and suffix, and the frame writer writes the
+  blocks in order with no copy of the result. The stored text and the
+  deadline rule are unchanged: the deadline still covers the encode.
+
+- **Python: a shared child encodes the result of a run in slices, after its
+  body returned.** A shared async child encoded a returned result in one
+  step on its event loop, and a shared thread child on its seat thread, so a
+  large result delayed the deadline and the report of every other run in the
+  child. The walk of the result now runs in slices of at most 10,000 value
+  credits and 1 MiB of text. A value that goes to pydantic costs 50 credits.
+  The loop turns between two slices (the seat thread gives the GIL to the
+  other threads), so a neighbour deadline is late by one slice, one call of a
+  validator or serializer of the result type, or the read of the entries of
+  one dict or record. A list that changes its length during the walk ends
+  the run with `WORKER_SERIALIZATION_ERROR`. The deadline of a run covers its
+  task up to its return: when the body returns before any stop, a latch
+  answers `Latched`, the deadline no longer applies, and the encode keeps the
+  result. An operator cancel or a lost claim still stops the encode at its
+  next slice. When a stop came first, the latch answers `AlreadyStopped`, and
+  the result is not encoded. A shared thread child reports `cancel_fired`
+  after the encode stopped. While the encode works, the child sends
+  `end_progress` at most once per second, and only with a larger count of
+  work. The writer thread keeps one progress entry for each run and writes
+  the control frames (`deadline_fired`, `cancel_fired`, `second_cancel`,
+  `run_stuck`) and the progress entries before the next result frame, so a
+  frame of a large result delays a control frame by one frame at most.
+
+- **Python: a task result is encoded in one pass in the core.** The
+  worker walks the returned value by a plan that it builds once from the
+  declared ok type, and writes the JSON text of the result in one step. The
+  text is byte for byte the text of the earlier path, and a value that the
+  earlier path refuses is refused with the same error class and code. The
+  text of the refusal names the first position that fails, for example
+  `$[2].c`. A type with no plan uses the earlier path. A refusal of the walk
+  is the answer: the walk does not run the earlier path again, so the task
+  code of a value runs once. The output stays in blocks of at most 1 MiB,
+  and the frame writer writes the blocks in order with `writev`, with no
+  join. A result that passes `MAX_BODY_BYTES` stops the walk early and ends
+  with `WORKER_SERIALIZATION_ERROR`; the error data holds
+  `result_bytes_above`, the bound that the result is above. The walk reads
+  each dict and each record whole before it writes, so a task that changes
+  its own result while it is encoded cannot make the walk write a key twice.
+
+- **Python: the end of a shared async task no longer counts toward the
+  loop block limit, and the writer thread writes a result frame without
+  the GIL.** The watchdog of a shared async child charged the time that
+  horsies spends on a returned result (the validation read-back, the scans
+  of the dump, `to_json` and the JSON text) to the task, so a large result
+  could end the child as `TASK_BLOCKED_LOOP`. Now that time is excluded, and
+  the time of a validator or serializer of the result type, which is task
+  code, still counts. `blocked_ms` is the time charged to task code. The
+  child writes a result frame from the text that the frame holds, with the
+  GIL released and with no copy of an ASCII result text in Python or in the core. The
+  loop watchdog keeps the run mark of a sampled task, not the task, so a
+  result is freed once its frame is written (#2868). The encode runs in
+  slices (the entry above).
+
+- **Breaking: the Python codec refuses six more values and types at the
+  boundary (Python).** Each refusal replaces a result that was wrong, or
+  that depended on the value and not on the type.
+  - A dataclass field with `init=False` and a default is refused at
+    registration, as an argument type and as a return type. The write carries
+    the field, and the read builds the dataclass without it, so a reader got
+    the default. A field with `init=False` and no default, set in
+    `__post_init__`, is not written and stays accepted.
+  - A dataclass or model value whose read-back differs from the written value
+    in any field is refused with `FieldsLost`, and the text names the class
+    and the field. The comparison reaches every field of every record, models
+    included, through nesting. It finds a changed class, a `bool` that becomes
+    an `int`, a tuple that becomes a list, and a field that the reader does
+    not set. This covers a `__post_init__` or a `model_post_init` that changes
+    a field. A validator that gives the same value when it runs again, such as
+    lowercasing or stripping, still passes.
+    A value of a model that the declared type reads as another model class is
+    refused, also at the top of the value. A `Decimal` NaN compares equal to
+    the same NaN, and a signalling NaN gives a result and not an arithmetic
+    error.
+  - A model or dataclass config with `ser_json_temporal='seconds'` or
+    `ser_json_temporal='milliseconds'` is refused at registration when the
+    type holds a `datetime`, `date` or `time` that the setting reaches, and the
+    text names the setting. These settings write a number, and the strict read
+    refuses a number there, so every return of the type failed. A nested model
+    keeps its own config; a nested plain dataclass takes the config of its
+    parent. A config with the setting and no such field registers.
+  - A `computed_field` of a model or of a pydantic dataclass is checked at
+    registration like a field. A computed field that returns `bytes` is
+    refused, where before the result depended on whether the bytes were
+    UTF-8. A computed field typed `JsonValue` goes through the `JsonValue`
+    check at a send or a return.
+    A model or pydantic dataclass with `defer_build=True`, and a computed
+    field on a `functools.cached_property`, are checked the same way. A
+    property whose type cannot hold a `JsonValue` runs once at a send or a
+    return, not twice.
+  - The `JsonValue` check at a send or a return reads every dataclass field
+    that the wire carries. A field with a leading `_` was skipped, so `bytes`,
+    `Decimal` and `tuple` passed in it. They are refused now, as in any other
+    field.
+  - A read-back refusal of an invalid JSON text names the parse error, for
+    example `number out of range` for an `int` of 4,301 digits. The text
+    `nested deeper than 200 levels` appears only for a value nested deeper
+    than 200 levels.
+  - The adapter cache keeps the order of the members of a union, so `A | B`
+    and `B | A` have separate adapters. No registered task reached this
+    path.
+
+- **TypeScript: the encode of a returned result no longer counts toward
+  the block limit of a shared async child.** After a body returned, the
+  child encoded the value, read it back, and copied its text into the core
+  on the JavaScript thread. For a large result the loop did not turn for
+  that time, and the loop watch could report it as `TASK_BLOCKED_LOOP`
+  (`NEIGHBOUR_BLOCKED_LOOP` for the other runs of the child) and the worker
+  killed the child. Now the child marks the encode, the read-back and the
+  copy of the text as end-path work, and the watch leaves its time out of
+  the block. A `conversion`, a `checked` rule or a default function of the
+  result kind runs inside that work and stays counted, also when it calls
+  the codec itself. The same holds for the copy of a result that a
+  `SHARED_THREAD` seat sent to the main thread. The receive of that
+  message (the structured clone, which Node runs before any JavaScript)
+  is not marked and still counts. A turn of the loop while
+  such a mark is open, and a mark that is not paired, end the child as a
+  defect of the package. The loop still does not turn while the encode
+  runs, the stored text and the deadline rule are unchanged, and the
+  deadline still covers the encode.
+
+- **TypeScript: a shared async child writes a returned result in slices and
+  turns the event loop between them.** The encode, the read-back and the copy
+  of a result ran in one synchronous step that the loop could not interrupt.
+  Now the child asks the core whether the body returned first (`bodyReturned`).
+  If a deadline, an operator cancel or a lost claim came first, the child does
+  not walk the result. Otherwise it writes the result in slices of at most
+  10,000 values (an array, a record and an object count as one value each,
+  each declared member of an object counts as one value present or absent, and
+  a value that needs a read-back counts as 50), or 1 MiB of text for a long
+  string, and the loop turns once after each slice. Each slice
+  is one end-path mark, closed before the loop turns, and one `endPathWork`
+  call that adds the slice's work to the run's count and returns an operator
+  cancel or a lost claim: the walk stops at the next slice. A deadline after
+  the return keeps the result. The read-back runs per unit instead of over the
+  whole result, and it is skipped for the kinds that the writer already
+  writes in their stored form (null, boolean, string, int, and a nullable,
+  array, record or object of them). A `conversion`, a `checked` rule and an
+  object with a default stay read back. An optional member that the value
+  leaves out adds no work. A result whose value text passes
+  `MAX_RESULT_VALUE_BYTES` ends the task with `WORKER_SERIALIZATION_ERROR`,
+  with the data `task_name` and `result_bytes_above`, and a list that changes
+  length during the walk ends it with `WORKER_SERIALIZATION_ERROR` too. The
+  text of the result and the stored forms are unchanged. The child sends the
+  text of the result to the result blocks of the core in pieces of at most
+  1 MiB, and never joins it. New public names: `bodyReturned`,
+  `endPathWork`, `BodyReturnedRecord`, `EndPathStepRecord`.
+
+- **Core: the worker protocol version is 9; a child reports the progress of
+  the end path of a run, and the worker holds a due backstop for the frames
+  that the child is writing.** The new child frame `end_progress` names the
+  run and a count of the work of its end path (`work`, at most
+  `16 x (MAX_BODY_BYTES + 1)`). A run that has reported it is in the stop
+  report `EndPathReported`: its deadline no longer applies, and its first
+  backstop is due no earlier than the end-path window after each report (an
+  async run: the cancel grace and 10 s; a thread run: 10 s). A count that is
+  not larger than the last one is a protocol violation. The inbox keeps one
+  `end_progress` frame for each run and merges a new one into it, so the
+  mailbox bound is 5 frames for each seat and 2 for the child. A run in its
+  end path whose own backstop kills the child ends `TASK_TIMEOUT` and is
+  retried isolated; the cancel of an operator or of a lost claim moves the
+  first backstop to the same window. A backstop that comes due while a frame
+  of the child is in reception waits for that frame and one second after it
+  (the wait ends when no byte arrives for 10 s). A worker and a child of
+  different protocol versions refuse each other. The child side that sends
+  `end_progress` is not part of this change.
+
 - **Breaking: `RELEASE_LINE_ADVANCED` is removed; every call gives
   `RELEASE_LINE_NEWER` or `RELEASE_LINE_SUPERSEDED` (Python, Rust,
   TypeScript).** A send, a workflow start, a send in the caller's
@@ -59,8 +410,13 @@ there is no migration contract between pre-1.0 versions.
   are removed. Rust variants `ReleaseLineNewer` and `ReleaseLineSuperseded`
   on `TaskSendError`, `TaskSendInError`, `RerunInError`,
   `WorkflowStartError` and `DatabaseOperationError`. TypeScript error kinds
-  `releaseLineNewer` and `releaseLineSuperseded`. Breaking: an exhaustive
-  `match` or `switch` on these types needs the new arms.
+  `releaseLineNewer` and `releaseLineSuperseded`. In the core crate
+  (`horsies-core`), the variant `ReleaseLineAdvanced` of `BrokerError`,
+  `RerunError`, `ScheduleFireError` and `CallerStatementFailure` is split
+  the same way: `ReleaseLineNewer` carries `stored` (the stored stage) and
+  `own_line`, and `ReleaseLineSuperseded` carries `own_line` and `to_line`;
+  the field `past` is removed. Breaking: an exhaustive `match` or `switch`
+  on these types needs the new arms.
 
 - **Breaking: the lease of a child that holds a run is the run lease
   (Python, Rust, TypeScript).** The names change: `ClaimLease` is
@@ -163,8 +519,40 @@ there is no migration contract between pre-1.0 versions.
   `WorkerBootCause::ReleaseLineMigrationFailed`; in the core,
   `BrokerError::ReleaseLineMigrationFailed` and the struct
   `ReleaseLineMigrationFailed`. A send or a rerun in the caller's
-  transaction and the line watch of a running worker do not change: they
-  stay `RELEASE_LINE_NOT_YET_ADVANCED`.
+  transaction that the write fence refuses as not yet advanced, while an
+  advance from a line below this build's line migrates, returns the record
+  in the same statement and the same snapshot as the stage: `horsies_send_in`,
+  `horsies_rerun_in_read`, `horsies_rerun_in` and `horsies_rerun_in_refusal`
+  have the four new columns `migration_failed_at`, `migration_failed_version`,
+  `migration_failed_sqlstate` and `migration_failure`. The call reads
+  nothing more, opens no second connection and takes no second lock, and
+  gives `RELEASE_LINE_MIGRATION_FAILED`; the statement wrote nothing, and
+  the transaction stays usable. New classes: `TaskSendInReleaseLineMigrationFailed`
+  and `RerunInReleaseLineMigrationFailed` (Python), the TypeScript kind
+  `releaseLineMigrationFailed` of the send-in and rerun-in errors, and the
+  Rust variants `ReleaseLineMigrationFailed` of `TaskSendInError` and
+  `RerunInError`, with the code `RELEASE_LINE_MIGRATION_FAILED` in
+  `TaskSendInErrorCode` and `RerunInErrorCode`. The line watch of a running
+  worker that reads its line as not yet advanced reads the record too: the
+  worker drains and fails with the new cause `RELEASE_LINE_MIGRATION_FAILED`
+  (`WorkerFailCause::ReleaseLineMigrationFailed`), exit 1.
+
+- **Release line: a refusal of a send or a rerun in the caller's
+  transaction names the stage that the write fence answered from (core).**
+  `horsies_send_in`, `horsies_rerun_in_read`, `horsies_rerun_in` and
+  `horsies_rerun_in_refusal` read the stored line from the snapshot of the
+  caller's transaction. In a `REPEATABLE READ` or `SERIALIZABLE`
+  transaction whose snapshot is older than a transition, the refusal named
+  the stage before the transition: for example the refusal of the fence
+  for a migrating advance named the stage `ADVANCE_REQUESTED`. Now each
+  function reads the stage from `horsies_release_line_fence_stage()`, whose
+  body the transitions replace together with the body of the fence, under
+  ACCESS EXCLUSIVE on `horsies_release_line`. The new internal function
+  `horsies_release_line_fence_migrating(p_from_line, p_to_line)` builds both
+  bodies for a migrating advance; `horsies_begin_line_migration` calls it.
+  Migrations 1012, 1019, 1021 and 1024 change in place. A refusal of
+  `RELEASE_LINE_NEWER` whose stage is not above the line of this build is
+  refused as a row that does not fit the statement.
 - **Observability: a run stopped for a lost claim has its own replace
   reason and span end (core, Python, Rust, TypeScript).** When a worker
   loses the claim of a running attempt, it stops the run. The replace of
@@ -737,9 +1125,11 @@ there is no migration contract between pre-1.0 versions.
   `migration_failed_sqlstate`, `migration_failure`); while it is recorded,
   no worker tries the advance again (the start is refused as
   `RELEASE_LINE_MIGRATION_FAILED`, exit 1), `horsies upgrade` still tries it,
-  and its settle clears the record. Migration 1024 adds the five columns,
-  the CHECK `horsies_release_line_advance_records` (`NOT VALID`) and the
-  functions `horsies_release_line_records`,
+  and its settle clears the record. Migration 1012 creates the four failure columns with
+  the table `horsies_release_line`, with the CHECK
+  `horsies_release_line_failure_record`. Migration 1024 adds the column
+  `holder_free_seen_at`, the CHECK `horsies_release_line_advance_records`
+  (`NOT VALID`) and the functions `horsies_release_line_records`,
   `horsies_withdraw_abandoned_line_advance` and
   `horsies_record_line_migration_failure`, and replaces
   `horsies_request_line_advance`, `horsies_begin_line_migration`,

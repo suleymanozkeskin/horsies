@@ -7,6 +7,8 @@
 //! - [`socket`]: the socket pair of a child, with explicit buffer sizes.
 //! - [`channel`]: the parent side of one child: the reader task, the frame
 //!   writer, and the verdict rules after an exit, an EOF or a bad frame.
+//! - [`reception`]: the count of complete frames and the partial frame of a
+//!   channel, for the hold of a due backstop.
 //! - [`exit`]: reaped exits and their meaning in the protocol.
 //! - [`boot`]: boot failure causes and the restart rules of a slot.
 
@@ -14,12 +16,15 @@ pub mod boot;
 pub mod channel;
 pub mod exit;
 mod exit_watch;
+pub mod reception;
 pub mod socket;
 pub mod source;
 pub mod spawner;
 
 #[cfg(test)]
 mod child_io_tests;
+#[cfg(test)]
+mod inbox_tests;
 #[cfg(test)]
 mod tests;
 
@@ -45,6 +50,7 @@ pub use exit::{log_core_stopped_child, ChildExit, EndWithoutTask, ExitState};
 pub use exit::{ExitMeaning, ReapedExit};
 #[cfg(all(test, target_os = "linux"))]
 pub use exit_watch::POLLED_EXIT_INTERVAL;
+pub use reception::{Reception, ReceptionState};
 #[cfg(test)]
 pub use socket::SOCKET_BUFFER_BYTES;
 pub use source::{ChildSource, SpawnFuture};

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import dataclasses
 from datetime import timedelta
-from typing import Final
+from typing import Any, Final, cast
 
 import psycopg
 import pytest
@@ -22,10 +22,12 @@ from horsies import (
     CommandReadErrorCode,
     CommandReadFailed,
     CommandReadHandleConnectFailed,
+    CallerTransactionAfter,
     ConnectionLostSqlState,
     MalformedSqlState,
     NoSqlState,
     SameAsHorsiesDatabase,
+    SendInRetry,
     ServerSqlState,
     TaskSendAsyncContext,
     TaskSendInAppDatabaseNotDeclared,
@@ -33,6 +35,7 @@ from horsies import (
     TaskSendInHandleConnectFailed,
     TaskSendInHorsiesSchemaMissing,
     TaskSendInRefused,
+    TaskSendInReleaseLineMigrationFailed,
     TaskSendInReleaseLineNewer,
     TaskSendInReleaseLineNotRead,
     TaskSendInReleaseLineNotYetAdvanced,
@@ -52,6 +55,7 @@ from horsies.core.models.app import AppConfig
 from horsies.core.models.app_database import app_databases_manifest
 from horsies.core.models.broker import PostgresConfig
 from horsies.core.models.outage_tolerance import OutageTolerance
+from horsies.core.send_in import flow
 from horsies.core.send_in.connection import (
     SqlAlchemyReading,
     blocking_reason,
@@ -282,6 +286,7 @@ SEND_IN_ERROR_CLASSES: Final[tuple[type, ...]] = (
     TaskSendInReleaseLineNewer,
     TaskSendInReleaseLineSuperseded,
     TaskSendInReleaseLineNotYetAdvanced,
+    TaskSendInReleaseLineMigrationFailed,
     TaskSendInTransactionOnOtherDatabase,
     TaskSendInRefused,
     TaskSendInHorsiesSchemaMissing,
@@ -322,3 +327,67 @@ class TestErrorClassShape:
             assert {"message", "retry"} <= _field_names(error_class), error_class.__name__
             assert "retryable" not in _field_names(error_class), error_class.__name__
             assert callable(getattr(error_class, "failure_cause")), error_class.__name__
+
+
+@dataclasses.dataclass(frozen=True)
+class FakeLineNotYetAdvanced:
+    stored: str
+    own_line: int
+    message: str
+    transaction_after: str
+    retry: str
+
+
+@dataclasses.dataclass(frozen=True)
+class FakeLineMigrationFailed:
+    from_line: int
+    to_line: int
+    own_line: int
+    version: int
+    sqlstate: str
+    failure: str
+    failed_at: str
+    message: str
+    transaction_after: str
+    retry: str
+
+
+LINE_FAILED_AT: Final = "2026-12-02 08:30:00 UTC"
+LINE_REFUSED: Final = FakeLineNotYetAdvanced(
+    "migrating 2 -> 3", 3, "not yet", "USABLE_NOTHING_WRITTEN", "AFTER_LINE_SETTLES",
+)
+LINE_FAILED: Final = FakeLineMigrationFailed(
+    2, 3, 3, 1024, "23505", "a test refusal", LINE_FAILED_AT,
+    "the advance failed", "USABLE_NOTHING_WRITTEN", "NEVER",
+)
+
+
+@pytest.fixture
+def fake_line_records(monkeypatch: pytest.MonkeyPatch) -> None:
+    '''Replace the line records of the core in `flow` by dataclasses of the
+    same fields.'''
+    monkeypatch.setattr(flow, "SendInLineNotYetAdvanced", FakeLineNotYetAdvanced)
+    monkeypatch.setattr(flow, "SendInLineMigrationFailed", FakeLineMigrationFailed)
+
+
+def _assert_migration_failed(error: object) -> None:
+    assert isinstance(error, TaskSendInReleaseLineMigrationFailed)
+    assert (error.from_line, error.to_line, error.own_line) == (2, 3, 3)
+    assert error.version == 1024
+    assert error.sqlstate == "23505"
+    assert error.failure == "a test refusal"
+    assert error.failed_at == LINE_FAILED_AT
+    assert error.message == "the advance failed"
+    assert error.transaction_after is CallerTransactionAfter.USABLE_NOTHING_WRITTEN
+    assert error.retry is SendInRetry.NEVER
+
+
+@pytest.mark.usefixtures("fake_line_records")
+class TestLineMigrationFailed:
+    def test_a_row_that_records_a_failed_migration_gives_its_class(self) -> None:
+        _assert_migration_failed(flow.statement_error(cast(Any, LINE_FAILED), None, cast(Any, None)))
+
+    def test_a_refusal_with_no_record_keeps_the_not_yet_advanced_class(self) -> None:
+        error = flow.statement_error(cast(Any, LINE_REFUSED), None, cast(Any, None))
+        assert isinstance(error, TaskSendInReleaseLineNotYetAdvanced)
+        assert error.retry is SendInRetry.AFTER_LINE_SETTLES

@@ -41,6 +41,7 @@ mod catalog_errors;
 mod child_handle;
 mod child_spec;
 mod core_failures;
+mod encode;
 mod errors;
 mod fleet_metrics;
 mod frames;
@@ -377,6 +378,8 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<operations::send_in::SendInLineNewer>()?;
     module.add_class::<operations::send_in::SendInLineSuperseded>()?;
     module.add_class::<operations::send_in::SendInLineNotYetAdvanced>()?;
+    module.add_class::<operations::send_in::SendInLineMigrationFailed>()?;
+    module.add_class::<operations::rerun_in::RerunInLineMigrationFailed>()?;
     module.add_class::<operations::send_in::SendInOtherInstallation>()?;
     module.add_class::<operations::send_in::SendInSchemaMissing>()?;
     module.add_class::<operations::send_in::SendInLineNotRead>()?;
@@ -590,6 +593,7 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<RetriedUpTo>()?;
     module.add_class::<AttemptCount>()?;
     frames::add_frames(module)?;
+    encode::add_encode(module)?;
     errors::add_errors(module)?;
     core_failures::add_failure_classes(module)?;
     Ok(())

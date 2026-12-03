@@ -1,5 +1,5 @@
-// The writer: Python's stored text of a value under its declared kind. It builds the text from the kind tree and
-// calls `JSON.stringify` for one string at a time only.
+// The writer: Python's stored text of a value under its declared kind. It builds the text from the kind tree into a
+// `TextSink`, in pieces, and calls `JSON.stringify` for one string (or one chunk of a long string) at a time only.
 //
 // Rules:
 // - Object members are written in the order of the kind's member list, never in the value's key order; records in
@@ -28,9 +28,11 @@ import { MAX_VALUE_JSON_DEPTH } from "../_catalog/codec_bounds.ts";
 import { checkView } from "./check-view.ts";
 import { issuesText } from "./conversion.ts";
 import { isEngineKey } from "./engine-keys.ts";
-import { type JsonText, writtenJsonText } from "./json-text.ts";
-import { jsonValueText } from "./json-value.ts";
-import { bigintText, floatText, type ScalarRefused, stringText } from "./scalar-text.ts";
+import { measuredUserCode } from "./user-code.ts";
+import { type JsonPieces, type JsonText, writtenJsonPieces, writtenJsonText } from "./json-text.ts";
+import { writeJsonValue } from "./json-value.ts";
+import { bigintText, floatText, type ScalarRefused } from "./scalar-text.ts";
+import { appendStringText, TextSink } from "./text-sink.ts";
 import { isLiteralType, literalText, unionRefusal } from "./union.ts";
 import { tupleItem, tupleLength } from "./tuple-items.ts";
 import {
@@ -66,10 +68,8 @@ import {
   isUuidText,
 } from "./values.ts";
 
-/** The text that one call builds. Never shared between calls. */
-type Sink = { text: string };
-
-type Written = Result<true, EncodeRefused>;
+/** The outcome of one write: the text is in the sink, or the first refusal. */
+export type Written = Result<true, EncodeRefused>;
 
 const WRITTEN: Written = Object.freeze(ok<true>(true));
 
@@ -85,26 +85,34 @@ const PARAMETERS_DEPTH = -1;
  * Fails with the first refusal of the walk (`EncodeRefused`); no text is returned then. Does no I/O.
  */
 export function encodeValue(kind: Kind, value: unknown): Result<JsonText, EncodeRefused> {
-  const sink: Sink = { text: "" };
+  const sink = new TextSink();
   const written = writeValue(kind, value, ROOT_PATH, TOP_DEPTH, sink);
 
-  return written.ok ? ok(writtenJsonText(sink.text)) : written;
+  return written.ok ? ok(writtenJsonText(sink.takePieces().join(""))) : written;
 }
 
 /** The stored text of a task input: one member per given parameter, in declaration order. Pure. */
 export function encodeParameters(parameters: ObjectKind, value: unknown): Result<JsonText, EncodeRefused> {
-  const sink: Sink = { text: "" };
+  const sink = new TextSink();
   const written = writeObject(parameters, value, ROOT_PATH, PARAMETERS_DEPTH, sink);
 
-  return written.ok ? ok(writtenJsonText(sink.text)) : written;
+  return written.ok ? ok(writtenJsonText(sink.takePieces().join(""))) : written;
+}
+
+/**
+ * The pieces of a text that the writer built: the pieces of a unit that `writeValue` wrote into a sink, or the pieces of
+ * a result that the sliced walker wrote. The text stays in pieces. Pure.
+ */
+export function writtenPiecesOf(pieces: readonly string[]): JsonPieces {
+  return writtenJsonPieces(pieces);
 }
 
 function refuse(kind: EncodeRefusalKind, path: string, detail: string): Written {
   return err(encodeRefused(kind, path, detail));
 }
 
-function append(sink: Sink, text: string): Written {
-  sink.text += text;
+function append(sink: TextSink, text: string): Written {
+  sink.append(text);
 
   return WRITTEN;
 }
@@ -121,7 +129,11 @@ type TimeKind = Extract<
   { readonly node: "instant" | "offsetDateTime" | "plainDateTime" | "plainDate" | "plainTime" }
 >;
 
-function writeValue(kind: Kind, value: unknown, path: string, depth: number, sink: Sink): Written {
+/**
+ * Write `value` under `kind` at `path` and `depth` into `sink`, whole: one call. The sliced walker gives it the
+ * values that it does not walk (its units and its scalars). Effects: the sink.
+ */
+export function writeValue(kind: Kind, value: unknown, path: string, depth: number, sink: TextSink): Written {
   if (value === undefined) {
     return refuse("ExplicitUndefined", path, "undefined is not a stored value; leave the key out");
   }
@@ -159,7 +171,7 @@ function writeValue(kind: Kind, value: unknown, path: string, depth: number, sin
     case "object":
       return writeObject(kind, value, path, depth, sink);
     case "json":
-      return writeJsonText(jsonValueText(value, path, depth, MAX_VALUE_JSON_DEPTH), sink);
+      return writeJsonValue(value, path, depth, MAX_VALUE_JSON_DEPTH, sink);
     case "taskOutcome":
       return refuse("WrongType", path, "an upstream outcome: only a workflow node gives it, a sender never does");
     case "conversion":
@@ -173,7 +185,7 @@ function writeValue(kind: Kind, value: unknown, path: string, depth: number, sin
   }
 }
 
-function writeScalarKind(kind: ScalarKind, value: unknown, path: string, sink: Sink): Written {
+function writeScalarKind(kind: ScalarKind, value: unknown, path: string, sink: TextSink): Written {
   switch (kind.node) {
     case "null":
       return value === null ? append(sink, "null") : refuse("WrongType", path, "expected null");
@@ -190,9 +202,7 @@ function writeScalarKind(kind: ScalarKind, value: unknown, path: string, sink: S
         ? writeScalar(floatText(value), path, sink)
         : refuse("WrongType", path, "expected a number");
     case "string":
-      return isString(value)
-        ? writeScalar(stringText(value), path, sink)
-        : refuse("WrongType", path, "expected a string");
+      return isString(value) ? writeString(value, path, sink) : refuse("WrongType", path, "expected a string");
     case "uuid":
       return writeUuid(value, path, sink);
     case "decimal":
@@ -204,7 +214,7 @@ function writeScalarKind(kind: ScalarKind, value: unknown, path: string, sink: S
   }
 }
 
-function writeTimeKind(kind: TimeKind, value: unknown, path: string, sink: Sink): Written {
+function writeTimeKind(kind: TimeKind, value: unknown, path: string, sink: TextSink): Written {
   switch (kind.node) {
     case "instant":
       return isInstant(value)
@@ -242,7 +252,7 @@ function notSafeIntegerDetail(value: number): string {
   return Number.isInteger(value) ? OUTSIDE_SAFE_RANGE_DETAIL : NOT_WHOLE_NUMBER_DETAIL;
 }
 
-function writeInt(value: unknown, path: string, sink: Sink): Written {
+function writeInt(value: unknown, path: string, sink: TextSink): Written {
   if (!isNumber(value)) {
     return refuse("WrongType", path, "expected a number");
   }
@@ -255,17 +265,19 @@ function writeInt(value: unknown, path: string, sink: Sink): Written {
 }
 
 /** The text of a scalar, or its refusal at `path`. */
-function writeScalar(text: Result<string, ScalarRefused>, path: string, sink: Sink): Written {
+function writeScalar(text: Result<string, ScalarRefused>, path: string, sink: TextSink): Written {
   return text.ok ? append(sink, text.value) : refuse(text.error.kind, path, text.error.detail);
 }
 
-/** The text of a JSON value, or the JSON writer's refusal, which names its own path. */
-function writeJsonText(text: Result<string, EncodeRefused>, sink: Sink): Written {
-  return text.ok ? append(sink, text.value) : text;
+/** The text of a string, in chunks when it is long, or its refusal at `path`. */
+function writeString(value: string, path: string, sink: TextSink): Written {
+  const written = appendStringText(sink, value);
+
+  return written.ok ? WRITTEN : refuse(written.error.kind, path, written.error.detail);
 }
 
 /** A UUID text in the lower-case 8-4-4-4-12 form, as it is. */
-function writeUuid(value: unknown, path: string, sink: Sink): Written {
+function writeUuid(value: unknown, path: string, sink: TextSink): Written {
   if (!isString(value)) {
     return refuse("WrongType", path, "expected a UUID string");
   }
@@ -276,11 +288,11 @@ function writeUuid(value: unknown, path: string, sink: Sink): Written {
 }
 
 /** A date-time text as a JSON string; the text holds no character that JSON escapes. */
-function writeTemporal(text: Result<string, TemporalWriteRefused>, path: string, sink: Sink): Written {
+function writeTemporal(text: Result<string, TemporalWriteRefused>, path: string, sink: TextSink): Written {
   return text.ok ? append(sink, `"${text.value}"`) : refuse(text.error.kind, path, text.error.detail);
 }
 
-function writeLiteral(members: readonly LiteralMember[], value: unknown, path: string, sink: Sink): Written {
+function writeLiteral(members: readonly LiteralMember[], value: unknown, path: string, sink: TextSink): Written {
   if (!isLiteralType(value)) {
     return refuse("WrongType", path, "expected a string, a number, a boolean or null");
   }
@@ -291,15 +303,17 @@ function writeLiteral(members: readonly LiteralMember[], value: unknown, path: s
 }
 
 /** The text of the first member that takes the value. */
-function writeUnion(members: readonly Kind[], value: unknown, path: string, depth: number, sink: Sink): Written {
+function writeUnion(members: readonly Kind[], value: unknown, path: string, depth: number, sink: TextSink): Written {
   const refusals: EncodeRefused[] = [];
 
   for (const member of members) {
-    const trial: Sink = { text: "" };
+    const trial = new TextSink(sink.pieceCharacters);
     const written = writeValue(member, value, path, depth, trial);
 
     if (written.ok) {
-      return append(sink, trial.text);
+      sink.appendPieces(trial.takePieces());
+
+      return WRITTEN;
     }
 
     refusals.push(written.error);
@@ -309,7 +323,7 @@ function writeUnion(members: readonly Kind[], value: unknown, path: string, dept
 }
 
 /** The member object that the tag names. */
-function writeTagged(kind: TaggedUnionKind, value: unknown, path: string, depth: number, sink: Sink): Written {
+function writeTagged(kind: TaggedUnionKind, value: unknown, path: string, depth: number, sink: TextSink): Written {
   if (!isPlainObject(value)) {
     return notContainer(value, path, "an object");
   }
@@ -323,8 +337,8 @@ function writeTagged(kind: TaggedUnionKind, value: unknown, path: string, depth:
 }
 
 /** The stored value of a user-side conversion, written under its stored kind. */
-function writeConverted(kind: ConversionKind, value: unknown, path: string, depth: number, sink: Sink): Written {
-  const stored = kind.encode(value);
+function writeConverted(kind: ConversionKind, value: unknown, path: string, depth: number, sink: TextSink): Written {
+  const stored = measuredUserCode(() => kind.encode(value));
 
   return stored.ok
     ? writeValue(kind.stored, stored.value, path, depth, sink)
@@ -337,8 +351,8 @@ function writeConverted(kind: ConversionKind, value: unknown, path: string, dept
  * sees only a value of that kind's structure (as zod runs a check only after its parse). The check then sees the value
  * with its defaults filled (`checkView`), and the text keeps only the keys that the value gives.
  */
-function writeChecked(kind: CheckedKind, value: unknown, path: string, depth: number, sink: Sink): Written {
-  const trial: Sink = { text: "" };
+function writeChecked(kind: CheckedKind, value: unknown, path: string, depth: number, sink: TextSink): Written {
+  const trial = new TextSink(sink.pieceCharacters);
   const written = writeValue(kind.inner, value, path, depth, trial);
 
   if (!written.ok) {
@@ -351,22 +365,26 @@ function writeChecked(kind: CheckedKind, value: unknown, path: string, depth: nu
     return view;
   }
 
-  const checked = kind.check(view.value);
+  const checked = measuredUserCode(() => kind.check(view.value));
 
-  return checked.ok
-    ? append(sink, trial.text)
-    : refuse("CheckFailed", path, `the check refused the value: ${issuesText(checked.error)}`);
+  if (!checked.ok) {
+    return refuse("CheckFailed", path, `the check refused the value: ${issuesText(checked.error)}`);
+  }
+
+  sink.appendPieces(trial.takePieces());
+
+  return WRITTEN;
 }
 
 /** The refusal of a value that is not the container that `expected` names. */
-function notContainer(value: unknown, path: string, expected: string): Written {
+export function notContainer(value: unknown, path: string, expected: string): Written {
   return isObjectLike(value) && !isArray(value) && !isPlainObject(value)
     ? refuse("NotJsonNative", path, "not data: a Date, Map, Set, function, class instance or symbol key")
     : refuse("WrongType", path, `expected ${expected}`);
 }
 
 /** The depth of the arrays and objects inside a container at `depth`, or `TooDeep`. */
-function enter(depth: number, path: string): Result<number, EncodeRefused> {
+export function enter(depth: number, path: string): Result<number, EncodeRefused> {
   const level = depth + 1;
 
   return level > MAX_VALUE_JSON_DEPTH
@@ -380,12 +398,12 @@ function writeItems(
   items: readonly unknown[],
   path: string,
   level: number,
-  sink: Sink,
+  sink: TextSink,
 ): Written {
-  sink.text += "[";
+  sink.append("[");
 
   for (let index = 0; index < items.length; index += 1) {
-    sink.text += index > 0 ? "," : "";
+    sink.append(index > 0 ? "," : "");
     const written = writeValue(kinds(index), items[index], itemPath(path, index), level, sink);
 
     if (!written.ok) {
@@ -396,7 +414,7 @@ function writeItems(
   return append(sink, "]");
 }
 
-function writeArray(item: Kind, value: unknown, path: string, depth: number, sink: Sink): Written {
+function writeArray(item: Kind, value: unknown, path: string, depth: number, sink: TextSink): Written {
   if (!isArray(value)) {
     return notContainer(value, path, "an array");
   }
@@ -406,7 +424,7 @@ function writeArray(item: Kind, value: unknown, path: string, depth: number, sin
   return level.ok ? writeItems(() => item, value, path, level.value, sink) : level;
 }
 
-function writeTuple(kind: TupleKind, value: unknown, path: string, depth: number, sink: Sink): Written {
+function writeTuple(kind: TupleKind, value: unknown, path: string, depth: number, sink: TextSink): Written {
   if (!isArray(value)) {
     return notContainer(value, path, "an array");
   }
@@ -423,15 +441,15 @@ function writeTuple(kind: TupleKind, value: unknown, path: string, depth: number
 }
 
 /** A record key: a well-formed string that no engine writes. */
-function writeKey(key: string, path: string, sink: Sink): Written {
+export function writeKey(key: string, path: string, sink: TextSink): Written {
   if (isEngineKey(key)) {
     return refuse("EngineKey", path, "a key that only the engine writes");
   }
 
-  return writeScalar(stringText(key), path, sink);
+  return writeString(key, path, sink);
 }
 
-function writeRecord(entryKind: Kind, value: unknown, path: string, depth: number, sink: Sink): Written {
+function writeRecord(entryKind: Kind, value: unknown, path: string, depth: number, sink: TextSink): Written {
   if (!isPlainObject(value)) {
     return notContainer(value, path, "an object");
   }
@@ -442,11 +460,11 @@ function writeRecord(entryKind: Kind, value: unknown, path: string, depth: numbe
     return level;
   }
 
-  sink.text += "{";
+  sink.append("{");
   let first = true;
 
   for (const key of Object.keys(value)) {
-    sink.text += first ? "" : ",";
+    sink.append(first ? "" : ",");
     first = false;
     const at = entryPath(path);
     const keyWritten = writeKey(key, at, sink);
@@ -460,13 +478,13 @@ function writeRecord(entryKind: Kind, value: unknown, path: string, depth: numbe
   return append(sink, "}");
 }
 
-function writeEntry(kind: Kind, value: unknown, path: string, level: number, sink: Sink): Written {
-  sink.text += ":";
+function writeEntry(kind: Kind, value: unknown, path: string, level: number, sink: TextSink): Written {
+  sink.append(":");
 
   return writeValue(kind, value, path, level, sink);
 }
 
-function writeObject(kind: ObjectKind, value: unknown, path: string, depth: number, sink: Sink): Written {
+function writeObject(kind: ObjectKind, value: unknown, path: string, depth: number, sink: TextSink): Written {
   if (!isPlainObject(value)) {
     return notContainer(value, path, "an object");
   }
@@ -487,9 +505,9 @@ function writeMembers(
   value: Readonly<Record<string, unknown>>,
   path: string,
   level: number,
-  sink: Sink,
+  sink: TextSink,
 ): Written {
-  sink.text += "{";
+  sink.append("{");
   let first = true;
 
   for (const member of members) {
@@ -507,7 +525,7 @@ function writeMembers(
       }
     }
 
-    sink.text += `${first ? "" : ","}${JSON.stringify(member.name)}:`;
+    sink.append(`${first ? "" : ","}${JSON.stringify(member.name)}:`);
     first = false;
     const written = writeValue(member.kind, value[member.name], at, level, sink);
 

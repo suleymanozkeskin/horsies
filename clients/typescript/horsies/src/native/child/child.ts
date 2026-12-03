@@ -5,11 +5,15 @@ import { nativeValue, nativeValueAsync } from "../call/envelope.ts";
 import type { NativeTaskError } from "../sends/addon.ts";
 import { childAddon } from "./addon.ts";
 import type {
+  BodyReturnedRecord,
   BodySettle,
   ChildArgumentsCheck,
   ChildHostPlan,
   ChildPost,
   ChildServeEnd,
+  EndPathStepRecord,
+  ResultAppend,
+  ResultBytesAppend,
   RunCancelStateRecord,
   SpawnEnd,
   SpawnRegistration,
@@ -43,9 +47,34 @@ export function settleBodyError(runKey: bigint, error: NativeTaskError): BodySet
   return nativeValue("settleBodyError", () => childAddon().settleBodyError(runKey, error));
 }
 
+/** End the run `runKey` with the result text that its pieces wrote into the run's blocks (`appendResultPiece`). */
+export function settleBodyBlocks(runKey: bigint): BodySettle {
+  return nativeValue("settleBodyBlocks", () => childAddon().settleBodyBlocks(runKey));
+}
+
+/** Append `text`, a piece of at most one slice of bytes, to the result blocks of the async run `runKey`. */
+export function appendResultPiece(runKey: bigint, text: string): ResultAppend {
+  return nativeValue("appendResultPiece", () => childAddon().appendResultPiece(runKey, text));
+}
+
+/** Append `piece`, at most one slice of bytes, to the result blocks of the run `runKey`. The call copies the bytes before it returns. */
+export function appendResultBytes(runKey: bigint, piece: Uint8Array): ResultBytesAppend {
+  return nativeValue("appendResultBytes", () => childAddon().appendResultBytes(runKey, piece));
+}
+
 /** The cancel state of the run `runKey`, read while the JavaScript thread runs a sync body. */
 export function runCancelStateOf(runKey: bigint): RunCancelStateRecord {
   return nativeValue("runCancelStateOf", () => childAddon().runCancelStateOf(runKey));
+}
+
+/** The body of the async run `runKey` returned: the latch of its end path. */
+export function bodyReturned(runKey: bigint): BodyReturnedRecord {
+  return nativeValue("bodyReturned", () => childAddon().bodyReturned(runKey));
+}
+
+/** One slice of the end path of the async run `runKey` is done: add its `work`, then read the run's stop. */
+export function endPathWork(runKey: bigint, work: number): EndPathStepRecord {
+  return nativeValue("endPathWork", () => childAddon().endPathWork(runKey, work));
 }
 
 /** Register spawned work of the run `runKey`, named `name` in the reports. */
@@ -61,6 +90,26 @@ export function endSpawn(workKey: bigint): SpawnEnd {
 /** The loop of the JavaScript main thread turned now. */
 export function loopTurned(): void {
   nativeValue("loopTurned", () => childAddon().loopTurned());
+}
+
+/** The end path of a returned result starts: its time is not charged to the block until `endPathLeave`. */
+export function endPathEnter(): void {
+  nativeValue("endPathEnter", () => childAddon().endPathEnter());
+}
+
+/** The end path that `endPathEnter` started ends. */
+export function endPathLeave(): void {
+  nativeValue("endPathLeave", () => childAddon().endPathLeave());
+}
+
+/** A user callback starts: its time is charged until `userCodeLeave`, also inside an end path. */
+export function userCodeEnter(): void {
+  nativeValue("userCodeEnter", () => childAddon().userCodeEnter());
+}
+
+/** The user callback that `userCodeEnter` started ends. */
+export function userCodeLeave(): void {
+  nativeValue("userCodeLeave", () => childAddon().userCodeLeave());
 }
 
 /** The loop runs code of the run of task `taskId` now. */

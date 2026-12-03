@@ -63,7 +63,6 @@ from types import ModuleType
 from typing import TYPE_CHECKING, Final, NoReturn, assert_never
 
 from horsies import _core as core
-from horsies.core.codec.error_payload import serialize_error_payload
 from horsies.core.logging import get_logger
 from horsies.core.models.boot_failure import (
     AppLoadFailed,
@@ -73,7 +72,6 @@ from horsies.core.models.boot_failure import (
     ThreadStartRefusedError,
     shortage_or,
 )
-from horsies.core.models.tasks import OperationalCode, TaskError
 from horsies.core.telemetry.attempt_span import flush_attempt_spans_at_stop
 from horsies.core.types.result import Err, Ok, Result
 from horsies.core.worker.child_frames import (
@@ -81,6 +79,7 @@ from horsies.core.worker.child_frames import (
     PROTOCOL_NUMBERS,
     AttemptStart,
     BodyReturnedFrame,
+    IsolatedEndPathFrame,
     BootFailedFrame,
     ChildFrame,
     LeftWorkEnd,
@@ -103,6 +102,7 @@ from horsies.core.worker.child_frames import (
     StartNotReported,
     StartReported,
     boot_failed_frame,
+    core_child_frame,
     encode_child_frame,
     run_trace_of,
 )
@@ -114,6 +114,7 @@ from horsies.core.worker.run_return import (
     CoreStoppedBeforeStart,
     MarkerEnd,
     ResultEnvelope,
+    ResultText,
     RunCancelled,
     RunReturn,
     SetRunning,
@@ -122,6 +123,7 @@ from horsies.core.worker.run_return import (
 )
 from horsies.core.worker.run_cancel import (
     CancelAfterBody,
+    CancelInEndPath,
     CancelAfterEnd,
     CancelEarlierCause,
     CancelKept,
@@ -381,6 +383,17 @@ type ParentFrames = ParentFrameReader | NativeParentFrames
 worker started, the Python reader in the preload process."""
 
 
+def open_parent_channel(fd: int) -> socket.socket:
+    """The socket of the channel to the worker parent, at descriptor ``fd``,
+    in blocking mode. ``socket.socket(fileno=...)`` applies
+    ``socket.getdefaulttimeout()`` to the descriptor, and a timeout makes it
+    non-blocking; the frame writer needs a blocking descriptor, so a default
+    timeout that task code or an app import set does not reach the channel."""
+    channel = socket.socket(fileno=fd)
+    channel.settimeout(None)
+    return channel
+
+
 def start_native_parent_frames(sock: socket.socket) -> NativeParentFrames:
     """Start the frame link on a copy of the descriptor of ``sock``. A link
     that cannot start (the descriptor cannot be copied, or the OS refuses
@@ -392,31 +405,77 @@ def start_native_parent_frames(sock: socket.socket) -> NativeParentFrames:
     return NativeParentFrames(link)
 
 
+def _end_child_over_bound(frame: ChildFrame, too_large: core.FrameTooLarge) -> NoReturn:
+    """End the process: ``frame`` is over a bound of the header. That is a
+    defect of the child: every body is bounded before (``bounded_end``), and
+    every text is cut by the core."""
+    logger.critical(
+        'The child built a %s frame whose %s has %s bytes, over the bound of %s',
+        type(frame).__name__,
+        too_large.part,
+        too_large.bytes,
+        too_large.bound,
+    )
+    flush_output()
+    os._exit(CHILD_DEFECT_EXIT_CODE)
+
+
 def _send_child_frame(sock: socket.socket, frame: ChildFrame) -> None:
     """Write one frame in one write. A failed write means the parent is
-    gone. A frame over a bound of the header is a defect of the child: every
-    body is bounded before (``bounded_end``), and every text is cut by the
-    core."""
+    gone. A frame over a bound of the header is a defect of the child
+    (``_end_child_over_bound``)."""
     match encode_child_frame(frame):
         case bytes() as encoded:
             pass
-        case core.FrameTooLarge(part=part, bytes=size, bound=bound):
-            logger.critical(
-                'The child built a %s frame whose %s has %s bytes, over the bound '
-                'of %s',
-                type(frame).__name__,
-                part,
-                size,
-                bound,
-            )
-            flush_output()
-            os._exit(CHILD_DEFECT_EXIT_CODE)
+        case core.FrameTooLarge() as too_large:
+            _end_child_over_bound(frame, too_large)
         case _ as unreachable:
             assert_never(unreachable)
     try:
         sock.sendall(encoded)
     except OSError:
         os._exit(PARENT_GONE_EXIT_CODE)
+
+
+def _end_child_on_write_defect(subject: str, cause: str) -> NoReturn:
+    """End the process: a write of a frame failed for a reason other than a
+    closed channel. That is a defect, not a parent that left."""
+    logger.critical('The child could not write a frame to the parent: %s: %s', subject, cause)
+    flush_output()
+    os._exit(CHILD_DEFECT_EXIT_CODE)
+
+
+def write_child_frame(sock: socket.socket, frame: ChildFrame) -> None:
+    """Write one frame with the GIL released, from the text that the frame
+    holds: the result text of a frame is not copied, in Python or in the
+    core (an ASCII text is written in place; a text with other characters
+    has one UTF-8 copy, made by the ``str`` and kept with it). The writer
+    thread of a shared child writes every frame through this function. A
+    closed channel means the parent is gone; a frame over a bound of the
+    header, a socket that is not blocking, and any other failed write are
+    defects of the child and end it with ``CHILD_DEFECT_EXIT_CODE``.
+
+    ``sock`` is a blocking socket (``open_parent_channel``) that only the
+    calling thread writes to."""
+    match core.write_child_frame(sock.fileno(), core_child_frame(frame)):
+        case 'WRITTEN':
+            return
+        case 'PARENT_GONE':
+            os._exit(PARENT_GONE_EXIT_CODE)
+        case 'CHANNEL_NOT_BLOCKING':
+            _end_child_on_write_defect(
+                'channel to the parent',
+                'the descriptor is not blocking (EAGAIN); the child must set it blocking at its start',
+            )
+        case core.FrameWriteFailed() as failed:
+            _end_child_on_write_defect(
+                'channel to the parent',
+                f'the write failed with errno {failed.errno} ({os.strerror(failed.errno)})',
+            )
+        case core.FrameTooLarge() as too_large:
+            _end_child_over_bound(frame, too_large)
+        case _ as unreachable:
+            assert_never(unreachable)
 
 
 def _forward_next_frame(
@@ -601,24 +660,30 @@ def bounded_text(text: str, limit: int) -> str:
     return f'{safe[:limit]} [cut from {len(safe)} characters]'
 
 
+def envelope_bytes(text: ResultText) -> int:
+    """The size of the text of a result envelope in UTF-8 bytes. An ASCII
+    ``str`` has one byte per character, so its size is its length and nothing
+    is copied; any other ``str`` is encoded once to count its bytes. An
+    ``EncodedText`` holds its size."""
+    match text:
+        case str():
+            return len(text) if text.isascii() else len(text.encode('utf-8'))
+        case core.EncodedText():
+            return text.byte_count
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
 def bounded_envelope(task_name: str, result: ResultEnvelope) -> ResultEnvelope:
     """Make a result envelope safe to frame: an envelope too large to ever
     be stored (over ``MAX_BODY_BYTES``) becomes ``WORKER_SERIALIZATION_ERROR``.
-    Logs that case."""
-    size = len(result.text.encode('utf-8'))
+    Logs that case. The size is that of ``envelope_bytes``. The encoder of the
+    core stops at the bound itself, so its text is never over it."""
+    size = envelope_bytes(result.text)
     if size <= MAX_BODY_BYTES:
         return result
-    message = (
-        f'result of task {task_name} is {size} bytes, above the '
-        f'{MAX_BODY_BYTES} byte bound'
-    )
-    logger.error(message)
-    failure = TaskError(
-        code=OperationalCode.WORKER_SERIALIZATION_ERROR,
-        message=message,
-        data={'task_name': task_name, 'result_bytes': size},
-    )
-    return ResultEnvelope(serialize_error_payload(failure))
+    logger.error(f'result of task {task_name} is {size} bytes, above the frame body bound')
+    return ResultEnvelope(core.result_over_bound_envelope_text(task_name))
 
 
 def bounded_end(task_name: str, end: RunEnd) -> RunEnd:
@@ -932,6 +997,24 @@ def _report_cancelled_run(
             assert_never(unreachable)
 
 
+class _SocketEndPathReport:
+    """The end path of one isolated run, told to the parent
+    (``IsolatedEndPathFrame``). The main thread of the child writes it, in the
+    steps of the run, so no frame of the end of the run can come before it."""
+
+    def __init__(self, sock: socket.socket, task_id: uuid.UUID) -> None:
+        self._sock = sock
+        self._task_id = task_id
+
+    def latched(self) -> None:
+        """The first frame: the work is 0, and the deadline no longer applies."""
+        _send_child_frame(self._sock, IsolatedEndPathFrame(task_id=self._task_id, work=0))
+
+    def work(self, work: int) -> None:
+        """A frame with the work of the encode so far."""
+        _send_child_frame(self._sock, IsolatedEndPathFrame(task_id=self._task_id, work=work))
+
+
 def _cancel_isolated_run(runs: IsolatedRuns, frame: core.CancelRunFrame) -> None:
     """Control thread: give the stop of ``frame`` (an operator cancel, or a
     lost claim) to the run of this isolated child. A cancel of a run that the child does not run now
@@ -954,6 +1037,8 @@ def _cancel_isolated_run(runs: IsolatedRuns, frame: core.CancelRunFrame) -> None
             logger.info('Task %s was cancelled while its body runs', task_id)
         case CancelAfterBody():
             logger.info('Task %s was cancelled after its body ended', task_id)
+        case CancelInEndPath():
+            logger.info('Task %s was cancelled while its result is encoded', task_id)
         case CancelEarlierCause() | CancelAfterEnd() | NotThisRun():
             logger.debug('The cancel of task %s found no run to cancel', task_id)
         case _ as unreachable:
@@ -1418,7 +1503,7 @@ def _serve_next_frame(
             _refuse_run_on_a_child_to_retire(after_run, frame)
             # The run counts for the run lease until its report is sent.
             held.begin_run()
-            cancel = runs.begin(frame.task_id)
+            cancel = runs.begin(frame.task_id, _SocketEndPathReport(sock, frame.task_id))
             returned = _run_or_exit(runners.run_task, frame, init, task_loop, cancel)
             reported = _report_run(
                 sock,
@@ -1573,7 +1658,7 @@ def main(argv: Sequence[str]) -> NoReturn:
         sys.exit(BAD_ARGUMENTS_EXIT_CODE)
     fd, parent_pid = parsed
     serve_program(
-        socket.socket(fileno=fd),
+        open_parent_channel(fd),
         parent_pid,
         boot_app,
         production_runners(),

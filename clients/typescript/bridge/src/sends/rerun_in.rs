@@ -73,7 +73,8 @@ use crate::sends::send_in::{
     ReleaseLineStageRecord, SendInRetryName, SqlStateRecord, TransactionAfterName,
 };
 use crate::values::boundary::{
-    epoch_micros_of, instant_of_epoch_micros, text_of_uuid, uuid_of_text, BoundaryRefusal,
+    bigint_of_i64, epoch_micros_of, instant_of_epoch_micros, text_of_uuid, uuid_of_text,
+    BoundaryRefusal,
 };
 use crate::values::catalog_values::RawCatalogError;
 use crate::values::core_failures::CauseRecord;
@@ -106,6 +107,7 @@ pub enum RerunInErrorCodeName {
     ReleaseLineNewer,
     ReleaseLineSuperseded,
     ReleaseLineNotYetAdvanced,
+    ReleaseLineMigrationFailed,
     TransactionOnOtherDatabase,
     Refused,
     ClientFamilyMismatch,
@@ -130,6 +132,7 @@ impl From<RerunInErrorCode> for RerunInErrorCodeName {
             RerunInErrorCode::ReleaseLineNewer => Self::ReleaseLineNewer,
             RerunInErrorCode::ReleaseLineSuperseded => Self::ReleaseLineSuperseded,
             RerunInErrorCode::ReleaseLineNotYetAdvanced => Self::ReleaseLineNotYetAdvanced,
+            RerunInErrorCode::ReleaseLineMigrationFailed => Self::ReleaseLineMigrationFailed,
             RerunInErrorCode::TransactionOnOtherDatabase => Self::TransactionOnOtherDatabase,
             RerunInErrorCode::Refused => Self::Refused,
             RerunInErrorCode::ClientFamilyMismatch => Self::ClientFamilyMismatch,
@@ -330,6 +333,19 @@ pub enum RerunInErrorDetail {
     ReleaseLineNotYetAdvanced {
         stored: ReleaseLineStageRecord,
         own_line: u32,
+    },
+    /// An advance from a line below this build's line stopped: the stored
+    /// line records a migration of the advance that failed for good. `version` is the
+    /// migration, `failed_at` the recorded instant as the core's text of a
+    /// UTC instant.
+    ReleaseLineMigrationFailed {
+        from_line: u32,
+        to_line: u32,
+        own_line: u32,
+        version: BigInt,
+        sqlstate: String,
+        failure: String,
+        failed_at: String,
     },
     TransactionOnOtherDatabase {
         database: String,
@@ -956,6 +972,17 @@ fn error_detail(error: BridgeRerunError) -> RerunInErrorDetail {
         }
         RerunInError::ReleaseLineNotYetAdvanced { stored, own_line: own } => {
             RerunInErrorDetail::ReleaseLineNotYetAdvanced { stored: stored.into(), own_line: line_number(own) }
+        }
+        RerunInError::ReleaseLineMigrationFailed { failed } => {
+            RerunInErrorDetail::ReleaseLineMigrationFailed {
+                from_line: line_number(failed.from),
+                to_line: line_number(failed.to),
+                own_line: line_number(failed.own_line),
+                version: bigint_of_i64(failed.version),
+                sqlstate: failed.sqlstate.to_string(),
+                failure: failed.failure,
+                failed_at: failed.failed_at.to_string(),
+            }
         }
         RerunInError::TransactionOnOtherDatabase { database, expected, found } => {
             RerunInErrorDetail::TransactionOnOtherDatabase {

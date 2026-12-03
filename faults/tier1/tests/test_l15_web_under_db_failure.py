@@ -31,6 +31,7 @@ import asyncio
 import json
 import os
 import time
+import traceback
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -122,6 +123,7 @@ CTL_HEALTHCHECK_TIMEOUT_S: Final = 45.0
 CTL_EXEC_TIMEOUT_S: Final = 60.0
 FLEET_INTERVAL_EXTRA_S: Final = 0.5
 CLEANUP_STOP_TIMEOUT_S: Final = 15.0
+SETUP_ERROR_FRAME_COUNT: Final = 4
 
 DEFAULT_RUST_DIRECT_DB_URL: Final = (
     'postgresql://horsies:horsies@postgres:5432/horsies_faults_rust'
@@ -313,7 +315,18 @@ def _http_request_sync(
                 transport_error=None,
             )
     except urllib.error.HTTPError as exc:
-        body = exc.read().decode('utf-8', errors='replace')
+        # The status line arrived; the body read can still hit the socket timeout. A raise
+        # from inside this handler is not caught by the sibling handlers below.
+        try:
+            body = exc.read().decode('utf-8', errors='replace')
+        except (TimeoutError, OSError) as body_exc:
+            return _HttpRawResponse(
+                status_code=int(exc.code),
+                body='',
+                elapsed_s=round(time.monotonic() - t0, 3),
+                timed_out=isinstance(body_exc, TimeoutError),
+                transport_error=f'body_read: {type(body_exc).__name__}: {body_exc}',
+            )
         return _HttpRawResponse(
             status_code=int(exc.code),
             body=body,
@@ -347,6 +360,16 @@ def _http_request_sync(
             timed_out=False,
             transport_error=f'{type(exc).__name__}: {exc}',
         )
+
+
+def _describe_setup_error(exc: BaseException) -> str:
+    """Return ``Type: text`` plus the innermost frames (file:line in function) of ``exc``."""
+    frames = traceback.extract_tb(exc.__traceback__)[-SETUP_ERROR_FRAME_COUNT:]
+    where = ' <- '.join(
+        f'{os.path.basename(frame.filename)}:{frame.lineno} in {frame.name}'
+        for frame in reversed(frames)
+    )
+    return f'{type(exc).__name__}: {exc} [{where}]'
 
 
 async def _http_request(
@@ -830,7 +853,7 @@ async def _run_l15_cold_row(env: FaultEnv, client_key: str) -> None:
     except AssertionError:
         raise
     except Exception as exc:
-        setup_errors.append(f'{type(exc).__name__}: {exc}')
+        setup_errors.append(_describe_setup_error(exc))
         setup_failed = True
     finally:
         _cleanup_l15_services(
@@ -1180,7 +1203,7 @@ async def _run_l15_warm_row(
     except AssertionError:
         raise
     except Exception as exc:
-        setup_errors.append(f'{type(exc).__name__}: {exc}')
+        setup_errors.append(_describe_setup_error(exc))
         setup_failed = True
     finally:
         _cleanup_l15_services(

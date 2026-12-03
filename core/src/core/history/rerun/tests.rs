@@ -1861,11 +1861,12 @@ async fn own_transaction_driver_errors_are_classified_by_sqlstate() {
 }
 
 /// A rerun in the handle's own transaction whose write meets the send
-/// function that an advance dropped is `ReleaseLineAdvanced`: the
+/// function that an advance dropped is `ReleaseLineSuperseded`: the
 /// transaction is discarded and one read of the line, within the deadline of
-/// the rerun, finds the database past this build's line. Nothing committed.
+/// the rerun, finds the advance away from this build's line. Nothing
+/// committed.
 #[tokio::test]
-async fn a_rerun_that_meets_a_dropped_function_after_the_advance_is_release_line_advanced() {
+async fn a_rerun_that_meets_a_dropped_function_after_the_advance_is_release_line_superseded() {
     let pool = crate::test_support::migrated_pool().await;
     let broker = PostgresBroker::from_test_url(pool.url(), ClientFamily::Rust);
     let (source, _) = seed_source(&pool, TerminalSource::Failed, false, None).await;
@@ -1884,21 +1885,19 @@ async fn a_rerun_that_meets_a_dropped_function_after_the_advance_is_release_line
         .await
         .expect_err("the send function is gone");
 
-    let RerunError::ReleaseLineAdvanced {
-        past,
+    let RerunError::ReleaseLineSuperseded {
         own_line: own,
+        to_line,
         cause,
     } = &refused
     else {
-        panic!("expected ReleaseLineAdvanced, got {refused:?}");
+        panic!("expected ReleaseLineSuperseded, got {refused:?}");
     };
     assert_eq!(*own, crate::broker::release_line::RELEASE_LINE);
     assert_eq!(
-        *past,
-        crate::broker::release_line::PastLine::Superseded {
-            to_line: crate::broker::release_line::ReleaseLine::from_stored(own.as_sql() + 1)
-                .expect("the next line"),
-        }
+        *to_line,
+        crate::broker::release_line::ReleaseLine::from_stored(own.as_sql() + 1)
+            .expect("the next line"),
     );
     assert!(
         crate::broker::release_line::names_a_missing_object(cause),

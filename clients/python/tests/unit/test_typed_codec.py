@@ -1541,6 +1541,19 @@ class TestAdapterCache:
         a2 = _get_adapter(list[int])
         assert a1 is a2
 
+    def test_equal_unions_in_another_order_get_separate_adapters(self) -> None:
+        assert (int | str) == (str | int)
+
+        assert _get_adapter(int | str) is not _get_adapter(str | int)
+
+    def test_the_order_counts_at_every_depth(self) -> None:
+        assert list[int | str] == list[str | int]
+
+        assert _get_adapter(list[int | str]) is not _get_adapter(list[str | int])
+
+    def test_the_same_union_returns_the_same_adapter(self) -> None:
+        assert _get_adapter(int | str) is _get_adapter(int | str)
+
 
 # ---------------------------------------------------------------------------
 # TaskResult envelope primitives — phase 5/6 regression coverage

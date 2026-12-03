@@ -669,12 +669,25 @@ pub fn send_error_from_enqueue(
             message,
             cause: BrokerRefusalCause::Check,
         },
-        BrokerError::ReleaseLineAdvanced { past, own_line, .. } => release_line_send_error(
+        BrokerError::ReleaseLineNewer {
+            stored, own_line, ..
+        } => release_line_send_error(
             task_id,
             payload,
             message,
             RefusedWriteLine::Advanced {
-                past: *past,
+                past: PastLine::Newer { stored: *stored },
+                own_line: *own_line,
+            },
+        ),
+        BrokerError::ReleaseLineSuperseded {
+            own_line, to_line, ..
+        } => release_line_send_error(
+            task_id,
+            payload,
+            message,
+            RefusedWriteLine::Advanced {
+                past: PastLine::Superseded { to_line: *to_line },
                 own_line: *own_line,
             },
         ),
@@ -1748,10 +1761,8 @@ mod tests {
         let fence_cause = || Box::new(statement_not_sent());
         let newer_cases = [
             (
-                BrokerError::ReleaseLineAdvanced {
-                    past: PastLine::Newer {
-                        stored: LineStage::Settled { line: line(3) },
-                    },
+                BrokerError::ReleaseLineNewer {
+                    stored: LineStage::Settled { line: line(3) },
                     own_line: own,
                     cause: fence_cause(),
                 },
@@ -1783,9 +1794,9 @@ mod tests {
             }
         }
         let superseded_cases = [
-            BrokerError::ReleaseLineAdvanced {
-                past: PastLine::Superseded { to_line: line(3) },
+            BrokerError::ReleaseLineSuperseded {
                 own_line: own,
+                to_line: line(3),
                 cause: fence_cause(),
             },
             BrokerError::ReleaseLine(ReleaseLineRefusal::Superseded {
@@ -1917,12 +1928,10 @@ mod tests {
         let newer = send_error_from_enqueue(
             Uuid::from_u128(9),
             sample_payload(),
-            &BrokerError::ReleaseLineAdvanced {
-                past: PastLine::Newer {
-                    stored: crate::broker::release_line::LineStage::Migrating {
-                        from: line(3),
-                        to: line(4),
-                    },
+            &BrokerError::ReleaseLineNewer {
+                stored: crate::broker::release_line::LineStage::Migrating {
+                    from: line(3),
+                    to: line(4),
                 },
                 own_line: line(2),
                 cause: Box::new(statement_not_sent()),
@@ -1938,9 +1947,9 @@ mod tests {
         let superseded = send_error_from_enqueue(
             Uuid::from_u128(9),
             sample_payload(),
-            &BrokerError::ReleaseLineAdvanced {
-                past: PastLine::Superseded { to_line: line(3) },
+            &BrokerError::ReleaseLineSuperseded {
                 own_line: line(2),
+                to_line: line(3),
                 cause: Box::new(statement_not_sent()),
             },
         );

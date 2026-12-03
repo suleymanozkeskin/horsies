@@ -42,6 +42,7 @@ from horsies.core.types.result import Ok, Result
 from horsies.core.worker import child_main, child_runner, thread_runner
 from horsies.core.worker.child_frames import (
     ChildFrame,
+    EndProgressFrame,
     RssMb,
     SeatTimedOut,
     SharedResultFrame,
@@ -72,7 +73,7 @@ from tests.fixtures.core_frames import (
     shared_run_frame,
     thread_work,
 )
-from tests.fixtures.run_return import STARTED, STARTED_AT
+from tests.fixtures.run_return import STARTED, STARTED_AT, text_of_envelope
 
 pytestmark = [pytest.mark.unit]
 
@@ -215,7 +216,7 @@ def _set_running(seat_return: SeatReturn) -> ResultEnvelope:
 
 
 def _result(envelope: ResultEnvelope, ok_type: Any) -> TaskOutcome[Any, TaskError]:
-    return decode_task_result(loads_json(envelope.text).unwrap(), ok_type)
+    return decode_task_result(loads_json(text_of_envelope(envelope.text)).unwrap(), ok_type)
 
 
 def _failed(outcome: TaskOutcome[Any, TaskError]) -> TaskError:
@@ -404,6 +405,12 @@ class _RecordingWriter:
     def send_result(self, task_name: str, frame: SharedResultFrame) -> None:
         _ = task_name
         self.send(frame)
+
+    def set_progress(self, frame: EndProgressFrame) -> None:
+        _ = frame
+
+    def clear_progress(self, dispatch: int) -> None:
+        _ = dispatch
 
     def results(self) -> list[SharedResultFrame]:
         with self._lock:

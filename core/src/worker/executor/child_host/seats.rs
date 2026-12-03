@@ -20,7 +20,10 @@
 //!   writes no marker. A body, or work it started with `spawn_in_run`,
 //!   that holds a runtime thread for 5 s in one poll is reported with
 //!   `loop_blocked` and its run as the culprit, and the parent kills the
-//!   child. A host loop that has not turned for 5 s is reported the same
+//!   child. The encode of a result that a body
+//!   returned, and the envelope of that result, are not held polls: they run
+//!   under `block_in_place` (`in_end_path`) and no runtime worker waits for
+//!   them. A host loop that has not turned for 5 s is reported the same
 //!   way (`event_loop`).
 //! - Shared thread: up to `seats` blocking bodies at once, each on a seat
 //!   thread. A thread cannot be stopped: at the deadline `deadline_fired` is
@@ -30,6 +33,17 @@
 //!   cancel. When the app gives a host loop (the main thread that hands
 //!   each run to the host), a watch thread reports a block of that loop
 //!   with `loop_blocked`, with no named culprit.
+//!
+//! The end path of a run (the encode and the checks of its result after the
+//! body returned, `end_path`): the body asks the latch (`enter_end_path`) when
+//! it returns. `Latched`: the deadline no longer applies to the run, and an
+//! operator cancel or a lost claim still stops the end path. `AlreadyStopped`:
+//! the deadline or a stop came first, its frame is queued, and the end path
+//! does not run. While the end path works, the child writes `end_progress`
+//! frames (one progress entry per run, at most one per interval, only with a
+//! larger count): the seat task of an async run, a ticker task of a thread run.
+//! A stop in the end path of a thread run sends `cancel_fired` only after the
+//! end path stopped.
 //!
 //! The operator cancel of a run (`cancel_run`, protocol version 4): the
 //! cancel statement has moved the row to history and recorded the attempt
@@ -82,6 +96,9 @@ use tokio::task::JoinError;
 use uuid::Uuid;
 
 use super::body_scope::{BodyOutcome, OpenBody, SpanSource};
+use super::end_path::{
+    AsyncProgress, BlockingLatch, EndPathEntry, IsolatedReports, ProgressTicker, ThreadEndPath,
+};
 use super::event_loop::{HostCulprit, HostLoopWatched, HostPass};
 use super::host_core::{end_after_core_stop, CoreStopEnd, CoreStopMoment, HostCoreState};
 use super::link::FrameWriter;
@@ -93,12 +110,11 @@ use super::run::{
     start_attempt, HostContext, Prepared, RunFacts, Started,
 };
 use super::run_work::{
-    left_report, millis_since, stuck_report, Alive, CancelCause, Fire, PollsNow, RoundsEnd,
-    RunCancelSignal, RunPolls, RunScope, SignalState, WorkWait, ISOLATED_LEFTOVER_GRACE,
+    in_end_path, left_report, millis_since, stuck_report, Alive, CancelCause, Fire, PollsNow,
+    RoundsEnd, RunCancelSignal, RunPolls, RunScope, SignalState, WorkWait, ISOLATED_LEFTOVER_GRACE,
 };
 use crate::core::task::error::{OperationalCode, TaskError};
 use crate::core::task::fn_trait::{AsyncTaskFn, RawTaskResult, RegisteredTask, TaskModule};
-use crate::core::task::result::TaskResult;
 use crate::events::AttemptStart;
 use crate::worker::executor::protocol::{
     BlockedWhere, BodyEnd, BodyReturnedFrame, CancelGraceMs, CancelRunCause, CancelTarget,
@@ -306,7 +322,7 @@ async fn serve_isolated_run(
     frames: &mut mpsc::Receiver<ParentFrame>,
 ) -> AfterIsolatedRun {
     let task_id = run.task_id;
-    let scope = RunScope::new(run.task_attempt());
+    let scope = RunScope::isolated(run.task_attempt(), context.writer.clone(), task_id);
     // The run counts for the run lease until it returned.
     let _held = context.held_runs.hold_one();
     let ran = run_isolated(context, run, &scope);
@@ -314,6 +330,7 @@ async fn serve_isolated_run(
     loop {
         tokio::select! {
             after = &mut ran => return after_isolated_run(after, AfterIsolatedRun::ReadOn),
+
             frame = frames.recv() => match frame {
                 Some(ParentFrame::CancelRun {
                     target: CancelTarget::Isolated { task_id: target },
@@ -460,7 +477,7 @@ pub(super) async fn run_isolated(
         }
     };
     match scope.cancel_state() {
-        SignalState::NotFired => {}
+        SignalState::NotFired | SignalState::EndPath => {}
         SignalState::Fired {
             cause: CancelCause::Operator | CancelCause::ClaimLost,
         } => {
@@ -489,9 +506,13 @@ pub(super) async fn run_isolated(
                         workflow,
                     },
                 );
-                let result = isolated_body(scope, &facts.task_name, *task, input, body).await;
+                let mut reports = IsolatedReports::to(&context.writer, facts.task_id, scope);
+                let result =
+                    isolated_body(scope, &facts.task_name, *task, input, body, &mut reports).await;
                 match scope.cancel_state() {
-                    SignalState::NotFired => result_end(result),
+                    SignalState::NotFired | SignalState::EndPath => {
+                        result_end(&facts.task_name, result)
+                    }
                     SignalState::Fired {
                         cause: CancelCause::Operator | CancelCause::ClaimLost,
                     } => {
@@ -535,14 +556,15 @@ pub(super) async fn isolated_body(
     task: RegisteredTask,
     input: Vec<u8>,
     body: OpenBody,
+    reports: &mut IsolatedReports<'_>,
 ) -> RawTaskResult {
     let span = body.span();
     let result = match task {
         RegisteredTask::Async { task, metadata } => joined_result(
             task_name,
             metadata.module,
-            scope
-                .spawn_body(task_name, async_body_in(task, input, span))
+            reports
+                .until(scope.spawn_body(task_name, async_body_in(task, input, span)))
                 .await,
         ),
         RegisteredTask::Blocking { task, metadata } => {
@@ -558,11 +580,12 @@ pub(super) async fn isolated_body(
                     &span,
                     attempt,
                     cancel,
+                    BlockingLatch::Signal,
                 )
             });
-            match thread.await {
+            match reports.until(thread).await {
                 Ok(result) => result,
-                Err(error) => TaskResult::Err(TaskError::built_in(
+                Err(error) => RawTaskResult::Err(TaskError::built_in(
                     OperationalCode::UnhandledException,
                     format!(
                         "the thread of blocking task '{task_name}' ended with no result: {error}"
@@ -572,7 +595,9 @@ pub(super) async fn isolated_body(
         }
     };
     match scope.cancel_state() {
-        SignalState::NotFired => body.close(&BodyOutcome::of_result(&result)),
+        SignalState::NotFired | SignalState::EndPath => {
+            body.close(&BodyOutcome::of_result(&result));
+        }
         SignalState::Fired {
             cause: CancelCause::Operator,
         } => body.close(&BodyOutcome::Cancelled),
@@ -1094,11 +1119,16 @@ async fn async_seat_run(
                     },
                     _,
                 ) => unreachable!("{NO_DEADLINE_BEFORE_BODY}"),
-                (SignalState::NotFired, AsyncSeatWork::Refusal(refusal)) => (
-                    SeatEnd::Finished(refusal_end(&facts.task_name, &refusal)),
-                    Marker::Write,
-                ),
-                (SignalState::NotFired, AsyncSeatWork::Task { timeout, grace }) => {
+                (SignalState::NotFired | SignalState::EndPath, AsyncSeatWork::Refusal(refusal)) => {
+                    (
+                        SeatEnd::Finished(refusal_end(&facts.task_name, &refusal)),
+                        Marker::Write,
+                    )
+                }
+                (
+                    SignalState::NotFired | SignalState::EndPath,
+                    AsyncSeatWork::Task { timeout, grace },
+                ) => {
                     let body = SeatBody {
                         run_ref,
                         facts,
@@ -1133,8 +1163,8 @@ fn joined_result(
 ) -> RawTaskResult {
     match joined {
         Ok(Ok(result)) => result,
-        Ok(Err(record)) => TaskResult::Err(super::panic::panic_error(task_name, module, record)),
-        Err(error) => TaskResult::Err(TaskError::built_in(
+        Ok(Err(record)) => RawTaskResult::Err(super::panic::panic_error(task_name, module, record)),
+        Err(error) => RawTaskResult::Err(TaskError::built_in(
             OperationalCode::UnhandledException,
             format!("the async body of task '{task_name}' ended with no result: {error}"),
         )),
@@ -1209,59 +1239,90 @@ async fn async_body(
     let deadline = tokio::time::sleep(Duration::from_millis(timeout.get()));
     tokio::pin!(deadline);
     let cancel = scope.cancel_signal();
-    let outcome = tokio::select! {
-        joined = &mut handle => {
-            let result = joined_result(&facts.task_name, module, joined);
-            match scope.cancel_state() {
-                SignalState::NotFired => {
-                    open.close(&BodyOutcome::of_result(&result));
-                    let end = result_end(result);
-                    after_return(context, run_ref, &scope, end, grace, started_at).await
-                }
-                SignalState::Fired { cause: CancelCause::Operator } => {
-                    // The body returned after the operator cancel: what it
-                    // returned is dropped.
-                    open.close(&BodyOutcome::Cancelled);
-                    stop_after_cancel(context, run_ref, &scope, grace).await
-                }
-                SignalState::Fired { cause: CancelCause::ClaimLost } => {
-                    // The body returned after the stop of the lost claim:
-                    // what it returned is dropped.
-                    open.close(&BodyOutcome::ClaimLost);
-                    stop_after_cancel(context, run_ref, &scope, grace).await
-                }
-                SignalState::Fired { cause: CancelCause::Deadline } => {
-                    unreachable!("the seat fires the deadline only after the deadline won")
+    let mut progress = AsyncProgress::new(run_ref, cancel.clone());
+    let mut deadline_applies = DeadlineApplies::Yes;
+    let outcome = loop {
+        // An arm that ends the run breaks out of the loop with its end; an
+        // arm that does not (the deadline of a run in its end path, a
+        // progress tick) lets the wait go on.
+        tokio::select! {
+            joined = &mut handle => {
+                let result = joined_result(&facts.task_name, module, joined);
+                break match scope.cancel_state() {
+                    SignalState::NotFired | SignalState::EndPath => {
+                        open.close(&BodyOutcome::of_result(&result));
+                        // The scan and the copy of the result run off the runtime
+                        // worker: no other run, timer or deadline waits for them.
+                        let end = in_end_path(|| result_end(&facts.task_name, result));
+                        after_return(context, run_ref, &scope, end, grace, started_at).await
+                    }
+                    SignalState::Fired { cause: CancelCause::Operator } => {
+                        // The body returned after the operator cancel: what it
+                        // returned is dropped.
+                        open.close(&BodyOutcome::Cancelled);
+                        stop_after_cancel(context, run_ref, &scope, grace).await
+                    }
+                    SignalState::Fired { cause: CancelCause::ClaimLost } => {
+                        // The body returned after the stop of the lost claim:
+                        // what it returned is dropped.
+                        open.close(&BodyOutcome::ClaimLost);
+                        stop_after_cancel(context, run_ref, &scope, grace).await
+                    }
+                    SignalState::Fired { cause: CancelCause::Deadline } => {
+                        unreachable!("the seat fires the deadline only after the deadline won")
+                    }
+                };
+            }
+            () = &mut deadline, if deadline_applies == DeadlineApplies::Yes => {
+                match scope.fire_cancel(CancelCause::Deadline) {
+                    Fire::Won => {
+                        open.close(&BodyOutcome::TimedOut);
+                        // The body runs on: it sees the signal and has the grace to
+                        // end.
+                        context.writer.send(ChildFrame::DeadlineFired(run_ref)).await;
+                        stop_after_signal(context, run_ref, &scope, grace).await;
+                        break (SeatEnd::TimedOut, Marker::Skip);
+                    }
+                    Fire::AlreadyFired => {
+                        // A stop of the parent fired first: the deadline adds
+                        // nothing.
+                        let cause = cancel.fired_cause().await;
+                        open.close(&BodyOutcome::of_parent_stop(cause));
+                        break stop_after_cancel(context, run_ref, &scope, grace).await;
+                    }
+                    Fire::EndPath => {
+                        // The body returned first: the deadline no longer
+                        // applies. The run waits on for its end path and for a
+                        // stop.
+                        deadline_applies = DeadlineApplies::No;
+                    }
                 }
             }
-        }
-        () = &mut deadline => match scope.fire_cancel(CancelCause::Deadline) {
-            Fire::Won => {
-                open.close(&BodyOutcome::TimedOut);
-                // The body runs on: it sees the signal and has the grace to
-                // end.
-                context.writer.send(ChildFrame::DeadlineFired(run_ref)).await;
-                stop_after_signal(context, run_ref, &scope, grace).await;
-                (SeatEnd::TimedOut, Marker::Skip)
-            }
-            Fire::AlreadyFired => {
-                // A stop of the parent fired first: the deadline adds
-                // nothing.
-                let cause = cancel.fired_cause().await;
+            cause = cancel.fired_cause() => {
+                // Before the deadline branch fires it, only a stop of the parent
+                // (an operator cancel, or a lost claim) fires the signal.
                 open.close(&BodyOutcome::of_parent_stop(cause));
-                stop_after_cancel(context, run_ref, &scope, grace).await
+                break stop_after_cancel(context, run_ref, &scope, grace).await;
             }
-        },
-        cause = cancel.fired_cause() => {
-            // Before the deadline branch fires it, only a stop of the parent
-            // (an operator cancel, or a lost claim) fires the signal.
-            open.close(&BodyOutcome::of_parent_stop(cause));
-            stop_after_cancel(context, run_ref, &scope, grace).await
+            () = progress.next_tick() => {
+                // The end path works: tell the parent, so that its backstop
+                // does not end a child that moves. A report is a slot entry; it
+                // never waits.
+                let _report = progress.report(&context.writer);
+            }
         }
     };
     scope.close();
     watch.unregister(run_ref.dispatch);
     outcome
+}
+
+/// Whether the deadline of a shared async run still applies. It stops
+/// applying when the body returned first (the latch of the end path).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DeadlineApplies {
+    Yes,
+    No,
 }
 
 /// The body returned before its deadline: the deadline no longer applies.
@@ -1433,8 +1494,9 @@ impl PollWatch {
     }
 
     /// The `loop_blocked` frame of a host loop that has not turned for
-    /// `blocked_ms`. The culprit is the run of the held task while that run
-    /// is in flight on a seat; else no run is named.
+    /// `blocked_ms`, not counting the end-path time that the host
+    /// bracketed. The culprit is the run of the held task while that run is
+    /// in flight on a seat; else no run is named.
     pub(super) fn host_loop_frame(&self, blocked_ms: u64, culprit: HostCulprit) -> ChildFrame {
         let culprit = match culprit {
             HostCulprit::Unknown => LoopCulprit::Unknown,
@@ -1475,8 +1537,14 @@ impl PollWatch {
     /// progress past the limit, each run reported once. The location is the
     /// task name for the body, the work's name for work.
     pub(super) fn blocked_reports(&self) -> Vec<ChildFrame> {
+        self.blocked_reports_after(LOOP_BLOCK_LIMIT)
+    }
+
+    /// [`Self::blocked_reports`] with `block_limit` in place of the limit of
+    /// the protocol (the seam of the tests).
+    pub(super) fn blocked_reports_after(&self, block_limit: Duration) -> Vec<ChildFrame> {
         let now = millis_since(self.epoch).saturating_add(1);
-        let limit = u64::try_from(LOOP_BLOCK_LIMIT.as_millis()).unwrap_or(u64::MAX);
+        let limit = u64::try_from(block_limit.as_millis()).unwrap_or(u64::MAX);
         let mut runs = lock_runs(&self.runs);
         let mut frames = Vec::new();
         for watched in runs.values_mut() {
@@ -1620,8 +1688,10 @@ pub(super) async fn serve_shared_thread(
 /// the loss of the claim). A body that runs gets the
 /// cancel in its cancel state, and `cancel_fired` is queued at once; the
 /// thread runs on. A cancel before the body starts is kept for the seat,
-/// which sends `cancel_fired` itself. A run that ended, or whose deadline
-/// fired first, ignores the cancel.
+/// which sends `cancel_fired` itself. A body whose end path runs gets the
+/// cancel in its cancel state and no frame: its seat thread sends
+/// `cancel_fired` after the end path stopped. A run that ended, or whose
+/// deadline fired first, ignores the cancel.
 async fn cancel_thread_run(
     context: &HostContext,
     cancels: &InFlightRuns<ThreadSeatCancel>,
@@ -1639,6 +1709,11 @@ async fn cancel_thread_run(
             let _earlier = seat.report.send_replace(CancelReport::Queued);
         }
         GateCancel::BeforeBody => {
+            let _fired = seat.signal.fire(cancel_cause_of(cause));
+        }
+        GateCancel::EndPath => {
+            // The end path stops at its next block. `cancel_fired` waits for
+            // that: the seat thread sends it after its end path stopped.
             let _fired = seat.signal.fire(cancel_cause_of(cause));
         }
         GateCancel::RunEnded => log_ignored_cancel(target),
@@ -1751,14 +1826,29 @@ const GATE_CANCELLED_BEFORE_BODY: u8 = 4;
 const GATE_CANCEL_FIRED: u8 = 5;
 /// The stop of a lost claim came first while the body ran.
 const GATE_CLAIM_LOST_FIRED: u8 = 6;
+/// The body returned first and its end path runs ([`RunGate::enter_end_path`]).
+const GATE_END_PATH: u8 = 7;
+/// An operator cancel stopped the end path.
+const GATE_END_PATH_CANCEL_STOPPED: u8 = 8;
+/// The stop of a lost claim stopped the end path.
+const GATE_END_PATH_CLAIM_LOST_STOPPED: u8 = 9;
 
 /// Which came first for a thread run whose body ran: its return, its
 /// deadline, or a stop of the parent (an operator cancel, or a lost claim).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum GateEnd {
+    /// The body returned first, with its end path latched or not.
     Returned,
     DeadlineFired,
-    CancelFired { cause: CancelRunCause },
+    /// A stop came while the body ran; its `cancel_fired` is queued.
+    CancelFired {
+        cause: CancelRunCause,
+    },
+    /// A stop came in the end path of the body. No frame is queued: the
+    /// seat thread sends `cancel_fired` after its end path stopped.
+    EndPathStopped {
+        cause: CancelRunCause,
+    },
 }
 
 /// Whether the body of a thread run starts.
@@ -1787,6 +1877,9 @@ pub(super) enum GateCancel {
     /// The body returned, its deadline fired, or the run ended with no body:
     /// the cancel changes nothing.
     RunEnded,
+    /// The body returned and its end path runs: the cancel stops the end
+    /// path. The caller fires the signal and sends no frame.
+    EndPath,
 }
 
 /// One gate per thread run. The body starts once, unless an operator cancel
@@ -1846,39 +1939,78 @@ impl RunGate {
     /// A stop of the parent for `cause`: an operator cancel, or a lost
     /// claim.
     pub(super) fn cancel(&self, cause: CancelRunCause) -> GateCancel {
-        let fired = match cause {
-            CancelRunCause::Operator => GATE_CANCEL_FIRED,
-            CancelRunCause::ClaimLost => GATE_CLAIM_LOST_FIRED,
+        let (fired, end_path_stopped) = match cause {
+            CancelRunCause::Operator => (GATE_CANCEL_FIRED, GATE_END_PATH_CANCEL_STOPPED),
+            CancelRunCause::ClaimLost => (GATE_CLAIM_LOST_FIRED, GATE_END_PATH_CLAIM_LOST_STOPPED),
         };
         let changed =
             self.0
                 .fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| match state {
                     GATE_STARTING => Some(GATE_CANCELLED_BEFORE_BODY),
                     GATE_RUNNING => Some(fired),
+                    GATE_END_PATH => Some(end_path_stopped),
                     _ => None,
                 });
         match changed {
             Ok(GATE_STARTING) => GateCancel::BeforeBody,
             Ok(GATE_RUNNING) => GateCancel::BodyRunning,
+            Ok(GATE_END_PATH) => GateCancel::EndPath,
             Ok(other) => unreachable!("a cancel changed the gate from state {other}"),
             Err(_) => GateCancel::RunEnded,
         }
     }
 
-    /// The return of the body: which one won.
-    pub(super) fn finish(&self) -> GateEnd {
+    /// The body returned: the latch of its end path. One atomic step
+    /// against the deadline and against a stop. `Latched`: the body returned
+    /// first; the deadline now loses its step ([`Self::fire_deadline`]), and
+    /// a stop moves the gate to an end-path stop. `AlreadyStopped`: the
+    /// deadline or a stop came first, and its frame is queued. A second call
+    /// answers `Latched` while the end path runs, and the stop that ended it
+    /// after a stop.
+    pub(super) fn enter_end_path(&self) -> EndPathEntry {
         match self.0.compare_exchange(
             GATE_RUNNING,
-            GATE_RETURNED,
+            GATE_END_PATH,
             Ordering::AcqRel,
             Ordering::Acquire,
         ) {
+            Ok(_) | Err(GATE_END_PATH) => EndPathEntry::Latched,
+            Err(GATE_DEADLINE_FIRED) => EndPathEntry::AlreadyStopped {
+                cause: CancelCause::Deadline,
+            },
+            Err(GATE_CANCEL_FIRED | GATE_END_PATH_CANCEL_STOPPED) => EndPathEntry::AlreadyStopped {
+                cause: CancelCause::Operator,
+            },
+            Err(GATE_CLAIM_LOST_FIRED | GATE_END_PATH_CLAIM_LOST_STOPPED) => {
+                EndPathEntry::AlreadyStopped {
+                    cause: CancelCause::ClaimLost,
+                }
+            }
+            Err(other) => unreachable!("a thread run entered its end path in state {other}"),
+        }
+    }
+
+    /// The return of the body: which one won.
+    pub(super) fn finish(&self) -> GateEnd {
+        let changed =
+            self.0
+                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| match state {
+                    GATE_RUNNING | GATE_END_PATH => Some(GATE_RETURNED),
+                    _ => None,
+                });
+        match changed {
             Ok(_) => GateEnd::Returned,
             Err(GATE_DEADLINE_FIRED) => GateEnd::DeadlineFired,
             Err(GATE_CANCEL_FIRED) => GateEnd::CancelFired {
                 cause: CancelRunCause::Operator,
             },
             Err(GATE_CLAIM_LOST_FIRED) => GateEnd::CancelFired {
+                cause: CancelRunCause::ClaimLost,
+            },
+            Err(GATE_END_PATH_CANCEL_STOPPED) => GateEnd::EndPathStopped {
+                cause: CancelRunCause::Operator,
+            },
+            Err(GATE_END_PATH_CLAIM_LOST_STOPPED) => GateEnd::EndPathStopped {
                 cause: CancelRunCause::ClaimLost,
             },
             Err(other) => unreachable!("the body of a thread run returned in state {other}"),
@@ -1990,6 +2122,8 @@ fn thread_body(seat: &ThreadSeat, body: &ThreadBody<'_>) -> (SeatEnd, Marker) {
         tokio::time::sleep(Duration::from_millis(timeout.get())).await;
         match timer_gate.fire_deadline() {
             DeadlineFire::Won => {
+                #[cfg(test)]
+                super::deadline_hold::pause(run_ref.task_id).await;
                 // The frame goes out first: a body that returns once it
                 // reads the deadline ends after it.
                 writer.send(ChildFrame::DeadlineFired(run_ref)).await;
@@ -2002,6 +2136,16 @@ fn thread_body(seat: &ThreadSeat, body: &ThreadBody<'_>) -> (SeatEnd, Marker) {
         .app
         .body_scope
         .open(facts, Execution::SharedThread, span);
+    let ticker = Arc::new(ProgressTicker::new(
+        runtime.clone(),
+        context.writer.clone(),
+        run_ref,
+        cancel.signal.clone(),
+    ));
+    let latch = BlockingLatch::Gate(ThreadEndPath::new(
+        Arc::clone(&cancel.gate),
+        Arc::clone(&ticker),
+    ));
     let result = run_blocking_body(
         &task,
         &input,
@@ -2010,15 +2154,27 @@ fn thread_body(seat: &ThreadSeat, body: &ThreadBody<'_>) -> (SeatEnd, Marker) {
         &open.span(),
         facts.task_attempt(),
         cancel.signal.clone(),
+        latch,
     );
-    match cancel.gate.finish() {
+    let gate_end = cancel.gate.finish();
+    // No progress entry of the run is set after this call returns, so none
+    // can follow a later frame of the run.
+    ticker.stop_and_wait();
+    match gate_end {
         GateEnd::Returned => {
             timer.abort();
             open.close(&BodyOutcome::of_result(&result));
-            (SeatEnd::Finished(result_end(result)), Marker::Write)
+            (
+                SeatEnd::Finished(result_end(&facts.task_name, result)),
+                Marker::Write,
+            )
         }
         // The deadline came first: what the body returned is dropped.
         GateEnd::DeadlineFired => {
+            // The deadline task won the gate; its `deadline_fired` frame may
+            // not be queued yet. The end of the run goes after it: wait for
+            // the task to end.
+            let _timer_ended = runtime.block_on(timer);
             open.close(&BodyOutcome::TimedOut);
             (SeatEnd::TimedOut, Marker::Write)
         }
@@ -2029,6 +2185,16 @@ fn thread_body(seat: &ThreadSeat, body: &ThreadBody<'_>) -> (SeatEnd, Marker) {
             timer.abort();
             open.close(&BodyOutcome::of_parent_stop(cancel_cause_of(cause)));
             wait_for_cancel_report(runtime, &cancel.report, run_ref);
+            (SeatEnd::Cancelled(CancelledBody::Ran), Marker::Skip)
+        }
+        // A stop came in the end path: the end path stopped, so the report
+        // goes out now, from this thread and before the end of the run.
+        GateEnd::EndPathStopped { cause } => {
+            timer.abort();
+            open.close(&BodyOutcome::of_parent_stop(cancel_cause_of(cause)));
+            context
+                .writer
+                .send_blocking(ChildFrame::CancelFired(run_ref));
             (SeatEnd::Cancelled(CancelledBody::Ran), Marker::Skip)
         }
     }

@@ -31,8 +31,9 @@ use horsies_core::{
     classify_send_in_failure, AppDatabaseLocation, AppDatabases, BrokerError,
     CallerTransactionAfter, CommandId, CommandIdInvalid, CommandReadError, CommandReadHandleError,
     CommandResult, DeclaredAppDatabase, FoundInstallation, InstallationId, InstallationRecheck,
-    LineAdvanceSeen, SendInFailure, SendInHandleError, SendInRefusal, SendInRetry, SendInStatement,
-    SendKind, SqlStateCode, SqlStateOf, TaskSendApplied, TaskSendInError, TaskSendRefused,
+    LineAdvanceSeen, ReleaseLineMigrationFailed, SendInFailure, SendInHandleError, SendInRefusal,
+    SendInRetry, SendInStatement, SendKind, SqlStateCode, SqlStateOf, TaskSendApplied,
+    TaskSendInError, TaskSendRefused,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -417,6 +418,26 @@ pub struct SendInLineNotYetAdvanced {
     pub retry: &'static str,
 }
 
+/// An advance (`from_line` to `to_line`) from a line below this build's
+/// release line (`own_line`) stopped: the stored line records a migration of
+/// it that failed for good. The server refused schema migration `version` with the SQLSTATE
+/// `sqlstate` and the text `failure`; `failed_at` is the time of the record,
+/// in UTC, as text. Nothing written.
+#[pyclass(module = "horsies._core", frozen, get_all)]
+#[derive(Clone, Debug)]
+pub struct SendInLineMigrationFailed {
+    pub from_line: u16,
+    pub to_line: u16,
+    pub own_line: u16,
+    pub version: i64,
+    pub sqlstate: String,
+    pub failure: String,
+    pub failed_at: String,
+    pub message: String,
+    pub transaction_after: &'static str,
+    pub retry: &'static str,
+}
+
 /// The statement ran on a horsies database of another installation than
 /// the app's handle (`expected`). `found` is the installation id that the
 /// database holds, or `None` when it holds no installation row. Nothing
@@ -501,6 +522,7 @@ pub enum SendInErrorRecord {
     LineNewer(SendInLineNewer),
     LineSuperseded(SendInLineSuperseded),
     LineNotYetAdvanced(SendInLineNotYetAdvanced),
+    LineMigrationFailed(SendInLineMigrationFailed),
     OtherInstallation(SendInOtherInstallation),
     SchemaMissing(SendInSchemaMissing),
     LineNotRead(SendInLineNotRead),
@@ -520,6 +542,7 @@ impl<'py> IntoPyObject<'py> for SendInErrorRecord {
             Self::LineNewer(record) => record.into_bound_py_any(py),
             Self::LineSuperseded(record) => record.into_bound_py_any(py),
             Self::LineNotYetAdvanced(record) => record.into_bound_py_any(py),
+            Self::LineMigrationFailed(record) => record.into_bound_py_any(py),
             Self::OtherInstallation(record) => record.into_bound_py_any(py),
             Self::SchemaMissing(record) => record.into_bound_py_any(py),
             Self::LineNotRead(record) => record.into_bound_py_any(py),
@@ -626,6 +649,29 @@ pub fn error_record(error: BridgeSendInError) -> SendInErrorRecord {
             transaction_after,
             retry,
         }),
+        TaskSendInError::ReleaseLineMigrationFailed { failed } => {
+            let ReleaseLineMigrationFailed {
+                from,
+                to,
+                own_line: own,
+                version,
+                sqlstate,
+                failure,
+                failed_at,
+            } = *failed;
+            SendInErrorRecord::LineMigrationFailed(SendInLineMigrationFailed {
+                from_line: from.get(),
+                to_line: to.get(),
+                own_line: own.get(),
+                version,
+                sqlstate: sqlstate.as_str().to_owned(),
+                failure,
+                failed_at: failed_at.to_string(),
+                message,
+                transaction_after,
+                retry,
+            })
+        }
         TaskSendInError::TransactionOnOtherDatabase {
             database,
             expected,

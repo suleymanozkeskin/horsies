@@ -35,6 +35,12 @@ from horsies.core.worker.run_return import (
     StartedRunning,
 )
 from horsies.core.worker.run_cancel import RunCancel, SkipTheBody, StartTheBody
+from horsies.core.worker.end_path import (
+    EndPath,
+    NoEndPath,
+    encoded_body_end_in_thread_slices,
+    end_path_of,
+)
 from horsies.core.worker.shared_child import StoppedBeforeRunning
 from horsies.core.worker.thread_child import ThreadSeatReturn
 from horsies.core.worker.child_runner import (
@@ -47,7 +53,6 @@ from horsies.core.worker.child_runner import (
     run_runtime,
     _stored_timeout_refusal_response,
     _task_exception_response,
-    encoded_body_end,
     mark_run_finalizing,
     set_running_or_end_child,
     shared_attempt_subject,
@@ -67,10 +72,11 @@ class PostgresThreadSeats:
         start_check: Callable[[], StartCheck],
         body_end: Callable[[], BodyEndOrder],
         cancel: RunCancel,
+        end_path: EndPath | NoEndPath,
     ) -> ThreadSeatReturn:
         """Run the task of ``frame`` on the calling seat thread; see
         ``run_thread_seat_task``."""
-        return run_thread_seat_task(frame, work, start_check, body_end, cancel)
+        return run_thread_seat_task(frame, work, start_check, body_end, cancel, end_path)
 
     def mark_finalizing(self, frame: core.SharedRunFrame) -> MarkerEnd:
         """Write the finalizing marker of the run of ``frame``; see
@@ -109,6 +115,7 @@ def run_thread_seat_task(
     start_check: Callable[[], StartCheck],
     body_end: Callable[[], BodyEndOrder],
     cancel: RunCancel,
+    end_path: EndPath | NoEndPath = NoEndPath(),
 ) -> ThreadSeatReturn:
     """Run one task on the calling seat thread, up to its result.
 
@@ -161,7 +168,14 @@ def run_thread_seat_task(
                     pass
                 case _ as unreachable:
                     assert_never(unreachable)
-            ran = _run_after_running(frame, work, started.workflow, body_end, cancel)
+            ran = _run_after_running(
+                frame,
+                work,
+                started.workflow,
+                body_end,
+                cancel,
+                end_path_of(cancel, end_path),
+            )
             cancel.end_body()
             return set_running_or_end_child(str(frame.task_id), started, ran)
         case StoppedBeforeRunning() | CoreStoppedBeforeStart():
@@ -184,6 +198,7 @@ def _run_after_running(
     workflow: RunWorkflow,
     body_end: Callable[[], BodyEndOrder],
     cancel: RunCancel,
+    end_path: EndPath,
 ) -> ResultEnvelope | BodyInterrupted:
     """The steps of a run after its RUNNING update (``_thread_steps``),
     inside the span and the log context of its attempt, whose start gave the
@@ -193,7 +208,7 @@ def _run_after_running(
     the end that the run table reports."""
     return run_in_attempt_span(
         shared_attempt_subject(frame, Execution.SHARED_THREAD, workflow),
-        lambda: _thread_steps(frame, work, cancel),
+        lambda: _thread_steps(frame, work, cancel, end_path),
         body_end,
     )
 
@@ -202,11 +217,18 @@ def _thread_steps(
     frame: core.SharedRunFrame,
     work: ThreadSeatWork,
     cancel: RunCancel,
+    end_path: EndPath | NoEndPath = NoEndPath(),
 ) -> EncodedResult | BodyInterrupted:
     """The steps of a run after its RUNNING update, as in
     ``_run_task_entry``. Any exception becomes ``TASK_EXCEPTION``. A body
     that a refusal of the core ended gives ``BodyInterrupted``
-    (``encoded_body_end``)."""
+    (``encoded_body_end``).
+
+    The result is encoded in slices on this seat thread, which gives the
+    GIL to the other threads between two slices
+    (``end_path.encoded_body_end_in_thread_slices``). The latch of
+    ``end_path`` answers in the step that the body returned in."""
+    resolved = end_path_of(cancel, end_path)
     try:
         match work:
             case core.StoredOptionsRefused() as refused:
@@ -230,7 +252,7 @@ def _thread_steps(
                 return prepared
         out = _thread_call_result(frame.task_name, task(*args, **kwargs))
         logger.info(f'Task execution completed: {frame.task_name} ({frame.task_id})')
-        return encoded_body_end(frame.task_name, task, out)
+        return encoded_body_end_in_thread_slices(frame.task_name, task, out, resolved)
     except BaseException as e:
         return _task_exception_response(frame.task_name, e)
 

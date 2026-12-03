@@ -10,6 +10,7 @@
 // - `throw_later`: a callback that it scheduled throws; the body returns 5 after the throw.
 // - `reject_unawaited`: leaves a rejected Promise that it does not await; the body returns 7.
 // - `foreign_state`: reads the state of a key of another app (a defect of the package).
+// - `big_text`: returns a string of 64 MiB.
 // - `facades_probe`: pings the database and cancels a task through the facades; the text names both outcomes.
 
 import { dlopenFiles } from "./dlopen-spy.ts";
@@ -46,11 +47,13 @@ const foreignState = defineTask({ name: "foreign_state", input: {}, output: h.in
 
 const facadesProbe = defineTask({ name: "facades_probe", input: {}, output: h.string(), execution: "SHARED_THREAD", timeoutMs: 5000 });
 
+const bigText = defineTask({ name: "big_text", input: {}, output: h.string(), execution: "SHARED_THREAD", timeoutMs: 60_000 });
+
 const created = Horsies.create({
   database: { databaseUrl },
   databaseOutageTolerance: OutageTolerance.none(),
   idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
-  tasks: [probe, spin, sendAndWait, exitNow, throwLater, rejectUnawaited, foreignState, facadesProbe],
+  tasks: [probe, spin, sendAndWait, exitNow, throwLater, rejectUnawaited, foreignState, facadesProbe, bigText],
 });
 
 const otherApp = Horsies.create({ database: { databaseUrl }, databaseOutageTolerance: OutageTolerance.none(), idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }), tasks: [] });
@@ -121,6 +124,8 @@ app.implement(rejectUnawaited, async (_input, { ok }) => {
 });
 
 app.implement(foreignState, (_input, runtime) => runtime.ok(runtime.state(foreignKey)));
+
+app.implement(bigText, (_input, { ok }) => ok("x".repeat(64 * 1024 * 1024)));
 
 app.implement(facadesProbe, async (_input, { ok }) => {
   const ping = await app.pingDatabase();

@@ -464,7 +464,7 @@ fn client_defect(rule: &str) -> NativeThrown {
 #[cfg(test)]
 mod tests {
     use horsies_core::core::task::fn_trait::{BlockingTaskFn, RawTaskResult};
-    use horsies_core::TaskResult;
+    use horsies_core::core::task::ResultBlocks;
 
     use super::*;
 
@@ -477,7 +477,7 @@ mod tests {
 
     impl BlockingTaskFn for EchoBody {
         fn execute(&self, args: &[u8]) -> RawTaskResult {
-            TaskResult::Ok(args.to_vec())
+            RawTaskResult::Ok(ResultBlocks::from_vec(args.to_vec()))
         }
     }
 

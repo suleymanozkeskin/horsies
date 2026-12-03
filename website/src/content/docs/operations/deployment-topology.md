@@ -331,6 +331,20 @@ The environment variable `MALLOC_MMAP_THRESHOLD_=131072` sets a fixed threshold 
 
 The finalize queue holds at most `max(2 x B, H + B + 1)` rows, where `B` is the claim budget: `max(seats + prefetch_buffer, claimed_per_worker)`. A submit on a full queue is answered at once. A held end sends again within its span.
 
+A TypeScript `SHARED_ASYNC` or `ISOLATED` child writes the text of a result into blocks of 1 MiB in the child process, as the slices of its encode are written. While it writes, the child holds:
+
+- the returned value;
+- the text written so far, in the blocks;
+- the text of the slice that runs, as JavaScript strings: about 1 MiB of characters, and the text of the last value that the slice wrote. A value with a read-back gives its whole text to its slice. One string is at most 1 MiB of characters, one escaped chunk of a long string (at most 6 characters for each of its 1 MiB characters), or the text of one `Decimal`;
+- for a value of a union kind or a `checked` kind, until the value is written: its text in the pieces of a trial sink, which the writer fills first and then moves into the slice;
+- the pieces of one of those strings, each of at most 1 MiB of UTF-8, before they go to the addon;
+- a Rust copy of one piece: the addon transcodes the piece into a Rust string, and then copies its bytes into the blocks;
+- for a value with a read-back (a `conversion`, a `checked` rule, a `lazy` kind, an object with a default function), until its read-back ends: its text two times in pieces (as written, and as written again from the value that was read), its parsed tree, and the two values that its decodes give.
+
+The text is never one JavaScript string, so the V8 string limit does not bound it. The bound of the value text of a result is `MAX_RESULT_VALUE_BYTES` (`MAX_BODY_BYTES` less the 43 bytes of the ok result envelope). A seat isolate of a `SHARED_THREAD` child holds the same strings and pieces while it walks. It sends each piece to the main thread of the child as an `ArrayBuffer` of at most 1 MiB, by transfer, with at most 2 pieces of one run in transit, and the main thread copies the bytes of each piece into the blocks. The worker process does not hold this memory.
+
+A Python shared async or shared thread child also holds the result of each end while it encodes it. For an ASCII result the peak is about 3 times the result size; a result with other characters, or one made of many objects, peaks higher (a text of 10 MB with non-ASCII characters peaks at about 4.5 times). A shared async child encodes one end at a time on its loop. A shared thread child can encode one end for each seat at once. A frame that waits in the writer of the child holds its text until it is written. An isolated child builds the bytes of its frame from the text too, so it holds more again. The worker process does not hold this memory.
+
 Example: 16 seats, `M` = 256 MiB, 5 batch connections, results of at most 8 MiB, one child. `F` = 4, so the flushers hold up to 4 x 2 x 8 MiB = 64 MiB, and one read holds 16 MiB. Plan 336 MiB plus the overhead of 16 ends and the memory that the allocator keeps, in addition to the memory of the tasks themselves.
 
 The database driver keeps the buffers of a connection at their largest size until the connection closes. A pooled connection on which one statement sent more than 8 MiB of parameters, or read a row of more than 8 MiB, is closed when it goes back to its pool, and its buffers are freed with it. A row read before an error counts. Inside a transaction, the connection is closed after the commit or the rollback. A connection that a failure discarded, or whose statement was dropped before its end, is closed at once too. A batched write of several results encodes at most 8 MiB, so it keeps its connection. After statements and rows of at most 8 MiB, each pooled connection keeps up to 2 x 8 MiB until it closes at `pool_recycle`. The worker parent counts the connections of its pools that it closed for their size in `horsies.db.pool.oversized_evictions`: each one is a new connection at a later checkout.

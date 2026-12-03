@@ -46,8 +46,11 @@ const RECORDED: BodyFactsRecord = {
   carrier: { kind: "noCarrier" },
 };
 
-function outcomes(port: FakeIsolatePort): SeatOutcome[] {
-  return port.postsOf("result").map((post) => post.outcome);
+/** The outcome of a run as the test reads it: the text of the pieces that the run sent, for a `blocks` outcome. */
+type SeenOutcome = Exclude<SeatOutcome, { readonly kind: "blocks" }> | { readonly kind: "value"; readonly json: string };
+
+function outcomes(port: FakeIsolatePort): SeenOutcome[] {
+  return port.postsOf("result").map((post): SeenOutcome => (post.outcome.kind === "blocks" ? { kind: "value", json: port.textOf(post.runKey) } : post.outcome));
 }
 
 /** The rule texts of the defects that the isolate sent to the main thread. */
@@ -261,15 +264,16 @@ describe("cancel in a seat", () => {
 
   test("an async body sees its signal fire with the cause; a cancel of another run is left", async () => {
     const app = seatApp();
+    let seenReason: unknown;
 
     app.implement(fetchPage, async (_input, runtime) => {
-      const reason = await new Promise<unknown>((resolve) => {
+      seenReason = await new Promise<unknown>((resolve) => {
         runtime.signal.addEventListener("abort", () => {
           resolve(runtime.signal.reason);
         });
       });
 
-      return runtime.ok(JSON.stringify(reason));
+      return runtime.ok("done");
     });
 
     const { port } = await served(app);
@@ -280,7 +284,8 @@ describe("cancel in a seat", () => {
     assert.deepEqual(outcomes(port), []);
     port.deliver(cancelMessage(8n, "OPERATOR"));
     await settled();
-    assert.deepEqual(outcomes(port), [{ kind: "value", json: JSON.stringify(JSON.stringify({ cause: "OPERATOR" })) }]);
+    assert.deepEqual(seenReason, { cause: "OPERATOR" });
+    assert.equal(outcomes(port).length, 1);
   });
 
   test("the seat body observer gets the cause of the run's cancel once; a cancel of another run is left", async () => {

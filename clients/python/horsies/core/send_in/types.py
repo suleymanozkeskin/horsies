@@ -333,6 +333,32 @@ type FoundInstallation = InstallationRecorded | InstallationNotRecorded
 
 
 @dataclass(frozen=True, slots=True)
+class TaskSendInReleaseLineMigrationFailed:
+    """An advance (`from_line` to `to_line`) from a line below this build's
+    release line (`own_line`) stopped because a migration of it failed for
+    good. The statement wrote nothing. The server refused schema migration `version` with the SQLSTATE
+    `sqlstate` and the text `failure`; `failed_at` is the time of the record,
+    in UTC, as text. The same send is refused again until an operator fixes
+    the cause and runs `horsies upgrade` with a build of `to_line`."""
+
+    code: ClassVar[TaskSendInErrorCode] = TaskSendInErrorCode.RELEASE_LINE_MIGRATION_FAILED
+    from_line: int
+    to_line: int
+    own_line: int
+    version: int
+    sqlstate: str
+    failure: str
+    failed_at: str
+    message: str = field(repr=False)
+    transaction_after: CallerTransactionAfter
+    retry: SendInRetry
+
+    def failure_cause(self) -> BaseException | NoCause:
+        '''The exception of the cause: none, the statement found it.'''
+        return NoCause()
+
+
+@dataclass(frozen=True, slots=True)
 class TaskSendInTransactionOnOtherDatabase:
     """The statement ran on a horsies database of another installation
     (`found`) than the app's handle (`expected`). It wrote nothing. The
@@ -509,6 +535,7 @@ type TaskSendInStatementError[T, C] = (
     TaskSendInReleaseLineNewer
     | TaskSendInReleaseLineSuperseded
     | TaskSendInReleaseLineNotYetAdvanced
+    | TaskSendInReleaseLineMigrationFailed
     | TaskSendInTransactionOnOtherDatabase
     | TaskSendInRefused[T, C]
     | TaskSendInHorsiesSchemaMissing

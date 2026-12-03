@@ -26,7 +26,12 @@ from datetime import datetime
 from enum import Enum
 from typing import Literal, assert_never
 
-from horsies._core import CoreStopped, ForkedAfterCoreStart, RunWorkflowNode
+from horsies._core import (
+    CoreStopped,
+    EncodedText,
+    ForkedAfterCoreStart,
+    RunWorkflowNode,
+)
 
 type StopReason = Literal[
     'CLAIM_LOST',
@@ -54,12 +59,18 @@ type StopReason = Literal[
 """
 
 
+type ResultText = str | EncodedText
+"""The JSON text of a result envelope: a ``str``, or the ``EncodedText`` that
+the encoder of the core wrote (``encode_ok_value``), which Python holds no
+``str`` of."""
+
+
 @dataclass(frozen=True, slots=True)
 class ResultEnvelope:
     """The run produced its result envelope: the task's value or its task
     error, as the JSON text that the worker stores."""
 
-    text: str
+    text: ResultText
 
 
 @dataclass(frozen=True, slots=True)

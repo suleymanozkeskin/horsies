@@ -81,7 +81,7 @@ from horsies.core.worker.run_return import (
 )
 from horsies.core.worker.task_loop import TaskLoop
 from tests.fixtures.core_frames import async_work, shared_run_frame, thread_work
-from tests.fixtures.run_return import envelope_of
+from tests.fixtures.run_return import envelope_of, text_of_envelope
 
 pytestmark = [pytest.mark.unit]
 
@@ -591,7 +591,14 @@ def _run_isolated(
 
 def _encoded(steps: object) -> str:
     assert isinstance(steps, EncodedResult), steps
-    return steps.envelope.text
+    return text_of_envelope(steps.envelope.text)
+
+
+def _body_cancel() -> RunCancel:
+    """The cancel of a run whose body is running, as the steps take it."""
+    cancel = RunCancel()
+    _ = cancel.begin_body()
+    return cancel
 
 
 class TestInjection:
@@ -671,7 +678,7 @@ class TestInjection:
         )
 
         with patch.object(child_runner, 'get_current_app', MagicMock(return_value=APP)):
-            steps = asyncio.run(shared_runner._seat_steps(frame, RunCancel()))
+            steps = asyncio.run(shared_runner._seat_steps(frame, _body_cancel()))
 
         token = _ok_of(_encoded(steps), FencingToken)
         assert token == FencingToken(task_id=TASK_ID, value=2)
@@ -688,7 +695,7 @@ class TestInjection:
         assert isinstance(work, core.ThreadTaskWork), work
 
         with patch.object(child_runner, 'get_current_app', MagicMock(return_value=APP)):
-            steps = thread_runner._thread_steps(frame, work, RunCancel())
+            steps = thread_runner._thread_steps(frame, work, _body_cancel())
 
         token = _ok_of(_encoded(steps), FencingToken)
         assert token == FencingToken(task_id=TASK_ID, value=4)

@@ -14,9 +14,23 @@
 //! Nothing is pickled: each frame is built from a fixed set of fields, and a
 //! field outside that set makes the frame malformed.
 //!
-//! Version 8 ([`PROTOCOL_VERSION`]) keeps the framing and the content of
-//! version 7, and renames the lease of the child: the run frames carry
-//! `run_lease` (version 7: `claim_lease`), and the parent frame `run_lease`
+//! Version 10 ([`PROTOCOL_VERSION`]) keeps the framing and the content of
+//! version 9, and adds the child frame `isolated_end_path` (`task_id` and
+//! `work`, no body): the body of an isolated run returned before its
+//! deadline, and its end path works. The child sends the first frame at the
+//! latch of the run, with `work` 0, before the end path starts; later frames
+//! come with a larger `work`. A child of version 9 is refused at boot.
+//!
+//! Version 9 kept the framing and the content of
+//! version 8, and adds the child frame `end_progress` (`dispatch`, `task_id`
+//! and `work`, no body): the end path of a run whose body returned before its
+//! deadline still works. `work` counts the bytes and the values that the
+//! passes of the end path handled, from 0 to [`END_WORK_BOUND`]; a frame above
+//! the bound is malformed. A child of version 8 is refused at boot.
+//!
+//! Version 8 kept the framing and the content of version 7, and renamed the
+//! lease of the child: the run frames carry `run_lease` (version 7:
+//! `claim_lease`), and the parent frame `run_lease`
 //! (version 7: `claim_lease`) renews it. The `until` and `not_enforced`
 //! forms of the lease are as before. A frame with the old tag or field is
 //! malformed.
@@ -135,13 +149,15 @@ pub use bounds::{
     MAX_LEFTOVER_TASK_NAMES, MAX_PRELOAD_REASON_CHARS, MAX_REFUSAL_REASON_CHARS, MAX_RUN_LEASE_MS,
     MAX_SEATS_PER_SHARED_ASYNC_CHILD, MAX_SEATS_PER_SHARED_THREAD_CHILD, MIN_CANCEL_GRACE_MS,
 };
+pub use child_frames::END_WORK_BOUND;
 pub use child_frames::{
     decode_child_frame, encode_child_frame, BodyEnd, BodyReturnedFrame, BootFailedFrame,
-    CancelledBody, CancelledLoop, ChildAfterFrame, ChildFrame, ChildFrameRefusal, HandlerCounts,
-    HandlerCountsInvalid, HandlerCountsList, HandlerStatsFrame, LeftWorkEnd, LeftWorkEndedFrame,
-    LeftWorkStuckFrame, LeftoverCancelFrame, LeftoverStuckFrame, LoopBlockedFrame, LoopCulprit,
-    NoLeftWork, ReadyFrame, ReportedBootCause, ResultFrame, RunCancelledFrame, RunEnd, RunRef,
-    RunStuckFrame, SeatEnd, SharedResultFrame, ShortageErrno, SpanReadCounts, StopReason,
+    CancelledBody, CancelledLoop, ChildAfterFrame, ChildFrame, ChildFrameRefusal, EndProgressFrame,
+    EndWork, HandlerCounts, HandlerCountsInvalid, HandlerCountsList, HandlerStatsFrame,
+    IsolatedEndPathFrame, LeftWorkEnd, LeftWorkEndedFrame, LeftWorkStuckFrame, LeftoverCancelFrame,
+    LeftoverStuckFrame, LoopBlockedFrame, LoopCulprit, NoLeftWork, ReadyFrame, ReportedBootCause,
+    ResultFrame, RunCancelledFrame, RunEnd, RunRef, RunStuckFrame, SeatEnd, SharedResultFrame,
+    ShortageErrno, SpanReadCounts, StopReason,
 };
 pub use event_batch::{EventBatch, EventCountOutOfBounds, WireEvent, WireEventRefusal};
 pub use exit_codes::{
@@ -151,8 +167,8 @@ pub use exit_codes::{
     RUN_LEASE_ENDED_EXIT_CODE, STOPPED_WITH_EXECUTOR_THREADS_EXIT_CODE,
 };
 pub use header::{
-    parse_header, EncodedFrame, FrameEncodeError, FrameOverBound, FrameSizes, HEADER_BYTES,
-    MAX_BODY_BYTES, MAX_META_BYTES, MIN_META_BYTES,
+    parse_header, BodySlices, EncodedFrame, FrameBody, FrameEncodeError, FrameOverBound,
+    FrameSizes, HEADER_BYTES, MAX_BODY_BYTES, MAX_META_BYTES, MIN_META_BYTES,
 };
 pub use metadata::{ExpectedType, MalformedFrame, ProtocolMismatch, ReceivedProtocol};
 pub use parent_frames::{
@@ -169,15 +185,18 @@ pub use reader::{
     next_step, plan_read, FrameReader, FrameStep, RawFrame, ReadPlan, DIRECT_BODY_BYTES,
     FRAME_READ_BUFFER_BYTES, READ_BUFFER_BOUND,
 };
-pub use timing::{ISOLATED_LEFTOVER_GRACE, LOOP_BLOCK_LIMIT, STUCK_REPORT_DELAY};
+pub use timing::{
+    END_PROGRESS_INTERVAL, END_WORK_PER_BYTE, ISOLATED_LEFTOVER_GRACE, LOOP_BLOCK_LIMIT,
+    STUCK_REPORT_DELAY,
+};
 pub use values::MemoryLimit;
 pub use values::{
     BlockedWhere, BootDetail, BootErrorName, BoundedCount, BoundedText, DispatchNumber,
-    FailureDetail, HandlerName, LeftoverName, LoopHoldsTasks, NameCountMismatch, PreloadReason,
-    ProcessId, RefusalReason, ResultEnvelopeText, RssMb, RssReading, StuckWork, StuckWorkInvalid,
-    TaskInputText, TextOverBound,
+    EnvelopeBlocks, FailureDetail, HandlerName, HeldEnvelope, LeftoverName, LoopHoldsTasks,
+    NameCountMismatch, PreloadReason, ProcessId, RefusalReason, ResultEnvelopeText, RssMb,
+    RssReading, StuckWork, StuckWorkInvalid, TaskInputText, TextOverBound,
 };
 
 /// The version of the frame content. `init` and `ready` carry it; a child
 /// or a parent that reads another number stops with a named mismatch.
-pub const PROTOCOL_VERSION: u32 = 8;
+pub const PROTOCOL_VERSION: u32 = 10;

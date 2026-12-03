@@ -90,6 +90,22 @@ export interface RerunInReleaseLineNotYetAdvanced
   readonly ownLine: number;
 }
 
+/**
+ * An advance (`fromLine` to `toLine`) from a line below this build's line (`ownLine`) stopped: the stored line records a
+ * migration of the advance (`version`) that failed for good, with the SQLSTATE `sqlstate`, the text `failure` and the
+ * instant `failedAt`. No worker tries the advance again. The statements wrote nothing.
+ */
+export interface RerunInReleaseLineMigrationFailed
+  extends RerunInErrorFields<"releaseLineMigrationFailed", typeof RerunInErrorCode.RELEASE_LINE_MIGRATION_FAILED> {
+  readonly fromLine: number;
+  readonly toLine: number;
+  readonly ownLine: number;
+  readonly version: bigint;
+  readonly sqlstate: string;
+  readonly failure: string;
+  readonly failedAt: string;
+}
+
 /** The statements ran on a horsies database of another installation than the app's handle. They wrote nothing. */
 export interface RerunInTransactionOnOtherDatabase
   extends RerunInErrorFields<"transactionOnOtherDatabase", typeof RerunInErrorCode.TRANSACTION_ON_OTHER_DATABASE> {
@@ -205,6 +221,7 @@ export type RerunInError =
   | RerunInReleaseLineNewer
   | RerunInReleaseLineSuperseded
   | RerunInReleaseLineNotYetAdvanced
+  | RerunInReleaseLineMigrationFailed
   | RerunInTransactionOnOtherDatabase
   | RerunInRefused
   | RerunInClientFamilyMismatch
@@ -304,6 +321,7 @@ export function rerunInErrorOf(record: RerunInErrorRecord, driverError: Error | 
     case "releaseLineNewer":
     case "releaseLineSuperseded":
     case "releaseLineNotYetAdvanced":
+    case "releaseLineMigrationFailed":
     case "transactionOnOtherDatabase":
     case "horsiesSchemaMissing":
     case "releaseLineNotRead":
@@ -394,6 +412,18 @@ function statementError(detail: StatementDetail, fields: RecordFields, driverErr
       };
     case "releaseLineNotYetAdvanced":
       return { kind: detail.kind, ...coded(fields, RerunInErrorCode.RELEASE_LINE_NOT_YET_ADVANCED), stored: lineStage(detail.stored), ownLine: detail.ownLine };
+    case "releaseLineMigrationFailed":
+      return {
+        kind: detail.kind,
+        ...coded(fields, RerunInErrorCode.RELEASE_LINE_MIGRATION_FAILED),
+        fromLine: detail.fromLine,
+        toLine: detail.toLine,
+        ownLine: detail.ownLine,
+        version: detail.version,
+        sqlstate: detail.sqlstate,
+        failure: detail.failure,
+        failedAt: detail.failedAt,
+      };
     case "transactionOnOtherDatabase":
       return {
         kind: detail.kind,

@@ -1298,6 +1298,38 @@ fn serve_end(
     }
 }
 
+/// The end `ended` of `serve`, with the failure record of the advance that
+/// a refusal as not yet advanced names: a worker whose line watch (or whose
+/// last write) met the line as not yet advanced, while the advance to its
+/// line migrates from a line below it, reads the failure record of that
+/// advance once ([`PostgresBroker::refused_with_record`]). A recorded failed
+/// migration ends the run with [`BrokerError::ReleaseLineMigrationFailed`]
+/// (not retryable); no record, a read that fails and pools that cannot open
+/// (logged) keep the refusal. Every other end is returned as it is, with no
+/// read. Reads only.
+async fn serve_end_with_record(
+    broker: &PostgresBroker,
+    ended: Result<WorkerRunCompleted, WorkerError>,
+) -> Result<WorkerRunCompleted, WorkerError> {
+    match ended {
+        Err(WorkerError::Broker(BrokerError::ReleaseLine(
+            refusal @ ReleaseLineRefusal::NotYetAdvanced { .. },
+        ))) => match broker.refused_with_record(refusal).await {
+            LineCheckError::MigrationFailed(failed) => Err(WorkerError::Broker(
+                BrokerError::ReleaseLineMigrationFailed(failed),
+            )),
+            LineCheckError::Refused(_)
+            | LineCheckError::Changed
+            | LineCheckError::InstallLock { .. }
+            | LineCheckError::Statement(_)
+            | LineCheckError::RowDecode(_) => {
+                Err(WorkerError::Broker(BrokerError::ReleaseLine(refusal)))
+            }
+        },
+        other => other,
+    }
+}
+
 /// Log the end of `serve`: `ended`, which [`serve_end`] gave for `liveness`
 /// and a stop that failed with the text `stop_error` (`None`: the stop
 /// returned no error). A superseded end names its target
@@ -2989,7 +3021,7 @@ impl Worker {
         };
         let ended = serve_end(liveness_end, result);
         log_serve_end(&self.worker_id, liveness_end, stop_error.as_deref(), &ended);
-        ended
+        serve_end_with_record(&self.broker, ended).await
     }
 
     /// The result of a stopped worker, the first cause that holds: the
@@ -3324,7 +3356,11 @@ impl Worker {
     /// capability.
     ///
     /// Errors: [`WorkerError::LivenessLock`] for a refused plan or lock, or
-    /// for a failure that can clear after the retry budget.
+    /// for a failure that can clear after the retry budget;
+    /// [`WorkerError::Broker`] with [`BrokerError::ReleaseLineMigrationFailed`]
+    /// (not retryable, returned at once) for a take that the line refused as
+    /// not yet advanced while the advance to this build's line migrates and
+    /// records a failed migration ([`liveness_start_error`]).
     async fn start_liveness_with_resilience(
         &self,
         held: &HeldWork,
@@ -5673,10 +5709,10 @@ mod tests {
         ) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
             Box::pin(async move {
                 match (self.0)(()).await {
-                    Ok(value) => TaskResult::Ok(
+                    Ok(value) => RawTaskResult::Ok(crate::core::task::ResultBlocks::from_vec(
                         serde_json::to_vec(&value).expect("a text value encodes as JSON"),
-                    ),
-                    Err(error) => TaskResult::Err(error),
+                    )),
+                    Err(error) => RawTaskResult::Err(error),
                 }
             })
         }
@@ -5704,7 +5740,11 @@ mod tests {
             &self,
             _args: &[u8],
         ) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
-            Box::pin(async { TaskResult::Ok(b"not-json".to_vec()) })
+            Box::pin(async {
+                RawTaskResult::Ok(crate::core::task::ResultBlocks::from_vec(
+                    b"not-json".to_vec(),
+                ))
+            })
         }
     }
 
@@ -5868,7 +5908,7 @@ mod tests {
         let value = match run_in_process(broker, task_fn, &claimed, OrphanSelfHeal::Off).await {
             crate::worker::executor::protocol::RunEnd::Result(envelope) => {
                 let envelope: serde_json::Value =
-                    serde_json::from_str(envelope.as_str()).expect("the envelope is JSON");
+                    serde_json::from_str(&envelope.to_text()).expect("the envelope is JSON");
                 serde_json::to_vec(&envelope["ok"]).expect("the value encodes")
             }
             other => panic!("expected the result of the run, got {other:?}"),

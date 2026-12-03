@@ -822,3 +822,66 @@ async fn a_worker_start_on_a_database_of_an_older_line_is_refused_at_once() {
     );
     assert!(error.is_retryable(), "{error}");
 }
+
+/// The take of the liveness lock on a database whose advance to this
+/// build's line migrates, and whose line records a failed migration of that
+/// advance: `Worker::start_liveness_with_resilience` maps the refused take
+/// through `liveness_start_error`, so the start ends at once with the
+/// recorded failure (not retried, not the refusal of the take).
+#[tokio::test]
+async fn a_liveness_start_refused_while_a_recorded_failure_stops_the_advance_names_the_failure() {
+    use crate::broker::release_line::RELEASE_LINE;
+    use crate::broker::BrokerError;
+    use crate::worker::liveness::HeldWork;
+    use crate::worker::WorkerError;
+
+    let pool = crate::test_support::migrated_pool().await;
+    crate::test_support::migrating_to_this_build_behind_the_fence(&pool).await;
+    crate::test_support::record_the_refused_migration(&pool).await;
+    let mut app_config = AppConfig::from_database_url(
+        pool.url(),
+        crate::OutageTolerance::none(),
+        crate::test_support::TEST_KEY_HORIZON,
+    );
+    app_config.resilience = resilience(100, 2);
+    let worker = worker_of_app_config(
+        Arc::new(PostgresBroker::from_test_url(
+            pool.url(),
+            crate::ClientFamily::Rust,
+        )),
+        app_config,
+        WorkerConfig::default(),
+        idle_child_of_any_kind(),
+    );
+    let setup = worker
+        .liveness_setup()
+        .expect("the liveness setup of the test worker");
+    let capability = crate::worker::liveness::WorkerCapability::new(
+        vec!["start.test.task".to_owned()],
+        vec!["default".to_owned()],
+        vec![crate::core::task::Execution::Isolated],
+    )
+    .expect("a test capability within the bounds");
+    let held =
+        HeldWork::of_dispatches_for_test(crate::worker::runner_beats::LiveDispatches::default());
+
+    let started = worker
+        .start_liveness_with_resilience(
+            &held,
+            &setup,
+            super::LivenessTake {
+                lock_release_bound: Duration::from_secs(60),
+                capability: &capability,
+            },
+        )
+        .await;
+
+    match started {
+        Err(WorkerError::Broker(BrokerError::ReleaseLineMigrationFailed(failed))) => {
+            assert_eq!(failed.to, RELEASE_LINE);
+            assert_eq!(failed.version, 1024);
+        }
+        Err(other) => panic!("expected the recorded failure, got {other:?}"),
+        Ok(_) => panic!("a take of a line that migrates is refused"),
+    }
+}

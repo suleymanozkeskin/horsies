@@ -277,25 +277,41 @@ pub enum BrokerError {
     #[error("{0}")]
     RowDecode(#[from] RowDecodeError),
 
-    /// A producer write of this build was refused, and the stored release
-    /// line moved past this build's line: the write fence answered that the
-    /// line is older than the admitted line (SQLSTATE `HR001`), or the write
-    /// met a missing function or table (SQLSTATE `42883` or `42P01`) because
-    /// an advance dropped the signature that this build calls. `stored` is
-    /// the stored line that the read after the refusal found; `own_line` is
-    /// this build's line. Nothing was written. Not retryable: this build
-    /// cannot write into the database until it is replaced by a build of the
-    /// line. `past` says whether the database is at a newer line or an
-    /// advance away from this build's line migrates.
+    /// A producer write of this build was refused, and the database is at a
+    /// release line above this build's line (`RELEASE_LINE_NEWER`): the write
+    /// fence answered that the line is older than the admitted line
+    /// (SQLSTATE `HR001`), or the write met a missing function or table
+    /// (SQLSTATE `42883` or `42P01`) because an advance dropped the signature
+    /// that this build calls. `stored` is the stored stage that the read
+    /// after the refusal found; `own_line` is this build's line. Nothing was
+    /// written. Not retryable: this build cannot write into the database
+    /// until it is replaced by a build of the line.
     #[error(
-        "the database moved past release line {own_line}: {past}; this build cannot \
-         write here ({cause})"
+        "the database moved past release line {own_line}: it is at {stored}; this build \
+         cannot write here ({cause})"
     )]
-    ReleaseLineAdvanced {
-        past: crate::broker::release_line::PastLine,
+    ReleaseLineNewer {
+        stored: crate::broker::release_line::LineStage,
         own_line: crate::broker::release_line::ReleaseLine,
         /// The refused statement; boxed, so the line values beside it do not
         /// grow every value of this enum.
+        cause: Box<StatementFailure>,
+    },
+
+    /// A producer write of this build was refused, and an advance away from
+    /// this build's line migrates (`RELEASE_LINE_SUPERSEDED`): the fence or
+    /// a missing function, as [`Self::ReleaseLineNewer`]. `to_line` is the
+    /// target of the advance that the read after the refusal found;
+    /// `own_line` is this build's line. Nothing was written. Not retryable:
+    /// a build of `to_line` replaces this one.
+    #[error(
+        "the database moved past release line {own_line}: an advance to release line \
+         {to_line} migrates; this build cannot write here ({cause})"
+    )]
+    ReleaseLineSuperseded {
+        own_line: crate::broker::release_line::ReleaseLine,
+        to_line: crate::broker::release_line::ReleaseLine,
+        /// The refused statement; boxed, as in `ReleaseLineNewer`.
         cause: Box<StatementFailure>,
     },
 
@@ -313,7 +329,7 @@ pub enum BrokerError {
     ReleaseLineNotYetAdvanced {
         stored: crate::broker::release_line::StoredLine,
         own_line: crate::broker::release_line::ReleaseLine,
-        /// The refused statement; boxed, as in `ReleaseLineAdvanced`.
+        /// The refused statement; boxed, as in `ReleaseLineNewer`.
         cause: Box<StatementFailure>,
     },
 
@@ -421,7 +437,8 @@ impl BrokerError {
             | Self::ClaimContract(_)
             | Self::PoolSettings(_)
             | Self::RowDecode(_)
-            | Self::ReleaseLineAdvanced { .. }
+            | Self::ReleaseLineNewer { .. }
+            | Self::ReleaseLineSuperseded { .. }
             | Self::ReleaseLineMigrationFailed(_) => false,
         }
     }

@@ -217,6 +217,40 @@ describe("a send whose statement the core answers", () => {
     assert.equal(error.kind === "releaseLineNotYetAdvanced" ? error.retry : "", "AFTER_LINE_SETTLES");
   });
 
+  test("a row that records a failed migration of the advance is RELEASE_LINE_MIGRATION_FAILED, nothing written, never retried", async () => {
+    const failed = errorRecord(
+      {
+        kind: "releaseLineMigrationFailed",
+        fromLine: 1,
+        toLine: 2,
+        ownLine: 2,
+        version: 1031n,
+        sqlstate: "23505",
+        failure: "duplicate key value",
+        failedAt: "2026-12-02 08:30:00 UTC",
+      },
+      "USABLE_NOTHING_WRITTEN",
+      "NEVER",
+    );
+
+    const { sent } = await sendIn({ script: { answer: { kind: "record", record: { kind: "failed", error: failed } } } });
+
+    assert.deepEqual(errorOf(sent), {
+      kind: "releaseLineMigrationFailed",
+      code: "RELEASE_LINE_MIGRATION_FAILED",
+      message: failed.message,
+      transactionAfter: "USABLE_NOTHING_WRITTEN",
+      retry: "NEVER",
+      fromLine: 1,
+      toLine: 2,
+      ownLine: 2,
+      version: 1031n,
+      sqlstate: "23505",
+      failure: "duplicate key value",
+      failedAt: "2026-12-02 08:30:00 UTC",
+    });
+  });
+
   test("OTHER_INSTALLATION is TRANSACTION_ON_OTHER_DATABASE with the expected and the found id", async () => {
     const record = errorRecord(
       {

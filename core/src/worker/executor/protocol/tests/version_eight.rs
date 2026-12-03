@@ -1,16 +1,12 @@
 //! The content that version 8 renames: the lease of the child is `run_lease`
 //! (version 7: `claim_lease`) in the run frames and as the renewal frame.
 //! Pinned bytes under the new names, the refusal of the old names, and the
-//! named mismatch of a version-7 peer.
+//! named mismatch of a version-7 peer. The version of this build is pinned
+//! in `version_nine`.
 
 use serde_json::json;
 
 use super::*;
-
-#[test]
-fn this_build_speaks_version_eight() {
-    assert_eq!(PROTOCOL_VERSION, 8);
-}
 
 /// A version-7 child: its ready frame is named as a mismatch.
 #[test]

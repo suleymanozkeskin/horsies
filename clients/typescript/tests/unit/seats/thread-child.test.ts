@@ -193,7 +193,7 @@ describe("a SHARED_THREAD child", () => {
     } as const;
 
     native.serves[0]?.post(runBodyPost(5n, facts));
-    deps.isolates[0]?.events.message({ kind: "result", protocol: SEAT_PROTOCOL_VERSION, runKey: 5n, outcome: { kind: "value", json: "1" } });
+    deps.isolates[0]?.events.message({ kind: "result", protocol: SEAT_PROTOCOL_VERSION, runKey: 5n, outcome: { kind: "blocks" } });
     native.serves[0]?.post({ kind: "bodyEnded", taskId: TASK_ID, attempt: 1, end: { kind: "timedOut" } });
     await settled();
     assert.deepEqual(
@@ -295,7 +295,7 @@ describe("a SHARED_THREAD child", () => {
     assert.equal(LOOP_TURN_TICK_MS, 100);
     deps.ticks[0]?.();
     native.serves[0]?.post(runBodyPost(5n));
-    deps.isolates[0]?.events.message({ kind: "result", protocol: 1, runKey: 5n, outcome: { kind: "value", json: "1" } });
+    deps.isolates[0]?.events.message({ kind: "result", protocol: SEAT_PROTOCOL_VERSION, runKey: 5n, outcome: { kind: "blocks" } });
     assert.equal(native.calls.filter((call) => call === "loopTurned").length, 2);
     assert.deepEqual(native.calls.filter((call) => call.startsWith("loopHold") || call === "loopRelease"), []);
   });
@@ -306,7 +306,9 @@ describe("a SHARED_THREAD child", () => {
     native.serves[0]?.post(runBodyPost(5n));
     native.serves[0]?.post({ kind: "cancelRun", runKey: 5n, cause: "DEADLINE" });
     assert.deepEqual(deps.isolates[0]?.posts.map((post) => post.kind), ["run", "cancel"]);
-    deps.isolates[0]?.events.message({ kind: "result", protocol: 1, runKey: 5n, outcome: { kind: "value", json: "1" } });
+    deps.isolates[0]?.events.message({ kind: "piece", protocol: SEAT_PROTOCOL_VERSION, runKey: 5n, bytes: new TextEncoder().encode("1").buffer });
+    await settled();
+    deps.isolates[0]?.events.message({ kind: "result", protocol: SEAT_PROTOCOL_VERSION, runKey: 5n, outcome: { kind: "blocks" } });
     assert.deepEqual(native.values, [[5n, "1"]]);
     assert.deepEqual(deps.isolates[0]?.posts.at(-1), {
       kind: "bodyEnded",

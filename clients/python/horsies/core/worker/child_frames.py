@@ -71,6 +71,10 @@ MAX_BODY_BYTES: Final = PROTOCOL_NUMBERS.max_body_bytes
 PostgreSQL cannot store a field of 1 GiB or more, so a larger result could
 never be saved."""
 
+END_PROGRESS_INTERVAL_S: Final = PROTOCOL_NUMBERS.end_progress_interval_ms / 1000.0
+"""The least time between two ``EndProgressFrame`` frames of one run, in
+seconds."""
+
 MAX_LEFTOVER_NAME_CHARS: Final = 200
 """The longest task name of a report of left work (the core cuts the
 same); the child cuts it for its own log lines too."""
@@ -360,6 +364,35 @@ class CancelFiredFrame:
 
 
 @dataclass(frozen=True, slots=True)
+class EndProgressFrame:
+    """The body of run ``dispatch`` returned before its deadline, and the encode
+    of its result still works. ``work`` is the work of that encode so far
+    (``EncodeRun.work``), from 0 to ``END_WORK_BOUND``: the values that it
+    begun, the bytes that it wrote and the bytes that its codecs read back.
+    The child sends it after its latch answered ``Latched``, at most once per
+    ``END_PROGRESS_INTERVAL_S``, and only with a larger ``work`` than the
+    frame before it; it sends none once a stop reached the encode."""
+
+    dispatch: int
+    task_id: uuid.UUID
+    work: int
+
+
+@dataclass(frozen=True, slots=True)
+class IsolatedEndPathFrame:
+    """The body of the isolated run ``task_id`` returned before any stop, and
+    the encode of its result works. ``work`` is the work of that encode so far,
+    as in ``EndProgressFrame``. The child sends the first frame at its latch
+    (``Latched``), before the encode starts, with ``work`` 0: the deadline of
+    the run no longer applies. It sends each later frame at most once per
+    ``END_PROGRESS_INTERVAL_S``, and only with a larger ``work`` than the
+    frame before it; it sends none once a stop reached the encode."""
+
+    task_id: uuid.UUID
+    work: int
+
+
+@dataclass(frozen=True, slots=True)
 class RunCancelledFrame:
     """An isolated run that an operator cancelled has ended, in place of
     ``ResultFrame``. ``task_loop`` holds the work that the body left on the
@@ -541,6 +574,8 @@ type ChildFrame = (
     | RunStuckFrame
     | LeftoverCancelFrame
     | LeftoverStuckFrame
+    | EndProgressFrame
+    | IsolatedEndPathFrame
     | LoopBlockedFrame
     | HandlerStatsFrame
 )
@@ -784,6 +819,8 @@ type CoreChildFrame = (
     | core.RunStuckFrame
     | core.LeftoverCancelFrame
     | core.LeftoverStuckFrame
+    | core.EndProgressFrame
+    | core.IsolatedEndPathFrame
     | core.LoopBlockedFrame
     | core.HandlerStatsFrame
 )
@@ -839,6 +876,10 @@ def core_child_frame(frame: ChildFrame) -> CoreChildFrame:
             )
         case DeadlineFiredFrame(dispatch=dispatch, task_id=task_id):
             return core.DeadlineFiredFrame(dispatch=dispatch, task_id=task_id)
+        case EndProgressFrame(dispatch=dispatch, task_id=task_id, work=work):
+            return core.EndProgressFrame(dispatch=dispatch, task_id=task_id, work=work)
+        case IsolatedEndPathFrame(task_id=task_id, work=work):
+            return core.IsolatedEndPathFrame(task_id=task_id, work=work)
         case SecondCancelFrame(dispatch=dispatch, task_id=task_id):
             return core.SecondCancelFrame(dispatch=dispatch, task_id=task_id)
         case CancelFiredFrame(dispatch=dispatch, task_id=task_id):

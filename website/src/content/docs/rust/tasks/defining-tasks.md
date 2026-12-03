@@ -173,7 +173,7 @@ async fn sync_feed(rt: TaskRuntime, feed_url: String) -> Result<u32, TaskError<F
 The cancel signal fires in three cases. The first cause stays: a later cause does not change it.
 
 - **An operator cancel** of the task (`cancel_task` with `CancelPolicy::IncludeRunning`, or the web UI), in every execution class: the cause is `CancelCause::Operator`. The task is `CANCELLED` at once, and what the body returns after the cancel is dropped. A cancel that comes before the body starts: the body does not run.
-- **The deadline** of a `shared_async` or a `shared_thread` run, at its `timeout_ms`: the cause is `CancelCause::Deadline`. The run then ends as `TASK_TIMEOUT` whatever the body returns. At its deadline an `isolated` run is killed with no signal.
+- **The deadline** of a `shared_async` or a `shared_thread` run, at its `timeout_ms`: the cause is `CancelCause::Deadline`. The run then ends as `TASK_TIMEOUT` whatever the body returns. At its deadline an `isolated` run is killed with no signal. The deadline of an `isolated` run covers the body up to its return: see [the end path of an `isolated` run](#the-deadline-and-the-end-path-of-an-isolated-run).
 - **A lost claim**, in every execution class: recovery or another worker took the task while the run held it, and the cause is `CancelCause::ClaimLost`. What the body returns is dropped, and its writes are refused by the fence. An `isolated` run is killed `cancel_grace_ms` after the cancel when the task declares a grace, else at once. Until the run stops, an effect that no [fencing token](#fencing-token) guards can overlap the new attempt, for up to `cancel_grace_ms`; a write fenced with the token is refused.
 
 When the body does not stop:
@@ -181,6 +181,12 @@ When the body does not stop:
 - `shared_async`: the body and the work it started with `spawn` have `cancel_grace_ms` to end before the child drops them.
 - `isolated`: the body runs until it returns, or until its `timeout_ms` kill. With `cancel_grace_ms` on the task, the worker kills the child `cancel_grace_ms` after an operator cancel. After a lost claim the worker kills the child `cancel_grace_ms` after the cancel, or at once when the task declares no grace.
 - `shared_thread`: the body runs until it returns. After a lost claim the child takes no new task, and the worker kills it when no task in it has time left: at the latest at the `timeout_ms` of the tasks it holds.
+
+The encode of the value that an async body returns runs after the body returned. It is not task code: in a `shared_async` run it runs off the runtime worker thread, and the block limit of the child does not count it. In a `shared_async` run and in an `isolated` run the deadline stops at the return of the body, so the encode does not count toward `timeout_ms` (see [the end path of an `isolated` run](#the-deadline-and-the-end-path-of-an-isolated-run)).
+
+### The deadline and the end path of an `isolated` run
+
+When the body of an `isolated` run returns before its `timeout_ms`, the child tells the worker at once, before the encode of the returned value starts. The deadline then no longer applies: the encode does not count toward `timeout_ms`, and a result that the body returned in time is kept. While the end path works, the child reports its work count at most once per second. The worker kills the child, and the run ends `TASK_TIMEOUT`, when the end path reports no new work for 10 seconds: counted from the report of the return, or from the deadline when that is later. An operator cancel or a lost claim stops the end path at its next block, and what the body returned is dropped. The stored result is the same as without the report.
 
 A blocking body reads `is_cancelled()` or `cancel_state()` between the steps of its work; `cancelled()` is a future, so it has no use there. Outside a run (a direct call in a test) `cancelled()` never completes, `is_cancelled()` is `false` and `cancel_state()` is `NotInARun`. The rules of each task status are on [Action Semantics](/horsies/monitoring/action-semantics/#cancelling-a-running-task), and the timeout behaviour is on [Shared Async Tasks](/horsies/workers/shared-async-tasks/#the-timeout).
 

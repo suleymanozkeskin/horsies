@@ -12,7 +12,10 @@
 //! - Bytes cross as lower-case hexadecimal text ([`bytes_of_hex`]): a
 //!   `Uint8Array` points into JavaScript memory, which only the JavaScript
 //!   thread may read, and an operation can move its argument to a core
-//!   thread.
+//!   thread. One exception: a synchronous call may take a `Uint8Array`
+//!   argument when it copies the bytes into Rust memory before it returns.
+//!   That call runs entirely on the JavaScript thread. No asynchronous
+//!   operation takes a `Uint8Array`, and no call keeps a reference to one.
 //! - A UUID crosses as text in lower-case hyphenated form.
 //! - Text crosses as a string. napi-rs replaces a lone surrogate with U+FFFD
 //!   and gives no error, so the package checks `isWellFormed()` before each

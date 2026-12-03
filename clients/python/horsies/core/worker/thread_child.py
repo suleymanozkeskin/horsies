@@ -16,7 +16,17 @@ body did not start: ``SeatTimedOut`` after a deadline that fired, whatever
 the task returned, else ``SeatFinished``: a task that returns at or past its
 deadline before the deadline thread fired it keeps what it returned. The
 attempt span ends with the same order, so a span of a run that timed out
-has the timeout. A run whose body ended has no deadline left. A
+has the timeout. A run whose body ended has no deadline left. The body of a run that returned
+before its deadline fired and before any stop takes the latch first
+(``ThreadRunTable.enter_end_path``), under the lock of the table: its state
+turns ``_EndPath``, the deadline no longer fires, and its seat thread encodes
+the result in slices, giving the GIL to the other threads between two slices
+(``end_path``). A stop of the parent in the end path ends the encode at its
+next slice and drops the progress entry of the run; the child reports
+``CancelFiredFrame`` after the encode stopped (``walk_stopped``). While the
+encode works, the seat sets a progress entry (``end_path_work``) under the
+lock of the table. A deadline that fired before the latch gives
+``AlreadyStopped``: the result is not encoded. A
 ``SeatRefusal`` runs no task code and has no deadline.
 
 A seat thread does not start the task of a run whose deadline passed:
@@ -70,6 +80,7 @@ from enum import Enum
 from typing import Final, NoReturn, Protocol, assert_never
 
 from horsies.core.logging import get_logger
+from horsies.core.task_runtime import CancelCause
 from horsies.core.models.boot_failure import ThreadStartRefused
 from horsies.core.telemetry.attempt_span import (
     BodyEndOrder,
@@ -83,7 +94,7 @@ from horsies.core.worker.run_lease import RunCount
 from horsies.core.worker.child_main import (
     BAD_PARENT_FRAME_EXIT_CODE,
     _read_rss,
-    _send_child_frame,
+    write_child_frame,
     exit_after_stop,
     fail_boot,
 )
@@ -94,6 +105,7 @@ from horsies.core.worker.child_frames import (
     CancelFiredFrame,
     ChildFrame,
     DeadlineFiredFrame,
+    EndProgressFrame,
     ReadyFrame,
     RssReading,
     SeatCancelled,
@@ -117,11 +129,15 @@ from horsies.core.worker.run_return import (
 from horsies.core.worker.run_cancel import (
     CancelAfterBody,
     CancelAfterEnd,
+    AlreadyStopped,
     CancelEarlierCause,
+    CancelInEndPath,
     CancelKept,
     CancelToBody,
     EndCancelled,
     EndNotCancelled,
+    EndPathLatch,
+    Latched,
     ParentStopCause,
     RunCancel,
     parent_stop_by,
@@ -144,6 +160,7 @@ from horsies.core.worker.child_runner import (
     StartCheck,
     StartWithin,
 )
+from horsies.core.worker.end_path import EndPath, EndPathStop, NoEndPath, stop_of
 from horsies.core.worker.task_loop import TaskLoop
 
 logger = get_logger('worker')
@@ -164,6 +181,10 @@ class FrameSink(Protocol):
     def send(self, frame: ChildFrame) -> None: ...
 
     def send_result(self, task_name: str, frame: SharedResultFrame) -> None: ...
+
+    def set_progress(self, frame: EndProgressFrame) -> None: ...
+
+    def clear_progress(self, dispatch: int) -> None: ...
 
 
 type ThreadSeatReturn = (
@@ -192,6 +213,7 @@ class ThreadSeatProgram(Protocol):
         start_check: Callable[[], StartCheck],
         body_end: Callable[[], BodyEndOrder],
         cancel: RunCancel,
+        end_path: EndPath | NoEndPath,
     ) -> ThreadSeatReturn:
         """Run the task of ``frame``, whose work is ``work``, up to its
         result; write no finalizing marker. ``start_check`` tells, right
@@ -200,8 +222,9 @@ class ThreadSeatProgram(Protocol):
         span, whether the deadline came first (``ThreadRunTable.body_ended``).
         ``cancel`` is the cancel of the run: the run marks its body with it,
         skips the body after an operator cancel that came first
-        (``RunCancelled``), and its runtime reads its cell. An exception
-        that escapes is a defect: the child ends at once with
+        (``RunCancelled``), and its runtime reads its cell. ``end_path`` is
+        the end path of the run (``ThreadRunTable.enter_end_path``). An
+        exception that escapes is a defect: the child ends at once with
         ``CHILD_DEFECT_EXIT_CODE``."""
         ...
 
@@ -240,6 +263,31 @@ class _BodyEnded:
 
 
 @dataclass(frozen=True, slots=True)
+class _EndPath:
+    """The body of the run returned before any stop and before its deadline
+    fired (``ThreadRunTable.enter_end_path``): its result is encoded in
+    slices. The run has no deadline left. A stop of the parent still ends the
+    encode."""
+
+
+@dataclass(frozen=True, slots=True)
+class _EndPathStopped:
+    """A stop of the parent for ``cause`` reached the run in its end path.
+    The walk stops at its next slice; ``CancelFiredFrame`` goes out after it
+    stopped (``ThreadRunTable.walk_stopped``), or with the end of the body."""
+
+    cause: ParentStopCause
+
+
+@dataclass(frozen=True, slots=True)
+class _EndPathStopReported:
+    """The walk of a run stopped for ``cause``, and ``CancelFiredFrame`` went
+    out."""
+
+    cause: ParentStopCause
+
+
+@dataclass(frozen=True, slots=True)
 class _StoppedByParent:
     """A stop that the parent sent for ``cause`` (an operator cancel, or a
     lost claim) reached the run before its deadline and before its body
@@ -275,14 +323,24 @@ def _start_at_return(returned: ThreadSeatReturn) -> AttemptStart:
 @dataclass(slots=True)
 class _ThreadRun:
     """One run in flight. ``state`` turns ``FIRED`` once, and only for a run
-    with a deadline, or ``_BodyEnded`` once, when the steps of its body
-    return first, or ``_StoppedByParent`` once, at a stop of the parent
-    that came first; then ``_Returned`` once, when its task returns.
+    with a deadline, or ``_EndPath`` once, when the body returns first (the
+    latch); then ``_BodyEnded`` when the steps of its body return, or
+    ``_EndPathStopped`` and ``_EndPathStopReported`` at a stop of the parent in
+    the end path; or ``_StoppedByParent`` once, at a stop of the parent that
+    came first; then ``_Returned`` once, when its task returns.
     ``cancel`` is the cancel of the run, which its runtime reads."""
 
     frame: core.SharedRunFrame
     deadline_at: _DeadlineAt | _NoDeadline
-    state: _Deadline | _BodyEnded | _StoppedByParent | _Returned
+    state: (
+        _Deadline
+        | _BodyEnded
+        | _EndPath
+        | _EndPathStopped
+        | _EndPathStopReported
+        | _StoppedByParent
+        | _Returned
+    )
     cancel: RunCancel
 
 
@@ -334,7 +392,14 @@ def _end_at_return(run: _ThreadRun, returned: ThreadSeatReturn) -> _EndAtReturn:
     match run.cancel.fix_end(), run.state:
         case EndCancelled(body=body), _StoppedByParent():
             return SeatCancelled(body=body)
-        case EndCancelled(), (_Deadline() | _BodyEnded() | _Returned()):
+        case EndCancelled(), (
+            _Deadline()
+            | _BodyEnded()
+            | _EndPath()
+            | _EndPathStopped()
+            | _EndPathStopReported()
+            | _Returned()
+        ):
             raise AssertionError(
                 f'run {run.frame.dispatch} ended cancelled with no operator cancel step',
             )
@@ -373,6 +438,11 @@ def _end_at_return(run: _ThreadRun, returned: ThreadSeatReturn) -> _EndAtReturn:
         ):
             raise AssertionError(
                 f'run {run.frame.dispatch} ended a body that did not start',
+            )
+        case _EndPath() | _EndPathStopped() | _EndPathStopReported(), _:
+            raise AssertionError(
+                f'run {run.frame.dispatch} returned in its end path, before its '
+                'steps ended',
             )
         case _Returned(), _:
             raise AssertionError(f'run {run.frame.dispatch} returned twice')
@@ -497,9 +567,12 @@ class ThreadRunTable:
         cancel, or a lost claim). A run before its deadline and before its
         body returned takes it (``RunCancel.request_stop``): its deadline no longer applies, and
         ``CancelFiredFrame`` goes out at once when the body may run, or with
-        the end when the body did not start. Any other run ignores it: a
-        deadline came first, the body returned, or the child does not run
-        it. Called by the main thread."""
+        the end when the body did not start. A run in its end path takes it
+        too: its progress entry is dropped, the encode stops at its next
+        slice, and ``CancelFiredFrame`` goes out after the walk stopped
+        (``walk_stopped``). Any other run ignores it: a deadline came first,
+        the steps of the body returned, or the child does not run it. Called
+        by the main thread."""
         with self._lock:
             run = self._runs.get(dispatch)
             if run is None or run.frame.task_id != task_id:
@@ -508,7 +581,18 @@ class ThreadRunTable:
             match run.state:
                 case _Deadline.PENDING:
                     pass
-                case _Deadline.FIRED | _BodyEnded() | _StoppedByParent() | _Returned():
+                case _EndPath():
+                    self._stop_in_end_path(run, cause)
+                    self._changed.notify_all()
+                    return
+                case (
+                    _Deadline.FIRED
+                    | _BodyEnded()
+                    | _EndPathStopped()
+                    | _EndPathStopReported()
+                    | _StoppedByParent()
+                    | _Returned()
+                ):
                     logger.debug(
                         'The cancel of run %s (task %s) came at step %s; it is ignored',
                         dispatch,
@@ -538,9 +622,43 @@ class ThreadRunTable:
                     )
                 case CancelEarlierCause() | CancelAfterEnd():
                     logger.debug('The cancel of run %s found an earlier cancel', dispatch)
+                case CancelInEndPath():
+                    raise AssertionError(
+                        f'run {dispatch} is in its end path with a pending state',
+                    )
                 case _ as unreachable:
                     assert_never(unreachable)
             self._changed.notify_all()
+
+    def _stop_in_end_path(self, run: _ThreadRun, cause: ParentStopCause) -> None:
+        """The parent stopped a run in its end path: record the stop and drop
+        the progress entry of the run (``FrameWriter.clear_progress``). The walk
+        stops at its next slice. ``CancelFiredFrame`` does not go out now: the
+        walk may still run, and the report waits for its stop
+        (``walk_stopped``). Lock held."""
+        match run.cancel.request_stop(cause):
+            case CancelInEndPath():
+                run.state = _EndPathStopped(cause=cause)
+                self._writer.clear_progress(run.frame.dispatch)
+                logger.info(
+                    'Task %s (run %s) was cancelled %s in its end path; its '
+                    'result encode stops at its next slice',
+                    run.frame.task_id,
+                    run.frame.dispatch,
+                    parent_stop_by(cause),
+                )
+            case (
+                CancelToBody()
+                | CancelAfterBody()
+                | CancelKept()
+                | CancelEarlierCause()
+                | CancelAfterEnd()
+            ):
+                raise AssertionError(
+                    f'run {run.frame.dispatch} is in its end path, and its cancel is not',
+                )
+            case _ as unreachable:
+                assert_never(unreachable)
 
     def start_check(self, dispatch: int) -> StartCheck:
         """Whether run ``dispatch`` may still set its row RUNNING, and until
@@ -567,12 +685,121 @@ class ThreadRunTable:
                     return StartAllowed()
                 case _Deadline.FIRED, _:
                     return DeadlineBeforeStart()
-                case _BodyEnded() | _Returned(), _:
+                case (
+                    _BodyEnded()
+                    | _EndPath()
+                    | _EndPathStopped()
+                    | _EndPathStopReported()
+                    | _Returned(),
+                    _,
+                ):
                     raise AssertionError(
                         f'run {dispatch} asked to start after its body ended',
                     )
                 case _ as unreachable:
                     assert_never(unreachable)
+
+    def enter_end_path(self, dispatch: int) -> EndPathLatch:
+        """The latch of run ``dispatch``, whose body returned: its seat thread
+        calls it in the step that the body returned in, under the lock of the
+        table, so the deadline thread cannot fire between the return and the
+        latch.
+
+        ``Latched``: no deadline and no stop came first. The state turns
+        ``_EndPath``; the deadline no longer fires, and a stop of the parent
+        still ends the encode. ``AlreadyStopped``: the deadline fired, or a
+        stop of the parent came, and its report is queued already. The state
+        stays, and the seat does not encode the result. Called at most once
+        per run, by its seat thread."""
+        with self._lock:
+            run = self._runs[dispatch]
+            match run.state:
+                case _Deadline.PENDING:
+                    answer = run.cancel.enter_end_path()
+                    match answer:
+                        case Latched():
+                            run.state = _EndPath()
+                        case AlreadyStopped():
+                            raise AssertionError(
+                                f'run {dispatch} has a pending deadline and a stop '
+                                'that its table did not record',
+                            )
+                        case _ as unreachable:
+                            assert_never(unreachable)
+                    return answer
+                case _Deadline.FIRED:
+                    return AlreadyStopped(cause=CancelCause.DEADLINE)
+                case _StoppedByParent(cause=cause):
+                    return AlreadyStopped(cause=cause)
+                case (
+                    _BodyEnded()
+                    | _EndPath()
+                    | _EndPathStopped()
+                    | _EndPathStopReported()
+                    | _Returned()
+                ):
+                    raise AssertionError(f'run {dispatch} latched twice')
+                case _ as unreachable:
+                    assert_never(unreachable)
+
+    def end_path_work(self, dispatch: int, work: int) -> None:
+        """Set the progress entry of run ``dispatch``: the work of its encode
+        so far. Dropped unless the run is in its end path with no stop: the
+        check and the set are one step under the lock of the table, and a stop
+        drops the entry under the same lock (``_stop_in_end_path``), so no
+        entry follows a stop. Never blocks. Called by its seat thread."""
+        with self._lock:
+            run = self._runs[dispatch]
+            match run.state:
+                case _EndPath():
+                    self._writer.set_progress(
+                        EndProgressFrame(
+                            dispatch=dispatch, task_id=run.frame.task_id, work=work,
+                        ),
+                    )
+                case (
+                    _Deadline.PENDING
+                    | _Deadline.FIRED
+                    | _BodyEnded()
+                    | _EndPathStopped()
+                    | _EndPathStopReported()
+                    | _StoppedByParent()
+                    | _Returned()
+                ):
+                    return
+                case _ as unreachable:
+                    assert_never(unreachable)
+
+    def walk_stopped(self, dispatch: int) -> None:
+        """The walk of run ``dispatch`` stopped for the stop that its cancel
+        records: queue ``CancelFiredFrame`` now, after the walk stopped, and
+        before the end. Called once per run, by its seat thread."""
+        with self._lock:
+            run = self._runs[dispatch]
+            match run.state:
+                case _EndPathStopped(cause=cause):
+                    self._send_cancel_fired(run)
+                    run.state = _EndPathStopReported(cause=cause)
+                case (
+                    _Deadline.PENDING
+                    | _Deadline.FIRED
+                    | _BodyEnded()
+                    | _EndPath()
+                    | _EndPathStopReported()
+                    | _StoppedByParent()
+                    | _Returned()
+                ):
+                    raise AssertionError(
+                        f'run {dispatch} reported a stopped walk with no stop in its end path',
+                    )
+                case _ as unreachable:
+                    assert_never(unreachable)
+
+    def _send_cancel_fired(self, run: _ThreadRun) -> None:
+        """Queue ``CancelFiredFrame`` of ``run``. Lock held."""
+        self._writer.send(
+            CancelFiredFrame(dispatch=run.frame.dispatch, task_id=run.frame.task_id),
+        )
 
     def body_ended(self, dispatch: int) -> BodyEndOrder:
         """Fix which came first for run ``dispatch``, whose steps returned in
@@ -591,6 +818,18 @@ class ThreadRunTable:
                 case _Deadline.PENDING:
                     run.state = _BodyEnded()
                     return BodyFirst()
+                case _EndPath():
+                    run.state = _BodyEnded()
+                    return BodyFirst()
+                case _EndPathStopped(cause=cause):
+                    # The walk ended before it saw the stop: the report comes
+                    # before the end that it makes.
+                    self._send_cancel_fired(run)
+                    run.state = _StoppedByParent(cause=cause)
+                    return ParentStopFirst(cause=cause)
+                case _EndPathStopReported(cause=cause):
+                    run.state = _StoppedByParent(cause=cause)
+                    return ParentStopFirst(cause=cause)
                 case _StoppedByParent(cause=cause):
                     return ParentStopFirst(cause=cause)
                 case _BodyEnded() | _Returned():
@@ -645,6 +884,9 @@ class ThreadRunTable:
                 case (
                     _Returned()
                     | _BodyEnded()
+                    | _EndPath()
+                    | _EndPathStopped()
+                    | _EndPathStopReported()
                     | _StoppedByParent()
                     | _Deadline.PENDING
                     | _Deadline.FIRED
@@ -665,7 +907,15 @@ class ThreadRunTable:
             match run.state:
                 case _Returned(end=end, started=started):
                     pass
-                case _Deadline.PENDING | _Deadline.FIRED | _BodyEnded() | _StoppedByParent():
+                case (
+                    _Deadline.PENDING
+                    | _Deadline.FIRED
+                    | _BodyEnded()
+                    | _EndPath()
+                    | _EndPathStopped()
+                    | _EndPathStopReported()
+                    | _StoppedByParent()
+                ):
                     raise AssertionError(
                         f'run {dispatch} ended before its task returned',
                     )
@@ -733,7 +983,15 @@ class ThreadRunTable:
                 case _ as unreachable:
                     assert_never(unreachable)
             match run.state:
-                case _Deadline.FIRED | _BodyEnded() | _StoppedByParent() | _Returned():
+                case (
+                    _Deadline.FIRED
+                    | _BodyEnded()
+                    | _EndPath()
+                    | _EndPathStopped()
+                    | _EndPathStopReported()
+                    | _StoppedByParent()
+                    | _Returned()
+                ):
                     continue
                 case _Deadline.PENDING if deadline_at <= now:
                     run.state = _Deadline.FIRED
@@ -780,6 +1038,28 @@ def _start_thread(thread: threading.Thread) -> Result[None, BootFailedFrame]:
             boot_failed_frame(ThreadStartRefused(), type(exc).__name__, str(exc)),
         )
     return Ok(None)
+
+
+class _ThreadEndPath:
+    """The end path of one run of a ``ThreadRunTable`` (``EndPath``). Every
+    call runs on the seat thread of the run."""
+
+    def __init__(self, table: ThreadRunTable, dispatch: int, cancel: RunCancel) -> None:
+        self._table = table
+        self._dispatch = dispatch
+        self._cancel = cancel
+
+    def latch(self) -> EndPathLatch:
+        return self._table.enter_end_path(self._dispatch)
+
+    def stop(self) -> EndPathStop:
+        return stop_of(self._cancel.parent_stop())
+
+    def report_work(self, work: int) -> None:
+        self._table.end_path_work(self._dispatch, work)
+
+    def walk_stopped(self, cause: ParentStopCause) -> None:
+        self._table.walk_stopped(self._dispatch)
 
 
 class ThreadSeats:
@@ -871,6 +1151,7 @@ class ThreadSeats:
                 functools.partial(self._table.start_check, frame.dispatch),
                 functools.partial(self._table.body_ended, frame.dispatch),
                 cancel,
+                _ThreadEndPath(self._table, frame.dispatch, cancel),
             )
         except BaseException as exc:
             _exit_for_defect(
@@ -1001,7 +1282,7 @@ def serve_thread(
     """
     _ = init
     writer = FrameWriter(
-        functools.partial(_send_child_frame, sock),
+        functools.partial(write_child_frame, sock),
         capacity=FRAMES_PER_SEAT * seats + 1,
     )
     table = ThreadRunTable(seats, writer, runs=runs)

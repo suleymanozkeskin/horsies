@@ -26,6 +26,7 @@ from pydantic import SecretStr
 from horsies.core.models.outage_tolerance import OutageTolerance
 import horsies._core as core
 from horsies.core.app import Horsies
+from horsies.core.codec.excluded_spans import ExcludedSpans
 from horsies.core.codec.json_io import loads_json
 from horsies.core.codec.typed import decode_task_result
 from horsies.core.models.app import AppConfig
@@ -45,6 +46,7 @@ from horsies.core.worker import child_main, child_runner, shared_child, shared_r
 from horsies.core.worker.child_inbox import ParentFrameInbox
 from horsies.core.worker.child_frames import (
     ChildFrame,
+    EndProgressFrame,
     RssMb,
     SeatEnd,
     SeatTimedOut,
@@ -52,6 +54,7 @@ from horsies.core.worker.child_frames import (
 )
 from horsies import CancelCause, CancelRequested, RunCancelState, TaskRuntime
 from horsies.core.worker.child_frames import CancelFiredFrame, SeatCancelled, StartReported
+from horsies.core.worker.end_path import EndPath, NoEndPath
 from horsies.core.worker.run_cancel import RunCancel
 from horsies.core.worker.run_return import (
     CancelledBody,
@@ -76,7 +79,7 @@ from tests.fixtures.core_frames import (
     stop_frame,
 )
 from tests.fixtures.run_return import STARTED as STARTED_RUN
-from tests.fixtures.run_return import STARTED_AT
+from tests.fixtures.run_return import STARTED_AT, text_of_envelope
 
 EXECUTOR_THREADS = 4
 """The size of the default executor of a test child."""
@@ -340,6 +343,12 @@ class _RecordingWriter:
     def send_result(self, task_name: str, frame: FrameWithResult) -> None:
         self.frames.append(frame)
 
+    def set_progress(self, frame: EndProgressFrame) -> None:
+        _ = frame
+
+    def clear_progress(self, dispatch: int) -> None:
+        _ = dispatch
+
     def results(self) -> list[SharedResultFrame]:
         return [frame for frame in self.frames if isinstance(frame, SharedResultFrame)]
 
@@ -379,7 +388,7 @@ def _set_running(seat_return: SeatReturn) -> ResultEnvelope:
 
 
 def _result(envelope: ResultEnvelope, ok_type: Any) -> TaskOutcome[Any, TaskError]:
-    return decode_task_result(loads_json(envelope.text).unwrap(), ok_type)
+    return decode_task_result(loads_json(text_of_envelope(envelope.text)).unwrap(), ok_type)
 
 
 def _failed(outcome: TaskOutcome[Any, TaskError]) -> TaskError:
@@ -608,8 +617,10 @@ class _RealSeatRunner:
         frame: core.SharedRunFrame,
         body_end: Callable[[], BodyEndOrder],
         cancel: RunCancel,
+        spans: ExcludedSpans,
+        end_path: EndPath | NoEndPath,
     ) -> SeatReturn:
-        return await shared_runner.run_seat_task(frame, body_end, cancel)
+        return await shared_runner.run_seat_task(frame, body_end, cancel, spans, end_path)
 
     async def mark_finalizing(self, frame: core.SharedRunFrame) -> MarkerEnd:
         return await shared_runner.mark_seat_finalizing(frame)

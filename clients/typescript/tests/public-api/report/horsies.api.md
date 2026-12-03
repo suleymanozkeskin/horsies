@@ -3363,7 +3363,7 @@ export interface RerunInClientFamilyMismatch extends RerunInErrorFields<"clientF
 }
 
 // @public
-export type RerunInError = RerunInvalidCommand | RerunInvalidPolicy | TaskSendValidationFailed | SeatRelayFull | RerunInAppDatabaseNotDeclared | RerunInTransactionNotUsable | RerunInHandleConnectFailed | RerunInReleaseLineNewer | RerunInReleaseLineSuperseded | RerunInReleaseLineNotYetAdvanced | RerunInTransactionOnOtherDatabase | RerunInRefused | RerunInClientFamilyMismatch | RerunInUnknownStoredFamily | RerunInIdempotencyKeyRefused | RerunInRetryCodeNotDeclared | RerunInTaskNotRegistered | RerunInHorsiesSchemaMissing | RerunInReleaseLineNotRead | RerunInStatementFailed | RerunInRowRefused;
+export type RerunInError = RerunInvalidCommand | RerunInvalidPolicy | TaskSendValidationFailed | SeatRelayFull | RerunInAppDatabaseNotDeclared | RerunInTransactionNotUsable | RerunInHandleConnectFailed | RerunInReleaseLineNewer | RerunInReleaseLineSuperseded | RerunInReleaseLineNotYetAdvanced | RerunInReleaseLineMigrationFailed | RerunInTransactionOnOtherDatabase | RerunInRefused | RerunInClientFamilyMismatch | RerunInUnknownStoredFamily | RerunInIdempotencyKeyRefused | RerunInRetryCodeNotDeclared | RerunInTaskNotRegistered | RerunInHorsiesSchemaMissing | RerunInReleaseLineNotRead | RerunInStatementFailed | RerunInRowRefused;
 
 // @public (undocumented)
 export const RerunInErrorCode: {
@@ -3375,6 +3375,7 @@ export const RerunInErrorCode: {
     readonly RELEASE_LINE_NEWER: "RELEASE_LINE_NEWER";
     readonly RELEASE_LINE_SUPERSEDED: "RELEASE_LINE_SUPERSEDED";
     readonly RELEASE_LINE_NOT_YET_ADVANCED: "RELEASE_LINE_NOT_YET_ADVANCED";
+    readonly RELEASE_LINE_MIGRATION_FAILED: "RELEASE_LINE_MIGRATION_FAILED";
     readonly TRANSACTION_ON_OTHER_DATABASE: "TRANSACTION_ON_OTHER_DATABASE";
     readonly REFUSED: "REFUSED";
     readonly CLIENT_FAMILY_MISMATCH: "CLIENT_FAMILY_MISMATCH";
@@ -3453,6 +3454,24 @@ export interface RerunInRefused extends RerunInErrorFields<"refused", typeof Rer
     readonly commandId: RefusedRerunCommandId;
     // (undocumented)
     readonly refusal: RerunRefused;
+}
+
+// @public
+export interface RerunInReleaseLineMigrationFailed extends RerunInErrorFields<"releaseLineMigrationFailed", typeof RerunInErrorCode.RELEASE_LINE_MIGRATION_FAILED> {
+    // (undocumented)
+    readonly failedAt: string;
+    // (undocumented)
+    readonly failure: string;
+    // (undocumented)
+    readonly fromLine: number;
+    // (undocumented)
+    readonly ownLine: number;
+    // (undocumented)
+    readonly sqlstate: string;
+    // (undocumented)
+    readonly toLine: number;
+    // (undocumented)
+    readonly version: bigint;
 }
 
 // @public
@@ -5252,7 +5271,7 @@ export interface TaskSendInAppDatabaseNotDeclared extends SendInErrorFields<"app
 }
 
 // @public
-export type TaskSendInError = TaskSendSuppressed | TaskSendValidationFailed | TaskSendPayloadTooLarge | SeatRelayFull | TaskSendInAppDatabaseNotDeclared | TaskSendInTransactionNotUsable | TaskSendInHandleConnectFailed | TaskSendInReleaseLineNewer | TaskSendInReleaseLineSuperseded | TaskSendInReleaseLineNotYetAdvanced | TaskSendInTransactionOnOtherDatabase | TaskSendInRefused | TaskSendInHorsiesSchemaMissing | TaskSendInReleaseLineNotRead | TaskSendInStatementFailed | TaskSendInRowRefused;
+export type TaskSendInError = TaskSendSuppressed | TaskSendValidationFailed | TaskSendPayloadTooLarge | SeatRelayFull | TaskSendInAppDatabaseNotDeclared | TaskSendInTransactionNotUsable | TaskSendInHandleConnectFailed | TaskSendInReleaseLineNewer | TaskSendInReleaseLineSuperseded | TaskSendInReleaseLineNotYetAdvanced | TaskSendInReleaseLineMigrationFailed | TaskSendInTransactionOnOtherDatabase | TaskSendInRefused | TaskSendInHorsiesSchemaMissing | TaskSendInReleaseLineNotRead | TaskSendInStatementFailed | TaskSendInRowRefused;
 
 // @public (undocumented)
 export const TaskSendInErrorCode: {
@@ -5266,6 +5285,7 @@ export const TaskSendInErrorCode: {
     readonly RELEASE_LINE_NEWER: "RELEASE_LINE_NEWER";
     readonly RELEASE_LINE_SUPERSEDED: "RELEASE_LINE_SUPERSEDED";
     readonly RELEASE_LINE_NOT_YET_ADVANCED: "RELEASE_LINE_NOT_YET_ADVANCED";
+    readonly RELEASE_LINE_MIGRATION_FAILED: "RELEASE_LINE_MIGRATION_FAILED";
     readonly TRANSACTION_ON_OTHER_DATABASE: "TRANSACTION_ON_OTHER_DATABASE";
     readonly REFUSED: "REFUSED";
     readonly HORSIES_SCHEMA_MISSING: "HORSIES_SCHEMA_MISSING";
@@ -5296,6 +5316,24 @@ export interface TaskSendInRefused extends SendInErrorFields<"refused", typeof T
     readonly commandId: RefusedCommandId;
     // (undocumented)
     readonly refusal: TaskSendRefused;
+}
+
+// @public
+export interface TaskSendInReleaseLineMigrationFailed extends SendInErrorFields<"releaseLineMigrationFailed", typeof TaskSendInErrorCode.RELEASE_LINE_MIGRATION_FAILED> {
+    // (undocumented)
+    readonly failedAt: string;
+    // (undocumented)
+    readonly failure: string;
+    // (undocumented)
+    readonly fromLine: number;
+    // (undocumented)
+    readonly ownLine: number;
+    // (undocumented)
+    readonly sqlstate: string;
+    // (undocumented)
+    readonly toLine: number;
+    // (undocumented)
+    readonly version: bigint;
 }
 
 // @public

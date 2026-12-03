@@ -13,6 +13,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use chrono::Utc;
 use uuid::Uuid;
 
+use super::super::end_path::BlockingLatch;
+use super::super::end_path::IsolatedReports;
 use super::super::in_process::run_isolated_in_process_scoped;
 use super::super::run::{run_blocking_body, RunFacts};
 use super::super::run_work::{CancelCause, RunCancelSignal, RunScope};
@@ -27,6 +29,7 @@ use crate::core::task::fencing::TaskAttempt;
 use crate::core::task::fn_trait::{
     AsyncTaskFn, BlockingTaskFn, RegisteredTask, TaskMetadata, TaskModule,
 };
+use crate::core::task::ResultBlocks;
 use crate::events::{MaxRetries, QueueName, TraceCarrierText};
 use crate::worker::executor::protocol::{IsolatedWork, RunEnd, RunFrame, TaskInputText};
 
@@ -245,11 +248,11 @@ impl BlockingTaskFn for SeeingBlocking {
 }
 
 fn returns_one() -> RawTaskResult {
-    TaskResult::Ok(b"1".to_vec())
+    RawTaskResult::Ok(ResultBlocks::from_vec(b"1".to_vec()))
 }
 
 fn declines() -> RawTaskResult {
-    TaskResult::Err(
+    RawTaskResult::Err(
         TaskError::custom(DECLINED, "the card was declined").expect("a free custom code"),
     )
 }
@@ -339,8 +342,8 @@ fn carrier_map() -> BTreeMap<String, String> {
 
 fn declined_code() -> TaskErrorCode {
     match declines() {
-        TaskResult::Err(error) => error.error_code,
-        TaskResult::Ok(_) => panic!("the body declines"),
+        RawTaskResult::Err(error) => error.error_code,
+        RawTaskResult::Ok(_) | RawTaskResult::OverBound(_) => panic!("the body declines"),
     }
 }
 
@@ -522,7 +525,15 @@ async fn isolated_run_with(
             let _fired = run_scope.fire_cancel(CancelCause::ClaimLost);
         }
     }
-    let result = isolated_body(&run_scope, &facts.task_name, task, b"{}".to_vec(), open).await;
+    let result = isolated_body(
+        &run_scope,
+        &facts.task_name,
+        task,
+        b"{}".to_vec(),
+        open,
+        &mut IsolatedReports::NoParent,
+    )
+    .await;
     (result, spans.calls(), seen(&seen_inside))
 }
 
@@ -539,7 +550,7 @@ fn opened_span(calls: &[ScopeCall]) -> u64 {
 #[tokio::test]
 async fn an_async_body_runs_inside_the_span_of_its_run() {
     let (result, calls, seen) = isolated_run_of(async_task, returns_one).await;
-    assert!(matches!(result, TaskResult::Ok(_)));
+    assert!(matches!(result, RawTaskResult::Ok(_)));
     let span = opened_span(&calls);
     assert_eq!(seen, vec![Some(span), Some(span)]);
     assert_eq!(
@@ -556,7 +567,7 @@ async fn an_async_body_runs_inside_the_span_of_its_run() {
 #[tokio::test]
 async fn a_blocking_body_runs_inside_the_span_of_its_run_on_its_thread() {
     let (result, calls, seen) = isolated_run_of(blocking_task, returns_one).await;
-    assert!(matches!(result, TaskResult::Ok(_)));
+    assert!(matches!(result, RawTaskResult::Ok(_)));
     let span = opened_span(&calls);
     assert_eq!(seen, vec![Some(span)]);
     assert_eq!(
@@ -573,7 +584,7 @@ async fn a_blocking_body_runs_inside_the_span_of_its_run_on_its_thread() {
 async fn a_failed_body_closes_its_scope_with_its_error_code() {
     for make_task in [async_task, blocking_task] {
         let (result, calls, _seen) = isolated_run_of(make_task, declines).await;
-        assert!(matches!(result, TaskResult::Err(_)));
+        assert!(matches!(result, RawTaskResult::Err(_)));
         let span = opened_span(&calls);
         assert_eq!(
             calls.last(),
@@ -682,8 +693,9 @@ fn a_thread_seat_body_runs_inside_the_span_on_the_seat_thread() {
         &span,
         TaskAttempt::new(task_id, AttemptNumber::SMALLEST, MaxRetries::SMALLEST),
         RunCancelSignal::new(),
+        BlockingLatch::Signal,
     );
-    assert!(matches!(result, TaskResult::Ok(_)));
+    assert!(matches!(result, RawTaskResult::Ok(_)));
     assert_eq!(seen(&seen_inside), vec![Some(span_number(&span))]);
     assert_eq!(innermost_entered(), None);
 }

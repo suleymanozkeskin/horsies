@@ -329,6 +329,7 @@ fn record_name(record: &SendInErrorRecord) -> &'static str {
         SendInErrorRecord::LineNewer(_) => "LineNewer",
         SendInErrorRecord::LineSuperseded(_) => "LineSuperseded",
         SendInErrorRecord::LineNotYetAdvanced(_) => "LineNotYetAdvanced",
+        SendInErrorRecord::LineMigrationFailed(_) => "LineMigrationFailed",
         SendInErrorRecord::OtherInstallation(_) => "OtherInstallation",
         SendInErrorRecord::SchemaMissing(_) => "SchemaMissing",
         SendInErrorRecord::LineNotRead(_) => "LineNotRead",

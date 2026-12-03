@@ -95,6 +95,37 @@ export type RunCancelStateRecord =
   | { readonly kind: "requested"; readonly cause: CancelCauseName }
   | { readonly kind: "runEnded" };
 
+/**
+ * How the latch of the end path of a run answered at the return of its body:
+ * - `latched`: the body returned first; the deadline no longer applies, a stop still does; the run's result blocks
+ *   open;
+ * - `alreadyStopped`: a stop came first with `cause`; the end path does not run;
+ * - `unknownRun`: no run waits under the key: it was never entered, or it settled.
+ */
+export type BodyReturnedRecord =
+  | { readonly kind: "latched" }
+  | { readonly kind: "alreadyStopped"; readonly cause: CancelCauseName }
+  | { readonly kind: "unknownRun" };
+
+/**
+ * What the append of one piece of result text found:
+ * - `appended`: the piece is in the run's result blocks in the core;
+ * - `overBound`: the result text passed the bound of a result; the piece and what came before are dropped, and
+ *   `settleBodyBlocks` ends the run with the core's over-bound error;
+ * - `notLatched`: the run's latch has not answered `latched`: it has no result blocks; nothing is kept;
+ * - `unknownRun`: no run waits under the key: it was never entered, or it settled; nothing is kept.
+ */
+export type ResultAppend = "appended" | "overBound" | "notLatched" | "unknownRun";
+
+/** What the append of one piece of result bytes found, as `ResultAppend`; `pieceTooLarge` appended nothing. */
+export type ResultBytesAppend = "appended" | "overBound" | "notLatched" | "unknownRun" | "pieceTooLarge";
+
+/** What one slice of end-path work found: the run goes on, or a stop with `cause` ended it. */
+export type EndPathStepRecord =
+  | { readonly kind: "continue" }
+  | { readonly kind: "stopped"; readonly cause: CancelCauseName }
+  | { readonly kind: "unknownRun" };
+
 /** How a registration of spawned work ended. Nothing was registered unless `registered`. */
 export type SpawnRegistration =
   | { readonly kind: "registered"; readonly workKey: bigint }
@@ -201,10 +232,19 @@ export interface ChildAddon {
   ): Promise<NativeEnvelope<ChildServeEnd>>;
   settleBodyValue(runKey: bigint, json: string): NativeEnvelope<BodySettle>;
   settleBodyError(runKey: bigint, error: NativeTaskError): NativeEnvelope<BodySettle>;
+  settleBodyBlocks(runKey: bigint): NativeEnvelope<BodySettle>;
+  appendResultPiece(runKey: bigint, text: string): NativeEnvelope<ResultAppend>;
+  appendResultBytes(runKey: bigint, piece: Uint8Array): NativeEnvelope<ResultBytesAppend>;
   runCancelStateOf(runKey: bigint): NativeEnvelope<RunCancelStateRecord>;
+  bodyReturned(runKey: bigint): NativeEnvelope<BodyReturnedRecord>;
+  endPathWork(runKey: bigint, work: number): NativeEnvelope<EndPathStepRecord>;
   registerSpawn(runKey: bigint, name: string): NativeEnvelope<SpawnRegistration>;
   endSpawn(workKey: bigint): NativeEnvelope<SpawnEnd>;
   loopTurned(): NativeEnvelope<undefined>;
+  endPathEnter(): NativeEnvelope<undefined>;
+  endPathLeave(): NativeEnvelope<undefined>;
+  userCodeEnter(): NativeEnvelope<undefined>;
+  userCodeLeave(): NativeEnvelope<undefined>;
   loopHold(taskId: string): NativeEnvelope<undefined>;
   loopRelease(): NativeEnvelope<undefined>;
   endAtMemoryLimit(boundMb: number, measuredMb: number): never;
