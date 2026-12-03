@@ -1126,6 +1126,14 @@ jobs:
     outputs:
       ids: ${{ steps.plan.outputs.ids }}
       count: ${{ steps.plan.outputs.count }}
+      ids_1: ${{ steps.plan.outputs.ids_1 }}
+      count_1: ${{ steps.plan.outputs.count_1 }}
+      ids_2: ${{ steps.plan.outputs.ids_2 }}
+      count_2: ${{ steps.plan.outputs.count_2 }}
+      ids_3: ${{ steps.plan.outputs.ids_3 }}
+      count_3: ${{ steps.plan.outputs.count_3 }}
+      ids_4: ${{ steps.plan.outputs.ids_4 }}
+      count_4: ${{ steps.plan.outputs.count_4 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1140,120 +1148,77 @@ jobs:
         id: plan
         run: python .github/scripts/group_verify.py plan --file ci/revert-checks.toml
 
-  # One job per entry of ci/revert-checks.toml: the command on the unchanged
-  # tree must pass, the command on the mutated tree must fail
-  # (.github/scripts/group_verify.py run). The job has every toolchain of the
-  # suites and a PostgreSQL 16 server; the command builds what it needs.
-  # max-parallel 16: jobs above the concurrent-job limit of the plan wait in
-  # the queue, so the suite jobs of the same run still start. An entry runs its command twice, each
-  # run bounded by its timeout_minutes (at most 60), inside the job timeout.
-  revert:
-    name: revert (${{ matrix.id }})
+  # The revert checks of ci/revert-checks.toml run as four jobs, revert-1 ..
+  # revert-4, one per part of the plan (ids_N, at most 256 ids each, in file
+  # order). One matrix holds at most 256 jobs, so four parts hold the 1024
+  # checks that group_verify.py plan accepts. Each job calls
+  # group-verify-revert.yml, which runs one matrix entry per id: the command on
+  # the unchanged tree must pass, the command on the mutated tree must fail.
+  # A part without ids is skipped (an empty matrix is an error in Actions).
+  revert-1:
     needs: [resolve, revert-plan]
     if: >-
       ${{
         !cancelled()
         && !inputs.only_faults
         && needs.revert-plan.result == 'success'
-        && needs.revert-plan.outputs.count != '0'
+        && needs.revert-plan.outputs.count_1 != '0'
       }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 150
     permissions:
       contents: read
-    strategy:
-      fail-fast: false
-      max-parallel: 16
-      matrix:
-        id: ${{ fromJSON(needs.revert-plan.outputs.ids) }}
-    env:
-      HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
-      MATURIN_PEP517_ARGS: --profile dev
-    services:
-      postgres:
-        image: postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: testpassword
-          POSTGRES_DB: horsies
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd pg_isready
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.resolve.outputs.sha }}
-          persist-credentials: false
+    uses: ./.github/workflows/group-verify-revert.yml
+    with:
+      ids: ${{ needs.revert-plan.outputs.ids_1 }}
+      sha: ${{ needs.resolve.outputs.sha }}
 
-      - name: Install the Rust toolchain
-        run: |
-          rustup toolchain install
-          rustc --version
+  revert-2:
+    needs: [resolve, revert-plan]
+    if: >-
+      ${{
+        !cancelled()
+        && !inputs.only_faults
+        && needs.revert-plan.result == 'success'
+        && needs.revert-plan.outputs.count_2 != '0'
+      }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/group-verify-revert.yml
+    with:
+      ids: ${{ needs.revert-plan.outputs.ids_2 }}
+      sha: ${{ needs.resolve.outputs.sha }}
 
-      - name: Install Python 3.13 for PyO3
-        id: python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.13'
+  revert-3:
+    needs: [resolve, revert-plan]
+    if: >-
+      ${{
+        !cancelled()
+        && !inputs.only_faults
+        && needs.revert-plan.result == 'success'
+        && needs.revert-plan.outputs.count_3 != '0'
+      }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/group-verify-revert.yml
+    with:
+      ids: ${{ needs.revert-plan.outputs.ids_3 }}
+      sha: ${{ needs.resolve.outputs.sha }}
 
-      - name: Point PyO3 at Python 3.13
-        env:
-          PYTHON_PATH: ${{ steps.python.outputs.python-path }}
-        run: echo "PYO3_PYTHON=$PYTHON_PATH" >> "$GITHUB_ENV"
+  revert-4:
+    needs: [resolve, revert-plan]
+    if: >-
+      ${{
+        !cancelled()
+        && !inputs.only_faults
+        && needs.revert-plan.result == 'success'
+        && needs.revert-plan.outputs.count_4 != '0'
+      }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/group-verify-revert.yml
+    with:
+      ids: ${{ needs.revert-plan.outputs.ids_4 }}
+      sha: ${{ needs.resolve.outputs.sha }}
 
-      - name: Restore Cargo builds
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: rust
-          save-if: false
-
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
-        with:
-          version: ${{ env.UV_VERSION }}
-          enable-cache: true
-
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: ${{ env.TYPESCRIPT_NODE_VERSION }}
-          package-manager-cache: false
-
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: ${{ env.TYPESCRIPT_BUN_VERSION }}
-
-      - name: Raise max_connections of the test server to 300
-        env:
-          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
-        run: |
-          docker exec "$POSTGRES_CONTAINER" psql -U postgres -c "ALTER SYSTEM SET max_connections = 300"
-          docker restart "$POSTGRES_CONTAINER"
-          for _ in $(seq 1 30); do
-            if docker exec "$POSTGRES_CONTAINER" pg_isready -U postgres -q; then
-              docker exec "$POSTGRES_CONTAINER" psql -U postgres -Atc "SHOW max_connections"
-              exit 0
-            fi
-            sleep 1
-          done
-          echo "the test server accepts no connection 30 s after its restart" >&2
-          exit 1
-
-      - name: Run the revert check
-        env:
-          CHECK_ID: ${{ matrix.id }}
-        run: python .github/scripts/group_verify.py run --file ci/revert-checks.toml --id "$CHECK_ID" --out "$RUNNER_TEMP/revert-check"
-
-      - name: Upload the result and the logs
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: group-verify-revert-${{ matrix.id }}
-          path: ${{ runner.temp }}/revert-check
-          if-no-files-found: ignore
-          retention-days: 14
 
   # Rust fault worker binary (debug, matching python-wheel --profile dev).
   # Built only when fault-plan selects at least one Rust fault row.
@@ -1775,7 +1740,10 @@ jobs:
       - crossclient
       - docs-website
       - revert-plan
-      - revert
+      - revert-1
+      - revert-2
+      - revert-3
+      - revert-4
       - rust-fault-worker
       - release-line-wheels
       - fault-unit

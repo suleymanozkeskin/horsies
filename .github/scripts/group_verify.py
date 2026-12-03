@@ -4,7 +4,10 @@
 
     group_verify.py plan --file <checks.toml> [--matches] [--repository <dir>]
         Reads and checks the revert-check file. Writes `ids` (a JSON list) and
-        `count` to $GITHUB_OUTPUT. Exit 0, or 1 with every entry error printed.
+        `count` to $GITHUB_OUTPUT, and the same split into parts of at most 256
+        ids, the earlier parts full first: `ids_1`..`ids_4` and `count_1`..
+        `count_4` (an empty part is `[]` and `0`). Exit 0, or 1 with every
+        entry error printed.
         With --matches it also reads the file of each check in the repository
         (default: the current directory) and requires that `find` matches
         exactly once. Each failing check prints `::error::<id>: <file>: <cause>`;
@@ -71,8 +74,12 @@ from typing import IO, Any, Generic, TypeVar, cast
 import tomllib
 
 # The bounds of the revert-check file. GitHub runs at most 256 jobs from one
-# matrix, so one run holds every revert check of a group up to that bound.
-MAX_CHECKS = 256
+# matrix (MATRIX_JOB_BOUND). The workflow runs the revert checks as
+# REVERT_MATRIX_PARTS matrices, one job `revert-<n>` per part, so one run holds
+# every revert check of a group up to the product of the two.
+MATRIX_JOB_BOUND = 256
+REVERT_MATRIX_PARTS = 4
+MAX_CHECKS = MATRIX_JOB_BOUND * REVERT_MATRIX_PARTS
 MAX_CHECK_FILE_BYTES = 1024 * 1024
 MAX_MUTATED_FILE_BYTES = 8 * 1024 * 1024
 MAX_COMMAND_CHARS = 4000
@@ -2088,7 +2095,11 @@ def required_jobs(scope: RunScope, planned_revert_ids: Sequence[str]) -> tuple[s
     """The jobs that must end `success` in a run of this scope. Pure."""
     match scope.suites:
         case SuiteScope.ALL_SUITES:
-            suites = SUITE_JOBS + (('revert',) if planned_revert_ids else ())
+            suites = SUITE_JOBS + tuple(
+                f'revert-{number}'
+                for number, part in enumerate(split_revert_ids(planned_revert_ids), start=1)
+                if part
+            )
         case SuiteScope.FAULTS_ONLY:
             suites = ()
     match scope.faults:
@@ -2304,6 +2315,26 @@ def match_failures(repository: Path, checks: Sequence[RevertCheck]) -> list[str]
     return failures
 
 
+def split_revert_ids(ids: Sequence[str]) -> tuple[tuple[str, ...], ...]:
+    """The ids in file order as REVERT_MATRIX_PARTS parts of at most
+    MATRIX_JOB_BOUND ids; the earlier parts are full first. Pure. The caller
+    holds at most MAX_CHECKS ids (load_checks enforces it)."""
+    assert len(ids) <= MAX_CHECKS, f'{len(ids)} ids; the bound is {MAX_CHECKS}'
+    return tuple(
+        tuple(ids[part * MATRIX_JOB_BOUND : (part + 1) * MATRIX_JOB_BOUND])
+        for part in range(REVERT_MATRIX_PARTS)
+    )
+
+
+def revert_plan_outputs(ids: Sequence[str]) -> dict[str, str]:
+    """The $GITHUB_OUTPUT entries of the plan: the whole list and each part. Pure."""
+    outputs = {'ids': json.dumps(list(ids)), 'count': str(len(ids))}
+    for number, part in enumerate(split_revert_ids(ids), start=1):
+        outputs[f'ids_{number}'] = json.dumps(list(part))
+        outputs[f'count_{number}'] = str(len(part))
+    return outputs
+
+
 def command_plan(
     check_file: Path, repository: Path = Path('.'), matches: bool = False
 ) -> int:
@@ -2320,7 +2351,7 @@ def command_plan(
                 if failures:
                     return 1
             ids = [check.id for check in checks]
-            _write_github_output({'ids': json.dumps(ids), 'count': str(len(ids))})
+            _write_github_output(revert_plan_outputs(ids))
             print(f'{len(ids)} revert checks: {ids}')
             return 0
 
