@@ -188,7 +188,7 @@ The migration changes a key only where the engine writes it:
 - a data key in the data of an error whose built-in code the engine writes with that key, when the data has the members that the engine writes, in their order;
 - the `policy` of a `RUN_EXPIRED` error and the `case` of a `RUN_RECOVERY_LIMIT_REACHED` error, in the same data.
 
-An `ok` value, the data of a custom code and data with other members keep their keys and values. The migration rebuilds each object that it changes from its members, and every value keeps its text. A value in another form makes the migration roll back, and the server error names each place with its row count:
+An `ok` value, the data of a custom code and data with other members keep their keys and values. A user value under a built-in engine code, in the engine data form, takes the new keys too: the rewrite cannot tell it from engine data. The migration rebuilds each object that it changes from its members, and every value keeps its text. A value in another form makes the migration roll back, and the server error names each place with its row count:
 
 - before any write, an object that must change and is not in the compact JSON form that horsies writes: `stored values that the key rewrite cannot read in the form of the writers`;
 - after the rewrite, an old engine key (`__h_workflow_ctx__`, `__h_workflow_meta__`) in one of these values, or a value that the rewrite would change again: `a stored key with its old text is left after the key rewrite`.

@@ -38,7 +38,9 @@
 --   __h_graph_meta__. The keys sub_workflow_id and sub_workflow_summary of a stored error become child_run_id and
 --   child_run_summary. The data keys workflow_id, task_index and output_task_index become run_id, node_index and
 --   output_node_index, and the values of the keys case and policy take their run text, only in the data that the
---   engine writes with its code (each form of KEY_RENAMES.error_data): a user value keeps its keys. The recovery
+--   engine writes with its code (each form of KEY_RENAMES.error_data): a user value keeps its keys, except a user value
+--   under a built-in engine code in the engine data form, which takes the new keys too (the rewrite cannot tell it from
+--   engine data). The recovery
 --   cases ready_subworkflow_not_started and terminal_workflow_running become ready_child_graph_not_started and
 --   all_nodes_terminal_run_active, also in horsies_run_recovery_failures.last_case and its CHECKs. A form check
 --   before the first write refuses a text that the rewrite cannot read in the form of the writers; a check at the
