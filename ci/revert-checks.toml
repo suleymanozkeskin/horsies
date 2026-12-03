@@ -3647,7 +3647,7 @@ find = '''    case "alreadyStopped":
 replace = '''    case "alreadyStopped":
     case "latched":
       return await slicedOutcome(run, result, walk);'''
-command = 'cd clients/typescript && bun test tests/unit/child/isolated-end-path.test.ts'
+command = 'cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/child/isolated-end-path.test.ts'
 expect = "fail"
 timeout_minutes = 45
 
