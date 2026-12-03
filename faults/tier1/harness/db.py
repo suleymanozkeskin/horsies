@@ -546,37 +546,6 @@ def list_live_worker_liveness_rows(db_url: str) -> list[tuple[str, str]]:
             return [(str(r[0]), str(r[1])) for r in cur.fetchall()]
 
 
-def fetch_live_worker_outage_tolerances_ms(
-    db_url: str,
-    *,
-    session_app_name: str | None = None,
-) -> list[int | None]:
-    """Return ``outage_tolerance_ms`` for every live worker whose liveness advisory lock is held."""
-    app_clause = 'AND a.application_name = %s' if session_app_name is not None else ''
-    params: list[Any] = [session_app_name] if session_app_name is not None else []
-    with psycopg.connect(db_url, autocommit=True) as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                f"""
-                SELECT wl.outage_tolerance_ms
-                FROM horsies_worker_liveness wl
-                JOIN pg_locks l
-                  ON l.locktype = 'advisory'
-                 AND l.granted IS TRUE
-                 AND l.objsubid = 1
-                 AND l.database = (SELECT d.oid FROM pg_database d WHERE d.datname = current_database())
-                 AND ((l.classid::bigint << 32) | l.objid::bigint)
-                     = horsies_worker_liveness_key(wl.worker_id)
-                JOIN pg_stat_activity a ON a.pid = l.pid
-                WHERE a.pid <> pg_backend_pid()
-                  {app_clause}
-                ORDER BY wl.worker_id
-                """,
-                params,
-            )
-            return [int(r[0]) if r[0] is not None else None for r in cur.fetchall()]
-
-
 def has_waiting_lock_on_table(
     db_url: str,
     *,
