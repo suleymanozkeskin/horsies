@@ -2802,7 +2802,7 @@ BEGIN
 END
 $$;
 
--- horsies_requeue_stale_claims: newest text core/migrations/1030_run_tables.sql:2326
+-- horsies_requeue_stale_claims: newest text core/migrations/1030_run_tables.sql:2328
 CREATE OR REPLACE FUNCTION horsies_requeue_stale_claims(
     p_evidence text,
     p_stale_after_ms integer,
@@ -2907,7 +2907,7 @@ BEGIN
 END
 $$;
 
--- horsies_cancel_owned_orphan: newest text core/migrations/1030_run_tables.sql:2431
+-- horsies_cancel_owned_orphan: newest text core/migrations/1030_run_tables.sql:2433
 CREATE OR REPLACE FUNCTION horsies_cancel_owned_orphan(
     p_task_id uuid,
     p_worker_id text,
@@ -2990,7 +2990,7 @@ BEGIN
 END
 $$;
 
--- horsies_cancel_orphaned_tasks: newest text core/migrations/1030_run_tables.sql:2514
+-- horsies_cancel_orphaned_tasks: newest text core/migrations/1030_run_tables.sql:2516
 CREATE OR REPLACE FUNCTION horsies_cancel_orphaned_tasks(p_batch_size integer) RETURNS TABLE(
     task_id uuid,
     ordinality bigint,
@@ -3138,7 +3138,7 @@ BEGIN
 END
 $$;
 
--- horsies_move_task_to_history: newest text core/migrations/1030_run_tables.sql:4496
+-- horsies_move_task_to_history: newest text core/migrations/1030_run_tables.sql:4498
 CREATE OR REPLACE FUNCTION horsies_move_task_to_history(p_task horsies_tasks, p_terminal_status text, p_terminalization_kind text, p_terminal_at timestamp with time zone, p_result text, p_error_code text, p_failed_reason text) RETURNS void
     LANGUAGE plpgsql
     AS $$
@@ -3377,7 +3377,7 @@ BEGIN
 END
 $$;
 
--- horsies_move_tasks_to_history: newest text core/migrations/1030_run_tables.sql:4735
+-- horsies_move_tasks_to_history: newest text core/migrations/1030_run_tables.sql:4737
 CREATE OR REPLACE FUNCTION horsies_move_tasks_to_history(p_task_ids uuid[], p_terminal_status text, p_terminalization_kind text, p_terminal_at timestamp with time zone, p_result text, p_error_code text, p_failed_reason text) RETURNS void
     LANGUAGE plpgsql
     AS $$
@@ -3606,7 +3606,7 @@ BEGIN
 END
 $$;
 
--- horsies_monitoring_task_detail: newest text core/migrations/1030_run_tables.sql:4964
+-- horsies_monitoring_task_detail: newest text core/migrations/1030_run_tables.sql:4966
 CREATE OR REPLACE FUNCTION horsies_monitoring_task_detail(
     p_task_id uuid,
     p_with_result boolean,
@@ -3717,7 +3717,7 @@ BEGIN
 END;
 $$;
 
--- horsies_start_attempt: newest text core/migrations/1030_run_tables.sql:6254
+-- horsies_start_attempt: newest text core/migrations/1030_run_tables.sql:6256
 CREATE OR REPLACE FUNCTION horsies_start_attempt(
     p_task_id uuid,
     p_worker_id text,

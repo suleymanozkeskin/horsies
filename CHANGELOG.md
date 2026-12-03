@@ -170,7 +170,9 @@ and there is no migration contract between pre-1.0 versions.
   changes a data key only in the data of a built-in code that the engine
   writes with that key, when the data has the members of the engine's
   form in their order; an `ok` value and the data of a custom code keep
-  their keys. A value that must change and is not in the compact form that
+  their keys. A user value under a built-in engine code, in the engine data
+  form, takes the new keys too: the rewrite cannot tell it from engine
+  data. A value that must change and is not in the compact form that
   horsies writes makes the migration roll back before it writes anything.
   Breaking: code that reads these keys or values from a stored value reads
   the new texts.

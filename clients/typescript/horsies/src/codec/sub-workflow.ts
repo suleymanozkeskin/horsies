@@ -22,8 +22,8 @@ import {
 } from "./refusal.ts";
 import { isNumber, isString } from "./values.ts";
 
-const SUB_WORKFLOW_ID_KEY = "child_run_id";
-const SUB_WORKFLOW_SUMMARY_KEY = "child_run_summary";
+export const SUB_WORKFLOW_ID_KEY = "child_run_id";
+export const SUB_WORKFLOW_SUMMARY_KEY = "child_run_summary";
 const COUNT_KEYS = ["total_nodes", "completed_nodes", "failed_nodes", "skipped_nodes"] as const;
 
 const STATUSES: ReadonlySet<string> = new Set(WORKFLOW_STATUSES);

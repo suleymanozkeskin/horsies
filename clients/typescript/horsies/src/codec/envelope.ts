@@ -24,7 +24,7 @@ import {
   refusalName,
   ROOT_PATH,
 } from "./refusal.ts";
-import { readSubWorkflow } from "./sub-workflow.ts";
+import { readSubWorkflow, SUB_WORKFLOW_ID_KEY, SUB_WORKFLOW_SUMMARY_KEY } from "./sub-workflow.ts";
 import { isString } from "./values.ts";
 
 const OK_SLOT = "ok";
@@ -33,8 +33,6 @@ const ERROR_CODE_KEY = "error_code";
 const EXCEPTION_KEY = "exception";
 const MESSAGE_KEY = "message";
 const DATA_KEY = "data";
-const SUB_WORKFLOW_ID_KEY = "child_run_id";
-const SUB_WORKFLOW_SUMMARY_KEY = "child_run_summary";
 const EXCEPTION_KEYS = ["type", "module", "message", "repr", "traceback"] as const;
 
 const BUILT_IN_CODES: ReadonlySet<string> = new Set(BUILT_IN_TASK_CODES);
