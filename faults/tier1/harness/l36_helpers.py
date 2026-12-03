@@ -244,7 +244,7 @@ def count_promote_workflows_overlapped(
     Uses strictly public monitoring fields:
     - ``WorkflowNodeSummary.completed_at`` for ``step_a`` (set by phase-2 finish), and
     - ``TaskDetail.task_row.enqueued_at`` for ``step_b`` and ``step_c`` (set when phase-2
-      ``horsies_workflow_promote`` enqueued the dependent task rows; never overwritten by
+      ``horsies_run_promote`` enqueued the dependent task rows; never overwritten by
       ``start_attempt``). Pure.
     """
     overlapped = 0

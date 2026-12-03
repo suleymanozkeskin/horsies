@@ -578,7 +578,7 @@ def _build_tier2_burst_workflow(
 ) -> WorkflowSpec[str]:
     """2-node shared-async workflow (step_a completes in setup -> step_b gated) for workflow-advance commit proof.
 
-    Completing ``step_b`` during the latency-D burst commits ``horsies_workflow_node_finish``
+    Completing ``step_b`` during the latency-D burst commits ``horsies_run_node_finish``
     (transitioning ``sync_wf`` from ``ACTIVE`` to ``COMPLETED``) without spawning any additional
     child task that could enter ``worker`` during the failover outage.
     """

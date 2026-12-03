@@ -8,11 +8,11 @@ Exercises both cancel-delivery paths on the live worker with external proof:
 - 16B-control (no-cancel control): disables Toxiproxy ``worker-session-pg`` so
   ``0`` session backends exist, holds without cancelling for at least one
   runner heartbeat plus one PostgreSQL 16 stats-flush interval, and proves
-  ``public.horsies_run_claim_states`` stays quiet (``delta == 0``) across
+  ``public.horsies_claim_states`` stays quiet (``delta == 0``) across
   listener loss and live heartbeats.
 - 16B-cancel (isolated beat-miss fallback): on a fresh worker with
   ``worker-session-pg`` disabled and ``0`` session backends, verifies the
-  ``public.horsies_run_claim_states`` counter is quiet across two reads one
+  ``public.horsies_claim_states`` counter is quiet across two reads one
   PostgreSQL 16 stats-flush interval apart before calling ``cancel_task``,
   then proves cancel arrives via beat-miss fallback with
   ``claim_state_reads_delta >= 1``.
@@ -54,7 +54,7 @@ SEEN_TIMEOUT_MIN_S: Final = 20.0
 SEEN_TIMEOUT_HB_MULTIPLIER: Final = 3
 SEEN_TIMEOUT_MARGIN_S: Final = 15.0
 CLAIM_STATES_SCHEMA_NAME: Final = 'public'
-CLAIM_STATES_FUNC_NAME: Final = 'horsies_run_claim_states'
+CLAIM_STATES_FUNC_NAME: Final = 'horsies_claim_states'
 # PostgreSQL 16 flushes per-backend pg_stat_user_functions counters after
 # IDLE_STATS_UPDATE_TIMEOUT (10 s) when a pooled backend stays idle after a burst.
 CLAIM_STATE_STATS_FLUSH_INTERVAL_S: Final = 10.5
@@ -71,7 +71,7 @@ STATS_PROBE_ERRORS: Final[tuple[type[BaseException], ...]] = (
 def _read_claim_state_calls_safe(
     db_url: str,
 ) -> tuple[bool, int, str | None]:
-    """Read schema-qualified ``public.horsies_run_claim_states`` calls without crashing on DB errors."""
+    """Read schema-qualified ``public.horsies_claim_states`` calls without crashing on DB errors."""
     try:
         enabled, calls = fetch_plpgsql_function_calls(
             db_url,
@@ -229,7 +229,7 @@ async def test_l16_listener_killed_cancel(fault_env: FaultEnv) -> None:
 
     # ------------------------------------------------------------------
     # Sub-case 16B-control: Disable worker-session-pg with NO cancel and prove
-    # public.horsies_run_claim_states stays quiet (delta == 0) across listener
+    # public.horsies_claim_states stays quiet (delta == 0) across listener
     # drop + live runner heartbeats + one PostgreSQL 16 stats flush interval.
     # ------------------------------------------------------------------
     fault_env.clear_fault_injected()
@@ -473,7 +473,7 @@ async def test_l16_listener_killed_cancel(fault_env: FaultEnv) -> None:
     record = RowRecord(
         row='L16',
         fault='pg_terminate_backend on verified LISTEN connection + 16B no-cancel control + isolated beat-miss cancel fallback (session proxy disabled)',
-        invariant='Cancel reaches running task body within one beat interval + cancel read bound via public.horsies_run_claim_states',
+        invariant='Cancel reaches running task body within one beat interval + cancel read bound via public.horsies_claim_states',
         clients='Python',
         precondition='Task checks runtime.cancel_state(); runner heartbeats active; cluster-wide track_functions=pl enabled',
         verdict=decision.verdict,

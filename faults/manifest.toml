@@ -1540,7 +1540,7 @@ runner = "harness-row"
 id = "L16"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "16A pg_terminate_backend on verified LISTEN backend; 16B no-cancel control confirms public.horsies_run_claim_states call delta=0 across listener loss + live beats, followed by isolated 16B beat-miss cancel (worker-session-pg disabled, 0 session backends, quiet baseline over one PostgreSQL stats flush interval) proving public.horsies_run_claim_states call delta >= 1 via pg_stat_user_functions (cluster-wide track_functions=pl in tier1 compose)"
+note = "16A pg_terminate_backend on verified LISTEN backend; 16B no-cancel control confirms public.horsies_claim_states call delta=0 across listener loss + live beats, followed by isolated 16B beat-miss cancel (worker-session-pg disabled, 0 session backends, quiet baseline over one PostgreSQL stats flush interval) proving public.horsies_claim_states call delta >= 1 via pg_stat_user_functions (cluster-wide track_functions=pl in tier1 compose)"
 
 [[entry]]
 cell = "cancel/listener-backend-kill"

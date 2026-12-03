@@ -1596,11 +1596,11 @@ def test_decide_l16_verdict_all_outcomes(monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setattr(db_mod.psycopg, 'connect', lambda *_a, **_kw: _FakeConn())
     assert fetch_plpgsql_function_calls(
         'postgresql://fake',
-        funcname='horsies_run_claim_states',
+        funcname='horsies_claim_states',
         schemaname='public',
     ) == (True, 7)
     assert any(
-        'WHERE schemaname = %s AND funcname = %s' in sql and params == ('public', 'horsies_run_claim_states')
+        'WHERE schemaname = %s AND funcname = %s' in sql and params == ('public', 'horsies_claim_states')
         for sql, params in executed
     )
 
@@ -1628,7 +1628,7 @@ def test_decide_l16_verdict_all_outcomes(monkeypatch: pytest.MonkeyPatch) -> Non
     compose_text = (TIER1_DIR / 'compose.yaml').read_text(encoding='utf-8')
     assert 'track_functions=pl' in compose_text
     manifest_text = (REPO_ROOT / 'faults' / 'manifest.toml').read_text(encoding='utf-8')
-    assert 'public.horsies_run_claim_states' in manifest_text
+    assert 'public.horsies_claim_states' in manifest_text
     readme_text = (REPO_ROOT / 'faults' / 'README.md').read_text(encoding='utf-8')
     assert 'cluster-wide on the Tier 1 Compose PostgreSQL service' in readme_text
 
