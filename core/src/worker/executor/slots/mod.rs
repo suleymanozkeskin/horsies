@@ -64,6 +64,8 @@ mod isolated_verdict_tests;
 #[cfg(test)]
 mod local_taken_tests;
 #[cfg(test)]
+mod missing_leaf_tests;
+#[cfg(test)]
 mod outcome_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod placement_tests;

@@ -15,6 +15,8 @@ the Python send of 0.7.0:
   <cause>``, the retry rule of the cause, and the core's class of the cause
   (0.7: the driver's exception) with ``enqueue`` as its subject and the
   cause's own text.
+- ``ENQUEUE_FAILED`` of a repeat send that a dropped history partition
+  refuses: retryable, the core's server error with SQLSTATE ``55H01``.
 - ``PAYLOAD_MISMATCH`` and ``IDEMPOTENCY_KEY_CONFLICT``: not retryable, with
   no exception; the conflict names the owner with Python's message.
 - The payload of a send error holds ``input_json=None`` for a send with no
@@ -35,10 +37,12 @@ from uuid import uuid4
 import pytest
 import pytest_asyncio
 from pydantic import SecretStr
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncEngine
 
 from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies._catalog.error_detail import NoCause
-from horsies._core import CoreConnectionError, CorePreconditionFailed
+from horsies._core import CoreConnectionError, CorePreconditionFailed, CoreServerError
 from horsies.core.app import Horsies
 from horsies.core.brokers.enqueue_task import SendKind
 from horsies.core.brokers.postgres import PostgresBroker
@@ -68,6 +72,7 @@ from horsies.core.models.task_send_types import (
 from horsies.core.models.tasks import TaskError
 from horsies.core.types.result import Ok, Result, is_err, is_ok
 from horsies.core.models.key_horizon import SendKey
+from tests.broker_resources_support import current_resources
 from tests.task_ids import mint_task_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
@@ -264,6 +269,80 @@ async def test_a_retention_key_that_no_class_derives_is_enqueue_failed_not_retri
     assert error.cause.message.startswith('retention class key "standard_0d"')
     assert str(error.cause) == f'enqueue: {error.cause.message}'
     assert error.message == f'Failed to enqueue task {TASK_NAME}: {error.cause.message}'
+
+
+_TOMORROWS_LEAF_SQL: Final = text(
+    "SELECT horsies_history_leaf_name('standard_30d', "
+    "date_trunc('day', now(), 'UTC') + interval '1 day')"
+)
+"""The name of tomorrow's history partition of the default class."""
+
+_CREATE_TOMORROWS_LEAF_SQL: Final = text(
+    "SELECT outcome FROM horsies_create_history_leaf('standard_30d', "
+    "date_trunc('day', now(), 'UTC') + interval '1 day')"
+)
+"""Create tomorrow's partition of the default class; it publishes the readers."""
+
+
+async def _drop_tomorrows_leaf(engine: AsyncEngine) -> None:
+    """Drop tomorrow's partition out of band: its catalog row and the
+    published readers that name it stay."""
+    async with engine.begin() as connection:
+        leaf = (await connection.execute(_TOMORROWS_LEAF_SQL)).scalar_one()
+        assert isinstance(leaf, str), leaf
+        await connection.execute(text(f'DROP TABLE {leaf}'))
+
+
+async def _create_tomorrows_leaf_again(engine: AsyncEngine) -> str:
+    """Create the dropped partition again, as the next coverage pass does.
+    Returns the outcome."""
+    async with engine.begin() as connection:
+        outcome = (await connection.execute(_CREATE_TOMORROWS_LEAF_SQL)).scalar_one()
+    assert isinstance(outcome, str), outcome
+    return outcome
+
+
+async def test_a_repeat_send_that_a_dropped_history_partition_refuses_is_enqueue_failed_and_retryable(
+    broker: PostgresBroker,
+) -> None:
+    """A repeat send reads history through the published readers. A
+    partition that the readers name and whose relation is gone refuses the
+    send with ``55H01`` (history leaf missing), which is retryable. The same
+    send succeeds after the partition is created again. The partition is
+    created again before the assertions, so the suite database stays whole."""
+    engine = current_resources(broker).engine
+    task_id = mint_task_id()
+    sent_at = datetime.now(timezone.utc)
+    await _drop_tomorrows_leaf(engine)
+    try:
+        error = _error_of(
+            await _send(
+                broker,
+                task_id=task_id,
+                send_kind=SendKind.REPEAT,
+                sent_at=sent_at,
+                input_json='{"value":1}',
+            ),
+        )
+    finally:
+        recreated = await _create_tomorrows_leaf_again(engine)
+
+    assert recreated == 'RECREATED_AFTER_LOSS'
+    assert type(error) is DatabaseEnqueueFailed
+    assert error.code is DatabaseErrorCode.ENQUEUE_FAILED
+    assert error.retryable is True
+    assert type(error.cause) is CoreServerError
+    assert error.cause.sqlstate == '55H01'
+    assert error.cause.retryable is True
+    assert 'history leaf missing' in error.cause.message
+    resent = await _send(
+        broker,
+        task_id=task_id,
+        send_kind=SendKind.REPEAT,
+        sent_at=sent_at,
+        input_json='{"value":1}',
+    )
+    assert resent == Ok(task_id)
 
 
 @pytest.mark.parametrize(

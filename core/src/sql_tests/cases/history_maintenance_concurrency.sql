@@ -574,6 +574,35 @@ SELECT fixture_check(
 );
 SELECT * FROM dblink_get_result('b') AS t(outcome text);
 
+------------------------------------------------------------------------------------------------------------------------
+-- A leaf that another session drops under the cached plans of a reader
+------------------------------------------------------------------------------------------------------------------------
+
+SELECT * FROM dblink('a', $q$ SELECT outcome FROM horsies_publish_history_readers() $q$) AS t(outcome text);
+SELECT fixture_check(
+    'cached reader plans: the guard of a new id answers FALSE twice in one session (its plans are cached)',
+    (SELECT state FROM dblink('a', $q$
+        SELECT fixture_sqlstate('SELECT horsies_task_history_duplicate_staged(horsies_uuidv7())')
+            || ':' || horsies_task_history_duplicate_staged(horsies_uuidv7())::text
+            || ':' || horsies_task_history_duplicate_staged(horsies_uuidv7())::text
+    $q$) AS t(state text)) = 'OK:false:false'
+    AND (SELECT named FROM dblink('a', $q$
+        SELECT position(horsies_history_leaf_name('standard_7d', fixture_day(6))
+                        IN pg_get_functiondef('horsies_task_history_duplicate_staged(uuid)'::regprocedure)) > 0
+    $q$) AS t(named boolean))
+);
+SELECT dblink_exec('b', $q$
+    DO $do$ BEGIN
+        EXECUTE format('DROP TABLE %I', horsies_history_leaf_name('standard_7d', fixture_day(6)));
+    END $do$
+$q$);
+SELECT fixture_check(
+    'cached reader plans: another session dropped a leaf; the next guard call of the session refuses with 55H01',
+    (SELECT state FROM dblink('a', $q$
+        SELECT fixture_sqlstate('SELECT horsies_task_history_duplicate_staged(horsies_uuidv7())')
+    $q$) AS t(state text)) = '55H01'
+);
+
 SELECT dblink_disconnect('a');
 SELECT dblink_disconnect('b');
 SELECT dblink_disconnect('holder');

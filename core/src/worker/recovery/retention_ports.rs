@@ -84,6 +84,9 @@ async fn run_maintenance_pass(
         &mut orphan_state,
         &mut UnheldOwners::default(),
         &mut RecoveryFailures::new(OptionalCounter::NotRecorded),
+        &mut crate::worker::recovery::early_coverage::EarlyCoverageSpacing::new(
+            std::time::Duration::from_secs(3_600),
+        ),
         &WorkerTelemetry::Off,
     )
     .await;

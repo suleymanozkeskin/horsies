@@ -35,14 +35,49 @@ and there is no migration contract between pre-1.0 versions.
   under `absent_leaves`. Migration 1030 is `Online`. A build before it that
   meets a lost partition after the migration refuses the outcome and commits
   nothing; a build with it creates the partition again.
-  When an in-horizon partition is dropped, until the next coverage pass (up
-  to `partition_maintenance_interval_seconds`, 900 s by default), each
-  terminal write of every class fails with SQLSTATE `42P01` at the duplicate
-  guard, and the failure is not retried; a repeat send also probes history.
-  `55H01` occurs only when a reader publication ran between the drop and the
-  recreation: then only the class and day of the partition fail, with
-  `55H01`, until the next pass. This change ends the class part of the gap
-  at the next pass. The fix for the gap itself is tracked in issue #2903.
+  Until that pass, the published readers refuse the dropped partition with
+  the retryable `55H01`, and a worker that meets the refusal runs the pass
+  early (migration 1031, next entry).
+
+- **Core: a published history reader refuses a dropped partition with the
+  retryable SQLSTATE `55H01`, and a worker that meets the refusal runs the
+  coverage pass early (migration 1031).** Each published reader names each
+  partition of its manifest. A partition dropped outside the library stays in
+  the readers until the next publication. A probe of it failed with `42P01`,
+  which every client reads as permanent: each terminal write of every class
+  failed at the duplicate guard, and a repeat send, a send or a rerun in the
+  caller's transaction, a cancel, and the result and detail reads of an id
+  that the live table does not hold failed too, until the next coverage pass
+  (up to `partition_maintenance_interval_seconds`, 900 s by default). Now the
+  partition probes of each reader run in one block that turns
+  `undefined_table` into `55H01` (history leaf missing). The message names the
+  reader; the DETAIL names the partition. The live probe and the read of the
+  clock exceptions stay outside the block, so a `42P01` there keeps its
+  meaning. The reader stamp carries renderer version 3. The migration
+  publishes the readers in its transaction and is `Online`.
+  A worker sends an end write that `55H01` refused again within its span: a
+  held end within `min(RB, F)`. An end that the worker does not hold
+  (`database_outage_tolerance` `None`) is sent again within its one span
+  (`min(I, F)`) for this refusal only; a send that was not sent or whose
+  outcome is unknown is never sent again. The refusal starts an early
+  coverage pass on that worker, outside the reaper gate. Each reaper pass
+  reads `horsies_history_readers_current()` first: readers that are not
+  current run the coverage pass in that reaper pass, before its recovery
+  steps. A worker runs at most one early pass per spacing. The spacing starts
+  at 5 s. It doubles after a pass that does not end `Ensured`, and after a
+  pass that another refusal follows within the spacing. It stops at
+  `partition_maintenance_interval_seconds`, and goes back to 5 s only after
+  one spacing with no refusal. With N workers, up to N reaper reads per check
+  interval and up to N early passes per spacing run; the per-leaf locks of
+  the pass serialize the repairs.
+  `retryable` is true for these refusals in Python, Rust and TypeScript (a
+  repeat send, a cancel, the command result reads, the result and detail
+  reads, a rerun). A send or a rerun in the caller's transaction that meets
+  `55H01` is a statement failure (not `HORSIES_SCHEMA_MISSING`) with the retry
+  rule `WHEN_CAUSE_CLEARS`: roll back, and send again in a new transaction
+  after the next coverage pass. The monitoring API answers 503 in place of
+  500. A build before migration 1031 meets `55H01` from the new readers:
+  class 55 is transient in its catalog too.
 
 - **Breaking: `RELEASE_LINE_ADVANCED` is removed; every call gives
   `RELEASE_LINE_NEWER` or `RELEASE_LINE_SUPERSEDED` (Python, Rust,

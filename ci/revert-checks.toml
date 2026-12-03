@@ -1001,8 +1001,8 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_leaflost8_" }
 [[check]]
 id = "health-names-recreated-leaves"
 file = "core/src/worker/recovery.rs"
-find = '''                    "recreated_lost_leaves": ensured.recreated_lost_leaves,'''
-replace = '''                    "recreated_lost_leaves": Vec::<String>::new(),'''
+find = '''                "recreated_lost_leaves": ensured.recreated_lost_leaves,'''
+replace = '''                "recreated_lost_leaves": Vec::<String>::new(),'''
 command = 'cargo test -p horsies-core --lib -- worker::recovery::reaper_pass_ports::a_reaper_pass_creates_a_lost_leaf_again_and_names_it_in_the_health_payload --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -1195,3 +1195,271 @@ command = 'cargo test -p horsies-core --lib -- sql_tests::history_maintenance_sq
 expect = "fail"
 timeout_minutes = 45
 env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_leaflost15_" }
+
+# ---- Coverage: a published history reader refuses a missing leaf with 55H01; the worker runs the coverage pass early ----
+# Each mutation removes one property of the refusal (migration 1031) or of its handling in the worker: the block and
+# its handler, the SQLSTATE, the place of the block, the renderer version, the publication of the migration, the
+# request of an end write, the request rule, the spacing of the early pass, the run outside the reaper gate, the
+# read of the published readers at the start of a reaper pass and its pass before the recovery steps, the retry rule
+# of a send in the caller's transaction, and the resend of an unheld end.
+
+[[check]]
+id = "missing-leaf-reader-refuses"
+file = "core/migrations/1031_history_readers_refuse_a_missing_leaf.sql"
+find = '''
+    EXCEPTION WHEN undefined_table THEN
+        RAISE EXCEPTION 'history leaf missing: %s probes a leaf whose relation does not exist'
+            USING ERRCODE = '55H01', DETAIL = SQLERRM,
+                HINT = 'The next coverage pass creates the leaf again or publishes the readers without it.';
+    END;$section$,
+'''
+replace = '''
+    END;$section$,
+'''
+command = 'cargo test -p horsies-core --lib -- sql_tests::history_maintenance_sql::history_maintenance_cases_pass'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_mlg1_" }
+
+[[check]]
+id = "missing-leaf-refusal-is-55h01"
+file = "core/migrations/1031_history_readers_refuse_a_missing_leaf.sql"
+find = "            USING ERRCODE = '55H01', DETAIL = SQLERRM,"
+replace = "            USING ERRCODE = 'P0001', DETAIL = SQLERRM,"
+command = 'cargo test -p horsies-core --lib -- sql_tests::history_maintenance_sql::history_maintenance_cases_pass'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_mlg2_" }
+
+# The live probe in a block of its own: no SQL case meets a 42P01 of the live probe, so the pairing test of the
+# re-created renderer is the guard of this property.
+[[check]]
+id = "missing-leaf-block-leaves-the-live-probe-out"
+file = "core/migrations/1031_history_readers_refuse_a_missing_leaf.sql"
+find = '''
+BEGIN%s%s
+    %s
+END
+$reader$$function$,
+'''
+replace = '''
+BEGIN
+    BEGIN%s
+    EXCEPTION WHEN undefined_table THEN
+        RAISE EXCEPTION USING ERRCODE = '55H01';
+    END;%s
+    %s
+END
+$reader$$function$,
+'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::migration_1031_changes_only_the_intended_lines_of_each_function'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_mlg3_" }
+
+# The stamp hashes the manifest rows only: without the new renderer version, the stamp of the readers of migration
+# 1030 equals the new one, the publication answers ALREADY_CURRENT, and the old readers stay.
+[[check]]
+id = "missing-leaf-stamp-renderer-version-3"
+file = "core/migrations/1031_history_readers_refuse_a_missing_leaf.sql"
+find = "    SELECT 'horsies:manifest:3:' || encode(sha256(convert_to(COALESCE("
+replace = "    SELECT 'horsies:manifest:2:' || encode(sha256(convert_to(COALESCE("
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::an_upgrade_to_1031_publishes_readers_that_refuse_a_missing_leaf'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_mlg4_" }
+
+[[check]]
+id = "missing-leaf-migration-publishes-the-readers"
+file = "core/src/broker/migrations.rs"
+find = '''
+            LATER_MIGRATION_FILES[30].2,
+        ),
+        admitted_families: &[],
+        readers: ReaderPublication::PublishedWithMigration,
+'''
+replace = '''
+            LATER_MIGRATION_FILES[30].2,
+        ),
+        admitted_families: &[],
+        readers: ReaderPublication::NotPublished,
+'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::an_upgrade_to_1031_publishes_readers_that_refuse_a_missing_leaf'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_mlg5_" }
+
+[[check]]
+id = "missing-leaf-end-write-requests-the-early-pass"
+file = "core/src/worker/executor/slots/outcome.rs"
+find = '''
+                request_early_pass_on_missing_leaf(&self.coverage_wake, &sent);
+                sent
+'''
+replace = '''
+                sent
+'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::missing_leaf_tests::a_held_end_refused_for_a_missing_leaf_requests_the_early_pass_and_applies_after_it'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_mlg6_" }
+
+[[check]]
+id = "missing-leaf-only-a-missing-leaf-requests"
+file = "core/src/worker/executor/slots/outcome.rs"
+find = '''
+        Err(FinalizeError {
+            leaf_refusal: HistoryLeafRefusal::OtherCause,
+            ..
+        })
+        | Ok(_) => {}
+'''
+replace = '''
+        Err(FinalizeError {
+            leaf_refusal: HistoryLeafRefusal::OtherCause,
+            ..
+        }) => wake.request(),
+        Ok(_) => {}
+'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::missing_leaf_tests::only_a_refusal_for_a_missing_leaf_requests_the_early_pass'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_mlg7_" }
+
+[[check]]
+id = "missing-leaf-early-pass-keeps-its-spacing"
+file = "core/src/worker/recovery/early_coverage.rs"
+find = "            LastPass::Ended { ended_at, .. } => since.max(ended_at + self.spacing),"
+replace = "            LastPass::Ended { .. } => since,"
+command = 'cargo test -p horsies-core --lib -- worker::recovery::early_coverage_loop_tests::wakes_inside_the_spacing_run_no_second_early_pass'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_mlg8_" }
+
+[[check]]
+id = "missing-leaf-spacing-doubles-after-a-pass-not-ensured"
+file = "core/src/worker/recovery/early_coverage.rs"
+find = '''
+            CoveragePassVerdict::NotEnsured => {
+                self.grow();
+                true
+            }
+'''
+replace = '''
+            CoveragePassVerdict::NotEnsured => false,
+'''
+command = 'cargo test -p horsies-core --lib -- worker::recovery::early_coverage::tests::a_pass_that_does_not_end_ensured_doubles_the_spacing'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "missing-leaf-spacing-resets-only-after-a-quiet-spacing"
+file = "core/src/worker/recovery/early_coverage.rs"
+find = '''
+            CoveragePassVerdict::Ensured => false,
+            CoveragePassVerdict::NotEnsured => {
+'''
+replace = '''
+            CoveragePassVerdict::Ensured => {
+                self.spacing = EARLY_COVERAGE_FIRST_SPACING;
+                false
+            }
+            CoveragePassVerdict::NotEnsured => {
+'''
+command = 'cargo test -p horsies-core --lib -- worker::recovery::early_coverage::tests::an_ensured_pass_does_not_set_the_spacing_back'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "missing-leaf-early-pass-runs-outside-the-reaper-gate"
+file = "core/src/worker/recovery.rs"
+find = '''
+            () = pass_due => {
+                run_early_coverage_pass(context, failures, early, EarlyPassCause::EndWriteRefused)
+                    .await;
+            }
+'''
+replace = '''
+            () = pass_due => {
+                early.pass_ended(tokio::time::Instant::now(), CoveragePassVerdict::Ensured);
+            }
+'''
+command = 'cargo test -p horsies-core --lib -- worker::recovery::early_coverage_loop_tests::the_early_pass_runs_while_another_session_holds_the_reaper_gate'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_mlg11_" }
+
+[[check]]
+id = "missing-leaf-reaper-pass-reads-the-readers"
+file = "core/src/worker/recovery.rs"
+find = '''
+    early_pass_on_readers_not_current(
+        &EarlyPassContext {
+            broker,
+            retention,
+            health,
+        },
+        failures,
+        early,
+    )
+    .await;
+'''
+replace = '''
+    let _not_read = (&*failures, &*early);
+'''
+command = 'cargo test -p horsies-core --lib -- worker::recovery::reaper_pass_ports::a_reaper_pass_runs_the_coverage_pass_when_the_readers_are_not_current'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_mlg12_" }
+
+# The read alone requests the pass; the pass then runs only in the wait after the reaper pass, after its recovery
+# steps met the old readers.
+[[check]]
+id = "missing-leaf-readers-pass-runs-before-the-recovery-steps"
+file = "core/src/worker/recovery.rs"
+find = "            match due <= now {"
+replace = "            match due < now {"
+command = 'cargo test -p horsies-core --lib -- worker::recovery::reaper_pass_ports::the_coverage_pass_of_readers_that_are_not_current_runs_before_the_recovery_steps'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_mlg13_" }
+
+[[check]]
+id = "missing-leaf-send-in-retries-when-the-cause-clears"
+file = "core/src/core/task/send_in.rs"
+find = '''
+        SqlStateOf::Database(state) if state.as_str() == HISTORY_LEAF_MISSING_SQLSTATE => {
+            SendInRetry::WhenCauseClears
+        }
+'''
+replace = '''
+        SqlStateOf::Database(state) if state.as_str() == HISTORY_LEAF_MISSING_SQLSTATE => {
+            SendInRetry::DriverRule
+        }
+'''
+command = 'cargo test -p horsies-core --lib -- core::task::send_in::tests::a_missing_history_leaf_retries_when_the_cause_clears'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "missing-leaf-unheld-end-is-sent-again-within-its-span"
+file = "core/src/worker/end_write_span.rs"
+find = '''
+                SentSoFar::Failed {
+                    last: HistoryLeafRefusal::LeafMissing,
+                },
+            ) => left_until(ends_at),
+'''
+replace = '''
+                SentSoFar::Failed {
+                    last: HistoryLeafRefusal::LeafMissing,
+                },
+            ) => {
+                let _ = ends_at;
+                None
+            }
+'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::missing_leaf_tests::an_unheld_end_refused_for_a_missing_leaf_is_sent_again_within_its_span'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_mlg15_" }

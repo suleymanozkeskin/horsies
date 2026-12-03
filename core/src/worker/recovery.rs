@@ -29,7 +29,7 @@ use crate::core::history::identity::reservations::{
     ReservationCleanupPass, RESERVATION_CLEANUP_BATCHES_PER_PASS,
 };
 use crate::core::history::maintenance::coverage::{
-    CoverageOutcome, CoverageRequest, CoverageSerialization,
+    CoverageOutcome, CoverageRequest, CoverageSerialization, ReadersCurrency,
 };
 use crate::core::history::maintenance::pruning::PruneReach;
 use crate::core::lifecycle::StaleAttemptOutcome;
@@ -50,10 +50,12 @@ use crate::worker::liveness::OWNER_GONE_MARGIN;
 use crate::worker::retry::{admit_retry, read_stored_options, RetryAdmission};
 use crate::workflow_engine::child_spec::ChildSpecSource;
 
+pub(crate) mod early_coverage;
 pub(crate) mod failure_log;
 mod maintenance_due;
 pub(crate) mod owner_gone;
 
+use early_coverage::{CoveragePassVerdict, EarlyCoverageSpacing, EarlyCoverageWake, EarlyPassDue};
 use failure_log::RecoveryFailures;
 use maintenance_due::MaintenanceDue;
 pub(crate) use owner_gone::{forget_ended_workers, owner_gone_step, UnheldOwners};
@@ -302,6 +304,9 @@ mod p7_maintenance_tests {
             &mut orphan_state,
             &mut UnheldOwners::default(),
             &mut RecoveryFailures::new(OptionalCounter::NotRecorded),
+            &mut crate::worker::recovery::early_coverage::EarlyCoverageSpacing::new(
+                std::time::Duration::from_secs(3_600),
+            ),
             &WorkerTelemetry::Off,
         )
         .await;
@@ -351,6 +356,9 @@ mod p7_maintenance_tests {
             &mut orphan_state,
             &mut UnheldOwners::default(),
             &mut RecoveryFailures::new(OptionalCounter::NotRecorded),
+            &mut crate::worker::recovery::early_coverage::EarlyCoverageSpacing::new(
+                std::time::Duration::from_secs(3_600),
+            ),
             &WorkerTelemetry::Off,
         )
         .await;
@@ -451,6 +459,9 @@ mod p7_maintenance_tests {
             &mut orphan_state,
             &mut UnheldOwners::default(),
             &mut RecoveryFailures::new(OptionalCounter::NotRecorded),
+            &mut crate::worker::recovery::early_coverage::EarlyCoverageSpacing::new(
+                std::time::Duration::from_secs(3_600),
+            ),
             &WorkerTelemetry::Off,
         )
         .await;
@@ -515,6 +526,9 @@ mod p7_maintenance_tests {
             &mut orphan_state,
             &mut UnheldOwners::default(),
             &mut RecoveryFailures::new(OptionalCounter::NotRecorded),
+            &mut crate::worker::recovery::early_coverage::EarlyCoverageSpacing::new(
+                std::time::Duration::from_secs(3_600),
+            ),
             &WorkerTelemetry::Off,
         )
         .await;
@@ -708,6 +722,9 @@ mod p7_maintenance_tests {
             &mut orphan_state,
             &mut UnheldOwners::default(),
             &mut RecoveryFailures::new(OptionalCounter::NotRecorded),
+            &mut crate::worker::recovery::early_coverage::EarlyCoverageSpacing::new(
+                std::time::Duration::from_secs(3_600),
+            ),
             &WorkerTelemetry::Off,
         )
         .await;
@@ -963,7 +980,14 @@ pub fn new_reaper_health() -> ReaperHealth {
 /// 1 to `horsies.recovery.pass.failures{step}`, and each task row that a
 /// recovery step changed is told to `telemetry` (`TaskRecovered`,
 /// `horsies.recovery.tasks{action}`).
+///
+/// The loop also runs the early coverage passes of the worker
+/// ([`early_coverage`]): in the wait between two passes, outside the reaper
+/// gate, at the requests of `coverage_wake`; and at the start of a pass that
+/// reads the published history readers as not current, before its recovery
+/// steps. At most one early pass per spacing ([`EarlyCoverageSpacing`]).
 #[allow(clippy::needless_pass_by_value)]
+#[allow(clippy::too_many_arguments)]
 pub fn spawn_reaper(
     broker: Arc<PostgresBroker>,
     child_specs: Arc<dyn ChildSpecSource>,
@@ -971,6 +995,7 @@ pub fn spawn_reaper(
     retention: RetentionConfig,
     health: ReaperHealth,
     telemetry: WorkerTelemetry,
+    coverage_wake: EarlyCoverageWake,
     cancel: CancellationToken,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
@@ -990,6 +1015,11 @@ pub fn spawn_reaper(
         // the start on.
         let mut coverage_log =
             ClassCoverageLog::for_reaper_start(tokio::time::Instant::now(), check_interval);
+        // The spacing of the early coverage passes; it lives as long as the
+        // loop.
+        let mut early = EarlyCoverageSpacing::new(Duration::from_secs(
+            retention.partition_maintenance_interval_seconds,
+        ));
 
         tracing::info!(
             auto_requeue_claimed = config.requeue_stale_claimed,
@@ -1005,39 +1035,42 @@ pub fn spawn_reaper(
             // Cluster-wide gate: only one worker runs a pass per interval.
             // The passes are safe to run concurrently (SKIP LOCKED), but
             // redundant across a cluster; the gate elides the duplicate work.
-            let pass = async {
-                run_reaper_pass(
-                    &broker,
-                    child_specs.as_ref(),
-                    &config,
-                    &retention,
-                    &health,
-                    &mut next_retention_cleanup,
-                    &mut next_partition_maintenance,
-                    &mut orphan_state,
-                    &mut unheld_owners,
-                    &mut failures,
-                    &telemetry,
-                )
-                .await;
-                check_class_coverage(&broker, &mut coverage_log).await;
-            };
-            let gated = match broker.core_pools_for_read() {
-                Ok(open) => {
-                    run_under_gate(
-                        open.main(),
-                        broker.statement_log(),
-                        advisory_key_reaper(),
-                        pass,
+            let gated = {
+                let pass = async {
+                    run_reaper_pass(
+                        &broker,
+                        child_specs.as_ref(),
+                        &config,
+                        &retention,
+                        &health,
+                        &mut next_retention_cleanup,
+                        &mut next_partition_maintenance,
+                        &mut orphan_state,
+                        &mut unheld_owners,
+                        &mut failures,
+                        &mut early,
+                        &telemetry,
                     )
-                    .await
-                }
-                Err(error) => {
-                    tracing::warn!(
-                        %error,
-                        "periodic-pass gate connection unavailable: {error}; skipping interval",
-                    );
-                    GatedPass::Unavailable
+                    .await;
+                    check_class_coverage(&broker, &mut coverage_log).await;
+                };
+                match broker.core_pools_for_read() {
+                    Ok(open) => {
+                        run_under_gate(
+                            open.main(),
+                            broker.statement_log(),
+                            advisory_key_reaper(),
+                            pass,
+                        )
+                        .await
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            %error,
+                            "periodic-pass gate connection unavailable: {error}; skipping interval",
+                        );
+                        GatedPass::Unavailable
+                    }
                 }
             };
             match gated {
@@ -1047,12 +1080,156 @@ pub fn spawn_reaper(
                 GatedPass::Held | GatedPass::Ungated | GatedPass::Unavailable => {}
             }
 
-            tokio::select! {
-                _ = cancel.cancelled() => break,
-                _ = tokio::time::sleep(check_interval) => {}
+            // The next pass keeps its time; the wait serves the early
+            // coverage passes that come due before it.
+            let next_pass_at = tokio::time::Instant::now() + check_interval;
+            let waited = wait_serving_early_passes(
+                &EarlyPassContext {
+                    broker: &broker,
+                    retention: &retention,
+                    health: &health,
+                },
+                &coverage_wake,
+                &mut failures,
+                &mut early,
+                next_pass_at,
+                &cancel,
+            )
+            .await;
+            match waited {
+                ReaperWait::Cancelled => break,
+                ReaperWait::NextPass => {}
             }
         }
     })
+}
+
+/// How the wait between two reaper passes ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReaperWait {
+    /// The time of the next pass came.
+    NextPass,
+    /// The worker stops.
+    Cancelled,
+}
+
+/// What an early coverage pass of the reaper reads and writes: the broker,
+/// the retention config of its request, and the health that it writes.
+struct EarlyPassContext<'a> {
+    broker: &'a PostgresBroker,
+    retention: &'a RetentionConfig,
+    health: &'a ReaperHealth,
+}
+
+/// Wait until `next_pass_at` or `cancel`, and run each early coverage pass
+/// that comes due in the wait: read each request of `wake` into `early`,
+/// and run the pass at the time that `early` makes it due
+/// ([`run_coverage_pass_with_health`], outside the reaper gate). A pass that
+/// runs at the end of the wait delays the next reaper pass by its length.
+async fn wait_serving_early_passes(
+    context: &EarlyPassContext<'_>,
+    wake: &EarlyCoverageWake,
+    failures: &mut RecoveryFailures,
+    early: &mut EarlyCoverageSpacing,
+    next_pass_at: tokio::time::Instant,
+    cancel: &CancellationToken,
+) -> ReaperWait {
+    loop {
+        let due = early.due();
+        let pass_due = async {
+            match due {
+                EarlyPassDue::At(at) => tokio::time::sleep_until(at).await,
+                EarlyPassDue::NotRequested => std::future::pending::<()>().await,
+            }
+        };
+        tokio::select! {
+            () = cancel.cancelled() => return ReaperWait::Cancelled,
+            () = tokio::time::sleep_until(next_pass_at) => return ReaperWait::NextPass,
+            () = wake.requested() => {
+                let _due: tokio::time::Instant = early.request(tokio::time::Instant::now());
+            }
+            () = pass_due => {
+                run_early_coverage_pass(context, failures, early, EarlyPassCause::EndWriteRefused)
+                    .await;
+            }
+        }
+    }
+}
+
+/// Why an early coverage pass runs, for its log line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EarlyPassCause {
+    /// An end write of this worker was refused with `55H01`.
+    EndWriteRefused,
+    /// The reaper pass read the published history readers as not current.
+    ReadersNotCurrent,
+}
+
+impl EarlyPassCause {
+    fn as_str(self) -> &'static str {
+        match self {
+            EarlyPassCause::EndWriteRefused => "an end write was refused with 55H01",
+            EarlyPassCause::ReadersNotCurrent => "the published history readers are not current",
+        }
+    }
+}
+
+/// One early coverage pass that `early` made due: the pass with its health
+/// ([`run_coverage_pass_with_health`]), then its end in `early`.
+async fn run_early_coverage_pass(
+    context: &EarlyPassContext<'_>,
+    failures: &mut RecoveryFailures,
+    early: &mut EarlyCoverageSpacing,
+    cause: EarlyPassCause,
+) {
+    tracing::info!(
+        cause = cause.as_str(),
+        spacing_ms = u64::try_from(early.spacing().as_millis()).unwrap_or(u64::MAX),
+        "the reaper runs an early coverage pass: {}",
+        cause.as_str(),
+    );
+    let verdict =
+        run_coverage_pass_with_health(context.broker, context.retention, context.health, failures)
+            .await;
+    early.pass_ended(tokio::time::Instant::now(), verdict);
+}
+
+/// The read of the published history readers at the start of a reaper pass
+/// ([`PostgresBroker::history_readers_currency`]). Readers that are not
+/// current (for example readers that name a leaf whose relation is gone)
+/// request an early coverage pass; when `early` makes it due now, it runs
+/// here, before the recovery steps of the pass, so that their moves meet
+/// current readers. A pass that is not due yet runs in the wait after this
+/// pass. A failed read is a failure of the coverage step in `failures`, and
+/// requests nothing.
+async fn early_pass_on_readers_not_current(
+    context: &EarlyPassContext<'_>,
+    failures: &mut RecoveryFailures,
+    early: &mut EarlyCoverageSpacing,
+) {
+    match context.broker.history_readers_currency().await {
+        Ok(ReadersCurrency::Current) => {}
+        Ok(ReadersCurrency::NotCurrent) => {
+            let now = tokio::time::Instant::now();
+            let due = early.request(now);
+            match due <= now {
+                true => {
+                    run_early_coverage_pass(
+                        context,
+                        failures,
+                        early,
+                        EarlyPassCause::ReadersNotCurrent,
+                    )
+                    .await;
+                }
+                false => {}
+            }
+        }
+        Err(error) => failures.failed(
+            RecoveryStep::PartitionCoverage,
+            &format_args!("the read of the published history readers failed: {error}"),
+        ),
+    }
 }
 
 /// How one interval of a periodic pass ran under its cluster-wide gate.
@@ -1212,10 +1389,13 @@ async fn end_gate(gate: Transaction<'_>, deadline: WorkDeadline) {
     let _ended: RollbackOutcome = gate.rollback(deadline).await;
 }
 
-/// Run one reaper pass: the owner-gone step, then Python's order:
-/// stale-CLAIMED requeue, orphan audit, stale-RUNNING recovery, PENDING
-/// expiry, workflow recovery, then periodic retention cleanup (with the
-/// liveness rows of ended workers) and partition maintenance.
+/// Run one reaper pass: the read of the published history readers (an
+/// early coverage pass when they are not current,
+/// [`early_pass_on_readers_not_current`]), the owner-gone step, then
+/// Python's order: stale-CLAIMED requeue, orphan audit, stale-RUNNING
+/// recovery, PENDING expiry, workflow recovery, then periodic retention
+/// cleanup (with the liveness rows of ended workers) and partition
+/// maintenance.
 #[allow(clippy::too_many_arguments)]
 async fn run_reaper_pass(
     broker: &PostgresBroker,
@@ -1228,8 +1408,23 @@ async fn run_reaper_pass(
     orphan_state: &mut OrphanSweepState,
     unheld_owners: &mut UnheldOwners,
     failures: &mut RecoveryFailures,
+    early: &mut EarlyCoverageSpacing,
     telemetry: &WorkerTelemetry,
 ) {
+    // The readers first: readers that are not current run the coverage pass
+    // here when it is due, so the moves of the steps below meet current
+    // readers.
+    early_pass_on_readers_not_current(
+        &EarlyPassContext {
+            broker,
+            retention,
+            health,
+        },
+        failures,
+        early,
+    )
+    .await;
+
     // The tasks of workers whose liveness lock stays free, on the main core
     // pool with the reserve. It runs when either recovery of task rows is on.
     if config.fail_stale_running || config.requeue_stale_claimed {
@@ -1518,59 +1713,8 @@ async fn run_reaper_pass(
     }
 
     if next_partition_maintenance.is_due() {
-        let declared = retention.registrable_periods();
-        let coverage = match CoverageRequest::new(
-            retention.history_leaf_horizon_days,
-            retention.heartbeat_leaf_horizon_hours,
-            &declared,
-        ) {
-            Ok(request) => {
-                broker
-                    .ensure_partition_coverage(&request, CoverageSerialization::PerLeafLocks)
-                    .await
-            }
-            Err(refused) => Err(CoveragePassError::History(refused)),
-        };
-        let coverage_health = match coverage {
-            Ok(CoverageOutcome::Ensured(ensured)) => {
-                failures.succeeded(RecoveryStep::PartitionCoverage);
-                serde_json::json!({
-                    "state": "ensured",
-                    "created_history_leaves": ensured.created_history_leaves,
-                    "created_heartbeat_leaves": ensured.created_heartbeat_leaves,
-                    "republished": ensured.republished,
-                    "heartbeat_covered_now": ensured.heartbeat_covered_now,
-                    "history_covered_through": ensured.history_covered_through,
-                    "heartbeats_covered_through": ensured.heartbeats_covered_through,
-                    "absent_leaves": ensured.absent_leaves,
-                    "recreated_lost_leaves": ensured.recreated_lost_leaves,
-                })
-            }
-            Ok(CoverageOutcome::Failed(failed)) => {
-                failures.failed(
-                    RecoveryStep::PartitionCoverage,
-                    &format_args!(
-                        "the coverage pass stopped at {}: {}",
-                        failed.stage.as_str(),
-                        failed.refusal,
-                    ),
-                );
-                serde_json::json!({
-                    "state": "failed",
-                    "stage": failed.stage.as_str(),
-                    "class_key": failed.class_key,
-                    "refusal": failed.refusal,
-                    "heartbeat_covered_now": failed.heartbeat_covered_now,
-                    "absent_leaves": failed.absent_leaves,
-                    "recreated_lost_leaves": failed.recreated_lost_leaves,
-                })
-            }
-            Err(error) => {
-                failures.failed(RecoveryStep::PartitionCoverage, &error);
-                serde_json::json!({"state": "error", "error": error.to_string()})
-            }
-        };
-        health.write().await.partition_coverage = Some(coverage_health);
+        let _verdict: CoveragePassVerdict =
+            run_coverage_pass_with_health(broker, retention, health, failures).await;
 
         // Coverage and pruning are independently contained: either half runs
         // and publishes health even when the other refuses.
@@ -1622,6 +1766,80 @@ async fn run_reaper_pass(
             retention.partition_maintenance_interval_seconds,
         ));
     }
+}
+
+/// One coverage pass of the reaper: the pass of `retention`'s request on the
+/// session-work pool with the per-leaf locks
+/// ([`PostgresBroker::ensure_partition_coverage`],
+/// [`CoverageSerialization::PerLeafLocks`]), its health written to the
+/// `partition_coverage` key of `health`, and its result to the coverage step
+/// of `failures`. The periodic maintenance and the early passes run it. It
+/// does not prune and runs no cleanup. Returns whether the pass ended
+/// `Ensured`.
+async fn run_coverage_pass_with_health(
+    broker: &PostgresBroker,
+    retention: &RetentionConfig,
+    health: &ReaperHealth,
+    failures: &mut RecoveryFailures,
+) -> CoveragePassVerdict {
+    let declared = retention.registrable_periods();
+    let coverage = match CoverageRequest::new(
+        retention.history_leaf_horizon_days,
+        retention.heartbeat_leaf_horizon_hours,
+        &declared,
+    ) {
+        Ok(request) => {
+            broker
+                .ensure_partition_coverage(&request, CoverageSerialization::PerLeafLocks)
+                .await
+        }
+        Err(refused) => Err(CoveragePassError::History(refused)),
+    };
+    let verdict = match &coverage {
+        Ok(CoverageOutcome::Ensured(_)) => CoveragePassVerdict::Ensured,
+        Ok(CoverageOutcome::Failed(_)) | Err(_) => CoveragePassVerdict::NotEnsured,
+    };
+    let coverage_health = match coverage {
+        Ok(CoverageOutcome::Ensured(ensured)) => {
+            failures.succeeded(RecoveryStep::PartitionCoverage);
+            serde_json::json!({
+                "state": "ensured",
+                "created_history_leaves": ensured.created_history_leaves,
+                "created_heartbeat_leaves": ensured.created_heartbeat_leaves,
+                "republished": ensured.republished,
+                "heartbeat_covered_now": ensured.heartbeat_covered_now,
+                "history_covered_through": ensured.history_covered_through,
+                "heartbeats_covered_through": ensured.heartbeats_covered_through,
+                "absent_leaves": ensured.absent_leaves,
+                "recreated_lost_leaves": ensured.recreated_lost_leaves,
+            })
+        }
+        Ok(CoverageOutcome::Failed(failed)) => {
+            failures.failed(
+                RecoveryStep::PartitionCoverage,
+                &format_args!(
+                    "the coverage pass stopped at {}: {}",
+                    failed.stage.as_str(),
+                    failed.refusal,
+                ),
+            );
+            serde_json::json!({
+                "state": "failed",
+                "stage": failed.stage.as_str(),
+                "class_key": failed.class_key,
+                "refusal": failed.refusal,
+                "heartbeat_covered_now": failed.heartbeat_covered_now,
+                "absent_leaves": failed.absent_leaves,
+                "recreated_lost_leaves": failed.recreated_lost_leaves,
+            })
+        }
+        Err(error) => {
+            failures.failed(RecoveryStep::PartitionCoverage, &error);
+            serde_json::json!({"state": "error", "error": error.to_string()})
+        }
+    };
+    health.write().await.partition_coverage = Some(coverage_health);
+    verdict
 }
 
 /// Why an expired-row cleanup of a maintenance pass (the key reservations,
@@ -2573,6 +2791,9 @@ mod tests {
                     &mut orphan_state,
                     &mut UnheldOwners::default(),
                     &mut RecoveryFailures::new(OptionalCounter::NotRecorded),
+                    &mut crate::worker::recovery::early_coverage::EarlyCoverageSpacing::new(
+                        std::time::Duration::from_secs(3_600),
+                    ),
                     &WorkerTelemetry::Off,
                 ),
             ),
@@ -2674,6 +2895,9 @@ mod tests {
             &mut orphan_state,
             memory,
             &mut RecoveryFailures::new(OptionalCounter::NotRecorded),
+            &mut crate::worker::recovery::early_coverage::EarlyCoverageSpacing::new(
+                std::time::Duration::from_secs(3_600),
+            ),
             &WorkerTelemetry::Off,
         )
         .await;
@@ -3651,6 +3875,8 @@ mod reaper_loop_tests;
 
 #[cfg(test)]
 mod class_coverage_loop_tests;
+#[cfg(test)]
+mod early_coverage_loop_tests;
 
 #[cfg(test)]
 mod retention_ports;

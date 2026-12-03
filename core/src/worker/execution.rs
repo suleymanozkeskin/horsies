@@ -43,6 +43,7 @@ use crate::core::codec::user_value::{
 };
 #[cfg(test)]
 use crate::core::config::payload::{enforce_payload_policy, PayloadKind, PayloadPolicy};
+use crate::core::history::errors::HistoryLeafRefusal;
 use crate::core::lifecycle::{
     AfterFailure, AttemptPlacement, AttemptWriteRefusal, FailedAttemptOutcome, OwnedClaim,
     PhaseTwoStep, UnreportedAttemptOutcome, WorkflowSuccessOutcome,
@@ -203,6 +204,11 @@ pub(crate) struct FinalizeError {
     pub task_id: Uuid,
     pub message: String,
     pub failure: WriteFailure,
+    /// Whether the database refused the write because a history leaf that it
+    /// needs is missing (SQLSTATE `55H01`). The outcome writer requests an
+    /// early coverage pass for such a refusal, and an end that is not held
+    /// may be sent again within its span.
+    pub leaf_refusal: HistoryLeafRefusal,
 }
 
 impl FinalizeError {
@@ -709,6 +715,7 @@ async fn persist_plain_success(
             task_id,
             message: "complete-fused returned no outcome".to_owned(),
             failure: WriteFailure::Refused,
+            leaf_refusal: HistoryLeafRefusal::OtherCause,
         }),
     }
 }
@@ -1052,6 +1059,7 @@ fn phase1_error(task_id: Uuid, write: &str, error: &crate::broker::BrokerError) 
         task_id,
         message: format!("{write} write failed: {error}"),
         failure: WriteFailure::of_broker_error(error),
+        leaf_refusal: HistoryLeafRefusal::of_broker_error(error),
     }
 }
 
@@ -1063,6 +1071,7 @@ fn envelope_error(task_id: Uuid, error: &serde_json::Error) -> FinalizeError {
         task_id,
         message: format!("failed to encode the result envelope: {error}"),
         failure: WriteFailure::Refused,
+        leaf_refusal: HistoryLeafRefusal::OtherCause,
     }
 }
 
@@ -1127,6 +1136,7 @@ pub(crate) async fn finalize_workflow_phase(
                 task_id,
                 message: format!("capacity wake of queue {queue_name:?} failed: {error}"),
                 failure: WriteFailure::of_broker_error(&error),
+                leaf_refusal: HistoryLeafRefusal::of_broker_error(&error),
             };
             let (open, _write) = broker.core_pools_for_write().map_err(wake_error)?;
             send_phase2_wake(open.main(), broker.statement_log(), &wake)
@@ -1251,6 +1261,7 @@ async fn finish_workflow_node(
             true => WriteFailure::RowUnchanged,
             false => WriteFailure::Refused,
         },
+        leaf_refusal: error.history_leaf_refusal(),
     })?;
     node_finish_outcome(task_id, log, disposition, parent_advances)
 }
@@ -1285,6 +1296,7 @@ fn node_finish_outcome(
                 failure.as_str()
             ),
             failure: WriteFailure::Refused,
+            leaf_refusal: HistoryLeafRefusal::OtherCause,
         }),
     }
 }
@@ -1329,6 +1341,7 @@ async fn load_pending_phase_two(
         task_id,
         message: format!("failed to load the phase-2 record: {error}"),
         failure: WriteFailure::of_broker_error(&error),
+        leaf_refusal: HistoryLeafRefusal::of_broker_error(&error),
     };
     let (open, _write) = broker.core_pools_for_write().map_err(read_error)?;
     let statement = &PENDING_PHASE_TWO_EXISTS;

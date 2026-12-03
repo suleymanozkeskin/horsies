@@ -158,6 +158,7 @@ async fn a_started_reaper_drops_an_overdue_heartbeat_leaf() {
         RetentionConfig::default(),
         new_reaper_health(),
         crate::telemetry::worker::WorkerTelemetry::Off,
+        crate::worker::recovery::early_coverage::EarlyCoverageWake::new(),
         cancel.clone(),
     );
 

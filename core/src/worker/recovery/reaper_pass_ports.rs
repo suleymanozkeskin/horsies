@@ -1008,6 +1008,9 @@ async fn a_reaper_pass_tells_each_expired_and_cancelled_row_once() {
         &mut OrphanSweepState::default(),
         &mut UnheldOwners::default(),
         &mut RecoveryFailures::new(crate::telemetry::registry::OptionalCounter::NotRecorded),
+        &mut crate::worker::recovery::early_coverage::EarlyCoverageSpacing::new(
+            std::time::Duration::from_secs(3_600),
+        ),
         &watched.telemetry,
     )
     .await;
@@ -1046,6 +1049,9 @@ async fn reaper_pass_with_coverage_due(pool: &TestPool, health: &ReaperHealth) {
         &mut OrphanSweepState::default(),
         &mut UnheldOwners::default(),
         &mut RecoveryFailures::new(crate::telemetry::registry::OptionalCounter::NotRecorded),
+        &mut crate::worker::recovery::early_coverage::EarlyCoverageSpacing::new(
+            std::time::Duration::from_secs(3_600),
+        ),
         &WorkerTelemetry::Off,
     )
     .await;
@@ -1101,4 +1107,113 @@ async fn a_reaper_pass_creates_a_lost_leaf_again_and_names_it_in_the_health_payl
     .await
     .expect("count the loss rows");
     assert_eq!(losses, 1);
+}
+
+/// One reaper pass on `pool` whose periodic coverage is not due (the next
+/// maintenance is an hour away), with the default recovery: only the read of
+/// the published readers can run a coverage pass in it.
+async fn reaper_pass_with_coverage_not_due(pool: &TestPool, health: &ReaperHealth) {
+    let mut next_retention_cleanup = tokio::time::Instant::now() + Duration::from_secs(3_600);
+    let mut next_partition_maintenance = MaintenanceDue::after(Duration::from_secs(3_600));
+    run_reaper_pass(
+        &PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust),
+        crate::test_support::child_specs::no_child_specs().as_ref(),
+        &RecoveryConfig::default(),
+        &RetentionConfig::default(),
+        health,
+        &mut next_retention_cleanup,
+        &mut next_partition_maintenance,
+        &mut OrphanSweepState::default(),
+        &mut UnheldOwners::default(),
+        &mut RecoveryFailures::new(crate::telemetry::registry::OptionalCounter::NotRecorded),
+        &mut crate::worker::recovery::early_coverage::EarlyCoverageSpacing::new(
+            Duration::from_secs(3_600),
+        ),
+        &WorkerTelemetry::Off,
+    )
+    .await;
+}
+
+/// The name of tomorrow's leaf of the default class, dropped out of band:
+/// the published readers still name it.
+async fn drop_tomorrows_leaf(pool: &TestPool) -> String {
+    let leaf: String = sql::query_scalar(
+        "SELECT horsies_history_leaf_name('standard_30d', \
+         date_trunc('day', now(), 'UTC') + interval '1 day')",
+    )
+    .fetch_one(pool)
+    .await
+    .expect("the name of tomorrow's leaf");
+    sql::query(&format!("DROP TABLE {leaf}"))
+        .execute(pool)
+        .await
+        .expect("drop tomorrow's leaf out of band");
+    leaf
+}
+
+/// A reaper pass whose periodic coverage is not due reads the published
+/// readers first: readers that name a dropped leaf are not current, so the
+/// pass runs the coverage pass itself (the leaf is created again, the health
+/// names it, one loss row). With current readers, the pass runs no coverage
+/// and writes no coverage health.
+#[tokio::test]
+async fn a_reaper_pass_runs_the_coverage_pass_when_the_readers_are_not_current() {
+    let pool = migrated_pool().await;
+    let current = new_reaper_health();
+    reaper_pass_with_coverage_not_due(&pool, &current).await;
+    assert!(
+        current.read().await.partition_coverage.is_none(),
+        "current readers ran a coverage pass"
+    );
+    let leaf = drop_tomorrows_leaf(&pool).await;
+    let health = new_reaper_health();
+
+    reaper_pass_with_coverage_not_due(&pool, &health).await;
+
+    let coverage = health
+        .read()
+        .await
+        .partition_coverage
+        .clone()
+        .expect("readers that name a dropped leaf ran a coverage pass");
+    assert_eq!(coverage["state"], "ensured", "{coverage}");
+    assert_eq!(
+        coverage["recreated_lost_leaves"],
+        serde_json::json!([leaf]),
+        "{coverage}"
+    );
+    let losses: i64 = sql::query_scalar(
+        "SELECT count(*) FROM horsies_task_history_leaf_losses WHERE leaf_name = $1",
+    )
+    .bind(leaf.as_str())
+    .fetch_one(&pool)
+    .await
+    .expect("count the loss rows");
+    assert_eq!(losses, 1);
+}
+
+/// The coverage pass that readers which are not current start runs before
+/// the recovery steps of the same reaper pass: a due PENDING row, whose
+/// expiry moves it to history through the duplicate guard, is expired in
+/// that pass, not refused with `55H01`.
+#[tokio::test]
+async fn the_coverage_pass_of_readers_that_are_not_current_runs_before_the_recovery_steps() {
+    let pool = migrated_pool().await;
+    let due = seed_task(&pool, &Seed::due_pending()).await;
+    let _leaf = drop_tomorrows_leaf(&pool).await;
+
+    reaper_pass_with_coverage_not_due(&pool, &new_reaper_health()).await;
+
+    assert_eq!(
+        live_status(&pool, due).await,
+        None,
+        "the due row was not expired in the pass"
+    );
+    let status: Option<String> =
+        sql::query_scalar("SELECT status::text FROM horsies_task_history WHERE task_id = $1")
+            .bind(due)
+            .fetch_optional(&pool)
+            .await
+            .expect("read the history row");
+    assert_eq!(status.as_deref(), Some("EXPIRED"));
 }

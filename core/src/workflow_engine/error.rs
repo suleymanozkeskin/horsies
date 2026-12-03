@@ -1,6 +1,8 @@
 use crate::broker::BrokerError;
 use uuid::Uuid;
 
+use crate::core::history::errors::HistoryLeafRefusal;
+
 use crate::workflow_engine::child_spec::ChildSpecUnavailable;
 use crate::workflow_engine::steps::StepContractError;
 
@@ -57,6 +59,22 @@ impl WorkflowError {
             | Self::InvalidStatus(_)
             | Self::Validation(_)
             | Self::StepContract(_) => false,
+        }
+    }
+
+    /// Whether the database refused a statement of the call because a
+    /// history leaf that it needs is missing: the broker error's own
+    /// refusal ([`HistoryLeafRefusal::of_broker_error`]); every other
+    /// variant sent no statement that a history leaf refused. Pure.
+    pub(crate) fn history_leaf_refusal(&self) -> HistoryLeafRefusal {
+        match self {
+            Self::Broker(error) => HistoryLeafRefusal::of_broker_error(error),
+            Self::Serialization(_)
+            | Self::WorkflowNotFound { .. }
+            | Self::InvalidStatus(_)
+            | Self::Validation(_)
+            | Self::StepContract(_)
+            | Self::ChildSpecSource(_) => HistoryLeafRefusal::OtherCause,
         }
     }
 }
