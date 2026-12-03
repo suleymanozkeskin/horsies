@@ -2068,8 +2068,8 @@ const RUN_STATE_UPDATES: [(&str, &str, bool); 7] = [
     ("EXPIRED", "status = 'EXPIRED', completed_at = now()", true),
 ];
 
-/// A status update of a run sends `horsies_run_done` with the run id when the new state is in the done set (the four
-/// ends, PAUSED and BLOCKED), and no `horsies_run_done` for RUNNING_IF_NOT_COMPLETE_ACTIONS.
+/// A status update of a run owes `horsies_run_done` with the run id when the new state is in the done set (the four
+/// ends, PAUSED and BLOCKED), and no `horsies_run_done` for RUNNING_IF_NOT_COMPLETE_ACTIONS. The drain sends them.
 #[tokio::test]
 async fn a_run_status_update_sends_the_done_notice_for_blocked_and_each_end() {
     let database = BaselineDatabase::create(&[]).await;
@@ -2095,6 +2095,7 @@ async fn a_run_status_update_sends_the_done_notice_for_blocked_and_each_end() {
             .await
             .unwrap_or_else(|error| panic!("{state}: {}", describe(&error)));
     }
+    let _taken = session.drain_owed_notices().await;
     tokio::time::sleep(NOTIFY_WAIT).await;
     let expected: Vec<(String, String)> = runs
         .iter()

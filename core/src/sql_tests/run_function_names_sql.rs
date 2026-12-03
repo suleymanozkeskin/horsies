@@ -6,8 +6,10 @@
 //!   word is `horsies_monitoring_workflow_names`: "workflow" there names the
 //!   registered workflow, not a run.
 //! - The channels that the core listens on are the channels that the run
-//!   status trigger sends: the done channel of the wait for a run end, and,
-//!   with the `web` feature, the channel of the run topic of the web events.
+//!   status trigger owes (`horsies_owe_notice`, migration 1034; a drain of
+//!   the owed notices sends them): the done channel of the wait for a run
+//!   end, and, with the `web` feature, the channel of the run topic of the
+//!   web events.
 //! - The lineage kind of a send that is not a rerun is `ORIGINAL`: the
 //!   enqueue refuses the old value `FIRST_RUN`.
 
@@ -69,11 +71,13 @@ const OLD_NAME_CALLS_SQL: &str = r"
       AND called[1] <> $3
 ";
 
-/// The channel of each `pg_notify('<channel>', ...)` in the body of a public
-/// function.
+/// The channel of each `pg_notify('<channel>', ...)` and each
+/// `horsies_owe_notice('<channel>', ...)` (migration 1034) in the body of a
+/// public function.
 const NOTIFY_CHANNELS_SQL: &str = r"
     SELECT DISTINCT channel[1]
-    FROM pg_proc AS p, regexp_matches(p.prosrc, 'pg_notify\(\s*''([a-z_]+)''', 'g') AS channel
+    FROM pg_proc AS p,
+        regexp_matches(p.prosrc, '(?:pg_notify|horsies_owe_notice)\(\s*''([a-z_]+)''', 'g') AS channel
     WHERE p.pronamespace = 'public'::regnamespace
 ";
 
@@ -159,7 +163,8 @@ fn channels_with_the_word(channels: &HashSet<String>) -> Vec<String> {
 }
 
 /// The notifications of one run, inserted ACTIVE and then updated to
-/// COMPLETED, in a session that listens on `channels`; and the run id.
+/// COMPLETED, in a session that listens on `channels`, after one drain of the
+/// owed notices; and the run id.
 async fn notifications_of_a_run(channels: &[&str]) -> (Vec<(String, String)>, String) {
     let database = BaselineDatabase::create(&[]).await;
     let session = database.session().await;
@@ -182,6 +187,7 @@ async fn notifications_of_a_run(channels: &[&str]) -> (Vec<(String, String)>, St
         )
         .await
         .unwrap_or_else(|error| panic!("complete the run: {}", describe(&error)));
+    let _taken = session.drain_owed_notices().await;
     tokio::time::sleep(NOTIFY_WAIT).await;
     (session.take_notifications(), run_id.to_string())
 }
