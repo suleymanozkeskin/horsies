@@ -8,6 +8,36 @@ and there is no migration contract between pre-1.0 versions.
 
 ## [Unreleased]
 
+- **A worker that stops while its reaper holds the cluster-wide reaper gate
+  holds the gate for a bounded time (Python, Rust, TypeScript).** The gate
+  transaction sets `idle_in_transaction_session_timeout` to the idle bound `T`
+  for itself only, and the reaper sends `SELECT 1` on it every 5 s while its
+  pass runs. A worker process that stops (SIGSTOP, a stopped container) sends
+  nothing, so the server ends its gate session after `T`, and the next reaper
+  interval of another worker takes the gate. Before, the gate stayed held
+  until the process ended, and no reaper of the cluster ran a recovery step.
+  `T` is `5 s + 2 × min(D, 5 s) + U + 5 s + 1 s`: `D` is the runner heartbeat
+  interval, and `U` is the longest unit of a pass (the longest of a partition
+  leaf creation of `D + 8 s` and a leaf detach statement of 15 s). `T` is 28 s
+  for `D` = 1 s and 149 s for `D` = 120 s. With the default configuration `T`
+  is 59 s, and recovery resumes within `T` plus one check interval, 89 s. The
+  class coverage read and the client family read of the reaper now run within
+  `D`, as its other statements, and not within `pool_timeout_seconds`. On a
+  pool with no worker loops (`horsies-core` used directly), `D` is
+  `pool_timeout_seconds`; when that gives a `T` above the largest
+  `idle_in_transaction_session_timeout` that the server accepts, the reaper
+  passes of that worker run with no gate, with one WARN. A pass runs a unit of
+  work only when the bound of the unit ends before the lease of the gate; a
+  failed keep-alive, or a lease that ends with no reply, stops the pass before
+  its next unit (best effort: each recovery statement still judges its rows
+  under its own locks). New counters: `horsies.recovery.gate.lost` (a pass
+  lost its gate; one WARN), and `horsies.recovery.gate.busy_past_bound` (a run
+  of intervals in which another session held the gate past `T` plus one check
+  interval; one INFO, and one INFO when the gate is free again). A pass that
+  holds the gate past that bound logs one WARN from its own worker, with the
+  step it is in. The gate serializes the passes of a cluster; it does not give
+  one pass per interval.
+
 - **Python, Rust and TypeScript: the deadline of an `ISOLATED` task stops at
   the return of the body.** The child now sends a new frame, `isolated_end_path`
   (protocol version 10), at the latch of the end path, before the encode of the
@@ -10722,8 +10752,8 @@ Schema migrates from v2 to v7 automatically on first broker start.
 - Result waiters get payload-keyed dispatch on `task_done` (one shared
   LISTEN, per-task delivery) and the wait loop polls a slim status
   probe instead of the full row with TOASTed payload columns.
-- Reaper passes are gated by a cluster-wide try-advisory-lock (one
-  executing reaper per interval instead of one per worker), stale-claim
+- Reaper passes are gated by a cluster-wide try-advisory-lock (the passes
+  of a cluster run one at a time instead of overlapping), stale-claim
   requeue locks only genuinely stale rows, pending expiry runs in
   bounded SKIP LOCKED batches, and two per-iteration session-churn
   sites are gone.

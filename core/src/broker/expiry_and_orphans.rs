@@ -38,6 +38,7 @@ use crate::db::WorkDeadline;
 use crate::db::{
     CheckoutClass, CorePool, IsolationLevel, NotSentCause, StatementFailure, TypedStatement,
 };
+use crate::worker::recovery::fence::{Fenced, PassFence, PassUnit, Unfenced};
 
 /// Rows of one pending expiry batch (Python `_EXPIRE_BATCH_SIZE`).
 pub const PENDING_EXPIRY_BATCH_ROWS: i32 = 500;
@@ -179,6 +180,22 @@ pub(crate) async fn expire_pending_pass(
     log: StatementLog,
     expired: impl FnMut(&[RecoveredTask]),
 ) -> Result<PendingExpiryPass, PendingExpiryFailed> {
+    expire_pending_pass_under(pool, log, expired, &Unfenced)
+        .await
+        .map(Fenced::ran)
+}
+
+/// [`expire_pending_pass`] under `fence`: each batch is a unit of the worker
+/// parent that `fence` admits. A refused batch stops the pass; the batches
+/// before it stay committed, and their rows were told.
+///
+/// Errors: as [`expire_pending_pass`].
+pub(crate) async fn expire_pending_pass_under<F: PassFence>(
+    pool: &CorePool,
+    log: StatementLog,
+    expired: impl FnMut(&[RecoveredTask]),
+    fence: &F,
+) -> Result<Fenced<PendingExpiryPass, F::Refusal>, PendingExpiryFailed> {
     let not_started = |error: BrokerError| PendingExpiryFailed {
         expired_before: 0,
         error,
@@ -193,6 +210,7 @@ pub(crate) async fn expire_pending_pass(
         PENDING_EXPIRY_MAX_BATCHES_PER_PASS,
         || terminalize_moved_and_commit_if(pool, log, &command, expired_tasks),
         expired,
+        fence,
     )
     .await
 }
@@ -208,19 +226,24 @@ fn pending_expiry_batch() -> BatchSize {
 /// The loop of a pending expiry pass: at most `max_batches` calls of
 /// `expire_batch`, each of which expires at most `full_batch` rows and
 /// returns them; `expired` gets the rows of each batch. Stops at the first
-/// short batch, at the first failure, or after `max_batches` full batches.
-async fn expire_pass_with<F, Fut>(
+/// short batch, at the first failure, at the first batch that `fence`
+/// refuses, or after `max_batches` full batches.
+async fn expire_pass_with<B, Fut, F: PassFence>(
     full_batch: u32,
     max_batches: u32,
-    mut expire_batch: F,
+    mut expire_batch: B,
     mut expired: impl FnMut(&[RecoveredTask]),
-) -> Result<PendingExpiryPass, PendingExpiryFailed>
+    fence: &F,
+) -> Result<Fenced<PendingExpiryPass, F::Refusal>, PendingExpiryFailed>
 where
-    F: FnMut() -> Fut,
+    B: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<Vec<RecoveredTask>, BrokerError>>,
 {
     let mut count: u64 = 0;
     for _ in 0..max_batches {
+        if let Err(refusal) = fence.admit(PassUnit::WorkerParentWork) {
+            return Ok(Fenced::Stopped(refusal));
+        }
         let rows = match expire_batch().await {
             Ok(rows) => rows,
             Err(error) => {
@@ -234,10 +257,12 @@ where
         count += u64::try_from(rows.len()).unwrap_or(u64::MAX);
         let short = u32::try_from(rows.len()).is_ok_and(|rows| rows < full_batch);
         if short {
-            return Ok(PendingExpiryPass::Drained { expired: count });
+            return Ok(Fenced::Ran(PendingExpiryPass::Drained { expired: count }));
         }
     }
-    Ok(PendingExpiryPass::BoundReached { expired: count })
+    Ok(Fenced::Ran(PendingExpiryPass::BoundReached {
+        expired: count,
+    }))
 }
 
 /// The tasks that a pending expiry batch moved, from its rows. The batch
@@ -608,8 +633,10 @@ mod tests {
                 std::future::ready(answer.map(expired_rows))
             },
             |rows| handed_on.push(rows.len()),
+            &Unfenced,
         )
-        .await;
+        .await
+        .map(Fenced::ran);
         (pass, batches, handed_on)
     }
 
