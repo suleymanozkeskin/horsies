@@ -362,7 +362,7 @@ async fn a_database_error_before_the_resume_commit_keeps_the_workflow_paused() {
             "CREATE FUNCTION port_test_refuse_resume() RETURNS trigger
              LANGUAGE plpgsql AS $body$
              BEGIN
-                 IF NEW.workflow_id = '{workflow_id}'::uuid THEN
+                 IF NEW.run_id = '{workflow_id}'::uuid THEN
                      RAISE EXCEPTION 'refused by the test' USING ERRCODE = '57P01';
                  END IF;
                  RETURN NEW;
@@ -501,7 +501,7 @@ async fn a_failed_parent_advance_after_the_resume_commit_is_resume_recovery_fail
             "CREATE FUNCTION port_test_refuse_parent_advance() RETURNS trigger
              LANGUAGE plpgsql AS $body$
              BEGIN
-                 IF NEW.workflow_id = '{parent}'::uuid THEN
+                 IF NEW.run_id = '{parent}'::uuid THEN
                      PERFORM nextval('port_test_parent_advance_refusals');
                      RAISE EXCEPTION '{REFUSAL}' USING ERRCODE = 'P0001';
                  END IF;

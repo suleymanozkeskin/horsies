@@ -895,7 +895,7 @@ mod tests {
             "CREATE OR REPLACE FUNCTION p7_phase2_inject_row_failure() RETURNS trigger
              LANGUAGE plpgsql AS $body$
              BEGIN
-                 IF NEW.workflow_id = '{bad_workflow}'::uuid THEN
+                 IF NEW.run_id = '{bad_workflow}'::uuid THEN
                      RAISE EXCEPTION 'injected phase-2 row failure';
                  END IF;
                  RETURN NEW;
@@ -1330,7 +1330,7 @@ mod tests {
             "CREATE OR REPLACE FUNCTION {name}() RETURNS trigger
              LANGUAGE plpgsql AS $body$
              BEGIN
-                 IF NEW.workflow_id = '{workflow_id}'::uuid AND NEW.status = 'COMPLETED' THEN
+                 IF NEW.run_id = '{workflow_id}'::uuid AND NEW.status = 'COMPLETED' THEN
                      RAISE EXCEPTION 'injected phase-2 recovery raise' USING ERRCODE = '{sqlstate}';
                  END IF;
                  RETURN NEW;

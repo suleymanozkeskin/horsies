@@ -289,7 +289,7 @@ async fn a_node_finish_that_raises_commits_nothing() {
         "CREATE OR REPLACE FUNCTION task_complete_inject_raise() RETURNS trigger
          LANGUAGE plpgsql AS $body$
          BEGIN
-             IF NEW.workflow_id = '{workflow_id}'::uuid AND NEW.status = 'COMPLETED' THEN
+             IF NEW.run_id = '{workflow_id}'::uuid AND NEW.status = 'COMPLETED' THEN
                  RAISE EXCEPTION 'injected node finish raise' USING ERRCODE = 'P0001';
              END IF;
              RETURN NEW;
