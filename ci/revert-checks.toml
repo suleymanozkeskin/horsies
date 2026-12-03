@@ -145,6 +145,16 @@ timeout_minutes = 45
 env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_leaflost9_" }
 
 [[check]]
+id = "coverage-runs-once-in-a-reaper-pass"
+file = "core/src/worker/recovery.rs"
+find = '        CoverageBeforeTheSteps::Ran => {}'
+replace = '        CoverageBeforeTheSteps::Ran => partition_coverage_part(reaper, state, fence).await?,'
+command = 'cargo test -p horsies-core --lib -- worker::recovery::reaper_pass_ports::a_reaper_pass_creates_a_lost_leaf_again_and_names_it_in_the_health_payload --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_onecover_" }
+
+[[check]]
 id = "recreated-after-loss-decoded"
 file = "core/src/core/history/maintenance/coverage_functions.rs"
 find = '''        ("RECREATED_AFTER_LOSS", Some(leaf_name)) => Ok(LeafCreation::RecreatedAfterLoss {'''
@@ -541,10 +551,11 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_mlg11_" }
 id = "missing-leaf-reaper-pass-reads-the-readers"
 file = "core/src/worker/recovery.rs"
 find = '''
-    early_pass_on_readers_not_current(reaper, state, fence).await?;
+    let coverage_before = early_pass_on_readers_not_current(reaper, state, fence).await?;
 '''
 replace = '''
     let _not_read = &*state;
+    let coverage_before = CoverageBeforeTheSteps::NotRun;
 '''
 command = 'cargo test -p horsies-core --lib -- worker::recovery::reaper_pass_ports::a_reaper_pass_runs_the_coverage_pass_when_the_readers_are_not_current'
 expect = "fail"
@@ -651,16 +662,17 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_oweddefer_" }
 [[check]]
 id = "child-start-units-after-the-commit"
 file = "core/src/workflow_engine/steps.rs"
-find = '''    let drive = Box::pin(start_deferred_child_starts(
+find = '''    let drive: DeferredDrive<F::Refusal> = Box::pin(start_deferred_child_starts(
         broker,
         class,
         unit.deferred,
         build,
         MAX_DEFERRED_CHILD_START_UNITS,
         budget,
+        fence,
     ))
     .await;'''
-replace = '''    let drive = DeferredDrive {
+replace = '''    let drive = DeferredDrive::<F::Refusal> {
         parent_advances: OwedParentAdvances::default(),
         outcome: DeferredChildStartsOutcome::NoneDeferred,
     };'''
@@ -680,6 +692,43 @@ command = 'cargo test -p horsies-core --lib -- workflow_engine::steps::tests::a_
 expect = "fail"
 timeout_minutes = 45
 env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_owedbudget_" }
+
+[[check]]
+id = "child-start-drive-admits-each-unit-at-the-fence"
+file = "core/src/workflow_engine/steps.rs"
+find = '''        NextUnit::Run(unit_deadline) => match fence.admit(PassUnit::WorkerParentWork) {
+            Ok(()) => NextUnit::Run(unit_deadline),
+            Err(refusal) => NextUnit::Stop(LeftReadyCause::FenceRefused(refusal)),
+        },'''
+replace = '        NextUnit::Run(unit_deadline) => NextUnit::Run(unit_deadline),'
+command = 'cargo test -p horsies-core --lib -- workflow_engine::steps::tests::a_drive_runs_a_unit_only_when_its_fence_admits_it workflow_engine::child_start::tests::a_fenced_pass_whose_fence_refuses_after_the_main_unit_leaves_the_deferred_nodes_ready'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_fencedrive_" }
+
+[[check]]
+id = "parent-advance-admits-each-level-at-the-fence"
+file = "core/src/workflow_engine/steps.rs"
+find = '''        match fence.admit(PassUnit::WorkerParentWork) {
+            Ok(()) => {}
+            Err(refusal) => return Ok(Fenced::Stopped(refusal)),
+        }
+'''
+replace = ''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::port_tests::parent_propagation::an_advance_level_that_the_fence_refuses_does_not_run --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_fenceadv_" }
+
+[[check]]
+id = "contract-protocol-holds-the-gap-notice"
+file = "tools/contract-check/src/lib.rs"
+find = '''        .chain(gap_notice)
+'''
+replace = ''
+command = 'cargo test -p horsies-contract-check -- tests::the_gap_notice_item_is_the_gap_payload_of_the_listener_and_of_the_drain --exact'
+expect = "fail"
+timeout_minutes = 45
 
 [[check]]
 id = "child-start-resume-tree-pass-has-no-time-budget"
