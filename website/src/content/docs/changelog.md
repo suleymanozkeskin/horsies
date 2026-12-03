@@ -177,6 +177,15 @@ there is no migration contract between pre-1.0 versions.
   500. A build before migration 1031 meets `55H01` from the new readers:
   class 55 is transient in its catalog too.
 
+- **Python, Rust and TypeScript: a lab bench measures the end path of a
+  returned result.** `tools/end-path-bench/` runs the worker of each client in
+  Docker, with a memory cap on each container, and measures the end of large
+  results: kills by the worker, the gap of the event loop, the longest slice,
+  the lateness of the deadline of the other runs of the child, and the RSS
+  growth of the child. It writes one table per pass rule. The TypeScript
+  `SHARED_ASYNC` docs now state the time of one read of the keys of a large
+  record.
+
 - **A worker that stops while its reaper holds the cluster-wide reaper gate
   holds the gate for a bounded time (Python, Rust, TypeScript).** The gate
   transaction sets `idle_in_transaction_session_timeout` to the idle bound `T`
