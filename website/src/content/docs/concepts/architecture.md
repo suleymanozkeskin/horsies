@@ -74,7 +74,7 @@ All tasks must return a `Result`: the value, or a `TaskError` (`Result[T, TaskEr
 
 Workers don't poll for tasks:
 
-- PostgreSQL triggers send NOTIFY on task INSERT
+- A task insert stores its wake-up notices in the same transaction; after the commit, a drain sends them with NOTIFY (see [Notifications](/horsies/internals/database-schema/#notifications))
 - Workers subscribe and wake immediately
 - Result waiters listen on `task_done` channel
 - Fallback polling handles edge cases (lost notifications)
@@ -118,7 +118,7 @@ unavailable.
 1. Producer calls `task.send(**kwargs)` (keyword-only)
 2. Queue and arguments are validated
 3. Task row inserted into `tasks` table with status `PENDING`
-4. PostgreSQL trigger fires NOTIFY to wake workers
+4. The insert trigger stores the wake-up notice in the same transaction; after the commit, a drain of the producer's handle sends it to the workers
 5. `TaskHandle` returned to producer
 
 ### Task Execution

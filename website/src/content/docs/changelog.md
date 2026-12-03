@@ -13,6 +13,44 @@ there is no migration contract between pre-1.0 versions.
 
 ## Unreleased
 
+- **Core: a write owes its notices, and a drain sends them after the commit
+  (migration 1034).** PostgreSQL holds one lock for the whole server from
+  the `pg_notify` of a transaction to the end of its commit, and with a
+  synchronous standby the commit ends after the round trip to the standby.
+  Each send, task end, workflow advance, worker snapshot and cancel called
+  `pg_notify` in its own transaction, so these commits of all databases of
+  the server completed one at a time: with a round trip of `R` seconds, at
+  most `1 / R` each second. Now a write calls the new SQL function
+  `horsies_owe_notice`, which stores the notice in the new `UNLOGGED` table
+  `horsies_notice_outbox` in the writing transaction. The new
+  `horsies_send_owed_notices` (the drain) takes committed rows in a
+  transaction of its own, deletes them, calls `pg_notify` for each, and
+  commits with `synchronous_commit` off: it writes no WAL before its commit
+  record and does not wait for the standby. Each horsies process drains
+  when a write ends, at each turn of a worker's claim loop, when it reads
+  the commit of a send in the caller's transaction, and at the close of a
+  handle on which a write ended. A notice comes about one client round trip
+  after the commit of its write. There is no order across tasks. The outbox
+  holds at most 65,536 rows (read at each id that is a multiple of 1024).
+  Above the bound a notice is not stored, the new `UNLOGGED` table
+  `horsies_notice_overflow` records its channel, and the next drain sends a
+  notice with an empty payload on that channel: every horsies listener reads
+  it as a gap and reads its state again. A crash or a failover empties both
+  tables, and each listener reads a gap at its reconnect. The eleven
+  functions and triggers that called `pg_notify` are replaced in place with
+  `horsies_owe_notice`, and no other change. The statements that only send a
+  notice (a worker ping and its pong, the session check of a worker boot,
+  the wake of a queue after a retry or a release, a phase-2 wake) set
+  `synchronous_commit` off for their own transaction. Rust
+  (`horsies-core`): `SendInStatement::answer` and `RerunInWrite::answer`
+  give a `#[must_use]` `CallerCommit` for a queued send, and the new
+  `PostgresBroker::watch_caller_commit` takes it, starts the watch of the
+  caller's transaction, and gives the answer. The clients (Python, Rust,
+  TypeScript) have no new name: a send or a rerun in the caller's
+  transaction wakes the workers a few round trips after the commit, and the
+  caller's transaction runs no `NOTIFY`. The role of a caller's connection
+  that sends needs `SELECT` and `INSERT` on the two new tables and `USAGE` on
+  the sequence `horsies_notice_outbox_id`.
 - **Core: a claimed task that no live worker can run waits for one for a
   grace (Python, Rust, TypeScript).** A claim selects rows by queue,
   execution class and due time, not by task name. Before, a worker that

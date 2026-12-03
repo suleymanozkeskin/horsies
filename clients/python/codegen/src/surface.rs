@@ -4790,7 +4790,7 @@ const FUNCTIONS: &[StubFunction] = &[
         name: "decode_send_in",
         parameters: &[positional("prepared", "SendInPrepared"), positional("row", "tuple[object, ...]"), positional("database", "DeclaredAppDatabase")],
         returns: TypeText::Plain(SEND_IN_ANSWER),
-        doc: "The answer of the row of a send in the caller's transaction (a tuple in column order):\nSendInQueued, or the record of the refusal. Pure. A row that does not fit the statement's\ncolumns raises CoreDefect.",
+        doc: "The answer of the row of a send in the caller's transaction (a tuple in column order):\nSendInQueued, or the record of the refusal. A SendInQueued answer starts the watch of the\ncaller's commit on the app's handle, which sends the notices of the task after the commit;\nnothing waits. A row that does not fit the statement's columns raises CoreDefect.",
     },
     StubFunction {
         name: "decide_rerun_in",
@@ -4802,7 +4802,7 @@ const FUNCTIONS: &[StubFunction] = &[
         name: "decode_rerun_in",
         parameters: &[positional("write", "RerunInWritePrepared"), positional("row", "tuple[object, ...]"), positional("database", "DeclaredAppDatabase")],
         returns: TypeText::Plain(RERUN_IN_ANSWER),
-        doc: "The answer of the row of the second statement of a rerun (a tuple in column order):\nSendInQueued, or the record of the refusal. Pure. A row that does not fit the statement's\ncolumns raises CoreDefect.",
+        doc: "The answer of the row of the second statement of a rerun (a tuple in column order):\nSendInQueued, or the record of the refusal. A SendInQueued answer starts the watch of the\ncaller's commit on the app's handle, which sends the notices of the task after the commit;\nnothing waits. A row that does not fit the statement's columns raises CoreDefect.",
     },
     StubFunction {
         name: "parse_command_id",

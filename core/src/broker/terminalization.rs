@@ -1028,7 +1028,7 @@ mod catalog_tests {
             "'COMPLETE_FUSED'",
             "v_ctx.claimed_by_worker_id = p_worker_id",
             "p_task_id, 'COMPLETE_FUSED', 'OWNER_AND_GENERATION', p_worker_id, p_claimed_at",
-            "pg_notify('task_queue_' || v_ctx.queue_name, 'capacity')",
+            "horsies_owe_notice('task_queue_' || v_ctx.queue_name, 'capacity')",
         ] {
             assert!(
                 fused.contains(fragment),

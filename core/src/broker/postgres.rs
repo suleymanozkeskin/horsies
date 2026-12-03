@@ -73,7 +73,7 @@ use crate::db::DEFAULT_SOCKET_SETTINGS;
 use crate::db::{LoopWork, PayloadEvent, PayloadFilter, WakeEvent, WakeSubscription};
 
 use crate::broker::pools::{
-    CloseOutcome, CoreHandle, OpenPools, PoolProfile, SessionPool, WriteInFlight,
+    CloseOutcome, CoreHandle, NoticeInFlight, OpenPools, PoolProfile, SessionPool, WriteInFlight,
 };
 use crate::db::{
     BoundStatement, CheckoutClass, IsolationLevel, NotSentCause, ParameterType, Row,
@@ -729,7 +729,7 @@ static LIST_EXPIRED_TASKS: TypedStatement = TypedStatement::new(
 /// The worker ping broadcast: `$1` the ping channel, `$2` the request JSON.
 static NOTIFY_WORKER_PING: TypedStatement = TypedStatement::new(
     "notify_worker_ping",
-    "SELECT pg_notify($1, $2)",
+    "SELECT set_config('synchronous_commit', 'off', true), pg_notify($1, $2)",
     &[ParameterType::Text, ParameterType::Text],
 );
 
@@ -752,7 +752,7 @@ static SESSION_CHECK: TypedStatement = TypedStatement::new("session_check", HEAL
 /// `$1` the check channel.
 static SESSION_CHECK_NOTIFY: TypedStatement = TypedStatement::new(
     "session_check_notify",
-    "SELECT pg_notify($1, 'ok')",
+    "SELECT set_config('synchronous_commit', 'off', true), pg_notify($1, 'ok')",
     &[ParameterType::Text],
 );
 
@@ -1883,6 +1883,26 @@ impl PostgresBroker {
         Ok(self.core.pools_for_write()?)
     }
 
+    /// The open core pools for a statement that only sends notifications
+    /// with `pg_notify` (a queue wake, a worker pong), and its token:
+    /// [`PostgresBroker::close`] waits for the statement while the token
+    /// lives, and its end pokes no drain, as it owes no notice. An `Idle`
+    /// handle opens its pools first.
+    ///
+    /// Errors: [`BrokerError::PoolSettings`] when the pools cannot be built.
+    pub(crate) fn core_pools_for_notice(
+        &self,
+    ) -> Result<(std::sync::Arc<OpenPools>, NoticeInFlight), BrokerError> {
+        Ok(self.core.pools_for_notice()?)
+    }
+
+    /// Pokes the pump of the owed notices of the open core pools: a drain
+    /// sends every committed owed notice, of any process. A closed handle
+    /// does nothing and opens no pool. Never waits.
+    pub(crate) fn poke_owed_notices(&self) {
+        self.core.poke_notices();
+    }
+
     /// The connections that the core pools of the broker took out for a
     /// payload above the limit (a statement that sent, or a row that it
     /// read, more than 8 MiB), since the broker was built. Opens no pool.
@@ -2915,9 +2935,9 @@ impl PostgresBroker {
     ///    check of that pool.
     /// 2. Subscribe a wake on `horsies_check_<32 hex>` on the broker's
     ///    listener, the connection that carries the claim wakes and the pings.
-    /// 3. One autocommit `SELECT pg_notify($1, 'ok')` on the main core pool.
-    ///    Its first checkout runs the statement-pooling check of the main
-    ///    pool.
+    /// 3. One autocommit `pg_notify($1, 'ok')` on the main core pool, with
+    ///    `synchronous_commit` off for its transaction. Its first checkout
+    ///    runs the statement-pooling check of the main pool.
     /// 4. Wait at most `SESSION_CAPABILITY_TIMEOUT` (2 s) for the NOTIFY.
     ///
     /// Steps 2 to 4 are the LISTEN probe that the live check also runs

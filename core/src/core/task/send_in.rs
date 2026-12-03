@@ -54,8 +54,8 @@ use crate::core::config::app_databases::{AppDatabaseName, AppDatabaseNotDeclared
 use crate::core::history::errors::HISTORY_LEAF_MISSING_SQLSTATE;
 use crate::core::history::identity::uuid7::{mint_task_id, Uuid7Error};
 use crate::core::history::rerun::caller::{
-    CallerColumn, CallerRow, CallerRowRefused, CallerStatement, CallerType, SqlStateCode,
-    SqlStateOf, StatementValue,
+    caller_transaction, CallerColumn, CallerRow, CallerRowRefused, CallerStatement, CallerType,
+    OwedAtCommit, SqlStateCode, SqlStateOf, StatementValue, CALLER_TRANSACTION_COLUMN,
 };
 use crate::db::{
     sqlstate_subject, ParameterType, SqlStateSubject, StatementFailure, Transience, TypedStatement,
@@ -991,12 +991,16 @@ pub fn classify_send_in_failure(sql_state: SqlStateOf) -> SendInFailure {
 /// refusal), fingerprint version, fingerprint, key kind, key digest, key
 /// scope version, key window in microseconds (made into the exact
 /// `interval`; NULL for an unkeyed send), trace kind, trace carrier text,
-/// trace id. The columns are [`SEND_IN_COLUMNS`].
+/// trace id. The columns are [`SEND_IN_COLUMNS`]: the row of the function,
+/// then the id of the caller's transaction ([`CALLER_TRANSACTION_COLUMN`]),
+/// which the commit watch of the app's handle needs for an `ENQUEUED`
+/// answer.
 pub(crate) static SEND_IN: TypedStatement = TypedStatement::new(
     "send_in",
     "SELECT outcome, holder_task_id, class_key, found_installation_id, stored_state, \
             stored_settled_line, stored_target_line, migration_failed_at, \
-            migration_failed_version, migration_failed_sqlstate, migration_failure \
+            migration_failed_version, migration_failed_sqlstate, migration_failure, \
+            pg_current_xact_id_if_assigned()::text::bigint AS caller_transaction_id \
      FROM horsies_send_in(\
      $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, \
      $17::bigint::integer, $18, $19, $20, $21, $22, $23::bigint * interval '1 microsecond', \
@@ -1032,7 +1036,7 @@ pub(crate) static SEND_IN: TypedStatement = TypedStatement::new(
 );
 
 /// The columns of [`SEND_IN`], in the order of its row.
-pub(crate) static SEND_IN_COLUMNS: [CallerColumn; 11] = [
+pub(crate) static SEND_IN_COLUMNS: [CallerColumn; 12] = [
     CallerColumn {
         name: "outcome",
         value_type: CallerType::Text,
@@ -1076,6 +1080,10 @@ pub(crate) static SEND_IN_COLUMNS: [CallerColumn; 11] = [
     CallerColumn {
         name: "migration_failure",
         value_type: CallerType::Text,
+    },
+    CallerColumn {
+        name: CALLER_TRANSACTION_COLUMN,
+        value_type: CallerType::Int8,
     },
 ];
 
@@ -1209,17 +1217,24 @@ impl<'r> SendInRow<'r> {
 }
 
 /// The answer of one row of [`SEND_IN`] (the `statement` that the caller's
-/// driver ran, the `row` it gave): `Ok` when the send is queued
-/// (`ENQUEUED` or `KEY_REPLAYED`), else the [`SendInRefusal`]. `expected`
-/// is the installation id that the statement carried. Pure.
+/// driver ran, the `row` it gave): `Ok` when the send is queued, with what
+/// the caller's transaction owes at its commit (`ENQUEUED`: the notices of
+/// the task, in the transaction of the row's id; `KEY_REPLAYED`: nothing),
+/// else the [`SendInRefusal`]. `expected` is the installation id that the
+/// statement carried. Pure.
 ///
 /// Each outcome sets only its own columns; a row with another shape is
-/// [`SendInRefusal::RowRefused`].
-pub fn send_in_answer(
+/// [`SendInRefusal::RowRefused`], and so is `ENQUEUED` with no transaction
+/// id: the statement wrote the task, so its transaction has one.
+pub(crate) fn send_in_answer(
     statement: &CallerStatement,
     row: &CallerRow,
     expected: InstallationId,
-) -> Result<(), SendInRefusal> {
+) -> Result<OwedAtCommit, SendInRefusal> {
+    let transaction =
+        caller_transaction(statement, row).map_err(|refused| SendInRefusal::RowRefused {
+            detail: refused.to_string(),
+        })?;
     let row = SendInRow::read(statement, row).map_err(|refused| SendInRefusal::RowRefused {
         detail: refused.to_string(),
     })?;
@@ -1243,11 +1258,16 @@ pub fn send_in_answer(
         (
             "ENQUEUED",
             (StatementValue::Null(_), StatementValue::Null(_), StatementValue::Null(_), true),
-        ) => Ok(()),
+        ) => match transaction {
+            Some(transaction) => Ok(OwedAtCommit::Notices(transaction)),
+            None => Err(refused(
+                "ENQUEUED with no transaction id: the statement wrote the task".to_owned(),
+            )),
+        },
         (
             "KEY_REPLAYED",
             (StatementValue::Uuid(_), StatementValue::Null(_), StatementValue::Null(_), true),
-        ) => Ok(()),
+        ) => Ok(OwedAtCommit::Nothing),
         (
             "REFUSED_KEY_CONFLICT",
             (StatementValue::Uuid(holder), StatementValue::Null(_), StatementValue::Null(_), true),
@@ -1469,7 +1489,7 @@ pub(crate) fn not_yet_advanced_answer(
 fn other_installation(
     expected: InstallationId,
     found: &StatementValue,
-) -> Result<(), SendInRefusal> {
+) -> Result<OwedAtCommit, SendInRefusal> {
     let found = match found {
         StatementValue::Uuid(id) if InstallationId::from_uuid(*id) == expected => {
             return Err(SendInRefusal::RowRefused {

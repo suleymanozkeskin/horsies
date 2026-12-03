@@ -103,8 +103,8 @@ impl ReclaimWakes {
             WakePlan::Joined => return,
             WakePlan::First { at } => at,
         };
-        let open = match broker.core_pools_for_write() {
-            Ok((open, _write)) => open,
+        let open = match broker.core_pools_for_read() {
+            Ok(open) => open,
             Err(error) => {
                 self.forget(queue_name);
                 tracing::warn!(

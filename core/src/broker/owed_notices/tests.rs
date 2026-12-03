@@ -1,0 +1,466 @@
+//! The drain runs, the pump and the commit watch.
+//!
+//! - The drain and pump tests owe notices with plain SQL on the database of
+//!   the test and drain on a core pool of it.
+//! - The watch tests owe a notice in an open transaction of a direct
+//!   connection and watch its id; a listener connection reads what goes out.
+//! - The settle tests run on a pump with no pool, under a paused clock.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use super::*;
+use crate::broker::pools::core_pool_for_test_url;
+use crate::test_support::owed_notices::pump_until_idle;
+use crate::test_support::sql::{self, TestPool};
+use crate::test_support::{connect, core_handle, listening_connection, migrated_pool};
+
+/// The channel of the owed notices of these tests.
+const CHANNEL: &str = "owed_notices_test";
+
+/// Owe `$2` notices on the channel `$1`, with the payloads 1 to `$2`.
+const OWE_SERIES_SQL: &str =
+    "SELECT horsies_owe_notice($1, g::text) FROM generate_series(1, $2) AS g";
+
+/// Owed rows with the ids 1 to `$1`, inserted as earlier writes left them.
+const OUTBOX_SERIES_SQL: &str = "
+    INSERT INTO horsies_notice_outbox (id, channel, payload)
+    SELECT g, 'owed_notices_test', g::text FROM generate_series(1, $1) AS g
+";
+
+/// The owed rows.
+const OUTBOX_ROWS_SQL: &str = "SELECT count(*) FROM horsies_notice_outbox";
+
+/// Holds the outbox against every drain and every owing write.
+const LOCK_OUTBOX_SQL: &str = "BEGIN; LOCK TABLE horsies_notice_outbox IN ACCESS EXCLUSIVE MODE";
+
+/// The id of the open transaction, which the statement before gave one.
+const TRANSACTION_ID_SQL: &str = "SELECT pg_current_xact_id()::text::bigint";
+
+/// The longest a test waits for a notice that a drain sends.
+const NOTICE_BOUND: Duration = Duration::from_secs(2);
+
+/// The bound of a watched commit's notice: well within the poll of a
+/// listener that reads no notice ([`COMMIT_WATCH_SPAN`]).
+const WATCHED_NOTICE_BOUND: Duration = Duration::from_secs(1);
+
+/// The deadline of a drain that the held outbox blocks.
+const BLOCKED_DRAIN_DEADLINE: Duration = Duration::from_millis(300);
+
+/// A pump and the pool it drains on.
+struct Owner {
+    pump: NoticePump,
+    pool: CorePool,
+}
+
+impl PumpPool for Owner {
+    fn pump(&self) -> &NoticePump {
+        &self.pump
+    }
+
+    fn pool(&self) -> &CorePool {
+        &self.pool
+    }
+}
+
+fn owner(pool: &TestPool) -> Arc<Owner> {
+    Arc::new(Owner {
+        pump: NoticePump::new(),
+        pool: core_pool_for_test_url(pool.url()),
+    })
+}
+
+/// Owes `count` notices on [`CHANNEL`] in one committed statement.
+async fn owe(pool: &TestPool, count: i32) {
+    let _owed = sql::query(OWE_SERIES_SQL)
+        .bind(CHANNEL)
+        .bind(count)
+        .execute(pool)
+        .await
+        .expect("owe the notices");
+}
+
+async fn outbox_rows(pool: &TestPool) -> i64 {
+    sql::query_scalar(OUTBOX_ROWS_SQL)
+        .fetch_one(pool)
+        .await
+        .expect("count the owed rows")
+}
+
+/// The next notice on `receiver` within `bound`.
+async fn next_notice(
+    receiver: &mut tokio::sync::mpsc::UnboundedReceiver<(String, String)>,
+    bound: Duration,
+) -> Option<(String, String)> {
+    tokio::time::timeout(bound, receiver.recv())
+        .await
+        .ok()
+        .flatten()
+}
+
+fn notice(payload: &str) -> Option<(String, String)> {
+    Some((CHANNEL.to_owned(), payload.to_owned()))
+}
+
+/// A connection that holds the outbox in an open transaction.
+async fn hold_the_outbox(pool: &TestPool) -> tokio_postgres::Client {
+    let holder = connect(pool.url()).await;
+    holder
+        .batch_execute(LOCK_OUTBOX_SQL)
+        .await
+        .expect("hold the outbox");
+    holder
+}
+
+// ---------------------------------------------------------------------------
+// The drain and the drain run
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn one_drain_answers_the_rows_it_took() {
+    let pool = migrated_pool().await;
+    owe(&pool, 3).await;
+    let core = core_pool_for_test_url(pool.url());
+    let taken = drain_once(&core, core.caller_work_deadline())
+        .await
+        .expect("the drain commits");
+    assert_eq!(
+        taken,
+        DrainTaken {
+            notices: 3,
+            gap_rows: 0
+        }
+    );
+    assert_eq!(outbox_rows(&pool).await, 0);
+}
+
+/// A drain that takes its limit is followed by another; the run ends at the
+/// first drain that takes less.
+#[tokio::test]
+async fn a_drain_run_drains_until_a_drain_takes_less_than_its_limit() {
+    let pool = migrated_pool().await;
+    owe(&pool, DRAIN_ROW_LIMIT + 1).await;
+    let core = core_pool_for_test_url(pool.url());
+    assert!(matches!(
+        drain_run(&core, RunDeadline::EachDrain).await,
+        DrainRunEnd::Emptied { drains: 2 }
+    ));
+    assert_eq!(outbox_rows(&pool).await, 0);
+}
+
+/// A run whose every drain takes its limit ends after [`DRAINS_PER_RUN`]
+/// drains and leaves the rest owed.
+#[tokio::test]
+async fn a_drain_run_ends_at_its_drain_bound() {
+    let pool = migrated_pool().await;
+    let rows = i64::from(DRAINS_PER_RUN) * i64::from(DRAIN_ROW_LIMIT) + 1;
+    let _inserted = sql::query(OUTBOX_SERIES_SQL)
+        .bind(rows)
+        .execute(&pool)
+        .await
+        .expect("insert the owed rows");
+    let core = core_pool_for_test_url(pool.url());
+    assert!(matches!(
+        drain_run(&core, RunDeadline::EachDrain).await,
+        DrainRunEnd::DrainBoundReached
+    ));
+    assert_eq!(outbox_rows(&pool).await, 1);
+}
+
+/// A drain that fails takes nothing: its rows stay owed.
+#[tokio::test]
+async fn a_failed_drain_keeps_its_rows() {
+    let pool = migrated_pool().await;
+    owe(&pool, 3).await;
+    let holder = hold_the_outbox(&pool).await;
+    let core = core_pool_for_test_url(pool.url());
+    let end = drain_run(
+        &core,
+        RunDeadline::Shared(WorkDeadline::caller_work(BLOCKED_DRAIN_DEADLINE)),
+    )
+    .await;
+    assert!(
+        matches!(end, DrainRunEnd::Failed { drains: 0, .. }),
+        "{end:?}"
+    );
+    holder
+        .batch_execute("ROLLBACK")
+        .await
+        .expect("release the outbox");
+    assert_eq!(outbox_rows(&pool).await, 3);
+}
+
+// ---------------------------------------------------------------------------
+// The pump
+// ---------------------------------------------------------------------------
+
+/// A poke starts a run that sends the committed owed notices, in order.
+#[tokio::test]
+async fn a_poke_starts_a_run_that_sends_the_owed_notices() {
+    let pool = migrated_pool().await;
+    let (_listener, mut receiver) = listening_connection(pool.url(), &[CHANNEL]).await;
+    owe(&pool, 2).await;
+    let owner = owner(&pool);
+    NoticePump::poke(&owner);
+    assert_eq!(next_notice(&mut receiver, NOTICE_BOUND).await, notice("1"));
+    assert_eq!(next_notice(&mut receiver, NOTICE_BOUND).await, notice("2"));
+    pump_until_idle(&owner.pump).await;
+    assert_eq!(owner.pump.counts().runs, 1);
+}
+
+/// Pokes during a run make it drain once more, once: two runs in all.
+#[tokio::test]
+async fn pokes_during_a_run_make_it_drain_once_more() {
+    let pool = migrated_pool().await;
+    let holder = hold_the_outbox(&pool).await;
+    let owner = owner(&pool);
+    NoticePump::poke(&owner);
+    NoticePump::poke(&owner);
+    NoticePump::poke(&owner);
+    assert_eq!(*lock(&owner.pump.stage), RunStage::Running { poked: true });
+    holder
+        .batch_execute("ROLLBACK")
+        .await
+        .expect("release the outbox");
+    pump_until_idle(&owner.pump).await;
+    assert_eq!(owner.pump.counts().runs, 2);
+}
+
+/// The end of a write on a handle pokes its pump: the notices that the
+/// database owes go out with no other drain.
+#[tokio::test]
+async fn the_end_of_a_write_sends_the_owed_notices() {
+    let pool = migrated_pool().await;
+    let (_listener, mut receiver) = listening_connection(pool.url(), &[CHANNEL]).await;
+    owe(&pool, 1).await;
+    let handle = core_handle(pool.url());
+    let (open, write) = handle.pools_for_write().expect("the pools open");
+    drop(write);
+    assert_eq!(next_notice(&mut receiver, NOTICE_BOUND).await, notice("1"));
+    pump_until_idle(open.notices()).await;
+    let _closed = handle.close().await;
+}
+
+/// The close of a handle on which a write ended drains once more before
+/// its pools close.
+#[tokio::test]
+async fn the_close_of_a_handle_drains_the_owed_notices() {
+    let pool = migrated_pool().await;
+    let handle = core_handle(pool.url());
+    let (open, write) = handle.pools_for_write().expect("the pools open");
+    drop(write);
+    pump_until_idle(open.notices()).await;
+    owe(&pool, 2).await;
+    assert_eq!(outbox_rows(&pool).await, 2);
+    let _closed = handle.close().await;
+    assert_eq!(outbox_rows(&pool).await, 0);
+}
+
+/// The close of a handle on which no write ended and no commit was watched
+/// does not drain: its pools owe nothing, and a read-only role could not.
+#[tokio::test]
+async fn the_close_of_a_handle_that_wrote_nothing_does_not_drain() {
+    let pool = migrated_pool().await;
+    let handle = core_handle(pool.url());
+    let open = handle.pools().expect("the pools open");
+    owe(&pool, 2).await;
+    let _closed = handle.close().await;
+    assert_eq!(open.notices().counts().pokes, 0);
+    assert_eq!(outbox_rows(&pool).await, 2);
+}
+
+/// An `Idle` handle (closed) has no pump: a poke opens no pool, and a
+/// watch watches nothing.
+#[tokio::test]
+async fn an_idle_handle_pokes_and_watches_nothing() {
+    let pool = migrated_pool().await;
+    let handle = core_handle(pool.url());
+    let _closed = handle.close().await;
+    handle.poke_notices();
+    assert_eq!(
+        handle.watch_commit(CallerTransactionId::for_test(1)),
+        WatchStart::HandleIdle
+    );
+    assert!(matches!(
+        handle.close().await,
+        crate::broker::pools::CloseOutcome::AlreadyIdle
+    ));
+}
+
+// ---------------------------------------------------------------------------
+// The watch of a caller's transaction
+// ---------------------------------------------------------------------------
+
+/// Owes one notice in an open transaction of `caller` and answers its id.
+async fn owe_in_open_transaction(caller: &tokio_postgres::Client) -> CallerTransactionId {
+    caller
+        .batch_execute(&format!(
+            "BEGIN; SELECT horsies_owe_notice('{CHANNEL}', 'watched')"
+        ))
+        .await
+        .expect("owe a notice in an open transaction");
+    let id: i64 = caller
+        .query_one(TRANSACTION_ID_SQL, &[])
+        .await
+        .expect("read the transaction id")
+        .get(0);
+    CallerTransactionId::for_test(id)
+}
+
+/// The commit of a watched transaction pokes a drain: its notice goes out
+/// well within the poll of a listener.
+#[tokio::test]
+async fn a_watched_commit_sends_its_notices_well_within_the_listener_poll() {
+    let pool = migrated_pool().await;
+    let (_listener, mut receiver) = listening_connection(pool.url(), &[CHANNEL]).await;
+    let caller = connect(pool.url()).await;
+    let transaction = owe_in_open_transaction(&caller).await;
+    let owner = owner(&pool);
+    assert_eq!(NoticePump::watch(&owner, transaction), WatchStart::Watching);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    caller.batch_execute("COMMIT").await.expect("commit");
+    let committed = tokio::time::Instant::now();
+    assert_eq!(
+        next_notice(&mut receiver, WATCHED_NOTICE_BOUND).await,
+        notice("watched")
+    );
+    assert!(committed.elapsed() < WATCHED_NOTICE_BOUND);
+    pump_until_idle(&owner.pump).await;
+    let counts = owner.pump.counts();
+    assert_eq!(counts.watches_committed, 1, "{counts:?}");
+    assert_eq!(counts.runs, 1, "{counts:?}");
+}
+
+/// The abort of a watched transaction ends the watch with no drain.
+#[tokio::test]
+async fn an_aborted_watch_ends_with_no_drain() {
+    let pool = migrated_pool().await;
+    let caller = connect(pool.url()).await;
+    let transaction = owe_in_open_transaction(&caller).await;
+    let owner = owner(&pool);
+    assert_eq!(NoticePump::watch(&owner, transaction), WatchStart::Watching);
+    caller.batch_execute("ROLLBACK").await.expect("roll back");
+    pump_until_idle(&owner.pump).await;
+    let counts = owner.pump.counts();
+    assert_eq!(counts.watches_ended_without_commit, 1, "{counts:?}");
+    assert_eq!(counts.watches_committed, 0, "{counts:?}");
+    assert_eq!((counts.runs, counts.drains), (0, 0), "{counts:?}");
+}
+
+/// A full watch list watches no more transactions.
+#[tokio::test]
+async fn a_full_watch_list_watches_no_more() {
+    let pool = migrated_pool().await;
+    let owner = owner(&pool);
+    let now = Instant::now();
+    lock(&owner.pump.watch).entries = (0..MAX_WATCHED_COMMITS)
+        .map(|index| watched(i64::try_from(index).expect("a small index"), now))
+        .collect();
+    assert_eq!(
+        NoticePump::watch(&owner, CallerTransactionId::for_test(-1)),
+        WatchStart::ListFull
+    );
+    assert_eq!(lock(&owner.pump.watch).entries.len(), MAX_WATCHED_COMMITS);
+}
+
+// ---------------------------------------------------------------------------
+// The settle of a read (no database, paused clock)
+// ---------------------------------------------------------------------------
+
+/// A watch of the id `id` that started at `now`, before its first read.
+fn watched(id: i64, now: Instant) -> WatchedCommit {
+    WatchedCommit {
+        transaction: CallerTransactionId::for_test(id),
+        ends_at: now + COMMIT_WATCH_SPAN,
+        delay: None,
+        next_read_at: now,
+    }
+}
+
+/// A pump that watches the ids 1 to 5.
+fn pump_watching_five() -> (NoticePump, Vec<CallerTransactionId>) {
+    let pump = NoticePump::new();
+    let now = Instant::now();
+    lock(&pump.watch).entries = (1..=5).map(|id| watched(id, now)).collect();
+    let ids = (1..=5).map(CallerTransactionId::for_test).collect();
+    (pump, ids)
+}
+
+/// A commit ends its watch and asks for a drain; an abort and an unknown
+/// status end theirs with no drain; an open transaction stays watched with
+/// the duration of the read as its first delay.
+#[tokio::test(start_paused = true)]
+async fn each_status_settles_its_watch() {
+    let (pump, ids) = pump_watching_five();
+    let read_took = Duration::from_millis(3);
+    let statuses = vec![
+        (ids[0], TransactionStatus::Committed),
+        (ids[1], TransactionStatus::Aborted),
+        (ids[2], TransactionStatus::Unknown),
+        (ids[3], TransactionStatus::InProgress),
+    ];
+    assert!(pump.settle_watch(&ids, Ok(statuses), read_took));
+    let list = lock(&pump.watch);
+    let kept: Vec<(CallerTransactionId, Option<Duration>)> = list
+        .entries
+        .iter()
+        .map(|entry| (entry.transaction, entry.delay))
+        .collect();
+    assert_eq!(
+        kept,
+        [(ids[3], Some(read_took)), (ids[4], None)],
+        "the open one and the one with no row stay"
+    );
+    drop(list);
+    let counts = pump.counts();
+    assert_eq!(counts.watches_committed, 1);
+    assert_eq!(counts.watches_ended_without_commit, 2);
+}
+
+/// A failed read keeps every watch, each with its next delay; no drain.
+#[tokio::test(start_paused = true)]
+async fn a_failed_read_keeps_every_watch() {
+    let (pump, ids) = pump_watching_five();
+    let failed = Err(StatusReadError::Row(RowDecodeError::Shape {
+        statement: "caller_transaction_status",
+        reason: "a test failure".to_owned(),
+    }));
+    assert!(!pump.settle_watch(&ids, failed, Duration::ZERO));
+    let list = lock(&pump.watch);
+    assert_eq!(list.entries.len(), 5);
+    assert!(list
+        .entries
+        .iter()
+        .all(|entry| entry.delay == Some(COMMIT_WATCH_SHORTEST_DELAY)));
+}
+
+/// The delay doubles from the duration of the first read; a transaction
+/// that stays open ends its watch within [`COMMIT_WATCH_SPAN`]: reads at
+/// 0, 1, 3, ... 4095 ms, 13 in all, then the next read would pass the span.
+#[tokio::test(start_paused = true)]
+async fn a_watch_that_sees_no_commit_ends_within_its_span() {
+    let pump = NoticePump::new();
+    let started = Instant::now();
+    lock(&pump.watch).entries = vec![watched(1, started)];
+    let mut reads: u32 = 0;
+    let read_bound = 64;
+    loop {
+        assert!(reads < read_bound, "the watch did not end");
+        match pump.next_watch_step() {
+            WatchStep::Done => break,
+            WatchStep::SleepUntil(next) => tokio::time::advance(next - Instant::now()).await,
+            WatchStep::Read(due) => {
+                reads += 1;
+                let statuses = due
+                    .iter()
+                    .map(|transaction| (*transaction, TransactionStatus::InProgress))
+                    .collect();
+                assert!(!pump.settle_watch(&due, Ok(statuses), COMMIT_WATCH_SHORTEST_DELAY));
+            }
+        }
+    }
+    assert_eq!(reads, 13);
+    assert!(started.elapsed() < COMMIT_WATCH_SPAN);
+    assert_eq!(pump.counts().watches_ended_without_commit, 1);
+    assert!(!lock(&pump.watch).task_running);
+}

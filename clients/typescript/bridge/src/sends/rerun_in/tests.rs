@@ -160,6 +160,11 @@ fn a_live_source_decides_the_recorded_refusal() {
     assert_eq!(write.command_id(), command_id());
 }
 
+/// The watch of a test whose rerun is refused: a refusal starts no watch.
+fn no_watch(_commit: CallerCommit<RerunApplied>) -> RerunApplied {
+    panic!("a refused rerun starts no watch of the caller's commit")
+}
+
 #[test]
 fn the_recorded_refusal_returns_at_the_call_with_the_command_id() {
     let step = step();
@@ -167,6 +172,7 @@ fn the_recorded_refusal_returns_at_the_call_with_the_command_id() {
     let answer = answer_of(
         &step,
         &write,
+        no_watch,
         row_of(
             &statement_record(write.statement()),
             &[("outcome", "REFUSAL_RECORDED")],
@@ -196,7 +202,7 @@ fn the_recorded_refusal_returns_at_the_call_with_the_command_id() {
 fn a_write_row_outside_the_contract_may_have_written() {
     let step = step();
     let write = written(&step, live_source_row(&step)).expect("a live source is recorded");
-    let answer = answer_of(&step, &write, CallerRowArg { cells: vec![] });
+    let answer = answer_of(&step, &write, no_watch, CallerRowArg { cells: vec![] });
     let RerunInAnswerRecord::Failed { error } = answer else {
         panic!("a row of no cells is refused: {answer:?}");
     };

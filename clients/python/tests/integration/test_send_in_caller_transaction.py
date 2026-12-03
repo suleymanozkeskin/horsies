@@ -16,6 +16,8 @@ from enum import Enum
 from typing import Any, Final, cast
 from uuid import UUID, uuid4
 
+import time
+
 import psycopg
 import pytest
 from pydantic import SecretStr
@@ -1015,3 +1017,66 @@ def test_no_sql_state_is_a_failure_without_a_server_reply() -> None:
     assert driver_sql_state(psycopg.OperationalError("gone")) is None
     assert NoSqlState() == NoSqlState()
 
+
+WAKE_BOUND_S: Final = 1.0
+"""The bound of the wake of a listener after the caller's commit: well under
+the poll of a listener that reads no notice (the default
+`notify_poll_interval_ms`, 5 s)."""
+
+WARM_UP_DRAINS_END_S: Final = 1.0
+"""How long a test waits after its warm-up send, so the drains that the
+writes of the app's handle started have ended."""
+
+WATCH_END_WAIT_S: Final = 0.5
+"""How long a test waits after the caller's rollback: the watch of the
+caller's commit reads at about 0, 1, 3 and 7 ms, and the first read after the
+rollback ends it."""
+
+
+def _owed_rows(channel: str) -> int:
+    with psycopg.connect(DB_URL) as connection:
+        row = connection.execute(
+            "SELECT count(*) FROM horsies_notice_outbox WHERE channel = %s", (channel,),
+        ).fetchone()
+    assert row is not None
+    return int(row[0])
+
+
+def test_a_committed_send_wakes_a_listener_well_under_the_listener_poll(app: Horsies) -> None:
+    """The send owes the notices of its task in the caller's transaction; the
+    app's handle watches the transaction, and its commit starts a drain."""
+    receipt = _receipt(app)
+    with psycopg.connect(DB_URL, autocommit=True) as listener:
+        _ = listener.execute("LISTEN task_new")
+        with blocking_transaction(Driver.PSYCOPG) as connection:
+            queued = _queued(receipt.send_in(AppTransaction(connection, database=DATABASE), order_id=40))
+        committed = time.monotonic()
+        task_id = str(queued.command_id.value)
+        woken = False
+        for notify in listener.notifies(timeout=WAKE_BOUND_S):
+            if notify.payload == task_id:
+                woken = True
+                break
+        elapsed = time.monotonic() - committed
+    assert woken, f"no task_new of the task within {WAKE_BOUND_S} s of the commit"
+    assert elapsed < WAKE_BOUND_S
+
+
+def test_a_rolled_back_send_ends_its_watch_with_no_drain(app: Horsies) -> None:
+    '''A row that a raw write owed before the send is still owed after the
+    rollback ended the watch: no drain ran.'''
+    receipt = _receipt(app)
+    with pytest.raises(RolledBack):
+        with blocking_transaction(Driver.PSYCOPG) as connection:
+            _ = _queued(receipt.send_in(AppTransaction(connection, database=DATABASE), order_id=41))
+            raise RolledBack
+    time.sleep(WARM_UP_DRAINS_END_S)
+    marker = f"send_in_marker_{uuid4().hex[:8]}"
+    with psycopg.connect(DB_URL, autocommit=True) as owing:
+        _ = owing.execute("SELECT horsies_owe_notice(%s, 'owed before the send')", (marker,))
+    with pytest.raises(RolledBack):
+        with blocking_transaction(Driver.PSYCOPG) as connection:
+            _ = _queued(receipt.send_in(AppTransaction(connection, database=DATABASE), order_id=42))
+            raise RolledBack
+    time.sleep(WATCH_END_WAIT_S)
+    assert _owed_rows(marker) == 1

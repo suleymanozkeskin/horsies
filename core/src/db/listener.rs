@@ -24,6 +24,9 @@
 //!   pools, which may reach a primary through a read-only role, where
 //!   `LISTEN` works: only a standby makes it connect again
 //!   ([`probe_verdict`]).
+//! - A notification with the empty payload is the gap notice of a channel
+//!   ([`GAP_NOTICE_PAYLOAD`]): every subscriber of that channel reads a gap,
+//!   whatever its payload filter.
 //! - [`Listener::close`] stops every subscription; each reads `Stopped`.
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -46,6 +49,13 @@ use crate::process_runtime::spawn_on_process_runtime;
 
 /// PostgreSQL's identifier limit (NAMEDATALEN - 1).
 pub const MAX_CHANNEL_NAME_BYTES: usize = 63;
+
+/// The payload of the gap notice (`horsies_send_owed_notices`, migration
+/// 1034): notices of the channel were not sent because the outbox of owed
+/// notices was at its bound. No owed notice has this payload
+/// (`horsies_owe_notice` refuses it), and no notice that the core sends
+/// itself has it.
+pub const GAP_NOTICE_PAYLOAD: &str = "";
 
 /// The most subscriptions one listener holds.
 pub const MAX_SUBSCRIPTIONS: usize = 4096;
@@ -488,8 +498,9 @@ impl Shared {
         }
     }
 
-    /// Delivers one notification to every subscriber of its channel. Never
-    /// waits for a consumer.
+    /// Delivers one notification to every subscriber of its channel: a
+    /// gap for the gap notice ([`GAP_NOTICE_PAYLOAD`]), else the
+    /// notification by each subscriber's filter. Never waits for a consumer.
     fn dispatch(&self, channel: &str, payload: &str) {
         let _previous = self.notifications.fetch_add(1, Ordering::Relaxed);
         let registry = lock(&self.registry);
@@ -498,6 +509,7 @@ impl Shared {
                 continue;
             }
             match &subscriber.sink {
+                sink if payload == GAP_NOTICE_PAYLOAD => sink.push_gap(),
                 Sink::Wake {
                     filter: PayloadFilter::AnyPayload,
                     slot,
@@ -1536,6 +1548,73 @@ mod tests {
         shared.stop_all();
         assert_eq!(other_channel.recv().await, WakeEvent::Stopped);
         assert_eq!(queue.recv().await, PayloadEvent::Stopped);
+    }
+
+    /// The gap notice (the empty payload) of a channel is a gap for every
+    /// subscriber of that channel, a payload filter included, and nothing
+    /// for a subscriber of another channel.
+    #[tokio::test]
+    async fn the_gap_notice_is_a_gap_for_every_subscriber_of_its_channel() {
+        let shared = Shared {
+            registry: Mutex::new(Registry {
+                lifecycle: Lifecycle::Running,
+                next_id: 0,
+                subscribers: HashMap::new(),
+            }),
+            task_wake: Notify::new(),
+            notifications: AtomicU64::new(0),
+        };
+        let any = Arc::new(WakeSlot::new());
+        let filtered = Arc::new(WakeSlot::new());
+        let other_channel = Arc::new(WakeSlot::new());
+        let queue = Arc::new(PayloadQueue::new(QueueCapacity::new(4).expect("capacity")));
+        let channel = ChannelName::parse("task_queue_default").expect("valid name");
+        let other = ChannelName::parse("task_done").expect("valid name");
+        {
+            let mut registry = lock(&shared.registry);
+            for (id, channel, sink) in [
+                (
+                    0,
+                    channel.clone(),
+                    Sink::Wake {
+                        filter: PayloadFilter::AnyPayload,
+                        slot: Arc::clone(&any),
+                    },
+                ),
+                (
+                    1,
+                    channel.clone(),
+                    Sink::Wake {
+                        filter: PayloadFilter::Payload("new".to_owned()),
+                        slot: Arc::clone(&filtered),
+                    },
+                ),
+                (
+                    2,
+                    other,
+                    Sink::Wake {
+                        filter: PayloadFilter::AnyPayload,
+                        slot: Arc::clone(&other_channel),
+                    },
+                ),
+                (3, channel, Sink::Payloads(Arc::clone(&queue))),
+            ] {
+                let _previous = registry.subscribers.insert(
+                    SubscriberId(id),
+                    Subscriber {
+                        channel,
+                        sink,
+                        confirmation: Confirmation::Confirmed,
+                    },
+                );
+            }
+        }
+        shared.dispatch("task_queue_default", GAP_NOTICE_PAYLOAD);
+        assert_eq!(any.recv().await, WakeEvent::Gap);
+        assert_eq!(filtered.recv().await, WakeEvent::Gap);
+        assert_eq!(queue.recv().await, PayloadEvent::Gap);
+        shared.stop_all();
+        assert_eq!(other_channel.recv().await, WakeEvent::Stopped);
     }
 
     /// A waiting subscriber is confirmed only when its channel is LISTENed;

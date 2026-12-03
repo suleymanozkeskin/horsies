@@ -202,7 +202,9 @@ async fn rerun_command_in<C: CallerTransaction>(
 }
 
 /// Run `write` on `caller` and read its answer: the command id when the
-/// rerun is queued.
+/// rerun is queued. A queued answer starts the watch of the caller's
+/// commit on `broker` ([`PostgresBroker::watch_caller_commit`]), which sends
+/// the notices of the new task once the caller's transaction commits.
 ///
 /// Errors: the refusal of the row, or the classified driver error.
 async fn answer_of<C: CallerTransaction>(
@@ -213,7 +215,10 @@ async fn answer_of<C: CallerTransaction>(
 ) -> Result<horsies_core::CommandId, RerunInError<C::Error>> {
     let row = run(broker, caller, &database, write.statement()).await?;
     match write.answer(&row) {
-        Ok(_applied) => Ok(write.command_id()),
+        Ok(commit) => {
+            let _applied = broker.watch_caller_commit(commit);
+            Ok(write.command_id())
+        }
         Err(stop) => Err(stop.into_error(database, write.command_id())),
     }
 }

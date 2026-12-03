@@ -13,6 +13,7 @@ use super::support::{
 };
 use crate::core::{SubWorkflowSummary, TaskError, TaskResult, WorkflowStatus};
 use crate::test_support::child_specs::TestChildSpecs;
+use crate::test_support::owed_notices::send_every_owed_notice;
 use crate::test_support::sql::{self, TestListener, TestPool};
 use crate::workflow_engine::recovery::{complete_in_tree, TreeCompletion};
 use crate::workflow_engine::steps::ParentAdvance;
@@ -447,6 +448,7 @@ async fn a_completion_with_a_stored_error_and_no_failed_node_keeps_that_error() 
 #[tokio::test]
 async fn finalization_preserves_explicit_and_default_outputs() {
     let pool = shared_pool().await;
+    send_every_owed_notice(&pool).await;
     let mut listener = TestListener::connect_with(&pool)
         .await
         .expect("connect the listener");
@@ -483,6 +485,7 @@ async fn finalization_preserves_explicit_and_default_outputs() {
                     (true, Some(_)) => assert_eq!(row.result, Some(result.clone())),
                     (true, None) => assert_eq!(row.result.as_deref(), Some(PLAIN_ENVELOPE)),
                 }
+                send_every_owed_notice(&pool).await;
                 let notification =
                     tokio::time::timeout(std::time::Duration::from_secs(5), listener.recv())
                         .await

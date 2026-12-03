@@ -689,6 +689,9 @@ async fn send_after_other_installation<C: CallerTransaction>(
 /// read its one row. A driver error is classified on the app's handle
 /// `broker` ([`PostgresBroker::send_in_failure`]: a missing function or
 /// table reads the stored line there, never in the caller's transaction).
+/// A queued answer starts the watch of the caller's commit on `broker`
+/// ([`PostgresBroker::watch_caller_commit`]), which sends the notices of the
+/// task once the caller's transaction commits.
 ///
 /// Errors: the classified driver error. A refusal of the row is
 /// [`RowAnswer::Refused`].
@@ -700,7 +703,7 @@ async fn run_statement<C: CallerTransaction>(
 ) -> Result<RowAnswer, TaskSendInError<C::Error>> {
     match caller.query_one(statement.statement()).await {
         Ok(row) => Ok(match statement.answer(&row) {
-            Ok(command_id) => RowAnswer::Queued(command_id),
+            Ok(commit) => RowAnswer::Queued(broker.watch_caller_commit(commit)),
             Err(refusal) => RowAnswer::Refused(refusal),
         }),
         Err(driver_error) => {

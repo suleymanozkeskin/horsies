@@ -1169,3 +1169,154 @@ replace = '''
 command = 'cargo test -p horsies-core --lib -- worker::name_waits::tests::a_held_name_leaves_at_the_end_of_its_grace --exact'
 expect = "fail"
 timeout_minutes = 45
+
+# ---- Owed notices: a write owes its notices; a drain sends them after the commit ----
+# Each mutation removes one rule of the owed notices (migration 1034 and the core's pump): the bound of the
+# outbox, the drain's synchronous_commit off, its SKIP LOCKED, its guard, the refused empty payload, the owing
+# trigger, the poke at the end of a write, the drain at close, the poke of a watched commit, the watch in a
+# client, and the gap notice of the listener.
+
+[[check]]
+id = "owed-notices-bound-overflows"
+file = "core/migrations/1034_notices_after_the_commit.sql"
+find = '''        IF v_id - v_oldest >= c_bound THEN
+            INSERT INTO horsies_notice_overflow (channel) VALUES (p_channel);
+            RETURN;
+        END IF;
+'''
+replace = ''
+command = 'cargo test -p horsies-core --lib -- sql_tests::notices_after_the_commit::at_the_bound_a_write_overflows_and_the_drain_sends_one_gap_notice_per_channel --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_owedbound_" }
+
+[[check]]
+id = "owed-notices-overflow-stores-nothing"
+file = "core/migrations/1034_notices_after_the_commit.sql"
+find = '''    IF EXISTS (SELECT 1 FROM horsies_notice_overflow) THEN
+        IF NOT EXISTS (SELECT 1 FROM horsies_notice_overflow AS f WHERE f.channel = p_channel) THEN
+            INSERT INTO horsies_notice_overflow (channel) VALUES (p_channel);
+        END IF;
+        RETURN;
+    END IF;
+'''
+replace = ''
+command = 'cargo test -p horsies-core --lib -- sql_tests::notices_after_the_commit::at_the_bound_a_write_overflows_and_the_drain_sends_one_gap_notice_per_channel --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_owedfull_" }
+
+[[check]]
+id = "owed-notices-drain-commits-async"
+file = "core/migrations/1034_notices_after_the_commit.sql"
+find = '''    PERFORM set_config('synchronous_commit', 'off', true);
+'''
+replace = ''
+command = 'cargo test -p horsies-core --lib -- sql_tests::notices_after_the_commit::the_drain_commits_with_synchronous_commit_off_and_writes_no_wal --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_owedasync_" }
+
+[[check]]
+id = "owed-notices-drain-skips-locked-rows"
+file = "core/migrations/1034_notices_after_the_commit.sql"
+find = 'SELECT h.id FROM horsies_notice_outbox AS h ORDER BY h.id LIMIT p_limit FOR UPDATE SKIP LOCKED'
+replace = 'SELECT h.id FROM horsies_notice_outbox AS h ORDER BY h.id LIMIT p_limit FOR UPDATE'
+command = 'cargo test -p horsies-core --lib -- sql_tests::notices_after_the_commit::two_drains_at_once_take_disjoint_rows --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_owedskip_" }
+
+[[check]]
+id = "owed-notices-drain-refuses-a-written-transaction"
+file = "core/migrations/1034_notices_after_the_commit.sql"
+find = '    IF pg_current_xact_id_if_assigned() IS NOT NULL THEN'
+replace = '    IF FALSE THEN'
+command = 'cargo test -p horsies-core --lib -- sql_tests::notices_after_the_commit::a_drain_in_a_written_transaction_or_with_no_positive_limit_is_refused --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_owedguard_" }
+
+[[check]]
+id = "owed-notices-refuse-the-empty-payload"
+file = "core/migrations/1034_notices_after_the_commit.sql"
+find = "    IF p_payload IS NULL OR p_payload = '' THEN"
+replace = '    IF p_payload IS NULL THEN'
+command = 'cargo test -p horsies-core --lib -- sql_tests::notices_after_the_commit::owe_refuses_what_pg_notify_refuses_and_the_empty_payload --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_owedempty_" }
+
+[[check]]
+id = "owed-notices-insert-trigger-owes"
+file = "core/migrations/1034_notices_after_the_commit.sql"
+find = "        PERFORM horsies_owe_notice('task_new', NEW.id::text);"
+replace = "        PERFORM pg_notify('task_new', NEW.id::text);"
+command = 'cargo test -p horsies-core --lib -- sql_tests::notices_after_the_commit::each_rewritten_function_is_its_last_definition_with_owed_notices --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_owedpair_" }
+
+[[check]]
+id = "owed-notices-write-end-pokes-the-pump"
+file = "core/src/broker/pools.rs"
+find = '        NoticePump::poke(&self.open);'
+replace = '        let _open = &self.open;'
+command = 'cargo test -p horsies-core --lib -- broker::owed_notices::tests::the_end_of_a_write_sends_the_owed_notices --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_owedpoke_" }
+
+[[check]]
+id = "owed-notices-close-drains"
+file = "core/src/broker/pools.rs"
+find = '                    RunDeadline::Shared(WorkDeadline::caller_work(CLOSE_NOTICE_DRAIN_BOUND)),'
+replace = '                    RunDeadline::Shared(WorkDeadline::caller_work(Duration::ZERO)),'
+command = 'cargo test -p horsies-core --lib -- broker::owed_notices::tests::the_close_of_a_handle_drains_the_owed_notices --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_owedclose_" }
+
+[[check]]
+id = "owed-notices-watched-commit-pokes"
+file = "core/src/broker/owed_notices.rs"
+find = '''            if committed {
+                Self::poke(&owner);
+            }
+'''
+replace = '''            let _committed = committed;
+'''
+command = 'cargo test -p horsies-core --lib -- broker::owed_notices::tests::a_watched_commit_sends_its_notices_well_within_the_listener_poll --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_owedwatch_" }
+
+[[check]]
+id = "owed-notices-rust-client-watches-the-commit"
+file = "clients/rust/horsies/src/send/send_in.rs"
+find = '            Ok(commit) => RowAnswer::Queued(broker.watch_caller_commit(commit)),'
+replace = '            Ok(_commit) => RowAnswer::Queued(statement.command_id()),'
+command = 'cargo test -p horsies --features "tokio-postgres sqlx" --test send_in_caller_transaction -- a_committed_send_wakes_a_listener_well_under_the_listener_poll --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_owedclient_" }
+
+[[check]]
+id = "owed-notices-listener-reads-the-gap-notice"
+file = "core/src/db/listener.rs"
+find = '''                sink if payload == GAP_NOTICE_PAYLOAD => sink.push_gap(),
+'''
+replace = ''
+command = 'cargo test -p horsies-core --lib -- db::listener::tests::the_gap_notice_is_a_gap_for_every_subscriber_of_its_channel --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "owed-notices-notice-only-statement-pokes-nothing"
+file = "core/src/worker/execution.rs"
+find = '            let (open, _notice) = broker.core_pools_for_notice().map_err(wake_error)?;'
+replace = '            let (open, _notice) = broker.core_pools_for_write().map_err(wake_error)?;'
+command = 'cargo test -p horsies-core --lib -- broker::lifecycle_tests::autocommit_outcomes::a_dead_connection_fails_phase_two_as_retryable --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_owednotice_" }

@@ -415,7 +415,7 @@ fn compute_claim_lock_keys(
 /// JSON.
 static NOTIFY_WORKER_PONG: TypedStatement = TypedStatement::new(
     "notify_worker_pong",
-    "SELECT pg_notify($1, $2)",
+    "SELECT set_config('synchronous_commit', 'off', true), pg_notify($1, $2)",
     &[ParameterType::Text, ParameterType::Text],
 );
 
@@ -459,7 +459,7 @@ async fn handle_worker_ping(
     let payload =
         serde_json::to_string(&pong).map_err(crate::broker::BrokerError::Serialization)?;
 
-    let (open, _write) = broker.core_pools_for_write()?;
+    let (open, _notice) = broker.core_pools_for_notice()?;
     let statement = &NOTIFY_WORKER_PONG;
     let bound = statement
         .bind()
@@ -2636,6 +2636,10 @@ impl Worker {
             }
             self.endpoint.claim_turn_within(Duration::ZERO);
             reap_finished(writes);
+            // Each turn drains the owed notices of every process: a write
+            // whose own drain failed, or a caller's transaction that
+            // committed after its watch ended, waits at most one turn.
+            self.broker.poke_owed_notices();
             let gate = claim_gate(lock, held_ends);
             gate_seen = note_claim_gate(gate_seen, gate);
             match gate {

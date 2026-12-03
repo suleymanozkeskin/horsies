@@ -1216,6 +1216,110 @@ async fn a_row_outside_the_statement_is_refused_and_a_lost_connection_follows_th
     database.drop().await;
 }
 
+/// The channel of the notice of a new task, whose payload is its id.
+const TASK_NEW_CHANNEL: &str = "task_new";
+
+/// The bound of the wake of a listener after the caller's commit: well
+/// under the poll of a listener that reads no notice (the default
+/// `notify_poll_interval_ms`, 5 s).
+const WAKE_BOUND: Duration = Duration::from_secs(1);
+
+/// How long a test waits after its warm-up, so the drains that the warm-up's
+/// writes on the app's handle started have ended.
+const WARM_UP_DRAINS_END: Duration = Duration::from_secs(1);
+
+/// How long a test waits after the caller's rollback: the watch of the
+/// caller's commit reads at about 0, 1, 3 and 7 ms, and the first read after
+/// the rollback ends it.
+const WATCH_END_WAIT: Duration = Duration::from_millis(500);
+
+/// The owed rows of the database.
+async fn owed_rows(pool: &PgPool) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM horsies_notice_outbox")
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// A send in the caller's transaction owes the notices of its task in that
+/// transaction. The app's handle watches the transaction: its commit starts
+/// a drain, so a listener reads the task's `task_new` well under its own
+/// poll.
+#[tokio::test]
+async fn a_committed_send_wakes_a_listener_well_under_the_listener_poll() {
+    let database = TestDatabase::create().await;
+    let pool = pool_of(database.url()).await;
+    let (_app, function, core) = app_on(database.url());
+    warm_up(&function, &pool, &core).await;
+    let mut listener = sqlx::postgres::PgListener::connect(database.url())
+        .await
+        .unwrap();
+    listener.listen(TASK_NEW_CHANNEL).await.unwrap();
+
+    let mut transaction = pool.begin().await.unwrap();
+    let queued = send_in_sqlx(
+        &function,
+        &mut transaction,
+        &core,
+        TaskSendOptions::new(),
+        7,
+    )
+    .await
+    .unwrap();
+    transaction.commit().await.unwrap();
+    let committed = tokio::time::Instant::now();
+    let task_id = queued.command_id().as_uuid().to_string();
+    let woken = tokio::time::timeout(WAKE_BOUND, async {
+        loop {
+            let notification = listener.recv().await.expect("the listener reads");
+            if notification.payload() == task_id {
+                return;
+            }
+        }
+    })
+    .await;
+    assert!(
+        woken.is_ok(),
+        "no task_new of the task within {WAKE_BOUND:?} of the commit"
+    );
+    assert!(committed.elapsed() < WAKE_BOUND);
+    listener.unlisten_all().await.unwrap();
+    pool.close().await;
+    database.drop().await;
+}
+
+/// The rollback of the caller's transaction ends the watch of its commit
+/// with no drain: a row that a raw write owed before the send is still owed
+/// after the watch ended.
+#[tokio::test]
+async fn a_rolled_back_send_ends_its_watch_with_no_drain() {
+    let database = TestDatabase::create().await;
+    let pool = pool_of(database.url()).await;
+    let (_app, function, core) = app_on(database.url());
+    warm_up(&function, &pool, &core).await;
+    tokio::time::sleep(WARM_UP_DRAINS_END).await;
+    let _owed = sqlx::query("SELECT horsies_owe_notice('send_in_marker', 'owed before the send')")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let mut transaction = pool.begin().await.unwrap();
+    let _queued = send_in_sqlx(
+        &function,
+        &mut transaction,
+        &core,
+        TaskSendOptions::new(),
+        7,
+    )
+    .await
+    .unwrap();
+    transaction.rollback().await.unwrap();
+    tokio::time::sleep(WATCH_END_WAIT).await;
+    assert_eq!(owed_rows(&pool).await, 1, "no drain ran after the rollback");
+    pool.close().await;
+    database.drop().await;
+}
+
 /// `future` is `Send`. Pure: the check is the compile.
 fn assert_send<F: Send>(_future: &F) {}
 

@@ -7,9 +7,9 @@ pub mod rerun_in;
 pub mod steps;
 
 pub use caller::{
-    named_bind, named_bind_sql, positional_sql, CallerColumn, CallerRow, CallerRowRefused,
-    CallerStatement, CallerStatementRefused, CallerTransaction, CallerType, OwnTransactionError,
-    SqlStateCode, SqlStateCodeRefused, SqlStateOf, StatementValue,
+    named_bind, named_bind_sql, positional_sql, CallerColumn, CallerCommit, CallerRow,
+    CallerRowRefused, CallerStatement, CallerStatementRefused, CallerTransaction, CallerType,
+    OwnTransactionError, SqlStateCode, SqlStateCodeRefused, SqlStateOf, StatementValue,
 };
 pub use codes::RerunErrorCode;
 pub use operations::{

@@ -47,7 +47,8 @@ use crate::core::task::send_in::{
 use crate::db::{ParameterType, Transience, TypedStatement};
 
 use super::caller::{
-    CallerColumn, CallerRow, CallerStatement, CallerType, SqlStateCode, SqlStateOf, StatementValue,
+    caller_transaction, CallerColumn, CallerCommit, CallerRow, CallerStatement, CallerType,
+    OwedAtCommit, SqlStateCode, SqlStateOf, StatementValue, CALLER_TRANSACTION_COLUMN,
 };
 use super::operations::{NotEligibleReason, RegisteredTaskCodes, RerunCommand, RerunEnqueuePolicy};
 use super::steps::{decide_rerun_source, RerunRefusal, SourceDecision, RERUN_READ_COLUMNS};
@@ -950,12 +951,15 @@ pub(crate) static RERUN_IN_READ_COLUMNS: [CallerColumn; 28] = {
 /// of the caller's handle, the command id (the new task id), then the task
 /// values of a rerun's write (`EligibleRerun::task_values`; the key window
 /// in microseconds is made into the exact `interval`). The columns are
-/// [`RERUN_IN_WRITE_COLUMNS`].
+/// [`RERUN_IN_WRITE_COLUMNS`]: the row of the function, then the id of the
+/// caller's transaction ([`CALLER_TRANSACTION_COLUMN`]), which the commit
+/// watch of the app's handle needs for an `ENQUEUED` answer.
 pub(crate) static RERUN_IN: TypedStatement = TypedStatement::new(
     "rerun_in",
     "SELECT outcome, subject_task_id, class_key, found_installation_id, stored_state, \
             stored_settled_line, stored_target_line, migration_failed_at, \
-            migration_failed_version, migration_failed_sqlstate, migration_failure \
+            migration_failed_version, migration_failed_sqlstate, migration_failure, \
+            pg_current_xact_id_if_assigned()::text::bigint AS caller_transaction_id \
      FROM horsies_rerun_in(\
      $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, \
      $21, $22::bigint * interval '1 microsecond', $23, $24, $25)",
@@ -992,12 +996,14 @@ pub(crate) static RERUN_IN: TypedStatement = TypedStatement::new(
 /// source. Parameters: the release line of the build, the installation id
 /// of the caller's handle, the command id, the retention class key of the
 /// rerun, the source task id, the answer, the detail. The columns are
-/// [`RERUN_IN_WRITE_COLUMNS`].
+/// [`RERUN_IN_WRITE_COLUMNS`]; a refusal writes no task, so its answer does
+/// not read the id of the caller's transaction.
 pub(crate) static RERUN_IN_REFUSAL: TypedStatement = TypedStatement::new(
     "rerun_in_refusal",
     "SELECT outcome, subject_task_id, class_key, found_installation_id, stored_state, \
             stored_settled_line, stored_target_line, migration_failed_at, \
-            migration_failed_version, migration_failed_sqlstate, migration_failure \
+            migration_failed_version, migration_failed_sqlstate, migration_failure, \
+            pg_current_xact_id_if_assigned()::text::bigint AS caller_transaction_id \
      FROM horsies_rerun_in_refusal($1, $2, $3, $4, $5, $6, $7)",
     &[
         ParameterType::Int4,
@@ -1012,7 +1018,7 @@ pub(crate) static RERUN_IN_REFUSAL: TypedStatement = TypedStatement::new(
 
 /// The columns of [`RERUN_IN`] and [`RERUN_IN_REFUSAL`], in the order of
 /// their row.
-pub(crate) static RERUN_IN_WRITE_COLUMNS: [CallerColumn; 11] = [
+pub(crate) static RERUN_IN_WRITE_COLUMNS: [CallerColumn; 12] = [
     column("outcome", CallerType::Text),
     column("subject_task_id", CallerType::Uuid),
     column("class_key", CallerType::Text),
@@ -1024,6 +1030,7 @@ pub(crate) static RERUN_IN_WRITE_COLUMNS: [CallerColumn; 11] = [
     column("migration_failed_version", CallerType::Int8),
     column("migration_failed_sqlstate", CallerType::Text),
     column("migration_failure", CallerType::Text),
+    column(CALLER_TRANSACTION_COLUMN, CallerType::Int8),
 ];
 
 const fn column(name: &'static str, value_type: CallerType) -> CallerColumn {
@@ -1338,16 +1345,23 @@ impl RerunInWrite {
     }
 
     /// The answer of `row`, the one row that the caller's driver gave for
-    /// [`RerunInWrite::statement`]: the applied answer when the rerun is
-    /// queued (`ENQUEUED`, `KEY_REPLAYED`), else the [`RerunInStop`]. Pure.
+    /// [`RerunInWrite::statement`]: when the rerun is queued, the applied
+    /// answer with what the caller's transaction owes at its commit (pass it
+    /// to [`crate::PostgresBroker::watch_caller_commit`]; `ENQUEUED`: the
+    /// notices of the new task, `KEY_REPLAYED`: nothing), else the
+    /// [`RerunInStop`]. Pure.
     ///
-    /// Each outcome sets only its own columns; a row with another shape, or
-    /// an outcome that the other write gives, is [`RerunInStop::RowRefused`].
-    pub fn answer(&self, row: &CallerRow) -> Result<RerunApplied, RerunInStop> {
+    /// Each outcome sets only its own columns; a row with another shape, an
+    /// outcome that the other write gives, or `ENQUEUED` with no transaction
+    /// id (the statement wrote the task, so its transaction has one) is
+    /// [`RerunInStop::RowRefused`].
+    pub fn answer(&self, row: &CallerRow) -> Result<CallerCommit<RerunApplied>, RerunInStop> {
         let read = |name: &'static str| {
             row.value(&self.statement, name)
                 .map_err(|refused| row_refused(refused.to_string()))
         };
+        let transaction = caller_transaction(&self.statement, row)
+            .map_err(|refused| row_refused(refused.to_string()))?;
         let answer = AnswerColumns::read(&self.statement, row)?;
         let subject = read("subject_task_id")?;
         let class_key = read("class_key")?;
@@ -1368,20 +1382,31 @@ impl RerunInWrite {
                 StatementValue::Null(_),
                 StatementValue::Null(_),
                 true,
-            ) => Ok(RerunApplied::Enqueued {
-                new_task_id: self.command_id.as_uuid(),
-                source_task_id: *source_task_id,
-                rerun_root_task_id: *rerun_root_task_id,
-            }),
+            ) => match transaction {
+                Some(transaction) => Ok(CallerCommit::new(
+                    RerunApplied::Enqueued {
+                        new_task_id: self.command_id.as_uuid(),
+                        source_task_id: *source_task_id,
+                        rerun_root_task_id: *rerun_root_task_id,
+                    },
+                    OwedAtCommit::Notices(transaction),
+                )),
+                None => Err(row_refused(
+                    "ENQUEUED with no transaction id: the statement wrote the task".to_owned(),
+                )),
+            },
             (
                 "KEY_REPLAYED",
                 RerunInWriteKind::Enqueue { .. },
                 StatementValue::Uuid(existing),
                 StatementValue::Null(_),
                 true,
-            ) => Ok(RerunApplied::KeyReplayed {
-                existing_task_id: *existing,
-            }),
+            ) => Ok(CallerCommit::new(
+                RerunApplied::KeyReplayed {
+                    existing_task_id: *existing,
+                },
+                OwedAtCommit::Nothing,
+            )),
             (
                 "REFUSED_KEY_CONFLICT",
                 RerunInWriteKind::Enqueue { .. },

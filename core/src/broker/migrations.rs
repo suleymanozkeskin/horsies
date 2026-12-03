@@ -157,6 +157,11 @@
 //!   arguments) sends a row that no live worker can run back to its queue
 //!   for a declared grace (`AWAITING_CAPABLE_WORKER`), with a wait that grows
 //!   to a cap, and the start (`horsies_start_attempt`) ends that wait.
+//!   Version 1034 (`1034_notices_after_the_commit.sql`) makes every write
+//!   owe its notices in `horsies_notice_outbox` (`horsies_owe_notice`) in
+//!   place of `pg_notify`, and adds the drain `horsies_send_owed_notices`,
+//!   which sends them after the commit in a transaction that does not wait
+//!   for the synchronous standbys.
 //!
 //! The released text of a migration never changes: a database that applied
 //! another text of it is refused ([`SchemaRefusal::MigrationEdited`]), so a
@@ -483,13 +488,17 @@ pub(crate) const WORKFLOW_CHILD_STARTS_DEFER_MIGRATION_VERSION: i64 = 1032;
 /// run wait for one for a declared grace
 /// (`core/migrations/1033_no_capable_worker_grace.sql`).
 pub(crate) const NO_CAPABLE_WORKER_GRACE_MIGRATION_VERSION: i64 = 1033;
+/// Version of the migration that makes each write owe its notices in
+/// `horsies_notice_outbox` and adds the drain that sends them after the
+/// commit (`core/migrations/1034_notices_after_the_commit.sql`).
+pub(crate) const NOTICES_AFTER_THE_COMMIT_MIGRATION_VERSION: i64 = 1034;
 
 /// The files of `core/migrations/`, one per migration after the baseline,
 /// in apply order: the version of the migration, the file name and the text.
 /// The core includes them by relative path and keeps no copy. A file added to
 /// the folder without a line here fails
 /// `later_migration_list_is_the_whole_folder`.
-pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 33] = [
+pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 34] = [
     (
         LIFECYCLE_RECORD_MIGRATION_VERSION,
         "1001_lifecycle_record.sql",
@@ -654,6 +663,11 @@ pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 33] = [
         NO_CAPABLE_WORKER_GRACE_MIGRATION_VERSION,
         "1033_no_capable_worker_grace.sql",
         include_str!("../../migrations/1033_no_capable_worker_grace.sql"),
+    ),
+    (
+        NOTICES_AFTER_THE_COMMIT_MIGRATION_VERSION,
+        "1034_notices_after_the_commit.sql",
+        include_str!("../../migrations/1034_notices_after_the_commit.sql"),
     ),
 ];
 
@@ -1008,7 +1022,7 @@ struct MigrationSource {
 /// The embedded chain, in apply order: the baseline, then the migrations of
 /// [`LATER_MIGRATION_FILES`]. The Python client installs through the core,
 /// so both clients apply the same chain.
-const MIGRATION_SOURCES: [MigrationSource; 34] = [
+const MIGRATION_SOURCES: [MigrationSource; 35] = [
     // The baseline creates horsies_client_family with the CHECK
     // horsies_client_family_family_known: family IN ('PYTHON', 'RUST')
     // (baseline `0001_tables.sql`). Online: it runs on an empty database
@@ -1588,6 +1602,26 @@ const MIGRATION_SOURCES: [MigrationSource; 34] = [
         script: SqlScript::new(
             "migration_1033_no_capable_worker_grace",
             LATER_MIGRATION_FILES[32].2,
+        ),
+        admitted_families: &[],
+        readers: ReaderPublication::NotPublished,
+        locking: MigrationLocking::Online,
+        exact_indexes: &[],
+        retired_indexes: &[],
+    },
+    // The migration creates two UNLOGGED tables and a sequence, which no
+    // other session can write before the commit; their primary key index
+    // is built in the migration transaction: no exact or retired index
+    // step. It publishes no reader and writes no row. It creates
+    // horsies_owe_notice and horsies_send_owed_notices and replaces eleven
+    // functions in place (CREATE OR REPLACE, same arguments and result).
+    // Online: new objects and function replacements lock no existing table.
+    MigrationSource {
+        version: LATER_MIGRATION_FILES[33].0,
+        description: "notices after the commit",
+        script: SqlScript::new(
+            "migration_1034_notices_after_the_commit",
+            LATER_MIGRATION_FILES[33].2,
         ),
         admitted_families: &[],
         readers: ReaderPublication::NotPublished,
