@@ -311,7 +311,7 @@ class TestOrphanSingle:
             cause = refused.value.orig
             assert isinstance(cause, UniqueViolation)
             assert cause.diag.constraint_name == (
-                'ix_horsies_workflow_tasks_task_id'
+                'ix_horsies_graph_nodes_task_id'
             )
 
 

@@ -1415,7 +1415,7 @@ class TestWorkflowHandlePauseResume:
 class TestUnknownStoredWorkflowStatus:
     """horsies_runs.status takes only the WorkflowStatus values.
 
-    The CHECK horsies_workflows_status_known refuses any other value, so a
+    The CHECK horsies_runs_status_known refuses any other value, so a
     handle never reads one; no path writes the row outside the database.
     """
 
@@ -1442,7 +1442,7 @@ class TestUnknownStoredWorkflowStatus:
         await session.rollback()
 
         assert isinstance(raised.value.orig, psycopg.errors.CheckViolation)
-        assert raised.value.orig.diag.constraint_name == 'horsies_workflows_status_known'
+        assert raised.value.orig.diag.constraint_name == 'horsies_runs_status_known'
         status_r = await handle.status_async()
         assert is_ok(status_r)
         assert status_r.ok_value == WorkflowStatus.ACTIVE

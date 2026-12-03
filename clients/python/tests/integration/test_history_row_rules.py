@@ -393,7 +393,7 @@ async def test_the_pending_row_pins_its_node_to_its_workflow(
         assert isinstance(cause, psycopg.errors.ForeignKeyViolation), cause
         assert (
             cause.diag.constraint_name
-            == 'horsies_workflow_phase2_pending_node_fkey'
+            == 'horsies_run_phase2_pending_node_fkey'
         )
 
 

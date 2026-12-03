@@ -192,7 +192,7 @@ class TestBuildChild:
 
         assert error.code is OperationalCode.WORKER_SERIALIZATION_ERROR
         assert error.message == 'Corrupt kwargs JSON for subworkflow task 3'
-        assert error.data == {'workflow_id': 'parent-wf', 'task_index': 3}
+        assert error.data == {'run_id': 'parent-wf', 'node_index': 3}
 
     def test_an_input_that_does_not_decode_to_build_with_fails_the_node(self) -> None:
         error = _failure(_build(_broker(), _node(node_input='{"value": "x"}'), {}))
@@ -212,7 +212,7 @@ class TestBuildChild:
 
         assert error.code is OperationalCode.WORKER_SERIALIZATION_ERROR
         assert error.message == 'Corrupt args_from JSON for subworkflow task 3'
-        assert error.data == {'workflow_id': 'parent-wf', 'task_index': 3}
+        assert error.data == {'run_id': 'parent-wf', 'node_index': 3}
 
     def test_an_args_from_index_that_is_not_an_int_fails_the_node(self) -> None:
         error = _failure(_build(_broker(), _node(args_from='{"value": "0"}'), {}))
@@ -233,7 +233,7 @@ class TestBuildChild:
 
         assert error.code is OperationalCode.WORKER_SERIALIZATION_ERROR
         assert error.message == 'args_from has non-int values for subworkflow task 3'
-        assert error.data == {'workflow_id': 'parent-wf', 'task_index': 3}
+        assert error.data == {'run_id': 'parent-wf', 'node_index': 3}
 
     def test_an_args_from_key_that_names_a_static_kwarg_fails_the_node(self) -> None:
         error = _failure(
@@ -398,8 +398,8 @@ class TestBuildChildSpec:
             '__builtin_task_code__': OperationalCode.RUN_ENQUEUE_FAILED.value,
         }
         assert envelope['err']['data'] == {
-            'workflow_id': str(_request().parent_workflow_id),
-            'task_index': 3,
+            'run_id': str(_request().parent_workflow_id),
+            'node_index': 3,
         }
 
     def test_a_source_row_reaches_build_with_as_the_dependency_result(self) -> None:
