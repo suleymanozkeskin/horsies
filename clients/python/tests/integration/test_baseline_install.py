@@ -83,6 +83,8 @@ _MIGRATION_DESCRIPTIONS: Final[dict[int, str]] = {
     1027: 'commit waits for replication',
     1028: 'schedule refused fires',
     1029: 'command read waits for a found commit',
+    1030: 'run tables',
+    1031: 'run function names',
 }
 """The description that the bookkeeping row of each migration of the chain
 stores (``MIGRATION_SOURCES``, ``core/src/broker/migrations.rs``)."""

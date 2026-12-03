@@ -3,9 +3,9 @@
 //! One pass reads the phase-2 records past the grace window and under the
 //! attempt bound, oldest first, and recovers each in its own transaction on
 //! the main core pool with the reserve ([`CheckoutClass::Reserved`]):
-//! `horsies_workflow_phase2_recover` with the child starts it owes. A record
+//! `horsies_run_phase2_recover` with the child starts it owes. A record
 //! whose recovery raises persistently is counted by
-//! `horsies_workflow_phase2_record_raise`; at the bound its node fails
+//! `horsies_run_phase2_record_raise`; at the bound its node fails
 //! closed with `WORKFLOW_RECOVERY_LIMIT_REACHED` (and its RUNNING workflow
 //! with it) and its evidence is quarantined.
 
@@ -32,7 +32,7 @@ use super::WorkflowError;
 
 /// The phase-2 records older than the grace window (`$1` milliseconds) and
 /// under the attempt bound (`$2`), oldest first, at most `$3`. The record
-/// kind is read by `horsies_workflow_phase2_recover`, not here.
+/// kind is read by `horsies_run_phase2_recover`, not here.
 static DISCOVER_PENDING: TypedStatement = TypedStatement::new(
     "phase2_discover_pending",
     "SELECT task_id
@@ -69,13 +69,13 @@ static RAISED_RECORD_CONTEXT: TypedStatement = TypedStatement::new(
     &[ParameterType::Uuid],
 );
 
-/// `horsies_workflow_phase2_record_raise(task_id, attempt_bound, limit_error,
+/// `horsies_run_phase2_record_raise(task_id, attempt_bound, limit_error,
 /// limit_node_result)`: counts one persistent raise of a record, in one
 /// statement in autocommit.
 static RECORD_RAISE: TypedStatement = TypedStatement::new(
-    "horsies_workflow_phase2_record_raise",
+    "horsies_run_phase2_record_raise",
     "SELECT outcome, attempt_count, limit_outcome, quarantine_verdict
-     FROM horsies_workflow_phase2_record_raise($1, $2, $3, $4)",
+     FROM horsies_run_phase2_record_raise($1, $2, $3, $4)",
     &[
         ParameterType::Uuid,
         ParameterType::Int4,
@@ -106,7 +106,7 @@ pub struct Phase2RecoverySummary {
     pub quarantine_refusals: Vec<String>,
 }
 
-/// What `horsies_workflow_phase2_record_raise` did with one raise.
+/// What `horsies_run_phase2_record_raise` did with one raise.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RaiseRecord {
     /// The record is gone; nothing written.
@@ -421,7 +421,7 @@ async fn advance_after_recovery(
 
 /// Counts one persistent raise of a record: the context read (the workflow
 /// and the node of the record, for the limit error), then
-/// `horsies_workflow_phase2_record_raise`, each one statement on the main
+/// `horsies_run_phase2_record_raise`, each one statement on the main
 /// core pool with the reserve.
 ///
 /// The limit error names `attempt_bound` passes: the function writes the
@@ -473,7 +473,7 @@ async fn record_raise(
     Ok(raise_record(rows)?)
 }
 
-/// Decodes the one row of `horsies_workflow_phase2_record_raise`. Pure.
+/// Decodes the one row of `horsies_run_phase2_record_raise`. Pure.
 pub(crate) fn raise_record(rows: Vec<Row>) -> Result<RaiseRecord, StepContractError> {
     let row = one_row(rows, &RECORD_RAISE)?;
     let outcome: String = column(&row, &RECORD_RAISE, "outcome")?;
@@ -968,7 +968,7 @@ mod tests {
 
     /// The supersede rule of `horsies_phase2_consume`: the record of a node of an ended workflow is
     /// deleted and the node is not written. The core's phase 2 writes the
-    /// node instead (`horsies_workflow_node_finish`;
+    /// node instead (`horsies_run_node_finish`;
     /// `engine/task_complete_tests.rs::a_node_of_an_ended_workflow_completes_and_enqueues_nothing`).
     #[tokio::test]
     async fn terminal_workflow_supersedes_pending_evidence_without_touching_the_node() {
@@ -1256,7 +1256,7 @@ mod tests {
     /// agree on schema version 2: the consumer refuses it
     /// (`SOURCE_VERSION_CONFLICT`), and the copy check accepts it. Two earlier
     /// passes retained the row; this pass reaches the bound of 3, the smallest
-    /// bound that `horsies_workflow_phase2_recover` takes (3..1000).
+    /// bound that `horsies_run_phase2_recover` takes (3..1000).
     #[tokio::test]
     async fn the_recovery_loop_quarantines_a_retaining_row_at_the_attempt_bound() {
         let pool = crate::test_support::migrated_pool().await;
@@ -1319,7 +1319,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // horsies_workflow_phase2_recover and horsies_workflow_phase2_record_raise
+    // horsies_run_phase2_recover and horsies_run_phase2_record_raise
     // -----------------------------------------------------------------------
 
     /// A trigger that raises with `sqlstate` when a node of `workflow_id` is

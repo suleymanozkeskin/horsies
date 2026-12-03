@@ -224,7 +224,7 @@ async fn a_pause_row_outside_the_contract_is_refused() {
     assert!(
         matches!(
             &unknown,
-            StepContractError::UnknownOutcome { function: "horsies_workflow_pause", outcome }
+            StepContractError::UnknownOutcome { function: "horsies_run_pause", outcome }
                 if outcome == "SUSPENDED"
         ),
         "{unknown:?}"
@@ -283,7 +283,7 @@ fn a_step_contract_error_has_no_handle_catalog_entry_and_panics() {
     let _error = crate::workflow_engine::lifecycle::workflow_handle_error(
         &crate::core::workflow::handle_types::HandleOperation::Pause,
         WorkflowError::StepContract(StepContractError::UnknownOutcome {
-            function: "horsies_workflow_pause",
+            function: "horsies_run_pause",
             outcome: "SUSPENDED".to_owned(),
         }),
         Uuid::new_v4(),
@@ -409,7 +409,7 @@ async fn cancel_answers_terminal_and_missing_workflows() {
 // ---------------------------------------------------------------------------
 
 /// A step whose `OUTCOME` row comes last, after a `SOURCE` row and the
-/// `CHILD_START` row of its node, as `horsies_workflow_node_finish` returns
+/// `CHILD_START` row of its node, as `horsies_run_node_finish` returns
 /// them. `$3` is the params choice of the `CHILD_START` row; `$4` is the node
 /// that the `SOURCE` row names; `$5` is the parent workflow name of the
 /// `CHILD_START` row.

@@ -14,7 +14,7 @@
 //! - [`PostgresBroker::complete_successes`][]: `horsies_complete_tasks_fused`,
 //!   the plain successes of one worker (1 to 64 rows) in one statement.
 //! - [`PostgresBroker::finish_workflow_success`]:
-//!   `horsies_finish_workflow_success`, phase 1 of a workflow task's success.
+//!   `horsies_finish_graph_node_task_success`, phase 1 of a workflow task's success.
 //! - [`PostgresBroker::claim_pass`]: `horsies_claim`, one claim pass of one
 //!   worker.
 //! - [`PostgresBroker::count_queue_starts`]: the count of the soft-cap
@@ -323,7 +323,7 @@ impl PostgresBroker {
     }
 
     /// Write phase 1 of a workflow task's success:
-    /// `horsies_finish_workflow_success`, one statement in autocommit on the
+    /// `horsies_finish_graph_node_task_success`, one statement in autocommit on the
     /// main core pool, checked out as reserved work. Under the full fence it
     /// writes the attempt row, the move to history and the phase-2 record of
     /// the node, or nothing on a refusal. Sends no capacity wake: phase 2

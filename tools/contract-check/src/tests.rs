@@ -438,11 +438,156 @@ fn notify_channels(sql: &str) -> Vec<NotifyChannel> {
     channels
 }
 
+/// One line of a chain file, as the function scan reads it.
+enum FunctionLine<'a> {
+    /// `CREATE [OR REPLACE] FUNCTION <name>(`: a statement through the end of
+    /// its dollar-quoted body.
+    Create(&'a str),
+    /// `DROP FUNCTION [IF EXISTS] <name>`.
+    Drop(&'a str),
+    /// `ALTER FUNCTION <old> RENAME TO <new>;`.
+    Rename {
+        old: &'a str,
+        new: &'a str,
+    },
+    Other,
+}
+
+/// The function name at the start of `text`: lowercase ASCII letters, digits
+/// and `_`.
+fn leading_name(text: &str) -> &str {
+    let end = text
+        .find(|character: char| {
+            !(character.is_ascii_lowercase() || character.is_ascii_digit() || character == '_')
+        })
+        .unwrap_or(text.len());
+    &text[..end]
+}
+
+fn function_line(line: &str) -> FunctionLine<'_> {
+    let create = line
+        .strip_prefix("CREATE OR REPLACE FUNCTION ")
+        .or_else(|| line.strip_prefix("CREATE FUNCTION "));
+    let drop = line
+        .strip_prefix("DROP FUNCTION IF EXISTS ")
+        .or_else(|| line.strip_prefix("DROP FUNCTION "));
+    let rename = line
+        .strip_prefix("ALTER FUNCTION ")
+        .and_then(|rest| rest.trim_end().strip_suffix(';'))
+        .and_then(|rest| rest.split_once(" RENAME TO "));
+    match (create, drop, rename) {
+        (Some(rest), _, _) => FunctionLine::Create(leading_name(rest)),
+        (None, Some(rest), _) => FunctionLine::Drop(leading_name(rest)),
+        (None, None, Some((old, new))) => FunctionLine::Rename { old, new },
+        (None, None, None) => FunctionLine::Other,
+    }
+}
+
+/// The end (exclusive) of the function statement that starts at `start` in
+/// `text`: the end of the line that closes its body. The body is quoted with
+/// the first dollar tag (`$$`, `$body$`) after `start`.
+fn function_statement_end(text: &str, start: usize, file: &str) -> usize {
+    let open = start
+        + text[start..].find('$').unwrap_or_else(|| {
+            panic!("{file}: a function at byte {start} has no dollar-quoted body")
+        });
+    let tag_length = text[open + 1..]
+        .find('$')
+        .unwrap_or_else(|| panic!("{file}: an open dollar tag at byte {open}"))
+        + 2;
+    let tag = &text[open..open + tag_length];
+    let close = open
+        + tag_length
+        + text[open + tag_length..]
+            .find(tag)
+            .unwrap_or_else(|| panic!("{file}: the body that opens at byte {open} does not close"));
+    text[close..]
+        .find('\n')
+        .map_or(text.len(), |end| close + end + 1)
+}
+
+/// The text of each function that the chain leaves in force, by name: its
+/// newest `CREATE [OR REPLACE] FUNCTION` statement. A `DROP FUNCTION` line
+/// removes the name; a rename line moves the text to the new name (the body
+/// is the old one until a later CREATE of the new name). The overloads of a
+/// name share one entry, the newest CREATE of the name: no function that
+/// sends a notification has overloads.
+fn live_function_texts(
+    files: &[(i64, &'static str, &'static str)],
+) -> std::collections::BTreeMap<String, &'static str> {
+    let mut live = std::collections::BTreeMap::new();
+    for (_, file, text) in files {
+        let mut position = 0;
+        while position < text.len() {
+            let line_end = text[position..]
+                .find('\n')
+                .map_or(text.len(), |end| position + end + 1);
+            match function_line(&text[position..line_end]) {
+                FunctionLine::Create(name) => {
+                    let end = function_statement_end(text, position, file);
+                    let _replaced = live.insert(name.to_owned(), &text[position..end]);
+                    position = end;
+                    continue;
+                }
+                FunctionLine::Drop(name) => {
+                    let _dropped = live.remove(name);
+                }
+                FunctionLine::Rename { old, new } => {
+                    let body = live
+                        .remove(old)
+                        .unwrap_or_else(|| panic!("{file}: renames {old}, which is not in force"));
+                    let _replaced = live.insert(new.to_owned(), body);
+                }
+                FunctionLine::Other => {}
+            }
+            position = line_end;
+        }
+    }
+    live
+}
+
+/// A CREATE adds a function, a rename moves its text to the new name, a
+/// later CREATE of the new name replaces that text, and a DROP removes it.
+#[test]
+fn the_function_scan_follows_creates_renames_and_drops() {
+    let files = [
+        (
+            1,
+            "a.sql",
+            "CREATE FUNCTION f() RETURNS void AS $$ SELECT pg_notify('old', ''); $$;\n\
+             CREATE FUNCTION k() RETURNS void AS $$ SELECT pg_notify('kept', ''); $$;\n\
+             CREATE FUNCTION g() RETURNS void AS $body$ SELECT 1; $body$;\n",
+        ),
+        (
+            2,
+            "b.sql",
+            "ALTER FUNCTION f RENAME TO h;\n\
+             ALTER FUNCTION k RENAME TO m;\n\
+             DROP FUNCTION IF EXISTS g();\n\
+             CREATE OR REPLACE FUNCTION h() RETURNS void AS $$\n\
+             SELECT pg_notify('new', '');\n$$;\n",
+        ),
+    ];
+    let live = live_function_texts(&files);
+    assert_eq!(live.keys().collect::<Vec<_>>(), vec!["h", "m"]);
+    assert_eq!(
+        notify_channels(live["h"]),
+        vec![NotifyChannel::Exact("new")]
+    );
+    assert_eq!(
+        notify_channels(live["m"]),
+        vec![NotifyChannel::Exact("kept")]
+    );
+}
+
+/// The channels that the functions in force send equal the declared list: a
+/// channel that only a replaced or renamed function text sent is not listed.
 #[test]
 fn every_pg_notify_channel_of_the_chain_is_listed() {
-    let mut found: Vec<NotifyChannel> = horsies_core::migration_sql_file_texts()
-        .iter()
-        .flat_map(|(_, _, text)| notify_channels(text))
+    let files = horsies_core::migration_sql_file_texts();
+    let mut found: Vec<NotifyChannel> = live_function_texts(&files)
+        .values()
+        .flat_map(|text| notify_channels(text))
         .collect();
     found.sort_by_key(|channel| format!("{channel:?}"));
     found.dedup();

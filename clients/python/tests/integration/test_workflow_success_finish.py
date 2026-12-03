@@ -1,4 +1,4 @@
-"""``horsies_finish_workflow_success`` against real PostgreSQL: each outcome.
+"""``horsies_finish_graph_node_task_success`` against real PostgreSQL: each outcome.
 
 The function is called through the worker's own client
 (``finish_workflow_success``), in autocommit, as phase 1 calls it, so every
@@ -176,7 +176,7 @@ async def _attempts(broker: PostgresBroker, task_id: str) -> tuple[TaskAttemptIn
 
 
 _DIRECT_SQL: Final = """
-    SELECT * FROM horsies_finish_workflow_success(
+    SELECT * FROM horsies_finish_graph_node_task_success(
         CAST(:id AS uuid), :worker,
         (SELECT claimed_at FROM horsies_tasks WHERE id = CAST(:id AS uuid)), :result,
         'NOT_OBSERVED', NULL

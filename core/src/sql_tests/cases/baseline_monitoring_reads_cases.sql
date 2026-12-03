@@ -554,13 +554,13 @@ SELECT test_check(
 FROM horsies_monitoring_workflow_names() AS n;
 
 ------------------------------------------------------------------------------------------------------------------------
--- horsies_monitoring_workflow_runs
+-- horsies_monitoring_runs
 ------------------------------------------------------------------------------------------------------------------------
 
 CREATE FUNCTION test_runs(p_name text, p_status text, p_limit integer) RETURNS text[]
     LANGUAGE sql STABLE AS $$
     SELECT COALESCE(array_agg(right(r.workflow_id::text, 4) ORDER BY r.row_position), '{}')
-    FROM horsies_monitoring_workflow_runs(p_name, p_status, p_limit) AS r
+    FROM horsies_monitoring_runs(p_name, p_status, p_limit) AS r
 $$;
 
 SELECT test_check(
@@ -600,17 +600,17 @@ SELECT test_check(
     AND r.completed_at = test_base() - interval '2 hours' + interval '5 minutes' AND r.row_position = 1,
     row_to_json(r)::text
 )
-FROM horsies_monitoring_workflow_runs('billing', NULL, 10) AS r;
+FROM horsies_monitoring_runs('billing', NULL, 10) AS r;
 
 SELECT test_raises('workflow runs refuse a limit of 0',
-    $q$SELECT * FROM horsies_monitoring_workflow_runs(NULL, NULL, 0)$q$, '22023');
+    $q$SELECT * FROM horsies_monitoring_runs(NULL, NULL, 0)$q$, '22023');
 SELECT test_raises('workflow runs refuse a limit over 200',
-    $q$SELECT * FROM horsies_monitoring_workflow_runs(NULL, NULL, 201)$q$, '22023');
+    $q$SELECT * FROM horsies_monitoring_runs(NULL, NULL, 201)$q$, '22023');
 SELECT test_raises('workflow runs refuse a NULL limit',
-    $q$SELECT * FROM horsies_monitoring_workflow_runs(NULL, NULL, NULL)$q$, '22004');
+    $q$SELECT * FROM horsies_monitoring_runs(NULL, NULL, NULL)$q$, '22004');
 
 ------------------------------------------------------------------------------------------------------------------------
--- horsies_monitoring_workflow_run
+-- horsies_monitoring_run
 ------------------------------------------------------------------------------------------------------------------------
 
 -- The run etl and the live task of its node 0 carry a trace pair.
@@ -622,7 +622,7 @@ WHERE id = '00000000-0000-4000-8000-0000000000a1';
 -- The runner applies the migration texts with no bookkeeping row. The run read takes the start of the lifecycle
 -- record from the row of migration 1001, so a database with none is refused.
 SELECT test_raises('workflow run: an existing run with no bookkeeping row of migration 1001 is data_corrupted',
-    $q$SELECT * FROM horsies_monitoring_workflow_run('00000000-0000-4000-8000-00000000f001')$q$, 'XX001');
+    $q$SELECT * FROM horsies_monitoring_run('00000000-0000-4000-8000-00000000f001')$q$, 'XX001');
 -- The record starts at the seed time, after every seeded run: each run read below is BEFORE_CAPTURE, with its RUN and
 -- NODE rows only. core/src/sql_tests/cases/monitoring_timing_cases.sql holds the cases of the timing rows.
 INSERT INTO horsies_migrations (version, description, installed_on, success, checksum, execution_time)
@@ -635,7 +635,7 @@ SELECT test_check(
     )),
     array_agg(r.row_kind || ':' || COALESCE(r.timing_rows, '-') ORDER BY r.row_position)::text
 )
-FROM horsies_monitoring_workflow_run('00000000-0000-4000-8000-00000000f001') AS r;
+FROM horsies_monitoring_run('00000000-0000-4000-8000-00000000f001') AS r;
 
 SELECT test_check(
     'workflow run: the RUN row, then the nodes in task_index order',
@@ -644,7 +644,7 @@ SELECT test_check(
     array_agg(r.row_kind || '@' || r.row_position || ':' || COALESCE(r.task_index::text, '-')
         ORDER BY r.row_position)::text
 )
-FROM horsies_monitoring_workflow_run('00000000-0000-4000-8000-00000000f001') AS r;
+FROM horsies_monitoring_run('00000000-0000-4000-8000-00000000f001') AS r;
 SELECT test_check(
     'workflow run: the run columns, with the trace id of the start',
     r.workflow_id = '00000000-0000-4000-8000-00000000f001' AND r.workflow_name = 'etl'
@@ -652,7 +652,7 @@ SELECT test_check(
     AND r.completed_at IS NULL AND r.trace_id = decode(repeat('f1', 16), 'hex'),
     row_to_json(r)::text
 )
-FROM horsies_monitoring_workflow_run('00000000-0000-4000-8000-00000000f001') AS r
+FROM horsies_monitoring_run('00000000-0000-4000-8000-00000000f001') AS r
 WHERE r.row_kind = 'RUN';
 SELECT test_check(
     'workflow run: child counts for a sub-workflow node; NULL for a task node, an empty child run and no child run',
@@ -662,7 +662,7 @@ SELECT test_check(
     array_agg(r.task_index || '=' || COALESCE(r.child_total::text, '-') || '/'
         || COALESCE(r.child_failed::text, '-') ORDER BY r.task_index)::text
 )
-FROM horsies_monitoring_workflow_run('00000000-0000-4000-8000-00000000f001') AS r
+FROM horsies_monitoring_run('00000000-0000-4000-8000-00000000f001') AS r
 WHERE r.row_kind = 'NODE';
 SELECT test_check(
     'workflow run: node columns as stored, dependencies as stored (the caller drops the unknown index 7)',
@@ -673,7 +673,7 @@ SELECT test_check(
     AND r.workflow_id IS NULL AND r.created_at IS NULL AND r.trace_id IS NULL,
     row_to_json(r)::text
 )
-FROM horsies_monitoring_workflow_run('00000000-0000-4000-8000-00000000f001') AS r
+FROM horsies_monitoring_run('00000000-0000-4000-8000-00000000f001') AS r
 WHERE r.row_kind = 'NODE' AND r.task_index = 2;
 SELECT test_check(
     'workflow run: a child run is read like a root run',
@@ -681,25 +681,25 @@ SELECT test_check(
         = ARRAY['RUN:ACTIVE', 'NODE:FAILED', 'NODE:COMPLETED', 'NODE:FAILED'],
     array_agg(r.row_kind || ':' || r.status ORDER BY r.row_position)::text
 )
-FROM horsies_monitoring_workflow_run('00000000-0000-4000-8000-00000000f004') AS r;
+FROM horsies_monitoring_run('00000000-0000-4000-8000-00000000f004') AS r;
 SELECT test_check(
     'workflow run: a run with no node is the RUN row only',
     array_agg(r.row_kind) = ARRAY['RUN'],
     array_agg(r.row_kind)::text
 )
-FROM horsies_monitoring_workflow_run('00000000-0000-4000-8000-00000000f005') AS r;
+FROM horsies_monitoring_run('00000000-0000-4000-8000-00000000f005') AS r;
 SELECT test_check(
     'workflow run: an unknown id is one ABSENT row',
     array_agg(r.row_kind || ':' || r.workflow_id) = ARRAY['ABSENT:00000000-0000-4000-8000-00000000ffff'],
     array_agg(r.row_kind || ':' || r.workflow_id)::text
 )
-FROM horsies_monitoring_workflow_run('00000000-0000-4000-8000-00000000ffff') AS r;
+FROM horsies_monitoring_run('00000000-0000-4000-8000-00000000ffff') AS r;
 
 SELECT test_raises('workflow run refuses a NULL id',
-    $q$SELECT * FROM horsies_monitoring_workflow_run(NULL)$q$, '22004');
+    $q$SELECT * FROM horsies_monitoring_run(NULL)$q$, '22004');
 
 ------------------------------------------------------------------------------------------------------------------------
--- horsies_monitoring_workflow_node
+-- horsies_monitoring_graph_node
 ------------------------------------------------------------------------------------------------------------------------
 
 -- The live archive is version 2, [attempts, open]: attempt 2 (retry_count + 1) has no row, so it is open, with the
@@ -718,7 +718,7 @@ SELECT test_check(
     AND n.trace_id = decode(repeat('a1', 16), 'hex'),
     row_to_json(n)::text
 )
-FROM horsies_monitoring_workflow_node('00000000-0000-4000-8000-00000000f001', 0) AS n;
+FROM horsies_monitoring_graph_node('00000000-0000-4000-8000-00000000f001', 0) AS n;
 SELECT test_check(
     'workflow node: a node of a finished task carries the history row, its snapshot and the node result',
     n.node_status = 'FAILED' AND n.node_result = '{"err":{"error_code":"BOOM","message":"try 2"}}'
@@ -730,40 +730,40 @@ SELECT test_check(
     AND n.result_payload IS NULL AND n.result_digest IS NULL,
     row_to_json(n)::text
 )
-FROM horsies_monitoring_workflow_node('00000000-0000-4000-8000-00000000f001', 1) AS n;
+FROM horsies_monitoring_graph_node('00000000-0000-4000-8000-00000000f001', 1) AS n;
 SELECT test_check(
     'workflow node: a sub-workflow node has no task columns',
     n.row_kind = 'NODE' AND n.node_is_subworkflow AND n.node_task_id IS NULL AND n.location IS NULL
     AND n.task_id IS NULL AND n.attempt_snapshot IS NULL AND n.absence_reason IS NULL,
     row_to_json(n)::text
 )
-FROM horsies_monitoring_workflow_node('00000000-0000-4000-8000-00000000f001', 2) AS n;
+FROM horsies_monitoring_graph_node('00000000-0000-4000-8000-00000000f001', 2) AS n;
 SELECT test_check(
     'workflow node: a node whose task is in neither place resolves with location ABSENT',
     n.row_kind = 'NODE' AND n.node_task_id = '00000000-0000-4000-8000-0000000000c4' AND n.location = 'ABSENT'
     AND n.absence_reason = 'NOT_CLASSIFIED' AND n.attempt_snapshot IS NULL,
     row_to_json(n)::text
 )
-FROM horsies_monitoring_workflow_node('00000000-0000-4000-8000-00000000f001', 4) AS n;
+FROM horsies_monitoring_graph_node('00000000-0000-4000-8000-00000000f001', 4) AS n;
 SELECT test_check(
     'workflow node: a task node before its task exists has no task columns',
     n.row_kind = 'NODE' AND NOT n.node_is_subworkflow AND n.node_task_id IS NULL AND n.location IS NULL,
     row_to_json(n)::text
 )
-FROM horsies_monitoring_workflow_node('00000000-0000-4000-8000-00000000f001', 5) AS n;
+FROM horsies_monitoring_graph_node('00000000-0000-4000-8000-00000000f001', 5) AS n;
 SELECT test_check(
     'workflow node: no node at the index, or no run, is one ABSENT row',
     (SELECT array_agg(n.row_kind || ':' || COALESCE(n.node_task_name, '-'))
-     FROM horsies_monitoring_workflow_node('00000000-0000-4000-8000-00000000f001', 99) AS n) = ARRAY['ABSENT:-']
+     FROM horsies_monitoring_graph_node('00000000-0000-4000-8000-00000000f001', 99) AS n) = ARRAY['ABSENT:-']
     AND (SELECT array_agg(n.row_kind)
-         FROM horsies_monitoring_workflow_node('00000000-0000-4000-8000-00000000ffff', 0) AS n) = ARRAY['ABSENT'],
+         FROM horsies_monitoring_graph_node('00000000-0000-4000-8000-00000000ffff', 0) AS n) = ARRAY['ABSENT'],
     ''
 );
 
 SELECT test_raises('workflow node refuses a NULL workflow id',
-    $q$SELECT * FROM horsies_monitoring_workflow_node(NULL, 0)$q$, '22004');
+    $q$SELECT * FROM horsies_monitoring_graph_node(NULL, 0)$q$, '22004');
 SELECT test_raises('workflow node refuses a NULL index',
-    $q$SELECT * FROM horsies_monitoring_workflow_node('00000000-0000-4000-8000-00000000f001', NULL)$q$, '22004');
+    $q$SELECT * FROM horsies_monitoring_graph_node('00000000-0000-4000-8000-00000000f001', NULL)$q$, '22004');
 
 ------------------------------------------------------------------------------------------------------------------------
 -- horsies_monitoring_schedules
@@ -922,7 +922,7 @@ SELECT 'NONE',
        NULL, NULL, NULL, test_base(), NULL, NULL
 FROM generate_series(0, 10000) AS i;
 SELECT test_raises('workflow run: a run past the 10,000-node bound of the workflow start is data_corrupted',
-    $q$SELECT * FROM horsies_monitoring_workflow_run('00000000-0000-4000-8000-00000000f002')$q$, 'XX001');
+    $q$SELECT * FROM horsies_monitoring_run('00000000-0000-4000-8000-00000000f002')$q$, 'XX001');
 DELETE FROM horsies_graph_nodes
 WHERE run_id = '00000000-0000-4000-8000-00000000f002' AND node_index = 10000;
 SELECT test_check(
@@ -930,7 +930,7 @@ SELECT test_check(
     count(*) FILTER (WHERE r.row_kind = 'NODE') = 10000 AND max(r.row_position) = 10000,
     count(*)::text
 )
-FROM horsies_monitoring_workflow_run('00000000-0000-4000-8000-00000000f002') AS r;
+FROM horsies_monitoring_run('00000000-0000-4000-8000-00000000f002') AS r;
 ROLLBACK;
 
 ------------------------------------------------------------------------------------------------------------------------
@@ -1000,7 +1000,7 @@ SELECT test_check(
     row_to_json(n)::text
 )
 FROM (SELECT pg_sleep(1.5)) AS wait
-CROSS JOIN LATERAL horsies_monitoring_workflow_node('00000000-0000-4000-8000-00000000f001', 0) AS n;
+CROSS JOIN LATERAL horsies_monitoring_graph_node('00000000-0000-4000-8000-00000000f001', 0) AS n;
 SELECT test_check(
     'workflow node: the peer move committed',
     array_agg(r.status) = ARRAY['DO'],
@@ -1014,7 +1014,7 @@ SELECT test_check(
     AND jsonb_array_length(convert_from(n.attempt_snapshot, 'UTF8')::jsonb) = 0,
     row_to_json(n)::text
 )
-FROM horsies_monitoring_workflow_node('00000000-0000-4000-8000-00000000f001', 0) AS n;
+FROM horsies_monitoring_graph_node('00000000-0000-4000-8000-00000000f001', 0) AS n;
 
 ------------------------------------------------------------------------------------------------------------------------
 -- Summary

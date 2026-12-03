@@ -6227,7 +6227,7 @@ mod tests {
     }
 
     /// The phase 2 that ends a child workflow advances the parent node after
-    /// its commit (`horsies_workflow_child_finish`): the sub-workflow node is
+    /// its commit (`horsies_run_child_finish`): the sub-workflow node is
     /// COMPLETED and the parent workflow completes.
     #[tokio::test]
     async fn phase_two_that_ends_a_child_workflow_advances_the_parent_node() {

@@ -337,7 +337,7 @@ async fn finalizer_row_lock_wins_reaper_race() {
     // The success takes the task lock again in the finalizer's session and
     // reads the row the finalizer holds.
     let outcome: String = sql::query_scalar(
-        "SELECT outcome FROM horsies_finish_workflow_success($1, $2, $3, $4, 'NOT_OBSERVED', NULL)",
+        "SELECT outcome FROM horsies_finish_graph_node_task_success($1, $2, $3, $4, 'NOT_OBSERVED', NULL)",
     )
     .bind(task_id)
     .bind(WORKER)

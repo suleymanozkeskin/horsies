@@ -39,7 +39,7 @@ def _missing_result_entry(
     No library writer leaves such a node, so it is stored data that does not
     parse: ``RESULT_DESERIALIZATION_ERROR`` naming the source node (its id,
     or ``-`` when it has none, its index and its task) and its status. The
-    baseline function ``horsies_workflow_source_value`` builds the same
+    baseline function ``horsies_run_source_value`` builds the same
     entry.
     """
     from horsies.core.models.outcome import Failed
