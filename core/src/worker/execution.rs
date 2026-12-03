@@ -1949,7 +1949,8 @@ mod task_input_tests {
     /// Python's child removes the metadata kwarg before the call (`core/worker/child_runner.py:1641-1642`).
     #[test]
     fn the_workflow_meta_kwarg_is_removed() {
-        let input = r#"{"x": 1, "__h_graph_meta__": {"run_id": "w", "node_index": 0, "task_name": "t"}}"#;
+        let input =
+            r#"{"x": 1, "__h_graph_meta__": {"run_id": "w", "node_index": 0, "task_name": "t"}}"#;
         assert_eq!(task_input_value(input), serde_json::json!({"x": 1}));
     }
 
@@ -2133,7 +2134,8 @@ mod task_input_tests {
     /// `kwargs['workflow_context'] = ...`; without one, it comes last.
     #[test]
     fn the_context_takes_the_place_of_a_member_of_its_name() {
-        let payload = r#"{"run_id":"00000000-0000-0000-0000-000000000000","node_index":0,"task_name":"t"}"#;
+        let payload =
+            r#"{"run_id":"00000000-0000-0000-0000-000000000000","node_index":0,"task_name":"t"}"#;
         let context = r#"{"workflow_id":"00000000-0000-0000-0000-000000000000","task_index":0,"task_name":"t","results_by_id":{},"summaries_by_id":{}}"#;
         for (input, expected) in [
             (

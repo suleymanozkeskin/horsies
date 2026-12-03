@@ -255,10 +255,7 @@ async fn the_workflow_meta_is_injected_without_a_context_dependency() {
     succeed(&pool, workflow_id, 0, serde_json::json!(5)).await;
 
     let meta = &node_task_input(&pool, workflow_id, 1).await["__h_graph_meta__"];
-    assert_eq!(
-        meta["run_id"],
-        serde_json::json!(workflow_id.to_string())
-    );
+    assert_eq!(meta["run_id"], serde_json::json!(workflow_id.to_string()));
     assert_eq!(meta["node_index"], serde_json::json!(1));
     assert_eq!(meta["task_name"], serde_json::json!("meta_only_b"));
 }

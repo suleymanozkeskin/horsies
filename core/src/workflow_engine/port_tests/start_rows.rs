@@ -714,10 +714,7 @@ async fn start_writes_the_workflow_meta_into_each_root_task() {
     for task_index in 0..3 {
         let input = node_task_input(&pool, workflow_id, task_index).await;
         let meta = &input["__h_graph_meta__"];
-        assert_eq!(
-            meta["run_id"],
-            serde_json::json!(workflow_id.to_string())
-        );
+        assert_eq!(meta["run_id"], serde_json::json!(workflow_id.to_string()));
         assert_eq!(meta["node_index"], serde_json::json!(task_index));
         assert_eq!(meta["task_name"], serde_json::json!("batched_root"));
     }
