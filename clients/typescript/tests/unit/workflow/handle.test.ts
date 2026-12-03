@@ -115,6 +115,24 @@ describe("WorkflowHandle.get", () => {
     assert.deepEqual([none.value.error.kind, none.value.error.code], ["builtIn", "RUN_CANCELLED"]);
   });
 
+  const endedStatuses = [
+    ["FAILED", "RUN_FAILED", "Workflow failed"],
+    ["CANCELLED", "RUN_CANCELLED", "Workflow cancelled"],
+    ["EXPIRED", "RUN_EXPIRED", "Workflow expired"],
+  ] as const;
+
+  for (const [status, code, message] of endedStatuses) {
+    test(`an end ${status} with no stored error: the built-in code ${code}`, async () => {
+      const read = await handle({ wait: { kind: "endedWithError", status, error: { kind: "none" } } }).handle.get();
+
+      assert(read.ok && read.value.kind === "failed");
+      assert.deepEqual(
+        [read.value.error.kind, read.value.error.code, read.value.error.message],
+        ["builtIn", code, message],
+      );
+    });
+  }
+
   test("a paused workflow: RUN_PAUSED", async () => {
     const read = await handle({ wait: { kind: "paused" } }).handle.get();
 
@@ -408,7 +426,7 @@ describe("the other handle methods", () => {
   test("status, pause, resume and cancel give the core's answer; a failed one gives the handle class", async () => {
     const { handle: wf } = handle();
 
-    assert.deepEqual(await wf.status(), { ok: true, value: "RUNNING" });
+    assert.deepEqual(await wf.status(), { ok: true, value: "ACTIVE" });
     assert.deepEqual(await wf.pause(), { ok: true, value: true });
     assert.deepEqual(await wf.resume(), { ok: true, value: true });
     assert.deepEqual(await wf.cancel(), { ok: true, value: undefined });
@@ -424,7 +442,7 @@ describe("the other handle methods", () => {
     assert(!(await failed.cancel()).ok);
   });
 
-  test("results: one entry per node with an id, an unreadable text as unreadable; no workflow: RUN_NOT_FOUND", async () => {
+  test("results: one entry per node with an id, an unreadable text as unreadable; no workflow: WORKFLOW_NOT_FOUND", async () => {
     const results = await handle({
       nodeResults: {
         kind: "nodes",
@@ -443,7 +461,7 @@ describe("the other handle methods", () => {
 
     const absent = await handle({ nodeResults: { kind: "workflowAbsent" } }).handle.results();
 
-    assert(!absent.ok && absent.error.code === "RUN_NOT_FOUND");
+    assert(!absent.ok && absent.error.code === "WORKFLOW_NOT_FOUND");
   });
 
   test("tasks: the nodes; a stored status that is not a node status: STORED_DATA_INVALID", async () => {
@@ -494,7 +512,7 @@ describe("the seat operations", () => {
 
     const core = relayedWorkflowCore(relay);
 
-    assert.deepEqual(await core.status(WORKFLOW_ID), { kind: "status", status: "RUNNING" });
+    assert.deepEqual(await core.status(WORKFLOW_ID), { kind: "status", status: "ACTIVE" });
     assert.deepEqual(await core.nodeResults(WORKFLOW_ID), { kind: "nodes", nodes: [] });
     assert.deepEqual(await core.nodes(WORKFLOW_ID), { kind: "nodes", nodes: [] });
     assert.deepEqual(await core.cancel(WORKFLOW_ID), { kind: "done" });
