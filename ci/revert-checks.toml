@@ -167,3 +167,18 @@ command = 'cargo test -p horsies-core --lib -- worker::recovery::tests::a_pass_w
 expect = "fail"
 timeout_minutes = 45
 env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_rgstop_" }
+
+# ---- Log capture: an event reaches the capture of its thread when a thread with no subscriber reached its callsite first ----
+# The first capture registers a second dispatcher for the life of the process, so tracing-core never takes the
+# interest of a new callsite from the default of one thread (`has_just_one`).
+
+[[check]]
+id = "log-capture-registers-a-second-dispatcher"
+file = "core/src/test_support/log_capture.rs"
+find = '''        let _registered: &tracing::Dispatch =
+            ASK_EACH_THREAD.get_or_init(|| tracing::Dispatch::new(AskEachThread));
+'''
+replace = ''
+command = 'cargo test -p horsies-core --lib -- test_support::log_capture::tests::an_event_whose_callsite_another_thread_registered_first_is_captured --exact'
+expect = "fail"
+timeout_minutes = 45
