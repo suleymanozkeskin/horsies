@@ -25,7 +25,7 @@ use horsies_core::monitoring::{
     TaskListQuery as CoreTaskListQuery, TaskSortField,
     TaskStatusCountsQuery as CoreTaskStatusCountsQuery, WorkflowRunsQuery as CoreWorkflowRunsQuery,
 };
-use horsies_core::{BrokerError, PostgresBroker, TaskStatus};
+use horsies_core::{BrokerError, PostgresBroker, RunState, TaskStatus};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::IntoPyObjectExt;
@@ -400,6 +400,7 @@ impl WorkflowRunsQuery {
     #[new]
     #[pyo3(signature = (*, workflow_name, status, limit))]
     fn new(workflow_name: Option<String>, status: Option<String>, limit: i64) -> PyResult<Self> {
+        let status = run_state(status.as_deref()).map_err(PyValueError::new_err)?;
         let query = CoreWorkflowRunsQuery::new()
             .with_workflow_name(workflow_name)
             .with_status(status)
@@ -407,6 +408,16 @@ impl WorkflowRunsQuery {
             .map_err(|refused| PyValueError::new_err(refused.reason))?;
         Ok(Self { query })
     }
+}
+
+/// The run state of its stored text, `None` for no filter, or the text
+/// that is not a run state. Pure.
+fn run_state(value: Option<&str>) -> Result<Option<RunState>, String> {
+    value
+        .map(|text| {
+            RunState::try_from(text).map_err(|_| format!("status: {text:?} is not a run state"))
+        })
+        .transpose()
 }
 
 /// The group column of its wire value: `worker`, `task_name` or `queue`.
@@ -695,6 +706,16 @@ mod tests {
     use horsies_core::monitoring::{TaskAbsenceReason, TaskDetailNotFound};
 
     use super::*;
+
+    #[test]
+    fn a_run_state_is_read_by_its_stored_text() {
+        assert_eq!(run_state(None), Ok(None));
+        for state in RunState::ALL {
+            assert_eq!(run_state(Some(state.stored_text())), Ok(Some(state)));
+        }
+        let refused = run_state(Some("PENDING")).expect_err("PENDING is no run state");
+        assert!(refused.contains("\"PENDING\""), "{refused}");
+    }
 
     #[test]
     fn statuses_and_categories_are_read_by_their_wire_values() {

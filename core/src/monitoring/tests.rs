@@ -1814,7 +1814,7 @@ async fn workflow_graph_node_and_schedule_reads_match_the_contract() {
         &broker,
         &WorkflowRunsQuery::new()
             .with_workflow_name(Some(root_name.clone()))
-            .with_status(Some("ACTIVE".to_owned())),
+            .with_status(Some(crate::RunState::Active)),
     )
     .await
     .expect("W2 workflow runs");
@@ -1825,7 +1825,7 @@ async fn workflow_graph_node_and_schedule_reads_match_the_contract() {
         .is_some_and(|wall| wall >= Duration::seconds(120)));
     assert!(list_workflow_runs(
         &broker,
-        &WorkflowRunsQuery::new().with_status(Some("NOT_A_STATUS".to_owned())),
+        &WorkflowRunsQuery::new().with_status(Some(crate::RunState::Expired)),
     )
     .await
     .unwrap()

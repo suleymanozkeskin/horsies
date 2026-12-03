@@ -794,6 +794,53 @@ async fn query_and_path_validation_preserve_location_input_and_window_refusals()
 
 /// `/api/meta` reports the template of the trace link, or null when the
 /// page shows the trace id as text.
+#[test]
+fn the_run_list_status_text_is_read_as_a_run_state() {
+    use super::common::parse_run_state;
+
+    for state in crate::RunState::ALL {
+        assert_eq!(
+            parse_run_state(Some(state.stored_text())).expect("a stored run state"),
+            Some(state)
+        );
+    }
+}
+
+#[test]
+fn the_run_list_without_a_status_keeps_every_state() {
+    use super::common::parse_run_state;
+
+    assert_eq!(parse_run_state(None).expect("no status"), None);
+}
+
+#[tokio::test]
+async fn the_run_list_refuses_a_status_that_is_no_run_state_with_the_accepted_values() {
+    let router = test_router(
+        Arc::new(AllowAll),
+        status(SchemaState::Match, Some(crate::expected_schema_version())),
+        Actions::Enabled,
+    );
+
+    for text in ["RUNNING", "PENDING", "active"] {
+        let refused = router
+            .clone()
+            .oneshot(request(Method::GET, &format!("/api/workflows?status={text}")))
+            .await
+            .unwrap();
+        assert_eq!(refused.status(), StatusCode::BAD_REQUEST, "status={text}");
+        assert_eq!(
+            json(refused).await,
+            serde_json::json!({
+                "code": "INVALID_INPUT",
+                "detail": format!(
+                    "Query parameter status: '{text}' is not a run state. \
+                     Accepted: ACTIVE, COMPLETED, FAILED, PAUSED, CANCELLED, EXPIRED."
+                ),
+            })
+        );
+    }
+}
+
 #[tokio::test]
 async fn the_meta_reports_the_trace_link_template_or_null() {
     const TEMPLATE: &str = "https://grafana.example.com/explore?traceId={trace_id}";

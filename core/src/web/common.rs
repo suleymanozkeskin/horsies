@@ -13,7 +13,7 @@ use crate::monitoring::{
     database_failure_status, ErrorCategory, MonitoringQueryError, PageRefused, SortDirection,
     TaskGroupBy, TaskSortField,
 };
-use crate::TaskStatus;
+use crate::{RunState, TaskStatus};
 
 use super::uuid_text::parse_uuid_text;
 
@@ -428,6 +428,22 @@ pub(crate) fn parse_statuses(values: Vec<String>) -> Result<Vec<TaskStatus>, Api
                 .map_err(|_| ApiError::bad_request(format!("Unknown status '{value}'.")))
         })
         .collect()
+}
+
+/// The run state of the query text `status`, or `None` when the text is
+/// absent. Text that names no run state is refused with 400 `INVALID_INPUT`
+/// before any read; the detail lists the accepted values. Pure.
+pub(crate) fn parse_run_state(raw: Option<&str>) -> Result<Option<RunState>, ApiError> {
+    let Some(text) = raw else {
+        return Ok(None);
+    };
+    RunState::try_from(text).map(Some).map_err(|unknown| {
+        let accepted: Vec<&str> = RunState::ALL.into_iter().map(RunState::stored_text).collect();
+        ApiError::InvalidInput(format!(
+            "Query parameter status: '{unknown}' is not a run state. Accepted: {}.",
+            accepted.join(", ")
+        ))
+    })
 }
 
 pub(crate) fn parse_error_categories(values: Vec<String>) -> Result<Vec<ErrorCategory>, ApiError> {

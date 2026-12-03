@@ -30,6 +30,7 @@ from typing import Any, AsyncGenerator
 import pytest
 import pytest_asyncio
 
+from horsies._catalog.status import WorkflowStatus
 from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.monitoring import MonitoringWindow
 from tests.integration.autocommit_support import proxied_url, steady_state_turns, upstream_of
@@ -2444,20 +2445,36 @@ class TestListWorkflowRuns:
         )
 
         result = await list_workflow_runs(
-            app, workflow_name='alpha_flow', status='FAILED', limit=WorkflowRunsLimit(value=30)
+            app, workflow_name='alpha_flow', status=WorkflowStatus.FAILED, limit=WorkflowRunsLimit(value=30)
         )
 
         assert is_ok(result)
         assert len(result.ok_value) == 1
         assert result.ok_value[0].status == 'FAILED'
 
-    async def test_unknown_status_yields_empty_list(
+    async def test_the_active_state_keeps_the_active_runs(
+        self, app: Horsies, session: AsyncSession
+    ) -> None:
+        await insert_rows(
+            session,
+            make_workflow(name='open_flow', status='ACTIVE'),
+            make_workflow(name='done_flow', status='COMPLETED'),
+        )
+
+        result = await list_workflow_runs(
+            app, workflow_name=None, status=WorkflowStatus.ACTIVE, limit=WorkflowRunsLimit(value=30)
+        )
+
+        assert is_ok(result)
+        assert [run.workflow_name for run in result.ok_value] == ['open_flow']
+
+    async def test_a_state_that_no_run_has_yields_empty_list(
         self, app: Horsies, session: AsyncSession
     ) -> None:
         await insert_rows(session, make_workflow(status='ACTIVE'))
 
         result = await list_workflow_runs(
-            app, workflow_name=None, status='NOT_A_STATUS', limit=WorkflowRunsLimit(value=30)
+            app, workflow_name=None, status=WorkflowStatus.PAUSED, limit=WorkflowRunsLimit(value=30)
         )
 
         assert is_ok(result)

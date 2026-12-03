@@ -926,3 +926,12 @@ replace = '''coalesce(array_agg(k.id ORDER BY k.created_at, k.id) FILTER (WHERE 
 command = 'cargo test -p horsies-core --lib -- workflow_engine::recovery::cap_tests::recovery_case_4_of_the_audit_skips_a_run_that_awaits_its_build_and_a_durable_run --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "run-list-refuses-an-unknown-status"
+file = "core/src/web/common.rs"
+find = '''    RunState::try_from(text).map(Some).map_err(|unknown| {'''
+replace = '''    RunState::try_from(text).map(Some).or_else(|_| Ok::<_, String>(None)).map_err(|unknown| {'''
+command = 'cargo test -p horsies-core --lib -- web::tests::the_run_list_refuses_a_status_that_is_no_run_state_with_the_accepted_values --exact'
+expect = "fail"
+timeout_minutes = 45

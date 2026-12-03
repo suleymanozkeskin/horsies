@@ -47,6 +47,28 @@ pub enum RunState {
 }
 
 impl RunState {
+    /// Every run state, in lifecycle order.
+    pub const ALL: [Self; 6] = [
+        Self::Active,
+        Self::Completed,
+        Self::Failed,
+        Self::Paused,
+        Self::Cancelled,
+        Self::Expired,
+    ];
+
+    /// The text that the run table stores for this state. Pure.
+    pub const fn stored_text(self) -> &'static str {
+        match self {
+            Self::Active => "ACTIVE",
+            Self::Completed => "COMPLETED",
+            Self::Failed => "FAILED",
+            Self::Paused => "PAUSED",
+            Self::Cancelled => "CANCELLED",
+            Self::Expired => "EXPIRED",
+        }
+    }
+
     /// Whether this status represents a final state (no further transitions).
     pub fn is_terminal(self) -> bool {
         matches!(
@@ -82,14 +104,7 @@ pub const WORKFLOW_TERMINAL_STATES: &[RunState] = &[
 
 impl std::fmt::Display for RunState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Active => write!(f, "ACTIVE"),
-            Self::Completed => write!(f, "COMPLETED"),
-            Self::Failed => write!(f, "FAILED"),
-            Self::Paused => write!(f, "PAUSED"),
-            Self::Cancelled => write!(f, "CANCELLED"),
-            Self::Expired => write!(f, "EXPIRED"),
-        }
+        f.write_str(self.stored_text())
     }
 }
 

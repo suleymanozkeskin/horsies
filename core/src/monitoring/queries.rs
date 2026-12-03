@@ -25,6 +25,7 @@ use crate::core::history::errors::HistoryError;
 use crate::core::history::reads::pages::MonitoringWindow;
 use crate::core::task::error::BuiltInTaskCode;
 use crate::core::types::status::TaskStatus;
+use crate::core::workflow::status::RunState;
 
 use super::errors::{MonitoringQueryError, MonitoringResult};
 use super::models::{
@@ -343,7 +344,7 @@ impl TaskListQuery {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkflowRunsQuery {
     workflow_name: Option<String>,
-    status: Option<String>,
+    status: Option<RunState>,
     limit: i64,
 }
 
@@ -361,7 +362,8 @@ impl WorkflowRunsQuery {
         self
     }
 
-    pub fn with_status(mut self, status: Option<String>) -> Self {
+    /// Keep the runs in this state; `None` keeps every state.
+    pub fn with_status(mut self, status: Option<RunState>) -> Self {
         self.status = status;
         self
     }
@@ -862,12 +864,13 @@ pub async fn list_workflow_runs(
     // `with_limit` bounds the limit to 1..=MAX_WORKFLOW_RUNS_LIMIT.
     let limit =
         i32::try_from(query.limit).expect("the run limit is at most MAX_WORKFLOW_RUNS_LIMIT");
+    let status = query.status.map(RunState::stored_text);
     let rows = broker
         .query_main(
             &statement
                 .bind()
                 .value(&query.workflow_name)
-                .value(&query.status)
+                .value(&status)
                 .value(&limit)
                 .finish(),
         )
