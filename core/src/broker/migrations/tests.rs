@@ -545,6 +545,7 @@ fn test_chain() -> Vec<EmbeddedMigration> {
             admitted_families: &[],
             readers: ReaderPublication::NotPublished,
             locking: MigrationLocking::Online,
+            contract: ContractChange::Compatible,
             exact_indexes: &[],
             retired_indexes: &[],
             checksum: [u8::try_from(version - 999).expect("a small test version"); CHECKSUM_BYTES],
@@ -2981,6 +2982,7 @@ fn step_chain(script: SqlScript) -> Vec<EmbeddedMigration> {
             admitted_families: &[],
             readers: ReaderPublication::NotPublished,
             locking: MigrationLocking::Online,
+            contract: ContractChange::Compatible,
             exact_indexes: &[],
             retired_indexes: &[],
             checksum: [0; CHECKSUM_BYTES],
@@ -2992,6 +2994,7 @@ fn step_chain(script: SqlScript) -> Vec<EmbeddedMigration> {
             admitted_families: &[],
             readers: ReaderPublication::NotPublished,
             locking: MigrationLocking::Online,
+            contract: ContractChange::Compatible,
             exact_indexes: &STEP_EXACT,
             retired_indexes: &STEP_RETIRED,
             checksum: [1; CHECKSUM_BYTES],
@@ -4367,6 +4370,7 @@ fn an_index_step_in_the_first_transaction_of_a_first_install_panics() {
         admitted_families: &[],
         readers: ReaderPublication::NotPublished,
         locking: MigrationLocking::Online,
+        contract: ContractChange::Compatible,
         exact_indexes: &[],
         retired_indexes: &[],
         checksum: [2; CHECKSUM_BYTES],
@@ -6726,6 +6730,7 @@ fn the_run_tables_is_the_thirty_first_migration() {
     assert_eq!(migration.version, 1030);
     assert_eq!(migration.description, "run tables");
     assert_eq!(migration.locking, MigrationLocking::Exclusive);
+    assert_eq!(migration.contract, ContractChange::NeedsAdvance);
     assert!(migration.admitted_families.is_empty());
     for own in [
         ClientFamily::Python,
@@ -6812,6 +6817,7 @@ fn the_run_function_names_is_the_thirty_second_migration() {
     assert_eq!(migration.version, 1031);
     assert_eq!(migration.description, "run function names");
     assert_eq!(migration.locking, MigrationLocking::Online);
+    assert_eq!(migration.contract, ContractChange::NeedsAdvance);
     assert!(migration.admitted_families.is_empty());
     for own in [
         ClientFamily::Python,
@@ -10070,6 +10076,31 @@ fn each_migration_declares_how_it_locks() {
     );
 }
 
+/// The contract change that each migration of the chain declares, by
+/// version: the migrations of 0.8.1 and 0.8.2 (released as stop-all
+/// upgrades); the release line (1012); a constraint added to an existing
+/// table (1014, 1021, 1024); a function form that an earlier build calls
+/// dropped (1018, 1020, 1026); the run tables and the run names (1030,
+/// 1031). A new migration adds its line.
+#[test]
+fn each_migration_declares_its_contract_change() {
+    let needs_advance: Vec<i64> = embedded_migrations()
+        .iter()
+        .filter(|migration| match migration.contract {
+            ContractChange::NeedsAdvance => true,
+            ContractChange::Compatible => false,
+        })
+        .map(|migration| migration.version)
+        .collect();
+    assert_eq!(
+        needs_advance,
+        vec![
+            1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008, 1009, 1012, 1014, 1018, 1020, 1021,
+            1024, 1026, 1030, 1031,
+        ]
+    );
+}
+
 #[test]
 fn the_online_lock_wait_is_the_smallest_live_tolerance_within_the_caller_bound() {
     let caller = Duration::from_secs(30);
@@ -10195,13 +10226,34 @@ fn each_live_worker_read_has_its_tolerances() {
     }
 }
 
+/// An `Exclusive` lock or a `NeedsAdvance` contract change runs only in an
+/// advance; an `Online` and `Compatible` migration runs at every stage.
 #[test]
-fn only_a_line_settled_at_the_own_line_refuses_an_exclusive_migration() {
+fn an_exclusive_lock_or_a_contract_change_runs_only_in_an_advance() {
+    assert_eq!(
+        advance_rule(MigrationLocking::Online, ContractChange::Compatible),
+        AdvanceRule::AnyStage
+    );
+    for (locking, contract) in [
+        (MigrationLocking::Online, ContractChange::NeedsAdvance),
+        (MigrationLocking::Exclusive, ContractChange::Compatible),
+        (MigrationLocking::Exclusive, ContractChange::NeedsAdvance),
+    ] {
+        assert_eq!(
+            advance_rule(locking, contract),
+            AdvanceRule::OnlyInAnAdvance,
+            "{locking:?} {contract:?}"
+        );
+    }
+}
+
+#[test]
+fn only_a_line_settled_at_the_own_line_refuses_a_migration_of_an_advance() {
     let line = |value: u16| ReleaseLine::from_stored(i32::from(value)).expect("a line");
     let own = line(5);
     assert_eq!(
-        exclusive_admission(LineStage::Settled { line: own }, own),
-        ExclusiveAdmission::ReleaseDefect
+        advance_admission(LineStage::Settled { line: own }, own),
+        AdvanceAdmission::ReleaseDefect
     );
     for stage in [
         LineStage::NotSettled,
@@ -10225,8 +10277,8 @@ fn only_a_line_settled_at_the_own_line_refuses_an_exclusive_migration() {
         },
     ] {
         assert_eq!(
-            exclusive_admission(stage, own),
-            ExclusiveAdmission::Admitted,
+            advance_admission(stage, own),
+            AdvanceAdmission::Admitted,
             "{stage:?}"
         );
     }
@@ -10423,6 +10475,31 @@ fn chain_with_test_migration_after(
     locking: MigrationLocking,
     script: SqlScript,
 ) -> Vec<EmbeddedMigration> {
+    chain_with_declared_test_migration(prefix_len, locking, ContractChange::Compatible, script)
+}
+
+/// The whole embedded chain and one `Online` test migration after it that
+/// declares `contract`, with `script`.
+fn chain_with_contract_test_migration(
+    contract: ContractChange,
+    script: SqlScript,
+) -> Vec<EmbeddedMigration> {
+    chain_with_declared_test_migration(
+        MIGRATION_SOURCES.len(),
+        MigrationLocking::Online,
+        contract,
+        script,
+    )
+}
+
+/// The first `prefix_len` migrations of the embedded chain and one test
+/// migration after them, of `locking` and `contract`, with `script`.
+fn chain_with_declared_test_migration(
+    prefix_len: usize,
+    locking: MigrationLocking,
+    contract: ContractChange,
+    script: SqlScript,
+) -> Vec<EmbeddedMigration> {
     let mut chain: Vec<EmbeddedMigration> = MIGRATION_SOURCES[..prefix_len]
         .iter()
         .map(EmbeddedMigration::from_source)
@@ -10436,6 +10513,7 @@ fn chain_with_test_migration_after(
         admitted_families: &[],
         readers: ReaderPublication::NotPublished,
         locking,
+        contract,
         exact_indexes: &[],
         retired_indexes: &[],
         checksum,
@@ -10791,6 +10869,97 @@ async fn an_exclusive_migration_at_the_own_settled_line_is_a_release_defect() {
         "{message}"
     );
     assert!(!relation_exists(&database, "lock_wait_seen").await);
+    database.drop().await;
+}
+
+/// An `Online` and `Compatible` migration pending on a database settled at
+/// this build's own line runs: no advance is needed.
+#[tokio::test]
+async fn a_compatible_migration_at_the_own_settled_line_runs() {
+    let database = MigrationTestDatabase::create_installed().await;
+
+    let installed = database
+        .install_chain(&chain_with_contract_test_migration(
+            ContractChange::Compatible,
+            RECORD_LOCK_WAIT,
+        ))
+        .await;
+
+    assert!(installed.is_ok(), "{installed:?}");
+    assert!(relation_exists(&database, "lock_wait_seen").await);
+    assert_eq!(
+        stored_release_line(&database).await,
+        ("SETTLED".to_owned(), RELEASE_LINE.as_sql())
+    );
+    database.drop().await;
+}
+
+/// An `Online` migration that declares `NeedsAdvance`, pending on a
+/// database settled at this build's own line, stops the install with a
+/// panic that names it, before its text runs: the same refusal as an
+/// `Exclusive` one.
+#[tokio::test]
+async fn a_needs_advance_migration_at_the_own_settled_line_is_a_release_defect() {
+    let database = MigrationTestDatabase::create_installed().await;
+    let url = database.url().to_owned();
+    let installing = tokio::spawn(async move {
+        let handle = core_handle(&url);
+        let open = handle
+            .pools()
+            .expect("the statement layer accepts the test URL");
+        let chain =
+            chain_with_contract_test_migration(ContractChange::NeedsAdvance, RECORD_LOCK_WAIT);
+        install_chain_on(
+            open.pools().session_work(),
+            &chain,
+            ClientFamily::Rust,
+            InstallLineRule::FirstOperation(LineRole::Other),
+            test_lock(),
+            StatementLog::Off,
+        )
+        .await
+    });
+    let panic = match installing.await {
+        Err(error) if error.is_panic() => error.into_panic(),
+        other => panic!("expected the install to panic, got {other:?}"),
+    };
+    let message = panic
+        .downcast::<String>()
+        .map(|message| *message)
+        .unwrap_or_default();
+    let test_version = newest_version(embedded_migrations()) + 1;
+    assert!(message.contains("release defect"), "{message}");
+    assert!(
+        message.contains(&format!("schema migration {test_version} ")),
+        "{message}"
+    );
+    assert!(message.contains("NeedsAdvance"), "{message}");
+    assert!(!relation_exists(&database, "lock_wait_seen").await);
+    database.drop().await;
+}
+
+/// An `Online` migration that declares `NeedsAdvance` runs inside an
+/// advance to this build's line (`MIGRATING`), and its transaction settles
+/// the advance.
+#[tokio::test]
+async fn a_needs_advance_migration_runs_inside_the_advance() {
+    let database = MigrationTestDatabase::create_installed().await;
+    settle_at_the_line_before_this_build(&database).await;
+    begin_advance_to_this_build(&database).await;
+
+    let installed = database
+        .upgrade_install_chain(&chain_with_contract_test_migration(
+            ContractChange::NeedsAdvance,
+            RECORD_LOCK_WAIT,
+        ))
+        .await;
+
+    assert!(installed.is_ok(), "{installed:?}");
+    assert!(relation_exists(&database, "lock_wait_seen").await);
+    assert_eq!(
+        stored_release_line(&database).await,
+        ("SETTLED".to_owned(), RELEASE_LINE.as_sql())
+    );
     database.drop().await;
 }
 
