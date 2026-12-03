@@ -13507,6 +13507,10 @@ async fn an_exclusive_migration_at_the_own_settled_line_is_a_release_defect() {
     let test_version = newest_version(embedded_migrations()) + 1;
     assert!(message.contains("release defect"), "{message}");
     assert!(
+        message.contains("an untagged build of the same line"),
+        "{message}"
+    );
+    assert!(
         message.contains(&format!("schema migration {test_version} ")),
         "{message}"
     );

@@ -5079,11 +5079,12 @@ async fn admit_in_an_advance(
     match advance_admission(stage, own) {
         AdvanceAdmission::Admitted => Ok(()),
         AdvanceAdmission::ReleaseDefect => panic!(
-            "release defect: schema migration {} ({}) declares {:?} locking and the contract \
-             change {:?}, and is pending on a database settled at this build's own release line \
-             {own}; a release that adds an Exclusive or a NeedsAdvance migration advances the \
-             release line (core/contract/release_line), so the migration runs only inside an \
-             advance",
+            "release defect, or a database of an untagged build: schema migration {} ({}) \
+             declares {:?} locking and the contract change {:?}, and is pending on a database \
+             settled at this build's own release line {own}. A tagged release line gains no \
+             Exclusive or NeedsAdvance migration (the contract check demands the next line), so \
+             either this release is defective, or an untagged build of the same line settled \
+             this database before the migration was added: recreate such a database",
             migration.version, migration.description, migration.locking, migration.contract,
         ),
     }
