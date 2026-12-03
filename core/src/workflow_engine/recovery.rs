@@ -2992,10 +2992,9 @@ mod cap_tests {
     const AUDIT_PAGE_STATEMENT_MARKER: &str = "cursor_row AS MATERIALIZED";
 
     /// The workflow-task indexes that a node probe of the audit may read.
-    const WORKFLOW_TASK_INDEXES: [&str; 4] = [
-        "idx_horsies_workflow_tasks_workflow",
+    const WORKFLOW_TASK_INDEXES: [&str; 3] = [
+        "idx_horsies_graph_nodes_run_status",
         "uq_horsies_graph_node_index",
-        "idx_horsies_workflow_tasks_wf_status_index",
         "idx_horsies_graph_nodes_nonterminal",
     ];
 
@@ -3281,9 +3280,8 @@ mod cap_tests {
                 "workflow-tree recovery must use an exact workflow index: {tree_plan}",
             );
             assert!(
-                rendered.contains("idx_horsies_workflow_tasks_workflow")
+                rendered.contains("idx_horsies_graph_nodes_run_status")
                     || rendered.contains("uq_horsies_graph_node_index")
-                    || rendered.contains("idx_horsies_workflow_tasks_wf_status_index")
                     || rendered.contains("idx_horsies_graph_nodes_nonterminal"),
                 "workflow-tree recovery must use workflow-task index probes: {tree_plan}",
             );
