@@ -79,8 +79,8 @@ and there is no migration contract between pre-1.0 versions.
   `the result is above the 1073741780 byte bound`, and the error data
   `task_name` and `result_bytes_above` (the value of
   `MAX_RESULT_VALUE_BYTES`). The core builds this error; no client builds
-  its text. The data of this error no longer holds `expected_type` for a Rust
-  task. What holds on each path:
+  its text. The data of this error holds only `task_name` and
+  `result_bytes_above`. What holds on each path:
   - Rust: the encode writes into the blocks as it runs, so no buffer
     doubles. The peak memory of a plain 64 MiB `String` is its text plus one
     block.
@@ -110,10 +110,9 @@ and there is no migration contract between pre-1.0 versions.
   `RESULT_OVER_BOUND_BYTES_KEY`, `result_over_bound_message`, and, in the
   TypeScript addon, `appendResultPiece`, `settleBodyBlocks` and
   `ResultAppend`. The answer `latched` of `bodyReturned` opens the result
-  blocks of the run and no longer holds `resultBytesBound`. A piece of
-  `appendResultPiece` or `appendResultBytes` for a run whose latch has not
-  answered `latched` is `notLatched`, a piece of a run that settled is
-  `unknownRun`, and the core keeps neither.
+  blocks of the run. A piece of `appendResultPiece` or `appendResultBytes`
+  for a run whose latch has not answered `latched` is `notLatched`, a piece
+  of a run that settled is `unknownRun`, and the core keeps neither.
 
 - **Rust: a plain result is encoded once, and each pass of the end path
   counts its work and reads the stop.** The output types `bool`, the integer
