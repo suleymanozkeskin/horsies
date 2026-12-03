@@ -141,8 +141,8 @@ pub(crate) mod tests {
                 },
             ),
             (
-                "AbandonNodesOfPausedWorkflows",
-                TerminalizationCommand::AbandonNodesOfPausedWorkflows {
+                "AbandonNodesOfPausedRuns",
+                TerminalizationCommand::AbandonNodesOfPausedRuns {
                     workflow_ids: vec![Uuid::nil()],
                 },
             ),
@@ -159,8 +159,8 @@ pub(crate) mod tests {
                 TerminalizationCommand::CancelOwnedNodes { fence: batch },
             ),
             (
-                "CancelNodesOfCancelledWorkflow",
-                TerminalizationCommand::CancelNodesOfCancelledWorkflow {
+                "CancelNodesOfCancelledRun",
+                TerminalizationCommand::CancelNodesOfCancelledRun {
                     workflow_ids: vec![Uuid::nil()],
                 },
             ),
@@ -298,8 +298,8 @@ pub(crate) mod tests {
             | TerminalizationCommand::CancelOwnedNode { .. } => Subject::OneTask,
             TerminalizationCommand::AbandonOwnedNodes { .. }
             | TerminalizationCommand::CancelOwnedNodes { .. } => Subject::ClaimBatch,
-            TerminalizationCommand::AbandonNodesOfPausedWorkflows { .. }
-            | TerminalizationCommand::CancelNodesOfCancelledWorkflow { .. } => Subject::Workflows,
+            TerminalizationCommand::AbandonNodesOfPausedRuns { .. }
+            | TerminalizationCommand::CancelNodesOfCancelledRun { .. } => Subject::Workflows,
             TerminalizationCommand::ExpirePendingTasks { .. }
             | TerminalizationCommand::CancelOrphanedTasks { .. } => Subject::Sweep,
         }
@@ -341,10 +341,10 @@ pub(crate) mod tests {
             CancelOrphanedTasks { batch_size },
             AbandonOwnedNode { task_id, fence },
             AbandonOwnedNodes { fence },
-            AbandonNodesOfPausedWorkflows { workflow_ids },
+            AbandonNodesOfPausedRuns { workflow_ids },
             CancelOwnedNode { task_id, fence, accepts_requeued_pending },
             CancelOwnedNodes { fence },
-            CancelNodesOfCancelledWorkflow { workflow_ids },
+            CancelNodesOfCancelledRun { workflow_ids },
         )
     }
 
@@ -515,10 +515,10 @@ pub(crate) mod tests {
             ("CancelOrphanedTasks", FenceKind::NoFence),
             ("AbandonOwnedNode", FenceKind::WorkerAndGeneration),
             ("AbandonOwnedNodes", FenceKind::WorkerAndGenerationPerTask),
-            ("AbandonNodesOfPausedWorkflows", FenceKind::NoFence),
+            ("AbandonNodesOfPausedRuns", FenceKind::NoFence),
             ("CancelOwnedNode", FenceKind::WorkerAndGeneration),
             ("CancelOwnedNodes", FenceKind::WorkerAndGenerationPerTask),
-            ("CancelNodesOfCancelledWorkflow", FenceKind::NoFence),
+            ("CancelNodesOfCancelledRun", FenceKind::NoFence),
         ];
         let actual: Vec<(&'static str, FenceKind)> = sample_commands()
             .iter()

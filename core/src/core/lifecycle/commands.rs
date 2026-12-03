@@ -113,11 +113,11 @@ pub enum TerminalizationCommand {
     /// The same, for a batch this worker just claimed.
     AbandonOwnedNodes { fence: OwnedClaimBatch },
 
-    /// Every claimed node under workflows that are paused right now.
+    /// Every claimed node under runs that are paused right now.
     ///
     /// Reaches claims other workers hold, which is the point: a claim taken
     /// after the pause is exactly what must be abandoned.
-    AbandonNodesOfPausedWorkflows { workflow_ids: Vec<Uuid> },
+    AbandonNodesOfPausedRuns { workflow_ids: Vec<Uuid> },
 
     /// One node cancelled because its workflow was cancelled.
     ///
@@ -135,12 +135,12 @@ pub enum TerminalizationCommand {
     /// The same, for a batch this worker just claimed.
     CancelOwnedNodes { fence: OwnedClaimBatch },
 
-    /// Nodes enqueued but not yet started under a cancelled workflow.
+    /// Nodes enqueued but not yet started under a cancelled run.
     ///
     /// Reaches a backing row that is briefly running: user code starts only
     /// after the node's own transition to running, so a node still enqueued
     /// has not begun executing whatever its task row says.
-    CancelNodesOfCancelledWorkflow { workflow_ids: Vec<Uuid> },
+    CancelNodesOfCancelledRun { workflow_ids: Vec<Uuid> },
 }
 
 impl TerminalizationCommand {
@@ -153,10 +153,10 @@ impl TerminalizationCommand {
             | Self::CancelOrphanedTasks { .. }
             | Self::AbandonOwnedNode { .. }
             | Self::AbandonOwnedNodes { .. }
-            | Self::AbandonNodesOfPausedWorkflows { .. }
+            | Self::AbandonNodesOfPausedRuns { .. }
             | Self::CancelOwnedNode { .. }
             | Self::CancelOwnedNodes { .. }
-            | Self::CancelNodesOfCancelledWorkflow { .. } => TaskStatus::Cancelled,
+            | Self::CancelNodesOfCancelledRun { .. } => TaskStatus::Cancelled,
         }
     }
 
@@ -180,8 +180,8 @@ impl TerminalizationCommand {
             }
             Self::ExpirePendingTasks { .. }
             | Self::CancelOrphanedTasks { .. }
-            | Self::AbandonNodesOfPausedWorkflows { .. }
-            | Self::CancelNodesOfCancelledWorkflow { .. } => None,
+            | Self::AbandonNodesOfPausedRuns { .. }
+            | Self::CancelNodesOfCancelledRun { .. } => None,
         }
     }
 }

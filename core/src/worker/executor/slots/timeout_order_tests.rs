@@ -484,7 +484,7 @@ async fn seed_workflow_task(pool: &TestPool, queue: &str) -> (Uuid, DateTime<Utc
             date_trunc('milliseconds', NOW()) - interval '30 minutes', $3, NULL,
             NOW() - interval '30 minutes', NULL, NULL,
             4242, 'slots-host', 'slots-process',
-            0, 0, NULL, NULL, TRUE,
+            0, 0, NULL, NULL, 'GRAPH_NODE',
             NOW(), FALSE, NULL, NULL
          ) RETURNING claimed_at"
     );

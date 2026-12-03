@@ -1842,7 +1842,7 @@ mod workflow_scoped_batches {
 
         let outcomes = terminalize(
             &pool,
-            &TerminalizationCommand::AbandonNodesOfPausedWorkflows {
+            &TerminalizationCommand::AbandonNodesOfPausedRuns {
                 workflow_ids: workflows.clone(),
             },
         )
@@ -1935,7 +1935,7 @@ mod workflow_scoped_batches {
 
         let outcomes = terminalize(
             &pool,
-            &TerminalizationCommand::CancelNodesOfCancelledWorkflow {
+            &TerminalizationCommand::CancelNodesOfCancelledRun {
                 workflow_ids: workflow_ids.clone(),
             },
         )
@@ -1985,7 +1985,7 @@ mod workflow_scoped_batches {
 
         let outcomes = terminalize(
             &pool,
-            &TerminalizationCommand::CancelNodesOfCancelledWorkflow {
+            &TerminalizationCommand::CancelNodesOfCancelledRun {
                 workflow_ids: vec![live_workflow_id, ready_link_workflow],
             },
         )
@@ -2050,14 +2050,14 @@ mod workflow_scoped_batches {
 
     /// The pause sweep of one workflow.
     fn pause_sweep(workflow_id: Uuid) -> TerminalizationCommand {
-        TerminalizationCommand::AbandonNodesOfPausedWorkflows {
+        TerminalizationCommand::AbandonNodesOfPausedRuns {
             workflow_ids: vec![workflow_id],
         }
     }
 
     /// The cancel sweep of one workflow.
     fn cancel_sweep(workflow_id: Uuid) -> TerminalizationCommand {
-        TerminalizationCommand::CancelNodesOfCancelledWorkflow {
+        TerminalizationCommand::CancelNodesOfCancelledRun {
             workflow_ids: vec![workflow_id],
         }
     }

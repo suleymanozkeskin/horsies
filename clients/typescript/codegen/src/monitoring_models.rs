@@ -1114,7 +1114,7 @@ function readSample(
             .map(|named| named.name().to_owned())
             .collect();
 
-        assert_eq!(names.len(), 118);
+        assert_eq!(names.len(), 119);
         for expected in [
             "TaskAttemptDetail",
             "AttemptPhasesInfo",
@@ -1131,6 +1131,7 @@ function readSample(
             "ErrorFacet",
             "ExecutionClassReport",
             "TerminalNodeStatus",
+            "TaskOrigin",
         ] {
             assert!(names.iter().any(|name| name == expected), "{expected}");
         }

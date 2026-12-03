@@ -5114,7 +5114,7 @@ export type TaskNodeOptions<Id extends string, J extends JoinType, C extends Con
 });
 
 // @public (undocumented)
-export type TaskOrigin = "PLAIN" | "GRAPH_NODE";
+export type TaskOrigin = "GRAPH_NODE" | "PLAIN";
 
 // @public
 export type TaskOutcome<O, E extends string = string> = {

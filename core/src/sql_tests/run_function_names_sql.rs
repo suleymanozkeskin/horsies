@@ -163,8 +163,11 @@ fn channels_with_the_word(channels: &HashSet<String>) -> Vec<String> {
 }
 
 /// The notifications of one run, inserted ACTIVE and then updated to
-/// COMPLETED, in a session that listens on `channels`, after one drain of the
-/// owed notices; and the run id.
+/// COMPLETED, in a session that listens on `channels`, with a drain of the
+/// owed notices after each write; and the run id. The insert and the update
+/// each owe the same status notice (channel and run id). One drain sends
+/// equal notices of its transaction once (`horsies_send_owed_notices`,
+/// migration 1034), so a drain after each write sends each of them.
 async fn notifications_of_a_run(channels: &[&str]) -> (Vec<(String, String)>, String) {
     let database = BaselineDatabase::create(&[]).await;
     let session = database.session().await;
@@ -180,6 +183,7 @@ async fn notifications_of_a_run(channels: &[&str]) -> (Vec<(String, String)>, St
         .execute(ACTIVE_RUN_SQL, &[&run_id])
         .await
         .unwrap_or_else(|error| panic!("insert the run: {}", describe(&error)));
+    let _taken_after_the_insert = session.drain_owed_notices().await;
     let _updated = client
         .execute(
             "UPDATE horsies_runs SET status = 'COMPLETED', completed_at = now() WHERE id = $1",
@@ -187,7 +191,7 @@ async fn notifications_of_a_run(channels: &[&str]) -> (Vec<(String, String)>, St
         )
         .await
         .unwrap_or_else(|error| panic!("complete the run: {}", describe(&error)));
-    let _taken = session.drain_owed_notices().await;
+    let _taken_after_the_update = session.drain_owed_notices().await;
     tokio::time::sleep(NOTIFY_WAIT).await;
     (session.take_notifications(), run_id.to_string())
 }

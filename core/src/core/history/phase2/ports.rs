@@ -622,17 +622,29 @@ async fn a_refused_pending_delete_leaves_the_node_and_both_recovery_rows() {
     transaction.rollback().await.expect("rollback");
 }
 
-/// The text of `horsies_phase2_consume` in the baseline, from its
-/// `CREATE FUNCTION` to the end of its body.
+/// The newest text of `horsies_phase2_consume` in the embedded chain (the
+/// text that a migrated database runs; migration 1035 gives it the run
+/// table names), from its `CREATE` to the end of its body.
 fn consume_function_text() -> &'static str {
-    let sql = crate::broker::migrations::BASELINE_INTERIM_FUNCTIONS_SQL;
-    let start = sql
-        .find("CREATE FUNCTION horsies_phase2_consume(")
-        .expect("the baseline defines horsies_phase2_consume");
-    let length = sql[start..]
+    const CREATES: [&str; 2] = [
+        "CREATE FUNCTION horsies_phase2_consume(",
+        "CREATE OR REPLACE FUNCTION horsies_phase2_consume(",
+    ];
+    let newest = crate::broker::migrations::migration_sql_file_texts()
+        .into_iter()
+        .rev()
+        .find_map(|(_, _, text)| {
+            CREATES
+                .iter()
+                .filter_map(|create| text.rfind(create))
+                .max()
+                .map(|start| &text[start..])
+        })
+        .expect("the chain defines horsies_phase2_consume");
+    let length = newest
         .find("\n$$;")
         .expect("the body of horsies_phase2_consume ends");
-    &sql[start..start + length]
+    &newest[..length]
 }
 
 /// The first 400 characters of `text` from byte `start`.
@@ -685,13 +697,13 @@ fn the_history_read_names_both_partition_keys_of_its_leaf() {
     assert!(comment < probe);
 }
 
-/// The node lock of the consumption names the node row id and its workflow,
-/// so a locator cannot reach a node of another workflow.
+/// The node lock of the consumption names the node row id and its run, so a
+/// locator cannot reach a node of another run.
 #[test]
 fn the_node_lock_is_pinned_by_its_row_id_and_its_workflow() {
     let body = consume_function_text();
-    assert!(body.contains("wt.id = v_pending.workflow_node_row_id"));
-    assert!(body.contains("wt.workflow_id = v_pending.workflow_id"));
+    assert!(body.contains("wt.id = v_pending.graph_node_row_id"));
+    assert!(body.contains("wt.run_id = v_pending.run_id"));
 }
 
 /// Every disposition that the decoder reads.
@@ -722,7 +734,7 @@ fn listed_place(kind: Phase2DispositionKind) -> usize {
 }
 
 /// Each disposition of the
-/// decoder is a text that the baseline body of `horsies_phase2_consume`
+/// decoder is a text that the newest body of `horsies_phase2_consume`
 /// returns, and it reads back as its kind; the durable dispositions are among
 /// them; any other text is a contract error that names it.
 #[test]

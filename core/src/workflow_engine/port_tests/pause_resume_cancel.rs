@@ -13,9 +13,9 @@ use uuid::Uuid;
 use super::support::{
     args_from_inner, broker, child_of, child_specs_of, claim_once, claim_pass, code, err,
     finish_node, finish_task, handle, history_row, node, node_status, node_task_input, ok,
-    seed_node, seed_node_task, seed_workflow, shared_pool, spec, start, stored_result_error,
-    sub_workflow_node, task_node, workflow_status, IsolatedDatabase, LiveStatus, NodeSeed,
-    ParentLink, WorkflowDoneListener, WorkflowSeed, PORT_QUEUE, WORKER,
+    one_connection_handle, seed_node, seed_node_task, seed_workflow, shared_pool, spec, start,
+    stored_result_error, sub_workflow_node, task_node, workflow_status, IsolatedDatabase,
+    LiveStatus, NodeSeed, ParentLink, WorkflowDoneListener, WorkflowSeed, PORT_QUEUE, WORKER,
 };
 use crate::broker::terminalization::on_test_pool::terminalize;
 use crate::core::lifecycle::outcomes::{GuardEvidence, ObservedWorkflowState};
@@ -395,13 +395,19 @@ async fn a_database_error_before_the_resume_commit_keeps_the_workflow_paused() {
 /// resume committed: `RESUME_RECOVERY_FAILED`, not retryable, and the
 /// workflow is RUNNING with B enqueued.
 ///
-/// A deferred constraint trigger on the status change PAUSED -> RUNNING runs
+/// A deferred constraint trigger on the status change PAUSED -> ACTIVE runs
 /// at the resume's `COMMIT` and sets the session's `search_path` to a schema
-/// with no table. The setting outlives the commit, so the next statement on
-/// that connection, the tree read of the recovery pass, fails with 42P01.
-/// The handle's broker is new and its calls run one at a time, so its main
-/// core pool holds one connection, which the resume and the recovery pass
-/// both take.
+/// with no table. The setting outlives the commit, so the tree read of the
+/// recovery pass on that connection fails with 42P01.
+///
+/// The handle's broker has a main core pool of one connection
+/// ([`one_connection_handle`]), which the resume and the recovery pass both
+/// take. The pump of the owed notices drains on the main pool after each
+/// write (migration 1034). With more connections in the pool, a drain that
+/// holds the connection of the commit sends the recovery pass to a new
+/// connection, with the default `search_path`. With one connection, the
+/// drain and the recovery pass run on it one after the other, and the
+/// recovery pass meets the lost `search_path` in either order.
 #[tokio::test]
 async fn a_database_error_after_the_resume_commit_is_resume_recovery_failed() {
     let db = IsolatedDatabase::create().await;
@@ -439,7 +445,8 @@ async fn a_database_error_after_the_resume_commit_is_resume_recovery_failed() {
     )
     .await;
 
-    let error = handle(&db.pool, workflow_id)
+    let error = one_connection_handle(&db.pool, workflow_id)
+        .await
         .resume(&TestChildSpecs::empty())
         .await
         .expect_err("the recovery pass after the commit meets the lost search path");
