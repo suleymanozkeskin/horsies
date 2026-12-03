@@ -1,0 +1,19 @@
+[workspace]
+
+[package]
+name = "end-path-bench"
+version = "0.1.0"
+edition = "2021"
+description = "Rust app of the end-path lab bench: large results, loop gaps, deadline latency and RSS"
+publish = false
+
+[[bin]]
+name = "end-path-bench"
+path = "src/main.rs"
+
+[dependencies]
+chrono = { version = "0.4", features = ["serde"] }
+horsies = { path = "../../../clients/rust/horsies" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
