@@ -158,7 +158,7 @@ export async function failedTasksOfLastDay(app: Horsies): Promise<void> {
 | `getTaskDetail(taskId: TaskId)` | `TaskDetailRead`: `{ kind: "found", taskDetail }` or `{ kind: "notFound", taskId, reason: TaskAbsenceReason }` |
 | `listWorkflowNames()` | `readonly string[]` |
 | `listWorkflowRuns(query?: WorkflowRunsQuery)` | `readonly WorkflowRunSummary[]`, newest first |
-| `getWorkflowRun(workflowId: WorkflowId)` | `WorkflowRunRead`: `{ kind: "found", run }` (nodes, edges and phase timing) or `{ kind: "notFound", workflowId }` |
+| `getWorkflowRun(workflowId: RunId)` | `WorkflowRunRead`: `{ kind: "found", run }` (nodes, edges and phase timing) or `{ kind: "notFound", workflowId }` |
 | `getWorkflowNode(workflowId, nodeIndex)` | `WorkflowNodeRead`: `{ kind: "found", node }` or `{ kind: "notFound", workflowId, nodeIndex }` |
 | `listSchedules()` | `readonly ScheduleStateInfo[]`: the state rows of the schedules in the database |
 
@@ -187,7 +187,7 @@ Queries:
 - A detail read resolves on the live table and the history, so a task that
   ended still answers. `TaskAbsenceReason` is `PREDATES_RETAINED_HISTORY`,
   `WITHIN_RETAINED_HISTORY` or `NOT_CLASSIFIED`.
-- `TaskId.parse(text)` and `WorkflowId.parse(text)` give the id types from a
+- `TaskId.parse(text)` and `RunId.parse(text)` give the id types from a
   stored text: `Result<TaskId, IdRefused>` (see `tasks.md`).
 
 Errors:
