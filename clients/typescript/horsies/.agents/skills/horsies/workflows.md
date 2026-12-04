@@ -1,8 +1,8 @@
 # horsies (TypeScript) — Workflows
 
 Reference for building, starting and reading workflow DAGs with the
-`horsies` package: workflow definitions, the builder `w`, task nodes, data
-flow, sub-workflows, the starts and the workflow handle. The behaviour
+`horsies` package: graph workflow builders, the spec builder `g`, task nodes,
+data flow, child graph nodes, the starts and the graph workflow handle. The behaviour
 (statuses, joins, failure propagation, pause and resume) is on the shared
 docs page `concepts/workflows/workflow-semantics`.
 
@@ -13,7 +13,7 @@ clients before anything is written.
 ## A Workflow Definition
 
 ```ts
-import { defineTask, defineWorkflow, h } from "horsies";
+import { AllowFailed, defineTask, defineGraphWorkflowBuilder, h } from "horsies";
 
 const Order = h.object({ orderId: h.uuid(), totalCents: h.int() });
 const Receipt = h.object({ receiptId: h.string(), chargedCents: h.int() });
@@ -31,39 +31,38 @@ const sendReceipt = defineTask({
   output: Receipt,
 });
 
-export const checkout = defineWorkflow(
+export const checkout = defineGraphWorkflowBuilder(
   {
     name: "checkout",
-    definitionKey: "shop.checkout.v1",
     parameters: { order: Order },
     outputType: Receipt,
-    onError: "fail",
     checkCases: [{ order: { orderId: "0190a5b2-7c3d-7e4f-8a9b-0c1d2e3f4a5b", totalCents: 900 } }],
   },
-  (w, { order }) => {
-    const charged = w.task(chargeOrder, { order }, { nodeId: "charge" });
-    const receipt = w.task(sendReceipt, { orderId: order.orderId, charged }, { nodeId: "receipt" });
+  (g, { order }) => {
+    const charged = g.task(chargeOrder, { order }, { nodeId: "charge" });
+    const receipt = g.task(sendReceipt, { orderId: order.orderId, charged }, { nodeId: "receipt" });
 
-    return { output: receipt, successPolicy: { cases: [{ required: [charged, receipt] }] } };
+    return { output: receipt, successPolicy: { cases: [{ required: [charged, receipt] }] }, onError: "fail" };
   },
 );
 ```
 
-`defineWorkflow(definition, build)` returns a frozen `WorkflowContract`. It
-does no I/O and throws for no rule: `Horsies.create` and `check` report what
-the definition breaks.
+`defineGraphWorkflowBuilder(definition, build)` returns a frozen
+`GraphWorkflowBuilder`. It does no I/O and throws for no rule:
+`Horsies.create` and `check` report what the definition breaks.
 
 | Field | Rule |
 |---|---|
-| `name` | The workflow name. Each start stores it. Not empty (`HRS-001`) |
-| `definitionKey` | The stable identity. A sub-workflow node and the engine find the workflow by it. Not empty (`HRS-016`), unique in the app (`HRS-017`) |
+| `name` | The builder name: the identity of the graph. Each start stores it, and a child graph node and the engine find the builder by it. Not empty (`HRS-001`), at most 255 characters with no lone surrogate (`HRS-033`), unique in the app (`HRS-017`). A function may compute it, so one factory function can make many builders |
 | `parameters` | One schema per parameter of the build, with the rules of a task input (`h.*` or zod). `{}` for none |
 | `outputType` | The schema of the workflow's result, with the rules of a task output. The output node of every build has this type (typecheck; `HRS-025`), and every read of the result decodes with it. Optional: left out, the workflow has no output node (see "A Workflow With No Output") |
-| `onError` | `"fail"` (default) or `"pause"`. Another value is `HRS-033` |
 | `checkCases` | One parameters value per case. Required when `parameters` has a key (typecheck; `HRS-027`); a workflow with `parameters: {}` takes none. A case that is not parameters of the workflow is `HRS-028` |
 
-The build function `(w, parameters) => ({ output, successPolicy })`, or
-`(w, parameters) => ({ successPolicy })` for a workflow with no `outputType`:
+The build function `(g, inputs) => ({ output, successPolicy, onError })`;
+`successPolicy` and `onError` may be left out. A builder with no `outputType`
+returns `output: noGraphOutput`. `onError` is `"fail"` (left out) or
+`"pause"`; another value is `HRS-033`. A returned object with no `output`
+member is `HRS-011`.
 
 - It is sync. It does no I/O and reads no clock and no random source. It may
   run more than once: at each start, for each check case, and for each
@@ -72,16 +71,16 @@ The build function `(w, parameters) => ({ output, successPolicy })`, or
   are filled.
 - A build that throws or returns a thenable is refused: at `check` with
   `HRS-029`, at a start with `VALIDATION_FAILED`.
-- List the workflow in `Horsies.create({ tasks, workflows })`, with every
+- List the builder in `Horsies.create({ tasks, graphWorkflowBuilders })`, with every
   task that its nodes run. `Horsies.create` builds a workflow with no parameters
   once and runs every spec check on it.
 
-## The Builder `w`
+## The Spec Builder `g`
 
 | Method | Gives |
 |---|---|
-| `w.task(contract, input, options)` | A task node: `NodeRef<O, E, Id>`, with the contract's output type and codes |
-| `w.subWorkflow(workflow, parameters, options)` | A sub-workflow node: `NodeRef<O, string, Id>`, with the child's output type (`NoWorkflowOutput` for a child with no `outputType`) |
+| `g.task(contract, input, options)` | A task node: `NodeRef<O, E, Id>`, with the contract's output type and codes |
+| `g.graphWorkflow(builder, inputs, options)` | A child graph node: `NodeRef<O, string, Id>`, with the child's output type (`NoGraphOutput` for a child with no `outputType`) |
 
 The input of a node has one member per parameter:
 
@@ -109,11 +108,11 @@ The input of a node has one member per parameter:
 | `nodeId` | Required. `[A-Za-z0-9_\-:.]+`, at most 128 characters (`HRS-003`), unique in the build (`HRS-004`). The key of the node in the stored workflow and in `resultFor` |
 | `waitsFor` | Nodes of this build to wait for, with no data |
 | `join` | `{ kind: "all" }` (default), `{ kind: "any" }`, `{ kind: "quorum", minSuccess }` (1 to the node's dependencies; `HRS-013`) |
-| `allowFailedDependencies` | `true`: the node runs when a dependency failed |
+| `allowFailedDependencies` | `AllowFailed.none` (default): a failed or skipped dependency skips the node. `AllowFailed.all`: the node runs when a dependency failed. Another value is `HRS-033` |
 | `queue` | Task node: a queue that the app admits, in place of the task's queue (`HRS-014`) |
 | `priority` | Task node: an integer 1 (first) to 100 (last) (`HRS-034`) |
 | `goodUntil` | Task node: a `Temporal.Instant`; the node's task expires if no worker starts it by then |
-| `workflowContextFrom` | Task node of a task with `workflowContext: true`: dependencies whose results the core puts in the task's workflow context |
+| `graphContextFrom` | Task node of a task with `graphContext: true`: dependencies whose results the core puts in the task's workflow context |
 
 - A node can name only nodes that the build made before it, so a spec has
   no cycle. A node of another build is refused (`HRS-006`, `HRS-011`,
@@ -123,52 +122,52 @@ The input of a node has one member per parameter:
   declared `outputType` (`HRS-011`, `HRS-025`), and an optional
   `successPolicy`. A workflow with no `outputType` returns no `output`; an
   output node there fails typecheck (untyped code: `HRS-025`).
-- `workflowContextFrom` on a task without `workflowContext: true` fails
-  typecheck (untyped code: `HRS-010`). Each `workflowContextFrom` node is a
+- `graphContextFrom` on a task without `graphContext: true` fails
+  typecheck (untyped code: `HRS-010`). Each `graphContextFrom` node is a
   dependency of the node (`HRS-009`): name it in `waitsFor` or as a
   parameter source.
 
-### The Workflow Context
+### The Graph Context
 
-A task with `workflowContext: true` has `runtime.workflowContext`. A task
+A task with `graphContext: true` has `runtime.graphContext`. A task
 without it has no such member (typecheck).
 
 | Value | When |
 |---|---|
-| `{ kind: "context", context }` | The run is a workflow node that names `workflowContextFrom` |
-| `{ kind: "noContext" }` | A direct send, or a node with no `workflowContextFrom` |
+| `{ kind: "context", context }` | The run is a workflow node that names `graphContextFrom` |
+| `{ kind: "noContext" }` | A direct send, or a node with no `graphContextFrom` |
 
 - `context` holds `workflowId`, `nodeIndex` and `taskName`, and reads the
-  nodes of `workflowContextFrom`: `resultFor(nodeId, contract)` (the node's
+  nodes of `graphContextFrom`: `resultFor(nodeId, contract)` (the node's
   `TaskOutcome`, read with the contract's output type and codes),
   `hasResult(nodeId)`, and for a sub-workflow node `summaryFor(nodeId)`,
   `outputFor(nodeId, workflow)` and `hasSummary(nodeId)`.
 - A read gives `nodeNotInContext` for a node that is not in
-  `workflowContextFrom` or that did not end, `unreadable` for a value that
+  `graphContextFrom` or that did not end, `unreadable` for a value that
   does not read with the contract, and `unknownCustomCode` (with the stored
   code in `storedCode`) for a code that the contract does not list.
 
 <!-- ts-check: alone -->
 ```ts
-import { defineTask, defineWorkflow, h, type Horsies } from "horsies";
+import { defineTask, defineGraphWorkflowBuilder, h, type Horsies } from "horsies";
 
 const charge = defineTask({ name: "charge", input: { amount: h.int() }, output: h.int() });
-const audit = defineTask({ name: "audit", input: {}, output: h.boolean(), workflowContext: true });
+const audit = defineTask({ name: "audit", input: {}, output: h.boolean(), graphContext: true });
 
-export const checkout = defineWorkflow(
-  { name: "checkout", definitionKey: "shop.checkout.v1", parameters: {}, outputType: h.boolean() },
-  (w) => {
-    const charged = w.task(charge, { amount: 10 }, { nodeId: "charge" });
+export const checkout = defineGraphWorkflowBuilder(
+  { name: "checkout", parameters: {}, outputType: h.boolean() },
+  (g) => {
+    const charged = g.task(charge, { amount: 10 }, { nodeId: "charge" });
 
-    return { output: w.task(audit, {}, { nodeId: "audit", waitsFor: [charged], workflowContextFrom: [charged] }) };
+    return { output: g.task(audit, {}, { nodeId: "audit", waitsFor: [charged], graphContextFrom: [charged] }) };
   },
 );
 
 export function implementAudit(app: Horsies) {
-  return app.implement(audit, (_input, { ok, workflowContext }) => {
-    switch (workflowContext.kind) {
+  return app.implement(audit, (_input, { ok, graphContext }) => {
+    switch (graphContext.kind) {
       case "context": {
-        const charged = workflowContext.context.resultFor("charge", charge);
+        const charged = graphContext.context.resultFor("charge", charge);
 
         return ok(charged.ok && charged.value.kind === "succeeded");
       }
@@ -182,7 +181,7 @@ export function implementAudit(app: Horsies) {
 
 Data flow of an `h.taskOutcome` parameter:
 
-| Source | Default | `allowFailedDependencies: true` |
+| Source | Default | `allowFailedDependencies: AllowFailed.all` |
 |---|---|---|
 | COMPLETED | Runs with `{ kind: "succeeded", value }` | Same |
 | FAILED | The node is SKIPPED | Runs with `{ kind: "failed", error }` |
@@ -206,14 +205,14 @@ const pickCarrier = defineTask({
   output: h.string(),
 });
 
-export const shipping = defineWorkflow(
-  { name: "shipping", definitionKey: "shop.shipping.v1", parameters: {}, outputType: h.string() },
-  (w) => {
+export const shipping = defineGraphWorkflowBuilder(
+  { name: "shipping", parameters: {}, outputType: h.string() },
+  (g) => {
     const quotes = ["dhl", "ups", "fedex"].map((carrier) =>
-      w.task(quoteShipping, { carrier }, { nodeId: `quote-${carrier}` }),
+      g.task(quoteShipping, { carrier }, { nodeId: `quote-${carrier}` }),
     );
     const [first] = quotes;
-    const picked = w.task(
+    const picked = g.task(
       pickCarrier,
       first === undefined ? {} : { first },
       { nodeId: "pick", waitsFor: quotes, join: { kind: "quorum", minSuccess: 2 } },
@@ -231,9 +230,9 @@ export const shipping = defineWorkflow(
   effect at run time. A node that no case requires does not change the
   result, with or without `optional`.
 - A policy that names a node of another build is `HRS-012`.
-- `onError: "fail"` (default): a failed node fails the workflow after the
-  DAG resolves. `onError: "pause"`: a failed node pauses the workflow;
-  `handle.resume()` continues it.
+- `onError: "fail"` (default) in the returned object: a failed node fails
+  the workflow after the DAG resolves. `onError: "pause"`: a failed node
+  pauses the workflow; `handle.resume()` continues it.
 
 ## Sub-Workflows
 
@@ -244,15 +243,14 @@ const fetchRegion = defineTask({
   output: h.int(),
 });
 
-export const regionReport = defineWorkflow(
+export const regionReport = defineGraphWorkflowBuilder(
   {
     name: "region_report",
-    definitionKey: "reports.region_report.v1",
     parameters: { region: h.string() },
     outputType: h.int(),
     checkCases: [{ region: "eu" }],
   },
-  (w, { region }) => ({ output: w.task(fetchRegion, { region }, { nodeId: "fetch" }) }),
+  (g, { region }) => ({ output: g.task(fetchRegion, { region }, { nodeId: "fetch" }) }),
 );
 
 const addTotals = defineTask({
@@ -261,30 +259,30 @@ const addTotals = defineTask({
   output: h.int(),
 });
 
-export const allRegions = defineWorkflow(
-  { name: "all_regions", definitionKey: "reports.all_regions.v1", parameters: {}, outputType: h.int() },
-  (w) => {
-    const eu = w.subWorkflow(regionReport, { region: "eu" }, { nodeId: "eu" });
-    const us = w.subWorkflow(regionReport, { region: "us" }, { nodeId: "us" });
+export const allRegions = defineGraphWorkflowBuilder(
+  { name: "all_regions", parameters: {}, outputType: h.int() },
+  (g) => {
+    const eu = g.graphWorkflow(regionReport, { region: "eu" }, { nodeId: "eu" });
+    const us = g.graphWorkflow(regionReport, { region: "us" }, { nodeId: "us" });
 
-    return { output: w.task(addTotals, { eu, us }, { nodeId: "total", allowFailedDependencies: true }) };
+    return { output: g.task(addTotals, { eu, us }, { nodeId: "total", allowFailedDependencies: AllowFailed.all }) };
   },
 );
 ```
 
-- `w.subWorkflow(workflow, parameters, options)` runs the workflow as a child.
-  Its parameters follow the input rules of a node; a child with `parameters: {}`
+- `g.graphWorkflow(builder, inputs, options)` runs the graph of the builder as a child run.
+  Its inputs follow the input rules of a node; a child with `parameters: {}`
   takes `{}` (`HRS-022`). Its options are `nodeId`, `waitsFor`, `join` and
   `allowFailedDependencies`.
 - The node's output type is the child's declared `outputType` and its code type
   is `string` (a workflow holds the codes of many tasks), so the node feeds
-  an `h.taskOutcome(workflow)` parameter of that child. For a child with no
-  `outputType` the success value is `NoWorkflowOutput`
-  (`{ kind: "noWorkflowOutput" }`): the core stores `null` for the node, as
+  an `h.taskOutcome(builder)` parameter of that child. For a child with no
+  `outputType` the success value is `NoGraphOutput`
+  (`{ kind: "noGraphOutput" }`): the core stores `null` for the node, as
   Python reads `None`.
-- List the child in `Horsies.create({ workflows })`. A start of a parent
+- List the child in `Horsies.create({ graphWorkflowBuilders })`. A start of a parent
   whose child is not listed is `VALIDATION_FAILED` (`HRS-020`). A child
-  whose definition key the app of the worker does not list fails its node
+  whose builder name the app of the worker does not list fails its node
   with `CHILD_GRAPH_LOAD_FAILED`.
 - The engine asks the app for the child's spec inside a workflow step and
   runs the child's build there. The wait for the JavaScript thread to take
@@ -300,24 +298,24 @@ export const allRegions = defineWorkflow(
   `MAX_SUBWORKFLOW_DEPTH`, 320,000); at the bound it stops and reports
   `HRS-039`.
 - A failed child fails its node with `CHILD_RUN_FAILED`. The node's
-  `error.subWorkflow` holds the child's `workflowId` and its `summary`
+  `error.childRun` holds the child's `childRunId` and its `childRunSummary`
   (status, output, task counts, error summary).
 
 ## A Workflow With No Output
 
 ```ts
-import { defineTask, defineWorkflow, h, type Horsies } from "horsies";
+import { defineTask, defineGraphWorkflowBuilder, h, type Horsies, noGraphOutput } from "horsies";
 
 const refreshRegion = defineTask({ name: "refresh_region", input: { region: h.string() }, output: h.int() });
 
-export const refreshAll = defineWorkflow(
-  { name: "refresh_all", definitionKey: "reports.refresh_all.v1", parameters: {} },
-  (w) => {
+export const refreshAll = defineGraphWorkflowBuilder(
+  { name: "refresh_all", parameters: {} },
+  (g) => {
     for (const region of ["eu", "us"]) {
-      w.task(refreshRegion, { region }, { nodeId: `refresh-${region}` });
+      g.task(refreshRegion, { region }, { nodeId: `refresh-${region}` });
     }
 
-    return {};
+    return { output: noGraphOutput };
   },
 );
 
@@ -342,23 +340,24 @@ export async function refreshed(app: Horsies): Promise<void> {
 }
 ```
 
-- `outputType` left out: the build returns no `output`, and the core keeps no
-  output node (`NO_OUTPUT`), as Python's `output=None` and Rust's
-  `NoWorkflowOutput`.
-- `get` of a COMPLETED workflow gives `NoWorkflowOutput`
-  (`{ kind: "noWorkflowOutput" }`) as the success value, or the stored error
+- `outputType` left out: the build returns `output: noGraphOutput`, and the
+  core keeps no output node (`NO_OUTPUT`), as Python's `output=None` and
+  Rust's `NoWorkflowOutput`. A returned object that leaves `output` out is
+  refused (typecheck; untyped code: `HRS-011`).
+- `get` of a COMPLETED workflow gives `NoGraphOutput`
+  (`{ kind: "noGraphOutput" }`) as the success value, or the stored error
   as a failed outcome. The values of the nodes come from `results()`, `nodes()`
   and `resultFor`; a SKIPPED node has no stored result.
 - A stored result whose form does not match the definition (the definition
   gained or lost `outputType` between the start and the read) is
   `resultDeserializationError`.
-- A sub-workflow node of such a child, `resultFor` of that node and an
-  `h.taskOutcome(workflow)` parameter give `NoWorkflowOutput`.
+- A child graph node of such a builder, `resultFor` of that node and an
+  `h.taskOutcome(builder)` parameter give `NoGraphOutput`.
 
 ## Starts
 
 ```ts
-import { type Horsies, WorkflowId } from "horsies";
+import { type Horsies, RunId } from "horsies";
 
 export async function runCheckout(app: Horsies, orderId: string): Promise<void> {
   const started = await app.start(checkout, { order: { orderId, totalCents: 900 } });
@@ -369,7 +368,7 @@ export async function runCheckout(app: Horsies, orderId: string): Promise<void> 
         if (started.error.retryable) {
           const again = await app.resendStart(started.error);
 
-          console.log(again.ok ? `started ${again.value.workflowId}` : again.error.message);
+          console.log(again.ok ? `started ${again.value.runId}` : again.error.message);
         }
 
         break;
@@ -421,7 +420,7 @@ export async function runCheckout(app: Horsies, orderId: string): Promise<void> 
 the first refusal. Every refusal before the core's write writes nothing.
 
 1. The app lists the workflow. Else `VALIDATION_FAILED`.
-2. `workflowId` is a `WorkflowId`; left out, a new UUID. A text that is not
+2. `workflowId` is a `RunId`; left out, a new UUID. A text that is not
    the lower-case 8-4-4-4-12 form is `VALIDATION_FAILED`.
 3. The parameters encode and read back; the build runs once with the read-back
    value and passes every spec check. Else `VALIDATION_FAILED`.
@@ -432,7 +431,7 @@ the first refusal. Every refusal before the core's write writes nothing.
   - same name, same start command: the handle of that workflow;
   - same name, another start command: `WORKFLOW_COMMAND_CONFLICT`;
   - another name: `WORKFLOW_ID_CONFLICT`.
-- The start command is the spec: the name, the definition key, `onError`,
+- The start command is the spec: the builder name, `onError`,
   the output, the success policy, and each top-level node (id, task name,
   input byte for byte, queue, priority, dependencies, join, options). A
   spec that changes between two starts with one id (a value from the
@@ -462,16 +461,16 @@ instant again. It takes an `ENQUEUE_FAILED` or a
 `RELEASE_LINE_NOT_YET_ADVANCED` error that a start of this process gave
 (`RetryableStartError<R>`); another error is `VALIDATION_FAILED`.
 
-## `WorkflowHandle`
+## `GraphWorkflowHandle`
 
 | Member | Gives |
 |---|---|
-| `workflowId` | The `WorkflowId` |
-| `get({ waitMs })` | `Result<TaskOutcome<O, string>, WorkflowReadError>`: waits while the workflow runs, at most `waitMs` (0 to 4,294,967,295; left out: no bound). `O` is `NoWorkflowOutput` for a workflow with no `outputType` |
-| `resultFor(nodeId)` | `Result<TaskOutcome<O, E>, WorkflowReadError>`: one node of the returned object (the output and the success policy nodes), typed by its contract. Not a wait |
-| `status()` | `Result<WorkflowStatus, HandleCoreError>` |
+| `runId` | The `RunId` of the run |
+| `get({ waitMs })` | `Result<TaskOutcome<O, string>, GraphWorkflowReadError>`: waits while the workflow runs, at most `waitMs` (0 to 4,294,967,295; left out: no bound). `O` is `NoGraphOutput` for a workflow with no `outputType` |
+| `resultFor(nodeId)` | `Result<TaskOutcome<O, E>, GraphWorkflowReadError>`: one node of the returned object (the output and the success policy nodes), typed by its contract. Not a wait |
+| `state()` | `Result<WorkflowStatus, HandleCoreError>` |
 | `results()` | `Result<ReadonlyMap<string, NodeResult>, HandleCoreError>`: the stored result of each node that has one, by node id |
-| `nodes()` | `Result<readonly WorkflowNodeInfo[], HandleCoreError>`: every node in index order |
+| `nodes()` | `Result<readonly GraphNodeInfo[], HandleCoreError>`: every node in index order |
 | `pause()` | `Result<boolean, HandleCoreError>`: `true` when an ACTIVE workflow paused |
 | `resume()` | `Result<boolean, HandleCoreError>`: `true` when a PAUSED workflow resumed |
 | `cancel()` | `Result<void, HandleCoreError>`: cancels the workflow and its descendants |
@@ -483,33 +482,33 @@ instant again. It takes an `ENQUEUE_FAILED` or a
   workflow is `failed` with `RUN_PAUSED`; a resume can continue it.
 - `NodeResult` is `{ kind: "outcome", outcome }` (a
   `TaskOutcome<JsonValue, string>`) or `{ kind: "unreadable", cause }`.
-- `WorkflowNodeInfo` has `nodeId`, `index`, `name`, `status`
+- `GraphNodeInfo` has `nodeId`, `index`, `name`, `status`
   (`WorkflowNodeStatus`), `result`, `startedAt`, `completedAt`,
-  `subWorkflowId` and `subWorkflowSummary`; a fact that the row may not hold
+  `childRunId` and `childRunSummary`; a fact that the row may not hold
   is a `Recorded<T>`.
 
 A handle of a stored id:
 
 ```ts
 export async function checkoutState(app: Horsies, text: string): Promise<void> {
-  const workflowId = WorkflowId.parse(text);
+  const runId = RunId.parse(text);
 
-  if (!workflowId.ok) {
-    console.error(workflowId.error.detail);
-
-    return;
-  }
-
-  const handle = app.workflowHandle(checkout, workflowId.value);
-  const status = await handle.status();
-
-  if (!status.ok) {
-    console.error(`${status.error.code}: ${status.error.message}`);
+  if (!runId.ok) {
+    console.error(runId.error.detail);
 
     return;
   }
 
-  if (status.value === "PAUSED") {
+  const handle = app.graphWorkflowHandle(checkout, runId.value);
+  const state = await handle.state();
+
+  if (!state.ok) {
+    console.error(`${state.error.code}: ${state.error.message}`);
+
+    return;
+  }
+
+  if (state.value === "PAUSED") {
     const resumed = await handle.resume();
 
     console.log(resumed.ok ? `resumed: ${String(resumed.value)}` : resumed.error.message);
@@ -523,18 +522,18 @@ export async function checkoutState(app: Horsies, text: string): Promise<void> {
 }
 ```
 
-- `app.workflowHandle(workflow, workflowId)` does no I/O. It has no build,
+- `app.graphWorkflowHandle(builder, runId)` does no I/O. It has no build,
   so `resultFor(nodeId, contract)` takes what the node runs: the task contract
-  of a task node, or the workflow contract of a sub-workflow node (read
-  with the child's declared output, or as `NoWorkflowOutput` for a child
+  of a task node, or the builder of a child graph node (read
+  with the child's declared output, or as `NoGraphOutput` for a child
   with no `outputType`, and open custom codes).
 - A read of a workflow that the app does not list is `noTypeAvailable`,
   before any statement.
 
-| `WorkflowReadError` `kind` | `code` | Fields | When |
+| `GraphWorkflowReadError` `kind` | `code` | Fields | When |
 |---|---|---|---|
 | `waitTimeout` | `WAIT_TIMEOUT` | - | The workflow had not ended when the wait ended |
-| `workflowNotFound` | `RUN_NOT_FOUND` | - | No workflow has the id (also the answer of a `resultFor` of an id that no workflow has) |
+| `runNotFound` | `RUN_NOT_FOUND` | - | No workflow has the id (also the answer of a `resultFor` of an id that no workflow has) |
 | `nodeNotFound` | `NODE_NOT_FOUND` | - | `resultFor`: the workflow has no node of the id |
 | `resultNotReady` | `RESULT_NOT_READY` | - | `resultFor`: the node exists and stores no result yet |
 | `resultDeserializationError` | `RESULT_DESERIALIZATION_ERROR` | `cause` | The stored value does not read with the handle's types |
@@ -596,10 +595,10 @@ its `HRS-nnn` code; the check fails.
 | `HRS-002` | A build with no node |
 | `HRS-003`, `HRS-004` | A node id outside the pattern or the length; two nodes with one id |
 | `HRS-006`, `HRS-011`, `HRS-012` | A node of another build (dependency, output, success policy) |
-| `HRS-009`, `HRS-010` | A `workflowContextFrom` node that is not a dependency; `workflowContextFrom` on a task without `workflowContext: true` |
+| `HRS-009`, `HRS-010` | A `graphContextFrom` node that is not a dependency; `graphContextFrom` on a task without `graphContext: true` |
 | `HRS-013` | A quorum outside 1 to the node's dependencies, or a required `h.taskOutcome` parameter under an `any` or quorum join |
 | `HRS-014`, `HRS-034` | A node queue that the app does not admit; a priority outside 1 to 100 |
-| `HRS-016`, `HRS-017` | An empty definition key; a key that another listed workflow has |
+| `HRS-017` | Two listed builders with one name, or one builder listed twice |
 | `HRS-019` | An input key that binds to no parameter, or an input that is not a plain object |
 | `HRS-020` | A missing parameter; a child workflow that the app does not list |
 | `HRS-022` | Parameters given to a child with `parameters: {}` |
@@ -608,7 +607,7 @@ its `HRS-nnn` code; the check fails.
 | `HRS-027`, `HRS-028` | A workflow with parameters and no check cases; a case that is not parameters of the workflow |
 | `HRS-029` | A build that throws or returns a thenable |
 | `HRS-031` | A value that does not encode or read back, or has another type |
-| `HRS-033` | An `onError` that is not `"fail"` or `"pause"` |
+| `HRS-033` | A returned `onError` that is not `"fail"` or `"pause"`; a builder name of more than 255 characters or with a lone surrogate; a `goodUntil` outside the years 1 to 9999; an `allowFailedDependencies` that is not `AllowFailed.none` or `AllowFailed.all` |
 | `HRS-036`, `HRS-037` | A sub-workflow nesting that reaches the depth limit, or includes itself with the same parameters |
 | `HRS-038` | More than 10,000 nodes |
 | `HRS-039` | The nesting walk of one root reached `MAX_CHECK_SUBWORKFLOW_BUILDS` child builds (`MAX_WORKFLOW_NODES` times `MAX_SUBWORKFLOW_DEPTH`, 320,000) |
@@ -643,20 +642,20 @@ what the cases reach.
 ```ts
 import {
   // Definitions and builds
-  defineWorkflow, type WorkflowContract, type WorkflowDefinition, type WorkflowBuilder,
-  type WorkflowBuild, type OnError, type CheckCase, type CheckCases, type BuildReturn,
+  defineGraphWorkflowBuilder, type GraphWorkflowBuilder, type GraphWorkflowBuilderDefinition,
+  type GraphWorkflowSpecBuilder, type GraphWorkflowBuild, type OnError, type CheckCase, type CheckCases,
+  type BuildReturn, type BuildReturnWithoutOutput, type NoGraphOutput, noGraphOutput,
   // Nodes
-  type NodeRef, type AnyNode, type JoinType, type TaskNodeOptions, type SubWorkflowNodeOptions,
-  type TaskOutcomeWire, type UpstreamValue, type UpstreamCode,
-  type SuccessPolicy, type SuccessCase, type WorkflowOutput, type SubWorkflowOutput,
-  type BuildReturnWithoutOutput, type NoWorkflowOutput,
+  type NodeRef, type AnyNode, type JoinType, type TaskNodeOptions, type GraphWorkflowNodeOptions,
+  type TaskOutcomeWire, type UpstreamValue, type UpstreamCode, AllowFailed,
+  type SuccessPolicy, type SuccessCase, type GraphWorkflowOutput,
   // Starts
-  WorkflowId, type StartOptions, type WorkflowStartError, type StartEnqueueFailed,
+  RunId, type StartOptions, type WorkflowStartError, type StartEnqueueFailed,
   // Handles
-  type WorkflowHandle, type WorkflowHandleById, type WorkflowReadError, type HandleCoreError,
-  type NodeResult, type WorkflowNodeInfo, type WorkflowStatus, WorkflowNodeStatus,
-  WORKFLOW_STATUSES, type SubWorkflowSummary, type SubWorkflowFailure, type TaskOutcome,
-  // The workflow context of a task
-  type RuntimeWorkflowContext, type WorkflowContext, type ContextReadError,
+  type GraphWorkflowHandle, type GraphWorkflowHandleById, type GraphWorkflowReadError, type HandleCoreError,
+  type NodeResult, type GraphNodeInfo, type WorkflowStatus, WorkflowNodeStatus,
+  WORKFLOW_STATUSES, type ChildRunSummary, type ChildRunFailure, type TaskOutcome,
+  // The graph context of a task
+  type RuntimeGraphContext, type GraphContext, type ContextReadError,
 } from "horsies";
 ```

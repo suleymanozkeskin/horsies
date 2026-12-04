@@ -8,7 +8,7 @@
 import { appCoreHandle, type CoreAccess } from "../app/core-access.ts";
 import type { NativeCoreHandle } from "../native/handle/addon.ts";
 import { unreachable } from "../wire/unreachable.ts";
-import type { TaskId, WorkflowId } from "../contract/ids.ts";
+import type { TaskId, RunId } from "../contract/ids.ts";
 import { cancelAddon, type CancelAddon } from "../native/facades/cancel.ts";
 import { healthAddon, type HealthAddon } from "../native/facades/health.ts";
 import { monitoringReadsAddon, type MonitoringReadsAddon } from "../native/facades/monitoring-reads.ts";
@@ -107,8 +107,8 @@ export interface Monitoring {
   getTaskDetail(taskId: TaskId): Promise<Result<TaskDetailRead, MonitoringQueryError>>;
   listWorkflowNames(): Promise<Result<readonly string[], MonitoringQueryError>>;
   listWorkflowRuns(query?: WorkflowRunsQuery): Promise<Result<readonly WorkflowRunSummary[], MonitoringReadError>>;
-  getWorkflowRun(workflowId: WorkflowId): Promise<Result<WorkflowRunRead, MonitoringQueryError>>;
-  getWorkflowNode(workflowId: WorkflowId, nodeIndex: number): Promise<Result<WorkflowNodeRead, MonitoringReadError>>;
+  getWorkflowRun(workflowId: RunId): Promise<Result<WorkflowRunRead, MonitoringQueryError>>;
+  getWorkflowNode(workflowId: RunId, nodeIndex: number): Promise<Result<WorkflowNodeRead, MonitoringReadError>>;
   listSchedules(): Promise<Result<readonly ScheduleStateInfo[], MonitoringQueryError>>;
   listWorkerStates(): Promise<Result<readonly WorkerStateSnapshot[], HealthReadError>>;
   getWorkerState(workerId: string): Promise<Result<WorkerStateRead, WorkerReadError>>;
@@ -191,8 +191,8 @@ export function createMonitoringArea(core: CoreAccess, native: MonitoringAddons 
     getTaskDetail: async (taskId: TaskId) => taskDetail(reads(), taskId),
     listWorkflowNames: async () => workflowNames(reads()),
     listWorkflowRuns: async (query: WorkflowRunsQuery = {}) => workflowRuns(reads(), query),
-    getWorkflowRun: async (workflowId: WorkflowId) => workflowRun(reads(), workflowId),
-    getWorkflowNode: async (workflowId: WorkflowId, nodeIndex: number) => workflowNode(reads(), workflowId, nodeIndex),
+    getWorkflowRun: async (workflowId: RunId) => workflowRun(reads(), workflowId),
+    getWorkflowNode: async (workflowId: RunId, nodeIndex: number) => workflowNode(reads(), workflowId, nodeIndex),
     listSchedules: async () => schedules(reads()),
     listWorkerStates: async () => workers(health()),
     getWorkerState: async (workerId: string) => worker(health(), workerId),

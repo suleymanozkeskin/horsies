@@ -19,7 +19,7 @@ export {
   type WidenedCodes,
 } from "./define-task.ts";
 
-export { type IdRefused, TaskId, WorkflowId } from "./ids.ts";
+export { type IdRefused, TaskId, RunId } from "./ids.ts";
 
 export { RESERVED_NON_TASK_CODES } from "../_catalog/task_code.ts";
 

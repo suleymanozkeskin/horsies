@@ -2320,3 +2320,160 @@ replace = '''
 command = 'uvx --with pyyaml pytest .github/scripts/test_group_verify.py::test_the_contract_check_of_a_program_commit_compares_with_its_checkpoint'
 expect = "fail"
 timeout_minutes = 10
+
+# ---- TypeScript graph workflow builders: the builder name, the returned object, the child spec and AllowFailed ----
+# Each mutation removes one rule: the duplicate builder name refusal, the explicit output member, the returned error
+# rule and its refusal, the builder name as the stored definition key of a run and of a child graph node, the child
+# spec lookup by builder name (package and bridge), and the AllowFailed mapping and its refusal of the old boolean.
+
+[[check]]
+id = "ts-builder-duplicate-name-refused"
+file = "clients/typescript/horsies/src/workflow/create-checks.ts"
+find = '''
+  if (first === undefined) {
+    names.set(name, builder);
+'''
+replace = '''
+  if (true) {
+    names.set(name, builder);
+'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/workflow/create-checks.test.ts -t "the name of another builder, and a builder listed twice"'''
+expect = "fail"
+
+[[check]]
+id = "ts-graph-output-member-required"
+file = "clients/typescript/horsies/src/workflow/checks.ts"
+find = '''
+  if (given === undefined) {
+    return err(noOutputMember());
+  }
+'''
+replace = '''
+  if (given === undefined) {
+    return ok(NO_OUTPUT);
+  }
+'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/workflow/no-output.test.ts -t "a build that leaves out the output member"'''
+expect = "fail"
+
+[[check]]
+id = "ts-returned-on-error-read"
+file = "clients/typescript/horsies/src/workflow/checks.ts"
+find = '''
+    case "pause":
+      return ok("PAUSE");
+'''
+replace = '''
+    case "pause":
+      return ok("FAIL");
+'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/workflow/spec-data.test.ts -t "a task node with an ALL join and no policy"'''
+expect = "fail"
+
+[[check]]
+id = "ts-returned-on-error-refused"
+file = "clients/typescript/horsies/src/workflow/checks.ts"
+find = '''
+      return err(invalidOnError(isString(given) ? `"${given}"` : "that is not a string"));
+'''
+replace = '''
+      return ok("FAIL");
+'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/workflow/checks.test.ts -t "a returned error rule outside fail and pause"'''
+expect = "fail"
+
+[[check]]
+id = "ts-run-definition-key-is-builder-name"
+file = "clients/typescript/horsies/src/workflow/spec-data.ts"
+find = '''
+    definition_key: { kind: "KEYED", key: spec.name },
+'''
+replace = '''
+    definition_key: { kind: "KEYED", key: "graph" },
+'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/workflow/spec-data.test.ts -t "a task node with an ALL join and no policy"'''
+expect = "fail"
+
+[[check]]
+id = "ts-child-node-key-is-builder-name"
+file = "clients/typescript/horsies/src/workflow/spec-data.ts"
+find = '''
+      return { kind: "SUB_WORKFLOW", definition_key: value.builderName, params: value.params };
+'''
+replace = '''
+      return { kind: "SUB_WORKFLOW", definition_key: "child", params: value.params };
+'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/workflow/spec-data.test.ts -t "sub-workflow nodes: NOT_GIVEN with"'''
+expect = "fail"
+
+[[check]]
+id = "ts-child-spec-lookup-by-builder-name"
+file = "clients/typescript/horsies/src/workflow/child-spec.ts"
+find = '''
+  const listed = registry.byName(call.builderName);
+'''
+replace = '''
+  const listed = registry.byName(call.inputText);
+'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/workflow/handle.test.ts -t "a listed child with params that decode"'''
+expect = "fail"
+
+[[check]]
+id = "bridge-child-spec-unlisted-builder-name"
+file = "clients/typescript/bridge/src/workflows/child_spec_source.rs"
+find = '''
+    if !listed.holds(builder_name) {
+'''
+replace = '''
+    if false && !listed.holds(builder_name) {
+'''
+command = 'cargo test -p horsies-typescript --lib -- workflows::child_spec_source::tests::a_builder_name_that_the_app_does_not_list_fails_to_load_before_the_input_is_read'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "bridge-child-spec-call-carries-builder-name"
+file = "clients/typescript/bridge/src/workflows/child_spec_source.rs"
+find = '''
+            builder_name: builder_name.to_owned(),
+'''
+replace = '''
+            builder_name: String::new(),
+'''
+command = 'cargo test -p horsies-typescript --lib -- workflows::child_spec_source::tests::a_built_spec_that_the_core_reads_is_the_child'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "ts-allow-failed-all-stores-true"
+file = "clients/typescript/horsies/src/workflow/spec-data.ts"
+find = '''
+    case "all":
+      return true;
+'''
+replace = '''
+    case "all":
+      return false;
+'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/workflow/spec-data.test.ts -t "the failure tolerance"'''
+expect = "fail"
+
+[[check]]
+id = "ts-allow-failed-old-boolean-refused"
+file = "clients/typescript/horsies/src/workflow/node-checks.ts"
+find = '''
+    case "none":
+    case "all":
+      return [];
+    default:
+      return [
+'''
+replace = '''
+    case "none":
+    case "all":
+    default:
+      return [];
+      return [
+'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/workflow/checks.test.ts -t "a failure tolerance of true"'''
+expect = "fail"

@@ -1,12 +1,12 @@
 // `h.taskOutcome(contract)`: a task input parameter that a workflow node fills with the outcome of an upstream task or
-// sub-workflow. The contract gives the type: its output value and its codes. The kind of the parameter holds the
+// child graph. The contract gives the type: its output value and its codes. The kind of the parameter holds the
 // output kind of the contract (`UpstreamOutput`); a contract whose output has no stored form gives a parameter that
 // `checkParameters` refuses.
 
 import type { AnyTaskContract, contractTypes } from "../contract/define-task.ts";
 import type { SchemaValue } from "../contract/schema.ts";
-import type { AnyWorkflowContract, workflowTypes } from "../workflow/define.ts";
-import type { SubWorkflowOutput } from "../workflow/node.ts";
+import type { AnyGraphWorkflowBuilder, graphWorkflowBuilderTypes } from "../workflow/define.ts";
+import type { GraphWorkflowOutput } from "../workflow/node.ts";
 import type { Kind, TaskOutcomeKind, UpstreamOutput } from "./kinds.ts";
 import { unreachable } from "./unreachable.ts";
 import type { TaskOutcome } from "./task-error.ts";
@@ -14,17 +14,17 @@ import type { Wire } from "./wire-type.ts";
 
 /**
  * The wire type of the outcome of the upstream `C`: for a task contract, its output value and its codes; for a
- * workflow contract, the success value of a sub-workflow node of it (its output value, or `NoWorkflowOutput` for a
- * workflow with no `outputType`) and any code (a workflow holds the codes of many tasks). A sender never gives it (its sent type is `never`).
+ * graph workflow builder, the success value of a child graph node of it (its output value, or `NoGraphOutput` for a
+ * builder with no `outputType`) and any code (a graph holds the codes of many tasks). A sender never gives it (its sent type is `never`).
  *
  * The core refuses a stored custom code that a task contract with `errorCodes` does not declare, before the body runs. A task
- * contract with no `errorCodes` and a workflow contract allow every custom code (their code type is `string`).
+ * contract with no `errorCodes` and a graph workflow builder allow every custom code (their code type is `string`).
  */
-export type TaskOutcomeWire<C extends AnyTaskContract | AnyWorkflowContract> = Wire<
+export type TaskOutcomeWire<C extends AnyTaskContract | AnyGraphWorkflowBuilder> = Wire<
   C extends AnyTaskContract
     ? TaskOutcome<SchemaValue<C[typeof contractTypes]["output"]>, C[typeof contractTypes]["code"]>
-    : C extends AnyWorkflowContract
-      ? TaskOutcome<SubWorkflowOutput<C[typeof workflowTypes]["build"]>, string>
+    : C extends AnyGraphWorkflowBuilder
+      ? TaskOutcome<GraphWorkflowOutput<C[typeof graphWorkflowBuilderTypes]["build"]>, string>
       : never,
   never,
   "required",

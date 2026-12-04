@@ -21,7 +21,7 @@ import {
   type TaskError,
   type TaskId,
   type TaskOutcome,
-  type WorkflowHandleBase,
+  type GraphWorkflowHandleBase,
   type BuildReturn,
 } from "../../../horsies/src/index.ts";
 import type { TaskSendOptions } from "../../../horsies/src/send/options.ts";
@@ -134,7 +134,7 @@ export async function runSendCommand(app: Horsies, name: string, output: SendOut
 type TaskLine = { readonly taskId: TaskId; readonly contract: AnyTaskContract };
 
 /** The handle operations of a started workflow that the actions use. */
-type StartedWorkflow = Pick<WorkflowHandleBase<BuildReturn>, "workflowId" | "pause" | "resume" | "cancel">;
+type StartedWorkflow = Pick<GraphWorkflowHandleBase<BuildReturn>, "runId" | "pause" | "resume" | "cancel">;
 
 /**
  * The lines of `scenario`: its sends, its reruns, its workflow starts, its actions and its pings, in this order.
@@ -158,7 +158,7 @@ export async function runSends(app: Horsies, scenario: Scenario): Promise<Result
       return started;
     }
 
-    lines.push(workflowLineText(handles.length, started.value.workflowId));
+    lines.push(workflowLineText(handles.length, started.value.runId));
     handles.push(started.value);
   }
 

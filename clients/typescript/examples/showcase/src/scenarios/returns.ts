@@ -13,7 +13,7 @@ import { type ScenarioContext, sendErrorText } from "./context.ts";
 const RETURN_DIGITS = 5;
 
 /** The return id and the workflow id of a started return. */
-export type StartedReturn = { readonly returnId: string; readonly workflowId: string };
+export type StartedReturn = { readonly returnId: string; readonly runId: string };
 
 /** Start the returns review of `quantity` units of `sku` of `orderId`. */
 export async function startReturn(
@@ -32,6 +32,6 @@ export async function startReturn(
   const started = await context.showcase.app.start(returnsReview, { returnId, orderId, sku, quantity });
 
   return started.ok
-    ? ok({ returnId, workflowId: started.value.workflowId })
+    ? ok({ returnId, runId: started.value.runId })
     : err(`start returns_review ${returnId}: ${sendErrorText(started.error)}`);
 }

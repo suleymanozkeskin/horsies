@@ -4,12 +4,12 @@
 
 import {
   defineTask,
-  defineWorkflow,
+  defineGraphWorkflowBuilder,
   h,
   type Horsies,
   type TaskOutcome,
-  type WorkflowContext,
-  WorkflowId,
+  type GraphContext,
+  RunId,
 } from "../../../horsies/src/index.ts";
 
 declare const app: Horsies;
@@ -34,10 +34,9 @@ const charge = defineTask({
   errorCodes: ["PAYMENT_DECLINED"],
 });
 
-const fulfil = defineWorkflow(
+const fulfil = defineGraphWorkflowBuilder(
   {
     name: "fulfil",
-    definitionKey: "shop.fulfil.v1",
     outputType: Receipt,
     parameters: { orderId: h.uuid() },
     checkCases: [{ orderId: "0190a5b2-7c3d-7e4f-8a9b-0c1d2e3f4a5b" }],
@@ -50,7 +49,7 @@ const fulfil = defineWorkflow(
   },
 );
 
-export async function startAndRead(workflowId: WorkflowId): Promise<void> {
+export async function startAndRead(workflowId: RunId): Promise<void> {
   const started = await app.start(fulfil, { orderId: workflowId }, { workflowId });
 
   if (!started.ok) {
@@ -108,7 +107,7 @@ export async function startAndRead(workflowId: WorkflowId): Promise<void> {
   void (await wf.resume());
   void (await wf.cancel());
 
-  const again = app.workflowHandle(fulfil, wf.workflowId);
+  const again = app.graphWorkflowHandle(fulfil, wf.runId);
   const byId = await again.resultFor("charge", charge);
 
   if (byId.ok) {
@@ -123,7 +122,7 @@ export async function startAndRead(workflowId: WorkflowId): Promise<void> {
 }
 
 /** The reads of the workflow context: a task node's outcome, and a sub-workflow node's summary and output. */
-export function readContext(context: WorkflowContext): void {
+export function readContext(context: GraphContext): void {
   const output = context.outputFor("child", fulfil);
   const summary = context.summaryFor("child");
 

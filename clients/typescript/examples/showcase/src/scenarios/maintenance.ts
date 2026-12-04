@@ -1,6 +1,6 @@
 // `maintenance`: start the five maintenance workflows.
 
-import type { AnyWorkflowContract, Result } from "horsies";
+import type { AnyGraphWorkflowBuilder, Result } from "horsies";
 
 import { err, ok } from "../result.ts";
 import { customerWinback } from "../workflows/customer-winback.ts";
@@ -12,20 +12,20 @@ import { type ScenarioContext, sendErrorText, withScenario } from "./context.ts"
 import { bullet, heading, say } from "./output.ts";
 
 /** Start `workflow`, which takes no params, and print its id. */
-async function startWorkflow(context: ScenarioContext, workflow: AnyWorkflowContract): Promise<Result<void, string>> {
+async function startWorkflow(context: ScenarioContext, workflow: AnyGraphWorkflowBuilder): Promise<Result<void, string>> {
   const started = await context.showcase.app.start(workflow, {});
 
   if (!started.ok) {
     return err(`start ${workflow.name}: ${sendErrorText(started.error)}`);
   }
 
-  bullet(`${workflow.name}: ${started.value.workflowId}`);
+  bullet(`${workflow.name}: ${started.value.runId}`);
 
   return ok(undefined);
 }
 
 /** The maintenance workflows, in their start order. */
-const MAINTENANCE_WORKFLOWS: readonly AnyWorkflowContract[] = [
+const MAINTENANCE_WORKFLOWS: readonly AnyGraphWorkflowBuilder[] = [
   priceSync,
   customerWinback,
   warehouseTransfer,

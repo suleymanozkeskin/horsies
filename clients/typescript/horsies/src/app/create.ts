@@ -45,9 +45,9 @@ import { tracingSettingOf } from "../telemetry/tracing-config.ts";
 import { registeredHandlers } from "../events/register.ts";
 import { ClientDefect } from "../thrown-errors.ts";
 import type { QueueSetup } from "../config/queues.ts";
-import type { AnyWorkflowContract } from "../workflow/define.ts";
+import type { AnyGraphWorkflowBuilder } from "../workflow/define.ts";
 import { admittedQueueNames, mainThreadWorkflowCore } from "../workflow/core.ts";
-import { checkWorkflowsAtCreate } from "../workflow/create-checks.ts";
+import { checkBuildersAtCreate } from "../workflow/create-checks.ts";
 import type { WorkflowRegistry } from "../workflow/registry.ts";
 import type { NonEmpty } from "../wire/builders.ts";
 import { err, ok, type Result } from "../wire/result.ts";
@@ -79,8 +79,11 @@ import { initialSuppression, type ProcessStart, processStart, SuppressionState }
 export type HorsiesConfig = AppConfigInput & {
   /** Every task contract of the app. A send of a contract that is not listed is refused. */
   readonly tasks: readonly AnyTaskContract[];
-  /** Every workflow contract of the app. A start, or a sub-workflow node, of an unlisted workflow is refused. */
-  readonly workflows?: readonly AnyWorkflowContract[];
+  /**
+   * Every graph workflow builder of the app, each with its own name. A start of an unlisted builder, or a child graph
+   * node of one, is refused.
+   */
+  readonly graphWorkflowBuilders?: readonly AnyGraphWorkflowBuilder[];
   /**
    * The schedules of the app and the switches of the scheduler; the `scheduler` command runs them. Each refusal of the
    * section (a contract that the app does not list, a queue that it does not admit, an input that does not fit the task
@@ -145,8 +148,8 @@ export function createApp(config: HorsiesConfig, environment: CreateEnvironment)
   const queues = queueSetupOf(config);
   const list = checkContractList(config.tasks, queues);
 
-  const workflows = checkWorkflowsAtCreate({
-    workflows: config.workflows ?? [],
+  const workflows = checkBuildersAtCreate({
+    builders: config.graphWorkflowBuilders ?? [],
     tasks: contractLookupOf(list.entries),
     queues,
   });

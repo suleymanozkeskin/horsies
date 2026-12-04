@@ -74,7 +74,7 @@ export function appConfig(url: string, schedule: ScheduleSection = ACME_SCHEDULE
     },
     resendOnTransientError: true,
     tasks: ALL_TASKS,
-    workflows: ALL_WORKFLOWS,
+    graphWorkflowBuilders: ALL_WORKFLOWS,
     schedule,
   };
 }

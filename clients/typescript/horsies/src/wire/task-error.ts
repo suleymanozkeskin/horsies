@@ -25,8 +25,8 @@ export type ExceptionRecord = {
   readonly traceback: string;
 };
 
-/** The summary of a child workflow that failed. */
-export type SubWorkflowSummary = {
+/** The summary of a child run that ended. */
+export type ChildRunSummary = {
   readonly status: WorkflowStatus;
   /** The child's output, `null` when it has none. */
   readonly output: JsonValue;
@@ -38,8 +38,8 @@ export type SubWorkflowSummary = {
   readonly errorSummary: string | null;
 };
 
-/** The child workflow of a sub-workflow node that failed. */
-export type SubWorkflowFailure = { readonly workflowId: string; readonly summary: SubWorkflowSummary };
+/** The child run of a child graph node that failed: its run id and its summary. */
+export type ChildRunFailure = { readonly childRunId: string; readonly childRunSummary: ChildRunSummary };
 
 /**
  * The error of a task, told apart by `kind`: `custom` holds a code that the task declares (`E`), `builtIn` a code of
@@ -55,8 +55,8 @@ export type TaskError<E extends string = string> =
       readonly data: JsonValue;
       /** The exception record, `null` when horsies recorded none. */
       readonly exception: ExceptionRecord | null;
-      /** The failed child workflow, `null` for an error that is not a sub-workflow failure. */
-      readonly subWorkflow: SubWorkflowFailure | null;
+      /** The failed child run, `null` for an error that is not the failure of a child run. */
+      readonly childRun: ChildRunFailure | null;
     }
   | {
       readonly kind: "builtIn";
@@ -67,8 +67,8 @@ export type TaskError<E extends string = string> =
       readonly data: JsonValue;
       /** The exception record, `null` when horsies recorded none. */
       readonly exception: ExceptionRecord | null;
-      /** The failed child workflow, `null` for an error that is not a sub-workflow failure. */
-      readonly subWorkflow: SubWorkflowFailure | null;
+      /** The failed child run, `null` for an error that is not the failure of a child run. */
+      readonly childRun: ChildRunFailure | null;
     };
 
 /** The outcome of a task: its value, or its error. */

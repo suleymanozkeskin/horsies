@@ -5,7 +5,7 @@
 import { defineTask, type Horsies } from "../../../horsies/src/index.ts";
 import { h } from "../../../horsies/src/wire/public.ts";
 import type { TaskOutcomeWire } from "../../../horsies/src/wire/public.ts";
-import { defineWorkflow, type UpstreamCode, type UpstreamValue } from "../../../horsies/src/workflow/public.ts";
+import { defineGraphWorkflowBuilder, type UpstreamCode, type UpstreamValue } from "../../../horsies/src/workflow/public.ts";
 
 declare const app: Horsies;
 
@@ -22,10 +22,9 @@ const validateOrder = defineTask({
 
 const emptyOnly = defineTask({ name: "empty_only", input: {}, output: h.object({ total: h.int() }), errorCodes: ["EMPTY_ORDER"] });
 
-const regionTotal = defineWorkflow(
+const regionTotal = defineGraphWorkflowBuilder(
   {
     name: "region_total",
-    definitionKey: "tests.region_total.v1",
     parameters: { region: h.string() },
     outputType: h.object({ total: h.int() }),
     checkCases: [{ region: "eu" }],
@@ -70,12 +69,12 @@ export const sum = app.implement(sumRegions, ({ region }, { ok }) =>
   ok(region.kind === "succeeded" ? region.value.total : 0),
 );
 
-export const fulfil = defineWorkflow(
-  { name: "fulfil", definitionKey: "tests.fulfil.v1", parameters: {}, outputType: h.int() },
+export const fulfil = defineGraphWorkflowBuilder(
+  { name: "fulfil", parameters: {}, outputType: h.int() },
   (w) => {
     const validated = w.task(validateOrder, {}, { nodeId: "validate" });
     const emptyChecked = w.task(emptyOnly, {}, { nodeId: "empty_only" });
-    const eu = w.subWorkflow(regionTotal, { region: "eu" }, { nodeId: "eu" });
+    const eu = w.graphWorkflow(regionTotal, { region: "eu" }, { nodeId: "eu" });
 
     w.task(chargeOrder, { order: validated }, { nodeId: "charge" });
     w.task(chargeOrder, { order: emptyChecked }, { nodeId: "charge_empty_only" });
@@ -84,10 +83,9 @@ export const fulfil = defineWorkflow(
   },
 );
 
-export const child = defineWorkflow(
+export const child = defineGraphWorkflowBuilder(
   {
     name: "child",
-    definitionKey: "tests.child.v1",
     parameters: { order: h.taskOutcome(validateOrder), note: h.string().optional() },
     outputType: h.int(),
     checkCases: [
@@ -101,7 +99,7 @@ export const child = defineWorkflow(
             message: null,
             data: null,
             exception: null,
-            subWorkflow: null,
+            childRun: null,
           },
         },
         note: "empty",

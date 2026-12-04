@@ -1,6 +1,6 @@
 // The workflow context in a child: the `workflow_context` member that the core writes into the input of a task with
-// `workflowContext: true` (a node with `workflowContextFrom`) is the runtime's `context`; an input with no member (a direct send, a
-// node with no `workflowContextFrom`) gives `noContext`; a member that does not read is `WORKER_SERIALIZATION_ERROR`; the input of
+// `graphContext: true` (a node with `graphContextFrom`) is the runtime's `context`; an input with no member (a direct send, a
+// node with no `graphContextFrom`) gives `noContext`; a member that does not read is `WORKER_SERIALIZATION_ERROR`; the input of
 // a task that takes no context decodes as it is; the plan gives the context use of each task to the child host.
 
 import assert from "node:assert/strict";
@@ -15,7 +15,7 @@ import { defineTask } from "../../../horsies/src/contract/public.ts";
 import type { ChildPost } from "../../../horsies/src/native/child/addon.ts";
 import type { CoreDefect } from "../../../horsies/src/thrown-errors.ts";
 import { h } from "../../../horsies/src/wire/public.ts";
-import type { RuntimeWorkflowContext } from "../../../horsies/src/workflow/context.ts";
+import type { RuntimeGraphContext } from "../../../horsies/src/workflow/context.ts";
 import { FakeChildNative, settled } from "./child-native.ts";
 import { RecordingMarks, RUN_TASK_ID } from "./support.ts";
 
@@ -25,18 +25,18 @@ const WORKFLOW_ID = "0190a5b2-7c3d-7e4f-8a9b-0c1d2e3f4a5d";
 const produce = defineTask({ name: "produce", input: {}, output: h.int() });
 
 /** A task that takes the workflow context. */
-const audit = defineTask({ name: "audit", input: { n: h.int() }, output: h.null(), workflowContext: true });
+const audit = defineTask({ name: "audit", input: { n: h.int() }, output: h.null(), graphContext: true });
 
 /** A task that takes no context. */
 const plain = defineTask({ name: "plain", input: { n: h.int() }, output: h.null() });
 
-/** The `workflow_context` member that the core writes for a node whose `workflowContextFrom` names the node `produce`. */
+/** The `workflow_context` member that the core writes for a node whose `graphContextFrom` names the node `produce`. */
 const CONTEXT_MEMBER =
   `{"workflow_id":"${WORKFLOW_ID}","task_index":2,"task_name":"audit",` +
   `"results_by_id":{"produce":{"__h_task_result__":true,"ok":10,"err":null}},"summaries_by_id":{}}`;
 
 /** What a body saw: its input and the workflow context of its runtime. */
-type Seen = { readonly input: object; readonly context: RuntimeWorkflowContext };
+type Seen = { readonly input: object; readonly context: RuntimeGraphContext };
 
 function served(implementations: readonly ImplementationParts[]): {
   readonly post: (post: ChildPost) => void;
@@ -70,7 +70,7 @@ function auditChild(seen: Seen[]): ReturnType<typeof served> {
       implementationOf(
         audit,
         (input, runtime) => {
-          seen.push({ input, context: runtime.workflowContext });
+          seen.push({ input, context: runtime.graphContext });
 
           return runtime.ok(null);
         },
@@ -81,7 +81,7 @@ function auditChild(seen: Seen[]): ReturnType<typeof served> {
 }
 
 describe("the workflow context in a child", () => {
-  test("a node with workflowContextFrom: the workflow_context member is the runtime's context, and the parameters decode without it", async () => {
+  test("a node with graphContextFrom: the workflow_context member is the runtime's context, and the parameters decode without it", async () => {
     const seen: Seen[] = [];
     const child = auditChild(seen);
 
@@ -99,7 +99,7 @@ describe("the workflow context in a child", () => {
     assert.deepEqual(child.native.values, [[3n, "null"]]);
   });
 
-  test("a direct send and a node with no workflowContextFrom: an input with no workflow_context member gives noContext", async () => {
+  test("a direct send and a node with no graphContextFrom: an input with no workflow_context member gives noContext", async () => {
     const seen: Seen[] = [];
     const child = auditChild(seen);
 
@@ -119,7 +119,7 @@ describe("the workflow context in a child", () => {
     assert.deepEqual(child.native.errors[0]?.[1].code, { kind: "builtIn", code: "WORKER_SERIALIZATION_ERROR" });
     assert.deepEqual(child.native.errors[0]?.[1].message, {
       kind: "text",
-      text: "task input does not decode as audit.input: the workflow context workflow_id: not a UUID in the lower-case 8-4-4-4-12 form",
+      text: "task input does not decode as audit.input: the graph context workflow_id: not a UUID in the lower-case 8-4-4-4-12 form",
     });
     assert.deepEqual(child.defects, []);
   });
@@ -150,7 +150,7 @@ describe("the workflow context in a child", () => {
     assert.deepEqual(child.native.errors[0]?.[1].code, { kind: "builtIn", code: "WORKER_SERIALIZATION_ERROR" });
   });
 
-  test("the child host registers a task with workflowContext: true as TAKES_CONTEXT, any other task as NO_CONTEXT", () => {
+  test("the child host registers a task with graphContext: true as TAKES_CONTEXT, any other task as NO_CONTEXT", () => {
     assert.deepEqual([taskContextUseOf(audit), taskContextUseOf(plain)], ["TAKES_CONTEXT", "NO_CONTEXT"]);
   });
 });

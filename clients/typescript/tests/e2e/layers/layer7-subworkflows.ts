@@ -9,7 +9,7 @@
 //
 // Each Python case whose parent has no output node runs here twice: with an output node, reading the other nodes
 // through `results` and `resultFor`, and with a parent that has no `outputType`, reading the outcome of each
-// node through `results`; `get` gives `NoWorkflowOutput`.
+// node through `results`; `get` gives `NoGraphOutput`.
 
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -114,7 +114,7 @@ describe("layer 7: sub-workflows", () => {
     await suite.worker("isolated-1");
 
     const handle = await startedHandle("success_surface", suite.app.start(parents.successSurface, {}));
-    const [node, ...rest] = await endedNodes(suite.rows, handle.workflowId, "COMPLETED", WORKFLOW_WAIT_MS);
+    const [node, ...rest] = await endedNodes(suite.rows, handle.runId, "COMPLETED", WORKFLOW_WAIT_MS);
 
     assert.ok(node !== undefined);
     assert.deepEqual(rest, []);
@@ -127,21 +127,21 @@ describe("layer 7: sub-workflows", () => {
     assert.ok(info !== undefined);
     assert.deepEqual(otherInfos, []);
     assert.equal(info.status, "COMPLETED");
-    assert.deepEqual(info.subWorkflowId, { kind: "recorded", value: childId });
+    assert.deepEqual(info.childRunId, { kind: "recorded", value: childId });
     assert.deepEqual(info.result, { kind: "recorded", value: { kind: "outcome", outcome: { kind: "succeeded", value: SUB_OK_VALUE } } });
-    assert.ok(info.subWorkflowSummary.kind === "recorded", "the node info holds the summary of the ended child");
+    assert.ok(info.childRunSummary.kind === "recorded", "the node info holds the summary of the ended child");
     assert.deepEqual(
-      [info.subWorkflowSummary.value.status, info.subWorkflowSummary.value.output, info.subWorkflowSummary.value.totalNodes],
+      [info.childRunSummary.value.status, info.childRunSummary.value.output, info.childRunSummary.value.totalNodes],
       ["COMPLETED", SUB_OK_VALUE, 1],
     );
-    assert.equal(info.subWorkflowSummary.value.completedNodes, 1);
+    assert.equal(info.childRunSummary.value.completedNodes, 1);
     assert.equal(await nodeValue("the child node", handle.resultFor("e2e_sub_success_child")), SUB_OK_VALUE);
 
     const child = await workflowRow(suite.rows, childId);
 
     assert.deepEqual(
       [child.status, child.parentWorkflowId, child.parentTaskIndex, child.depth, child.rootWorkflowId],
-      ["COMPLETED", handle.workflowId, node.taskIndex, 1, handle.workflowId],
+      ["COMPLETED", handle.runId, node.taskIndex, 1, handle.runId],
     );
   });
 
@@ -149,7 +149,7 @@ describe("layer 7: sub-workflows", () => {
     await suite.worker("isolated-1");
 
     const handle = await startedHandle("failure_fail_policy", suite.app.start(parents.failureFailPolicy, {}));
-    const [node] = await endedNodes(suite.rows, handle.workflowId, "FAILED", WORKFLOW_WAIT_MS);
+    const [node] = await endedNodes(suite.rows, handle.runId, "FAILED", WORKFLOW_WAIT_MS);
 
     assert.ok(node !== undefined);
     assert.equal(node.status, "FAILED");
@@ -157,15 +157,15 @@ describe("layer 7: sub-workflows", () => {
     const childId = childIdOf(node);
 
     failedChildOf(await nodeOutcome("the child node", handle.resultFor("e2e_sub_failure_child")), childId);
-    assert.ok((await workflowRow(suite.rows, handle.workflowId)).error?.includes(childId), "the workflow error names the child");
+    assert.ok((await workflowRow(suite.rows, handle.runId)).error?.includes(childId), "the workflow error names the child");
     subWorkflowFailure(await workflowError(handle), childId);
 
     const [info] = await handleCall("the node infos", handle.nodes());
 
     assert.ok(info !== undefined);
     assert.equal(info.status, "FAILED");
-    assert.deepEqual(info.subWorkflowId, { kind: "recorded", value: childId });
-    assert.ok(info.subWorkflowSummary.kind === "recorded" && info.subWorkflowSummary.value.status === "FAILED");
+    assert.deepEqual(info.childRunId, { kind: "recorded", value: childId });
+    assert.ok(info.childRunSummary.kind === "recorded" && info.childRunSummary.value.status === "FAILED");
     assert.ok(info.result.kind === "recorded" && info.result.value.kind === "outcome", "the node info holds a result that reads");
     failedChildOf(info.result.value.outcome, childId);
   });
@@ -175,17 +175,17 @@ describe("layer 7: sub-workflows", () => {
 
     const handle = await startedHandle("failure_pause_policy", suite.app.start(parents.failurePausePolicy, {}));
 
-    await waitForWorkflowStatus(suite.rows, handle.workflowId, "PAUSED", WORKFLOW_WAIT_MS);
+    await waitForWorkflowStatus(suite.rows, handle.runId, "PAUSED", WORKFLOW_WAIT_MS);
     assert.equal(await workflowCode(handle), "RUN_PAUSED");
 
-    const node = nodeById(await workflowNodes(suite.rows, handle.workflowId), "e2e_sub_pause_child");
+    const node = nodeById(await workflowNodes(suite.rows, handle.runId), "e2e_sub_pause_child");
     const childId = childIdOf(node);
 
     assert.equal(node.status, "FAILED");
     failedChildOf(await nodeOutcome("the child node", handle.resultFor("e2e_sub_pause_child")), childId);
-    assert.ok((await workflowRow(suite.rows, handle.workflowId)).error?.includes(childId), "the paused workflow stores the child's failure");
+    assert.ok((await workflowRow(suite.rows, handle.runId)).error?.includes(childId), "the paused workflow stores the child's failure");
     assert.equal(await handleCall("resume", handle.resume()), true);
-    await endedNodes(suite.rows, handle.workflowId, "FAILED", WORKFLOW_WAIT_MS);
+    await endedNodes(suite.rows, handle.runId, "FAILED", WORKFLOW_WAIT_MS);
     subWorkflowFailure(await workflowError(handle), childId);
   });
 
@@ -206,7 +206,7 @@ describe("layer 7: sub-workflows", () => {
     await suite.worker("isolated-1");
 
     const handle = await startedHandle("failure_args_context_probe", suite.app.start(parents.failureArgsContextProbe, {}));
-    const nodes = await endedNodes(suite.rows, handle.workflowId, "COMPLETED", WORKFLOW_WAIT_MS);
+    const nodes = await endedNodes(suite.rows, handle.runId, "COMPLETED", WORKFLOW_WAIT_MS);
     const childId = childIdOf(nodeById(nodes, parents.FAILURE_PROBE_CHILD));
 
     assert.deepEqual(await workflowValue(handle), {
@@ -222,7 +222,7 @@ describe("layer 7: sub-workflows", () => {
     await suite.worker("isolated-2");
 
     const handle = await startedHandle("optional_failed_child", suite.app.start(parents.optionalFailedChild, {}));
-    const nodes = await endedNodes(suite.rows, handle.workflowId, "COMPLETED", WORKFLOW_WAIT_MS);
+    const nodes = await endedNodes(suite.rows, handle.runId, "COMPLETED", WORKFLOW_WAIT_MS);
     const optional = nodeById(nodes, "e2e_sub_outputless_fail_child");
 
     assert.equal(await workflowValue(handle), "required_ok");
@@ -239,7 +239,7 @@ describe("layer 7: sub-workflows", () => {
     await suite.worker("isolated-4");
 
     const handle = await startedHandle("parallel_children", suite.app.start(parents.parallelChildren, {}));
-    const nodes = await endedNodes(suite.rows, handle.workflowId, "COMPLETED", WORKFLOW_WAIT_MS);
+    const nodes = await endedNodes(suite.rows, handle.runId, "COMPLETED", WORKFLOW_WAIT_MS);
 
     assert.deepEqual(statusesOf(nodes), ["COMPLETED", "FAILED"]);
 
@@ -251,7 +251,7 @@ describe("layer 7: sub-workflows", () => {
     failedChildOf(await nodeOutcome("the failed child", handle.resultFor("e2e_sub_parallel_fail_child")), failedChild);
     assert.deepEqual(
       (await handleCall("the node infos", handle.nodes())).map((info) =>
-        info.subWorkflowSummary.kind === "recorded" ? info.subWorkflowSummary.value.status : "notRecorded",
+        info.childRunSummary.kind === "recorded" ? info.childRunSummary.value.status : "notRecorded",
       ),
       ["COMPLETED", "FAILED"],
     );
@@ -264,7 +264,7 @@ describe("layer 7: sub-workflows", () => {
 
     assert.equal(await workflowValue(handle), SUB_OK_VALUE);
 
-    const tree = await workflowTree(suite.rows, handle.workflowId);
+    const tree = await workflowTree(suite.rows, handle.runId);
     const [root, middle, leaf] = tree;
 
     assert.deepEqual(
@@ -272,27 +272,27 @@ describe("layer 7: sub-workflows", () => {
       [0, 1, 2],
     );
     assert.ok(root !== undefined && middle !== undefined && leaf !== undefined);
-    assert.deepEqual([root.id, root.parentWorkflowId], [handle.workflowId, null]);
-    assert.deepEqual([middle.parentWorkflowId, middle.rootWorkflowId, middle.status], [handle.workflowId, handle.workflowId, "COMPLETED"]);
-    assert.deepEqual([leaf.parentWorkflowId, leaf.rootWorkflowId, leaf.status], [middle.id, handle.workflowId, "COMPLETED"]);
+    assert.deepEqual([root.id, root.parentWorkflowId], [handle.runId, null]);
+    assert.deepEqual([middle.parentWorkflowId, middle.rootWorkflowId, middle.status], [handle.runId, handle.runId, "COMPLETED"]);
+    assert.deepEqual([leaf.parentWorkflowId, leaf.rootWorkflowId, leaf.status], [middle.id, handle.runId, "COMPLETED"]);
   });
 
   e2eTest("a nested failure reaches each level: the root reads the middle child's failure, the middle the leaf's", "default", async (suite) => {
     await suite.worker("isolated-1");
 
     const handle = await startedHandle("nested_failure", suite.app.start(parents.nestedFailure, {}));
-    const [node] = await endedNodes(suite.rows, handle.workflowId, "FAILED", WORKFLOW_WAIT_MS);
+    const [node] = await endedNodes(suite.rows, handle.runId, "FAILED", WORKFLOW_WAIT_MS);
 
     assert.ok(node !== undefined);
 
     const middleId = childIdOf(node);
 
-    assert.equal(subWorkflowFailure(await workflowError(handle), middleId).summary.failedNodes, 1);
+    assert.equal(subWorkflowFailure(await workflowError(handle), middleId).childRunSummary.failedNodes, 1);
 
     const leafId = childIdOf(nodeById(await workflowNodes(suite.rows, middleId), CHILD_NODE));
-    const middle = suite.app.workflowHandle(subNestedFailMiddle, middleId);
+    const middle = suite.app.graphWorkflowHandle(subNestedFailMiddle, middleId);
 
-    assert.equal(subWorkflowFailure(await workflowError(middle), leafId).summary.failedNodes, 1);
+    assert.equal(subWorkflowFailure(await workflowError(middle), leafId).childRunSummary.failedNodes, 1);
     failedChildOf(await nodeOutcome("the node of the middle child", middle.resultFor(CHILD_NODE, subFail)), leafId);
   });
 
@@ -311,7 +311,7 @@ describe("layer 7: sub-workflows", () => {
 
     assert.equal(await workflowValue(handle), 30);
 
-    const report = childIdOf(nodeById(await workflowNodes(suite.rows, handle.workflowId), "report"));
+    const report = childIdOf(nodeById(await workflowNodes(suite.rows, handle.runId), "report"));
 
     assert.deepEqual(
       (await workflowNodes(suite.rows, report)).map((node) => [node.nodeId, node.status]),
@@ -328,7 +328,7 @@ describe("layer 7: sub-workflows", () => {
     await suite.worker("isolated-1");
 
     const handle = await startedHandle("child_from_failed_upstream", suite.app.start(parents.childFromFailedUpstream, {}));
-    const nodes = await endedNodes(suite.rows, handle.workflowId, "COMPLETED", WORKFLOW_WAIT_MS);
+    const nodes = await endedNodes(suite.rows, handle.runId, "COMPLETED", WORKFLOW_WAIT_MS);
 
     assert.deepEqual(statusesOf(nodes), ["FAILED", "COMPLETED"]);
     assert.deepEqual(await workflowValue(handle), { kind: "failed", code: "E2E_UPSTREAM_FAIL" });
@@ -346,13 +346,13 @@ describe("layer 7: sub-workflows", () => {
     await suite.worker("isolated-4");
 
     const handle = await startedHandle("any_join_first_success", suite.app.start(parents.anyJoinFirstSuccess, {}));
-    const childId = await childWorkflowOf(suite.rows, handle.workflowId, "l7_any_child", WORKFLOW_WAIT_MS);
-    const slow = nodeById(await workflowNodes(suite.rows, handle.workflowId), "l7_any_slow_success");
+    const childId = await childWorkflowOf(suite.rows, handle.runId, "l7_any_child", WORKFLOW_WAIT_MS);
+    const slow = nodeById(await workflowNodes(suite.rows, handle.runId), "l7_any_slow_success");
 
     assert.ok(["ENQUEUED", "RUNNING"].includes(slow.status), `the slow dependency is ${slow.status}`);
     assert.equal(await workflowValue(handle), SUB_OK_VALUE);
 
-    const child = nodeById(await endedNodes(suite.rows, handle.workflowId, "COMPLETED", WORKFLOW_WAIT_MS), "l7_any_child");
+    const child = nodeById(await endedNodes(suite.rows, handle.runId, "COMPLETED", WORKFLOW_WAIT_MS), "l7_any_child");
 
     assert.deepEqual([child.status, child.subWorkflowId], ["COMPLETED", childId]);
   });
@@ -361,7 +361,7 @@ describe("layer 7: sub-workflows", () => {
     await suite.worker("isolated-2");
 
     const handle = await startedHandle("any_join_all_fail_child", suite.app.start(parents.anyJoinAllFailChild, {}));
-    const nodes = await endedNodes(suite.rows, handle.workflowId, "FAILED", WORKFLOW_WAIT_MS);
+    const nodes = await endedNodes(suite.rows, handle.runId, "FAILED", WORKFLOW_WAIT_MS);
     const child = nodeById(nodes, "l7_any_all_fail_child");
 
     assert.deepEqual(statusesOf(nodes), ["FAILED", "FAILED", "SKIPPED"]);
@@ -372,7 +372,7 @@ describe("layer 7: sub-workflows", () => {
     await suite.worker("isolated-4");
 
     const handle = await startedHandle("quorum_met_child", suite.app.start(parents.quorumMetChild, {}));
-    const nodes = await endedNodes(suite.rows, handle.workflowId, "COMPLETED", WORKFLOW_WAIT_MS);
+    const nodes = await endedNodes(suite.rows, handle.runId, "COMPLETED", WORKFLOW_WAIT_MS);
 
     assert.deepEqual(statusesOf(nodes), ["COMPLETED", "COMPLETED", "FAILED", "COMPLETED"]);
     assert.equal(await workflowValue(handle), SUB_OK_VALUE);
@@ -383,7 +383,7 @@ describe("layer 7: sub-workflows", () => {
 
     const handle = await startedHandle("quorum_unmet_child", suite.app.start(parents.quorumUnmetChild, {}));
 
-    assert.deepEqual(statusesOf(await endedNodes(suite.rows, handle.workflowId, "FAILED", WORKFLOW_WAIT_MS)), [
+    assert.deepEqual(statusesOf(await endedNodes(suite.rows, handle.runId, "FAILED", WORKFLOW_WAIT_MS)), [
       "COMPLETED",
       "FAILED",
       "FAILED",
@@ -395,12 +395,12 @@ describe("layer 7: sub-workflows", () => {
     await suite.worker("isolated-4");
 
     const handle = await startedHandle("quorum_impossible_child", suite.app.start(parents.quorumImpossibleChild, {}));
-    const skipped = await waitForNode(suite.rows, handle.workflowId, "l7_quorum_impossible_child", WORKFLOW_WAIT_MS, "SKIPPED", (node) => node.status === "SKIPPED");
-    const slow = nodeById(await workflowNodes(suite.rows, handle.workflowId), "l7_quorum_impossible_slow_c");
+    const skipped = await waitForNode(suite.rows, handle.runId, "l7_quorum_impossible_child", WORKFLOW_WAIT_MS, "SKIPPED", (node) => node.status === "SKIPPED");
+    const slow = nodeById(await workflowNodes(suite.rows, handle.runId), "l7_quorum_impossible_slow_c");
 
     assert.equal(skipped.subWorkflowId, null);
     assert.ok(["ENQUEUED", "RUNNING"].includes(slow.status), `the slow dependency is ${slow.status}`);
-    await endedNodes(suite.rows, handle.workflowId, "FAILED", WORKFLOW_WAIT_MS);
+    await endedNodes(suite.rows, handle.runId, "FAILED", WORKFLOW_WAIT_MS);
   });
 
   e2eTest("a failed task skips the child after it", "default", async (suite) => {
@@ -408,7 +408,7 @@ describe("layer 7: sub-workflows", () => {
 
     const handle = await startedHandle("task_fail_skips_child", suite.app.start(parents.taskFailSkipsChild, {}));
 
-    assert.deepEqual(statusesOf(await endedNodes(suite.rows, handle.workflowId, "FAILED", WORKFLOW_WAIT_MS)), ["FAILED", "SKIPPED"]);
+    assert.deepEqual(statusesOf(await endedNodes(suite.rows, handle.runId, "FAILED", WORKFLOW_WAIT_MS)), ["FAILED", "SKIPPED"]);
   });
 
   e2eTest("a failed child skips the task after it", "default", async (suite) => {
@@ -416,7 +416,7 @@ describe("layer 7: sub-workflows", () => {
 
     const handle = await startedHandle("child_fail_skips_task", suite.app.start(parents.childFailSkipsTask, {}));
 
-    assert.deepEqual(statusesOf(await endedNodes(suite.rows, handle.workflowId, "FAILED", WORKFLOW_WAIT_MS)), ["FAILED", "SKIPPED"]);
+    assert.deepEqual(statusesOf(await endedNodes(suite.rows, handle.runId, "FAILED", WORKFLOW_WAIT_MS)), ["FAILED", "SKIPPED"]);
   });
 
   e2eTest("a skip passes through a chain of children and tasks", "default", async (suite) => {
@@ -424,7 +424,7 @@ describe("layer 7: sub-workflows", () => {
 
     const handle = await startedHandle("skip_chain", suite.app.start(parents.skipChain, {}));
 
-    assert.deepEqual(statusesOf(await endedNodes(suite.rows, handle.workflowId, "FAILED", WORKFLOW_WAIT_MS)), [
+    assert.deepEqual(statusesOf(await endedNodes(suite.rows, handle.runId, "FAILED", WORKFLOW_WAIT_MS)), [
       "FAILED",
       "SKIPPED",
       "SKIPPED",
@@ -436,11 +436,11 @@ describe("layer 7: sub-workflows", () => {
     await suite.worker("isolated-1");
 
     const handle = await startedHandle("cancel_running_child", suite.app.start(parents.cancelRunningChild, {}));
-    const childId = await childWorkflowOf(suite.rows, handle.workflowId, "l7_cancel_running_child", WORKFLOW_WAIT_MS);
+    const childId = await childWorkflowOf(suite.rows, handle.runId, "l7_cancel_running_child", WORKFLOW_WAIT_MS);
 
     await waitForWorkflowStatus(suite.rows, childId, "ACTIVE", WORKFLOW_WAIT_MS);
     await handleCall("cancel", handle.cancel());
-    await endedNodes(suite.rows, handle.workflowId, "CANCELLED", WORKFLOW_WAIT_MS);
+    await endedNodes(suite.rows, handle.runId, "CANCELLED", WORKFLOW_WAIT_MS);
     await waitForWorkflowStatus(suite.rows, childId, "CANCELLED", WORKFLOW_WAIT_MS);
   });
 
@@ -449,12 +449,12 @@ describe("layer 7: sub-workflows", () => {
 
     const handle = await startedHandle("cancel_before_child_start", suite.app.start(parents.cancelBeforeChildStart, {}));
 
-    await waitForNode(suite.rows, handle.workflowId, "l7_cancel_before_start_gate", WORKFLOW_WAIT_MS, "ENQUEUED or RUNNING", (node) =>
+    await waitForNode(suite.rows, handle.runId, "l7_cancel_before_start_gate", WORKFLOW_WAIT_MS, "ENQUEUED or RUNNING", (node) =>
       ["ENQUEUED", "RUNNING"].includes(node.status),
     );
     await handleCall("cancel", handle.cancel());
 
-    const child = nodeById(await endedNodes(suite.rows, handle.workflowId, "CANCELLED", WORKFLOW_WAIT_MS), "l7_cancel_before_start_child");
+    const child = nodeById(await endedNodes(suite.rows, handle.runId, "CANCELLED", WORKFLOW_WAIT_MS), "l7_cancel_before_start_child");
 
     assert.deepEqual([child.status, child.subWorkflowId], ["SKIPPED", null]);
   });
@@ -464,10 +464,10 @@ describe("layer 7: sub-workflows", () => {
 
     const handle = await startedHandle("success_surface", suite.app.start(parents.successSurface, {}));
 
-    await endedNodes(suite.rows, handle.workflowId, "COMPLETED", WORKFLOW_WAIT_MS);
+    await endedNodes(suite.rows, handle.runId, "COMPLETED", WORKFLOW_WAIT_MS);
     assert.equal(await workflowValue(handle), SUB_OK_VALUE);
     await handleCall("cancel", handle.cancel());
-    assert.equal(await workflowStatus(suite.rows, handle.workflowId), "COMPLETED");
+    assert.equal(await workflowStatus(suite.rows, handle.runId), "COMPLETED");
     assert.equal(await workflowValue(handle), SUB_OK_VALUE);
   });
 
@@ -475,11 +475,11 @@ describe("layer 7: sub-workflows", () => {
     await suite.worker("isolated-1");
 
     const handle = await startedHandle("cancel_nested_child", suite.app.start(parents.cancelNestedChild, {}));
-    const middleId = await childWorkflowOf(suite.rows, handle.workflowId, "l7_cancel_nested_middle", WORKFLOW_WAIT_MS);
+    const middleId = await childWorkflowOf(suite.rows, handle.runId, "l7_cancel_nested_middle", WORKFLOW_WAIT_MS);
     const leafId = await childWorkflowOf(suite.rows, middleId, CHILD_NODE, WORKFLOW_WAIT_MS);
 
     await handleCall("cancel", handle.cancel());
-    await endedNodes(suite.rows, handle.workflowId, "CANCELLED", WORKFLOW_WAIT_MS);
+    await endedNodes(suite.rows, handle.runId, "CANCELLED", WORKFLOW_WAIT_MS);
     await waitForWorkflowStatus(suite.rows, middleId, "CANCELLED", WORKFLOW_WAIT_MS);
     await waitForWorkflowStatus(suite.rows, leafId, "CANCELLED", WORKFLOW_WAIT_MS);
   });
@@ -488,10 +488,10 @@ describe("layer 7: sub-workflows", () => {
     await suite.worker("isolated-1");
 
     const handle = await startedHandle("pause_running_child", suite.app.start(parents.pauseRunningChild, {}));
-    const childId = await childWorkflowOf(suite.rows, handle.workflowId, "l7_pause_running_child", WORKFLOW_WAIT_MS);
+    const childId = await childWorkflowOf(suite.rows, handle.runId, "l7_pause_running_child", WORKFLOW_WAIT_MS);
 
     assert.equal(await handleCall("pause", handle.pause()), true);
-    assert.equal(await workflowStatus(suite.rows, handle.workflowId), "PAUSED");
+    assert.equal(await workflowStatus(suite.rows, handle.runId), "PAUSED");
     assert.equal(await workflowStatus(suite.rows, childId), "PAUSED");
     assert.equal(await workflowCode(handle), "RUN_PAUSED");
   });
@@ -500,11 +500,11 @@ describe("layer 7: sub-workflows", () => {
     await suite.worker("isolated-1");
 
     const handle = await startedHandle("pause_resume_child", suite.app.start(parents.pauseResumeChild, {}));
-    const childId = await childWorkflowOf(suite.rows, handle.workflowId, "l7_pause_resume_child", WORKFLOW_WAIT_MS);
+    const childId = await childWorkflowOf(suite.rows, handle.runId, "l7_pause_resume_child", WORKFLOW_WAIT_MS);
 
     assert.equal(await handleCall("pause", handle.pause()), true);
     assert.equal(await handleCall("resume", handle.resume()), true);
-    await endedNodes(suite.rows, handle.workflowId, "COMPLETED", WORKFLOW_WAIT_MS);
+    await endedNodes(suite.rows, handle.runId, "COMPLETED", WORKFLOW_WAIT_MS);
     assert.equal(await workflowStatus(suite.rows, childId), "COMPLETED");
     assert.equal(await workflowValue(handle), parents.SLOW_CHILDREN.resume.value);
   });
@@ -513,11 +513,11 @@ describe("layer 7: sub-workflows", () => {
     await suite.worker("isolated-1");
 
     const handle = await startedHandle("pause_cancel_child", suite.app.start(parents.pauseCancelChild, {}));
-    const childId = await childWorkflowOf(suite.rows, handle.workflowId, "l7_pause_then_cancel_child", WORKFLOW_WAIT_MS);
+    const childId = await childWorkflowOf(suite.rows, handle.runId, "l7_pause_then_cancel_child", WORKFLOW_WAIT_MS);
 
     assert.equal(await handleCall("pause", handle.pause()), true);
     await handleCall("cancel", handle.cancel());
-    await endedNodes(suite.rows, handle.workflowId, "CANCELLED", WORKFLOW_WAIT_MS);
+    await endedNodes(suite.rows, handle.runId, "CANCELLED", WORKFLOW_WAIT_MS);
     assert.equal(await workflowStatus(suite.rows, childId), "CANCELLED");
   });
 
@@ -528,28 +528,28 @@ describe("layer 7: sub-workflows", () => {
       await suite.worker("isolated-1");
 
       const handle = await startedHandle("ready_child_recovery", suite.app.start(parents.readyChildRecovery, {}));
-      const id = sqlText(handle.workflowId);
+      const id = sqlText(handle.runId);
 
-      await waitForNode(suite.rows, handle.workflowId, "l7_recovery_ready_gate", WORKFLOW_WAIT_MS, "RUNNING", (node) => node.status === "RUNNING");
+      await waitForNode(suite.rows, handle.runId, "l7_recovery_ready_gate", WORKFLOW_WAIT_MS, "RUNNING", (node) => node.status === "RUNNING");
       assert.equal(await handleCall("pause", handle.pause()), true);
-      await waitForNode(suite.rows, handle.workflowId, "l7_recovery_ready_gate", WORKFLOW_WAIT_MS, "COMPLETED", (node) => node.status === "COMPLETED");
+      await waitForNode(suite.rows, handle.runId, "l7_recovery_ready_gate", WORKFLOW_WAIT_MS, "COMPLETED", (node) => node.status === "COMPLETED");
 
-      const waiting = nodeById(await workflowNodes(suite.rows, handle.workflowId), "l7_recovery_ready_child");
+      const waiting = nodeById(await workflowNodes(suite.rows, handle.runId), "l7_recovery_ready_child");
 
       assert.deepEqual([waiting.status, waiting.subWorkflowId], ["PENDING", null], "the pause kept the child node from its start");
       // One statement: the node becomes READY with no child, and the workflow ACTIVE, as a step that promoted the
       // node and never started its child leaves them.
       await changeWorkflowRows(
         suite.rows,
-        `make the child node of workflow ${handle.workflowId} READY with no child`,
+        `make the child node of workflow ${handle.runId} READY with no child`,
         `WITH node AS (UPDATE horsies_graph_nodes SET status = 'READY'
            WHERE run_id = ${id} AND node_id = 'l7_recovery_ready_child' AND status = 'PENDING' RETURNING 1)
          UPDATE horsies_runs SET status = 'ACTIVE' WHERE id = ${id} AND status = 'PAUSED' AND EXISTS (SELECT 1 FROM node)`,
         1,
       );
-      await waitForWorkflowStatus(suite.rows, handle.workflowId, "COMPLETED", REAPER_RECOVERY_WAIT_MS);
+      await waitForWorkflowStatus(suite.rows, handle.runId, "COMPLETED", REAPER_RECOVERY_WAIT_MS);
 
-      const childId = childIdOf(nodeById(await workflowNodes(suite.rows, handle.workflowId), "l7_recovery_ready_child"));
+      const childId = childIdOf(nodeById(await workflowNodes(suite.rows, handle.runId), "l7_recovery_ready_child"));
 
       assert.equal(await workflowStatus(suite.rows, childId), "COMPLETED");
       assert.equal(await workflowValue(handle), SUB_OK_VALUE);
@@ -565,9 +565,9 @@ describe("layer 7: sub-workflows", () => {
 
       const handle = await startedHandle("success_surface", suite.app.start(parents.successSurface, {}));
 
-      await endedNodes(suite.rows, handle.workflowId, "COMPLETED", WORKFLOW_WAIT_MS);
-      await unfinalizeWithNode(suite, handle.workflowId, 0);
-      await waitForWorkflowStatus(suite.rows, handle.workflowId, "COMPLETED", REAPER_RECOVERY_WAIT_MS);
+      await endedNodes(suite.rows, handle.runId, "COMPLETED", WORKFLOW_WAIT_MS);
+      await unfinalizeWithNode(suite, handle.runId, 0);
+      await waitForWorkflowStatus(suite.rows, handle.runId, "COMPLETED", REAPER_RECOVERY_WAIT_MS);
       assert.equal(await workflowValue(handle), SUB_OK_VALUE);
     },
     LONG_TEST_LIMIT_MS,
@@ -580,11 +580,11 @@ describe("layer 7: sub-workflows", () => {
       await suite.worker("isolated-1");
 
       const handle = await startedHandle("failure_fail_policy", suite.app.start(parents.failureFailPolicy, {}));
-      const [node] = await endedNodes(suite.rows, handle.workflowId, "FAILED", WORKFLOW_WAIT_MS);
+      const [node] = await endedNodes(suite.rows, handle.runId, "FAILED", WORKFLOW_WAIT_MS);
 
       assert.ok(node !== undefined);
-      await unfinalizeWithNode(suite, handle.workflowId, node.taskIndex);
-      await waitForWorkflowStatus(suite.rows, handle.workflowId, "FAILED", REAPER_RECOVERY_WAIT_MS);
+      await unfinalizeWithNode(suite, handle.runId, node.taskIndex);
+      await waitForWorkflowStatus(suite.rows, handle.runId, "FAILED", REAPER_RECOVERY_WAIT_MS);
       subWorkflowFailure(await workflowError(handle), childIdOf(node));
     },
     LONG_TEST_LIMIT_MS,
@@ -597,7 +597,7 @@ describe("layer 7: sub-workflows", () => {
       await suite.worker("isolated-1");
 
       const handle = await startedHandle("success_surface", suite.app.start(parents.successSurface, {}));
-      const [node] = await endedNodes(suite.rows, handle.workflowId, "COMPLETED", WORKFLOW_WAIT_MS);
+      const [node] = await endedNodes(suite.rows, handle.runId, "COMPLETED", WORKFLOW_WAIT_MS);
 
       assert.ok(node !== undefined);
 
@@ -609,8 +609,8 @@ describe("layer 7: sub-workflows", () => {
         `UPDATE horsies_runs SET status = 'ACTIVE', result = NULL, completed_at = NULL WHERE id = ${sqlText(childId)}`,
         1,
       );
-      await unfinalizeWithNode(suite, handle.workflowId, node.taskIndex);
-      await waitForWorkflowStatus(suite.rows, handle.workflowId, "COMPLETED", REAPER_RECOVERY_WAIT_MS);
+      await unfinalizeWithNode(suite, handle.runId, node.taskIndex);
+      await waitForWorkflowStatus(suite.rows, handle.runId, "COMPLETED", REAPER_RECOVERY_WAIT_MS);
       assert.equal(await workflowStatus(suite.rows, childId), "COMPLETED");
       assert.equal(await workflowValue(handle), SUB_OK_VALUE);
     },
@@ -624,16 +624,16 @@ describe("layer 7: sub-workflows", () => {
       await suite.worker("isolated-2");
 
       const handle = await startedHandle("optional_failed_child", suite.app.start(parents.optionalFailedChild, {}));
-      const nodes = await endedNodes(suite.rows, handle.workflowId, "COMPLETED", WORKFLOW_WAIT_MS);
+      const nodes = await endedNodes(suite.rows, handle.runId, "COMPLETED", WORKFLOW_WAIT_MS);
 
       await changeWorkflowRows(
         suite.rows,
-        `put workflow ${handle.workflowId} back to ACTIVE`,
+        `put workflow ${handle.runId} back to ACTIVE`,
         `UPDATE horsies_runs SET status = 'ACTIVE', result = NULL, error = NULL, completed_at = NULL, updated_at = NOW()
-         WHERE id = ${sqlText(handle.workflowId)}`,
+         WHERE id = ${sqlText(handle.runId)}`,
         1,
       );
-      await waitForWorkflowStatus(suite.rows, handle.workflowId, "COMPLETED", REAPER_RECOVERY_WAIT_MS);
+      await waitForWorkflowStatus(suite.rows, handle.runId, "COMPLETED", REAPER_RECOVERY_WAIT_MS);
       assert.equal(await workflowValue(handle), "required_ok");
       failedChildOf(
         resultOutcome(await handleCall("the node results", handle.results()), "e2e_sub_outputless_fail_child"),
@@ -652,7 +652,7 @@ describe("layer 7: sub-workflows", () => {
       const token = randomUUID();
       const handle = await startedHandle("child_retries", suite.app.start(parents.childRetries, { token, succeedOnAttempt: 2 }));
 
-      await endedNodes(suite.rows, handle.workflowId, "COMPLETED", RETRY_WAIT_MS);
+      await endedNodes(suite.rows, handle.runId, "COMPLETED", RETRY_WAIT_MS);
       assert.equal(await workflowValue(handle), "succeeded_on_attempt_2");
       assert.equal(suite.markers.count(`${token}-attempt-`), 2);
     },
@@ -667,7 +667,7 @@ describe("layer 7: sub-workflows", () => {
 
       const token = randomUUID();
       const handle = await startedHandle("child_retries", suite.app.start(parents.childRetries, { token, succeedOnAttempt: 10 }));
-      const [node] = await endedNodes(suite.rows, handle.workflowId, "FAILED", RETRY_WAIT_MS);
+      const [node] = await endedNodes(suite.rows, handle.runId, "FAILED", RETRY_WAIT_MS);
 
       assert.ok(node !== undefined);
       subWorkflowFailure(await workflowError(handle), childIdOf(node));
@@ -681,13 +681,13 @@ describe("layer 7: sub-workflows", () => {
     "recovery",
     async (suite) => {
       const handle = await startedHandle("expiring_child", suite.app.start(parents.expiringChild, { goodUntil: fromNow(-EXPIRED_BY_MS) }));
-      const childId = await childWorkflowOf(suite.rows, handle.workflowId, "l7_good_until_expired_child", WORKFLOW_WAIT_MS);
+      const childId = await childWorkflowOf(suite.rows, handle.runId, "l7_good_until_expired_child", WORKFLOW_WAIT_MS);
 
       await suite.worker("isolated-1");
 
       const limit = FAST_RECOVERY.crashedWorkerRecoveryGraceMs + 2 * FAST_RECOVERY.checkIntervalMs + REAPER_PASS_MARGIN_MS;
 
-      await endedNodes(suite.rows, handle.workflowId, "FAILED", limit);
+      await endedNodes(suite.rows, handle.runId, "FAILED", limit);
       assert.equal(await workflowStatus(suite.rows, childId), "FAILED");
       assert.equal(nodeById(await workflowNodes(suite.rows, childId), CHILD_NODE).status, "FAILED");
       failedChildOf(await nodeOutcome("the child node", handle.resultFor("l7_good_until_expired_child")), childId);
@@ -699,7 +699,7 @@ describe("layer 7: sub-workflows", () => {
     await suite.worker("isolated-1");
 
     const handle = await startedHandle("required_failed_child", suite.app.start(parents.requiredFailedChild, {}));
-    const [node] = await endedNodes(suite.rows, handle.workflowId, "FAILED", WORKFLOW_WAIT_MS);
+    const [node] = await endedNodes(suite.rows, handle.runId, "FAILED", WORKFLOW_WAIT_MS);
 
     assert.ok(node !== undefined);
     subWorkflowFailure(await workflowError(handle), childIdOf(node));
@@ -710,7 +710,7 @@ describe("layer 7: sub-workflows", () => {
 
     const handle = await startedHandle("policy_case_children", suite.app.start(parents.policyCaseChildren, {}));
 
-    assert.deepEqual(statusesOf(await endedNodes(suite.rows, handle.workflowId, "COMPLETED", WORKFLOW_WAIT_MS)), ["FAILED", "COMPLETED"]);
+    assert.deepEqual(statusesOf(await endedNodes(suite.rows, handle.runId, "COMPLETED", WORKFLOW_WAIT_MS)), ["FAILED", "COMPLETED"]);
     assert.equal(await workflowValue(handle), SUB_OK_VALUE);
   });
 
@@ -718,7 +718,7 @@ describe("layer 7: sub-workflows", () => {
     await suite.worker("isolated-4");
 
     const handle = await startedHandle("mixed_required_optional", suite.app.start(parents.mixedRequiredOptional, {}));
-    const nodes = await endedNodes(suite.rows, handle.workflowId, "COMPLETED", WORKFLOW_WAIT_MS);
+    const nodes = await endedNodes(suite.rows, handle.runId, "COMPLETED", WORKFLOW_WAIT_MS);
     const results = await handleCall("the node results", handle.results());
 
     assert.equal(await workflowValue(handle), "task_ok");
@@ -731,11 +731,11 @@ describe("layer 7: sub-workflows", () => {
 
     const started = await startedHandle("success_surface", suite.app.start(parents.successSurface, {}));
 
-    await endedNodes(suite.rows, started.workflowId, "COMPLETED", WORKFLOW_WAIT_MS);
+    await endedNodes(suite.rows, started.runId, "COMPLETED", WORKFLOW_WAIT_MS);
 
-    const handle = suite.app.workflowHandle(parents.successSurface, started.workflowId);
+    const handle = suite.app.graphWorkflowHandle(parents.successSurface, started.runId);
 
-    assert.equal(await handleCall("status", handle.status()), "COMPLETED");
+    assert.equal(await handleCall("status", handle.state()), "COMPLETED");
     assert.equal(await workflowValue(handle), SUB_OK_VALUE);
 
     const [info, ...rest] = await handleCall("the node infos", handle.nodes());
@@ -743,8 +743,8 @@ describe("layer 7: sub-workflows", () => {
     assert.ok(info !== undefined);
     assert.deepEqual(rest, []);
     assert.equal(info.status, "COMPLETED");
-    assert.equal(info.subWorkflowId.kind, "recorded");
-    assert.ok(info.subWorkflowSummary.kind === "recorded" && info.subWorkflowSummary.value.status === "COMPLETED");
+    assert.equal(info.childRunId.kind, "recorded");
+    assert.ok(info.childRunSummary.kind === "recorded" && info.childRunSummary.value.status === "COMPLETED");
     assert.deepEqual(info.result, { kind: "recorded", value: { kind: "outcome", outcome: { kind: "succeeded", value: SUB_OK_VALUE } } });
 
     const results = await handleCall("the node results", handle.results());
@@ -757,21 +757,21 @@ describe("layer 7: sub-workflows", () => {
     await suite.worker("isolated-2");
 
     const handle = await startedHandle("deep_optional_failure", suite.app.start(parents.deepOptionalFailure, {}));
-    const nodes = await endedNodes(suite.rows, handle.workflowId, "COMPLETED", WORKFLOW_WAIT_MS);
+    const nodes = await endedNodes(suite.rows, handle.runId, "COMPLETED", WORKFLOW_WAIT_MS);
 
     assert.equal(await workflowValue(handle), "required_ok");
     failedChildOf(
       resultOutcome(await handleCall("the node results", handle.results()), "l7_deep_outputless_nested_fail"),
       childIdOf(nodeById(nodes, "l7_deep_outputless_nested_fail")),
     );
-    assert.ok((await workflowTree(suite.rows, handle.workflowId)).some((row) => row.depth === 2), "the tree has a leaf at depth 2");
+    assert.ok((await workflowTree(suite.rows, handle.runId)).some((row) => row.depth === 2), "the tree has a leaf at depth 2");
   });
 
   e2eTest("two required children that fail, one through its own child, each keep their failure; the workflow fails", "default", async (suite) => {
     await suite.worker("isolated-2");
 
     const handle = await startedHandle("deep_required_failures", suite.app.start(parents.deepRequiredFailures, {}));
-    const nodes = await endedNodes(suite.rows, handle.workflowId, "FAILED", WORKFLOW_WAIT_MS);
+    const nodes = await endedNodes(suite.rows, handle.runId, "FAILED", WORKFLOW_WAIT_MS);
     const results = await handleCall("the node results", handle.results());
 
     for (const nodeId of ["l7_deep_all_failed_a", "l7_deep_all_failed_b"]) {
@@ -783,14 +783,14 @@ describe("layer 7: sub-workflows", () => {
 
     const error = await workflowError(handle);
 
-    assert.ok(error.subWorkflow !== null, `the workflow error is a sub-workflow failure: ${errorText(error)}`);
+    assert.ok(error.childRun !== null, `the workflow error is a sub-workflow failure: ${errorText(error)}`);
   });
 
   e2eTest("a completed child, a child after a failed task and an optional failed nested child each keep their result", "default", async (suite) => {
     await suite.worker("isolated-4");
 
     const handle = await startedHandle("deep_mixed_paths", suite.app.start(parents.deepMixedPaths, {}));
-    const nodes = await endedNodes(suite.rows, handle.workflowId, "COMPLETED", WORKFLOW_WAIT_MS);
+    const nodes = await endedNodes(suite.rows, handle.runId, "COMPLETED", WORKFLOW_WAIT_MS);
     const results = await handleCall("the node results", handle.results());
 
     assert.equal(await workflowValue(handle), SUB_OK_VALUE);
@@ -801,13 +801,13 @@ describe("layer 7: sub-workflows", () => {
     failedChildOf(resultOutcome(results, "l7_deep_mixed_nested_optional_fail"), childIdOf(nodeById(nodes, "l7_deep_mixed_nested_optional_fail")));
   });
 
-  e2eTest("with no output node, a failed optional child completes the workflow; get gives NoWorkflowOutput and results() the outcome of each node", "default", async (suite) => {
+  e2eTest("with no output node, a failed optional child completes the workflow; get gives NoGraphOutput and results() the outcome of each node", "default", async (suite) => {
     await suite.worker("isolated-1");
 
     const handle = await startedHandle("outputless_optional_failed_child", suite.app.start(parents.outputlessOptionalFailedChild, {}));
-    const nodes = await endedNodes(suite.rows, handle.workflowId, "COMPLETED", WORKFLOW_WAIT_MS);
+    const nodes = await endedNodes(suite.rows, handle.runId, "COMPLETED", WORKFLOW_WAIT_MS);
 
-    assert.deepEqual(await workflowValue(handle), { kind: "noWorkflowOutput" });
+    assert.deepEqual(await workflowValue(handle), { kind: "noGraphOutput" });
 
     const results = await handleCall("the node results", handle.results());
 
@@ -822,18 +822,18 @@ describe("layer 7: sub-workflows", () => {
       await suite.worker("isolated-1");
 
       const handle = await startedHandle("outputless_optional_failed_child", suite.app.start(parents.outputlessOptionalFailedChild, {}));
-      const nodes = await endedNodes(suite.rows, handle.workflowId, "COMPLETED", WORKFLOW_WAIT_MS);
+      const nodes = await endedNodes(suite.rows, handle.runId, "COMPLETED", WORKFLOW_WAIT_MS);
 
       await changeWorkflowRows(
         suite.rows,
-        `put workflow ${handle.workflowId} back to ACTIVE`,
+        `put workflow ${handle.runId} back to ACTIVE`,
         `UPDATE horsies_runs SET status = 'ACTIVE', result = NULL, error = NULL, completed_at = NULL, updated_at = NOW()
-         WHERE id = ${sqlText(handle.workflowId)}`,
+         WHERE id = ${sqlText(handle.runId)}`,
         1,
       );
-      await waitForWorkflowStatus(suite.rows, handle.workflowId, "COMPLETED", REAPER_RECOVERY_WAIT_MS);
+      await waitForWorkflowStatus(suite.rows, handle.runId, "COMPLETED", REAPER_RECOVERY_WAIT_MS);
 
-      assert.deepEqual(await workflowValue(handle), { kind: "noWorkflowOutput" });
+      assert.deepEqual(await workflowValue(handle), { kind: "noGraphOutput" });
 
       const results = await handleCall("the node results", handle.results());
 
@@ -847,22 +847,22 @@ describe("layer 7: sub-workflows", () => {
     await suite.worker("isolated-2");
 
     const handle = await startedHandle("outputless_deep_optional_failure", suite.app.start(parents.outputlessDeepOptionalFailure, {}));
-    const nodes = await endedNodes(suite.rows, handle.workflowId, "COMPLETED", WORKFLOW_WAIT_MS);
+    const nodes = await endedNodes(suite.rows, handle.runId, "COMPLETED", WORKFLOW_WAIT_MS);
 
-    assert.deepEqual(await workflowValue(handle), { kind: "noWorkflowOutput" });
+    assert.deepEqual(await workflowValue(handle), { kind: "noGraphOutput" });
 
     const results = await handleCall("the node results", handle.results());
 
     assert.deepEqual(resultOutcome(results, "l7_deep_outputless_required"), { kind: "succeeded", value: "required_ok" });
     failedChildOf(resultOutcome(results, "l7_deep_outputless_nested_fail"), childIdOf(nodeById(nodes, "l7_deep_outputless_nested_fail")));
-    assert.ok((await workflowTree(suite.rows, handle.workflowId)).some((row) => row.depth === 2), "the tree has a leaf at depth 2");
+    assert.ok((await workflowTree(suite.rows, handle.runId)).some((row) => row.depth === 2), "the tree has a leaf at depth 2");
   });
 
   e2eTest("with no output node, two required children that fail fail the workflow; each node row keeps its failure", "default", async (suite) => {
     await suite.worker("isolated-2");
 
     const handle = await startedHandle("outputless_deep_required_failures", suite.app.start(parents.outputlessDeepRequiredFailures, {}));
-    const nodes = await endedNodes(suite.rows, handle.workflowId, "FAILED", WORKFLOW_WAIT_MS);
+    const nodes = await endedNodes(suite.rows, handle.runId, "FAILED", WORKFLOW_WAIT_MS);
 
     for (const nodeId of ["l7_deep_all_failed_a", "l7_deep_all_failed_b"] as const) {
       const node = nodeById(nodes, nodeId);
@@ -873,16 +873,16 @@ describe("layer 7: sub-workflows", () => {
 
     const error = await workflowError(handle);
 
-    assert.ok(error.subWorkflow !== null, `the workflow error is a sub-workflow failure: ${errorText(error)}`);
+    assert.ok(error.childRun !== null, `the workflow error is a sub-workflow failure: ${errorText(error)}`);
   });
 
   e2eTest("with no output node, a completed child, a child after a failed task and an optional failed nested child each keep their result", "default", async (suite) => {
     await suite.worker("isolated-4");
 
     const handle = await startedHandle("outputless_deep_mixed_paths", suite.app.start(parents.outputlessDeepMixedPaths, {}));
-    const nodes = await endedNodes(suite.rows, handle.workflowId, "COMPLETED", WORKFLOW_WAIT_MS);
+    const nodes = await endedNodes(suite.rows, handle.runId, "COMPLETED", WORKFLOW_WAIT_MS);
 
-    assert.deepEqual(await workflowValue(handle), { kind: "noWorkflowOutput" });
+    assert.deepEqual(await workflowValue(handle), { kind: "noGraphOutput" });
 
     const results = await handleCall("the node results", handle.results());
 

@@ -1,11 +1,11 @@
-// The handle of a started workflow: its status, its result (`get`), the result of one node (`resultFor`), the results
-// and the nodes, and pause, resume and cancel. Built by a start, by `resendStart`, or by `app.workflowHandle` from a
-// stored id; it does no I/O until a call.
+// The handle of a graph workflow run: its state, its result (`get`), the result of one node (`resultFor`), the results
+// and the nodes, and pause, resume and cancel. Built by a start, by `resendStart`, or by `app.graphWorkflowHandle` from
+// a stored run id; it does no I/O until a call.
 //
 // Every stored text that a read gives passed the core's strict JSON check in the addon; the codec reader then decodes
 // it with the types of the handle. `get` reads open custom codes (a workflow holds the codes of many tasks); `resultFor`
 // reads one node with that node's contract. `get` of a workflow with no `outputType` reads the plain envelope as
-// `NoWorkflowOutput` (`ok` null) or the stored error.
+// `NoGraphOutput` (`ok` null) or the stored error.
 
 import { WorkflowNodeStatus } from "../_catalog/status.ts";
 import { ContractCode, OperationalCode, OutcomeCode, RetrievalCode } from "../_catalog/task_codes.ts";
@@ -19,7 +19,7 @@ import { refusalText, ROOT_PATH } from "../codec/refusal.ts";
 import { readSubWorkflow } from "../codec/sub-workflow.ts";
 import type { Execution } from "../_catalog/monitoring_models.ts";
 import type { TaskContract, ContextUse } from "../contract/define-task.ts";
-import type { WorkflowId } from "../contract/ids.ts";
+import type { RunId } from "../contract/ids.ts";
 import type { OutputSchema, ParameterSchemas, SchemaValue } from "../contract/schema.ts";
 import type { CheckedText, StoredNodeRecord, StoredTextFact, WorkflowWaitRead } from "../native/workflows/addon.ts";
 import { seatRelayFullRead } from "../read/errors.ts";
@@ -27,7 +27,7 @@ import type { GetOptions, ReadForm } from "../read/handle.ts";
 import { instantOfMicros, type Recorded } from "../read/info.ts";
 import { JSON_KIND } from "../wire/kinds.ts";
 import { err, ok, type Result } from "../wire/result.ts";
-import type { SubWorkflowSummary, TaskOutcome, WorkflowStatus } from "../wire/task-error.ts";
+import type { ChildRunSummary, TaskOutcome, WorkflowStatus } from "../wire/task-error.ts";
 import { unreachable } from "../wire/unreachable.ts";
 import type { WorkflowCore } from "./core.ts";
 import {
@@ -35,21 +35,13 @@ import {
   readErrorOfHandle,
   storedDataInvalid,
   type WorkflowHandleError,
-  type WorkflowReadError,
+  type GraphWorkflowReadError,
   workflowNotFound,
   workflowWait,
 } from "./handle-error.ts";
-import { isWorkflowContract, type WorkflowContract } from "./define.ts";
+import { isGraphWorkflowBuilder, type GraphWorkflowBuilder } from "./define.ts";
 import type { NodeTarget } from "./node-checks.ts";
-import type {
-  BuildReturn,
-  NodeById,
-  NodeCode,
-  NodeOutput,
-  ReturnedNodes,
-  SubWorkflowOutput,
-  WorkflowOutput,
-} from "./node.ts";
+import type { BuildReturn, GraphWorkflowOutput, NodeById, NodeCode, NodeOutput, ReturnedNodes } from "./node.ts";
 import { nodeTargetForm, type WorkflowRegistry, workflowResultForm } from "./registry.ts";
 
 /** The stored result of one node read with no type: its outcome with open codes, or why it does not read. */
@@ -57,36 +49,38 @@ export type NodeResult =
   | { readonly kind: "outcome"; readonly outcome: TaskOutcome<JsonValue, string> }
   | { readonly kind: "unreadable"; readonly cause: string };
 
-/** One node of a workflow. */
-export interface WorkflowNodeInfo {
+/** One node of a graph workflow run. */
+export interface GraphNodeInfo {
   /** The node id; a node stored without one has none. */
   readonly nodeId: Recorded<string>;
   readonly index: number;
-  /** The task name, or the child's workflow name. */
+  /** The task name, or the builder name of the child run. */
   readonly name: string;
   readonly status: WorkflowNodeStatus;
   readonly result: Recorded<NodeResult>;
   readonly startedAt: Recorded<Temporal.Instant>;
   readonly completedAt: Recorded<Temporal.Instant>;
-  /** The child workflow of a sub-workflow node. */
-  readonly subWorkflowId: Recorded<string>;
-  /** The summary of the ended child of a sub-workflow node. */
-  readonly subWorkflowSummary: Recorded<SubWorkflowSummary>;
+  /** The run id of the child run of a child graph node. */
+  readonly childRunId: Recorded<string>;
+  /** The summary of the ended child run of a child graph node. */
+  readonly childRunSummary: Recorded<ChildRunSummary>;
 }
 
 /** The handle operations that every handle has. */
-export interface WorkflowHandleBase<R extends BuildReturn> {
-  readonly workflowId: WorkflowId;
-  status(): Promise<Result<WorkflowStatus, WorkflowHandleError>>;
+export interface GraphWorkflowHandleBase<R extends BuildReturn> {
+  /** The run id. */
+  readonly runId: RunId;
+  /** The state of the run. */
+  state(): Promise<Result<WorkflowStatus, WorkflowHandleError>>;
   /**
    * The workflow's outcome, waiting while it runs, up to `waitMs`. The custom code is open. The success value is the
-   * output node's value, or `NoWorkflowOutput` for a workflow with no `outputType`.
+   * output node's value, or `NoGraphOutput` for a workflow with no `outputType`.
    */
-  get(options?: GetOptions): Promise<Result<TaskOutcome<WorkflowOutput<R>, string>, WorkflowReadError>>;
+  get(options?: GetOptions): Promise<Result<TaskOutcome<GraphWorkflowOutput<R>, string>, GraphWorkflowReadError>>;
   /** The stored result of each node that has one, by node id. */
   results(): Promise<Result<ReadonlyMap<string, NodeResult>, WorkflowHandleError>>;
   /** Every node, in index order. */
-  nodes(): Promise<Result<readonly WorkflowNodeInfo[], WorkflowHandleError>>;
+  nodes(): Promise<Result<readonly GraphNodeInfo[], WorkflowHandleError>>;
   /** Pause an ACTIVE workflow. `true`: it paused. `false`: it is not ACTIVE, no change. */
   pause(): Promise<Result<boolean, WorkflowHandleError>>;
   /** Resume a PAUSED workflow. `true`: it resumed. `false`: it is not PAUSED, no change. */
@@ -95,25 +89,25 @@ export interface WorkflowHandleBase<R extends BuildReturn> {
   cancel(): Promise<Result<void, WorkflowHandleError>>;
 }
 
-/** The handle of a started workflow: `resultFor` takes the node id of a node of the returned object. */
-export interface WorkflowHandle<R extends BuildReturn> extends WorkflowHandleBase<R> {
+/** The handle of a started graph workflow run: `resultFor` takes the node id of a node of the returned object. */
+export interface GraphWorkflowHandle<R extends BuildReturn> extends GraphWorkflowHandleBase<R> {
   /** The outcome of one node, typed by its contract. Not a wait. */
   resultFor<const Id extends ReturnedNodes<R>["nodeId"]>(
     nodeId: Id,
   ): Promise<
     Result<
       TaskOutcome<NodeOutput<NodeById<ReturnedNodes<R>, Id>>, NodeCode<NodeById<ReturnedNodes<R>, Id>>>,
-      WorkflowReadError
+      GraphWorkflowReadError
     >
   >;
 }
 
 /**
- * The handle of a stored workflow id: it has no build, so `resultFor` takes what the node runs: a task contract, or
- * the workflow contract of a sub-workflow node (read with the child's declared output, or as `NoWorkflowOutput` for a
- * child with no `outputType`, and open custom codes; the app lists the child, else `noTypeAvailable`).
+ * The handle of a stored run id: it has no build, so `resultFor` takes what the node runs: a task contract, or the
+ * builder of a child graph node (read with the builder's declared output, or as `NoGraphOutput` for a builder with no
+ * `outputType`, and open custom codes; the app lists the builder, else `noTypeAvailable`).
  */
-export interface WorkflowHandleById<R extends BuildReturn> extends WorkflowHandleBase<R> {
+export interface GraphWorkflowHandleById<R extends BuildReturn> extends GraphWorkflowHandleBase<R> {
   /** The outcome of the task node `nodeId`, read with the output type and the codes of `contract`. Not a wait. */
   resultFor<
     P extends ParameterSchemas,
@@ -124,33 +118,33 @@ export interface WorkflowHandleById<R extends BuildReturn> extends WorkflowHandl
   >(
     nodeId: string,
     contract: TaskContract<P, O, E, X, C>,
-  ): Promise<Result<TaskOutcome<SchemaValue<O>, E>, WorkflowReadError>>;
+  ): Promise<Result<TaskOutcome<SchemaValue<O>, E>, GraphWorkflowReadError>>;
   /**
-   * The outcome of the sub-workflow node `nodeId`, read with the declared output of `workflow`, its child
-   * (`NoWorkflowOutput` for a child with no `outputType`). Not a wait.
+   * The outcome of the child graph node `nodeId`, read with the declared output of `builder`, the builder of its
+   * child run (`NoGraphOutput` for a builder with no `outputType`). Not a wait.
    */
   resultFor<P extends ParameterSchemas, C extends BuildReturn>(
     nodeId: string,
-    workflow: WorkflowContract<P, C>,
-  ): Promise<Result<TaskOutcome<SubWorkflowOutput<C>, string>, WorkflowReadError>>;
+    builder: GraphWorkflowBuilder<P, C>,
+  ): Promise<Result<TaskOutcome<GraphWorkflowOutput<C>, string>, GraphWorkflowReadError>>;
 }
 
-/** What a handle reads with: the core, the app's workflows, the workflow contract, and the nodes of its build. */
+/** What a handle reads with: the core, the app's builders, the builder of the run, and the nodes of its build. */
 export type HandleFacts = {
   readonly core: WorkflowCore;
   readonly registry: WorkflowRegistry;
   readonly workflow: object;
-  readonly workflowId: WorkflowId;
+  readonly runId: RunId;
   /** What each node id runs: the nodes of the build that started the workflow; empty for a handle by id. */
   readonly targets: ReadonlyMap<string, NodeTarget>;
 };
 
-type ReadOutcome = Result<TaskOutcome<unknown, string>, WorkflowReadError>;
+type ReadOutcome = Result<TaskOutcome<unknown, string>, GraphWorkflowReadError>;
 
 const WORKFLOW_PAUSED_MESSAGE = "workflow is paused awaiting intervention";
 
-/** A handle of a started workflow. Pure. */
-export function workflowHandleOf<R extends BuildReturn>(facts: HandleFacts): WorkflowHandle<R> {
+/** A handle of a started graph workflow run. Pure. */
+export function graphWorkflowHandleOf<R extends BuildReturn>(facts: HandleFacts): GraphWorkflowHandle<R> {
   const base = handleBase<R>(facts);
 
   return Object.freeze({
@@ -166,8 +160,8 @@ export function workflowHandleOf<R extends BuildReturn>(facts: HandleFacts): Wor
   });
 }
 
-/** A handle of a stored workflow id. Pure. */
-export function workflowHandleByIdOf<R extends BuildReturn>(facts: HandleFacts): WorkflowHandleById<R> {
+/** A handle of a stored run id. Pure. */
+export function graphWorkflowHandleByIdOf<R extends BuildReturn>(facts: HandleFacts): GraphWorkflowHandleById<R> {
   return Object.freeze({
     ...handleBase<R>(facts),
     resultFor: async (nodeId: string, contract: object) =>
@@ -176,12 +170,12 @@ export function workflowHandleByIdOf<R extends BuildReturn>(facts: HandleFacts):
   });
 }
 
-function handleBase<R extends BuildReturn>(facts: HandleFacts): WorkflowHandleBase<R> {
-  const id = facts.workflowId;
+function handleBase<R extends BuildReturn>(facts: HandleFacts): GraphWorkflowHandleBase<R> {
+  const id = facts.runId;
 
   return {
-    workflowId: id,
-    status: async () => {
+    runId: id,
+    state: async () => {
       const read = await facts.core.status(id);
 
       switch (read.kind) {
@@ -195,7 +189,7 @@ function handleBase<R extends BuildReturn>(facts: HandleFacts): WorkflowHandleBa
           return unreachable(read, "status");
       }
     },
-    // SAFETY: the reader decodes with the result form of the workflow, whose value type is `WorkflowOutput<R>`.
+    // SAFETY: the reader decodes with the result form of the workflow, whose value type is `GraphWorkflowOutput<R>`.
     get: async (options: GetOptions = {}) => (await workflowOutcome(facts, options)) as never,
     results: async () => nodeResults(facts),
     nodes: async () => nodeInfos(facts),
@@ -245,8 +239,8 @@ async function workflowOutcome(facts: HandleFacts, options: GetOptions): Promise
   const result = workflowResultForm(facts.workflow, facts.registry);
 
   switch (result.kind) {
-    case "workflowNotListed":
-      return err(notListedError(result.workflowName));
+    case "builderNotListed":
+      return err(notListedError(result.builderName));
     case "form":
       break;
     default:
@@ -257,7 +251,7 @@ async function workflowOutcome(facts: HandleFacts, options: GetOptions): Promise
     return err(Object.freeze({ kind: "waitInsideTask", code: RetrievalCode.WAIT_INSIDE_TASK }));
   }
 
-  const read = await facts.core.waitEnd(facts.workflowId, wait.value);
+  const read = await facts.core.waitEnd(facts.runId, wait.value);
 
   return endOutcome(read, result.form);
 }
@@ -269,37 +263,37 @@ async function targetOutcome(facts: HandleFacts, nodeId: string, target: NodeTar
   switch (output.kind) {
     case "form":
       return nodeOutcome(facts, nodeId, output.form);
-    case "workflowNotListed":
-      return err(notListedError(output.workflowName));
+    case "builderNotListed":
+      return err(notListedError(output.builderName));
     default:
       return unreachable(output, "targetOutcome");
   }
 }
 
-/** What a node of a handle by id runs: the workflow contract of a sub-workflow node, else a task contract. Pure. */
+/** What a node of a handle by id runs: the builder of a child graph node, else a task contract. Pure. */
 function targetOf(contract: object): NodeTarget {
-  return isWorkflowContract(contract)
-    ? Object.freeze({ kind: "subWorkflow", workflow: contract })
+  return isGraphWorkflowBuilder(contract)
+    ? Object.freeze({ kind: "graphWorkflow", builder: contract })
     : Object.freeze({ kind: "task", contract });
 }
 
-/** The read error of a workflow that the app does not list: its output has no type to read with. Pure. */
-function notListedError(workflowName: string): WorkflowReadError {
+/** The read error of a builder that the app does not list: its output has no type to read with. Pure. */
+function notListedError(workflowName: string): GraphWorkflowReadError {
   return Object.freeze({ kind: "noTypeAvailable", code: ContractCode.NO_TYPE_AVAILABLE, workflowName });
 }
 
-/** `RUN_NOT_FOUND`: no workflow has the id. Pure. */
-function workflowNotFoundRead(): WorkflowReadError {
-  return Object.freeze({ kind: "workflowNotFound", code: RetrievalCode.RUN_NOT_FOUND });
+/** `RUN_NOT_FOUND`: no run has the id. Pure. */
+function runNotFoundRead(): GraphWorkflowReadError {
+  return Object.freeze({ kind: "runNotFound", code: RetrievalCode.RUN_NOT_FOUND });
 }
 
 /** `NODE_NOT_FOUND`: the workflow has no node of the id. Pure. */
-function nodeNotFound(): WorkflowReadError {
+function nodeNotFound(): GraphWorkflowReadError {
   return Object.freeze({ kind: "nodeNotFound", code: RetrievalCode.NODE_NOT_FOUND });
 }
 
 /** `RESULT_NOT_READY`: the node exists and stores no result yet. Pure. */
-function resultNotReady(): WorkflowReadError {
+function resultNotReady(): GraphWorkflowReadError {
   return Object.freeze({ kind: "resultNotReady", code: RetrievalCode.RESULT_NOT_READY });
 }
 
@@ -315,7 +309,7 @@ export function endOutcome(read: WorkflowWaitRead, reading: ReadForm): ReadOutco
     case "timedOut":
       return err(Object.freeze({ kind: "waitTimeout", code: RetrievalCode.WAIT_TIMEOUT }));
     case "notFound":
-      return err(workflowNotFoundRead());
+      return err(runNotFoundRead());
     case "failed":
       return err(readErrorOfHandle(handleErrorOfRaw(read.error)));
     default:
@@ -397,7 +391,7 @@ function builtInFailure(
       message,
       data: null,
       exception: null,
-      subWorkflow: null,
+      childRun: null,
     }),
   });
 }
@@ -446,7 +440,7 @@ function envelopeOutcome(tree: TreeValue, form: ReadForm, codes: CodeRule): Read
 
 /** `resultFor`: the stored result of one node, under the node's read form. Not a wait. */
 async function nodeOutcome(facts: HandleFacts, nodeId: string, form: ReadForm): Promise<ReadOutcome> {
-  const read = await facts.core.nodeResult(facts.workflowId, nodeId);
+  const read = await facts.core.nodeResult(facts.runId, nodeId);
 
   switch (read.kind) {
     case "notStored":
@@ -454,7 +448,7 @@ async function nodeOutcome(facts: HandleFacts, nodeId: string, form: ReadForm): 
     case "nodeAbsent":
       return err(nodeNotFound());
     case "workflowAbsent":
-      return err(workflowNotFoundRead());
+      return err(runNotFoundRead());
     case "failed":
       return err(readErrorOfHandle(handleErrorOfRaw(read.error)));
     case "seatRelayFull":
@@ -491,7 +485,7 @@ function nodeResultOf(result: CheckedText): NodeResult {
 }
 
 async function nodeResults(facts: HandleFacts): Promise<Result<ReadonlyMap<string, NodeResult>, WorkflowHandleError>> {
-  const read = await facts.core.nodeResults(facts.workflowId);
+  const read = await facts.core.nodeResults(facts.runId);
 
   switch (read.kind) {
     case "nodes":
@@ -503,7 +497,7 @@ async function nodeResults(facts: HandleFacts): Promise<Result<ReadonlyMap<strin
         ),
       );
     case "workflowAbsent":
-      return err(workflowNotFound(facts.workflowId));
+      return err(workflowNotFound(facts.runId));
     case "failed":
       return err(handleErrorOfRaw(read.error));
     case "seatRelayFull":
@@ -513,15 +507,15 @@ async function nodeResults(facts: HandleFacts): Promise<Result<ReadonlyMap<strin
   }
 }
 
-async function nodeInfos(facts: HandleFacts): Promise<Result<readonly WorkflowNodeInfo[], WorkflowHandleError>> {
-  const read = await facts.core.nodes(facts.workflowId);
+async function nodeInfos(facts: HandleFacts): Promise<Result<readonly GraphNodeInfo[], WorkflowHandleError>> {
+  const read = await facts.core.nodes(facts.runId);
 
   switch (read.kind) {
     case "nodes": {
-      const infos: WorkflowNodeInfo[] = [];
+      const infos: GraphNodeInfo[] = [];
 
       for (const node of read.nodes) {
-        const info = nodeInfoOf(facts.workflowId, node);
+        const info = nodeInfoOf(facts.runId, node);
 
         if (!info.ok) {
           return info;
@@ -534,7 +528,7 @@ async function nodeInfos(facts: HandleFacts): Promise<Result<readonly WorkflowNo
     }
 
     case "workflowAbsent":
-      return err(workflowNotFound(facts.workflowId));
+      return err(workflowNotFound(facts.runId));
     case "failed":
       return err(handleErrorOfRaw(read.error));
     case "seatRelayFull":
@@ -557,7 +551,7 @@ function isNodeStatus(status: string): status is WorkflowNodeStatus {
 }
 
 /** One node, or `STORED_DATA_INVALID` for a stored status or summary that does not read. Pure. */
-function nodeInfoOf(workflowId: string, node: StoredNodeRecord): Result<WorkflowNodeInfo, HandleCoreError> {
+function nodeInfoOf(workflowId: string, node: StoredNodeRecord): Result<GraphNodeInfo, HandleCoreError> {
   if (!isNodeStatus(node.status)) {
     return err(
       storedDataInvalid(
@@ -589,14 +583,14 @@ function nodeInfoOf(workflowId: string, node: StoredNodeRecord): Result<Workflow
         node.startedAt.kind === "recorded" ? recorded(instantOfMicros(node.startedAt.epochMicros)) : NOT_RECORDED,
       completedAt:
         node.completedAt.kind === "recorded" ? recorded(instantOfMicros(node.completedAt.epochMicros)) : NOT_RECORDED,
-      subWorkflowId: node.subWorkflowId.kind === "recorded" ? recorded(node.subWorkflowId.text) : NOT_RECORDED,
-      subWorkflowSummary: summary.value,
+      childRunId: node.subWorkflowId.kind === "recorded" ? recorded(node.subWorkflowId.text) : NOT_RECORDED,
+      childRunSummary: summary.value,
     }),
   );
 }
 
 /** The summary of a sub-workflow node, read with its child id; none when the node stores none. Pure. */
-function summaryOf(node: StoredNodeRecord): Result<Recorded<SubWorkflowSummary>, string> {
+function summaryOf(node: StoredNodeRecord): Result<Recorded<ChildRunSummary>, string> {
   switch (node.subWorkflowSummary.kind) {
     case "none":
       return ok(NOT_RECORDED);
@@ -606,7 +600,7 @@ function summaryOf(node: StoredNodeRecord): Result<Recorded<SubWorkflowSummary>,
       const idNode = node.subWorkflowId.kind === "recorded" ? node.subWorkflowId.text : undefined;
       const read = readSubWorkflow(idNode, readTree(jsonTextCheckedByCore(node.subWorkflowSummary.text)), "$");
 
-      return read.ok ? ok(recorded(read.value.summary)) : err(refusalText(read.error));
+      return read.ok ? ok(recorded(read.value.childRunSummary)) : err(refusalText(read.error));
     }
 
     default:

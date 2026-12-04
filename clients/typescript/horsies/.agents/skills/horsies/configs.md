@@ -90,7 +90,7 @@ copy of a default.
 | Field | Type | Shared docs page |
 |---|---|---|
 | `tasks` | `readonly AnyTaskContract[]` | `tasks.md` |
-| `workflows` | `readonly AnyWorkflowContract[]` | `workflows.md` |
+| `graphWorkflowBuilders` | `readonly AnyGraphWorkflowBuilder[]` | `workflows.md` |
 | `schedule` | `ScheduleSection`: `enabled?`, `schedules: readonly TaskSchedule[]`, `checkIntervalSeconds?` (1 to 60, default 1) | `scheduling/schedule-config` |
 | `queueMode`, `customQueues` | `"default"`, or `"custom"` with a non-empty `CustomQueueInput[]` | `concepts/queue-modes` |
 | `database` | `DatabaseConfigInput` | `configuration/broker-config` |

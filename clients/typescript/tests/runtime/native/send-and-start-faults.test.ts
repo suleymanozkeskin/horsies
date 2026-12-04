@@ -18,7 +18,7 @@ import {
   defineTask,
   type Horsies,
   type TaskSendError,
-  WorkflowId,
+  RunId,
 } from "../../../horsies/src/index.ts";
 import type { RetryableSendError } from "../../../horsies/src/send/errors.ts";
 import { appCoreHandle } from "../../../horsies/src/app/core-access.ts";
@@ -117,8 +117,8 @@ async function proxiedApp(): Promise<{ readonly proxy: ReplyLossProxy; readonly 
   return { proxy, app: appOnPort(proxy.port) };
 }
 
-function newWorkflowId(): WorkflowId {
-  const parsed = WorkflowId.parse(randomUUID());
+function newWorkflowId(): RunId {
+  const parsed = RunId.parse(randomUUID());
 
   assert.ok(parsed.ok, "a random UUID is a workflow id");
 
@@ -334,7 +334,7 @@ describe("a workflow start whose reply is lost after the commit", () => {
         const resent = await app.resendStart(lost.error);
 
         assert.ok(resent.ok, `the resend gives a handle: ${resent.ok ? "" : resent.error.code}`);
-        assert.equal(resent.value.workflowId, workflowId);
+        assert.equal(resent.value.runId, workflowId);
         assert.equal(await workflowRowsOf(workflowId), 1, "the resend writes no second workflow");
       } finally {
         await closeApp(app);
@@ -357,7 +357,7 @@ describe("concurrent starts of one workflow id", () => {
         );
 
         assert.deepEqual(
-          starts.map((started) => (started.ok ? started.value.workflowId : started.error.code)),
+          starts.map((started) => (started.ok ? started.value.runId : started.error.code)),
           Array.from({ length: CONCURRENT_STARTS }, () => workflowId),
         );
         assert.equal(await workflowRowsOf(workflowId), 1);

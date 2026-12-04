@@ -1,13 +1,13 @@
 // expect: TS2345 at 32
 // A start-error switch that leaves out a code fails at assertNever.
 
-import { defineTask, defineWorkflow, h, type Horsies } from "../../../horsies/src/index.ts";
+import { defineTask, defineGraphWorkflowBuilder, h, type Horsies } from "../../../horsies/src/index.ts";
 
 declare const app: Horsies;
 
 const count = defineTask({ name: "count", input: {}, output: h.int() });
 
-const flow = defineWorkflow({ name: "flow", definitionKey: "tests.flow.v1", outputType: h.int(), parameters: { n: h.int() }, checkCases: [{ n: 1 }] }, (w) => {
+const flow = defineGraphWorkflowBuilder({ name: "flow", outputType: h.int(), parameters: { n: h.int() }, checkCases: [{ n: 1 }] }, (w) => {
   const counted = w.task(count, {}, { nodeId: "count" });
 
   w.task(count, {}, { nodeId: "hidden", waitsFor: [counted] });

@@ -12,7 +12,7 @@ A sub-workflow node runs a child workflow. The node names the child by its workf
 ## Add a Sub-Workflow Node
 
 ```ts
-import { defineTask, defineWorkflow, h, Horsies, OutageTolerance, WorkflowId } from "horsies";
+import { AllowFailed, defineTask, defineGraphWorkflowBuilder, h, Horsies, OutageTolerance, RunId } from "horsies";
 
 const fetchReport = defineTask({
   name: "fetch_report",
@@ -20,10 +20,9 @@ const fetchReport = defineTask({
   output: h.string(),
 });
 
-export const regionReport = defineWorkflow(
+export const regionReport = defineGraphWorkflowBuilder(
   {
     name: "region_report",
-    definitionKey: "reports.region_report.v1",
     parameters: { region: h.string() },
     outputType: h.string(),
     checkCases: [{ region: "eu" }],
@@ -38,13 +37,13 @@ const countReports = defineTask({
   errorCodes: ["UPSTREAM_FAILED"],
 });
 
-export const allRegions = defineWorkflow(
-  { name: "all_regions", definitionKey: "reports.all_regions.v1", parameters: {}, outputType: h.int() },
+export const allRegions = defineGraphWorkflowBuilder(
+  { name: "all_regions", parameters: {}, outputType: h.int() },
   (w) => {
-    const eu = w.subWorkflow(regionReport, { region: "eu" }, { nodeId: "eu" });
-    const us = w.subWorkflow(regionReport, { region: "us" }, { nodeId: "us" });
+    const eu = w.graphWorkflow(regionReport, { region: "eu" }, { nodeId: "eu" });
+    const us = w.graphWorkflow(regionReport, { region: "us" }, { nodeId: "us" });
 
-    return { output: w.task(countReports, { eu, us }, { nodeId: "count", allowFailedDependencies: true }) };
+    return { output: w.task(countReports, { eu, us }, { nodeId: "count", allowFailedDependencies: AllowFailed.all }) };
   },
 );
 ```
@@ -87,10 +86,9 @@ const listRegions = defineTask({
   output: h.array(h.string()),
 });
 
-export const regionFanOut = defineWorkflow(
+export const regionFanOut = defineGraphWorkflowBuilder(
   {
     name: "region_fan_out",
-    definitionKey: "reports.region_fan_out.v1",
     parameters: { regions: h.taskOutcome(listRegions) },
     outputType: h.int(),
     checkCases: [{ regions: { kind: "succeeded", value: ["eu", "us"] } }],
@@ -99,16 +97,16 @@ export const regionFanOut = defineWorkflow(
     const regionList = regions.kind === "succeeded" ? regions.value : [];
     const fetched = regionList.map((region) => w.task(fetchReport, { region }, { nodeId: `fetch-${region}` }));
 
-    return { output: w.task(countFetched, {}, { nodeId: "count", waitsFor: fetched, allowFailedDependencies: true }) };
+    return { output: w.task(countFetched, {}, { nodeId: "count", waitsFor: fetched, allowFailedDependencies: AllowFailed.all }) };
   },
 );
 
-export const dailyRegions = defineWorkflow(
-  { name: "daily_regions", definitionKey: "reports.daily_regions.v1", parameters: {}, outputType: h.int() },
+export const dailyRegions = defineGraphWorkflowBuilder(
+  { name: "daily_regions", parameters: {}, outputType: h.int() },
   (w) => {
     const listed = w.task(listRegions, {}, { nodeId: "list" });
 
-    return { output: w.subWorkflow(regionFanOut, { regions: listed }, { nodeId: "reports" }) };
+    return { output: w.graphWorkflow(regionFanOut, { regions: listed }, { nodeId: "reports" }) };
   },
 );
 ```
@@ -134,7 +132,7 @@ const created = Horsies.create({
   databaseOutageTolerance: OutageTolerance.none(),
   idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
   tasks: [fetchReport, countReports, countFetched, listRegions],
-  workflows: [regionReport, allRegions, regionFanOut, dailyRegions],
+  graphWorkflowBuilders: [regionReport, allRegions, regionFanOut, dailyRegions],
 });
 
 if (!created.ok) {
@@ -165,13 +163,13 @@ The result of a sub-workflow node is the result of its child: the child's output
 
 ```ts
 export async function readRegion(text: string): Promise<void> {
-  const workflowId = WorkflowId.parse(text);
+  const workflowId = RunId.parse(text);
 
   if (!workflowId.ok) {
     return;
   }
 
-  const handle = app.workflowHandle(allRegions, workflowId.value);
+  const handle = app.graphWorkflowHandle(allRegions, workflowId.value);
   const eu = await handle.resultFor("eu", regionReport);
 
   if (!eu.ok) {
@@ -187,10 +185,10 @@ export async function readRegion(text: string): Promise<void> {
       console.log(outcome.value);
       break;
     case "failed": {
-      const child = outcome.error.subWorkflow;
+      const child = outcome.error.childRun;
 
       if (child !== null) {
-        const { status, failedNodes, totalNodes } = child.summary;
+        const { status, failedNodes, totalNodes } = child.childRunSummary;
 
         console.log(`the child ended ${status}: ${failedNodes} of ${totalNodes} nodes failed`);
       }

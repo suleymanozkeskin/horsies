@@ -107,7 +107,7 @@ describe("TaskHandle.get", () => {
           message: `Task ${TASK_ID} was cancelled before completion`,
           data: { task_id: TASK_ID },
           exception: null,
-          subWorkflow: null,
+          childRun: null,
         },
       },
     });

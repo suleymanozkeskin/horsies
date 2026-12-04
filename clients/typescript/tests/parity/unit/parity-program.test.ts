@@ -62,12 +62,12 @@ const PYTHON_SCENARIO_NAMES = [
 
 /** A stored error with the custom code `code` and no other fact. */
 function customError(code: string): TaskError {
-  return { kind: "custom", code, message: null, data: null, exception: null, subWorkflow: null };
+  return { kind: "custom", code, message: null, data: null, exception: null, childRun: null };
 }
 
 /** A stored error with the built-in code `code` and no other fact. */
 function builtInError(code: BuiltInTaskCode): TaskError {
-  return { kind: "builtIn", code, message: null, data: null, exception: null, subWorkflow: null };
+  return { kind: "builtIn", code, message: null, data: null, exception: null, childRun: null };
 }
 
 const REFUSED_OUTCOME: TaskOutcome<number, string> = {
@@ -174,7 +174,7 @@ describe("the configs", () => {
     });
     assert.deepEqual(Object.keys(config.workerProfiles ?? {}), [ISOLATED, SHARED_ASYNC, SHARED_THREAD]);
     assert.equal(config.tasks, TASKS);
-    assert.equal(config.workflows, WORKFLOWS);
+    assert.equal(config.graphWorkflowBuilders, WORKFLOWS);
     assert.equal(config.schedule, SCHEDULE_SECTION);
   });
 

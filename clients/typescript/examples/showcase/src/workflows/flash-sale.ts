@@ -3,7 +3,7 @@
 //
 // The workflow succeeds when the CDN push or the origin push completed; the search index may fail.
 
-import { defineWorkflow } from "horsies";
+import { defineGraphWorkflowBuilder } from "horsies";
 
 import { prewarmSearch, publishCdn, publishOrigin, warmCacheEdge } from "../contracts/promotions.ts";
 import { CacheWarm } from "../domain.ts";
@@ -14,8 +14,8 @@ export const FLASH_CAMPAIGN_ID = "FLASH-CHECK";
 /** The SKU that the workflow publishes. */
 export const FLASH_SKU = "ACME-SKU-0001";
 
-export const flashSale = defineWorkflow(
-  { name: "flash_sale", definitionKey: "acme.flash_sale.v1", parameters: {}, outputType: CacheWarm },
+export const flashSale = defineGraphWorkflowBuilder(
+  { name: "flash_sale", parameters: {}, outputType: CacheWarm },
   (w) => {
     const cdn = w.task(publishCdn, { campaignId: FLASH_CAMPAIGN_ID, sku: FLASH_SKU }, { nodeId: "publish_cdn" });
     const origin = w.task(publishOrigin, { campaignId: FLASH_CAMPAIGN_ID, sku: FLASH_SKU }, { nodeId: "publish_origin" });

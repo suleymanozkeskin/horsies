@@ -66,12 +66,12 @@ export type ExecutionRules<X extends Execution> = [X] extends ["SHARED_ASYNC"]
     : { readonly timeoutMs?: number; readonly cancelGraceMs?: number };
 
 /**
- * Whether a task takes the workflow context: its runtime then has `workflowContext`, and a node may name
- * `workflowContextFrom`.
+ * Whether a task takes the graph context: its runtime then has `graphContext`, and a node may name
+ * `graphContextFrom`.
  */
 export type ContextUse = "takesContext" | "noContext";
 
-/** The context use of the `workflowContext` field of `defineTask`. */
+/** The context use of the `graphContext` field of `defineTask`. */
 export type ContextUseOf<C extends boolean> = [C] extends [true] ? "takesContext" : "noContext";
 
 /** The fields of `defineTask`. */
@@ -106,10 +106,10 @@ export interface TaskDefinition<
    */
   readonly idempotencyKeyHorizon?: Temporal.Duration;
   /**
-   * The task takes the workflow context: a workflow node of the task may name `workflowContextFrom`, and the core gives
+   * The task takes the graph context: a workflow node of the task may name `graphContextFrom`, and the core gives
    * the body the results of those nodes. Left out: no context.
    */
-  readonly workflowContext?: C;
+  readonly graphContext?: C;
 }
 
 /** Type-only key of the types of a contract. It does not exist at run time. */

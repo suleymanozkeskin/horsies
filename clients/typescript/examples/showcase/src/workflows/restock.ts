@@ -5,7 +5,7 @@
 // the quorum join a feed may not have ended when the update runs, so each feed parameter is optional. The Rust
 // showcase gives the feeds through the workflow context; a TypeScript body does not get the context yet (#2460).
 
-import { defineWorkflow } from "horsies";
+import { defineGraphWorkflowBuilder } from "horsies";
 
 import { syncSupplierFeed, updateStockLevels } from "../contracts/inventory.ts";
 import { StockUpdate } from "../domain.ts";
@@ -18,8 +18,8 @@ export function feedNodeId(supplier: string): `feed_${string}` {
 
 const [ATLAS, BRERA, COASTLINE] = SUPPLIERS;
 
-export const restock = defineWorkflow(
-  { name: "restock", definitionKey: "acme.restock.v1", parameters: {}, outputType: StockUpdate },
+export const restock = defineGraphWorkflowBuilder(
+  { name: "restock", parameters: {}, outputType: StockUpdate },
   (w) => {
     const atlasFeed = w.task(syncSupplierFeed, { supplier: ATLAS }, { nodeId: feedNodeId(ATLAS) });
     const breraFeed = w.task(syncSupplierFeed, { supplier: BRERA }, { nodeId: feedNodeId(BRERA) });

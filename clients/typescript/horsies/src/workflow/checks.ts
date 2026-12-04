@@ -1,15 +1,15 @@
-// The spec checks of a workflow build, in two gates, with the codes of the Rust client (`spec.rs`):
+// The spec checks of a graph workflow build, in two gates, with the codes of the Rust client (`spec.rs`):
 //
-// 1. The name, the node count, the node ids, and the references: every node that a node, the output or the success
-//    policy names is a node of this build. A finding here stops the checks.
+// 1. The name, the node count, the node ids, the references (every node that a node, the output or the success policy
+//    names is a node of this build), and the returned object: an `output` member (a node or `noGraphOutput`) and an
+//    error rule of `OnError`. A finding here stops the checks.
 // 2. Every other check, with all findings together: the node options (queue, priority, deadline, join, context
-//    sources), the contracts and child workflows that the app lists, the success policy, each node's input, and the
-//    output: an output node exactly when the workflow declares `outputType`, of the declared type (`HRS-025`).
+//    sources), the contracts and child builders that the app lists, the success policy, each node's input, and the
+//    output: an output node exactly when the builder declares `outputType`, of the declared type (`HRS-025`).
 //
 // No cycle check is needed: a node can name only nodes that the build made before it.
 
 import { HorsiesErrorCode } from "../_catalog/error_codes.ts";
-import { ClientDefect } from "../thrown-errors.ts";
 import type { SpecOnError } from "../_catalog/workflow_spec.ts";
 import { isArray, isObjectLike, isString } from "../codec/values.ts";
 import type { NonEmpty } from "../wire/builders.ts";
@@ -21,7 +21,8 @@ import type { QueueSetup } from "../config/queues.ts";
 import type { BuildRun, BuildSession, RecordedNode } from "./builder.ts";
 import { MAX_WORKFLOW_NODES } from "../_catalog/workflow_bounds.ts";
 import { nodeSlot } from "./builder.ts";
-import type { OutputDeclaration, WorkflowRecord } from "./define.ts";
+import type { BuilderRecord, OutputDeclaration } from "./define.ts";
+import { isNoGraphOutput } from "./no-output.ts";
 import { type CheckedOutput, type CheckedPolicy, type CheckedSpec, finding, type SpecFinding } from "./findings.ts";
 import { compileContract } from "../contract/compile.ts";
 import { storedFormFits } from "./kind-match.ts";
@@ -33,17 +34,17 @@ export const MAX_NODE_ID_LENGTH = 128;
 /** A node id: letters, digits, `_`, `-`, `:` and `.`. */
 const NODE_ID = /^[A-Za-z0-9_\-:.]+$/;
 
-/** A workflow of the app's list: its record and the kind tree of its params. */
-export type WorkflowLookup =
-  | { readonly kind: "listed"; readonly record: WorkflowRecord; readonly params: ObjectKind; readonly output: Kind }
+/** A builder of the app's list: its record and the kind tree of its parameters. */
+export type BuilderLookup =
+  | { readonly kind: "listed"; readonly record: BuilderRecord; readonly params: ObjectKind; readonly output: Kind }
   | { readonly kind: "notListed" };
 
 /** The facts of the app that the checks read. */
 export interface SpecAppView {
   /** The listed task of a contract: its compiled form and its queue route. */
   task(contract: object): ListedLookup;
-  /** The listed workflow of a workflow contract. */
-  workflow(contract: object): WorkflowLookup;
+  /** The listed builder of a graph workflow builder. */
+  builder(builder: object): BuilderLookup;
   readonly queues: QueueSetup;
 }
 
@@ -53,8 +54,11 @@ export type CheckedBuild = { readonly spec: CheckedSpec; readonly targets: Reado
 /** The outcome of the checks of one build. */
 export type BuildChecked = Result<CheckedBuild, NonEmpty<SpecFinding>>;
 
-/** The parts of the returned object that gate 1 finds: the output node and the success policy, as node indexes. */
-type Returned = { readonly output: CheckedOutput; readonly policy: CheckedPolicy };
+/**
+ * The parts of the returned object that gate 1 finds: the output node and the success policy, as node indexes, and
+ * the error rule.
+ */
+type Returned = { readonly output: CheckedOutput; readonly policy: CheckedPolicy; readonly onError: SpecOnError };
 
 const NO_OUTPUT: CheckedOutput = Object.freeze({ kind: "noOutput" });
 
@@ -65,7 +69,7 @@ export type ReturnedRun = Extract<BuildRun, { readonly kind: "returned" }>;
  * The checks of one build of `record`: the nodes that it made and the value that it returned. Pure: the checks
  * encode the static members, and run no user code but the checks of zod schemas.
  */
-export function checkBuild(record: WorkflowRecord, run: ReturnedRun, view: SpecAppView): BuildChecked {
+export function checkBuild(record: BuilderRecord, run: ReturnedRun, view: SpecAppView): BuildChecked {
   const session = run.session;
   const nodes = session.nodes();
   const first = gateOne(record, session, nodes);
@@ -91,36 +95,15 @@ export function checkBuild(record: WorkflowRecord, run: ReturnedRun, view: SpecA
     return err(nonEmpty(found, rest));
   }
 
-  const onError = validOnError(record);
-
   const spec: CheckedSpec = {
     name: record.name,
-    definitionKey: record.definitionKey,
-    onError,
+    onError: returnedParts.value.onError,
     nodes: checked.value.nodes,
     output: returnedParts.value.output,
     successPolicy: returnedParts.value.policy,
   };
 
   return ok({ spec, targets: checked.value.targets });
-}
-
-/**
- * The error rule of a record that a build of the app's list has. `Horsies.create` refuses a record with another rule
- * (`HRS-033`) before any build of it, so a build of one is a defect: `ClientDefect`.
- */
-function validOnError(record: WorkflowRecord): SpecOnError {
-  switch (record.onError.kind) {
-    case "valid":
-      return record.onError.onError;
-    case "invalid":
-      throw new ClientDefect({
-        subject: "checkBuild",
-        rule: `the error rule "${record.onError.given}" is refused at Horsies.create, before any build`,
-      });
-    default:
-      return unreachable(record.onError, "validOnError");
-  }
 }
 
 function nonEmpty(first: SpecFinding | undefined, rest: readonly SpecFinding[]): NonEmpty<SpecFinding> {
@@ -132,11 +115,11 @@ function nonEmpty(first: SpecFinding | undefined, rest: readonly SpecFinding[]):
 }
 
 /** The findings of gate 1 that the nodes give: the name, the count, the ids and the references. */
-function gateOne(record: WorkflowRecord, session: BuildSession, nodes: readonly RecordedNode[]): SpecFinding[] {
+function gateOne(record: BuilderRecord, session: BuildSession, nodes: readonly RecordedNode[]): SpecFinding[] {
   const findings: SpecFinding[] = [];
 
   if (record.name.trim() === "") {
-    findings.push(finding(HorsiesErrorCode.WORKFLOW_NO_NAME, "name", "a workflow name must not be empty", []));
+    findings.push(finding(HorsiesErrorCode.WORKFLOW_NO_NAME, "name", "a builder name must not be empty", []));
   }
 
   if (nodes.length === 0) {
@@ -150,7 +133,7 @@ function gateOne(record: WorkflowRecord, session: BuildSession, nodes: readonly 
 
     findings.push(
       finding(HorsiesErrorCode.WORKFLOW_TOO_MANY_NODES, "nodes", detail, [
-        "split the nodes into sub-workflow nodes; each child workflow has its own limit",
+        "split the nodes into child graph nodes; each child graph has its own limit",
       ]),
     );
 
@@ -221,7 +204,7 @@ function referenceFindings(session: BuildSession, node: RecordedNode, index: num
   const named = [
     ...inputNodes(node.input),
     ...(node.options.waitsFor ?? []),
-    ...(node.options.workflowContextFrom ?? []),
+    ...(node.options.graphContextFrom ?? []),
   ];
 
   return named.some((value) => !isNodeOf(session, value))
@@ -230,7 +213,7 @@ function referenceFindings(session: BuildSession, node: RecordedNode, index: num
           HorsiesErrorCode.WORKFLOW_INVALID_DEPENDENCY,
           nodePlace(index, node),
           "the node names a node of another build",
-          ["use the nodes that this build's w.task and w.subWorkflow returned"],
+          ["use the nodes that this build's g.task and g.graphWorkflow returned"],
         ),
       ]
     : [];
@@ -250,17 +233,35 @@ function isNodeOf(session: BuildSession, value: object): boolean {
   return slot.kind === "node" && slot.session === session;
 }
 
-/** `HRS-011`: the build returned an output that is no node of its own. Pure. */
+/** The help of every `HRS-011` finding: the two forms of the `output` member. */
+const OUTPUT_HELP = "return { output: node } for a builder with outputType, or { output: noGraphOutput } for one with none";
+
+/** `HRS-011`: the build returned an output that is no node of its own and not `noGraphOutput`. Pure. */
 function foreignOutput(): SpecFinding {
-  return finding(HorsiesErrorCode.WORKFLOW_INVALID_OUTPUT, "output", "the build returns an output that is no node of this build", [
-    "return { output: node } with a node that this build made",
-  ]);
+  return finding(
+    HorsiesErrorCode.WORKFLOW_INVALID_OUTPUT,
+    "output",
+    "the build returns an output that is no node of this build and not noGraphOutput",
+    [OUTPUT_HELP],
+  );
+}
+
+/** `HRS-011`: the returned object has no `output` member, or one that is `undefined`. Pure. */
+function noOutputMember(): SpecFinding {
+  return finding(HorsiesErrorCode.WORKFLOW_INVALID_OUTPUT, "output", "the build returns no output member", [OUTPUT_HELP]);
 }
 
 /** `HRS-011`: the build returned a value that is not an object. Pure. */
 function noReturnedObject(): SpecFinding {
   return finding(HorsiesErrorCode.WORKFLOW_INVALID_OUTPUT, "output", "the build returns a value that is not an object", [
-    "return { output: node } for a workflow with outputType, or {} for a workflow with none",
+    OUTPUT_HELP,
+  ]);
+}
+
+/** `HRS-033`: the returned error rule, shown as `shown`, is not `"fail"` or `"pause"`. Pure. */
+function invalidOnError(shown: string): SpecFinding {
+  return finding(HorsiesErrorCode.WORKFLOW_INVALID_DEFINITION_CONFIG, "onError", `onError ${shown} is not "fail" or "pause"`, [
+    'return onError: "fail" or "pause", or leave it out for "fail"',
   ]);
 }
 
@@ -272,36 +273,79 @@ function indexIn(session: BuildSession, value: object): number | "foreign" {
 }
 
 /**
- * The output node and the success policy of the returned object (`HRS-011`, `HRS-012`). An `output` member that is
- * left out or `undefined` is no output node; gate 2 compares it with the workflow's declaration.
+ * The output, the success policy and the error rule of the returned object, or every finding of them (`HRS-011`,
+ * `HRS-012`, `HRS-033`). Gate 2 compares the output with the builder's declaration.
  */
 function returnedOf(session: BuildSession, returned: object): Result<Returned, readonly SpecFinding[]> {
-  const given = "output" in returned ? returned.output : undefined;
-  const index = given === undefined ? "absent" : isObjectLike(given) ? indexIn(session, given) : "foreign";
+  const output = returnedOutputOf(session, returned);
+  const policy = returnedPolicyOf(session, returned);
+  const onError = returnedOnErrorOf(returned);
 
-  if (index === "foreign") {
-    return err([foreignOutput()]);
+  if (output.ok && policy.ok && onError.ok) {
+    return ok({ output: output.value, policy: policy.value, onError: onError.value });
   }
 
-  const output: CheckedOutput = index === "absent" ? NO_OUTPUT : Object.freeze({ kind: "node", index });
+  return err([output, policy, onError].flatMap((part) => (part.ok ? [] : [part.error])));
+}
+
+/**
+ * The `output` member of the returned object: `noOutput` for `noGraphOutput`, the index of a node of this build, or
+ * `HRS-011` for a member that is left out, `undefined`, or another value. Pure.
+ */
+function returnedOutputOf(session: BuildSession, returned: object): Result<CheckedOutput, SpecFinding> {
+  const given = "output" in returned ? returned.output : undefined;
+
+  if (given === undefined) {
+    return err(noOutputMember());
+  }
+
+  if (isNoGraphOutput(given)) {
+    return ok(NO_OUTPUT);
+  }
+
+  const index = isObjectLike(given) ? indexIn(session, given) : "foreign";
+
+  return index === "foreign" ? err(foreignOutput()) : ok(Object.freeze({ kind: "node", index }));
+}
+
+/** The success policy of the returned object as node indexes, or `HRS-012` when it names a foreign node. Pure. */
+function returnedPolicyOf(session: BuildSession, returned: object): Result<CheckedPolicy, SpecFinding> {
   const policy = "successPolicy" in returned ? returned.successPolicy : undefined;
 
   if (policy === undefined) {
-    return ok({ output, policy: { kind: "noPolicy" } });
+    return ok({ kind: "noPolicy" });
   }
 
   const read = isObjectLike(policy) ? policyOf(session, policy) : "foreign";
 
   return read === "foreign"
-    ? err([
+    ? err(
         finding(
           HorsiesErrorCode.WORKFLOW_INVALID_SUCCESS_POLICY,
           "successPolicy",
           "the policy names a node of another build",
           ["name only nodes that this build made"],
         ),
-      ])
-    : ok({ output, policy: read });
+      )
+    : ok(read);
+}
+
+/**
+ * The error rule of the returned object: `FAIL` for `"fail"` or a member left out (`undefined` too), `PAUSE` for
+ * `"pause"`, and `HRS-033` for another value. Pure.
+ */
+function returnedOnErrorOf(returned: object): Result<SpecOnError, SpecFinding> {
+  const given: unknown = "onError" in returned ? returned.onError : undefined;
+
+  switch (given) {
+    case undefined:
+    case "fail":
+      return ok("FAIL");
+    case "pause":
+      return ok("PAUSE");
+    default:
+      return err(invalidOnError(isString(given) ? `"${given}"` : "that is not a string"));
+  }
 }
 
 /** The cases and the optional nodes as indexes, or `foreign` when one is not a node of this build. Pure. */
@@ -350,11 +394,11 @@ function allObjects(values: readonly unknown[]): values is readonly object[] {
 }
 
 /**
- * `HRS-025` when the output does not fit the workflow's declaration: an output node exactly when the workflow declares
+ * `HRS-025` when the output does not fit the builder's declaration: an output node exactly when the builder declares
  * `outputType`, and the type check below when it does. Pure.
  */
 function outputFindings(
-  record: WorkflowRecord,
+  record: BuilderRecord,
   output: CheckedOutput,
   nodes: readonly RecordedNode[],
   view: SpecAppView,
@@ -371,9 +415,9 @@ function outputFindings(
   }
 }
 
-/** The output findings of a workflow with `outputType`: an output node of the declared type. Pure. */
+/** The output findings of a builder with `outputType`: an output node of the declared type. Pure. */
 function declaredOutputFindings(
-  record: WorkflowRecord,
+  record: BuilderRecord,
   output: CheckedOutput,
   nodes: readonly RecordedNode[],
   view: SpecAppView,
@@ -386,7 +430,7 @@ function declaredOutputFindings(
         finding(
           HorsiesErrorCode.WORKFLOW_OUTPUT_TYPE_MISMATCH,
           "output",
-          "the workflow declares outputType, but the build returns no output node",
+          "the builder declares outputType, but the build returns noGraphOutput",
           ["return { output: node } with a node of the declared type, or leave out outputType"],
         ),
       ];
@@ -395,7 +439,7 @@ function declaredOutputFindings(
   }
 }
 
-/** The output findings of a workflow with no `outputType`: no output node. Pure. */
+/** The output findings of a builder with no `outputType`: `noGraphOutput`. Pure. */
 function undeclaredOutputFindings(output: CheckedOutput): readonly SpecFinding[] {
   switch (output.kind) {
     case "node":
@@ -403,8 +447,8 @@ function undeclaredOutputFindings(output: CheckedOutput): readonly SpecFinding[]
         finding(
           HorsiesErrorCode.WORKFLOW_OUTPUT_TYPE_MISMATCH,
           "output",
-          "the build returns an output node, but the workflow declares no outputType",
-          ["declare the output node's type as outputType, or return no output node"],
+          "the build returns an output node, but the builder declares no outputType",
+          ["declare the output node's type as outputType, or return { output: noGraphOutput }"],
         ),
       ];
     case "noOutput":
@@ -415,11 +459,11 @@ function undeclaredOutputFindings(output: CheckedOutput): readonly SpecFinding[]
 }
 
 /**
- * `HRS-025` when the output node's type is not the workflow's declared output: their kinds do not have the same
+ * `HRS-025` when the output node's type is not the builder's declared output: their kinds do not have the same
  * stored form. An output node of a contract that the app does not list has a finding of its own. Pure.
  */
 function outputTypeFindings(
-  record: WorkflowRecord,
+  record: BuilderRecord,
   node: RecordedNode | undefined,
   view: SpecAppView,
 ): readonly SpecFinding[] {
@@ -436,7 +480,7 @@ function outputTypeFindings(
           HorsiesErrorCode.WORKFLOW_OUTPUT_TYPE_MISMATCH,
           "output",
           "the output node's type is not the declared output",
-          ["return an output node whose output is the workflow's declared output"],
+          ["return an output node whose output is the builder's declared output"],
         ),
       ]
     : [];

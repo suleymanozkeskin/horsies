@@ -3,12 +3,12 @@
 // reads its own input and cannot call the core, so the client holds these rules too.
 //
 // The envelope: `{"__h_task_result__": true, "ok": <value>, "err": null}` or `{..., "ok": null, "err": <error>}`.
-// The error: `exception`, `error_code`, `data`, `message`; a sub-workflow error adds `child_run_id` and
+// The error: `exception`, `error_code`, `data`, `message`; a child run error adds `child_run_id` and
 // `child_run_summary`.
 
 import { BUILTIN_CODE_KEY, ERROR_DATA_DEPTH_LIMIT, TASK_RESULT_ENVELOPE_KEY } from "../_catalog/codec_bounds.ts";
 import { BUILT_IN_TASK_CODES, RESERVED_NON_TASK_CODES } from "../_catalog/task_code.ts";
-import type { BuiltInTaskCode, ExceptionRecord, SubWorkflowFailure, TaskError } from "../wire/task-error.ts";
+import type { BuiltInTaskCode, ExceptionRecord, ChildRunFailure, TaskError } from "../wire/task-error.ts";
 import { err, ok, type Result } from "../wire/result.ts";
 import { unreachable } from "../wire/unreachable.ts";
 import type { JsonText } from "./json-text.ts";
@@ -98,10 +98,10 @@ export function readStoredError(text: JsonText): Result<TaskError, DecodeRefused
 }
 
 /**
- * The class of a stored error (the core's `TaskErrorKind`): a plain error, or the failure of a child workflow, which
- * has `child_run_id` and `child_run_summary` next to the four keys of every error.
+ * The class of a stored error (the core's `TaskErrorKind`): a plain error, or the failure of a child run, which has
+ * `child_run_id` and `child_run_summary` next to the four keys of every error.
  */
-type StoredErrorClass = "plain" | "subWorkflow";
+type StoredErrorClass = "plain" | "childRun";
 
 function isErrorKey(key: string, errorClass: StoredErrorClass): boolean {
   switch (key) {
@@ -112,20 +112,20 @@ function isErrorKey(key: string, errorClass: StoredErrorClass): boolean {
       return true;
     case SUB_WORKFLOW_ID_KEY:
     case SUB_WORKFLOW_SUMMARY_KEY:
-      return hasSubWorkflowKeys(errorClass);
+      return hasChildRunKeys(errorClass);
     default:
       return false;
   }
 }
 
-function hasSubWorkflowKeys(errorClass: StoredErrorClass): boolean {
+function hasChildRunKeys(errorClass: StoredErrorClass): boolean {
   switch (errorClass) {
     case "plain":
       return false;
-    case "subWorkflow":
+    case "childRun":
       return true;
     default:
-      return unreachable(errorClass, "hasSubWorkflowKeys");
+      return unreachable(errorClass, "hasChildRunKeys");
   }
 }
 
@@ -135,7 +135,7 @@ export function readErrorNode(node: TreeValue, path: string): Result<TaskError, 
     return refuse("ErrorNotAnObject", path, "the error is not an object");
   }
 
-  const errorClass: StoredErrorClass = Object.hasOwn(node, SUB_WORKFLOW_ID_KEY) ? "subWorkflow" : "plain";
+  const errorClass: StoredErrorClass = Object.hasOwn(node, SUB_WORKFLOW_ID_KEY) ? "childRun" : "plain";
 
   for (const key of Object.keys(node)) {
     if (!isErrorKey(key, errorClass)) {
@@ -179,10 +179,10 @@ function readErrorFields(
     return data;
   }
 
-  const subWorkflow = subWorkflowOf(node, errorClass, path);
+  const childRun = childRunOf(node, errorClass, path);
 
-  if (!subWorkflow.ok) {
-    return subWorkflow;
+  if (!childRun.ok) {
+    return childRun;
   }
 
   return ok(
@@ -191,24 +191,24 @@ function readErrorFields(
       message: message.value,
       data: data.value,
       exception: exception.value,
-      subWorkflow: subWorkflow.value,
+      childRun: childRun.value,
     }),
   );
 }
 
-/** The failed child workflow of a sub-workflow error; `null` for a plain error. */
-function subWorkflowOf(
+/** The failed child run of a child run error; `null` for a plain error. */
+function childRunOf(
   node: TreeObject,
   errorClass: StoredErrorClass,
   path: string,
-): Result<SubWorkflowFailure | null, DecodeRefused> {
+): Result<ChildRunFailure | null, DecodeRefused> {
   switch (errorClass) {
     case "plain":
       return ok(null);
-    case "subWorkflow":
+    case "childRun":
       return readSubWorkflow(node[SUB_WORKFLOW_ID_KEY], node[SUB_WORKFLOW_SUMMARY_KEY], path);
     default:
-      return unreachable(errorClass, "subWorkflowOf");
+      return unreachable(errorClass, "childRunOf");
   }
 }
 

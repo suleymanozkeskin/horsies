@@ -153,7 +153,7 @@ export async function runImplementation(
       message,
       data: { expected_type: `${taskName}.input`, validation_error: message },
       exception: null,
-      subWorkflow: null,
+      childRun: null,
     });
   }
 
@@ -217,7 +217,7 @@ function overBoundError(taskName: string): TaskError {
       [RESULT_OVER_BOUND_BYTES_KEY]: MAX_RESULT_VALUE_BYTES,
     },
     exception: null,
-    subWorkflow: null,
+    childRun: null,
   };
 }
 
@@ -254,7 +254,7 @@ function storedError(outcome: Extract<StoredBodyOutcome, { kind: "error" }>): Ta
             traceback: parts.exception.traceback,
           }
         : null,
-    subWorkflow: null,
+    childRun: null,
   };
 }
 

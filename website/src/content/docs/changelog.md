@@ -13,6 +13,58 @@ there is no migration contract between pre-1.0 versions.
 
 ## Unreleased
 
+- **Breaking: TypeScript graph workflow builders.**
+  `defineGraphWorkflowBuilder` replaces `defineWorkflow`, and its value
+  `GraphWorkflowBuilder` replaces `WorkflowContract`. The builder name
+  identifies the graph: `definitionKey` is gone, each start stores the name,
+  and a child graph node finds its builder by the name. Two listed builders
+  with one name, or one builder listed twice, are `HRS-017`. The build
+  returns `{ output, successPolicy, onError }`: `onError` leaves the
+  definition, and a builder with no `outputType` returns
+  `output: noGraphOutput`. An object with no `output` member is `HRS-011`;
+  a returned `onError` that is not `"fail"` or `"pause"` is `HRS-033`.
+  `Horsies.create` takes the builders as `graphWorkflowBuilders` in place of
+  `workflows`. `g.graphWorkflow(builder, inputs, options)` replaces
+  `w.subWorkflow(workflow, parameters, options)`. Renamed types:
+  `GraphWorkflowSpecBuilder` (was `WorkflowBuilder`),
+  `GraphWorkflowBuilderDefinition`, `GraphWorkflowBuild`,
+  `GraphWorkflowBuilderTypes`, `AnyGraphWorkflowBuilder`,
+  `GraphWorkflowNodeOptions` (was `SubWorkflowNodeOptions`),
+  `GraphWorkflowOutput` (was `WorkflowOutput` and `SubWorkflowOutput`) and
+  `NoGraphOutput` (`{ kind: "noGraphOutput" }`, was `NoWorkflowOutput`).
+  The stored `definition_key` of a run and of a child graph node holds the
+  builder name.
+
+- **Breaking: TypeScript graph workflow handles and run ids.**
+  `app.graphWorkflowHandle(builder, runId)` replaces `app.workflowHandle`;
+  `GraphWorkflowHandle`, `GraphWorkflowHandleById` and
+  `GraphWorkflowHandleBase` replace the `WorkflowHandle` types.
+  `handle.runId` replaces `handle.workflowId`, and `handle.state()` replaces
+  `handle.status()`. The run id type is `RunId`, parsed with `RunId.parse`,
+  in place of `WorkflowId`. `GraphNodeInfo` replaces `WorkflowNodeInfo`,
+  with `childRunId` and `childRunSummary` in place of `subWorkflowId` and
+  `subWorkflowSummary`. `GraphWorkflowReadError` replaces
+  `WorkflowReadError`, and its kind `runNotFound` replaces
+  `workflowNotFound`.
+
+- **Breaking: TypeScript graph context and child runs.**
+  `defineTask({ graphContext: true })`, `runtime.graphContext` and the node
+  option `graphContextFrom` replace `workflowContext` and
+  `workflowContextFrom`. `GraphContext`, `RuntimeGraphContext`,
+  `GraphContextTaskRuntime`, `ThreadGraphContextTaskRuntime` and
+  `StoredGraphContext` replace `WorkflowContext`, `RuntimeWorkflowContext`,
+  `WorkflowTaskRuntime`, `ThreadWorkflowTaskRuntime` and
+  `StoredWorkflowContext`; `TestRuntimeOptions.graphContext` replaces
+  `TestRuntimeOptions.workflowContext`. The failed child run of a task error
+  is `error.childRun`, a `ChildRunFailure` with `childRunId` and
+  `childRunSummary` (a `ChildRunSummary`), in place of `error.subWorkflow`
+  with `workflowId` and `summary`. The stored forms do not change.
+
+- **Breaking: TypeScript `AllowFailed`.** The node option
+  `allowFailedDependencies` takes `AllowFailed.none` (the default) or
+  `AllowFailed.all` in place of `false` and `true`. Another value from
+  untyped code is `HRS-033`. The stored spec data does not change.
+
 - **Web UI: run states and task origin.** The run list filter and the run views
   use the run states `ACTIVE`, `PAUSED`, `BLOCKED`,
   `RUNNING_IF_NOT_COMPLETE_ACTIONS`, `COMPLETED`, `FAILED`, `CANCELLED` and

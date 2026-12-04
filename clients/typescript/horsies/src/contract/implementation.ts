@@ -4,8 +4,8 @@
 import type {
   TaskRuntime,
   ThreadTaskRuntime,
-  ThreadWorkflowTaskRuntime,
-  WorkflowTaskRuntime,
+  ThreadGraphContextTaskRuntime,
+  GraphContextTaskRuntime,
 } from "../child/runtime.ts";
 import { runImplementation } from "../testing/run.ts";
 import type { Execution } from "../_catalog/monitoring_models.ts";
@@ -30,18 +30,18 @@ export interface BodyRuntimes {
 }
 
 /**
- * The run context of a body of a task with `workflowContext: true`, by execution class: the runtime of `BodyRuntimes`
- * with the member `workflowContext`.
+ * The run context of a body of a task with `graphContext: true`, by execution class: the runtime of `BodyRuntimes`
+ * with the member `graphContext`.
  */
 export interface ContextBodyRuntimes {
-  readonly ISOLATED: WorkflowTaskRuntime;
-  readonly SHARED_ASYNC: WorkflowTaskRuntime;
-  readonly SHARED_THREAD: ThreadWorkflowTaskRuntime;
+  readonly ISOLATED: GraphContextTaskRuntime;
+  readonly SHARED_ASYNC: GraphContextTaskRuntime;
+  readonly SHARED_THREAD: ThreadGraphContextTaskRuntime;
 }
 
 /**
  * The run context of a body of the execution class `X` and the context use `C`: only a task that takes the workflow
- * context (`"takesContext"`) has `workflowContext` in its runtime.
+ * context (`"takesContext"`) has `graphContext` in its runtime.
  */
 export type RuntimeOf<X extends Execution, C extends ContextUse = "noContext"> = [C] extends ["takesContext"]
   ? ContextBodyRuntimes[X]
@@ -95,7 +95,7 @@ export interface Implementation<
    * Run the body with `input` and `runtime` (`TaskRuntime.forTest`), with no worker and no database: the input and
    * the output are checked with the contract's types, as a worker checks them, and a thrown error goes through the
    * exception map. Gives the outcome as a task read gives it. The body gets the own members of `runtime` (its
-   * workflow context too) and the contract's `ok` and `err`.
+   * graph context too) and the contract's `ok` and `err`.
    */
   run(input: BodyInput<P>, runtime: RuntimeOf<X, C>): Promise<TaskOutcome<SchemaValue<O>, E>>;
 }

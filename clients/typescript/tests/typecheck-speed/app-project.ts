@@ -233,8 +233,8 @@ function workflowSource(tasks: readonly Task[], workflow: number): string {
   const nodes = Array.from({ length: nodesPerWorkflow }, (_, node) => nodeSource(tasks, workflow, node));
 
   return [
-    `export const workflow${workflow} = defineWorkflow(`,
-    `  { name: "workflow${workflow}", definitionKey: "speed.workflow${workflow}.v1", outputType: output${lastTask}, parameters: {} },`,
+    `export const workflow${workflow} = defineGraphWorkflowBuilder(`,
+    `  { name: "workflow${workflow}", outputType: output${lastTask}, parameters: {} },`,
     "  (w) => {",
     ...nodes,
     workflowReturn(workflow),
@@ -247,7 +247,7 @@ function workflowsFile(tasks: readonly Task[], file: number): string {
   const workflows = Array.from({ length: workflowsPerFile }, (_, position) => file * workflowsPerFile + position);
   const taskIndexes = Array.from({ length: workflowsPerFile * nodesPerWorkflow }, (_, position) => file * workflowsPerFile * nodesPerWorkflow + position);
 
-  return `import { defineWorkflow } from "horsies";\n\n${contractImports(taskIndexes, true)}\n${valueImports}\n${workflows.map((workflow) => workflowSource(tasks, workflow)).join("\n\n")}\n`;
+  return `import { defineGraphWorkflowBuilder } from "horsies";\n\n${contractImports(taskIndexes, true)}\n${valueImports}\n${workflows.map((workflow) => workflowSource(tasks, workflow)).join("\n\n")}\n`;
 }
 
 function startsFile(file: number): string {
@@ -282,7 +282,7 @@ function appFile(): string {
     "  idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),",
     '  workerProfiles: { default: { isolated: { kind: "isolatedChildren", count: 2 } } },',
     `  tasks: [${taskNames.join(", ")}],`,
-    `  workflows: [${workflowNames.join(", ")}],`,
+    `  graphWorkflowBuilders: [${workflowNames.join(", ")}],`,
     "});",
     "",
     'if (!created.ok) throw new Error("the speed app is refused");',

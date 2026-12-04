@@ -8,7 +8,7 @@
 import assert from "node:assert/strict";
 import { describe } from "node:test";
 
-import { defineWorkflow, h } from "#horsies";
+import { defineGraphWorkflowBuilder, h } from "#horsies";
 import { loadAddon } from "#horsies";
 import { contextReport, produceInt } from "../src/tasks/workflow-nodes.ts";
 import * as dataflow from "../src/workflows/dataflow.ts";
@@ -26,10 +26,9 @@ void loadAddon();
  * variable, so the static types do not see it; the start's checks refuse it. Only the app of its test lists it: the
  * check of every other app would refuse it too.
  */
-const extraInputKey = defineWorkflow(
+const extraInputKey = defineGraphWorkflowBuilder(
   {
     name: "e2e_extra_input_key",
-    definitionKey: "tests.e2e.extra_input_key.v1",
     parameters: { extra: h.int() },
     outputType: h.int(),
     checkCases: [{ extra: 2 }],
@@ -78,7 +77,7 @@ describe("layer 5: workflow data flow", () => {
     await suite.worker("isolated-1");
 
     const handle = await startedHandle("failure_passed_on", suite.app.start(dataflow.failurePassedOn, {}));
-    const nodes = await endedNodes(suite.rows, handle.workflowId, "FAILED", WORKFLOW_WAIT_MS);
+    const nodes = await endedNodes(suite.rows, handle.runId, "FAILED", WORKFLOW_WAIT_MS);
 
     assert.deepEqual(statusesOf(nodes), ["FAILED", "FAILED"]);
     assert.equal(nodeById(nodes, "b").startedAt.kind, "set", "node b ran with the failure");
@@ -90,7 +89,7 @@ describe("layer 5: workflow data flow", () => {
     await suite.worker("isolated-1");
 
     const handle = await startedHandle("failure_reported", suite.app.start(dataflow.failureReported, {}));
-    const nodes = await endedNodes(suite.rows, handle.workflowId, "COMPLETED", WORKFLOW_WAIT_MS);
+    const nodes = await endedNodes(suite.rows, handle.runId, "COMPLETED", WORKFLOW_WAIT_MS);
 
     assert.deepEqual(statusesOf(nodes), ["FAILED", "COMPLETED"]);
     assert.equal(await workflowValue(handle), "received_error_DELIBERATE_FAILURE");
@@ -100,7 +99,7 @@ describe("layer 5: workflow data flow", () => {
     await suite.worker("isolated-1");
 
     const handle = await startedHandle("skip_reported", suite.app.start(dataflow.skipReported, {}));
-    const nodes = await endedNodes(suite.rows, handle.workflowId, "COMPLETED", WORKFLOW_WAIT_MS);
+    const nodes = await endedNodes(suite.rows, handle.runId, "COMPLETED", WORKFLOW_WAIT_MS);
 
     assert.deepEqual(statusesOf(nodes), ["FAILED", "SKIPPED", "COMPLETED"]);
     assert.equal(await nodeValue("node c", handle.resultFor("c")), "received_upstream_skipped");
@@ -110,7 +109,7 @@ describe("layer 5: workflow data flow", () => {
     await suite.worker("isolated-1");
 
     const handle = await startedHandle("failure_skips", suite.app.start(dataflow.failureSkips, {}));
-    const nodes = await endedNodes(suite.rows, handle.workflowId, "FAILED", WORKFLOW_WAIT_MS);
+    const nodes = await endedNodes(suite.rows, handle.runId, "FAILED", WORKFLOW_WAIT_MS);
 
     assert.deepEqual(statusesOf(nodes), ["FAILED", "SKIPPED"]);
     assert.equal(nodeById(nodes, "b").startedAt.kind, "notSet", "the skipped node never ran");
@@ -156,7 +155,7 @@ describe("layer 5: workflow data flow", () => {
 
     assert.equal(await workflowValue(handle), "completed_b");
 
-    const nodes = await endedNodes(suite.rows, handle.workflowId, "COMPLETED", WORKFLOW_WAIT_MS);
+    const nodes = await endedNodes(suite.rows, handle.runId, "COMPLETED", WORKFLOW_WAIT_MS);
 
     assert.deepEqual(statusesOf(nodes), ["COMPLETED", "COMPLETED", "COMPLETED"]);
     startedAfterEnd(nodes, "c", ["b"]);
@@ -166,7 +165,7 @@ describe("layer 5: workflow data flow", () => {
     await suite.worker("isolated-2");
 
     const handle = await startedHandle("any_join_reads_success", suite.app.start(dataflow.anyJoinReadsSuccess, {}));
-    const nodes = await endedNodes(suite.rows, handle.workflowId, "FAILED", WORKFLOW_WAIT_MS);
+    const nodes = await endedNodes(suite.rows, handle.runId, "FAILED", WORKFLOW_WAIT_MS);
 
     assert.equal(nodeById(nodes, "reader").status, "COMPLETED");
     assert.equal(await nodeValue("the reader", handle.resultFor("reader")), 9);
@@ -189,7 +188,7 @@ describe("layer 5: workflow data flow", () => {
 
     assert.deepEqual(await workflowValue(handle), {
       kind: "context",
-      workflowId: handle.workflowId,
+      workflowId: handle.runId,
       nodeIndex: 1,
       taskName: "e2e_wf_context_report",
       sourceValue: dataflow.REPORTED_SOURCE_VALUE,
@@ -202,7 +201,7 @@ describe("layer 5: workflow data flow", () => {
     const handle = await startedHandle("context_of_node_without_sources", suite.app.start(dataflow.contextOfNodeWithoutSources, {}));
 
     assert.deepEqual(await workflowValue(handle), { kind: "noContext" });
-    assert.deepEqual(statusesOf(await endedNodes(suite.rows, handle.workflowId, "COMPLETED", WORKFLOW_WAIT_MS)), [
+    assert.deepEqual(statusesOf(await endedNodes(suite.rows, handle.runId, "COMPLETED", WORKFLOW_WAIT_MS)), [
       "COMPLETED",
       "COMPLETED",
       "COMPLETED",

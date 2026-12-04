@@ -1,6 +1,6 @@
 ---
 name: horsies
-description: Guidance for the horsies npm package, the TypeScript client of the horsies task queue and workflow engine (PostgreSQL broker), for Node and Bun. Use when code imports from `horsies`, `horsies/zod`, `horsies/caller/pg` or `horsies/caller/postgres`, or uses `app.sendIn`, `defineTask`, `defineWorkflow`, `Horsies.create`, `app.implement`, the `h.*` wire types, `TaskOutcome` or `cli.run`, or when the user works on horsies tasks, workflows, configuration, workers or monitoring in TypeScript.
+description: Guidance for the horsies npm package, the TypeScript client of the horsies task queue and workflow engine (PostgreSQL broker), for Node and Bun. Use when code imports from `horsies`, `horsies/zod`, `horsies/caller/pg` or `horsies/caller/postgres`, or uses `app.sendIn`, `defineTask`, `defineGraphWorkflowBuilder`, `Horsies.create`, `app.implement`, the `h.*` wire types, `TaskOutcome` or `cli.run`, or when the user works on horsies tasks, workflows, configuration, workers or monitoring in TypeScript.
 ---
 
 # horsies (TypeScript) — Quick Reference
@@ -21,7 +21,7 @@ folder only when the task needs it:
 | File | When to open |
 |---|---|
 | `tasks.md` | `defineTask`, the `h.*` wire types, the zod adapter, the stored input, `app.implement`, `ok` and `err` of the body's second argument, the exception map, `TaskRuntime`, the fencing token, the cancel signal, `runtime.spawn`, app state, retry policies, `app.send`, `TaskSendError`, `resend`, `app.sendIn` and `app.commandResult`, `TaskHandle`, `TaskOutcome`, `ReadError`, tests of a body |
-| `workflows.md` | `defineWorkflow`, the builder `w`, a value or an upstream node per parameter, `h.taskOutcome`, joins, the workflow context (`runtime.workflowContext`), the success policy, check cases, sub-workflows, `app.start`, `WorkflowStartError`, `resendStart`, `WorkflowHandle`, `app.workflowHandle` |
+| `workflows.md` | `defineGraphWorkflowBuilder`, the spec builder `g`, a value or an upstream node per parameter, `h.taskOutcome`, joins, the graph context (`runtime.graphContext`), the success policy, check cases, sub-workflows, `app.start`, `WorkflowStartError`, `resendStart`, `GraphWorkflowHandle`, `app.graphWorkflowHandle` |
 | `configs.md` | `Horsies.create` and its refusals, `app.installSchema`, the broker, queues, schedules, worker profiles and shared thread seats, recovery, retention, tracing, `cli.run` and its commands |
 | `monitoring.md` | `app.pingDatabase`, `app.pingWorkers`, `app.monitoring`, the operator cancel, `createMonitoringHandler`, `app.rerunTask` and `app.rerunTaskIn`, event handlers (`app.onEvent`, `app.onHandlerChildStart`) |
 
@@ -180,7 +180,7 @@ export async function sendSum(producer: Horsies): Promise<void> {
 
 <!-- ts-check: alone -->
 ```ts
-import { defineTask, defineWorkflow, h } from "horsies";
+import { defineTask, defineGraphWorkflowBuilder, h } from "horsies";
 
 const fetchReport = defineTask({
   name: "fetch_report",
@@ -194,17 +194,16 @@ const publishReport = defineTask({
   output: h.int(),
 });
 
-export const dailyReport = defineWorkflow(
+export const dailyReport = defineGraphWorkflowBuilder(
   {
     name: "daily_report",
-    definitionKey: "reports.daily_report.v1",
     parameters: { region: h.string() },
     outputType: h.int(),
     checkCases: [{ region: "eu" }],
   },
-  (w, { region }) => {
-    const fetched = w.task(fetchReport, { region }, { nodeId: "fetch" });
-    const published = w.task(publishReport, { report: fetched }, { nodeId: "publish" });
+  (g, { region }) => {
+    const fetched = g.task(fetchReport, { region }, { nodeId: "fetch" });
+    const published = g.task(publishReport, { report: fetched }, { nodeId: "publish" });
 
     return { output: published };
   },
@@ -215,7 +214,7 @@ export const dailyReport = defineWorkflow(
   that contract. The node waits for it, and the body gets the upstream
   outcome, with the output type and the codes of the contract.
 - Every node has a `nodeId`. A workflow with `parameters` declares `checkCases`.
-- List the workflow in `Horsies.create({ tasks, workflows })` and start it
+- List the builder in `Horsies.create({ tasks, graphWorkflowBuilders })` and start it
   with `app.start(dailyReport, { region: "eu" })`. See `workflows.md`.
 
 ## Result Types
@@ -227,8 +226,8 @@ export const dailyReport = defineWorkflow(
 | `app.send`, `app.resend` | `Promise<Result<TaskHandle<O, E>, TaskSendError<O, E>>>` |
 | `handle.get` | `Promise<Result<TaskOutcome<O, E>, ReadError>>` |
 | `handle.info` | `Promise<Result<TaskInfo, ReadError>>` |
-| `app.start`, `app.resendStart` | `Promise<Result<WorkflowHandle<R>, WorkflowStartError<R>>>` |
-| Workflow `get`, `resultFor` | `Promise<Result<TaskOutcome<O, E>, WorkflowReadError>>` |
+| `app.start`, `app.resendStart` | `Promise<Result<GraphWorkflowHandle<R>, WorkflowStartError<R>>>` |
+| Workflow `get`, `resultFor` | `Promise<Result<TaskOutcome<O, E>, GraphWorkflowReadError>>` |
 | Workflow `status`, `results`, `tasks`, `pause`, `resume`, `cancel` | `Promise<Result<_, HandleCoreError>>` |
 | Health and monitoring reads | See `monitoring.md` |
 

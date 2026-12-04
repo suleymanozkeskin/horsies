@@ -7,19 +7,18 @@ import { describe, test } from "node:test";
 import { createHorsies, type Horsies } from "../../../horsies/src/app.ts";
 import type { HorsiesConfig } from "../../../horsies/src/app/create.ts";
 import { defineTask } from "../../../horsies/src/contract/public.ts";
-import { WorkflowId } from "../../../horsies/src/contract/ids.ts";
+import { RunId } from "../../../horsies/src/contract/ids.ts";
 import { h } from "../../../horsies/src/wire/public.ts";
-import { type AnyWorkflowContract, defineWorkflow } from "../../../horsies/src/workflow/public.ts";
+import { type AnyGraphWorkflowBuilder, defineGraphWorkflowBuilder } from "../../../horsies/src/workflow/public.ts";
 import { DATABASE_URL, fakeEnvironment, fakeProducer } from "../app/support.ts";
 import { fakeCore, type FakeCore, rawStartEnqueueFailed, WORKFLOW_ID } from "./core-support.ts";
 import { OutageTolerance } from "../../../horsies/src/config/outage-tolerance.ts";
 
 const greet = defineTask({ name: "greet", input: { who: h.string() }, output: h.string() });
 
-const hello = defineWorkflow(
+const hello = defineGraphWorkflowBuilder(
   {
     name: "hello",
-    definitionKey: "tests.hello.v1",
     outputType: h.string(),
     parameters: { who: h.string() },
     checkCases: [{ who: "a" }],
@@ -27,8 +26,8 @@ const hello = defineWorkflow(
   (w, { who }) => ({ output: w.task(greet, { who }, { nodeId: "greet" }) }),
 );
 
-const broken = defineWorkflow(
-  { name: "broken", definitionKey: "tests.broken.v1", outputType: h.string(), parameters: {} },
+const broken = defineGraphWorkflowBuilder(
+  { name: "broken", outputType: h.string(), parameters: {} },
   (w) => {
     w.task(greet, { who: "a" }, { nodeId: "same" });
 
@@ -36,8 +35,8 @@ const broken = defineWorkflow(
   },
 );
 
-function config(workflows: readonly AnyWorkflowContract[], tasks: HorsiesConfig["tasks"] = [greet]): HorsiesConfig {
-  return { database: { databaseUrl: DATABASE_URL }, databaseOutageTolerance: OutageTolerance.none(), idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }), tasks, workflows };
+function config(workflows: readonly AnyGraphWorkflowBuilder[], tasks: HorsiesConfig["tasks"] = [greet]): HorsiesConfig {
+  return { database: { databaseUrl: DATABASE_URL }, databaseOutageTolerance: OutageTolerance.none(), idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }), tasks, graphWorkflowBuilders: workflows };
 }
 
 function appWith(core: FakeCore): Horsies {
@@ -99,13 +98,13 @@ describe("app.start, app.resendStart and app.workflowHandle", () => {
 
   test("a handle by id reads through the same core, with no I/O before a call", async () => {
     const core = fakeCore();
-    const id = WorkflowId.parse(WORKFLOW_ID);
+    const id = RunId.parse(WORKFLOW_ID);
 
     assert(id.ok);
 
-    const handle = appWith(core).workflowHandle(hello, id.value);
+    const handle = appWith(core).graphWorkflowHandle(hello, id.value);
 
     assert.deepEqual(core.calls, []);
-    assert.deepEqual(await handle.status(), { ok: true, value: "ACTIVE" });
+    assert.deepEqual(await handle.state(), { ok: true, value: "ACTIVE" });
   });
 });

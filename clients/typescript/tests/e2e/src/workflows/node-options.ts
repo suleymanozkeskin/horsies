@@ -1,7 +1,7 @@
 // The options of the nodes of the end-to-end workflows. The builds name what a node does in the words of `NodePlan`;
 // only this module names the option fields of the workflow API.
 
-import type { AnyNode, DefaultJoin, JoinType } from "#horsies";
+import { AllowFailed, type AnyNode, type DefaultJoin, type JoinType } from "#horsies";
 
 /** What a node does besides its input. Each field left out takes the API's default. */
 export type NodePlan<J extends JoinType> = {
@@ -22,14 +22,14 @@ export type PlannedOptions<Id extends string, J extends JoinType> = {
   readonly nodeId: Id;
   readonly waitsFor?: readonly AnyNode[];
   readonly join?: J;
-  readonly allowFailedDependencies?: boolean;
+  readonly allowFailedDependencies?: AllowFailed;
   readonly goodUntil?: Temporal.Instant;
   readonly queue?: string;
 };
 
-/** The options of a node with context sources: a task with `workflowContext: true`. */
+/** The options of a node with context sources: a task with `graphContext: true`. */
 export type ContextOptions<Id extends string, J extends JoinType> = PlannedOptions<Id, J> & {
-  readonly workflowContextFrom: readonly AnyNode[];
+  readonly graphContextFrom: readonly AnyNode[];
 };
 
 /**
@@ -44,17 +44,17 @@ export function node<const Id extends string, const J extends JoinType = Default
     nodeId,
     ...(plan.after === undefined ? {} : { waitsFor: plan.after }),
     ...(plan.join === undefined ? {} : { join: plan.join }),
-    ...(plan.runsAfterFailure === undefined ? {} : { allowFailedDependencies: true }),
+    ...(plan.runsAfterFailure === undefined ? {} : { allowFailedDependencies: AllowFailed.all }),
     ...(plan.deadline === undefined ? {} : { goodUntil: plan.deadline }),
     ...(plan.queue === undefined ? {} : { queue: plan.queue }),
   };
 }
 
-/** The options of the node `nodeId` whose workflow context holds the results of `sources`. Pure. */
+/** The options of the node `nodeId` whose graph context holds the results of `sources`. Pure. */
 export function contextNode<const Id extends string, const J extends JoinType = DefaultJoin>(
   nodeId: Id,
   sources: readonly AnyNode[],
   plan: NodePlan<J> = {},
 ): ContextOptions<Id, NoInfer<J>> {
-  return { ...node(nodeId, plan), workflowContextFrom: sources };
+  return { ...node(nodeId, plan), graphContextFrom: sources };
 }

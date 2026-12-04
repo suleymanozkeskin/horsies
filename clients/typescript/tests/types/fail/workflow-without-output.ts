@@ -3,11 +3,11 @@
 // block-bodied function argument at the function's first line, not at the return line (the accepted position).
 
 import { defineTask, h } from "../../../horsies/src/index.ts";
-import { defineWorkflow } from "../../../horsies/src/workflow/public.ts";
+import { defineGraphWorkflowBuilder } from "../../../horsies/src/workflow/public.ts";
 
 const ping = defineTask({ name: "ping", input: {}, output: h.null() });
 
-export const flow = defineWorkflow({ name: "flow", definitionKey: "tests.flow.v1", outputType: h.null(), parameters: {} },
+export const flow = defineGraphWorkflowBuilder({ name: "flow", outputType: h.null(), parameters: {} },
   (w) => {
     const pinged = w.task(ping, {}, { nodeId: "ping" });
 

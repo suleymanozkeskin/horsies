@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 
 import type { WireJson } from "../../../../horsies/src/_catalog/wire_json.ts";
 import type { CoreAccess } from "../../../../horsies/src/app/core-access.ts";
-import { TaskId, WorkflowId } from "../../../../horsies/src/contract/ids.ts";
+import { TaskId, RunId } from "../../../../horsies/src/contract/ids.ts";
 import { CoreHandle } from "../../../../horsies/src/native/handle/core-handle.ts";
 import { listItems, wireJsonOfCoreText } from "../../../../horsies/src/monitoring/model-json.ts";
 import { unreachable } from "../../../../horsies/src/wire/unreachable.ts";
@@ -34,8 +34,8 @@ export function taskIdOf(text: string): TaskId {
 }
 
 /** The workflow id of a canonical UUID text. */
-export function workflowIdOf(text: string): WorkflowId {
-  const parsed = WorkflowId.parse(text);
+export function workflowIdOf(text: string): RunId {
+  const parsed = RunId.parse(text);
 
   if (!parsed.ok) {
     throw new Error(`not a workflow id: ${text}`);

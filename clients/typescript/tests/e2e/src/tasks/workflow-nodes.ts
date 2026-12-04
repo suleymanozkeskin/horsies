@@ -8,7 +8,7 @@ import {
   defineTask,
   h,
   type Horsies,
-  type RuntimeWorkflowContext,
+  type RuntimeGraphContext,
   type TaskError,
   type TaskOutcome,
 } from "#horsies";
@@ -161,7 +161,7 @@ export const ctxReader = defineTask({
   input: { source: h.string() },
   output: h.int(),
   errorCodes: WF_CODES,
-  workflowContext: true,
+  graphContext: true,
 });
 
 /** Python `e2e_wf_ctx_reader_str`: the text result of the node `source`, read from the workflow context. */
@@ -170,7 +170,7 @@ export const ctxReaderStr = defineTask({
   input: { source: h.string() },
   output: h.string(),
   errorCodes: WF_CODES,
-  workflowContext: true,
+  graphContext: true,
 });
 
 /** Python `e2e_wf_ctx_sum`: the sum of the nodes `first` and `second`, read from the workflow context. */
@@ -179,7 +179,7 @@ export const ctxSum = defineTask({
   input: { first: h.string(), second: h.string() },
   output: h.int(),
   errorCodes: WF_CODES,
-  workflowContext: true,
+  graphContext: true,
 });
 
 /** Python `e2e_wf_mixed_reader` and `e2e_wf_dual_reader`: one value as a parameter, one from the context node `ctxSource`. */
@@ -188,7 +188,7 @@ export const mixedReader = defineTask({
   input: { fromArgs: h.taskOutcome(produceInt), ctxSource: h.string() },
   output: h.object({ fromArgs: h.int(), fromCtx: h.int() }),
   errorCodes: WF_CODES,
-  workflowContext: true,
+  graphContext: true,
 });
 
 /** The workflow context of its runtime: its facts and the integer result of the node `source`, or `noContext`. */
@@ -197,7 +197,7 @@ export const contextReport = defineTask({
   input: { source: h.string() },
   output: ContextReport,
   errorCodes: WF_CODES,
-  workflowContext: true,
+  graphContext: true,
 });
 
 /** The marker that ends the wait of `gate`; the test creates it. */
@@ -285,7 +285,7 @@ export function outcomeValue<T>(outcome: TaskOutcome<T>): Result<T, NodeError> {
 }
 
 /** The integer result of the context node `nodeId`, or the error that the reading node returns. Pure. */
-export function contextInt(context: RuntimeWorkflowContext, nodeId: string): Result<number, NodeError> {
+export function contextInt(context: RuntimeGraphContext, nodeId: string): Result<number, NodeError> {
   switch (context.kind) {
     case "noContext":
       return err({ code: "NO_CONTEXT", message: "the run has no workflow context" });
@@ -298,7 +298,7 @@ export function contextInt(context: RuntimeWorkflowContext, nodeId: string): Res
 }
 
 /** The text result of the context node `nodeId`, or the error that the reading node returns. Pure. */
-function contextText(context: RuntimeWorkflowContext, nodeId: string): Result<string, NodeError> {
+function contextText(context: RuntimeGraphContext, nodeId: string): Result<string, NodeError> {
   switch (context.kind) {
     case "noContext":
       return err({ code: "NO_CONTEXT", message: "the run has no workflow context" });
@@ -461,19 +461,19 @@ function implementUpstreamCodeNodes(app: Horsies): void {
 }
 
 function implementContextNodes(app: Horsies): void {
-  app.implement(ctxReader, ({ source }, { ok, err, workflowContext }) => {
-    const value = contextInt(workflowContext, source);
+  app.implement(ctxReader, ({ source }, { ok, err, graphContext }) => {
+    const value = contextInt(graphContext, source);
 
     return value.ok ? ok(value.value) : err(value.error);
   });
-  app.implement(ctxReaderStr, ({ source }, { ok, err, workflowContext }) => {
-    const value = contextText(workflowContext, source);
+  app.implement(ctxReaderStr, ({ source }, { ok, err, graphContext }) => {
+    const value = contextText(graphContext, source);
 
     return value.ok ? ok(value.value) : err(value.error);
   });
-  app.implement(ctxSum, ({ first, second }, { ok, err, workflowContext }) => {
-    const firstValue = contextInt(workflowContext, first);
-    const secondValue = contextInt(workflowContext, second);
+  app.implement(ctxSum, ({ first, second }, { ok, err, graphContext }) => {
+    const firstValue = contextInt(graphContext, first);
+    const secondValue = contextInt(graphContext, second);
 
     if (!firstValue.ok) {
       return err(firstValue.error);
@@ -481,11 +481,11 @@ function implementContextNodes(app: Horsies): void {
 
     return secondValue.ok ? ok(firstValue.value + secondValue.value) : err(secondValue.error);
   });
-  app.implement(mixedReader, ({ fromArgs, ctxSource }, { ok, err, workflowContext }) => {
+  app.implement(mixedReader, ({ fromArgs, ctxSource }, { ok, err, graphContext }) => {
     holdThread(NODE_RUN_MS);
 
     const argsValue = outcomeValue(fromArgs);
-    const ctxValue = contextInt(workflowContext, ctxSource);
+    const ctxValue = contextInt(graphContext, ctxSource);
 
     if (!argsValue.ok) {
       return err(argsValue.error);
@@ -493,8 +493,8 @@ function implementContextNodes(app: Horsies): void {
 
     return ctxValue.ok ? ok({ fromArgs: argsValue.value, fromCtx: ctxValue.value }) : err(ctxValue.error);
   });
-  app.implement(contextReport, ({ source }, { ok, err, workflowContext }) => {
-    const seen = workflowContext;
+  app.implement(contextReport, ({ source }, { ok, err, graphContext }) => {
+    const seen = graphContext;
 
     switch (seen.kind) {
       case "noContext":

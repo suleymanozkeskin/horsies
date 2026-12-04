@@ -7,13 +7,13 @@ import assert from "node:assert/strict";
 
 import type {
   BuildReturn,
-  SubWorkflowFailure,
+  ChildRunFailure,
   TaskError,
   TaskOutcome,
-  WorkflowHandle,
+  GraphWorkflowHandle,
   WorkflowHandleError,
-  WorkflowId,
-  WorkflowReadError,
+  RunId,
+  GraphWorkflowReadError,
   WorkflowStartError,
 } from "#horsies";
 import type { Result } from "../../../horsies/src/wire/result.ts";
@@ -36,16 +36,16 @@ export const REAPER_RECOVERY_WAIT_MS =
 
 /** A handle that reads a workflow's outcome: a started handle or a handle by id. */
 export type OutcomeReader<O> = {
-  readonly workflowId: WorkflowId;
-  get(options?: { readonly waitMs?: number }): Promise<Result<TaskOutcome<O, string>, WorkflowReadError>>;
+  readonly runId: RunId;
+  get(options?: { readonly waitMs?: number }): Promise<Result<TaskOutcome<O, string>, GraphWorkflowReadError>>;
 };
 
 /** The text of a workflow read error, for a message. Pure. */
-export function workflowReadErrorText(error: WorkflowReadError): string {
+export function workflowReadErrorText(error: GraphWorkflowReadError): string {
   switch (error.kind) {
     case "waitTimeout":
       return "the wait ended before the workflow";
-    case "workflowNotFound":
+    case "runNotFound":
       return "no workflow has the id";
     case "nodeNotFound":
       return "the workflow has no node of the id";
@@ -71,8 +71,8 @@ export function workflowReadErrorText(error: WorkflowReadError): string {
 /** The handle of a start of `subject`. Fails the test when the start fails. */
 export async function startedHandle<R extends BuildReturn>(
   subject: string,
-  start: Promise<Result<WorkflowHandle<R>, WorkflowStartError<R>>>,
-): Promise<WorkflowHandle<R>> {
+  start: Promise<Result<GraphWorkflowHandle<R>, WorkflowStartError<R>>>,
+): Promise<GraphWorkflowHandle<R>> {
   const result = await start;
 
   if (!result.ok) {
@@ -87,7 +87,7 @@ export async function workflowOutcome<O>(handle: OutcomeReader<O>, limitMs: numb
   const read = await handle.get({ waitMs: limitMs });
 
   if (!read.ok) {
-    assert.fail(`read the outcome of workflow ${handle.workflowId}: ${workflowReadErrorText(read.error)}`);
+    assert.fail(`read the outcome of workflow ${handle.runId}: ${workflowReadErrorText(read.error)}`);
   }
 
   return read.value;
@@ -98,7 +98,7 @@ export async function workflowValue<O>(handle: OutcomeReader<O>, limitMs: number
   const outcome = await workflowOutcome(handle, limitMs);
 
   if (outcome.kind === "failed") {
-    assert.fail(`workflow ${handle.workflowId} failed: ${errorText(outcome.error)}`);
+    assert.fail(`workflow ${handle.runId} failed: ${errorText(outcome.error)}`);
   }
 
   return outcome.value;
@@ -109,7 +109,7 @@ export async function workflowError<O>(handle: OutcomeReader<O>, limitMs: number
   const outcome = await workflowOutcome(handle, limitMs);
 
   if (outcome.kind === "succeeded") {
-    assert.fail(`workflow ${handle.workflowId} completed with ${JSON.stringify(outcome.value)}`);
+    assert.fail(`workflow ${handle.runId} completed with ${JSON.stringify(outcome.value)}`);
   }
 
   return outcome.error;
@@ -123,7 +123,7 @@ export async function workflowCode<O>(handle: OutcomeReader<O>, limitMs: number 
 /** The outcome of a node read of `subject` (`resultFor`). Fails the test when the read fails. */
 export async function nodeOutcome<O, E extends string>(
   subject: string,
-  read: Promise<Result<TaskOutcome<O, E>, WorkflowReadError>>,
+  read: Promise<Result<TaskOutcome<O, E>, GraphWorkflowReadError>>,
 ): Promise<TaskOutcome<O, E>> {
   const result = await read;
 
@@ -135,7 +135,7 @@ export async function nodeOutcome<O, E extends string>(
 }
 
 /** The value of a node that succeeded. Fails the test for a failed node, with its error. */
-export async function nodeValue<O, E extends string>(subject: string, read: Promise<Result<TaskOutcome<O, E>, WorkflowReadError>>): Promise<O> {
+export async function nodeValue<O, E extends string>(subject: string, read: Promise<Result<TaskOutcome<O, E>, GraphWorkflowReadError>>): Promise<O> {
   const outcome = await nodeOutcome(subject, read);
 
   if (outcome.kind === "failed") {
@@ -148,7 +148,7 @@ export async function nodeValue<O, E extends string>(subject: string, read: Prom
 /** The error of a node that failed. Fails the test for a node that succeeded. */
 export async function nodeError<O, E extends string>(
   subject: string,
-  read: Promise<Result<TaskOutcome<O, E>, WorkflowReadError>>,
+  read: Promise<Result<TaskOutcome<O, E>, GraphWorkflowReadError>>,
 ): Promise<TaskError<E>> {
   const outcome = await nodeOutcome(subject, read);
 
@@ -174,21 +174,21 @@ export async function handleCall<T>(subject: string, call: Promise<Result<T, Wor
  * The sub-workflow failure of `error` (Rust `subworkflow_failure`, Python `_assert_subworkflow_error`): the code
  * `CHILD_RUN_FAILED`, the child `childId`, which FAILED with at least one failed task. Fails the test otherwise.
  */
-export function subWorkflowFailure(error: TaskError, childId: string): SubWorkflowFailure {
+export function subWorkflowFailure(error: TaskError, childId: string): ChildRunFailure {
   assert.deepEqual(errorCode(error), { source: "builtIn", code: "CHILD_RUN_FAILED" }, errorText(error));
 
-  const failure = error.subWorkflow;
+  const failure = error.childRun;
 
   assert.ok(failure !== null, `the error is not a sub-workflow failure: ${errorText(error)}`);
-  assert.equal(failure.workflowId, childId);
-  assert.equal(failure.summary.status, "FAILED");
-  assert.ok(failure.summary.failedNodes >= 1, `the child has a failed task: ${JSON.stringify(failure.summary)}`);
+  assert.equal(failure.childRunId, childId);
+  assert.equal(failure.childRunSummary.status, "FAILED");
+  assert.ok(failure.childRunSummary.failedNodes >= 1, `the child has a failed task: ${JSON.stringify(failure.childRunSummary)}`);
 
   return failure;
 }
 
 /** The sub-workflow failure of a failed outcome. Fails the test for an outcome that succeeded. */
-export function failedChildOf<O>(outcome: TaskOutcome<O>, childId: string): SubWorkflowFailure {
+export function failedChildOf<O>(outcome: TaskOutcome<O>, childId: string): ChildRunFailure {
   if (outcome.kind === "succeeded") {
     assert.fail(`expected the failure of child ${childId}, got ${JSON.stringify(outcome.value)}`);
   }

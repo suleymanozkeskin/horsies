@@ -2,7 +2,7 @@
 // Python `clients/python/tests/e2e/tasks/instance_recovery.py` and `priority_binding.py`). In the custom queue mode
 // every task names one of the queues `default` and `recovery`; `recovery` runs one task at a time.
 
-import { defineTask, defineWorkflow, h, type Horsies } from "#horsies";
+import { defineTask, defineGraphWorkflowBuilder, h, type Horsies } from "#horsies";
 import { SERIAL_QUEUE } from "../instances.ts";
 import { named } from "../workflows/naming.ts";
 import { holdThread } from "./waits.ts";
@@ -51,7 +51,7 @@ export const serialDirectTask = defineTask({ name: "e2e_serial_direct_task", que
  * Python `spec_recovery_crash`: a and b, then c and d that run long; e after c and d, which allows failed
  * dependencies; f after e. e and f run on the serial queue.
  */
-export const recoveryCrash = defineWorkflow({ ...named("recovery_crash"), parameters: {}, outputType: h.string() }, (w) => {
+export const recoveryCrash = defineGraphWorkflowBuilder({ ...named("recovery_crash"), parameters: {}, outputType: h.string() }, (w) => {
   const a = w.task(recoveryStep, { step: "a", delayMs: SHORT_NODE_MS }, node("a"));
   const b = w.task(recoveryStep, { step: "b", delayMs: SHORT_NODE_MS }, node("b", { after: [a] }));
   const c = w.task(recoveryStep, { step: "c", delayMs: CRASHED_NODE_MS }, node("c", { after: [b] }));
@@ -67,13 +67,13 @@ export const recoveryCrash = defineWorkflow({ ...named("recovery_crash"), parame
 });
 
 /** Python `PriorityChildWorkflow`: one node of the serial queue task; the node names no priority. */
-export const serialChild = defineWorkflow({ ...named("serial_child"), parameters: {}, outputType: h.int() }, (w) => ({
+export const serialChild = defineGraphWorkflowBuilder({ ...named("serial_child"), parameters: {}, outputType: h.int() }, (w) => ({
   output: w.task(serialChildTask, {}, node("scrape")),
 }));
 
 /** Python `spec_priority_parent`: one sub-workflow node of `serial_child`. */
-export const serialParent = defineWorkflow({ ...named("serial_parent"), parameters: {}, outputType: h.int() }, (w) => ({
-  output: w.subWorkflow(serialChild, {}, node("child")),
+export const serialParent = defineGraphWorkflowBuilder({ ...named("serial_parent"), parameters: {}, outputType: h.int() }, (w) => ({
+  output: w.graphWorkflow(serialChild, {}, node("child")),
 }));
 
 /** Every task contract of the instance. */

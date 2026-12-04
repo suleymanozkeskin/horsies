@@ -77,7 +77,7 @@ export function buildApp(instance: Instance, connection: Connection): Result<Hor
   const created = Horsies.create({
     ...instanceConfig(instance, connection),
     tasks: instanceTasks(instance),
-    workflows: instanceWorkflows(instance),
+    graphWorkflowBuilders: instanceWorkflows(instance),
     ...instanceSchedule(instance),
   });
 

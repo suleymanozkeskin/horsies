@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 
 import type { CoreAccess } from "../../../horsies/src/app/core-access.ts";
-import { TaskId, WorkflowId } from "../../../horsies/src/contract/ids.ts";
+import { TaskId, RunId } from "../../../horsies/src/contract/ids.ts";
 import { createMonitoringArea, type MonitoringArea } from "../../../horsies/src/monitoring/app-area.ts";
 import { requireDevAddon } from "../../../horsies/src/native/dev-addon.ts";
 import { buildCoreHandle, type CoreHandle } from "../../../horsies/src/native/handle/core-handle.ts";
@@ -40,7 +40,7 @@ function parsed<T>(result: { readonly ok: true; readonly value: T } | { readonly
 }
 
 const UUID_V4 = parsed(TaskId.parse(UUID_V4_TEXT));
-const WORKFLOW_V4 = parsed(WorkflowId.parse(UUID_V4_TEXT));
+const WORKFLOW_V4 = parsed(RunId.parse(UUID_V4_TEXT));
 
 /** The core access of a main thread with `handle`; these tests make no send. */
 function access(handle: CoreHandle): CoreAccess {

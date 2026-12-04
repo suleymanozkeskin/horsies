@@ -4,7 +4,7 @@
 import { implementationOf, type BodyFor, type Implementation, type ImplementOptions } from "./contract/implementation.ts";
 import type { Execution } from "./_catalog/monitoring_models.ts";
 import type { ContextUse, TaskContract } from "./contract/define-task.ts";
-import type { TaskId, WorkflowId } from "./contract/ids.ts";
+import type { TaskId, RunId } from "./contract/ids.ts";
 import type { OutputSchema, ParameterSchemas, SchemaValue, SendableInput } from "./contract/schema.ts";
 import { readFormOf, type TaskHandle, taskHandleOf } from "./read/handle.ts";
 import type { RetryableSendError, TaskSendError } from "./send/errors.ts";
@@ -21,10 +21,10 @@ import {
 } from "./app/create.ts";
 import { registerImplementation } from "./app/implement.ts";
 import { recordAppContext } from "./app/internals.ts";
-import { createWorkflowArea, type WorkflowArea } from "./workflow/app-area.ts";
+import { createGraphWorkflowArea, type GraphWorkflowArea } from "./workflow/app-area.ts";
 import { workflowCoreOf } from "./workflow/core.ts";
-import type { WorkflowContract } from "./workflow/define.ts";
-import type { WorkflowHandle, WorkflowHandleById } from "./workflow/handle.ts";
+import type { GraphWorkflowBuilder } from "./workflow/define.ts";
+import type { GraphWorkflowHandle, GraphWorkflowHandleById } from "./workflow/handle.ts";
 import type { BuildReturn } from "./workflow/node.ts";
 import type { StartOptions } from "./workflow/start.ts";
 import type { RetryableStartError, WorkflowStartError } from "./workflow/start-error.ts";
@@ -55,7 +55,7 @@ let constructApp: (context: AppContext) => Horsies;
 /** A horsies app. `Horsies.create` builds it. */
 export class Horsies {
   readonly #context: AppContext;
-  readonly #workflows: WorkflowArea;
+  readonly #graphWorkflows: GraphWorkflowArea;
   readonly #monitoringArea: MonitoringArea;
   readonly #rerunArea: RerunArea;
   readonly #sendIn: SendInContext;
@@ -74,7 +74,7 @@ export class Horsies {
 
   private constructor(context: AppContext) {
     this.#context = context;
-    this.#workflows = createWorkflowArea({
+    this.#graphWorkflows = createGraphWorkflowArea({
       core: workflowCoreOf(context.core),
       registry: context.workflows,
       observer: tracingPartsOfApp(context).startObserver,
@@ -228,31 +228,34 @@ export class Horsies {
   }
 
   /**
-   * Start a workflow: its handle, or the start error. The same `workflowId` with the same parameters returns the
-   * existing run; other parameters under the id give `WORKFLOW_COMMAND_CONFLICT`; another workflow under it
+   * Start a run of the graph of `builder`: its handle, or the start error. The same `workflowId` with the same inputs
+   * returns the existing run; other inputs under the id give `WORKFLOW_COMMAND_CONFLICT`; another builder under it
    * `WORKFLOW_ID_CONFLICT`.
    */
   async start<P extends ParameterSchemas, R extends BuildReturn>(
-    workflow: WorkflowContract<P, R>,
-    parameters: NoInfer<SendableInput<P>>,
+    builder: GraphWorkflowBuilder<P, R>,
+    inputs: NoInfer<SendableInput<P>>,
     options: StartOptions = {},
-  ): Promise<Result<WorkflowHandle<R>, WorkflowStartError<R>>> {
-    return this.#workflows.start(workflow, parameters, options);
+  ): Promise<Result<GraphWorkflowHandle<R>, WorkflowStartError<R>>> {
+    return this.#graphWorkflows.start(builder, inputs, options);
   }
 
   /** Send again the spec of `ENQUEUE_FAILED` or `RELEASE_LINE_NOT_YET_ADVANCED`, under the same workflow id. */
   async resendStart<R extends BuildReturn>(
     error: RetryableStartError<R>,
-  ): Promise<Result<WorkflowHandle<R>, WorkflowStartError<R>>> {
-    return this.#workflows.resendStart(error);
+  ): Promise<Result<GraphWorkflowHandle<R>, WorkflowStartError<R>>> {
+    return this.#graphWorkflows.resendStart(error);
   }
 
-  /** A typed handle of a stored workflow id, with no I/O. `resultFor` takes the node's contract. */
-  workflowHandle<P extends ParameterSchemas, R extends BuildReturn>(
-    workflow: WorkflowContract<P, R>,
-    workflowId: WorkflowId,
-  ): WorkflowHandleById<R> {
-    return this.#workflows.workflowHandle(workflow, workflowId);
+  /**
+   * A typed handle of a stored run id of the graph of `builder`, with no I/O. `resultFor` takes the node's contract,
+   * or the builder of a child graph node.
+   */
+  graphWorkflowHandle<P extends ParameterSchemas, R extends BuildReturn>(
+    builder: GraphWorkflowBuilder<P, R>,
+    runId: RunId,
+  ): GraphWorkflowHandleById<R> {
+    return this.#graphWorkflows.graphWorkflowHandle(builder, runId);
   }
 
   /** A typed handle of a stored task id, with no I/O. The contract gives the types only; the app need not list it. */

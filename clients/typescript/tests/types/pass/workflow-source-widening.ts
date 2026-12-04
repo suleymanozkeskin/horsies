@@ -2,7 +2,7 @@
 // (HRS-024, HRS-025) accept each one too (`tests/unit/workflow/checks.test.ts`, "the stored-form fit of a source").
 
 import { defineTask, h } from "../../../horsies/src/index.ts";
-import { defineWorkflow } from "../../../horsies/src/workflow/public.ts";
+import { defineGraphWorkflowBuilder } from "../../../horsies/src/workflow/public.ts";
 
 const text = defineTask({ name: "text", input: {}, output: h.string() });
 const letter = defineTask({ name: "letter", input: {}, output: h.literal("a", "b") });
@@ -25,8 +25,8 @@ const takesFloat = defineTask({ name: "takes_float", input: { value: h.taskOutco
  * A string source for an `h.taskOutcome` of a contract of a nullable string output; a literal for its base scalar; an
  * int for a float.
  */
-export const widenedSources = defineWorkflow(
-  { name: "widened_sources", definitionKey: "tests.widened_sources.v1", outputType: h.int(), parameters: {} },
+export const widenedSources = defineGraphWorkflowBuilder(
+  { name: "widened_sources", outputType: h.int(), parameters: {} },
   (w) => {
     const maybe = w.task(takesMaybeText, { value: w.task(text, {}, { nodeId: "text" }) }, { nodeId: "maybe" });
     const base = w.task(takesText, { value: w.task(letter, {}, { nodeId: "letter" }) }, { nodeId: "base" });
@@ -42,7 +42,7 @@ export const widenedSources = defineWorkflow(
 );
 
 /** A string output node for a declared nullable string output. */
-export const widenedOutput = defineWorkflow(
-  { name: "widened_output", definitionKey: "tests.widened_output.v1", outputType: h.string().nullable(), parameters: {} },
+export const widenedOutput = defineGraphWorkflowBuilder(
+  { name: "widened_output", outputType: h.string().nullable(), parameters: {} },
   (w) => ({ output: w.task(text, {}, { nodeId: "text" }) }),
 );

@@ -1,4 +1,4 @@
-// The builder `w` of a workflow build, and one run of a build.
+// The spec builder `g` of a graph workflow build, and one run of a build.
 //
 // The builder records each node as it is given and checks nothing: the checks of `checks.ts` read the recorded nodes
 // after the build returns, so every finding names its node. A node can name only nodes that the build made before it,
@@ -9,7 +9,8 @@ import { isFunction, isObjectLike } from "../codec/values.ts";
 import type { Execution } from "../_catalog/monitoring_models.ts";
 import type { ContextUse, TaskContract } from "../contract/define-task.ts";
 import type { OutputSchema, ParameterSchemas, SchemaValue } from "../contract/schema.ts";
-import type { WorkflowContract } from "./define.ts";
+import type { AllowFailed } from "./allow-failed.ts";
+import type { GraphWorkflowBuilder } from "./define.ts";
 import type {
   AnyNode,
   BuildReturn,
@@ -17,13 +18,13 @@ import type {
   JoinType,
   NodeInput,
   NodeRef,
-  SubWorkflowNodeOptions,
-  SubWorkflowOutput,
+  GraphWorkflowNodeOptions,
+  GraphWorkflowOutput,
   TaskNodeOptions,
 } from "./node.ts";
 
-/** The builder of a workflow build. */
-export interface WorkflowBuilder {
+/** The spec builder of a graph workflow build: it records the nodes of one run of a build. */
+export interface GraphWorkflowSpecBuilder {
   /** A node that runs the task of `contract`. Each parameter takes a value, or a node for an `h.taskOutcome` one. */
   task<
     P extends ParameterSchemas,
@@ -39,19 +40,19 @@ export interface WorkflowBuilder {
     options: TaskNodeOptions<Id, J, C>,
   ): NodeRef<SchemaValue<O>, E, Id>;
   /**
-   * A node that runs the workflow of `workflow` as a child. A child with `parameters: {}` takes `{}`. Its success
-   * value is the child's output, or `NoWorkflowOutput` for a child with no `outputType`.
+   * A node that runs the graph of `builder` as a child run. A builder with `parameters: {}` takes `{}`. Its success
+   * value is the child's output, or `NoGraphOutput` for a builder with no `outputType`.
    */
-  subWorkflow<
+  graphWorkflow<
     P extends ParameterSchemas,
     R extends BuildReturn,
     const Id extends string,
     const J extends JoinType = DefaultJoin,
   >(
-    workflow: WorkflowContract<P, R>,
-    parameters: NoInfer<NodeInput<P, J>>,
-    options: SubWorkflowNodeOptions<Id, J>,
-  ): NodeRef<SubWorkflowOutput<R>, string, Id>;
+    builder: GraphWorkflowBuilder<P, R>,
+    inputs: NoInfer<NodeInput<P, J>>,
+    options: GraphWorkflowNodeOptions<Id, J>,
+  ): NodeRef<GraphWorkflowOutput<R>, string, Id>;
 }
 
 /** The options of a node as the build gave them, before the checks. Every node option type is one of these. */
@@ -59,19 +60,19 @@ export type RecordedOptions = {
   readonly nodeId: string;
   readonly waitsFor?: readonly AnyNode[];
   readonly join?: JoinType;
-  readonly allowFailedDependencies?: boolean;
+  readonly allowFailedDependencies?: AllowFailed;
   readonly queue?: string;
   readonly priority?: number;
   readonly goodUntil?: Temporal.Instant;
-  readonly workflowContextFrom?: readonly AnyNode[];
+  readonly graphContextFrom?: readonly AnyNode[];
 };
 
 /** One node as the build gave it. The input and the options are the given values, not checked. */
 export type RecordedNode =
   | { readonly kind: "task"; readonly contract: object; readonly input: object; readonly options: RecordedOptions }
   | {
-      readonly kind: "subWorkflow";
-      readonly workflow: object;
+      readonly kind: "graphWorkflow";
+      readonly builder: object;
       readonly input: object;
       readonly options: RecordedOptions;
     };
@@ -99,7 +100,7 @@ export class BuildSession {
    */
   add(node: RecordedNode): AnyNode {
     if (this.#state === "sealed") {
-      throw new TypeError("horsies: a workflow node was added after its build returned; a build is sync");
+      throw new TypeError("horsies: a graph node was added after its build returned; a build is sync");
     }
 
     const index = this.#made;
@@ -144,18 +145,18 @@ export function nodeSlot(value: object): NodeSlot {
   return slot === undefined ? NOT_A_NODE : Object.freeze({ kind: "node", ...slot });
 }
 
-/** The builder that records into `session`. */
-function builderOf(session: BuildSession): WorkflowBuilder {
-  const builder: WorkflowBuilder = {
+/** The spec builder that records into `session`. */
+function specBuilderOf(session: BuildSession): GraphWorkflowSpecBuilder {
+  const specBuilder: GraphWorkflowSpecBuilder = {
     task: (contract, input, options) =>
       // SAFETY: the node's types are the type parameters of this call; `nodeTypes` is a type-only key.
       session.add({ kind: "task", contract, input: Object(input), options }) as never,
-    subWorkflow: (workflow, input, options) =>
+    graphWorkflow: (builder, inputs, options) =>
       // SAFETY: the node's types are the type parameters of this call; `nodeTypes` is a type-only key.
-      session.add({ kind: "subWorkflow", workflow, input: Object(input), options }) as never,
+      session.add({ kind: "graphWorkflow", builder, input: Object(inputs), options }) as never,
   };
 
-  return Object.freeze(builder);
+  return Object.freeze(specBuilder);
 }
 
 /** The end of one run of a build. */
@@ -168,16 +169,16 @@ export type BuildRun =
   | { readonly kind: "thenable" };
 
 /**
- * Run `build` with a new builder and `params`. Never throws: a throw is `threw`. A returned thenable is `thenable`; its
- * rejection is handled here, so it is not an unhandled rejection. Effects: the user's build.
+ * Run `build` with a new spec builder and `params`. Never throws: a throw is `threw`. A returned thenable is
+ * `thenable`; its rejection is handled here, so it is not an unhandled rejection. Effects: the user's build.
  */
-export function runBuild(build: (w: WorkflowBuilder, params: never) => unknown, params: object): BuildRun {
+export function runBuild(build: (g: GraphWorkflowSpecBuilder, params: never) => unknown, params: object): BuildRun {
   const session = new BuildSession();
   let returned: unknown;
 
   try {
     // SAFETY: the caller decoded `params` with the params' kind tree of the build's own definition.
-    returned = build(builderOf(session), params as never);
+    returned = build(specBuilderOf(session), params as never);
   } catch (cause) {
     return { kind: "threw", cause };
   } finally {

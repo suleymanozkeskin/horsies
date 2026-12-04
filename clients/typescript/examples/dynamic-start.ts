@@ -5,7 +5,7 @@
 //   node examples/dynamic-start.ts worker --profile default
 //   node examples/dynamic-start.ts demo
 
-import { defineTask, defineWorkflow, h, Horsies, OutageTolerance, type Result, WorkflowId } from "horsies";
+import { defineTask, defineGraphWorkflowBuilder, h, Horsies, OutageTolerance, type Result, RunId } from "horsies";
 
 import {
   DATABASE_URL,
@@ -33,10 +33,9 @@ const fetchSales = defineTask({ name: "fetch_sales", input: { region: h.string()
 const formatReport = defineTask({ name: "format_report", input: { sales: h.taskOutcome(fetchSales) }, output: h.string() });
 
 /** The report of one region. `check` builds it with the check case. */
-const regionalReport = defineWorkflow(
+const regionalReport = defineGraphWorkflowBuilder(
   {
     name: "regional_report",
-    definitionKey: "examples.regional_report.v1",
     parameters: { region: h.string() },
     outputType: h.string(),
     checkCases: [{ region: "emea" }],
@@ -63,7 +62,7 @@ const created = Horsies.create({
   idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
   workerProfiles: { [DEFAULT_PROFILE]: ISOLATED_PROFILE },
   tasks: [fetchSales, formatReport, startReport],
-  workflows: [regionalReport],
+  graphWorkflowBuilders: [regionalReport],
 });
 
 if (!created.ok) {
@@ -94,7 +93,7 @@ app.implement(startReport, async ({ region }, { ok, err }) => {
   const started = await app.start(regionalReport, { region });
 
   if (started.ok) {
-    return ok(started.value.workflowId);
+    return ok(started.value.runId);
   }
 
   switch (started.error.code) {
@@ -136,7 +135,7 @@ async function demo(): Promise<Result<void, string>> {
     return DEMO_DONE;
   }
 
-  const workflowId = WorkflowId.parse(read.value.value);
+  const workflowId = RunId.parse(read.value.value);
 
   if (!workflowId.ok) {
     return demoFailed(`start_report gave ${read.value.value}, which is not a workflow id: ${workflowId.error.detail}`);
@@ -144,7 +143,7 @@ async function demo(): Promise<Result<void, string>> {
 
   printLine(`start_report started workflow ${workflowId.value}`);
 
-  const report = await app.workflowHandle(regionalReport, workflowId.value).get({ waitMs: LONG_RESULT_WAIT_MS });
+  const report = await app.graphWorkflowHandle(regionalReport, workflowId.value).get({ waitMs: LONG_RESULT_WAIT_MS });
 
   if (!report.ok) {
     return demoFailed(`read regional_report: ${workflowReadErrorText(report.error)}`);

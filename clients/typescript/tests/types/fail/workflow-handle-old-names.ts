@@ -2,10 +2,10 @@
 // The nodes of a run are `wf.nodes()`, a start again is `app.resendStart`, and the join rule type is `JoinType`;
 // `tasks()`, `retryStart` and `Join` are gone.
 
-import type { BuildReturn, Horsies, StartEnqueueFailed, WorkflowHandleById } from "../../../horsies/src/index.ts";
+import type { BuildReturn, Horsies, StartEnqueueFailed, GraphWorkflowHandleById } from "../../../horsies/src/index.ts";
 import type { Join } from "../../../horsies/src/index.ts";
 
-export async function reads(app: Horsies, wf: WorkflowHandleById<BuildReturn>, failed: StartEnqueueFailed<BuildReturn>): Promise<void> {
+export async function reads(app: Horsies, wf: GraphWorkflowHandleById<BuildReturn>, failed: StartEnqueueFailed<BuildReturn>): Promise<void> {
   await wf.tasks();
 
   await app.retryStart(failed);

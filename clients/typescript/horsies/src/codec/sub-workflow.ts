@@ -1,12 +1,12 @@
 // The two fields of a stored sub-workflow error: `child_run_id` and `child_run_summary` (the core's
-// `SubWorkflowFailure` and `SubWorkflowSummary`, `core/src/core/workflow/summary.rs`). A summary key that the core
+// `ChildRunFailure` and `ChildRunSummary`, `core/src/core/workflow/summary.rs`). A summary key that the core
 // does not name is ignored, as the core ignores it.
 
 import { SUMMARY_OUTPUT_DEPTH_LIMIT } from "../_catalog/codec_bounds.ts";
 import { err, ok, type Result } from "../wire/result.ts";
 import {
-  type SubWorkflowFailure,
-  type SubWorkflowSummary,
+  type ChildRunFailure,
+  type ChildRunSummary,
   WORKFLOW_STATUSES,
   type WorkflowStatus,
 } from "../wire/task-error.ts";
@@ -50,19 +50,19 @@ function refuse(rule: EnvelopeRule, path: string, detail: string): Result<never,
   return err(envelopeRefused(rule, path, detail));
 }
 
-/** The failed child workflow of a stored sub-workflow error at `path`. Both fields are required. Pure. */
+/** The failed child run of a stored child run error at `path`. Both fields are required. Pure. */
 export function readSubWorkflow(
   idNode: TreeValue | undefined,
   summaryNode: TreeValue | undefined,
   path: string,
-): Result<SubWorkflowFailure, DecodeRefused> {
+): Result<ChildRunFailure, DecodeRefused> {
   const idPath = memberPath(path, SUB_WORKFLOW_ID_KEY);
   const summaryPath = memberPath(path, SUB_WORKFLOW_SUMMARY_KEY);
 
-  const workflowId = uuidText(idNode, idPath);
+  const childRunId = uuidText(idNode, idPath);
 
-  if (!workflowId.ok) {
-    return workflowId;
+  if (!childRunId.ok) {
+    return childRunId;
   }
 
   if (summaryNode === undefined) {
@@ -71,7 +71,7 @@ export function readSubWorkflow(
 
   const summary = readSubWorkflowSummary(summaryNode, summaryPath);
 
-  return summary.ok ? ok(Object.freeze({ workflowId: workflowId.value, summary: summary.value })) : summary;
+  return summary.ok ? ok(Object.freeze({ childRunId: childRunId.value, childRunSummary: summary.value })) : summary;
 }
 
 /** The lower-case 8-4-4-4-12 form of a UUID text in a form that the core reads. */
@@ -93,8 +93,8 @@ function isWorkflowStatus(text: string): text is WorkflowStatus {
   return STATUSES.has(text);
 }
 
-/** A stored sub-workflow summary at `path` (the core's `SubWorkflowSummary`). Pure. */
-export function readSubWorkflowSummary(node: TreeValue, path: string): Result<SubWorkflowSummary, DecodeRefused> {
+/** A stored sub-workflow summary at `path` (the core's `ChildRunSummary`). Pure. */
+export function readSubWorkflowSummary(node: TreeValue, path: string): Result<ChildRunSummary, DecodeRefused> {
   if (!isTreeObject(node)) {
     return refuse("ErrorFieldInvalid", path, "the summary is not an object");
   }
@@ -125,7 +125,7 @@ export function readSubWorkflowSummary(node: TreeValue, path: string): Result<Su
   return counts.ok ? ok(Object.freeze({ status, output: output.value, errorSummary, ...counts.value })) : counts;
 }
 
-type Counts = Pick<SubWorkflowSummary, "totalNodes" | "completedNodes" | "failedNodes" | "skippedNodes">;
+type Counts = Pick<ChildRunSummary, "totalNodes" | "completedNodes" | "failedNodes" | "skippedNodes">;
 
 /** The four counts: each an integer in the range that the core stores (`i32`). */
 function readCounts(node: TreeObject, path: string): Result<Counts, EnvelopeRefused> {

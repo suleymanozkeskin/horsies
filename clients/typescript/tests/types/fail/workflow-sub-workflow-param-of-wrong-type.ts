@@ -2,19 +2,19 @@
 // A child param of another type than the child's params declare.
 
 import { defineTask, h } from "../../../horsies/src/index.ts";
-import { defineWorkflow } from "../../../horsies/src/workflow/public.ts";
+import { defineGraphWorkflowBuilder } from "../../../horsies/src/workflow/public.ts";
 
 const ping = defineTask({ name: "ping", input: { region: h.string() }, output: h.null() });
 
-const child = defineWorkflow(
-  { name: "child", definitionKey: "tests.child.v1", outputType: h.null(), parameters: { region: h.string() }, checkCases: [{ region: "eu" }] },
+const child = defineGraphWorkflowBuilder(
+  { name: "child", outputType: h.null(), parameters: { region: h.string() }, checkCases: [{ region: "eu" }] },
   (w, { region }) => ({ output: w.task(ping, { region }, { nodeId: "ping" }) }),
 );
 
-export const parent = defineWorkflow(
-  { name: "parent", definitionKey: "tests.parent.v1", outputType: h.null(), parameters: {} },
+export const parent = defineGraphWorkflowBuilder(
+  { name: "parent", outputType: h.null(), parameters: {} },
   (w) => ({
-    output: w.subWorkflow(child,
+    output: w.graphWorkflow(child,
       { region: 7 },
       { nodeId: "child" }),
   }),

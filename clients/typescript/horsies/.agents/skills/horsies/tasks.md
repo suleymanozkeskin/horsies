@@ -44,7 +44,7 @@ reports each refusal with its `HRS-nnn` code.
 | `cancelGraceMs` | 100 to 10,000 | Not taken by `SHARED_THREAD` (typecheck; `HRS-110`). See The Cancel Signal |
 | `retryPolicy` | a `RetryPolicy` | See Retry Policy |
 | `idempotencyKeyHorizon` | a `Temporal.Duration` | How long a key holds a task of this contract after the end of that task: days and smaller units, 1 microsecond to 1825 days, at most the retention period of the task's queue (`HRS-233`, `HRS-234` at `Horsies.create`). Left out: the app's `idempotencyKeyHorizon`. See The Key Horizon |
-| `workflowContext` | `true` | A workflow node of the task may name `workflowContextFrom`, and the body reads `runtime.workflowContext` (see `workflows.md`, The Workflow Context) |
+| `graphContext` | `true` | A workflow node of the task may name `graphContextFrom`, and the body reads `runtime.graphContext` (see `workflows.md`, The Graph Context) |
 
 - `errorCodes` takes literal codes; no `as const` is needed. A list of the
   type `string[]` fails typecheck, because its codes are not known to the
@@ -402,7 +402,7 @@ runtime to a test, and `implementation.run` adds `ok` and `err`.
 | `cancelState()` | `{ kind: "notRequested" }` or `{ kind: "requested", cause: "DEADLINE" \| "OPERATOR" \| "CLAIM_LOST" }`, with no turn of the event loop |
 | `spawn(name, (signal) => work)` | `Result<Promise<T>, SpawnRefused>`: work that belongs to the run |
 | `state(key)` | The value that the provider of `key` built in this process (App State) |
-| `workflowContext` | Only for a task with `workflowContext: true` (typecheck): `{ kind: "context", context }` or `{ kind: "noContext" }` (`workflows.md`, The Workflow Context) |
+| `graphContext` | Only for a task with `graphContext: true` (typecheck): `{ kind: "context", context }` or `{ kind: "noContext" }` (`workflows.md`, The Graph Context) |
 
 ## App State
 
@@ -1027,13 +1027,13 @@ export async function testEmptyOrder(): Promise<boolean> {
 - `TaskRuntime.forTest({ ..., maxRetries })`: the retry budget from
   `MaxRetries.parse(3)`. Left out, the budget is `MaxRetries.NONE` (0).
   `attempt: 2` with a budget of 3 gives `retriesLeft` 2.
-- `TaskRuntime.forTest({ ..., workflowContext })`: the stored form of a
+- `TaskRuntime.forTest({ ..., graphContext })`: the stored form of a
   workflow context: `workflow_id`, `task_index`, `task_name`, and
   `results_by_id`, the stored result of each node by node id
   (`{ __h_task_result__: true, ok: <value>, err: null }`). Left out, the
   runtime holds `{ kind: "noContext" }`. A form that does not read throws
   `TypeError` with the member and the rule. The runtime fits the body of a
-  task with or without `workflowContext: true`.
+  task with or without `graphContext: true`.
 - A custom code that the core's rules would refuse is not checked by `run`:
   that check needs the addon.
 
@@ -1091,7 +1091,7 @@ import {
   // Implementations and the runtime
   type Implementation, type ImplementOptions, type ExceptionMapping, type ResultConstructors,
   TaskRuntime, AttemptNumber, type CancelState, type CancelCause, type FencingToken,
-  type SpawnRefused, type StateKey, type WorkflowTaskRuntime, type StoredWorkflowContext,
+  type SpawnRefused, type StateKey, type GraphContextTaskRuntime, type StoredGraphContext,
   // Sends
   type TaskSendOptions, type IdempotencyKey, type SendRetention, type TaskSendError, type RetryableSendError,
   // Sends in the caller's transaction

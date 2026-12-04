@@ -18,13 +18,13 @@ export type UnfinishedStatus = "PENDING" | "CLAIMED" | "RUNNING";
 export type FinishedStatus = "COMPLETED" | "FAILED" | "EXPIRED";
 
 /**
- * The catalog code of each kind of read error of a task, a workflow and a workflow context: the one table from which
+ * The catalog code of each kind of read error of a task, a workflow and a graph context: the one table from which
  * each read error variant takes its `kind` and its `code`.
  */
 export interface ReadErrorCodes {
   readonly waitTimeout: "WAIT_TIMEOUT";
   readonly taskNotFound: "TASK_NOT_FOUND";
-  readonly workflowNotFound: "RUN_NOT_FOUND";
+  readonly runNotFound: "RUN_NOT_FOUND";
   readonly nodeNotFound: "NODE_NOT_FOUND";
   readonly resultNotAvailable: "RESULT_NOT_AVAILABLE";
   readonly resultNotReady: "RESULT_NOT_READY";

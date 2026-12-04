@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { describe } from "node:test";
 
-import type { WorkflowId } from "#horsies";
+import type { RunId } from "#horsies";
 import { loadAddon } from "#horsies";
 import { errorCode } from "../support/outcome.ts";
 import { CRASH_RECOVERY_WAIT_MS, SERIAL_QUEUE } from "../src/instances.ts";
@@ -52,7 +52,7 @@ const KILLED_EXIT_WAIT_MS = 5_000;
 const LONG_TEST_LIMIT_MS = 180_000;
 
 /** Wait until node a of a `pausable` workflow completed while node d is PENDING: the workflow runs and has work left. */
-async function waitForPausePoint(suite: Suite, workflowId: WorkflowId): Promise<void> {
+async function waitForPausePoint(suite: Suite, workflowId: RunId): Promise<void> {
   await pollUntil(WORKFLOW_WAIT_MS, `workflow ${workflowId} completes node a with node d PENDING`, async () => {
     const nodes = await workflowNodes(suite.rows, workflowId);
 
@@ -61,7 +61,7 @@ async function waitForPausePoint(suite: Suite, workflowId: WorkflowId): Promise<
 }
 
 /** Put the ended workflow `workflowId` back to ACTIVE with its nodes as they are: a finalize that never committed. */
-async function unfinalize(suite: Suite, workflowId: WorkflowId): Promise<void> {
+async function unfinalize(suite: Suite, workflowId: RunId): Promise<void> {
   await changeWorkflowRows(
     suite.rows,
     `put workflow ${workflowId} back to ACTIVE`,
@@ -84,7 +84,7 @@ describe("layer 6: workflow advanced", () => {
 
     assert.equal(await workflowValue(handle), "completed_c");
 
-    const nodes = await endedNodes(suite.rows, handle.workflowId, "COMPLETED", WORKFLOW_WAIT_MS);
+    const nodes = await endedNodes(suite.rows, handle.runId, "COMPLETED", WORKFLOW_WAIT_MS);
 
     assert.deepEqual(statusesOf(nodes), ["COMPLETED", "COMPLETED", "COMPLETED", "COMPLETED"]);
     startedAfterEnd(nodes, "d", ["c"]);
@@ -95,7 +95,7 @@ describe("layer 6: workflow advanced", () => {
 
     const handle = await startedHandle("quorum_impossible", suite.app.start(advanced.quorumImpossible, {}));
 
-    assert.deepEqual(statusesOf(await endedNodes(suite.rows, handle.workflowId, "FAILED", WORKFLOW_WAIT_MS)), [
+    assert.deepEqual(statusesOf(await endedNodes(suite.rows, handle.runId, "FAILED", WORKFLOW_WAIT_MS)), [
       "FAILED",
       "FAILED",
       "COMPLETED",
@@ -108,7 +108,7 @@ describe("layer 6: workflow advanced", () => {
 
     const handle = await startedHandle("any_join_all_fail", suite.app.start(advanced.anyJoinAllFail, {}));
 
-    assert.deepEqual(statusesOf(await endedNodes(suite.rows, handle.workflowId, "FAILED", WORKFLOW_WAIT_MS)), [
+    assert.deepEqual(statusesOf(await endedNodes(suite.rows, handle.runId, "FAILED", WORKFLOW_WAIT_MS)), [
       "FAILED",
       "FAILED",
       "SKIPPED",
@@ -120,13 +120,13 @@ describe("layer 6: workflow advanced", () => {
 
     const handle = await startedHandle("pausable", suite.app.start(advanced.pausable, {}));
 
-    await waitForPausePoint(suite, handle.workflowId);
+    await waitForPausePoint(suite, handle.runId);
     assert.equal(await handleCall("pause", handle.pause()), true);
-    assert.equal(await workflowStatus(suite.rows, handle.workflowId), "PAUSED");
+    assert.equal(await workflowStatus(suite.rows, handle.runId), "PAUSED");
     await neverDuring(PAUSED_WINDOW_MS, "the paused workflow left PAUSED or started node d", async () => {
-      const nodes = await workflowNodes(suite.rows, handle.workflowId);
+      const nodes = await workflowNodes(suite.rows, handle.runId);
 
-      return (await workflowStatus(suite.rows, handle.workflowId)) !== "PAUSED" || nodeById(nodes, "d").status !== "PENDING";
+      return (await workflowStatus(suite.rows, handle.runId)) !== "PAUSED" || nodeById(nodes, "d").status !== "PENDING";
     });
   });
 
@@ -135,12 +135,12 @@ describe("layer 6: workflow advanced", () => {
 
     const handle = await startedHandle("pausable", suite.app.start(advanced.pausable, {}));
 
-    await waitForPausePoint(suite, handle.workflowId);
+    await waitForPausePoint(suite, handle.runId);
     assert.equal(await handleCall("pause", handle.pause()), true);
-    assert.equal(await workflowStatus(suite.rows, handle.workflowId), "PAUSED");
+    assert.equal(await workflowStatus(suite.rows, handle.runId), "PAUSED");
     assert.equal(await handleCall("resume", handle.resume()), true);
-    assert.ok(["ACTIVE", "COMPLETED"].includes(await workflowStatus(suite.rows, handle.workflowId)), "the workflow left PAUSED");
-    assert.deepEqual(statusesOf(await endedNodes(suite.rows, handle.workflowId, "COMPLETED", WORKFLOW_WAIT_MS)), [
+    assert.ok(["ACTIVE", "COMPLETED"].includes(await workflowStatus(suite.rows, handle.runId)), "the workflow left PAUSED");
+    assert.deepEqual(statusesOf(await endedNodes(suite.rows, handle.runId, "COMPLETED", WORKFLOW_WAIT_MS)), [
       "COMPLETED",
       "COMPLETED",
       "COMPLETED",
@@ -153,11 +153,11 @@ describe("layer 6: workflow advanced", () => {
 
     const handle = await startedHandle("pausable", suite.app.start(advanced.pausable, {}));
 
-    await waitForPausePoint(suite, handle.workflowId);
+    await waitForPausePoint(suite, handle.runId);
     assert.equal(await handleCall("pause", handle.pause()), true);
     await handleCall("cancel", handle.cancel());
 
-    const nodes = await endedNodes(suite.rows, handle.workflowId, "CANCELLED", WORKFLOW_WAIT_MS);
+    const nodes = await endedNodes(suite.rows, handle.runId, "CANCELLED", WORKFLOW_WAIT_MS);
 
     assert.equal(nodeById(nodes, "d").status, "SKIPPED");
     assert.equal(await workflowCode(handle), "RUN_CANCELLED");
@@ -168,7 +168,7 @@ describe("layer 6: workflow advanced", () => {
 
     const handle = await startedHandle("pausable", suite.app.start(advanced.pausable, {}));
 
-    await waitForPausePoint(suite, handle.workflowId);
+    await waitForPausePoint(suite, handle.runId);
     assert.equal(await handleCall("pause", handle.pause()), true);
     assert.equal(await handleCall("pause again", handle.pause()), false);
   });
@@ -178,7 +178,7 @@ describe("layer 6: workflow advanced", () => {
 
     const handle = await startedHandle("pausable", suite.app.start(advanced.pausable, {}));
 
-    await waitForWorkflowStatus(suite.rows, handle.workflowId, "ACTIVE", WORKFLOW_WAIT_MS);
+    await waitForWorkflowStatus(suite.rows, handle.runId, "ACTIVE", WORKFLOW_WAIT_MS);
     assert.equal(await handleCall("resume", handle.resume()), false);
   });
 
@@ -187,8 +187,8 @@ describe("layer 6: workflow advanced", () => {
 
     const handle = await startedHandle("pause_on_error", suite.app.start(advanced.pauseOnError, {}));
 
-    await waitForWorkflowStatus(suite.rows, handle.workflowId, "PAUSED", WORKFLOW_WAIT_MS);
-    assert.deepEqual(statusesOf(await workflowNodes(suite.rows, handle.workflowId)), ["COMPLETED", "FAILED", "PENDING"]);
+    await waitForWorkflowStatus(suite.rows, handle.runId, "PAUSED", WORKFLOW_WAIT_MS);
+    assert.deepEqual(statusesOf(await workflowNodes(suite.rows, handle.runId)), ["COMPLETED", "FAILED", "PENDING"]);
     assert.equal(await workflowCode(handle), "RUN_PAUSED");
   });
 
@@ -197,9 +197,9 @@ describe("layer 6: workflow advanced", () => {
 
     const handle = await startedHandle("pause_on_error", suite.app.start(advanced.pauseOnError, {}));
 
-    await waitForWorkflowStatus(suite.rows, handle.workflowId, "PAUSED", WORKFLOW_WAIT_MS);
+    await waitForWorkflowStatus(suite.rows, handle.runId, "PAUSED", WORKFLOW_WAIT_MS);
     assert.equal(await handleCall("resume", handle.resume()), true);
-    assert.deepEqual(statusesOf(await endedNodes(suite.rows, handle.workflowId, "FAILED", WORKFLOW_WAIT_MS)), [
+    assert.deepEqual(statusesOf(await endedNodes(suite.rows, handle.runId, "FAILED", WORKFLOW_WAIT_MS)), [
       "COMPLETED",
       "FAILED",
       "SKIPPED",
@@ -211,7 +211,7 @@ describe("layer 6: workflow advanced", () => {
 
     const handle = await startedHandle("policy_satisfied", suite.app.start(advanced.policySatisfied, {}));
 
-    assert.deepEqual(statusesOf(await endedNodes(suite.rows, handle.workflowId, "COMPLETED", WORKFLOW_WAIT_MS)), ["COMPLETED", "FAILED"]);
+    assert.deepEqual(statusesOf(await endedNodes(suite.rows, handle.runId, "COMPLETED", WORKFLOW_WAIT_MS)), ["COMPLETED", "FAILED"]);
     assert.equal(await workflowValue(handle), "required_A");
   });
 
@@ -220,7 +220,7 @@ describe("layer 6: workflow advanced", () => {
 
     const handle = await startedHandle("policy_not_met", suite.app.start(advanced.policyNotMet, {}));
 
-    assert.deepEqual(statusesOf(await endedNodes(suite.rows, handle.workflowId, "FAILED", WORKFLOW_WAIT_MS)), ["COMPLETED", "FAILED"]);
+    assert.deepEqual(statusesOf(await endedNodes(suite.rows, handle.runId, "FAILED", WORKFLOW_WAIT_MS)), ["COMPLETED", "FAILED"]);
     assert.equal(await workflowCode(handle), "REQUIRED_FAIL");
   });
 
@@ -229,7 +229,7 @@ describe("layer 6: workflow advanced", () => {
 
     const handle = await startedHandle("policy_cases", suite.app.start(advanced.policyCases, {}));
 
-    assert.deepEqual(statusesOf(await endedNodes(suite.rows, handle.workflowId, "COMPLETED", WORKFLOW_WAIT_MS)), ["FAILED", "COMPLETED"]);
+    assert.deepEqual(statusesOf(await endedNodes(suite.rows, handle.runId, "COMPLETED", WORKFLOW_WAIT_MS)), ["FAILED", "COMPLETED"]);
     assert.equal(await workflowValue(handle), "case2_ok");
   });
 
@@ -241,10 +241,10 @@ describe("layer 6: workflow advanced", () => {
 
       const handle = await startedHandle("linear", suite.app.start(structure.linear, {}));
 
-      await endedNodes(suite.rows, handle.workflowId, "COMPLETED", WORKFLOW_WAIT_MS);
+      await endedNodes(suite.rows, handle.runId, "COMPLETED", WORKFLOW_WAIT_MS);
       assert.equal(await workflowValue(handle), "completed_c");
-      await unfinalize(suite, handle.workflowId);
-      await waitForWorkflowStatus(suite.rows, handle.workflowId, "COMPLETED", REAPER_RECOVERY_WAIT_MS);
+      await unfinalize(suite, handle.runId);
+      await waitForWorkflowStatus(suite.rows, handle.runId, "COMPLETED", REAPER_RECOVERY_WAIT_MS);
       assert.equal(await workflowValue(handle), "completed_c");
     },
     LONG_TEST_LIMIT_MS,
@@ -258,10 +258,10 @@ describe("layer 6: workflow advanced", () => {
 
       const handle = await startedHandle("linear_fail_mid", suite.app.start(structure.linearFailMid, {}));
 
-      await endedNodes(suite.rows, handle.workflowId, "FAILED", WORKFLOW_WAIT_MS);
-      await unfinalize(suite, handle.workflowId);
-      assert.equal(await workflowStatus(suite.rows, handle.workflowId), "ACTIVE");
-      await waitForWorkflowStatus(suite.rows, handle.workflowId, "FAILED", REAPER_RECOVERY_WAIT_MS);
+      await endedNodes(suite.rows, handle.runId, "FAILED", WORKFLOW_WAIT_MS);
+      await unfinalize(suite, handle.runId);
+      assert.equal(await workflowStatus(suite.rows, handle.runId), "ACTIVE");
+      await waitForWorkflowStatus(suite.rows, handle.runId, "FAILED", REAPER_RECOVERY_WAIT_MS);
       assert.equal(await workflowCode(handle), "DELIBERATE_FAILURE");
     },
     LONG_TEST_LIMIT_MS,
@@ -274,21 +274,21 @@ describe("layer 6: workflow advanced", () => {
       await suite.worker("isolated-1");
 
       const handle = await startedHandle("two_failures", suite.app.start(advanced.twoFailures, {}));
-      const id = sqlText(handle.workflowId);
+      const id = sqlText(handle.runId);
 
-      await endedNodes(suite.rows, handle.workflowId, "FAILED", WORKFLOW_WAIT_MS);
+      await endedNodes(suite.rows, handle.runId, "FAILED", WORKFLOW_WAIT_MS);
       await changeWorkflowRows(
         suite.rows,
-        `store the later error on workflow ${handle.workflowId}`,
+        `store the later error on workflow ${handle.runId}`,
         `UPDATE horsies_runs SET status = 'ACTIVE', completed_at = NULL, result = NULL,
          error = (SELECT (result::jsonb -> 'err')::text FROM horsies_graph_nodes WHERE run_id = ${id} AND node_index = 1)
          WHERE id = ${id}`,
         1,
       );
-      assert.ok((await workflowRow(suite.rows, handle.workflowId)).error?.includes("SECOND_ERROR"), "the stored error is the later one");
-      await waitForWorkflowStatus(suite.rows, handle.workflowId, "FAILED", REAPER_RECOVERY_WAIT_MS);
+      assert.ok((await workflowRow(suite.rows, handle.runId)).error?.includes("SECOND_ERROR"), "the stored error is the later one");
+      await waitForWorkflowStatus(suite.rows, handle.runId, "FAILED", REAPER_RECOVERY_WAIT_MS);
       assert.equal(await workflowCode(handle), "FIRST_ERROR");
-      assert.ok(!(await workflowRow(suite.rows, handle.workflowId)).error?.includes("SECOND_ERROR"), "the later error was replaced");
+      assert.ok(!(await workflowRow(suite.rows, handle.runId)).error?.includes("SECOND_ERROR"), "the later error was replaced");
     },
     LONG_TEST_LIMIT_MS,
   );
@@ -300,16 +300,16 @@ describe("layer 6: workflow advanced", () => {
       const crashed = await suite.worker("isolated-2");
       const handle = await startedHandle("recovery_crash", suite.app.start(recoveryCrash, {}));
 
-      await waitForNode(suite.rows, handle.workflowId, "b", WORKFLOW_WAIT_MS, "COMPLETED", (node) => node.status === "COMPLETED");
+      await waitForNode(suite.rows, handle.runId, "b", WORKFLOW_WAIT_MS, "COMPLETED", (node) => node.status === "COMPLETED");
 
       for (const nodeId of ["c", "d"]) {
-        await suite.rows.waitForStatus(await taskOfNode(suite.rows, handle.workflowId, nodeId, WORKFLOW_WAIT_MS), "RUNNING", WORKFLOW_WAIT_MS);
+        await suite.rows.waitForStatus(await taskOfNode(suite.rows, handle.runId, nodeId, WORKFLOW_WAIT_MS), "RUNNING", WORKFLOW_WAIT_MS);
       }
 
       await crash(crashed);
       await suite.worker("isolated-2");
 
-      const nodes = await endedNodes(suite.rows, handle.workflowId, "FAILED", CRASH_RECOVERY_WAIT_MS);
+      const nodes = await endedNodes(suite.rows, handle.runId, "FAILED", CRASH_RECOVERY_WAIT_MS);
 
       assert.deepEqual(statusesOf(nodes), ["COMPLETED", "COMPLETED", "FAILED", "FAILED", "COMPLETED", "COMPLETED"]);
 
@@ -323,7 +323,7 @@ describe("layer 6: workflow advanced", () => {
       }
 
       for (const nodeId of ["e", "f"]) {
-        const task = await suite.rows.taskRow(await taskOfNode(suite.rows, handle.workflowId, nodeId, WORKFLOW_WAIT_MS));
+        const task = await suite.rows.taskRow(await taskOfNode(suite.rows, handle.runId, nodeId, WORKFLOW_WAIT_MS));
 
         assert.equal(task.queueName, SERIAL_QUEUE.name, `node ${nodeId}`);
       }
@@ -340,7 +340,7 @@ describe("layer 6: workflow advanced", () => {
       const token = randomUUID();
       const handle = await startedHandle("retrying_node", suite.app.start(advanced.retryingNode, { token, succeedOnAttempt: 2 }));
 
-      assert.deepEqual(statusesOf(await endedNodes(suite.rows, handle.workflowId, "COMPLETED", RETRY_WAIT_MS)), ["COMPLETED"]);
+      assert.deepEqual(statusesOf(await endedNodes(suite.rows, handle.runId, "COMPLETED", RETRY_WAIT_MS)), ["COMPLETED"]);
       assert.equal(await workflowValue(handle), "succeeded_on_attempt_2");
       assert.equal(suite.markers.count(`${token}-attempt-`), 2);
     },
@@ -356,7 +356,7 @@ describe("layer 6: workflow advanced", () => {
       const token = randomUUID();
       const handle = await startedHandle("retrying_node", suite.app.start(advanced.retryingNode, { token, succeedOnAttempt: 10 }));
 
-      assert.deepEqual(statusesOf(await endedNodes(suite.rows, handle.workflowId, "FAILED", RETRY_WAIT_MS)), ["FAILED"]);
+      assert.deepEqual(statusesOf(await endedNodes(suite.rows, handle.runId, "FAILED", RETRY_WAIT_MS)), ["FAILED"]);
       assert.equal(await workflowCode(handle), "RETRY_NEEDED");
       assert.equal(suite.markers.count(`${token}-attempt-`), 4);
     },

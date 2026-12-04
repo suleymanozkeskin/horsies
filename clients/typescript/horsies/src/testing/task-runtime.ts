@@ -9,7 +9,7 @@
 //   starts when the cancel state is `requested`, with the same reason, and never fires otherwise.
 // - `state(key)` gives the value of the test's entry for `key`. Each entry pairs a key that `app.provide` returned
 //   with a value of the key's type (typecheck); a key with no entry is a defect: `ClientDefect`.
-// - `workflowContext` is the context of the test's stored form, which the codec writer writes (strict JSON only) and
+// - `graphContext` is the context of the test's stored form, which the codec writer writes (strict JSON only) and
 //   the context reader reads; `noContext` when the test gives none. A form that the writer or the reader refuses is a
 //   mistake of the test: `TypeError`, with the member and the rule.
 
@@ -25,7 +25,7 @@ import { NOT_REQUESTED } from "../child/runtime.ts";
 import { unreachable } from "../wire/unreachable.ts";
 import { type AnyStateKey, type StateKey, type StateValueOf, StateValues } from "../child/state.ts";
 import { ok } from "../wire/result.ts";
-import { NO_WORKFLOW_CONTEXT, type RuntimeWorkflowContext, workflowContextOf } from "../workflow/context.ts";
+import { NO_GRAPH_CONTEXT, type RuntimeGraphContext, graphContextOf } from "../workflow/context.ts";
 
 /** One state entry of a test runtime: a key and a value of the key's type. */
 export type TestStateEntry<K extends AnyStateKey> = readonly [key: K, value: StateValueOf<K>];
@@ -34,10 +34,10 @@ export type TestStateEntry<K extends AnyStateKey> = readonly [key: K, value: Sta
 export type TestStateEntries<Keys extends readonly AnyStateKey[]> = { readonly [I in keyof Keys]: TestStateEntry<Keys[I]> };
 
 /**
- * The stored form of a workflow context: the `workflow_context` member that the core writes into the input of a task with
- * `workflowContext: true`.
+ * The stored form of a graph context: the `workflow_context` member that the core writes into the input of a task with
+ * `graphContext: true`.
  */
-export interface StoredWorkflowContext {
+export interface StoredGraphContext {
   /** The workflow id, in the lower-case 8-4-4-4-12 form. */
   readonly workflow_id: string;
   /** The index of the task's node in its workflow: 0 or more. */
@@ -58,8 +58,8 @@ export interface TestRuntimeOptions<Keys extends readonly AnyStateKey[]> {
   readonly maxRetries?: MaxRetries;
   /** The app state of the test: `[[Db, fakePool]]`. */
   readonly state?: TestStateEntries<Keys>;
-  /** The workflow context of the run, in its stored form. Left out: `noContext`, as a run outside a workflow. */
-  readonly workflowContext?: StoredWorkflowContext;
+  /** The graph context of the run, in its stored form. Left out: `noContext`, as a run outside a workflow. */
+  readonly graphContext?: StoredGraphContext;
   /**
    * The cancel state of the run for the whole call: `{ kind: "requested", cause: "OPERATOR" }` tests the stop path of
    * a body. A requested state also fires `signal` before the body starts. Left out: `{ kind: "notRequested" }`.
@@ -90,24 +90,24 @@ export function testRunControls<Keys extends readonly AnyStateKey[]>(options: Te
 }
 
 /**
- * The workflow context of a test runtime: the context of `stored`, or `noContext` when the test gives none. A form
+ * The graph context of a test runtime: the context of `stored`, or `noContext` when the test gives none. A form
  * that the codec writer or the context reader refuses throws `TypeError` (a mistake of the test). Pure.
  */
-export function testWorkflowContext(stored: StoredWorkflowContext | undefined): RuntimeWorkflowContext {
+export function testGraphContext(stored: StoredGraphContext | undefined): RuntimeGraphContext {
   if (stored === undefined) {
-    return NO_WORKFLOW_CONTEXT;
+    return NO_GRAPH_CONTEXT;
   }
 
   const written = engineKeysKeptText(stored, ROOT_PATH, MAX_JSON_DEPTH);
 
   if (!written.ok) {
-    throw new TypeError(`horsies: TaskRuntime.forTest: the workflowContext is not storable: ${refusalText(written.error)}`);
+    throw new TypeError(`horsies: TaskRuntime.forTest: the graphContext is not storable: ${refusalText(written.error)}`);
   }
 
-  const read = workflowContextOf(writtenJsonText(written.value));
+  const read = graphContextOf(writtenJsonText(written.value));
 
   if (!read.ok) {
-    throw new TypeError(`horsies: TaskRuntime.forTest: workflowContext.${read.error.member}: ${read.error.detail}`);
+    throw new TypeError(`horsies: TaskRuntime.forTest: graphContext.${read.error.member}: ${read.error.detail}`);
   }
 
   return Object.freeze({ kind: "context", context: read.value });

@@ -384,8 +384,8 @@ export function bodyFormOf(contract: object): "ASYNC" | "BLOCKING" {
 }
 
 /**
- * The context use of the task of `contract` in the child host's registry: `TAKES_CONTEXT` for `workflowContext: true`,
- * so the core writes the node's workflow context into the run's input; else `NO_CONTEXT`, and the core removes it.
+ * The context use of the task of `contract` in the child host's registry: `TAKES_CONTEXT` for `graphContext: true`,
+ * so the core writes the node's graph context into the run's input; else `NO_CONTEXT`, and the core removes it.
  */
 export function taskContextUseOf(contract: object): TaskContextUse {
   const context = contractRecord(contract).context;

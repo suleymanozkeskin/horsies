@@ -1,7 +1,7 @@
 // The daily report: the sales rollup, then the abandoned cart sweep, then the win-back send of the sweep. Its result
 // is the sweep.
 
-import { defineWorkflow } from "horsies";
+import { defineGraphWorkflowBuilder } from "horsies";
 
 import { abandonedCartSweep, salesRollup } from "../contracts/analytics.ts";
 import { winbackBlast } from "../contracts/notify.ts";
@@ -11,8 +11,8 @@ import { ABANDONED_CART_AGE_MINUTES } from "../tuning.ts";
 /** The window that the workflow reports. */
 export const REPORT_WINDOW = "CHECK";
 
-export const dailyReport = defineWorkflow(
-  { name: "daily_report", definitionKey: "acme.daily_report.v1", parameters: {}, outputType: AbandonedCartSweep },
+export const dailyReport = defineGraphWorkflowBuilder(
+  { name: "daily_report", parameters: {}, outputType: AbandonedCartSweep },
   (w) => {
     const rollup = w.task(salesRollup, { window: REPORT_WINDOW }, { nodeId: "sales_rollup" });
 

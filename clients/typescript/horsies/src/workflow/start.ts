@@ -9,7 +9,7 @@
 import type { CoreCause, NoCause } from "../_catalog/error_detail.ts";
 import { refusalText } from "../codec/refusal.ts";
 import { isUuidText } from "../codec/values.ts";
-import type { WorkflowId } from "../contract/ids.ts";
+import type { RunId } from "../contract/ids.ts";
 import { thrownFacts } from "../native/call/thrown-facts.ts";
 import type { TraceArgument } from "../native/values/records.ts";
 import { preconditionFailed, ruleRefused } from "../send/errors.ts";
@@ -20,8 +20,8 @@ import { runBuild } from "./builder.ts";
 import { type CheckedBuild, checkBuild } from "./checks.ts";
 import type { SeatRelayFullOutcome } from "../seats/relay-full.ts";
 import type { SpecRefusal, StartCall, WorkflowCore } from "./core.ts";
-import { workflowRecord } from "./define.ts";
-import { type WorkflowHandle, workflowHandleOf } from "./handle.ts";
+import { builderRecord } from "./define.ts";
+import { type GraphWorkflowHandle, graphWorkflowHandleOf } from "./handle.ts";
 import type { NodeTarget } from "./node-checks.ts";
 import type { BuildReturn } from "./node.ts";
 import { buildParams, type WorkflowRegistry } from "./registry.ts";
@@ -39,7 +39,7 @@ import {
 /** The options of a start. */
 export interface StartOptions {
   /** The id of the run. Left out: a new UUID. The same id with the same parameters returns the existing run. */
-  readonly workflowId?: WorkflowId;
+  readonly workflowId?: RunId;
 }
 
 /** The facts of a start that an observer may record. */
@@ -73,7 +73,7 @@ export type StartContext = {
   readonly newWorkflowId: () => string;
 };
 
-type StartOutcome<R extends BuildReturn> = Result<WorkflowHandle<R>, WorkflowStartError<R>>;
+type StartOutcome<R extends BuildReturn> = Result<GraphWorkflowHandle<R>, WorkflowStartError<R>>;
 
 /** Start `workflow` with `params`. Effects: the build, the core's prepare, and one start through the core. */
 export async function startWorkflow<R extends BuildReturn>(
@@ -82,16 +82,16 @@ export async function startWorkflow<R extends BuildReturn>(
   params: object,
   options: StartOptions,
 ): Promise<StartOutcome<R>> {
-  const record = workflowRecord(workflow);
+  const record = builderRecord(workflow);
   const workflowId = options.workflowId ?? context.newWorkflowId();
 
   const refuse = (message: string, cause: CoreCause | NoCause): StartOutcome<R> =>
     err(startValidationFailed(message, record.name, workflowId, cause));
 
-  const listed = context.registry.byContract(workflow);
+  const listed = context.registry.byBuilder(workflow);
 
   if (listed.kind === "notListed") {
-    const message = `the workflow ${record.name} is not in the workflows list of this app; add its contract to Horsies.create({ workflows })`;
+    const message = `the graph workflow builder ${record.name} is not in the graphWorkflowBuilders list of this app; add it to Horsies.create({ graphWorkflowBuilders })`;
 
     return refuse(message, preconditionFailed(message));
   }
@@ -158,10 +158,10 @@ function specRefusalText(refusal: SpecRefusal): string {
 
 /** The checked build of `workflow` with `params`, or the message of the first refusal. Effects: the user's build. */
 function buildChecked(registry: WorkflowRegistry, workflow: object, given: object): Result<CheckedBuild, string> {
-  const listed = registry.byContract(workflow);
+  const listed = registry.byBuilder(workflow);
 
   if (listed.kind === "notListed") {
-    return err("the workflow is not in the workflows list of this app");
+    return err("the graph workflow builder is not in the graphWorkflowBuilders list of this app");
   }
 
   const params = buildParams(listed.params, given);
@@ -254,15 +254,15 @@ function startErrorWithRetry<R extends BuildReturn>(error: WorkflowStartCoreErro
   }
 }
 
-function handleOf<R extends BuildReturn>(context: StartContext, facts: StartFacts): WorkflowHandle<R> {
-  // SAFETY: `facts.workflowId` passed `isUuidText`, the rule of `WorkflowId.parse`.
-  const workflowId = facts.workflowId as WorkflowId;
+function handleOf<R extends BuildReturn>(context: StartContext, facts: StartFacts): GraphWorkflowHandle<R> {
+  // SAFETY: `facts.workflowId` passed `isUuidText`, the rule of `RunId.parse`.
+  const runId = facts.workflowId as RunId;
 
-  return workflowHandleOf<R>({
+  return graphWorkflowHandleOf<R>({
     core: context.core,
     registry: context.registry,
     workflow: facts.workflow,
-    workflowId,
+    runId,
     targets: facts.targets,
   });
 }

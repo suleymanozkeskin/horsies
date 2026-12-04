@@ -93,7 +93,7 @@ async function spawnReturn(context: ScenarioContext, order: Order): Promise<Resu
     return started;
   }
 
-  say(`  return ${started.value.returnId}  ->  ${workflowLink(webBaseUrl(), started.value.workflowId)}`);
+  say(`  return ${started.value.returnId}  ->  ${workflowLink(webBaseUrl(), started.value.runId)}`);
 
   return ok(undefined);
 }
@@ -106,7 +106,7 @@ async function spawnRestock(context: ScenarioContext): Promise<Result<void, stri
     return err(`start restock: ${sendErrorText(started.error)}`);
   }
 
-  say(`  restock  ->  ${workflowLink(webBaseUrl(), started.value.workflowId)}`);
+  say(`  restock  ->  ${workflowLink(webBaseUrl(), started.value.runId)}`);
 
   return ok(undefined);
 }

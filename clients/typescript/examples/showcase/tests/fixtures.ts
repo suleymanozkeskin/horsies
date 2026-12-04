@@ -186,5 +186,5 @@ export function failed<T, E extends string>(result: Ok<T> | Err<CustomFailure<E>
 
 /** A failed upstream outcome of a node whose task returned `code`. */
 export function upstreamError(code: string): TaskError {
-  return { kind: "custom", code, message: "the upstream node failed", data: null, exception: null, subWorkflow: null };
+  return { kind: "custom", code, message: "the upstream node failed", data: null, exception: null, childRun: null };
 }

@@ -46,7 +46,7 @@ describe("appProjectFiles", () => {
   });
 
   test("50 workflows of 10 nodes: 17 with a quorum join, 10 with a success policy", () => {
-    expect(countOf(workflows, "defineWorkflow(")).toBe(50);
+    expect(countOf(workflows, "defineGraphWorkflowBuilder(")).toBe(50);
     expect(countOf(workflows, "w.task(")).toBe(500);
     expect(countOf(workflows, 'kind: "quorum"')).toBe(17);
     expect(countOf(workflows, "successPolicy:")).toBe(10);

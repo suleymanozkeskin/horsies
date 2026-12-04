@@ -21,7 +21,7 @@ import type {
   SpawnEnd,
   SpawnRegistration,
 } from "../../../horsies/src/native/child/addon.ts";
-import { NO_WORKFLOW_CONTEXT } from "../../../horsies/src/workflow/context.ts";
+import { NO_GRAPH_CONTEXT } from "../../../horsies/src/workflow/context.ts";
 
 /** The task id of the runs of the tests. */
 export const RUN_TASK_ID: TaskId = taskIdFromCore("0190a5b2-7c3d-7e4f-8a9b-0c1d2e3f4a5b", "the child tests");
@@ -139,7 +139,7 @@ export function tableRun(
     maxRetries: maxRetriesFromCore(3, "test"),
   });
 
-  return { table, controls, runtime: taskRuntimeOf(controls, NO_WORKFLOW_CONTEXT), runKey };
+  return { table, controls, runtime: taskRuntimeOf(controls, NO_GRAPH_CONTEXT), runKey };
 }
 
 /** One run of the body of `implementation` with the posted input `inputJson`, and what the fakes saw. */

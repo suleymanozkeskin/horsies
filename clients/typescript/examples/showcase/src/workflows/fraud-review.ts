@@ -1,7 +1,7 @@
 // The fraud review: reconcile the payments of the disputed order, then refund it. A failed node pauses the workflow
 // (`onError: "pause"`) for an operator. Its result is the refund.
 
-import { defineWorkflow } from "horsies";
+import { defineGraphWorkflowBuilder } from "horsies";
 
 import { reconcilePayments, refundPayment } from "../contracts/payments.ts";
 import { PaymentRefund } from "../domain.ts";
@@ -15,8 +15,8 @@ export const REFUND_AMOUNT_CENTS = 4_900;
 /** When the customer opened the dispute. A build reads no clock, so the instant is a constant of the definition. */
 export const DISPUTE_OPENED_AT: Temporal.Instant = Temporal.Instant.from("2026-01-15T09:00:00Z");
 
-export const fraudReview = defineWorkflow(
-  { name: "fraud_review", definitionKey: "acme.fraud_review.v1", parameters: {}, outputType: PaymentRefund, onError: "pause" },
+export const fraudReview = defineGraphWorkflowBuilder(
+  { name: "fraud_review", parameters: {}, outputType: PaymentRefund },
   (w) => {
     const reconcile = w.task(reconcilePayments, { window: `dispute-${DISPUTED_ORDER_ID}` }, { nodeId: "reconcile_payments" });
 
@@ -26,6 +26,6 @@ export const fraudReview = defineWorkflow(
       { nodeId: "refund_payment", waitsFor: [reconcile] },
     );
 
-    return { output: refund };
+    return { output: refund, onError: "pause" };
   },
 );

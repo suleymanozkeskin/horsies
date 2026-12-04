@@ -6,11 +6,11 @@ import assert from "node:assert/strict";
 
 import { checkContractList, contractLookup } from "../../horsies/src/app/contract-list.ts";
 import { defineTask } from "../../horsies/src/contract/define-task.ts";
-import { WorkflowId } from "../../horsies/src/contract/ids.ts";
+import { RunId } from "../../horsies/src/contract/ids.ts";
 import { readFormOf, taskHandleOf } from "../../horsies/src/read/handle.ts";
 import type { RequiredWire } from "../../horsies/src/wire/infer.ts";
 import type { TaskOutcome } from "../../horsies/src/wire/task-error.ts";
-import { workflowHandleByIdOf } from "../../horsies/src/workflow/handle.ts";
+import { graphWorkflowHandleByIdOf } from "../../horsies/src/workflow/handle.ts";
 import { workflowRegistry } from "../../horsies/src/workflow/registry.ts";
 import { fakeCore, WORKFLOW_ID } from "../unit/workflow/core-support.ts";
 import { addonAccess, fakeProducer, storedRead, TASK_ID } from "../unit/read/support.ts";
@@ -35,7 +35,7 @@ export async function taskHandleOutcome(wire: RequiredWire, text: string, status
 export async function workflowResultForOutcome(wire: RequiredWire, text: string): Promise<TaskOutcome<unknown>> {
   const contract = defineTask({ name: "stored_task", input: {}, output: wire });
   const core = fakeCore({ nodeResult: { kind: "stored", result: { kind: "checked", text } } });
-  const workflowId = WorkflowId.parse(WORKFLOW_ID);
+  const workflowId = RunId.parse(WORKFLOW_ID);
 
   assert(workflowId.ok);
 
@@ -43,11 +43,11 @@ export async function workflowResultForOutcome(wire: RequiredWire, text: string)
     kind: "default",
   });
 
-  const handle = workflowHandleByIdOf<never>({
+  const handle = graphWorkflowHandleByIdOf<never>({
     core,
     registry,
     workflow: {},
-    workflowId: workflowId.value,
+    runId: workflowId.value,
     targets: new Map(),
   });
 

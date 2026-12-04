@@ -3,15 +3,15 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { TaskId, WorkflowId } from "../../../horsies/src/contract/public.ts";
+import { TaskId, RunId } from "../../../horsies/src/contract/public.ts";
 import { taskIdFromCore } from "../../../horsies/src/contract/ids.ts";
 
 const CANONICAL = "0190a5b2-7c3d-7e4f-8a9b-0c1d2e3f4a5b";
 
-describe("TaskId and WorkflowId", () => {
+describe("TaskId and RunId", () => {
   test("a canonical UUID text parses to the same text", () => {
     assert.deepEqual(TaskId.parse(CANONICAL), { ok: true, value: CANONICAL });
-    assert.deepEqual(WorkflowId.parse(CANONICAL), { ok: true, value: CANONICAL });
+    assert.deepEqual(RunId.parse(CANONICAL), { ok: true, value: CANONICAL });
   });
 
   test("an upper-case, unhyphenated or empty text is notCanonicalUuid, with no text in the detail", () => {
@@ -21,7 +21,7 @@ describe("TaskId and WorkflowId", () => {
       assert.equal(parsed.ok, false);
       assert.equal(parsed.ok ? "" : parsed.error.kind, "notCanonicalUuid");
       assert.equal(parsed.ok ? false : parsed.error.detail.includes(text) && text !== "", false);
-      assert.equal(WorkflowId.parse(text).ok, false);
+      assert.equal(RunId.parse(text).ok, false);
     }
   });
 

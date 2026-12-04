@@ -6,7 +6,7 @@
 //   node examples/workflows.ts worker --profile default
 //   node examples/workflows.ts demo
 
-import { defineTask, defineWorkflow, h, Horsies, OutageTolerance, type Result, type TaskError, type TaskOutcome } from "horsies";
+import { defineTask, defineGraphWorkflowBuilder, h, Horsies, OutageTolerance, type Result, type TaskError, type TaskOutcome } from "horsies";
 
 import {
   DATABASE_URL,
@@ -57,8 +57,8 @@ const summarize = defineTask({
 });
 
 /** The workflow: its nodes, and the node whose result is the workflow's. It has no params, so no check cases. */
-const orderSummary = defineWorkflow(
-  { name: "order_summary", definitionKey: "examples.order_summary.v1", parameters: {}, outputType: h.string() },
+const orderSummary = defineGraphWorkflowBuilder(
+  { name: "order_summary", parameters: {}, outputType: h.string() },
   (w) => {
     const load = w.task(loadPrices, { orderId: ORDER_ID }, { nodeId: "load_prices" });
     const total = w.task(sumPrices, { prices: load }, { nodeId: "sum_prices" });
@@ -75,7 +75,7 @@ const created = Horsies.create({
   idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
   workerProfiles: { [DEFAULT_PROFILE]: ISOLATED_PROFILE },
   tasks: [loadPrices, sumPrices, countItems, summarize],
-  workflows: [orderSummary],
+  graphWorkflowBuilders: [orderSummary],
 });
 
 if (!created.ok) {
@@ -143,7 +143,7 @@ async function demo(): Promise<Result<void, string>> {
     return demoFailed(`start order_summary: ${sendErrorText(started.error)}`);
   }
 
-  printLine(`started workflow ${started.value.workflowId}`);
+  printLine(`started workflow ${started.value.runId}`);
 
   const read = await started.value.get({ waitMs: LONG_RESULT_WAIT_MS });
 

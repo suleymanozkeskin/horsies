@@ -15,7 +15,9 @@ import { err, ok, type Result } from "../wire/result.ts";
 import { unreachable } from "../wire/unreachable.ts";
 import { type BuildSession, nodeSlot, type RecordedNode, type RecordedOptions } from "./builder.ts";
 import type { SpecAppView } from "./checks.ts";
+import { DEFAULT_ALLOW_FAILED } from "./allow-failed.ts";
 import {
+  type CheckedAllowFailed,
   type CheckedBody,
   type CheckedJoin,
   type CheckedNode,
@@ -26,10 +28,10 @@ import {
 } from "./findings.ts";
 import { type CheckedInput, checkNodeInput, NO_STATIC_MEMBERS, type SourceOutput } from "./node-input.ts";
 
-/** What a node runs, for the reads of a handle: a task contract, or a child workflow contract. */
+/** What a node runs, for the reads of a handle: a task contract, or the graph workflow builder of a child run. */
 export type NodeTarget =
   | { readonly kind: "task"; readonly contract: object }
-  | { readonly kind: "subWorkflow"; readonly workflow: object };
+  | { readonly kind: "graphWorkflow"; readonly builder: object };
 
 /** The checked nodes of a build and the target of each node id. */
 export type CheckedNodes = {
@@ -88,20 +90,20 @@ function checkNode(context: NodeContext, node: RecordedNode): NodeChecked {
   switch (node.kind) {
     case "task":
       return checkTaskNode(context, node);
-    case "subWorkflow":
-      return checkSubWorkflowNode(context, node);
+    case "graphWorkflow":
+      return checkGraphWorkflowNode(context, node);
     default:
       return unreachable(node, "checkNode");
   }
 }
 
-/** What a node runs: its task's contract, or its child workflow. Pure. */
+/** What a node runs: its task's contract, or the builder of its child run. Pure. */
 function nodeTarget(node: RecordedNode): NodeTarget {
   switch (node.kind) {
     case "task":
       return { kind: "task", contract: node.contract };
-    case "subWorkflow":
-      return { kind: "subWorkflow", workflow: node.workflow };
+    case "graphWorkflow":
+      return { kind: "graphWorkflow", builder: node.builder };
     default:
       return unreachable(node, "nodeTarget");
   }
@@ -109,7 +111,8 @@ function nodeTarget(node: RecordedNode): NodeTarget {
 
 /**
  * What a node gives to an `h.taskOutcome` parameter and as an output: the output kind of a listed task, or the declared
- * output of a listed child workflow; not known for a contract that the app does not list (a finding of its own).
+ * output of a listed child builder; not known for a contract or builder that the app does not list (a finding of its
+ * own).
  */
 export function sourceOutputOf(node: RecordedNode, view: SpecAppView): SourceOutput {
   switch (node.kind) {
@@ -119,8 +122,8 @@ export function sourceOutputOf(node: RecordedNode, view: SpecAppView): SourceOut
       return listed.kind === "listed" ? { kind: "known", output: listed.task.compiled.output } : { kind: "notKnown" };
     }
 
-    case "subWorkflow": {
-      const listed = view.workflow(node.workflow);
+    case "graphWorkflow": {
+      const listed = view.builder(node.builder);
 
       return listed.kind === "listed" ? { kind: "known", output: listed.output } : { kind: "notKnown" };
     }
@@ -132,7 +135,7 @@ export function sourceOutputOf(node: RecordedNode, view: SpecAppView): SourceOut
 
 type TaskRecordedNode = Extract<RecordedNode, { readonly kind: "task" }>;
 
-type SubWorkflowRecordedNode = Extract<RecordedNode, { readonly kind: "subWorkflow" }>;
+type GraphWorkflowRecordedNode = Extract<RecordedNode, { readonly kind: "graphWorkflow" }>;
 
 function checkTaskNode(context: NodeContext, node: TaskRecordedNode): NodeChecked {
   const listed = context.view.task(node.contract);
@@ -162,16 +165,16 @@ function checkTaskNode(context: NodeContext, node: TaskRecordedNode): NodeChecke
   return ok(checkedNode(context, node, compiled.record.name, input.value, body.value));
 }
 
-function checkSubWorkflowNode(context: NodeContext, node: SubWorkflowRecordedNode): NodeChecked {
-  const listed = context.view.workflow(node.workflow);
+function checkGraphWorkflowNode(context: NodeContext, node: GraphWorkflowRecordedNode): NodeChecked {
+  const listed = context.view.builder(node.builder);
 
   if (listed.kind === "notListed") {
     return err([
       finding(
         HorsiesErrorCode.WORKFLOW_MISSING_REQUIRED_PARAMS,
         context.place,
-        "the child workflow is not in the workflows list of the app",
-        ["add its contract to Horsies.create({ workflows })"],
+        "the child graph workflow builder is not in the graphWorkflowBuilders list of the app",
+        ["add the builder to Horsies.create({ graphWorkflowBuilders })"],
       ),
     ]);
   }
@@ -191,15 +194,15 @@ function checkSubWorkflowNode(context: NodeContext, node: SubWorkflowRecordedNod
   }
 
   const body: CheckedBody = {
-    kind: "subWorkflow",
-    definitionKey: listed.record.definitionKey,
+    kind: "graphWorkflow",
+    builderName: listed.record.name,
     params: takesParams ? "GIVEN" : "NOT_GIVEN",
   };
 
   return ok(checkedNode(context, node, listed.record.name, input.value, body));
 }
 
-/** The input of a child that takes no params: `{}` only (`HRS-022`). */
+/** The inputs of a child builder that takes no parameters: `{}` only (`HRS-022`). */
 function noParams(context: NodeContext, input: object): Result<CheckedInput, NonEmpty<SpecFinding>> {
   return Object.keys(input).length === 0
     ? ok({ staticInput: NO_STATIC_MEMBERS, argsFrom: new Map() })
@@ -207,8 +210,8 @@ function noParams(context: NodeContext, input: object): Result<CheckedInput, Non
         finding(
           HorsiesErrorCode.WORKFLOW_SUBWORKFLOW_PARAMS_REQUIRE_BUILD_WITH,
           `${context.place} input`,
-          "the child workflow takes no parameters",
-          ["give {} to a child with parameters: {}"],
+          "the child graph workflow builder takes no parameters",
+          ["give {} to a child builder with parameters: {}"],
         ),
       ]);
 }
@@ -246,11 +249,28 @@ function checkedNode(
     staticInput: input.staticInput,
     dependencies: dependenciesOf(context.session, node, input.argsFrom),
     argsFrom: input.argsFrom,
-    workflowContextFrom: (node.options.workflowContextFrom ?? []).map((source) => source.nodeId),
-    allowFailedDependencies: node.options.allowFailedDependencies === true,
+    graphContextFrom: (node.options.graphContextFrom ?? []).map((source) => source.nodeId),
+    allowFailedDependencies: allowFailedOf(node.options),
     join: joinOf(node.options),
     body,
   };
+}
+
+/**
+ * The failure tolerance of the options; left out, `none`. A value of another kind is refused by `linkFindings`, so it
+ * does not reach this read. Pure.
+ */
+function allowFailedOf(options: RecordedOptions): CheckedAllowFailed {
+  const given = options.allowFailedDependencies ?? DEFAULT_ALLOW_FAILED;
+
+  switch (given.kind) {
+    case "none":
+      return { kind: "none" };
+    case "all":
+      return { kind: "all" };
+    default:
+      return unreachable(given, "allowFailedOf");
+  }
 }
 
 /** The join of the options; left out, `all`. A join of another kind is refused by `linkFindings`. Pure. */
@@ -300,8 +320,33 @@ function linkFindings(
 
   return [
     ...joinFindings(context.place, joinOf(node.options), dependencies.size),
+    ...allowFailedFindings(context.place, node.options),
     ...contextFindings(context, node, use, dependencies),
   ];
+}
+
+/**
+ * The finding of a failure tolerance that is not `AllowFailed.none` or `AllowFailed.all` (a value of untyped code, as
+ * the old `true` or `false`): `HRS-033`. Pure.
+ */
+function allowFailedFindings(place: string, options: RecordedOptions): readonly SpecFinding[] {
+  const given = options.allowFailedDependencies ?? DEFAULT_ALLOW_FAILED;
+
+  // A primitive of untyped code (`true`, `false`) has no `kind` and reaches the default case.
+  switch (given.kind) {
+    case "none":
+    case "all":
+      return [];
+    default:
+      return [
+        finding(
+          HorsiesErrorCode.WORKFLOW_INVALID_DEFINITION_CONFIG,
+          `${place} allowFailedDependencies`,
+          "allowFailedDependencies is AllowFailed.none or AllowFailed.all",
+          ["import AllowFailed from horsies; true is AllowFailed.all, false is AllowFailed.none"],
+        ),
+      ];
+  }
 }
 
 function joinFindings(place: string, join: CheckedJoin, dependencies: number): readonly SpecFinding[] {
@@ -333,7 +378,7 @@ function contextFindings(
   use: ContextUse,
   dependencies: ReadonlySet<number>,
 ): readonly SpecFinding[] {
-  const sources = node.options.workflowContextFrom ?? [];
+  const sources = node.options.graphContextFrom ?? [];
 
   if (sources.length === 0) {
     return [];
@@ -343,9 +388,9 @@ function contextFindings(
     return [
       finding(
         HorsiesErrorCode.WORKFLOW_CONTEXT_PARAMETER_MISSING,
-        `${context.place} workflowContextFrom`,
-        "workflowContextFrom is given, but the task takes no workflow context",
-        ["define the task with workflowContext: true, or remove workflowContextFrom"],
+        `${context.place} graphContextFrom`,
+        "graphContextFrom is given, but the task takes no graph context",
+        ["define the task with graphContext: true, or remove graphContextFrom"],
       ),
     ];
   }
@@ -355,7 +400,7 @@ function contextFindings(
     .map((source) =>
       finding(
         HorsiesErrorCode.WORKFLOW_INVALID_CONTEXT_FROM,
-        `${context.place} workflowContextFrom`,
+        `${context.place} graphContextFrom`,
         `the context source "${source.nodeId}" is not a dependency`,
         ["add the node to waitsFor"],
       ),

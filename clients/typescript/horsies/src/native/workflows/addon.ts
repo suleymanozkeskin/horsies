@@ -1,11 +1,11 @@
 // The functions of the `workflows` area of the addon, their records, and the accessor.
 //
 // - `prepareClientSpec` is pure: the core's parse of a spec data text. It starts no core.
-// - `registerChildSpecSource` sets the child spec source of a core handle, once, with the definition keys of the
-//   workflows that the app lists. The core calls the source inside a workflow step; a node whose key is not listed
-//   fails with `CHILD_GRAPH_LOAD_FAILED` before its input is read; else the source calls the package's build function
-//   on the JavaScript thread: it waits up to the core's `LOOP_BLOCK_LIMIT` for that thread to take the call, then for
-//   the answer with no bound.
+// - `registerChildSpecSource` sets the child spec source of a core handle, once, with the names of the graph workflow
+//   builders that the app lists. The core calls the source inside a workflow step; a child graph node whose builder
+//   name is not listed fails with `CHILD_GRAPH_LOAD_FAILED` before its input is read; else the source calls the
+//   package's build function on the JavaScript thread: it waits up to the core's `LOOP_BLOCK_LIMIT` for that thread to
+//   take the call, then for the answer with no bound.
 // - `startWorkflow` and the handle operations run on a core handle: they start the core of the process at the first
 //   call and run on its runtime.
 // - Every stored text that a read gives passed the core's strict JSON check (`check_json_text`) in the addon; a text
@@ -55,8 +55,8 @@ export type WorkflowStartOutcome =
 
 /** The facts of one child build that the core asks for. `inputText` passed the core's strict JSON check. */
 export interface ChildSpecCall {
-  /** The definition key of the sub-workflow node. */
-  readonly definitionKey: string;
+  /** The name of the builder of the child graph node. */
+  readonly builderName: string;
   /** The node's params with its `args_from` envelopes merged (the core's `merged_child_input`). */
   readonly inputText: string;
 }
@@ -68,7 +68,7 @@ export type BuildRefusalCode = { readonly kind: "catalog"; readonly code: string
  * The answer of the package's build function to one `ChildSpecCall`. The function never throws; a throw is a defect
  * of the package.
  * - `built`: the spec data text of the child;
- * - `notListed`: the app lists no workflow with the definition key (the node stores `CHILD_GRAPH_LOAD_FAILED`);
+ * - `notListed`: the app lists no graph workflow builder with the name (the node stores `CHILD_GRAPH_LOAD_FAILED`);
  * - `memberRefused`: a member of the input does not decode, or no param takes it (`WORKER_SERIALIZATION_ERROR`);
  * - `paramsUndecodable`: the input does not decode as the params as a whole (`RUN_ENQUEUE_FAILED`);
  * - `buildFailed`: the build threw, returned a thenable, or its spec failed a check (`RUN_ENQUEUE_FAILED`).
@@ -200,7 +200,7 @@ export interface WorkflowsAddon {
   registerChildSpecSource(
     handle: NativeCoreHandle,
     source: ChildSpecSourceFunction,
-    definitionKeys: string[],
+    builderNames: string[],
   ): NativeEnvelope<SourceRegistration>;
   startWorkflow(
     handle: NativeCoreHandle,

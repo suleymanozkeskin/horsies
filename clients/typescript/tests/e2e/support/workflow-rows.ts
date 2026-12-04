@@ -6,7 +6,7 @@
 
 import assert from "node:assert/strict";
 
-import { TaskId, WORKFLOW_STATUSES, WorkflowId, type WorkflowStatus } from "#horsies";
+import { TaskId, WORKFLOW_STATUSES, RunId, type WorkflowStatus } from "#horsies";
 import { POLL_INTERVAL_MS, pause } from "./process.ts";
 import { MICROS, pollUntil, type RowTime, rowTime, setTime, sqlText, type TaskRows } from "./rows.ts";
 
@@ -186,15 +186,15 @@ function timeText(time: RowTime): string {
 }
 
 /** The child workflow of the sub-workflow node `nodeId`, once the node started it. */
-export async function childWorkflowOf(rows: TaskRows, workflowId: string, nodeId: string, limitMs: number): Promise<WorkflowId> {
+export async function childWorkflowOf(rows: TaskRows, workflowId: string, nodeId: string, limitMs: number): Promise<RunId> {
   const node = await waitForNode(rows, workflowId, nodeId, limitMs, "starts its child", (found) => found.subWorkflowId !== null);
 
   return childIdOf(node);
 }
 
 /** The child workflow of the sub-workflow node `node`; fails the test when it has none. Pure. */
-export function childIdOf(node: NodeRow): WorkflowId {
-  const parsed = WorkflowId.parse(node.subWorkflowId ?? "");
+export function childIdOf(node: NodeRow): RunId {
+  const parsed = RunId.parse(node.subWorkflowId ?? "");
 
   if (!parsed.ok) {
     assert.fail(`node ${String(node.nodeId)} has no child workflow id: ${String(node.subWorkflowId)}`);

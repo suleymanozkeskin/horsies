@@ -110,7 +110,7 @@ export function decodeEnvelope(
 
 /**
  * The outcome of the stored result envelope `node` at `path` whose `ok` value has the kind `okKind` (a node of the
- * workflow context). Pure; see `decodeValue`.
+ * graph context). Pure; see `decodeValue`.
  */
 export function decodeEnvelopeNode(
   okKind: Kind,

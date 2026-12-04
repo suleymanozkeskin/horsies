@@ -12,7 +12,7 @@ A workflow is a DAG of task nodes and sub-workflow nodes. `defineWorkflow` gives
 ## Define and Start a Workflow
 
 ```ts
-import { defineTask, defineWorkflow, h, Horsies, OutageTolerance, WorkflowId } from "horsies";
+import { defineTask, defineGraphWorkflowBuilder, h, Horsies, noGraphOutput, OutageTolerance, RunId } from "horsies";
 
 const Order = h.object({
   orderId: h.uuid(),
@@ -49,10 +49,9 @@ export const sendReceipt = defineTask({
   errorCodes: ["UPSTREAM_FAILED"],
 });
 
-export const fulfilOrder = defineWorkflow(
+export const fulfilOrder = defineGraphWorkflowBuilder(
   {
     name: "fulfil_order",
-    definitionKey: "shop.fulfil_order.v1",
     parameters: { order: Order },
     outputType: Receipt,
     checkCases: [
@@ -84,7 +83,7 @@ const created = Horsies.create({
   databaseOutageTolerance: OutageTolerance.none(),
   idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
   tasks: [validateOrder, reserveStock, chargePayment, sendReceipt],
-  workflows: [fulfilOrder],
+  graphWorkflowBuilders: [fulfilOrder],
 });
 
 if (!created.ok) {
@@ -224,26 +223,26 @@ A task defined with `workflowContext: true` has `runtime.workflowContext`. A tas
 
 <!-- ts-check: alone -->
 ```ts
-import { defineTask, defineWorkflow, h, type Horsies } from "horsies";
+import { defineTask, defineGraphWorkflowBuilder, h, type Horsies } from "horsies";
 
 const charge = defineTask({ name: "charge", input: { amountCents: h.int() }, output: h.int() });
 
-const audit = defineTask({ name: "audit", input: {}, output: h.boolean(), workflowContext: true });
+const audit = defineTask({ name: "audit", input: {}, output: h.boolean(), graphContext: true });
 
-export const checkout = defineWorkflow(
-  { name: "checkout", definitionKey: "shop.checkout.v1", parameters: {}, outputType: h.boolean() },
+export const checkout = defineGraphWorkflowBuilder(
+  { name: "checkout", parameters: {}, outputType: h.boolean() },
   (w) => {
     const charged = w.task(charge, { amountCents: 4_200 }, { nodeId: "charge" });
 
-    return { output: w.task(audit, {}, { nodeId: "audit", waitsFor: [charged], workflowContextFrom: [charged] }) };
+    return { output: w.task(audit, {}, { nodeId: "audit", waitsFor: [charged], graphContextFrom: [charged] }) };
   },
 );
 
 export function implementAudit(app: Horsies) {
-  return app.implement(audit, (_input, { ok, workflowContext }) => {
-    switch (workflowContext.kind) {
+  return app.implement(audit, (_input, { ok, graphContext }) => {
+    switch (graphContext.kind) {
       case "context": {
-        const charged = workflowContext.context.resultFor("charge", charge);
+        const charged = graphContext.context.resultFor("charge", charge);
 
         return ok(charged.ok && charged.value.kind === "succeeded");
       }
@@ -296,8 +295,8 @@ const pickCarrier = defineTask({
   output: h.string(),
 });
 
-export const shipping = defineWorkflow(
-  { name: "shipping", definitionKey: "shop.shipping.v1", parameters: {}, outputType: h.string() },
+export const shipping = defineGraphWorkflowBuilder(
+  { name: "shipping", parameters: {}, outputType: h.string() },
   (w) => {
     const dhl = w.task(quoteShipping, { carrier: "dhl" }, { nodeId: "quote-dhl" });
     const ups = w.task(quoteShipping, { carrier: "ups" }, { nodeId: "quote-ups" });
@@ -347,14 +346,14 @@ Leave out `outputType` for a workflow that has no result of its own. The build r
 ```ts
 const refreshRegion = defineTask({ name: "refresh_region", input: { region: h.string() }, output: h.int() });
 
-export const refreshAll = defineWorkflow(
-  { name: "refresh_all", definitionKey: "reports.refresh_all.v1", parameters: {} },
+export const refreshAll = defineGraphWorkflowBuilder(
+  { name: "refresh_all", parameters: {} },
   (w) => {
     for (const region of ["eu", "us"]) {
       w.task(refreshRegion, { region }, { nodeId: `refresh-${region}` });
     }
 
-    return {};
+    return { output: noGraphOutput };
   },
 );
 
@@ -435,14 +434,13 @@ A task body can start a workflow through the app. In a worker child, the start g
 
 <!-- ts-check: alone -->
 ```ts
-import { defineTask, defineWorkflow, h, Horsies, OutageTolerance, WorkflowId } from "horsies";
+import { defineTask, defineGraphWorkflowBuilder, h, Horsies, OutageTolerance, RunId } from "horsies";
 
 const buildReport = defineTask({ name: "build_report", input: { region: h.string() }, output: h.string() });
 
-const regionReport = defineWorkflow(
+const regionReport = defineGraphWorkflowBuilder(
   {
     name: "region_report",
-    definitionKey: "reports.region_report.v1",
     parameters: { region: h.string() },
     outputType: h.string(),
     checkCases: [{ region: "eu" }],
@@ -462,7 +460,7 @@ const created = Horsies.create({
   databaseOutageTolerance: OutageTolerance.none(),
   idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
   tasks: [buildReport, startReport],
-  workflows: [regionReport],
+  graphWorkflowBuilders: [regionReport],
 });
 
 if (!created.ok) {
@@ -474,7 +472,7 @@ const app = created.value;
 app.implement(buildReport, ({ region }, { ok }) => ok(`report of ${region}`));
 
 app.implement(startReport, async ({ region, reportId }, { ok, err }) => {
-  const workflowId = WorkflowId.parse(reportId);
+  const workflowId = RunId.parse(reportId);
 
   if (!workflowId.ok) {
     return err({ code: "REPORT_START_REFUSED", message: "the report id is not a workflow id" });
@@ -488,7 +486,7 @@ app.implement(startReport, async ({ region, reportId }, { ok, err }) => {
     return err({ code, message: started.error.message });
   }
 
-  return ok(started.value.workflowId);
+  return ok(started.value.runId);
 });
 ```
 
@@ -519,7 +517,7 @@ export async function startWithRetry(): Promise<void> {
   });
 
   if (started.ok) {
-    console.log(`started ${started.value.workflowId}`);
+    console.log(`started ${started.value.runId}`);
 
     return;
   }
@@ -529,7 +527,7 @@ export async function startWithRetry(): Promise<void> {
       if (started.error.retryable) {
         const again = await app.resendStart(started.error);
 
-        console.log(again.ok ? `started ${again.value.workflowId}` : `not started: ${again.error.code}`);
+        console.log(again.ok ? `started ${again.value.runId}` : `not started: ${again.error.code}`);
       }
 
       break;
@@ -613,13 +611,13 @@ export async function readNodes(): Promise<void> {
 
 ```ts
 export async function readStored(text: string): Promise<void> {
-  const workflowId = WorkflowId.parse(text);
+  const workflowId = RunId.parse(text);
 
   if (!workflowId.ok) {
     return;
   }
 
-  const handle = app.workflowHandle(fulfilOrder, workflowId.value);
+  const handle = app.graphWorkflowHandle(fulfilOrder, workflowId.value);
   const charged = await handle.resultFor("charge", chargePayment);
 
   if (charged.ok && charged.value.kind === "succeeded") {

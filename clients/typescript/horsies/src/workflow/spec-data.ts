@@ -18,6 +18,7 @@ import {
 import type { Result } from "../wire/result.ts";
 import { unreachable } from "../wire/unreachable.ts";
 import type {
+  CheckedAllowFailed,
   CheckedBody,
   CheckedJoin,
   CheckedNode,
@@ -44,7 +45,8 @@ export function specDataDocument(spec: CheckedSpec, facts: ConversionFacts): Wor
   return {
     data_version: SPEC_DATA_VERSION_MAX,
     name: spec.name,
-    definition_key: { kind: "KEYED", key: spec.definitionKey },
+    // The stored key field carries the builder name: a child graph node finds its builder by it.
+    definition_key: { kind: "KEYED", key: spec.name },
     on_error: spec.onError,
     output: specOutput(spec.output),
     success_policy: successPolicy(spec.successPolicy),
@@ -106,11 +108,23 @@ function specNode(node: CheckedNode, facts: ConversionFacts): SpecNode {
     input_json: node.staticInput,
     dependencies: node.dependencies,
     args_from: node.argsFrom,
-    workflow_context_from: node.workflowContextFrom,
-    allow_failed_dependencies: node.allowFailedDependencies,
+    workflow_context_from: node.graphContextFrom,
+    allow_failed_dependencies: allowFailedFlag(node.allowFailedDependencies),
     join: join(node.join),
     body: body(node.name, node.body, facts),
   };
+}
+
+/** The stored flag of a failure tolerance: `none` is `false`, `all` is `true`. Pure. */
+function allowFailedFlag(value: CheckedAllowFailed): boolean {
+  switch (value.kind) {
+    case "none":
+      return false;
+    case "all":
+      return true;
+    default:
+      return unreachable(value, "allowFailedFlag");
+  }
 }
 
 function join(value: CheckedJoin): SpecJoin {
@@ -147,8 +161,8 @@ function body(name: string, value: CheckedBody, facts: ConversionFacts): SpecNod
         priority: priorityOf(value.queue, value.priority, facts),
         task_options: { kind: "ENCODED", json: facts.taskOptionsText(name, value.deadline) },
       };
-    case "subWorkflow":
-      return { kind: "SUB_WORKFLOW", definition_key: value.definitionKey, params: value.params };
+    case "graphWorkflow":
+      return { kind: "SUB_WORKFLOW", definition_key: value.builderName, params: value.params };
     default:
       return unreachable(value, "body");
   }
