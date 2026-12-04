@@ -35,6 +35,7 @@ fn sample() -> Value {
                     "queue": "default",
                     "priority": 10,
                     "task_options": {"kind": "ENCODED", "json": "{\"good_until\":\"2026-11-18T00:00:00+00:00\"}"},
+                    "if_run_does_not_complete": {"kind": "NONE"},
                 },
             },
             {
@@ -68,6 +69,7 @@ fn sample() -> Value {
                     "queue": "bulk",
                     "priority": 100,
                     "task_options": {"kind": "NO_OPTIONS"},
+                    "if_run_does_not_complete": {"kind": "NONE"},
                 },
             },
         ],
@@ -150,6 +152,9 @@ fn a_spec_reads_into_the_core_spec_and_its_queue_classes() {
     );
     assert_eq!(publish.task_options_json, None);
     assert_eq!(publish.node_id.as_deref(), Some("publish"));
+    for task in &spec.tasks {
+        assert_eq!(task.action, NodeAction::None, "node {}", task.index);
+    }
 }
 
 #[test]
@@ -404,4 +409,222 @@ fn a_value_outside_its_bounds_is_refused() {
     let mut class = sample();
     class["queue_classes"]["default"] = json!("standard_0d");
     assert_eq!(refusal(&class).field_path, "queue_classes.default");
+}
+
+/// The field path of the action of node 0 of [`sample`].
+const ACTION_PATH: &str = "nodes[0].body.if_run_does_not_complete";
+
+/// An `ACTION` member: the action `refund_rows` on the queue `default`,
+/// whose task options hold no deadline.
+fn action() -> Value {
+    json!({
+        "kind": "ACTION",
+        "task_name": "refund_rows",
+        "output_parameter": "rows",
+        "bound_arguments_json": "{\"reason\":\"run did not complete\"}",
+        "queue": "default",
+        "priority": 5,
+        "task_options": {"kind": "ENCODED", "json": "{\"max_retries\":3,\"good_until\":null}"},
+    })
+}
+
+/// The sample with node 0 declaring `action`.
+fn declaring(action: Value) -> Value {
+    let mut document = sample();
+    document["nodes"][0]["body"]["if_run_does_not_complete"] = action;
+    document
+}
+
+/// An `ACTION` member reads into a declared action with its facts as
+/// written; a `good_until` of `null` in its task options is no deadline.
+#[test]
+fn an_action_member_reads_into_a_declared_action() {
+    let client = parsed(&declaring(action())).expect("a declaring spec parses");
+    let NodeAction::Declared(declaration) = &client.spec().tasks[0].action else {
+        panic!("node 0 declares an action");
+    };
+    assert_eq!(declaration.task_name(), "refund_rows");
+    assert_eq!(declaration.output_parameter().as_str(), "rows");
+    assert_eq!(
+        declaration.bound_arguments_json(),
+        "{\"reason\":\"run did not complete\"}"
+    );
+    assert_eq!(declaration.queue(), "default");
+    assert_eq!(declaration.priority(), 5);
+    assert_eq!(
+        declaration.task_options_json(),
+        Some("{\"max_retries\":3,\"good_until\":null}")
+    );
+    assert_eq!(client.spec().tasks[2].action, NodeAction::None);
+}
+
+/// A sub-workflow body has no action member: serde refuses it as an unknown
+/// field of the body.
+#[test]
+fn a_child_graph_body_with_an_action_member_is_refused() {
+    let mut document = sample();
+    document["nodes"][1]["body"]["if_run_does_not_complete"] = json!({"kind": "NONE"});
+    let refused = refusal(&document);
+    assert!(
+        refused.field_path.starts_with("nodes[1].body"),
+        "{}",
+        refused.field_path
+    );
+}
+
+/// A task body without the member is refused: the member has no default.
+#[test]
+fn a_task_body_without_the_action_member_is_refused() {
+    let mut document = sample();
+    let body = document["nodes"][0]["body"]
+        .as_object_mut()
+        .expect("a body object");
+    let _removed = body.remove("if_run_does_not_complete");
+    let refused = refusal(&document);
+    assert!(
+        refused.field_path.starts_with("nodes[0].body"),
+        "{}",
+        refused.field_path
+    );
+}
+
+/// Each refused fact of an action is refused at its own field path.
+#[test]
+fn each_refused_action_fact_is_refused_at_its_path() {
+    let task_options = |json: &str| json!({"kind": "ENCODED", "json": json});
+    let cases: [(&str, &str, Value, String); 12] = [
+        (
+            "an empty task name",
+            "task_name",
+            json!(""),
+            "task_name".to_owned(),
+        ),
+        (
+            "a task name of 256 characters",
+            "task_name",
+            json!("é".repeat(256)),
+            "task_name".to_owned(),
+        ),
+        (
+            "an empty output parameter",
+            "output_parameter",
+            json!(""),
+            "output_parameter".to_owned(),
+        ),
+        (
+            "an output parameter of 256 bytes",
+            "output_parameter",
+            json!("é".repeat(128)),
+            "output_parameter".to_owned(),
+        ),
+        (
+            "the meta key as the output parameter",
+            "output_parameter",
+            json!(ACTION_META_KWARG),
+            "output_parameter".to_owned(),
+        ),
+        (
+            "bound arguments that break the strict read rule",
+            "bound_arguments_json",
+            json!("{\"reason\":1.0e999}"),
+            "bound_arguments_json".to_owned(),
+        ),
+        (
+            "bound arguments that are not an object",
+            "bound_arguments_json",
+            json!("[\"run did not complete\"]"),
+            "bound_arguments_json".to_owned(),
+        ),
+        (
+            "a bound member named as the output parameter",
+            "bound_arguments_json",
+            json!("{\"rows\":[]}"),
+            "bound_arguments_json.rows".to_owned(),
+        ),
+        (
+            "a bound member named as the meta key",
+            "bound_arguments_json",
+            json!(format!("{{\"{ACTION_META_KWARG}\":{{}}}}")),
+            format!("bound_arguments_json.{ACTION_META_KWARG}"),
+        ),
+        (
+            "a queue of 53 bytes",
+            "queue",
+            json!("q".repeat(53)),
+            "queue".to_owned(),
+        ),
+        (
+            "task options that are not an object",
+            "task_options",
+            task_options("[3]"),
+            "task_options".to_owned(),
+        ),
+        (
+            "task options with a deadline",
+            "task_options",
+            task_options("{\"good_until\":\"2026-11-18T00:00:00+00:00\"}"),
+            "task_options.good_until".to_owned(),
+        ),
+    ];
+    for (case, member, value, path) in cases {
+        let mut declared = action();
+        declared[member] = value;
+        let refused = refusal(&declaring(declared));
+        assert_eq!(
+            refused.field_path,
+            format!("{ACTION_PATH}.{path}"),
+            "{case}"
+        );
+    }
+}
+
+/// The priority of an action is refused by its type, at the body of the
+/// node.
+#[test]
+fn an_action_priority_outside_its_bounds_is_refused() {
+    for priority in [0, 101] {
+        let mut declared = action();
+        declared["priority"] = json!(priority);
+        let refused = refusal(&declaring(declared));
+        assert!(
+            refused.field_path.starts_with("nodes[0].body"),
+            "{priority}: {}",
+            refused.field_path
+        );
+    }
+}
+
+/// The queue of an action is a task queue: a queue with no class is
+/// refused, and a class whose only queue is an action queue is accepted.
+#[test]
+fn an_action_queue_is_a_task_queue_of_the_class_check() {
+    let mut declared = action();
+    declared["queue"] = json!("refunds");
+    let missing = refusal(&declaring(declared.clone()));
+    assert_eq!(missing.field_path, "queue_classes");
+    assert!(missing.cause.contains("\"refunds\""), "{}", missing.cause);
+
+    let mut document = declaring(declared);
+    document["queue_classes"]["refunds"] = json!("standard_7d");
+    let client = parsed(&document).expect("a class of an action queue is accepted");
+    assert_eq!(
+        client.queue_classes.get("refunds").map(String::as_str),
+        Some("standard_7d")
+    );
+}
+
+/// A `good_until` of JSON `null` in the task options of an action is no
+/// deadline and is accepted; a text is refused at its path.
+#[test]
+fn a_null_deadline_is_accepted_and_a_text_deadline_is_refused() {
+    let mut accepted = action();
+    accepted["task_options"] = json!({"kind": "ENCODED", "json": "{\"good_until\":null}"});
+    let _client = parsed(&declaring(accepted)).expect("a null deadline is accepted");
+
+    let mut refused = action();
+    refused["task_options"] = json!({"kind": "ENCODED", "json": "{\"good_until\":\"tomorrow\"}"});
+    assert_eq!(
+        refusal(&declaring(refused)).field_path,
+        format!("{ACTION_PATH}.task_options.good_until")
+    );
 }

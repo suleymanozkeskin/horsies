@@ -18,13 +18,17 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
+use serde::Serialize;
 use uuid::Uuid;
 
 use crate::broker::core_rows::RowDecodeError;
 use crate::broker::release_line::RELEASE_LINE;
 use crate::broker::workflow_start::{ClientStartOutcome, ExistingRun, IdHolder};
 use crate::broker::PostgresBroker;
-use crate::core::workflow::node::{FailedDependencyTolerance, SubWorkflowParameters};
+use crate::core::history::enqueue::prepare_workflow_task_facts;
+use crate::core::workflow::node::{
+    ActionDeclaration, FailedDependencyTolerance, NodeAction, SubWorkflowParameters,
+};
 use crate::core::{AnyNode, OnError, OperationalCode, TaskError, TaskResult, WorkflowSpec};
 use crate::db::{BoundStatement, ParameterBinder, ParameterType, TypedStatement};
 use crate::telemetry::trace_carrier::StoredTrace;
@@ -36,18 +40,19 @@ use crate::workflow_engine::child_spec::{
     queue_class_key, ChildSpecRequest, ChildSpecSource, ClientChildSpec, ClientSpec, NodeFailure,
 };
 use crate::workflow_engine::error::WorkflowError;
-use crate::workflow_engine::merge_good_until_into_options;
 use crate::workflow_engine::start::{
     child_workflow_depth, node_task_facts, require_subworkflow_node_keys,
     stored_queue_and_priority, stored_workflow_context_from, ChildSpecError,
 };
 use crate::workflow_engine::start_fingerprint::{
-    StartCommand, StartCommandV1, StartCommandV2, StartFingerprint, StartNodeV1, StartNodeV2,
+    StartCommand, StartCommandV1, StartCommandV2, StartFingerprint, StartNodeActionV2, StartNodeV1,
+    StartNodeV2,
 };
 use crate::workflow_engine::steps::{
     run_producer_write_alone, run_producer_write_in_transaction, step_row_select, step_rows,
     ChildStartSource, OwedParentAdvances, StepContractError, StepDisposition,
 };
+use crate::workflow_engine::{merge_good_until_into_options, node_max_retries};
 
 /// `horsies_run_start`: the workflow rows of the tree (top-level first),
 /// the start call time, the node rows, the failed-node records, the trace
@@ -60,7 +65,7 @@ pub(crate) static START: TypedStatement = TypedStatement::new(
     step_row_select!(
         "horsies_run_start($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, \
          $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, \
-         $33, $34, $35, $36, $37, $38, $39, $40, $41, $42)"
+         $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43)"
     ),
     &[
         // Workflow rows.
@@ -99,6 +104,8 @@ pub(crate) static START: TypedStatement = TypedStatement::new(
         ParameterType::BoolArray,
         ParameterType::TextArray,
         ParameterType::TextArray,
+        ParameterType::TextArray,
+        // The action declaration of each node.
         ParameterType::TextArray,
         // Failed-node records.
         ParameterType::UuidArray,
@@ -230,6 +237,10 @@ pub(crate) struct StartArguments {
     node_sub_workflow_names: Vec<Option<String>>,
     node_sub_definition_keys: Vec<Option<String>>,
     node_sub_workflow_params: Vec<Option<String>>,
+    /// The stored facts of the action that each node declares; `None` for
+    /// a node that declares none. The bind takes their slot texts
+    /// ([`ActionColumns`]); the start command reads the fields.
+    node_actions: Vec<Option<StoredActionDeclaration>>,
     failed_workflow_ids: Vec<Uuid>,
     failed_task_indexes: Vec<i32>,
     failed_results: Vec<String>,
@@ -825,9 +836,10 @@ impl StartArguments {
     /// The start command of the top row of the tree ([`StartCommand`]): the
     /// values of the first workflow row and of the node rows of that
     /// workflow, in node index order, as the arrays hold them. Version 1 when
-    /// no node of the top row has the tolerance `ONLY`, version 2 otherwise
-    /// ([`Self::version_1_nodes`]). The rows of pre-built children and their
-    /// nodes, and the failed-node records, are not in it. Pure.
+    /// no node of the top row has the tolerance `ONLY` and no node declares
+    /// an action, version 2 otherwise ([`Self::version_1_nodes`]). The rows
+    /// of pre-built children and their nodes, and the failed-node records,
+    /// are not in it. Pure.
     ///
     /// # Panics
     ///
@@ -844,17 +856,19 @@ impl StartArguments {
                 success_policy: self.success_policies[0].as_deref(),
                 nodes,
             }),
-            Err(HasOnly) => StartCommand::V2(StartCommandV2 {
-                name: &self.names[0],
-                definition_key: self.definition_keys[0].as_deref(),
-                on_error: &self.on_errors[0],
-                output_task_index: self.output_task_indexes[0],
-                success_policy: self.success_policies[0].as_deref(),
-                nodes: positions
-                    .iter()
-                    .map(|position| self.start_node_v2(*position))
-                    .collect(),
-            }),
+            Err(NotVersion1::HasOnly | NotVersion1::DeclaresAction) => {
+                StartCommand::V2(StartCommandV2 {
+                    name: &self.names[0],
+                    definition_key: self.definition_keys[0].as_deref(),
+                    on_error: &self.on_errors[0],
+                    output_task_index: self.output_task_indexes[0],
+                    success_policy: self.success_policies[0].as_deref(),
+                    nodes: positions
+                        .iter()
+                        .map(|position| self.start_node_v2(*position))
+                        .collect(),
+                })
+            }
         }
     }
 
@@ -882,20 +896,26 @@ impl StartArguments {
         positions
     }
 
-    /// The nodes at `positions` as nodes of a version-1 command, or
-    /// [`HasOnly`] when one of them has the tolerance `ONLY`, which version 1
-    /// has no form for. Pure.
-    fn version_1_nodes(&self, positions: &[usize]) -> Result<Vec<StartNodeV1<'_>>, HasOnly> {
-        positions
-            .iter()
-            .map(|position| self.start_node_v1(*position))
-            .collect()
+    /// The nodes at `positions` as nodes of a version-1 command, or the
+    /// first cause, in node order, that version 1 has no form for: a node
+    /// that declares an action ([`NotVersion1::DeclaresAction`]) or a node
+    /// with the tolerance `ONLY` ([`NotVersion1::HasOnly`]). Pure.
+    fn version_1_nodes(&self, positions: &[usize]) -> Result<Vec<StartNodeV1<'_>>, NotVersion1> {
+        let mut nodes = Vec::with_capacity(positions.len());
+        for &position in positions {
+            match &self.node_actions[position] {
+                None => {}
+                Some(_) => return Err(NotVersion1::DeclaresAction),
+            }
+            nodes.push(self.start_node_v1(position)?);
+        }
+        Ok(nodes)
     }
 
     /// The node row at `position` of the node arrays, as a node of a
-    /// version-1 start command; [`HasOnly`] for a node with the tolerance
-    /// `ONLY`. Pure.
-    fn start_node_v1(&self, position: usize) -> Result<StartNodeV1<'_>, HasOnly> {
+    /// version-1 start command; [`NotVersion1::HasOnly`] for a node with the
+    /// tolerance `ONLY`. Pure.
+    fn start_node_v1(&self, position: usize) -> Result<StartNodeV1<'_>, NotVersion1> {
         Ok(StartNodeV1 {
             task_index: self.node_task_indexes[position],
             node_id: self.node_ids[position].as_deref(),
@@ -921,7 +941,7 @@ impl StartArguments {
 
     /// The node row at `position` of the node arrays, as a node of a
     /// version-2 start command: the stored tolerance kind and list in place
-    /// of the boolean. Pure.
+    /// of the boolean, and the declared action. Pure.
     fn start_node_v2(&self, position: usize) -> StartNodeV2<'_> {
         let tolerance = &self.node_allow_failed_dependencies[position];
         StartNodeV2 {
@@ -943,6 +963,9 @@ impl StartArguments {
             is_subworkflow: self.node_is_subworkflow[position],
             sub_definition_key: self.node_sub_definition_keys[position].as_deref(),
             sub_workflow_params: self.node_sub_workflow_params[position].as_deref(),
+            action: self.node_actions[position]
+                .as_ref()
+                .map(StoredActionDeclaration::start_node_action),
         }
     }
 
@@ -959,6 +982,18 @@ impl StartArguments {
                 .node_allow_failed_dependencies
                 .iter()
                 .map(FailedDependencyTolerance::stored_list)
+                .collect(),
+        }
+    }
+
+    /// The action parameter of the node rows: the slot text of each node's
+    /// action, in node array order. Pure.
+    pub(crate) fn action_columns(&self) -> ActionColumns {
+        ActionColumns {
+            slot_texts: self
+                .node_actions
+                .iter()
+                .map(|action| action.as_ref().map(StoredActionDeclaration::slot_text))
                 .collect(),
         }
     }
@@ -1025,6 +1060,12 @@ impl StartArguments {
                 Some(queue_class_key(classes, queue)?),
             )?),
         };
+        let action = match &node.action {
+            NodeAction::None => None,
+            NodeAction::Declared(declaration) => {
+                Some(StoredActionDeclaration::of(node, declaration, classes)?)
+            }
+        };
         let dependencies = node
             .dependencies
             .iter()
@@ -1090,6 +1131,7 @@ impl StartArguments {
                 true => Some(node.sub_workflow_params.as_stored().to_owned()),
                 false => None,
             });
+        self.node_actions.push(action);
         Ok(())
     }
 }
@@ -1109,11 +1151,13 @@ impl StartArguments {
             .value(&self.depths)
     }
 
-    /// Binds the node rows: 23 parameters, the tolerance of each node from
-    /// `tolerance` ([`Self::tolerance_columns`] of these arguments).
+    /// Binds the node rows: 24 parameters, the tolerance of each node from
+    /// `tolerance` ([`Self::tolerance_columns`] of these arguments) and the
+    /// action of each node from `actions` ([`Self::action_columns`]).
     pub(crate) fn bind_nodes<'a>(
         &'a self,
         tolerance: &'a ToleranceColumns,
+        actions: &'a ActionColumns,
         binder: ParameterBinder<'a>,
     ) -> ParameterBinder<'a> {
         binder
@@ -1142,6 +1186,7 @@ impl StartArguments {
             .value(&self.node_sub_workflow_names)
             .value(&self.node_sub_definition_keys)
             .value(&self.node_sub_workflow_params)
+            .value(&actions.slot_texts)
     }
 
     /// Binds the failed-node records: 3 parameters.
@@ -1169,20 +1214,123 @@ impl StartArguments {
     }
 }
 
-/// A top-level workflow with a node whose tolerance is `ONLY`: its start
-/// command is version 2.
+/// Why the start command of a top-level workflow is version 2: version 1
+/// has no form for either cause.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct HasOnly;
+enum NotVersion1 {
+    /// A node has the tolerance `ONLY`.
+    HasOnly,
+    /// A node declares an action.
+    DeclaresAction,
+}
 
 /// The tolerance of a node in a version-1 start command: `false` for `None`,
-/// `true` for `All`; [`HasOnly`] for `Only`, which version 1 has no form
-/// for. Pure.
-fn version_1_tolerance(tolerance: &FailedDependencyTolerance) -> Result<bool, HasOnly> {
+/// `true` for `All`; [`NotVersion1::HasOnly`] for `Only`, which version 1
+/// has no form for. Pure.
+fn version_1_tolerance(tolerance: &FailedDependencyTolerance) -> Result<bool, NotVersion1> {
     match tolerance {
         FailedDependencyTolerance::None => Ok(false),
         FailedDependencyTolerance::All => Ok(true),
-        FailedDependencyTolerance::Only(_) => Err(HasOnly),
+        FailedDependencyTolerance::Only(_) => Err(NotVersion1::HasOnly),
     }
+}
+
+/// The stored facts of the action that a node declares: the nine columns
+/// of its `horsies_graph_node_actions` row, in column order. Only
+/// [`StoredActionDeclaration::of`] makes it.
+///
+/// Two readers use the one value, and neither decodes a text: the bind
+/// writes it as one JSON object, the slot text of `p_node_actions`
+/// ([`Self::slot_text`]), which only `horsies_run_start_nodes` reads; the
+/// start command reads its fields ([`Self::start_node_action`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct StoredActionDeclaration {
+    task_name: String,
+    output_parameter: String,
+    bound_arguments: String,
+    queue_name: String,
+    priority: i32,
+    execution: String,
+    max_retries: i32,
+    task_options: Option<String>,
+    retention_class_key: String,
+}
+
+impl StoredActionDeclaration {
+    /// The stored facts of `declaration`, the action of `node`: the facts of
+    /// its task are derived as for a task node, from the class of its queue
+    /// and from its task options.
+    ///
+    /// Pure. Errors: [`WorkflowError::Validation`] for a queue with no class
+    /// in `classes` ([`queue_class_key`]), and for task options that
+    /// [`prepare_workflow_task_facts`] or the retry reader
+    /// ([`node_max_retries`]) refuses; the spec data parse refuses those
+    /// options first.
+    fn of(
+        node: &AnyNode,
+        declaration: &ActionDeclaration,
+        classes: &BTreeMap<String, String>,
+    ) -> Result<Self, WorkflowError> {
+        let class = queue_class_key(classes, declaration.queue())?;
+        let facts = prepare_workflow_task_facts(
+            declaration.bound_arguments_json(),
+            declaration.task_options_json(),
+            Some(class),
+        )
+        .map_err(|error| {
+            WorkflowError::Validation(format!(
+                "the action of workflow node {} ({}) refused: {error}",
+                node.index, node.task_name,
+            ))
+        })?;
+        Ok(Self {
+            task_name: declaration.task_name().to_owned(),
+            output_parameter: declaration.output_parameter().as_str().to_owned(),
+            bound_arguments: declaration.bound_arguments_json().to_owned(),
+            queue_name: declaration.queue().to_owned(),
+            priority: declaration.priority(),
+            execution: facts.execution.as_str().to_owned(),
+            max_retries: node_max_retries(
+                node.index,
+                declaration.task_name(),
+                declaration.task_options_json(),
+            )?,
+            task_options: declaration.task_options_json().map(str::to_owned),
+            retention_class_key: facts.retention_class_key,
+        })
+    }
+
+    /// The slot text: one JSON object of the nine facts, in field order.
+    /// Pure.
+    ///
+    /// # Panics
+    ///
+    /// When the serialization fails: the struct holds texts and integers
+    /// only (a defect).
+    fn slot_text(&self) -> String {
+        serde_json::to_string(self).expect("an action declaration of texts and integers serializes")
+    }
+
+    /// The action element of a version-2 start command node. Pure.
+    fn start_node_action(&self) -> StartNodeActionV2<'_> {
+        StartNodeActionV2 {
+            task_name: &self.task_name,
+            output_parameter: &self.output_parameter,
+            bound_arguments: &self.bound_arguments,
+            queue_name: &self.queue_name,
+            priority: self.priority,
+            task_options: self.task_options.as_deref(),
+            retention_class_key: &self.retention_class_key,
+        }
+    }
+}
+
+/// The action parameter of the node rows, `p_node_actions`: the slot text
+/// of each node's action ([`StoredActionDeclaration::slot_text`]), NULL for
+/// a node that declares none. Only [`StartArguments::action_columns`] makes
+/// it.
+pub(crate) struct ActionColumns {
+    slot_texts: Vec<Option<String>>,
 }
 
 /// The tolerance parameters of the node rows, in their stored forms:
@@ -1238,13 +1386,14 @@ static START_RELEASE_LINE: i32 = RELEASE_LINE.as_sql();
 fn start_statement<'a>(
     arguments: &'a StartArguments,
     tolerance: &'a ToleranceColumns,
+    actions: &'a ActionColumns,
     sent_at: &'a DateTime<Utc>,
     trace: &'a TraceColumns<'a>,
     command: &'a CommandColumns<'a>,
 ) -> BoundStatement<'a> {
     let binder = arguments.bind_workflows(START.bind()).value(sent_at);
     arguments
-        .bind_failed_records(arguments.bind_nodes(tolerance, binder))
+        .bind_failed_records(arguments.bind_nodes(tolerance, actions, binder))
         .value(&trace.kind)
         .value(&trace.carrier)
         .value(&trace.trace_id)
@@ -1299,7 +1448,8 @@ pub(crate) async fn start_tree(
     let trace = TraceColumns::of(trace);
     let command = CommandColumns::of(command);
     let tolerance = arguments.tolerance_columns();
-    let statement = start_statement(arguments, &tolerance, &sent_at, &trace, &command);
+    let actions = arguments.action_columns();
+    let statement = start_statement(arguments, &tolerance, &actions, &sent_at, &trace, &command);
     let (disposition, detail, parent_advances) = match arguments.has_failed_records() {
         false => {
             let rows = run_producer_write_alone(broker, &statement).await?;

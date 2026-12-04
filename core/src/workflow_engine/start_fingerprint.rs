@@ -44,14 +44,23 @@
 //!   give them; `sub_workflow_name`: the task name gives it.
 //!
 //! Version 2 is the form of a command with a node whose tolerance is `ONLY`
-//! (version 1 has no form for it). Its array is the array of version 1 with
-//! the version `2`, and each node array has 18 elements: the 17 of version 1
-//! with `allow_failed_dependencies` (element 10) replaced by two,
-//! `allow_failed_dependencies` (the stored kind text, `NONE`, `ALL` or
-//! `ONLY`) and `allow_failed_dependency_indices` (the stored list text, a
-//! JSON array of node indexes, or `null` on `NONE` and `ALL`). A command with
-//! no `ONLY` node is version 1, so its digest is the digest of a release
-//! before version 2 ([`StartCommand`]).
+//! or a node that declares an action (version 1 has no form for either). Its
+//! array is the array of version 1 with the version `2`, and each node array
+//! has 19 elements: the 17 of version 1 with `allow_failed_dependencies`
+//! (element 10) replaced by two, `allow_failed_dependencies` (the stored kind
+//! text, `NONE`, `ALL` or `ONLY`) and `allow_failed_dependency_indices` (the
+//! stored list text, a JSON array of node indexes, or `null` on `NONE` and
+//! `ALL`), and as element 19 `if_run_does_not_complete`: `null` for a node
+//! that declares no action, else the array
+//!
+//! `[task_name, output_parameter, bound_arguments, queue_name, priority,
+//! task_options, retention_class_key]`
+//!
+//! of the stored facts of the action (`bound_arguments` and `task_options`
+//! as stored texts, `task_options` `null` for no options). `execution` and
+//! `max_retries` of the action are not in it: its task options give them.
+//! A command with no `ONLY` node and no action is version 1, so its digest
+//! is the digest of a release before version 2 ([`StartCommand`]).
 //!
 //! A released version never changes its form: another form is a new version,
 //! and the start compares the stored version with the digest.
@@ -75,7 +84,10 @@ const COMMAND_ELEMENTS: usize = 7;
 const NODE_ELEMENTS: usize = 17;
 
 /// Elements of the canonical array of a [`StartNodeV2`].
-const NODE_V2_ELEMENTS: usize = 18;
+const NODE_V2_ELEMENTS: usize = 19;
+
+/// Elements of the canonical array of a [`StartNodeActionV2`].
+const ACTION_ELEMENTS: usize = 7;
 
 /// The fingerprint of a start command: its version and the SHA-256 digest of
 /// its canonical form. Only [`StartCommandV1::fingerprint`] and
@@ -102,7 +114,7 @@ impl StartFingerprint {
 
 /// The start command of a top-level workflow run, in the version that its
 /// nodes take: version 1 when no node of the top-level workflow has the
-/// tolerance `ONLY`, version 2 otherwise.
+/// tolerance `ONLY` and no node declares an action, version 2 otherwise.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum StartCommand<'a> {
     V1(StartCommandV1<'a>),
@@ -189,8 +201,8 @@ impl StartCommandV1<'_> {
 }
 
 /// The start command of a top-level workflow run, version 2: version 1 with
-/// the stored tolerance kind and list of each node in place of the boolean
-/// (module docs).
+/// the stored tolerance kind and list of each node in place of the boolean,
+/// and the action of each node (module docs).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct StartCommandV2<'a> {
     pub(crate) name: &'a str,
@@ -235,6 +247,22 @@ pub(crate) struct StartNodeV2<'a> {
     pub(crate) sub_definition_key: Option<&'a str>,
     /// `GIVEN` or `NOT_GIVEN` on a sub-workflow node; `None` on a task node.
     pub(crate) sub_workflow_params: Option<&'a str>,
+    /// The action that the node declares; `None` for no action.
+    pub(crate) action: Option<StartNodeActionV2<'a>>,
+}
+
+/// The action of a [`StartNodeV2`], in its stored form.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StartNodeActionV2<'a> {
+    pub(crate) task_name: &'a str,
+    pub(crate) output_parameter: &'a str,
+    /// The stored JSON object text of the bound arguments.
+    pub(crate) bound_arguments: &'a str,
+    pub(crate) queue_name: &'a str,
+    pub(crate) priority: i32,
+    /// The stored task options text; `None` for no options.
+    pub(crate) task_options: Option<&'a str>,
+    pub(crate) retention_class_key: &'a str,
 }
 
 impl StartCommandV2<'_> {
@@ -348,6 +376,21 @@ impl Serialize for StartNodeV2<'_> {
         array.serialize_element(&self.is_subworkflow)?;
         array.serialize_element(&self.sub_definition_key)?;
         array.serialize_element(&self.sub_workflow_params)?;
+        array.serialize_element(&self.action)?;
+        array.end()
+    }
+}
+
+impl Serialize for StartNodeActionV2<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut array = serializer.serialize_tuple(ACTION_ELEMENTS)?;
+        array.serialize_element(self.task_name)?;
+        array.serialize_element(self.output_parameter)?;
+        array.serialize_element(self.bound_arguments)?;
+        array.serialize_element(self.queue_name)?;
+        array.serialize_element(&self.priority)?;
+        array.serialize_element(&self.task_options)?;
+        array.serialize_element(self.retention_class_key)?;
         array.end()
     }
 }

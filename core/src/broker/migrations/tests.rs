@@ -7621,9 +7621,9 @@ const RUN_ACTION_RECORDS_TABLES: [&str; 2] = ["horsies_run_actions", "horsies_gr
 /// of its file. Its text names no schema and holds no transaction control.
 /// At the top level it creates the two action tables and drops no table,
 /// inserts and deletes no row, writes only `horsies_runs` (the cancel policy
-/// of the cancelled runs), drops and creates no function, and replaces
-/// `horsies_run_cancel` in place. The file list of the harnesses ends with
-/// this file.
+/// of the cancelled runs), replaces `horsies_run_cancel` in place, and drops
+/// the five start functions and creates each again with the action slot.
+/// The file list of the harnesses ends with this file.
 #[test]
 fn the_run_action_records_is_the_newest_migration() {
     let chain = embedded_migrations();
@@ -7672,16 +7672,10 @@ fn the_run_action_records_is_the_newest_migration() {
             !["BEGIN;", "COMMIT;", "ROLLBACK;", "START TRANSACTION;"].contains(&upper.as_str()),
             "the migration holds transaction control: {statement}"
         );
-        for refused in [
-            "DROP TABLE",
-            "DROP FUNCTION",
-            "CREATE FUNCTION",
-            "INSERT ",
-            "DELETE ",
-        ] {
+        for refused in ["DROP TABLE", "INSERT ", "DELETE "] {
             assert!(
                 !upper.starts_with(refused),
-                "the migration drops a table, changes a function form or inserts or deletes rows: {statement}"
+                "the migration drops a table or inserts or deletes rows: {statement}"
             );
         }
         if upper.starts_with("UPDATE ") {
@@ -7696,6 +7690,16 @@ fn the_run_action_records_is_the_newest_migration() {
         function_names(text, "CREATE OR REPLACE FUNCTION "),
         ["horsies_run_cancel"]
     );
+    let mut expected: Vec<&str> = ALLOW_FAILED_ONLY_START_FUNCTIONS.to_vec();
+    expected.sort_unstable();
+    for (statement, kind) in [
+        ("DROP FUNCTION ", "dropped"),
+        ("CREATE FUNCTION ", "created"),
+    ] {
+        let mut names = function_names(text, statement);
+        names.sort_unstable();
+        assert_eq!(names, expected, "the {kind} functions");
+    }
     let files = migration_sql_file_texts();
     assert_eq!(
         files.len(),

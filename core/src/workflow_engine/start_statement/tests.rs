@@ -7,7 +7,7 @@ use std::sync::Arc;
 use super::*;
 use crate::broker::workflow_start::ClientStartOutcome;
 use crate::core::workflow::node::{
-    FailedDependencyTolerance, JoinType, SubWorkflowParameters, ToleratedDependencies,
+    FailedDependencyTolerance, JoinType, NodeAction, SubWorkflowParameters, ToleratedDependencies,
 };
 use crate::core::{SuccessCase, SuccessPolicy};
 use crate::test_support::child_specs::{TestBuildRefused, TestChildBuild, TestChildSpecs};
@@ -51,6 +51,7 @@ fn task_node(index: usize, dependencies: Vec<usize>) -> AnyNode {
         is_subworkflow: false,
         sub_definition_key: None,
         sub_workflow_params: SubWorkflowParameters::NotGiven,
+        action: NodeAction::None,
     }
 }
 
@@ -702,6 +703,7 @@ fn task_body(queue: &str) -> serde_json::Value {
         "queue": queue,
         "priority": 100,
         "task_options": {"kind": "NO_OPTIONS"},
+        "if_run_does_not_complete": {"kind": "NONE"},
     })
 }
 
@@ -1159,4 +1161,152 @@ async fn a_start_without_only_writes_version_1() {
             "{tolerance:?}"
         );
     }
+}
+
+/// The bound arguments of a declaration with an escape and characters
+/// outside ASCII.
+const ROUND_TRIP_ARGUMENTS: &str = r#"{"note":"Grüße \"from\" 東京\n"}"#;
+
+/// The task options of an action with three retries.
+const ACTION_RETRY_OPTIONS: &str = concat!(
+    r#"{"retry_policy":{"max_retries":3,"intervals_seconds":[1,1,1],"#,
+    r#""retry_for":["TASK_EXCEPTION"]}}"#,
+);
+
+/// A spec of a root that declares `action` and a node after it that
+/// declares none.
+fn declaring_spec(name: &str, action: ActionDeclaration) -> WorkflowSpec {
+    let mut declaring = task_node(0, vec![]);
+    declaring.action = NodeAction::Declared(action);
+    spec_of(name, vec![declaring, task_node(1, vec![0])])
+}
+
+/// The bind takes the nine stored facts of a declaring node as one JSON
+/// object in field order, the execution, the retry count and the class
+/// derived as for a node; NULL for a node that declares none.
+#[test]
+fn the_action_columns_hold_the_slot_text_of_each_declaring_node() {
+    let spec = declaring_spec(
+        "action_columns",
+        ActionDeclaration::for_test(
+            "undo_charge",
+            ROUND_TRIP_ARGUMENTS,
+            Some(ACTION_RETRY_OPTIONS),
+        ),
+    );
+
+    let arguments =
+        arguments_of(&spec, Uuid::new_v4(), &TestChildSpecs::empty()).expect("arguments");
+    let class = arguments.node_retention_class_keys[0]
+        .clone()
+        .expect("the class of the queue default");
+    let expected = [
+        r#"{"task_name":"undo_charge","output_parameter":"output","#,
+        r#""bound_arguments":"{\"note\":\"Grüße \\\"from\\\" 東京\\n\"}","#,
+        r#""queue_name":"default","priority":50,"execution":"ISOLATED","max_retries":3,"#,
+        r#""task_options":"{\"retry_policy\":{\"max_retries\":3,\"intervals_seconds\":[1,1,1],"#,
+        r#"\"retry_for\":[\"TASK_EXCEPTION\"]}}","retention_class_key":""#,
+        class.as_str(),
+        r#""}"#,
+    ]
+    .concat();
+
+    assert_eq!(
+        arguments.action_columns().slot_texts,
+        vec![Some(expected), None]
+    );
+}
+
+/// The start command of a spec with a declaring node is version 2: element
+/// 19 holds the stored facts of the action on the declaring node and is
+/// absent on the other node.
+#[test]
+fn the_start_command_takes_version_2_for_a_declaring_node() {
+    let spec = declaring_spec(
+        "action_command",
+        ActionDeclaration::for_test("undo_charge", "{}", None),
+    );
+
+    let arguments =
+        arguments_of(&spec, Uuid::new_v4(), &TestChildSpecs::empty()).expect("arguments");
+
+    match arguments.top_start_command() {
+        StartCommand::V2(command) => {
+            let action = command.nodes[0].action.as_ref().expect("node 0 declares");
+            assert_eq!(
+                (
+                    action.task_name,
+                    action.output_parameter,
+                    action.bound_arguments
+                ),
+                ("undo_charge", "output", "{}")
+            );
+            assert_eq!((action.queue_name, action.priority), ("default", 50));
+            assert_eq!(action.task_options, None);
+            assert_eq!(command.nodes[1].action, None);
+        }
+        StartCommand::V1(command) => panic!("a declaring node is version 2: {command:?}"),
+    }
+}
+
+/// A start writes one declaration row for the declaring node and none for
+/// the other, and stores each text of the declaration byte for byte: an
+/// escape and characters outside ASCII read back as the core sent them.
+#[tokio::test]
+async fn a_start_stores_each_declaration_byte_for_byte() {
+    let pool = crate::test_support::migrated_pool().await;
+    let workflow_id = Uuid::new_v4();
+    let options = concat!(
+        r#"{"retry_policy":{"max_retries":3,"intervals_seconds":[1,1,1],"retry_for":["TASK_EXCEPTION"]},"#,
+        r#""note":"\u00e9t\u00e9 \"x\" été"}"#,
+    );
+    let declaration = ActionDeclaration::check(crate::core::workflow::node::ActionFacts {
+        task_name: "undo_charge".to_owned(),
+        output_parameter: "résumé".to_owned(),
+        bound_arguments_json: ROUND_TRIP_ARGUMENTS.to_owned(),
+        queue: "default".to_owned(),
+        priority: 7,
+        task_options_json: Some(options.to_owned()),
+    })
+    .expect("a valid action");
+    let spec = declaring_spec("action_round_trip", declaration);
+
+    started(&pool, &spec, workflow_id).await;
+
+    type DeclarationRow = (
+        i32,
+        String,
+        String,
+        String,
+        Option<String>,
+        String,
+        i32,
+        i32,
+    );
+    let rows: Vec<DeclarationRow> = sql::query_as(
+        "SELECT n.node_index, a.task_name, a.output_parameter, a.bound_arguments, a.task_options,
+                a.queue_name, a.priority, a.max_retries
+         FROM horsies_graph_node_actions a
+         JOIN horsies_graph_nodes n ON n.id = a.node_row_id
+         WHERE n.run_id = $1
+         ORDER BY n.node_index",
+    )
+    .bind(workflow_id)
+    .fetch_all(&pool)
+    .await
+    .expect("the declaration rows");
+    assert_eq!(
+        rows,
+        vec![(
+            0,
+            "undo_charge".to_owned(),
+            "résumé".to_owned(),
+            ROUND_TRIP_ARGUMENTS.to_owned(),
+            Some(options.to_owned()),
+            "default".to_owned(),
+            7,
+            3,
+        )]
+    );
+    assert_eq!(stored_command_version(&pool, workflow_id).await, 2);
 }

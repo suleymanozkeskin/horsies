@@ -59,9 +59,9 @@ use crate::worker_manifest::{
     WORKER_MANIFEST_VERSION,
 };
 use crate::workflow_engine::spec_data::{
-    SpecAllowFailed, SpecDefinitionKey, SpecJoin, SpecNode, SpecNodeBody, SpecOnError, SpecOutput,
-    SpecSubWorkflowParams, SpecSuccessCase, SpecSuccessPolicy, SpecTaskOptions, WorkflowSpecData,
-    WORKFLOW_SPEC_DATA_VERSION,
+    SpecAllowFailed, SpecDefinitionKey, SpecJoin, SpecNode, SpecNodeAction, SpecNodeBody,
+    SpecOnError, SpecOutput, SpecSubWorkflowParams, SpecSuccessCase, SpecSuccessPolicy,
+    SpecTaskOptions, WorkflowSpecData, WORKFLOW_SPEC_DATA_VERSION,
 };
 
 /// An inclusive integer range with the name of its constants
@@ -510,6 +510,7 @@ pub const WORKFLOW_SPEC_DATA: ManifestModule = ManifestModule {
         <SpecAllowFailed as ManifestItem>::ITEM,
         <SpecJoin as ManifestItem>::ITEM,
         <SpecTaskOptions as ManifestItem>::ITEM,
+        <SpecNodeAction as ManifestItem>::ITEM,
         <SpecSubWorkflowParams as ManifestItem>::ITEM,
         <SpecNodeBody as ManifestItem>::ITEM,
         <SpecNode as ManifestItem>::ITEM,

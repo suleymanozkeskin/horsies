@@ -24,7 +24,10 @@
 //!   them.
 //! - The retention class of each task queue is the class that the client's
 //!   queue mapping gives it, as for a send: `queue_classes` holds every queue
-//!   of the task nodes, and no other queue.
+//!   of the task nodes and of their actions, and no other queue.
+//! - A task node declares its action in `if_run_does_not_complete`: `NONE`,
+//!   or `ACTION` with the facts that [`ActionDeclaration::check`] accepts.
+//!   A sub-workflow node has no such member.
 //!
 //! A text that the parse refuses is a defect of the client, not a user
 //! error: the client refuses user errors when it builds the spec. The
@@ -35,8 +38,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use serde::Deserialize;
 
 use crate::core::config::bounded::BoundedU32;
+use crate::core::workflow::context::ACTION_META_KWARG;
 use crate::core::workflow::node::{
-    AnyNode, FailedDependencyTolerance, JoinType, SubWorkflowParameters, ToleratedDependencies,
+    ActionDeclaration, ActionDeclarationRefused, ActionFacts, AnyNode, FailedDependencyTolerance,
+    JoinType, NodeAction, SubWorkflowParameters, ToleratedDependencies,
 };
 use crate::core::workflow::policy::{SuccessCase, SuccessPolicy};
 use crate::core::workflow::spec::MAX_WORKFLOW_NODES;
@@ -267,6 +272,8 @@ pub enum SpecNodeBody {
         /// The priority on that queue: 1 is claimed first, 100 last.
         priority: QueuePriority,
         task_options: SpecTaskOptions,
+        /// The action that runs if the run does not complete.
+        if_run_does_not_complete: SpecNodeAction,
     },
     /// A child graph: the kind equals the stored `node_kind` `CHILD_GRAPH`.
     ChildGraph {
@@ -287,6 +294,32 @@ pub enum SpecTaskOptions {
     NoOptions,
 }
 
+/// The action of a task node: a task that runs if the run does not
+/// complete.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, horsies_core_derive::ManifestSchema)]
+#[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
+pub enum SpecNodeAction {
+    /// The node declares no action.
+    None,
+    /// The node declares an action.
+    Action {
+        /// The task name of the action.
+        task_name: String,
+        /// The parameter of the action task that takes the node's output.
+        output_parameter: String,
+        /// The fixed arguments of the action as one JSON object; the row
+        /// stores the text as written.
+        bound_arguments_json: String,
+        /// The queue of the action task, resolved from the client's queue
+        /// config.
+        queue: String,
+        /// The priority on that queue: 1 is claimed first, 100 last.
+        priority: QueuePriority,
+        /// The task options of the action task; they hold no deadline.
+        task_options: SpecTaskOptions,
+    },
+}
+
 /// Whether a sub-workflow node gives its child params for the child's
 /// build.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, horsies_core_derive::ManifestSchema)]
@@ -305,8 +338,9 @@ pub enum SpecSubWorkflowParams {
 /// that does not parse, an unknown or missing field, a value outside its
 /// bounds, a node away from its index, an index that names no node, a
 /// dependency that names the node of an earlier dependency of its node, a
-/// tolerance that its rules refuse ([`ToleranceRefused`]), and a task queue
-/// without a class or a class of no task queue.
+/// tolerance that its rules refuse ([`ToleranceRefused`]), an action that
+/// [`ActionDeclaration::check`] refuses, and a task queue without a class or
+/// a class of no task queue. The queue of an action is a task queue.
 pub fn parse_workflow_spec_data(text: &str) -> Result<ClientSpec, SpecDataRefused> {
     let data: WorkflowSpecData = parse_manifest(text).map_err(|refused| SpecDataRefused {
         field_path: refused.field_path,
@@ -333,6 +367,12 @@ impl WorkflowSpecData {
             let any_node = any_node(position, node, node_count)?;
             if let Some(queue) = &any_node.queue {
                 task_queues.insert(queue.clone(), ());
+            }
+            match &any_node.action {
+                NodeAction::Declared(declaration) => {
+                    task_queues.insert(declaration.queue().to_owned(), ());
+                }
+                NodeAction::None => {}
             }
             tasks.push(any_node);
         }
@@ -487,7 +527,7 @@ fn any_node(
         // At most `MAX_NODE_INDEX`, which fits an `i32`.
         SpecJoin::Quorum { min_success } => (JoinType::Quorum, Some(min_success.0.get() as i32)),
     };
-    let body = NodeBody::of(node.body);
+    let body = NodeBody::of(node.body, &format!("{path}.body.if_run_does_not_complete"))?;
     Ok(AnyNode {
         task_name: node.task_name,
         input_json: node.input_json,
@@ -510,6 +550,7 @@ fn any_node(
         is_subworkflow: body.is_subworkflow,
         sub_definition_key: body.sub_definition_key,
         sub_workflow_params: body.sub_workflow_params,
+        action: body.action,
     })
 }
 
@@ -667,32 +708,36 @@ struct NodeBody {
     is_subworkflow: bool,
     sub_definition_key: Option<String>,
     sub_workflow_params: SubWorkflowParameters,
+    action: NodeAction,
 }
 
 impl NodeBody {
-    /// Pure.
-    fn of(body: SpecNodeBody) -> Self {
+    /// The core fields of `body`. `action_path` is the field path of the
+    /// action member of a task body.
+    ///
+    /// Pure. Errors: [`SpecDataRefused`] for an action that
+    /// [`ActionDeclaration::check`] refuses ([`node_action`]).
+    fn of(body: SpecNodeBody, action_path: &str) -> Result<Self, SpecDataRefused> {
         match body {
             SpecNodeBody::Task {
                 queue,
                 priority,
                 task_options,
-            } => Self {
+                if_run_does_not_complete,
+            } => Ok(Self {
                 queue: Some(queue),
                 // At most `MAX_QUEUE_PRIORITY` (100), which fits an `i32`.
                 priority: Some(priority.0.get() as i32),
-                task_options_json: match task_options {
-                    SpecTaskOptions::Encoded { json } => Some(json),
-                    SpecTaskOptions::NoOptions => None,
-                },
+                task_options_json: options_text(task_options),
                 is_subworkflow: false,
                 sub_definition_key: None,
                 sub_workflow_params: SubWorkflowParameters::NotGiven,
-            },
+                action: node_action(if_run_does_not_complete, action_path)?,
+            }),
             SpecNodeBody::ChildGraph {
                 definition_key,
                 params,
-            } => Self {
+            } => Ok(Self {
                 queue: None,
                 priority: None,
                 task_options_json: None,
@@ -702,13 +747,78 @@ impl NodeBody {
                     SpecSubWorkflowParams::Given => SubWorkflowParameters::Given,
                     SpecSubWorkflowParams::NotGiven => SubWorkflowParameters::NotGiven,
                 },
-            },
+                action: NodeAction::None,
+            }),
         }
     }
 }
 
+/// The options text of `options`, or `None` for no options. Pure.
+fn options_text(options: SpecTaskOptions) -> Option<String> {
+    match options {
+        SpecTaskOptions::Encoded { json } => Some(json),
+        SpecTaskOptions::NoOptions => None,
+    }
+}
+
+/// The core action of the data action at `path`
+/// (`nodes[i].body.if_run_does_not_complete`).
+///
+/// Pure. Outcomes: `Ok(NodeAction::None)` for `NONE`;
+/// `Ok(NodeAction::Declared)` for an `ACTION` that
+/// [`ActionDeclaration::check`] accepts; `Err(SpecDataRefused)` at the field
+/// path of the first refused fact ([`action_refusal_path`]).
+fn node_action(action: SpecNodeAction, path: &str) -> Result<NodeAction, SpecDataRefused> {
+    match action {
+        SpecNodeAction::None => Ok(NodeAction::None),
+        SpecNodeAction::Action {
+            task_name,
+            output_parameter,
+            bound_arguments_json,
+            queue,
+            priority,
+            task_options,
+        } => ActionDeclaration::check(ActionFacts {
+            task_name,
+            output_parameter,
+            bound_arguments_json,
+            queue,
+            // At most `MAX_QUEUE_PRIORITY` (100), which fits an `i32`.
+            priority: priority.0.get() as i32,
+            task_options_json: options_text(task_options),
+        })
+        .map(NodeAction::Declared)
+        .map_err(|refused| {
+            SpecDataRefused::at(action_refusal_path(&refused, path), refused.to_string())
+        }),
+    }
+}
+
+/// The field path of an action refusal under the action at `path`. Pure.
+fn action_refusal_path(refused: &ActionDeclarationRefused, path: &str) -> String {
+    match refused {
+        ActionDeclarationRefused::TaskNameEmpty
+        | ActionDeclarationRefused::TaskNameOverBound { .. } => format!("{path}.task_name"),
+        ActionDeclarationRefused::OutputParameter(_) => format!("{path}.output_parameter"),
+        ActionDeclarationRefused::BoundArgumentsRefused { .. }
+        | ActionDeclarationRefused::BoundArgumentsNotObject => {
+            format!("{path}.bound_arguments_json")
+        }
+        ActionDeclarationRefused::MemberIsOutputParameter { member } => {
+            format!("{path}.bound_arguments_json.{member}")
+        }
+        ActionDeclarationRefused::MemberIsMetaKey => {
+            format!("{path}.bound_arguments_json.{ACTION_META_KWARG}")
+        }
+        ActionDeclarationRefused::QueueOverBound { .. } => format!("{path}.queue"),
+        ActionDeclarationRefused::PriorityOutOfRange => format!("{path}.priority"),
+        ActionDeclarationRefused::TaskOptions(_) => format!("{path}.task_options"),
+        ActionDeclarationRefused::Deadline => format!("{path}.task_options.good_until"),
+    }
+}
+
 /// The stored class key of each task queue. `classes` must hold exactly the
-/// queues of the task nodes.
+/// queues of the task nodes and of their actions.
 fn queue_classes(
     classes: BTreeMap<String, RetentionClassKey>,
     task_queues: &BTreeMap<String, ()>,

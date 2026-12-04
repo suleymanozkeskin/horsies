@@ -50,9 +50,10 @@ $$;
 -- The arguments of a tree, as the arrays of horsies_run_start, from a JSON description. p_workflows: [{"id",
 -- "name", "on_error", "parent", "parent_index", "depth", "output", "policy"}], the top row first. p_nodes: [{"wf",
 -- "idx", "deps", "args_from", "ctx", "join", "min", "allow", "tolerated", "sub", "params", "input", "node_id",
--- "good_until"}]; "wf" defaults to the top row's id; "allow" is the tolerance kind, NONE, ALL or ONLY (NONE when
+-- "good_until", "action"}]; "wf" defaults to the top row's id; "allow" is the tolerance kind, NONE, ALL or ONLY (NONE when
 -- absent); "tolerated" is the list of an ONLY node, written as its JSON text (NULL when absent); "params" is the
--- sub_workflow_params of a sub-workflow node (NOT_GIVEN when absent).
+-- sub_workflow_params of a sub-workflow node (NOT_GIVEN when absent); "action" is the action declaration of a node,
+-- the JSON object of the slot p_node_actions (NULL when absent).
 -- A task node stores the options {"retry":"none"}, with "good_until" added when the node has one, as the clients'
 -- starts merge the deadline into the stored options.
 -- p_failed: [{"wf", "idx", "result"}].
@@ -67,7 +68,7 @@ RETURNS TABLE (
     node_min_successes integer[], node_task_options text[], node_max_retries integer[], node_executions text[],
     node_good_untils timestamp with time zone[], node_retention_class_keys text[], node_is_subworkflow boolean[],
     node_sub_workflow_names text[], node_sub_definition_keys text[], node_sub_workflow_params text[],
-    failed_workflow_ids uuid[], failed_task_indexes integer[], failed_results text[]
+    node_actions text[], failed_workflow_ids uuid[], failed_task_indexes integer[], failed_results text[]
 ) LANGUAGE sql AS $$
     WITH w AS (
         SELECT (x ->> 'id')::uuid AS id, coalesce(x ->> 'name', 'wf') AS name, x ->> 'on_error' AS on_error,
@@ -93,6 +94,7 @@ RETURNS TABLE (
                coalesce(x ->> 'params', 'NOT_GIVEN') AS params,
                (x ->> 'good_until')::timestamptz AS good_until,
                x -> 'good_until' AS good_until_json,
+               (x -> 'action')::text AS action,
                o AS position
         FROM jsonb_array_elements(p_nodes) WITH ORDINALITY AS a(x, o)
     ),
@@ -129,6 +131,7 @@ RETURNS TABLE (
         (SELECT array_agg(CASE WHEN sub THEN 'child.wf' END ORDER BY position) FROM n),
         (SELECT array_agg(CASE WHEN sub THEN 'child.key' END ORDER BY position) FROM n),
         (SELECT array_agg(CASE WHEN sub THEN params END ORDER BY position) FROM n),
+        (SELECT array_agg(action ORDER BY position) FROM n),
         coalesce((SELECT array_agg(wf ORDER BY position) FROM f), ARRAY[]::uuid[]),
         coalesce((SELECT array_agg(idx ORDER BY position) FROM f), ARRAY[]::integer[]),
         coalesce((SELECT array_agg(result ORDER BY position) FROM f), ARRAY[]::text[])
@@ -155,8 +158,8 @@ RETURNS SETOF horsies_run_advance_row LANGUAGE sql AS $$
         a.node_allow_failed_dependencies, a.node_allow_failed_dependency_indices, a.node_join_types,
         a.node_min_successes, a.node_task_options, a.node_max_retries, a.node_executions,
         a.node_good_untils, a.node_retention_class_keys, a.node_is_subworkflow, a.node_sub_workflow_names,
-        a.node_sub_definition_keys, a.node_sub_workflow_params, a.failed_workflow_ids, a.failed_task_indexes,
-        a.failed_results, CASE WHEN p_trace_id IS NULL THEN 'NO_CARRIER' ELSE 'CARRIER' END, p_trace_carrier,
+        a.node_sub_definition_keys, a.node_sub_workflow_params, a.node_actions, a.failed_workflow_ids,
+        a.failed_task_indexes, a.failed_results, CASE WHEN p_trace_id IS NULL THEN 'NO_CARRIER' ELSE 'CARRIER' END, p_trace_carrier,
         p_trace_id, 1::smallint, wft_command(p_workflows, p_nodes, p_failed), build_release_line()
     ) AS s
 $$;
@@ -176,8 +179,8 @@ RETURNS SETOF horsies_run_advance_row LANGUAGE sql AS $$
         a.node_allow_failed_dependencies, a.node_allow_failed_dependency_indices, a.node_join_types,
         a.node_min_successes, a.node_task_options, a.node_max_retries, a.node_executions,
         a.node_good_untils, a.node_retention_class_keys, a.node_is_subworkflow, a.node_sub_workflow_names,
-        a.node_sub_definition_keys, a.node_sub_workflow_params, a.failed_workflow_ids, a.failed_task_indexes,
-        a.failed_results
+        a.node_sub_definition_keys, a.node_sub_workflow_params, a.node_actions, a.failed_workflow_ids,
+        a.failed_task_indexes, a.failed_results
     ) AS s
 $$;
 
@@ -188,7 +191,7 @@ RETURNS SETOF horsies_run_advance_row LANGUAGE sql AS $$
         p_parent, p_index, 'FAILURE', p_result, NULL,
         NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
         NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
-        NULL, NULL, NULL, NULL, NULL,
+        NULL, NULL, NULL, NULL, NULL, NULL,
         NULL, NULL, NULL
     )
 $$;
@@ -207,8 +210,8 @@ RETURNS SETOF horsies_run_advance_row LANGUAGE sql AS $$
         a.node_allow_failed_dependencies, a.node_allow_failed_dependency_indices, a.node_join_types,
         a.node_min_successes, a.node_task_options, a.node_max_retries, a.node_executions,
         a.node_good_untils, a.node_retention_class_keys, a.node_is_subworkflow, a.node_sub_workflow_names,
-        a.node_sub_definition_keys, a.node_sub_workflow_params, a.failed_workflow_ids, a.failed_task_indexes,
-        a.failed_results, p_trace_kind, p_trace_carrier, p_trace_id, 1::smallint,
+        a.node_sub_definition_keys, a.node_sub_workflow_params, a.node_actions, a.failed_workflow_ids,
+        a.failed_task_indexes, a.failed_results, p_trace_kind, p_trace_carrier, p_trace_id, 1::smallint,
         sha256(convert_to(p_id::text, 'UTF8')), build_release_line()
     ) AS s
 $$;
@@ -227,8 +230,8 @@ RETURNS SETOF horsies_run_advance_row LANGUAGE sql AS $$
         a.node_allow_failed_dependencies, a.node_allow_failed_dependency_indices, a.node_join_types,
         a.node_min_successes, a.node_task_options, a.node_max_retries, a.node_executions,
         a.node_good_untils, a.node_retention_class_keys, a.node_is_subworkflow, a.node_sub_workflow_names,
-        a.node_sub_definition_keys, a.node_sub_workflow_params, a.failed_workflow_ids, a.failed_task_indexes,
-        a.failed_results, 'NO_CARRIER', NULL, NULL, p_version, p_fingerprint, build_release_line()
+        a.node_sub_definition_keys, a.node_sub_workflow_params, a.node_actions, a.failed_workflow_ids,
+        a.failed_task_indexes, a.failed_results, 'NO_CARRIER', NULL, NULL, p_version, p_fingerprint, build_release_line()
     ) AS s
 $$;
 

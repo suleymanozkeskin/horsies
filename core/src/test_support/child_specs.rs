@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 use crate::core::config::retention::RetentionConfig;
 use crate::core::history::ddl::classes::FOREVER_CLASS_KEY;
+use crate::core::workflow::node::NodeAction;
 use crate::core::{HorsiesError, TaskError, WorkflowSpec};
 use crate::workflow_engine::child_spec::{
     ChildSpecFuture, ChildSpecRequest, ChildSpecSource, ChildSpecUnavailable, ClientChildSpec,
@@ -211,15 +212,21 @@ impl ChildSpecSource for TestChildSpecs {
 }
 
 /// `spec` with the class that `retention` resolves for each of its task
-/// queues, the forever class for a queue mapped to forever. A task node
-/// without a queue adds no class: the start refuses it as a node without a
-/// resolved queue. Pure.
+/// queues, the queues of the declared actions included, the forever class
+/// for a queue mapped to forever. A task node without a queue adds no class:
+/// the start refuses it as a node without a resolved queue. Pure.
 pub(crate) fn client_spec_of(spec: &WorkflowSpec, retention: &RetentionConfig) -> ClientSpec {
     let queue_classes = spec
         .tasks
         .iter()
         .filter(|node| !node.is_subworkflow)
-        .filter_map(|node| node.queue.as_deref())
+        .flat_map(|node| {
+            let action_queue = match &node.action {
+                NodeAction::Declared(declaration) => Some(declaration.queue()),
+                NodeAction::None => None,
+            };
+            node.queue.as_deref().into_iter().chain(action_queue)
+        })
         .map(|queue| {
             let class = retention
                 .resolve_queue_retention_class(queue)

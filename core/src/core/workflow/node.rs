@@ -1,10 +1,18 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::marker::PhantomData;
 
 use chrono::{DateTime, Utc};
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 
+use crate::core::codec::{from_json_str, JsonReadError, StrictJsonError};
+use crate::core::config::queue::MAX_QUEUE_NAME_BYTES;
+use crate::core::history::enqueue::{
+    parse_optional_object, prepare_workflow_task_facts, EnqueuePreparationError,
+};
+use crate::core::workflow::context::ACTION_META_KWARG;
 use crate::core::workflow::spec::MAX_WORKFLOW_NODES;
+use crate::worker_manifest::MAX_QUEUE_PRIORITY;
 
 /// Dependency join semantics for workflow tasks.
 ///
@@ -291,6 +299,320 @@ pub enum StoredToleranceRefused {
     IndexOutOfRange { item: usize },
 }
 
+/// The largest name of the output parameter of an action, in bytes: the
+/// CHECK `horsies_graph_node_actions_output_parameter_length`.
+pub const ACTION_OUTPUT_PARAMETER_MAX_BYTES: usize = 255;
+
+/// The largest task name of an action, in characters: the column
+/// `horsies_graph_node_actions.task_name`, `character varying(255)`.
+pub const ACTION_TASK_NAME_MAX_CHARS: usize = 255;
+
+/// The deadline key of a task options text: `merge_good_until_into_options`
+/// writes it, and `node_good_until` reads it (`workflow_engine`).
+const DEADLINE_KEY: &str = "good_until";
+
+/// The action that a task node declares: a task that runs if its run does
+/// not complete. The stored form is one `horsies_graph_node_actions` row per
+/// declaring node, and no row for `None`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeAction {
+    /// The node declares no action.
+    None,
+    /// The node declares an action.
+    Declared(ActionDeclaration),
+}
+
+/// The facts of an action that the client gives, after the checks of
+/// [`ActionDeclaration::check`]. The core derives the stored execution, the
+/// retry count and the retention class from them at the start. Only
+/// [`ActionDeclaration::check`] constructs it; the serde form is read through
+/// the same checks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "ActionFacts")]
+pub struct ActionDeclaration {
+    task_name: String,
+    output_parameter: OutputParameter,
+    bound_arguments_json: String,
+    queue: String,
+    priority: i32,
+    task_options_json: Option<String>,
+}
+
+/// The facts of an action as the client gives them, before the checks of
+/// [`ActionDeclaration::check`].
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ActionFacts {
+    pub(crate) task_name: String,
+    pub(crate) output_parameter: String,
+    pub(crate) bound_arguments_json: String,
+    pub(crate) queue: String,
+    pub(crate) priority: i32,
+    pub(crate) task_options_json: Option<String>,
+}
+
+impl ActionDeclaration {
+    /// The declaration of `facts`, after the checks that its stored form and
+    /// the input of the action task need.
+    ///
+    /// Pure. Outcomes, in check order: `Ok`;
+    /// [`ActionDeclarationRefused::TaskNameEmpty`];
+    /// [`ActionDeclarationRefused::TaskNameOverBound`];
+    /// [`ActionDeclarationRefused::OutputParameter`];
+    /// [`ActionDeclarationRefused::BoundArgumentsRefused`];
+    /// [`ActionDeclarationRefused::BoundArgumentsNotObject`];
+    /// [`ActionDeclarationRefused::MemberIsOutputParameter`];
+    /// [`ActionDeclarationRefused::MemberIsMetaKey`];
+    /// [`ActionDeclarationRefused::QueueOverBound`];
+    /// [`ActionDeclarationRefused::PriorityOutOfRange`];
+    /// [`ActionDeclarationRefused::TaskOptions`] (the refusals of
+    /// [`prepare_workflow_task_facts`]); [`ActionDeclarationRefused::Deadline`].
+    /// It does not check that a retention class exists for the queue: the
+    /// spec data parse and the start do.
+    pub(crate) fn check(facts: ActionFacts) -> Result<Self, ActionDeclarationRefused> {
+        match facts.task_name.chars().count() {
+            0 => return Err(ActionDeclarationRefused::TaskNameEmpty),
+            chars if chars > ACTION_TASK_NAME_MAX_CHARS => {
+                return Err(ActionDeclarationRefused::TaskNameOverBound { chars });
+            }
+            _ => {}
+        }
+        let output_parameter = OutputParameter::parse(facts.output_parameter)
+            .map_err(ActionDeclarationRefused::OutputParameter)?;
+        check_bound_arguments(&facts.bound_arguments_json, &output_parameter)?;
+        if facts.queue.len() > MAX_QUEUE_NAME_BYTES {
+            return Err(ActionDeclarationRefused::QueueOverBound {
+                bytes: facts.queue.len(),
+            });
+        }
+        if !(1..=MAX_QUEUE_PRIORITY as i32).contains(&facts.priority) {
+            return Err(ActionDeclarationRefused::PriorityOutOfRange);
+        }
+        let _checked_facts = prepare_workflow_task_facts(
+            &facts.bound_arguments_json,
+            facts.task_options_json.as_deref(),
+            None,
+        )
+        .map_err(ActionDeclarationRefused::TaskOptions)?;
+        check_no_deadline(facts.task_options_json.as_deref())?;
+        Ok(Self {
+            task_name: facts.task_name,
+            output_parameter,
+            bound_arguments_json: facts.bound_arguments_json,
+            queue: facts.queue,
+            priority: facts.priority,
+            task_options_json: facts.task_options_json,
+        })
+    }
+
+    /// The task name of the action. Pure.
+    pub fn task_name(&self) -> &str {
+        &self.task_name
+    }
+
+    /// The parameter of the action task that takes the node's output. Pure.
+    pub fn output_parameter(&self) -> &OutputParameter {
+        &self.output_parameter
+    }
+
+    /// The fixed arguments of the action: one JSON object, as the client
+    /// wrote it. Pure.
+    pub fn bound_arguments_json(&self) -> &str {
+        &self.bound_arguments_json
+    }
+
+    /// The queue of the action task. Pure.
+    pub fn queue(&self) -> &str {
+        &self.queue
+    }
+
+    /// The priority of the action task on its queue: 1 to
+    /// [`MAX_QUEUE_PRIORITY`]. Pure.
+    pub fn priority(&self) -> i32 {
+        self.priority
+    }
+
+    /// The task options text of the action, or `None` for no options. Pure.
+    pub fn task_options_json(&self) -> Option<&str> {
+        self.task_options_json.as_deref()
+    }
+}
+
+#[cfg(test)]
+impl ActionDeclaration {
+    /// The checked declaration of the action `task_name` with the bound
+    /// arguments `bound_arguments_json` and the task options
+    /// `task_options_json`, its output parameter `output`, on the queue
+    /// `default` at priority 50. For tests.
+    ///
+    /// # Panics
+    ///
+    /// When [`Self::check`] refuses the facts (a defect of the test).
+    pub(crate) fn for_test(
+        task_name: &str,
+        bound_arguments_json: &str,
+        task_options_json: Option<&str>,
+    ) -> Self {
+        Self::check(ActionFacts {
+            task_name: task_name.to_owned(),
+            output_parameter: "output".to_owned(),
+            bound_arguments_json: bound_arguments_json.to_owned(),
+            queue: "default".to_owned(),
+            priority: 50,
+            task_options_json: task_options_json.map(str::to_owned),
+        })
+        .expect("the facts of a test action are valid")
+    }
+}
+
+impl TryFrom<ActionFacts> for ActionDeclaration {
+    type Error = ActionDeclarationRefused;
+
+    fn try_from(facts: ActionFacts) -> Result<Self, Self::Error> {
+        Self::check(facts)
+    }
+}
+
+/// Refuses bound arguments that are not one strict JSON object, or that
+/// name a member as the output parameter or as [`ACTION_META_KWARG`]: the
+/// input of the action task puts its own values under those keys. Pure.
+fn check_bound_arguments(
+    text: &str,
+    output_parameter: &OutputParameter,
+) -> Result<(), ActionDeclarationRefused> {
+    let members: BTreeMap<String, IgnoredAny> =
+        from_json_str(text).map_err(|error| match error {
+            JsonReadError::Refused(source) => {
+                ActionDeclarationRefused::BoundArgumentsRefused { source }
+            }
+            JsonReadError::Decode(_) => ActionDeclarationRefused::BoundArgumentsNotObject,
+        })?;
+    match members.contains_key(output_parameter.as_str()) {
+        true => Err(ActionDeclarationRefused::MemberIsOutputParameter {
+            member: output_parameter.as_str().to_owned(),
+        }),
+        false => match members.contains_key(ACTION_META_KWARG) {
+            true => Err(ActionDeclarationRefused::MemberIsMetaKey),
+            false => Ok(()),
+        },
+    }
+}
+
+/// Refuses task options whose deadline key holds a value other than JSON
+/// `null`: the end time of a run is not known at its start, so an action has
+/// no deadline. Absent and `null` are one state, as `node_good_until` reads
+/// them. Pure.
+fn check_no_deadline(task_options_json: Option<&str>) -> Result<(), ActionDeclarationRefused> {
+    let options =
+        parse_optional_object(task_options_json).map_err(ActionDeclarationRefused::TaskOptions)?;
+    match options.as_ref().and_then(|object| object.get(DEADLINE_KEY)) {
+        None | Some(serde_json::Value::Null) => Ok(()),
+        Some(_) => Err(ActionDeclarationRefused::Deadline),
+    }
+}
+
+/// An action that [`ActionDeclaration::check`] refuses. The refusal names
+/// no value but a member name of the bound arguments.
+#[derive(Debug, thiserror::Error)]
+pub enum ActionDeclarationRefused {
+    /// The task name is empty.
+    #[error("the task name is empty")]
+    TaskNameEmpty,
+    /// The task name is longer than [`ACTION_TASK_NAME_MAX_CHARS`].
+    #[error("the task name has {chars} characters, more than {ACTION_TASK_NAME_MAX_CHARS}")]
+    TaskNameOverBound { chars: usize },
+    /// The output parameter is refused.
+    #[error(transparent)]
+    OutputParameter(OutputParameterRefused),
+    /// The bound arguments break the strict read rule.
+    #[error("the bound arguments are refused: {source}")]
+    BoundArgumentsRefused { source: StrictJsonError },
+    /// The bound arguments are not a JSON object.
+    #[error("the bound arguments are not a JSON object")]
+    BoundArgumentsNotObject,
+    /// A member of the bound arguments has the name of the output parameter.
+    #[error("the bound arguments name a member as the output parameter")]
+    MemberIsOutputParameter { member: String },
+    /// A member of the bound arguments has the name [`ACTION_META_KWARG`].
+    #[error("the bound arguments name a member as the reserved key {ACTION_META_KWARG}")]
+    MemberIsMetaKey,
+    /// The queue name is longer than its stored bound.
+    #[error("the queue name has {bytes} bytes, more than {MAX_QUEUE_NAME_BYTES}")]
+    QueueOverBound { bytes: usize },
+    /// The priority is outside 1 to [`MAX_QUEUE_PRIORITY`].
+    #[error("the priority is outside 1 to {MAX_QUEUE_PRIORITY}")]
+    PriorityOutOfRange,
+    /// The task options are refused as for a task node.
+    #[error("the task options are refused: {0}")]
+    TaskOptions(EnqueuePreparationError),
+    /// The task options hold a deadline.
+    #[error("the task options hold a deadline; an action has none")]
+    Deadline,
+}
+
+/// The name of the parameter of an action task that takes the output of
+/// its node: 1 to [`ACTION_OUTPUT_PARAMETER_MAX_BYTES`] bytes, and not the
+/// reserved key [`ACTION_META_KWARG`]. Only [`OutputParameter::parse`]
+/// constructs it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct OutputParameter(String);
+
+impl OutputParameter {
+    /// The name, after the checks of its type.
+    ///
+    /// Pure. Outcomes: `Ok`; [`OutputParameterRefused::Empty`];
+    /// [`OutputParameterRefused::OverBound`];
+    /// [`OutputParameterRefused::ReservedKey`].
+    pub fn parse(name: String) -> Result<Self, OutputParameterRefused> {
+        match (
+            name.is_empty(),
+            name.len() > ACTION_OUTPUT_PARAMETER_MAX_BYTES,
+        ) {
+            (true, _) => Err(OutputParameterRefused::Empty),
+            (false, true) => Err(OutputParameterRefused::OverBound { bytes: name.len() }),
+            (false, false) if name == ACTION_META_KWARG => Err(OutputParameterRefused::ReservedKey),
+            (false, false) => Ok(Self(name)),
+        }
+    }
+
+    /// The name. Pure.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for OutputParameter {
+    type Error = OutputParameterRefused;
+
+    fn try_from(name: String) -> Result<Self, Self::Error> {
+        Self::parse(name)
+    }
+}
+
+impl From<OutputParameter> for String {
+    fn from(parameter: OutputParameter) -> Self {
+        parameter.0
+    }
+}
+
+/// An output parameter name that [`OutputParameter::parse`] refuses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum OutputParameterRefused {
+    /// The name is empty.
+    #[error("the output parameter is empty")]
+    Empty,
+    /// The name is longer than [`ACTION_OUTPUT_PARAMETER_MAX_BYTES`].
+    #[error(
+        "the output parameter has {bytes} bytes, more than {ACTION_OUTPUT_PARAMETER_MAX_BYTES}"
+    )]
+    OverBound { bytes: usize },
+    /// The name is the reserved key of the action metadata.
+    #[error("the output parameter is the reserved key {ACTION_META_KWARG}")]
+    ReservedKey,
+}
+
 /// Type-erased node stored in `WorkflowSpec.tasks`.
 ///
 /// Contains all fields needed for validation, DB insertion, and engine
@@ -366,6 +688,10 @@ pub struct AnyNode {
     /// Whether a sub-workflow node gives its child params, as the client set
     /// it. A task node has no child, so it gives none: `NotGiven`.
     pub sub_workflow_params: SubWorkflowParameters,
+
+    /// The action that the node declares. A sub-workflow node declares
+    /// none: `NodeAction::None`.
+    pub action: NodeAction,
 }
 
 #[cfg(test)]
@@ -451,6 +777,7 @@ mod tests {
             is_subworkflow: false,
             sub_definition_key: None,
             sub_workflow_params: SubWorkflowParameters::NotGiven,
+            action: NodeAction::None,
         };
 
         let json = serde_json::to_string(&any).unwrap();
@@ -465,6 +792,28 @@ mod tests {
             any.allow_failed_dependencies
         );
         assert!(!back.is_subworkflow);
+        assert_eq!(back.action, NodeAction::None);
+    }
+
+    /// A declared action reads back through its checks; a text that the
+    /// checks refuse does not read.
+    #[test]
+    fn a_declared_action_reads_back_through_its_checks() {
+        let action = NodeAction::Declared(ActionDeclaration::for_test(
+            "refund_charge",
+            r#"{"reason":"run did not complete"}"#,
+            Some(r#"{"max_retries":3,"good_until":null}"#),
+        ));
+        let text = serde_json::to_string(&action).expect("an action serializes");
+        let back: NodeAction = serde_json::from_str(&text).expect("an action reads back");
+        assert_eq!(back, action);
+
+        let refused = text.replace(
+            r#""output_parameter":"output""#,
+            r#""output_parameter":"__h_action_meta__""#,
+        );
+        assert_ne!(refused, text);
+        assert!(serde_json::from_str::<NodeAction>(&refused).is_err());
     }
 
     fn only(indices: Vec<i32>) -> FailedDependencyTolerance {

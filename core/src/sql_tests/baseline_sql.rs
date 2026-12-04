@@ -827,7 +827,8 @@ const LATER_MIGRATION_OBJECTS: [MigrationObjects; LATER_MIGRATION_FILES.len()] =
     },
     // The run action records: the action entries of a run and the action
     // declarations of the nodes are new tables; horsies_run_cancel is
-    // replaced in place under its name.
+    // replaced in place under its name, and the start functions are dropped
+    // and created again under their names.
     MigrationObjects {
         version: RUN_ACTION_RECORDS_MIGRATION_VERSION,
         added_tables: &["horsies_graph_node_actions", "horsies_run_actions"],

@@ -113,6 +113,24 @@ export type SpecTaskOptions =
   | SpecTaskOptionsEncoded
   | SpecTaskOptionsNoOptions;
 
+export interface SpecNodeActionNone {
+  readonly kind: "NONE";
+}
+
+export interface SpecNodeActionAction {
+  readonly kind: "ACTION";
+  readonly task_name: string;
+  readonly output_parameter: string;
+  readonly bound_arguments_json: string;
+  readonly queue: string;
+  readonly priority: number;
+  readonly task_options: SpecTaskOptions;
+}
+
+export type SpecNodeAction =
+  | SpecNodeActionNone
+  | SpecNodeActionAction;
+
 export type SpecSubWorkflowParams =
   | "GIVEN"
   | "NOT_GIVEN";
@@ -122,6 +140,7 @@ export interface SpecNodeBodyTask {
   readonly queue: string;
   readonly priority: number;
   readonly task_options: SpecTaskOptions;
+  readonly if_run_does_not_complete: SpecNodeAction;
 }
 
 export interface SpecNodeBodyChildGraph {
@@ -277,6 +296,28 @@ export function specTaskOptionsToWire(value: SpecTaskOptions): ReadonlyMap<strin
   }
 }
 
+export function specNodeActionToWire(value: SpecNodeAction): ReadonlyMap<string, WireJson> {
+  switch (value.kind) {
+    case "NONE":
+      return new Map<string, WireJson>([["kind", "NONE"]]);
+    case "ACTION":
+      return new Map<string, WireJson>([
+        ["kind", "ACTION"],
+        ["task_name", value.task_name],
+        ["output_parameter", value.output_parameter],
+        ["bound_arguments_json", value.bound_arguments_json],
+        ["queue", value.queue],
+        ["priority", integerToWire(value.priority, "SpecNodeActionAction.priority")],
+        ["task_options", specTaskOptionsToWire(value.task_options)],
+      ]);
+    default: {
+      const unreachable: never = value;
+
+      return unreachable;
+    }
+  }
+}
+
 export function specNodeBodyToWire(value: SpecNodeBody): ReadonlyMap<string, WireJson> {
   switch (value.kind) {
     case "TASK":
@@ -285,6 +326,7 @@ export function specNodeBodyToWire(value: SpecNodeBody): ReadonlyMap<string, Wir
         ["queue", value.queue],
         ["priority", integerToWire(value.priority, "SpecNodeBodyTask.priority")],
         ["task_options", specTaskOptionsToWire(value.task_options)],
+        ["if_run_does_not_complete", specNodeActionToWire(value.if_run_does_not_complete)],
       ]);
     case "CHILD_GRAPH":
       return new Map<string, WireJson>([

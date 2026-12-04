@@ -39,8 +39,8 @@ use crate::db::{
 use crate::workflow_engine::child_spec::ChildSpecSource;
 use crate::workflow_engine::error::WorkflowError;
 use crate::workflow_engine::start_statement::{
-    build_child, child_tree_arguments, ChildBuildOutcome, ChildInput, ChildOfNode, ChildTree,
-    StartArguments, ToleranceColumns,
+    build_child, child_tree_arguments, ActionColumns, ChildBuildOutcome, ChildInput, ChildOfNode,
+    ChildTree, StartArguments, ToleranceColumns,
 };
 use crate::workflow_engine::steps::{
     step_row_select, step_rows, OwedChildStart, OwedParentAdvances, StepContractError,
@@ -57,7 +57,7 @@ pub(crate) static CHILD_START: TypedStatement = TypedStatement::new(
     step_row_select!(
         "horsies_run_child_start($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, \
          $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, \
-         $31, $32, $33, $34, $35, $36, $37, $38, $39, $40)"
+         $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41)"
     ),
     &[
         // The parent node, the kind, the failure envelope, the call time.
@@ -100,6 +100,8 @@ pub(crate) static CHILD_START: TypedStatement = TypedStatement::new(
         ParameterType::BoolArray,
         ParameterType::TextArray,
         ParameterType::TextArray,
+        ParameterType::TextArray,
+        // The action declaration of each node.
         ParameterType::TextArray,
         // Failed-node records.
         ParameterType::UuidArray,
@@ -525,7 +527,8 @@ async fn start_one_child(
         ChildStartKind::Tree(arguments) => {
             let sent_at = Utc::now();
             let tolerance = arguments.tolerance_columns();
-            let statement = tree_statement(owed, arguments, &tolerance, &sent_at);
+            let actions = arguments.action_columns();
+            let statement = tree_statement(owed, arguments, &tolerance, &actions, &sent_at);
             query_in(transaction, log, &statement, deadline).await
         }
         ChildStartKind::Failure { failure_result } => {
@@ -536,11 +539,13 @@ async fn start_one_child(
 }
 
 /// The bound `TREE` call, the tolerance of each node from `tolerance`
-/// ([`StartArguments::tolerance_columns`] of `arguments`).
+/// ([`StartArguments::tolerance_columns`] of `arguments`) and the action of
+/// each node from `actions` ([`StartArguments::action_columns`]).
 fn tree_statement<'a>(
     owed: &'a OwedChildStart,
     arguments: &'a StartArguments,
     tolerance: &'a ToleranceColumns,
+    actions: &'a ActionColumns,
     sent_at: &'a DateTime<Utc>,
 ) -> BoundStatement<'a> {
     let binder = CHILD_START
@@ -551,7 +556,11 @@ fn tree_statement<'a>(
         .value(&NO_FAILURE_RESULT)
         .value(sent_at);
     arguments
-        .bind_failed_records(arguments.bind_nodes(tolerance, arguments.bind_workflows(binder)))
+        .bind_failed_records(arguments.bind_nodes(
+            tolerance,
+            actions,
+            arguments.bind_workflows(binder),
+        ))
         .finish()
 }
 
@@ -571,7 +580,7 @@ fn failure_statement<'a>(
     bind_no_tree(binder).finish()
 }
 
-/// Binds NULL for the 35 tree arrays, in the order of
+/// Binds NULL for the 36 tree arrays, in the order of
 /// [`StartArguments::bind_workflows`], [`StartArguments::bind_nodes`] and
 /// [`StartArguments::bind_failed_records`].
 fn bind_no_tree(binder: ParameterBinder<'_>) -> ParameterBinder<'_> {
@@ -610,6 +619,8 @@ fn bind_no_tree(binder: ParameterBinder<'_>) -> ParameterBinder<'_> {
         .value(&NO_BOOLS)
         .value(&NO_TEXTS)
         .value(&NO_TEXTS)
+        .value(&NO_TEXTS)
+        // The action declaration of each node.
         .value(&NO_TEXTS)
         // Failed-node records.
         .value(&NO_UUIDS)

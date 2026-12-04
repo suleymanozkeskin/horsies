@@ -159,7 +159,8 @@ BEGIN
             ARRAY['default'], ARRAY[50], ARRAY['[]'], ARRAY[NULL::text], ARRAY[NULL::text], ARRAY['NONE'],
             ARRAY[NULL::text], ARRAY['all'], ARRAY[NULL::integer], ARRAY[NULL::text], ARRAY[0], ARRAY['ISOLATED'],
             ARRAY[NULL::timestamptz], ARRAY['forever'], ARRAY[FALSE], ARRAY[NULL::text], ARRAY[NULL::text],
-            ARRAY[NULL::text], ARRAY[]::uuid[], ARRAY[]::integer[], ARRAY[]::text[], 'NO_CARRIER', NULL, NULL,
+            ARRAY[NULL::text], ARRAY[NULL::text], ARRAY[]::uuid[], ARRAY[]::integer[], ARRAY[]::text[],
+            'NO_CARRIER', NULL, NULL,
             1::smallint, sha256('arrays'::bytea), build_release_line())
     $q$, '22023', 'start refuses node arrays of different lengths');
     PERFORM wft_refused($q$
@@ -1839,7 +1840,8 @@ BEGIN
             ARRAY['default'], ARRAY[50], ARRAY['[]'], ARRAY[NULL::text], ARRAY[NULL::text], ARRAY['NONE'],
             ARRAY[NULL::text], ARRAY['all'], ARRAY[NULL::integer], ARRAY[NULL::text], ARRAY[NULL::integer], ARRAY[NULL::text],
             ARRAY[NULL::timestamptz], ARRAY[NULL::text], ARRAY[TRUE], ARRAY['child.wf'], ARRAY['child.key'],
-            ARRAY[NULL::text], ARRAY[]::uuid[], ARRAY[]::integer[], ARRAY[]::text[], 'NO_CARRIER', NULL, NULL,
+            ARRAY[NULL::text], ARRAY[NULL::text], ARRAY[]::uuid[], ARRAY[]::integer[], ARRAY[]::text[],
+            'NO_CARRIER', NULL, NULL,
             1::smallint, sha256('params'::bytea), build_release_line())
     $q$, '23514', 'start refuses a sub-workflow node with no params choice (table CHECK)');
 END $$;
@@ -2227,7 +2229,7 @@ BEGIN
     PERFORM wft_refused(format($q$SELECT * FROM horsies_run_child_start(%L, 0, 'OTHER', NULL, NULL,
         NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
         NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
-        NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)$q$, v_wf), '22023', 'child start refuses an unknown outcome kind');
+        NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)$q$, v_wf), '22023', 'child start refuses an unknown outcome kind');
     PERFORM wft_refused(format($q$SELECT * FROM wft_child_fail(%L, 0, wft_ok('1'))$q$, v_wf), '22023',
                         'child start refuses a FAILURE result that is not an error envelope');
     PERFORM wft_refused(format($q$SELECT * FROM wft_child_fail(NULL, 0, %L)$q$, v_error), '22023',
@@ -2235,12 +2237,12 @@ BEGIN
     PERFORM wft_refused(format($q$SELECT * FROM horsies_run_child_start(%L, 0, 'FAILURE', %L, now(),
         NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
         NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
-        NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)$q$, v_wf, v_error), '22023',
+        NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)$q$, v_wf, v_error), '22023',
         'child start refuses a FAILURE with the arguments of a TREE');
     PERFORM wft_refused(format($q$SELECT * FROM horsies_run_child_start(%L, 0, 'TREE', %L, now(),
         NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
         NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
-        NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)$q$, v_wf, v_error), '22023',
+        NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)$q$, v_wf, v_error), '22023',
         'child start refuses a TREE with a failure result');
     PERFORM wft_refused(format($q$SELECT * FROM wft_child_start(%L, 0,
         '[{"id":"00000000-0000-7000-8000-000000000982","on_error":"fail","parent":"%s","parent_index":1,"depth":1}]',

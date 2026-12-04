@@ -42,9 +42,9 @@ RETURNS SETOF horsies_run_advance_row LANGUAGE sql AS $$
         a.node_priorities, a.node_dependencies, a.node_args_from, a.node_workflow_ctx_from, p_kinds, p_lists,
         a.node_join_types, a.node_min_successes, a.node_task_options, a.node_max_retries, a.node_executions,
         a.node_good_untils, a.node_retention_class_keys, a.node_is_subworkflow, a.node_sub_workflow_names,
-        a.node_sub_definition_keys, a.node_sub_workflow_params, a.failed_workflow_ids, a.failed_task_indexes,
-        a.failed_results, 'NO_CARRIER', NULL, NULL, 1::smallint, sha256(convert_to(p_id::text, 'UTF8')),
-        build_release_line()
+        a.node_sub_definition_keys, a.node_sub_workflow_params, a.node_actions, a.failed_workflow_ids,
+        a.failed_task_indexes, a.failed_results, 'NO_CARRIER', NULL, NULL, 1::smallint,
+        sha256(convert_to(p_id::text, 'UTF8')), build_release_line()
     ) AS s
 $$;
 

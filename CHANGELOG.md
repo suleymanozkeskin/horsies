@@ -8,15 +8,16 @@ and there is no migration contract between pre-1.0 versions.
 
 ## [Unreleased]
 
-- **Core: the action records of a run and the cancel policy of a run
-  (migration 1039).** New table `horsies_run_actions`: one row per
-  registered action of a run, with the task insert fields and the node
-  output copied at registration, its place in the run (`completion_seq`),
-  its kind (`OWN` or `ATTACHED`), its state (`REGISTERED`, `RUNNING`,
-  `RETRY_WAIT`, `FAILED`, `DONE`, `SKIPPED` or `NOT_RUN`) and its retry
-  facts. New table `horsies_graph_node_actions`: the action that a task
-  node declares, one row per declaring node. No function writes either
-  table yet. The event kind CHECK of `horsies_run_events` admits the kinds
+- **Breaking: the action records of a run, the declaration of a node
+  action, and the cancel policy of a run (migration 1039).** New table
+  `horsies_run_actions`: one row per registered action of a run, with the
+  task insert fields and the node output copied at registration, its place
+  in the run (`completion_seq`), its kind (`OWN` or `ATTACHED`), its state
+  (`REGISTERED`, `RUNNING`, `RETRY_WAIT`, `FAILED`, `DONE`, `SKIPPED` or
+  `NOT_RUN`) and its retry facts. No function writes it yet. New table
+  `horsies_graph_node_actions`: the action that a task node declares, one
+  row per declaring node. No column of either table has a default. The
+  event kind CHECK of `horsies_run_events` admits the kinds
   `BLOCK_RETRIED` (with the blocked reason that the retry cleared),
   `ATTACHED_ACTIONS_STARTED` and `ATTACHED_ACTIONS_ENDED`, an operator
   reason on `RUN_ENDED`, and an `ACTION_SKIPPED` row with no task; an
@@ -32,6 +33,33 @@ and there is no migration contract between pre-1.0 versions.
   run that it ends. A tool that writes a `CANCELLED` run directly must
   write both columns. The migration is `Exclusive` and runs in the advance
   to release line 3.
+  - Every task body of workflow spec data holds the member
+    `if_run_does_not_complete`: `{"kind": "NONE"}`, or `{"kind": "ACTION"}`
+    with `task_name`, `output_parameter`, `bound_arguments_json` (one JSON
+    object), `queue`, `priority` and `task_options`. The member has no
+    default, and a child graph body has none. The core refuses at its field
+    path an empty task name or one of more than 255 characters, an empty
+    output parameter, one of more than 255 bytes or the reserved key
+    `__h_action_meta__`, bound arguments that are not one strict JSON object
+    or that name a member as the output parameter or as the reserved key, a
+    queue of more than 52 bytes, task options that a task node would have
+    refused, and a `good_until` in the task options other than `null`. The
+    queue of an action needs its class in `queue_classes`. The Python, Rust
+    and TypeScript clients write `{"kind": "NONE"}`. The spec data version
+    stays 2.
+  - The start functions `horsies_run_start`, `horsies_run_child_start`,
+    `horsies_run_start_tree`, `horsies_run_start_nodes` and
+    `horsies_run_tree_check` take the slot `p_node_actions text[]` after the
+    last node array, and the old forms are dropped. `horsies_run_tree_check`
+    refuses a declaration on a child graph node and one that is not a JSON
+    object; `horsies_run_start_nodes` writes one `horsies_graph_node_actions`
+    row per declaring node.
+  - The start command fingerprint of a run with a declaring node is version
+    2, whose node array has a 19th element: `null` for no action, else
+    `[task_name, output_parameter, bound_arguments, queue_name, priority,
+    task_options, retention_class_key]`. A resend that differs only in a
+    declaration answers that another start command holds the id. A run with
+    no `ONLY` node and no declaration keeps version 1.
 
 - **Breaking: a node can tolerate the failure of chosen dependencies
   (migration 1038).** The tolerance of a node is one of `NONE` (a failed or

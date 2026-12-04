@@ -106,13 +106,13 @@ async fn a_load_failure_mark_does_not_overwrite_a_terminal_node() {
 }
 
 /// The `FAILURE` child start of node `$2` of workflow `$1` with the node
-/// error envelope `$3`: NULL for the call time and for the 35 tree arrays
+/// error envelope `$3`: NULL for the call time and for the 36 tree arrays
 /// (`child_start::failure_statement` binds the same).
 const LOAD_FAILURE_MARK_SQL: &str = "\
 SELECT disposition FROM horsies_run_child_start($1, $2, 'FAILURE', $3, NULL,
     NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
     NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
-    NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+    NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
     NULL, NULL, NULL)
 WHERE row_kind = 'OUTCOME'";
 

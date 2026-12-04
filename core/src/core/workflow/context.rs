@@ -18,6 +18,10 @@ pub const WORKFLOW_CTX_KWARG: &str = "__h_graph_context__";
 /// input is decoded, as Python's child does (`core/worker/child_runner.py:1641-1642`).
 pub const WORKFLOW_META_KWARG: &str = "__h_graph_meta__";
 
+/// Reserved kwarg key of the action metadata in the input of an action task: the run, the entry and the end of the
+/// run. An action's output parameter and its bound arguments may not use it.
+pub const ACTION_META_KWARG: &str = "__h_action_meta__";
+
 /// Context passed to workflow tasks that need access to upstream results.
 ///
 /// Constructed by the workflow engine and injected into task kwargs when

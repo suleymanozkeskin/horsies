@@ -2175,6 +2175,22 @@ expect = "fail"
 timeout_minutes = 45
 env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_runactrec_" }
 
+# ---- Run action records: a start command with a declared action takes version 2 ----
+
+[[check]]
+id = "fingerprint-declaration-takes-version-2"
+file = "core/src/workflow_engine/start_statement.rs"
+find = '''
+                Some(_) => return Err(NotVersion1::DeclaresAction),
+'''
+replace = '''
+                Some(_) => {}
+'''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::start_fingerprint::tests::a_resend_that_differs_only_in_its_declaration_is_another_command --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_actfp1_" }
+
 # ---- Task origin: the task list route answers the origin under the key that the web UI reads ----
 
 [[check]]
@@ -2427,7 +2443,7 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_afall1_" }
 # The mutation stores every dependency of an ONLY node as its list.
 [[check]]
 id = "allow-failed-only-start-writes-list"
-file = "core/migrations/1038_allow_failed_only.sql"
+file = "core/migrations/1039_run_action_records.sql"
 find = '''
            n.allow_failed_dependencies, n.tolerated_indices,
 '''
@@ -2441,7 +2457,7 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_afonly4_" }
 # The mutation removes the list array from the length check, so a list array of another length starts.
 [[check]]
 id = "allow-failed-tree-check-list-cardinality"
-file = "core/migrations/1038_allow_failed_only.sql"
+file = "core/migrations/1039_run_action_records.sql"
 find = '''
               cardinality(p_node_allow_failed_dependency_indices),
 '''
@@ -2558,7 +2574,7 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_afmon1_" }
 id = "fingerprint-version-2-for-only"
 file = "core/src/workflow_engine/start_statement.rs"
 find = '''
-        FailedDependencyTolerance::Only(_) => Err(HasOnly),
+        FailedDependencyTolerance::Only(_) => Err(NotVersion1::HasOnly),
 '''
 replace = '''
         FailedDependencyTolerance::Only(_) => Ok(true),

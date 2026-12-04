@@ -6,6 +6,12 @@
 //! - Each new arm of the event kind CHECK accepts its shape and refuses the
 //!   neighbour shape; the length arms hold at 1,024 and 255 bytes and refuse
 //!   one byte more and an empty text.
+//! - The declarations of the start (`cases/run_action_declarations_cases.sql`,
+//!   with the helpers of `cases/baseline_workflow_fixtures.sql`): the start
+//!   and the `TREE` child start write one row per declaring node and none for
+//!   the others; the tree check refuses a declaration on a sub-workflow node
+//!   and a declaration that is not a JSON object.
+//! - No new column has a default.
 //! - The cancel policy of a run: the migration writes it on each cancelled
 //!   run; the CHECKs refuse it on a run that a cancel did not end, refuse its
 //!   absence on one that a cancel ended, and refuse a skip of the actions on
@@ -17,6 +23,7 @@ use tokio_postgres::types::ToSql;
 use tokio_postgres::Client;
 use uuid::Uuid;
 
+use super::baseline_workflow_functions::FIXTURES_SQL;
 use super::harness::{chain_sql_before, describe, BaselineDatabase};
 use crate::broker::migrations::RUN_ACTION_RECORDS_MIGRATION_VERSION;
 use crate::migration_sql_file_texts;
@@ -551,6 +558,44 @@ async fn each_entry_check_refuses_its_illegal_value() {
     }
 }
 
+const DECLARATION_CASES_SQL: &str = include_str!("cases/run_action_declarations_cases.sql");
+
+#[tokio::test]
+async fn run_action_declaration_cases_pass() {
+    let database = BaselineDatabase::create(&[FIXTURES_SQL]).await;
+    let session = database.session().await;
+    session
+        .run_script_rolled_back("run_action_declarations_cases.sql", DECLARATION_CASES_SQL)
+        .await;
+}
+
+/// No column of the two new tables and no cancel-policy column of the runs
+/// has a default: every insert names every value.
+#[tokio::test]
+async fn no_new_column_has_a_default() {
+    let database = database_with_a_node().await;
+    let session = database.session().await;
+    let rows = session
+        .client()
+        .query(
+            "SELECT c.relname::text || '.' || a.attname::text
+             FROM pg_attrdef d
+             JOIN pg_class c ON c.oid = d.adrelid
+             JOIN pg_attribute a ON a.attrelid = d.adrelid AND a.attnum = d.adnum
+             WHERE c.relnamespace = current_schema()::regnamespace
+               AND (
+                   c.relname IN ('horsies_run_actions', 'horsies_graph_node_actions')
+                   OR (c.relname = 'horsies_runs' AND a.attname IN ('cancel_task_policy', 'cancel_actions'))
+               )
+             ORDER BY 1",
+            &[],
+        )
+        .await
+        .unwrap_or_else(|error| panic!("read the column defaults: {}", describe(&error)));
+    let defaults: Vec<String> = rows.iter().map(|row| row.get(0)).collect();
+    assert_eq!(defaults, Vec::<String>::new());
+}
+
 /// One run-level event of [`RUN_EVENT_SQL`].
 async fn insert_run_event(
     client: &Client,
@@ -881,6 +926,14 @@ async fn the_cancel_policy_is_set_exactly_on_a_run_that_a_cancel_ended() {
         Option<&'a str>,
         (Option<&'a str>, Option<&'a str>),
     );
+    // A refused case names the CHECK that refuses it.
+    type RefusedPolicyCase<'a> = (
+        &'a str,
+        &'a str,
+        Option<&'a str>,
+        (Option<&'a str>, Option<&'a str>),
+        &'a str,
+    );
     let accepted: [PolicyCase<'_>; 6] = [
         ("an ACTIVE run with no policy", "ACTIVE", None, NO_POLICY),
         ("a user cancel", "CANCELLED", None, USER_CANCEL),
@@ -918,7 +971,7 @@ async fn the_cancel_policy_is_set_exactly_on_a_run_that_a_cancel_ended() {
             .unwrap_or_else(|error| panic!("{case}: {}", describe(&error)));
         assert_eq!(written, 1, "{case}");
     }
-    let refused: [(&str, &str, Option<&str>, (Option<&str>, Option<&str>), &str); 8] = [
+    let refused: [RefusedPolicyCase<'_>; 8] = [
         (
             "a policy on an ACTIVE run",
             "ACTIVE",

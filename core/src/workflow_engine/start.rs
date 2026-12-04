@@ -332,6 +332,7 @@ mod tests {
             is_subworkflow,
             sub_definition_key: None,
             sub_workflow_params: crate::core::workflow::node::SubWorkflowParameters::NotGiven,
+            action: crate::core::workflow::node::NodeAction::None,
         }
     }
 

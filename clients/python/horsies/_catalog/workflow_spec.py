@@ -37,6 +37,9 @@ __all__ = [
     'SpecTaskOptionsEncoded',
     'SpecTaskOptionsNoOptions',
     'SpecTaskOptions',
+    'SpecNodeActionNone',
+    'SpecNodeActionAction',
+    'SpecNodeAction',
     'SpecSubWorkflowParams',
     'SpecNodeBodyTask',
     'SpecNodeBodyChildGraph',
@@ -237,6 +240,48 @@ type SpecTaskOptions = SpecTaskOptionsEncoded | SpecTaskOptionsNoOptions
 """The task options of a task node."""
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SpecNodeActionNone:
+    """The node declares no action."""
+
+    kind: Literal['NONE'] = 'NONE'
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SpecNodeActionAction:
+    """The node declares an action."""
+
+    kind: Literal['ACTION'] = 'ACTION'
+
+    task_name: str
+    """The task name of the action."""
+
+    output_parameter: str
+    """The parameter of the action task that takes the node's output."""
+
+    bound_arguments_json: str
+    """The fixed arguments of the action as one JSON object; the row
+    stores the text as written.
+    """
+
+    queue: str
+    """The queue of the action task, resolved from the client's queue
+    config.
+    """
+
+    priority: int
+    """The priority on that queue: 1 is claimed first, 100 last."""
+
+    task_options: SpecTaskOptions
+    """The task options of the action task; they hold no deadline."""
+
+
+type SpecNodeAction = SpecNodeActionNone | SpecNodeActionAction
+"""The action of a task node: a task that runs if the run does not
+complete.
+"""
+
+
 type SpecSubWorkflowParams = Literal['GIVEN', 'NOT_GIVEN']
 """Whether a sub-workflow node gives its child params for the child's
 build.
@@ -260,6 +305,9 @@ class SpecNodeBodyTask:
     """The priority on that queue: 1 is claimed first, 100 last."""
 
     task_options: SpecTaskOptions
+
+    if_run_does_not_complete: SpecNodeAction
+    """The action that runs if the run does not complete."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

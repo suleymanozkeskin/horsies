@@ -22,7 +22,9 @@ use super::*;
 use crate::broker::workflow_start::ClientStartOutcome;
 use crate::broker::PostgresBroker;
 use crate::core::lifecycle::TerminalizationOutcome;
-use crate::core::workflow::node::{FailedDependencyTolerance, JoinType, SubWorkflowParameters};
+use crate::core::workflow::node::{
+    ActionDeclaration, FailedDependencyTolerance, JoinType, NodeAction, SubWorkflowParameters,
+};
 use crate::core::{AnyNode, OnError, TaskResult, WorkflowSpec};
 use crate::db::CheckoutClass;
 use crate::test_support::child_specs::{TestBuildRefused, TestChildBuild, TestChildSpecs};
@@ -105,6 +107,7 @@ fn child_spec() -> WorkflowSpec {
             is_subworkflow: false,
             sub_definition_key: None,
             sub_workflow_params: SubWorkflowParameters::NotGiven,
+            action: NodeAction::None,
         }],
         on_error: OnError::Fail,
         output_index: Some(0),
@@ -133,6 +136,7 @@ fn sub_workflow_node(index: usize, name: &str, definition_key: &str) -> AnyNode 
         is_subworkflow: true,
         sub_definition_key: Some(definition_key.to_owned()),
         sub_workflow_params: SubWorkflowParameters::NotGiven,
+        action: NodeAction::None,
     }
 }
 
@@ -1007,6 +1011,54 @@ async fn phase_two_commits_the_child_of_the_node_it_promotes() {
     assert!(committed.parent_advances.is_empty());
     assert_eq!(node(&pool, workflow_id, 0).await.0, "COMPLETED");
     assert_child_started(&pool, workflow_id, 1, 0).await;
+}
+
+/// An owed child start writes the action declaration of each child node that
+/// declares one, as a top-level start does: one row, with the facts of the
+/// declaration.
+#[tokio::test]
+async fn an_owed_child_start_writes_the_actions_of_the_child_nodes() {
+    let broker = test_broker().await;
+    let pool = crate::test_support::migrated_pool().await;
+    let workflow_id = Uuid::new_v4();
+    let task_id = Uuid::new_v4();
+    seed_workflow(&pool, workflow_id, "ACTIVE", None, None).await;
+    seed_running_task_node(&pool, workflow_id, task_id).await;
+    seed_subworkflow_node(&pool, workflow_id, 1, "PENDING", "{0}", None, CHILD_KEY).await;
+    complete_task(&pool, task_id).await;
+    let mut child = child_spec();
+    child.tasks[0].action = NodeAction::Declared(ActionDeclaration::for_test(
+        "child_start_undo",
+        r#"{"reason":"run did not complete"}"#,
+        None,
+    ));
+    let children = TestChildSpecs::empty().with_spec(child);
+
+    let committed = node_finish_in_transaction(&broker, task_id, false, &children)
+        .await
+        .expect("phase 2");
+
+    assert_eq!(committed.disposition, NodeFinishDisposition::Applied);
+    assert_child_started(&pool, workflow_id, 1, 0).await;
+    let rows: Vec<(String, String, String)> = sql::query_as(
+        "SELECT a.task_name, a.output_parameter, a.bound_arguments
+         FROM horsies_graph_node_actions a
+         JOIN horsies_graph_nodes n ON n.id = a.node_row_id
+         JOIN horsies_runs r ON r.id = n.run_id
+         WHERE r.parent_run_id = $1 AND n.node_index = 0",
+    )
+    .bind(workflow_id)
+    .fetch_all(&pool)
+    .await
+    .expect("the declaration rows of the child");
+    assert_eq!(
+        rows,
+        vec![(
+            "child_start_undo".to_owned(),
+            "output".to_owned(),
+            r#"{"reason":"run did not complete"}"#.to_owned(),
+        )]
+    );
 }
 
 /// A promoted sub-workflow node whose child has no registration fails in the

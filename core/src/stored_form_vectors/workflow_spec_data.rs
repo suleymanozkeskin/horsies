@@ -10,6 +10,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::vector_file;
+use crate::core::workflow::node::NodeAction;
 use crate::core::{
     FailedDependencyTolerance, JoinType, OnError, SubWorkflowParameters, ToleratedDependencies,
 };
@@ -200,9 +201,11 @@ fn each_python_text_reads_as_its_document() {
                         body["task_options"]["json"].as_str(),
                         "{at}"
                     );
+                    assert_action(&task.action, &body["if_run_does_not_complete"], &at);
                 }
                 Some("CHILD_GRAPH") => {
                     assert!(task.is_subworkflow, "{at}");
+                    assert_eq!(task.action, NodeAction::None, "{at}");
                     assert_eq!(
                         task.sub_definition_key.as_deref(),
                         body["definition_key"].as_str(),
@@ -218,6 +221,43 @@ fn each_python_text_reads_as_its_document() {
                 other => panic!("{at}: body {other:?}"),
             }
         }
+    }
+}
+
+/// Asserts that `action` is the core action of the document member
+/// `member` (`if_run_does_not_complete`).
+fn assert_action(action: &NodeAction, member: &Value, at: &str) {
+    match (member["kind"].as_str(), action) {
+        (Some("NONE"), NodeAction::None) => {}
+        (Some("ACTION"), NodeAction::Declared(declaration)) => {
+            assert_eq!(
+                Some(declaration.task_name()),
+                member["task_name"].as_str(),
+                "{at}"
+            );
+            assert_eq!(
+                Some(declaration.output_parameter().as_str()),
+                member["output_parameter"].as_str(),
+                "{at}"
+            );
+            assert_eq!(
+                Some(declaration.bound_arguments_json()),
+                member["bound_arguments_json"].as_str(),
+                "{at}"
+            );
+            assert_eq!(Some(declaration.queue()), member["queue"].as_str(), "{at}");
+            assert_eq!(
+                Some(i64::from(declaration.priority())),
+                member["priority"].as_i64(),
+                "{at}"
+            );
+            assert_eq!(
+                declaration.task_options_json(),
+                member["task_options"]["json"].as_str(),
+                "{at}"
+            );
+        }
+        (kind, read) => panic!("{at}: the action {kind:?} reads as {read:?}"),
     }
 }
 
