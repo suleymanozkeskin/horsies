@@ -23,7 +23,7 @@ use crate::broker::{OrphanSelfHeal, PostgresBroker};
 use crate::core::registry::task::TaskRegistry;
 use crate::process_exit::ProcessExit;
 use crate::test_support::sql::{self, TestPool};
-use crate::worker::executor::protocol::StopReason;
+use crate::worker::executor::protocol::{StopReason, TaskOrigin};
 
 const WORKER_ID: &str = "w1";
 const TASK_NAME: &str = "p1_task";
@@ -60,7 +60,7 @@ fn context(pool: &TestPool) -> (HostContext, UnixStream) {
 
 /// A CLAIMED row of [`WORKER_ID`]; a workflow task carries no command
 /// fingerprint. Returns the claim generation.
-async fn seed_claimed(pool: &TestPool, task_id: Uuid, is_workflow_task: bool) -> DateTime<Utc> {
+async fn seed_claimed(pool: &TestPool, task_id: Uuid, origin: TaskOrigin) -> DateTime<Utc> {
     sql::query_scalar(
         "INSERT INTO horsies_tasks (
             id, task_name, queue_name, priority, input, task_options, execution,
@@ -69,13 +69,13 @@ async fn seed_claimed(pool: &TestPool, task_id: Uuid, is_workflow_task: bool) ->
             status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
             started_at, finalizing_at, finalizing_by_worker_id,
             worker_pid, worker_hostname, worker_process_name,
-            retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+            retry_count, max_retries, next_retry_at, good_until, task_origin,
             updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
         ) VALUES (
             $1, 'p1_task', 'default', 100, 'null', NULL, 'ISOLATED',
             'standard_30d', NOW(), NOW(),
-            CASE WHEN $2 THEN NULL ELSE 1 END,
-            CASE WHEN $2 THEN NULL ELSE decode(repeat('00', 32), 'hex') END, NULL,
+            CASE WHEN $2 = 'GRAPH_NODE' THEN NULL ELSE 1 END,
+            CASE WHEN $2 = 'GRAPH_NODE' THEN NULL ELSE decode(repeat('00', 32), 'hex') END, NULL,
             'CLAIMED', NOW(), NOW(), $3, NOW() + interval '1 minute',
             NULL, NULL, NULL,
             NULL, NULL, NULL,
@@ -84,7 +84,7 @@ async fn seed_claimed(pool: &TestPool, task_id: Uuid, is_workflow_task: bool) ->
         ) RETURNING claimed_at",
     )
     .bind(task_id)
-    .bind(is_workflow_task)
+    .bind(origin.as_str())
     .bind(WORKER_ID)
     .fetch_one(pool)
     .await
@@ -93,11 +93,11 @@ async fn seed_claimed(pool: &TestPool, task_id: Uuid, is_workflow_task: bool) ->
 
 async fn seed_workflow(pool: &TestPool, workflow_id: Uuid) {
     sql::query(
-        "INSERT INTO horsies_workflows (
-            id, name, status, on_error, output_task_index, definition_key, depth,
-            root_workflow_id, sent_at, created_at, started_at, updated_at
-        ) VALUES ($1, 'p1_wf', 'RUNNING', 'fail', NULL, 'test.p1.v1', 0, $1,
-                  NOW(), NOW(), NOW(), NOW())",
+        "INSERT INTO horsies_runs (
+            id, name, status, on_error, output_node_index, definition_key, depth,
+            root_run_id, sent_at, created_at, started_at, updated_at, form, build_stage
+        ) VALUES ($1, 'p1_wf', 'ACTIVE', 'fail', NULL, 'test.p1.v1', 0, $1,
+                  NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')",
     )
     .bind(workflow_id)
     .execute(pool)
@@ -115,14 +115,14 @@ async fn seed_node(
     started_at: Option<DateTime<Utc>>,
 ) {
     sql::query(
-        "INSERT INTO horsies_workflow_tasks (
-            downstream_subworkflow, id, workflow_id, task_index, node_id, task_name, input,
-            queue_name, priority, dependencies, allow_failed_deps, join_type, status,
-            is_subworkflow, task_id, started_at, created_at, max_retries, execution,
+        "INSERT INTO horsies_graph_nodes (
+            downstream_child_graph, id, run_id, node_index, node_id, task_name, input,
+            queue_name, priority, dependencies, allow_failed_dependencies, join_type, status,
+            node_kind, task_id, started_at, created_at, max_retries, execution,
             retention_class_key
         ) VALUES (
-            'NONE', $1, $2, 0, 'node_0', 'p1_task', 'null', 'default', 100, '{}', FALSE,
-            'all', $3, FALSE, $4, $5, NOW(), 0, 'ISOLATED', 'standard_30d'
+            'NONE', $1, $2, 0, 'node_0', 'p1_task', 'null', 'default', 100, '{}', 'NONE',
+            'all', $3, 'TASK', $4, $5, NOW(), 0, 'ISOLATED', 'standard_30d'
         )",
     )
     .bind(node_id)
@@ -158,7 +158,7 @@ fn facts(task_id: Uuid, claimed_at: DateTime<Utc>) -> RunFacts {
 
 async fn remove_case(pool: &TestPool, workflow_id: Option<Uuid>, task_id: Uuid) {
     if let Some(workflow_id) = workflow_id {
-        sql::query("DELETE FROM horsies_workflow_tasks WHERE workflow_id = $1")
+        sql::query("DELETE FROM horsies_graph_nodes WHERE run_id = $1")
             .bind(workflow_id)
             .execute(pool)
             .await
@@ -176,7 +176,7 @@ async fn remove_case(pool: &TestPool, workflow_id: Option<Uuid>, task_id: Uuid) 
             .expect("remove the task");
     }
     if let Some(workflow_id) = workflow_id {
-        sql::query("DELETE FROM horsies_workflows WHERE id = $1")
+        sql::query("DELETE FROM horsies_runs WHERE id = $1")
             .bind(workflow_id)
             .execute(pool)
             .await
@@ -202,7 +202,7 @@ async fn workflow_task_still_transitions_node_to_running() {
         None,
     )
     .await;
-    let claimed_at = seed_claimed(&pool, task_id, true).await;
+    let claimed_at = seed_claimed(&pool, task_id, TaskOrigin::GraphNode).await;
     let (context, _peer) = context(&pool);
 
     let started = start_attempt(&context, &facts(task_id, claimed_at)).await;
@@ -219,13 +219,12 @@ async fn workflow_task_still_transitions_node_to_running() {
         Started::Stopped(reason) => panic!("a linked workflow task starts, not {reason:?}"),
         Started::Refused(refusal) => panic!("a linked workflow task starts: {}", refusal.error),
     }
-    let (node_status, node_started_at): (String, Option<DateTime<Utc>>) = sql::query_as(
-        "SELECT status, started_at FROM horsies_workflow_tasks WHERE workflow_id = $1",
-    )
-    .bind(workflow_id)
-    .fetch_one(&pool)
-    .await
-    .expect("read the node");
+    let (node_status, node_started_at): (String, Option<DateTime<Utc>>) =
+        sql::query_as("SELECT status, started_at FROM horsies_graph_nodes WHERE run_id = $1")
+            .bind(workflow_id)
+            .fetch_one(&pool)
+            .await
+            .expect("read the node");
     assert_eq!(
         node_status, "RUNNING",
         "workflow node must transition to RUNNING (gate must not skip it)"
@@ -257,9 +256,9 @@ async fn running_replay_preserves_the_first_node_start() {
         Some(first_started_at),
     )
     .await;
-    let claimed_at = seed_claimed(&pool, task_id, true).await;
+    let claimed_at = seed_claimed(&pool, task_id, TaskOrigin::GraphNode).await;
     let before: String =
-        sql::query_scalar("SELECT ctid::text FROM horsies_workflow_tasks WHERE workflow_id = $1")
+        sql::query_scalar("SELECT ctid::text FROM horsies_graph_nodes WHERE run_id = $1")
             .bind(workflow_id)
             .fetch_one(&pool)
             .await
@@ -270,14 +269,14 @@ async fn running_replay_preserves_the_first_node_start() {
 
     assert!(matches!(started, Started::Running { .. }));
     let persisted: DateTime<Utc> =
-        sql::query_scalar("SELECT started_at FROM horsies_workflow_tasks WHERE workflow_id = $1")
+        sql::query_scalar("SELECT started_at FROM horsies_graph_nodes WHERE run_id = $1")
             .bind(workflow_id)
             .fetch_one(&pool)
             .await
             .expect("read the node start");
     assert_eq!(persisted, first_started_at);
     let after: String =
-        sql::query_scalar("SELECT ctid::text FROM horsies_workflow_tasks WHERE workflow_id = $1")
+        sql::query_scalar("SELECT ctid::text FROM horsies_graph_nodes WHERE run_id = $1")
             .bind(workflow_id)
             .fetch_one(&pool)
             .await
@@ -294,7 +293,7 @@ async fn running_replay_preserves_the_first_node_start() {
 async fn plain_task_starts_running_without_workflow_update() {
     let pool = crate::test_support::migrated_pool().await;
     let task_id = Uuid::new_v4();
-    let claimed_at = seed_claimed(&pool, task_id, false).await;
+    let claimed_at = seed_claimed(&pool, task_id, TaskOrigin::Plain).await;
     let (context, _peer) = context(&pool);
 
     let started = start_attempt(&context, &facts(task_id, claimed_at)).await;
@@ -336,7 +335,7 @@ async fn handoff_preserves_link_states_and_observes_terminal_nodes() {
             let started_at = DateTime::<Utc>::from_timestamp(1_767_225_600, 0);
             seed_node(&pool, node_id, workflow_id, task_id, status, started_at).await;
         }
-        let claimed_at = seed_claimed(&pool, task_id, true).await;
+        let claimed_at = seed_claimed(&pool, task_id, TaskOrigin::GraphNode).await;
         let (context, _peer) = context(&pool);
 
         let started = start_attempt(&context, &facts(task_id, claimed_at)).await;
@@ -348,7 +347,7 @@ async fn handoff_preserves_link_states_and_observes_terminal_nodes() {
         };
 
         let persisted: Option<String> =
-            sql::query_scalar("SELECT status FROM horsies_workflow_tasks WHERE id = $1")
+            sql::query_scalar("SELECT status FROM horsies_graph_nodes WHERE id = $1")
                 .bind(node_id)
                 .fetch_optional(&pool)
                 .await
@@ -387,9 +386,9 @@ async fn handoff_preserves_link_states_and_observes_terminal_nodes() {
     let node_id = Uuid::new_v4();
     seed_workflow(&pool, workflow_id).await;
     seed_node(&pool, node_id, workflow_id, task_id, "ENQUEUED", None).await;
-    let claimed_at = seed_claimed(&pool, task_id, true).await;
+    let claimed_at = seed_claimed(&pool, task_id, TaskOrigin::GraphNode).await;
     let mut held = pool.begin().await.expect("begin the node update");
-    sql::query("UPDATE horsies_workflow_tasks SET status = 'FAILED' WHERE id = $1")
+    sql::query("UPDATE horsies_graph_nodes SET status = 'FAILED' WHERE id = $1")
         .bind(node_id)
         .execute(&mut *held)
         .await
@@ -420,7 +419,7 @@ async fn handoff_preserves_link_states_and_observes_terminal_nodes() {
         Started::Stopped(StopReason::OrphanCancelled)
     ));
     let node_status: String =
-        sql::query_scalar("SELECT status FROM horsies_workflow_tasks WHERE id = $1")
+        sql::query_scalar("SELECT status FROM horsies_graph_nodes WHERE id = $1")
             .bind(node_id)
             .fetch_one(&pool)
             .await
@@ -431,13 +430,13 @@ async fn handoff_preserves_link_states_and_observes_terminal_nodes() {
 
 /// With the orphan self-heal of the run on, the start of a workflow task
 /// that no node links ends `ORPHAN_CANCELLED`, and the stop before start
-/// moved the row to history as CANCELLED with `WORKFLOW_CHECK_FAILED`, in
+/// moved the row to history as CANCELLED with `RUN_CHECK_FAILED`, in
 /// the child.
 #[tokio::test]
 async fn an_unlinked_task_is_cancelled_in_the_child_when_the_self_heal_is_on() {
     let pool = crate::test_support::migrated_pool().await;
     let task_id = Uuid::new_v4();
-    let claimed_at = seed_claimed(&pool, task_id, true).await;
+    let claimed_at = seed_claimed(&pool, task_id, TaskOrigin::GraphNode).await;
     let (context, _peer) = context(&pool);
 
     let started = start_attempt(
@@ -458,7 +457,7 @@ async fn an_unlinked_task_is_cancelled_in_the_child_when_the_self_heal_is_on() {
     .await
     .expect("read the history row");
     assert_eq!(status, "CANCELLED");
-    assert_eq!(error_code.as_deref(), Some("WORKFLOW_CHECK_FAILED"));
+    assert_eq!(error_code.as_deref(), Some("RUN_CHECK_FAILED"));
     remove_case(&pool, None, task_id).await;
 }
 
@@ -469,7 +468,7 @@ async fn an_unlinked_task_is_cancelled_in_the_child_when_the_self_heal_is_on() {
 async fn an_unlinked_task_stays_claimed_when_the_self_heal_is_off() {
     let pool = crate::test_support::migrated_pool().await;
     let task_id = Uuid::new_v4();
-    let claimed_at = seed_claimed(&pool, task_id, true).await;
+    let claimed_at = seed_claimed(&pool, task_id, TaskOrigin::GraphNode).await;
     let (context, _peer) = context(&pool);
 
     let started = start_attempt(
@@ -514,7 +513,7 @@ async fn a_node_update_refused_for_good_refuses_the_start() {
     let node_id = Uuid::new_v4();
     seed_workflow(&pool, workflow_id).await;
     seed_node(&pool, node_id, workflow_id, task_id, "ENQUEUED", None).await;
-    let claimed_at = seed_claimed(&pool, task_id, true).await;
+    let claimed_at = seed_claimed(&pool, task_id, TaskOrigin::GraphNode).await;
     let _refusal = sql::raw_sql(&format!(
         "CREATE FUNCTION test_refuse_node_running() RETURNS trigger LANGUAGE plpgsql AS $$
          BEGIN
@@ -524,7 +523,7 @@ async fn a_node_update_refused_for_good_refuses_the_start() {
              RETURN NEW;
          END
          $$;
-         CREATE TRIGGER test_refuse_node_running BEFORE UPDATE ON horsies_workflow_tasks
+         CREATE TRIGGER test_refuse_node_running BEFORE UPDATE ON horsies_graph_nodes
              FOR EACH ROW EXECUTE FUNCTION test_refuse_node_running();"
     ))
     .execute(&pool)
@@ -560,7 +559,7 @@ async fn a_node_update_refused_for_good_refuses_the_start() {
         ),
     );
     let node_status: String =
-        sql::query_scalar("SELECT status FROM horsies_workflow_tasks WHERE id = $1")
+        sql::query_scalar("SELECT status FROM horsies_graph_nodes WHERE id = $1")
             .bind(node_id)
             .fetch_one(&pool)
             .await

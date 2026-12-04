@@ -144,7 +144,7 @@ async fn seed_task(pool: &TestPool, task_id: Uuid, seed: &RowSeed<'_>) {
             claimed_at, claimed_by_worker_id, claim_expires_at, started_at,
             finalizing_at, finalizing_by_worker_id, worker_pid, worker_hostname,
             worker_process_name, retry_count, max_retries, next_retry_at, good_until,
-            is_workflow_task, updated_at, retain_rerun_input, rerun_of_task_id,
+            task_origin, updated_at, retain_rerun_input, rerun_of_task_id,
             rerun_root_task_id
         ) VALUES (
             $1, 'runner_beat_spec', 'default', 100, '{}', NULL, 'ISOLATED',
@@ -154,7 +154,7 @@ async fn seed_task(pool: &TestPool, task_id: Uuid, seed: &RowSeed<'_>) {
             NOW() - interval '30 minutes',
             CASE WHEN $5 THEN NOW() END, CASE WHEN $5 THEN $4 END, $6, 'beat-host',
             'beat-process', 0, 0, NULL, NULL,
-            FALSE, NOW(), FALSE, NULL,
+            'PLAIN', NOW(), FALSE, NULL,
             NULL
         )",
     )

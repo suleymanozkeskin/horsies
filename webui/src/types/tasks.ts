@@ -15,6 +15,12 @@ export type TaskStatus =
   | 'EXPIRED'
   | (string & {});
 
+/** Where a task row came from, closed. Only `PLAIN` is a task that a user sent
+ * on its own; every other origin is owned by a run. */
+export const TASK_ORIGINS = ['PLAIN', 'GRAPH_NODE', 'RUN_ACTION', 'RUN_REACTION'] as const;
+
+export type TaskOrigin = (typeof TASK_ORIGINS)[number];
+
 /** Error-code taxonomy family. Mirrors the backend `error_category`. */
 export type ErrorCategory =
   | 'OPERATIONAL'
@@ -32,7 +38,7 @@ export interface TaskSummary {
   priority: number;
   retry_count: number;
   max_retries: number;
-  is_workflow_task: boolean;
+  task_origin: TaskOrigin;
   error_code: string | null;
   error_category: ErrorCategory | null;
   worker_hostname: string | null;
@@ -155,10 +161,10 @@ export interface TaskDetail {
   task_name: string;
   queue: string;
   priority: number;
-  is_workflow_task: boolean;
+  task_origin: TaskOrigin;
   error_category: ErrorCategory | null;
   attempts: TaskAttempt[];
-  /** Owning run when `is_workflow_task`; null for a standalone task, and null
+  /** Owning run when `task_origin` is not `PLAIN`; null for a standalone task, and null
    * on any server that predates this field. */
   workflow_id: string | null;
   /** The row's node index within that run — the deep-link target. */

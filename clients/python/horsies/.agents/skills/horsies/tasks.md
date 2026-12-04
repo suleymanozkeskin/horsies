@@ -208,7 +208,7 @@ def show_total(handle: TaskHandle[int]) -> None:
 |---|---|---|
 | `ReadWaitTimeout` | `RetrievalCode.WAIT_TIMEOUT` | The task or the workflow had not ended when the wait limit passed. It may still run |
 | `ReadTaskNotFound` | `RetrievalCode.TASK_NOT_FOUND` | Neither the live table nor the task history holds the task. A handle built by id can race the commit of its send |
-| `ReadWorkflowNotFound` | `RetrievalCode.WORKFLOW_NOT_FOUND` | No workflow has the id of the handle |
+| `ReadWorkflowNotFound` | `RetrievalCode.RUN_NOT_FOUND` | No workflow has the id of the handle |
 | `ReadNodeNotFound` | `RetrievalCode.NODE_NOT_FOUND` | `WorkflowHandle.result_for()`: the workflow has no node of the id |
 | `ReadResultNotAvailable` | `RetrievalCode.RESULT_NOT_AVAILABLE` | The task reached a terminal status and stored no result, or a handle with no broker holds no result |
 | `ReadResultNotReady` | `RetrievalCode.RESULT_NOT_READY` | `WorkflowHandle.result_for()`: the node exists and stores no result yet |
@@ -219,7 +219,7 @@ def show_total(handle: TaskHandle[int]) -> None:
 | `ReadUnknownCustomCode` | `RetrievalCode.UNKNOWN_CUSTOM_CODE` | The stored error has a custom code that the declared `Enum` does not name (a row of another version of the task); `custom_code` is the stored text |
 | `ReadDatabaseError` | `OperationalCode.DATABASE_ERROR` | The database, the connection or the core call failed. A later read may succeed |
 | `ReadNoTypeAvailable` | `ContractCode.NO_TYPE_AVAILABLE` | The stored value succeeded, and this process has no declared type to read it with: the handle was built by id, or the task or workflow is not registered here |
-| `ReadWorkflowContextMissingId` | `ContractCode.WORKFLOW_CONTEXT_MISSING_ID` | `WorkflowHandle.result_for()` got a node with no `node_id`. Nothing was read |
+| `ReadGraphContextMissingId` | `ContractCode.GRAPH_CONTEXT_MISSING_ID` | `WorkflowHandle.result_for()` got a node with no `node_id`. Nothing was read |
 
 ## `TaskError`
 
@@ -281,13 +281,13 @@ Infra-level failures during task execution, brokering, or worker processing:
 - `WORKER_RESOLUTION_ERROR` — task name not found in registry
 - `WORKER_SERIALIZATION_ERROR` — failed to serialize/deserialize arguments; also an `args_from` result whose stored error holds a custom code that the upstream task does not declare
 - `RESULT_DESERIALIZATION_ERROR` — a stored result or a stored workflow error is corrupt or does not decode (`read_error.code` of `ReadResultDeserializationError`)
-- `WORKFLOW_ENQUEUE_FAILED` — workflow node failed during enqueue
-- `SUBWORKFLOW_LOAD_FAILED` — sub-workflow definition could not be loaded
-- `WORKFLOW_RECOVERY_LIMIT_REACHED` — workflow recovery raised a persistent error in `workflow_recovery_failure_limit` reaper passes, so the workflow failed closed
-- `SUBWORKFLOW_DEPTH_LIMIT_REACHED` — the engine did not start a child workflow, because its depth would pass 32
+- `RUN_ENQUEUE_FAILED` — workflow node failed during enqueue
+- `CHILD_GRAPH_LOAD_FAILED` — sub-workflow definition could not be loaded
+- `RUN_RECOVERY_LIMIT_REACHED` — workflow recovery raised a persistent error in `workflow_recovery_failure_limit` reaper passes, so the workflow failed closed
+- `CHILD_GRAPH_DEPTH_LIMIT_REACHED` — the engine did not start a child workflow, because its depth would pass 32
 - `TASK_BLOCKED_LOOP` — the task held the event loop of its shared async child past the block limit (5 s), before its `timeout_ms`; the worker killed the child, and a retry runs in an isolated child
 - `NEIGHBOUR_BLOCKED_LOOP` — another task held the event loop of this task's shared async child past the block limit, before this task's `timeout_ms`; the worker killed the child
-- `WORKFLOW_START_INCOMPLETE` — a RUNNING workflow has no node rows: its start did not finish, and recovery failed it
+- `RUN_START_INCOMPLETE` — a RUNNING workflow has no node rows: its start did not finish, and recovery failed it
 - `START_REFUSED` — the database refused the start of the attempt for good, or its answer did not decode; no task code ran, and the worker charged the attempt (a retry runs only when `retry_for` names this code)
 
 ### `ContractCode`
@@ -296,7 +296,7 @@ Violations of the declared API contract between task author and library:
 
 <!-- members: ContractCode -->
 - `RETURN_TYPE_MISMATCH` — returned value doesn't fit the declared type, or is not `Ok` or `Err`, including `None`
-- `WORKFLOW_CONTEXT_MISSING_ID` — a context read got a node with no `node_id` (`read_error.code` of `ReadWorkflowContextMissingId`; the code of `WorkflowContextMissingId`)
+- `GRAPH_CONTEXT_MISSING_ID` — a context read got a node with no `node_id` (`read_error.code` of `ReadGraphContextMissingId`; the code of `GraphContextMissingId`)
 - `NODE_NOT_IN_CONTEXT` — a context read got a node with an id that is not in the context (the code of `NodeNotInContext`)
 - `NO_TYPE_AVAILABLE` — a typed decode needs the success type, but the task or workflow is not registered locally (for example a handle built from an id) (`read_error.code` of `ReadNoTypeAvailable`)
 
@@ -307,7 +307,7 @@ The `code` of a read error (`read_error.code`) when `handle.get()` / `handle.res
 <!-- members: RetrievalCode -->
 - `WAIT_TIMEOUT` — `ReadWaitTimeout`: `get()` timed out; task may still be running, not cached, re-pollable
 - `TASK_NOT_FOUND` — `ReadTaskNotFound`: task ID does not exist
-- `WORKFLOW_NOT_FOUND` — `ReadWorkflowNotFound`: workflow ID does not exist, or retention removed the workflow after `get()` read its terminal status
+- `RUN_NOT_FOUND` — `ReadWorkflowNotFound`: workflow ID does not exist, or retention removed the workflow after `get()` read its terminal status
 - `NODE_NOT_FOUND` — `ReadNodeNotFound`: the workflow has no node of the id that `result_for()` asked for
 - `RESULT_NOT_AVAILABLE` — `ReadResultNotAvailable`: the task reached a terminal status and stored no result
 - `RESULT_NOT_READY` — `ReadResultNotReady`: the workflow node exists and stores no result yet
@@ -324,14 +324,14 @@ Terminal lifecycle outcomes for tasks and workflows:
 - `TASK_CANCELLED` — task was cancelled
 - `TASK_EXPIRED` — task's `good_until` deadline passed before execution started (PENDING or CLAIMED)
 - `TASK_TIMEOUT` — task exceeded its `timeout_ms`; child process killed, retry opt-in via `retry_for`
-- `WORKFLOW_PAUSED` — workflow is paused
-- `WORKFLOW_EXPIRED` — a paused workflow passed `paused_workflow_cancel_after` and expired; `data` holds the policy name and the age
-- `WORKFLOW_FAILED` — workflow has failed
-- `WORKFLOW_CANCELLED` — workflow was cancelled
+- `RUN_PAUSED` — workflow is paused
+- `RUN_EXPIRED` — a paused workflow passed `paused_workflow_cancel_after` and expired; `data` holds the policy name and the age
+- `RUN_FAILED` — workflow has failed
+- `RUN_CANCELLED` — workflow was cancelled
 - `UPSTREAM_SKIPPED` — upstream task was skipped
-- `SUB_WORKFLOW_FAILED` — sub-workflow has failed
-- `WORKFLOW_SUCCESS_CASE_NOT_MET` — success condition not satisfied
-- `WORKFLOW_OUTPUT_SKIPPED` — a `COMPLETED` workflow has no output: its output node is SKIPPED, and a success case does not require that node
+- `CHILD_RUN_FAILED` — sub-workflow has failed
+- `RUN_SUCCESS_CASE_NOT_MET` — success condition not satisfied
+- `RUN_OUTPUT_SKIPPED` — a `COMPLETED` workflow has no output: its output node is SKIPPED, and a success case does not require that node
 
 ### Reserved Built-In Codes
 
@@ -975,7 +975,7 @@ from horsies import (
     ReadResult, TaskOutcome, Succeeded, Failed, ReadError,
     ReadWaitTimeout, ReadTaskNotFound, ReadWorkflowNotFound, ReadNodeNotFound, ReadResultNotAvailable, ReadResultNotReady,
     ReadWaitInsideTask, ReadAsyncContext, ReadInvalidInput, ReadResultDeserializationError, ReadUnknownCustomCode,
-    ReadDatabaseError, ReadNoTypeAvailable, ReadWorkflowContextMissingId,
+    ReadDatabaseError, ReadNoTypeAvailable, ReadGraphContextMissingId,
     # The run of a task: cancel state
     TaskRuntime, RunCancelState, CancelNotRequested, CancelRequested, CancelCause,
     # Error code families

@@ -58,12 +58,12 @@ async def _seed_paused_workflow_with_claimed_node(
                     id, task_name, queue_name, priority, input, status, sent_at,
                     enqueued_at, created_at, updated_at, retry_count, max_retries,
                     claimed_at, claimed_by_worker_id, claim_expires_at,
-                    is_workflow_task, retention_class_key, command_fingerprint_version,
+                    task_origin, retention_class_key, command_fingerprint_version,
                     command_fingerprint, retain_rerun_input, execution
                 ) VALUES (
                     :id, 'abandon_after_resume', 'default', 100, '{}', 'CLAIMED',
                     :sent_at, NOW(), NOW(), NOW(), 0, 0, :claimed_at, :worker_id,
-                    NOW() + interval '1 minute', TRUE, 'standard_30d', NULL, NULL,
+                    NOW() + interval '1 minute', 'GRAPH_NODE', 'standard_30d', NULL, NULL,
                     FALSE, 'ISOLATED'
                 )
         """),
@@ -77,24 +77,24 @@ async def _seed_paused_workflow_with_claimed_node(
     )
     await session.execute(
         text("""
-            INSERT INTO horsies_workflows
-                (id, name, status, on_error, depth, root_workflow_id,
-                 sent_at, created_at, started_at, updated_at)
+            INSERT INTO horsies_runs
+                (id, name, status, on_error, depth, root_run_id,
+                 sent_at, created_at, started_at, updated_at, form, build_stage)
             VALUES (:id, 'abandon_after_resume_wf', 'PAUSED', 'fail', 0, :id,
-                    NOW(), NOW(), NOW(), NOW())
+                    NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')
         """),
         {'id': workflow_id},
     )
     await session.execute(
         text("""
-            INSERT INTO horsies_workflow_tasks
-                (downstream_subworkflow, id, workflow_id, task_index, node_id, task_name, input,
+            INSERT INTO horsies_graph_nodes
+                (downstream_child_graph, id, run_id, node_index, node_id, task_name, input,
                  queue_name, priority, dependencies,
-                 allow_failed_deps, join_type, is_subworkflow, status,
+                 allow_failed_dependencies, join_type, node_kind, status,
                  task_id, created_at,
                  max_retries, execution, retention_class_key)
             VALUES ('NONE', :id, :workflow_id, 0, 'node_0', 'abandon_after_resume',
-                    '{}', 'default', 100, '{}', FALSE, 'all', FALSE,
+                    '{}', 'default', 100, '{}', 'NONE', 'all', 'TASK',
                     'ENQUEUED', :task_id, NOW(),
                     0, 'ISOLATED', 'standard_30d')
         """),
@@ -114,9 +114,9 @@ async def _node_and_task(
         await session.execute(
             text("""
                 SELECT wt.status, wt.task_id, w.status AS workflow_status
-                FROM horsies_workflow_tasks wt
-                JOIN horsies_workflows w ON w.id = wt.workflow_id
-                WHERE wt.workflow_id = CAST(:wf AS uuid)
+                FROM horsies_graph_nodes wt
+                JOIN horsies_runs w ON w.id = wt.run_id
+                WHERE wt.run_id = CAST(:wf AS uuid)
             """),
             {'wf': workflow_id},
         )
@@ -149,12 +149,12 @@ async def _seed_claimed_task(
                     id, task_name, queue_name, priority, input, status, sent_at,
                     enqueued_at, created_at, updated_at, retry_count, max_retries,
                     claimed_at, claimed_by_worker_id, claim_expires_at, good_until,
-                    is_workflow_task, retention_class_key, command_fingerprint_version,
+                    task_origin, retention_class_key, command_fingerprint_version,
                     command_fingerprint, retain_rerun_input, execution
                 ) VALUES (
                     :id, 'shared_lifecycle', 'default', 100, '{}', 'CLAIMED', :sent_at,
                     NOW(), NOW(), NOW(), 0, 0, :claimed_at, :worker_id,
-                    NOW() + interval '1 minute', :good_until, FALSE, 'standard_30d', 1,
+                    NOW() + interval '1 minute', :good_until, 'PLAIN', 'standard_30d', 1,
                     :command_fingerprint, FALSE, 'ISOLATED'
                 )
         """),

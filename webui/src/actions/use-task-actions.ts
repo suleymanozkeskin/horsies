@@ -60,7 +60,7 @@ export function useTaskActions(
     detail === undefined
       ? null
       : {
-          isWorkflowTask: detail.is_workflow_task,
+          origin: detail.task_origin,
           status: detail.task_row.status,
         };
 

@@ -1,17 +1,17 @@
 //! The read of the claim state of each run of a worker,
-//! `horsies_run_claim_states` (migration 1011): one case per state and
+//! `horsies_claim_states` (migration 1011): one case per state and
 //! evidence, the order and the duplicates of the input, and the refusals.
 
 use super::*;
 
-/// The most pairs that one call of `horsies_run_claim_states` takes.
+/// The most pairs that one call of `horsies_claim_states` takes.
 const RUN_CLAIM_STATES_MAX_PAIRS: usize = 1000;
 
 /// The read of the claim states. Parameters: `$1` worker id, `$2` task ids,
 /// `$3` claim generations.
 const RUN_CLAIM_STATES_SQL: &str = "
     SELECT task_id, claimed_at, state, evidence
-    FROM horsies_run_claim_states(
+    FROM horsies_claim_states(
         CAST($1 AS text), CAST($2 AS uuid[]), CAST($3 AS timestamptz[])
     )
 ";
@@ -27,7 +27,7 @@ const MARK_FINALIZING_SQL: &str = "
 /// One answer row: the pair, the state and the evidence.
 type ClaimStateRow = (Uuid, DateTime<Utc>, String, String);
 
-/// The rows that `horsies_run_claim_states` returns for `worker_id` and
+/// The rows that `horsies_claim_states` returns for `worker_id` and
 /// `pairs`.
 async fn claim_states(
     session: &Session,
@@ -73,7 +73,7 @@ fn other_generation() -> DateTime<Utc> {
 #[tokio::test]
 async fn a_claimed_row_of_this_claim_is_held_not_started() {
     let session = covered().await;
-    let task_id = seed(&session, &Seed::claimed_by_this_worker("CLAIMED", false)).await;
+    let task_id = seed(&session, &Seed::claimed_by_this_worker("CLAIMED", "PLAIN")).await;
 
     assert_eq!(
         state_of(&session, task_id, generation()).await,
@@ -86,7 +86,7 @@ async fn a_claimed_row_of_this_claim_is_held_not_started() {
 #[tokio::test]
 async fn a_running_row_of_this_claim_is_held_running() {
     let session = covered().await;
-    let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", false)).await;
+    let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", "PLAIN")).await;
 
     assert_eq!(
         state_of(&session, task_id, generation()).await,
@@ -100,7 +100,7 @@ async fn a_running_row_of_this_claim_is_held_running() {
 #[tokio::test]
 async fn a_running_row_with_the_marker_is_held_finalizing() {
     let session = covered().await;
-    let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", false)).await;
+    let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", "PLAIN")).await;
     let marked = run(
         &session,
         "set the finalizing marker",
@@ -121,7 +121,7 @@ async fn a_running_row_with_the_marker_is_held_finalizing() {
 #[tokio::test]
 async fn a_task_cancelled_at_this_claim_is_cancelled_by_the_operator() {
     let session = covered().await;
-    let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", false)).await;
+    let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", "PLAIN")).await;
     let _applied = cancel_admin(&session, task_id, true).await;
 
     assert_eq!(
@@ -143,19 +143,19 @@ async fn a_live_row_at_another_claim_is_lost_live_at_other_claim() {
             status: "RUNNING",
             worker_id: Some(OTHER_WORKER),
             claimed_at: Some(generation()),
-            is_workflow_task: false,
+            task_origin: "PLAIN",
         },
     )
     .await;
-    let claimed_again = seed(&session, &Seed::claimed_by_this_worker("CLAIMED", false)).await;
-    let running_again = seed(&session, &Seed::claimed_by_this_worker("RUNNING", false)).await;
+    let claimed_again = seed(&session, &Seed::claimed_by_this_worker("CLAIMED", "PLAIN")).await;
+    let running_again = seed(&session, &Seed::claimed_by_this_worker("RUNNING", "PLAIN")).await;
     let pending = seed(
         &session,
         &Seed {
             status: "PENDING",
             worker_id: None,
             claimed_at: None,
-            is_workflow_task: false,
+            task_origin: "PLAIN",
         },
     )
     .await;
@@ -188,9 +188,9 @@ async fn a_live_row_at_another_claim_is_lost_live_at_other_claim() {
 #[tokio::test]
 async fn a_task_in_history_of_another_end_is_lost_in_history() {
     let session = covered().await;
-    let failed = seed(&session, &Seed::claimed_by_this_worker("RUNNING", false)).await;
+    let failed = seed(&session, &Seed::claimed_by_this_worker("RUNNING", "PLAIN")).await;
     force_terminal(&session, failed, "FAILED", "FAIL_STALE").await;
-    let cancelled = seed(&session, &Seed::claimed_by_this_worker("RUNNING", false)).await;
+    let cancelled = seed(&session, &Seed::claimed_by_this_worker("RUNNING", "PLAIN")).await;
     let _applied = cancel_admin(&session, cancelled, true).await;
 
     for (case, task_id, claimed_at) in [
@@ -225,9 +225,9 @@ async fn a_task_that_this_claim_ended_is_ended_by_this_claim() {
         "EXPIRE_CLAIMED",
         "CANCEL_ORPHAN",
         "PAUSE_ABANDON_CLAIM",
-        "WORKFLOW_CANCEL_CLAIM",
+        "RUN_CANCEL_CLAIM",
     ] {
-        let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", false)).await;
+        let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", "PLAIN")).await;
         let status = match kind {
             "COMPLETE_LOCKED" | "COMPLETE_FUSED" => "COMPLETED",
             "FAIL_RUNNING" => "FAILED",
@@ -243,13 +243,13 @@ async fn a_task_that_this_claim_ended_is_ended_by_this_claim() {
             status: "RUNNING",
             worker_id: Some(OTHER_WORKER),
             claimed_at: Some(generation()),
-            is_workflow_task: false,
+            task_origin: "PLAIN",
         },
     )
     .await;
     force_terminal(&session, other_owner, "COMPLETED", "COMPLETE_LOCKED").await;
-    let batch = seed(&session, &Seed::claimed_by_this_worker("CLAIMED", false)).await;
-    force_terminal(&session, batch, "CANCELLED", "WORKFLOW_CANCEL_CLAIM_BATCH").await;
+    let batch = seed(&session, &Seed::claimed_by_this_worker("CLAIMED", "PLAIN")).await;
+    force_terminal(&session, batch, "CANCELLED", "RUN_CANCEL_CLAIM_BATCH").await;
 
     for (kind, task_id) in &own_ends {
         assert_eq!(
@@ -265,7 +265,7 @@ async fn a_task_that_this_claim_ended_is_ended_by_this_claim() {
     }
     for (case, task_id) in [
         ("COMPLETE_LOCKED of another worker", other_owner),
-        ("WORKFLOW_CANCEL_CLAIM_BATCH at this claim", batch),
+        ("RUN_CANCEL_CLAIM_BATCH at this claim", batch),
     ] {
         assert_eq!(
             state_of(&session, task_id, generation()).await,
@@ -292,7 +292,7 @@ async fn a_task_in_neither_table_is_lost_not_found() {
 #[tokio::test]
 async fn the_read_answers_each_distinct_pair_once_in_input_order() {
     let session = covered().await;
-    let running = seed(&session, &Seed::claimed_by_this_worker("RUNNING", false)).await;
+    let running = seed(&session, &Seed::claimed_by_this_worker("RUNNING", "PLAIN")).await;
     let missing = Uuid::new_v4();
 
     let rows = claim_states(

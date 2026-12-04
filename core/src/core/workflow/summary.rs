@@ -2,9 +2,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
 use crate::core::codec::{check_json_text, object_members, JsonText, StrictJsonError};
-use crate::core::workflow::status::WorkflowStatus;
+use crate::core::workflow::status::RunState;
 
-/// Summary of a terminal sub-workflow, stored in `horsies_workflow_tasks.sub_workflow_summary` of its parent
+/// Summary of a terminal sub-workflow, stored in `horsies_graph_nodes.child_run_summary` of its parent
 /// node.
 ///
 /// The stored JSON has exactly Python's seven keys, with `null` kept for an absent output or error summary
@@ -12,8 +12,8 @@ use crate::core::workflow::status::WorkflowStatus;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SubWorkflowSummary {
     /// Terminal status of the child workflow (`COMPLETED`, `FAILED`, `CANCELLED` or `EXPIRED`). A stored
-    /// status outside [`WorkflowStatus`] does not decode.
-    pub status: WorkflowStatus,
+    /// status outside [`RunState`] does not decode.
+    pub status: RunState,
 
     /// The child's output value, as its stored text: set only when the child is COMPLETED and its stored result
     /// is an ok value. An integer outside the `i64` and `u64` range keeps every digit.
@@ -62,7 +62,7 @@ pub enum SummaryRefused {
 
 impl SubWorkflowSummary {
     /// Reads a stored summary text with Python's rules (`loads_json`, then `SubWorkflowSummary.from_json`): strict
-    /// JSON; an object; `status` a string that names a [`WorkflowStatus`]; the four counts non-negative integers;
+    /// JSON; an object; `status` a string that names a [`RunState`]; the four counts non-negative integers;
     /// `error_summary` a string or `null` (missing reads as `null`); `output` any value (missing or `null` reads
     /// as `None`), kept as its stored text. Other keys are ignored, as Python ignores them. No member is read
     /// into a `serde_json::Value`. Pure.
@@ -76,7 +76,7 @@ impl SubWorkflowSummary {
         let status = match member(&members, "status").map(RawValue::get) {
             Some(status) if status.starts_with('"') => {
                 let status = string_of_checked(status);
-                WorkflowStatus::try_from(status.as_str())
+                RunState::try_from(status.as_str())
                     .map_err(|status| SummaryRefused::UnknownStatus { status })?
             }
             other => {
@@ -181,7 +181,7 @@ mod tests {
     #[test]
     fn stored_json_has_python_keys_with_nulls_kept() {
         let summary = SubWorkflowSummary {
-            status: WorkflowStatus::Failed,
+            status: RunState::Failed,
             output: None,
             total_nodes: 5,
             completed_nodes: 3,
@@ -210,7 +210,7 @@ mod tests {
     #[test]
     fn serde_round_trip_with_output_and_error_summary() {
         let summary = SubWorkflowSummary {
-            status: WorkflowStatus::Completed,
+            status: RunState::Completed,
             output: Some(JsonText::parse(r#"{"result": 42}"#).unwrap()),
             total_nodes: 3,
             completed_nodes: 3,
@@ -262,7 +262,7 @@ mod tests {
             r#"{"status": "FAILED", "total_nodes": 2, "completed_nodes": 1, "failed_nodes": 1, "skipped_nodes": -0, "output": null, "other": [1]}"#,
         )
         .unwrap();
-        assert_eq!(read.status, WorkflowStatus::Failed);
+        assert_eq!(read.status, RunState::Failed);
         assert_eq!(read.output, None);
         assert_eq!(read.error_summary, None);
         assert_eq!(

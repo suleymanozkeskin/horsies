@@ -19,7 +19,7 @@ use crate::core::lifecycle::{FailedAttemptOutcome, OwnedClaim};
 use crate::core::task::result::TaskResult;
 use crate::core::task::Execution;
 use crate::worker::execution::{persist_terminal_state, FinalizeOutcome};
-use crate::worker::executor::slots::{ClaimedTask, RetryFacts, TaskKind};
+use crate::worker::executor::slots::{ClaimedTask, RetryFacts, TaskOrigin};
 use crate::worker::recovery::on_test_pool::mark_stale_running_as_failed;
 use crate::worker::retry::read_stored_options;
 
@@ -141,7 +141,7 @@ async fn replay_does_not_create_duplicate_attempt() {
         queue_name: "default".to_owned(),
         claimed_at: generation(),
         execution: Execution::SharedAsync,
-        kind: TaskKind::Plain,
+        task_origin: TaskOrigin::Plain,
         retry: RetryFacts {
             retry_count: 0,
             max_retries: 0,

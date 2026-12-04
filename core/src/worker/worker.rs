@@ -71,7 +71,7 @@ use crate::worker::executor::slots::{
     describe_claim_plan, guard_new_kind_baselines, start_children, unserved_classes_line,
     watched_placement, AttemptEnd, BaselineOverLimit, ChildrenStart, ChildrenStartFailed,
     ClaimRoute, Claimed, ClaimedTask, NotRunCause, OrphanSelfHeal, OutcomeWriter, PlacementReceipt,
-    PoolBoard, PoolFailure, PoolStopReport, RetryFacts, Settlement, Submitted, TaskKind,
+    PoolBoard, PoolFailure, PoolStopReport, RetryFacts, Settlement, Submitted,
 };
 use crate::worker::executor::supervisor::{
     PreloadMode, PreloadStart, PreloadUnsupported, Spawner, SpawnerHandle, SpawnerStopReport,
@@ -987,10 +987,6 @@ impl Services {
 /// The claimed task and its input, from a claimed row. The stored options
 /// are read once, here.
 fn claimed_of(row: ClaimedRow) -> Claimed {
-    let kind = match row.is_workflow_task {
-        true => TaskKind::WorkflowTask,
-        false => TaskKind::Plain,
-    };
     Claimed {
         task: ClaimedTask {
             task_id: row.id,
@@ -998,7 +994,7 @@ fn claimed_of(row: ClaimedRow) -> Claimed {
             queue_name: row.queue_name,
             claimed_at: row.claimed_at,
             execution: row.execution,
-            kind,
+            task_origin: row.task_origin,
             retry: RetryFacts {
                 retry_count: row.retry_count,
                 max_retries: row.max_retries,
@@ -3530,6 +3526,7 @@ mod tests {
         capacity_wake, persist_ok_result, persist_terminal_state, run_phase2, send_phase2_wake,
         FinalizeOutcome, FinalizeStage, Phase2Work,
     };
+    use crate::worker::executor::slots::TaskOrigin;
 
     use crate::broker::PostgresBroker;
     use crate::core::config::recovery::RecoveryConfig;
@@ -3928,7 +3925,7 @@ mod tests {
 
     async fn clean(pool: &TestPool) {
         sql::query(
-            "TRUNCATE horsies_task_attempts, horsies_workflow_tasks, horsies_workflows, \
+            "TRUNCATE horsies_task_attempts, horsies_graph_nodes, horsies_runs, \
              horsies_tasks, horsies_heartbeats, horsies_worker_states, horsies_schedule_state CASCADE",
         )
         .execute(pool)
@@ -3978,7 +3975,7 @@ mod tests {
                     status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
                     started_at, finalizing_at, finalizing_by_worker_id,
                     worker_pid, worker_hostname, worker_process_name,
-                    retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+                    retry_count, max_retries, next_retry_at, good_until, task_origin,
                     updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
                 ) VALUES (
                     $1, 'finalize_test', $2, 100, 'null', $5, 'ISOLATED',
@@ -3987,7 +3984,7 @@ mod tests {
                     'CLAIMED', NOW(), $6, 'worker-1', NOW() + interval '1 minute',
                     NULL, NULL, NULL,
                     NULL, NULL, NULL,
-                    $3, $4, NULL, NULL, FALSE,
+                    $3, $4, NULL, NULL, 'PLAIN',
                     NOW(), FALSE, NULL, NULL
                 )",
         )
@@ -4018,7 +4015,7 @@ mod tests {
                     status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
                     started_at, finalizing_at, finalizing_by_worker_id,
                     worker_pid, worker_hostname, worker_process_name,
-                    retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+                    retry_count, max_retries, next_retry_at, good_until, task_origin,
                     updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
                 ) VALUES (
                     $1, 'finalize_test', $2, 100, 'null', $5, 'ISOLATED',
@@ -4027,7 +4024,7 @@ mod tests {
                     'RUNNING', NOW(), $6, NULL, NULL,
                     NOW(), NULL, NULL,
                     NULL, NULL, NULL,
-                    $3, $4, NULL, NULL, FALSE,
+                    $3, $4, NULL, NULL, 'PLAIN',
                     NOW(), FALSE, NULL, NULL
                 )",
         )
@@ -4057,7 +4054,7 @@ mod tests {
             queue_name: queue_name.to_owned(),
             claimed_at: test_claim_generation(),
             execution: crate::core::task::Execution::SharedAsync,
-            kind: TaskKind::Plain,
+            task_origin: TaskOrigin::Plain,
             retry,
             options: crate::worker::retry::read_stored_options(task_options),
             trace: crate::events::RunTrace::NoCarrier,
@@ -4074,14 +4071,14 @@ mod tests {
         let workflow_task_id = Uuid::new_v4();
 
         sql::query(
-            "INSERT INTO horsies_workflows (
-                id, name, status, on_error, output_task_index,
-                definition_key, depth, root_workflow_id,
-                sent_at, created_at, started_at, updated_at
+            "INSERT INTO horsies_runs (
+                id, name, status, on_error, output_node_index,
+                definition_key, depth, root_run_id,
+                sent_at, created_at, started_at, updated_at, form, build_stage
             ) VALUES (
-                $1, 'finalize_wf', 'RUNNING', 'fail', $2,
+                $1, 'finalize_wf', 'ACTIVE', 'fail', $2,
                 'test.finalize.v1', 0, $1,
-                NOW(), NOW(), NOW(), NOW()
+                NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT'
             )",
         )
         .bind(workflow_id)
@@ -4091,13 +4088,13 @@ mod tests {
         .unwrap();
 
         sql::query(
-            "INSERT INTO horsies_workflow_tasks (
-                downstream_subworkflow, id, workflow_id, task_index, node_id, task_name, input, queue_name, priority,
-                dependencies, allow_failed_deps, join_type, status, is_subworkflow, task_id,
+            "INSERT INTO horsies_graph_nodes (
+                downstream_child_graph, id, run_id, node_index, node_id, task_name, input, queue_name, priority,
+                dependencies, allow_failed_dependencies, join_type, status, node_kind, task_id,
                 created_at, max_retries, execution, retention_class_key
             ) VALUES (
-                'NONE', $1, $2, 0, 'node_0', 'finalize_test', 'null', 'default', 100, '{}', FALSE,
-                'all', 'ENQUEUED', FALSE, $3, NOW(), 0, 'ISOLATED', 'standard_30d'
+                'NONE', $1, $2, 0, 'node_0', 'finalize_test', 'null', 'default', 100, '{}', 'NONE',
+                'all', 'ENQUEUED', 'TASK', $3, NOW(), 0, 'ISOLATED', 'standard_30d'
             )",
         )
         .bind(workflow_task_id)
@@ -4108,11 +4105,11 @@ mod tests {
         .unwrap();
 
         // A task linked into a workflow is a workflow task; mirror production
-        // (workflow inserts set is_workflow_task = TRUE) so phase-2 routing,
+        // (workflow inserts set task_origin = 'GRAPH_NODE') so phase-2 routing,
         // which now reads the carried column, advances the workflow.
         sql::query(
             "UPDATE horsies_tasks
-             SET is_workflow_task = TRUE,
+             SET task_origin = 'GRAPH_NODE',
                  command_fingerprint = NULL,
                  command_fingerprint_version = NULL
              WHERE id = $1",
@@ -4168,7 +4165,7 @@ mod tests {
     }
 
     async fn fetch_workflow_state(pool: &TestPool, workflow_id: &Uuid) -> (String, Option<String>) {
-        sql::query_as("SELECT status, result FROM horsies_workflows WHERE id = $1")
+        sql::query_as("SELECT status, result FROM horsies_runs WHERE id = $1")
             .bind(*workflow_id)
             .fetch_one(pool)
             .await
@@ -4181,7 +4178,7 @@ mod tests {
         task_id: &Uuid,
     ) -> String {
         sql::query_scalar(
-            "SELECT status FROM horsies_workflow_tasks WHERE workflow_id = $1 AND task_id = $2",
+            "SELECT status FROM horsies_graph_nodes WHERE run_id = $1 AND task_id = $2",
         )
         .bind(*workflow_id)
         .bind(*task_id)
@@ -4196,8 +4193,8 @@ mod tests {
     ) -> (String, Option<Uuid>) {
         sql::query_as(
             "SELECT status, task_id
-             FROM horsies_workflow_tasks
-             WHERE workflow_id = $1
+             FROM horsies_graph_nodes
+             WHERE run_id = $1
              LIMIT 1",
         )
         .bind(*workflow_id)
@@ -4869,7 +4866,7 @@ mod tests {
             input: r#"{"n": 1}"#.to_owned(),
             task_options: Some(r#"{"timeout_ms": 2000}"#.to_owned()),
             execution: Execution::SharedThread,
-            is_workflow_task: true,
+            task_origin: TaskOrigin::GraphNode,
             claimed_at,
             retry_count: 1,
             max_retries: 3,
@@ -4890,7 +4887,7 @@ mod tests {
                 queue_name: "q".to_owned(),
                 claimed_at,
                 execution: Execution::SharedThread,
-                kind: TaskKind::WorkflowTask,
+                task_origin: TaskOrigin::GraphNode,
                 retry: RetryFacts {
                     retry_count: 1,
                     max_retries: 3,
@@ -5793,7 +5790,7 @@ mod tests {
             input,
             task_options,
             execution,
-            is_workflow_task,
+            task_origin,
             claimed_at,
             retry_count,
             max_retries,
@@ -5803,13 +5800,13 @@ mod tests {
             String,
             Option<String>,
             String,
-            bool,
+            String,
             chrono::DateTime<Utc>,
             i32,
             i32,
         ) = sql::query_as(
             "SELECT task_name, queue_name, input::text, task_options::text, execution::text,
-                    is_workflow_task, claimed_at, retry_count, max_retries
+                    task_origin, claimed_at, retry_count, max_retries
              FROM horsies_tasks WHERE id = $1",
         )
         .bind(task_id)
@@ -5827,7 +5824,7 @@ mod tests {
             input,
             task_options,
             execution: crate::core::task::Execution::Isolated,
-            is_workflow_task,
+            task_origin: TaskOrigin::parse(&task_origin).expect("a stored task origin"),
             claimed_at,
             retry_count,
             max_retries,
@@ -5952,7 +5949,7 @@ mod tests {
             worker_id: "worker-1".to_owned(),
             claimed_at: task.claimed_at,
         };
-        let is_workflow_task = task.kind.is_workflow_task();
+        let task_origin = task.task_origin;
         let log = task.log();
         match persist_ok_result(
             broker,
@@ -5960,7 +5957,7 @@ mod tests {
             log,
             &value,
             fence,
-            is_workflow_task,
+            task_origin,
             crate::core::lifecycle::AttemptPlacement::NotObserved,
             crate::worker::execution::test_end_write_deadline(broker),
         )
@@ -5973,7 +5970,7 @@ mod tests {
                 task_id,
                 log,
                 queue_name: task.queue_name,
-                is_workflow_task,
+                task_origin,
                 capacity_notified,
                 phase_two,
             },
@@ -6022,7 +6019,7 @@ mod tests {
                     status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
                     started_at, finalizing_at, finalizing_by_worker_id,
                     worker_pid, worker_hostname, worker_process_name,
-                    retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+                    retry_count, max_retries, next_retry_at, good_until, task_origin,
                     updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
                 ) VALUES (
                     $1, 'finalize_test', 'default', 100, 'null', NULL, 'ISOLATED',
@@ -6031,7 +6028,7 @@ mod tests {
                     'RUNNING', NOW(), NOW(), $2, NULL,
                     NOW(), NULL, NULL,
                     4242, 'finalize-host', 'finalize-process',
-                    0, 3, NULL, NULL, FALSE,
+                    0, 3, NULL, NULL, 'PLAIN',
                     NOW(), FALSE, NULL, NULL
                 )",
         )
@@ -6186,13 +6183,13 @@ mod tests {
     /// A node at index 1 of `workflow_id` that depends on node 0.
     async fn add_dependent_node(pool: &TestPool, workflow_id: Uuid) {
         sql::query(
-            "INSERT INTO horsies_workflow_tasks (
-                downstream_subworkflow, id, workflow_id, task_index, node_id, task_name, input,
-                queue_name, priority, dependencies, allow_failed_deps, join_type, status,
-                is_subworkflow, created_at, max_retries, execution, retention_class_key
+            "INSERT INTO horsies_graph_nodes (
+                downstream_child_graph, id, run_id, node_index, node_id, task_name, input,
+                queue_name, priority, dependencies, allow_failed_dependencies, join_type, status,
+                node_kind, created_at, max_retries, execution, retention_class_key
             ) VALUES (
                 'NONE', $1, $2, 1, 'node_1', 'finalize_dependent', '{}', 'default', 100, '{0}',
-                FALSE, 'all', 'PENDING', FALSE, NOW(), 0, 'ISOLATED', 'standard_30d'
+                'NONE', 'all', 'PENDING', 'TASK', NOW(), 0, 'ISOLATED', 'standard_30d'
             )",
         )
         .bind(Uuid::new_v4())
@@ -6207,14 +6204,14 @@ mod tests {
     async fn adopt_as_child_workflow(pool: &TestPool, child_id: Uuid) -> Uuid {
         let parent_id = Uuid::new_v4();
         sql::query(
-            "INSERT INTO horsies_workflows (
-                id, name, status, on_error, output_task_index,
-                definition_key, depth, root_workflow_id,
-                sent_at, created_at, started_at, updated_at
+            "INSERT INTO horsies_runs (
+                id, name, status, on_error, output_node_index,
+                definition_key, depth, root_run_id,
+                sent_at, created_at, started_at, updated_at, form, build_stage
             ) VALUES (
-                $1, 'finalize_parent', 'RUNNING', 'fail', NULL,
+                $1, 'finalize_parent', 'ACTIVE', 'fail', NULL,
                 'test.finalize.parent.v1', 0, $1,
-                NOW(), NOW(), NOW(), NOW()
+                NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT'
             )",
         )
         .bind(parent_id)
@@ -6222,8 +6219,8 @@ mod tests {
         .await
         .unwrap();
         sql::query(
-            "UPDATE horsies_workflows
-             SET parent_workflow_id = $1, parent_task_index = 0, depth = 1, root_workflow_id = $1
+            "UPDATE horsies_runs
+             SET parent_run_id = $1, parent_node_index = 0, depth = 1, root_run_id = $1
              WHERE id = $2",
         )
         .bind(parent_id)
@@ -6232,14 +6229,14 @@ mod tests {
         .await
         .unwrap();
         sql::query(
-            "INSERT INTO horsies_workflow_tasks (
-                downstream_subworkflow, id, workflow_id, task_index, node_id, task_name, input,
-                queue_name, priority, dependencies, allow_failed_deps, join_type, status,
-                is_subworkflow, sub_workflow_id, sub_workflow_name, sub_definition_key,
-                sub_workflow_params, created_at, started_at
+            "INSERT INTO horsies_graph_nodes (
+                downstream_child_graph, id, run_id, node_index, node_id, task_name, input,
+                queue_name, priority, dependencies, allow_failed_dependencies, join_type, status,
+                node_kind, child_run_id, child_workflow_name, child_builder_name,
+                child_input_given, created_at, started_at
             ) VALUES (
                 'NONE', $1, $2, 0, 'child_node', '__sub_workflow:finalize_wf', '{}', 'default',
-                100, '{}', FALSE, 'all', 'RUNNING', TRUE, $3, 'finalize_wf',
+                100, '{}', 'NONE', 'all', 'RUNNING', 'CHILD_GRAPH', $3, 'finalize_wf',
                 'test.finalize.v1', 'NOT_GIVEN', NOW(), NOW()
             )",
         )
@@ -6281,8 +6278,8 @@ mod tests {
         .await;
 
         let (dependent_status, dependent_task): (String, Option<Uuid>) = sql::query_as(
-            "SELECT status, task_id FROM horsies_workflow_tasks
-             WHERE workflow_id = $1 AND task_index = 1",
+            "SELECT status, task_id FROM horsies_graph_nodes
+             WHERE run_id = $1 AND node_index = 1",
         )
         .bind(workflow_id)
         .fetch_one(&pool)
@@ -6297,11 +6294,11 @@ mod tests {
                 .unwrap();
         assert_eq!(minted_status, "PENDING");
         let (workflow_status, _) = fetch_workflow_state(&pool, &workflow_id).await;
-        assert_eq!(workflow_status, "RUNNING");
+        assert_eq!(workflow_status, "ACTIVE");
     }
 
     /// The phase 2 that ends a child workflow advances the parent node after
-    /// its commit (`horsies_workflow_child_finish`): the sub-workflow node is
+    /// its commit (`horsies_run_child_finish`): the sub-workflow node is
     /// COMPLETED and the parent workflow completes.
     #[tokio::test]
     async fn phase_two_that_ends_a_child_workflow_advances_the_parent_node() {
@@ -6324,7 +6321,7 @@ mod tests {
         let (child_status, _) = fetch_workflow_state(&pool, &child_id).await;
         assert_eq!(child_status, "COMPLETED");
         let parent_node_status: String = sql::query_scalar(
-            "SELECT status FROM horsies_workflow_tasks WHERE workflow_id = $1 AND task_index = 0",
+            "SELECT status FROM horsies_graph_nodes WHERE run_id = $1 AND node_index = 0",
         )
         .bind(parent_id)
         .fetch_one(&pool)
@@ -6357,7 +6354,7 @@ mod tests {
         );
 
         let (workflow_status, workflow_result) = fetch_workflow_state(&pool, &workflow_id).await;
-        assert_eq!(workflow_status, "RUNNING");
+        assert_eq!(workflow_status, "ACTIVE");
         assert_eq!(workflow_result, None);
 
         let child_specs = crate::test_support::child_specs::TestChildSpecs::empty();
@@ -6413,7 +6410,7 @@ mod tests {
         assert_eq!(workflow_task_status, "RUNNING");
 
         let (workflow_status, workflow_result) = fetch_workflow_state(&pool, &workflow_id).await;
-        assert_eq!(workflow_status, "RUNNING");
+        assert_eq!(workflow_status, "ACTIVE");
         assert_eq!(workflow_result, None);
     }
 
@@ -6432,7 +6429,7 @@ mod tests {
         // (`horsies_tasks_command_fingerprint_by_origin`).
         sql::query(
             "UPDATE horsies_tasks
-             SET is_workflow_task = TRUE,
+             SET task_origin = 'GRAPH_NODE',
                  command_fingerprint = NULL,
                  command_fingerprint_version = NULL
              WHERE id = $1",
@@ -6475,7 +6472,7 @@ mod tests {
         let task_id = Uuid::new_v4();
         insert_claimed_task(&pool, &task_id, "default", 0, 0, None).await;
         let workflow_id = link_task_to_workflow(&pool, &task_id, Some(0)).await;
-        sql::query("UPDATE horsies_workflows SET status = 'PAUSED' WHERE id = $1")
+        sql::query("UPDATE horsies_runs SET status = 'PAUSED' WHERE id = $1")
             .bind(workflow_id)
             .execute(&pool)
             .await
@@ -6509,7 +6506,7 @@ mod tests {
         let task_id = Uuid::new_v4();
         insert_claimed_task(&pool, &task_id, "default", 0, 0, None).await;
         let workflow_id = link_task_to_workflow(&pool, &task_id, Some(0)).await;
-        sql::query("UPDATE horsies_workflows SET status = 'CANCELLED' WHERE id = $1")
+        sql::query("UPDATE horsies_runs SET status = 'CANCELLED' WHERE id = $1")
             .bind(workflow_id)
             .execute(&pool)
             .await
@@ -7026,7 +7023,7 @@ mod tests {
                  status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
                  started_at, finalizing_at, finalizing_by_worker_id,
                  worker_pid, worker_hostname, worker_process_name,
-                 retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+                 retry_count, max_retries, next_retry_at, good_until, task_origin,
                  updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
              ) VALUES (
                  $1, 'start_test', 'default', 100, '{}', NULL, 'ISOLATED',
@@ -7035,7 +7032,7 @@ mod tests {
                  'PENDING', NOW(), NULL, NULL, NULL,
                  NULL, NULL, NULL,
                  NULL, NULL, NULL,
-                 0, 0, NULL, NULL, FALSE,
+                 0, 0, NULL, NULL, 'PLAIN',
                  NOW(), FALSE, NULL, NULL
              )",
         )
@@ -7701,7 +7698,7 @@ mod tests {
                  status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
                  started_at, finalizing_at, finalizing_by_worker_id,
                  worker_pid, worker_hostname, worker_process_name,
-                 retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+                 retry_count, max_retries, next_retry_at, good_until, task_origin,
                  updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
              ) VALUES (
                  $1, 'start_test', 'default', 100, '{}', NULL, 'ISOLATED',
@@ -7710,7 +7707,7 @@ mod tests {
                  'CLAIMED', NOW(), NOW(), $2, NOW() + interval '10 seconds',
                  NULL, NULL, NULL,
                  NULL, NULL, NULL,
-                 0, 0, NULL, NULL, FALSE,
+                 0, 0, NULL, NULL, 'PLAIN',
                  NOW(), FALSE, NULL, NULL
              )",
         )

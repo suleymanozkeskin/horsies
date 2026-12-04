@@ -172,10 +172,10 @@ export async function handleCall<T>(subject: string, call: Promise<Result<T, Wor
 
 /**
  * The sub-workflow failure of `error` (Rust `subworkflow_failure`, Python `_assert_subworkflow_error`): the code
- * `SUB_WORKFLOW_FAILED`, the child `childId`, which FAILED with at least one failed task. Fails the test otherwise.
+ * `CHILD_RUN_FAILED`, the child `childId`, which FAILED with at least one failed task. Fails the test otherwise.
  */
 export function subWorkflowFailure(error: TaskError, childId: string): SubWorkflowFailure {
-  assert.deepEqual(errorCode(error), { source: "builtIn", code: "SUB_WORKFLOW_FAILED" }, errorText(error));
+  assert.deepEqual(errorCode(error), { source: "builtIn", code: "CHILD_RUN_FAILED" }, errorText(error));
 
   const failure = error.subWorkflow;
 

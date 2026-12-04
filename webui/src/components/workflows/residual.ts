@@ -5,6 +5,9 @@
 // simply allowed to finish ("finishing"). Both are normal, so neither is ever
 // styled as an error.
 
+import { assertNever } from '@/lib/exhaustive';
+import type { WorkflowRunState } from '@/types/workflows';
+
 export type ResidualState = 'draining' | 'finishing' | null;
 
 const LIVE_LEAF_STATUSES: ReadonlySet<string> = new Set(['CLAIMED', 'RUNNING']);
@@ -15,22 +18,30 @@ const LIVE_LEAF_STATUSES: ReadonlySet<string> = new Set(['CLAIMED', 'RUNNING']);
  * are still identified, only "finishing" needs the backing task.
  */
 export function residualState(
-  runStatus: string,
+  runState: WorkflowRunState | null,
   nodeStatus: string,
   leafStatus: string | null
 ): ResidualState {
   if (nodeStatus !== 'RUNNING') {
     return null;
   }
-  if (runStatus === 'CANCELLED' || runStatus === 'EXPIRED') {
-    return 'draining';
+  switch (runState) {
+    case null: // the run of the node is not loaded, or is a child run
+      return null;
+    case 'CANCELLED':
+    case 'EXPIRED':
+      return 'draining';
+    case 'PAUSED':
+      return leafStatus !== null && LIVE_LEAF_STATUSES.has(leafStatus)
+        ? 'finishing'
+        : null;
+    case 'ACTIVE':
+    case 'BLOCKED':
+    case 'RUNNING_IF_NOT_COMPLETE_ACTIONS':
+    case 'COMPLETED':
+    case 'FAILED':
+      return null;
+    default:
+      return assertNever(runState, 'run state, residual node');
   }
-  if (
-    runStatus === 'PAUSED' &&
-    leafStatus !== null &&
-    LIVE_LEAF_STATUSES.has(leafStatus)
-  ) {
-    return 'finishing';
-  }
-  return null;
 }

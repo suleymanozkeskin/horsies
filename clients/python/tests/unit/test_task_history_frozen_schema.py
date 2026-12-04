@@ -27,8 +27,8 @@ HISTORY_COLUMNS = {
     'command_fingerprint_version',
     'command_fingerprint',
     'retention_class_key',
-    'is_workflow_task',
-    'workflow_id',
+    'task_origin',
+    'run_id',
     'rerun_of_task_id',
     'rerun_root_task_id',
     'sent_at',
@@ -79,6 +79,15 @@ the codecs, the RANGE key is terminal_at, an administrative cancel stores no
 result, nothing read the input digest, and no envelope is stored by
 reference."""
 
+BASELINE_RENAMED_COLUMNS = {'task_origin': 'is_workflow_task', 'run_id': 'workflow_id'}
+"""The history columns that migration 1037 renames, by their name after the
+chain: the baseline creates them under the old name."""
+
+BASELINE_HISTORY_COLUMNS = {
+    BASELINE_RENAMED_COLUMNS.get(column, column) for column in HISTORY_COLUMNS
+}
+"""The columns of ``horsies_task_history`` as the baseline creates them."""
+
 _COLUMN_LINE = re.compile(r'^    ([a-z_][a-z0-9_]*) ', re.MULTILINE)
 
 HISTORY_DDL = baseline_table('horsies_task_history')
@@ -100,8 +109,8 @@ def _normalised(sql: str) -> str:
 
 class TestHistoryProjection:
     def test_exactly_the_baseline_columns(self) -> None:
-        assert defined_columns(HISTORY_DDL) == HISTORY_COLUMNS
-        assert len(HISTORY_COLUMNS) == 40
+        assert defined_columns(HISTORY_DDL) == BASELINE_HISTORY_COLUMNS
+        assert len(BASELINE_HISTORY_COLUMNS) == 40
 
     def test_removed_columns_are_absent(self) -> None:
         assert not HISTORY_COLUMNS & REMOVED_COLUMNS

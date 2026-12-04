@@ -107,7 +107,7 @@ fn child_of(node: &NodeRow) -> Uuid {
 }
 
 /// The sub-workflow failure of `outcome` (Python `_assert_subworkflow_error`):
-/// the code `SUB_WORKFLOW_FAILED`, the child `child_id`, which FAILED with at
+/// the code `CHILD_RUN_FAILED`, the child `child_id`, which FAILED with at
 /// least one failed task.
 fn subworkflow_failure<T: Debug, E: CustomErrorCode + Debug>(
     outcome: &TaskOutcome<T, E>,
@@ -116,7 +116,7 @@ fn subworkflow_failure<T: Debug, E: CustomErrorCode + Debug>(
     let TaskOutcome::Failed(error) = outcome else {
         panic!("expected a sub-workflow failure, got {outcome:?}");
     };
-    assert_eq!(error.code().as_str(), "SUB_WORKFLOW_FAILED");
+    assert_eq!(error.code().as_str(), "CHILD_RUN_FAILED");
     let failure = error
         .sub_workflow()
         .unwrap_or_else(|| panic!("the error {error:?} is not a sub-workflow failure"));
@@ -145,9 +145,9 @@ struct TreeRow {
 async fn tree(client: &Client, root: Uuid) -> Vec<TreeRow> {
     client
         .query(
-            "SELECT id, status::text, parent_workflow_id, parent_task_index, depth, \
-             root_workflow_id FROM horsies_workflows \
-             WHERE id = $1 OR root_workflow_id = $1 ORDER BY depth, id",
+            "SELECT id, status::text, parent_run_id, parent_node_index, depth, \
+             root_run_id FROM horsies_runs \
+             WHERE id = $1 OR root_run_id = $1 ORDER BY depth, id",
             &[&root],
         )
         .await
@@ -303,7 +303,7 @@ async fn test_subworkflow_failure_pause_policy_preserves_error_after_resume() {
     rows::wait_for_workflow_status(&client, handle.workflow_id(), "PAUSED", WORKFLOW_WAIT).await;
 
     match outcome(&handle).await {
-        TaskOutcome::Failed(error) => assert_eq!(error.code().as_str(), "WORKFLOW_PAUSED"),
+        TaskOutcome::Failed(error) => assert_eq!(error.code().as_str(), "RUN_PAUSED"),
         TaskOutcome::Succeeded(value) => panic!("the paused workflow read {value}"),
     }
     let parent = rows::workflow_node(&client, handle.workflow_id(), 0).await;
@@ -399,7 +399,7 @@ async fn test_failed_subworkflow_flows_through_args_from_and_workflow_ctx() {
         output(&handle).await,
         json!({
             "args_is_subworkflow_error": true,
-            "args_error_code": "SUB_WORKFLOW_FAILED",
+            "args_error_code": "CHILD_RUN_FAILED",
             "ctx_is_subworkflow_error": true,
             "ids_match": true,
             "summary_status": "FAILED",

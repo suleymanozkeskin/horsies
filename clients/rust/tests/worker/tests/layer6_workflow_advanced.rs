@@ -271,17 +271,17 @@ fn linear(suite: &Suite, name: &str) -> WorkflowSpecBuilder {
     spec
 }
 
-/// Put an ended workflow back to RUNNING with its nodes as they are, as a
+/// Put an ended workflow back to ACTIVE with its nodes as they are, as a
 /// finalize that never committed leaves it (Python
 /// `test_recovery_preserves_results`).
 async fn unfinalize(client: &Client, workflow_id: Uuid) {
     let changed = client
         .execute(
-            "UPDATE horsies_workflows SET status = 'RUNNING', completed_at = NULL WHERE id = $1",
+            "UPDATE horsies_runs SET status = 'ACTIVE', completed_at = NULL WHERE id = $1",
             &[&workflow_id],
         )
         .await
-        .unwrap_or_else(|error| panic!("put workflow {workflow_id} back to RUNNING: {error}"));
+        .unwrap_or_else(|error| panic!("put workflow {workflow_id} back to ACTIVE: {error}"));
     assert_eq!(changed, 1, "workflow {workflow_id} has a row");
 }
 
@@ -449,7 +449,7 @@ async fn test_resume_continues_workflow() {
     );
     let resumed = rows::workflow_status(&client, workflow_id).await;
     assert!(
-        matches!(resumed.as_deref(), Some("RUNNING" | "COMPLETED")),
+        matches!(resumed.as_deref(), Some("ACTIVE" | "COMPLETED")),
         "the workflow left PAUSED: {resumed:?}"
     );
     let nodes = ended_nodes(&suite, &handle, "COMPLETED").await;
@@ -470,7 +470,7 @@ async fn test_pause_then_cancel() {
     handle.cancel().await.expect("cancel the workflow");
     let nodes = ended_nodes(&suite, &handle, "CANCELLED").await;
     assert_eq!(nodes[3].status, "SKIPPED", "node D: {nodes:?}");
-    assert_eq!(failed_code(&handle).await, "WORKFLOW_CANCELLED");
+    assert_eq!(failed_code(&handle).await, "RUN_CANCELLED");
 }
 
 /// Python: `test_layer6_workflow_advanced.py::test_pause_idempotent`.
@@ -497,7 +497,7 @@ async fn test_resume_on_running_noop() {
     let _worker = suite.worker(Profile::Isolated1).await;
     let client = suite.client().await;
     let handle = start::<NoWorkflowOutput>(&suite, pausable(&suite)).await;
-    rows::wait_for_workflow_status(&client, handle.workflow_id(), "RUNNING", WORKFLOW_WAIT).await;
+    rows::wait_for_workflow_status(&client, handle.workflow_id(), "ACTIVE", WORKFLOW_WAIT).await;
     assert!(
         !handle.resume().await.expect("resume"),
         "a resume of a RUNNING workflow returns false"
@@ -515,7 +515,7 @@ async fn test_on_error_pause_stops_workflow() {
     rows::wait_for_workflow_status(&client, handle.workflow_id(), "PAUSED", WORKFLOW_WAIT).await;
     let nodes = rows::workflow_nodes(&client, handle.workflow_id()).await;
     assert_eq!(statuses(&nodes), vec!["COMPLETED", "FAILED", "PENDING"]);
-    assert_eq!(failed_code(&handle).await, "WORKFLOW_PAUSED");
+    assert_eq!(failed_code(&handle).await, "RUN_PAUSED");
 }
 
 /// Python: `test_layer6_workflow_advanced.py::test_on_error_pause_resume_completes`.
@@ -556,7 +556,7 @@ async fn test_cancel_cascades_to_child_workflow() {
     let _output = spec.output(child);
     let handle = start::<String>(&suite, spec).await;
     let child_id = child_workflow(&client, handle.workflow_id(), 0).await;
-    rows::wait_for_workflow_status(&client, child_id, "RUNNING", WORKFLOW_WAIT).await;
+    rows::wait_for_workflow_status(&client, child_id, "ACTIVE", WORKFLOW_WAIT).await;
     handle.cancel().await.expect("cancel the workflow");
     let _nodes = ended_nodes(&suite, &handle, "CANCELLED").await;
     rows::wait_for_workflow_status(&client, child_id, "CANCELLED", WORKFLOW_WAIT).await;
@@ -695,9 +695,9 @@ async fn test_recovery_recomputes_first_failed_error() {
     let _nodes = ended_nodes(&suite, &handle, "FAILED").await;
     let changed = client
         .execute(
-            "UPDATE horsies_workflows SET status = 'RUNNING', completed_at = NULL, \
+            "UPDATE horsies_runs SET status = 'ACTIVE', completed_at = NULL, \
              result = NULL, error = (SELECT (result::jsonb -> 'err')::text \
-             FROM horsies_workflow_tasks WHERE workflow_id = $1 AND task_index = 1) \
+             FROM horsies_graph_nodes WHERE run_id = $1 AND node_index = 1) \
              WHERE id = $1",
             &[&workflow_id],
         )

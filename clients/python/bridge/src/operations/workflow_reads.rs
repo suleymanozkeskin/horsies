@@ -16,7 +16,7 @@ use chrono::{DateTime, Utc};
 use horsies_core::catalog::CodeEnum;
 use horsies_core::{
     BrokerError, HandleOperation, HandleResult, NodeResultRead, NodeResultsRead, NodesRead,
-    StoredNode, StoredNodeResult, WorkflowEnd, WorkflowHandleError, WorkflowStatus, WorkflowWait,
+    RunState, StoredNode, StoredNodeResult, WorkflowEnd, WorkflowHandleError, WorkflowWait,
 };
 use pyo3::prelude::*;
 use pyo3::IntoPyObjectExt;
@@ -253,7 +253,7 @@ fn connect_failed(
 }
 
 /// The record of a status read. Pure.
-fn status_outcome(workflow_id: Uuid, answer: HandleResult<WorkflowStatus>) -> WorkflowReadOutcome {
+fn status_outcome(workflow_id: Uuid, answer: HandleResult<RunState>) -> WorkflowReadOutcome {
     match answer {
         Ok(status) => WorkflowReadOutcome::Status(WorkflowStatusRead {
             workflow_id,
@@ -509,8 +509,7 @@ mod tests {
 
     #[test]
     fn a_status_keeps_its_wire_value() {
-        let WorkflowReadOutcome::Status(read) =
-            status_outcome(workflow(), Ok(WorkflowStatus::Paused))
+        let WorkflowReadOutcome::Status(read) = status_outcome(workflow(), Ok(RunState::Paused))
         else {
             panic!("a status gives WorkflowStatusRead");
         };

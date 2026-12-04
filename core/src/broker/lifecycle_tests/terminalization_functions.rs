@@ -3,7 +3,7 @@
 //! The rows that a matrix test of `broker/terminalization_matrix.rs` already
 //! checks in full are not repeated here. The rows run against the 0004
 //! writers that keep their kinds:
-//! `horsies_finish_workflow_success` writes `COMPLETE_LOCKED`,
+//! `horsies_finish_graph_node_task_success` writes `COMPLETE_LOCKED`,
 //! `horsies_finish_failed_attempt` writes `FAIL_RUNNING`,
 //! `horsies_finish_stale_attempt` (with no retry) writes `FAIL_STALE` and
 //! `horsies_cancel_task` writes `CANCEL_ADMIN`.
@@ -196,14 +196,14 @@ mod applied_transitions {
     }
 
     /// Python `TestAppliedTransitions::test_completion_clears_an_earlier_attempts_failure_summary`,
-    /// locked arm, on `horsies_finish_workflow_success` (kind
+    /// locked arm, on `horsies_finish_graph_node_task_success` (kind
     /// `COMPLETE_LOCKED`). The one-statement writer records the completion as
     /// attempt two; Python's locked writer wrote no attempt of its own.
     #[tokio::test]
     async fn completion_clears_an_earlier_attempts_failure_summary_workflow_success() {
         let pool = pool().await;
         let workflow_id = Uuid::new_v4();
-        seed_workflow(&pool, workflow_id, "RUNNING").await;
+        seed_workflow(&pool, workflow_id, "ACTIVE").await;
         let task_id = seed_task(
             &pool,
             &TaskSeed {
@@ -249,7 +249,7 @@ mod refusals {
         let pool = pool().await;
         let plain = seed_task(&pool, &TaskSeed::pending()).await;
         let workflow_id = Uuid::new_v4();
-        seed_workflow(&pool, workflow_id, "RUNNING").await;
+        seed_workflow(&pool, workflow_id, "ACTIVE").await;
         let workflow_task = seed_task(
             &pool,
             &TaskSeed {
@@ -1172,7 +1172,7 @@ mod cancel_owned_orphan {
     async fn a_terminal_link_still_leaves_the_backing_task_orphaned() {
         let pool = pool().await;
         let task_id = seed_task(&pool, &claimed_workflow_task()).await;
-        let workflow_id = link_workflow_task(&pool, task_id, "COMPLETED", "RUNNING").await;
+        let workflow_id = link_workflow_task(&pool, task_id, "COMPLETED", "ACTIVE").await;
 
         let outcomes = terminalize(&pool, &cancel_owned_orphan(task_id, owned_claim()))
             .await
@@ -1190,7 +1190,7 @@ mod cancel_owned_orphan {
         );
         let image = history_row(&pool, task_id).await.expect("history row");
         assert_eq!(image.status, "CANCELLED");
-        assert_eq!(image.workflow_id, Some(workflow_id));
+        assert_eq!(image.run_id, Some(workflow_id));
         cleanup_tasks(&pool, &[task_id]).await;
         cleanup_workflows(&pool, &[workflow_id]).await;
     }
@@ -1201,7 +1201,7 @@ mod cancel_owned_orphan {
     async fn a_stale_generation_is_a_lost_claim_even_with_a_live_link() {
         let pool = pool().await;
         let task_id = seed_task(&pool, &claimed_workflow_task()).await;
-        let workflow_id = link_workflow_task(&pool, task_id, "ENQUEUED", "RUNNING").await;
+        let workflow_id = link_workflow_task(&pool, task_id, "ENQUEUED", "ACTIVE").await;
 
         let outcomes = terminalize(
             &pool,
@@ -1311,7 +1311,7 @@ mod cancel_orphaned_tasks {
         )
         .await;
         let linked = seed_task(&pool, &claimed_workflow_task()).await;
-        let workflow_id = link_workflow_task(&pool, linked, "READY", "RUNNING").await;
+        let workflow_id = link_workflow_task(&pool, linked, "READY", "ACTIVE").await;
         let plain = seed_task(&pool, &TaskSeed::claimed()).await;
         let running = seed_task(
             &pool,
@@ -1421,9 +1421,9 @@ mod abandon_owned_node {
     async fn pause_kinds_are_equivalent_but_workflow_cancel_is_not() {
         let pool = pool().await;
         let same = seed_task(&pool, &claimed_workflow_task()).await;
-        force_terminal(&pool, same, "CANCELLED", "PAUSE_ABANDON_WORKFLOW").await;
+        force_terminal(&pool, same, "CANCELLED", "PAUSE_ABANDON_SWEEP").await;
         let foreign = seed_task(&pool, &claimed_workflow_task()).await;
-        force_terminal(&pool, foreign, "CANCELLED", "WORKFLOW_CANCEL_CLAIM").await;
+        force_terminal(&pool, foreign, "CANCELLED", "RUN_CANCEL_CLAIM").await;
 
         let same_outcomes = terminalize(&pool, &abandon_owned(same, owned_claim()))
             .await
@@ -1436,7 +1436,7 @@ mod abandon_owned_node {
             matches!(
                 same_outcomes.as_slice(),
                 [TerminalizationOutcome::AlreadyApplied {
-                    kind: TerminalizationKind::PauseAbandonWorkflow,
+                    kind: TerminalizationKind::PauseAbandonSweep,
                     ..
                 }]
             ),
@@ -1451,7 +1451,7 @@ mod abandon_owned_node {
         };
         assert_eq!(
             foreign_kind.committed_kind,
-            TerminalizationKind::WorkflowCancelClaim
+            TerminalizationKind::RunCancelClaim
         );
         cleanup_tasks(&pool, &[same, foreign]).await;
     }
@@ -1493,7 +1493,7 @@ mod cancel_owned_node {
             matches!(
                 outcomes.as_slice(),
                 [TerminalizationOutcome::Applied {
-                    kind: TerminalizationKind::WorkflowCancelClaim,
+                    kind: TerminalizationKind::RunCancelClaim,
                     ..
                 }]
             ),
@@ -1535,7 +1535,7 @@ mod cancel_owned_node {
     async fn replay_foreign_kind_wrong_source_and_absence_are_distinct() {
         let pool = pool().await;
         let replay_id = seed_task(&pool, &claimed_workflow_task()).await;
-        force_terminal(&pool, replay_id, "CANCELLED", "WORKFLOW_CANCEL_WORKFLOW").await;
+        force_terminal(&pool, replay_id, "CANCELLED", "RUN_CANCEL_SWEEP").await;
         let foreign_id = seed_task(&pool, &claimed_workflow_task()).await;
         force_terminal(&pool, foreign_id, "CANCELLED", "PAUSE_ABANDON_CLAIM").await;
         let running_id = seed_task(
@@ -1564,7 +1564,7 @@ mod cancel_owned_node {
             matches!(
                 replay.as_slice(),
                 [TerminalizationOutcome::AlreadyApplied {
-                    kind: TerminalizationKind::WorkflowCancelWorkflow,
+                    kind: TerminalizationKind::RunCancelSweep,
                     ..
                 }]
             ),
@@ -1620,14 +1620,14 @@ mod id_keyed_workflow_batches {
         fn kinds(self) -> (&'static str, &'static str, TerminalizationKind) {
             match self {
                 Self::Abandon => (
-                    "PAUSE_ABANDON_WORKFLOW",
-                    "WORKFLOW_CANCEL_WORKFLOW",
+                    "PAUSE_ABANDON_SWEEP",
+                    "RUN_CANCEL_SWEEP",
                     TerminalizationKind::PauseAbandonClaimBatch,
                 ),
                 Self::Cancel => (
-                    "WORKFLOW_CANCEL_WORKFLOW",
-                    "PAUSE_ABANDON_WORKFLOW",
-                    TerminalizationKind::WorkflowCancelClaimBatch,
+                    "RUN_CANCEL_SWEEP",
+                    "PAUSE_ABANDON_SWEEP",
+                    TerminalizationKind::RunCancelClaimBatch,
                 ),
             }
         }
@@ -1819,7 +1819,7 @@ mod workflow_scoped_batches {
             link_workflow_task(&pool, eligible_enqueued, "ENQUEUED", "PAUSED").await;
         let wrong_workflow = seed_task(&pool, &claimed_workflow_task()).await;
         let wrong_workflow_id =
-            link_workflow_task(&pool, wrong_workflow, "RUNNING", "RUNNING").await;
+            link_workflow_task(&pool, wrong_workflow, "RUNNING", "ACTIVE").await;
         let wrong_link = seed_task(&pool, &claimed_workflow_task()).await;
         let wrong_link_workflow = link_workflow_task(&pool, wrong_link, "READY", "PAUSED").await;
         let wrong_task_source = seed_task(
@@ -1842,7 +1842,7 @@ mod workflow_scoped_batches {
 
         let outcomes = terminalize(
             &pool,
-            &TerminalizationCommand::AbandonNodesOfPausedWorkflows {
+            &TerminalizationCommand::AbandonNodesOfPausedRuns {
                 workflow_ids: workflows.clone(),
             },
         )
@@ -1865,7 +1865,7 @@ mod workflow_scoped_batches {
             matches!(
                 eligible_outcome,
                 TerminalizationOutcome::Applied {
-                    kind: TerminalizationKind::PauseAbandonWorkflow,
+                    kind: TerminalizationKind::PauseAbandonSweep,
                     ordinality: None,
                     ..
                 }
@@ -1874,7 +1874,7 @@ mod workflow_scoped_batches {
         );
         let image = history_row(&pool, eligible).await.expect("history row");
         assert_eq!(image.status, "CANCELLED");
-        assert_eq!(image.terminalization_kind, "PAUSE_ABANDON_WORKFLOW");
+        assert_eq!(image.terminalization_kind, "PAUSE_ABANDON_SWEEP");
         assert_eq!(image.error_code.as_deref(), Some("TASK_CANCELLED"));
         assert_eq!(
             image.final_failed_reason.as_deref(),
@@ -1935,7 +1935,7 @@ mod workflow_scoped_batches {
 
         let outcomes = terminalize(
             &pool,
-            &TerminalizationCommand::CancelNodesOfCancelledWorkflow {
+            &TerminalizationCommand::CancelNodesOfCancelledRun {
                 workflow_ids: workflow_ids.clone(),
             },
         )
@@ -1955,7 +1955,7 @@ mod workflow_scoped_batches {
                 matches!(
                     outcome,
                     TerminalizationOutcome::Applied {
-                        kind: TerminalizationKind::WorkflowCancelWorkflow,
+                        kind: TerminalizationKind::RunCancelSweep,
                         ordinality: None,
                         ..
                     }
@@ -1978,14 +1978,14 @@ mod workflow_scoped_batches {
         let pool = pool().await;
         let live_workflow_task = seed_task(&pool, &claimed_workflow_task()).await;
         let live_workflow_id =
-            link_workflow_task(&pool, live_workflow_task, "ENQUEUED", "RUNNING").await;
+            link_workflow_task(&pool, live_workflow_task, "ENQUEUED", "ACTIVE").await;
         let ready_link_task = seed_task(&pool, &claimed_workflow_task()).await;
         let ready_link_workflow =
             link_workflow_task(&pool, ready_link_task, "READY", "CANCELLED").await;
 
         let outcomes = terminalize(
             &pool,
-            &TerminalizationCommand::CancelNodesOfCancelledWorkflow {
+            &TerminalizationCommand::CancelNodesOfCancelledRun {
                 workflow_ids: vec![live_workflow_id, ready_link_workflow],
             },
         )
@@ -2050,14 +2050,14 @@ mod workflow_scoped_batches {
 
     /// The pause sweep of one workflow.
     fn pause_sweep(workflow_id: Uuid) -> TerminalizationCommand {
-        TerminalizationCommand::AbandonNodesOfPausedWorkflows {
+        TerminalizationCommand::AbandonNodesOfPausedRuns {
             workflow_ids: vec![workflow_id],
         }
     }
 
     /// The cancel sweep of one workflow.
     fn cancel_sweep(workflow_id: Uuid) -> TerminalizationCommand {
-        TerminalizationCommand::CancelNodesOfCancelledWorkflow {
+        TerminalizationCommand::CancelNodesOfCancelledRun {
             workflow_ids: vec![workflow_id],
         }
     }
@@ -2194,7 +2194,7 @@ mod stale_end_after_a_later_attempt {
     async fn a_stale_workflow_success_is_a_lost_claim() {
         let pool = pool().await;
         let workflow_id = Uuid::new_v4();
-        seed_workflow(&pool, workflow_id, "RUNNING").await;
+        seed_workflow(&pool, workflow_id, "ACTIVE").await;
         let task_id = seed_task(&pool, &held_by_the_later_attempt(Origin::WorkflowNode)).await;
         let _node = seed_node(&pool, workflow_id, Some(task_id), "RUNNING").await;
         let later = FinishWorkflowSuccess {

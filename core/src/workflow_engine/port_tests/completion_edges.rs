@@ -1,8 +1,8 @@
 //! Completion edges: a success case and live nodes, the summary a parent node
 //! gets, the parent node of an ended parent, the stored output, and workflows
 //! with no node. The completion check runs as the tree recovery pass runs it
-//! (`horsies_workflow_try_complete` under the workflow row lock), and the
-//! parent node advances through `horsies_workflow_child_finish`.
+//! (`horsies_run_try_complete` under the workflow row lock), and the
+//! parent node advances through `horsies_run_child_finish`.
 
 use uuid::Uuid;
 
@@ -11,7 +11,7 @@ use super::support::{
     seed_node, seed_workflow, shared_pool, stored_error, stored_result, workflow, IsolatedDatabase,
     NodeSeed, ParentLink, WorkflowSeed,
 };
-use crate::core::{SubWorkflowSummary, TaskError, TaskResult, WorkflowStatus};
+use crate::core::{RunState, SubWorkflowSummary, TaskError, TaskResult};
 use crate::test_support::child_specs::TestChildSpecs;
 use crate::test_support::owed_notices::send_every_owed_notice;
 use crate::test_support::sql::{self, TestListener, TestPool};
@@ -69,7 +69,7 @@ async fn a_met_success_case_waits_for_a_live_node_that_it_does_not_require() {
     complete(&pool, workflow_id).await;
 
     let row = workflow(&pool, workflow_id).await;
-    assert_eq!(row.status, "RUNNING");
+    assert_eq!(row.status, "ACTIVE");
     assert_eq!(row.completed_at, None);
     db.drop().await;
 }
@@ -149,7 +149,7 @@ async fn a_failed_child_gives_its_parent_a_summary_without_output() {
 
     assert_eq!(workflow(&pool, child_id).await.status, "FAILED");
     let summary = parent_summary(&pool, parent_id).await;
-    assert_eq!(summary.status, WorkflowStatus::Failed);
+    assert_eq!(summary.status, RunState::Failed);
     assert_eq!(summary.output, None);
 }
 
@@ -194,7 +194,7 @@ async fn child_summary_counts_follow_the_child_node_statuses() {
 
 /// A workflow with no node completes and fails on nothing. It has no output
 /// node, so it stores the plain envelope with `ok` and `err` null
-/// (`horsies_workflow_try_complete`).
+/// (`horsies_run_try_complete`).
 #[tokio::test]
 async fn a_workflow_with_no_node_completes_with_the_plain_envelope() {
     let pool = shared_pool().await;
@@ -258,7 +258,7 @@ async fn a_child_with_no_node_reports_a_total_of_zero() {
 
 /// An outputless child (no output node) that COMPLETED stores the plain
 /// envelope; its parent node COMPLETES with the same text (`Ok(null)`), and
-/// the summary has no output (`horsies_workflow_child_node_result`).
+/// the summary has no output (`horsies_run_child_node_result`).
 #[tokio::test]
 async fn an_outputless_child_completes_its_parent_node_with_an_ok_null() {
     let pool = shared_pool().await;
@@ -333,13 +333,11 @@ async fn the_parent_node_of_an_ended_parent_is_written_once() {
             .result(serde_json::to_string(&ok(serde_json::json!(1))).expect("encode the output")),
     )
     .await;
-    sql::query(
-        "UPDATE horsies_workflows SET status = 'CANCELLED', completed_at = NOW() WHERE id = $1",
-    )
-    .bind(parent_id)
-    .execute(&pool)
-    .await
-    .expect("end the parent");
+    sql::query("UPDATE horsies_runs SET status = 'CANCELLED', completed_at = NOW() WHERE id = $1")
+        .bind(parent_id)
+        .execute(&pool)
+        .await
+        .expect("end the parent");
 
     advance_parent_of(&pool, child_id, &TestChildSpecs::empty()).await;
 
@@ -348,7 +346,7 @@ async fn the_parent_node_of_an_ended_parent_is_written_once() {
     assert!(written.completed_at.is_some());
     assert_eq!(workflow(&pool, parent_id).await.status, "CANCELLED");
 
-    sql::query("UPDATE horsies_workflows SET result = $2 WHERE id = $1")
+    sql::query("UPDATE horsies_runs SET result = $2 WHERE id = $1")
         .bind(child_id)
         .bind(serde_json::to_string(&ok(serde_json::json!(2))).expect("encode the output"))
         .execute(&pool)
@@ -398,7 +396,7 @@ async fn the_error_summary_of_a_failed_child_follows_python() {
 
 /// The stored child error `null` is the JSON null: Python's reader gives
 /// `None` for it and takes the first 200 characters of the text, `"null"`
-/// (`horsies_workflow_child_node_result` reads it the same way).
+/// (`horsies_run_child_node_result` reads it the same way).
 #[tokio::test]
 async fn a_child_error_stored_as_json_null_is_summarized_as_its_text() {
     let pool = shared_pool().await;
@@ -443,7 +441,7 @@ async fn a_completion_with_a_stored_error_and_no_failed_node_keeps_that_error() 
 /// nodes completes with its explicit output copied unchanged, or with the
 /// plain envelope when it has no output node, for a
 /// small and a 64 KiB result; with a FAILED node it fails and stores no
-/// result. Each completion sends one `workflow_done` notification with the
+/// result. Each completion sends one `horsies_run_done` notification with the
 /// workflow id.
 #[tokio::test]
 async fn finalization_preserves_explicit_and_default_outputs() {
@@ -453,9 +451,9 @@ async fn finalization_preserves_explicit_and_default_outputs() {
         .await
         .expect("connect the listener");
     listener
-        .listen("workflow_done")
+        .listen("horsies_run_done")
         .await
-        .expect("listen on workflow_done");
+        .expect("listen on horsies_run_done");
     for success in [false, true] {
         for output in [None, Some(0_i32)] {
             for bytes in [64_usize, 65536] {
@@ -489,7 +487,7 @@ async fn finalization_preserves_explicit_and_default_outputs() {
                 let notification =
                     tokio::time::timeout(std::time::Duration::from_secs(5), listener.recv())
                         .await
-                        .expect("a workflow_done notification")
+                        .expect("a horsies_run_done notification")
                         .expect("the listener reads");
                 assert_eq!(notification.payload(), id.to_string());
                 assert!(tokio::time::timeout(
@@ -513,9 +511,9 @@ async fn finalization_preserves_explicit_and_default_outputs() {
 /// `test_text_that_is_not_json_names_the_cause`: a workflow whose first
 /// FAILED node stores a result that is not a strict result envelope fails
 /// with the error `RESULT_DESERIALIZATION_ERROR` (the baseline
-/// `horsies_workflow_err_slot`), whose message is Python's
+/// `horsies_run_err_slot`), whose message is Python's
 /// `_decode_err_only` text for that cause
-/// (`horsies_workflow_unreadable_result_cause`).
+/// (`horsies_run_unreadable_result_cause`).
 #[tokio::test]
 async fn a_first_failed_node_result_that_does_not_decode_gives_result_deserialization_error() {
     let pool = shared_pool().await;
@@ -621,7 +619,7 @@ async fn a_first_failed_node_result_that_does_not_decode_gives_result_deserializ
 /// A late completion check does not end a CANCELLED workflow again, also
 /// when its `completed_at` is NULL: only a RUNNING workflow is finalized
 /// (Python `check_workflow_completion`; the baseline
-/// `horsies_workflow_try_complete`).
+/// `horsies_run_try_complete`).
 #[tokio::test]
 async fn a_completion_check_does_not_resurrect_a_cancelled_workflow() {
     let pool = shared_pool().await;
@@ -632,13 +630,11 @@ async fn a_completion_check_does_not_resurrect_a_cancelled_workflow() {
             .result(serde_json::to_string(&ok(serde_json::json!(1))).expect("encode the output")),
     )
     .await;
-    sql::query(
-        "UPDATE horsies_workflows SET status = 'CANCELLED', completed_at = NULL WHERE id = $1",
-    )
-    .bind(workflow_id)
-    .execute(&pool)
-    .await
-    .expect("cancel the workflow with no completed_at");
+    sql::query("UPDATE horsies_runs SET status = 'CANCELLED', completed_at = NULL WHERE id = $1")
+        .bind(workflow_id)
+        .execute(&pool)
+        .await
+        .expect("cancel the workflow with no completed_at");
 
     complete(&pool, workflow_id).await;
 
@@ -681,7 +677,7 @@ async fn a_child_end_under_a_paused_parent_writes_the_node_and_promotes_nothing(
     )
     .await;
     seed_node(&pool, &NodeSeed::task(parent_id, 1, "PENDING").deps(&[0])).await;
-    sql::query("UPDATE horsies_workflows SET status = 'PAUSED' WHERE id = $1")
+    sql::query("UPDATE horsies_runs SET status = 'PAUSED' WHERE id = $1")
         .bind(parent_id)
         .execute(&pool)
         .await
@@ -698,7 +694,7 @@ async fn a_child_end_under_a_paused_parent_writes_the_node_and_promotes_nothing(
 
 /// `TestEvaluateWorkflowSuccess::test_empty_required_indices_skipped`: a case
 /// that requires no node is never met. With no other case the workflow
-/// fails with `WORKFLOW_SUCCESS_CASE_NOT_MET`.
+/// fails with `RUN_SUCCESS_CASE_NOT_MET`.
 #[tokio::test]
 async fn a_case_that_requires_no_node_is_never_met() {
     let pool = shared_pool().await;
@@ -719,10 +715,7 @@ async fn a_case_that_requires_no_node_is_never_met() {
     let row = workflow(&pool, workflow_id).await;
     assert_eq!(row.status, "FAILED");
     let error = stored_error(row.error.as_deref().expect("the workflow stores its error"));
-    assert_eq!(
-        code(&error).as_deref(),
-        Some("WORKFLOW_SUCCESS_CASE_NOT_MET")
-    );
+    assert_eq!(code(&error).as_deref(), Some("RUN_SUCCESS_CASE_NOT_MET"));
 }
 
 /// `TestDecodeErrOnly::test_returns_none_on_ok_only_envelope`: a first
@@ -765,7 +758,7 @@ async fn the_plain_envelope_does_not_depend_on_the_terminal_nodes() {
     )
     .await;
     sql::query(
-        "UPDATE horsies_workflow_tasks SET node_id = NULL WHERE workflow_id = $1 AND task_index = 0",
+        "UPDATE horsies_graph_nodes SET node_id = NULL WHERE run_id = $1 AND node_index = 0",
     )
     .bind(workflow_id)
     .execute(&pool)
@@ -826,7 +819,7 @@ async fn the_completion_of_a_child_owes_its_parent_advance_and_a_root_owes_none(
 
 /// `TestOnChildWorkflowComplete::test_not_a_child_workflow_returns`: the
 /// parent advance of a workflow that has no parent writes nothing:
-/// `horsies_workflow_child_finish` answers `NOT_A_CHILD`, and the driver of
+/// `horsies_run_child_finish` answers `NOT_A_CHILD`, and the driver of
 /// the advances ends without an error.
 #[tokio::test]
 async fn a_parent_advance_of_a_workflow_with_no_parent_is_not_a_child() {
@@ -840,7 +833,7 @@ async fn a_parent_advance_of_a_workflow_with_no_parent_is_not_a_child() {
     .await;
 
     let disposition: String = sql::query_scalar(
-        "SELECT disposition FROM horsies_workflow_child_finish($1) WHERE row_kind = 'OUTCOME'",
+        "SELECT disposition FROM horsies_run_child_finish($1) WHERE row_kind = 'OUTCOME'",
     )
     .bind(root)
     .fetch_one(&pool)

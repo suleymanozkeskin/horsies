@@ -37,7 +37,7 @@ class TestOrJoin:
         app: Horsies,
     ) -> tuple[AsyncSession, PostgresBroker, Horsies]:
         """Clean tables and return fixtures."""
-        await session.execute(text('TRUNCATE horsies_workflow_tasks, horsies_workflows, horsies_tasks CASCADE'))
+        await session.execute(text('TRUNCATE horsies_graph_nodes, horsies_runs, horsies_tasks CASCADE'))
         await session.commit()
         return session, broker, app
 
@@ -509,7 +509,7 @@ class TestQuorumJoin:
         app: Horsies,
     ) -> tuple[AsyncSession, PostgresBroker, Horsies]:
         """Clean tables and return fixtures."""
-        await session.execute(text('TRUNCATE horsies_workflow_tasks, horsies_workflows, horsies_tasks CASCADE'))
+        await session.execute(text('TRUNCATE horsies_graph_nodes, horsies_runs, horsies_tasks CASCADE'))
         await session.commit()
         return session, broker, app
 

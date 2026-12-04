@@ -572,8 +572,8 @@ async def _get_expiry_task_status(
     async with session_factory() as session:
         wt_result = await session.execute(
             text("""
-                SELECT task_id FROM horsies_workflow_tasks
-                WHERE workflow_id = :wf_id AND task_index = :idx
+                SELECT task_id FROM horsies_graph_nodes
+                WHERE run_id = :wf_id AND node_index = :idx
             """),
             {'wf_id': workflow_id, 'idx': task_index},
         )
@@ -909,7 +909,7 @@ async def test_workflow_cancellation(broker: PostgresBroker) -> None:
             ), f"Task {task['task_index']} has unexpected status: {task['status']}"
 
         result = await asyncio.to_thread(handle.get, wait_ms=2000)
-        assert_failed(result, 'WORKFLOW_CANCELLED')
+        assert_failed(result, 'RUN_CANCELLED')
 
 
 # =============================================================================

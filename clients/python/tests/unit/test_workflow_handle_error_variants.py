@@ -153,13 +153,13 @@ class TestStoredWorkflowStatus:
     async def test_a_known_status_parses(self) -> None:
         handle = _handle_answering(
             'workflow_status_async',
-            _core_record(core.WorkflowStatusRead, status='RUNNING'),
+            _core_record(core.WorkflowStatusRead, status='ACTIVE'),
         )
 
         result = await handle.status_async()
 
         assert is_ok(result)
-        assert result.ok_value is WorkflowStatus.RUNNING
+        assert result.ok_value is WorkflowStatus.ACTIVE
 
     @pytest.mark.asyncio
     async def test_an_unknown_status_is_stored_data_invalid(self) -> None:
@@ -184,7 +184,7 @@ class TestStoredWorkflowStatus:
 
 
 # =============================================================================
-# cancel: the outcome of horsies_workflow_cancel
+# cancel: the outcome of horsies_run_cancel
 # =============================================================================
 
 
@@ -216,7 +216,7 @@ def _handle_with_core_answer(
 
 
 class TestCancelOutcome:
-    """cancel_async runs one horsies_workflow_cancel in the core; its record decides."""
+    """cancel_async runs one horsies_run_cancel in the core; its record decides."""
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(

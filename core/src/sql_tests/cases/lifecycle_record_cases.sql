@@ -93,7 +93,7 @@ CREATE FUNCTION lr_task(
         created_at, command_fingerprint_version, command_fingerprint, idempotency_key_digest, status, enqueued_at,
         claimed_at, claimed_by_worker_id, claim_expires_at, started_at, finalizing_at, finalizing_by_worker_id,
         worker_pid, worker_hostname, worker_process_name, retry_count, max_retries, next_retry_at, good_until,
-        is_workflow_task, updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id, trace_carrier,
+        task_origin, updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id, trace_carrier,
         trace_id, attempt_claims, first_claimed_at
     ) VALUES (
         p_id, 'lr.task', p_queue, 100, '{"x":1}', NULL, 'ISOLATED', 'forever', now(),
@@ -110,7 +110,7 @@ CREATE FUNCTION lr_task(
         CASE WHEN p_status = 'RUNNING' THEN 'host-a' END,
         CASE WHEN p_status = 'RUNNING' THEN 'worker-7' END,
         0, 3, NULL, NULL,
-        p_is_workflow, now(), TRUE, NULL, NULL, NULL,
+        CASE WHEN p_is_workflow THEN 'GRAPH_NODE' ELSE 'PLAIN' END, now(), TRUE, NULL, NULL, NULL,
         NULL, p_claims, p_first_claimed_at
     )
 $$;
@@ -135,33 +135,33 @@ CREATE FUNCTION lr_attempt(
 $$;
 
 CREATE FUNCTION lr_workflow(p_id uuid, p_status text) RETURNS void LANGUAGE sql AS $$
-    INSERT INTO horsies_workflows (
-        id, name, definition_key, status, on_error, output_task_index, success_policy, result, error,
-        parent_workflow_id, parent_task_index, root_workflow_id, depth, sent_at, created_at, started_at,
-        completed_at, updated_at
+    INSERT INTO horsies_runs (
+        id, name, definition_key, status, on_error, output_node_index, success_policy, result, error,
+        parent_run_id, parent_node_index, root_run_id, depth, sent_at, created_at, started_at,
+        completed_at, updated_at, form, build_stage
     ) VALUES (
         p_id, 'lr.workflow', NULL, p_status, 'fail', NULL, NULL, NULL, NULL,
-        NULL, NULL, p_id, 0, now(), now(), now(), NULL, now()
+        NULL, NULL, p_id, 0, now(), now(), now(), NULL, now(), 'GRAPH', 'BUILT'
     )
 $$;
 
 CREATE FUNCTION lr_node(p_id uuid, p_workflow uuid, p_index integer, p_status text, p_task uuid)
 RETURNS void LANGUAGE sql AS $$
-    INSERT INTO horsies_workflow_tasks (downstream_subworkflow,
-        id, workflow_id, task_index, node_id, task_name, input, queue_name, priority, dependencies, args_from,
-        workflow_ctx_from, allow_failed_deps, join_type, min_success, task_options, max_retries, execution,
-        good_until, retention_class_key, status, task_id, is_subworkflow, sub_workflow_id, sub_workflow_name,
-        sub_definition_key, sub_workflow_summary, result, error, created_at, started_at, completed_at
+    INSERT INTO horsies_graph_nodes (downstream_child_graph,
+        id, run_id, node_index, node_id, task_name, input, queue_name, priority, dependencies, args_from,
+        context_from, allow_failed_dependencies, join_type, min_success, task_options, max_retries, execution,
+        good_until, retention_class_key, status, task_id, node_kind, child_run_id, child_workflow_name,
+        child_builder_name, child_run_summary, result, error, created_at, started_at, completed_at
     ) VALUES ('NONE',
         p_id, p_workflow, p_index, 'node_' || p_index, 'lr.task', '{"x":1}', 'q_lr', 100, '{}', NULL,
-        NULL, FALSE, 'all', NULL, NULL, 1, 'ISOLATED',
-        NULL, 'forever', p_status, p_task, FALSE, NULL, NULL,
+        NULL, 'NONE', 'all', NULL, NULL, 1, 'ISOLATED',
+        NULL, 'forever', p_status, p_task, 'TASK', NULL, NULL,
         NULL, NULL, NULL, NULL, now(),
         CASE WHEN p_status = 'RUNNING' THEN now() - interval '1 hour' END, NULL
     )
 $$;
 
--- One unkeyed first send of lr.task to p_queue; p_lineage is FIRST_RUN or RERUN.
+-- One unkeyed first send of lr.task to p_queue; p_lineage is ORIGINAL or RERUN.
 CREATE FUNCTION lr_send(p_id uuid, p_queue text, p_lineage text) RETURNS text LANGUAGE sql AS $$
     SELECT outcome FROM horsies_enqueue_task(
         p_id, 'lr.task', p_queue, 100, '{"x":1}', NULL, 'ISOLATED', 'forever', TRUE, 3, NULL,
@@ -320,7 +320,7 @@ SELECT lr_check(
     to_regprocedure('horsies_complete_task_fused(uuid, text, timestamptz, text, boolean, text, bigint)') IS NOT NULL
     AND to_regprocedure(
         'horsies_complete_tasks_fused(uuid[], timestamptz[], text[], text, boolean, text[], bigint[])') IS NOT NULL
-    AND to_regprocedure('horsies_finish_workflow_success(uuid, text, timestamptz, text, text, bigint)') IS NOT NULL
+    AND to_regprocedure('horsies_finish_graph_node_task_success(uuid, text, timestamptz, text, text, bigint)') IS NOT NULL
     AND to_regprocedure('horsies_finish_failed_attempt(uuid, text, timestamptz, text, integer, double precision, '
         || 'text, text, text, text, text, text, text, text, boolean, text, bigint)') IS NOT NULL
     AND to_regprocedure('horsies_encode_attempt_archive(horsies_tasks)') IS NOT NULL
@@ -330,13 +330,13 @@ SELECT lr_check(
     'functions: no argument list of migration 1000 remains',
     to_regprocedure('horsies_complete_task_fused(uuid, text, timestamptz, text, boolean)') IS NULL
     AND to_regprocedure('horsies_complete_tasks_fused(uuid[], timestamptz[], text[], text, boolean)') IS NULL
-    AND to_regprocedure('horsies_finish_workflow_success(uuid, text, timestamptz, text)') IS NULL
+    AND to_regprocedure('horsies_finish_graph_node_task_success(uuid, text, timestamptz, text)') IS NULL
     AND to_regprocedure('horsies_finish_failed_attempt(uuid, text, timestamptz, text, integer, double precision, '
         || 'text, text, text, text, text, text, text, text, boolean)') IS NULL
     AND to_regprocedure('horsies_encode_task_attempts(uuid)') IS NULL
     AND (SELECT count(*) FROM pg_proc AS p
          WHERE p.proname IN ('horsies_complete_task_fused', 'horsies_complete_tasks_fused',
-                             'horsies_finish_workflow_success', 'horsies_finish_failed_attempt')
+                             'horsies_finish_graph_node_task_success', 'horsies_finish_failed_attempt')
            AND p.pronamespace = (SELECT oid FROM pg_namespace WHERE nspname = current_schema())) = 4
 );
 
@@ -345,7 +345,7 @@ SELECT lr_check(
 ------------------------------------------------------------------------------------------------------------------------
 
 -- Every insert path: a send, a rerun, a schedule fire (the workflow start is in baseline_workflow_functions.sql).
-SELECT lr_send('00000000-0000-7000-8000-0000000e0101', 'q_lr_send', 'FIRST_RUN');
+SELECT lr_send('00000000-0000-7000-8000-0000000e0101', 'q_lr_send', 'ORIGINAL');
 SELECT lr_send('00000000-0000-7000-8000-0000000e0102', 'q_lr_send', 'RERUN');
 INSERT INTO horsies_schedule_state (
     schedule_name, next_run_at, last_run_at, last_task_id, run_count, config_hash, updated_at
@@ -366,7 +366,7 @@ SELECT lr_check(
 );
 
 -- One row through its claims: claimed, lease lost and claimed again, released, claimed, requeued as stale, claimed.
-SELECT lr_send('00000000-0000-7000-8000-0000000e0111', 'q_lr_claim', 'FIRST_RUN');
+SELECT lr_send('00000000-0000-7000-8000-0000000e0111', 'q_lr_claim', 'ORIGINAL');
 UPDATE horsies_tasks SET enqueued_at = now() - interval '1 minute' WHERE id = '00000000-0000-7000-8000-0000000e0111';
 SELECT lr_check(
     'claim: the first claim takes the row',
@@ -516,13 +516,13 @@ SELECT lr_expect_sqlstate('batch success: a NULL placement array', $q$
         ARRAY[gen_random_uuid()], ARRAY[now()], ARRAY['{}'], 'w1', TRUE, NULL, ARRAY[NULL]::bigint[])$q$, '22023');
 
 -- Workflow success: placed at the claim (a slot wait of 0), no marker.
-SELECT lr_workflow('00000000-0000-7000-8000-0000000e0e01', 'RUNNING');
+SELECT lr_workflow('00000000-0000-7000-8000-0000000e0e01', 'ACTIVE');
 SELECT lr_task('00000000-0000-7000-8000-0000000e0221', 'RUNNING', 1, now() - interval '1 second', 'q_lr', TRUE);
 SELECT lr_node('00000000-0000-7000-8000-0000000e0f21', '00000000-0000-7000-8000-0000000e0e01', 0, 'RUNNING',
                '00000000-0000-7000-8000-0000000e0221');
 SELECT lr_check(
     'workflow success: applied',
-    (SELECT outcome FROM horsies_finish_workflow_success(
+    (SELECT outcome FROM horsies_finish_graph_node_task_success(
         '00000000-0000-7000-8000-0000000e0221', 'w1', now() - interval '1 second', '{"ok":21}', 'PLACED', 0))
         = 'APPLIED'
 );
@@ -585,7 +585,7 @@ CREATE FUNCTION lr_placement_call(p_writer text, p_kind text, p_wait_us bigint) 
                 TRUE, ARRAY[%L]::text[], ARRAY[%L]::bigint[])$q$,
             p_kind, p_wait_us)
         WHEN 'workflow' THEN format(
-            $q$SELECT * FROM horsies_finish_workflow_success(gen_random_uuid(), 'w1', now(), '{}', %L, %L)$q$,
+            $q$SELECT * FROM horsies_finish_graph_node_task_success(gen_random_uuid(), 'w1', now(), '{}', %L, %L)$q$,
             p_kind, p_wait_us)
         WHEN 'failed' THEN format(
             $q$SELECT * FROM horsies_finish_failed_attempt(gen_random_uuid(), 'w1', now(), 'NONE', NULL, NULL, NULL,

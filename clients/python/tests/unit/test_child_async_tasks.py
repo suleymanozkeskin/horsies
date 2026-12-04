@@ -846,9 +846,9 @@ class TestWorkflowContext:
                     return Err(upstream_error)
 
         kwargs = {
-            '__h_workflow_ctx__': {
-                'workflow_id': 'wf-1',
-                'task_index': 1,
+            '__h_graph_context__': {
+                'run_id': 'wf-1',
+                'node_index': 1,
                 'task_name': 'async_reads_ctx',
                 'results_by_id': {
                     'node_a': encode_task_result(Ok('upstream'), str),

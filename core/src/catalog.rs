@@ -24,9 +24,9 @@ use crate::monitoring::{
 use crate::{
     CallerTransactionAfter, ClientFamily, CommandReadErrorCode, ContractCode, DatabaseErrorCode,
     HorsiesErrorCode, InputDisposition, OperationalCode, OutcomeCode, RerunErrorCode,
-    RerunInErrorCode, RetrievalCode, SendInRetry, TaskAbsenceReason, TaskAttemptOutcome,
+    RerunInErrorCode, RetrievalCode, RunState, SendInRetry, TaskAbsenceReason, TaskAttemptOutcome,
     TaskSendErrorCode, TaskSendInErrorCode, TaskStatus, TransactionNotUsableReason,
-    WorkflowHandleErrorCode, WorkflowNodeStatus, WorkflowStartErrorCode, WorkflowStatus,
+    WorkflowHandleErrorCode, WorkflowNodeStatus, WorkflowStartErrorCode,
 };
 
 /// What the value of a member of a catalog is.
@@ -132,7 +132,7 @@ pub const CODE_CATALOGS: &[CodeCatalog] = &[
     <OutcomeCode as CodeEnum>::CATALOG,
     <TaskStatus as CodeEnum>::CATALOG,
     <TaskAttemptOutcome as CodeEnum>::CATALOG,
-    <WorkflowStatus as CodeEnum>::CATALOG,
+    <RunState as CodeEnum>::CATALOG,
     <WorkflowNodeStatus as CodeEnum>::CATALOG,
     <MonitoringQueryErrorCode as CodeEnum>::CATALOG,
     <TaskActionErrorCode as CodeEnum>::CATALOG,
@@ -192,7 +192,7 @@ mod tests {
     fn statuses_match_their_display() {
         assert_wire_values::<TaskStatus>(ToString::to_string);
         assert_wire_values::<TaskAttemptOutcome>(ToString::to_string);
-        assert_wire_values::<WorkflowStatus>(ToString::to_string);
+        assert_wire_values::<RunState>(ToString::to_string);
         assert_wire_values::<WorkflowNodeStatus>(ToString::to_string);
     }
 
@@ -498,7 +498,7 @@ mod tests {
 
     #[test]
     fn built_in_task_code_catalogs_equal_python_s() {
-        // clients/python/horsies/core/models/tasks.py; WORKFLOW_START_INCOMPLETE and
+        // clients/python/horsies/core/models/tasks.py; RUN_START_INCOMPLETE and
         // START_REFUSED are the approved additions, last in the catalog.
         assert_python_members::<OperationalCode>(&[
             "UNHANDLED_EXCEPTION",
@@ -508,25 +508,25 @@ mod tests {
             "WORKER_RESOLUTION_ERROR",
             "WORKER_SERIALIZATION_ERROR",
             "RESULT_DESERIALIZATION_ERROR",
-            "WORKFLOW_ENQUEUE_FAILED",
-            "SUBWORKFLOW_LOAD_FAILED",
-            "WORKFLOW_RECOVERY_LIMIT_REACHED",
-            "SUBWORKFLOW_DEPTH_LIMIT_REACHED",
+            "RUN_ENQUEUE_FAILED",
+            "CHILD_GRAPH_LOAD_FAILED",
+            "RUN_RECOVERY_LIMIT_REACHED",
+            "CHILD_GRAPH_DEPTH_LIMIT_REACHED",
             "TASK_BLOCKED_LOOP",
             "NEIGHBOUR_BLOCKED_LOOP",
-            "WORKFLOW_START_INCOMPLETE",
+            "RUN_START_INCOMPLETE",
             "START_REFUSED",
         ]);
         assert_python_members::<ContractCode>(&[
             "RETURN_TYPE_MISMATCH",
-            "WORKFLOW_CONTEXT_MISSING_ID",
+            "GRAPH_CONTEXT_MISSING_ID",
             "NODE_NOT_IN_CONTEXT",
             "NO_TYPE_AVAILABLE",
         ]);
         assert_python_members::<RetrievalCode>(&[
             "WAIT_TIMEOUT",
             "TASK_NOT_FOUND",
-            "WORKFLOW_NOT_FOUND",
+            "RUN_NOT_FOUND",
             "NODE_NOT_FOUND",
             "RESULT_NOT_AVAILABLE",
             "RESULT_NOT_READY",
@@ -539,14 +539,14 @@ mod tests {
             "TASK_CANCELLED",
             "TASK_EXPIRED",
             "TASK_TIMEOUT",
-            "WORKFLOW_PAUSED",
-            "WORKFLOW_EXPIRED",
-            "WORKFLOW_FAILED",
-            "WORKFLOW_CANCELLED",
+            "RUN_PAUSED",
+            "RUN_EXPIRED",
+            "RUN_FAILED",
+            "RUN_CANCELLED",
             "UPSTREAM_SKIPPED",
-            "SUB_WORKFLOW_FAILED",
-            "WORKFLOW_SUCCESS_CASE_NOT_MET",
-            "WORKFLOW_OUTPUT_SKIPPED",
+            "CHILD_RUN_FAILED",
+            "RUN_SUCCESS_CASE_NOT_MET",
+            "RUN_OUTPUT_SKIPPED",
         ]);
     }
 
@@ -596,9 +596,8 @@ mod tests {
             "CANCELLED",
         ]);
         // clients/python/horsies/core/models/workflow/enums.py
-        assert_python_members::<WorkflowStatus>(&[
-            "PENDING",
-            "RUNNING",
+        assert_python_members::<RunState>(&[
+            "ACTIVE",
             "COMPLETED",
             "FAILED",
             "PAUSED",
@@ -661,7 +660,7 @@ mod tests {
     #[test]
     fn status_terminal_members_follow_the_core_rule() {
         assert_terminal_members_follow::<TaskStatus>(|status| status.is_terminal());
-        assert_terminal_members_follow::<WorkflowStatus>(|status| status.is_terminal());
+        assert_terminal_members_follow::<RunState>(|status| status.is_terminal());
         assert_terminal_members_follow::<WorkflowNodeStatus>(|status| status.is_terminal());
     }
 
@@ -672,7 +671,7 @@ mod tests {
         assert_eq!(constant, "TASK_TERMINAL_STATES");
         assert_eq!(members, ["COMPLETED", "FAILED", "CANCELLED", "EXPIRED"]);
         // clients/python/horsies/core/models/workflow/enums.py
-        let (constant, members) = lifecycle(<WorkflowStatus as CodeEnum>::CATALOG);
+        let (constant, members) = lifecycle(<RunState as CodeEnum>::CATALOG);
         assert_eq!(constant, "WORKFLOW_TERMINAL_STATES");
         assert_eq!(members, ["COMPLETED", "FAILED", "CANCELLED", "EXPIRED"]);
         let (constant, members) = lifecycle(<WorkflowNodeStatus as CodeEnum>::CATALOG);

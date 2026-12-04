@@ -136,9 +136,9 @@ class TestEveryPathStampsThePeriodClass:
                 await connection.execute(
                     text(
                         'SELECT t.retention_class_key '
-                        'FROM horsies_workflow_tasks wt '
+                        'FROM horsies_graph_nodes wt '
                         'JOIN horsies_tasks t ON t.id = wt.task_id '
-                        "WHERE wt.workflow_id = :wf AND wt.node_id = 'email'"
+                        "WHERE wt.run_id = :wf AND wt.node_id = 'email'"
                     ),
                     {'wf': started.ok_value.workflow_id},
                 )

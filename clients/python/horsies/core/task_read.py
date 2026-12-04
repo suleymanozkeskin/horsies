@@ -46,6 +46,7 @@ from horsies.core.models.outcome import (
     ReadAsyncContext,
     ReadDatabaseError,
     ReadError,
+    ReadGraphContextMissingId,
     ReadInvalidInput,
     ReadNoTypeAvailable,
     ReadNodeNotFound,
@@ -57,7 +58,6 @@ from horsies.core.models.outcome import (
     ReadUnknownCustomCode,
     ReadWaitInsideTask,
     ReadWaitTimeout,
-    ReadWorkflowContextMissingId,
     ReadWorkflowNotFound,
     Succeeded,
     TaskOutcome,
@@ -124,7 +124,7 @@ def _is_final_error(error: ReadError) -> bool:
             | ReadAsyncContext()
             | ReadInvalidInput()
             | ReadDatabaseError()
-            | ReadWorkflowContextMissingId()
+            | ReadGraphContextMissingId()
         ):
             return False
         case _ as unreachable:

@@ -29,7 +29,7 @@ encoder, and the Python tests check that it still does.
 | `error_data.json` | Library errors with `data`, as stored |
 | `task_options.json` | Task options text (`task_options` column) |
 | `workflow_spec_data.json` | Workflow spec data, the text a client sends the core at a workflow start |
-| `trace_carrier.json` | Trace carrier text (`trace_carrier` column of `horsies_tasks` and `horsies_workflows`) |
+| `trace_carrier.json` | Trace carrier text (`trace_carrier` column of `horsies_tasks` and `horsies_runs`) |
 
 ## Rows
 
@@ -230,8 +230,8 @@ that it is stored: `stored_as` is `envelope` (the task or node result) or
 `core_writer` name the two writers; `inputs` holds the inputs of a writer that
 the tests call. The texts are Python's encoder output for the data of
 Python's writer. The Python writers of `TASK_TIMEOUT`, `WORKER_CRASHED`
-(killed child and stale), `WORKFLOW_START_INCOMPLETE` and
-`WORKFLOW_RECOVERY_LIMIT_REACHED` were removed in 0.8.0: their
+(killed child and stale), `RUN_START_INCOMPLETE` and
+`RUN_RECOVERY_LIMIT_REACHED` were removed in 0.8.0: their
 `python_writer` names the file that held the writer when the vector was
 made, and the core writer is the only writer.
 
@@ -243,13 +243,13 @@ made, and the core writer is the only writer.
 | `START_REFUSED`, a start refused for good | `task_id`, `worker_id` | none: the core is the only writer | `core/src/worker/executor/slots/outcome.rs` (`refused_start_write`) |
 | `UPSTREAM_SKIPPED` | `dependency_index` | `clients/python/horsies/core/workflows/engine.py:2496-2499` | `core/src/workflow_engine/args_merge.rs:330`; SQL `horsies_task_error_envelope` |
 | `RESULT_DESERIALIZATION_ERROR`, dependency without a result (2 vectors: an ASCII and a non-ASCII task name in the message) | `dependency_index` | `clients/python/horsies/core/workflows/engine.py:186-193` | `core/src/workflow_engine/args_merge.rs:345` |
-| `WORKFLOW_OUTPUT_SKIPPED` (2 vectors: an ASCII and a non-ASCII `output_task_name`) | `workflow_id`, `output_node_id`, `output_task_index`, `output_task_name` | `clients/python/horsies/core/workflows/engine.py:3398-3420` | SQL `horsies_workflow_output_error_data` (`core/baseline/0005_workflow_functions.sql:1309`) |
-| `WORKFLOW_ENQUEUE_FAILED`, `args_from` conflict | `workflow_id`, `task_index` | `clients/python/horsies/core/workflows/engine.py:545-551` | `core/src/workflow_engine/args_merge.rs:111` (`node_error`); SQL |
-| `SUBWORKFLOW_DEPTH_LIMIT_REACHED` | `workflow_id`, `task_index` | `clients/python/horsies/core/workflows/engine.py:1068-1078` | `core/src/workflow_engine/start.rs:193`; SQL |
-| `SUBWORKFLOW_LOAD_FAILED` | `definition_key` | `clients/python/horsies/core/workflows/engine.py:616-619` | `core/src/workflow_engine/start_statement.rs:707` |
-| `WORKFLOW_RECOVERY_LIMIT_REACHED` | `workflow_id`, `case`, `task_index`, `failed_passes`, `exception_type` | removed in 0.8.0 | `core/src/workflow_engine/recovery_limit.rs:526`; SQL (`0005_workflow_functions.sql:4099`) |
-| `WORKFLOW_START_INCOMPLETE` (error object) | `workflow_id`, `recovery` | removed in 0.8.0 | `core/src/workflow_engine/recovery.rs:1748` |
-| `WORKFLOW_EXPIRED` (error object) | `policy`, `older_than_seconds` | `clients/python/horsies/core/workflows/lifecycle.py:845-857` | `core/src/workflow_engine/lifecycle.rs:300` |
+| `RUN_OUTPUT_SKIPPED` (2 vectors: an ASCII and a non-ASCII `output_task_name`) | `workflow_id`, `output_node_id`, `output_task_index`, `output_task_name` | `clients/python/horsies/core/workflows/engine.py:3398-3420` | SQL `horsies_run_output_error_data` (`core/baseline/0005_workflow_functions.sql:1309`) |
+| `RUN_ENQUEUE_FAILED`, `args_from` conflict | `workflow_id`, `task_index` | `clients/python/horsies/core/workflows/engine.py:545-551` | `core/src/workflow_engine/args_merge.rs:111` (`node_error`); SQL |
+| `CHILD_GRAPH_DEPTH_LIMIT_REACHED` | `workflow_id`, `task_index` | `clients/python/horsies/core/workflows/engine.py:1068-1078` | `core/src/workflow_engine/start.rs:193`; SQL |
+| `CHILD_GRAPH_LOAD_FAILED` | `definition_key` | `clients/python/horsies/core/workflows/engine.py:616-619` | `core/src/workflow_engine/start_statement.rs:707` |
+| `RUN_RECOVERY_LIMIT_REACHED` | `workflow_id`, `case`, `task_index`, `failed_passes`, `exception_type` | removed in 0.8.0 | `core/src/workflow_engine/recovery_limit.rs:526`; SQL (`0005_workflow_functions.sql:4099`) |
+| `RUN_START_INCOMPLETE` (error object) | `workflow_id`, `recovery` | removed in 0.8.0 | `core/src/workflow_engine/recovery.rs:1748` |
+| `RUN_EXPIRED` (error object) | `policy`, `older_than_seconds` | `clients/python/horsies/core/workflows/lifecycle.py:845-857` | `core/src/workflow_engine/lifecycle.rs:300` |
 | `UNHANDLED_EXCEPTION`, with the exception record | `exception_type` | `clients/python/horsies/core/task_decorator.py:2031-2036` | `core/src/worker/executor/child_host/panic.rs:175` (a Rust panic) |
 | `WORKER_SERIALIZATION_ERROR`, stored options that the worker cannot use (3 vectors: `field` `task_options`, `timeout_ms` and `cancel_grace_ms`) | `task_name`, `field`; then `min_ms`, `max_ms` for `timeout_ms` and `cancel_grace_ms` | `clients/python/horsies/core/worker/child_runner.py:289-326` (`_stored_timeout_refusal_response`) | `core/src/worker/executor/child_host/run.rs` (`refusal_end`) |
 | `WORKER_SERIALIZATION_ERROR`, a result above the bound of a frame body | `task_name`, `result_bytes_above` | the text of the core (`clients/python/horsies/core/worker/child_runner.py`, `_result_over_bound_response`; `child_main.py`, `bounded_envelope`) | `core/src/core/task/result_blocks.rs` (`result_over_bound_error`, through `result_over_bound_envelope_text`, which the child host and a client that frames its own result both use) |

@@ -236,7 +236,7 @@ impl WorkflowDefinition for DailyRegions {
 `fetch_report` is the task of [A Definition with Parameters](#a-definition-with-parameters).
 
 - A FAILED or SKIPPED source skips the node, unless the node has `allow_failed_dependencies(true)`; then `build_with` gets `TaskOutcome::Failed`.
-- A `build_with` that refuses or panics at run time fails its node with `WORKFLOW_ENQUEUE_FAILED`. A list with no element builds a spec with no node, which `build` refuses (`HRS-002`).
+- A `build_with` that refuses or panics at run time fails its node with `RUN_ENQUEUE_FAILED`. A list with no element builds a spec with no node, which `build` refuses (`HRS-002`).
 - The check does not build a child whose node has an `arg_from`: its parameters exist only at run time.
 
 ## Register the Children
@@ -258,7 +258,7 @@ fn register_reports(app: &mut Horsies) -> Result<(), HorsiesError> {
 ```
 
 - A start refuses a spec with a sub-workflow node of a definition that is not registered: `ValidationFailed` with `HRS-020`.
-- At run time, a child whose definition is not registered fails its node with `SUBWORKFLOW_LOAD_FAILED`.
+- At run time, a child whose definition is not registered fails its node with `CHILD_GRAPH_LOAD_FAILED`.
 - A resume of a PAUSED workflow builds the children it owes from the definitions registered on the app of the handle.
 
 ## Read a Child's Result
@@ -289,7 +289,7 @@ A COMPLETED child with no output node stores `Ok(null)` as the result of its nod
 
 ## Nesting Limit
 
-A child is at most 32 levels deep. At run time the engine does not start a deeper child, and the node fails with `SUBWORKFLOW_DEPTH_LIMIT_REACHED`. `app.check()` reports a nesting with no wait on its path:
+A child is at most 32 levels deep. At run time the engine does not start a deeper child, and the node fails with `CHILD_GRAPH_DEPTH_LIMIT_REACHED`. `app.check()` reports a nesting with no wait on its path:
 
 | Code | Refusal |
 |------|---------|

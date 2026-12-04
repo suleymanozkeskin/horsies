@@ -12,7 +12,7 @@ use crate::test_support::migrated_pool;
 
 const TASK_STATUS_CHANNEL: &str = "horsies_task_status";
 const TASK_DONE_CHANNEL: &str = "task_done";
-const WORKFLOW_STATUS_CHANNEL: &str = "horsies_workflow_status";
+const RUN_STATUS_CHANNEL: &str = "horsies_run_status";
 const WORKER_STATE_CHANNEL: &str = "horsies_worker_state";
 
 async fn next_notification(listener: &mut TestListener) -> tokio_postgres::Notification {
@@ -45,7 +45,7 @@ async fn seed_task(pool: &TestPool, task_id: Uuid, task_name: &str) {
             status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
             started_at, finalizing_at, finalizing_by_worker_id,
             worker_pid, worker_hostname, worker_process_name,
-            retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+            retry_count, max_retries, next_retry_at, good_until, task_origin,
             updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
         ) VALUES (
             $1, $2, 'default', 100, 'null', NULL, 'ISOLATED',
@@ -54,7 +54,7 @@ async fn seed_task(pool: &TestPool, task_id: Uuid, task_name: &str) {
             'PENDING', NOW(), NULL, NULL, NULL,
             NULL, NULL, NULL,
             NULL, NULL, NULL,
-            0, 0, NULL, NULL, FALSE,
+            0, 0, NULL, NULL, 'PLAIN',
             NOW(), FALSE, NULL, NULL
         )",
     )
@@ -67,13 +67,13 @@ async fn seed_task(pool: &TestPool, task_id: Uuid, task_name: &str) {
 
 async fn seed_workflow(pool: &TestPool, workflow_id: Uuid) {
     sql::query(
-        "INSERT INTO horsies_workflows (
-            id, name, status, on_error, output_task_index,
-            definition_key, depth, root_workflow_id,
-            sent_at, created_at, started_at, updated_at
+        "INSERT INTO horsies_runs (
+            id, name, status, on_error, output_node_index,
+            definition_key, depth, root_run_id,
+            sent_at, created_at, started_at, updated_at, form, build_stage
         ) VALUES (
-            $1, 'w1_trigger_workflow', 'RUNNING', 'fail', NULL,
-            'test.w1.v1', 0, $1, NOW(), NOW(), NOW(), NOW()
+            $1, 'w1_trigger_workflow', 'ACTIVE', 'fail', NULL,
+            'test.w1.v1', 0, $1, NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT'
         )",
     )
     .bind(workflow_id)
@@ -169,14 +169,14 @@ async fn monitoring_indexes_match_v16_and_serve_reads_without_stealing_claims() 
     sql::query(
         "INSERT INTO horsies_tasks (
             id, task_name, queue_name, priority, input, execution, status,
-            sent_at, enqueued_at, is_workflow_task,
+            sent_at, enqueued_at, task_origin,
             retry_count, max_retries,
             command_fingerprint_version, command_fingerprint,
             retention_class_key, retain_rerun_input, created_at, updated_at
         )
         SELECT gen_random_uuid(), 'w1_plan_task_' || (g % 5), 'default',
                100, 'null', 'ISOLATED', 'PENDING', NOW(),
-               NOW() - (g || ' seconds')::interval, FALSE,
+               NOW() - (g || ' seconds')::interval, 'PLAIN',
                0, 0, 1,
                decode(repeat('08', 32), 'hex'), 'forever', FALSE, NOW(), NOW()
         FROM generate_series(1, 2500) AS g",
@@ -280,18 +280,18 @@ async fn migration_0038_monitoring_triggers_deliver_each_channel() {
         .await
         .expect("connect workflow listener");
     workflow_listener
-        .listen(WORKFLOW_STATUS_CHANNEL)
+        .listen(RUN_STATUS_CHANNEL)
         .await
         .expect("listen workflow channel");
     seed_workflow(&pool, workflow_id).await;
     assert_notification(
         &pool,
         &mut workflow_listener,
-        WORKFLOW_STATUS_CHANNEL,
+        RUN_STATUS_CHANNEL,
         &workflow_id.to_string(),
     )
     .await;
-    sql::query("UPDATE horsies_workflows SET status = 'PAUSED' WHERE id = $1")
+    sql::query("UPDATE horsies_runs SET status = 'PAUSED' WHERE id = $1")
         .bind(workflow_id)
         .execute(&pool)
         .await
@@ -299,7 +299,7 @@ async fn migration_0038_monitoring_triggers_deliver_each_channel() {
     assert_notification(
         &pool,
         &mut workflow_listener,
-        WORKFLOW_STATUS_CHANNEL,
+        RUN_STATUS_CHANNEL,
         &workflow_id.to_string(),
     )
     .await;
@@ -348,7 +348,7 @@ async fn migration_0038_monitoring_triggers_deliver_each_channel() {
         .execute(&pool)
         .await
         .expect("clean W1 worker state");
-    sql::query("DELETE FROM horsies_workflows WHERE id = $1")
+    sql::query("DELETE FROM horsies_runs WHERE id = $1")
         .bind(workflow_id)
         .execute(&pool)
         .await

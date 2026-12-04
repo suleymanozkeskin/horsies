@@ -29,8 +29,7 @@ export const TaskAttemptOutcome = {
 export type TaskAttemptOutcome = (typeof TaskAttemptOutcome)[keyof typeof TaskAttemptOutcome];
 
 export const WorkflowStatus = {
-  PENDING: "PENDING",
-  RUNNING: "RUNNING",
+  ACTIVE: "ACTIVE",
   COMPLETED: "COMPLETED",
   FAILED: "FAILED",
   PAUSED: "PAUSED",

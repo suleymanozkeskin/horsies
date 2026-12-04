@@ -263,6 +263,13 @@ fn read_snapshot(path: &Path) -> Result<Snapshot, Failure> {
     })
 }
 
+fn read_base_snapshot(path: &Path) -> Result<Snapshot, Failure> {
+    Snapshot::parse_base(&read_text(path)?).map_err(|cause| Failure::SnapshotInvalid {
+        path: path.to_owned(),
+        cause,
+    })
+}
+
 fn read_base(source: &BaseSource) -> Result<MergeBase, Failure> {
     match source {
         BaseSource::NotCommitted => Ok(MergeBase::NotCommittedYet),
@@ -270,7 +277,7 @@ fn read_base(source: &BaseSource) -> Result<MergeBase, Failure> {
             snapshot,
             release_line,
         } => Ok(MergeBase::Committed {
-            snapshot: read_snapshot(snapshot)?,
+            snapshot: read_base_snapshot(snapshot)?,
             line: read_release_line(release_line)?,
         }),
     }

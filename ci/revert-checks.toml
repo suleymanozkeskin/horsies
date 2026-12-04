@@ -377,7 +377,7 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_leaflost15_" }
 
 [[check]]
 id = "missing-leaf-reader-refuses"
-file = "core/migrations/1031_history_readers_refuse_a_missing_leaf.sql"
+file = "core/migrations/1037_task_origin.sql"
 find = '''
     EXCEPTION WHEN undefined_table THEN
         RAISE EXCEPTION 'history leaf missing: %s probes a leaf whose relation does not exist'
@@ -395,7 +395,7 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_mlg1_" }
 
 [[check]]
 id = "missing-leaf-refusal-is-55h01"
-file = "core/migrations/1031_history_readers_refuse_a_missing_leaf.sql"
+file = "core/migrations/1037_task_origin.sql"
 find = "            USING ERRCODE = '55H01', DETAIL = SQLERRM,"
 replace = "            USING ERRCODE = 'P0001', DETAIL = SQLERRM,"
 command = 'cargo test -p horsies-core --lib -- sql_tests::history_maintenance_sql::history_maintenance_cases_pass'
@@ -403,11 +403,12 @@ expect = "fail"
 timeout_minutes = 45
 env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_mlg2_" }
 
-# The live probe in a block of its own: no SQL case meets a 42P01 of the live probe, so the pairing test of the
-# re-created renderer is the guard of this property.
+# The live probe in a block of its own: no SQL case meets a 42P01 of the live probe. The newest renderer is the text
+# of migration 1037, which generate.py makes from the renderer of migration 1031 with the task origin renames, so the
+# generator check is the guard of this property there (the pairing test of 1031 guards the 1031 text).
 [[check]]
 id = "missing-leaf-block-leaves-the-live-probe-out"
-file = "core/migrations/1031_history_readers_refuse_a_missing_leaf.sql"
+file = "core/migrations/1037_task_origin.sql"
 find = '''
 BEGIN%s%s
     %s
@@ -424,7 +425,7 @@ BEGIN
 END
 $reader$$function$,
 '''
-command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::migration_1031_changes_only_the_intended_lines_of_each_function'
+command = 'python3 tools/run-tables-migration/generate.py --check'
 expect = "fail"
 timeout_minutes = 45
 env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_mlg3_" }
@@ -775,9 +776,15 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_owedresume_" }
 
 [[check]]
 id = "child-start-defer-function-owed-only"
-file = "core/migrations/1032_workflow_child_starts_defer.sql"
-find = "          AND n.status = 'ENQUEUED'"
-replace = "          AND n.status IN ('ENQUEUED', 'READY')"
+file = "core/migrations/1036_run_function_names.sql"
+find = '''
+          AND n.status = 'ENQUEUED'
+          AND n.node_kind = 'CHILD_GRAPH'
+'''
+replace = '''
+          AND n.status IN ('ENQUEUED', 'READY')
+          AND n.node_kind = 'CHILD_GRAPH'
+'''
 command = 'cargo test -p horsies-core --lib -- workflow_engine::child_start::tests::the_deferral_writes_ready_only_for_an_owed_child_start --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -785,8 +792,8 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_owedsql_" }
 
 [[check]]
 id = "child-start-defer-function-subworkflow-only"
-file = "core/migrations/1032_workflow_child_starts_defer.sql"
-find = "          AND n.is_subworkflow"
+file = "core/migrations/1036_run_function_names.sql"
+find = "          AND n.node_kind = 'CHILD_GRAPH'"
 replace = "          AND TRUE"
 command = 'cargo test -p horsies-core --lib -- workflow_engine::child_start::tests::the_deferral_writes_ready_only_for_an_owed_child_start --exact'
 expect = "fail"
@@ -841,7 +848,7 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_capgrrel_" }
 
 [[check]]
 id = "capability-grace-start-clears-mark"
-file = "core/migrations/1033_no_capable_worker_grace.sql"
+file = "core/migrations/1037_task_origin.sql"
 find = '''
         worker_process_name = p_worker_process_name,
         no_capable_worker_since = NULL,
@@ -1213,3 +1220,1103 @@ command = 'cargo test -p horsies-core --lib -- broker::lifecycle_tests::autocomm
 expect = "fail"
 timeout_minutes = 45
 env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_owednotice_" }
+
+# ---- Run tables: the run facts, the event shapes, the done notice and Case 4 of the recovery ----
+# Each mutation removes one rule of the run tables: BLOCKED in the done set of the horsies_run_done notice, the
+# mapping of an allowed failure tolerance to ALL, the intended end of a failed action block, the operator reason
+# of a skipped action, and the build stage filter of Case 4 in the tree pass and in the global audit.
+
+[[check]]
+id = "run-tables-blocked-sends-the-done-notice"
+file = "core/migrations/1036_run_function_names.sql"
+find = '''    IF TG_OP = 'UPDATE' AND NEW.status IN ('COMPLETED', 'FAILED', 'CANCELLED', 'PAUSED', 'EXPIRED', 'BLOCKED') THEN'''
+replace = '''    IF TG_OP = 'UPDATE' AND NEW.status IN ('COMPLETED', 'FAILED', 'CANCELLED', 'PAUSED', 'EXPIRED') THEN'''
+command = 'cargo test -p horsies-core --lib -- sql_tests::baseline_sql::a_run_status_update_sends_the_done_notice_for_blocked_and_each_end --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "run-tables-allowed-failures-map-to-all"
+file = "core/migrations/1035_run_tables.sql"
+find = '''    ALTER COLUMN allow_failed_deps TYPE text USING CASE WHEN allow_failed_deps THEN 'ALL' ELSE 'NONE' END;'''
+replace = '''    ALTER COLUMN allow_failed_deps TYPE text USING CASE WHEN allow_failed_deps THEN 'NONE' ELSE 'NONE' END;'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_database_before_the_run_tables_gets_its_rows_mapped_to_the_run_facts --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "run-tables-failed-action-block-needs-intended-end"
+file = "core/migrations/1035_run_tables.sql"
+find = '''            OR (status = 'BLOCKED' AND blocked_reason IS NOT DISTINCT FROM 'IF_NOT_COMPLETE_ACTION_FAILED')
+'''
+replace = ''
+command = 'cargo test -p horsies-core --lib -- sql_tests::baseline_sql::the_run_tables_refuse_each_forbidden_combination_by_its_own_check --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "run-tables-skipped-action-needs-operator-reason"
+file = "core/migrations/1037_task_origin.sql"
+find = '''                    event_kind = 'ACTION_SKIPPED'
+                    AND task_id IS NOT NULL AND operator_reason IS NOT NULL'''
+replace = '''                    event_kind = 'ACTION_SKIPPED'
+                    AND task_id IS NOT NULL'''
+command = 'cargo test -p horsies-core --lib -- sql_tests::workflow_events_sql::workflow_event_cases_pass --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "run-tables-tree-case-4-selects-built-graphs-only"
+file = "core/src/workflow_engine/recovery.rs"
+find = '''  AND w.build_stage = 'BUILT'
+  AND w.id = ANY($1::uuid[])'''
+replace = '''  AND w.id = ANY($1::uuid[])'''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::recovery::cap_tests::recovery_case_4_of_the_tree_skips_a_run_that_awaits_its_build_and_a_durable_run --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "run-tables-audit-case-4-marks-built-graphs-only"
+file = "core/migrations/1036_run_function_names.sql"
+find = '''coalesce(array_agg(k.id ORDER BY k.created_at, k.id) FILTER (WHERE NOT k.has_tasks AND k.build_stage = 'BUILT'),'''
+replace = '''coalesce(array_agg(k.id ORDER BY k.created_at, k.id) FILTER (WHERE NOT k.has_tasks),'''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::recovery::cap_tests::recovery_case_4_of_the_audit_skips_a_run_that_awaits_its_build_and_a_durable_run --exact'
+expect = "fail"
+timeout_minutes = 45
+
+# ---- Run tables: the stored built-in codes take their new texts; custom codes with a new text stop the advance ----
+# Each mutation removes one rule of the stored-code rewrite: the rewrite of the run codes, the rewrite of a node
+# retry list, the pending digest that follows its rewritten quarantine record, the end check of a code object in
+# another form, the two compact-form rules of a retry list, the custom-code check of the migration, its report of an
+# attempt archive that it does not read, and the custom-code check of `horsies upgrade`.
+
+[[check]]
+id = "run-tables-stored-codes-of-the-runs"
+file = "core/migrations/1035_run_tables.sql"
+find = '''           (horsies_stored_document_keys_renamed(horsies_stored_code_tags_renamed(result))).renamed AS new_result,'''
+replace = '''           (horsies_stored_document_keys_renamed(result)).renamed AS new_result,'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::the_run_tables_migration_writes_the_new_code_texts_of_the_runs --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "run-tables-stored-codes-of-a-node-retry-list"
+file = "core/migrations/1035_run_tables.sql"
+find = '''        USING horsies_stored_retry_codes_renamed(task_options, 'the node ' || id::text),'''
+replace = '''        USING task_options,'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::the_run_tables_migration_writes_the_new_code_texts_of_the_nodes --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "run-tables-stored-codes-pending-digest-follows-the-quarantine"
+file = "core/migrations/1035_run_tables.sql"
+find = '''SET result_digest = rewritten.new_digest
+'''
+replace = '''SET result_digest = rewritten.old_digest
+'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::the_run_tables_migration_writes_the_new_code_texts_of_a_quarantine_record_and_its_digests --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "run-tables-stored-codes-end-check-finds-another-form"
+file = "core/migrations/1035_run_tables.sql"
+find = '''    SELECT '\{\s*"__builtin_task_code__"\s*:\s*"(' || string_agg(r.old_code, '|') || ')"','''
+replace = '''    SELECT '\{"__builtin_task_code__":"(' || string_agg(r.old_code, '|') || ')"','''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::an_old_code_text_that_the_rewrite_leaves_stops_the_run_tables_migration --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "run-tables-stored-codes-retry-list-in-the-compact-form"
+file = "core/migrations/1035_run_tables.sql"
+find = '''       OR (length(p_options) - length(replace(p_options, v_needle, ''))) / length(v_needle) <> 1 THEN'''
+replace = '''       OR (length(p_options) - length(replace(p_options, v_needle, ''))) / length(v_needle) > 1 THEN'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_retry_list_not_in_the_compact_form_stops_the_run_tables_migration --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "run-tables-stored-codes-retry-list-rebuilt-unchanged"
+file = "core/migrations/1035_run_tables.sql"
+find = '''    IF v_kept <> v_stored
+       OR (length(p_options)'''
+replace = '''    IF (length(p_options)'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_retry_list_with_white_space_inside_it_stops_the_run_tables_migration --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "run-tables-stored-keys-of-the-runs"
+file = "core/migrations/1035_run_tables.sql"
+find = '''           (horsies_stored_error_keys_renamed(horsies_stored_code_tags_renamed(error))).renamed AS new_error'''
+replace = '''           horsies_stored_code_tags_renamed(error) AS new_error'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::the_run_tables_migration_writes_the_new_keys_of_the_runs --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "run-tables-stored-keys-of-the-nodes"
+file = "core/migrations/1035_run_tables.sql"
+find = '''        USING (horsies_stored_document_keys_renamed(horsies_stored_code_tags_renamed(result))).renamed,'''
+replace = '''        USING horsies_stored_code_tags_renamed(result),'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::the_run_tables_migration_writes_the_new_keys_of_the_nodes --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "run-tables-stored-keys-of-a-quarantine-record"
+file = "core/migrations/1035_run_tables.sql"
+find = '''                   (horsies_stored_document_keys_renamed(
+                       horsies_stored_code_tags_renamed(convert_from(r.result_payload, 'UTF8'))
+                   )).renamed,'''
+replace = '''                   horsies_stored_code_tags_renamed(convert_from(r.result_payload, 'UTF8')),'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::the_run_tables_migration_writes_the_new_keys_of_a_quarantine_record_and_its_digests --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "run-tables-stored-keys-recovery-cases"
+file = "core/migrations/1035_run_tables.sql"
+find = '''  AND f.last_case = v.old_value;'''
+replace = '''  AND FALSE;'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::the_run_tables_migration_writes_the_new_recovery_cases --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "run-tables-stored-keys-form-check"
+file = "core/migrations/1035_run_tables.sql"
+find = '''    IF v_refused IS NOT NULL THEN'''
+replace = '''    IF FALSE AND v_refused IS NOT NULL THEN'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_stored_key_not_in_the_form_of_the_writers_stops_the_run_tables_migration --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "run-tables-stored-keys-data-rebuild-gives-the-stored-text"
+file = "core/migrations/1035_run_tables.sql"
+find = '''    IF v_kept <> p_data::text THEN'''
+replace = '''    IF FALSE AND v_kept <> p_data::text THEN'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_stored_key_not_in_the_form_of_the_writers_stops_the_run_tables_migration --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "run-tables-stored-keys-error-rebuild-gives-the-stored-text"
+file = "core/migrations/1035_run_tables.sql"
+find = '''    IF v_kept <> p_error::text THEN'''
+replace = '''    IF FALSE AND v_kept <> p_error::text THEN'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_stored_key_not_in_the_form_of_the_writers_stops_the_run_tables_migration --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "run-tables-stored-keys-end-check"
+file = "core/migrations/1035_run_tables.sql"
+find = '''        RAISE EXCEPTION 'a stored key with its old text is left after the key rewrite: %', v_left'''
+replace = '''        RAISE NOTICE 'a stored key with its old text is left after the key rewrite: %', v_left'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::an_old_engine_key_that_the_rewrite_leaves_stops_the_run_tables_migration --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "run-tables-custom-code-check-of-the-migration"
+file = "core/migrations/1035_run_tables.sql"
+find = '''    IF v_held IS NOT NULL THEN'''
+replace = '''    IF FALSE AND v_held IS NOT NULL THEN'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_custom_code_named_as_a_built_in_code_stops_the_run_tables_migration --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "run-tables-custom-code-check-reports-an-unread-archive"
+file = "core/migrations/1035_run_tables.sql"
+find = '''    WHERE h.attempt_archive_version NOT IN (1, 2)'''
+replace = '''    WHERE FALSE AND h.attempt_archive_version NOT IN (1, 2)'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_custom_code_named_as_a_built_in_code_stops_the_run_tables_migration --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "upgrade-custom-code-check-before-any-write"
+file = "core/src/broker/release_line/upgrade/run.rs"
+find = '''        CustomCodeCheck::Found(findings) => {
+            return Err(UpgradeError::CustomCodeCheckRefused { findings });
+        }'''
+replace = '''        CustomCodeCheck::Found(_findings) => {}'''
+command = 'cargo test -p horsies-core --lib -- broker::release_line::upgrade::tests::a_custom_code_named_as_a_built_in_code_ends_the_run_before_any_write broker::migrations::tests::an_upgrade_over_a_custom_code_named_as_a_built_in_code_writes_nothing'
+expect = "fail"
+timeout_minutes = 45
+
+# ---- Run function names: no function, type, call or channel keeps a workflow name ----
+# Each mutation brings back one old name: a function that is not renamed, the old done channel in the run status
+# trigger, in the listener constant of the core and in the run topic of the web events, the old done channel in the
+# contract list, the scan of every replaced function text in the contract test, a chain reader of the Python
+# tests that does not follow a rename, and the old lineage kind FIRST_RUN in the enqueue.
+
+[[check]]
+id = "run-names-an-unrenamed-function-remains"
+file = "core/migrations/1036_run_function_names.sql"
+find = '''ALTER FUNCTION horsies_workflow_pause RENAME TO horsies_run_pause;
+'''
+replace = ''
+command = 'cargo test -p horsies-core --lib -- sql_tests::run_function_names_sql::no_function_type_call_or_channel_keeps_an_old_name --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_runnames_" }
+
+[[check]]
+id = "run-names-trigger-sends-the-run-done-channel"
+file = "core/migrations/1036_run_function_names.sql"
+find = '''        PERFORM horsies_owe_notice('horsies_run_done', NEW.id::text);'''
+replace = '''        PERFORM horsies_owe_notice('workflow_done', NEW.id::text);'''
+command = 'cargo test -p horsies-core --lib -- sql_tests::run_function_names_sql::the_core_listens_on_the_run_done_channel --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_runnames_" }
+
+[[check]]
+id = "run-names-core-listens-on-the-run-done-channel"
+file = "core/src/broker/process_listener.rs"
+find = '''pub const RUN_DONE_CHANNEL: &str = "horsies_run_done";'''
+replace = '''pub const RUN_DONE_CHANNEL: &str = "workflow_done";'''
+command = 'cargo test -p horsies-core --lib -- sql_tests::run_function_names_sql::the_core_listens_on_the_run_done_channel --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_runnames_" }
+
+[[check]]
+id = "run-names-web-events-listen-on-run-status"
+file = "core/src/web/events.rs"
+find = '''    ("horsies_run_status", "workflows"),'''
+replace = '''    ("horsies_workflow_status", "workflows"),'''
+command = 'cargo test -p horsies-core --lib --features web -- sql_tests::run_function_names_sql::the_web_events_listen_on_the_run_status_channel --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_runnames_" }
+
+[[check]]
+id = "run-names-contract-lists-the-run-done-channel"
+file = "tools/contract-check/src/lib.rs"
+find = '''        channel: NotifyChannel::Exact("horsies_run_done"),'''
+replace = '''        channel: NotifyChannel::Exact("workflow_done"),'''
+command = 'cargo test -p horsies-contract-check --lib -- tests::every_pg_notify_channel_of_the_chain_is_listed --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "run-names-contract-reads-the-functions-in-force"
+file = "tools/contract-check/src/tests.rs"
+find = '''    let mut found: Vec<NotifyChannel> = live_function_texts(&files)
+        .values()
+        .flat_map(|text| notify_channels(text))'''
+replace = '''    let mut found: Vec<NotifyChannel> = files
+        .iter()
+        .flat_map(|(_, _, text)| notify_channels(text))'''
+command = 'cargo test -p horsies-contract-check --lib -- tests::every_pg_notify_channel_of_the_chain_is_listed --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "run-names-contract-scan-moves-a-renamed-text"
+file = "tools/contract-check/src/tests.rs"
+find = '''                    let _replaced = live.insert(renamed, body);'''
+replace = '''                    let _replaced = (renamed, body);'''
+command = 'cargo test -p horsies-contract-check --lib -- tests::the_function_scan_follows_creates_renames_and_drops --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "run-names-python-chain-reader-follows-a-rename"
+file = "clients/python/tests/baseline_sql.py"
+find = '''            installed = _renamed(installed, renamed, event.group('new_name'))
+            continue'''
+replace = '''            continue'''
+command = "cd clients/python && uv run pytest tests/unit/test_chain_function_reader.py -q"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "run-names-enqueue-takes-the-original-lineage"
+file = "core/migrations/1037_task_origin.sql"
+find = '''        WHEN 'ORIGINAL' THEN'''
+replace = '''        WHEN 'FIRST_RUN' THEN'''
+command = 'cargo test -p horsies-core --lib -- sql_tests::run_function_names_sql::the_enqueue_refuses_first_run_and_takes_original --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_runnames_" }
+
+[[check]]
+id = "run-names-a-contract-change-runs-only-in-an-advance"
+file = "core/src/broker/migrations.rs"
+find = '''        (MigrationLocking::Online, ContractChange::NeedsAdvance) => AdvanceRule::OnlyInAnAdvance,'''
+replace = '''        (MigrationLocking::Online, ContractChange::NeedsAdvance) => AdvanceRule::AnyStage,'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_needs_advance_migration_at_the_own_settled_line_is_a_release_defect --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_runnames_" }
+
+[[check]]
+id = "run-names-snapshot-lists-the-migrations-of-an-advance"
+file = "core/src/broker/migrations.rs"
+find = '''            |migration| match advance_rule(migration.locking, migration.contract) {
+                AdvanceRule::OnlyInAnAdvance => true,
+                AdvanceRule::AnyStage => false,
+            },'''
+replace = '''            |migration| migration.locking == MigrationLocking::Exclusive,'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::the_migrations_of_an_advance_are_the_exclusive_and_the_needs_advance_ones --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_runnames_" }
+
+[[check]]
+id = "run-names-contract-check-finds-an-added-advance-migration"
+file = "tools/contract-check/src/lib.rs"
+find = '''            ContractItem::AdvanceMigration { version } => {
+                Some(ContractChange::AdvanceMigrationAdded { version })
+            }'''
+replace = '''            ContractItem::AdvanceMigration { .. } => None,'''
+command = 'cargo test -p horsies-contract-check --lib -- tests::each_change_of_the_contract_is_found --exact'
+expect = "fail"
+timeout_minutes = 45
+
+# ---- Task origin: the closed origin, the run link and the renamed kinds ----
+# Each mutation removes one rule of the task origin: the live and the history run link CHECKs, the NO ACTION of the
+# run link key, the stale requeue of a claimed row that is not a graph node, the run link that each move copies to
+# history, the run name of a renamed kind on an upgraded history row, the validated answer CHECK, and the origin name
+# that the task route answers.
+
+[[check]]
+id = "task-origin-live-run-link-by-origin"
+file = "core/migrations/1037_task_origin.sql"
+find = '''        (task_origin IN ('RUN_ACTION', 'RUN_REACTION', 'DURABLE_TURN', 'QUEUED_STEP')) = (run_id IS NOT NULL)'''
+replace = '''        task_origin IS NOT NULL'''
+command = 'cargo test -p horsies-core --lib -- sql_tests::task_origin_sql::each_live_origin_check_refuses_its_forbidden_combination --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-history-run-link-by-origin"
+file = "core/migrations/1037_task_origin.sql"
+find = '''        OR (task_origin IN ('RUN_ACTION', 'RUN_REACTION', 'QUEUED_STEP') AND run_id IS NOT NULL)'''
+replace = '''        OR task_origin IN ('RUN_ACTION', 'RUN_REACTION', 'QUEUED_STEP')'''
+command = 'cargo test -p horsies-core --lib -- sql_tests::task_origin_sql::each_history_origin_check_refuses_its_forbidden_combination --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-run-link-key-takes-no-action"
+file = "core/migrations/1037_task_origin.sql"
+find = '''REFERENCES horsies_runs (id) ON DELETE NO ACTION;'''
+replace = '''REFERENCES horsies_runs (id) ON DELETE CASCADE;'''
+command = 'cargo test -p horsies-core --lib -- sql_tests::task_origin_sql::the_live_run_link_has_a_no_action_foreign_key_and_the_history_link_has_none --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-stale-requeue-reads-the-node-only-for-graph-nodes"
+file = "core/migrations/1037_task_origin.sql"
+find = '''                  ) IS NULL
+                  AND (
+                      t.task_origin <> 'GRAPH_NODE''''
+replace = '''                  ) IS NULL
+                  AND (
+                      t.task_origin = 'PLAIN''''
+command = 'cargo test -p horsies-core --lib -- sql_tests::task_origin_sql::a_stale_claimed_run_action_row_is_requeued_under_both_evidence_arms --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-batch-move-keeps-the-run-link"
+file = "core/migrations/1037_task_origin.sql"
+find = '''CASE WHEN t.task_origin = 'GRAPH_NODE' THEN n.run_id ELSE t.run_id END, t.task_origin,'''
+replace = '''CASE WHEN t.task_origin = 'GRAPH_NODE' THEN n.run_id ELSE NULL END, t.task_origin,'''
+command = 'cargo test -p horsies-core --lib -- sql_tests::task_origin_sql::a_move_keeps_the_origin_and_the_run_link_and_does_not_wait_for_the_run_row --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-single-move-keeps-the-run-link"
+file = "core/migrations/1037_task_origin.sql"
+find = '''CASE WHEN p_task.task_origin = 'GRAPH_NODE' THEN v_workflow_id ELSE p_task.run_id END, p_task.task_origin,'''
+replace = '''CASE WHEN p_task.task_origin = 'GRAPH_NODE' THEN v_workflow_id ELSE NULL END, p_task.task_origin,'''
+command = 'cargo test -p horsies-core --lib -- sql_tests::task_origin_sql::a_move_keeps_the_origin_and_the_run_link_and_does_not_wait_for_the_run_row --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-sweep-kind-takes-its-run-name"
+file = "core/migrations/1037_task_origin.sql"
+find = '''            WHEN 'WORKFLOW_CANCEL_WORKFLOW' THEN 'RUN_CANCEL_SWEEP'
+            ELSE terminalization_kind'''
+replace = '''            WHEN 'WORKFLOW_CANCEL_WORKFLOW' THEN 'RUN_CANCEL_CLAIM'
+            ELSE terminalization_kind'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_database_before_the_task_origin_gets_its_rows_mapped_to_the_origin --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-answer-check-is-validated"
+file = "core/migrations/1037_task_origin.sql"
+find = '''                        OR (answer IN ('SOURCE_CORRUPT', 'INPUT_CORRUPT') AND answer_detail IS NOT NULL)
+                    )
+                )
+            )
+        )
+    )
+);'''
+replace = '''                        OR (answer IN ('SOURCE_CORRUPT', 'INPUT_CORRUPT') AND answer_detail IS NOT NULL)
+                    )
+                )
+            )
+        )
+    )
+) NOT VALID;'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_database_before_the_task_origin_gets_its_rows_mapped_to_the_origin --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-route-answers-the-origin-name"
+file = "core/src/worker/executor/protocol/parent_frames.rs"
+find = '''#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum TaskOrigin {'''
+replace = '''#[serde(rename_all = "snake_case")]
+pub enum TaskOrigin {'''
+command = 'cargo test -p horsies-core --lib --features web -- web::tests::the_task_route_answers_the_task_origin --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+# ---- Task origin: the stored built-in codes of the task tables take their new texts ----
+# Each mutation removes one rule of the stored-code rewrite of the task origin migration: the rewrite of a live task
+# input, of a live task retry list, of an attempt code, of a history result, of a history error code (the orphan
+# code on the two orphan kinds only), of the code of an archived attempt, of a rerun retry list; the pending digest
+# that follows its history result; the kept digest mismatch; the end check of a code object in another form; the form
+# assertions of an attempt archive and of a rerun input; and the new orphan code of the orphan cancel.
+
+[[check]]
+id = "task-origin-stored-codes-of-the-task-inputs"
+file = "core/migrations/1037_task_origin.sql"
+find = '''        horsies_stored_code_tags_renamed(input, 'horsies_tasks.input of the task ' || id::text),'''
+replace = '''        input,'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::the_task_origin_migration_writes_the_new_code_texts_of_the_live_tasks --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-stored-codes-of-the-task-retry-lists"
+file = "core/migrations/1037_task_origin.sql"
+find = '''    ALTER COLUMN task_options TYPE text USING horsies_stored_retry_codes_renamed(
+        task_options, 'the task ' || id::text
+    ),'''
+replace = '''    ALTER COLUMN task_options TYPE text USING task_options,'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::the_task_origin_migration_writes_the_new_code_texts_of_the_live_tasks --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-stored-codes-of-the-attempt-rows"
+file = "core/migrations/1037_task_origin.sql"
+find = '''UPDATE horsies_task_attempts AS a
+SET error_code = r.new_code'''
+replace = '''UPDATE horsies_task_attempts AS a
+SET error_code = a.error_code'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::the_task_origin_migration_writes_the_new_code_texts_of_the_attempt_rows --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-stored-codes-of-the-history-results"
+file = "core/migrations/1037_task_origin.sql"
+find = '''    v_coded bytea := horsies_stored_code_payload_renamed(p_payload, p_subject);'''
+replace = '''    v_coded bytea := p_payload;'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::the_task_origin_migration_writes_the_new_code_texts_of_the_history_results_and_their_digests --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-stored-codes-pending-digest-follows-history"
+file = "core/migrations/1037_task_origin.sql"
+find = '''UPDATE horsies_run_phase2_pending AS p
+SET result_digest = c.new_digest'''
+replace = '''UPDATE horsies_run_phase2_pending AS p
+SET result_digest = p.result_digest'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::the_task_origin_migration_writes_the_new_code_texts_of_the_history_results_and_their_digests --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-stored-codes-digest-mismatch-stays"
+file = "core/migrations/1037_task_origin.sql"
+find = '''        WHEN p_digest IS DISTINCT FROM sha256(p_old) THEN p_digest
+'''
+replace = ''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::the_task_origin_migration_writes_the_new_code_texts_of_the_history_attempt_archives --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-stored-codes-orphan-code-only-on-the-orphan-kinds"
+file = "core/migrations/1037_task_origin.sql"
+find = '''        WHEN p_code = 'WORKFLOW_CHECK_FAILED' AND p_kind IN ('CANCEL_ORPHAN', 'CANCEL_ORPHAN_SWEEP')'''
+replace = '''        WHEN p_code = 'WORKFLOW_CHECK_FAILED''''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::the_task_origin_migration_writes_the_new_code_texts_of_the_history_error_codes --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-stored-codes-of-the-archived-attempts"
+file = "core/migrations/1037_task_origin.sql"
+find = '''            ON e.position = 6 AND json_typeof(e.value) = 'string' AND to_json(r.old_code)::text = e.value::text'''
+replace = '''            ON e.position = 7 AND json_typeof(e.value) = 'string' AND to_json(r.old_code)::text = e.value::text'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::the_task_origin_migration_writes_the_new_code_texts_of_the_history_attempt_archives --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-stored-codes-archive-form-assertion"
+file = "core/migrations/1037_task_origin.sql"
+find = '''    IF v_kept IS DISTINCT FROM v_text THEN
+        RAISE EXCEPTION 'the attempt archive of % (version %) is not in the form that the code rewrite reads','''
+replace = '''    IF FALSE THEN
+        RAISE EXCEPTION 'the attempt archive of % (version %) is not in the form that the code rewrite reads','''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::an_attempt_archive_not_in_the_form_of_its_writer_stops_the_task_origin_migration --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-stored-codes-of-the-rerun-retry-lists"
+file = "core/migrations/1037_task_origin.sql"
+find = '''        WHEN 'object' THEN horsies_stored_retry_codes_renamed(v_options, 'the rerun input of ' || p_subject)'''
+replace = '''        WHEN 'object' THEN v_options'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::the_task_origin_migration_writes_the_new_code_texts_of_the_history_rerun_inputs --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-stored-codes-rerun-form-assertion"
+file = "core/migrations/1037_task_origin.sql"
+find = '''    IF ('{"input":' || v_input || ',"options":' || v_options || '}') IS DISTINCT FROM v_text THEN'''
+replace = '''    IF FALSE THEN'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_rerun_input_not_in_the_form_of_its_writer_stops_the_task_origin_migration --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-stored-codes-end-check-finds-another-form"
+file = "core/migrations/1037_task_origin.sql"
+find = '''    IF v_text ~ v_old_object THEN'''
+replace = '''    IF FALSE THEN'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::an_old_code_text_that_the_rewrite_leaves_stops_the_task_origin_migration --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-orphan-cancel-writes-the-run-check-code"
+file = "core/migrations/1037_task_origin.sql"
+find = '''                v_task, 'CANCELLED', 'CANCEL_ORPHAN', v_terminal_at,
+                NULL, 'RUN_CHECK_FAILED','''
+replace = '''                v_task, 'CANCELLED', 'CANCEL_ORPHAN', v_terminal_at,
+                NULL, 'WORKFLOW_CHECK_FAILED','''
+command = 'cargo test -p horsies-core --lib -- broker::terminalization_matrix::cancel_owned_orphan_applies_only_without_runnable_linkage --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-claim-short-row-has-a-text-origin"
+file = "core/migrations/1037_task_origin.sql"
+find = '''        SELECT 'SHORT'::text, NULL::uuid, NULL::text, NULL::text, NULL::text, NULL::text, NULL::text,
+               NULL::text, NULL::timestamptz,'''
+replace = '''        SELECT 'SHORT'::text, NULL::uuid, NULL::text, NULL::text, NULL::text, NULL::text, NULL::text,
+               NULL::boolean, NULL::timestamptz,'''
+command = 'cargo test -p horsies-core --lib -- sql_tests::baseline_lifecycle_functions::two_session_case --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-failed-attempt-retry-row-has-a-text-origin"
+file = "core/migrations/1037_task_origin.sql"
+find = '''            v_ctx.status::text, v_ctx.claimed_by_worker_id::text, v_ctx.claimed_at, NULL::text, NULL::jsonb,
+            NULL::text, v_ctx.retry_count + 1, v_next_retry_at, NULL::timestamptz,
+            NULL::text, v_ctx.queue_name::text,'''
+replace = '''            v_ctx.status::text, v_ctx.claimed_by_worker_id::text, v_ctx.claimed_at, NULL::text, NULL::jsonb,
+            NULL::text, v_ctx.retry_count + 1, v_next_retry_at, NULL::timestamptz,
+            NULL::boolean, v_ctx.queue_name::text,'''
+command = 'cargo test -p horsies-core --lib -- sql_tests::baseline_lifecycle_functions::single_session_cases --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-absent-rerun-source-row-has-a-text-origin"
+file = "core/migrations/1037_task_origin.sql"
+find = '''            v_registered, v_family, 'ABSENT'::text, horsies_task_absence_reason(p_source_task_id),
+            NULL::uuid, NULL::text, NULL::text, NULL::integer, NULL::integer, NULL::text, NULL::text,
+            NULL::timestamptz, NULL::text,'''
+replace = '''            v_registered, v_family, 'ABSENT'::text, horsies_task_absence_reason(p_source_task_id),
+            NULL::uuid, NULL::text, NULL::text, NULL::integer, NULL::integer, NULL::text, NULL::text,
+            NULL::timestamptz, NULL::boolean,'''
+command = 'cargo test -p horsies-core --lib -- sql_tests::history_functions_sql::history_function_cases_pass --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+# ---- Task origin: the stored keys of the task tables take their new texts ----
+# Each mutation removes one rule of the key rewrite of 1037: the rewrite of a live task input, the rewrite of a
+# history result, the pending digest that follows its rewritten history result, the form check and the end check.
+
+[[check]]
+id = "task-origin-stored-keys-of-the-task-inputs"
+file = "core/migrations/1037_task_origin.sql"
+find = '''    ALTER COLUMN input TYPE text USING horsies_stored_document_renamed(
+        horsies_stored_code_tags_renamed(input, 'horsies_tasks.input of the task ' || id::text),
+        'horsies_tasks.input of the task ' || id::text
+    ),'''
+replace = '''    ALTER COLUMN input TYPE text USING horsies_stored_code_tags_renamed(
+        input, 'horsies_tasks.input of the task ' || id::text
+    ),'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::the_task_origin_migration_writes_the_new_keys_of_the_live_tasks --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-stored-keys-of-the-history-results"
+file = "core/migrations/1037_task_origin.sql"
+find = '''    IF NOT horsies_stored_key_candidate(v_text) THEN'''
+replace = '''    IF TRUE THEN'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::the_task_origin_migration_writes_the_new_keys_of_the_history_results_and_their_digests --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-stored-keys-pending-digest-follows-history"
+file = "core/migrations/1037_task_origin.sql"
+find = '''        horsies_stored_result_renamed(
+            h.result_payload,'''
+replace = '''        horsies_stored_code_payload_renamed(
+            h.result_payload,'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::the_task_origin_migration_writes_the_new_keys_of_the_history_results_and_their_digests --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-stored-keys-form-check"
+file = "core/migrations/1037_task_origin.sql"
+find = '''    IF v_refused IS NOT NULL THEN'''
+replace = '''    IF FALSE THEN'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_stored_key_not_in_the_form_of_the_writers_stops_the_task_origin_migration --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-stored-keys-end-check"
+file = "core/migrations/1037_task_origin.sql"
+find = '''    IF v_first.renamed ~ horsies_stored_old_engine_key_pattern()'''
+replace = '''    IF FALSE'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::an_old_engine_key_that_the_rewrite_leaves_stops_the_task_origin_migration --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+# ---- Task origin: a graph node task of 0.8.2 reads its context after the upgrade; the depth bound of the key walk ----
+# The first mutation leaves the old context keys in the input of a 0.8.2 graph node task: the claim after the
+# upgrade reads them, and the input build of a worker of this build refuses them. The second lowers the depth bound
+# of the key walk below a user value at its own bound. The Python mutation makes the worker of the child pop the old
+# context key: the new one goes into the task call.
+
+[[check]]
+id = "task-origin-0-8-2-graph-task-reads-its-context"
+file = "core/migrations/1037_task_origin.sql"
+find = '''    ALTER COLUMN input TYPE text USING horsies_stored_document_renamed(
+        horsies_stored_code_tags_renamed(input, 'horsies_tasks.input of the task ' || id::text),
+        'horsies_tasks.input of the task ' || id::text
+    ),'''
+replace = '''    ALTER COLUMN input TYPE text USING horsies_stored_code_tags_renamed(
+        input, 'horsies_tasks.input of the task ' || id::text
+    ),'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_graph_task_of_0_8_2_reads_its_context_after_the_upgrade --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-key-walk-reads-to-the-strict-read-bound"
+file = "core/migrations/1037_task_origin.sql"
+find = '''    IF p_depth > 300 THEN'''
+replace = '''    IF p_depth > 150 THEN'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_user_value_at_its_depth_bound_passes_the_key_walk_of_the_task_origin_migration --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-python-worker-reads-the-upgraded-graph-context"
+file = "clients/python/horsies/core/worker/child_runner.py"
+find = '''_ENGINE_KEY_WORKFLOW_CTX = '__h_graph_context__''''
+replace = '''_ENGINE_KEY_WORKFLOW_CTX = '__h_workflow_ctx__''''
+command = "cd clients/python && uv run pytest tests/unit/test_upgraded_graph_task_input.py -q"
+expect = "fail"
+timeout_minutes = 45
+
+# ---- Task origin: a rerun of a history row of a run-owned origin answers not eligible ----
+# Each history origin that the history CHECK admits and that is not PLAIN answers NOT_A_PLAIN_TASK. The first three
+# mutations make the rerun read refuse one such origin text (the answer would be SourceCorrupt); the fourth lets a
+# RUN_ACTION row pass the eligibility step (the answer would be InputUnavailable).
+
+[[check]]
+id = "task-origin-rerun-of-a-run-action-row-reads-its-origin"
+file = "core/src/core/history/rerun/steps.rs"
+find = '''            "RUN_ACTION" => Ok(Self::RunAction),'''
+replace = '''            "RUN_ACTIONS" => Ok(Self::RunAction),'''
+command = 'cargo test -p horsies-core --lib -- core::history::rerun::tests::a_history_row_of_a_run_action_answers_not_a_plain_task --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-rerun-of-a-run-reaction-row-reads-its-origin"
+file = "core/src/core/history/rerun/steps.rs"
+find = '''            "RUN_REACTION" => Ok(Self::RunReaction),'''
+replace = '''            "RUN_REACTIONS" => Ok(Self::RunReaction),'''
+command = 'cargo test -p horsies-core --lib -- core::history::rerun::tests::a_history_row_of_a_run_reaction_answers_not_a_plain_task --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-rerun-of-a-queued-step-row-reads-its-origin"
+file = "core/src/core/history/rerun/steps.rs"
+find = '''            "QUEUED_STEP" => Ok(Self::QueuedStep),'''
+replace = '''            "QUEUED_STEPS" => Ok(Self::QueuedStep),'''
+command = 'cargo test -p horsies-core --lib -- core::history::rerun::tests::a_history_row_of_a_queued_step_answers_not_a_plain_task --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-rerun-of-a-run-action-row-is-not-eligible"
+file = "core/src/core/history/rerun/steps.rs"
+find = '''        HistoryOrigin::Plain => {}
+        HistoryOrigin::GraphNode
+        | HistoryOrigin::RunAction
+        | HistoryOrigin::RunReaction'''
+replace = '''        HistoryOrigin::Plain | HistoryOrigin::RunAction => {}
+        HistoryOrigin::GraphNode
+        | HistoryOrigin::RunReaction'''
+command = 'cargo test -p horsies-core --lib -- core::history::rerun::tests::a_history_row_of_a_run_action_answers_not_a_plain_task --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+# ---- Task origin: the rows with no task of the monitoring reads give a text origin ----
+# Each mutation puts the boolean NULL back at the origin column of one row: the read of the function is refused
+# (SQLSTATE 42804). The last one takes the run link out of the rerun provenance table, which must name every column
+# of the live table.
+
+[[check]]
+id = "task-origin-monitoring-list-totals-row-has-a-text-origin"
+file = "core/migrations/1037_task_origin.sql"
+find = '''               NULL::text, NULL::integer, NULL::integer, NULL::text, NULL::text, NULL::character varying,'''
+replace = '''               NULL::text, NULL::integer, NULL::integer, NULL::boolean, NULL::text, NULL::character varying,'''
+command = 'cargo test -p horsies-core --lib -- monitoring::list_detail_spec_tests::a_claimed_task_counts_its_queue_time_up --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-monitoring-detail-absent-row-has-a-text-origin"
+file = "core/migrations/1037_task_origin.sql"
+find = '''    SELECT 'ABSENT'::text, p_task_id, NULL::character varying, NULL::character varying, NULL::integer, NULL::text,
+           NULL::text, NULL::integer,'''
+replace = '''    SELECT 'ABSENT'::text, p_task_id, NULL::character varying, NULL::character varying, NULL::integer, NULL::text,
+           NULL::boolean, NULL::integer,'''
+command = 'cargo test -p horsies-core --lib -- monitoring::list_detail_spec_tests::a_missing_task_is_not_found_and_a_v4_id_is_not_classified --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-monitoring-node-without-task-row-has-a-text-origin"
+file = "core/migrations/1037_task_origin.sql"
+find = '''               v_node.node_kind = 'CHILD_GRAPH', v_node.task_id, v_node.result,
+               NULL::text, NULL::uuid, NULL::character varying, NULL::character varying, NULL::integer, NULL::text,
+               NULL::text, NULL::integer,'''
+replace = '''               v_node.node_kind = 'CHILD_GRAPH', v_node.task_id, v_node.result,
+               NULL::text, NULL::uuid, NULL::character varying, NULL::character varying, NULL::integer, NULL::text,
+               NULL::boolean, NULL::integer,'''
+command = 'cargo test -p horsies-core --lib -- monitoring::tests::workflow_graph_node_and_schedule_reads_match_the_contract --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-rerun-provenance-names-the-run-link"
+file = "core/src/core/history/rerun/provenance.rs"
+find = '''    ("run_id", FieldProvenance::ResolvedAtEnqueue),
+'''
+replace = ''''''
+command = 'cargo test -p horsies-core --lib -- core::history::rerun::tests::provenance_table_is_exhaustive_over_the_live_schema --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+# ---- Task origin: no result row of a function gives a boolean origin ----
+# The mutation puts the boolean NULL back at the origin column of a refusal row of the stale finish, a row that no
+# other revert check covers: the scan of every function whose result has a task_origin column finds it.
+
+[[check]]
+id = "task-origin-no-result-row-gives-a-boolean-origin"
+file = "core/migrations/1037_task_origin.sql"
+find = '''                'evaluated_at', v_ctx.evaluated_at
+            ),
+            NULL::text, NULL::integer, NULL::timestamptz, NULL::timestamptz,
+            NULL::text, NULL::text, NULL::text, NULL::boolean, NULL::text;'''
+replace = '''                'evaluated_at', v_ctx.evaluated_at
+            ),
+            NULL::text, NULL::integer, NULL::timestamptz, NULL::timestamptz,
+            NULL::boolean, NULL::text, NULL::text, NULL::boolean, NULL::text;'''
+command = 'cargo test -p horsies-core --lib -- sql_tests::task_origin_result_rows::no_result_row_of_a_function_gives_a_boolean_task_origin --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+# A function body that kept the old origin column: a PL/pgSQL body installs with it, so only the scan of every
+# function body after the chain finds it.
+[[check]]
+id = "task-origin-no-function-body-names-the-old-column"
+file = "core/migrations/1037_task_origin.sql"
+find = "                WHEN v_provenance.task_origin <> 'PLAIN' THEN 'NOT_A_PLAIN_TASK'"
+replace = "                WHEN v_provenance.is_workflow_task THEN 'NOT_A_PLAIN_TASK'"
+command = 'cargo test -p horsies-core --lib -- sql_tests::task_origin_sql::no_function_body_names_the_old_origin_column --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-run-reaction-keeps-a-rerun-input"
+file = "core/migrations/1037_task_origin.sql"
+find = '''
+            rerun_input_disposition = 'INLINE'
+            AND status <> 'COMPLETED'
+            AND task_origin IN ('PLAIN', 'RUN_REACTION')
+'''
+replace = '''
+            rerun_input_disposition = 'INLINE'
+            AND status <> 'COMPLETED'
+            AND task_origin = 'PLAIN'
+'''
+command = 'cargo test -p horsies-core --lib -- sql_tests::task_origin_sql::a_run_reaction_history_row_keeps_a_rerun_input_and_a_run_action_row_does_not --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-run-reaction-keeps-a-declined-rerun-input"
+file = "core/migrations/1037_task_origin.sql"
+find = '''
+            rerun_input_disposition IN ('OVER_BOUND', 'DECLINED_BY_POLICY')
+            AND status <> 'COMPLETED'
+            AND task_origin IN ('PLAIN', 'RUN_REACTION')
+'''
+replace = '''
+            rerun_input_disposition IN ('OVER_BOUND', 'DECLINED_BY_POLICY')
+            AND status <> 'COMPLETED'
+            AND task_origin = 'PLAIN'
+'''
+command = 'cargo test -p horsies-core --lib -- sql_tests::task_origin_sql::a_run_reaction_history_row_keeps_a_declined_rerun_input_and_a_run_action_row_does_not --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+# ---- Task origin: the task list route answers the origin under the key that the web UI reads ----
+
+[[check]]
+id = "task-origin-list-route-answers-the-origin-key"
+file = "core/src/monitoring/models.rs"
+find = '''    pub max_retries: i32,
+    pub task_origin: TaskOrigin,
+    pub error_code: Option<String>,'''
+replace = '''    pub max_retries: i32,
+    #[serde(rename = "origin")]
+    pub task_origin: TaskOrigin,
+    pub error_code: Option<String>,'''
+command = 'cargo test -p horsies-core --lib --features web -- web::tests::the_task_route_answers_the_task_origin --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "run-list-refuses-an-unknown-status"
+file = "core/src/web/common.rs"
+find = '''    RunState::try_from(text).map(Some).map_err(|unknown| {'''
+replace = '''    RunState::try_from(text).map(Some).or_else(|_| Ok::<_, String>(None)).map_err(|unknown| {'''
+command = 'cargo test -p horsies-core --features web --lib -- web::tests::the_run_list_refuses_a_status_that_is_no_run_state_with_the_accepted_values --exact'
+expect = "fail"
+timeout_minutes = 45
+# ---- Revert-check gate: a helper function that its own migration drops is not stale ----
+# The mutation removes the rule, so a check on a migration helper is called stale when a later migration creates a
+# helper of the same name.
+[[check]]
+id = "gate-helper-dropped-in-its-own-migration-is-not-stale"
+file = ".github/scripts/group_verify.py"
+find = '''
+    if drops_after(original, bodies, holder, end):
+        match live_before(repository, file, number, holder):
+            case Err(error=verdict):
+                return verdict
+            case Ok(value=was_live):
+                if not was_live:
+                    return NotStale()
+'''
+replace = '''
+'''
+command = 'uvx --with pyyaml pytest .github/scripts/test_group_verify.py::test_a_function_dropped_in_its_own_migration_is_accepted .github/scripts/test_group_verify.py::test_a_drop_in_a_target_list_is_read_by_name'
+expect = "fail"
+timeout_minutes = 10
+# The mutations below each remove one limit of the helper rule: the drop after the body, the name compare, the
+# live-before walk, the baseline files in that walk, and the line start of a drop statement.
+[[check]]
+id = "gate-helper-drop-must-follow-the-body"
+file = ".github/scripts/group_verify.py"
+find = '''
+        drop.position > position and name in drop.names
+'''
+replace = '''
+        name in drop.names
+'''
+command = 'uvx --with pyyaml pytest .github/scripts/test_group_verify.py::test_a_drop_before_the_body_keeps_the_check_stale'
+expect = "fail"
+timeout_minutes = 10
+[[check]]
+id = "gate-helper-drop-must-name-the-function"
+file = ".github/scripts/group_verify.py"
+find = '''
+        drop.position > position and name in drop.names
+'''
+replace = '''
+        drop.position > position and bool(drop.names)
+'''
+command = 'uvx --with pyyaml pytest .github/scripts/test_group_verify.py::test_a_drop_of_another_name_keeps_the_check_stale'
+expect = "fail"
+timeout_minutes = 10
+[[check]]
+id = "gate-helper-must-not-be-live-before"
+file = ".github/scripts/group_verify.py"
+find = '''
+            case Ok(value=was_live):
+                if not was_live:
+                    return NotStale()
+'''
+replace = '''
+            case Ok():
+                return NotStale()
+'''
+command = 'uvx --with pyyaml pytest .github/scripts/test_group_verify.py::test_a_dropped_overload_of_a_live_function_keeps_the_check_stale'
+expect = "fail"
+timeout_minutes = 10
+[[check]]
+id = "gate-helper-live-walk-reads-the-baseline"
+file = ".github/scripts/group_verify.py"
+find = '''
+        for folder in (BASELINE_DIRECTORY, MIGRATION_DIRECTORY)
+'''
+replace = '''
+        for folder in (MIGRATION_DIRECTORY,)
+'''
+command = 'uvx --with pyyaml pytest .github/scripts/test_group_verify.py::test_a_baseline_function_is_live_before_the_first_migration'
+expect = "fail"
+timeout_minutes = 10
+[[check]]
+id = "gate-helper-drop-starts-a-line"
+file = ".github/scripts/group_verify.py"
+find = '''
+    r'^DROP\s+FUNCTION\s+(?:IF\s+EXISTS\s+)?([^;]*);', re.IGNORECASE | re.MULTILINE
+'''
+replace = '''
+    r'\bDROP\s+FUNCTION\s+(?:IF\s+EXISTS\s+)?([^;]*);', re.IGNORECASE | re.MULTILINE
+'''
+command = 'uvx --with pyyaml pytest .github/scripts/test_group_verify.py::test_a_drop_in_a_comment_does_not_count .github/scripts/test_group_verify.py::test_a_drop_inside_a_do_block_does_not_count'
+expect = "fail"
+timeout_minutes = 10
+[[check]]
+id = "gate-helper-live-walk-applies-drops"
+file = ".github/scripts/group_verify.py"
+find = '''
+            case DroppedFunctions(names=dropped):
+                live = live - dropped
+'''
+replace = '''
+            case DroppedFunctions():
+                pass
+'''
+command = 'uvx --with pyyaml pytest .github/scripts/test_group_verify.py::test_a_helper_name_created_and_dropped_earlier_is_not_live'
+expect = "fail"
+timeout_minutes = 10
+[[check]]
+id = "gate-helper-live-walk-follows-renames"
+file = ".github/scripts/group_verify.py"
+find = '''
+                if old_name in live:
+                    live = (live - {old_name}) | {new_name}
+'''
+replace = '''
+                pass
+'''
+command = 'uvx --with pyyaml pytest .github/scripts/test_group_verify.py::test_a_name_renamed_into_earlier_is_live'
+expect = "fail"
+timeout_minutes = 10
+[[check]]
+id = "gate-rename-without-argument-list"
+file = ".github/scripts/group_verify.py"
+find = '''
+{_NAME}\s*(?:\([^)]*\))?\s+RENAME'''
+replace = '''
+{_NAME}\s*\([^)]*\)\s+RENAME'''
+command = 'uvx --with pyyaml pytest .github/scripts/test_group_verify.py::test_a_function_renamed_without_an_argument_list_and_created_again_is_refused'
+expect = "fail"
+timeout_minutes = 10
+# ---- Contract check: a program commit compares with its checkpoint tag ----
+# The mutation removes the checkpoint base, so a program commit compares with the merge base on main again.
+[[check]]
+id = "contract-check-base-is-the-program-checkpoint"
+file = ".github/workflows/group-verify.yml"
+find = '''
+          if checkpoint="$(git describe --tags --match 'durable-execution-checkpoint-*' --abbrev=0 HEAD 2>/dev/null)" \
+            && ! git merge-base --is-ancestor "$checkpoint" origin/main; then
+            base="$checkpoint"
+          fi
+'''
+replace = '''
+'''
+command = 'uvx --with pyyaml pytest .github/scripts/test_group_verify.py::test_the_contract_check_of_a_program_commit_compares_with_its_checkpoint'
+expect = "fail"
+timeout_minutes = 10

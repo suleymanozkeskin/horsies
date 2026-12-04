@@ -2,7 +2,7 @@
 //! worker claims it again: the row is CLAIMED by that worker once more, so
 //! only the claim generation tells the two dispatches apart. The post-claim
 //! workflow check (`PostgresBroker::filter_non_runnable_workflow_tasks`) and
-//! the pre-start stop (`horsies_workflow_task_stop_before_start`) fence on
+//! the pre-start stop (`horsies_run_task_stop_before_start`) fence on
 //! it.
 
 use chrono::{DateTime, Duration, Utc};
@@ -221,7 +221,7 @@ async fn child_prestart_fences_on_claim_generation_paused() {
 async fn child_prestart_fences_on_claim_generation_cancelled() {
     child_prestart_fences(PrestartCase {
         workflow_status: "CANCELLED",
-        kind: "WORKFLOW_CANCEL_CLAIM",
+        kind: "RUN_CANCEL_CLAIM",
         fresh_node_status: "SKIPPED",
         fresh_node_link: NodeLink::Linked,
     })
@@ -255,10 +255,7 @@ async fn child_prestart_orphan_cancel_fences_on_claim_generation() {
     let fresh_image = history_row(&pool, fresh).await.expect("fresh history row");
     assert_eq!(fresh_image.status, "CANCELLED");
     assert_eq!(fresh_image.terminalization_kind, "CANCEL_ORPHAN");
-    assert_eq!(
-        fresh_image.error_code.as_deref(),
-        Some("WORKFLOW_CHECK_FAILED")
-    );
+    assert_eq!(fresh_image.error_code.as_deref(), Some("RUN_CHECK_FAILED"));
 
     cleanup_tasks(&pool, &[stale, fresh]).await;
 }
@@ -297,11 +294,11 @@ async fn t16_skips_tasks_whose_workflow_is_not_cancelled() {
     let pool = pool().await;
     let (_, reclaimed) = generations();
     let task_id = seed_task(&pool, &workflow_task_claimed_at(reclaimed)).await;
-    let workflow_id = link_workflow_task(&pool, task_id, "ENQUEUED", "RUNNING").await;
+    let workflow_id = link_workflow_task(&pool, task_id, "ENQUEUED", "ACTIVE").await;
 
     let outcomes = terminalize(
         &pool,
-        &TerminalizationCommand::CancelNodesOfCancelledWorkflow {
+        &TerminalizationCommand::CancelNodesOfCancelledRun {
             workflow_ids: vec![workflow_id],
         },
     )

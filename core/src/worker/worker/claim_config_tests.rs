@@ -134,12 +134,12 @@ async fn seed(pool: &TestPool, queue: &str, priority: i32, age_secs: f64) -> Uui
     sql::query(
         "INSERT INTO horsies_tasks (
             id, task_name, queue_name, priority, input, status, enqueued_at,
-            is_workflow_task, created_at, updated_at, retry_count, max_retries,
+            task_origin, created_at, updated_at, retry_count, max_retries,
             retention_class_key, command_fingerprint_version, command_fingerprint,
             retain_rerun_input, execution, sent_at
         ) VALUES (
             $1, 'bench', $2, $3, '{}', 'PENDING', now() - ($4 * interval '1 second'),
-            FALSE, now(), now(), 0, 0, 'forever', 1,
+            'PLAIN', now(), now(), 0, 0, 'forever', 1,
             sha256(convert_to(CAST($1 AS text), 'UTF8')), FALSE, 'ISOLATED', now()
         )",
     )
@@ -158,11 +158,11 @@ async fn seed_n(pool: &TestPool, queue: &str, priority: i32, count: i32) {
     sql::query(
         "INSERT INTO horsies_tasks (
             id, task_name, queue_name, priority, input, status, enqueued_at,
-            is_workflow_task, created_at, updated_at, retry_count, max_retries,
+            task_origin, created_at, updated_at, retry_count, max_retries,
             retention_class_key, command_fingerprint_version, command_fingerprint,
             retain_rerun_input, execution, sent_at
         )
-        SELECT g.id, 'bench', $1, $2, '{}', 'PENDING', now(), FALSE, now(), now(), 0, 0,
+        SELECT g.id, 'bench', $1, $2, '{}', 'PENDING', now(), 'PLAIN', now(), now(), 0, 0,
                'forever', 1, sha256(convert_to(CAST(g.id AS text), 'UTF8')), FALSE,
                'ISOLATED', now()
         FROM (SELECT gen_random_uuid() AS id FROM generate_series(1, $3)) AS g",

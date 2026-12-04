@@ -13,6 +13,214 @@ there is no migration contract between pre-1.0 versions.
 
 ## Unreleased
 
+- **Web UI: run states and task origin.** The run list filter and the run views
+  use the run states `ACTIVE`, `PAUSED`, `BLOCKED`,
+  `RUNNING_IF_NOT_COMPLETE_ACTIONS`, `COMPLETED`, `FAILED`, `CANCELLED` and
+  `EXPIRED`; `ACTIVE` takes the place of `PENDING` and `RUNNING` for a run. The
+  task views read the field `task_origin` in place of `is_workflow_task`.
+
+- **Breaking: the TypeScript run states `PENDING` and `RUNNING` are
+  `ACTIVE`.** `WorkflowStatus` and `WORKFLOW_STATUSES` lose `PENDING` and
+  `RUNNING` and gain `ACTIVE`. `handle.status()` follows. An exhaustive
+  `switch` on `WorkflowStatus` needs the new arm.
+
+- **Breaking: a task row stores its origin in place of a boolean
+  (migration 1037).** The column `is_workflow_task` of `horsies_tasks` and
+  `horsies_task_history` is `task_origin`, a text: `PLAIN` (was false) or
+  `GRAPH_NODE` (was true); the CHECK of the live table also admits
+  `RUN_ACTION`, `RUN_REACTION`, `DURABLE_TURN` and `QUEUED_STEP`, and the
+  CHECK of the history table admits the same values except `DURABLE_TURN`.
+  The column `workflow_id` of `horsies_task_history` is `run_id`. New
+  columns of `horsies_tasks`: `run_id` (the run of a task of these four
+  origins, with a foreign key to `horsies_runs` that refuses the delete of
+  a run that a live task names), and the pair `schedule_name` and
+  `scheduled_for` (both set or both NULL). `input` is NULL exactly on a
+  `DURABLE_TURN` row. The send fingerprint is set exactly on a `PLAIN` row,
+  and a history row keeps a rerun input only on `PLAIN` and `RUN_REACTION`
+  (the core writes no `RUN_REACTION` row yet). The terminalization
+  kinds `PAUSE_ABANDON_WORKFLOW`, `WORKFLOW_CANCEL_CLAIM`,
+  `WORKFLOW_CANCEL_CLAIM_BATCH` and `WORKFLOW_CANCEL_WORKFLOW` are
+  `PAUSE_ABANDON_SWEEP`, `RUN_CANCEL_CLAIM`, `RUN_CANCEL_CLAIM_BATCH` and
+  `RUN_CANCEL_SWEEP`, in every history row and every `TASK_MOVED` event;
+  the history kind CHECK also admits `RUN_CANCEL_RUNNING`. The answer
+  `WORKFLOW_TASK` of a refused rerun or cancel is `NOT_A_PLAIN_TASK`, also
+  in every stored rerun answer. Client names: Python
+  `NotEligibleReason.NOT_A_PLAIN_TASK`, `GuardKind.NOT_A_PLAIN_TASK`, the
+  four `TerminalizationKind` members, and `task_origin` (`'PLAIN'` or
+  `'GRAPH_NODE'`) on `TaskSummary`, `TaskDetail` and `ClaimedRowRecord` in
+  place of `is_workflow_task`; Rust `horsies_core::TaskOrigin` (`Plain`,
+  `GraphNode`), `UnknownTaskOrigin`, `NotEligibleReason::NotAPlainTask`,
+  `GuardKind::NotAPlainTask` and the four `TerminalizationKind` variants;
+  TypeScript `TaskOrigin`, `taskOrigin` on the task summary and detail in
+  place of `isWorkflowTask`, and `"NOT_A_PLAIN_TASK"` in
+  `RerunNotEligibleReason`. The monitoring routes answer `task_origin` in
+  place of `is_workflow_task`. The migration is `Exclusive`: it rewrites
+  `horsies_tasks` and every history leaf under an ACCESS EXCLUSIVE lock,
+  and it runs in the advance to release line 3, with migrations 1035 and
+  1036. In the same pass it writes the new text of each of the 14 renamed
+  built-in codes stored in the task tables: the code objects of a live
+  task input and of a history result, each `retry_for` element of the live
+  task options and of a stored rerun input, the code of each attempt row
+  and of each attempt in a history attempt archive, and the history
+  `error_code`. A digest of a rewritten value is the digest of the new
+  value, and a phase-2 pending record that named a rewritten history
+  result takes its new digest; a digest that did not match its value
+  stays as it was. A stored value that holds an old code in a form that no
+  writer writes stops the migration (SQLSTATE 22000) with the task and the
+  place. After the codes, the same pass writes the new stored keys of a
+  live task input and of a history result (the engine keys of a graph node
+  task input and the keys in them, the keys of a child failure, and the
+  keys and values of the error data of an engine code), with the digests as
+  for the codes. So a graph node task that 0.8.2 enqueued is read with its
+  context by a worker of this build. Before the first write, a value that
+  must change and is not in the compact form that horsies writes stops the
+  migration (SQLSTATE 22000) with each place and its row count; after the
+  rewrite, an old engine key that the rewrite leaves stops it (SQLSTATE
+  22000) with the task and the place. A rerun of a history row of origin
+  `RUN_ACTION`, `RUN_REACTION` or `QUEUED_STEP` answers not eligible with
+  `NOT_A_PLAIN_TASK`, as a `GRAPH_NODE` row does. **Breaking:**
+  the error code of the two orphan cancels
+  (`CANCEL_ORPHAN`, `CANCEL_ORPHAN_SWEEP`) is `RUN_CHECK_FAILED` (was
+  `WORKFLOW_CHECK_FAILED`), in new rows and in the history rows of these
+  two kinds; the same text on another kind is a custom code and stays.
+
+- **Breaking: the keys that the engine writes into stored values take run
+  names, and the advance to release line 3 rewrites them (Python, Rust,
+  TypeScript).** The engine keys of a graph node task input:
+  `__h_workflow_ctx__` is `__h_graph_context__` and `__h_workflow_meta__`
+  is `__h_graph_meta__`; in their values `workflow_id` is `run_id` and
+  `task_index` is `node_index`. The keys of a child failure
+  (`CHILD_RUN_FAILED`): `sub_workflow_id` is `child_run_id` and
+  `sub_workflow_summary` is `child_run_summary`. In the error data that the
+  engine writes (`RUN_OUTPUT_SKIPPED`, `RESULT_DESERIALIZATION_ERROR` of a
+  child result, `CHILD_GRAPH_DEPTH_LIMIT_REACHED`, `RUN_ENQUEUE_FAILED`,
+  `WORKER_SERIALIZATION_ERROR` of a child start,
+  `RUN_RECOVERY_LIMIT_REACHED`, `RUN_START_INCOMPLETE`), `workflow_id` is
+  `run_id`, `task_index` is `node_index` and `output_task_index` is
+  `output_node_index`. The `policy` of a `RUN_EXPIRED` error is
+  `paused_run_cancel_after`. The recovery cases
+  `ready_subworkflow_not_started` and `terminal_workflow_running` are
+  `ready_child_graph_not_started` and `all_nodes_terminal_run_active`, in
+  the `case` of a `RUN_RECOVERY_LIMIT_REACHED` error and in the stored
+  recovery failures. These do not change: the Python fields
+  `SubWorkflowFailure.sub_workflow_id` and `sub_workflow_summary`, the
+  `workflow_context` member that a task reads (`workflow_id`,
+  `task_index`), the config field `paused_workflow_cancel_after`, and the
+  message texts. A user key that starts with `__h_` stays refused. Upgrade:
+  the run-table migration writes the new keys and values of a run result, a
+  run error, a node result and a phase-2 quarantine record (with the
+  digests, as for the codes), and the new case of each recovery failure. It
+  changes a data key only in the data of a built-in code that the engine
+  writes with that key, when the data has the members of the engine's
+  form in their order; an `ok` value and the data of a custom code keep
+  their keys. A user value under a built-in engine code, in the engine data
+  form, takes the new keys too: the rewrite cannot tell it from engine
+  data. A value that must change and is not in the compact form that
+  horsies writes makes the migration roll back before it writes anything.
+  Breaking: code that reads these keys or values from a stored value reads
+  the new texts.
+
+- **Breaking: 14 built-in error codes that name the workflow take new
+  names, and the advance to release line 3 rewrites the stored codes
+  (Python, Rust, TypeScript).** The new texts: `WORKFLOW_ENQUEUE_FAILED` is
+  `RUN_ENQUEUE_FAILED`, `SUBWORKFLOW_LOAD_FAILED` is
+  `CHILD_GRAPH_LOAD_FAILED`, `WORKFLOW_RECOVERY_LIMIT_REACHED` is
+  `RUN_RECOVERY_LIMIT_REACHED`, `SUBWORKFLOW_DEPTH_LIMIT_REACHED` is
+  `CHILD_GRAPH_DEPTH_LIMIT_REACHED`, `WORKFLOW_START_INCOMPLETE` is
+  `RUN_START_INCOMPLETE`, `WORKFLOW_CONTEXT_MISSING_ID` is
+  `GRAPH_CONTEXT_MISSING_ID`, `WORKFLOW_NOT_FOUND` (the retrieval code) is
+  `RUN_NOT_FOUND`, `WORKFLOW_PAUSED` is `RUN_PAUSED`, `WORKFLOW_EXPIRED` is
+  `RUN_EXPIRED`, `WORKFLOW_FAILED` is `RUN_FAILED`, `WORKFLOW_CANCELLED` is
+  `RUN_CANCELLED`, `SUB_WORKFLOW_FAILED` is `CHILD_RUN_FAILED`,
+  `WORKFLOW_SUCCESS_CASE_NOT_MET` is `RUN_SUCCESS_CASE_NOT_MET`, and
+  `WORKFLOW_OUTPUT_SKIPPED` is `RUN_OUTPUT_SKIPPED`. The catalog members
+  take the same names (Python and TypeScript `RUN_ENQUEUE_FAILED`, ...;
+  Rust `RunEnqueueFailed`, ...). The Python exception
+  `WorkflowContextMissingId` is `GraphContextMissingId`, and the Python
+  read error `ReadWorkflowContextMissingId` is `ReadGraphContextMissingId`.
+  The start-miss reasons of a paused, cancelled or expired run are
+  `RUN_PAUSED`, `RUN_CANCELLED` and `RUN_EXPIRED`. The handle error code
+  `WORKFLOW_NOT_FOUND` and the
+  monitoring event kinds do not change. Upgrade: the run-table migration
+  writes the new text of each stored built-in code of a run result, a run
+  error, a node result, a node `retry_for` list and a phase-2 quarantine
+  record, and the digests of the quarantine record and of the pending
+  record that names it, in the same statements. Before any write,
+  `horsies upgrade` reads the stored custom codes: a stored custom code
+  whose text is one of the 14 new texts (an error code, an attempt code, a
+  history code, a `retry_for` element), or an attempt archive of a version
+  that the check does not read, ends the run with
+  `CUSTOM_CODE_CHECK_REFUSED`, which names each code or archive
+  version, its place and its row count; nothing is written. The migration
+  runs the same check as its first step. A custom code written after the
+  check of the command makes the migration refuse with SQLSTATE 23514, and
+  the run ends `INSTALL_FAILED`: in the advance from line 2 the failure is
+  recorded and the line stays `MIGRATING`; in the first upgrade of a 0.8.2
+  database, migrations 1010 to 1029 stay applied. Change or remove the
+  rows, then run `horsies upgrade` again. A keyed send,
+  or a send with a given task id, sent before the upgrade with a
+  `retry_for` that names one of the 14 codes, and sent again after it,
+  answers `KEY_CONFLICT` or `PAYLOAD_MISMATCH`: its fingerprint holds the
+  old text, and nothing runs twice. Breaking: code that matches an error
+  code by its text, and a `retry_for` list, take the new texts.
+
+- **Breaking: the SQL functions, their row type and the notify channels of
+  workflows take run names (migration 1036).** Each function
+  `horsies_workflow_<rest>` is `horsies_run_<rest>` (for example
+  `horsies_run_start`, `horsies_run_pause`, `horsies_run_resume`,
+  `horsies_run_cancel`). The other renamed functions:
+  `horsies_finish_workflow_success` is
+  `horsies_finish_graph_node_task_success`;
+  `horsies_monitoring_workflow_run`, `horsies_monitoring_workflow_runs` and
+  `horsies_monitoring_workflow_node` are `horsies_monitoring_run`,
+  `horsies_monitoring_runs` and `horsies_monitoring_graph_node`;
+  `horsies_notify_workflow_status_change` is
+  `horsies_notify_run_status_change`;
+  `horsies_abandon_nodes_of_paused_workflows` is
+  `horsies_abandon_nodes_of_paused_runs`;
+  `horsies_cancel_nodes_of_cancelled_workflow` is
+  `horsies_cancel_nodes_of_cancelled_run`;
+  `horsies_find_non_runnable_workflow_tasks` is
+  `horsies_find_non_runnable_graph_node_tasks`;
+  `horsies_node_downstream_subworkflow` is
+  `horsies_node_downstream_child_graph`; `horsies_cancelled_runs` is
+  `horsies_cancelled_claims` and `horsies_run_claim_states` is
+  `horsies_claim_states` (their "run" is a claim of a task). The row type
+  `horsies_workflow_step_row` is `horsies_run_advance_row`.
+  `horsies_monitoring_workflow_names` keeps its name. The notify channels
+  `workflow_done` and `horsies_workflow_status` are `horsies_run_done` and
+  `horsies_run_status`: a `LISTEN` on an old channel gets no notification.
+  The Rust constant `horsies_core::web::CHANNEL_TOPICS` names
+  `horsies_run_status`. The lineage kind of a send that is not a rerun
+  (`p_lineage_kind` of `horsies_enqueue_task`) is `ORIGINAL` in place of
+  `FIRST_RUN`; the function refuses `FIRST_RUN` as an unknown lineage
+  kind. The migration renames each function in place and creates again
+  each function whose text names a renamed function, the type, a channel
+  or the lineage kind. It runs in the advance to release line 3, with
+  migration 1035; it reads and writes no table row.
+- **Breaking: a run that is `PENDING` or `RUNNING` is now `ACTIVE`
+  (Python, Rust, TypeScript).** A run has one state while it is in
+  progress. The run state types hold `ACTIVE` in place of `PENDING` and
+  `RUNNING`: Python `WorkflowStatus.ACTIVE`; Rust `WorkflowStatus::Active`
+  (the core crate names the type `horsies_core::RunState`; the client
+  crate keeps the name `WorkflowStatus`); TypeScript
+  `WorkflowStatus.ACTIVE`. A handle status read, the status of a child
+  summary and the monitoring run reads give `ACTIVE`. A pause goes from
+  `ACTIVE` to `PAUSED`, and a resume from `PAUSED` to `ACTIVE`. The status
+  filter of the run list read (`list_workflow_runs(status=...)` in Python,
+  `WorkflowRunsQuery::with_status` in Rust, `WorkflowRunsQuery.status` in
+  TypeScript) matches the stored state: a filter of `PENDING` or `RUNNING`
+  now matches no run. Node and task states do not change. Upgrade: the
+  migration that maps each stored `PENDING` and `RUNNING` run to `ACTIVE`
+  runs in the advance to release line 3 (`horsies upgrade` with this
+  build). Breaking: an exhaustive `match` or `switch` on the run state
+  needs the `ACTIVE` arm in place of the two, and code that compares a
+  run state with `PENDING` or `RUNNING` compares with `ACTIVE`.
+  The run list status filter takes the run state type in Python
+  (`WorkflowStatus`) and Rust (`RunState`; `WorkflowStatus` in the client
+  crate), so a string cannot be passed. The web route `GET /api/workflows`
+  refuses a `status` that is no run state with 400 `INVALID_INPUT` and the
+  accepted values.
 - **Core: a write owes its notices, and a drain sends them after the commit
   (migration 1034).** PostgreSQL holds one lock for the whole server from
   the `pg_notify` of a transaction to the end of its commit, and with a
@@ -50,7 +258,8 @@ there is no migration contract between pre-1.0 versions.
   transaction wakes the workers a few round trips after the commit, and the
   caller's transaction runs no `NOTIFY`. The role of a caller's connection
   that sends needs `SELECT` and `INSERT` on the two new tables and `USAGE` on
-  the sequence `horsies_notice_outbox_id`.
+  the sequence `horsies_notice_outbox_id`. Migration 1034 runs in the
+  advance to release line 3.
 - **Core: a claimed task that no live worker can run waits for one for a
   grace (Python, Rust, TypeScript).** A claim selects rows by queue,
   execution class and due time, not by task name. Before, a worker that
@@ -77,7 +286,8 @@ there is no migration contract between pre-1.0 versions.
   `horsies_release_unregistered_claims` the arguments
   `p_no_capable_worker_grace_ms` and `p_awaiting_delay_cap_ms`, the outcome
   `AWAITING_CAPABLE_WORKER` and the result column `awaiting_since`, and
-  makes `horsies_start_attempt` clear the column. Breaking: an exhaustive
+  makes `horsies_start_attempt` clear the column; it runs in the advance to
+  release line 3. Breaking: an exhaustive
   `match` or `switch` on `ReleaseReason` needs the new arm. Each worker
   logs one warning when a task name starts to wait, with the task name,
   the queue and the grace that is left, and no warning for the other rows
@@ -104,7 +314,8 @@ there is no migration contract between pre-1.0 versions.
   unit, so it takes longer for a large fan-out; workflow recovery and phase-2
   recovery start units after the commit for at most one deadline and leave
   the rest `READY` for the next pass. Migration 1032 adds the function
-  `horsies_workflow_child_starts_defer`.
+  `horsies_workflow_child_starts_defer`; it runs in the advance to release
+  line 3.
 
 - **Core: a history or heartbeat partition dropped outside the library is
   created again by the next coverage pass (migration 1030).** A leaf whose
@@ -130,9 +341,9 @@ there is no migration contract between pre-1.0 versions.
   disagreement between the catalog and the database is still reported and
   left for an operator, also a lost partition whose index name another
   relation holds (`FOREIGN_INDEX`). A partition older than the horizon stays
-  under `absent_leaves`. Migration 1030 is `Online`. A build before it that
-  meets a lost partition after the migration refuses the outcome and commits
-  nothing; a build with it creates the partition again.
+  under `absent_leaves`. Migration 1030 is `Online` and is the first
+  migration of release line 3: it runs in the advance to line 3, with
+  migrations 1031 to 1037.
   Until that pass, the published readers refuse the dropped partition with
   the retryable `55H01`, and a worker that meets the refusal runs the pass
   early (migration 1031, next entry).
@@ -174,8 +385,7 @@ there is no migration contract between pre-1.0 versions.
   `55H01` is a statement failure (not `HORSIES_SCHEMA_MISSING`) with the retry
   rule `WHEN_CAUSE_CLEARS`: roll back, and send again in a new transaction
   after the next coverage pass. The monitoring API answers 503 in place of
-  500. A build before migration 1031 meets `55H01` from the new readers:
-  class 55 is transient in its catalog too.
+  500. Migration 1031 runs in the advance to release line 3.
 
 - **Python, Rust and TypeScript: a lab bench measures the end path of a
   returned result.** `tools/end-path-bench/` runs the worker of each client in
@@ -2289,10 +2499,12 @@ there is no migration contract between pre-1.0 versions.
   the retryable statement error of the last run, whose statement name is the
   migration's script name (it carries the version); the version and the wait
   are logged.
-  An `Exclusive` migration that is pending on a database settled at the
-  build's own release line stops the install with a panic that names it (a
-  release defect). The contract snapshot lists each `Exclusive` migration
-  (`migration <version> EXCLUSIVE`).
+  Each migration also declares its contract change: `Compatible`, or
+  `NeedsAdvance` (a build of the older line cannot run beside it). A
+  migration that is `Exclusive` or `NeedsAdvance` runs only in an advance:
+  pending on a database settled at the build's own release line, it stops
+  the install with a panic that names it (a release defect). The contract
+  snapshot lists each such migration (`migration <version> ADVANCE`).
 
 - **Core: the worker claims nothing while its liveness lock is not held.**
   The claim loop claims nothing, and starts no row held for its queue cap,

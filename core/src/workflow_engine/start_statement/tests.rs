@@ -1,5 +1,5 @@
 //! Tests of the start arguments (pure) and of the one-statement start
-//! (database, needs `horsies_workflow_start`).
+//! (database, needs `horsies_run_start`).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -144,7 +144,7 @@ fn a_task_chain_gives_one_workflow_row_and_one_row_per_node() {
 /// A node defined with an empty `workflow_context_from` takes no context: its row stores NULL,
 /// as for no list (Python `_graph_columns`,
 /// `clients/python/horsies/core/workflows/child_build.py:479-485`). The task input of the
-/// baseline mint adds the context member for any stored array (`horsies_workflow_task_input`).
+/// baseline mint adds the context member for any stored array (`horsies_run_task_input`).
 #[test]
 fn an_empty_context_list_is_stored_as_null() {
     let workflow_id = Uuid::new_v4();
@@ -470,7 +470,7 @@ fn the_arguments_hold_one_aligned_element_per_row() {
 
 /// A sub-workflow root whose child has no registration under its key gets
 /// no pre-built child: a failed-node record carries its error envelope
-/// (`SUBWORKFLOW_LOAD_FAILED`, Python's message with the workflow name and
+/// (`CHILD_GRAPH_LOAD_FAILED`, Python's message with the workflow name and
 /// the definition key in `data`, `core/workflows/engine.py:577-581`), and the
 /// start runs in a transaction.
 #[test]
@@ -489,7 +489,7 @@ fn a_subworkflow_root_whose_child_is_not_registered_gets_a_failed_record() {
     let crate::core::TaskResult::Err(error) = stored else {
         panic!("a failed record stores an error");
     };
-    assert_eq!(error.error_code.to_string(), "SUBWORKFLOW_LOAD_FAILED");
+    assert_eq!(error.error_code.to_string(), "CHILD_GRAPH_LOAD_FAILED");
     assert_eq!(
         error.message.as_deref(),
         Some("Failed to load subworkflow definition for orphan_parent:0")
@@ -501,7 +501,7 @@ fn a_subworkflow_root_whose_child_is_not_registered_gets_a_failed_record() {
 }
 
 /// A sub-workflow root whose registered builder fails gets a failed-node
-/// record with `WORKFLOW_ENQUEUE_FAILED`: the Python class of the builder's
+/// record with `RUN_ENQUEUE_FAILED`: the Python class of the builder's
 /// error, its text, and the workflow by name in the message; the workflow id
 /// and the node in `data` (Python `core/workflows/engine.py:1196-1211`).
 #[test]
@@ -525,7 +525,7 @@ fn a_subworkflow_root_whose_builder_fails_gets_a_failed_record() {
     let crate::core::TaskResult::Err(error) = stored else {
         panic!("a failed record stores an error");
     };
-    assert_eq!(error.error_code.to_string(), "WORKFLOW_ENQUEUE_FAILED");
+    assert_eq!(error.error_code.to_string(), "RUN_ENQUEUE_FAILED");
     assert_eq!(
         error.message.as_deref(),
         Some(
@@ -535,12 +535,12 @@ fn a_subworkflow_root_whose_builder_fails_gets_a_failed_record() {
     );
     assert_eq!(
         error.data_value(),
-        Some(serde_json::json!({"workflow_id": workflow_id.to_string(), "task_index": 0}))
+        Some(serde_json::json!({"run_id": workflow_id.to_string(), "node_index": 0}))
     );
 }
 
 /// Params that the client's params type does not decode as a whole:
-/// `WORKFLOW_ENQUEUE_FAILED` with Python's prefix and suffix around the
+/// `RUN_ENQUEUE_FAILED` with Python's prefix and suffix around the
 /// decode's text, cut at 200 characters, with no exception class; the
 /// workflow id and the node in `data`.
 #[test]
@@ -551,11 +551,11 @@ fn a_params_decode_failure_keeps_the_decode_text_without_a_class() {
     let kept: String = decode_text.chars().take(BUILD_FAILURE_TEXT_CHARS).collect();
     let expected = format!("Subworkflow build failed: {kept} (workflow parent:2)");
 
-    assert_eq!(error.error_code.to_string(), "WORKFLOW_ENQUEUE_FAILED");
+    assert_eq!(error.error_code.to_string(), "RUN_ENQUEUE_FAILED");
     assert_eq!(error.message.as_deref(), Some(expected.as_str()));
     assert_eq!(
         error.data_value(),
-        Some(serde_json::json!({"workflow_id": workflow_id.to_string(), "task_index": 2}))
+        Some(serde_json::json!({"run_id": workflow_id.to_string(), "node_index": 2}))
     );
 }
 
@@ -577,7 +577,7 @@ const CLIENT_CHILD_KEY: &str = "tests.start_statement.client_child.v1";
 const CLIENT_MISSING_KEY: &str = "tests.start_statement.client_missing.v1";
 /// The envelope that the scripted client stores for a child it cannot load.
 const CLIENT_FAILURE_RESULT: &str =
-    r#"{"err":{"error_code":"SUBWORKFLOW_LOAD_FAILED","message":"scripted"}}"#;
+    r#"{"err":{"error_code":"CHILD_GRAPH_LOAD_FAILED","message":"scripted"}}"#;
 
 /// The spec data of a workflow `name` with the nodes `nodes` (JSON values)
 /// and the queue classes `classes`.
@@ -800,8 +800,8 @@ async fn a_traced_start_stores_its_carrier_on_every_row_of_the_tree() {
         Some(trace_id),
     );
     let workflows: Vec<(Option<String>, Option<Vec<u8>>)> = sql::query_as(
-        "SELECT trace_carrier, trace_id FROM horsies_workflows
-         WHERE id = $1 OR parent_workflow_id = $1 ORDER BY depth",
+        "SELECT trace_carrier, trace_id FROM horsies_runs
+         WHERE id = $1 OR parent_run_id = $1 ORDER BY depth",
     )
     .bind(workflow_id)
     .fetch_all(&pool)
@@ -810,9 +810,9 @@ async fn a_traced_start_stores_its_carrier_on_every_row_of_the_tree() {
     assert_eq!(workflows, vec![stored.clone(), stored.clone()]);
     let tasks: Vec<(Option<String>, Option<Vec<u8>>)> = sql::query_as(
         "SELECT t.trace_carrier, t.trace_id FROM horsies_tasks t
-         JOIN horsies_workflow_tasks n ON n.task_id = t.id
-         JOIN horsies_workflows w ON w.id = n.workflow_id
-         WHERE w.id = $1 OR w.parent_workflow_id = $1",
+         JOIN horsies_graph_nodes n ON n.task_id = t.id
+         JOIN horsies_runs w ON w.id = n.run_id
+         WHERE w.id = $1 OR w.parent_run_id = $1",
     )
     .bind(workflow_id)
     .fetch_all(&pool)
@@ -849,8 +849,8 @@ async fn the_start_writes_the_tree_in_one_statement() {
     assert_eq!(started, ClientStartOutcome::Started);
 
     let (node_status, child_id): (String, Option<Uuid>) = sql::query_as(
-        "SELECT status, sub_workflow_id FROM horsies_workflow_tasks
-         WHERE workflow_id = $1 AND task_index = 0",
+        "SELECT status, child_run_id FROM horsies_graph_nodes
+         WHERE run_id = $1 AND node_index = 0",
     )
     .bind(workflow_id)
     .fetch_one(&pool)
@@ -858,21 +858,20 @@ async fn the_start_writes_the_tree_in_one_statement() {
     .expect("parent node");
     assert_eq!(node_status, "RUNNING");
     let child_id = child_id.expect("the sub-workflow node links its child");
-    let (child_status, parent_id, depth): (String, Option<Uuid>, i32) = sql::query_as(
-        "SELECT status, parent_workflow_id, depth FROM horsies_workflows WHERE id = $1",
-    )
-    .bind(child_id)
-    .fetch_one(&pool)
-    .await
-    .expect("child workflow");
+    let (child_status, parent_id, depth): (String, Option<Uuid>, i32) =
+        sql::query_as("SELECT status, parent_run_id, depth FROM horsies_runs WHERE id = $1")
+            .bind(child_id)
+            .fetch_one(&pool)
+            .await
+            .expect("child workflow");
     assert_eq!(
         (child_status.as_str(), parent_id, depth),
-        ("RUNNING", Some(workflow_id), 1)
+        ("ACTIVE", Some(workflow_id), 1)
     );
     let (child_node_status, task_status): (String, String) = sql::query_as(
-        "SELECT n.status, t.status FROM horsies_workflow_tasks n
+        "SELECT n.status, t.status FROM horsies_graph_nodes n
          JOIN horsies_tasks t ON t.id = n.task_id
-         WHERE n.workflow_id = $1 AND n.task_index = 0",
+         WHERE n.run_id = $1 AND n.node_index = 0",
     )
     .bind(child_id)
     .fetch_one(&pool)
@@ -931,12 +930,10 @@ async fn a_start_that_meets_a_dropped_function_after_the_advance_is_release_line
         .await
         .expect("the line admits the handle before the advance");
     crate::test_support::begin_advance_past_this_build(&pool).await;
-    sql::raw_sql(
-        "ALTER FUNCTION horsies_workflow_start RENAME TO horsies_workflow_start_of_next_line",
-    )
-    .execute(&pool)
-    .await
-    .expect("drop this build's signature, as an advance migration would");
+    sql::raw_sql("ALTER FUNCTION horsies_run_start RENAME TO horsies_workflow_start_of_next_line")
+        .execute(&pool)
+        .await
+        .expect("drop this build's signature, as an advance migration would");
 
     for (form, spec) in start_forms() {
         let refused = refused_start(&broker, &spec).await;
@@ -990,12 +987,10 @@ async fn a_start_while_the_advance_migrates_is_release_line_superseded_with_the_
 #[tokio::test]
 async fn a_start_that_meets_a_dropped_function_with_no_advance_keeps_the_refusal() {
     let pool = crate::test_support::migrated_pool().await;
-    sql::raw_sql(
-        "ALTER FUNCTION horsies_workflow_start RENAME TO horsies_workflow_start_elsewhere",
-    )
-    .execute(&pool)
-    .await
-    .expect("drop the start function");
+    sql::raw_sql("ALTER FUNCTION horsies_run_start RENAME TO horsies_workflow_start_elsewhere")
+        .execute(&pool)
+        .await
+        .expect("drop the start function");
     let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
 
     for (form, spec) in start_forms() {

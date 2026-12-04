@@ -138,7 +138,7 @@ enum MissPathFailure {
     /// another start.
     Expiry(BrokerError),
     /// The stop of a workflow task whose start missed
-    /// (`horsies_workflow_task_stop_before_start`). The run ends as a
+    /// (`horsies_run_task_stop_before_start`). The run ends as a
     /// failed start does ([`start_failed`]): a refusal for good is charged,
     /// so the next claim does not meet it again with no bound.
     WorkflowStop(BrokerError),
@@ -319,7 +319,7 @@ pub(super) fn exit_after_refused_start(context: &HostContext) -> ! {
 /// |---|---|---|
 /// | `DeadlinePassed` | the expiry of the owned claim | `TaskExpired`, or `ClaimLost` when the expiry is refused |
 /// | `NotHeld`, `LeaseExpired` | none | `ClaimLost` |
-/// | `WorkflowPaused`, `WorkflowCancelled`, `WorkflowExpired`, `NodeNotLinked` | `horsies_workflow_task_stop_before_start` with the orphan self-heal of the run, one statement that judges the task again: the abandon and node reset, the cancel and node skip (a CANCELLED or EXPIRED workflow), or the orphan cancel | `WorkflowStopped`; a new start after a resume; `TaskExpired`, `OrphanCancelled`, `NodeNotLinked` or `ClaimLost` by what it found |
+/// | `WorkflowPaused`, `WorkflowCancelled`, `WorkflowExpired`, `NodeNotLinked` | `horsies_run_task_stop_before_start` with the orphan self-heal of the run, one statement that judges the task again: the abandon and node reset, the cancel and node skip (a CANCELLED or EXPIRED workflow), or the orphan cancel | `WorkflowStopped`; a new start after a resume; `TaskExpired`, `OrphanCancelled`, `NodeNotLinked` or `ClaimLost` by what it found |
 ///
 /// Each write of the path ends by `deadline`, the deadline of the start
 /// attempt.
@@ -353,9 +353,9 @@ async fn after_missed_start(
             }
         }
         StartMiss::NotHeld | StartMiss::LeaseExpired => Ok(claim_lost(facts)),
-        StartMiss::WorkflowPaused
-        | StartMiss::WorkflowCancelled
-        | StartMiss::WorkflowExpired
+        StartMiss::RunPaused
+        | StartMiss::RunCancelled
+        | StartMiss::RunExpired
         | StartMiss::NodeNotLinked => stop_for_workflow(context, facts, miss, deadline)
             .await
             .map_err(MissPathFailure::WorkflowStop),
@@ -376,7 +376,7 @@ fn claim_lost(facts: &RunFacts) -> MissedStart {
 
 /// Stop a workflow task whose start missed for a workflow reason (its
 /// workflow stopped, or no node links it): one
-/// `horsies_workflow_task_stop_before_start` statement on the main core
+/// `horsies_run_task_stop_before_start` statement on the main core
 /// pool, as the start, within `deadline`, which judges the task again under
 /// its own locks. With the orphan self-heal of the run on, a task that no
 /// node links live is cancelled in the same statement (`OrphanCancelled`);

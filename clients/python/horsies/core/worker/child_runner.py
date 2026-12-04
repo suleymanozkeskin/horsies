@@ -81,8 +81,8 @@ from horsies.core.codec.validation_errors import ValueValidationError, exception
 # Engine transport keys (strict-serde §8). Pinned here so the worker
 # consumer stays in lockstep with the engine emitters in
 # ``clients/python/horsies/core/workflows/engine.py``.
-_ENGINE_KEY_WORKFLOW_CTX = '__h_workflow_ctx__'
-_ENGINE_KEY_WORKFLOW_META = '__h_workflow_meta__'
+_ENGINE_KEY_WORKFLOW_CTX = '__h_graph_context__'
+_ENGINE_KEY_WORKFLOW_META = '__h_graph_meta__'
 _ENGINE_KEY_TASKRESULT_ENVELOPE = '__h_taskresult_envelope__'
 from horsies.core.models.boot_failure import ThreadStartRefusedError
 from horsies.core.models.schema_mode import AppRole
@@ -692,9 +692,9 @@ type StartMissReason = Literal[
     'DEADLINE_PASSED',
     'NOT_HELD',
     'LEASE_EXPIRED',
-    'WORKFLOW_PAUSED',
-    'WORKFLOW_CANCELLED',
-    'WORKFLOW_EXPIRED',
+    'RUN_PAUSED',
+    'RUN_CANCELLED',
+    'RUN_EXPIRED',
     'NODE_NOT_LINKED',
 ]
 """Why ``horsies_start_attempt`` did not start the row: the first guard that
@@ -704,7 +704,7 @@ failed, in the function's order (``AttemptMissed.reason``).
   ``good_until`` passed: the expiry applies.
 - ``NOT_HELD``: absent, or the status, owner or claim generation differs.
 - ``LEASE_EXPIRED``: the claim lease passed.
-- ``WORKFLOW_PAUSED``, ``WORKFLOW_CANCELLED``, ``WORKFLOW_EXPIRED``: the
+- ``RUN_PAUSED``, ``RUN_CANCELLED``, ``RUN_EXPIRED``: the
   workflow of the task.
 - ``NODE_NOT_LINKED``: a workflow task whose node is absent or not in a
   runnable status.
@@ -856,7 +856,7 @@ def stopped_before_start_of(
     record: StopRecord,
 ) -> StoppedBeforeRunning | _WorkflowResumedBeforeStart:
     """The stop of a workflow task whose start missed
-    (``horsies_workflow_task_stop_before_start``), by the step that ran:
+    (``horsies_run_task_stop_before_start``), by the step that ran:
 
     - ``EXPIRED``: TASK_EXPIRED; phase 2 of the node is owed.
     - ``ABANDONED`` (PAUSED workflow), ``CANCELLED`` (CANCELLED workflow):
@@ -1060,9 +1060,9 @@ def _after_missed_start(
     which ends by the end of the start attempt that began at
     ``attempt_began`` (``attempt_elapsed_ms``).
 
-    - ``WORKFLOW_PAUSED``, ``WORKFLOW_CANCELLED``, ``WORKFLOW_EXPIRED``,
+    - ``RUN_PAUSED``, ``RUN_CANCELLED``, ``RUN_EXPIRED``,
       ``NODE_NOT_LINKED``: the miss of a workflow task. One
-      ``horsies_workflow_task_stop_before_start``
+      ``horsies_run_task_stop_before_start``
       (``CoreChildHandle.stop_workflow_task_before_start``), fenced to the
       claim generation, which judges the task again under its own locks:
       the expiry, the abandon of a PAUSED workflow, the cancel of a
@@ -1084,7 +1084,7 @@ def _after_missed_start(
         ``start_ended_by``.
     """
     match reason:
-        case 'WORKFLOW_PAUSED' | 'WORKFLOW_CANCELLED' | 'WORKFLOW_EXPIRED' | 'NODE_NOT_LINKED':
+        case 'RUN_PAUSED' | 'RUN_CANCELLED' | 'RUN_EXPIRED' | 'NODE_NOT_LINKED':
             logger.info(
                 f'Blocking task {task_id} execution before start - the start '
                 f'missed with {reason}'
@@ -1435,7 +1435,7 @@ def _prepare_task_call(
 
     # Strict-serde phase 3+4: decode user kwargs using the receiver's
     # declared parameter types. Engine-private transport keys
-    # (`__h_workflow_ctx__`, `__h_workflow_meta__`,
+    # (`__h_graph_context__`, `__h_graph_meta__`,
     # `__h_taskresult_envelope__`) pass through ``decode_kwargs``
     # unchanged because their leading prefix is in the transport
     # allowlist; per-key unpacking happens immediately below.
@@ -1693,12 +1693,12 @@ def _prepare_task_call(
                             task_name, SerializationError(str(summary_exc))
                         )
 
-            # The engine payload keeps its stored keys (`task_index`,
+            # The engine payload keeps its stored keys (`run_id`,
             # `results_by_id`, `summaries_by_id`): SQL writes them. They map
             # here to the API names of the context.
             kwargs['workflow_context'] = WorkflowContext.from_serialized(
-                workflow_id=workflow_ctx_data.get('workflow_id', ''),
-                node_index=workflow_ctx_data.get('task_index', 0),
+                workflow_id=workflow_ctx_data.get('run_id', ''),
+                node_index=workflow_ctx_data.get('node_index', 0),
                 task_name=workflow_ctx_data.get('task_name', ''),
                 results_by_node_id=results_by_id,
                 summaries_by_node_id=summaries_by_id,
@@ -1710,16 +1710,16 @@ def _prepare_task_call(
 
             if isinstance(workflow_meta_data, dict):
                 meta_dict = cast(dict[str, Any], workflow_meta_data)
-                task_index_raw: Any = meta_dict.get('task_index', 0)
+                task_index_raw: Any = meta_dict.get('node_index', 0)
                 try:
                     task_index_value = int(task_index_raw)
                 except (TypeError, ValueError):
                     task_index_value = 0
 
-                # The stored key `task_index` (written by SQL) maps to the
-                # API name `node_index`.
+                # The stored key `run_id` (written by SQL) maps to the API
+                # name `workflow_id`.
                 kwargs['workflow_meta'] = WorkflowMetadata(
-                    workflow_id=str(meta_dict.get('workflow_id', '')),
+                    workflow_id=str(meta_dict.get('run_id', '')),
                     node_index=task_index_value,
                     task_name=str(meta_dict.get('task_name', '')),
                 )

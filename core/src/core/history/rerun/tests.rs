@@ -28,6 +28,7 @@ use crate::db::{
 use crate::test_support::history::register_period_class;
 use crate::test_support::sql::{self, TestPool};
 use crate::test_support::terminal_writes::{self, TerminalFailure};
+use crate::worker::executor::protocol::TaskOrigin;
 
 mod ports;
 
@@ -146,7 +147,7 @@ fn terminal_result(kind: TerminalSource) -> String {
 async fn seed_source(
     pool: &TestPool,
     kind: TerminalSource,
-    workflow_task: bool,
+    origin: TaskOrigin,
     rerun_root: Option<Uuid>,
 ) -> (Uuid, Option<Uuid>) {
     let task_id = Uuid::new_v4();
@@ -171,7 +172,7 @@ async fn seed_source(
         "INSERT INTO horsies_tasks (
              id, task_name, queue_name, priority, input, task_options, execution,
              status, sent_at, enqueued_at, started_at, claimed_at,
-             claimed_by_worker_id, claim_expires_at, good_until, is_workflow_task,
+             claimed_by_worker_id, claim_expires_at, good_until, task_origin,
              worker_pid, worker_hostname, worker_process_name,
              retry_count, max_retries,
              command_fingerprint_version, command_fingerprint,
@@ -185,8 +186,8 @@ async fn seed_source(
              CASE WHEN $4 = 'RUNNING' THEN 81 END,
              CASE WHEN $4 = 'RUNNING' THEN 'p8-host' END,
              CASE WHEN $4 = 'RUNNING' THEN 'p8-process' END,
-             0, 3, CASE WHEN $9 THEN NULL ELSE 1 END,
-             CASE WHEN $9 THEN NULL ELSE $10 END, $11, $12, $13, TRUE,
+             0, 3, CASE WHEN $9 = 'GRAPH_NODE' THEN NULL ELSE 1 END,
+             CASE WHEN $9 = 'GRAPH_NODE' THEN NULL ELSE $10 END, $11, $12, $13, TRUE,
              NOW(), NOW()
          )",
     )
@@ -198,7 +199,7 @@ async fn seed_source(
     .bind(claimed_at)
     .bind(worker)
     .bind(good_until)
-    .bind(workflow_task)
+    .bind(origin.as_str())
     .bind(vec![9_u8; 32])
     .bind(SOURCE_CLASS)
     .bind(rerun_root.map(|_| Uuid::new_v4()))
@@ -207,41 +208,42 @@ async fn seed_source(
     .await
     .unwrap();
 
-    let workflow_id = if workflow_task {
-        let workflow_id = Uuid::new_v4();
-        sql::query(
-            "INSERT INTO horsies_workflows (
+    let workflow_id = match origin {
+        TaskOrigin::Plain => None,
+        TaskOrigin::GraphNode => {
+            let workflow_id = Uuid::new_v4();
+            sql::query(
+                "INSERT INTO horsies_runs (
                  id, name, status, on_error, definition_key, depth,
-                 root_workflow_id, sent_at, created_at, started_at, updated_at
-             ) VALUES ($1, 'p8_rerun', 'RUNNING', 'fail', $2, 0, $1,
-                       NOW(), NOW(), NOW(), NOW())",
-        )
-        .bind(workflow_id)
-        .bind(format!("test.p8.rerun.{workflow_id}"))
-        .execute(pool)
-        .await
-        .unwrap();
-        sql::query(
-            "INSERT INTO horsies_workflow_tasks (
-                 downstream_subworkflow, id, workflow_id, task_index, node_id, task_name, input,
+                 root_run_id, sent_at, created_at, started_at, updated_at, form, build_stage
+             ) VALUES ($1, 'p8_rerun', 'ACTIVE', 'fail', $2, 0, $1,
+                       NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')",
+            )
+            .bind(workflow_id)
+            .bind(format!("test.p8.rerun.{workflow_id}"))
+            .execute(pool)
+            .await
+            .unwrap();
+            sql::query(
+                "INSERT INTO horsies_graph_nodes (
+                 downstream_child_graph, id, run_id, node_index, node_id, task_name, input,
                  queue_name, priority, dependencies,
-                 allow_failed_deps, join_type, status, is_subworkflow,
+                 allow_failed_dependencies, join_type, status, node_kind,
                  max_retries, execution, retention_class_key,
                  task_id, created_at
              ) VALUES ('NONE', $1, $2, 0, 'root', 'p8.rerun', $3, 'default',
-                       50, '{}', FALSE, 'all', 'RUNNING', FALSE,
+                       50, '{}', 'NONE', 'all', 'RUNNING', 'TASK',
                        3, 'ISOLATED', 'forever', $4, NOW())",
-        )
-        .bind(Uuid::new_v4())
-        .bind(workflow_id)
-        .bind(PAYLOAD_INPUT)
-        .bind(task_id)
-        .execute(pool)
-        .await
-        .unwrap();
-        Some(workflow_id)
-    } else {
-        None
+            )
+            .bind(Uuid::new_v4())
+            .bind(workflow_id)
+            .bind(PAYLOAD_INPUT)
+            .bind(task_id)
+            .execute(pool)
+            .await
+            .unwrap();
+            Some(workflow_id)
+        }
     };
 
     // The cancel and the expiry write no attempt row: the attempt they
@@ -268,7 +270,7 @@ async fn seed_source(
     }
 
     let result_json = terminal_result(kind);
-    let outcomes = match (kind, workflow_task) {
+    let outcomes = match (kind, origin) {
         (TerminalSource::Failed, _) => terminal_writes::fail_running_task(
             pool,
             task_id,
@@ -293,12 +295,12 @@ async fn seed_source(
         )
         .await
         .unwrap(),
-        (TerminalSource::Completed, false) => {
+        (TerminalSource::Completed, TaskOrigin::Plain) => {
             terminal_writes::complete_plain_task(pool, task_id, WORKER, &result_json)
                 .await
                 .unwrap()
         }
-        (TerminalSource::Completed, true) => {
+        (TerminalSource::Completed, TaskOrigin::GraphNode) => {
             terminal_writes::complete_workflow_task(pool, task_id, WORKER, &result_json)
                 .await
                 .unwrap()
@@ -312,7 +314,7 @@ async fn seed_source(
 }
 
 async fn cleanup(pool: &TestPool, task_ids: &[Uuid], workflow_ids: &[Uuid]) {
-    sql::query("DELETE FROM horsies_workflow_phase2_pending WHERE task_id = ANY($1)")
+    sql::query("DELETE FROM horsies_run_phase2_pending WHERE task_id = ANY($1)")
         .bind(task_ids)
         .execute(pool)
         .await
@@ -338,12 +340,12 @@ async fn cleanup(pool: &TestPool, task_ids: &[Uuid], workflow_ids: &[Uuid]) {
         .execute(pool)
         .await
         .ok();
-    sql::query("DELETE FROM horsies_workflow_tasks WHERE workflow_id = ANY($1)")
+    sql::query("DELETE FROM horsies_graph_nodes WHERE run_id = ANY($1)")
         .bind(workflow_ids)
         .execute(pool)
         .await
         .ok();
-    sql::query("DELETE FROM horsies_workflows WHERE id = ANY($1)")
+    sql::query("DELETE FROM horsies_runs WHERE id = ANY($1)")
         .bind(workflow_ids)
         .execute(pool)
         .await
@@ -379,7 +381,7 @@ async fn failed_cancelled_and_expired_sources_enqueue_fresh_lineage() {
             SOURCE_CLASS
         };
         let retain_rerun_input = index != 2;
-        let (source, _) = seed_source(&pool, kind, false, None).await;
+        let (source, _) = seed_source(&pool, kind, TaskOrigin::Plain, None).await;
         let before: serde_json::Value =
             sql::query_scalar("SELECT to_jsonb(h) FROM horsies_task_history h WHERE task_id = $1")
                 .bind(source)
@@ -493,7 +495,13 @@ async fn root_lineage_is_preserved_across_multiple_reruns() {
     let pool = crate::test_support::migrated_pool().await;
     let broker = PostgresBroker::from_test_url(pool.url(), ClientFamily::Rust);
     let original = Uuid::new_v4();
-    let (source, _) = seed_source(&pool, TerminalSource::Failed, false, Some(original)).await;
+    let (source, _) = seed_source(
+        &pool,
+        TerminalSource::Failed,
+        TaskOrigin::Plain,
+        Some(original),
+    )
+    .await;
     let outcome = broker
         .rerun_task(
             RerunCommand::new(source, None, None),
@@ -518,7 +526,7 @@ async fn root_lineage_is_preserved_across_multiple_reruns() {
 async fn python_float_exponent_bytes_drive_rerun_input_and_fingerprint() {
     let pool = crate::test_support::migrated_pool().await;
     let broker = PostgresBroker::from_test_url(pool.url(), ClientFamily::Rust);
-    let (source, _) = seed_source(&pool, TerminalSource::Failed, false, None).await;
+    let (source, _) = seed_source(&pool, TerminalSource::Failed, TaskOrigin::Plain, None).await;
     let python_payload = br#"{"input":{"v":1e-06},"options":{"nested":[1e+20,0.0001,-0.0]}}"#;
     assert_eq!(
         digest_hex(python_payload),
@@ -587,8 +595,10 @@ async fn python_float_exponent_bytes_drive_rerun_input_and_fingerprint() {
 async fn eligibility_live_absence_and_purged_floor_are_typed_before_input() {
     let pool = crate::test_support::migrated_pool().await;
     let broker = PostgresBroker::from_test_url(pool.url(), ClientFamily::Rust);
-    let (completed, _) = seed_source(&pool, TerminalSource::Completed, false, None).await;
-    let (workflow_task, workflow_id) = seed_source(&pool, TerminalSource::Failed, true, None).await;
+    let (completed, _) =
+        seed_source(&pool, TerminalSource::Completed, TaskOrigin::Plain, None).await;
+    let (workflow_task, workflow_id) =
+        seed_source(&pool, TerminalSource::Failed, TaskOrigin::GraphNode, None).await;
     let core = core_pool_for_test_url(pool.url());
     let mut connection = core.checkout(CheckoutClass::Batch).await.unwrap();
     let mut corrupt_eligibility = connection
@@ -647,7 +657,7 @@ async fn eligibility_live_absence_and_purged_floor_are_typed_before_input() {
         .unwrap(),
         RerunOutcome::NotEligible {
             source_task_id: workflow_task,
-            reason: NotEligibleReason::WorkflowTask,
+            reason: NotEligibleReason::NotAPlainTask,
         }
     );
     let deadline = crate::test_support::test_deadline();
@@ -658,10 +668,10 @@ async fn eligibility_live_absence_and_purged_floor_are_typed_before_input() {
             id, task_name, queue_name, priority, input, status, sent_at, enqueued_at,
             retry_count, max_retries, command_fingerprint_version, command_fingerprint,
             retention_class_key, retain_rerun_input, created_at, updated_at, execution,
-            is_workflow_task
+            task_origin
         ) VALUES (
             $1, 'p8.live', 'default', 50, 'null', 'PENDING', NOW(), NOW(), 0, 0, 1, $2,
-            'forever', FALSE, NOW(), NOW(), 'ISOLATED', FALSE
+            'forever', FALSE, NOW(), NOW(), 'ISOLATED', 'PLAIN'
         )",
     )
     .bind(live)
@@ -810,11 +820,73 @@ async fn eligibility_live_absence_and_purged_floor_are_typed_before_input() {
     .await;
 }
 
+/// A history row of an origin that the history CHECK admits and that is not
+/// `PLAIN` belongs to a run: its rerun answers not eligible with
+/// `NOT_A_PLAIN_TASK`, as a graph node row does, and writes no task. The
+/// core writes no row of this origin yet, so the seed moves a graph node
+/// task to history and gives the row `origin`; its run link stays set, as
+/// the history CHECK asks.
+async fn a_history_row_of_origin_answers_not_a_plain_task(origin: &str) {
+    let pool = crate::test_support::migrated_pool().await;
+    let broker = PostgresBroker::from_test_url(pool.url(), ClientFamily::Rust);
+    let (source, workflow_id) =
+        seed_source(&pool, TerminalSource::Failed, TaskOrigin::GraphNode, None).await;
+    sql::query("UPDATE horsies_task_history SET task_origin = $2 WHERE task_id = $1")
+        .bind(source)
+        .bind(origin)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        broker
+            .rerun_task(
+                RerunCommand::new(source, None, None),
+                policy(SOURCE_CLASS, true),
+                &RegisteredTaskCodes::NONE,
+            )
+            .await
+            .unwrap(),
+        RerunOutcome::NotEligible {
+            source_task_id: source,
+            reason: NotEligibleReason::NotAPlainTask,
+        }
+    );
+    let written: i64 =
+        sql::query_scalar("SELECT count(*) FROM horsies_tasks WHERE rerun_of_task_id = $1")
+            .bind(source)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(written, 0);
+    cleanup(
+        &pool,
+        &[source],
+        &workflow_id.into_iter().collect::<Vec<_>>(),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_history_row_of_a_run_action_answers_not_a_plain_task() {
+    a_history_row_of_origin_answers_not_a_plain_task("RUN_ACTION").await;
+}
+
+#[tokio::test]
+async fn a_history_row_of_a_run_reaction_answers_not_a_plain_task() {
+    a_history_row_of_origin_answers_not_a_plain_task("RUN_REACTION").await;
+}
+
+#[tokio::test]
+async fn a_history_row_of_a_queued_step_answers_not_a_plain_task() {
+    a_history_row_of_origin_answers_not_a_plain_task("QUEUED_STEP").await;
+}
+
 #[tokio::test]
 async fn non_inline_and_corrupt_input_shapes_fail_without_writes() {
     let pool = crate::test_support::migrated_pool().await;
     let broker = PostgresBroker::from_test_url(pool.url(), ClientFamily::Rust);
-    let (source, _) = seed_source(&pool, TerminalSource::Failed, false, None).await;
+    let (source, _) = seed_source(&pool, TerminalSource::Failed, TaskOrigin::Plain, None).await;
     for disposition in ["DECLINED_BY_POLICY", "OVER_BOUND", "NEVER_ELIGIBLE"] {
         sql::query(
             "UPDATE horsies_task_history
@@ -1009,7 +1081,7 @@ async fn rerun_count(pool: &TestPool, source: Uuid) -> i64 {
 async fn an_unknown_stored_status_is_source_corrupt() {
     let pool = crate::test_support::migrated_pool().await;
     let broker = PostgresBroker::from_test_url(pool.url(), ClientFamily::Rust);
-    let (source, _) = seed_source(&pool, TerminalSource::Failed, false, None).await;
+    let (source, _) = seed_source(&pool, TerminalSource::Failed, TaskOrigin::Plain, None).await;
     sql::query("UPDATE horsies_task_history SET status = 'BOGUS' WHERE task_id = $1")
         .bind(source)
         .execute(&pool)
@@ -1035,7 +1107,7 @@ async fn an_unknown_stored_status_is_source_corrupt() {
 async fn a_rerun_keeps_the_execution_class_of_the_request() {
     let pool = crate::test_support::migrated_pool().await;
     let broker = PostgresBroker::from_test_url(pool.url(), ClientFamily::Rust);
-    let (source, _) = seed_source(&pool, TerminalSource::Failed, false, None).await;
+    let (source, _) = seed_source(&pool, TerminalSource::Failed, TaskOrigin::Plain, None).await;
     store_inline_input(&pool, source, "{\"execution\":\"SHARED_THREAD\"}").await;
     let RerunOutcome::Enqueued { new_task_id, .. } = broker
         .rerun_task(
@@ -1061,7 +1133,7 @@ async fn a_rerun_keeps_the_execution_class_of_the_request() {
 async fn an_invalid_stored_execution_is_input_corrupt() {
     let pool = crate::test_support::migrated_pool().await;
     let broker = PostgresBroker::from_test_url(pool.url(), ClientFamily::Rust);
-    let (source, _) = seed_source(&pool, TerminalSource::Failed, false, None).await;
+    let (source, _) = seed_source(&pool, TerminalSource::Failed, TaskOrigin::Plain, None).await;
     store_inline_input(&pool, source, "{\"execution\":\"PARALLEL\"}").await;
     assert!(matches!(
         broker
@@ -1088,7 +1160,7 @@ async fn an_invalid_stored_execution_is_input_corrupt() {
 async fn a_stored_custom_retry_code_is_checked_against_the_calling_app() {
     let pool = crate::test_support::migrated_pool().await;
     let broker = PostgresBroker::from_test_url(pool.url(), ClientFamily::Rust);
-    let (source, _) = seed_source(&pool, TerminalSource::Failed, false, None).await;
+    let (source, _) = seed_source(&pool, TerminalSource::Failed, TaskOrigin::Plain, None).await;
     let stored_options = "{\"retry_policy\":{\"max_retries\":1,\"intervals_seconds\":[1],\
                           \"backoff_strategy\":\"fixed\",\"jitter\":true,\
                           \"retry_for\":[\"WORKER_CRASHED\",\"TRANSIENT\"]}}";
@@ -1139,7 +1211,7 @@ async fn a_stored_custom_retry_code_is_checked_against_the_calling_app() {
 async fn a_rerun_of_a_stored_shared_request_without_a_timeout_is_enqueued() {
     let pool = crate::test_support::migrated_pool().await;
     let broker = PostgresBroker::from_test_url(pool.url(), ClientFamily::Rust);
-    let (source, _) = seed_source(&pool, TerminalSource::Failed, false, None).await;
+    let (source, _) = seed_source(&pool, TerminalSource::Failed, TaskOrigin::Plain, None).await;
     let stored_options = "{\"execution\":\"SHARED_ASYNC\",\"cancel_grace_ms\":1000}";
     store_inline_input(&pool, source, stored_options).await;
     let RerunOutcome::Enqueued { new_task_id, .. } = broker
@@ -1168,7 +1240,7 @@ async fn a_rerun_of_a_stored_shared_request_without_a_timeout_is_enqueued() {
 async fn keyed_replay_and_source_owned_key_conflict_are_exact() {
     let pool = crate::test_support::migrated_pool().await;
     let broker = PostgresBroker::from_test_url(pool.url(), ClientFamily::Rust);
-    let (source, _) = seed_source(&pool, TerminalSource::Failed, false, None).await;
+    let (source, _) = seed_source(&pool, TerminalSource::Failed, TaskOrigin::Plain, None).await;
     let command = || RerunCommand::new(source, None, Some("p8-replay".to_owned()));
     let first = broker
         .rerun_task(
@@ -1202,7 +1274,8 @@ async fn keyed_replay_and_source_owned_key_conflict_are_exact() {
             .unwrap();
     assert_eq!(count, 1);
 
-    let (conflict_source, _) = seed_source(&pool, TerminalSource::Failed, false, None).await;
+    let (conflict_source, _) =
+        seed_source(&pool, TerminalSource::Failed, TaskOrigin::Plain, None).await;
     let scoped = ScopedIdempotencyKey::new("p8.rerun", "p8-source-key").unwrap();
     let mut connection = pool.acquire().await.unwrap();
     let claim = claim_key_reservation(
@@ -1255,7 +1328,7 @@ async fn keyed_replay_and_source_owned_key_conflict_are_exact() {
 async fn broker_rolls_back_an_applied_reservation_when_the_live_insert_fails() {
     let pool = crate::test_support::migrated_pool().await;
     let broker = PostgresBroker::from_test_url(pool.url(), ClientFamily::Rust);
-    let (source, _) = seed_source(&pool, TerminalSource::Failed, false, None).await;
+    let (source, _) = seed_source(&pool, TerminalSource::Failed, TaskOrigin::Plain, None).await;
     let idempotency_key = "p8-post-claim-insert-failure";
     let key_digest = ScopedIdempotencyKey::new("p8.rerun", idempotency_key)
         .unwrap()
@@ -1331,7 +1404,7 @@ async fn broker_rolls_back_an_applied_reservation_when_the_live_insert_fails() {
 async fn unregistered_class_refuses_before_source_or_reservation_writes() {
     let pool = crate::test_support::migrated_pool().await;
     let broker = PostgresBroker::from_test_url(pool.url(), ClientFamily::Rust);
-    let (source, _) = seed_source(&pool, TerminalSource::Failed, false, None).await;
+    let (source, _) = seed_source(&pool, TerminalSource::Failed, TaskOrigin::Plain, None).await;
     let before: (i64, i64) = sql::query_as(
         "SELECT (SELECT count(*) FROM horsies_tasks),
                 (SELECT count(*) FROM horsies_key_reservations)",
@@ -1404,7 +1477,8 @@ async fn unregistered_class_refuses_before_source_or_reservation_writes() {
 async fn public_history_reads_verify_result_and_use_attempt_snapshot() {
     let pool = crate::test_support::migrated_pool().await;
     let broker = PostgresBroker::from_test_url(pool.url(), ClientFamily::Rust);
-    let (completed, _) = seed_source(&pool, TerminalSource::Completed, false, None).await;
+    let (completed, _) =
+        seed_source(&pool, TerminalSource::Completed, TaskOrigin::Plain, None).await;
     let raw = broker
         .get_raw_result_record(completed, None)
         .await
@@ -1433,7 +1507,7 @@ async fn public_history_reads_verify_result_and_use_attempt_snapshot() {
     assert_eq!(attempts[0].attempt, 1);
     assert_eq!(attempts[0].worker_hostname.as_deref(), Some("p8-host"));
 
-    let (failed, _) = seed_source(&pool, TerminalSource::Failed, false, None).await;
+    let (failed, _) = seed_source(&pool, TerminalSource::Failed, TaskOrigin::Plain, None).await;
     let failed_raw = broker
         .get_raw_result_record(failed, None)
         .await
@@ -1448,7 +1522,7 @@ async fn public_history_reads_verify_result_and_use_attempt_snapshot() {
         Some(expected_error_envelope.clone())
     );
 
-    let (expired, _) = seed_source(&pool, TerminalSource::Expired, false, None).await;
+    let (expired, _) = seed_source(&pool, TerminalSource::Expired, TaskOrigin::Plain, None).await;
     let expired_raw = broker
         .get_raw_result_record(expired, None)
         .await
@@ -1457,7 +1531,8 @@ async fn public_history_reads_verify_result_and_use_attempt_snapshot() {
     assert_eq!(expired_raw.status, TaskStatus::Expired);
     assert_eq!(envelope_value(&expired_raw), Some(expected_error_envelope));
 
-    let (cancelled, _) = seed_source(&pool, TerminalSource::Cancelled, false, None).await;
+    let (cancelled, _) =
+        seed_source(&pool, TerminalSource::Cancelled, TaskOrigin::Plain, None).await;
     let cancelled_raw = broker
         .get_raw_result_record(cancelled, None)
         .await
@@ -1615,7 +1690,7 @@ fn public_facade_exports_the_complete_typed_surface() {
         source_task_id: Uuid::nil(),
     };
     let _: crate::NotEligibleReason = crate::NotEligibleReason::CompletedSource;
-    let _: crate::NotEligibleReason = crate::NotEligibleReason::WorkflowTask;
+    let _: crate::NotEligibleReason = crate::NotEligibleReason::NotAPlainTask;
     let _: Option<crate::RawResultRecord> = None;
 
     fn exhaustive(outcome: &crate::RerunOutcome) {
@@ -1643,7 +1718,7 @@ async fn a_handle_of_another_client_family_reruns_nothing() {
     use crate::broker::client_family::{ClientFamily, RecordedFamily};
 
     let pool = crate::test_support::migrated_pool().await;
-    let (source, _) = seed_source(&pool, TerminalSource::Failed, false, None).await;
+    let (source, _) = seed_source(&pool, TerminalSource::Failed, TaskOrigin::Plain, None).await;
     let broker = PostgresBroker::from_test_url(pool.url(), ClientFamily::Python);
     let before: (i64, i64) = sql::query_as(
         "SELECT (SELECT count(*) FROM horsies_tasks),
@@ -1716,7 +1791,7 @@ async fn the_same_prepared_rerun_write_run_twice_gives_one_task() {
     use super::steps::{decode_rerun_write, RerunWriteOutcome};
 
     let pool = crate::test_support::migrated_pool().await;
-    let (source, _) = seed_source(&pool, TerminalSource::Failed, false, None).await;
+    let (source, _) = seed_source(&pool, TerminalSource::Failed, TaskOrigin::Plain, None).await;
     let core = core_pool_for_test_url(pool.url());
     let mut connection = core.checkout(CheckoutClass::Batch).await.unwrap();
     let mut transaction = connection
@@ -1763,7 +1838,7 @@ async fn a_rerun_rolls_back_with_the_callers_transaction() {
     use super::steps::{decode_rerun_write, RerunWriteOutcome};
 
     let pool = crate::test_support::migrated_pool().await;
-    let (source, _) = seed_source(&pool, TerminalSource::Failed, false, None).await;
+    let (source, _) = seed_source(&pool, TerminalSource::Failed, TaskOrigin::Plain, None).await;
     let core = core_pool_for_test_url(pool.url());
     let mut connection = core.checkout(CheckoutClass::Batch).await.unwrap();
     let mut transaction = connection
@@ -1869,7 +1944,7 @@ async fn own_transaction_driver_errors_are_classified_by_sqlstate() {
 async fn a_rerun_that_meets_a_dropped_function_after_the_advance_is_release_line_superseded() {
     let pool = crate::test_support::migrated_pool().await;
     let broker = PostgresBroker::from_test_url(pool.url(), ClientFamily::Rust);
-    let (source, _) = seed_source(&pool, TerminalSource::Failed, false, None).await;
+    let (source, _) = seed_source(&pool, TerminalSource::Failed, TaskOrigin::Plain, None).await;
     crate::test_support::begin_advance_past_this_build(&pool).await;
     sql::raw_sql("ALTER FUNCTION horsies_enqueue_task RENAME TO horsies_enqueue_task_of_next_line")
         .execute(&pool)
@@ -1918,7 +1993,7 @@ async fn a_rerun_that_meets_a_dropped_function_after_the_advance_is_release_line
 async fn a_rerun_that_meets_a_dropped_function_with_no_advance_keeps_the_refusal() {
     let pool = crate::test_support::migrated_pool().await;
     let broker = PostgresBroker::from_test_url(pool.url(), ClientFamily::Rust);
-    let (source, _) = seed_source(&pool, TerminalSource::Failed, false, None).await;
+    let (source, _) = seed_source(&pool, TerminalSource::Failed, TaskOrigin::Plain, None).await;
     sql::raw_sql("ALTER FUNCTION horsies_enqueue_task RENAME TO horsies_enqueue_task_elsewhere")
         .execute(&pool)
         .await

@@ -51,7 +51,7 @@ export function isWorkflowActionSettled(
     case 'workflow-pause':
       return detail.run.status === 'PAUSED';
     case 'workflow-resume':
-      return detail.run.status === 'RUNNING';
+      return detail.run.status === 'ACTIVE';
     case 'workflow-cancel':
       return workflowCancelSettled(detail);
   }

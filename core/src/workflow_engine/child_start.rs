@@ -1,5 +1,5 @@
 //! The owed child start of a sub-workflow node on the core statement layer:
-//! `horsies_workflow_child_start` (`0005_workflow_functions.sql`), in the
+//! `horsies_run_child_start` (`0005_workflow_functions.sql`), in the
 //! transaction of the step that owes it.
 //!
 //! A step function returns one `CHILD_START` row (with its `SOURCE` rows) per
@@ -9,7 +9,7 @@
 //! in the same transaction:
 //!
 //! - `TREE`: the child built; the child tree goes in the arrays of
-//!   `horsies_workflow_start`, with its own pre-built children and
+//!   `horsies_run_start`, with its own pre-built children and
 //!   failed-node records.
 //! - `FAILURE`: the child cannot start (depth limit, no registration under
 //!   its key, an `args_from` key that names a static member, an input member
@@ -47,15 +47,15 @@ use crate::workflow_engine::steps::{
     StepDisposition, StepOutcome,
 };
 
-/// `horsies_workflow_child_start`: the parent workflow and node, the kind
+/// `horsies_run_child_start`: the parent workflow and node, the kind
 /// (`TREE` or `FAILURE`), the failure envelope, the child start call time,
-/// then the tree arrays of `horsies_workflow_start` (workflow rows, node
+/// then the tree arrays of `horsies_run_start` (workflow rows, node
 /// rows, failed-node records). A `FAILURE` call passes NULL for the call time
 /// and every array.
 pub(crate) static CHILD_START: TypedStatement = TypedStatement::new(
-    "horsies_workflow_child_start",
+    "horsies_run_child_start",
     step_row_select!(
-        "horsies_workflow_child_start($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, \
+        "horsies_run_child_start($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, \
          $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, \
          $31, $32, $33, $34, $35, $36, $37, $38, $39)"
     ),
@@ -121,7 +121,7 @@ static NO_INTEGERS: Option<Vec<i32>> = None;
 static NO_BOOLS: Option<Vec<bool>> = None;
 static NO_TIMES: Option<Vec<DateTime<Utc>>> = None;
 
-/// The disposition of `horsies_workflow_child_start`.
+/// The disposition of `horsies_run_child_start`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ChildStartDisposition {
     /// The child rows, the node rows and the link are written, and the
@@ -197,13 +197,12 @@ pub(crate) const MAX_CHILD_STARTS_PER_UNIT: usize = 32;
 /// builds of the others are.
 pub(crate) const CHILD_START_WINDOW_DIVISOR: u32 = 2;
 
-/// `horsies_workflow_child_starts_defer(workflow_id, task_indexes)`: in the
-/// unit's transaction, the owed child starts of one workflow that the unit
-/// does not take go back to READY with no child. Returns the indexes
-/// written.
+/// `horsies_run_child_starts_defer(run_id, node_indexes)`: in the unit's
+/// transaction, the owed child starts of one run that the unit does not
+/// take go back to READY with no child. Returns the indexes written.
 pub(crate) static DEFER_CHILD_STARTS: TypedStatement = TypedStatement::new(
-    "horsies_workflow_child_starts_defer",
-    "SELECT horsies_workflow_child_starts_defer($1, $2) AS deferred",
+    "horsies_run_child_starts_defer",
+    "SELECT horsies_run_child_starts_defer($1, $2) AS deferred",
     &[ParameterType::Uuid, ParameterType::Int4Array],
 );
 
@@ -510,7 +509,7 @@ pub(crate) async fn child_start_kind(
     }
 }
 
-/// Runs `horsies_workflow_child_start` for one owed child start in the
+/// Runs `horsies_run_child_start` for one owed child start in the
 /// transaction, within the unit's `deadline`, and reads its rows. `sent_at`
 /// of a `TREE` call is the call time.
 async fn start_one_child(

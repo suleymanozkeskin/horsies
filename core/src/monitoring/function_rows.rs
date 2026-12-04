@@ -30,6 +30,7 @@ use crate::core::task::Execution;
 use crate::core::types::status::TaskStatus;
 use crate::db::{ParameterType, Row, TypedStatement};
 use crate::telemetry::trace_carrier::stored_trace_id_text;
+use crate::worker::executor::protocol::TaskOrigin;
 
 use super::models::{
     Breakdown, BreakdownCounts, BreakdownGroup, ErrorCategory, GroupRow, ScheduleStateInfo,
@@ -54,7 +55,7 @@ pub(super) static MONITORING_TASK_LIST: TypedStatement = TypedStatement::new(
     "monitoring_task_list",
     "SELECT row_kind, row_position, total_kind, live_total, history_total, history_estimate_plan,
             location, task_id, task_name, queue_name, priority, status, retry_count, max_retries,
-            is_workflow_task, error_code, worker_id, worker_hostname, enqueued_at, started_at,
+            task_origin, error_code, worker_id, worker_hostname, enqueued_at, started_at,
             terminal_at
      FROM horsies_monitoring_task_list(
          $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15
@@ -100,7 +101,7 @@ pub(super) static MONITORING_TASK_FACETS: TypedStatement = TypedStatement::new(
 /// absent. Parameters: task id, with result, with attempts.
 pub(super) static MONITORING_TASK_DETAIL: TypedStatement = TypedStatement::new(
     "monitoring_task_detail",
-    "SELECT location, task_id, task_name, queue_name, priority, status, is_workflow_task,
+    "SELECT location, task_id, task_name, queue_name, priority, status, task_origin,
             retry_count, max_retries, enqueued_at, started_at, good_until, worker_hostname,
             execution, terminal_at, error_code, final_failed_reason, attempt_archive_version,
             attempt_snapshot, attempt_snapshot_digest, workflow_id, workflow_task_index,
@@ -182,7 +183,7 @@ pub(super) static MONITORING_WORKFLOW_RUNS: TypedStatement = TypedStatement::new
     "monitoring_workflow_runs",
     "SELECT row_position, workflow_id, workflow_name, definition_key, status, created_at,
             completed_at
-     FROM horsies_monitoring_workflow_runs($1, $2, $3)
+     FROM horsies_monitoring_runs($1, $2, $3)
      ORDER BY row_position",
     &[
         ParameterType::Text,
@@ -205,7 +206,7 @@ pub(super) static MONITORING_WORKFLOW_RUN: TypedStatement = TypedStatement::new(
             child_created_at, child_completed_at, event_id, event_kind, occurred_at,
             terminalization_kind, location, task_id, enqueued_at, claimed_at,
             attempt_archive_version, attempt_snapshot, attempt_snapshot_digest
-     FROM horsies_monitoring_workflow_run($1)
+     FROM horsies_monitoring_run($1)
      ORDER BY row_position NULLS FIRST",
     &[ParameterType::Uuid],
 );
@@ -217,11 +218,11 @@ pub(super) static MONITORING_WORKFLOW_NODE: TypedStatement = TypedStatement::new
     "monitoring_workflow_node",
     "SELECT row_kind, node_task_index, node_id, node_task_name, node_status,
             node_is_subworkflow, node_result, location, task_id, task_name, queue_name,
-            priority, status, is_workflow_task, retry_count, max_retries, enqueued_at,
+            priority, status, task_origin, retry_count, max_retries, enqueued_at,
             started_at, good_until, worker_hostname, execution, terminal_at, error_code,
             final_failed_reason, attempt_archive_version, attempt_snapshot,
             attempt_snapshot_digest, workflow_id, workflow_task_index, absence_reason, trace_id
-     FROM horsies_monitoring_workflow_node($1, $2)",
+     FROM horsies_monitoring_graph_node($1, $2)",
     &[ParameterType::Uuid, ParameterType::Int4],
 );
 
@@ -316,6 +317,13 @@ enum Location {
     History,
 }
 
+/// The `task_origin` column of a task row. Any text other than `PLAIN` and
+/// `GRAPH_NODE` is a row-shape error that names the text.
+fn task_origin_of(row: &Row, statement: &TypedStatement) -> Result<TaskOrigin, RowDecodeError> {
+    let stored: String = column(row, statement, "task_origin")?;
+    TaskOrigin::parse(&stored).map_err(|refusal| shape(statement, refusal.to_string()))
+}
+
 fn shape(statement: &TypedStatement, reason: String) -> RowDecodeError {
     RowDecodeError::Shape {
         statement: statement.name(),
@@ -366,7 +374,7 @@ pub(super) fn task_list_row(
                 status: column(row, statement, "status")?,
                 retry_count: column(row, statement, "retry_count")?,
                 max_retries: column(row, statement, "max_retries")?,
-                is_workflow_task: column(row, statement, "is_workflow_task")?,
+                task_origin: task_origin_of(row, statement)?,
                 error_code: column(row, statement, "error_code")?,
                 worker_id: column(row, statement, "worker_id")?,
                 worker_hostname: column(row, statement, "worker_hostname")?,
@@ -392,7 +400,7 @@ struct SummaryFields {
     status: String,
     retry_count: i32,
     max_retries: i32,
-    is_workflow_task: bool,
+    task_origin: TaskOrigin,
     error_code: Option<String>,
     worker_id: Option<String>,
     worker_hostname: Option<String>,
@@ -447,7 +455,7 @@ fn summary_from_fields(fields: SummaryFields) -> Result<TaskSummary, String> {
         priority: fields.priority,
         retry_count: fields.retry_count,
         max_retries: fields.max_retries,
-        is_workflow_task: fields.is_workflow_task,
+        task_origin: fields.task_origin,
         error_category: super::queries::categorize_error_code(fields.error_code.as_deref())
             .map(|category| category.as_str().to_owned()),
         error_code: normalize_optional_text(fields.error_code.as_deref()),
@@ -621,7 +629,7 @@ pub(super) fn task_detail_row(
         // `workflow_task_index`.
         queue: column(row, statement, "queue_name")?,
         priority: column(row, statement, "priority")?,
-        is_workflow_task: column(row, statement, "is_workflow_task")?,
+        task_origin: task_origin_of(row, statement)?,
         error_category: super::queries::categorize_error_code(error_code.as_deref())
             .map(|category| category.as_str().to_owned()),
         attempts: records.iter().map(attempt_info).collect(),
@@ -1234,8 +1242,8 @@ fn event_row(row: &Row, statement: &TypedStatement) -> Result<EventRow, RowDecod
     let task_id: Option<Uuid> = column(row, statement, "task_id")?;
     let move_kind: Option<String> = column(row, statement, "terminalization_kind")?;
     let kind = match (event_kind.as_str(), task_index, task_id, move_kind) {
-        ("WORKFLOW_PAUSED", None, None, None) => EventRowKind::WorkflowPaused,
-        ("WORKFLOW_RESUMED", None, None, None) => EventRowKind::WorkflowResumed,
+        ("RUN_PAUSED", None, None, None) => EventRowKind::WorkflowPaused,
+        ("RUN_RESUMED", None, None, None) => EventRowKind::WorkflowResumed,
         ("NODE_READY", Some(task_index), None, None) => EventRowKind::NodeReady { task_index },
         ("NODE_ENQUEUED", Some(task_index), None, None) => {
             EventRowKind::NodeEnqueued { task_index }
@@ -1569,7 +1577,7 @@ mod tests {
             status: status.to_owned(),
             retry_count: 0,
             max_retries: 0,
-            is_workflow_task: false,
+            task_origin: TaskOrigin::Plain,
             error_code: Some("TASK_EXCEPTION".to_owned()),
             worker_id: Some("w1".to_owned()),
             worker_hostname: Some("host".to_owned()),
@@ -1776,7 +1784,7 @@ mod tests {
             workflow_id: Uuid::nil(),
             workflow_name: "flow".to_owned(),
             definition_key: None,
-            status: "RUNNING".to_owned(),
+            status: "ACTIVE".to_owned(),
             created_at: None,
             completed_at: None,
             wall_seconds: None,

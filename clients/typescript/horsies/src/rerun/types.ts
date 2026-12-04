@@ -41,7 +41,7 @@ export interface RerunEnqueuePolicy {
 }
 
 /** Why a history source is not eligible for a rerun. */
-export type RerunNotEligibleReason = "COMPLETED_SOURCE" | "WORKFLOW_TASK";
+export type RerunNotEligibleReason = "COMPLETED_SOURCE" | "NOT_A_PLAIN_TASK";
 
 /** The new task exists. The source task is not changed. */
 export interface RerunEnqueued {

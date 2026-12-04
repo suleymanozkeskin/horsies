@@ -96,8 +96,8 @@ async fn mark_node_completed(
         .expect("the node has a task");
     let result_json = finish_phase1(pool, task_id, &ok(value)).await;
     sql::query(
-        "UPDATE horsies_workflow_tasks SET status = 'COMPLETED', result = $3, completed_at = NOW()
-         WHERE workflow_id = $1 AND task_index = $2",
+        "UPDATE horsies_graph_nodes SET status = 'COMPLETED', result = $3, completed_at = NOW()
+         WHERE run_id = $1 AND node_index = $2",
     )
     .bind(workflow_id)
     .bind(task_index)
@@ -111,8 +111,8 @@ async fn mark_node_completed(
 /// written to the parent (`revert_node`) and before the workflow ended.
 async fn revert_end(pool: &TestPool, workflow_id: Uuid, revert_node: bool) {
     sql::query(
-        "UPDATE horsies_workflows
-         SET status = 'RUNNING', result = NULL, error = NULL, completed_at = NULL, updated_at = NOW()
+        "UPDATE horsies_runs
+         SET status = 'ACTIVE', result = NULL, error = NULL, completed_at = NULL, updated_at = NOW()
          WHERE id = $1",
     )
     .bind(workflow_id)
@@ -121,9 +121,9 @@ async fn revert_end(pool: &TestPool, workflow_id: Uuid, revert_node: bool) {
     .expect("revert the workflow end");
     if revert_node {
         sql::query(
-            "UPDATE horsies_workflow_tasks
-             SET status = 'RUNNING', result = NULL, sub_workflow_summary = NULL, completed_at = NULL
-             WHERE workflow_id = $1 AND task_index = 0",
+            "UPDATE horsies_graph_nodes
+             SET status = 'RUNNING', result = NULL, child_run_summary = NULL, completed_at = NULL
+             WHERE run_id = $1 AND node_index = 0",
         )
         .bind(workflow_id)
         .execute(pool)
@@ -230,7 +230,7 @@ async fn pause_of_the_parent_pauses_its_running_child() {
     assert_eq!(workflow_status(&pool, child_id).await, "PAUSED");
     assert_eq!(
         code(error_of(&get(&pool, workflow_id).await)).as_deref(),
-        Some("WORKFLOW_PAUSED")
+        Some("RUN_PAUSED")
     );
     super::support::end_workflows(&pool, &[workflow_id, child_id]).await;
 }
@@ -309,7 +309,7 @@ async fn recovery_starts_the_child_of_a_ready_node_and_the_workflow_completes() 
     .await;
     mark_node_completed(&db.pool, workflow_id, 0, serde_json::json!("gate")).await;
     sql::query(
-        "UPDATE horsies_workflow_tasks SET status = 'READY' WHERE workflow_id = $1 AND task_index = 1",
+        "UPDATE horsies_graph_nodes SET status = 'READY' WHERE run_id = $1 AND node_index = 1",
     )
     .bind(workflow_id)
     .execute(&db.pool)

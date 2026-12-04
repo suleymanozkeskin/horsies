@@ -358,8 +358,8 @@ export function WorkflowExplorer({
                       workflowId={top.workflowId}
                       runStatus={
                         top.workflowId === runId
-                          ? (runDetail?.run.status ?? '')
-                          : ''
+                          ? (runDetail?.run.status ?? null)
+                          : null
                       }
                       node={top.node}
                       onOpenSubworkflow={(subId, label) => pushGraph(subId, label)}

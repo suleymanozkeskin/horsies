@@ -614,7 +614,10 @@ async fn test_exponential_backoff_state() {
 }
 
 /// Python: `test_layer1_tasks.py::test_exponential_backoff_intervals`. The
-/// second retry waits longer than the first; `sent_at` never changes.
+/// third retry waits longer than the second; `sent_at` never changes. The
+/// worker starts after the send, so the time from the send to the first due
+/// time holds the worker start; the two compared intervals lie between retry
+/// due times and hold no start.
 #[tokio::test]
 #[serial]
 async fn test_exponential_backoff_intervals() {
@@ -630,21 +633,21 @@ async fn test_exponential_backoff_intervals() {
         .expect("read the info");
     let mut enqueued = vec![first.due_at];
     let _worker = suite.worker(Profile::Isolated1).await;
-    poll::poll_until(Duration::from_secs(15), "the second retry", async || {
+    poll::poll_until(Duration::from_secs(15), "the third retry", async || {
         let info = handle.info(TaskInfoParts::default()).await.ok()?;
         let count = usize::try_from(info.retry_count).ok()?;
         if count == enqueued.len() {
             enqueued.push(info.due_at);
         }
         assert_eq!(info.sent_at, first.sent_at, "sent_at changed on a retry");
-        (enqueued.len() > 2).then_some(())
+        (enqueued.len() > 3).then_some(())
     })
     .await;
-    let first_interval = enqueued[1] - enqueued[0];
     let second_interval = enqueued[2] - enqueued[1];
+    let third_interval = enqueued[3] - enqueued[2];
     assert!(
-        second_interval > first_interval,
-        "exponential intervals: {first_interval} then {second_interval}"
+        third_interval > second_interval,
+        "exponential intervals: {second_interval} then {third_interval}"
     );
 }
 

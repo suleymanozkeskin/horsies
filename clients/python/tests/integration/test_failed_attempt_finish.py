@@ -54,7 +54,7 @@ async def seed(
         retry_count: int = 0,
         max_retries: int = 0,
         good_until: datetime | None = None,
-        is_workflow_task: bool = False,
+        task_origin: str = 'PLAIN',
         status: str = 'RUNNING',
     ) -> _Seeded:
         task_id = str(uuid.uuid4())
@@ -72,7 +72,7 @@ async def seed(
                             id, task_name, queue_name, priority, input, status,
                             sent_at, created_at, updated_at, retry_count, max_retries,
                             started_at, good_until, claimed_by_worker_id, claimed_at,
-                            is_workflow_task, worker_hostname, worker_pid,
+                            task_origin, worker_hostname, worker_pid,
                             worker_process_name, retention_class_key,
                             command_fingerprint_version, command_fingerprint,
                             retain_rerun_input, execution, enqueued_at,
@@ -83,10 +83,10 @@ async def seed(
                             :retry_count, :max_retries,
                             CASE WHEN CAST(:status AS varchar) = 'RUNNING'
                               THEN NOW() END,
-                            :good_until, :worker, :claimed_at, :is_workflow_task,
+                            :good_until, :worker, :claimed_at, :task_origin,
                             'host-1', 4242, 'child-1', 'standard_30d',
-                            CASE WHEN CAST(:is_workflow_task AS boolean) THEN NULL ELSE 1 END,
-                            CASE WHEN CAST(:is_workflow_task AS boolean) THEN NULL ELSE :command_fingerprint END,
+                            CASE WHEN CAST(:task_origin AS text) = 'GRAPH_NODE' THEN NULL ELSE 1 END,
+                            CASE WHEN CAST(:task_origin AS text) = 'GRAPH_NODE' THEN NULL ELSE :command_fingerprint END,
                             FALSE, 'ISOLATED', NOW(),
                             CASE WHEN CAST(:status AS varchar) = 'CLAIMED' THEN NOW() + INTERVAL '5 minutes' END
                         )
@@ -103,10 +103,10 @@ async def seed(
                     'command_fingerprint': fingerprint,
                     'worker': WORKER,
                     'claimed_at': claimed_at,
-                    'is_workflow_task': is_workflow_task,
+                    'task_origin': task_origin,
                 },
             )
-            if is_workflow_task:
+            if task_origin == 'GRAPH_NODE':
                 await _link_workflow_node(session, task_id)
             await session.commit()
         return _Seeded(task_id=task_id, claimed_at=claimed_at)
@@ -118,24 +118,24 @@ async def _link_workflow_node(session: AsyncSession, task_id: str) -> None:
     workflow_id = str(uuid.uuid4())
     await session.execute(
         text("""
-            INSERT INTO horsies_workflows
-                (id, name, status, on_error, depth, root_workflow_id,
-                 sent_at, created_at, started_at, updated_at)
-            VALUES (:wf, 'failed_attempt_wf', 'RUNNING', 'fail', 0, :wf,
-                    NOW(), NOW(), NOW(), NOW())
+            INSERT INTO horsies_runs
+                (id, name, status, on_error, depth, root_run_id,
+                 sent_at, created_at, started_at, updated_at, form, build_stage)
+            VALUES (:wf, 'failed_attempt_wf', 'ACTIVE', 'fail', 0, :wf,
+                    NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')
         """),
         {'wf': workflow_id},
     )
     await session.execute(
         text("""
-            INSERT INTO horsies_workflow_tasks
-                (downstream_subworkflow, id, workflow_id, task_index, node_id, task_name, input,
+            INSERT INTO horsies_graph_nodes
+                (downstream_child_graph, id, run_id, node_index, node_id, task_name, input,
                  queue_name, priority, dependencies,
-                 allow_failed_deps, join_type, is_subworkflow, status,
+                 allow_failed_dependencies, join_type, node_kind, status,
                  task_id, created_at,
                  max_retries, execution, retention_class_key)
             VALUES ('NONE', :id, :wf, 0, 'node-0', :task_name, '{}', :queue,
-                    100, '{}', FALSE, 'all', FALSE, 'RUNNING',
+                    100, '{}', 'NONE', 'all', 'TASK', 'RUNNING',
                     CAST(:task_id AS uuid), NOW(),
                     0, 'ISOLATED', 'standard_30d')
         """),

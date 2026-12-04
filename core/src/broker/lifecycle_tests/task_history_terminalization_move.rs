@@ -123,7 +123,7 @@ async fn deferred_terminalization_requires_a_result_payload() {
         },
     )
     .await;
-    let workflow_id = link_workflow_task(&pool, task_id, "RUNNING", "RUNNING").await;
+    let workflow_id = link_workflow_task(&pool, task_id, "RUNNING", "ACTIVE").await;
 
     let refused = move_to_history(&pool, task_id, "COMPLETED", "COMPLETE_LOCKED", None).await;
 

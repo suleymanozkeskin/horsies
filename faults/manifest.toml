@@ -1152,7 +1152,7 @@ runner = "harness-row"
 id = "L23"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Open reader holding AccessShareLock on horsies_key_reservations while embedded Online migration 1014 waits: DDL gives up with SQLSTATE 55P03 across 5 bounded episodes, unblocks queued keyed send, retries on reader release, exhausts with LockWaitExhausted, and clamps T=0 (worker subprocess inside pinned Compose runner container) to 1ms floor ([0.2s, 10s]); runner beats and Exclusive migrations touching horsies_tasks are not exercised"
+note = "Open reader holding AccessShareLock on horsies_key_reservations while embedded Online migration 1014 is applied by CoreHandle.upgrade on a fresh database (chain installed through the version before 1014): DDL gives up with SQLSTATE 55P03 across 5 bounded episodes of the caller work bound and the upgrade refuses with LOCK_WAIT_EXHAUSTED, and the same upgrade retries and settles after the reader ends; the live-worker lock wait, the 1ms floor, a worker running throughout and a queued keyed send are not exercised (they need an Online migration of the current line applied by install_schema_async with a live worker of this build); runner beats and Exclusive migrations touching horsies_tasks are not exercised"
 
 [[entry]]
 cell = "worker-fails-closed/exit-codes"
@@ -1540,7 +1540,7 @@ runner = "harness-row"
 id = "L16"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "16A pg_terminate_backend on verified LISTEN backend; 16B no-cancel control confirms public.horsies_run_claim_states call delta=0 across listener loss + live beats, followed by isolated 16B beat-miss cancel (worker-session-pg disabled, 0 session backends, quiet baseline over one PostgreSQL stats flush interval) proving public.horsies_run_claim_states call delta >= 1 via pg_stat_user_functions (cluster-wide track_functions=pl in tier1 compose)"
+note = "16A pg_terminate_backend on verified LISTEN backend; 16B no-cancel control confirms public.horsies_claim_states call delta=0 across listener loss + live beats, followed by isolated 16B beat-miss cancel (worker-session-pg disabled, 0 session backends, quiet baseline over one PostgreSQL stats flush interval) proving public.horsies_claim_states call delta >= 1 via pg_stat_user_functions (cluster-wide track_functions=pl in tier1 compose)"
 
 [[entry]]
 cell = "cancel/listener-backend-kill"
@@ -2712,7 +2712,7 @@ cell = "workflow-start-once/lost-reply"
 guarantee = "workflow-start-once"
 client = "typescript"
 runner = "ts-unit"
-id = "clients/typescript/tests/runtime/native/send-and-start-faults.test.ts::resendStart gives the first start's workflow, and horsies_workflows holds one row"
+id = "clients/typescript/tests/runtime/native/send-and-start-faults.test.ts::resendStart gives the first start's workflow, and horsies_runs holds one row"
 requires = ["postgres-createdb", "native-addon"]
 kind = "LINK"
 

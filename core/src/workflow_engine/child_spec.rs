@@ -260,7 +260,7 @@ mod tests {
     fn a_client_failure_stores_the_client_envelope_as_written() {
         let failure = NodeFailure::Client {
             message: "Failed to load subworkflow definition for parent:1".to_owned(),
-            failure_result: r#"{"err":{"error_code":"SUBWORKFLOW_LOAD_FAILED"}}"#.to_owned(),
+            failure_result: r#"{"err":{"error_code":"CHILD_GRAPH_LOAD_FAILED"}}"#.to_owned(),
         };
         assert_eq!(
             failure.to_string(),
@@ -268,7 +268,7 @@ mod tests {
         );
         assert_eq!(
             failure.into_stored_result().expect("stored"),
-            r#"{"err":{"error_code":"SUBWORKFLOW_LOAD_FAILED"}}"#
+            r#"{"err":{"error_code":"CHILD_GRAPH_LOAD_FAILED"}}"#
         );
     }
 }

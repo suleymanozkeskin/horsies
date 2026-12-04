@@ -87,7 +87,7 @@ describe("stored options that a worker refuses", () => {
 
     const ended = await refusedInOneClaim(suite, handle.taskId);
 
-    assert.equal(ended.isWorkflowTask, false);
+    assert.equal(ended.taskOrigin, "PLAIN");
     await notClaimedAgain(suite, handle.taskId, ended);
   });
 
@@ -107,7 +107,7 @@ describe("stored options that a worker refuses", () => {
 
     const ended = await refusedInOneClaim(suite, taskId);
 
-    assert.equal(ended.isWorkflowTask, true);
+    assert.equal(ended.taskOrigin, "GRAPH_NODE");
     await notClaimedAgain(suite, taskId, ended);
     assert.deepEqual(await workflowNodes(suite.rows, handle.workflowId), nodes, "the nodes did not change after the end");
   });

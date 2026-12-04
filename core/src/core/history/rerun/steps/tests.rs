@@ -64,7 +64,7 @@ fn history_values() -> Vec<StatementValue> {
         StatementValue::Int4(50),
         StatementValue::Int4(3),
         StatementValue::Text("FAILED".to_owned()),
-        StatementValue::Bool(false),
+        StatementValue::Text("PLAIN".to_owned()),
         StatementValue::Uuid(ROOT),
         StatementValue::Int2(snapshot.version),
         StatementValue::Bytea(snapshot.payload),
@@ -389,8 +389,8 @@ fn the_eligibility_ladder_refuses_in_python_order() {
     let workflow = with(
         with(
             history_values(),
-            "is_workflow_task",
-            StatementValue::Bool(true),
+            "task_origin",
+            StatementValue::Text("GRAPH_NODE".to_owned()),
         ),
         "status",
         StatementValue::Text("COMPLETED".to_owned()),
@@ -399,7 +399,7 @@ fn the_eligibility_ladder_refuses_in_python_order() {
         refusal(workflow),
         RerunRefusal::NotEligible {
             task_id: SOURCE,
-            reason: NotEligibleReason::WorkflowTask,
+            reason: NotEligibleReason::NotAPlainTask,
         }
     );
     let completed = with(

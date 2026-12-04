@@ -27,7 +27,7 @@ async fn replay_of_the_same_operation() {
 #[tokio::test]
 async fn a_foreign_kind_is_a_conflict_not_a_replay() {
     let session = covered().await;
-    let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", false)).await;
+    let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", "PLAIN")).await;
     force_terminal(&session, task_id, "CANCELLED", "CANCEL_ADMIN").await;
 
     match locked(&session, task_id).await {

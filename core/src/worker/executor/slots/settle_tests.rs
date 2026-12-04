@@ -213,7 +213,7 @@ async fn seed(
                 status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
                 started_at, finalizing_at, finalizing_by_worker_id,
                 worker_pid, worker_hostname, worker_process_name,
-                retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+                retry_count, max_retries, next_retry_at, good_until, task_origin,
                 updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
              ) VALUES (
                 $1, 'app.tasks.scripted', $2, 100, '{}', $3, $4,
@@ -224,7 +224,7 @@ async fn seed(
                 date_trunc('milliseconds', NOW()) - interval '30 minutes', $5, NULL,
                 NOW() - interval '30 minutes', NULL, NULL,
                 4242, 'slots-host', 'slots-process',
-                0, $6, NULL, NULL, FALSE,
+                0, $6, NULL, NULL, 'PLAIN',
                 NOW(), FALSE, NULL, NULL
              ) RETURNING claimed_at"
         }
@@ -236,7 +236,7 @@ async fn seed(
                 status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
                 started_at, finalizing_at, finalizing_by_worker_id,
                 worker_pid, worker_hostname, worker_process_name,
-                retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+                retry_count, max_retries, next_retry_at, good_until, task_origin,
                 updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
              ) VALUES (
                 $1, 'app.tasks.scripted', $2, 100, '{}', $3, $4,
@@ -246,7 +246,7 @@ async fn seed(
                 NOW() + interval '1 minute',
                 NULL, NULL, NULL,
                 NULL, NULL, NULL,
-                0, $6, NULL, NULL, FALSE,
+                0, $6, NULL, NULL, 'PLAIN',
                 NOW(), FALSE, NULL, NULL
              ) RETURNING claimed_at"
         }
@@ -966,7 +966,7 @@ async fn seed_unlinked_workflow_task(pool: &TestPool, queue: &str) -> ClaimedTas
     .await;
     sql::query(
         "UPDATE horsies_tasks
-         SET is_workflow_task = TRUE,
+         SET task_origin = 'GRAPH_NODE',
              command_fingerprint = NULL,
              command_fingerprint_version = NULL
          WHERE id = $1",
@@ -976,7 +976,7 @@ async fn seed_unlinked_workflow_task(pool: &TestPool, queue: &str) -> ClaimedTas
     .await
     .expect("mark the row a workflow task");
     ClaimedTask {
-        kind: TaskKind::WorkflowTask,
+        task_origin: TaskOrigin::GraphNode,
         ..claimed_row(
             task_id,
             queue,

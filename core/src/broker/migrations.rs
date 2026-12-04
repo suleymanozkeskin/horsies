@@ -162,6 +162,26 @@
 //!   place of `pg_notify`, and adds the drain `horsies_send_owed_notices`,
 //!   which sends them after the commit in a transaction that does not wait
 //!   for the synchronous standbys.
+//!   Version 1035 (`1035_run_tables.sql`) gives the six workflow tables their
+//!   run names (`horsies_runs`, `horsies_graph_nodes`, `horsies_run_events`,
+//!   `horsies_run_phase2_pending`, `horsies_run_phase2_quarantine`,
+//!   `horsies_run_recovery_failures`) with their columns, constraints and
+//!   indexes; maps the run states `PENDING` and `RUNNING` to `ACTIVE`;
+//!   replaces the boolean `is_subworkflow` with the text `node_kind`; and
+//!   creates again every function that reads them.
+//!   Version 1036 (`1036_run_function_names.sql`) gives the SQL functions,
+//!   their row type and the notify channels their run names
+//!   (`horsies_workflow_<rest>` is `horsies_run_<rest>`; `workflow_done` is
+//!   `horsies_run_done`, `horsies_workflow_status` is `horsies_run_status`)
+//!   and creates again every function whose text names them.
+//!   Version 1037 (`1037_task_origin.sql`) replaces the boolean
+//!   `is_workflow_task` of the live and history task rows with the text
+//!   `task_origin`, adds the run link, the schedule slot pair and the CHECKs
+//!   by origin, renames four terminalization kinds and the rerun answer
+//!   `WORKFLOW_TASK`, and creates again every function that reads them.
+//!   Versions 1030 to 1037 are the migrations of release line 3
+//!   ([`RELEASE_LINE_START_MIGRATION_VERSION`]): each runs only in the
+//!   advance to line 3.
 //!
 //! The released text of a migration never changes: a database that applied
 //! another text of it is refused ([`SchemaRefusal::MigrationEdited`]), so a
@@ -255,10 +275,17 @@
 //! [`INSTALL_MAX_ATTEMPTS`] times. Each wait is at least 1 ms, since
 //! PostgreSQL reads 0 as no limit. A transaction that meets its wait (SQLSTATE 55P03) rolls back, and the
 //! whole install runs again, as after a deadlock; after the last run the
-//! install fails with [`SchemaInstallError::LockWaitExhausted`]. A pending
-//! `Exclusive` migration on a database settled at this build's own release
-//! line is a defect of the release: the install panics before the
-//! migration runs ([`ExclusiveAdmission::ReleaseDefect`]).
+//! install fails with [`SchemaInstallError::LockWaitExhausted`].
+//!
+//! Contract change: each migration also declares whether a build of the
+//! line before it keeps working on the migrated database
+//! ([`ContractChange`]). The lock mode and the contract change are two
+//! facts: an `Online` migration can still need an advance. A migration that
+//! is `Exclusive` or `NeedsAdvance` runs only inside a release line advance
+//! ([`AdvanceRule::OnlyInAnAdvance`]). Such a migration pending on a
+//! database settled at this build's own release line is a defect of the
+//! release: the install panics before the migration runs
+//! ([`AdvanceAdmission::ReleaseDefect`]).
 
 use std::ops::Range;
 use std::sync::OnceLock;
@@ -492,13 +519,32 @@ pub(crate) const NO_CAPABLE_WORKER_GRACE_MIGRATION_VERSION: i64 = 1033;
 /// `horsies_notice_outbox` and adds the drain that sends them after the
 /// commit (`core/migrations/1034_notices_after_the_commit.sql`).
 pub(crate) const NOTICES_AFTER_THE_COMMIT_MIGRATION_VERSION: i64 = 1034;
+/// Version of the migration that renames the workflow tables to the run
+/// tables, maps the run states to `ACTIVE` and stores the node kind
+/// (`core/migrations/1035_run_tables.sql`).
+pub(crate) const RUN_TABLES_MIGRATION_VERSION: i64 = 1035;
+/// Version of the migration that gives the SQL functions, their row type and
+/// the notify channels their run names
+/// (`core/migrations/1036_run_function_names.sql`).
+pub(crate) const RUN_FUNCTION_NAMES_MIGRATION_VERSION: i64 = 1036;
+/// Version of the migration that stores the closed task origin in place of
+/// the boolean `is_workflow_task` (`core/migrations/1037_task_origin.sql`).
+pub(crate) const TASK_ORIGIN_MIGRATION_VERSION: i64 = 1037;
+/// Version of the first migration of this build's release line (line 3):
+/// the first migration after the chain of the deploy point
+/// `durable-execution-checkpoint-1`, whose chain ends at 1029 on line 2. A
+/// database that holds this migration is past the line before this build's,
+/// so every migration from it to [`TASK_ORIGIN_MIGRATION_VERSION`] runs only
+/// inside the advance to line 3. The run-table migration
+/// ([`RUN_TABLES_MIGRATION_VERSION`]) is a later migration of the line.
+pub(crate) const RELEASE_LINE_START_MIGRATION_VERSION: i64 = HISTORY_LEAF_LOSSES_MIGRATION_VERSION;
 
 /// The files of `core/migrations/`, one per migration after the baseline,
 /// in apply order: the version of the migration, the file name and the text.
 /// The core includes them by relative path and keeps no copy. A file added to
 /// the folder without a line here fails
 /// `later_migration_list_is_the_whole_folder`.
-pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 34] = [
+pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 37] = [
     (
         LIFECYCLE_RECORD_MIGRATION_VERSION,
         "1001_lifecycle_record.sql",
@@ -668,6 +714,21 @@ pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 34] = [
         NOTICES_AFTER_THE_COMMIT_MIGRATION_VERSION,
         "1034_notices_after_the_commit.sql",
         include_str!("../../migrations/1034_notices_after_the_commit.sql"),
+    ),
+    (
+        RUN_TABLES_MIGRATION_VERSION,
+        "1035_run_tables.sql",
+        include_str!("../../migrations/1035_run_tables.sql"),
+    ),
+    (
+        RUN_FUNCTION_NAMES_MIGRATION_VERSION,
+        "1036_run_function_names.sql",
+        include_str!("../../migrations/1036_run_function_names.sql"),
+    ),
+    (
+        TASK_ORIGIN_MIGRATION_VERSION,
+        "1037_task_origin.sql",
+        include_str!("../../migrations/1037_task_origin.sql"),
     ),
 ];
 
@@ -961,7 +1022,8 @@ enum ReaderPublication {
     /// function, so a recorded version 1000 always has them. Migration 1031
     /// changes the rendered text of the readers (renderer version 3), so its
     /// readers refuse a missing leaf from its commit on, before any coverage
-    /// pass.
+    /// pass. Migration 1037 changes the columns that the provenance reader
+    /// returns and drops it; its transaction publishes the readers again.
     PublishedWithMigration,
     /// The migration does not change the readers or what they read.
     NotPublished,
@@ -993,6 +1055,61 @@ pub(crate) enum MigrationLocking {
     Exclusive,
 }
 
+/// Whether a build of the release line before a migration keeps working on
+/// the database that the migration leaves. Each migration of the chain
+/// declares one ([`MigrationSource::contract`]); the lock mode is a separate
+/// fact ([`MigrationLocking`]).
+///
+/// The value comes from the migration header and, for a released
+/// migration, from its release notes. Pinned for each migration by
+/// `each_migration_declares_its_contract_change`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ContractChange {
+    /// A build of the line before the migration reads and writes the
+    /// migrated database as before: the migration adds a table, a column
+    /// that no write of the earlier build must name, or a function, replaces
+    /// a function with the same argument list and result, or validates a
+    /// constraint that is already in force for new rows.
+    Compatible,
+    /// A build of the line before the migration fails or is refused on the
+    /// migrated database: the migration drops or renames a function form, a
+    /// row type, a channel or a call value that an earlier build uses, adds
+    /// a constraint to an existing table, or changes the form of stored
+    /// values. It runs only inside a release line advance. The migrations of
+    /// 0.8.1 and 0.8.2 (1001 to 1009) were released as stop-all upgrades, the
+    /// form of an advance before the release line existed. A migration of a
+    /// new release line that no deploy point of the line before holds (1030
+    /// to 1034, from [`RELEASE_LINE_START_MIGRATION_VERSION`]) is
+    /// `NeedsAdvance` too: it runs in the advance to its line.
+    NeedsAdvance,
+}
+
+/// Where a pending migration may run, from its lock mode and its contract
+/// change ([`advance_rule`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AdvanceRule {
+    /// At every stage of the stored release line, beside live workers of
+    /// this build's line.
+    AnyStage,
+    /// Only where the stored line is not settled at this build's own line
+    /// ([`advance_admission`]).
+    OnlyInAnAdvance,
+}
+
+/// The [`AdvanceRule`] of a migration that locks as `locking` and changes
+/// the contract as `contract`: an `Exclusive` lock or a `NeedsAdvance`
+/// contract change runs only inside an advance. Pure.
+fn advance_rule(locking: MigrationLocking, contract: ContractChange) -> AdvanceRule {
+    match (locking, contract) {
+        (MigrationLocking::Online, ContractChange::Compatible) => AdvanceRule::AnyStage,
+        (MigrationLocking::Online, ContractChange::NeedsAdvance) => AdvanceRule::OnlyInAnAdvance,
+        (
+            MigrationLocking::Exclusive,
+            ContractChange::Compatible | ContractChange::NeedsAdvance,
+        ) => AdvanceRule::OnlyInAnAdvance,
+    }
+}
+
 /// One migration of the embedded chain, as written in the source.
 struct MigrationSource {
     version: i64,
@@ -1001,6 +1118,9 @@ struct MigrationSource {
     /// How the text locks the existing tables. Pinned for each migration by
     /// `each_migration_declares_how_it_locks`.
     locking: MigrationLocking,
+    /// Whether a build of the line before the migration keeps working on the
+    /// migrated database.
+    contract: ContractChange,
     /// The client families whose value the CHECK
     /// `horsies_client_family_family_known` admits from this migration on
     /// and not before it: the families that the text of this migration adds
@@ -1022,7 +1142,7 @@ struct MigrationSource {
 /// The embedded chain, in apply order: the baseline, then the migrations of
 /// [`LATER_MIGRATION_FILES`]. The Python client installs through the core,
 /// so both clients apply the same chain.
-const MIGRATION_SOURCES: [MigrationSource; 35] = [
+const MIGRATION_SOURCES: [MigrationSource; 38] = [
     // The baseline creates horsies_client_family with the CHECK
     // horsies_client_family_family_known: family IN ('PYTHON', 'RUST')
     // (baseline `0001_tables.sql`). Online: it runs on an empty database
@@ -1034,6 +1154,7 @@ const MIGRATION_SOURCES: [MigrationSource; 35] = [
         admitted_families: &[ClientFamily::Python, ClientFamily::Rust],
         readers: ReaderPublication::PublishedWithMigration,
         locking: MigrationLocking::Online,
+        contract: ContractChange::Compatible,
         exact_indexes: &[],
         retired_indexes: &[],
     },
@@ -1053,6 +1174,7 @@ const MIGRATION_SOURCES: [MigrationSource; 35] = [
         admitted_families: &[],
         readers: ReaderPublication::NotPublished,
         locking: MigrationLocking::Exclusive,
+        contract: ContractChange::NeedsAdvance,
         exact_indexes: &[],
         retired_indexes: &[],
     },
@@ -1070,6 +1192,7 @@ const MIGRATION_SOURCES: [MigrationSource; 35] = [
         admitted_families: &[],
         readers: ReaderPublication::NotPublished,
         locking: MigrationLocking::Exclusive,
+        contract: ContractChange::NeedsAdvance,
         exact_indexes: &[],
         retired_indexes: &[],
     },
@@ -1087,6 +1210,7 @@ const MIGRATION_SOURCES: [MigrationSource; 35] = [
         admitted_families: &[],
         readers: ReaderPublication::NotPublished,
         locking: MigrationLocking::Exclusive,
+        contract: ContractChange::NeedsAdvance,
         exact_indexes: &[],
         retired_indexes: &[],
     },
@@ -1104,6 +1228,7 @@ const MIGRATION_SOURCES: [MigrationSource; 35] = [
         admitted_families: &[],
         readers: ReaderPublication::NotPublished,
         locking: MigrationLocking::Exclusive,
+        contract: ContractChange::NeedsAdvance,
         exact_indexes: &[],
         retired_indexes: &[],
     },
@@ -1121,6 +1246,7 @@ const MIGRATION_SOURCES: [MigrationSource; 35] = [
         admitted_families: &[],
         readers: ReaderPublication::NotPublished,
         locking: MigrationLocking::Exclusive,
+        contract: ContractChange::NeedsAdvance,
         exact_indexes: &[],
         retired_indexes: &[],
     },
@@ -1139,6 +1265,7 @@ const MIGRATION_SOURCES: [MigrationSource; 35] = [
         admitted_families: &[ClientFamily::TypeScript],
         readers: ReaderPublication::NotPublished,
         locking: MigrationLocking::Exclusive,
+        contract: ContractChange::NeedsAdvance,
         exact_indexes: &[],
         retired_indexes: &[],
     },
@@ -1156,6 +1283,7 @@ const MIGRATION_SOURCES: [MigrationSource; 35] = [
         admitted_families: &[],
         readers: ReaderPublication::NotPublished,
         locking: MigrationLocking::Online,
+        contract: ContractChange::NeedsAdvance,
         exact_indexes: &[],
         retired_indexes: &[],
     },
@@ -1172,6 +1300,7 @@ const MIGRATION_SOURCES: [MigrationSource; 35] = [
         admitted_families: &[],
         readers: ReaderPublication::NotPublished,
         locking: MigrationLocking::Online,
+        contract: ContractChange::NeedsAdvance,
         exact_indexes: &[],
         retired_indexes: &[],
     },
@@ -1189,6 +1318,7 @@ const MIGRATION_SOURCES: [MigrationSource; 35] = [
         admitted_families: &[],
         readers: ReaderPublication::NotPublished,
         locking: MigrationLocking::Online,
+        contract: ContractChange::NeedsAdvance,
         exact_indexes: &[],
         retired_indexes: &[],
     },
@@ -1205,6 +1335,7 @@ const MIGRATION_SOURCES: [MigrationSource; 35] = [
         admitted_families: &[],
         readers: ReaderPublication::NotPublished,
         locking: MigrationLocking::Online,
+        contract: ContractChange::Compatible,
         exact_indexes: &[],
         retired_indexes: &[],
     },
@@ -1221,6 +1352,7 @@ const MIGRATION_SOURCES: [MigrationSource; 35] = [
         admitted_families: &[],
         readers: ReaderPublication::NotPublished,
         locking: MigrationLocking::Online,
+        contract: ContractChange::Compatible,
         exact_indexes: &[],
         retired_indexes: &[],
     },
@@ -1241,6 +1373,7 @@ const MIGRATION_SOURCES: [MigrationSource; 35] = [
         admitted_families: &[],
         readers: ReaderPublication::NotPublished,
         locking: MigrationLocking::Exclusive,
+        contract: ContractChange::NeedsAdvance,
         exact_indexes: &[],
         retired_indexes: &[],
     },
@@ -1255,6 +1388,7 @@ const MIGRATION_SOURCES: [MigrationSource; 35] = [
         admitted_families: &[],
         readers: ReaderPublication::NotPublished,
         locking: MigrationLocking::Online,
+        contract: ContractChange::Compatible,
         exact_indexes: &[],
         retired_indexes: &[],
     },
@@ -1271,6 +1405,7 @@ const MIGRATION_SOURCES: [MigrationSource; 35] = [
         admitted_families: &[],
         readers: ReaderPublication::NotPublished,
         locking: MigrationLocking::Online,
+        contract: ContractChange::NeedsAdvance,
         exact_indexes: &[],
         retired_indexes: &[],
     },
@@ -1288,6 +1423,7 @@ const MIGRATION_SOURCES: [MigrationSource; 35] = [
         admitted_families: &[],
         readers: ReaderPublication::NotPublished,
         locking: MigrationLocking::Online,
+        contract: ContractChange::Compatible,
         exact_indexes: &[],
         retired_indexes: &[],
     },
@@ -1304,6 +1440,7 @@ const MIGRATION_SOURCES: [MigrationSource; 35] = [
         admitted_families: &[],
         readers: ReaderPublication::NotPublished,
         locking: MigrationLocking::Online,
+        contract: ContractChange::Compatible,
         exact_indexes: &[],
         retired_indexes: &[],
     },
@@ -1321,6 +1458,7 @@ const MIGRATION_SOURCES: [MigrationSource; 35] = [
         admitted_families: &[],
         readers: ReaderPublication::NotPublished,
         locking: MigrationLocking::Online,
+        contract: ContractChange::Compatible,
         exact_indexes: &[],
         retired_indexes: &[],
     },
@@ -1336,6 +1474,7 @@ const MIGRATION_SOURCES: [MigrationSource; 35] = [
         admitted_families: &[],
         readers: ReaderPublication::NotPublished,
         locking: MigrationLocking::Online,
+        contract: ContractChange::NeedsAdvance,
         exact_indexes: &[],
         retired_indexes: &[],
     },
@@ -1352,6 +1491,7 @@ const MIGRATION_SOURCES: [MigrationSource; 35] = [
         admitted_families: &[],
         readers: ReaderPublication::NotPublished,
         locking: MigrationLocking::Online,
+        contract: ContractChange::Compatible,
         exact_indexes: &[],
         retired_indexes: &[],
     },
@@ -1374,6 +1514,7 @@ const MIGRATION_SOURCES: [MigrationSource; 35] = [
         admitted_families: &[],
         readers: ReaderPublication::NotPublished,
         locking: MigrationLocking::Online,
+        contract: ContractChange::NeedsAdvance,
         exact_indexes: &[],
         retired_indexes: &[],
     },
@@ -1391,6 +1532,7 @@ const MIGRATION_SOURCES: [MigrationSource; 35] = [
         admitted_families: &[],
         readers: ReaderPublication::NotPublished,
         locking: MigrationLocking::Online,
+        contract: ContractChange::NeedsAdvance,
         exact_indexes: &[],
         retired_indexes: &[],
     },
@@ -1408,6 +1550,7 @@ const MIGRATION_SOURCES: [MigrationSource; 35] = [
         admitted_families: &[],
         readers: ReaderPublication::NotPublished,
         locking: MigrationLocking::Online,
+        contract: ContractChange::Compatible,
         exact_indexes: &[],
         retired_indexes: &[],
     },
@@ -1424,6 +1567,7 @@ const MIGRATION_SOURCES: [MigrationSource; 35] = [
         admitted_families: &[],
         readers: ReaderPublication::NotPublished,
         locking: MigrationLocking::Online,
+        contract: ContractChange::Compatible,
         exact_indexes: &[],
         retired_indexes: &[],
     },
@@ -1444,6 +1588,7 @@ const MIGRATION_SOURCES: [MigrationSource; 35] = [
         admitted_families: &[],
         readers: ReaderPublication::NotPublished,
         locking: MigrationLocking::Online,
+        contract: ContractChange::NeedsAdvance,
         exact_indexes: &[],
         retired_indexes: &[],
     },
@@ -1461,6 +1606,7 @@ const MIGRATION_SOURCES: [MigrationSource; 35] = [
         admitted_families: &[],
         readers: ReaderPublication::NotPublished,
         locking: MigrationLocking::Online,
+        contract: ContractChange::Compatible,
         exact_indexes: &[],
         retired_indexes: &[],
     },
@@ -1478,6 +1624,7 @@ const MIGRATION_SOURCES: [MigrationSource; 35] = [
         admitted_families: &[],
         readers: ReaderPublication::NotPublished,
         locking: MigrationLocking::Online,
+        contract: ContractChange::NeedsAdvance,
         exact_indexes: &[],
         retired_indexes: &[],
     },
@@ -1495,6 +1642,7 @@ const MIGRATION_SOURCES: [MigrationSource; 35] = [
         admitted_families: &[],
         readers: ReaderPublication::NotPublished,
         locking: MigrationLocking::Online,
+        contract: ContractChange::Compatible,
         exact_indexes: &[],
         retired_indexes: &[],
     },
@@ -1512,6 +1660,7 @@ const MIGRATION_SOURCES: [MigrationSource; 35] = [
         admitted_families: &[],
         readers: ReaderPublication::NotPublished,
         locking: MigrationLocking::Online,
+        contract: ContractChange::Compatible,
         exact_indexes: &[],
         retired_indexes: &[],
     },
@@ -1530,6 +1679,7 @@ const MIGRATION_SOURCES: [MigrationSource; 35] = [
         admitted_families: &[],
         readers: ReaderPublication::NotPublished,
         locking: MigrationLocking::Online,
+        contract: ContractChange::Compatible,
         exact_indexes: &[],
         retired_indexes: &[],
     },
@@ -1538,6 +1688,9 @@ const MIGRATION_SOURCES: [MigrationSource; 35] = [
     // same arguments and result); it changes no existing table, builds no
     // index on one, publishes no reader and writes no row. Online: a new
     // table and a function replacement lock only catalog rows.
+    // NeedsAdvance: a migration of this build's release line
+    // (RELEASE_LINE_START_MIGRATION_VERSION), which runs only in the advance
+    // to line 3.
     MigrationSource {
         version: LATER_MIGRATION_FILES[29].0,
         description: "history leaf losses",
@@ -1548,6 +1701,7 @@ const MIGRATION_SOURCES: [MigrationSource; 35] = [
         admitted_families: &[],
         readers: ReaderPublication::NotPublished,
         locking: MigrationLocking::Online,
+        contract: ContractChange::NeedsAdvance,
         exact_indexes: &[],
         retired_indexes: &[],
     },
@@ -1559,6 +1713,9 @@ const MIGRATION_SOURCES: [MigrationSource; 35] = [
     // next coverage pass. Online: a function replacement locks only catalog
     // rows, and the publication rewrites the manifest rows and the readers
     // under the publication lock.
+    // NeedsAdvance: a migration of this build's release line
+    // (RELEASE_LINE_START_MIGRATION_VERSION), which runs only in the advance
+    // to line 3.
     MigrationSource {
         version: LATER_MIGRATION_FILES[30].0,
         description: "history readers refuse a missing leaf",
@@ -1569,6 +1726,7 @@ const MIGRATION_SOURCES: [MigrationSource; 35] = [
         admitted_families: &[],
         readers: ReaderPublication::PublishedWithMigration,
         locking: MigrationLocking::Online,
+        contract: ContractChange::NeedsAdvance,
         exact_indexes: &[],
         retired_indexes: &[],
     },
@@ -1576,6 +1734,9 @@ const MIGRATION_SOURCES: [MigrationSource; 35] = [
     // and writes no row. It adds one function,
     // horsies_workflow_child_starts_defer. Online: CREATE FUNCTION locks only
     // catalog rows.
+    // NeedsAdvance: a migration of this build's release line
+    // (RELEASE_LINE_START_MIGRATION_VERSION), which runs only in the advance
+    // to line 3.
     MigrationSource {
         version: LATER_MIGRATION_FILES[31].0,
         description: "workflow child starts defer",
@@ -1586,6 +1747,7 @@ const MIGRATION_SOURCES: [MigrationSource; 35] = [
         admitted_families: &[],
         readers: ReaderPublication::NotPublished,
         locking: MigrationLocking::Online,
+        contract: ContractChange::NeedsAdvance,
         exact_indexes: &[],
         retired_indexes: &[],
     },
@@ -1606,6 +1768,7 @@ const MIGRATION_SOURCES: [MigrationSource; 35] = [
         admitted_families: &[],
         readers: ReaderPublication::NotPublished,
         locking: MigrationLocking::Online,
+        contract: ContractChange::NeedsAdvance,
         exact_indexes: &[],
         retired_indexes: &[],
     },
@@ -1616,6 +1779,9 @@ const MIGRATION_SOURCES: [MigrationSource; 35] = [
     // horsies_owe_notice and horsies_send_owed_notices and replaces eleven
     // functions in place (CREATE OR REPLACE, same arguments and result).
     // Online: new objects and function replacements lock no existing table.
+    // NeedsAdvance: a migration of this build's release line
+    // (RELEASE_LINE_START_MIGRATION_VERSION), which runs only in the advance
+    // to line 3.
     MigrationSource {
         version: LATER_MIGRATION_FILES[33].0,
         description: "notices after the commit",
@@ -1626,6 +1792,60 @@ const MIGRATION_SOURCES: [MigrationSource; 35] = [
         admitted_families: &[],
         readers: ReaderPublication::NotPublished,
         locking: MigrationLocking::Online,
+        contract: ContractChange::NeedsAdvance,
+        exact_indexes: &[],
+        retired_indexes: &[],
+    },
+    // The migration renames six tables with their columns, constraints and
+    // indexes, writes ACTIVE into each PENDING or RUNNING run, changes the
+    // type of is_subworkflow (a rewrite of horsies_graph_nodes and its
+    // indexes), adds CHECKs and creates functions again. It publishes no
+    // reader. Exclusive: the renames, the type changes and the new CHECKs
+    // take ACCESS EXCLUSIVE on the six tables.
+    MigrationSource {
+        version: LATER_MIGRATION_FILES[34].0,
+        description: "run tables",
+        script: SqlScript::new("migration_1035_run_tables", LATER_MIGRATION_FILES[34].2),
+        admitted_families: &[],
+        readers: ReaderPublication::NotPublished,
+        locking: MigrationLocking::Exclusive,
+        contract: ContractChange::NeedsAdvance,
+        exact_indexes: &[],
+        retired_indexes: &[],
+    },
+    // The migration renames the row type of the advance and the functions
+    // whose name says "workflow" (and two whose "run" is a claim), and
+    // creates again every function whose text names a renamed function, the
+    // type or a renamed notify channel. It publishes no reader. Online: a
+    // rename and a function change the catalog only; no table is read or
+    // written.
+    MigrationSource {
+        version: LATER_MIGRATION_FILES[35].0,
+        description: "run function names",
+        script: SqlScript::new(
+            "migration_1036_run_function_names",
+            LATER_MIGRATION_FILES[35].2,
+        ),
+        admitted_families: &[],
+        readers: ReaderPublication::NotPublished,
+        locking: MigrationLocking::Online,
+        contract: ContractChange::NeedsAdvance,
+        exact_indexes: &[],
+        retired_indexes: &[],
+    },
+    // The migration rewrites horsies_tasks and every history leaf (the
+    // origin type change), reads every row for the new CHECKs and the foreign
+    // key, and builds two indexes inside its transaction under the same lock.
+    // Its transaction publishes the history readers again: the provenance
+    // reader returns the origin.
+    MigrationSource {
+        version: LATER_MIGRATION_FILES[36].0,
+        description: "task origin",
+        script: SqlScript::new("migration_1037_task_origin", LATER_MIGRATION_FILES[36].2),
+        admitted_families: &[],
+        readers: ReaderPublication::PublishedWithMigration,
+        locking: MigrationLocking::Exclusive,
+        contract: ContractChange::NeedsAdvance,
         exact_indexes: &[],
         retired_indexes: &[],
     },
@@ -1670,6 +1890,7 @@ const FAULT_HARNESS_MIGRATION: Option<MigrationSource> =
             admitted_families: &[],
             readers: ReaderPublication::NotPublished,
             locking: MigrationLocking::Exclusive,
+            contract: ContractChange::Compatible,
             exact_indexes: &[],
             retired_indexes: &[],
         }),
@@ -1680,6 +1901,7 @@ const FAULT_HARNESS_MIGRATION: Option<MigrationSource> =
             admitted_families: &[],
             readers: ReaderPublication::NotPublished,
             locking: MigrationLocking::Online,
+            contract: ContractChange::Compatible,
             exact_indexes: &[],
             retired_indexes: &[],
         }),
@@ -1704,6 +1926,7 @@ pub(crate) struct EmbeddedMigration {
     admitted_families: &'static [ClientFamily],
     readers: ReaderPublication,
     locking: MigrationLocking,
+    contract: ContractChange,
     exact_indexes: &'static [ExactIndex],
     retired_indexes: &'static [RetiredIndex],
     checksum: [u8; CHECKSUM_BYTES],
@@ -1720,6 +1943,7 @@ impl EmbeddedMigration {
             admitted_families: source.admitted_families,
             readers: source.readers,
             locking: source.locking,
+            contract: source.contract,
             exact_indexes: source.exact_indexes,
             retired_indexes: source.retired_indexes,
             checksum,
@@ -1765,13 +1989,21 @@ fn shipped_versions() -> Vec<i64> {
         .collect()
 }
 
-/// The versions of the migrations of the embedded chain that declare
-/// [`MigrationLocking::Exclusive`], in apply order. The contract snapshot
-/// lists each one (`migration <version> EXCLUSIVE`). Pure.
-pub fn exclusive_migration_versions() -> Vec<i64> {
+/// The versions of the migrations of the embedded chain that run only in an
+/// advance ([`advance_rule`] gives [`AdvanceRule::OnlyInAnAdvance`]: an
+/// `Exclusive` lock or a `NeedsAdvance` contract change), in apply order.
+/// The contract snapshot lists each one (`migration <version> ADVANCE`), so
+/// the line rule of the contract check and the admission of the install read
+/// one set. Pure.
+pub fn advance_migration_versions() -> Vec<i64> {
     embedded_migrations()
         .iter()
-        .filter(|migration| migration.locking == MigrationLocking::Exclusive)
+        .filter(
+            |migration| match advance_rule(migration.locking, migration.contract) {
+                AdvanceRule::OnlyInAnAdvance => true,
+                AdvanceRule::AnyStage => false,
+            },
+        )
         .map(EmbeddedMigration::version)
         .collect()
 }
@@ -1926,28 +2158,31 @@ fn live_worker_tolerances(
     }
 }
 
-/// Whether an `Exclusive` migration may run for the stored release line.
+/// Whether a migration of [`AdvanceRule::OnlyInAnAdvance`] may run for the
+/// stored release line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ExclusiveAdmission {
+enum AdvanceAdmission {
     /// The stored line is not settled at this build's own line: no line
     /// yet, an advance (a `MIGRATING` advance to this line runs its
     /// migrations here), or another line.
     Admitted,
     /// The stored line is settled at this build's own line: the build ships
-    /// an `Exclusive` migration without a new release line, which the
-    /// contract check refuses. A defect of the release, not an outcome.
+    /// an `Exclusive` or a `NeedsAdvance` migration without a new release
+    /// line (the contract check refuses a new `Exclusive` one). A defect of
+    /// the release, not an outcome.
     ReleaseDefect,
 }
 
-/// The [`ExclusiveAdmission`] of a pending `Exclusive` migration for the
-/// stored `stage`, in a build of line `own`. Pure.
-fn exclusive_admission(stage: LineStage, own: ReleaseLine) -> ExclusiveAdmission {
+/// The [`AdvanceAdmission`] of a pending migration of
+/// [`AdvanceRule::OnlyInAnAdvance`] for the stored `stage`, in a build of
+/// line `own`. Pure.
+fn advance_admission(stage: LineStage, own: ReleaseLine) -> AdvanceAdmission {
     match stage {
-        LineStage::Settled { line } if line == own => ExclusiveAdmission::ReleaseDefect,
+        LineStage::Settled { line } if line == own => AdvanceAdmission::ReleaseDefect,
         LineStage::NotSettled
         | LineStage::Settled { .. }
         | LineStage::AdvanceRequested { .. }
-        | LineStage::Migrating { .. } => ExclusiveAdmission::Admitted,
+        | LineStage::Migrating { .. } => AdvanceAdmission::Admitted,
     }
 }
 
@@ -3758,9 +3993,9 @@ async fn claim_in(
 ///
 /// # Panics
 ///
-/// When a pending `Exclusive` migration meets a database settled at this
-/// build's own release line ([`ExclusiveAdmission::ReleaseDefect`]): a
-/// defect of the release, which the contract check refuses.
+/// When a pending `Exclusive` or `NeedsAdvance` migration meets a database
+/// settled at this build's own release line
+/// ([`AdvanceAdmission::ReleaseDefect`]): a defect of the release.
 pub(crate) async fn install_schema_on(
     pool: &CorePool,
     own: ClientFamily,
@@ -3769,6 +4004,267 @@ pub(crate) async fn install_schema_on(
     log: StatementLog,
 ) -> Result<InstallRan, SchemaInstallError> {
     install_chain_on(pool, embedded_migrations(), own, rule, lock, log).await
+}
+
+/// Why [`install_chain_through_on`] installed nothing, or stopped part way.
+#[derive(Debug, thiserror::Error)]
+pub enum InstallThroughError {
+    /// `version` is below the first migration of the chain (the baseline,
+    /// 1000): it names no migration. Nothing was changed. Not retryable.
+    #[error("install through {version}: the chain starts at migration {first}")]
+    BelowChain { version: i64, first: i64 },
+    /// `version` is above the newest migration of the chain. Nothing was
+    /// changed. Not retryable.
+    #[error("install through {version}: the chain ends at migration {newest}")]
+    AboveChain { version: i64, newest: i64 },
+    /// `version` lies inside the chain, and no migration has it. Nothing
+    /// was changed. Not retryable.
+    #[error("install through {version}: no migration of the chain has this version")]
+    NotInChain { version: i64 },
+    /// `version` is a migration of this build's release line (from
+    /// `line_start`), and migration `pending` after it runs only in an
+    /// advance: the install would settle this build's line with `pending`
+    /// not applied, and no later install can apply it. An install through a
+    /// version stops before `line_start` (the line before this build's) or
+    /// at the newest migration. Nothing was changed. Not retryable.
+    #[error(
+        "install through {version}: it settles this build's release line (from migration \
+         {line_start}) with migration {pending} pending, which runs only in an advance; install \
+         through a migration before {line_start} or through the newest one"
+    )]
+    InsideThisLine {
+        version: i64,
+        line_start: i64,
+        pending: i64,
+    },
+    /// The database holds a `horsies_` table: the install through a version
+    /// starts on an empty database only. Nothing was changed. Not
+    /// retryable.
+    #[error("install through {version}: the database is not empty")]
+    DatabaseNotEmpty { version: i64 },
+    /// The pools of the handle could not open. Nothing was written.
+    #[error("install through {version}: the pools of the handle did not open: {cause}")]
+    PoolSettingsRefused {
+        version: i64,
+        cause: crate::broker::PoolSettingsError,
+    },
+    /// The connection, the state read, the install lock or a statement of
+    /// the install failed, as the install of the whole chain reports it:
+    /// [`SchemaInstallError::InMigration`] names the migration whose
+    /// transaction failed. The migrations committed before the failure stay
+    /// committed; the database is then not empty, and a second call refuses
+    /// it.
+    #[error("install through {version}: {cause}")]
+    Install {
+        version: i64,
+        cause: SchemaInstallError,
+    },
+}
+
+/// The end position (not included) of the chain with `versions`, in apply
+/// order, through migration `through`. Pure.
+///
+/// Errors: `BelowChain`, `AboveChain` or `NotInChain`.
+fn end_of_chain_through(versions: &[i64], through: i64) -> Result<usize, InstallThroughError> {
+    let (Some(&first), Some(&newest)) = (versions.first(), versions.last()) else {
+        panic!("the embedded horsies migration chain is non-empty");
+    };
+    match versions.iter().position(|&version| version == through) {
+        Some(position) => Ok(position + 1),
+        None if through < first => Err(InstallThroughError::BelowChain {
+            version: through,
+            first,
+        }),
+        None if through > newest => Err(InstallThroughError::AboveChain {
+            version: through,
+            newest,
+        }),
+        None => Err(InstallThroughError::NotInChain { version: through }),
+    }
+}
+
+/// Refuses an install through `through`, the first `end` migrations of the
+/// embedded chain, when it settles this build's line
+/// ([`release_line_of_chain_of`]) and a migration after it runs only in an
+/// advance ([`advance_rule`]): that migration would be pending on a database
+/// settled at this build's own line ([`AdvanceAdmission::ReleaseDefect`]).
+/// With this build's chain, an install through 1030 to 1036 is refused, and
+/// one through 1029 or through the newest migration is not. Pure.
+///
+/// Errors: `InsideThisLine`, with the first such pending migration.
+fn refuse_a_stop_inside_this_line(through: i64, end: usize) -> Result<(), InstallThroughError> {
+    let pending = embedded_migrations()[end..].iter().find(|migration| {
+        match advance_rule(migration.locking, migration.contract) {
+            AdvanceRule::OnlyInAnAdvance => true,
+            AdvanceRule::AnyStage => false,
+        }
+    });
+    match (release_line_of_chain_of(end) == RELEASE_LINE, pending) {
+        (true, Some(pending)) => Err(InstallThroughError::InsideThisLine {
+            version: through,
+            line_start: RELEASE_LINE_START_MIGRATION_VERSION,
+            pending: pending.version,
+        }),
+        (true, None) | (false, _) => Ok(()),
+    }
+}
+
+/// The release line of a database that holds the first `end` migrations of
+/// the embedded chain: this build's line when they include the first
+/// migration of this build's line ([`RELEASE_LINE_START_MIGRATION_VERSION`]);
+/// the line before this build's otherwise. Pure.
+///
+/// # Panics
+///
+/// When this build's line is 1, which has no line before it.
+fn release_line_of_chain_of(end: usize) -> ReleaseLine {
+    let first_of_this_line = embedded_migrations()
+        .iter()
+        .position(|migration| migration.version == RELEASE_LINE_START_MIGRATION_VERSION)
+        .expect("the first migration of this build's line is a link of the chain");
+    match end > first_of_this_line {
+        true => RELEASE_LINE,
+        false => ReleaseLine::from_stored(RELEASE_LINE.as_sql() - 1)
+            .unwrap_or_else(|cause| panic!("the line before this build's: {cause}")),
+    }
+}
+
+/// Applies the migrations at positions `first` up to `end` (not included) of
+/// the embedded chain, with the bookkeeping of an install: the version rows,
+/// the family row of `own`, and the first release line row, settled at
+/// [`release_line_of_chain_of`]`(end)`. The one implementation of an install
+/// through a version. Does not run an advance.
+///
+/// The caller holds the install lock (`lock`) on `connection`.
+///
+/// Errors: as [`apply_chain`].
+async fn apply_embedded_prefix(
+    connection: &mut PooledConnection,
+    lock: &InstallLockHeld,
+    own: ClientFamily,
+    first: usize,
+    end: usize,
+    log: StatementLog,
+) -> Result<(), RunFailure> {
+    apply_chain(
+        connection,
+        lock,
+        &embedded_migrations()[..end],
+        first,
+        own,
+        ChainSettle::FirstLine(release_line_of_chain_of(end)),
+        log,
+    )
+    .await
+}
+
+/// Installs the embedded chain on an empty database through migration
+/// `through` (included) for a client of family `own`, under the fleet
+/// install lock `lock`: a database as a build whose chain ends at that
+/// migration leaves it. It writes what an install writes: the bookkeeping
+/// row of each migration, the family row of `own` and the first release
+/// line row, which is this build's line when the migrations include the
+/// first one of this build's line and the line before it otherwise. It runs
+/// no advance, no coverage pass and no later migration. Its only caller is
+/// the fault harness, which builds the database of a row at a version
+/// before a migration that cannot be undone.
+///
+/// Errors ([`InstallThroughError`]): `BelowChain`, `AboveChain`, `NotInChain`,
+/// `InsideThisLine` and `DatabaseNotEmpty` (read under the lock) changed
+/// nothing. `Install`
+/// carries the failure of the connection, the state read, the lock or a statement; the migrations
+/// that committed before it stay.
+pub(crate) async fn install_chain_through_on(
+    pool: &CorePool,
+    own: ClientFamily,
+    through: i64,
+    lock: InstallLockPlan,
+    log: StatementLog,
+) -> Result<(), InstallThroughError> {
+    let install = |cause: SchemaInstallError| InstallThroughError::Install {
+        version: through,
+        cause,
+    };
+    let end = end_of_chain_through(&shipped_versions(), through)?;
+    refuse_a_stop_inside_this_line(through, end)?;
+    let mut session = LockSession::acquire(pool, lock, log)
+        .await
+        .map_err(install)?;
+    let installed = install_prefix_under_lock(&mut session, own, through, end, log).await;
+    let released = session.release(lock.key, log).await;
+    match (installed, released) {
+        (Ok(()), released) => released.map_err(install),
+        (Err(error), released) => {
+            if let Err(lost) = released {
+                tracing::warn!(
+                    error = %lost,
+                    "the schema install lock was not released cleanly after a failed install \
+                     through a version: {lost}",
+                );
+            }
+            Err(error)
+        }
+    }
+}
+
+/// Reads the state on the connection that holds the install lock, then
+/// applies the first `end` migrations of the embedded chain when the database
+/// is empty. The read is under the lock: an installer that held the lock
+/// before this one has finished, so an empty answer stays true until the
+/// lock is released.
+///
+/// Errors: `DatabaseNotEmpty` changed nothing; `Install` carries the failure
+/// of the read or of a statement.
+async fn install_prefix_under_lock(
+    session: &mut LockSession,
+    own: ClientFamily,
+    through: i64,
+    end: usize,
+    log: StatementLog,
+) -> Result<(), InstallThroughError> {
+    let install = |cause: SchemaInstallError| InstallThroughError::Install {
+        version: through,
+        cause,
+    };
+    let state = read_state(
+        &mut session.attempt.connection,
+        &embedded_migrations()[..end],
+        log,
+        session.held.step_deadline(),
+    )
+    .await
+    .map_err(install)?;
+    match state {
+        DatabaseState::Empty => {}
+        _ => return Err(InstallThroughError::DatabaseNotEmpty { version: through }),
+    }
+    apply_embedded_prefix(
+        &mut session.attempt.connection,
+        &session.held,
+        own,
+        0,
+        end,
+        log,
+    )
+    .await
+    .map_err(|failure| install(run_failure_cause(failure)))
+}
+
+/// The install error of a failed run: a met lock wait is the exhausted
+/// lock wait of its migration, since this install runs once. Pure.
+fn run_failure_cause(failure: RunFailure) -> SchemaInstallError {
+    match failure {
+        RunFailure::LockWaitMet {
+            version,
+            lock_wait,
+            failure,
+        } => SchemaInstallError::LockWaitExhausted {
+            version,
+            lock_wait: lock_wait.duration(),
+            failure,
+        },
+        RunFailure::Install(error) => error,
+    }
 }
 
 /// Whether an install applied migrations: a run of the install that reached
@@ -4462,9 +4958,9 @@ fn applied_migration(
 /// [`chain_transactions`]: on an empty database (`first` is 0) one
 /// transaction runs migrations 1000 through 1012, and each later migration
 /// runs in a transaction of its own. For each transaction:
-/// 1. for each of its migrations, in order: for an `Exclusive` migration
-///    after migration 1012, the check of the stored release line
-///    ([`admit_exclusive`]); its exact indexes, outside a transaction
+/// 1. for each of its migrations, in order: for a migration that runs only
+///    in an advance, after migration 1012, the check of the stored release
+///    line ([`admit_in_an_advance`]); its exact indexes, outside a transaction
 ///    ([`install_exact_indexes`]; a transaction of more than one migration
 ///    holds none);
 /// 2. the transaction, with the lock wait and the bookkeeping row of each
@@ -4489,7 +4985,7 @@ fn applied_migration(
 ///
 /// # Panics
 ///
-/// In step 1, on [`ExclusiveAdmission::ReleaseDefect`].
+/// In step 1, on [`AdvanceAdmission::ReleaseDefect`].
 async fn apply_chain(
     connection: &mut PooledConnection,
     lock: &InstallLockHeld,
@@ -4507,7 +5003,7 @@ async fn apply_chain(
                 description = migration.description,
                 "installing schema migration",
             );
-            admit_exclusive(connection, lock, chain, position, RELEASE_LINE, log).await?;
+            admit_in_an_advance(connection, lock, chain, position, RELEASE_LINE, log).await?;
             install_exact_indexes(connection, lock, migration, log).await?;
         }
         let applied = ChainApply { chain, own, settle };
@@ -4541,19 +5037,20 @@ impl ChainApply<'_> {
     }
 }
 
-/// Checks that the migration at `position` of `chain` may run: an `Online`
-/// migration always; an `Exclusive` one before migration 1012 always (no
-/// line is stored yet); an `Exclusive` one after it when the stored line is
-/// not settled at `own` ([`exclusive_admission`]), read in one statement.
+/// Checks that the migration at `position` of `chain` may run: a migration
+/// of [`AdvanceRule::AnyStage`] always; one of
+/// [`AdvanceRule::OnlyInAnAdvance`] before migration 1012 always (no line is
+/// stored yet), and after it when the stored line is not settled at `own`
+/// ([`advance_admission`]), read in one statement.
 ///
 /// Errors: `Statement` or `RowDecode` from the read of the stored line.
 ///
 /// # Panics
 ///
-/// On [`ExclusiveAdmission::ReleaseDefect`], with the migration and the
-/// line: the build ships an `Exclusive` migration without a new release
-/// line. Nothing of the migration ran.
-async fn admit_exclusive(
+/// On [`AdvanceAdmission::ReleaseDefect`], with the migration and the
+/// line: the build ships an `Exclusive` or a `NeedsAdvance` migration
+/// without a new release line. Nothing of the migration ran.
+async fn admit_in_an_advance(
     connection: &mut PooledConnection,
     lock: &InstallLockHeld,
     chain: &[EmbeddedMigration],
@@ -4562,10 +5059,13 @@ async fn admit_exclusive(
     log: StatementLog,
 ) -> Result<(), SchemaInstallError> {
     let migration = &chain[position];
-    match (migration.locking, release_line_schema_at(chain, position)) {
-        (MigrationLocking::Online, _)
-        | (MigrationLocking::Exclusive, ReleaseLineSchema::NotYetCreated) => return Ok(()),
-        (MigrationLocking::Exclusive, ReleaseLineSchema::Created) => {}
+    match (
+        advance_rule(migration.locking, migration.contract),
+        release_line_schema_at(chain, position),
+    ) {
+        (AdvanceRule::AnyStage, _)
+        | (AdvanceRule::OnlyInAnAdvance, ReleaseLineSchema::NotYetCreated) => return Ok(()),
+        (AdvanceRule::OnlyInAnAdvance, ReleaseLineSchema::Created) => {}
     }
     let statement = &RELEASE_LINE_STAGE;
     let rows = query_on(
@@ -4576,14 +5076,16 @@ async fn admit_exclusive(
     )
     .await?;
     let stage = line_stage_of_rows(&rows, statement)?;
-    match exclusive_admission(stage, own) {
-        ExclusiveAdmission::Admitted => Ok(()),
-        ExclusiveAdmission::ReleaseDefect => panic!(
-            "release defect: schema migration {} ({}) declares Exclusive locking and is pending \
-             on a database settled at this build's own release line {own}; a release that adds \
-             an Exclusive migration advances the release line (core/contract/release_line), so \
-             the migration runs only inside an advance",
-            migration.version, migration.description,
+    match advance_admission(stage, own) {
+        AdvanceAdmission::Admitted => Ok(()),
+        AdvanceAdmission::ReleaseDefect => panic!(
+            "release defect, or a database of an untagged build: schema migration {} ({}) \
+             declares {:?} locking and the contract change {:?}, and is pending on a database \
+             settled at this build's own release line {own}. A tagged release line gains no \
+             Exclusive or NeedsAdvance migration (the contract check demands the next line), so \
+             either this release is defective, or an untagged build of the same line settled \
+             this database before the migration was added: recreate such a database",
+            migration.version, migration.description, migration.locking, migration.contract,
         ),
     }
 }

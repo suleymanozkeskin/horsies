@@ -30,6 +30,7 @@ from typing import Any, AsyncGenerator
 import pytest
 import pytest_asyncio
 
+from horsies import WorkflowStatus
 from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.monitoring import MonitoringWindow
 from tests.integration.autocommit_support import proxied_url, steady_state_turns, upstream_of
@@ -154,7 +155,7 @@ async def clean_monitoring_tables(
     """Empty every table the monitoring queries read, so counts are exact."""
     await session.execute(
         text(
-            'TRUNCATE horsies_workflow_tasks, horsies_workflows, horsies_tasks, '
+            'TRUNCATE horsies_graph_nodes, horsies_runs, horsies_tasks, '
             'horsies_schedule_state, horsies_task_history CASCADE'
         )
     )
@@ -199,7 +200,7 @@ def make_task(
     priority: int = 100,
     retry_count: int = 0,
     max_retries: int = 0,
-    is_workflow_task: bool = False,
+    task_origin: str = 'PLAIN',
     error_code: str | None = None,
     failed_reason: str | None = None,
     worker_id: str | None = None,
@@ -241,7 +242,7 @@ def make_task(
         priority=priority,
         retry_count=retry_count,
         max_retries=max_retries,
-        is_workflow_task=is_workflow_task,
+        task_origin=task_origin,
         enqueued_at=enqueued,
         claimed_at=claimed_at,
         started_at=started_at,
@@ -291,7 +292,7 @@ def make_workflow(
     *,
     workflow_id: str | None = None,
     name: str = 'alpha_flow',
-    status: str = 'RUNNING',
+    status: str = 'ACTIVE',
     definition_key: str | None = 'tests.alpha.v1',
     parent_workflow_id: str | None = None,
     created_at: datetime | None = None,
@@ -2099,7 +2100,7 @@ class TestGetTaskDetail:
     ) -> None:
         """The detail panel needs these to link out instead of offering actions."""
         run = make_workflow()
-        task = make_task(is_workflow_task=True)
+        task = make_task(task_origin='GRAPH_NODE')
         await insert_rows(session, run)
         await insert_rows(session, task)
         await insert_rows(
@@ -2112,7 +2113,7 @@ class TestGetTaskDetail:
         assert is_ok(result)
         detail = result.ok_value
         assert isinstance(detail, TaskDetail)
-        assert detail.is_workflow_task is True
+        assert detail.task_origin == 'GRAPH_NODE'
         assert detail.workflow_id == run.id
         assert detail.workflow_node_index == 3
 
@@ -2121,7 +2122,7 @@ class TestGetTaskDetail:
     ) -> None:
         """The hop matches on task_id, not on membership in some workflow."""
         run = make_workflow()
-        linked = make_task(is_workflow_task=True)
+        linked = make_task(task_origin='GRAPH_NODE')
         unrelated = make_task()
         await insert_rows(session, run)
         await insert_rows(session, linked, unrelated)
@@ -2142,7 +2143,7 @@ class TestGetTaskDetail:
         self, app: Horsies, session: AsyncSession
     ) -> None:
         expiry = datetime.now(UTC) + timedelta(hours=2)
-        task = make_task(is_workflow_task=True, good_until=expiry)
+        task = make_task(task_origin='GRAPH_NODE', good_until=expiry)
         await insert_rows(session, task)
 
         result = await get_task_detail(app, uuid.UUID(task.id))
@@ -2150,7 +2151,7 @@ class TestGetTaskDetail:
         assert is_ok(result)
         detail = result.ok_value
         assert isinstance(detail, TaskDetail)
-        assert detail.is_workflow_task is True
+        assert detail.task_origin == 'GRAPH_NODE'
         assert detail.task_row.good_until is not None
         assert abs((detail.task_row.good_until - expiry).total_seconds()) < 1
 
@@ -2444,20 +2445,36 @@ class TestListWorkflowRuns:
         )
 
         result = await list_workflow_runs(
-            app, workflow_name='alpha_flow', status='FAILED', limit=WorkflowRunsLimit(value=30)
+            app, workflow_name='alpha_flow', status=WorkflowStatus.FAILED, limit=WorkflowRunsLimit(value=30)
         )
 
         assert is_ok(result)
         assert len(result.ok_value) == 1
         assert result.ok_value[0].status == 'FAILED'
 
-    async def test_unknown_status_yields_empty_list(
+    async def test_the_active_state_keeps_the_active_runs(
         self, app: Horsies, session: AsyncSession
     ) -> None:
-        await insert_rows(session, make_workflow(status='RUNNING'))
+        await insert_rows(
+            session,
+            make_workflow(name='open_flow', status='ACTIVE'),
+            make_workflow(name='done_flow', status='COMPLETED'),
+        )
 
         result = await list_workflow_runs(
-            app, workflow_name=None, status='NOT_A_STATUS', limit=WorkflowRunsLimit(value=30)
+            app, workflow_name=None, status=WorkflowStatus.ACTIVE, limit=WorkflowRunsLimit(value=30)
+        )
+
+        assert is_ok(result)
+        assert [run.workflow_name for run in result.ok_value] == ['open_flow']
+
+    async def test_a_state_that_no_run_has_yields_empty_list(
+        self, app: Horsies, session: AsyncSession
+    ) -> None:
+        await insert_rows(session, make_workflow(status='ACTIVE'))
+
+        result = await list_workflow_runs(
+            app, workflow_name=None, status=WorkflowStatus.PAUSED, limit=WorkflowRunsLimit(value=30)
         )
 
         assert is_ok(result)
@@ -2698,7 +2715,7 @@ class TestGetWorkflowNode:
         self, app: Horsies, session: AsyncSession
     ) -> None:
         run = make_workflow()
-        task = make_task(status=TaskStatus.FAILED, is_workflow_task=True)
+        task = make_task(status=TaskStatus.FAILED, task_origin='GRAPH_NODE')
         await insert_rows(
             session,
             run,
@@ -2730,7 +2747,7 @@ class TestGetWorkflowNode:
         self, app: Horsies, session: AsyncSession
     ) -> None:
         run = make_workflow()
-        task = make_task(status=TaskStatus.FAILED, is_workflow_task=True)
+        task = make_task(status=TaskStatus.FAILED, task_origin='GRAPH_NODE')
         await insert_rows(
             session,
             run,
@@ -2985,14 +3002,15 @@ class TestListBounds:
     ) -> None:
         _ = await session.execute(
             text(
-                'INSERT INTO horsies_workflows ('
-                'id, name, definition_key, status, on_error, output_task_index, '
-                'success_policy, result, error, parent_workflow_id, parent_task_index, '
-                'root_workflow_id, depth, sent_at, created_at, started_at, completed_at, '
-                'updated_at'
+                'INSERT INTO horsies_runs ('
+                'id, name, definition_key, status, on_error, output_node_index, '
+                'success_policy, result, error, parent_run_id, parent_node_index, '
+                'root_run_id, depth, sent_at, created_at, started_at, completed_at, '
+                'updated_at, form, build_stage'
                 ') SELECT run.id, '
-                "'flow_' || lpad(run.n::text, 6, '0'), NULL, 'RUNNING', 'fail', NULL, "
-                'NULL, NULL, NULL, NULL, NULL, run.id, 0, now(), now(), NULL, NULL, now() '
+                "'flow_' || lpad(run.n::text, 6, '0'), NULL, 'ACTIVE', 'fail', NULL, "
+                'NULL, NULL, NULL, NULL, NULL, run.id, 0, now(), now(), NULL, NULL, now(), '
+                "'GRAPH', 'BUILT' "
                 'FROM (SELECT horsies_uuidv7() AS id, n FROM generate_series(1, :count) AS n) AS run'
             ),
             {'count': LIST_ROW_BOUND + 1},

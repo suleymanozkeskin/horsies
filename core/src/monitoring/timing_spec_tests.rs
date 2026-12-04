@@ -62,31 +62,31 @@ async fn start_capture_a_day_ago(pool: &TestPool) {
 fn bulk_run_sql(run_id: Uuid) -> String {
     let last = BULK_NODES - 1;
     format!(
-        "INSERT INTO horsies_workflows (
-            id, name, definition_key, status, on_error, output_task_index, success_policy,
-            result, error, parent_workflow_id, parent_task_index, root_workflow_id, depth,
-            sent_at, created_at, started_at, completed_at, updated_at
+        "INSERT INTO horsies_runs (
+            id, name, definition_key, status, on_error, output_node_index, success_policy,
+            result, error, parent_run_id, parent_node_index, root_run_id, depth,
+            sent_at, created_at, started_at, completed_at, updated_at, form, build_stage
         ) VALUES (
-            '{run_id}', 'timing_bulk_flow', 'tests.alpha.v1', 'RUNNING', 'fail', NULL, NULL,
+            '{run_id}', 'timing_bulk_flow', 'tests.alpha.v1', 'ACTIVE', 'fail', NULL, NULL,
             NULL, NULL, NULL, NULL, '{run_id}', 0,
             NOW() - interval '600 seconds', NOW() - interval '600 seconds',
-            NOW() - interval '600 seconds', NULL, NOW()
+            NOW() - interval '600 seconds', NULL, NOW(), 'GRAPH', 'BUILT'
         );
-        INSERT INTO horsies_workflow_tasks (
-            downstream_subworkflow, sub_workflow_params,
-            id, workflow_id, task_index, node_id, task_name, input, queue_name, priority,
-            dependencies, args_from, workflow_ctx_from, allow_failed_deps, join_type,
+        INSERT INTO horsies_graph_nodes (
+            downstream_child_graph, child_input_given,
+            id, run_id, node_index, node_id, task_name, input, queue_name, priority,
+            dependencies, args_from, context_from, allow_failed_dependencies, join_type,
             min_success, task_options, max_retries, execution, good_until,
-            retention_class_key, status, task_id, is_subworkflow, sub_workflow_id,
-            sub_workflow_name, sub_definition_key, sub_workflow_summary, result, error,
+            retention_class_key, status, task_id, node_kind, child_run_id,
+            child_workflow_name, child_builder_name, child_run_summary, result, error,
             created_at, started_at, completed_at
         )
         SELECT 'NONE', NULL,
                md5('{run_id}:node:' || i)::uuid, '{run_id}', i, NULL, 'timing_bulk_task', '{{}}',
                'default', 100,
-               '{{}}'::integer[], NULL, NULL, FALSE, 'all',
+               '{{}}'::integer[], NULL, NULL, 'NONE', 'all',
                NULL, NULL, 3, 'ISOLATED', NULL,
-               'forever', 'ENQUEUED', md5('{run_id}:task:' || i)::uuid, FALSE, NULL,
+               'forever', 'ENQUEUED', md5('{run_id}:task:' || i)::uuid, 'TASK', NULL,
                NULL, NULL, NULL, NULL, NULL,
                NOW() - interval '600 seconds', NOW() - interval '600 seconds', NULL
         FROM generate_series(0, {last}) AS i;
@@ -97,7 +97,7 @@ fn bulk_run_sql(run_id: Uuid) -> String {
             status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
             started_at, finalizing_at, finalizing_by_worker_id,
             worker_pid, worker_hostname, worker_process_name,
-            retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+            retry_count, max_retries, next_retry_at, good_until, task_origin,
             updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id,
             trace_carrier, trace_id, attempt_claims, first_claimed_at
         )
@@ -107,7 +107,7 @@ fn bulk_run_sql(run_id: Uuid) -> String {
                'PENDING', NOW() - interval '300 seconds', NULL, NULL, NULL,
                NULL, NULL, NULL,
                NULL, NULL, NULL,
-               1, 3, NULL, NULL, TRUE,
+               1, 3, NULL, NULL, 'GRAPH_NODE',
                NOW(), FALSE, NULL, NULL,
                NULL, NULL, 0, NULL
         FROM generate_series(0, {last}) AS i;
@@ -151,7 +151,7 @@ fn the_run_read_is_one_call_of_the_run_function() {
     assert_eq!(
         MONITORING_WORKFLOW_RUN
             .sql()
-            .matches("horsies_monitoring_workflow_run(")
+            .matches("horsies_monitoring_run(")
             .count(),
         1
     );

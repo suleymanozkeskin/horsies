@@ -74,7 +74,7 @@ export interface CallerRowArg {
 export type AbsenceReasonName = "PREDATES_RETAINED_HISTORY" | "WITHIN_RETAINED_HISTORY" | "NOT_CLASSIFIED";
 
 /** Why a history source is not eligible for a rerun. */
-export type NotEligibleName = "COMPLETED_SOURCE" | "WORKFLOW_TASK";
+export type NotEligibleName = "COMPLETED_SOURCE" | "NOT_A_PLAIN_TASK";
 
 /** The outcome of one rerun. Task ids are lower-case hyphenated text. Only `enqueued` writes. */
 export type RerunOutcomeRecord =

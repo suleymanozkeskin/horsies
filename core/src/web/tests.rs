@@ -792,6 +792,58 @@ async fn query_and_path_validation_preserve_location_input_and_window_refusals()
     assert_eq!(body["detail"][0]["ctx"], serde_json::json!({"ge": 1}));
 }
 
+#[test]
+fn the_run_list_status_text_is_read_as_a_run_state() {
+    use super::common::parse_run_state;
+    use crate::catalog::CodeEnum;
+    use crate::RunState;
+
+    for state in <RunState as CodeEnum>::VARIANTS.iter().copied() {
+        assert_eq!(
+            parse_run_state(Some(state.wire_value())).expect("a stored run state"),
+            Some(state)
+        );
+    }
+}
+
+#[test]
+fn the_run_list_without_a_status_keeps_every_state() {
+    use super::common::parse_run_state;
+
+    assert_eq!(parse_run_state(None).expect("no status"), None);
+}
+
+#[tokio::test]
+async fn the_run_list_refuses_a_status_that_is_no_run_state_with_the_accepted_values() {
+    let router = test_router(
+        Arc::new(AllowAll),
+        status(SchemaState::Match, Some(crate::expected_schema_version())),
+        Actions::Enabled,
+    );
+
+    for text in ["RUNNING", "PENDING", "active"] {
+        let refused = router
+            .clone()
+            .oneshot(request(
+                Method::GET,
+                &format!("/api/workflows?status={text}"),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(refused.status(), StatusCode::BAD_REQUEST, "status={text}");
+        assert_eq!(
+            json(refused).await,
+            serde_json::json!({
+                "code": "INVALID_INPUT",
+                "detail": format!(
+                    "Query parameter status: '{text}' is not a run state. \
+                     Accepted: ACTIVE, COMPLETED, FAILED, PAUSED, CANCELLED, EXPIRED."
+                ),
+            })
+        );
+    }
+}
+
 /// `/api/meta` reports the template of the trace link, or null when the
 /// page shows the trace id as text.
 #[tokio::test]
@@ -1238,7 +1290,7 @@ fn coalescer_pins_channel_topics_order_dedup_and_cap() {
         CHANNEL_TOPICS,
         [
             ("horsies_task_status", "tasks"),
-            ("horsies_workflow_status", "workflows"),
+            ("horsies_run_status", "workflows"),
             ("horsies_worker_state", "workers"),
         ]
     );
@@ -1938,12 +1990,12 @@ async fn class_report_answers_with_streams_and_budgets() {
     sql::query(
         "INSERT INTO horsies_tasks (
             id, task_name, queue_name, priority, input, status, sent_at, enqueued_at,
-            is_workflow_task, retry_count, max_retries, command_fingerprint_version,
+            task_origin, retry_count, max_retries, command_fingerprint_version,
             command_fingerprint, retention_class_key, retain_rerun_input, created_at,
             updated_at, execution
         ) VALUES (
             $1, 'class_report_task', $2, 100, 'null', 'PENDING', NOW(), NOW() - interval '5 seconds',
-            FALSE, 0, 3, 1, decode(repeat('0d', 32), 'hex'), 'forever', FALSE, NOW(),
+            'PLAIN', 0, 3, 1, decode(repeat('0d', 32), 'hex'), 'forever', FALSE, NOW(),
             NOW(), 'ISOLATED'
         )",
     )
@@ -2007,7 +2059,7 @@ async fn clean_w4(pool: &TestPool, prefix: &str) {
     for statement in [
         "DELETE FROM horsies_task_history WHERE task_name LIKE $1",
         "DELETE FROM horsies_tasks WHERE task_name LIKE $1",
-        "DELETE FROM horsies_workflows WHERE name LIKE $1",
+        "DELETE FROM horsies_runs WHERE name LIKE $1",
     ] {
         sql::query(statement)
             .bind(&pattern)
@@ -2052,11 +2104,11 @@ async fn seed_pending(pool: &TestPool, prefix: &str) -> Uuid {
     sql::query(
         "INSERT INTO horsies_tasks (
             id, task_name, queue_name, priority, input, status, sent_at, enqueued_at,
-            is_workflow_task, retry_count, max_retries, command_fingerprint_version,
+            task_origin, retry_count, max_retries, command_fingerprint_version,
             command_fingerprint, retention_class_key, retain_rerun_input, created_at,
             updated_at, execution
         ) VALUES (
-            $1, $2, 'default', 100, 'null', 'PENDING', NOW(), NOW(), FALSE, 0, 3, 1,
+            $1, $2, 'default', 100, 'null', 'PENDING', NOW(), NOW(), 'PLAIN', 0, 3, 1,
             decode(repeat('0d', 32), 'hex'), 'forever', FALSE, NOW(), NOW(), 'ISOLATED'
         )",
     )
@@ -2210,7 +2262,7 @@ async fn broadcaster_subscribes_on_the_broker_listener_and_batches_real_notify_b
         ("horsies_task_status", "t1"),
         ("horsies_task_status", "t1"),
         ("horsies_task_status", "t2"),
-        ("horsies_workflow_status", "w1"),
+        ("horsies_run_status", "w1"),
         ("horsies_worker_state", "worker-1"),
     ] {
         sql::query("SELECT pg_notify($1, $2)")
@@ -2858,15 +2910,15 @@ async fn the_run_route_answers_the_run_its_failed_indices_and_its_edges() {
     let pool = migrated_pool().await;
     let run_id = Uuid::new_v4();
     sql::query(
-        "INSERT INTO horsies_workflows (
-            id, name, definition_key, status, on_error, output_task_index, success_policy,
-            result, error, parent_workflow_id, parent_task_index, root_workflow_id, depth,
-            sent_at, created_at, started_at, completed_at, updated_at
+        "INSERT INTO horsies_runs (
+            id, name, definition_key, status, on_error, output_node_index, success_policy,
+            result, error, parent_run_id, parent_node_index, root_run_id, depth,
+            sent_at, created_at, started_at, completed_at, updated_at, form, build_stage
         ) VALUES (
             $1, 'web_run_detail_flow', 'tests.alpha.v1', 'FAILED', 'fail', NULL, NULL,
             NULL, NULL, NULL, NULL, $1, 0,
             NOW() - interval '120 seconds', NOW() - interval '120 seconds',
-            NOW() - interval '120 seconds', NOW(), NOW()
+            NOW() - interval '120 seconds', NOW(), NOW(), 'GRAPH', 'BUILT'
         )",
     )
     .bind(run_id)
@@ -2874,19 +2926,19 @@ async fn the_run_route_answers_the_run_its_failed_indices_and_its_edges() {
     .await
     .unwrap();
     sql::query(
-        "INSERT INTO horsies_workflow_tasks (
-            downstream_subworkflow,
-            id, workflow_id, task_index, node_id, task_name, input, queue_name, priority,
-            dependencies, args_from, workflow_ctx_from, allow_failed_deps, join_type,
+        "INSERT INTO horsies_graph_nodes (
+            downstream_child_graph,
+            id, run_id, node_index, node_id, task_name, input, queue_name, priority,
+            dependencies, args_from, context_from, allow_failed_dependencies, join_type,
             min_success, task_options, max_retries, execution, good_until,
-            retention_class_key, status, task_id, is_subworkflow, sub_workflow_id,
-            sub_workflow_name, sub_definition_key, sub_workflow_summary, result, error,
+            retention_class_key, status, task_id, node_kind, child_run_id,
+            child_workflow_name, child_builder_name, child_run_summary, result, error,
             created_at, started_at, completed_at
         ) VALUES (
             'NONE', $1, $2, 0, NULL, 'web_run_detail_task', '{}', 'default', 100,
-            '{}'::integer[], NULL, NULL, FALSE, 'all',
+            '{}'::integer[], NULL, NULL, 'NONE', 'all',
             NULL, NULL, 0, 'ISOLATED', NULL,
-            'forever', 'FAILED', NULL, FALSE, NULL,
+            'forever', 'FAILED', NULL, 'TASK', NULL,
             NULL, NULL, NULL, NULL, NULL,
             NOW() - interval '120 seconds', NULL, NULL
         )",
@@ -2903,7 +2955,7 @@ async fn the_run_route_answers_the_run_its_failed_indices_and_its_edges() {
         .unwrap();
     let status = response.status();
     let body = json(response).await;
-    sql::query("DELETE FROM horsies_workflows WHERE id = $1")
+    sql::query("DELETE FROM horsies_runs WHERE id = $1")
         .bind(run_id)
         .execute(&pool)
         .await
@@ -2949,7 +3001,7 @@ async fn the_task_route_answers_the_phase_record_of_each_attempt() {
             status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
             started_at, finalizing_at, finalizing_by_worker_id,
             worker_pid, worker_hostname, worker_process_name,
-            retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+            retry_count, max_retries, next_retry_at, good_until, task_origin,
             updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
         ) VALUES (
             $1, 'web_phases_task', 'default', 100, '{}', NULL, 'ISOLATED',
@@ -2958,7 +3010,7 @@ async fn the_task_route_answers_the_phase_record_of_each_attempt() {
             'RUNNING', NOW() - interval '60 seconds', NOW(), 'web-phases-worker', NULL,
             NOW() - interval '30 seconds', NULL, NULL,
             4242, 'web-phases-host', 'web-phases-process',
-            0, 0, NULL, NULL, FALSE,
+            0, 0, NULL, NULL, 'PLAIN',
             NOW(), FALSE, NULL, NULL
         )",
     )
@@ -3012,6 +3064,87 @@ async fn the_task_route_answers_the_phase_record_of_each_attempt() {
     );
 }
 
+/// The task route and the task list route answer the origin of the row
+/// under the key `task_origin`: `PLAIN` for a plain task and `GRAPH_NODE`
+/// for a graph node task. The web UI reads this key (`TaskDetail` and
+/// `TaskSummary` of `webui/src/types/tasks.ts`). The old key
+/// `is_workflow_task` is gone.
+#[tokio::test]
+async fn the_task_route_answers_the_task_origin() {
+    let state = migrated_state().await;
+    let pool = migrated_pool().await;
+    let plain_task = Uuid::new_v4();
+    let graph_node_task = Uuid::new_v4();
+    for (task_id, origin) in [(plain_task, "PLAIN"), (graph_node_task, "GRAPH_NODE")] {
+        sql::query(
+            "INSERT INTO horsies_tasks (
+                id, task_name, queue_name, priority, input, task_options, execution,
+                retention_class_key, sent_at, created_at,
+                command_fingerprint_version, command_fingerprint, idempotency_key_digest,
+                status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
+                started_at, finalizing_at, finalizing_by_worker_id,
+                worker_pid, worker_hostname, worker_process_name,
+                retry_count, max_retries, next_retry_at, good_until, task_origin,
+                updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
+            ) VALUES (
+                $1, 'web_origin_task', 'default', 100, '{}', NULL, 'ISOLATED',
+                'forever', NOW(), NOW(),
+                CASE WHEN $2 = 'PLAIN' THEN 1::smallint END,
+                CASE WHEN $2 = 'PLAIN' THEN decode(repeat('0f', 32), 'hex') END, NULL,
+                'PENDING', NOW(), NULL, NULL, NULL,
+                NULL, NULL, NULL,
+                NULL, NULL, NULL,
+                0, 0, NULL, NULL, $2,
+                NOW(), FALSE, NULL, NULL
+            )",
+        )
+        .bind(task_id)
+        .bind(origin)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    let router = build_router(state);
+    let mut answers = Vec::new();
+    for task_id in [plain_task, graph_node_task] {
+        let response = router
+            .clone()
+            .oneshot(request(Method::GET, &format!("/api/tasks/{task_id}")))
+            .await
+            .unwrap();
+        let status = response.status();
+        answers.push((status, json(response).await));
+    }
+    let list = router
+        .oneshot(request(Method::GET, "/api/tasks?task_name=web_origin_task"))
+        .await
+        .unwrap();
+    let list_status = list.status();
+    let list = json(list).await;
+    sql::query("DELETE FROM horsies_tasks WHERE id = ANY($1)")
+        .bind(vec![plain_task, graph_node_task])
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    for ((status, body), origin) in answers.iter().zip(["PLAIN", "GRAPH_NODE"]) {
+        assert_eq!(*status, StatusCode::OK, "{body}");
+        assert_eq!(body["task_origin"], origin, "{body}");
+        assert!(body.get("is_workflow_task").is_none(), "{body}");
+    }
+    assert_eq!(list_status, StatusCode::OK, "{list}");
+    let rows = list["rows"].as_array().expect("the rows of the task list");
+    for (task_id, origin) in [(plain_task, "PLAIN"), (graph_node_task, "GRAPH_NODE")] {
+        let row = rows
+            .iter()
+            .find(|row| row["task_id"] == task_id.to_string())
+            .unwrap_or_else(|| panic!("the task list holds {task_id}: {list}"));
+        assert_eq!(row["task_origin"], origin, "{row}");
+        assert!(row.get("is_workflow_task").is_none(), "{row}");
+    }
+}
+
 /// Python `test_web_api.py::TestTaskActionMapping::test_stored_data_that_does_not_parse_is_a_server_error`,
 /// the cancel: a history status that is not a task status makes the cancel
 /// route answer 500 with the stored value in the detail. The detail route
@@ -3029,7 +3162,7 @@ async fn a_cancel_of_stored_data_that_does_not_parse_is_a_server_error() {
             status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
             started_at, finalizing_at, finalizing_by_worker_id,
             worker_pid, worker_hostname, worker_process_name,
-            retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+            retry_count, max_retries, next_retry_at, good_until, task_origin,
             updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
         ) VALUES (
             $1, 'web_stored_data_task', 'default', 100, '{}', NULL, 'ISOLATED',
@@ -3038,7 +3171,7 @@ async fn a_cancel_of_stored_data_that_does_not_parse_is_a_server_error() {
             'RUNNING', NOW() - interval '60 seconds', NOW(), 'web-stored-worker', NULL,
             NOW() - interval '30 seconds', NULL, NULL,
             4242, 'web-stored-host', 'web-stored-process',
-            0, 0, NULL, NULL, FALSE,
+            0, 0, NULL, NULL, 'PLAIN',
             NOW(), FALSE, NULL, NULL
         )",
     )
@@ -3127,13 +3260,13 @@ impl crate::ChildSpecSource for RaisingChildBuild {
 async fn seed_paused_parent_of_a_ready_child(pool: &TestPool, prefix: &str) -> Uuid {
     let workflow_id = Uuid::new_v4();
     sql::query(
-        "INSERT INTO horsies_workflows (
+        "INSERT INTO horsies_runs (
              id, name, status, on_error, definition_key, depth,
-             root_workflow_id, sent_at, created_at, started_at,
-             completed_at, updated_at
+             root_run_id, sent_at, created_at, started_at,
+             completed_at, updated_at, form, build_stage
          ) VALUES (
              $1, $2, 'PAUSED', 'fail', 'web.resume.parent.v1', 0, $1,
-             NOW(), NOW(), NOW(), NULL, NOW()
+             NOW(), NOW(), NOW(), NULL, NOW(), 'GRAPH', 'BUILT'
          )",
     )
     .bind(workflow_id)
@@ -3142,19 +3275,19 @@ async fn seed_paused_parent_of_a_ready_child(pool: &TestPool, prefix: &str) -> U
     .await
     .expect("seed the PAUSED workflow");
     sql::query(
-        "INSERT INTO horsies_workflow_tasks (
-             id, workflow_id, task_index, node_id, task_name, input, queue_name, priority,
-             dependencies, args_from, workflow_ctx_from, allow_failed_deps, join_type,
+        "INSERT INTO horsies_graph_nodes (
+             id, run_id, node_index, node_id, task_name, input, queue_name, priority,
+             dependencies, args_from, context_from, allow_failed_dependencies, join_type,
              min_success, task_options, max_retries, execution, good_until,
-             retention_class_key, status, task_id, is_subworkflow, sub_workflow_id,
-             sub_workflow_name, sub_definition_key, sub_workflow_params,
-             downstream_subworkflow, sub_workflow_summary, result,
+             retention_class_key, status, task_id, node_kind, child_run_id,
+             child_workflow_name, child_builder_name, child_input_given,
+             downstream_child_graph, child_run_summary, result,
              created_at, started_at, completed_at
          ) VALUES (
              $1, $2, 0, 'node_0', 'web_resume_child', '{}', 'default', 100,
-             '{}', NULL, NULL, FALSE, 'all',
+             '{}', NULL, NULL, 'NONE', 'all',
              NULL, NULL, NULL, NULL, NULL,
-             NULL, 'READY', NULL, TRUE, NULL,
+             NULL, 'READY', NULL, 'CHILD_GRAPH', NULL,
              'web_resume_child', 'web.resume.child.v1', 'NOT_GIVEN',
              'NONE', NULL, NULL,
              NOW(), NULL, NULL
@@ -3200,8 +3333,8 @@ async fn a_resume_whose_child_build_raised_is_python_s_internal_server_error() {
         .expect("response body");
     let (workflow_status, node_status): (String, String) = sql::query_as(
         "SELECT w.status, t.status
-         FROM horsies_workflows w
-         JOIN horsies_workflow_tasks t ON t.workflow_id = w.id AND t.task_index = 0
+         FROM horsies_runs w
+         JOIN horsies_graph_nodes t ON t.run_id = w.id AND t.node_index = 0
          WHERE w.id = $1",
     )
     .bind(workflow_id)
@@ -3973,7 +4106,7 @@ async fn the_workflow_list_route_refuses_an_unknown_query_parameter() {
     assert_unknown_parameter_refused_and_known_accepted(
         "/api/workflows",
         &["workflow_name", "status", "limit"],
-        "workflow_name=a&status=RUNNING&limit=10",
+        "workflow_name=a&status=ACTIVE&limit=10",
         StatusCode::SERVICE_UNAVAILABLE,
     )
     .await;

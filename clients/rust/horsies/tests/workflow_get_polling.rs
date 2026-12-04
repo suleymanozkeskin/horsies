@@ -1,7 +1,7 @@
 //! The polling fallback of `WorkflowHandle::get` (Python
 //! `TestListenerFallbackContract`, `clients/python/tests/integration/test_workflow_handle.py`):
 //! the reading app's session URL refuses each connect, so the wait cannot
-//! subscribe on `workflow_done` and reads the workflow row again every
+//! subscribe on `horsies_run_done` and reads the workflow row again every
 //! second.
 //!
 //! Each test runs on a database of its own, a copy of the core's test
@@ -154,7 +154,7 @@ async fn listener_refused_handle(url: &str, workflow_id: Uuid) -> WorkflowHandle
     let handle = reader.workflow_handle::<u32>(workflow_id);
     let status = handle.status().await;
     assert!(
-        matches!(status, Ok(WorkflowStatus::Running)),
+        matches!(status, Ok(WorkflowStatus::Active)),
         "the status of workflow {workflow_id}: {status:?}"
     );
     handle
@@ -187,8 +187,8 @@ async fn end_the_node(database: &TestDatabase, worker: &PostgresBroker, workflow
     let client = database.client();
     let task_id: Option<Uuid> = client
         .query_one(
-            "SELECT task_id FROM horsies_workflow_tasks
-             WHERE workflow_id = $1 AND task_index = 0",
+            "SELECT task_id FROM horsies_graph_nodes
+             WHERE run_id = $1 AND node_index = 0",
             &[&workflow_id],
         )
         .await

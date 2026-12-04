@@ -418,7 +418,7 @@ mod tests {
         let failure = SubWorkflowFailure {
             sub_workflow_id: uuid::Uuid::nil(),
             sub_workflow_summary: SubWorkflowSummary {
-                status: horsies_core::WorkflowStatus::Failed,
+                status: horsies_core::RunState::Failed,
                 output: None,
                 total_nodes: 2,
                 completed_nodes: 1,
@@ -429,7 +429,7 @@ mod tests {
         };
         let stored = horsies_core::TaskError {
             kind: TaskErrorKind::SubWorkflow(Box::new(failure.clone())),
-            ..horsies_core::TaskError::built_in(OutcomeCode::SubWorkflowFailed, "child failed")
+            ..horsies_core::TaskError::built_in(OutcomeCode::ChildRunFailed, "child failed")
         };
         let read = TaskError::<ChargeCode>::from_stored(stored).unwrap();
         assert_eq!(read.sub_workflow(), Some(&failure));

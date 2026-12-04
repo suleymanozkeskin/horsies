@@ -198,7 +198,7 @@ impl Table {
     fn count_by_id(self) -> &'static str {
         match self {
             Self::Tasks => "SELECT count(*) FROM horsies_tasks WHERE id = $1",
-            Self::Workflows => "SELECT count(*) FROM horsies_workflows WHERE id = $1",
+            Self::Workflows => "SELECT count(*) FROM horsies_runs WHERE id = $1",
         }
     }
 }
@@ -368,7 +368,7 @@ async fn a_send_and_a_node_of_a_task_that_the_app_does_not_register_write_nothin
     };
     assert_start_not_registered(&refused);
 
-    for table in ["horsies_tasks", "horsies_workflows"] {
+    for table in ["horsies_tasks", "horsies_runs"] {
         let count_sql = format!("SELECT count(*) FROM {table}");
         let rows: i64 = database
             .client()

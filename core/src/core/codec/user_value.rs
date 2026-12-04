@@ -415,9 +415,9 @@ mod tests {
             })
         );
         assert_eq!(
-            check_task_input(&[], &kwargs(json!({"__h_workflow_ctx__": {}})), &no_engine),
+            check_task_input(&[], &kwargs(json!({"__h_graph_context__": {}})), &no_engine),
             Err(InputRefused::KwargName {
-                name: "__h_workflow_ctx__".to_owned()
+                name: "__h_graph_context__".to_owned()
             })
         );
         assert_eq!(
@@ -453,9 +453,9 @@ mod tests {
             })
         );
         assert_eq!(
-            check_input_text(r#"{"a": 1, "__h_workflow_ctx__": {}}"#, &no_engine),
+            check_input_text(r#"{"a": 1, "__h_graph_context__": {}}"#, &no_engine),
             Err(InputRefused::KwargName {
-                name: "__h_workflow_ctx__".to_owned()
+                name: "__h_graph_context__".to_owned()
             })
         );
         let deep = format!(r#"{{"a": {}{}}}"#, "[".repeat(201), "]".repeat(201));

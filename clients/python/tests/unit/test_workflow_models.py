@@ -36,7 +36,7 @@ from horsies.core.models.workflow import (
     WorkflowDefinitionConfig,
     node_id_from_text,
     NodeNotInContext,
-    WorkflowContextMissingId,
+    GraphContextMissingId,
 )
 from horsies._catalog.task_codes import ContractCode
 from horsies.core.errors import HorsiesErrorCode, HorsiesError, MultipleValidationErrors
@@ -2033,10 +2033,10 @@ class TestWorkflowContext:
         # node.node_id is None (not assigned)
 
         with pytest.raises(
-            WorkflowContextMissingId, match='TaskNode node_id is not set'
+            GraphContextMissingId, match='TaskNode node_id is not set'
         ) as raised:
             ctx.result_for(node)
-        assert raised.value.code is ContractCode.WORKFLOW_CONTEXT_MISSING_ID
+        assert raised.value.code is ContractCode.GRAPH_CONTEXT_MISSING_ID
 
     def test_result_for_raises_on_missing_result(self) -> None:
         """result_for(node) raises NodeNotInContext (NODE_NOT_IN_CONTEXT) if the
@@ -2114,8 +2114,7 @@ class TestEnums:
 
     def test_workflow_status_values(self) -> None:
         """All status values exist."""
-        assert WorkflowStatus.PENDING == 'PENDING'
-        assert WorkflowStatus.RUNNING == 'RUNNING'
+        assert WorkflowStatus.ACTIVE == 'ACTIVE'
         assert WorkflowStatus.COMPLETED == 'COMPLETED'
         assert WorkflowStatus.FAILED == 'FAILED'
         assert WorkflowStatus.PAUSED == 'PAUSED'
@@ -3667,9 +3666,8 @@ class TestEnumIsTerminal:
         assert WorkflowStatus.CANCELLED.is_terminal is True
 
     def test_workflow_status_non_terminal_states(self) -> None:
-        """PENDING, RUNNING, PAUSED are not terminal."""
-        assert WorkflowStatus.PENDING.is_terminal is False
-        assert WorkflowStatus.RUNNING.is_terminal is False
+        """ACTIVE and PAUSED are not terminal."""
+        assert WorkflowStatus.ACTIVE.is_terminal is False
         assert WorkflowStatus.PAUSED.is_terminal is False
 
     def test_workflow_task_status_terminal_states(self) -> None:

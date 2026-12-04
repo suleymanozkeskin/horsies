@@ -94,13 +94,13 @@ describe("app.rerunTask on sent tasks", () => {
     assert.deepEqual(await outcomeOf(keeping, commandFor(source)), { kind: "sourceLive", sourceTaskId: source });
   });
 
-  test("notEligible with WORKFLOW_TASK: the task of a cancelled workflow", async () => {
+  test("notEligible with NOT_A_PLAIN_TASK: the task of a cancelled workflow", async () => {
     const workflowId = await startWorkflow(keeping, "rerun");
     const source = await nodeTaskId(keeping, workflowId);
     const cancelled = await keeping.workflowHandle(sentWorkflow, workflowId).cancel();
 
     assert.ok(cancelled.ok, "the workflow cancels");
-    assert.deepEqual(await outcomeOf(keeping, commandFor(source)), { kind: "notEligible", sourceTaskId: source, reason: "WORKFLOW_TASK" });
+    assert.deepEqual(await outcomeOf(keeping, commandFor(source)), { kind: "notEligible", sourceTaskId: source, reason: "NOT_A_PLAIN_TASK" });
   });
 
   test("inputUnavailable: a task sent with its input dropped", async () => {

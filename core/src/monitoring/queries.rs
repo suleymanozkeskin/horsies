@@ -21,10 +21,12 @@ use super::function_rows::{
     MONITORING_TASK_LIST, MONITORING_TASK_STATS, MONITORING_WORKFLOW_NAMES,
     MONITORING_WORKFLOW_NODE, MONITORING_WORKFLOW_RUN, MONITORING_WORKFLOW_RUNS,
 };
+use crate::catalog::CodeEnum;
 use crate::core::history::errors::HistoryError;
 use crate::core::history::reads::pages::MonitoringWindow;
 use crate::core::task::error::BuiltInTaskCode;
 use crate::core::types::status::TaskStatus;
+use crate::core::workflow::status::RunState;
 
 use super::errors::{MonitoringQueryError, MonitoringResult};
 use super::models::{
@@ -343,7 +345,7 @@ impl TaskListQuery {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkflowRunsQuery {
     workflow_name: Option<String>,
-    status: Option<String>,
+    status: Option<RunState>,
     limit: i64,
 }
 
@@ -361,7 +363,8 @@ impl WorkflowRunsQuery {
         self
     }
 
-    pub fn with_status(mut self, status: Option<String>) -> Self {
+    /// Keep the runs in this state; `None` keeps every state.
+    pub fn with_status(mut self, status: Option<RunState>) -> Self {
         self.status = status;
         self
     }
@@ -848,7 +851,7 @@ pub async fn list_workflow_names(broker: &PostgresBroker) -> MonitoringResult<Ve
     Ok(list_items(list, "workflow names", "root workflow names"))
 }
 
-/// The newest root runs, read by `horsies_monitoring_workflow_runs` in one
+/// The newest root runs, read by `horsies_monitoring_runs` in one
 /// statement. Runs created at one time come by id, highest first, so a page
 /// does not reorder between polls. The workflow name and the status are
 /// exact filters that combine with AND; a status that no run has gives an empty
@@ -862,12 +865,13 @@ pub async fn list_workflow_runs(
     // `with_limit` bounds the limit to 1..=MAX_WORKFLOW_RUNS_LIMIT.
     let limit =
         i32::try_from(query.limit).expect("the run limit is at most MAX_WORKFLOW_RUNS_LIMIT");
+    let status = query.status.as_ref().map(CodeEnum::wire_value);
     let rows = broker
         .query_main(
             &statement
                 .bind()
                 .value(&query.workflow_name)
-                .value(&query.status)
+                .value(&status)
                 .value(&limit)
                 .finish(),
         )
@@ -877,7 +881,7 @@ pub async fn list_workflow_runs(
 }
 
 /// A run, root or child, with its nodes, edges, failed nodes and phase
-/// timing, read by `horsies_monitoring_workflow_run` in one statement (one
+/// timing, read by `horsies_monitoring_run` in one statement (one
 /// snapshot), or `None` when no run has the id. An edge to an index that the
 /// run does not have is dropped.
 ///
@@ -907,7 +911,7 @@ pub async fn get_workflow_run(
 }
 
 /// One node with its error, its backing task and the task's attempts, read
-/// by `horsies_monitoring_workflow_node` in one statement (one snapshot), or
+/// by `horsies_monitoring_graph_node` in one statement (one snapshot), or
 /// `None` when the run has no node at the index. A sub-workflow node, and a
 /// node whose task no table holds, have no task row and no attempt. A stored
 /// node result or a history row that does not decode is

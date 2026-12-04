@@ -1492,7 +1492,7 @@ mod tests {
         let other_channel = Arc::new(WakeSlot::new());
         let queue = Arc::new(PayloadQueue::new(QueueCapacity::new(4).expect("capacity")));
         let channel = ChannelName::parse("task_done").expect("valid name");
-        let other = ChannelName::parse("workflow_done").expect("valid name");
+        let other = ChannelName::parse("horsies_run_done").expect("valid name");
         {
             let mut registry = lock(&shared.registry);
             for (id, channel, sink) in [
@@ -1631,7 +1631,7 @@ mod tests {
             notifications: AtomicU64::new(0),
         };
         let listened_channel = ChannelName::parse("task_done").expect("valid name");
-        let unlistened_channel = ChannelName::parse("workflow_done").expect("valid name");
+        let unlistened_channel = ChannelName::parse("horsies_run_done").expect("valid name");
         let mut receivers = Vec::new();
         {
             let mut registry = lock(&shared.registry);

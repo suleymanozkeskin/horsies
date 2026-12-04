@@ -60,13 +60,13 @@ const ABANDON_OWNED_NODE_SQL: &str =
 const ABANDON_OWNED_NODES_SQL: &str =
     "SELECT * FROM horsies_abandon_owned_nodes($1, $2::timestamptz[], $3)";
 const ABANDON_NODES_OF_PAUSED_WORKFLOWS_SQL: &str =
-    "SELECT * FROM horsies_abandon_nodes_of_paused_workflows($1)";
+    "SELECT * FROM horsies_abandon_nodes_of_paused_runs($1)";
 const CANCEL_OWNED_NODE_SQL: &str =
     "SELECT * FROM horsies_cancel_owned_node($1, $2, $3::timestamptz, $4::boolean)";
 const CANCEL_OWNED_NODES_SQL: &str =
     "SELECT * FROM horsies_cancel_owned_nodes($1, $2::timestamptz[], $3)";
 const CANCEL_NODES_OF_CANCELLED_WORKFLOW_SQL: &str =
-    "SELECT * FROM horsies_cancel_nodes_of_cancelled_workflow($1)";
+    "SELECT * FROM horsies_cancel_nodes_of_cancelled_run($1)";
 
 /// Task id, worker id, claim generation: the owned-claim fence of one task.
 const OWNED_CLAIM_PARAMETERS: &[ParameterType] = &[
@@ -169,12 +169,12 @@ fn statement_of(command: &TerminalizationCommand) -> &'static TypedStatement {
         TerminalizationCommand::CancelOrphanedTasks { .. } => &CANCEL_ORPHANED_TASKS,
         TerminalizationCommand::AbandonOwnedNode { .. } => &ABANDON_OWNED_NODE,
         TerminalizationCommand::AbandonOwnedNodes { .. } => &ABANDON_OWNED_NODES,
-        TerminalizationCommand::AbandonNodesOfPausedWorkflows { .. } => {
+        TerminalizationCommand::AbandonNodesOfPausedRuns { .. } => {
             &ABANDON_NODES_OF_PAUSED_WORKFLOWS
         }
         TerminalizationCommand::CancelOwnedNode { .. } => &CANCEL_OWNED_NODE,
         TerminalizationCommand::CancelOwnedNodes { .. } => &CANCEL_OWNED_NODES,
-        TerminalizationCommand::CancelNodesOfCancelledWorkflow { .. } => {
+        TerminalizationCommand::CancelNodesOfCancelledRun { .. } => {
             &CANCEL_NODES_OF_CANCELLED_WORKFLOW
         }
     }
@@ -202,8 +202,8 @@ fn row_shape_of(command: &TerminalizationCommand) -> RowShape {
         | TerminalizationCommand::CancelOwnedNode { .. }
         | TerminalizationCommand::AbandonOwnedNodes { .. }
         | TerminalizationCommand::CancelOwnedNodes { .. }
-        | TerminalizationCommand::AbandonNodesOfPausedWorkflows { .. }
-        | TerminalizationCommand::CancelNodesOfCancelledWorkflow { .. } => RowShape::Outcome,
+        | TerminalizationCommand::AbandonNodesOfPausedRuns { .. }
+        | TerminalizationCommand::CancelNodesOfCancelledRun { .. } => RowShape::Outcome,
     }
 }
 
@@ -228,10 +228,8 @@ fn cardinality_of(command: &TerminalizationCommand) -> Cardinality {
         },
         TerminalizationCommand::ExpirePendingTasks { .. }
         | TerminalizationCommand::CancelOrphanedTasks { .. }
-        | TerminalizationCommand::AbandonNodesOfPausedWorkflows { .. }
-        | TerminalizationCommand::CancelNodesOfCancelledWorkflow { .. } => {
-            Cardinality::PerTransition
-        }
+        | TerminalizationCommand::AbandonNodesOfPausedRuns { .. }
+        | TerminalizationCommand::CancelNodesOfCancelledRun { .. } => Cardinality::PerTransition,
     }
 }
 
@@ -323,8 +321,8 @@ async fn run_command(
             let bound = statement.bind().value(&task_ids).value(&generations);
             run_bound(target, log, bound.value(&worker_id).finish()).await
         }
-        TerminalizationCommand::AbandonNodesOfPausedWorkflows { workflow_ids }
-        | TerminalizationCommand::CancelNodesOfCancelledWorkflow { workflow_ids } => {
+        TerminalizationCommand::AbandonNodesOfPausedRuns { workflow_ids }
+        | TerminalizationCommand::CancelNodesOfCancelledRun { workflow_ids } => {
             run_bound(target, log, statement.bind().value(workflow_ids).finish()).await
         }
     }
@@ -780,8 +778,8 @@ pub(crate) mod on_test_pool {
                 .bind(fence.task_ids())
                 .bind(fence.generations())
                 .bind(fence.worker_id().to_owned()),
-            TerminalizationCommand::AbandonNodesOfPausedWorkflows { workflow_ids }
-            | TerminalizationCommand::CancelNodesOfCancelledWorkflow { workflow_ids } => {
+            TerminalizationCommand::AbandonNodesOfPausedRuns { workflow_ids }
+            | TerminalizationCommand::CancelNodesOfCancelledRun { workflow_ids } => {
                 query.bind(workflow_ids)
             }
             TerminalizationCommand::CancelOwnedNode {
@@ -909,7 +907,7 @@ mod catalog_tests {
             "plpgsql",
         ),
         (
-            "horsies_abandon_nodes_of_paused_workflows",
+            "horsies_abandon_nodes_of_paused_runs",
             "p_workflow_ids uuid[]",
             "SETOF horsies_terminalization_outcome",
             "plpgsql",
@@ -927,7 +925,7 @@ mod catalog_tests {
             "plpgsql",
         ),
         (
-            "horsies_cancel_nodes_of_cancelled_workflow",
+            "horsies_cancel_nodes_of_cancelled_run",
             "p_workflow_ids uuid[]",
             "SETOF horsies_terminalization_outcome",
             "plpgsql",
@@ -1227,10 +1225,10 @@ mod anchor_tests {
         "horsies_cancel_orphaned_tasks",
         "horsies_abandon_owned_node",
         "horsies_abandon_owned_nodes",
-        "horsies_abandon_nodes_of_paused_workflows",
+        "horsies_abandon_nodes_of_paused_runs",
         "horsies_cancel_owned_node",
         "horsies_cancel_owned_nodes",
-        "horsies_cancel_nodes_of_cancelled_workflow",
+        "horsies_cancel_nodes_of_cancelled_run",
     ];
 
     /// The writers of the kinds that no command writes, each with an entry
@@ -1238,7 +1236,7 @@ mod anchor_tests {
     /// `broker::lifecycle_operations`), and the kind that each hardcodes.
     const OWN_WRITERS: [(&str, TerminalizationKind); 4] = [
         (
-            "horsies_finish_workflow_success",
+            "horsies_finish_graph_node_task_success",
             TerminalizationKind::CompleteLocked,
         ),
         (

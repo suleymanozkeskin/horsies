@@ -217,7 +217,8 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     steps:
-      # The contract check compares with the merge base on main.
+      # The contract check compares with the newest program checkpoint tag or
+      # the merge base on main (see the contract step); both need the history.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.resolve.outputs.sha }}
@@ -309,8 +310,34 @@ jobs:
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: group-verify-step.sh typescript-codegen cargo run -p horsies-typescript-codegen -- check clients/typescript/horsies
 
-      # The base of a manual run is the merge base with origin/main, as in the
-      # contract-check job of tests.yml.
+      # The function section of migration 1035 is made from the newest text of
+      # each function in the chain. A merge that adds or replaces a function
+      # text before 1035 makes the section stale; the check names the file.
+      - name: Check the generated function section of the run table migration
+        id: run-tables-migration
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: group-verify-step.sh run-tables-migration python3 tools/run-tables-migration/generate.py --check
+
+      # The stored-code section of migration 1035 (the custom-code check and
+      # the rename function of the stored built-in codes) is made from the one
+      # map of old and new code texts, and its stored-key sections (the key
+      # rewrite functions and their drops) from the one map of the stored keys;
+      # the check names the file when they differ.
+      - name: Check the generated stored-code and stored-key sections of the run table migration
+        id: run-tables-stored-codes
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: group-verify-step.sh run-tables-stored-codes python3 tools/run-tables-migration/stored_codes.py --check
+
+      # The base of a manual run. A commit of the program branch compares with
+      # the newest durable-execution checkpoint tag that it contains and that
+      # main does not contain: the tag is the program's last deploy point, and
+      # its release line is the line that the program's next migrations
+      # advance. Any other commit compares with the merge base with
+      # origin/main, as in the contract-check job of tests.yml.
       - name: Check the contract
         id: contract-check
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
@@ -318,6 +345,11 @@ jobs:
           HORSIES_CONTRACT_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/contract
         run: |
           base="$(git merge-base origin/main HEAD)"
+          if checkpoint="$(git describe --tags --match 'durable-execution-checkpoint-*' --abbrev=0 HEAD 2>/dev/null)" \
+            && ! git merge-base --is-ancestor "$checkpoint" origin/main; then
+            base="$checkpoint"
+          fi
+          echo "contract base: $base"
           group-verify-step.sh contract-check .github/scripts/contract-check.sh "$base"
 
       - name: Test the contract tool

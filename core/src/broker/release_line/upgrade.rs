@@ -10,7 +10,12 @@
 //!    [`UpgradeError::AdvanceInProgress`]. A database with no line table has
 //!    no key function and no request; the run takes the holder lock when a
 //!    later read finds a stored line (another build installed it), before
-//!    any write.
+//!    any write. Then, on a database that still holds the workflow tables of
+//!    the names before the run-table migration, the custom-code check of
+//!    that migration runs read-only: a stored custom code with the text of a
+//!    renamed built-in code, or an attempt archive of a version that the
+//!    check does not read, ends the run with
+//!    [`UpgradeError::CustomCodeCheckRefused`] before any write.
 //! 2. Read the stored line and decide ([`start_step`]):
 //!    - no line (an empty database, a schema before the release line, or the
 //!      table with no row): when a live worker exists (a liveness row whose
@@ -104,8 +109,13 @@ use crate::worker::liveness::{LIVENESS_PROBE_INTERVAL, OWNER_GONE_MARGIN};
 use crate::worker::recovery::owner_gone::owner_gone_span;
 use crate::SqlStateCode;
 
+mod custom_codes;
 pub(crate) mod database;
 pub(crate) mod run;
+
+pub use custom_codes::{
+    CustomCodeFinding, CustomCodeFindings, CustomCodePlace, HeldCustomCode, UnreadAttemptArchive,
+};
 #[cfg(test)]
 mod tests;
 
@@ -257,6 +267,20 @@ pub struct WaitedWorker {
     pub worker_id: String,
     pub record: WaitedRecord,
     pub lock: LivenessLock,
+}
+
+/// The answer of the custom-code check of step 1 (`UpgradePort::custom_codes`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum CustomCodeCheck {
+    /// The database holds no `horsies_workflows` table: no schema, or the
+    /// run-table migration is applied. The check does not apply.
+    NoTableBeforeTheRunTables,
+    /// No stored custom code has the text of a built-in code, and every
+    /// attempt archive is of a version that the check reads.
+    NoneHeld,
+    /// Each held code and each unread archive version, with its place and
+    /// row count, in the order of the query.
+    Found(CustomCodeFindings),
 }
 
 /// Whether a read returned every row it asked for.
@@ -433,6 +457,16 @@ pub enum UpgradeError {
         "the stored release line changed while horsies upgrade ran; run horsies upgrade again"
     )]
     LineChanged,
+    /// The custom-code check found stored custom codes with the text of a
+    /// built-in code of this build (after the run-table migration they would
+    /// read as that built-in code), or attempt archives of a version that it
+    /// does not read. Nothing was written. Retryable after no stored row
+    /// holds such a custom code or such an archive.
+    #[error(
+        "stored custom error codes have the text of a built-in code of this build, or the check \
+         cannot read their place: {findings}; nothing was written"
+    )]
+    CustomCodeCheckRefused { findings: CustomCodeFindings },
     /// The caller cancelled the run.
     #[error("horsies upgrade was interrupted: {at}")]
     Interrupted { at: AdvanceState },
@@ -464,6 +498,7 @@ impl UpgradeError {
             Self::LockWaitExhausted { .. } => "LOCK_WAIT_EXHAUSTED",
             Self::InstallFailed { .. } => "INSTALL_FAILED",
             Self::LineChanged => "LINE_CHANGED",
+            Self::CustomCodeCheckRefused { .. } => "CUSTOM_CODE_CHECK_REFUSED",
             Self::Interrupted { .. } => "INTERRUPTED",
             Self::DatabaseUnavailable { .. } => "DATABASE_UNAVAILABLE",
             Self::RowDecode(_) => "ROW_DECODE",

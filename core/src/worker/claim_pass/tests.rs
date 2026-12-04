@@ -4,6 +4,7 @@
 //! `TestClaimPass`). The statements themselves are tested on the test
 //! database in `broker::lifecycle_tests::claim_start_release`.
 
+use crate::worker::executor::protocol::TaskOrigin;
 use std::num::NonZeroU32;
 use std::sync::Mutex;
 
@@ -40,7 +41,7 @@ fn row(name: &str, task_name: &str, execution: Execution) -> ClaimedRow {
         input: "{}".to_owned(),
         task_options: None,
         execution,
-        is_workflow_task: false,
+        task_origin: TaskOrigin::Plain,
         claimed_at: claim_time(name),
         retry_count: 0,
         max_retries: 0,
@@ -54,7 +55,7 @@ fn row(name: &str, task_name: &str, execution: Execution) -> ClaimedRow {
 
 fn workflow_row(name: &str) -> ClaimedRow {
     ClaimedRow {
-        is_workflow_task: true,
+        task_origin: TaskOrigin::GraphNode,
         ..row(name, "node_task", ISOLATED)
     }
 }

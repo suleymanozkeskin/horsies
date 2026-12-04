@@ -3,7 +3,7 @@
 //! A recovery candidate that fails is selected again in the next pass. A failure that repeats would repeat in
 //! every pass, and its workflow would stay RUNNING. This module stops that: a workflow whose recovery failed with
 //! a persistent error in `workflow_recovery_failure_limit` reaper passes fails closed with
-//! `WORKFLOW_RECOVERY_LIMIT_REACHED`.
+//! `RUN_RECOVERY_LIMIT_REACHED`.
 //!
 //! A failure is persistent unless it is a retryable database or connection error. Those clear by themselves and
 //! do not count, so an outage cannot fail a workflow. A panic of a candidate is persistent. The count is stored,
@@ -35,19 +35,19 @@ use crate::workflow_engine::steps::{run_alone, StepContractError};
 /// Characters of a failure text that the limit error and the log keep.
 pub(crate) const MAX_FAILURE_TEXT_CHARS: usize = 500;
 
-/// The width of `horsies_workflow_recovery_failures.last_error_type`.
+/// The width of `horsies_run_recovery_failures.last_error_type`.
 const MAX_ERROR_TYPE_CHARS: usize = 255;
 
 /// The error type stored for a candidate that panicked.
 const PANIC_ERROR_TYPE: &str = "Panic";
 
-/// `horsies_workflow_recovery_record_raise(workflow_id, pass_id, case, task_index, error_type, error_detail,
+/// `horsies_run_recovery_record_raise(workflow_id, pass_id, case, task_index, error_type, error_detail,
 /// limit)`: counts one persistent raise once per pass, and at the limit writes the recovery limit, in one
 /// statement in autocommit.
 static RECORD_RAISE: TypedStatement = TypedStatement::new(
-    "horsies_workflow_recovery_record_raise",
+    "horsies_run_recovery_record_raise",
     "SELECT outcome, failed_passes, limit_write_error
-     FROM horsies_workflow_recovery_record_raise($1, $2, $3, $4, $5, $6, $7)",
+     FROM horsies_run_recovery_record_raise($1, $2, $3, $4, $5, $6, $7)",
     &[
         ParameterType::Uuid,
         ParameterType::Uuid,
@@ -63,9 +63,9 @@ static RECORD_RAISE: TypedStatement = TypedStatement::new(
 /// Returns each deleted row.
 static RESET_RECOVERED_COUNTS: TypedStatement = TypedStatement::new(
     "recovery_reset_recovered_counts",
-    "DELETE FROM horsies_workflow_recovery_failures
-     WHERE workflow_id = ANY($1::uuid[])
-     RETURNING workflow_id, failed_passes",
+    "DELETE FROM horsies_run_recovery_failures
+     WHERE run_id = ANY($1::uuid[])
+     RETURNING run_id, failed_passes",
     &[ParameterType::UuidArray],
 );
 
@@ -75,16 +75,16 @@ static RESET_RECOVERED_COUNTS: TypedStatement = TypedStatement::new(
 static COUNT_OVER_FAILURE_LIMIT: TypedStatement = TypedStatement::new(
     "recovery_count_over_failure_limit",
     "SELECT count(*)
-     FROM horsies_workflow_recovery_failures failure
-     JOIN horsies_workflows w ON w.id = failure.workflow_id
+     FROM horsies_run_recovery_failures failure
+     JOIN horsies_runs w ON w.id = failure.run_id
      WHERE failure.failed_passes >= $1
-       AND w.status = 'RUNNING'",
+       AND w.status = 'ACTIVE'",
     &[ParameterType::Int8],
 );
 
 /// The recovery path that ran a candidate, with the node it worked on.
 ///
-/// Its stored name goes into `horsies_workflow_recovery_failures.last_case`; the node index goes into
+/// Its stored name goes into `horsies_run_recovery_failures.last_case`; the node index goes into
 /// `last_task_index`. Only the workflow-level case has no node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RecoveryCase {
@@ -100,26 +100,26 @@ pub(crate) enum RecoveryCase {
     TerminalWorkflowRunning,
     /// The progression of a phase-2 record (phase-2 recovery). Only the limit error of a raised record names
     /// it: phase-2 recovery counts a raise on the record (`attempt_count`), never in
-    /// `horsies_workflow_recovery_failures`, whose CHECK names the five other values. Python:
+    /// `horsies_run_recovery_failures`, whose CHECK names the five other values. Python:
     /// `RecoveryCase.PHASE2_PROGRESSION`.
     Phase2Progression { task_index: i32 },
     /// The settle of a RUNNING node of a CANCELLED or EXPIRED workflow. Only the log of a failed candidate names
     /// it: the case runs under [`RecoveryFailurePolicy::LogOnly`], because the bound writes only RUNNING
-    /// workflows, so it is never stored in `horsies_workflow_recovery_failures`.
+    /// workflows, so it is never stored in `horsies_run_recovery_failures`.
     EndedWorkflowRunningNode { task_index: i32 },
 }
 
 impl RecoveryCase {
-    /// The value stored in `last_case` (the baseline CHECK `horsies_workflow_recovery_failures_case_known` names
+    /// The value stored in `last_case` (the baseline CHECK `horsies_run_recovery_failures_case_known` names
     /// the five workflow recovery cases), and the case that a limit error or a failure log names. The two cases
     /// that are never counted there appear only in failure logs, and `phase2_progression` also in its limit error.
     pub(crate) fn stored_name(self) -> &'static str {
         match self {
             Self::PendingTerminalDeps { .. } => "pending_terminal_deps",
             Self::ReadyNotEnqueued { .. } => "ready_not_enqueued",
-            Self::ReadySubworkflowNotStarted { .. } => "ready_subworkflow_not_started",
+            Self::ReadySubworkflowNotStarted { .. } => "ready_child_graph_not_started",
             Self::CompletedChildParentNotUpdated { .. } => "completed_child_parent_not_updated",
-            Self::TerminalWorkflowRunning => "terminal_workflow_running",
+            Self::TerminalWorkflowRunning => "all_nodes_terminal_run_active",
             Self::Phase2Progression { .. } => "phase2_progression",
             Self::EndedWorkflowRunningNode { .. } => "ended_workflow_running_node",
         }
@@ -339,7 +339,7 @@ pub(crate) enum FailureRecord {
     LimitReached,
 }
 
-/// What `horsies_workflow_recovery_record_raise` did with one persistent raise.
+/// What `horsies_run_recovery_record_raise` did with one persistent raise.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RaiseRecorded {
     /// The workflow row is gone; nothing written.
@@ -364,9 +364,9 @@ pub(crate) enum RaiseRecorded {
 /// The limit error in the two forms it is stored in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LimitPayloads {
-    /// `horsies_workflows.error`: the error itself.
+    /// `horsies_runs.error`: the error itself.
     pub(crate) workflow_error_json: String,
-    /// `horsies_workflow_tasks.result` of the candidate's node: the error in its result envelope.
+    /// `horsies_graph_nodes.result` of the candidate's node: the error in its result envelope.
     pub(crate) node_result_json: String,
 }
 
@@ -474,7 +474,7 @@ pub(crate) async fn record_candidate_failure(
     }
 }
 
-/// Counts one persistent failure with `horsies_workflow_recovery_record_raise`, one statement in autocommit on
+/// Counts one persistent failure with `horsies_run_recovery_record_raise`, one statement in autocommit on
 /// the reserve (the reaper's class). The function builds the limit error from the stored count.
 ///
 /// Errors: [`WorkflowError::Broker`] when the statement failed (nothing counted, or `OutcomeUnknown`);
@@ -515,7 +515,7 @@ async fn record_raise(
     Ok(raise_recorded(rows)?)
 }
 
-/// Decodes the one row of `horsies_workflow_recovery_record_raise`. Pure.
+/// Decodes the one row of `horsies_run_recovery_record_raise`. Pure.
 pub(crate) fn raise_recorded(rows: Vec<Row>) -> Result<RaiseRecorded, StepContractError> {
     let row = one_row(rows, &RECORD_RAISE)?;
     let outcome: String = column(&row, &RECORD_RAISE, "outcome")?;
@@ -635,7 +635,7 @@ pub(crate) async fn reset_recovered_counts(
         .iter()
         .map(|row| -> Result<ResetCount, RowDecodeError> {
             Ok(ResetCount {
-                workflow_id: column(row, &RESET_RECOVERED_COUNTS, "workflow_id")?,
+                workflow_id: column(row, &RESET_RECOVERED_COUNTS, "run_id")?,
                 failed_passes: column(row, &RESET_RECOVERED_COUNTS, "failed_passes")?,
             })
         })
@@ -673,7 +673,7 @@ pub(crate) fn recovery_limit_error(
 ) -> TaskError {
     let error_type = stored_error_type(failure.error_type());
     TaskError {
-        error_code: OperationalCode::WorkflowRecoveryLimitReached.into(),
+        error_code: OperationalCode::RunRecoveryLimitReached.into(),
         message: Some(format!(
             "Workflow recovery raised a persistent error in {failed_passes} passes. \
              Last case: {}. Last raise: {error_type}: {}",
@@ -683,9 +683,9 @@ pub(crate) fn recovery_limit_error(
         exception: None,
         data: Some(crate::core::codec::JsonText::of_engine_value(
             &serde_json::json!({
-                "workflow_id": workflow_id.to_string(),
+                "run_id": workflow_id.to_string(),
                 "case": case.stored_name(),
-                "task_index": case.task_index(),
+                "node_index": case.task_index(),
                 "failed_passes": failed_passes,
                 "exception_type": error_type,
             }),
@@ -760,11 +760,11 @@ mod tests {
 
     async fn seed_workflow(pool: &TestPool, workflow_id: Uuid, status: &str, error: Option<&str>) {
         sql::query(
-            "INSERT INTO horsies_workflows (
+            "INSERT INTO horsies_runs (
                  id, name, definition_key, status, on_error, error, depth,
-                 root_workflow_id, sent_at, created_at, started_at, updated_at
+                 root_run_id, sent_at, created_at, started_at, updated_at, form, build_stage
              ) VALUES ($1, 'recovery_limit', $2, $3, 'fail', $4, 0, $1,
-                       NOW(), NOW(), NOW(), NOW())",
+                       NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')",
         )
         .bind(workflow_id)
         .bind(format!("test.recovery-limit.{workflow_id}"))
@@ -781,14 +781,14 @@ mod tests {
             _ => None,
         };
         sql::query(
-            "INSERT INTO horsies_workflow_tasks (
-                 downstream_subworkflow, id, workflow_id, task_index, node_id, task_name, input,
-                 queue_name, priority, dependencies, allow_failed_deps, join_type,
+            "INSERT INTO horsies_graph_nodes (
+                 downstream_child_graph, id, run_id, node_index, node_id, task_name, input,
+                 queue_name, priority, dependencies, allow_failed_dependencies, join_type,
                  max_retries, execution, retention_class_key, status, task_id,
-                 is_subworkflow, created_at
+                 node_kind, created_at
              ) VALUES ('NONE', $1, $2, $3, $4, 'recovery_limit_task', '{}', 'default', 100,
-                       '{}', FALSE, 'all', 0, 'ISOLATED', 'forever', $5, $6,
-                       FALSE, NOW())",
+                       '{}', 'NONE', 'all', 0, 'ISOLATED', 'forever', $5, $6,
+                       'TASK', NOW())",
         )
         .bind(Uuid::new_v4())
         .bind(workflow_id)
@@ -803,7 +803,7 @@ mod tests {
 
     async fn failed_passes(pool: &TestPool, workflow_id: Uuid) -> Option<i32> {
         sql::query_scalar(
-            "SELECT failed_passes FROM horsies_workflow_recovery_failures WHERE workflow_id = $1",
+            "SELECT failed_passes FROM horsies_run_recovery_failures WHERE run_id = $1",
         )
         .bind(workflow_id)
         .fetch_optional(pool)
@@ -815,7 +815,7 @@ mod tests {
         pool: &TestPool,
         workflow_id: Uuid,
     ) -> (String, Option<String>) {
-        sql::query_as("SELECT status, error FROM horsies_workflows WHERE id = $1")
+        sql::query_as("SELECT status, error FROM horsies_runs WHERE id = $1")
             .bind(workflow_id)
             .fetch_one(pool)
             .await
@@ -829,7 +829,7 @@ mod tests {
     ) -> (String, Option<String>, bool) {
         sql::query_as(
             "SELECT status, result, completed_at IS NOT NULL
-             FROM horsies_workflow_tasks WHERE workflow_id = $1 AND task_index = $2",
+             FROM horsies_graph_nodes WHERE run_id = $1 AND node_index = $2",
         )
         .bind(workflow_id)
         .bind(task_index)
@@ -867,7 +867,7 @@ mod tests {
             ),
             (
                 RecoveryCase::ReadySubworkflowNotStarted { task_index: 3 },
-                "ready_subworkflow_not_started",
+                "ready_child_graph_not_started",
                 Some(3),
             ),
             (
@@ -879,7 +879,7 @@ mod tests {
             ),
             (
                 RecoveryCase::TerminalWorkflowRunning,
-                "terminal_workflow_running",
+                "all_nodes_terminal_run_active",
                 None,
             ),
             (
@@ -966,10 +966,7 @@ mod tests {
             &validation("node options do not parse"),
             25,
         );
-        assert_eq!(
-            error.error_code.to_string(),
-            "WORKFLOW_RECOVERY_LIMIT_REACHED"
-        );
+        assert_eq!(error.error_code.to_string(), "RUN_RECOVERY_LIMIT_REACHED");
         let message = error.message.clone().unwrap();
         assert!(message.contains("25 passes"));
         assert!(message.contains("Last case: ready_not_enqueued"));
@@ -978,9 +975,9 @@ mod tests {
         assert_eq!(
             error.data_value(),
             Some(serde_json::json!({
-                "workflow_id": workflow_id.to_string(),
+                "run_id": workflow_id.to_string(),
                 "case": "ready_not_enqueued",
-                "task_index": 3,
+                "node_index": 3,
                 "failed_passes": 25,
                 "exception_type": "Validation",
             }))
@@ -1008,7 +1005,7 @@ mod tests {
             serde_json::to_value(&node_error).unwrap()
         );
         assert_eq!(
-            serde_json::to_value(&workflow_error).unwrap()["data"]["task_index"],
+            serde_json::to_value(&workflow_error).unwrap()["data"]["node_index"],
             serde_json::Value::Null
         );
     }
@@ -1105,7 +1102,7 @@ mod tests {
     async fn a_workflow_counts_once_per_pass() {
         let pool = crate::test_support::migrated_pool().await;
         let workflow_id = Uuid::new_v4();
-        seed_workflow(&pool, workflow_id, "RUNNING", None).await;
+        seed_workflow(&pool, workflow_id, "ACTIVE", None).await;
         seed_node(&pool, workflow_id, 0, "PENDING").await;
         seed_node(&pool, workflow_id, 1, "READY").await;
 
@@ -1137,8 +1134,8 @@ mod tests {
         assert_eq!(failed_passes(&pool, workflow_id).await, Some(2));
         let (last_case, last_task_index, last_error_type): (String, Option<i32>, String) =
             sql::query_as(
-                "SELECT last_case, last_task_index, last_error_type
-                 FROM horsies_workflow_recovery_failures WHERE workflow_id = $1",
+                "SELECT last_case, last_node_index, last_error_type
+                 FROM horsies_run_recovery_failures WHERE run_id = $1",
             )
             .bind(workflow_id)
             .fetch_one(&pool)
@@ -1149,7 +1146,7 @@ mod tests {
         assert_eq!(last_error_type, "Validation");
         assert_eq!(
             workflow_status_and_error(&pool, workflow_id).await,
-            ("RUNNING".to_owned(), None)
+            ("ACTIVE".to_owned(), None)
         );
         assert_eq!(node_state(&pool, workflow_id, 1).await.0, "READY");
     }
@@ -1158,7 +1155,7 @@ mod tests {
     async fn the_limit_fails_a_workflow_with_no_live_node() {
         let pool = crate::test_support::migrated_pool().await;
         let workflow_id = Uuid::new_v4();
-        seed_workflow(&pool, workflow_id, "RUNNING", None).await;
+        seed_workflow(&pool, workflow_id, "ACTIVE", None).await;
         seed_node(&pool, workflow_id, 0, "READY").await;
         seed_node(&pool, workflow_id, 1, "PENDING").await;
         seed_node(&pool, workflow_id, 2, "COMPLETED").await;
@@ -1202,10 +1199,7 @@ mod tests {
         let (status, error) = workflow_status_and_error(&pool, workflow_id).await;
         assert_eq!(status, "FAILED");
         let error: TaskError = serde_json::from_str(&error.unwrap()).unwrap();
-        assert_eq!(
-            error.error_code.to_string(),
-            "WORKFLOW_RECOVERY_LIMIT_REACHED"
-        );
+        assert_eq!(error.error_code.to_string(), "RUN_RECOVERY_LIMIT_REACHED");
         let (node_status, node_result, node_done) = node_state(&pool, workflow_id, 0).await;
         assert_eq!(node_status, "FAILED");
         assert!(node_done);
@@ -1224,7 +1218,7 @@ mod tests {
         let workflow_id = Uuid::new_v4();
         let first_error =
             serde_json::to_string(&TaskError::custom("FIRST", "first failure").unwrap()).unwrap();
-        seed_workflow(&pool, workflow_id, "RUNNING", Some(&first_error)).await;
+        seed_workflow(&pool, workflow_id, "ACTIVE", Some(&first_error)).await;
         seed_node(&pool, workflow_id, 0, "RUNNING").await;
         seed_node(&pool, workflow_id, 1, "PENDING").await;
         let case = RecoveryCase::TerminalWorkflowRunning;
@@ -1251,7 +1245,7 @@ mod tests {
 
         assert_eq!(
             workflow_status_and_error(&pool, workflow_id).await,
-            ("RUNNING".to_owned(), Some(first_error))
+            ("ACTIVE".to_owned(), Some(first_error))
         );
         assert_eq!(node_state(&pool, workflow_id, 0).await.0, "RUNNING");
         assert_eq!(node_state(&pool, workflow_id, 1).await.0, "SKIPPED");
@@ -1297,7 +1291,7 @@ mod tests {
     async fn a_panicking_candidate_counts_toward_the_bound() {
         let pool = crate::test_support::migrated_pool().await;
         let workflow_id = Uuid::new_v4();
-        seed_workflow(&pool, workflow_id, "RUNNING", None).await;
+        seed_workflow(&pool, workflow_id, "ACTIVE", None).await;
         seed_node(&pool, workflow_id, 0, "PENDING").await;
 
         let outcome = run_recovery_candidate(
@@ -1313,7 +1307,7 @@ mod tests {
             CandidateOutcome::Failed(FailureRecord::Counted)
         ));
         let last_error_type: String = sql::query_scalar(
-            "SELECT last_error_type FROM horsies_workflow_recovery_failures WHERE workflow_id = $1",
+            "SELECT last_error_type FROM horsies_run_recovery_failures WHERE run_id = $1",
         )
         .bind(workflow_id)
         .fetch_one(&pool)
@@ -1330,14 +1324,14 @@ mod tests {
             .unwrap();
         let running = Uuid::new_v4();
         let paused = Uuid::new_v4();
-        seed_workflow(&pool, running, "RUNNING", None).await;
+        seed_workflow(&pool, running, "ACTIVE", None).await;
         seed_workflow(&pool, paused, "PAUSED", None).await;
         for workflow_id in [running, paused] {
             sql::query(
-                "INSERT INTO horsies_workflow_recovery_failures (
-                     workflow_id, failed_passes, last_pass_id, first_failed_at,
-                     last_failed_at, last_case, last_task_index, last_error_type
-                 ) VALUES ($1, 1000, $2, NOW(), NOW(), 'terminal_workflow_running', NULL, 'Panic')",
+                "INSERT INTO horsies_run_recovery_failures (
+                     run_id, failed_passes, last_pass_id, first_failed_at,
+                     last_failed_at, last_case, last_node_index, last_error_type
+                 ) VALUES ($1, 1000, $2, NOW(), NOW(), 'all_nodes_terminal_run_active', NULL, 'Panic')",
             )
             .bind(workflow_id)
             .bind(Uuid::new_v4())
@@ -1457,14 +1451,14 @@ mod tests {
         let not_recovered = Uuid::new_v4();
         let recovered_with_no_count = Uuid::new_v4();
         for workflow_id in [recovered, not_recovered, recovered_with_no_count] {
-            seed_workflow(&pool, workflow_id, "RUNNING", None).await;
+            seed_workflow(&pool, workflow_id, "ACTIVE", None).await;
         }
         for workflow_id in [recovered, not_recovered] {
             sql::query(
-                "INSERT INTO horsies_workflow_recovery_failures (
-                     workflow_id, failed_passes, last_pass_id, first_failed_at,
-                     last_failed_at, last_case, last_task_index, last_error_type
-                 ) VALUES ($1, 2, $2, NOW(), NOW(), 'terminal_workflow_running', NULL, 'Validation')",
+                "INSERT INTO horsies_run_recovery_failures (
+                     run_id, failed_passes, last_pass_id, first_failed_at,
+                     last_failed_at, last_case, last_node_index, last_error_type
+                 ) VALUES ($1, 2, $2, NOW(), NOW(), 'all_nodes_terminal_run_active', NULL, 'Validation')",
             )
             .bind(workflow_id)
             .bind(Uuid::new_v4())

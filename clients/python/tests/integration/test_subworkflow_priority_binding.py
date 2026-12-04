@@ -102,7 +102,7 @@ class TestSubworkflowPriorityBinding:
         parent_id = r.ok_value.workflow_id
         child_id = (
             await session.execute(
-                text('SELECT id FROM horsies_workflows WHERE parent_workflow_id = :p'),
+                text('SELECT id FROM horsies_runs WHERE parent_run_id = :p'),
                 {'p': parent_id},
             )
         ).scalar()
@@ -114,9 +114,9 @@ class TestSubworkflowPriorityBinding:
                     SELECT t.priority AS task_priority,
                            t.queue_name AS task_queue,
                            wt.priority AS wt_priority
-                    FROM horsies_workflow_tasks wt
+                    FROM horsies_graph_nodes wt
                     JOIN horsies_tasks t ON t.id = wt.task_id
-                    WHERE wt.workflow_id = :wf AND wt.node_id = 'scrape'
+                    WHERE wt.run_id = :wf AND wt.node_id = 'scrape'
                 """),
                 {'wf': str(child_id)},
             )

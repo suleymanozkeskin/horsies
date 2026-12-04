@@ -35,7 +35,7 @@ describe('graphNodeFacts', () => {
       )
     ).toEqual(['Sub-workflow: 3 child nodes, 1 failed. Double-click to open it.']);
     // A child run that is not there yet has no count and nothing to open.
-    expect(graphNodeFacts(node({ is_sub_workflow: true }), 'RUNNING')).toEqual(['Sub-workflow.']);
+    expect(graphNodeFacts(node({ is_sub_workflow: true }), 'ACTIVE')).toEqual(['Sub-workflow.']);
   });
 
   it('says what the badge of a node that runs on under a cancelled run is', () => {

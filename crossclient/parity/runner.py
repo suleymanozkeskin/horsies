@@ -499,18 +499,18 @@ _ATTEMPTS_SQL: Final[LiteralString] = (
     'WHERE task_id = %s ORDER BY attempt'
 )
 _NODES_SQL: Final[LiteralString] = (
-    'SELECT task_index, status, task_id FROM horsies_workflow_tasks '
-    'WHERE workflow_id = %s ORDER BY task_index'
+    'SELECT node_index, status, task_id FROM horsies_graph_nodes '
+    'WHERE run_id = %s ORDER BY node_index'
 )
-_WORKFLOW_SQL: Final[LiteralString] = 'SELECT status FROM horsies_workflows WHERE id = %s'
+_WORKFLOW_SQL: Final[LiteralString] = 'SELECT status FROM horsies_runs WHERE id = %s'
 _WORKFLOW_TASKS_SQL: Final[LiteralString] = (
-    'SELECT wt.task_id FROM horsies_workflow_tasks wt '
-    'JOIN horsies_workflows w ON w.id = wt.workflow_id '
-    'WHERE (w.id = ANY(%s) OR w.root_workflow_id = ANY(%s)) AND wt.task_id IS NOT NULL'
+    'SELECT wt.task_id FROM horsies_graph_nodes wt '
+    'JOIN horsies_runs w ON w.id = wt.run_id '
+    'WHERE (w.id = ANY(%s) OR w.root_run_id = ANY(%s)) AND wt.task_id IS NOT NULL'
 )
 _OPEN_WORKFLOWS_SQL: Final[LiteralString] = (
-    'SELECT count(*) FROM horsies_workflows '
-    'WHERE (id = ANY(%s) OR root_workflow_id = ANY(%s)) '
+    'SELECT count(*) FROM horsies_runs '
+    'WHERE (id = ANY(%s) OR root_run_id = ANY(%s)) '
     "AND status NOT IN ('COMPLETED', 'FAILED', 'CANCELLED', 'EXPIRED')"
 )
 _ENDED_TASKS_SQL: Final[LiteralString] = (

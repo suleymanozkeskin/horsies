@@ -90,11 +90,11 @@ CREATE FUNCTION fixture_task(p_id uuid, p_class text) RETURNS void LANGUAGE sql 
         created_at, command_fingerprint_version, command_fingerprint, idempotency_key_digest, status, enqueued_at,
         claimed_at, claimed_by_worker_id, claim_expires_at, started_at, finalizing_at, finalizing_by_worker_id,
         worker_pid, worker_hostname, worker_process_name, retry_count, max_retries, next_retry_at, good_until,
-        is_workflow_task, updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
+        task_origin, updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
     ) VALUES (
         p_id, 'fixture.task', 'default', 50, '{"c":1}', NULL, 'ISOLATED', p_class, now(), now(),
         1, sha256(convert_to(p_id::text, 'UTF8')), NULL, 'RUNNING', now(), now(), 'w1', NULL, now(),
-        NULL, NULL, NULL, NULL, NULL, 0, 3, NULL, NULL, FALSE, now(), TRUE, NULL, NULL
+        NULL, NULL, NULL, NULL, NULL, 0, 3, NULL, NULL, 'PLAIN', now(), TRUE, NULL, NULL
     )
 $$;
 

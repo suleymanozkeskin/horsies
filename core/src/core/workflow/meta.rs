@@ -33,9 +33,9 @@ pub struct WorkflowMetadata {
     /// UUID of the workflow instance.
     pub workflow_id: Uuid,
 
-    /// Index of the current node within the workflow. The stored key keeps
-    /// the schema name `task_index`: the SQL function that writes the
-    /// metadata writes that key.
+    /// Index of the current node within the workflow. The serde form names it `task_index`, as the
+    /// `workflow_context` field of [`super::context::WorkflowContext`]; the stored metadata payload
+    /// ([`super::context::WORKFLOW_META_KWARG`]) names it `node_index`.
     #[serde(rename = "task_index")]
     pub node_index: i32,
 

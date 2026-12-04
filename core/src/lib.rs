@@ -62,16 +62,16 @@ pub use crate::core::{
     PausedAgeRefused, PausedWorkflowAge, PayloadPolicy, PostgresConfig, PostgresConfigError,
     QueueMode, RecoveryConfig, RecoveryConfigError, ResilienceConfigError, ResolvedHeldResults,
     ResultSlot, RetentionChoice, RetentionClassKeyRefused, RetentionConfig, RetentionConfigError,
-    RetrievalCode, RetryPolicy, RetryPolicyError, ScheduleConfig, SchedulePattern, SentKey,
-    StartRefusalCause, SubWorkflowFailure, SubWorkflowParameters, SubWorkflowSummary, SuccessCase,
-    SuccessPolicy, TaskAttemptInfo, TaskAttemptOutcome, TaskError, TaskErrorCode, TaskErrorKind,
-    TaskInfo, TaskOptions, TaskRegistry, TaskResult, TaskSchedule, TaskSendError,
+    RetrievalCode, RetryPolicy, RetryPolicyError, RunState, ScheduleConfig, SchedulePattern,
+    SentKey, StartRefusalCause, SubWorkflowFailure, SubWorkflowParameters, SubWorkflowSummary,
+    SuccessCase, SuccessPolicy, TaskAttemptInfo, TaskAttemptOutcome, TaskError, TaskErrorCode,
+    TaskErrorKind, TaskInfo, TaskOptions, TaskRegistry, TaskResult, TaskSchedule, TaskSendError,
     TaskSendErrorCode, TaskSendPayload, TaskSendResult, TaskStatus, ValidationReport, Weekday,
     WeeklySchedule, WorkerResilienceConfig, WorkflowContext, WorkflowHandleError,
     WorkflowHandleErrorCode, WorkflowMetadata, WorkflowNodeStatus, WorkflowSpec,
-    WorkflowStartError, WorkflowStartErrorCode, WorkflowStartResult, WorkflowStatus,
-    DEFAULT_CANCEL_GRACE_MS, TASK_TERMINAL_STATES, UNDECLARED_LABEL, WF_TASK_TERMINAL_VALUES,
-    WORKFLOW_NODE_TERMINAL_STATES, WORKFLOW_TERMINAL_STATES,
+    WorkflowStartError, WorkflowStartErrorCode, WorkflowStartResult, DEFAULT_CANCEL_GRACE_MS,
+    TASK_TERMINAL_STATES, UNDECLARED_LABEL, WF_TASK_TERMINAL_VALUES, WORKFLOW_NODE_TERMINAL_STATES,
+    WORKFLOW_TERMINAL_STATES,
 };
 pub use crate::core::{AppConfig, HorsiesError};
 // A user value kept as its stored text: a sub-workflow summary output, the `data` of a task error.
@@ -93,8 +93,9 @@ pub use crate::broker::{PoolProfile, PoolSettingsError, RowDecodeError};
 // `BrokerError::ReleaseLineSuperseded`, `BrokerError::ReleaseLine`).
 pub use crate::broker::release_line::{
     upgrade_connect_failed_report, upgrade_report, withdraw_report, AdvanceRequester, AdvanceState,
-    AdvanceWithdrawn, LineStage, LivenessLock, ReleaseLine, ReleaseLineMigrationFailed,
-    ReleaseLineRefusal, StoredLine, UpgradeCancel, UpgradeError, UpgradeOutcome, UpgradeReport,
+    AdvanceWithdrawn, CustomCodeFinding, CustomCodeFindings, CustomCodePlace, HeldCustomCode,
+    LineStage, LivenessLock, ReleaseLine, ReleaseLineMigrationFailed, ReleaseLineRefusal,
+    StoredLine, UnreadAttemptArchive, UpgradeCancel, UpgradeError, UpgradeOutcome, UpgradeReport,
     WaitedRecord, WaitedWorker, WithdrawError, WorkerListReach, RELEASE_LINE,
 };
 // The node read of a task by its id: the workflow facts of the span of an
@@ -119,9 +120,11 @@ pub use crate::core::history::periods::RetentionDays;
 
 // The baseline SQL files, which horsies._core hands to the Python install,
 // and every SQL file of the migration chain, for the test harnesses. The
-// versions of the Exclusive migrations, for the contract snapshot.
+// versions of the migrations that run only in an advance, for the contract
+// snapshot.
 pub use crate::broker::migrations::{
-    exclusive_migration_versions, migration_sql_file_texts, BASELINE_SQL_FILE_TEXTS,
+    advance_migration_versions, migration_sql_file_texts, InstallThroughError,
+    BASELINE_SQL_FILE_TEXTS,
 };
 // The payload of the gap notice of a channel, for the contract check, which
 // ties it to its protocol item.
@@ -161,6 +164,8 @@ pub use crate::broker::{
 };
 pub use crate::core::history::enqueue::SendPart;
 pub use crate::worker::execution::FinalizingMark;
+/// The origin of a claimed task row ([`ClaimedRow::task_origin`]).
+pub use crate::worker::executor::protocol::{TaskOrigin, UnknownTaskOrigin};
 pub use crate::worker::finalize_batch::{
     BatchOutcomes, BatchWriteError, PlainSuccess, SuccessBatch, SuccessBatchError,
     FUSED_BATCH_MAX_ROWS,

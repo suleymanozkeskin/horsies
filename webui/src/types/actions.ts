@@ -1,7 +1,7 @@
 // Action request/response shapes for the mutating endpoints.
 
 import type { TaskStatus } from '@/types/tasks';
-import type { WorkflowStatus } from '@/types/workflows';
+import type { WorkflowRunState } from '@/types/workflows';
 
 /** The four actions the UI can invoke. Task retry and workflow restart do not exist. */
 export type ActionKind =
@@ -44,5 +44,5 @@ export const SCHEMA_INCOMPATIBLE_CODE = 'SCHEMA_INCOMPATIBLE';
 /** 409 body. `current_status` is the freshly re-read server status. */
 export interface ConflictBody {
   code: ConflictCode;
-  current_status: TaskStatus | WorkflowStatus | null;
+  current_status: TaskStatus | WorkflowRunState | null;
 }

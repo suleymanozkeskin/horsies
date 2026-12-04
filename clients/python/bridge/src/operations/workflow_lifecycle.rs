@@ -1,6 +1,6 @@
 //! The pause and the cancel of a workflow through the core:
-//! `horsies_workflow_pause` (`PostgresBroker::pause_workflow`) and
-//! `horsies_workflow_cancel` (`PostgresBroker::cancel_workflow`).
+//! `horsies_run_pause` (`PostgresBroker::pause_workflow`) and
+//! `horsies_run_cancel` (`PostgresBroker::cancel_workflow`).
 //!
 //! The outcome is one class per answer. Pause: `WorkflowPaused`,
 //! `WorkflowNotRunning`, `WorkflowAbsent`, or a failure. Cancel:

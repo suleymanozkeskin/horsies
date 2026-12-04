@@ -47,21 +47,21 @@ async def _task_sent_at(
     rows = (
         await session.execute(
             text("""
-                SELECT wt.task_index, t.sent_at
-                FROM horsies_workflow_tasks wt
+                SELECT wt.node_index, t.sent_at
+                FROM horsies_graph_nodes wt
                 JOIN horsies_tasks t ON t.id = wt.task_id
-                WHERE wt.workflow_id = :wf
+                WHERE wt.run_id = :wf
             """),
             {'wf': workflow_id},
         )
     ).fetchall()
-    return {row.task_index: row.sent_at for row in rows}
+    return {row.node_index: row.sent_at for row in rows}
 
 
 async def _workflow_sent_at(session: AsyncSession, workflow_id: str) -> datetime:
     value = (
         await session.execute(
-            text('SELECT sent_at FROM horsies_workflows WHERE id = :wf'),
+            text('SELECT sent_at FROM horsies_runs WHERE id = :wf'),
             {'wf': workflow_id},
         )
     ).scalar_one()
@@ -127,7 +127,7 @@ class TestEngineTaskSentAt:
         assert not is_err(started), started
         child_id = (
             await session.execute(
-                text('SELECT id FROM horsies_workflows WHERE parent_workflow_id = :p'),
+                text('SELECT id FROM horsies_runs WHERE parent_run_id = :p'),
                 {'p': started.ok_value.workflow_id},
             )
         ).scalar_one()
@@ -173,7 +173,7 @@ class TestEngineTaskSentAt:
         assert not is_err(started), started
         leaf_id = (
             await session.execute(
-                text('SELECT id FROM horsies_workflows WHERE depth = 2 AND root_workflow_id = :r'),
+                text('SELECT id FROM horsies_runs WHERE depth = 2 AND root_run_id = :r'),
                 {'r': started.ok_value.workflow_id},
             )
         ).scalar_one()

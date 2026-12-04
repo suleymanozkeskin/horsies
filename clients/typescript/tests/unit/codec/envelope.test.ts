@@ -94,17 +94,17 @@ describe("stored task error rules", () => {
 
     const floatCount = summary.replace('"total_nodes":1', '"total_nodes":1.0');
     const engineKeyOutput = summary.replace("{", '{"output":{"__h_x":1},');
-    const head = `{"error_code":{"__builtin_task_code__":"SUB_WORKFLOW_FAILED"},"sub_workflow_id":"${id}"`;
-    const outcome = outcomeOf(JSON_KIND, `${ERROR_HEAD}${head},"sub_workflow_summary":${summary}}}`);
+    const head = `{"error_code":{"__builtin_task_code__":"CHILD_RUN_FAILED"},"child_run_id":"${id}"`;
+    const outcome = outcomeOf(JSON_KIND, `${ERROR_HEAD}${head},"child_run_summary":${summary}}}`);
 
     assert(outcome.kind === "failed" && outcome.error.subWorkflow?.summary.output === null);
     assert.equal(errorRule(`${head}}`), "ErrorMissingField");
-    assert.equal(errorRule(`${head},"sub_workflow_summary":{"status":"DONE"}}`), "ErrorFieldInvalid");
-    assert.equal(errorRule(`${head},"sub_workflow_summary":${floatCount}}`), "ErrorFieldInvalid");
-    const badId = '{"error_code":"X","sub_workflow_id":"not-a-uuid","sub_workflow_summary":{}}';
+    assert.equal(errorRule(`${head},"child_run_summary":{"status":"DONE"}}`), "ErrorFieldInvalid");
+    assert.equal(errorRule(`${head},"child_run_summary":${floatCount}}`), "ErrorFieldInvalid");
+    const badId = '{"error_code":"X","child_run_id":"not-a-uuid","child_run_summary":{}}';
 
     assert.equal(errorRule(badId), "ErrorFieldInvalid");
-    assert.equal(errorRule(`${head},"sub_workflow_summary":${engineKeyOutput}}`), "ErrorDataRefused");
+    assert.equal(errorRule(`${head},"child_run_summary":${engineKeyOutput}}`), "ErrorDataRefused");
   });
 
   test("the sub-workflow id: each form that the core reads gives the lower-case hyphenated form", () => {
@@ -118,7 +118,7 @@ describe("stored task error rules", () => {
       `{${canonical}}`,
       `URN:UUID:${canonical}`,
     ]) {
-      const error = `{"error_code":"X","sub_workflow_id":"${id}","sub_workflow_summary":${summary}}`;
+      const error = `{"error_code":"X","child_run_id":"${id}","child_run_summary":${summary}}`;
       const outcome = outcomeOf(JSON_KIND, `${ERROR_HEAD}${error}}`);
 
       assert(outcome.kind === "failed", id);
@@ -126,14 +126,14 @@ describe("stored task error rules", () => {
     }
 
     for (const id of [`{${canonical}`, `${canonical}0`, canonical.replace("-", ""), `urn:${canonical}`]) {
-      const error = `{"error_code":"X","sub_workflow_id":"${id}","sub_workflow_summary":${summary}}`;
+      const error = `{"error_code":"X","child_run_id":"${id}","child_run_summary":${summary}}`;
 
       assert.equal(errorRule(error), "ErrorFieldInvalid", id);
     }
   });
 
-  test("sub-workflow keys on an error without sub_workflow_id are unknown", () => {
-    assert.equal(errorRule('{"error_code":"X","sub_workflow_summary":{}}'), "ErrorUnknownKey");
+  test("sub-workflow keys on an error without child_run_id are unknown", () => {
+    assert.equal(errorRule('{"error_code":"X","child_run_summary":{}}'), "ErrorUnknownKey");
   });
 });
 

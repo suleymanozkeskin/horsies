@@ -1,7 +1,7 @@
 //! The writer of CANCEL_ADMIN, `horsies_cancel_task` (Python
 //! `TestCancelTask`), the attempt that it records for a RUNNING task and the
 //! cancel notice to the worker (migration 1003), and the read of the
-//! cancelled runs of a worker, `horsies_cancelled_runs`.
+//! cancelled runs of a worker, `horsies_cancelled_claims`.
 
 use std::time::Duration;
 
@@ -19,14 +19,14 @@ const CANCEL_CHANNEL: &str = "horsies_task_cancel";
 /// How long a case waits for the notifications of a committed statement.
 const NOTIFY_WAIT: Duration = Duration::from_millis(500);
 
-/// The most pairs that one call of `horsies_cancelled_runs` takes.
+/// The most pairs that one call of `horsies_cancelled_claims` takes.
 const CANCELLED_RUNS_MAX_PAIRS: usize = 1000;
 
 /// The read of the cancelled runs of a worker. Parameters: `$1` task ids,
 /// `$2` claim generations.
 const CANCELLED_RUNS_SQL: &str = "
     SELECT task_id, claimed_at
-    FROM horsies_cancelled_runs(CAST($1 AS uuid[]), CAST($2 AS timestamptz[]))
+    FROM horsies_cancelled_claims(CAST($1 AS uuid[]), CAST($2 AS timestamptz[]))
 ";
 
 /// The due time and the start of the live row. Parameter `$1` is the task
@@ -112,7 +112,7 @@ async fn archive_of(session: &Session, task_id: Uuid) -> (AttemptArchive, String
     (archive, text)
 }
 
-/// The pairs that `horsies_cancelled_runs` returns for `pairs`.
+/// The pairs that `horsies_cancelled_claims` returns for `pairs`.
 async fn cancelled_runs(
     session: &Session,
     pairs: &[(Uuid, DateTime<Utc>)],
@@ -129,7 +129,7 @@ async fn cancelled_runs(
 #[tokio::test]
 async fn applies_with_the_operator_owned_literals_and_pre_image() {
     let session = covered().await;
-    let task_id = seed(&session, &Seed::claimed_by_this_worker("CLAIMED", false)).await;
+    let task_id = seed(&session, &Seed::claimed_by_this_worker("CLAIMED", "PLAIN")).await;
 
     let terminal_at = match cancel_admin(&session, task_id, false).await {
         TerminalizationOutcome::Applied {
@@ -181,7 +181,7 @@ async fn applies_with_the_operator_owned_literals_and_pre_image() {
 async fn running_requires_explicit_permission() {
     let session = covered().await;
 
-    let refused_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", false)).await;
+    let refused_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", "PLAIN")).await;
     match cancel_admin(&session, refused_id, false).await {
         TerminalizationOutcome::SourceStateConflict { observed, .. } => {
             assert_eq!(observed.status, Some(TaskStatus::Running));
@@ -189,7 +189,7 @@ async fn running_requires_explicit_permission() {
         other => panic!("expected SourceStateConflict: {other:?}"),
     }
 
-    let allowed_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", false)).await;
+    let allowed_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", "PLAIN")).await;
     match cancel_admin(&session, allowed_id, true).await {
         TerminalizationOutcome::Applied { observed, .. } => {
             assert_eq!(observed.status, Some(TaskStatus::Running));
@@ -201,7 +201,11 @@ async fn running_requires_explicit_permission() {
 #[tokio::test]
 async fn a_workflow_backing_task_is_never_administratively_cancelled() {
     let session = covered().await;
-    let task_id = seed(&session, &Seed::claimed_by_this_worker("CLAIMED", true)).await;
+    let task_id = seed(
+        &session,
+        &Seed::claimed_by_this_worker("CLAIMED", "GRAPH_NODE"),
+    )
+    .await;
 
     let outcome = cancel_admin(&session, task_id, false).await;
     assert!(
@@ -214,7 +218,7 @@ async fn a_workflow_backing_task_is_never_administratively_cancelled() {
 #[tokio::test]
 async fn replay_is_already_applied() {
     let session = covered().await;
-    let task_id = seed(&session, &Seed::claimed_by_this_worker("CLAIMED", false)).await;
+    let task_id = seed(&session, &Seed::claimed_by_this_worker("CLAIMED", "PLAIN")).await;
     let _first = cancel_admin(&session, task_id, false).await;
 
     match cancel_admin(&session, task_id, false).await {
@@ -228,7 +232,7 @@ async fn replay_is_already_applied() {
 #[tokio::test]
 async fn a_finished_task_of_another_kind_is_never_overwritten() {
     let session = covered().await;
-    let task_id = seed(&session, &Seed::claimed_by_this_worker("CLAIMED", false)).await;
+    let task_id = seed(&session, &Seed::claimed_by_this_worker("CLAIMED", "PLAIN")).await;
     force_terminal(&session, task_id, "CANCELLED", "CANCEL_ORPHAN").await;
 
     match cancel_admin(&session, task_id, true).await {
@@ -261,7 +265,7 @@ async fn absence_is_an_outcome() {
 async fn a_running_cancel_records_the_cancelled_attempt_and_sends_one_notice() {
     let session = covered().await;
     listen_for_cancels(&session).await;
-    let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", false)).await;
+    let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", "PLAIN")).await;
     let first_claimed_at = generation() - chrono::Duration::seconds(30);
     let marked_at = generation() + chrono::Duration::seconds(5);
     let _changed = run(
@@ -342,7 +346,7 @@ async fn a_running_cancel_records_the_cancelled_attempt_and_sends_one_notice() {
 #[tokio::test]
 async fn a_running_cancel_after_a_retry_records_the_next_attempt() {
     let session = covered().await;
-    let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", false)).await;
+    let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", "PLAIN")).await;
     requeued_after_failed_attempt(&session, task_id, ATTEMPT_ONE_REASON).await;
 
     let _applied = cancel_admin(&session, task_id, true).await;
@@ -377,9 +381,9 @@ async fn a_pending_or_claimed_cancel_writes_no_attempt_and_sends_no_notice() {
                 status,
                 worker_id: None,
                 claimed_at: None,
-                is_workflow_task: false,
+                task_origin: "PLAIN",
             },
-            _ => Seed::claimed_by_this_worker(status, false),
+            _ => Seed::claimed_by_this_worker(status, "PLAIN"),
         };
         let task_id = seed(&session, &seed_row).await;
 
@@ -411,7 +415,7 @@ async fn a_refused_or_replayed_cancel_sends_no_notice() {
     let session = covered().await;
     listen_for_cancels(&session).await;
 
-    let running = seed(&session, &Seed::claimed_by_this_worker("RUNNING", false)).await;
+    let running = seed(&session, &Seed::claimed_by_this_worker("RUNNING", "PLAIN")).await;
     let refused = cancel_admin(&session, running, false).await;
     assert!(
         matches!(refused, TerminalizationOutcome::SourceStateConflict { .. }),
@@ -484,7 +488,7 @@ async fn the_attempt_checks_refuse_a_retried_cancel_and_a_cancel_with_worker_fac
         ),
     ];
     for (case, will_retry, placed_at, last_seen_at, constraint) in cases {
-        let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", false)).await;
+        let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", "PLAIN")).await;
         let inserted = session
             .client()
             .execute(
@@ -512,7 +516,7 @@ async fn the_attempt_checks_refuse_a_retried_cancel_and_a_cancel_with_worker_fac
         assert_eq!(database_error.constraint(), Some(constraint), "{case}");
     }
 
-    let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", false)).await;
+    let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", "PLAIN")).await;
     let accepted = run(
         &session,
         "a cancelled attempt recorded by the cancel",
@@ -537,10 +541,10 @@ async fn the_attempt_checks_refuse_a_retried_cancel_and_a_cancel_with_worker_fac
 #[tokio::test]
 async fn the_cancelled_runs_are_the_pairs_that_the_cancel_moved() {
     let session = covered().await;
-    let cancelled = seed(&session, &Seed::claimed_by_this_worker("RUNNING", false)).await;
+    let cancelled = seed(&session, &Seed::claimed_by_this_worker("RUNNING", "PLAIN")).await;
     let _applied = cancel_admin(&session, cancelled, true).await;
-    let live = seed(&session, &Seed::claimed_by_this_worker("RUNNING", false)).await;
-    let failed = seed(&session, &Seed::claimed_by_this_worker("RUNNING", false)).await;
+    let live = seed(&session, &Seed::claimed_by_this_worker("RUNNING", "PLAIN")).await;
+    let failed = seed(&session, &Seed::claimed_by_this_worker("RUNNING", "PLAIN")).await;
     force_terminal(&session, failed, "FAILED", "FAIL_RUNNING").await;
     let other_generation = generation() + chrono::Duration::seconds(1);
 

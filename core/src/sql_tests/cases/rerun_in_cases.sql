@@ -16,7 +16,7 @@
 -- provenance reader answers no row, and the detail reader answers LIVE for a live task and no row otherwise.
 CREATE FUNCTION horsies_task_provenance_staged(p_task_id uuid)
 RETURNS TABLE (
-    task_id uuid, status text, terminal_at timestamptz, terminalization_kind text, is_workflow_task boolean,
+    task_id uuid, status text, terminal_at timestamptz, terminalization_kind text, task_origin text,
     command_fingerprint_version smallint, command_fingerprint bytea, sent_at timestamptz
 )
 LANGUAGE sql STABLE AS $$
@@ -159,7 +159,7 @@ SELECT rin_expect('fixture: the live source',
     (SELECT outcome FROM horsies_enqueue_task(
         rin_id(900), 'rin.task', 'q_rin', 100, '{"x":1}', NULL, 'ISOLATED', 'forever', TRUE, 3, NULL,
         now(), 'NOW', NULL, NULL, 1::smallint, sha256('live'::bytea),
-        'FIRST_RUN', NULL, NULL, 'UNKEYED', NULL, NULL, NULL, 'FIRST', 'NO_CARRIER', NULL, NULL, build_release_line()
+        'ORIGINAL', NULL, NULL, 'UNKEYED', NULL, NULL, NULL, 'FIRST', 'NO_CARRIER', NULL, NULL, build_release_line()
     )),
     'INSERTED');
 
@@ -254,7 +254,7 @@ SELECT rin_expect('refusal: the result of SOURCE_ABSENT carries the reason', rin
     'ANSWER:TASK_RERUN:SOURCE_ABSENT:-:NOT_CLASSIFIED:' || rin_id(901) || ':-:-');
 SELECT rin_expect('refusal: NOT_ELIGIBLE with its reason',
     rin_refuse(build_release_line(), rin_installation(), rin_id(12), 'forever', rin_id(901), 'NOT_ELIGIBLE',
-        'WORKFLOW_TASK'),
+        'NOT_A_PLAIN_TASK'),
     'REFUSAL_RECORDED:-:-:-:-:-:-');
 SELECT rin_expect('refusal: SOURCE_CORRUPT with its detail',
     rin_refuse(build_release_line(), rin_installation(), rin_id(13), 'forever', rin_id(901), 'SOURCE_CORRUPT',
@@ -271,7 +271,7 @@ SELECT rin_expect('refusal: INPUT_CORRUPT with its detail',
 SELECT rin_expect('refusal: the details are stored as given',
     concat_ws('|', rin_answer(rin_id(12)), rin_answer(rin_id(13)), rin_answer(rin_id(14)), rin_answer(rin_id(15))),
     concat_ws('|',
-        'TASK_RERUN:NOT_ELIGIBLE:-:WORKFLOW_TASK:' || rin_id(901) || ':-',
+        'TASK_RERUN:NOT_ELIGIBLE:-:NOT_A_PLAIN_TASK:' || rin_id(901) || ':-',
         'TASK_RERUN:SOURCE_CORRUPT:-:a detail:' || rin_id(901) || ':-',
         'TASK_RERUN:INPUT_UNAVAILABLE:-:DECLINED_BY_POLICY:' || rin_id(901) || ':-',
         'TASK_RERUN:INPUT_CORRUPT:-:digest mismatch:' || rin_id(901) || ':-'));

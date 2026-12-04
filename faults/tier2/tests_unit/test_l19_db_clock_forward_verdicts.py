@@ -481,7 +481,7 @@ def test_child_gone_tracker_and_recovery_scraper() -> None:
             task_name='fault_l18_kill_at_once',
             queue='default',
             priority=100,
-            is_workflow_task=False,
+            task_origin='PLAIN',
             error_category='operational',
             attempts=[
                 TaskAttemptDetail(

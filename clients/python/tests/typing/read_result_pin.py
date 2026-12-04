@@ -20,6 +20,7 @@ from horsies import (
     ReadAsyncContext,
     ReadDatabaseError,
     ReadError,
+    ReadGraphContextMissingId,
     ReadInvalidInput,
     ReadNoTypeAvailable,
     ReadNodeNotFound,
@@ -31,7 +32,6 @@ from horsies import (
     ReadUnknownCustomCode,
     ReadWaitInsideTask,
     ReadWaitTimeout,
-    ReadWorkflowContextMissingId,
     ReadWorkflowNotFound,
     Result,
     Succeeded,
@@ -104,7 +104,7 @@ def every_read_error(error: ReadError) -> bool:
             | ReadResultDeserializationError()
             | ReadUnknownCustomCode()
             | ReadNoTypeAvailable()
-            | ReadWorkflowContextMissingId()
+            | ReadGraphContextMissingId()
         ):
             return False
         case _ as unreachable:

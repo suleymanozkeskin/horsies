@@ -112,30 +112,30 @@ def _digest(data: bytes) -> bytes:
 
 
 _WORKFLOW_SQL: Final[LiteralString] = """
-    INSERT INTO horsies_workflows (
-        id, name, definition_key, status, on_error, output_task_index, success_policy, result,
-        error, parent_workflow_id, parent_task_index, root_workflow_id, depth, sent_at,
-        created_at, started_at, completed_at, updated_at
+    INSERT INTO horsies_runs (
+        id, name, definition_key, status, on_error, output_node_index, success_policy, result,
+        error, parent_run_id, parent_node_index, root_run_id, depth, sent_at,
+        created_at, started_at, completed_at, updated_at, form, build_stage
     ) VALUES (
-        %(id)s, 'nightly_etl', 'etl.v1', 'RUNNING', 'fail', 1, NULL, NULL,
+        %(id)s, 'nightly_etl', 'etl.v1', 'ACTIVE', 'fail', 1, NULL, NULL,
         NULL, NULL, NULL, %(id)s, 0, %(at)s,
-        %(at)s, %(at)s, NULL, %(at)s
+        %(at)s, %(at)s, NULL, %(at)s, 'GRAPH', 'BUILT'
     )
 """
 
 _NODE_SQL: Final[LiteralString] = """
-    INSERT INTO horsies_workflow_tasks (downstream_subworkflow,
-        id, workflow_id, task_index, node_id, task_name, input, queue_name, priority,
-        dependencies, args_from, workflow_ctx_from, allow_failed_deps, join_type, min_success,
+    INSERT INTO horsies_graph_nodes (downstream_child_graph,
+        id, run_id, node_index, node_id, task_name, input, queue_name, priority,
+        dependencies, args_from, context_from, allow_failed_dependencies, join_type, min_success,
         task_options, max_retries, execution, good_until, retention_class_key, status, task_id,
-        is_subworkflow, sub_workflow_id, sub_workflow_name, sub_definition_key,
-        sub_workflow_params, sub_workflow_summary, result, error, created_at, started_at,
+        node_kind, child_run_id, child_workflow_name, child_builder_name,
+        child_input_given, child_run_summary, result, error, created_at, started_at,
         completed_at
     ) VALUES ('NONE',
         %(id)s, %(workflow_id)s, %(task_index)s, %(task_name)s, %(task_name)s, %(input)s,
-        'default', 50, %(dependencies)s::integer[], %(args_from)s::jsonb, NULL, FALSE, 'all', NULL,
+        'default', 50, %(dependencies)s::integer[], %(args_from)s::jsonb, NULL, 'NONE', 'all', NULL,
         NULL, 0, 'ISOLATED', %(good_until)s, 'forever', %(status)s, %(task_id)s,
-        FALSE, NULL, NULL, NULL,
+        'TASK', NULL, NULL, NULL,
         NULL, NULL, %(result)s, NULL, %(created_at)s, %(started_at)s,
         %(completed_at)s
     )
@@ -186,7 +186,7 @@ _TASK_SQL: Final[LiteralString] = """
         idempotency_key_digest, status, enqueued_at, claimed_at, claimed_by_worker_id,
         claim_expires_at, started_at, finalizing_at, finalizing_by_worker_id, worker_pid,
         worker_hostname, worker_process_name, retry_count, max_retries, next_retry_at, good_until,
-        is_workflow_task, updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id,
+        task_origin, updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id,
         attempt_claims, first_claimed_at
     ) VALUES (
         %(id)s, %(task_name)s, %(queue_name)s, %(priority)s, %(input)s, NULL, %(execution)s,
@@ -194,7 +194,7 @@ _TASK_SQL: Final[LiteralString] = """
         %(key_digest)s, %(status)s, %(enqueued_at)s, %(claimed_at)s, %(claimed_by)s,
         %(claim_expires_at)s, NULL, NULL, NULL, NULL,
         NULL, NULL, %(retry_count)s, %(max_retries)s, %(next_retry_at)s, %(good_until)s,
-        %(is_workflow_task)s, %(updated_at)s, %(retain_rerun_input)s, %(rerun_of)s, %(rerun_of)s,
+        %(task_origin)s, %(updated_at)s, %(retain_rerun_input)s, %(rerun_of)s, %(rerun_of)s,
         %(attempt_claims)s, %(first_claimed_at)s
     )
 """
@@ -223,7 +223,7 @@ def _task_row(
         'max_retries': 0,
         'next_retry_at': None,
         'good_until': None,
-        'is_workflow_task': False,
+        'task_origin': 'PLAIN',
         'updated_at': sent_at,
         'retain_rerun_input': False,
         'rerun_of': None,
@@ -253,7 +253,7 @@ def _task_rows(
             attempt_claims=1,
             first_claimed_at=at[40],
             good_until=base + _DEADLINE,
-            is_workflow_task=True,
+            task_origin='GRAPH_NODE',
             updated_at=at[40],
         ),
         _task_row(
@@ -297,7 +297,7 @@ record: one claim, the placement on a child, no finalizing marker."""
 _HISTORY_SQL: Final[LiteralString] = """
     INSERT INTO horsies_task_history (
         task_id, task_name, queue_name, priority, command_fingerprint_version, command_fingerprint,
-        retention_class_key, is_workflow_task, workflow_id, rerun_of_task_id, rerun_root_task_id,
+        retention_class_key, task_origin, run_id, rerun_of_task_id, rerun_root_task_id,
         sent_at, created_at, enqueued_at, claimed_at, started_at, good_until, terminal_at, status,
         terminalization_kind, retry_count, max_retries, last_claimed_worker_id,
         last_worker_hostname, last_worker_pid, last_worker_process_name, error_code,
@@ -306,7 +306,7 @@ _HISTORY_SQL: Final[LiteralString] = """
         rerun_input_disposition, rerun_input_version, rerun_input_digest, rerun_input_inline
     ) VALUES (
         %(task_id)s, 'extract', 'default', 50, NULL, NULL,
-        'forever', TRUE, %(workflow_id)s, NULL, NULL,
+        'forever', 'GRAPH_NODE', %(workflow_id)s, NULL, NULL,
         %(sent_at)s, %(sent_at)s, %(sent_at)s, %(claimed_at)s, %(started_at)s, NULL,
         %(terminal_at)s, 'COMPLETED',
         'COMPLETE_LOCKED', 0, 0, %(worker)s,
@@ -390,11 +390,11 @@ _WORKER_STATE_SQL: Final[LiteralString] = """
 """
 
 _RECOVERY_FAILURE_SQL: Final[LiteralString] = """
-    INSERT INTO horsies_workflow_recovery_failures (
-        workflow_id, failed_passes, last_pass_id, first_failed_at, last_failed_at, last_case,
-        last_task_index, last_error_type
+    INSERT INTO horsies_run_recovery_failures (
+        run_id, failed_passes, last_pass_id, first_failed_at, last_failed_at, last_case,
+        last_node_index, last_error_type
     ) VALUES (
-        %(workflow_id)s, 1, %(pass_id)s, %(at)s, %(at)s, 'terminal_workflow_running',
+        %(workflow_id)s, 1, %(pass_id)s, %(at)s, %(at)s, 'all_nodes_terminal_run_active',
         NULL, 'OperationalError'
     )
 """

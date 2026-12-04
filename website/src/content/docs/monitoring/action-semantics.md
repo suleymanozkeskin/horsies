@@ -132,7 +132,7 @@ source (`rerun_of_task_id`, and `rerun_root_task_id` for a chain).
 | Input not retained, or does not decode | Refused, input unavailable (with the stored reason) or input corrupt |
 | History row does not decode (for example a stored status that is not a task status) | Refused, source corrupt; nothing is written |
 | Not found in live or history | Refused, source absent, with a `TaskAbsenceReason` that says whether retention can explain the absence |
-| Row is a workflow node | Refused, not eligible (workflow task) |
+| Row is a workflow node | Refused, not eligible (`NOT_A_PLAIN_TASK`: the row is not a plain task) |
 | Idempotency key already used | Key replay (same request: the id of the task it enqueued) or key conflict (a different request under that key) |
 | The stored `retry_for` names a custom code that the task does not declare in the calling app | Refused with the error `RETRY_CODE_NOT_DECLARED`; nothing is written |
 | The stored `retry_for` names a custom code, and the calling app does not register the task | Refused with the error `TASK_NOT_REGISTERED`; nothing is written |
@@ -264,7 +264,7 @@ A draining node ends when its task ends:
   writes the node `SKIPPED`, with the task's end time as its `completed_at`,
   within one reaper pass (`check_interval_ms`).
 - A task whose result phase-2 recovery cannot apply up to its attempt bound
-  writes the node `FAILED` with `WORKFLOW_RECOVERY_LIMIT_REACHED`. The run
+  writes the node `FAILED` with `RUN_RECOVERY_LIMIT_REACHED`. The run
   keeps its status.
 - A sub-workflow node of a cancelled run ends when its child workflow ends.
   A `CANCELLED` or `EXPIRED` child writes it `SKIPPED`. A `COMPLETED` or

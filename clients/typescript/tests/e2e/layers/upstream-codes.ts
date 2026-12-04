@@ -47,8 +47,8 @@ async function changeUpstreamCode(suite: Suite, workflowId: string, code: string
   await changeWorkflowRows(
     suite.rows,
     `write the code ${code} into the stored error of node upstream`,
-    `UPDATE horsies_workflow_tasks SET result = ${sqlText(resultWithCode(failedNode.result, code))}
-     WHERE workflow_id = ${sqlText(workflowId)} AND node_id = 'upstream'`,
+    `UPDATE horsies_graph_nodes SET result = ${sqlText(resultWithCode(failedNode.result, code))}
+     WHERE run_id = ${sqlText(workflowId)} AND node_id = 'upstream'`,
     1,
   );
   writeFileSync(suite.markers.marker(GATE_MARKER), "open");

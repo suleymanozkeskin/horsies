@@ -67,6 +67,7 @@ use crate::workflow_engine::steps::{
     NodeFinishDisposition, OwedParentAdvances,
 };
 
+use crate::worker::executor::protocol::TaskOrigin;
 use crate::worker::executor::slots::AttemptLog;
 #[cfg(test)]
 use crate::worker::executor::slots::{ClaimedTask, RetryFacts};
@@ -80,7 +81,7 @@ use self::parse::workflow_ctx_text;
 // ---------------------------------------------------------------------------
 
 /// The form of a workflow task's phase-2 statement
-/// (`horsies_workflow_node_finish`).
+/// (`horsies_run_node_finish`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PhaseTwoForm {
     /// The phase-1 outcome named the step from the node facts.
@@ -128,7 +129,7 @@ pub(crate) struct Phase2Work {
     /// The log fields of the attempt whose phase 1 owes this phase 2.
     pub log: AttemptLog,
     pub queue_name: String,
-    pub is_workflow_task: bool,
+    pub task_origin: TaskOrigin,
     /// Phase 1 already woke queue capacity; Phase 2 skips its notify.
     pub capacity_notified: bool,
     /// The form of the phase-2 statement of a workflow task.
@@ -484,7 +485,7 @@ fn input_refused(refusal: &InputRefused) -> TaskError {
 /// Phase 1 of finalization: write the outcome of the attempt in one statement.
 ///
 /// - The success of a plain task: `horsies_complete_task_fused`.
-/// - The success of a workflow task: `horsies_finish_workflow_success`.
+/// - The success of a workflow task: `horsies_finish_graph_node_task_success`.
 /// - A failure, and a result that is not valid JSON:
 ///   `horsies_finish_failed_attempt`, with the retry that the policy admits.
 ///
@@ -508,7 +509,7 @@ pub(crate) async fn persist_terminal_state(
     payload_policy: &PayloadPolicy,
 ) -> Result<FinalizeOutcome, FinalizeError> {
     let task_id = task.task_id;
-    let is_workflow_task = task.kind.is_workflow_task();
+    let task_origin = task.task_origin;
     let fence = OwnedClaim {
         worker_id: worker_id.to_owned(),
         claimed_at: task.claimed_at,
@@ -530,7 +531,7 @@ pub(crate) async fn persist_terminal_state(
                 task.log(),
                 result_bytes,
                 fence,
-                is_workflow_task,
+                task_origin,
                 AttemptPlacement::NotObserved,
                 test_end_write_deadline(broker),
             )
@@ -580,7 +581,7 @@ pub(crate) async fn persist_terminal_state(
                 broker,
                 &command,
                 task.log(),
-                is_workflow_task,
+                task_origin,
                 test_end_write_deadline(broker),
             )
             .await
@@ -636,7 +637,7 @@ pub(crate) async fn persist_ok_result(
     log: AttemptLog,
     result_bytes: &[u8],
     fence: OwnedClaim,
-    is_workflow_task: bool,
+    task_origin: TaskOrigin,
     placement: AttemptPlacement,
     deadline: WorkDeadline,
 ) -> Result<FinalizeOutcome, FinalizeError> {
@@ -651,7 +652,7 @@ pub(crate) async fn persist_ok_result(
                 task_id,
                 log,
                 fence,
-                is_workflow_task,
+                task_origin,
                 &parse_error.to_string(),
                 placement,
                 deadline,
@@ -661,8 +662,8 @@ pub(crate) async fn persist_ok_result(
     };
     let result_json = serde_json::to_string(&TaskResult::Ok(raw))
         .map_err(|error| envelope_error(task_id, &error))?;
-    match is_workflow_task {
-        true => {
+    match task_origin {
+        TaskOrigin::GraphNode => {
             persist_workflow_success(
                 broker,
                 task_id,
@@ -673,7 +674,9 @@ pub(crate) async fn persist_ok_result(
             )
             .await
         }
-        false => persist_plain_success(broker, task_id, fence, result_json, placement).await,
+        TaskOrigin::Plain => {
+            persist_plain_success(broker, task_id, fence, result_json, placement).await
+        }
     }
 }
 
@@ -749,7 +752,7 @@ pub(crate) async fn persist_workflow_success(
             phase_two: PhaseTwoForm::Step(phase_two.step),
         }),
         WorkflowSuccessOutcome::Refused(AttemptWriteRefusal::AlreadyApplied { .. }) => {
-            replay_of_committed_write(broker, task_id, true).await
+            replay_of_committed_write(broker, task_id, TaskOrigin::GraphNode).await
         }
         WorkflowSuccessOutcome::Refused(
             AttemptWriteRefusal::LostClaim { .. }
@@ -770,7 +773,7 @@ pub(crate) async fn persist_undecodable_result(
     task_id: Uuid,
     log: AttemptLog,
     fence: OwnedClaim,
-    is_workflow_task: bool,
+    task_origin: TaskOrigin,
     diagnosis: &str,
     placement: AttemptPlacement,
     deadline: WorkDeadline,
@@ -793,7 +796,7 @@ pub(crate) async fn persist_undecodable_result(
         },
         placement,
     };
-    persist_failed_attempt(broker, &command, log, is_workflow_task, deadline).await
+    persist_failed_attempt(broker, &command, log, task_origin, deadline).await
 }
 
 /// Write a failed attempt in one statement and map its outcome to what is
@@ -806,7 +809,7 @@ pub(crate) async fn persist_failed_attempt(
     broker: &PostgresBroker,
     command: &FinishFailedAttempt,
     log: AttemptLog,
-    is_workflow_task: bool,
+    task_origin: TaskOrigin,
     deadline: WorkDeadline,
 ) -> Result<FinalizeOutcome, FinalizeError> {
     let (open, _write) = broker
@@ -815,7 +818,7 @@ pub(crate) async fn persist_failed_attempt(
     let outcome = finish_failed_attempt(open.main(), broker.statement_log(), command, deadline)
         .await
         .map_err(|error| phase1_error(command.task_id, "failed attempt", &error))?;
-    after_failed_attempt(broker, command, log, is_workflow_task, outcome).await
+    after_failed_attempt(broker, command, log, task_origin, outcome).await
 }
 
 /// Write the failed attempt of a start that the database refused for good,
@@ -832,7 +835,7 @@ pub(crate) async fn persist_refused_start(
     command: &FinishFailedAttempt,
     holder: &ClaimHolder,
     log: AttemptLog,
-    is_workflow_task: bool,
+    task_origin: TaskOrigin,
     deadline: WorkDeadline,
 ) -> Result<FinalizeOutcome, FinalizeError> {
     let (open, _write) = broker
@@ -847,7 +850,7 @@ pub(crate) async fn persist_refused_start(
     )
     .await
     .map_err(|error| phase1_error(command.task_id, "refused start", &error))?;
-    after_failed_attempt(broker, command, log, is_workflow_task, outcome).await
+    after_failed_attempt(broker, command, log, task_origin, outcome).await
 }
 
 /// What the write of an attempt whose child ended without a report did.
@@ -871,7 +874,7 @@ pub(crate) async fn persist_unreported_attempt(
     broker: &PostgresBroker,
     command: &FinishFailedAttempt,
     log: AttemptLog,
-    is_workflow_task: bool,
+    task_origin: TaskOrigin,
     deadline: WorkDeadline,
 ) -> Result<UnreportedAttemptWrite, FinalizeError> {
     let (open, _write) = broker
@@ -883,7 +886,7 @@ pub(crate) async fn persist_unreported_attempt(
     match outcome {
         UnreportedAttemptOutcome::Released(_) => Ok(UnreportedAttemptWrite::ClaimReleased),
         UnreportedAttemptOutcome::Failed(failed) => {
-            after_failed_attempt(broker, command, log, is_workflow_task, failed)
+            after_failed_attempt(broker, command, log, task_origin, failed)
                 .await
                 .map(UnreportedAttemptWrite::Written)
         }
@@ -895,7 +898,7 @@ async fn after_failed_attempt(
     broker: &PostgresBroker,
     command: &FinishFailedAttempt,
     log: AttemptLog,
-    is_workflow_task: bool,
+    task_origin: TaskOrigin,
     outcome: FailedAttemptOutcome,
 ) -> Result<FinalizeOutcome, FinalizeError> {
     match outcome {
@@ -931,7 +934,7 @@ async fn after_failed_attempt(
             })
         }
         FailedAttemptOutcome::Refused(AttemptWriteRefusal::AlreadyApplied { .. }) => {
-            replay_of_committed_write(broker, command.task_id, is_workflow_task).await
+            replay_of_committed_write(broker, command.task_id, task_origin).await
         }
         FailedAttemptOutcome::Refused(
             AttemptWriteRefusal::LostClaim { .. }
@@ -1020,17 +1023,17 @@ fn wake_queue_after(
 async fn replay_of_committed_write(
     broker: &PostgresBroker,
     task_id: Uuid,
-    is_workflow_task: bool,
+    task_origin: TaskOrigin,
 ) -> Result<FinalizeOutcome, FinalizeError> {
-    match is_workflow_task {
-        true => match load_pending_phase_two(broker, task_id).await? {
+    match task_origin {
+        TaskOrigin::GraphNode => match load_pending_phase_two(broker, task_id).await? {
             PendingPhaseTwo::Owed => Ok(FinalizeOutcome::Terminal {
                 capacity_notified: false,
                 phase_two: PhaseTwoForm::NotKnown,
             }),
             PendingPhaseTwo::Consumed => Ok(FinalizeOutcome::Finalized),
         },
-        false => Ok(FinalizeOutcome::Finalized),
+        TaskOrigin::Plain => Ok(FinalizeOutcome::Finalized),
     }
 }
 
@@ -1086,7 +1089,7 @@ fn envelope_error(task_id: Uuid, error: &serde_json::Error) -> FinalizeError {
 /// task result and its phase-2 record are durable and phase-2 recovery
 /// applies them.
 ///
-/// A workflow task runs `horsies_workflow_node_finish` on the worker reserve
+/// A workflow task runs `horsies_run_node_finish` on the worker reserve
 /// ([`finish_workflow_node`]), which sends the capacity wake when phase 1 did
 /// not. A plain task sends the wake as one statement on the main core pool,
 /// on the reserve, when phase 1 did not; an error of the wake is a phase-2
@@ -1106,14 +1109,14 @@ pub(crate) async fn finalize_workflow_phase(
     task_id: Uuid,
     log: AttemptLog,
     queue_name: &str,
-    is_workflow_task: bool,
+    task_origin: TaskOrigin,
     capacity_notified: bool,
     phase_two: PhaseTwoForm,
 ) -> Result<OwedParentAdvances, FinalizeError> {
-    // Workflow membership is carried on the task row (is_workflow_task), set at
-    // insert time — no per-task JOIN to horsies_workflow_tasks needed here.
-    match is_workflow_task {
-        true => {
+    // Workflow membership is carried on the task row (task_origin), set at
+    // insert time — no per-task JOIN to horsies_graph_nodes needed here.
+    match task_origin {
+        TaskOrigin::GraphNode => {
             Box::pin(finish_workflow_node(
                 broker,
                 build,
@@ -1124,7 +1127,7 @@ pub(crate) async fn finalize_workflow_phase(
             ))
             .await
         }
-        false => {
+        TaskOrigin::Plain => {
             // Skipped when phase 1's statement already sent the wake in the
             // same commit as the transition: no statement, no checkout.
             let wake = match capacity_notified {
@@ -1202,14 +1205,14 @@ pub(crate) fn capacity_wake(queue_name: &str) -> Phase2Wake {
 ///
 /// | Form | Statements |
 /// |---|---|
-/// | `NoDependents` | `horsies_workflow_node_finish(task, wake, 'NONE')`, one statement in autocommit |
-/// | `DependentsWithoutSubworkflow` | `horsies_workflow_node_finish(task, wake, 'READ')`, one statement in autocommit |
-/// | `SubworkflowReachable`, `NotKnown` | `BEGIN`; `horsies_workflow_node_finish(task, wake, 'READ')`; `horsies_workflow_child_start` per owed child start; `COMMIT` |
+/// | `NoDependents` | `horsies_run_node_finish(task, wake, 'NONE')`, one statement in autocommit |
+/// | `DependentsWithoutSubworkflow` | `horsies_run_node_finish(task, wake, 'READ')`, one statement in autocommit |
+/// | `SubworkflowReachable`, `NotKnown` | `BEGIN`; `horsies_run_node_finish(task, wake, 'READ')`; `horsies_run_child_start` per owed child start; `COMMIT` |
 ///
 /// `wake` is true when phase 1 did not send the capacity wake; the statement
 /// sends it on the channel of the node row's queue, delivered at its commit.
 /// A call that finds no phase-2 record (a replay) sends no wake
-/// (`horsies_workflow_node_apply`, `0005_workflow_functions.sql:1914-1919`).
+/// (`horsies_run_node_apply`, `0005_workflow_functions.sql:1914-1919`).
 ///
 /// A retaining disposition (the stored result did not pass its check) writes
 /// nothing and is a phase-2 error that is not retried; phase-2 recovery
@@ -1304,7 +1307,7 @@ fn node_finish_outcome(
 /// Whether a task has a phase-2 record. Its status is not read: the node
 /// finish takes the node status from the record's kind.
 const PENDING_PHASE_TWO_EXISTS_SQL: &str =
-    "SELECT EXISTS (SELECT 1 FROM horsies_workflow_phase2_pending WHERE task_id = $1)";
+    "SELECT EXISTS (SELECT 1 FROM horsies_run_phase2_pending WHERE task_id = $1)";
 
 /// What the phase-2 record of a committed workflow write owes, as a replay
 /// reads it.
@@ -1532,7 +1535,7 @@ async fn retry_phase2(
             work.task_id,
             log,
             &work.queue_name,
-            work.is_workflow_task,
+            work.task_origin,
             work.capacity_notified,
             work.phase_two,
         ))
@@ -1673,12 +1676,14 @@ mod parse {
     use crate::core::task::result::TaskResult;
     use crate::core::workflow::SubWorkflowSummary;
 
-    /// The context payload in Python's shape (`core/workflows/engine.py:1700-1721`), each result
+    /// The context payload in its stored shape (`horsies_workflow_task_input`), each result
     /// envelope as its text. `definition_key_by_id` is not read: the receiving task decodes each
     /// result with its own type.
     #[derive(Debug, Deserialize)]
     struct WorkflowCtxPayload {
+        #[serde(rename = "run_id")]
         workflow_id: Uuid,
+        #[serde(rename = "node_index")]
         task_index: i32,
         task_name: String,
         #[serde(default)]
@@ -1690,7 +1695,8 @@ mod parse {
     }
 
     /// The `workflow_context` field that the task reads, in the form of the core's `WorkflowContext`
-    /// (`crate::core::workflow::context`).
+    /// (`crate::core::workflow::context`): its keys `workflow_id` and `task_index` are the field form, not the
+    /// stored keys of the payload.
     #[derive(Serialize)]
     struct WorkflowCtxField {
         workflow_id: Uuid,
@@ -1959,7 +1965,8 @@ mod task_input_tests {
     /// Python's child removes the metadata kwarg before the call (`core/worker/child_runner.py:1641-1642`).
     #[test]
     fn the_workflow_meta_kwarg_is_removed() {
-        let input = r#"{"x": 1, "__h_workflow_meta__": {"workflow_id": "w", "task_index": 0, "task_name": "t"}}"#;
+        let input =
+            r#"{"x": 1, "__h_graph_meta__": {"run_id": "w", "node_index": 0, "task_name": "t"}}"#;
         assert_eq!(task_input_value(input), serde_json::json!({"x": 1}));
     }
 
@@ -1992,9 +1999,9 @@ mod task_input_tests {
     /// The context kwarg is Python's key; at check time (no runtime context) it is dropped.
     #[test]
     fn the_context_kwarg_is_pythons_key() {
-        assert_eq!(WORKFLOW_CTX_KWARG, "__h_workflow_ctx__");
-        let input = r#"{"x": 1, "__h_workflow_ctx__": {"workflow_id": "00000000-0000-0000-0000-000000000000",
-            "task_index": 0, "task_name": "t"}}"#;
+        assert_eq!(WORKFLOW_CTX_KWARG, "__h_graph_context__");
+        let input = r#"{"x": 1, "__h_graph_context__": {"run_id": "00000000-0000-0000-0000-000000000000",
+            "node_index": 0, "task_name": "t"}}"#;
         assert_eq!(task_input_value(input), serde_json::json!({"x": 1}));
     }
 
@@ -2037,7 +2044,7 @@ mod task_input_tests {
     #[test]
     fn a_context_result_keeps_its_stored_text() {
         let input = format!(
-            r#"{{"x":1,"__h_workflow_ctx__":{{"workflow_id":"00000000-0000-0000-0000-000000000000","task_index":2,"task_name":"consume","results_by_id":{{"max":{U128_MAX_ENVELOPE},"below":{BELOW_I64_ENVELOPE}}},"task_name_by_id":{{"max":"produce","below":"produce"}},"definition_key_by_id":{{"max":null,"below":null}},"summaries_by_id":{{}}}}}}"#
+            r#"{{"x":1,"__h_graph_context__":{{"run_id":"00000000-0000-0000-0000-000000000000","node_index":2,"task_name":"consume","results_by_id":{{"max":{U128_MAX_ENVELOPE},"below":{BELOW_I64_ENVELOPE}}},"task_name_by_id":{{"max":"produce","below":"produce"}},"definition_key_by_id":{{"max":null,"below":null}},"summaries_by_id":{{}}}}}}"#
         );
 
         assert_eq!(
@@ -2052,7 +2059,7 @@ mod task_input_tests {
     /// the `i64` and `u64` range and the notation of a float.
     #[test]
     fn a_member_beside_the_workflow_meta_keeps_its_stored_text() {
-        let input = r#"{"max":340282366920938463463374607431768211455,"below":-9223372036854775809,"ratio":1e-05,"__h_workflow_meta__":{"workflow_id":"w","task_index":0,"task_name":"t"}}"#;
+        let input = r#"{"max":340282366920938463463374607431768211455,"below":-9223372036854775809,"ratio":1e-05,"__h_graph_meta__":{"run_id":"w","node_index":0,"task_name":"t"}}"#;
 
         assert_eq!(
             task_input(input),
@@ -2068,11 +2075,11 @@ mod task_input_tests {
         let plain = format!(r#"{{"long":{long},"max":340282366920938463463374607431768211455}}"#);
         assert_eq!(task_input(&plain), plain);
         assert_eq!(task_input(&format!("[{long}]")), format!("[{long}]"));
-        let with_meta = format!(r#"{{"long":{long},"__h_workflow_meta__":{{"workflow_id":"w"}}}}"#);
+        let with_meta = format!(r#"{{"long":{long},"__h_graph_meta__":{{"run_id":"w"}}}}"#);
         assert_eq!(task_input(&with_meta), format!(r#"{{"long":{long}}}"#));
         for refused in [
             format!(r#"{{"long":{long},"x":{{"__h_x":1}}}}"#),
-            format!(r#"{{"long":{long},"x":{{"__h_x":1}},"__h_workflow_meta__":{{}}}}"#),
+            format!(r#"{{"long":{long},"x":{{"__h_x":1}},"__h_graph_meta__":{{}}}}"#),
             r#"{"__h_other__":1}"#.to_owned(),
         ] {
             let error = build_task_input(&refused, false, &TaskRegistry::new()).unwrap_err();
@@ -2143,15 +2150,16 @@ mod task_input_tests {
     /// `kwargs['workflow_context'] = ...`; without one, it comes last.
     #[test]
     fn the_context_takes_the_place_of_a_member_of_its_name() {
-        let payload = r#"{"workflow_id":"00000000-0000-0000-0000-000000000000","task_index":0,"task_name":"t"}"#;
+        let payload =
+            r#"{"run_id":"00000000-0000-0000-0000-000000000000","node_index":0,"task_name":"t"}"#;
         let context = r#"{"workflow_id":"00000000-0000-0000-0000-000000000000","task_index":0,"task_name":"t","results_by_id":{},"summaries_by_id":{}}"#;
         for (input, expected) in [
             (
-                format!(r#"{{"workflow_context":5,"y":2,"__h_workflow_ctx__":{payload}}}"#),
+                format!(r#"{{"workflow_context":5,"y":2,"__h_graph_context__":{payload}}}"#),
                 format!(r#"{{"workflow_context":{context},"y":2}}"#),
             ),
             (
-                format!(r#"{{"__h_workflow_ctx__":{payload},"y":2}}"#),
+                format!(r#"{{"__h_graph_context__":{payload},"y":2}}"#),
                 format!(r#"{{"y":2,"workflow_context":{context}}}"#),
             ),
         ] {
@@ -2185,8 +2193,8 @@ mod workflow_ctx_tests {
     fn pythons_context_payload_reads() {
         let summary = r#"{"status":"COMPLETED","output":5,"total_nodes":1,"completed_nodes":1,"failed_nodes":0,"skipped_nodes":0,"error_summary":null}"#;
         let payload = serde_json::json!({
-            "workflow_id": "00000000-0000-0000-0000-000000000000",
-            "task_index": 2,
+            "run_id": "00000000-0000-0000-0000-000000000000",
+            "node_index": 2,
             "task_name": "consume",
             "results_by_id": {
                 "a": {"__h_task_result__": true, "ok": 41, "err": null},
@@ -2230,8 +2238,8 @@ mod workflow_ctx_tests {
         let wide = "340282366920938463463374607431768211455";
         let below = "-9223372036854775809";
         let payload = serde_json::json!({
-            "workflow_id": "00000000-0000-0000-0000-000000000000",
-            "task_index": 2,
+            "run_id": "00000000-0000-0000-0000-000000000000",
+            "node_index": 2,
             "task_name": "consume",
             "summaries_by_id": {"wide": summary(wide), "below": summary(below)},
         });
@@ -2255,8 +2263,8 @@ mod workflow_ctx_tests {
     #[test]
     fn a_summary_text_that_does_not_parse_fails_the_task() {
         let payload = serde_json::json!({
-            "workflow_id": "00000000-0000-0000-0000-000000000000",
-            "task_index": 0,
+            "run_id": "00000000-0000-0000-0000-000000000000",
+            "node_index": 0,
             "task_name": "t",
             "summaries_by_id": {"sub": "{not json"},
         });
@@ -2269,7 +2277,7 @@ mod workflow_ctx_tests {
     fn a_payload_of_another_shape_fails_the_task() {
         for payload in [
             serde_json::json!([1]),
-            serde_json::json!({"task_index": 0, "task_name": "t"}),
+            serde_json::json!({"node_index": 0, "task_name": "t"}),
         ] {
             let error = refusal(&payload);
             assert_eq!(
@@ -2295,7 +2303,7 @@ mod workflow_ctx_tests {
             r#"{"__h_task_result__":true,"ok":340282366920938463463374607431768211455,"err":null}"#;
         let below = r#"{"__h_task_result__":true,"ok":-9223372036854775809,"err":null}"#;
         let payload = format!(
-            r#"{{"workflow_id":"00000000-0000-0000-0000-000000000000","task_index":2,"task_name":"consume","results_by_id":{{"max":{max},"below":{below}}},"task_name_by_id":{{"max":"produce","below":"produce"}},"definition_key_by_id":{{"max":null,"below":null}},"summaries_by_id":{{}}}}"#
+            r#"{{"run_id":"00000000-0000-0000-0000-000000000000","node_index":2,"task_name":"consume","results_by_id":{{"max":{max},"below":{below}}},"task_name_by_id":{{"max":"produce","below":"produce"}},"definition_key_by_id":{{"max":null,"below":null}},"summaries_by_id":{{}}}}"#
         );
 
         let text = workflow_ctx_text(&payload).unwrap();

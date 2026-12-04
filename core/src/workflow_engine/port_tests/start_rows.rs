@@ -53,7 +53,7 @@ struct StoredNode {
     dependencies: Vec<i32>,
     args_from: Option<serde_json::Value>,
     workflow_context_from: Option<Vec<String>>,
-    allow_failed_dependencies: bool,
+    allow_failed_dependencies: String,
     task_options: Option<String>,
     max_retries: Option<i32>,
 }
@@ -64,8 +64,8 @@ impl sql::FromTestRow for StoredNode {
             dependencies: sql::named(row, "dependencies")?,
             args_from: sql::named(row, "args_from")?,
             // The stored column names differ from the public names on purpose.
-            workflow_context_from: sql::named(row, "workflow_ctx_from")?,
-            allow_failed_dependencies: sql::named(row, "allow_failed_deps")?,
+            workflow_context_from: sql::named(row, "context_from")?,
+            allow_failed_dependencies: sql::named(row, "allow_failed_dependencies")?,
             task_options: sql::named(row, "task_options")?,
             max_retries: sql::named(row, "max_retries")?,
         })
@@ -74,9 +74,9 @@ impl sql::FromTestRow for StoredNode {
 
 async fn stored_node(pool: &TestPool, workflow_id: Uuid, task_index: i32) -> StoredNode {
     sql::query_as(
-        "SELECT dependencies, args_from, workflow_ctx_from::text[] AS workflow_ctx_from,
-                allow_failed_deps, task_options, max_retries
-         FROM horsies_workflow_tasks WHERE workflow_id = $1 AND task_index = $2",
+        "SELECT dependencies, args_from, context_from::text[] AS context_from,
+                allow_failed_dependencies, task_options, max_retries
+         FROM horsies_graph_nodes WHERE run_id = $1 AND node_index = $2",
     )
     .bind(workflow_id)
     .bind(task_index)
@@ -97,20 +97,18 @@ impl sql::FromTestRow for StoredWorkflow {
     fn from_row(row: &tokio_postgres::Row) -> Result<Self, sql::Error> {
         Ok(Self {
             on_error: sql::named(row, "on_error")?,
-            output_task_index: sql::named(row, "output_task_index")?,
+            output_task_index: sql::named(row, "output_node_index")?,
             sent_at: sql::named(row, "sent_at")?,
         })
     }
 }
 
 async fn stored_workflow(pool: &TestPool, workflow_id: Uuid) -> StoredWorkflow {
-    sql::query_as(
-        "SELECT on_error, output_task_index, sent_at FROM horsies_workflows WHERE id = $1",
-    )
-    .bind(workflow_id)
-    .fetch_one(pool)
-    .await
-    .expect("read the stored workflow")
+    sql::query_as("SELECT on_error, output_node_index, sent_at FROM horsies_runs WHERE id = $1")
+        .bind(workflow_id)
+        .fetch_one(pool)
+        .await
+        .expect("read the stored workflow")
 }
 
 /// The live task row of a node: (status, max_retries, good_until, task_options).
@@ -122,8 +120,8 @@ async fn node_task_row(
     sql::query_as(
         "SELECT t.status, t.max_retries, t.good_until, t.task_options
          FROM horsies_tasks t
-         JOIN horsies_workflow_tasks wt ON wt.task_id = t.id
-         WHERE wt.workflow_id = $1 AND wt.task_index = $2",
+         JOIN horsies_graph_nodes wt ON wt.task_id = t.id
+         WHERE wt.run_id = $1 AND wt.node_index = $2",
     )
     .bind(workflow_id)
     .bind(task_index)
@@ -133,7 +131,7 @@ async fn node_task_row(
 }
 
 async fn workflow_rows_named(pool: &TestPool, name: &str) -> i64 {
-    sql::query_scalar("SELECT count(*) FROM horsies_workflows WHERE name = $1")
+    sql::query_scalar("SELECT count(*) FROM horsies_runs WHERE name = $1")
         .bind(name)
         .fetch_one(pool)
         .await
@@ -141,7 +139,7 @@ async fn workflow_rows_named(pool: &TestPool, name: &str) -> i64 {
 }
 
 async fn node_count(pool: &TestPool, workflow_id: Uuid) -> i64 {
-    sql::query_scalar("SELECT count(*) FROM horsies_workflow_tasks WHERE workflow_id = $1")
+    sql::query_scalar("SELECT count(*) FROM horsies_graph_nodes WHERE run_id = $1")
         .bind(workflow_id)
         .fetch_one(pool)
         .await
@@ -208,7 +206,7 @@ async fn start_uses_the_caller_workflow_id() {
 
     assert_eq!(started.expect("start"), ClientStartOutcome::Started);
     assert_eq!(started_id, workflow_id);
-    assert_eq!(workflow_status(&pool, workflow_id).await, "RUNNING");
+    assert_eq!(workflow_status(&pool, workflow_id).await, "ACTIVE");
 }
 
 /// `TestWorkflowStart.test_on_error_stored`
@@ -275,7 +273,7 @@ async fn start_stores_the_edges_and_the_dataflow_of_each_node() {
     assert!(root.dependencies.is_empty());
     assert_eq!(root.args_from, None);
     assert_eq!(root.workflow_context_from, None);
-    assert!(!root.allow_failed_dependencies);
+    assert_eq!(root.allow_failed_dependencies, "NONE");
     let stored_join = stored_node(&pool, workflow_id, 2).await;
     assert_eq!(stored_join.dependencies, vec![0, 1]);
     assert_eq!(stored_join.args_from, Some(serde_json::json!({"left": 0})));
@@ -283,7 +281,7 @@ async fn start_stores_the_edges_and_the_dataflow_of_each_node() {
         stored_join.workflow_context_from,
         Some(vec!["node_1".to_owned()])
     );
-    assert!(stored_join.allow_failed_dependencies);
+    assert_eq!(stored_join.allow_failed_dependencies, "ALL");
 }
 
 /// `TestWorkflowStart.test_retry_policy_honored_in_workflow_tasks`
@@ -346,7 +344,7 @@ async fn a_promoted_node_task_gets_its_max_retries() {
 async fn stored_command(pool: &TestPool, workflow_id: Uuid) -> (Option<i16>, Option<Vec<u8>>) {
     sql::query_as(
         "SELECT command_fingerprint_version, command_fingerprint
-         FROM horsies_workflows WHERE id = $1",
+         FROM horsies_runs WHERE id = $1",
     )
     .bind(workflow_id)
     .fetch_one(pool)
@@ -572,7 +570,7 @@ async fn another_child_build_on_a_repeat_is_the_same_start_command() {
         ClientStartOutcome::Exists(ExistingRun::SameCommand)
     );
     let child_rows: i64 =
-        sql::query_scalar("SELECT count(*) FROM horsies_workflows WHERE parent_workflow_id = $1")
+        sql::query_scalar("SELECT count(*) FROM horsies_runs WHERE parent_run_id = $1")
             .bind(workflow_id)
             .fetch_one(&pool)
             .await
@@ -605,7 +603,7 @@ async fn two_concurrent_starts_with_one_id_make_one_workflow() {
             ClientStartOutcome::Exists(ExistingRun::SameCommand)
         ]
     );
-    let rows: i64 = sql::query_scalar("SELECT count(*) FROM horsies_workflows WHERE id = $1")
+    let rows: i64 = sql::query_scalar("SELECT count(*) FROM horsies_runs WHERE id = $1")
         .bind(workflow_id)
         .fetch_one(&pool)
         .await
@@ -715,12 +713,9 @@ async fn start_writes_the_workflow_meta_into_each_root_task() {
 
     for task_index in 0..3 {
         let input = node_task_input(&pool, workflow_id, task_index).await;
-        let meta = &input["__h_workflow_meta__"];
-        assert_eq!(
-            meta["workflow_id"],
-            serde_json::json!(workflow_id.to_string())
-        );
-        assert_eq!(meta["task_index"], serde_json::json!(task_index));
+        let meta = &input["__h_graph_meta__"];
+        assert_eq!(meta["run_id"], serde_json::json!(workflow_id.to_string()));
+        assert_eq!(meta["node_index"], serde_json::json!(task_index));
         assert_eq!(meta["task_name"], serde_json::json!("batched_root"));
     }
 }
@@ -744,7 +739,7 @@ async fn a_restart_with_the_same_id_writes_nothing_more() {
     assert_eq!(node_count(&pool, workflow_id).await, 4);
     let tasks: i64 = sql::query_scalar(
         "SELECT count(*) FROM horsies_tasks t
-         JOIN horsies_workflow_tasks wt ON wt.task_id = t.id WHERE wt.workflow_id = $1",
+         JOIN horsies_graph_nodes wt ON wt.task_id = t.id WHERE wt.run_id = $1",
     )
     .bind(workflow_id)
     .fetch_one(&pool)
@@ -836,7 +831,7 @@ fn broken_build() -> TestChildBuild {
 async fn linked_task_count(pool: &TestPool, workflow_id: Uuid) -> i64 {
     sql::query_scalar(
         "SELECT count(*) FROM horsies_tasks t
-         JOIN horsies_workflow_tasks wt ON wt.task_id = t.id WHERE wt.workflow_id = $1",
+         JOIN horsies_graph_nodes wt ON wt.task_id = t.id WHERE wt.run_id = $1",
     )
     .bind(workflow_id)
     .fetch_one(pool)
@@ -995,7 +990,7 @@ async fn a_child_start_writes_the_child_meta_into_its_root_task() {
     let input = node_task_input(&pool, child_id, 0).await;
 
     assert_eq!(
-        input["__h_workflow_meta__"]["workflow_id"],
+        input["__h_graph_meta__"]["run_id"],
         serde_json::json!(child_id.to_string())
     );
 }
@@ -1221,8 +1216,8 @@ async fn a_child_built_by_its_builder_binds_the_queue_priority_on_node_and_task(
 
     let (task_queue, task_priority, node_priority): (String, i32, i32) = sql::query_as(
         "SELECT t.queue_name, t.priority, wt.priority
-         FROM horsies_workflow_tasks wt JOIN horsies_tasks t ON t.id = wt.task_id
-         WHERE wt.workflow_id = $1 AND wt.node_id = 'scrape'",
+         FROM horsies_graph_nodes wt JOIN horsies_tasks t ON t.id = wt.task_id
+         WHERE wt.run_id = $1 AND wt.node_id = 'scrape'",
     )
     .bind(child_id)
     .fetch_one(&db.pool)
@@ -1262,14 +1257,14 @@ async fn a_built_child_task_keeps_fifo_order_with_a_later_send_on_its_queue() {
              claimed_at, claimed_by_worker_id, claim_expires_at, started_at,
              finalizing_at, finalizing_by_worker_id, worker_pid, worker_hostname,
              worker_process_name, retry_count, max_retries, next_retry_at, good_until,
-             is_workflow_task, updated_at, retain_rerun_input, rerun_of_task_id,
+             task_origin, updated_at, retain_rerun_input, rerun_of_task_id,
              rerun_root_task_id
          ) VALUES (
              $1, 'direct_task', $2, $3, '{}', NULL, 'ISOLATED', 'forever',
              NOW(), NOW(), 1, sha256(convert_to($1::text, 'UTF8')), NULL, 'PENDING',
              clock_timestamp() + INTERVAL '1 second',
              NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0, 0, NULL, NULL,
-             FALSE, NOW(), FALSE, NULL, NULL
+             'PLAIN', NOW(), FALSE, NULL, NULL
          )",
     )
     .bind(direct_task)

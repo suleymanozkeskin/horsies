@@ -37,7 +37,7 @@ async fn seed_claimed(pool: &TestPool, task_id: Uuid) -> DateTime<Utc> {
             status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
             started_at, finalizing_at, finalizing_by_worker_id,
             worker_pid, worker_hostname, worker_process_name,
-            retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+            retry_count, max_retries, next_retry_at, good_until, task_origin,
             updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
         ) VALUES (
             $1, 'outcome_stop_task', 'default', 100, '{}', NULL, 'SHARED_THREAD',
@@ -46,7 +46,7 @@ async fn seed_claimed(pool: &TestPool, task_id: Uuid) -> DateTime<Utc> {
             'CLAIMED', NOW(), NOW(), $2, NOW() + interval '1 minute',
             NULL, NULL, NULL,
             NULL, NULL, NULL,
-            0, 0, NULL, NULL, FALSE,
+            0, 0, NULL, NULL, 'PLAIN',
             NOW(), FALSE, NULL, NULL
         )
         RETURNING claimed_at",
@@ -66,7 +66,7 @@ fn dispatched(task_id: Uuid, generation: DateTime<Utc>) -> ClaimedTask {
         queue_name: "default".to_owned(),
         claimed_at: generation,
         execution: ExecutionClass::SharedThread,
-        kind: TaskKind::Plain,
+        task_origin: TaskOrigin::Plain,
         retry: RetryFacts {
             retry_count: 0,
             max_retries: 0,
@@ -567,7 +567,7 @@ async fn seed_running(pool: &TestPool, task_id: Uuid) -> DateTime<Utc> {
             status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
             started_at, finalizing_at, finalizing_by_worker_id,
             worker_pid, worker_hostname, worker_process_name,
-            retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+            retry_count, max_retries, next_retry_at, good_until, task_origin,
             updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
         ) VALUES (
             $1, 'outcome_stop_task', 'default', 100, '{}', NULL, 'SHARED_THREAD',
@@ -576,7 +576,7 @@ async fn seed_running(pool: &TestPool, task_id: Uuid) -> DateTime<Utc> {
             'RUNNING', NOW(), NOW(), $2, NULL,
             NOW(), NULL, NULL,
             4242, 'outcome-host', 'outcome-process',
-            0, 0, NULL, NULL, FALSE,
+            0, 0, NULL, NULL, 'PLAIN',
             NOW(), FALSE, NULL, NULL
         )
         RETURNING claimed_at",
@@ -604,13 +604,11 @@ async fn history_result(pool: &TestPool, task_id: Uuid) -> Option<HistoryResult>
 }
 
 async fn phase_two_record_waits(pool: &TestPool, task_id: Uuid) -> bool {
-    sql::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM horsies_workflow_phase2_pending WHERE task_id = $1)",
-    )
-    .bind(task_id)
-    .fetch_one(pool)
-    .await
-    .expect("read the phase-2 record")
+    sql::query_scalar("SELECT EXISTS (SELECT 1 FROM horsies_run_phase2_pending WHERE task_id = $1)")
+        .bind(task_id)
+        .fetch_one(pool)
+        .await
+        .expect("read the phase-2 record")
 }
 
 async fn remove_history(pool: &TestPool, task_id: Uuid) {

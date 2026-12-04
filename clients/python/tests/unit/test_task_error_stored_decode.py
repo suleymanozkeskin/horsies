@@ -360,8 +360,8 @@ class TestDecodeTaskError:
     def test_the_fields_of_a_subworkflow_error_decode(self) -> None:
         decoded = decode_task_error({
             **_DECLARED,
-            'sub_workflow_id': 'wf-child',
-            'sub_workflow_summary': _SUMMARY,
+            'child_run_id': 'wf-child',
+            'child_run_summary': _SUMMARY,
         })
         assert isinstance(decoded, SubWorkflowFailure)
         assert decoded.sub_workflow_id == 'wf-child'
@@ -371,14 +371,32 @@ class TestDecodeTaskError:
         with pytest.raises(ValueValidationError, match='nope'):
             decode_task_error({
                 **_DECLARED,
-                'sub_workflow_id': 'wf-child',
-                'sub_workflow_summary': _SUMMARY,
+                'child_run_id': 'wf-child',
+                'child_run_summary': _SUMMARY,
                 'nope': 1,
             })
 
     def test_a_subworkflow_field_without_the_id_is_refused(self) -> None:
         with pytest.raises(ValueValidationError, match='sub_workflow_summary'):
-            decode_task_error({**_DECLARED, 'sub_workflow_summary': _SUMMARY})
+            decode_task_error({**_DECLARED, 'child_run_summary': _SUMMARY})
+
+    @pytest.mark.parametrize(
+        ('field', 'stored'),
+        [
+            ('sub_workflow_id', 'child_run_id'),
+            ('sub_workflow_summary', 'child_run_summary'),
+        ],
+    )
+    def test_a_field_name_of_a_subworkflow_error_is_refused_as_a_stored_key(
+        self,
+        field: str,
+        stored: str,
+    ) -> None:
+        with pytest.raises(
+            ValueValidationError,
+            match=f"unexpected key '{field}'.*the stored key of this field is '{stored}'",
+        ):
+            decode_task_error({**_DECLARED, field: 'wf-child'})
 
     def test_the_engine_form_of_a_subworkflow_error_decodes(self) -> None:
         """The core engine stores a sub-workflow error in a parent node with
@@ -389,8 +407,8 @@ class TestDecodeTaskError:
             'error_code': 'MY_CODE',
             'data': None,
             'message': 'm',
-            'sub_workflow_id': 'wf-child',
-            'sub_workflow_summary': _SUMMARY,
+            'child_run_id': 'wf-child',
+            'child_run_summary': _SUMMARY,
         })
         assert isinstance(decoded, SubWorkflowFailure)
         assert decoded.code == 'MY_CODE'
@@ -466,8 +484,8 @@ class TestStoredCodeKey:
             'error_code': 'MY_CODE',
             'data': None,
             'message': 'm',
-            'sub_workflow_id': 'wf-child',
-            'sub_workflow_summary': _SUMMARY,
+            'child_run_id': 'wf-child',
+            'child_run_summary': _SUMMARY,
         }
         encoded = encode_task_error(decode_task_error(stored))
         assert isinstance(encoded, dict)

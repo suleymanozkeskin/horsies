@@ -46,17 +46,17 @@ FUNCTION_OF_WRITER: Final[dict[str, str]] = {
     'T03': 'horsies_cancel_owned_nodes',
     'T04': 'horsies_finish_failed_attempt',
     'T05': 'horsies_finish_failed_attempt',
-    'T06': 'horsies_finish_workflow_success',
+    'T06': 'horsies_finish_graph_node_task_success',
     'T07': 'horsies_complete_task_fused',
     'T08': 'horsies_cancel_owned_orphan',
-    'T09': 'horsies_abandon_nodes_of_paused_workflows',
+    'T09': 'horsies_abandon_nodes_of_paused_runs',
     'T10': 'horsies_abandon_owned_node',
     'T11': 'horsies_cancel_owned_node',
     'T12': 'horsies_expire_owned_claim',
     'T13': 'horsies_finish_stale_attempt',
     'T14': 'horsies_expire_pending_tasks',
     'T15': 'horsies_cancel_orphaned_tasks',
-    'T16': 'horsies_cancel_nodes_of_cancelled_workflow',
+    'T16': 'horsies_cancel_nodes_of_cancelled_run',
 }
 """The installed function that implements each writer contract."""
 

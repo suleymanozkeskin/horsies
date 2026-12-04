@@ -305,7 +305,7 @@ mod tests {
         assert!(text.contains("\n  RetrievalCode.ASYNC_CONTEXT,\n"));
         assert!(text
             .contains("\nexport const BUILT_IN_TASK_CODES: readonly [\"UNHANDLED_EXCEPTION\", "));
-        assert!(text.contains(" \"WORKFLOW_OUTPUT_SKIPPED\"] = Object.freeze([\n"));
+        assert!(text.contains(" \"RUN_OUTPUT_SKIPPED\"] = Object.freeze([\n"));
         assert!(text.ends_with("\n] as const);"));
     }
 

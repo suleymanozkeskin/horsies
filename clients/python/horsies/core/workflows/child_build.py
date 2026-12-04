@@ -2,7 +2,7 @@
 
 A workflow start builds the child of every sub-workflow root before it sends
 its statement; a step that promotes a sub-workflow node builds its child
-before it calls ``horsies_workflow_child_start``. Both take the same steps,
+before it calls ``horsies_run_child_start``. Both take the same steps,
 in the order of ``enqueue_subworkflow_task`` (``core/workflows/engine.py``):
 
 1. the depth limit (``MAX_SUBWORKFLOW_DEPTH``), which the core checks before
@@ -129,7 +129,7 @@ type NodeKind = TaskNodeKind | SubWorkflowNodeKind
 
 @dataclass(frozen=True, slots=True)
 class NodeRow:
-    """One node row of a starting workflow, as ``horsies_workflow_start`` takes it."""
+    """One node row of a starting workflow, as ``horsies_run_start`` takes it."""
 
     task_index: int
     node_id: str | None
@@ -200,7 +200,7 @@ def node_error(
     return TaskError(
         code=error_code,
         message=escape_lone_surrogates(message),
-        data={'workflow_id': workflow_id, 'task_index': task_index},
+        data={'run_id': workflow_id, 'node_index': task_index},
     )
 
 
@@ -220,7 +220,7 @@ def _failed(
 def _load_failed(node: ChildOfNode) -> ChildBuildFailed:
     return ChildBuildFailed(
         error=TaskError(
-            code=OperationalCode.SUBWORKFLOW_LOAD_FAILED,
+            code=OperationalCode.CHILD_GRAPH_LOAD_FAILED,
             message=(
                 f'Failed to load subworkflow definition for '
                 f'{node.workflow_name}:{node.task_index}'
@@ -347,7 +347,7 @@ def _input_kwargs(
                     f"args_from key '{kwarg_name}' conflicts with static kwarg "
                     f'(subworkflow task {node.task_index})'
                 ),
-                OperationalCode.WORKFLOW_ENQUEUE_FAILED,
+                OperationalCode.RUN_ENQUEUE_FAILED,
             )
         dependency_result = dependency_results.get(dependency_index)
         if dependency_result is None:
@@ -452,7 +452,7 @@ def _built_spec(
                 f'{str(exc)[:BUILD_FAILURE_TEXT_CHARS]} '
                 f'(workflow {node.workflow_name}:{node.task_index})'
             ),
-            OperationalCode.WORKFLOW_ENQUEUE_FAILED,
+            OperationalCode.RUN_ENQUEUE_FAILED,
         )
     return child_spec
 
@@ -681,7 +681,7 @@ def child_node_rows(
                     f'Invalid child {kind_text} node args for {node_target_name(child_node)}: '
                     f'{str(exc)[:BUILD_FAILURE_TEXT_CHARS]}'
                 ),
-                OperationalCode.WORKFLOW_ENQUEUE_FAILED,
+                OperationalCode.RUN_ENQUEUE_FAILED,
             )
         match child_node:
             case SubWorkflowNode():
@@ -700,7 +700,7 @@ def child_node_rows(
                     return _failed(
                         node,
                         f'Invalid queue/priority for child task {child_node.task_name}: {exc}',
-                        OperationalCode.WORKFLOW_ENQUEUE_FAILED,
+                        OperationalCode.RUN_ENQUEUE_FAILED,
                     )
                 rows.append(
                     task_node_row(

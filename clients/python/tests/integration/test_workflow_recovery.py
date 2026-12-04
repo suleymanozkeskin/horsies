@@ -50,7 +50,7 @@ async def _run_phase2_recovery(
 
 
 def _strict_result_json(result: Result[Any, TaskError]) -> str:
-    """Build the strict-serde wire envelope for ``horsies_workflow_tasks.result``.
+    """Build the strict-serde wire envelope for ``horsies_graph_nodes.result``.
 
     Tests in this file seed terminal task rows directly (simulating crash /
     recovery states); they must match what production writes so the engine's
@@ -77,7 +77,7 @@ class TestWorkflowRecovery:
         app: Horsies,
     ) -> tuple[AsyncSession, PostgresBroker, Horsies]:
         """Clean tables and return fixtures."""
-        await session.execute(text('TRUNCATE horsies_workflow_tasks, horsies_workflows, horsies_tasks CASCADE'))
+        await session.execute(text('TRUNCATE horsies_graph_nodes, horsies_runs, horsies_tasks CASCADE'))
         await session.commit()
         return session, broker, app
 
@@ -119,8 +119,8 @@ class TestWorkflowRecovery:
 
         wt_result = await session.execute(
             text("""
-                SELECT task_id FROM horsies_workflow_tasks
-                WHERE workflow_id = :wf_id AND task_index = 0
+                SELECT task_id FROM horsies_graph_nodes
+                WHERE run_id = :wf_id AND node_index = 0
             """),
             {'wf_id': handle.workflow_id},
         )
@@ -142,9 +142,9 @@ class TestWorkflowRecovery:
         )
         await session.execute(
             text("""
-                UPDATE horsies_workflow_tasks
+                UPDATE horsies_graph_nodes
                 SET status = 'RUNNING'
-                WHERE workflow_id = :wf_id AND task_index = 0
+                WHERE run_id = :wf_id AND node_index = 0
             """),
             {'wf_id': handle.workflow_id},
         )
@@ -163,8 +163,8 @@ class TestWorkflowRecovery:
 
         wt_check = await session.execute(
             text("""
-                SELECT status, result FROM horsies_workflow_tasks
-                WHERE workflow_id = :wf_id AND task_index = 0
+                SELECT status, result FROM horsies_graph_nodes
+                WHERE run_id = :wf_id AND node_index = 0
             """),
             {'wf_id': handle.workflow_id},
         )

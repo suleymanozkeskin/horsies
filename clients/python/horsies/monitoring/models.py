@@ -927,7 +927,7 @@ class TaskSummary(BaseModel):
     priority: int
     retry_count: int
     max_retries: int
-    is_workflow_task: bool
+    task_origin: Literal['PLAIN', 'GRAPH_NODE']
     error_code: str | None
     error_category: str | None
     worker_hostname: str | None
@@ -963,7 +963,7 @@ class TaskDetail(BaseModel):
     task_name: str
     queue: str
     priority: int
-    is_workflow_task: bool
+    task_origin: Literal['PLAIN', 'GRAPH_NODE']
     error_category: str | None
     attempts: list[TaskAttemptDetail]
     workflow_id: str | None

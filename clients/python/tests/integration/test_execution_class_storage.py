@@ -55,8 +55,8 @@ async def _node_task_id(
     task_id = (
         await session.execute(
             text(
-                'SELECT task_id FROM horsies_workflow_tasks '
-                'WHERE workflow_id = :wf AND task_index = :idx'
+                'SELECT task_id FROM horsies_graph_nodes '
+                'WHERE run_id = :wf AND node_index = :idx'
             ),
             {'wf': workflow_id, 'idx': task_index},
         )
@@ -285,7 +285,7 @@ class TestWorkflowPaths:
         assert isinstance(started, Ok), started
         child_id = (
             await session.execute(
-                text('SELECT id FROM horsies_workflows WHERE parent_workflow_id = :p'),
+                text('SELECT id FROM horsies_runs WHERE parent_run_id = :p'),
                 {'p': started.ok_value.workflow_id},
             )
         ).scalar_one()

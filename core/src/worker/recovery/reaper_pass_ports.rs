@@ -21,6 +21,7 @@ use crate::core::lifecycle::TerminalizationOutcome;
 use crate::test_support::migrated_pool;
 use crate::test_support::sql::{self, TestPool};
 use crate::test_support::{CapturedEvent, LogCapture};
+use crate::worker::executor::protocol::TaskOrigin;
 
 /// The policy that retries a crash, as Python's test stores it, with the
 /// limit `max_retries` and a fixed 60 s interval per retry.
@@ -75,7 +76,7 @@ fn whole_scan() -> RecoveryBatch {
 /// The shape of the rows that [`seed_tasks`] inserts.
 struct Seed {
     status: &'static str,
-    is_workflow_task: bool,
+    task_origin: TaskOrigin,
     /// For a RUNNING row: how long ago it started; it has no runner beat.
     started_seconds_ago: f64,
     /// `good_until` this many seconds before the database clock; `None` for
@@ -92,7 +93,7 @@ impl Seed {
     fn stale_running() -> Seed {
         Seed {
             status: "RUNNING",
-            is_workflow_task: false,
+            task_origin: TaskOrigin::Plain,
             started_seconds_ago: 600.0,
             deadline_seconds_ago: None,
             retry_count: 0,
@@ -114,7 +115,7 @@ impl Seed {
     fn unlinked_workflow_task(status: &'static str) -> Seed {
         Seed {
             status,
-            is_workflow_task: true,
+            task_origin: TaskOrigin::GraphNode,
             ..Seed::stale_running()
         }
     }
@@ -132,14 +133,14 @@ async fn seed_tasks(pool: &TestPool, seed: &Seed, count: i32) -> Vec<Uuid> {
             status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
             started_at, finalizing_at, finalizing_by_worker_id,
             worker_pid, worker_hostname, worker_process_name,
-            retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+            retry_count, max_retries, next_retry_at, good_until, task_origin,
             updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
          )
          SELECT
             gen_random_uuid(), 'reaper_port', 'default', 100, '{}', $1, 'ISOLATED',
             'forever', NOW() - interval '2 hours', NOW() - interval '2 hours',
-            CASE WHEN $2 THEN NULL ELSE 1 END,
-            CASE WHEN $2 THEN NULL ELSE decode(repeat('07', 32), 'hex') END, NULL,
+            CASE WHEN $2::text = 'GRAPH_NODE' THEN NULL ELSE 1 END,
+            CASE WHEN $2::text = 'GRAPH_NODE' THEN NULL ELSE decode(repeat('07', 32), 'hex') END, NULL,
             $3, NOW() - interval '2 hours',
             CASE WHEN $3 = 'PENDING' THEN NULL ELSE NOW() - interval '1 hour' END,
             CASE WHEN $3 = 'PENDING' THEN NULL ELSE 'worker-1' END,
@@ -152,13 +153,13 @@ async fn seed_tasks(pool: &TestPool, seed: &Seed, count: i32) -> Vec<Uuid> {
             $5, $6, NULL,
             CASE WHEN $7::float8 IS NULL THEN NULL
                  ELSE NOW() - make_interval(secs => $7::float8) END,
-            $2,
+            $2::text,
             NOW(), FALSE, NULL, NULL
          FROM generate_series(1, $8)
          RETURNING id",
     )
     .bind(seed.task_options.as_deref())
-    .bind(seed.is_workflow_task)
+    .bind(seed.task_origin.as_str())
     .bind(seed.status)
     .bind(seed.started_seconds_ago)
     .bind(seed.retry_count)

@@ -59,11 +59,11 @@ async def _rows_with_drain_start_statistics(session: AsyncSession, status: str) 
                 (
                     id, task_name, queue_name, priority, input, status, sent_at,
                     enqueued_at, created_at, updated_at, retry_count, max_retries,
-                    is_workflow_task, retention_class_key, command_fingerprint_version,
+                    task_origin, retention_class_key, command_fingerprint_version,
                     command_fingerprint, retain_rerun_input, execution
                 )
                 SELECT g.id, :task_name, :queue, 100, '{}', 'PENDING', :sent_at, NOW(),
-                    NOW(), NOW(), 0, 0, FALSE, 'standard_30d', 1, :command_fingerprint,
+                    NOW(), NOW(), 0, 0, 'PLAIN', 'standard_30d', 1, :command_fingerprint,
                     FALSE, 'ISOLATED'
                 FROM (SELECT gen_random_uuid() AS id FROM generate_series(1, :rows)) AS g
         """),

@@ -1,5 +1,5 @@
 //! The composer of the phase timing of a workflow run and of each of its
-//! nodes, from the rows of `horsies_monitoring_workflow_run`.
+//! nodes, from the rows of `horsies_monitoring_run`.
 //!
 //! Pure: no I/O and no clock read. The read time is `as_of` of the run row.
 //! It takes the facts that the row decoder built ([`RunFacts`],
@@ -50,11 +50,11 @@ use super::timing_models::{
 };
 
 /// The most nodes of one run read: `c_max_nodes` of
-/// `horsies_monitoring_workflow_run`, the bound of the workflow start.
+/// `horsies_monitoring_run`, the bound of the workflow start.
 pub(super) const MAX_RUN_NODES: usize = 10_000;
 
 /// The most events of one run read: `c_max_events` of
-/// `horsies_monitoring_workflow_run`. A run with more is `unavailable`.
+/// `horsies_monitoring_run`. A run with more is `unavailable`.
 pub(super) const MAX_RUN_EVENTS: usize = 100_000;
 
 /// The most attempts of one task (`horsies_task_attempts_attempt_range`).
@@ -87,7 +87,7 @@ pub(super) enum TimingRecords {
     },
 }
 
-/// One event of the run (`horsies_workflow_events`).
+/// One event of the run (`horsies_run_events`).
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct RunEvent {
     pub(super) event_id: i64,
@@ -182,7 +182,7 @@ pub(super) struct NodeFacts {
     pub(super) work: NodeWork,
 }
 
-/// The status of a node (`horsies_workflow_tasks_status_known`).
+/// The status of a node (`horsies_graph_nodes_status_known`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum NodeStatus {
     Pending,
@@ -965,10 +965,10 @@ fn writes_phase2_record(kind: TerminalizationKind) -> bool {
         | TerminalizationKind::CancelOrphanSweep
         | TerminalizationKind::PauseAbandonClaim
         | TerminalizationKind::PauseAbandonClaimBatch
-        | TerminalizationKind::PauseAbandonWorkflow
-        | TerminalizationKind::WorkflowCancelClaim
-        | TerminalizationKind::WorkflowCancelClaimBatch
-        | TerminalizationKind::WorkflowCancelWorkflow => false,
+        | TerminalizationKind::PauseAbandonSweep
+        | TerminalizationKind::RunCancelClaim
+        | TerminalizationKind::RunCancelClaimBatch
+        | TerminalizationKind::RunCancelSweep => false,
     }
 }
 

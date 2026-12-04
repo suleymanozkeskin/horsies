@@ -26,7 +26,7 @@ use crate::core::task::result::TaskResult;
 use crate::core::task::Execution;
 use crate::test_support::owed_notices::send_every_owed_notice;
 use crate::test_support::sql::{self, TestListener, TestPool};
-use crate::worker::executor::slots::{AttemptLog, ClaimedTask, RetryFacts, TaskKind};
+use crate::worker::executor::slots::{AttemptLog, ClaimedTask, RetryFacts, TaskOrigin};
 use crate::worker::recovery::on_test_pool::mark_stale_running_as_failed;
 use crate::worker::retry::read_stored_options;
 
@@ -113,7 +113,7 @@ async fn seed_task(pool: &TestPool, seed: &TaskSeed<'_>) -> Seeded {
             status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
             started_at, finalizing_at, finalizing_by_worker_id,
             worker_pid, worker_hostname, worker_process_name,
-            retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+            retry_count, max_retries, next_retry_at, good_until, task_origin,
             updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
          ) VALUES (
             $1, $2, $3, 100, '{}', $4, 'ISOLATED',
@@ -138,7 +138,10 @@ async fn seed_task(pool: &TestPool, seed: &TaskSeed<'_>) -> Seeded {
     .bind(seed.retry_count)
     .bind(seed.max_retries)
     .bind(seed.good_until)
-    .bind(seed.origin == Origin::Workflow)
+    .bind(match seed.origin {
+        Origin::Plain => "PLAIN",
+        Origin::Workflow => "GRAPH_NODE",
+    })
     .execute(pool)
     .await
     .expect("seed RUNNING task");
@@ -156,24 +159,24 @@ async fn seed_task(pool: &TestPool, seed: &TaskSeed<'_>) -> Seeded {
 async fn seed_workflow_for(pool: &TestPool, task_id: Uuid, queue: &str) -> Uuid {
     let workflow_id = Uuid::new_v4();
     sql::query(
-        "INSERT INTO horsies_workflows (
-             id, name, definition_key, status, on_error, depth, root_workflow_id,
-             sent_at, created_at, started_at, updated_at
-         ) VALUES ($1, 'finalize_spec_workflow', NULL, 'RUNNING', 'fail', 0, $1,
-                   NOW(), NOW(), NOW(), NOW())",
+        "INSERT INTO horsies_runs (
+             id, name, definition_key, status, on_error, depth, root_run_id,
+             sent_at, created_at, started_at, updated_at, form, build_stage
+         ) VALUES ($1, 'finalize_spec_workflow', NULL, 'ACTIVE', 'fail', 0, $1,
+                   NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')",
     )
     .bind(workflow_id)
     .execute(pool)
     .await
     .expect("seed workflow");
     sql::query(
-        "INSERT INTO horsies_workflow_tasks (
-             downstream_subworkflow, id, workflow_id, task_index, node_id, task_name, input, queue_name, priority,
-             dependencies, allow_failed_deps, join_type, max_retries, execution,
-             retention_class_key, status, task_id, is_subworkflow, created_at, started_at
+        "INSERT INTO horsies_graph_nodes (
+             downstream_child_graph, id, run_id, node_index, node_id, task_name, input, queue_name, priority,
+             dependencies, allow_failed_dependencies, join_type, max_retries, execution,
+             retention_class_key, status, task_id, node_kind, created_at, started_at
          ) VALUES ('NONE', $1, $2, 0, 'only', $3, '{}', $4, 100,
-                   '{}', FALSE, 'all', 0, 'ISOLATED',
-                   'forever', 'RUNNING', $5, FALSE, NOW(), NOW())",
+                   '{}', 'NONE', 'all', 0, 'ISOLATED',
+                   'forever', 'RUNNING', $5, 'TASK', NOW(), NOW())",
     )
     .bind(Uuid::new_v4())
     .bind(workflow_id)
@@ -194,7 +197,7 @@ async fn claimed_task(pool: &TestPool, task_id: Uuid) -> ClaimedTask {
         queue_name,
         claimed_at,
         execution,
-        is_workflow_task,
+        task_origin_text,
         retry_count,
         max_retries,
         task_options,
@@ -203,12 +206,12 @@ async fn claimed_task(pool: &TestPool, task_id: Uuid) -> ClaimedTask {
         String,
         DateTime<Utc>,
         String,
-        bool,
+        String,
         i32,
         i32,
         Option<String>,
     ) = sql::query_as(
-        "SELECT task_name, queue_name, claimed_at, execution, is_workflow_task,
+        "SELECT task_name, queue_name, claimed_at, execution, task_origin,
                 retry_count, max_retries, task_options
          FROM horsies_tasks WHERE id = $1",
     )
@@ -222,10 +225,7 @@ async fn claimed_task(pool: &TestPool, task_id: Uuid) -> ClaimedTask {
         queue_name,
         claimed_at,
         execution: Execution::from_stored(&execution).expect("a stored execution class"),
-        kind: match is_workflow_task {
-            true => TaskKind::WorkflowTask,
-            false => TaskKind::Plain,
-        },
+        task_origin: TaskOrigin::parse(&task_origin_text).expect("a stored task origin"),
         retry: RetryFacts {
             retry_count,
             max_retries,
@@ -313,7 +313,7 @@ async fn live_attempts(pool: &TestPool, task_id: Uuid) -> Vec<(i32, bool, Option
 
 async fn cleanup(pool: &TestPool, seeded: &Seeded) {
     for statement in [
-        "DELETE FROM horsies_workflow_phase2_pending WHERE task_id = $1",
+        "DELETE FROM horsies_run_phase2_pending WHERE task_id = $1",
         "DELETE FROM horsies_task_attempts WHERE task_id = $1",
         "DELETE FROM horsies_heartbeats WHERE task_id = $1",
         "DELETE FROM horsies_tasks WHERE id = $1",
@@ -326,7 +326,7 @@ async fn cleanup(pool: &TestPool, seeded: &Seeded) {
             .expect("cleanup");
     }
     if let Some(workflow_id) = seeded.workflow_id {
-        sql::query("DELETE FROM horsies_workflows WHERE id = $1")
+        sql::query("DELETE FROM horsies_runs WHERE id = $1")
             .bind(workflow_id)
             .execute(pool)
             .await
@@ -723,7 +723,7 @@ async fn a_plain_task_owes_no_phase_two() {
         .expect("history row of the failure");
     assert_eq!(failed_row["status"], "FAILED");
     let pending_phase_two: i64 = sql::query_scalar(
-        "SELECT count(*) FROM horsies_workflow_phase2_pending WHERE task_id = ANY($1)",
+        "SELECT count(*) FROM horsies_run_phase2_pending WHERE task_id = ANY($1)",
     )
     .bind(vec![succeeded.task_id, failed.task_id])
     .fetch_one(&pool)
@@ -868,13 +868,13 @@ async fn phase_two(
     pool: &TestPool,
     task_id: Uuid,
     queue: &str,
-    is_workflow_task: bool,
+    task_origin: TaskOrigin,
 ) -> Result<(), FinalizeError> {
     phase_two_on(
         &PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust),
         task_id,
         queue,
-        is_workflow_task,
+        task_origin,
     )
     .await
 }
@@ -886,7 +886,7 @@ async fn phase_two_on(
     broker: &PostgresBroker,
     task_id: Uuid,
     queue: &str,
-    is_workflow_task: bool,
+    task_origin: TaskOrigin,
 ) -> Result<(), FinalizeError> {
     finalize_workflow_phase(
         broker,
@@ -894,7 +894,7 @@ async fn phase_two_on(
         task_id,
         AttemptLog::FIRST_UNTRACED,
         queue,
-        is_workflow_task,
+        task_origin,
         false,
         PhaseTwoForm::NotKnown,
     )
@@ -911,8 +911,8 @@ async fn node_and_phase_two_record(
 ) -> (String, bool) {
     sql::query_as(
         "SELECT
-             (SELECT status::text FROM horsies_workflow_tasks WHERE workflow_id = $1),
-             EXISTS (SELECT 1 FROM horsies_workflow_phase2_pending WHERE task_id = $2)",
+             (SELECT status::text FROM horsies_graph_nodes WHERE run_id = $1),
+             EXISTS (SELECT 1 FROM horsies_run_phase2_pending WHERE task_id = $2)",
     )
     .bind(workflow_id)
     .bind(task_id)
@@ -951,7 +951,7 @@ async fn phase_two_of_a_workflow_task_wakes_its_queue_once() {
     );
     let mut listener = listen_on_queue(&pool, &queue).await;
 
-    let result = phase_two(&pool, seeded.task_id, &queue, true).await;
+    let result = phase_two(&pool, seeded.task_id, &queue, TaskOrigin::GraphNode).await;
 
     assert!(result.is_ok(), "{result:?}");
     assert_eq!(
@@ -973,7 +973,7 @@ async fn phase_two_of_a_plain_task_wakes_its_queue_once() {
     let queue = test_queue();
     let mut listener = listen_on_queue(&pool, &queue).await;
 
-    let result = phase_two(&pool, Uuid::new_v4(), &queue, false).await;
+    let result = phase_two(&pool, Uuid::new_v4(), &queue, TaskOrigin::Plain).await;
 
     assert!(result.is_ok(), "{result:?}");
     assert_eq!(
@@ -983,7 +983,7 @@ async fn phase_two_of_a_plain_task_wakes_its_queue_once() {
 }
 
 /// A workflow task with no phase-2 record is a replay: the node finish
-/// writes nothing and sends no wake (`horsies_workflow_node_apply`,
+/// writes nothing and sends no wake (`horsies_run_node_apply`,
 /// `0005_workflow_functions.sql:1914-1915`). The wake is the baseline's
 /// single source. Python's phase 2
 /// (`test_phase_two_wakes_the_queue_of_the_task_once[no_node]`) sends the
@@ -994,7 +994,7 @@ async fn phase_two_of_a_workflow_task_with_no_record_sends_no_wake() {
     let queue = test_queue();
     let mut listener = listen_on_queue(&pool, &queue).await;
 
-    let result = phase_two(&pool, Uuid::new_v4(), &queue, true).await;
+    let result = phase_two(&pool, Uuid::new_v4(), &queue, TaskOrigin::GraphNode).await;
 
     assert!(result.is_ok(), "{result:?}");
     assert_eq!(
@@ -1005,7 +1005,7 @@ async fn phase_two_of_a_workflow_task_with_no_record_sends_no_wake() {
 
 /// The longest queue name that the schema admits, in bytes
 /// (`horsies_tasks_queue_name_length`,
-/// `horsies_workflow_tasks_queue_name_length`): its channel
+/// `horsies_graph_nodes_queue_name_length`): its channel
 /// `task_queue_<name>` is 63 bytes, PostgreSQL's limit.
 const LONGEST_QUEUE_BYTES: usize = 52;
 
@@ -1017,7 +1017,7 @@ fn longest_queue() -> String {
 }
 
 /// The node finish sends its wake on the channel of the node row's queue,
-/// not on a queue that the caller names (`horsies_workflow_node_apply`,
+/// not on a queue that the caller names (`horsies_run_node_apply`,
 /// `0005_workflow_functions.sql:1919`, `:1972`). The schema bounds a node's
 /// queue at [`LONGEST_QUEUE_BYTES`], so `task_queue_<queue>` always fits
 /// PostgreSQL's channel limit and the server cannot refuse the wake for its
@@ -1040,12 +1040,12 @@ async fn the_node_finish_wakes_the_queue_of_the_node_row() {
     .await;
     let workflow_id = seeded.workflow_id.expect("a workflow task has a workflow");
     let refused = sql::query(
-        "INSERT INTO horsies_workflow_tasks (
-             downstream_subworkflow, id, workflow_id, task_index, node_id, task_name, input,
-             queue_name, priority, dependencies, allow_failed_deps, join_type, status,
-             is_subworkflow, created_at, max_retries, execution, retention_class_key
+        "INSERT INTO horsies_graph_nodes (
+             downstream_child_graph, id, run_id, node_index, node_id, task_name, input,
+             queue_name, priority, dependencies, allow_failed_dependencies, join_type, status,
+             node_kind, created_at, max_retries, execution, retention_class_key
          ) VALUES ('NONE', $1, $2, 1, 'node_1', $3, '{}', $4, 100, '{0}',
-                   FALSE, 'all', 'PENDING', FALSE, NOW(), 0, 'ISOLATED', 'forever')",
+                   'NONE', 'all', 'PENDING', 'TASK', NOW(), 0, 'ISOLATED', 'forever')",
     )
     .bind(Uuid::new_v4())
     .bind(workflow_id)
@@ -1056,7 +1056,7 @@ async fn the_node_finish_wakes_the_queue_of_the_node_row() {
     match refused {
         Err(sql::Error::Database(error)) => assert_eq!(
             error.constraint(),
-            Some("horsies_workflow_tasks_queue_name_length"),
+            Some("horsies_graph_nodes_queue_name_length"),
             "{error}"
         ),
         other => panic!("a node queue over the bound must be refused: {other:?}"),
@@ -1069,7 +1069,13 @@ async fn the_node_finish_wakes_the_queue_of_the_node_row() {
     );
     let mut listener = listen_on_queue(&pool, &queue).await;
 
-    let result = phase_two(&pool, seeded.task_id, &too_long_queue(), true).await;
+    let result = phase_two(
+        &pool,
+        seeded.task_id,
+        &too_long_queue(),
+        TaskOrigin::GraphNode,
+    )
+    .await;
 
     assert!(result.is_ok(), "{result:?}");
     assert_eq!(
@@ -1090,7 +1096,7 @@ async fn the_node_finish_wakes_the_queue_of_the_node_row() {
 async fn a_refused_wake_of_a_plain_task_is_a_phase_two_error_not_retried() {
     let pool = crate::test_support::migrated_pool().await;
 
-    let result = phase_two(&pool, Uuid::new_v4(), &too_long_queue(), false).await;
+    let result = phase_two(&pool, Uuid::new_v4(), &too_long_queue(), TaskOrigin::Plain).await;
 
     match result {
         Err(error) => {
@@ -1156,7 +1162,7 @@ async fn a_transient_error_at_the_consume_is_a_retryable_phase_two_error() {
     .await
     .expect("connect a broker with a lock timeout");
     let mut holder = pool.begin().await.expect("begin the lock holder");
-    sql::query("SELECT id FROM horsies_workflows WHERE id = $1 FOR UPDATE")
+    sql::query("SELECT id FROM horsies_runs WHERE id = $1 FOR UPDATE")
         .bind(workflow_id)
         .execute(&mut *holder)
         .await
@@ -1164,7 +1170,12 @@ async fn a_transient_error_at_the_consume_is_a_retryable_phase_two_error() {
 
     let bounded = tokio::time::timeout(
         CONSUME_WAIT_BOUND,
-        phase_two_on(&timeout_broker, seeded.task_id, &queue, true),
+        phase_two_on(
+            &timeout_broker,
+            seeded.task_id,
+            &queue,
+            TaskOrigin::GraphNode,
+        ),
     )
     .await;
 
@@ -1182,7 +1193,7 @@ async fn a_transient_error_at_the_consume_is_a_retryable_phase_two_error() {
         node_and_phase_two_record(&pool, workflow_id, seeded.task_id).await,
         ("RUNNING".to_owned(), true)
     );
-    let retry = phase_two(&pool, seeded.task_id, &queue, true).await;
+    let retry = phase_two(&pool, seeded.task_id, &queue, TaskOrigin::GraphNode).await;
     assert!(retry.is_ok(), "{retry:?}");
     assert_eq!(
         node_and_phase_two_record(&pool, workflow_id, seeded.task_id).await,

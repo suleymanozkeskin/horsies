@@ -66,7 +66,7 @@ CREATE FUNCTION test_live_task(
         created_at, command_fingerprint_version, command_fingerprint, idempotency_key_digest, status, enqueued_at,
         claimed_at, claimed_by_worker_id, claim_expires_at, started_at, finalizing_at, finalizing_by_worker_id,
         worker_pid, worker_hostname, worker_process_name, retry_count, max_retries, next_retry_at, good_until,
-        is_workflow_task, updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
+        task_origin, updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
     ) VALUES (
         p_id, p_task_name, p_queue, 50, '{"x":1}', NULL, 'SHARED_ASYNC', 'forever', p_enqueued_at,
         p_enqueued_at, 1, sha256('fixture'::bytea), NULL, p_status, p_enqueued_at,
@@ -79,7 +79,7 @@ CREATE FUNCTION test_live_task(
         CASE WHEN p_status = 'RUNNING' THEN 'host-live' END,
         CASE WHEN p_status = 'RUNNING' THEN 'proc-live' END,
         p_retry_count, 3, NULL, p_good_until,
-        FALSE, now(), TRUE, NULL, NULL
+        'PLAIN', now(), TRUE, NULL, NULL
     )
 $$;
 
@@ -98,7 +98,7 @@ CREATE FUNCTION test_history_task(
     LANGUAGE sql AS $$
     INSERT INTO horsies_task_history (
         task_id, task_name, queue_name, priority, command_fingerprint_version, command_fingerprint,
-        retention_class_key, is_workflow_task, workflow_id, rerun_of_task_id, rerun_root_task_id, sent_at,
+        retention_class_key, task_origin, run_id, rerun_of_task_id, rerun_root_task_id, sent_at,
         created_at, enqueued_at, claimed_at, started_at, good_until, terminal_at, status, terminalization_kind,
         retry_count, max_retries, last_claimed_worker_id, last_worker_hostname, last_worker_pid,
         last_worker_process_name, error_code, final_failed_reason, result_envelope_version, result_payload,
@@ -106,7 +106,7 @@ CREATE FUNCTION test_history_task(
         rerun_input_disposition, rerun_input_version, rerun_input_digest, rerun_input_inline
     ) VALUES (
         p_id, p_task_name, p_queue, 50, 1, sha256('fixture'::bytea),
-        'forever', FALSE, NULL, NULL, NULL, p_enqueued_at,
+        'forever', 'PLAIN', NULL, NULL, NULL, p_enqueued_at,
         p_enqueued_at, p_enqueued_at, p_started_at, p_started_at, NULL, p_terminal_at, p_status,
         CASE p_status
             WHEN 'COMPLETED' THEN 'COMPLETE_FUSED'
@@ -268,7 +268,7 @@ SELECT test_check(
     AND t.input = '{"day":"monday"}' AND t.task_options = '{"timeout_ms":5000}' AND t.execution = 'SHARED_THREAD'
     AND t.max_retries = 2 AND t.retry_count = 0 AND t.retention_class_key = 'standard_30d' AND t.retain_rerun_input
     AND t.command_fingerprint_version = 1 AND t.command_fingerprint = sha256('cmd-single'::bytea)
-    AND t.good_until IS NULL AND t.idempotency_key_digest IS NULL AND NOT t.is_workflow_task
+    AND t.good_until IS NULL AND t.idempotency_key_digest IS NULL AND t.task_origin = 'PLAIN'
     AND t.rerun_of_task_id IS NULL AND t.claimed_at IS NULL AND t.trace_carrier IS NULL AND t.trace_id IS NULL,
     row_to_json(t)::text
 )
@@ -456,7 +456,7 @@ CREATE OR REPLACE FUNCTION horsies_insert_task_rows(
     p_ids uuid[], p_task_names text[], p_queue_names text[], p_priorities integer[], p_inputs text[],
     p_task_options text[], p_executions text[], p_retention_class_keys text[], p_retain_rerun_inputs boolean[],
     p_max_retries integer[], p_good_untils timestamp with time zone[], p_sent_ats timestamp with time zone[],
-    p_enqueued_ats timestamp with time zone[], p_is_workflow_tasks boolean[], p_fingerprint_versions smallint[],
+    p_enqueued_ats timestamp with time zone[], p_task_origins text[], p_fingerprint_versions smallint[],
     p_fingerprints bytea[], p_key_digests bytea[], p_rerun_of_task_ids uuid[], p_rerun_root_task_ids uuid[],
     p_trace_carriers text[], p_trace_ids bytea[], p_row_time timestamp with time zone, p_conflict_lock text
 ) RETURNS TABLE(ordinality bigint, task_id uuid, outcome text)
@@ -651,12 +651,12 @@ INSERT INTO horsies_tasks (
     id, task_name, queue_name, priority, input, task_options, execution, retention_class_key, sent_at, created_at,
     command_fingerprint_version, command_fingerprint, idempotency_key_digest, status, enqueued_at, claimed_at,
     claimed_by_worker_id, claim_expires_at, started_at, finalizing_at, finalizing_by_worker_id, worker_pid,
-    worker_hostname, worker_process_name, retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+    worker_hostname, worker_process_name, retry_count, max_retries, next_retry_at, good_until, task_origin,
     updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
 )
 SELECT gen_random_uuid(), 'app.bulk', 'default', 50, '{}', NULL, 'ISOLATED', 'forever', now(), now(), 1,
        sha256('bulk'::bytea), NULL, 'RUNNING', now(), now(), 'w', NULL, now() - interval '1 day', NULL, NULL, 1,
-       'h', 'p', 0, 0, NULL, NULL, FALSE, now(), FALSE, NULL, NULL
+       'h', 'p', 0, 0, NULL, NULL, 'PLAIN', now(), FALSE, NULL, NULL
 FROM generate_series(1, 9997);
 SELECT test_check(
     'stale list: exactly 10,000 stale rows is COMPLETE',
@@ -718,12 +718,12 @@ INSERT INTO horsies_tasks (
     id, task_name, queue_name, priority, input, task_options, execution, retention_class_key, sent_at, created_at,
     command_fingerprint_version, command_fingerprint, idempotency_key_digest, status, enqueued_at, claimed_at,
     claimed_by_worker_id, claim_expires_at, started_at, finalizing_at, finalizing_by_worker_id, worker_pid,
-    worker_hostname, worker_process_name, retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+    worker_hostname, worker_process_name, retry_count, max_retries, next_retry_at, good_until, task_origin,
     updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
 )
 SELECT gen_random_uuid(), 'app.bulk', 'default', 50, '{}', NULL, 'ISOLATED', 'forever', now(), now(), 1,
        sha256('bulk'::bytea), NULL, 'PENDING', now(), NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0, 0,
-       NULL, now() - interval '1 hour', FALSE, now(), FALSE, NULL, NULL
+       NULL, now() - interval '1 hour', 'PLAIN', now(), FALSE, NULL, NULL
 FROM generate_series(1, 9998);
 SELECT test_check(
     'expired list: 10,001 expired rows give 10,000 rows and TRUNCATED',
@@ -745,24 +745,24 @@ SELECT test_live_task('00000000-0000-4000-8000-0000000000c1', 'RUNNING', 'app.li
                       now() - interval '10 minutes', now() - interval '5 minutes', 1, now() + interval '1 hour');
 SELECT test_attempt('00000000-0000-4000-8000-0000000000c1', 2, 'FAILED', TRUE);
 SELECT test_attempt('00000000-0000-4000-8000-0000000000c1', 1, 'WORKER_FAILURE', TRUE);
-INSERT INTO horsies_workflows (
-    id, name, definition_key, status, on_error, output_task_index, success_policy, result, error,
-    parent_workflow_id, parent_task_index, root_workflow_id, depth, sent_at, created_at, started_at, completed_at,
-    updated_at
+INSERT INTO horsies_runs (
+    id, name, definition_key, status, on_error, output_node_index, success_policy, result, error,
+    parent_run_id, parent_node_index, root_run_id, depth, sent_at, created_at, started_at, completed_at,
+    updated_at, form, build_stage
 ) VALUES (
-    '00000000-0000-4000-8000-0000000000f1', 'wf', NULL, 'RUNNING', 'fail', NULL, NULL, NULL, NULL,
-    NULL, NULL, '00000000-0000-4000-8000-0000000000f1', 0, now(), now(), now(), NULL, now()
+    '00000000-0000-4000-8000-0000000000f1', 'wf', NULL, 'ACTIVE', 'fail', NULL, NULL, NULL, NULL,
+    NULL, NULL, '00000000-0000-4000-8000-0000000000f1', 0, now(), now(), now(), NULL, now(), 'GRAPH', 'BUILT'
 );
-INSERT INTO horsies_workflow_tasks (
-    id, workflow_id, task_index, node_id, task_name, input, queue_name, priority, dependencies, args_from,
-    workflow_ctx_from, allow_failed_deps, join_type, min_success, task_options, max_retries, execution,
-    good_until, retention_class_key, downstream_subworkflow, status, task_id, is_subworkflow, sub_workflow_id,
-    sub_workflow_name, sub_definition_key, sub_workflow_params, sub_workflow_summary, result, error, created_at,
+INSERT INTO horsies_graph_nodes (
+    id, run_id, node_index, node_id, task_name, input, queue_name, priority, dependencies, args_from,
+    context_from, allow_failed_dependencies, join_type, min_success, task_options, max_retries, execution,
+    good_until, retention_class_key, downstream_child_graph, status, task_id, node_kind, child_run_id,
+    child_workflow_name, child_builder_name, child_input_given, child_run_summary, result, error, created_at,
     started_at, completed_at
 ) VALUES (
     gen_random_uuid(), '00000000-0000-4000-8000-0000000000f1', 3, 'node_3', 'app.live', '{}', 'default', 50, '{}',
-    NULL, NULL, FALSE, 'all', NULL, NULL, 3, 'SHARED_ASYNC', NULL, 'forever', 'NONE', 'RUNNING',
-    '00000000-0000-4000-8000-0000000000c1', FALSE, NULL, NULL, NULL, NULL, NULL, NULL, NULL, now(), now(), NULL
+    NULL, NULL, 'NONE', 'all', NULL, NULL, 3, 'SHARED_ASYNC', NULL, 'forever', 'NONE', 'RUNNING',
+    '00000000-0000-4000-8000-0000000000c1', 'TASK', NULL, NULL, NULL, NULL, NULL, NULL, NULL, now(), now(), NULL
 );
 UPDATE horsies_tasks SET trace_carrier = '{"traceparent":"c1"}', trace_id = decode(repeat('c1', 16), 'hex')
 WHERE id = '00000000-0000-4000-8000-0000000000c1';
@@ -915,7 +915,7 @@ SELECT dblink_send_query(
     BEGIN
         PERFORM pg_sleep(0.5);
         DELETE FROM horsies_task_attempts WHERE task_id = '00000000-0000-4000-8000-0000000000c1';
-        DELETE FROM horsies_workflow_tasks WHERE task_id = '00000000-0000-4000-8000-0000000000c1';
+        DELETE FROM horsies_graph_nodes WHERE task_id = '00000000-0000-4000-8000-0000000000c1';
         DELETE FROM horsies_tasks WHERE id = '00000000-0000-4000-8000-0000000000c1';
         PERFORM test_history_task('00000000-0000-4000-8000-0000000000c1', 'COMPLETED', 'app.live', 'default',
             'w-live', now() - interval '10 minutes', now() - interval '5 minutes', now(), 1, NULL);
@@ -950,7 +950,7 @@ FROM horsies_monitoring_task_detail('00000000-0000-4000-8000-0000000000c1', FALS
 -- horsies_monitoring_task_list
 ------------------------------------------------------------------------------------------------------------------------
 
-DELETE FROM horsies_workflow_tasks;
+DELETE FROM horsies_graph_nodes;
 DELETE FROM horsies_task_attempts;
 DELETE FROM horsies_tasks;
 DELETE FROM horsies_task_history;

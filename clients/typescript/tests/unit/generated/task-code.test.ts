@@ -36,7 +36,7 @@ describe("task codes", () => {
   test("the contract codes name a node with no id and a node that is not in the context apart", () => {
     expect(Object.values(ContractCode)).toEqual([
       "RETURN_TYPE_MISMATCH",
-      "WORKFLOW_CONTEXT_MISSING_ID",
+      "GRAPH_CONTEXT_MISSING_ID",
       "NODE_NOT_IN_CONTEXT",
       "NO_TYPE_AVAILABLE",
     ]);

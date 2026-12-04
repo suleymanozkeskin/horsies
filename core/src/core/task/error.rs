@@ -18,7 +18,7 @@ use crate::core::workflow::summary::SubWorkflowSummary;
 ///
 /// Typical caller behavior: log, retry conditionally, inspect infra/runtime failure.
 ///
-/// `WORKFLOW_START_INCOMPLETE` is held by both catalogs.
+/// `RUN_START_INCOMPLETE` is held by both catalogs.
 #[derive(
     Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, horsies_core_derive::CodeCatalog,
 )]
@@ -34,13 +34,13 @@ pub enum OperationalCode {
     WorkerResolutionError,
     WorkerSerializationError,
     ResultDeserializationError,
-    WorkflowEnqueueFailed,
-    SubworkflowLoadFailed,
+    RunEnqueueFailed,
+    ChildGraphLoadFailed,
     /// Workflow recovery failed with a persistent error in `workflow_recovery_failure_limit` reaper
     /// passes, so the workflow failed closed.
-    WorkflowRecoveryLimitReached,
+    RunRecoveryLimitReached,
     /// A child workflow would pass the depth limit (32), so it did not start and its sub-workflow node failed.
-    SubworkflowDepthLimitReached,
+    ChildGraphDepthLimitReached,
     /// This task held the event loop of its shared async child past the block limit, before its
     /// `timeout_ms`. The worker killed the child; a retry (only when `retry_for` names this code)
     /// runs in an isolated child.
@@ -50,7 +50,7 @@ pub enum OperationalCode {
     /// names this code.
     NeighbourBlockedLoop,
     /// A RUNNING workflow has no node rows: its start did not finish. Recovery fails it with this code.
-    WorkflowStartIncomplete,
+    RunStartIncomplete,
     /// The database refused the start of the attempt with a cause that no resend clears, or its answer did
     /// not decode. No task code ran. The worker charges the attempt under the retry policy of the task: a
     /// retry runs only when `retry_for` names this code, after the backoff of the policy.
@@ -66,13 +66,13 @@ impl OperationalCode {
         Self::WorkerResolutionError,
         Self::WorkerSerializationError,
         Self::ResultDeserializationError,
-        Self::WorkflowEnqueueFailed,
-        Self::SubworkflowLoadFailed,
-        Self::WorkflowRecoveryLimitReached,
-        Self::SubworkflowDepthLimitReached,
+        Self::RunEnqueueFailed,
+        Self::ChildGraphLoadFailed,
+        Self::RunRecoveryLimitReached,
+        Self::ChildGraphDepthLimitReached,
         Self::TaskBlockedLoop,
         Self::NeighbourBlockedLoop,
-        Self::WorkflowStartIncomplete,
+        Self::RunStartIncomplete,
         Self::StartRefused,
     ];
 }
@@ -88,7 +88,7 @@ impl OperationalCode {
 pub enum ContractCode {
     ReturnTypeMismatch,
     /// A workflow context read was asked for a node that has no `node_id`.
-    WorkflowContextMissingId,
+    GraphContextMissingId,
     /// A workflow context read was asked for a node that has an id, but the
     /// context holds no entry for it: the node is not named in the task
     /// node's `workflow_context_from`, or its dependency did not finish.
@@ -102,7 +102,7 @@ pub enum ContractCode {
 impl ContractCode {
     pub const ALL: [Self; 4] = [
         Self::ReturnTypeMismatch,
-        Self::WorkflowContextMissingId,
+        Self::GraphContextMissingId,
         Self::NodeNotInContext,
         Self::NoTypeAvailable,
     ];
@@ -119,7 +119,7 @@ impl ContractCode {
 pub enum RetrievalCode {
     WaitTimeout,
     TaskNotFound,
-    WorkflowNotFound,
+    RunNotFound,
     /// The workflow exists and has no node of the id that a node result read asked for. The same
     /// id gives the same answer on every read: a caller that polls does not retry it.
     NodeNotFound,
@@ -148,7 +148,7 @@ impl RetrievalCode {
     pub const ALL: [Self; 10] = [
         Self::WaitTimeout,
         Self::TaskNotFound,
-        Self::WorkflowNotFound,
+        Self::RunNotFound,
         Self::NodeNotFound,
         Self::ResultNotAvailable,
         Self::ResultNotReady,
@@ -171,15 +171,15 @@ pub enum OutcomeCode {
     TaskCancelled,
     TaskExpired,
     TaskTimeout,
-    WorkflowPaused,
-    WorkflowExpired,
-    WorkflowFailed,
-    WorkflowCancelled,
+    RunPaused,
+    RunExpired,
+    RunFailed,
+    RunCancelled,
     UpstreamSkipped,
-    SubWorkflowFailed,
-    WorkflowSuccessCaseNotMet,
+    ChildRunFailed,
+    RunSuccessCaseNotMet,
     /// A COMPLETED workflow has no output: its output node is SKIPPED.
-    WorkflowOutputSkipped,
+    RunOutputSkipped,
 }
 
 impl OutcomeCode {
@@ -187,14 +187,14 @@ impl OutcomeCode {
         Self::TaskCancelled,
         Self::TaskExpired,
         Self::TaskTimeout,
-        Self::WorkflowPaused,
-        Self::WorkflowExpired,
-        Self::WorkflowFailed,
-        Self::WorkflowCancelled,
+        Self::RunPaused,
+        Self::RunExpired,
+        Self::RunFailed,
+        Self::RunCancelled,
         Self::UpstreamSkipped,
-        Self::SubWorkflowFailed,
-        Self::WorkflowSuccessCaseNotMet,
-        Self::WorkflowOutputSkipped,
+        Self::ChildRunFailed,
+        Self::RunSuccessCaseNotMet,
+        Self::RunOutputSkipped,
     ];
 }
 
@@ -534,8 +534,8 @@ const EXCEPTION_KEY: &str = "exception";
 const ERROR_CODE_KEY: &str = "error_code";
 const DATA_KEY: &str = "data";
 const MESSAGE_KEY: &str = "message";
-const SUB_WORKFLOW_ID_KEY: &str = "sub_workflow_id";
-const SUB_WORKFLOW_SUMMARY_KEY: &str = "sub_workflow_summary";
+const SUB_WORKFLOW_ID_KEY: &str = "child_run_id";
+const SUB_WORKFLOW_SUMMARY_KEY: &str = "child_run_summary";
 
 /// The deepest `data` that an error stores. Python reads the whole error object as one typed value of at most
 /// `MAX_TYPED_JSON_DEPTH` levels (`decode_task_error`, `core/codec/typed.py:632-680`), and the object is one of
@@ -582,7 +582,7 @@ impl SubWorkflowFailure {
 ///
 /// Stored form (Python `encode_task_error`, `core/codec/typed.py:1053-1075`): an object with the four keys
 /// `exception`, `error_code`, `data` and `message` in this order, nulls kept, and for a sub-workflow error
-/// `sub_workflow_id` and `sub_workflow_summary` after them. When the `data` (or the output of the summary)
+/// `child_run_id` and `child_run_summary` after them. When the `data` (or the output of the summary)
 /// breaks the rules of a user value (`crate::core::codec::user_value`), the error is stored with its code and
 /// message kept and `data` = `{"data_refused": "<cause>"}`; a refused summary output is stored as `null`
 /// (Python `reportable_error`, `core/codec/typed.py:885-934`). A read refuses an object with a missing or
@@ -697,7 +697,7 @@ impl TaskError {
     /// `core/codec/typed.py:1078-1130`). The `data` and the output of a sub-workflow summary keep their stored
     /// text: no user value is read into a `serde_json::Value`.
     ///
-    /// The object is a sub-workflow error when it has `sub_workflow_id`; then both sub-workflow fields are
+    /// The object is a sub-workflow error when it has `child_run_id`; then both sub-workflow fields are
     /// required. `exception`, `data` and `message` may be missing or `null`. Pure.
     pub fn from_stored_text(text: &str) -> Result<Self, StoredErrorRefused> {
         check_json_text(text).map_err(StoredErrorRefused::NotJson)?;
@@ -904,7 +904,7 @@ mod tests {
     use super::*;
     use crate::core::codec::JsonText;
     use crate::core::task::result::TaskResult;
-    use crate::core::workflow::status::WorkflowStatus;
+    use crate::core::workflow::status::RunState;
     use serde_json::json;
 
     fn custom_code(text: &str) -> TaskErrorCode {
@@ -918,7 +918,7 @@ mod tests {
 
     fn failed_summary() -> SubWorkflowSummary {
         SubWorkflowSummary {
-            status: WorkflowStatus::Failed,
+            status: RunState::Failed,
             output: None,
             total_nodes: 3,
             completed_nodes: 1,
@@ -931,7 +931,7 @@ mod tests {
     fn sub_workflow_error(summary: SubWorkflowSummary) -> TaskError {
         TaskError {
             exception: None,
-            error_code: OutcomeCode::SubWorkflowFailed.into(),
+            error_code: OutcomeCode::ChildRunFailed.into(),
             data: None,
             message: Some("Subworkflow 00000000-0000-0000-0000-000000000000 failed".to_owned()),
             kind: TaskErrorKind::SubWorkflow(Box::new(SubWorkflowFailure {
@@ -997,9 +997,9 @@ mod tests {
     /// construction, also when the text is built at run time.
     #[test]
     fn a_custom_code_with_a_built_in_name_is_refused() {
-        let dynamic = format!("{}_{}", "WORKFLOW", "PAUSED");
+        let dynamic = format!("{}_{}", "RUN", "PAUSED");
         for text in [
-            "WORKFLOW_PAUSED",
+            "RUN_PAUSED",
             "DATABASE_ERROR",
             "RETURN_TYPE_MISMATCH",
             "RESULT_NOT_READY",
@@ -1128,11 +1128,11 @@ mod tests {
                 StoredErrorRefused::UnknownKey("extra".to_owned()),
             ),
             (
-                r#"{"error_code":"X","sub_workflow_summary":null}"#,
+                r#"{"error_code":"X","child_run_summary":null}"#,
                 StoredErrorRefused::UnknownKey(SUB_WORKFLOW_SUMMARY_KEY.to_owned()),
             ),
             (
-                r#"{"error_code":"X","sub_workflow_id":"00000000-0000-0000-0000-000000000000"}"#,
+                r#"{"error_code":"X","child_run_id":"00000000-0000-0000-0000-000000000000"}"#,
                 StoredErrorRefused::MissingField(SUB_WORKFLOW_SUMMARY_KEY),
             ),
         ] {
@@ -1253,8 +1253,8 @@ mod tests {
         assert!(serde_json::from_str::<TaskError>(text).is_err());
     }
 
-    /// Row 35 of the workflow ledger: `sub_workflow_id` and `sub_workflow_summary` are top-level fields of the
-    /// stored error, after the four keys (Python `SubWorkflowFailure`, `core/models/tasks.py:352-367`).
+    /// The two fields of a sub-workflow error are top-level keys of the stored error, `child_run_id` and
+    /// `child_run_summary`, after the four keys (Python `SubWorkflowFailure`, `core/models/tasks.py:352-367`).
     #[test]
     fn a_sub_workflow_error_stores_its_fields_at_the_top_level() {
         let err = sub_workflow_error(failed_summary());
@@ -1262,10 +1262,10 @@ mod tests {
         assert_eq!(
             text,
             concat!(
-                r#"{"exception":null,"error_code":{"__builtin_task_code__":"SUB_WORKFLOW_FAILED"},"data":null,"#,
+                r#"{"exception":null,"error_code":{"__builtin_task_code__":"CHILD_RUN_FAILED"},"data":null,"#,
                 r#""message":"Subworkflow 00000000-0000-0000-0000-000000000000 failed","#,
-                r#""sub_workflow_id":"00000000-0000-0000-0000-000000000000","#,
-                r#""sub_workflow_summary":{"status":"FAILED","output":null,"total_nodes":3,"completed_nodes":1,"#,
+                r#""child_run_id":"00000000-0000-0000-0000-000000000000","#,
+                r#""child_run_summary":{"status":"FAILED","output":null,"total_nodes":3,"completed_nodes":1,"#,
                 r#""failed_nodes":1,"skipped_nodes":1,"error_summary":"child task 'b' failed"}}"#,
             )
         );
@@ -1306,7 +1306,7 @@ mod tests {
     fn sub_workflow_details_none_for_plain_error() {
         let err = TaskError::custom("SOME_OTHER_ERROR", "nope").unwrap();
         assert!(err.sub_workflow_details().is_none());
-        let bare = TaskError::built_in(OutcomeCode::SubWorkflowFailed, "no child");
+        let bare = TaskError::built_in(OutcomeCode::ChildRunFailed, "no child");
         assert!(bare.sub_workflow_details().is_none());
     }
 
@@ -1322,7 +1322,7 @@ mod tests {
         let stored: serde_json::Value =
             serde_json::from_str(&serde_json::to_string(&err).unwrap()).unwrap();
         assert_eq!(
-            stored["sub_workflow_summary"]["output"],
+            stored["child_run_summary"]["output"],
             serde_json::Value::Null
         );
         assert_eq!(
@@ -1332,7 +1332,7 @@ mod tests {
         let back = TaskError::from_stored_text(&stored.to_string()).unwrap();
         assert_eq!(
             back.error_code,
-            TaskErrorCode::from(OutcomeCode::SubWorkflowFailed)
+            TaskErrorCode::from(OutcomeCode::ChildRunFailed)
         );
         assert!(back.sub_workflow_details().is_some());
     }

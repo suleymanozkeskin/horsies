@@ -51,7 +51,7 @@ class TestArgsFromInjection:
         app: Horsies,
     ) -> tuple[AsyncSession, PostgresBroker, Horsies]:
         """Clean tables and return fixtures."""
-        await session.execute(text('TRUNCATE horsies_workflow_tasks, horsies_workflows, horsies_tasks CASCADE'))
+        await session.execute(text('TRUNCATE horsies_graph_nodes, horsies_runs, horsies_tasks CASCADE'))
         await session.commit()
         return session, broker, app
 
@@ -95,8 +95,8 @@ class TestArgsFromInjection:
         # First get the task_id
         wt_result = await session.execute(
             text("""
-                SELECT task_id FROM horsies_workflow_tasks
-                WHERE workflow_id = :wf_id AND task_index = :idx
+                SELECT task_id FROM horsies_graph_nodes
+                WHERE run_id = :wf_id AND node_index = :idx
             """),
             {'wf_id': workflow_id, 'idx': task_index},
         )
@@ -222,8 +222,8 @@ class TestArgsFromInjection:
         # B should be enqueued (allow_failed_dependencies=True)
         status_result = await session.execute(
             text("""
-                SELECT status FROM horsies_workflow_tasks
-                WHERE workflow_id = :wf_id AND task_index = 1
+                SELECT status FROM horsies_graph_nodes
+                WHERE run_id = :wf_id AND node_index = 1
             """),
             {'wf_id': handle.workflow_id},
         )
@@ -465,8 +465,8 @@ class TestArgsFromInjection:
             text("""
                 SELECT t.id, t.task_name, t.input
                 FROM horsies_tasks t
-                JOIN horsies_workflow_tasks wt ON t.id = wt.task_id
-                WHERE wt.workflow_id = :wf_id AND wt.task_index = 1
+                JOIN horsies_graph_nodes wt ON t.id = wt.task_id
+                WHERE wt.run_id = :wf_id AND wt.node_index = 1
             """),
             {'wf_id': handle.workflow_id},
         )
@@ -559,8 +559,8 @@ class TestArgsFromInjection:
             text("""
                 SELECT t.id, t.task_name, t.input
                 FROM horsies_tasks t
-                JOIN horsies_workflow_tasks wt ON t.id = wt.task_id
-                WHERE wt.workflow_id = :wf_id AND wt.task_index = 2
+                JOIN horsies_graph_nodes wt ON t.id = wt.task_id
+                WHERE wt.run_id = :wf_id AND wt.node_index = 2
             """),
             {'wf_id': handle.workflow_id},
         )
@@ -633,8 +633,8 @@ class TestArgsFromInjection:
         # B should be SKIPPED (not ENQUEUED)
         status_result = await session.execute(
             text("""
-                SELECT status, task_id FROM horsies_workflow_tasks
-                WHERE workflow_id = :wf_id AND task_index = 1
+                SELECT status, task_id FROM horsies_graph_nodes
+                WHERE run_id = :wf_id AND node_index = 1
             """),
             {'wf_id': handle.workflow_id},
         )
@@ -729,8 +729,8 @@ class TestArgsFromInjection:
             text("""
                 SELECT t.id, t.task_name, t.input
                 FROM horsies_tasks t
-                JOIN horsies_workflow_tasks wt ON t.id = wt.task_id
-                WHERE wt.workflow_id = :wf_id AND wt.task_index = 1
+                JOIN horsies_graph_nodes wt ON t.id = wt.task_id
+                WHERE wt.run_id = :wf_id AND wt.node_index = 1
             """),
             {'wf_id': handle.workflow_id},
         )
@@ -817,8 +817,8 @@ class TestArgsFromInjection:
             text("""
                 SELECT t.id, t.task_name, t.input
                 FROM horsies_tasks t
-                JOIN horsies_workflow_tasks wt ON t.id = wt.task_id
-                WHERE wt.workflow_id = :wf_id AND wt.task_index = 2
+                JOIN horsies_graph_nodes wt ON t.id = wt.task_id
+                WHERE wt.run_id = :wf_id AND wt.node_index = 2
             """),
             {'wf_id': handle.workflow_id},
         )

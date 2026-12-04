@@ -77,7 +77,7 @@ def test_each_blocking_workflow_form_gives_the_outcome_of_its_awaitable_form(
     pairs = _pairs(blocking)
     assert [(step, _class_of(outcome)) for step, outcome in pairs] == LIFE
     outcomes = dict(pairs)
-    assert outcomes['status'] == ['WorkflowStatusRead', 'RUNNING']
+    assert outcomes['status'] == ['WorkflowStatusRead', 'ACTIVE']
     assert outcomes['start_other_name'] == [
         'WorkflowStartIdConflict', 'tests.extension.blocking_forms',
     ]

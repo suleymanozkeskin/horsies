@@ -37,7 +37,7 @@ COMPLETE_FUSED_FUNCTION = 'horsies_complete_task_fused'
 COMPLETE_FUSED_BATCH_FUNCTION = 'horsies_complete_tasks_fused'
 FINISH_FAILED_ATTEMPT_FUNCTION = 'horsies_finish_failed_attempt'
 FINISH_STALE_ATTEMPT_FUNCTION = 'horsies_finish_stale_attempt'
-FINISH_WORKFLOW_SUCCESS_FUNCTION = 'horsies_finish_workflow_success'
+FINISH_WORKFLOW_SUCCESS_FUNCTION = 'horsies_finish_graph_node_task_success'
 
 
 def _functions(*names: str) -> list[str]:
@@ -75,8 +75,8 @@ def workflow_node_family_fragments() -> list[str]:
         'horsies_cancel_owned_node',
         'horsies_abandon_owned_nodes',
         'horsies_cancel_owned_nodes',
-        'horsies_abandon_nodes_of_paused_workflows',
-        'horsies_cancel_nodes_of_cancelled_workflow',
+        'horsies_abandon_nodes_of_paused_runs',
+        'horsies_cancel_nodes_of_cancelled_run',
     )
 
 
@@ -159,7 +159,7 @@ class TestMoveStructure:
 
     def test_node_lookup_is_strict_with_ownership_predicate(self) -> None:
         assert 'INTO STRICT v_workflow_node_row_id' in MOVE_BODY
-        assert 'FROM horsies_workflow_tasks' in MOVE_BODY
+        assert 'FROM horsies_graph_nodes' in MOVE_BODY
 
     def test_envelope_ladder_eligibility_before_policy(self) -> None:
         never = MOVE_BODY.index("v_rerun_disposition := 'NEVER_ELIGIBLE'")
@@ -173,7 +173,7 @@ class TestMoveStructure:
 
     def test_completed_status_is_never_eligible(self) -> None:
         assert (
-            "p_task.is_workflow_task OR p_terminal_status = 'COMPLETED'"
+            "p_task.task_origin <> 'PLAIN' OR p_terminal_status = 'COMPLETED'"
             in MOVE_BODY
         )
 
@@ -187,7 +187,7 @@ class TestMoveStructure:
 
     def test_pending_written_only_for_deferred_variants(self) -> None:
         assert (
-            'IF v_requires_deferred_phase2 AND p_task.is_workflow_task'
+            "IF v_requires_deferred_phase2 AND p_task.task_origin = 'GRAPH_NODE'"
             in MOVE_BODY
         )
 
@@ -297,7 +297,7 @@ class TestExpiryFamily:
         self,
     ) -> None:
         assert (
-            'CASE WHEN t.is_workflow_task THEN n.workflow_id END'
+            "CASE WHEN t.task_origin = 'GRAPH_NODE' THEN n.run_id ELSE t.run_id END"
             in BATCH_MOVE_BODY
         )
 
@@ -398,18 +398,18 @@ class TestBatchBuilder:
         expiry = expiry_family_fragments()[1]
         assert "'EXPIRED', 'EXPIRE_PENDING'" in expiry
         assert 'requires a result payload' in BATCH_MOVE_BODY
-        assert 'INSERT INTO horsies_workflow_phase2_pending' in BATCH_MOVE_BODY
+        assert 'INSERT INTO horsies_run_phase2_pending' in BATCH_MOVE_BODY
 
     def test_non_deferred_batch_has_neither(self) -> None:
         sweep = cancellation_family_fragments()[2]
         assert 'requires a result payload' not in sweep
-        assert 'INSERT INTO horsies_workflow_phase2_pending' not in sweep
+        assert 'INSERT INTO horsies_run_phase2_pending' not in sweep
 
     def test_linkage_is_the_unique_task_link(self) -> None:
         # ix_horsies_workflow_tasks_task_id is unique: a task has at most one
         # node row, so the stage joins it by task id.
         assert (
-            'LEFT JOIN horsies_workflow_tasks AS n ON n.task_id = t.id'
+            'LEFT JOIN horsies_graph_nodes AS n ON n.task_id = t.id'
             in BATCH_MOVE_BODY
         )
 
@@ -485,7 +485,7 @@ class TestSnapshotAndDigestReuse:
         assert 'v_result_digest bytea;' in batch
         assert 'v_result_digest := sha256(v_result_payload)' in batch
         pending = batch[
-            batch.index('INSERT INTO horsies_workflow_phase2_pending'):
+            batch.index('INSERT INTO horsies_run_phase2_pending'):
         ]
         assert '1, v_result_digest,' in pending
 
@@ -493,7 +493,7 @@ class TestSnapshotAndDigestReuse:
         assert MOVE_BODY.count('sha256(v_result_payload)') == 1
         assert 'prior_result_payload' not in MOVE_BODY
         pending = MOVE_BODY[
-            MOVE_BODY.index('INSERT INTO horsies_workflow_phase2_pending'):
+            MOVE_BODY.index('INSERT INTO horsies_run_phase2_pending'):
         ]
         assert '1, v_result_digest,' in pending
 
@@ -511,8 +511,8 @@ class TestCancellationFamily:
         """A workflow task is refused on the locked row, before the move."""
         admin = cancellation_family_fragments()[0]
         assert "'TASK_CANCELLED', 'Cancelled via monitoring API'" in admin
-        refusal = admin.index('IF v_task.is_workflow_task THEN')
-        assert "'WORKFLOW_TASK'::text" in admin[refusal:]
+        refusal = admin.index("IF v_task.task_origin <> 'PLAIN' THEN")
+        assert "'NOT_A_PLAIN_TASK'::text" in admin[refusal:]
         assert refusal < admin.index('horsies_move_task_to_history(')
 
     def test_node_lookup_shape_derives_from_deferral(self) -> None:

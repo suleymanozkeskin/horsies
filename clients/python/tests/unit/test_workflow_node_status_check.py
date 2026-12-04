@@ -1,7 +1,8 @@
 """The stored node status is a ``WorkflowNodeStatus`` or a crash.
 
-The database CHECK ``horsies_workflow_tasks_status_known`` allows only the
-enum values. Both lists are read from code and must stay equal.
+The database CHECK ``horsies_workflow_tasks_status_known`` of the baseline
+(``horsies_graph_nodes_status_known`` after the chain) allows only the enum
+values. Both lists are read from code and must stay equal.
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ import horsies._core as core
 from horsies.core.models.workflow.enums import WorkflowNodeStatus, stored_node_status
 from horsies.core.models.workflow.handle import WorkflowHandle
 from horsies.core.types.result import is_ok
-from tests.baseline_sql import baseline_sql
+from tests.baseline_sql import baseline_sql, chain_sql
 
 pytestmark = [pytest.mark.unit]
 
@@ -46,8 +47,12 @@ class TestCheckMatchesEnum:
 
 
 class TestStoredNodeStatus:
-    def test_the_refusal_names_the_check_of_the_baseline(self) -> None:
+    def test_the_refusal_names_the_check_that_the_chain_leaves(self) -> None:
         assert 'CONSTRAINT horsies_workflow_tasks_status_known CHECK' in baseline_sql()
+        assert (
+            'RENAME CONSTRAINT horsies_workflow_tasks_status_known '
+            'TO horsies_graph_nodes_status_known;'
+        ) in chain_sql()
 
         with pytest.raises(AssertionError) as raised:
             stored_node_status(
@@ -57,7 +62,7 @@ class TestStoredNodeStatus:
         assert str(raised.value) == (
             f"workflow {WORKFLOW_ID} node node-9 stores status 'BOGUS', which is "
             'not a WorkflowNodeStatus member; the CHECK '
-            'horsies_workflow_tasks_status_known must forbid it'
+            'horsies_graph_nodes_status_known must forbid it'
         )
 
 

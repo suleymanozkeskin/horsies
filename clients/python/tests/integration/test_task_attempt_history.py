@@ -75,13 +75,13 @@ async def _insert_running_task(
                     claimed_by_worker_id, claimed_at, worker_hostname, worker_pid,
                     worker_process_name, good_until, task_options, retention_class_key,
                     command_fingerprint_version, command_fingerprint,
-                    retain_rerun_input, execution, enqueued_at, is_workflow_task
+                    retain_rerun_input, execution, enqueued_at, task_origin
                 ) VALUES (
                     :id, :task_name, 'default', 100, '{}', 'RUNNING', :sent_at, NOW(),
                     NOW(), :retry_count, :max_retries, NOW(), :worker_id, :claimed_at,
                     :worker_hostname, :worker_pid, :worker_process_name, :good_until,
                     :task_options, 'standard_30d', 1, :command_fingerprint, FALSE,
-                    'ISOLATED', NOW(), FALSE
+                    'ISOLATED', NOW(), 'PLAIN'
                 )
         """),
         {
@@ -230,12 +230,12 @@ async def test_stale_cleanup_writes_failed_attempt_worker_crashed(
                     claimed_by_worker_id, claimed_at, worker_hostname, worker_pid,
                     worker_process_name, retention_class_key,
                     command_fingerprint_version, command_fingerprint,
-                    retain_rerun_input, execution, enqueued_at, is_workflow_task
+                    retain_rerun_input, execution, enqueued_at, task_origin
                 ) VALUES (
                     :id, 'stale_attempt_test', 'default', 100, '{}', 'RUNNING',
                     :sent_at, NOW(), NOW(), 0, 0, :stale_started_at, 'w-stale-1',
                     :claimed_at, 'stale-host', 1234, 'stale-proc', 'standard_30d', 1,
-                    :command_fingerprint, FALSE, 'ISOLATED', NOW(), FALSE
+                    :command_fingerprint, FALSE, 'ISOLATED', NOW(), 'PLAIN'
                 )
         """),
         {
@@ -314,13 +314,13 @@ async def test_stale_cleanup_with_retry_policy_schedules_retry(
                     task_options, claimed_by_worker_id, claimed_at, worker_hostname,
                     worker_pid, worker_process_name, retention_class_key,
                     command_fingerprint_version, command_fingerprint,
-                    retain_rerun_input, execution, enqueued_at, is_workflow_task
+                    retain_rerun_input, execution, enqueued_at, task_origin
                 ) VALUES (
                     :id, 'stale_retry_test', 'default', 100, '{}', 'RUNNING', :sent_at,
                     NOW(), NOW(), 0, 3, :stale_started_at, :task_options,
                     'w-stale-retry', :claimed_at, 'stale-host', 9999, 'stale-proc',
                     'standard_30d', 1, :command_fingerprint, FALSE, 'ISOLATED', NOW(),
-                    FALSE
+                    'PLAIN'
                 )
         """),
         {
@@ -450,11 +450,11 @@ async def test_expire_pending_task_transitions_to_expired(
                     created_at, updated_at, retry_count, max_retries, good_until,
                     retention_class_key, command_fingerprint_version,
                     command_fingerprint, retain_rerun_input, execution, enqueued_at,
-                    is_workflow_task
+                    task_origin
                 ) VALUES (
                     :id, 'expire_test', 'default', 100, '{}', 'PENDING', :sent_at,
                     NOW(), NOW(), 0, 0, :good_until, 'standard_30d', 1,
-                    :command_fingerprint, FALSE, 'ISOLATED', NOW(), FALSE
+                    :command_fingerprint, FALSE, 'ISOLATED', NOW(), 'PLAIN'
                 )
         """),
         {

@@ -1,7 +1,7 @@
 //! The success writes through the core:
 //! - the plain successes of one worker in one statement,
 //!   `horsies_complete_tasks_fused` (`PostgresBroker::complete_successes`);
-//! - phase 1 of a workflow task's success, `horsies_finish_workflow_success`
+//! - phase 1 of a workflow task's success, `horsies_finish_graph_node_task_success`
 //!   (`PostgresBroker::finish_workflow_success`). Phase 2 stays with the
 //!   caller.
 //!

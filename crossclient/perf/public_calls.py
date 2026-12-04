@@ -57,7 +57,7 @@ _DELETE_TASKS_BY_NAME_SQL = text("""
 
 # The delete of a workflow row cascades to its node rows (ON DELETE CASCADE).
 _DELETE_WORKFLOWS_BY_NAME_SQL = text("""
-    DELETE FROM horsies_workflows WHERE name = :workflow_name
+    DELETE FROM horsies_runs WHERE name = :workflow_name
 """)
 
 

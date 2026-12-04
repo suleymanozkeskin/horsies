@@ -88,7 +88,7 @@ async fn seed_failed_source(database: &TestDatabase) -> Uuid {
             "INSERT INTO horsies_tasks (
                  id, task_name, queue_name, priority, input, task_options, execution,
                  status, sent_at, enqueued_at, started_at, claimed_at,
-                 claimed_by_worker_id, claim_expires_at, good_until, is_workflow_task,
+                 claimed_by_worker_id, claim_expires_at, good_until, task_origin,
                  worker_pid, worker_hostname, worker_process_name,
                  retry_count, max_retries,
                  command_fingerprint_version, command_fingerprint,
@@ -97,7 +97,7 @@ async fn seed_failed_source(database: &TestDatabase) -> Uuid {
                  created_at, updated_at
              ) VALUES (
                  $1, 'rerun.carrier', 'default', 50, '{\"k\":\"v\"}', '{\"timeout_ms\":5}',
-                 'ISOLATED', 'RUNNING', NOW(), NOW(), NOW(), NOW(), $2, NULL, NULL, FALSE,
+                 'ISOLATED', 'RUNNING', NOW(), NOW(), NOW(), NOW(), $2, NULL, NULL, 'PLAIN',
                  81, 'carrier-host', 'carrier-process', 0, 3, 1, $3, $4, NULL, NULL, TRUE,
                  NOW(), NOW()
              )",

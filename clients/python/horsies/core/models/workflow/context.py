@@ -191,16 +191,16 @@ class WorkflowMetadata:
 # =============================================================================
 
 
-class WorkflowContextMissingId(RuntimeError):
+class GraphContextMissingId(RuntimeError):
     """Raised by ``WorkflowContext.result_for`` and ``summary_for`` when the
     node has no ``node_id``.
 
     Attributes:
-        code: ``ContractCode.WORKFLOW_CONTEXT_MISSING_ID``.
+        code: ``ContractCode.GRAPH_CONTEXT_MISSING_ID``.
     """
 
-    code: ClassVar[Literal[ContractCode.WORKFLOW_CONTEXT_MISSING_ID]] = (
-        ContractCode.WORKFLOW_CONTEXT_MISSING_ID
+    code: ClassVar[Literal[ContractCode.GRAPH_CONTEXT_MISSING_ID]] = (
+        ContractCode.GRAPH_CONTEXT_MISSING_ID
     )
 
 
@@ -564,7 +564,7 @@ class WorkflowContext(BaseModel):
 
         Raises:
             NodeNotInContext: If the node's result is not in this context.
-            WorkflowContextMissingId: If the node has no node_id assigned.
+            GraphContextMissingId: If the node has no node_id assigned.
         """
 
         node_id: str | None
@@ -574,7 +574,7 @@ class WorkflowContext(BaseModel):
             node_id = node.node_id
 
         if node_id is None:
-            raise WorkflowContextMissingId(
+            raise GraphContextMissingId(
                 'TaskNode node_id is not set. Ensure WorkflowSpec assigns node_id '
                 'or provide an explicit node_id.'
             )
@@ -622,14 +622,14 @@ class WorkflowContext(BaseModel):
 
         Raises:
             NodeNotInContext: If the node's summary is not in this context.
-            WorkflowContextMissingId: If the node has no node_id assigned.
+            GraphContextMissingId: If the node has no node_id assigned.
             pydantic.ValidationError: If the raw output payload doesn't
                 satisfy the child workflow's declared output type.
         """
         node_id = node.node_id
 
         if node_id is None:
-            raise WorkflowContextMissingId(
+            raise GraphContextMissingId(
                 'SubWorkflowNode node_id is not set. Ensure WorkflowSpec assigns node_id.'
             )
 

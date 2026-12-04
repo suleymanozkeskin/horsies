@@ -14,7 +14,7 @@ async fn another_worker_holds_the_claim() {
         &session,
         &Seed {
             worker_id: Some(OTHER_WORKER),
-            ..Seed::claimed_by_this_worker("RUNNING", false)
+            ..Seed::claimed_by_this_worker("RUNNING", "PLAIN")
         },
     )
     .await;
@@ -39,7 +39,7 @@ async fn a_requeued_row_reports_a_lost_claim() {
             status: "PENDING",
             worker_id: Some(OTHER_WORKER),
             claimed_at: None,
-            is_workflow_task: false,
+            task_origin: "PLAIN",
         },
     )
     .await;
@@ -63,7 +63,7 @@ async fn a_requeued_row_reports_a_lost_claim() {
 #[tokio::test]
 async fn the_source_status_is_wrong() {
     let session = covered().await;
-    let task_id = seed(&session, &Seed::claimed_by_this_worker("CLAIMED", false)).await;
+    let task_id = seed(&session, &Seed::claimed_by_this_worker("CLAIMED", "PLAIN")).await;
 
     match locked(&session, task_id).await {
         TerminalizationOutcome::SourceStateConflict {

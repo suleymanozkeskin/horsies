@@ -93,13 +93,13 @@ class TestBatchedStartShape:
         rows = (
             await session.execute(
                 text("""
-                    SELECT wt.task_index, wt.status, wt.task_id, wt.started_at,
+                    SELECT wt.node_index, wt.status, wt.task_id, wt.started_at,
                            t.id AS real_task_id, t.status AS task_status,
                            t.input AS task_input, t.command_fingerprint, t.max_retries
-                    FROM horsies_workflow_tasks wt
+                    FROM horsies_graph_nodes wt
                     LEFT JOIN horsies_tasks t ON t.id = wt.task_id
-                    WHERE wt.workflow_id = :wf
-                    ORDER BY wt.task_index
+                    WHERE wt.run_id = :wf
+                    ORDER BY wt.node_index
                 """),
                 {'wf': wf_id},
             )
@@ -114,9 +114,9 @@ class TestBatchedStartShape:
             assert row['task_status'] == 'PENDING'  # claimable
             assert row['command_fingerprint'] is None  # workflow tasks carry none
             kwargs = json.loads(row['task_input'])
-            meta = kwargs['__h_workflow_meta__']
-            assert meta['workflow_id'] == wf_id
-            assert meta['task_index'] == row['task_index']
+            meta = kwargs['__h_graph_meta__']
+            assert meta['run_id'] == wf_id
+            assert meta['node_index'] == row['node_index']
 
         dependent = rows[3]
         assert dependent['status'] == 'PENDING'
@@ -139,7 +139,7 @@ class TestBatchedStartShape:
 
         n_nodes = (
             await session.execute(
-                text('SELECT COUNT(*) FROM horsies_workflow_tasks WHERE workflow_id = :wf'),
+                text('SELECT COUNT(*) FROM horsies_graph_nodes WHERE run_id = :wf'),
                 {'wf': wf_id},
             )
         ).scalar()
@@ -147,8 +147,8 @@ class TestBatchedStartShape:
             await session.execute(
                 text("""
                     SELECT COUNT(*) FROM horsies_tasks t
-                    JOIN horsies_workflow_tasks wt ON wt.task_id = t.id
-                    WHERE wt.workflow_id = :wf
+                    JOIN horsies_graph_nodes wt ON wt.task_id = t.id
+                    WHERE wt.run_id = :wf
                 """),
                 {'wf': wf_id},
             )
@@ -192,7 +192,7 @@ class TestBatchedStartShape:
 
         leftover = (
             await session.execute(
-                text("SELECT COUNT(*) FROM horsies_workflows WHERE name LIKE 'batched_start_%'"),
+                text("SELECT COUNT(*) FROM horsies_runs WHERE name LIKE 'batched_start_%'"),
             )
         ).scalar()
         assert leftover == 0
@@ -232,8 +232,8 @@ class TestBatchedStartShape:
                 text("""
                     SELECT t.max_retries, t.good_until, t.task_options
                     FROM horsies_tasks t
-                    JOIN horsies_workflow_tasks wt ON wt.task_id = t.id
-                    WHERE wt.workflow_id = :wf
+                    JOIN horsies_graph_nodes wt ON wt.task_id = t.id
+                    WHERE wt.run_id = :wf
                 """),
                 {'wf': result.ok_value.workflow_id},
             )
@@ -285,7 +285,7 @@ class TestBatchedStartShape:
 
         leftover = (
             await session.execute(
-                text("SELECT COUNT(*) FROM horsies_workflows WHERE name LIKE 'batched_corrupt_wf_%'"),
+                text("SELECT COUNT(*) FROM horsies_runs WHERE name LIKE 'batched_corrupt_wf_%'"),
             )
         ).scalar()
         assert leftover == 0
@@ -355,20 +355,20 @@ class TestStartPauseGate:
         rows = (
             await session.execute(
                 text("""
-                    SELECT task_index, status, task_id FROM horsies_workflow_tasks
-                    WHERE workflow_id = :wf ORDER BY task_index
+                    SELECT node_index, status, task_id FROM horsies_graph_nodes
+                    WHERE run_id = :wf ORDER BY node_index
                 """),
                 {'wf': wf_id},
             )
         ).fetchall()
-        statuses = {r.task_index: r.status for r in rows}
+        statuses = {r.node_index: r.status for r in rows}
         assert statuses[1] == 'FAILED'  # the unloadable subworkflow root
         assert statuses[0] == 'READY'  # fast root reverted
         assert rows[0].task_id is None
 
         wf_status = (
             await session.execute(
-                text('SELECT status FROM horsies_workflows WHERE id = :wf'),
+                text('SELECT status FROM horsies_runs WHERE id = :wf'),
                 {'wf': wf_id},
             )
         ).scalar()
@@ -378,8 +378,8 @@ class TestStartPauseGate:
             await session.execute(
                 text("""
                     SELECT COUNT(*) FROM horsies_tasks t
-                    JOIN horsies_workflow_tasks wt ON wt.task_id = t.id
-                    WHERE wt.workflow_id = :wf
+                    JOIN horsies_graph_nodes wt ON wt.task_id = t.id
+                    WHERE wt.run_id = :wf
                 """),
                 {'wf': wf_id},
             )
@@ -393,8 +393,8 @@ class TestStartPauseGate:
         fast_status = (
             await session.execute(
                 text("""
-                    SELECT status FROM horsies_workflow_tasks
-                    WHERE workflow_id = :wf AND task_index = 0
+                    SELECT status FROM horsies_graph_nodes
+                    WHERE run_id = :wf AND node_index = 0
                 """),
                 {'wf': wf_id},
             )
@@ -458,21 +458,21 @@ class TestStartPauseGate:
         rows = (
             await session.execute(
                 text("""
-                    SELECT task_index, status, task_id
-                    FROM horsies_workflow_tasks
-                    WHERE workflow_id = :wf ORDER BY task_index
+                    SELECT node_index, status, task_id
+                    FROM horsies_graph_nodes
+                    WHERE run_id = :wf ORDER BY node_index
                 """),
                 {'wf': wf_id},
             )
         ).fetchall()
-        statuses = {r.task_index: r.status for r in rows}
+        statuses = {r.node_index: r.status for r in rows}
         assert statuses[0] == 'READY'
         assert rows[0].task_id is None
         assert statuses[1] == 'FAILED'
 
         wf_status = (
             await session.execute(
-                text('SELECT status FROM horsies_workflows WHERE id = :wf'),
+                text('SELECT status FROM horsies_runs WHERE id = :wf'),
                 {'wf': wf_id},
             )
         ).scalar()
@@ -482,8 +482,8 @@ class TestStartPauseGate:
             await session.execute(
                 text("""
                     SELECT COUNT(*) FROM horsies_tasks t
-                    JOIN horsies_workflow_tasks wt ON wt.task_id = t.id
-                    WHERE wt.workflow_id = :wf
+                    JOIN horsies_graph_nodes wt ON wt.task_id = t.id
+                    WHERE wt.run_id = :wf
                 """),
                 {'wf': wf_id},
             )
@@ -497,8 +497,8 @@ class TestStartPauseGate:
         fast_status = (
             await session.execute(
                 text("""
-                    SELECT status FROM horsies_workflow_tasks
-                    WHERE workflow_id = :wf AND task_index = 0
+                    SELECT status FROM horsies_graph_nodes
+                    WHERE run_id = :wf AND node_index = 0
                 """),
                 {'wf': wf_id},
             )
