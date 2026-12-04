@@ -318,7 +318,7 @@ describe("GraphWorkflowHandle.resultFor", () => {
     });
   });
 
-  test("an id that no workflow has: workflowNotFound", async () => {
+  test("an id that no run has: runNotFound", async () => {
     assert.deepEqual(await handle({ nodeResult: { kind: "workflowAbsent" } }).handle.resultFor("count"), {
       ok: false,
       error: { kind: "runNotFound", code: "RUN_NOT_FOUND" },
