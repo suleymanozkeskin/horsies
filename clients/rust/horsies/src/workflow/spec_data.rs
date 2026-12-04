@@ -127,11 +127,13 @@ fn node_document(
             };
             (
                 input.to_text(),
+                // The DSL declares no action yet: every task node writes NONE.
                 json!({
                     "kind": "TASK",
                     "queue": queue,
                     "priority": priority,
                     "task_options": options,
+                    "if_run_does_not_complete": {"kind": "NONE"},
                 }),
             )
         }
