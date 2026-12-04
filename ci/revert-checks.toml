@@ -2346,6 +2346,15 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
+id = "exception-text-bound-traceback-is-the-traceback-size"
+file = "core/src/core/task/exception_text.rs"
+find = '''            Self::Traceback => MAX_TRACEBACK_BYTES,'''
+replace = '''            Self::Traceback => MAX_EXCEPTION_TEXT_BYTES,'''
+command = '''cargo test -p horsies-core --lib -- core::task::exception_text'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
 id = "panic-hook-cuts-the-panic-text"
 file = "core/src/worker/executor/child_host/panic.rs"
 find = '''text: cut(payload_text(info.payload()), ExceptionTextBound::Text),'''
@@ -2502,8 +2511,8 @@ timeout_minutes = 45
 [[check]]
 id = "python-task-error-envelope-is-bounded"
 file = "clients/python/horsies/core/worker/child_runner.py"
-find = '''    return encoded_result(task_name, ser.ok_value, result_outcome_of(out))'''
-replace = '''    return EncodedResult(ResultEnvelope(ser.ok_value), result_outcome_of(out))'''
+find = '''        return encoded_result(task_name, ser.ok_value, result_outcome_of(out))'''
+replace = '''        return EncodedResult(ResultEnvelope(ser.ok_value), result_outcome_of(out))'''
 command = '''cd clients/python && uv run pytest tests/unit/test_exception_cut.py -q -k a_task_s_own_error_keeps_its_code'''
 expect = "fail"
 timeout_minutes = 45
