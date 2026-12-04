@@ -18,6 +18,12 @@ const join = h.union("kind", [
   h.object({ kind: h.literal("QUORUM"), min_success: h.int() }),
 ]);
 
+const allowFailed = h.union("kind", [
+  h.object({ kind: h.literal("NONE") }),
+  h.object({ kind: h.literal("ALL") }),
+  h.object({ kind: h.literal("ONLY"), dependencies: h.array(h.int()) }),
+]);
+
 const taskOptions = h.union("kind", [
   h.object({ kind: h.literal("ENCODED"), json: h.string() }),
   h.object({ kind: h.literal("NO_OPTIONS") }),
@@ -25,7 +31,7 @@ const taskOptions = h.union("kind", [
 
 const body = h.union("kind", [
   h.object({ kind: h.literal("TASK"), queue: h.string(), priority: h.int(), task_options: taskOptions }),
-  h.object({ kind: h.literal("SUB_WORKFLOW"), definition_key: h.string(), params: h.enum(["GIVEN", "NOT_GIVEN"]) }),
+  h.object({ kind: h.literal("CHILD_GRAPH"), definition_key: h.string(), params: h.enum(["GIVEN", "NOT_GIVEN"]) }),
 ]);
 
 const node = h.object({
@@ -35,8 +41,8 @@ const node = h.object({
   input_json: h.string(),
   dependencies: h.array(h.int()),
   args_from: h.record(h.int()),
-  workflow_context_from: h.array(h.string()),
-  allow_failed_dependencies: h.boolean(),
+  graph_context_from: h.array(h.string()),
+  allow_failed_dependencies: allowFailed,
   join,
   body,
 });

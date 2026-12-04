@@ -40,7 +40,7 @@ use crate::workflow_engine::child_spec::ChildSpecSource;
 use crate::workflow_engine::error::WorkflowError;
 use crate::workflow_engine::start_statement::{
     build_child, child_tree_arguments, ChildBuildOutcome, ChildInput, ChildOfNode, ChildTree,
-    StartArguments,
+    StartArguments, ToleranceColumns,
 };
 use crate::workflow_engine::steps::{
     step_row_select, step_rows, OwedChildStart, OwedParentAdvances, StepContractError,
@@ -57,7 +57,7 @@ pub(crate) static CHILD_START: TypedStatement = TypedStatement::new(
     step_row_select!(
         "horsies_run_child_start($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, \
          $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, \
-         $31, $32, $33, $34, $35, $36, $37, $38, $39)"
+         $31, $32, $33, $34, $35, $36, $37, $38, $39, $40)"
     ),
     &[
         // The parent node, the kind, the failure envelope, the call time.
@@ -87,7 +87,9 @@ pub(crate) static CHILD_START: TypedStatement = TypedStatement::new(
         ParameterType::TextArray,
         ParameterType::TextArray,
         ParameterType::TextArray,
-        ParameterType::BoolArray,
+        // The tolerance kind and list of each node.
+        ParameterType::TextArray,
+        ParameterType::TextArray,
         ParameterType::TextArray,
         ParameterType::Int4Array,
         ParameterType::TextArray,
@@ -519,18 +521,26 @@ async fn start_one_child(
     kind: &ChildStartKind,
     deadline: WorkDeadline,
 ) -> Result<Vec<Row>, StatementFailure> {
-    let sent_at = Utc::now();
-    let statement = match kind {
-        ChildStartKind::Tree(arguments) => tree_statement(owed, arguments, &sent_at),
-        ChildStartKind::Failure { failure_result } => failure_statement(owed, failure_result),
-    };
-    query_in(transaction, log, &statement, deadline).await
+    match kind {
+        ChildStartKind::Tree(arguments) => {
+            let sent_at = Utc::now();
+            let tolerance = arguments.tolerance_columns();
+            let statement = tree_statement(owed, arguments, &tolerance, &sent_at);
+            query_in(transaction, log, &statement, deadline).await
+        }
+        ChildStartKind::Failure { failure_result } => {
+            let statement = failure_statement(owed, failure_result);
+            query_in(transaction, log, &statement, deadline).await
+        }
+    }
 }
 
-/// The bound `TREE` call.
+/// The bound `TREE` call, the tolerance of each node from `tolerance`
+/// ([`StartArguments::tolerance_columns`] of `arguments`).
 fn tree_statement<'a>(
     owed: &'a OwedChildStart,
     arguments: &'a StartArguments,
+    tolerance: &'a ToleranceColumns,
     sent_at: &'a DateTime<Utc>,
 ) -> BoundStatement<'a> {
     let binder = CHILD_START
@@ -541,7 +551,7 @@ fn tree_statement<'a>(
         .value(&NO_FAILURE_RESULT)
         .value(sent_at);
     arguments
-        .bind_failed_records(arguments.bind_nodes(arguments.bind_workflows(binder)))
+        .bind_failed_records(arguments.bind_nodes(tolerance, arguments.bind_workflows(binder)))
         .finish()
 }
 
@@ -561,7 +571,7 @@ fn failure_statement<'a>(
     bind_no_tree(binder).finish()
 }
 
-/// Binds NULL for the 34 tree arrays, in the order of
+/// Binds NULL for the 35 tree arrays, in the order of
 /// [`StartArguments::bind_workflows`], [`StartArguments::bind_nodes`] and
 /// [`StartArguments::bind_failed_records`].
 fn bind_no_tree(binder: ParameterBinder<'_>) -> ParameterBinder<'_> {
@@ -587,7 +597,9 @@ fn bind_no_tree(binder: ParameterBinder<'_>) -> ParameterBinder<'_> {
         .value(&NO_TEXTS)
         .value(&NO_TEXTS)
         .value(&NO_TEXTS)
-        .value(&NO_BOOLS)
+        // The tolerance kind and list of each node.
+        .value(&NO_TEXTS)
+        .value(&NO_TEXTS)
         .value(&NO_TEXTS)
         .value(&NO_INTEGERS)
         .value(&NO_TEXTS)

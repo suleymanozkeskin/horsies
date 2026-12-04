@@ -59,7 +59,7 @@ use crate::worker_manifest::{
     WORKER_MANIFEST_VERSION,
 };
 use crate::workflow_engine::spec_data::{
-    SpecDefinitionKey, SpecJoin, SpecNode, SpecNodeBody, SpecOnError, SpecOutput,
+    SpecAllowFailed, SpecDefinitionKey, SpecJoin, SpecNode, SpecNodeBody, SpecOnError, SpecOutput,
     SpecSubWorkflowParams, SpecSuccessCase, SpecSuccessPolicy, SpecTaskOptions, WorkflowSpecData,
     WORKFLOW_SPEC_DATA_VERSION,
 };
@@ -507,6 +507,7 @@ pub const WORKFLOW_SPEC_DATA: ManifestModule = ManifestModule {
         <SpecOutput as ManifestItem>::ITEM,
         <SpecSuccessCase as ManifestItem>::ITEM,
         <SpecSuccessPolicy as ManifestItem>::ITEM,
+        <SpecAllowFailed as ManifestItem>::ITEM,
         <SpecJoin as ManifestItem>::ITEM,
         <SpecTaskOptions as ManifestItem>::ITEM,
         <SpecSubWorkflowParams as ManifestItem>::ITEM,

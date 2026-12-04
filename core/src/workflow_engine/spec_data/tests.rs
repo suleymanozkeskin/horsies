@@ -8,7 +8,7 @@ use super::*;
 /// as `report`, and a quorum task node after both.
 fn sample() -> Value {
     json!({
-        "data_version": 1,
+        "data_version": 2,
         "name": "nightly",
         "definition_key": {"kind": "KEYED", "key": "tests.nightly.v1"},
         "on_error": "PAUSE",
@@ -27,8 +27,8 @@ fn sample() -> Value {
                 "input_json": "{\"day\":\"2026-11-17\"}",
                 "dependencies": [],
                 "args_from": {},
-                "workflow_context_from": [],
-                "allow_failed_dependencies": false,
+                "graph_context_from": [],
+                "allow_failed_dependencies": {"kind": "NONE"},
                 "join": {"kind": "ALL"},
                 "body": {
                     "kind": "TASK",
@@ -44,11 +44,11 @@ fn sample() -> Value {
                 "input_json": "{}",
                 "dependencies": [0],
                 "args_from": {"rows": 0},
-                "workflow_context_from": [],
-                "allow_failed_dependencies": false,
+                "graph_context_from": [],
+                "allow_failed_dependencies": {"kind": "NONE"},
                 "join": {"kind": "ALL"},
                 "body": {
-                    "kind": "SUB_WORKFLOW",
+                    "kind": "CHILD_GRAPH",
                     "definition_key": "tests.report.v1",
                     "params": "NOT_GIVEN",
                 },
@@ -60,8 +60,8 @@ fn sample() -> Value {
                 "input_json": "{}",
                 "dependencies": [0, 1],
                 "args_from": {},
-                "workflow_context_from": ["fetch"],
-                "allow_failed_dependencies": true,
+                "graph_context_from": ["fetch"],
+                "allow_failed_dependencies": {"kind": "ALL"},
                 "join": {"kind": "QUORUM", "min_success": 1},
                 "body": {
                     "kind": "TASK",
@@ -136,7 +136,14 @@ fn a_spec_reads_into_the_core_spec_and_its_queue_classes() {
     let publish = &spec.tasks[2];
     assert_eq!(publish.join, JoinType::Quorum);
     assert_eq!(publish.min_success, Some(1));
-    assert!(publish.allow_failed_dependencies);
+    assert_eq!(
+        publish.allow_failed_dependencies,
+        FailedDependencyTolerance::All
+    );
+    assert_eq!(
+        fetch.allow_failed_dependencies,
+        FailedDependencyTolerance::None
+    );
     assert_eq!(
         publish.workflow_context_from,
         Some(vec!["fetch".to_owned()])
@@ -180,9 +187,141 @@ fn an_unknown_field_is_refused_with_its_path() {
 
 #[test]
 fn another_data_version_is_refused() {
+    // Version 1 held the tolerance as a boolean.
+    for version in [1, 3] {
+        let mut document = sample();
+        document["data_version"] = json!(version);
+        assert_eq!(refusal(&document).field_path, "data_version", "{version}");
+    }
+}
+
+/// The sample with node 2 on join ALL and the tolerance `allow_failed`.
+fn tolerating(allow_failed: Value) -> Value {
     let mut document = sample();
-    document["data_version"] = json!(2);
-    assert_eq!(refusal(&document).field_path, "data_version");
+    document["nodes"][2]["join"] = json!({"kind": "ALL"});
+    document["nodes"][2]["allow_failed_dependencies"] = allow_failed;
+    document
+}
+
+#[test]
+fn each_tolerance_reads_into_its_core_value() {
+    for (allow_failed, expected) in [
+        (json!({"kind": "NONE"}), FailedDependencyTolerance::None),
+        (json!({"kind": "ALL"}), FailedDependencyTolerance::All),
+        (
+            json!({"kind": "ONLY", "dependencies": [0, 1]}),
+            FailedDependencyTolerance::Only(
+                ToleratedDependencies::from_stored(vec![0, 1]).expect("a list"),
+            ),
+        ),
+        (
+            json!({"kind": "ONLY", "dependencies": [1]}),
+            FailedDependencyTolerance::Only(
+                ToleratedDependencies::from_stored(vec![1]).expect("a list"),
+            ),
+        ),
+    ] {
+        let client = parsed(&tolerating(allow_failed.clone())).expect("the tolerance parses");
+        assert_eq!(
+            client.spec().tasks[2].allow_failed_dependencies,
+            expected,
+            "{allow_failed}"
+        );
+    }
+}
+
+#[test]
+fn an_unknown_tolerance_kind_and_only_without_its_list_are_refused() {
+    for allow_failed in [
+        json!({"kind": "SOME"}),
+        json!({"kind": "only", "dependencies": [0]}),
+        json!({"kind": "ONLY"}),
+        json!({"kind": "ONLY", "dependencies": [0], "join": "ALL"}),
+        json!(true),
+    ] {
+        let refused = refusal(&tolerating(allow_failed.clone()));
+        assert!(
+            refused
+                .field_path
+                .starts_with("nodes[2].allow_failed_dependencies"),
+            "{allow_failed}: {}",
+            refused.field_path
+        );
+    }
+}
+
+#[test]
+fn an_empty_only_list_is_refused() {
+    let refused = refusal(&tolerating(json!({"kind": "ONLY", "dependencies": []})));
+    assert_eq!(
+        refused.field_path,
+        "nodes[2].allow_failed_dependencies.dependencies"
+    );
+    assert_eq!(
+        refused.cause,
+        "is empty: ONLY lists at least one dependency"
+    );
+}
+
+#[test]
+fn an_only_list_that_is_not_strictly_ascending_is_refused() {
+    for listed in [json!([0, 0]), json!([1, 0])] {
+        let refused = refusal(&tolerating(json!({"kind": "ONLY", "dependencies": listed})));
+        assert_eq!(
+            refused.field_path, "nodes[2].allow_failed_dependencies.dependencies[1]",
+            "{listed}"
+        );
+        assert_eq!(
+            refused.cause, "is not above the index before it",
+            "{listed}"
+        );
+    }
+}
+
+#[test]
+fn an_only_list_item_that_names_no_node_is_refused() {
+    let refused = refusal(&tolerating(json!({"kind": "ONLY", "dependencies": [0, 3]})));
+    assert_eq!(
+        refused.field_path,
+        "nodes[2].allow_failed_dependencies.dependencies[1]"
+    );
+    assert_eq!(
+        refused.cause,
+        "names no node of the spec, which has 3 nodes"
+    );
+}
+
+#[test]
+fn an_only_list_that_names_no_dependency_of_the_node_is_refused() {
+    let mut document = tolerating(json!({"kind": "ONLY", "dependencies": [0, 1]}));
+    document["nodes"][2]["dependencies"] = json!([1]);
+    let refused = refusal(&document);
+    assert_eq!(
+        refused.field_path,
+        "nodes[2].allow_failed_dependencies.dependencies[0]"
+    );
+    assert_eq!(refused.cause, "is not a dependency of the node");
+}
+
+#[test]
+fn an_only_tolerance_on_join_any_is_refused() {
+    let mut document = tolerating(json!({"kind": "ONLY", "dependencies": [0]}));
+    document["nodes"][2]["join"] = json!({"kind": "ANY"});
+    let refused = refusal(&document);
+    assert_eq!(refused.field_path, "nodes[2].allow_failed_dependencies");
+    assert_eq!(refused.cause, "ONLY is valid only with join ALL, not ANY");
+}
+
+#[test]
+fn an_only_tolerance_on_join_quorum_is_refused() {
+    let mut document = tolerating(json!({"kind": "ONLY", "dependencies": [0]}));
+    document["nodes"][2]["join"] = json!({"kind": "QUORUM", "min_success": 1});
+    let refused = refusal(&document);
+    assert_eq!(refused.field_path, "nodes[2].allow_failed_dependencies");
+    assert_eq!(
+        refused.cause,
+        "ONLY is valid only with join ALL, not QUORUM"
+    );
 }
 
 #[test]

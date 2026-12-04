@@ -9,14 +9,14 @@ export function subWorkflowRootText(input: string): string {
     input_json: input,
     dependencies: [],
     args_from: {},
-    workflow_context_from: [],
-    allow_failed_dependencies: false,
+    graph_context_from: [],
+    allow_failed_dependencies: { kind: "NONE" },
     join: { kind: "ALL" },
-    body: { kind: "SUB_WORKFLOW", definition_key: "tests.strict_child.v1", params: "GIVEN" },
+    body: { kind: "CHILD_GRAPH", definition_key: "tests.strict_child.v1", params: "GIVEN" },
   };
 
   return JSON.stringify({
-    data_version: 1,
+    data_version: 2,
     name: "strict_parent",
     definition_key: { kind: "KEYED", key: "tests.strict_parent.v1" },
     on_error: "FAIL",
@@ -53,14 +53,14 @@ export function taskNodeTimeText(facts: NodeTimeFacts): string {
     input_json: "{}",
     dependencies: [],
     args_from: {},
-    workflow_context_from: [],
-    allow_failed_dependencies: false,
+    graph_context_from: [],
+    allow_failed_dependencies: { kind: "NONE" },
     join: { kind: "ALL" },
     body: { kind: "TASK", queue: "default", priority: 100, task_options: { kind: "ENCODED", json: JSON.stringify(options) } },
   };
 
   return JSON.stringify({
-    data_version: 1,
+    data_version: 2,
     name: "node_time",
     definition_key: { kind: "KEYED", key: "tests.node_time.v1" },
     on_error: "FAIL",

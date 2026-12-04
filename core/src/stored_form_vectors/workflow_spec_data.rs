@@ -10,7 +10,9 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::vector_file;
-use crate::core::{JoinType, OnError, SubWorkflowParameters};
+use crate::core::{
+    FailedDependencyTolerance, JoinType, OnError, SubWorkflowParameters, ToleratedDependencies,
+};
 use crate::workflow_engine::spec_data::parse_workflow_spec_data;
 
 #[derive(Deserialize)]
@@ -52,6 +54,24 @@ fn indexes(value: &Value) -> Vec<usize> {
         .iter()
         .map(index)
         .collect()
+}
+
+/// The core tolerance of a document's `allow_failed_dependencies`.
+fn tolerance(value: &Value) -> FailedDependencyTolerance {
+    match value["kind"].as_str() {
+        Some("NONE") => FailedDependencyTolerance::None,
+        Some("ALL") => FailedDependencyTolerance::All,
+        Some("ONLY") => {
+            let listed: Vec<i32> = indexes(&value["dependencies"])
+                .into_iter()
+                .map(|position| i32::try_from(position).expect("an i32"))
+                .collect();
+            FailedDependencyTolerance::Only(
+                ToleratedDependencies::from_stored(listed).expect("a tolerated list"),
+            )
+        }
+        other => panic!("allow_failed_dependencies {other:?}"),
+    }
 }
 
 fn texts(value: &Value) -> Vec<String> {
@@ -146,12 +166,12 @@ fn each_python_text_reads_as_its_document() {
             assert_eq!(task.args_from, args_from, "{at}");
             assert_eq!(
                 task.workflow_context_from.clone().unwrap_or_default(),
-                texts(&node["workflow_context_from"]),
+                texts(&node["graph_context_from"]),
                 "{at}"
             );
             assert_eq!(
                 task.allow_failed_dependencies,
-                node["allow_failed_dependencies"].as_bool().expect("a bool"),
+                tolerance(&node["allow_failed_dependencies"]),
                 "{at}"
             );
             let join = &node["join"];
@@ -181,7 +201,7 @@ fn each_python_text_reads_as_its_document() {
                         "{at}"
                     );
                 }
-                Some("SUB_WORKFLOW") => {
+                Some("CHILD_GRAPH") => {
                     assert!(task.is_subworkflow, "{at}");
                     assert_eq!(
                         task.sub_definition_key.as_deref(),

@@ -18,7 +18,7 @@ use super::support::{
     stored_result, sub_workflow_node, task_node, workflow, workflow_status,
 };
 use crate::core::workflow::context::WORKFLOW_CTX_KWARG;
-use crate::core::workflow::node::{JoinType, SubWorkflowParameters};
+use crate::core::workflow::node::{FailedDependencyTolerance, JoinType, SubWorkflowParameters};
 use crate::core::workflow::policy::SuccessPolicy;
 use crate::core::{
     AnyNode, HorsiesError, RunState, SubWorkflowSummary, TaskResult, WorkflowNodeStatus,
@@ -593,7 +593,7 @@ async fn a_failed_child_reaches_its_dependent_through_args_from_and_the_context(
     let mut probe = after(task_node(1, "e2e_sub_probe_failed_child"), &[0]);
     probe.args_from.insert("child_result".to_owned(), 0);
     probe.workflow_context_from = Some(vec!["node_0".to_owned()]);
-    probe.allow_failed_dependencies = true;
+    probe.allow_failed_dependencies = FailedDependencyTolerance::All;
     let mut probe_parent = parent(
         "subworkflow_failure_args_ctx_probe",
         vec![sub_workflow_node(0, &fail_child()), probe],
@@ -737,7 +737,7 @@ async fn an_allow_failed_dependencies_child_builder_receives_the_failed_upstream
     let pool = shared_pool().await;
     let mut child = after(sub_workflow_node(1, &failed_input_child()), &[0]);
     child.args_from.insert("value".to_owned(), 0);
-    child.allow_failed_dependencies = true;
+    child.allow_failed_dependencies = FailedDependencyTolerance::All;
     child.sub_workflow_params = SubWorkflowParameters::Given;
     let mut allow_failed = parent(
         "subworkflow_allow_failed_dependencies_to_build_with",
@@ -1181,7 +1181,7 @@ async fn success_allow_failed_and_nested_optional_failure_in_one_outputless_work
     let pool = shared_pool().await;
     let mut allow_failed = after(sub_workflow_node(2, &failed_input_child()), &[1]);
     allow_failed.args_from.insert("value".to_owned(), 1);
-    allow_failed.allow_failed_dependencies = true;
+    allow_failed.allow_failed_dependencies = FailedDependencyTolerance::All;
     allow_failed.sub_workflow_params = SubWorkflowParameters::Given;
     let mut mixed = parent(
         "deep_mixed_paths",

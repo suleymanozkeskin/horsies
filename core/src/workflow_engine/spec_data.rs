@@ -15,6 +15,10 @@
 //!   spec names (dependencies, `args_from`, the output, the success policy)
 //!   names a node of the spec.
 //! - The `dependencies` of a node name each node at most once, in any order.
+//! - The tolerance of a node (`allow_failed_dependencies`) is `NONE`, `ALL`,
+//!   or `ONLY` with a list of node indexes: not empty, strictly ascending,
+//!   each a node of the spec and a dependency of the node. `ONLY` needs join
+//!   `ALL`.
 //! - The task options of a task node are the client's text, with the node's
 //!   deadline already merged into them (`good_until`), as the node row stores
 //!   them.
@@ -31,7 +35,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use serde::Deserialize;
 
 use crate::core::config::bounded::BoundedU32;
-use crate::core::workflow::node::{AnyNode, JoinType, SubWorkflowParameters};
+use crate::core::workflow::node::{
+    AnyNode, FailedDependencyTolerance, JoinType, SubWorkflowParameters, ToleratedDependencies,
+};
 use crate::core::workflow::policy::{SuccessCase, SuccessPolicy};
 use crate::core::workflow::spec::MAX_WORKFLOW_NODES;
 use crate::core::{OnError, WorkflowSpec};
@@ -41,8 +47,11 @@ use crate::scheduler_manifest::RetentionClassKey;
 use crate::worker_manifest::QueuePriority;
 use crate::workflow_engine::child_spec::ClientSpec;
 
-/// The one spec data version this core reads.
-pub const WORKFLOW_SPEC_DATA_VERSION: u32 = 1;
+/// The one spec data version this core reads. Version 1 held the tolerance
+/// of a node as a boolean, the body kind `SUB_WORKFLOW` and the member
+/// `workflow_context_from`; version 2 holds [`SpecAllowFailed`], the body
+/// kind `CHILD_GRAPH` and the member `graph_context_from`.
+pub const WORKFLOW_SPEC_DATA_VERSION: u32 = 2;
 
 /// The largest node index of a spec.
 const MAX_NODE_INDEX: u32 = MAX_WORKFLOW_NODES as u32 - 1;
@@ -210,13 +219,29 @@ pub struct SpecNode {
     /// The input members that take the result of a dependency, by member
     /// name.
     pub args_from: BTreeMap<String, NodeIndex>,
-    /// The node ids of the dependencies whose results the node's workflow
+    /// The node ids of the dependencies whose results the node's graph
     /// context takes; empty when the node takes no context.
-    pub workflow_context_from: Vec<String>,
-    /// The node runs when a dependency failed.
-    pub allow_failed_dependencies: bool,
+    pub graph_context_from: Vec<String>,
+    /// Which dependencies that ended FAILED or SKIPPED the node runs after.
+    pub allow_failed_dependencies: SpecAllowFailed,
     pub join: SpecJoin,
     pub body: SpecNodeBody,
+}
+
+/// Which dependencies that ended FAILED or SKIPPED a node runs after. Only
+/// join `ALL` reads it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, horsies_core_derive::ManifestSchema)]
+#[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
+pub enum SpecAllowFailed {
+    /// A failed or skipped dependency skips the node.
+    None,
+    /// The node runs after every dependency ended, failed or skipped ones
+    /// included.
+    All,
+    /// The listed dependencies are tolerated; every other dependency is
+    /// strict. The list is not empty, strictly ascending, and names
+    /// dependencies of the node; `ONLY` needs join `ALL`.
+    Only { dependencies: Vec<NodeIndex> },
 }
 
 /// When a node with dependencies becomes ready.
@@ -243,8 +268,8 @@ pub enum SpecNodeBody {
         priority: QueuePriority,
         task_options: SpecTaskOptions,
     },
-    /// A child workflow.
-    SubWorkflow {
+    /// A child graph: the kind equals the stored `node_kind` `CHILD_GRAPH`.
+    ChildGraph {
         /// The definition key that resolves the child.
         definition_key: String,
         params: SpecSubWorkflowParams,
@@ -279,8 +304,9 @@ pub enum SpecSubWorkflowParams {
 /// Pure: no I/O. Errors: [`SpecDataRefused`] with the field path for a text
 /// that does not parse, an unknown or missing field, a value outside its
 /// bounds, a node away from its index, an index that names no node, a
-/// dependency that names the node of an earlier dependency of its node, and
-/// a task queue without a class or a class of no task queue.
+/// dependency that names the node of an earlier dependency of its node, a
+/// tolerance that its rules refuse ([`ToleranceRefused`]), and a task queue
+/// without a class or a class of no task queue.
 pub fn parse_workflow_spec_data(text: &str) -> Result<ClientSpec, SpecDataRefused> {
     let data: WorkflowSpecData = parse_manifest(text).map_err(|refused| SpecDataRefused {
         field_path: refused.field_path,
@@ -439,6 +465,14 @@ fn any_node(
         node_count,
         &format!("{path}.dependencies"),
     )?;
+    let tolerance_path = format!("{path}.allow_failed_dependencies");
+    let allow_failed_dependencies = failed_dependency_tolerance(
+        node.allow_failed_dependencies,
+        &node.join,
+        &dependencies,
+        node_count,
+    )
+    .map_err(|refused| refused.at(&tolerance_path))?;
     let args_from = node
         .args_from
         .into_iter()
@@ -459,13 +493,13 @@ fn any_node(
         input_json: node.input_json,
         dependencies,
         args_from,
-        workflow_context_from: match node.workflow_context_from.is_empty() {
+        workflow_context_from: match node.graph_context_from.is_empty() {
             true => None,
-            false => Some(node.workflow_context_from),
+            false => Some(node.graph_context_from),
         },
         queue: body.queue,
         priority: body.priority,
-        allow_failed_dependencies: node.allow_failed_dependencies,
+        allow_failed_dependencies,
         join,
         min_success,
         // The deadline is merged into the task options already.
@@ -477,6 +511,152 @@ fn any_node(
         sub_definition_key: body.sub_definition_key,
         sub_workflow_params: body.sub_workflow_params,
     })
+}
+
+/// A tolerance that the parse refuses. [`ToleranceRefused::at`] gives the
+/// refusal at the field path of the node's tolerance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ToleranceRefused {
+    /// `ONLY` lists no dependency.
+    EmptyList,
+    /// The item is not above the item before it (a repeat or a descent).
+    NotAscending { item: usize },
+    /// The item names no node of the spec.
+    NamesNoNode { item: usize, node_count: usize },
+    /// The item names a node that is not a dependency of the node.
+    NotADependency { item: usize },
+    /// `ONLY` on a join other than `ALL`.
+    OnlyWithoutJoinAll { join: OtherJoin },
+}
+
+/// A join on which `ONLY` is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OtherJoin {
+    Any,
+    Quorum,
+}
+
+impl ToleranceRefused {
+    /// The refusal at `tolerance_path`, the path of the node's
+    /// `allow_failed_dependencies`. Pure.
+    fn at(self, tolerance_path: &str) -> SpecDataRefused {
+        let list_path = format!("{tolerance_path}.dependencies");
+        match self {
+            Self::EmptyList => {
+                SpecDataRefused::at(list_path, "is empty: ONLY lists at least one dependency")
+            }
+            Self::NotAscending { item } => SpecDataRefused::at(
+                format!("{list_path}[{item}]"),
+                "is not above the index before it",
+            ),
+            Self::NamesNoNode { item, node_count } => SpecDataRefused::at(
+                format!("{list_path}[{item}]"),
+                format!("names no node of the spec, which has {node_count} nodes"),
+            ),
+            Self::NotADependency { item } => SpecDataRefused::at(
+                format!("{list_path}[{item}]"),
+                "is not a dependency of the node",
+            ),
+            Self::OnlyWithoutJoinAll { join } => SpecDataRefused::at(
+                tolerance_path.to_owned(),
+                match join {
+                    OtherJoin::Any => "ONLY is valid only with join ALL, not ANY",
+                    OtherJoin::Quorum => "ONLY is valid only with join ALL, not QUORUM",
+                },
+            ),
+        }
+    }
+}
+
+/// The core tolerance of a data node with `join`, whose dependencies are at
+/// `node_dependencies` in a spec of `node_count` nodes.
+///
+/// Pure. Outcomes: `Ok` for `NONE` and `ALL` on any join and for `ONLY` on
+/// join `ALL` with a list that [`tolerated_dependencies`] reads;
+/// [`ToleranceRefused::OnlyWithoutJoinAll`] for `ONLY` on join `ANY` or
+/// `QUORUM`; the refusals of the list. It does not sort or dedupe the list.
+fn failed_dependency_tolerance(
+    allow_failed: SpecAllowFailed,
+    join: &SpecJoin,
+    node_dependencies: &[usize],
+    node_count: usize,
+) -> Result<FailedDependencyTolerance, ToleranceRefused> {
+    match (allow_failed, join) {
+        (SpecAllowFailed::None, _) => Ok(FailedDependencyTolerance::None),
+        (SpecAllowFailed::All, _) => Ok(FailedDependencyTolerance::All),
+        (SpecAllowFailed::Only { dependencies }, SpecJoin::All) => {
+            tolerated_dependencies(dependencies, node_dependencies, node_count)
+                .map(FailedDependencyTolerance::Only)
+        }
+        (SpecAllowFailed::Only { .. }, SpecJoin::Any) => {
+            Err(ToleranceRefused::OnlyWithoutJoinAll {
+                join: OtherJoin::Any,
+            })
+        }
+        (SpecAllowFailed::Only { .. }, SpecJoin::Quorum { .. }) => {
+            Err(ToleranceRefused::OnlyWithoutJoinAll {
+                join: OtherJoin::Quorum,
+            })
+        }
+    }
+}
+
+/// The tolerated list of an `ONLY` tolerance: `listed`, each item checked in
+/// list order against the item before it, the `node_count` nodes of the spec
+/// and `node_dependencies`.
+///
+/// Pure. Outcomes: `Ok`; [`ToleranceRefused::EmptyList`]; the first refusal
+/// of [`tolerated_item`]. The walk reads each item once and stops at the
+/// first refusal: a list that is strictly ascending over the node indexes
+/// 0 to 9,999 holds at most 10,000 items. Serde reads the whole list before
+/// the walk; only the size of the text bounds that read, as for the
+/// node-level `dependencies`.
+fn tolerated_dependencies(
+    listed: Vec<NodeIndex>,
+    node_dependencies: &[usize],
+    node_count: usize,
+) -> Result<ToleratedDependencies, ToleranceRefused> {
+    if listed.is_empty() {
+        return Err(ToleranceRefused::EmptyList);
+    }
+    let dependencies: HashSet<usize> = node_dependencies.iter().copied().collect();
+    let mut positions: Vec<usize> = Vec::with_capacity(listed.len());
+    for (item, index) in listed.into_iter().enumerate() {
+        let position = index.position();
+        tolerated_item(
+            item,
+            position,
+            positions.last().copied(),
+            &dependencies,
+            node_count,
+        )?;
+        positions.push(position);
+    }
+    Ok(ToleratedDependencies::of_parsed(positions))
+}
+
+/// Rules of one item of an `ONLY` list, in this order: above the item
+/// before it (`previous`), a node of the spec, a dependency of the node.
+///
+/// Pure. Outcomes: `Ok(())`; [`ToleranceRefused::NotAscending`];
+/// [`ToleranceRefused::NamesNoNode`]; [`ToleranceRefused::NotADependency`].
+fn tolerated_item(
+    item: usize,
+    position: usize,
+    previous: Option<usize>,
+    node_dependencies: &HashSet<usize>,
+    node_count: usize,
+) -> Result<(), ToleranceRefused> {
+    if previous.is_some_and(|previous| position <= previous) {
+        return Err(ToleranceRefused::NotAscending { item });
+    }
+    if position >= node_count {
+        return Err(ToleranceRefused::NamesNoNode { item, node_count });
+    }
+    if !node_dependencies.contains(&position) {
+        return Err(ToleranceRefused::NotADependency { item });
+    }
+    Ok(())
 }
 
 /// The fields of a core node that the body of a data node sets.
@@ -509,7 +689,7 @@ impl NodeBody {
                 sub_definition_key: None,
                 sub_workflow_params: SubWorkflowParameters::NotGiven,
             },
-            SpecNodeBody::SubWorkflow {
+            SpecNodeBody::ChildGraph {
                 definition_key,
                 params,
             } => Self {

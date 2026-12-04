@@ -146,7 +146,7 @@ fn node_document(
             (
                 input_json,
                 json!({
-                    "kind": "SUB_WORKFLOW",
+                    "kind": "CHILD_GRAPH",
                     "definition_key": definition_key,
                     "params": given,
                 }),
@@ -160,8 +160,11 @@ fn node_document(
         "input_json": input_json,
         "dependencies": node.dependencies,
         "args_from": node.args_from,
-        "workflow_context_from": node.workflow_context_from,
-        "allow_failed_dependencies": node.allow_failed_dependencies,
+        "graph_context_from": node.workflow_context_from,
+        "allow_failed_dependencies": match node.allow_failed_dependencies {
+            true => json!({"kind": "ALL"}),
+            false => json!({"kind": "NONE"}),
+        },
         "join": match node.join {
             JoinType::All => json!({"kind": "ALL"}),
             JoinType::Any => json!({"kind": "ANY"}),

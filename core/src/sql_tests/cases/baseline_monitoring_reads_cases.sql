@@ -667,7 +667,7 @@ WHERE r.row_kind = 'NODE';
 SELECT test_check(
     'workflow run: node columns as stored, dependencies as stored (the caller drops the unknown index 7)',
     r.node_id = 'node-2' AND r.task_name = 'step_2' AND r.status = 'RUNNING' AND r.dependencies = '{0,7}'
-    AND NOT r.allow_failed_deps AND r.is_subworkflow
+    AND r.allow_failed_dependencies = 'NONE' AND r.allow_failed_dependency_indices IS NULL AND r.is_subworkflow
     AND r.sub_workflow_id = '00000000-0000-4000-8000-00000000f004'
     AND r.started_at = test_base() - interval '170 minutes' AND r.completed_at IS NULL
     AND r.workflow_id IS NULL AND r.created_at IS NULL AND r.trace_id IS NULL,

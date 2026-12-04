@@ -114,7 +114,8 @@ impl PostgresBroker {
     ///    failed-node record for each root whose child cannot start. A build
     ///    runs once per start, also when the id exists and on a retry. Then
     ///    the start command fingerprint of the top-level row and its nodes
-    ///    (`StartCommandV1`, `workflow_engine/start_fingerprint.rs`), once:
+    ///    (`StartCommand`, version 1, or version 2 when a node has the
+    ///    tolerance `ONLY`, `workflow_engine/start_fingerprint.rs`), once:
     ///    every attempt sends the same fingerprint.
     /// 2. Each attempt: the schema install (once per handle), the client
     ///    family check (once per handle), then `horsies_run_start` with

@@ -120,7 +120,7 @@ function schedulerSample(): SchedulerManifest {
 }
 
 const WORKFLOW_SAMPLE: WorkflowSpecData = {
-  data_version: 1,
+  data_version: 2,
   name: "checkout",
   definition_key: { kind: "KEYED", key: "tests.checkout.v1" },
   on_error: "PAUSE",
@@ -135,8 +135,8 @@ const WORKFLOW_SAMPLE: WorkflowSpecData = {
       input_json: '{"order_id":7}',
       dependencies: [],
       args_from: new Map(),
-      workflow_context_from: [],
-      allow_failed_dependencies: false,
+      graph_context_from: [],
+      allow_failed_dependencies: { kind: "NONE" },
       join: { kind: "ALL" },
       body: { kind: "TASK", queue: "default", priority: 100, task_options: { kind: "NO_OPTIONS" } },
     },
@@ -147,8 +147,8 @@ const WORKFLOW_SAMPLE: WorkflowSpecData = {
       input_json: '{"order_id":7}',
       dependencies: [0],
       args_from: new Map([["charge", 0]]),
-      workflow_context_from: [],
-      allow_failed_dependencies: false,
+      graph_context_from: [],
+      allow_failed_dependencies: { kind: "NONE" },
       join: { kind: "QUORUM", min_success: 1 },
       body: { kind: "TASK", queue: "default", priority: 3, task_options: { kind: "NO_OPTIONS" } },
     },

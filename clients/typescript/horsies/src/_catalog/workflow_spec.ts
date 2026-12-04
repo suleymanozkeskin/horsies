@@ -2,7 +2,7 @@
 
 import type { WireJson } from "./wire_json.ts";
 
-export const MANIFEST_VERSION = 1;
+export const MANIFEST_VERSION = 2;
 
 export const NODE_INDEX_MIN = 0;
 export const NODE_INDEX_MAX = 9999;
@@ -13,8 +13,8 @@ export const MIN_SUCCESS_MAX = 9999;
 export const QUEUE_PRIORITY_MIN = 1;
 export const QUEUE_PRIORITY_MAX = 100;
 
-export const SPEC_DATA_VERSION_MIN = 1;
-export const SPEC_DATA_VERSION_MAX = 1;
+export const SPEC_DATA_VERSION_MIN = 2;
+export const SPEC_DATA_VERSION_MAX = 2;
 
 export interface SpecDefinitionKeyKeyed {
   readonly kind: "KEYED";
@@ -64,6 +64,24 @@ export type SpecSuccessPolicy =
   | SpecSuccessPolicyCases
   | SpecSuccessPolicyNoPolicy;
 
+export interface SpecAllowFailedNone {
+  readonly kind: "NONE";
+}
+
+export interface SpecAllowFailedAll {
+  readonly kind: "ALL";
+}
+
+export interface SpecAllowFailedOnly {
+  readonly kind: "ONLY";
+  readonly dependencies: ReadonlyArray<number>;
+}
+
+export type SpecAllowFailed =
+  | SpecAllowFailedNone
+  | SpecAllowFailedAll
+  | SpecAllowFailedOnly;
+
 export interface SpecJoinAll {
   readonly kind: "ALL";
 }
@@ -106,15 +124,15 @@ export interface SpecNodeBodyTask {
   readonly task_options: SpecTaskOptions;
 }
 
-export interface SpecNodeBodySubWorkflow {
-  readonly kind: "SUB_WORKFLOW";
+export interface SpecNodeBodyChildGraph {
+  readonly kind: "CHILD_GRAPH";
   readonly definition_key: string;
   readonly params: SpecSubWorkflowParams;
 }
 
 export type SpecNodeBody =
   | SpecNodeBodyTask
-  | SpecNodeBodySubWorkflow;
+  | SpecNodeBodyChildGraph;
 
 export interface SpecNode {
   readonly index: number;
@@ -123,8 +141,8 @@ export interface SpecNode {
   readonly input_json: string;
   readonly dependencies: ReadonlyArray<number>;
   readonly args_from: ReadonlyMap<string, number>;
-  readonly workflow_context_from: ReadonlyArray<string>;
-  readonly allow_failed_dependencies: boolean;
+  readonly graph_context_from: ReadonlyArray<string>;
+  readonly allow_failed_dependencies: SpecAllowFailed;
   readonly join: SpecJoin;
   readonly body: SpecNodeBody;
 }
@@ -204,6 +222,25 @@ export function specSuccessPolicyToWire(value: SpecSuccessPolicy): ReadonlyMap<s
   }
 }
 
+export function specAllowFailedToWire(value: SpecAllowFailed): ReadonlyMap<string, WireJson> {
+  switch (value.kind) {
+    case "NONE":
+      return new Map<string, WireJson>([["kind", "NONE"]]);
+    case "ALL":
+      return new Map<string, WireJson>([["kind", "ALL"]]);
+    case "ONLY":
+      return new Map<string, WireJson>([
+        ["kind", "ONLY"],
+        ["dependencies", value.dependencies.map((item) => integerToWire(item, "SpecAllowFailedOnly.dependencies"))],
+      ]);
+    default: {
+      const unreachable: never = value;
+
+      return unreachable;
+    }
+  }
+}
+
 export function specJoinToWire(value: SpecJoin): ReadonlyMap<string, WireJson> {
   switch (value.kind) {
     case "ALL":
@@ -249,9 +286,9 @@ export function specNodeBodyToWire(value: SpecNodeBody): ReadonlyMap<string, Wir
         ["priority", integerToWire(value.priority, "SpecNodeBodyTask.priority")],
         ["task_options", specTaskOptionsToWire(value.task_options)],
       ]);
-    case "SUB_WORKFLOW":
+    case "CHILD_GRAPH":
       return new Map<string, WireJson>([
-        ["kind", "SUB_WORKFLOW"],
+        ["kind", "CHILD_GRAPH"],
         ["definition_key", value.definition_key],
         ["params", value.params],
       ]);
@@ -271,8 +308,8 @@ export function specNodeToWire(value: SpecNode): ReadonlyMap<string, WireJson> {
     ["input_json", value.input_json],
     ["dependencies", value.dependencies.map((item) => integerToWire(item, "SpecNode.dependencies"))],
     ["args_from", new Map(Array.from(value.args_from, ([key, item]) => [key, integerToWire(item, "SpecNode.args_from")] as const))],
-    ["workflow_context_from", value.workflow_context_from],
-    ["allow_failed_dependencies", value.allow_failed_dependencies],
+    ["graph_context_from", value.graph_context_from],
+    ["allow_failed_dependencies", specAllowFailedToWire(value.allow_failed_dependencies)],
     ["join", specJoinToWire(value.join)],
     ["body", specNodeBodyToWire(value.body)],
   ]);

@@ -156,8 +156,8 @@ BEGIN
             ARRAY['00000000-0000-7000-8000-000000000102'::uuid], ARRAY['wf'], ARRAY[NULL::text], ARRAY['fail'],
             ARRAY[NULL::integer], ARRAY[NULL::text], ARRAY[NULL::uuid], ARRAY[NULL::integer], ARRAY[0], now(),
             ARRAY['00000000-0000-7000-8000-000000000102'::uuid], ARRAY[0, 1], ARRAY['n0'], ARRAY['t0'], ARRAY['{}'],
-            ARRAY['default'], ARRAY[50], ARRAY['[]'], ARRAY[NULL::text], ARRAY[NULL::text], ARRAY[FALSE],
-            ARRAY['all'], ARRAY[NULL::integer], ARRAY[NULL::text], ARRAY[0], ARRAY['ISOLATED'],
+            ARRAY['default'], ARRAY[50], ARRAY['[]'], ARRAY[NULL::text], ARRAY[NULL::text], ARRAY['NONE'],
+            ARRAY[NULL::text], ARRAY['all'], ARRAY[NULL::integer], ARRAY[NULL::text], ARRAY[0], ARRAY['ISOLATED'],
             ARRAY[NULL::timestamptz], ARRAY['forever'], ARRAY[FALSE], ARRAY[NULL::text], ARRAY[NULL::text],
             ARRAY[NULL::text], ARRAY[]::uuid[], ARRAY[]::integer[], ARRAY[]::text[], 'NO_CARRIER', NULL, NULL,
             1::smallint, sha256('arrays'::bytea), build_release_line())
@@ -225,7 +225,7 @@ DECLARE
 BEGIN
     PERFORM * FROM wft_start(
         jsonb_build_array(jsonb_build_object('id', v_wf, 'on_error', 'fail')),
-        '[{"idx":0,"sub":true},{"idx":1},{"idx":2,"deps":[0]},{"idx":3,"deps":[0],"allow":true}]',
+        '[{"idx":0,"sub":true},{"idx":1},{"idx":2,"deps":[0]},{"idx":3,"deps":[0],"allow":"ALL"}]',
         jsonb_build_array(jsonb_build_object('idx', 0, 'result', v_error))
     );
     PERFORM wft_check((wft_node(v_wf, 0)).status = 'FAILED' AND (wft_node(v_wf, 0)).result = v_error
@@ -272,7 +272,7 @@ BEGIN
             jsonb_build_object('id', v_child, 'on_error', 'fail', 'parent', v_wf, 'parent_index', 0, 'depth', 1)),
         jsonb_build_array(
             jsonb_build_object('idx', 0, 'sub', true),
-            jsonb_build_object('idx', 1, 'deps', jsonb_build_array(0), 'allow', true),
+            jsonb_build_object('idx', 1, 'deps', jsonb_build_array(0), 'allow', 'ALL'),
             jsonb_build_object('wf', v_child, 'idx', 0, 'sub', true)),
         jsonb_build_array(jsonb_build_object('wf', v_child, 'idx', 0, 'result', v_error))
     );
@@ -598,7 +598,7 @@ DECLARE
 BEGIN
     PERFORM * FROM wft_start1(v_wf, 'fail', '[
         {"idx":0},{"idx":1},{"idx":2},
-        {"idx":3,"deps":[0,1,2],"args_from":{"a":0,"b":1,"c":2},"ctx":["n0","n2"],"allow":true,
+        {"idx":3,"deps":[0,1,2],"args_from":{"a":0,"b":1,"c":2},"ctx":["n0","n2"],"allow":"ALL",
          "input":"{\"k\":\"v\"}"}
     ]');
     PERFORM wft_finish(v_wf, 0, wft_ok('[1,2]'));
@@ -670,7 +670,7 @@ BEGIN
     PERFORM * FROM wft_start1(v_wf, 'fail', '[
         {"idx":0},
         {"idx":1,"deps":[0],"join":"any"},
-        {"idx":2,"deps":[1],"args_from":{"s":1},"allow":true},
+        {"idx":2,"deps":[1],"args_from":{"s":1},"allow":"ALL"},
         {"idx":3,"deps":[2]}
     ]');
     PERFORM wft_finish(v_wf, 0, wft_err('USER'));
@@ -692,7 +692,7 @@ BEGIN
         {"idx":0},
         {"idx":1,"deps":[0],"args_from":{"k":0},"input":"{\"k\":1}"},
         {"idx":2,"deps":[0]},
-        {"idx":3,"deps":[1],"allow":true}
+        {"idx":3,"deps":[1],"allow":"ALL"}
     ]');
     PERFORM wft_finish(v_wf, 0, wft_ok('1'));
     PERFORM wft_check((wft_node(v_wf, 1)).status = 'FAILED'
@@ -740,7 +740,7 @@ BEGIN
         {"idx":3,"deps":[0]},
         {"idx":4,"deps":[0]},
         {"idx":5,"deps":[0]},
-        {"idx":6,"deps":[1],"allow":true}
+        {"idx":6,"deps":[1],"allow":"ALL"}
     ]');
     UPDATE horsies_graph_nodes
     SET task_options = CASE node_index
@@ -1271,7 +1271,7 @@ BEGIN
     PERFORM wft_finish(v_wf, 0, wft_ok('1'));
     PERFORM wft_finish(v_wf, 1, wft_ok('"out"'));
     PERFORM wft_check((wft_workflow(v_wf)).result = wft_ok('"out"'), 'output node: the stored text, copied');
-    PERFORM * FROM wft_start1(v_skip, 'fail', '[{"idx":0},{"idx":1,"deps":[0],"join":"any"},{"idx":2,"deps":[1],"allow":true}]',
+    PERFORM * FROM wft_start1(v_skip, 'fail', '[{"idx":0},{"idx":1,"deps":[0],"join":"any"},{"idx":2,"deps":[1],"allow":"ALL"}]',
                               1, '{"cases":[{"required_indices":[2]}]}');
     PERFORM wft_finish(v_skip, 0, wft_err('USER'));
     PERFORM wft_finish(v_skip, 2, wft_ok('3'));
@@ -1833,8 +1833,8 @@ BEGIN
             ARRAY['00000000-0000-7000-8000-000000000803'::uuid], ARRAY['wf'], ARRAY[NULL::text], ARRAY['fail'],
             ARRAY[NULL::integer], ARRAY[NULL::text], ARRAY[NULL::uuid], ARRAY[NULL::integer], ARRAY[0], now(),
             ARRAY['00000000-0000-7000-8000-000000000803'::uuid], ARRAY[0], ARRAY['n0'], ARRAY['s0'], ARRAY['{}'],
-            ARRAY['default'], ARRAY[50], ARRAY['[]'], ARRAY[NULL::text], ARRAY[NULL::text], ARRAY[FALSE],
-            ARRAY['all'], ARRAY[NULL::integer], ARRAY[NULL::text], ARRAY[NULL::integer], ARRAY[NULL::text],
+            ARRAY['default'], ARRAY[50], ARRAY['[]'], ARRAY[NULL::text], ARRAY[NULL::text], ARRAY['NONE'],
+            ARRAY[NULL::text], ARRAY['all'], ARRAY[NULL::integer], ARRAY[NULL::text], ARRAY[NULL::integer], ARRAY[NULL::text],
             ARRAY[NULL::timestamptz], ARRAY[NULL::text], ARRAY[TRUE], ARRAY['child.wf'], ARRAY['child.key'],
             ARRAY[NULL::text], ARRAY[]::uuid[], ARRAY[]::integer[], ARRAY[]::text[], 'NO_CARRIER', NULL, NULL,
             1::smallint, sha256('params'::bytea), build_release_line())
@@ -2125,7 +2125,7 @@ BEGIN
                                              'depth', 1)),
         jsonb_build_array(
             jsonb_build_object('wf', v_child, 'idx', 0, 'sub', true),
-            jsonb_build_object('wf', v_child, 'idx', 1, 'sub', true, 'deps', jsonb_build_array(0), 'allow', true),
+            jsonb_build_object('wf', v_child, 'idx', 1, 'sub', true, 'deps', jsonb_build_array(0), 'allow', 'ALL'),
             jsonb_build_object('wf', v_child, 'idx', 2)),
         jsonb_build_array(jsonb_build_object('wf', v_child, 'idx', 0, 'result', v_error))
     );
@@ -2164,7 +2164,7 @@ DECLARE
                                                 '{"run_id":"x","node_index":1}', NULL, NULL);
 BEGIN
     PERFORM * FROM wft_start1(v_wf, 'fail', '[
-        {"idx":0},{"idx":1,"deps":[0],"sub":true},{"idx":2,"deps":[1],"allow":true,"sub":true},{"idx":3,"deps":[1]}
+        {"idx":0},{"idx":1,"deps":[0],"sub":true},{"idx":2,"deps":[1],"allow":"ALL","sub":true},{"idx":3,"deps":[1]}
     ]');
     PERFORM wft_phase1(wft_task_of(v_wf, 0), wft_ok('1'));
     PERFORM * FROM horsies_run_node_finish(wft_task_of(v_wf, 0), FALSE, 'READ');
@@ -2224,7 +2224,7 @@ BEGIN
     PERFORM wft_refused(format($q$SELECT * FROM horsies_run_child_start(%L, 0, 'OTHER', NULL, NULL,
         NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
         NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
-        NULL, NULL, NULL, NULL, NULL, NULL, NULL)$q$, v_wf), '22023', 'child start refuses an unknown outcome kind');
+        NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)$q$, v_wf), '22023', 'child start refuses an unknown outcome kind');
     PERFORM wft_refused(format($q$SELECT * FROM wft_child_fail(%L, 0, wft_ok('1'))$q$, v_wf), '22023',
                         'child start refuses a FAILURE result that is not an error envelope');
     PERFORM wft_refused(format($q$SELECT * FROM wft_child_fail(NULL, 0, %L)$q$, v_error), '22023',
@@ -2232,12 +2232,12 @@ BEGIN
     PERFORM wft_refused(format($q$SELECT * FROM horsies_run_child_start(%L, 0, 'FAILURE', %L, now(),
         NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
         NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
-        NULL, NULL, NULL, NULL, NULL, NULL, NULL)$q$, v_wf, v_error), '22023',
+        NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)$q$, v_wf, v_error), '22023',
         'child start refuses a FAILURE with the arguments of a TREE');
     PERFORM wft_refused(format($q$SELECT * FROM horsies_run_child_start(%L, 0, 'TREE', %L, now(),
         NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
         NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
-        NULL, NULL, NULL, NULL, NULL, NULL, NULL)$q$, v_wf, v_error), '22023',
+        NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)$q$, v_wf, v_error), '22023',
         'child start refuses a TREE with a failure result');
     PERFORM wft_refused(format($q$SELECT * FROM wft_child_start(%L, 0,
         '[{"id":"00000000-0000-7000-8000-000000000982","on_error":"fail","parent":"%s","parent_index":1,"depth":1}]',
