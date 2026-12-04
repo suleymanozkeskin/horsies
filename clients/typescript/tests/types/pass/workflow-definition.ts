@@ -4,6 +4,7 @@
 
 import { defineTask, h, type ParameterSchemas } from "../../../horsies/src/index.ts";
 import {
+  AllowFailed,
   defineGraphWorkflowBuilder,
   type NodeRef,
   type ReturnedNodes,
@@ -61,7 +62,7 @@ export const fulfilOrder = defineGraphWorkflowBuilder(
     const reserved = w.task(reserveStock, { order: validated, warehouse: "eu-1" }, { nodeId: "reserve" });
     const charged = w.task(chargePayment, { order: validated }, { nodeId: "charge", waitsFor: [reserved] });
 
-    w.task(sendReceipt, { receipt: charged }, { nodeId: "notify", allowFailedDependencies: true });
+    w.task(sendReceipt, { receipt: charged }, { nodeId: "notify", allowFailedDependencies: AllowFailed.all });
     w.task(audit, {}, { nodeId: "audit", waitsFor: [charged], graphContextFrom: [charged] });
 
     return { output: charged, onError: "fail" };
@@ -110,7 +111,7 @@ export const nightly = defineGraphWorkflowBuilder(
       w.graphWorkflow(syncRegion, { region }, { nodeId: `sync-${region}` }),
     );
 
-    const report = w.task(buildReport, {}, { nodeId: "report", waitsFor: regions, allowFailedDependencies: true });
+    const report = w.task(buildReport, {}, { nodeId: "report", waitsFor: regions, allowFailedDependencies: AllowFailed.all });
 
     expectType<Equal<(typeof regions)[number], NodeRef<number, string, `sync-${string}`>>>();
 

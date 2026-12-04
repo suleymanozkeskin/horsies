@@ -17,6 +17,8 @@ export type { GraphWorkflowSpecBuilder } from "./builder.ts";
 
 export { noGraphOutput } from "./no-output.ts";
 
+export { AllowFailed } from "./allow-failed.ts";
+
 export {
   type AnyNode,
   type BuildReturn,

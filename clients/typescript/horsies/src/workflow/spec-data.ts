@@ -18,6 +18,7 @@ import {
 import type { Result } from "../wire/result.ts";
 import { unreachable } from "../wire/unreachable.ts";
 import type {
+  CheckedAllowFailed,
   CheckedBody,
   CheckedJoin,
   CheckedNode,
@@ -108,10 +109,22 @@ function specNode(node: CheckedNode, facts: ConversionFacts): SpecNode {
     dependencies: node.dependencies,
     args_from: node.argsFrom,
     workflow_context_from: node.graphContextFrom,
-    allow_failed_dependencies: node.allowFailedDependencies,
+    allow_failed_dependencies: allowFailedFlag(node.allowFailedDependencies),
     join: join(node.join),
     body: body(node.name, node.body, facts),
   };
+}
+
+/** The stored flag of a failure tolerance: `none` is `false`, `all` is `true`. Pure. */
+function allowFailedFlag(value: CheckedAllowFailed): boolean {
+  switch (value.kind) {
+    case "none":
+      return false;
+    case "all":
+      return true;
+    default:
+      return unreachable(value, "allowFailedFlag");
+  }
 }
 
 function join(value: CheckedJoin): SpecJoin {

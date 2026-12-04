@@ -20,6 +20,9 @@ export function finding(code: HorsiesErrorCode, place: string, detail: string, h
 }
 
 /** The join of a checked node. */
+/** The failure tolerance of a checked node. */
+export type CheckedAllowFailed = { readonly kind: "none" } | { readonly kind: "all" };
+
 export type CheckedJoin =
   | { readonly kind: "all" }
   | { readonly kind: "any" }
@@ -55,7 +58,7 @@ export type CheckedNode = {
   readonly argsFrom: ReadonlyMap<string, number>;
   /** The node ids of the context sources. */
   readonly graphContextFrom: readonly string[];
-  readonly allowFailedDependencies: boolean;
+  readonly allowFailedDependencies: CheckedAllowFailed;
   readonly join: CheckedJoin;
   readonly body: CheckedBody;
 };

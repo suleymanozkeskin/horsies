@@ -4,7 +4,7 @@
 // A damaged item fails the inspection, which pauses the workflow (`onError: "pause"`). The settle node takes failed
 // dependencies, so a resume of the paused workflow writes the item off.
 
-import { defineGraphWorkflowBuilder, h } from "horsies";
+import { AllowFailed, defineGraphWorkflowBuilder, h } from "horsies";
 
 import { inspectItem, receiveReturn, restockOrWriteoff } from "../contracts/returns.ts";
 import { RestockDecision } from "../domain.ts";
@@ -27,7 +27,7 @@ export const returnsReview = defineGraphWorkflowBuilder(
   (w, { returnId, orderId, sku, quantity }) => {
     const receive = w.task(receiveReturn, { returnId, orderId, sku, quantity }, { nodeId: "receive_return" });
     const inspection = w.task(inspectItem, { returnId }, { nodeId: "inspect_item", waitsFor: [receive] });
-    const settle = w.task(restockOrWriteoff, { returnId, inspection }, { nodeId: "restock_or_writeoff", allowFailedDependencies: true });
+    const settle = w.task(restockOrWriteoff, { returnId, inspection }, { nodeId: "restock_or_writeoff", allowFailedDependencies: AllowFailed.all });
 
     return { output: settle, onError: "pause" };
   },

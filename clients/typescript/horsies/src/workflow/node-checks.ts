@@ -15,7 +15,9 @@ import { err, ok, type Result } from "../wire/result.ts";
 import { unreachable } from "../wire/unreachable.ts";
 import { type BuildSession, nodeSlot, type RecordedNode, type RecordedOptions } from "./builder.ts";
 import type { SpecAppView } from "./checks.ts";
+import { DEFAULT_ALLOW_FAILED } from "./allow-failed.ts";
 import {
+  type CheckedAllowFailed,
   type CheckedBody,
   type CheckedJoin,
   type CheckedNode,
@@ -248,10 +250,27 @@ function checkedNode(
     dependencies: dependenciesOf(context.session, node, input.argsFrom),
     argsFrom: input.argsFrom,
     graphContextFrom: (node.options.graphContextFrom ?? []).map((source) => source.nodeId),
-    allowFailedDependencies: node.options.allowFailedDependencies === true,
+    allowFailedDependencies: allowFailedOf(node.options),
     join: joinOf(node.options),
     body,
   };
+}
+
+/**
+ * The failure tolerance of the options; left out, `none`. A value of another kind is refused by `linkFindings`, so it
+ * does not reach this read. Pure.
+ */
+function allowFailedOf(options: RecordedOptions): CheckedAllowFailed {
+  const given = options.allowFailedDependencies ?? DEFAULT_ALLOW_FAILED;
+
+  switch (given.kind) {
+    case "none":
+      return { kind: "none" };
+    case "all":
+      return { kind: "all" };
+    default:
+      return unreachable(given, "allowFailedOf");
+  }
 }
 
 /** The join of the options; left out, `all`. A join of another kind is refused by `linkFindings`. Pure. */
@@ -301,8 +320,33 @@ function linkFindings(
 
   return [
     ...joinFindings(context.place, joinOf(node.options), dependencies.size),
+    ...allowFailedFindings(context.place, node.options),
     ...contextFindings(context, node, use, dependencies),
   ];
+}
+
+/**
+ * The finding of a failure tolerance that is not `AllowFailed.none` or `AllowFailed.all` (a value of untyped code, as
+ * the old `true` or `false`): `HRS-033`. Pure.
+ */
+function allowFailedFindings(place: string, options: RecordedOptions): readonly SpecFinding[] {
+  const given = options.allowFailedDependencies ?? DEFAULT_ALLOW_FAILED;
+
+  // A primitive of untyped code (`true`, `false`) has no `kind` and reaches the default case.
+  switch (given.kind) {
+    case "none":
+    case "all":
+      return [];
+    default:
+      return [
+        finding(
+          HorsiesErrorCode.WORKFLOW_INVALID_DEFINITION_CONFIG,
+          `${place} allowFailedDependencies`,
+          "allowFailedDependencies is AllowFailed.none or AllowFailed.all",
+          ["import AllowFailed from horsies; true is AllowFailed.all, false is AllowFailed.none"],
+        ),
+      ];
+  }
 }
 
 function joinFindings(place: string, join: CheckedJoin, dependencies: number): readonly SpecFinding[] {

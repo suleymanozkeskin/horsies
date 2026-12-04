@@ -6,6 +6,7 @@
 // every build).
 
 import type { ContextUse } from "../contract/define-task.ts";
+import type { AllowFailed } from "./allow-failed.ts";
 import type { IsUpstreamOutcome, ParameterSchemas } from "../contract/schema.ts";
 import type { AnyWire, EmptyObject, Flat, ValueOf } from "../wire/infer.ts";
 import type { TaskError } from "../wire/task-error.ts";
@@ -91,8 +92,11 @@ export interface NodeOptionsBase<Id extends string, J extends JoinType> {
   readonly waitsFor?: readonly AnyNode[];
   /** When the node runs. Left out: `{ kind: "all" }`. */
   readonly join?: J;
-  /** Run the node when a dependency failed (its parameter gets the failure). Left out: the node is `SKIPPED`. */
-  readonly allowFailedDependencies?: boolean;
+  /**
+   * Which failed dependencies the node runs after (its parameter gets the failure). Left out: `AllowFailed.none`, and a
+   * dependency that ended `FAILED` or `SKIPPED` skips the node.
+   */
+  readonly allowFailedDependencies?: AllowFailed;
 }
 
 /** The options of a task node. `graphContextFrom` exists only for a task that takes the graph context. */

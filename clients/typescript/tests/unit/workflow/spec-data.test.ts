@@ -9,7 +9,11 @@ import { defineTask } from "../../../horsies/src/contract/public.ts";
 import { h } from "../../../horsies/src/wire/public.ts";
 import type { NodeDeadline } from "../../../horsies/src/workflow/findings.ts";
 import type { BuildReturn } from "../../../horsies/src/workflow/node.ts";
-import { defineGraphWorkflowBuilder, type GraphWorkflowSpecBuilder } from "../../../horsies/src/workflow/public.ts";
+import {
+  AllowFailed,
+  defineGraphWorkflowBuilder,
+  type GraphWorkflowSpecBuilder,
+} from "../../../horsies/src/workflow/public.ts";
 import { type ConversionFacts, specDataTextOf } from "../../../horsies/src/workflow/spec-data.ts";
 import { specDataText } from "../../../horsies/src/workflow/spec-text.ts";
 import { passedSpec, viewOf } from "./support.ts";
@@ -95,12 +99,33 @@ describe("specDataTextOf", () => {
     const text = textOf((w) => {
       const source = w.task(ping, {}, { nodeId: "source" });
 
-      return { output: w.task(add, { a: 2, b: source }, { nodeId: "add", allowFailedDependencies: true }) };
+      return { output: w.task(add, { a: 2, b: source }, { nodeId: "add", allowFailedDependencies: AllowFailed.all }) };
     });
 
     assert.match(
       text,
       /"node_id":"add","task_name":"add","input_json":"\{\\"a\\":2\}","dependencies":\[0\],"args_from":\{"b":0\},"workflow_context_from":\[\],"allow_failed_dependencies":true/,
+    );
+  });
+
+  test("the failure tolerance: AllowFailed.none and a left out option store false, AllowFailed.all stores true", () => {
+    const tolerance = (options: { readonly allowFailedDependencies?: AllowFailed }): string => {
+      const text = textOf((w) => {
+        const source = w.task(ping, {}, { nodeId: "source" });
+
+        return { output: w.task(add, { a: 2, b: source }, { nodeId: "add", ...options }) };
+      });
+
+      const found = /"node_id":"add",.*?"allow_failed_dependencies":(true|false),/.exec(text);
+
+      assert(found !== null, text);
+
+      return found[1] ?? "";
+    };
+
+    assert.deepEqual(
+      [tolerance({}), tolerance({ allowFailedDependencies: AllowFailed.none }), tolerance({ allowFailedDependencies: AllowFailed.all })],
+      ["false", "false", "true"],
     );
   });
 

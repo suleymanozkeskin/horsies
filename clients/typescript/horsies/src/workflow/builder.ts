@@ -9,6 +9,7 @@ import { isFunction, isObjectLike } from "../codec/values.ts";
 import type { Execution } from "../_catalog/monitoring_models.ts";
 import type { ContextUse, TaskContract } from "../contract/define-task.ts";
 import type { OutputSchema, ParameterSchemas, SchemaValue } from "../contract/schema.ts";
+import type { AllowFailed } from "./allow-failed.ts";
 import type { GraphWorkflowBuilder } from "./define.ts";
 import type {
   AnyNode,
@@ -59,7 +60,7 @@ export type RecordedOptions = {
   readonly nodeId: string;
   readonly waitsFor?: readonly AnyNode[];
   readonly join?: JoinType;
-  readonly allowFailedDependencies?: boolean;
+  readonly allowFailedDependencies?: AllowFailed;
   readonly queue?: string;
   readonly priority?: number;
   readonly goodUntil?: Temporal.Instant;

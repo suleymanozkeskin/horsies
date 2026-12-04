@@ -10,7 +10,11 @@ import { h, type RequiredWire } from "../../../horsies/src/wire/public.ts";
 import { MAX_WORKFLOW_NODES } from "../../../horsies/src/_catalog/workflow_bounds.ts";
 import { runBuild } from "../../../horsies/src/workflow/builder.ts";
 import type { AnyNode, BuildReturn } from "../../../horsies/src/workflow/node.ts";
-import { defineGraphWorkflowBuilder, type GraphWorkflowSpecBuilder } from "../../../horsies/src/workflow/public.ts";
+import {
+  AllowFailed,
+  defineGraphWorkflowBuilder,
+  type GraphWorkflowSpecBuilder,
+} from "../../../horsies/src/workflow/public.ts";
 import { checked, DEFAULT_QUEUES, findingCodes, findingPlaces, passedSpec, viewOf } from "./support.ts";
 
 const ping = defineTask({ name: "ping", input: {}, output: h.int() });
@@ -152,7 +156,7 @@ describe("the builder", () => {
                 nodeId: "audit",
                 waitsFor: [one, two],
                 graphContextFrom: [two],
-                allowFailedDependencies: true,
+                allowFailedDependencies: AllowFailed.all,
                 join: { kind: "quorum", minSuccess: 2 },
               },
             ),
@@ -179,7 +183,8 @@ describe("the builder", () => {
     });
     assert.deepEqual(spec.nodes[2]?.join, { kind: "quorum", minSuccess: 2 });
     assert.deepEqual(spec.nodes[2]?.graphContextFrom, ["two"]);
-    assert.equal(spec.nodes[2]?.allowFailedDependencies, true);
+    assert.deepEqual(spec.nodes[2]?.allowFailedDependencies, { kind: "all" });
+    assert.deepEqual(spec.nodes[0]?.allowFailedDependencies, { kind: "none" }, "a left out tolerance is none");
   });
 });
 
@@ -217,6 +222,9 @@ describe("refused node options", () => {
     ["a priority that is no integer", { priority: 1.5 }, ["HRS-034"]],
     ["a queue that the app does not admit", { queue: "urgent" }, ["HRS-014"]],
     ["a deadline in the year 10000", { goodUntil: Temporal.Instant.from("+010000-01-01T00:00:00Z") }, ["HRS-033"]],
+    ["a failure tolerance of true (the old form)", { allowFailedDependencies: true }, ["HRS-033"]],
+    ["a failure tolerance of false (the old form)", { allowFailedDependencies: false }, ["HRS-033"]],
+    ["a failure tolerance of another kind", { allowFailedDependencies: { kind: "some" } }, ["HRS-033"]],
   ];
 
   for (const [name, options, codes] of cases) {
