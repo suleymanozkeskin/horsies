@@ -1,8 +1,8 @@
 ---
 title: Defining Workflows
-summary: Compose the Acme order tasks into a DAG with WorkflowDefinition, pass results between nodes with arg_from, start the workflow and read its nodes.
+summary: Compose the Acme order tasks into a DAG with a graph workflow builder, pass results between nodes with arg_from, start the workflow and read its nodes.
 related: [02-producing-tasks, 04-scheduling, ../concepts/workflows/workflow-api, ../concepts/workflows/typed-node-builder]
-tags: [rust, quickstart, workflows, WorkflowDefinition, arg_from]
+tags: [rust, quickstart, workflows, graph_workflow_builder, arg_from]
 ---
 
 # Defining Workflows
@@ -32,7 +32,7 @@ The DAG has three shapes:
                 send_order_email
 ```
 
-A Rust workflow has one way to be built: a `WorkflowSpecBuilder` of the app. A `WorkflowDefinition` wraps that build with a name, a stable definition key and a registration. Both ways of starting are on this page.
+A Rust workflow is built by a graph workflow builder: a function that gets a `GraphWorkflowSpecBuilder` of the app. The attribute `graph_workflow_builder` gives it a name and a registration. The start is on this page.
 
 ## The Tasks of the Workflow
 
@@ -195,13 +195,15 @@ Set the node id on every node:
 
 A node id is unique in the workflow. It uses the characters `A-Z a-z 0-9 _ - : .` and has at most 128 characters.
 
-## The Definition
+## The Builder
 
 In `src/workflows/order_fulfillment.rs`:
 
 <!-- rust-check: skip partial -- uses the tasks and the domain module of the example package -->
 ```rust
-use horsies::{HorsiesError, OnError, WorkflowDefinition, WorkflowSpec, WorkflowSpecBuilder};
+use horsies::{
+    graph_workflow_builder, GraphWorkflowSpec, GraphWorkflowSpecBuilder, HorsiesError, OnError,
+};
 
 use crate::domain::{Order, OrderLine, PaymentCapture};
 use crate::tasks::inventory::reserve_stock;
@@ -209,70 +211,53 @@ use crate::tasks::notify::send_order_email;
 use crate::tasks::orders::validate_order;
 use crate::tasks::payments::{authorize_payment, capture_payment};
 
-pub struct OrderFulfillment;
+#[graph_workflow_builder("order_fulfillment")]
+pub fn fulfill_order(
+    mut g: GraphWorkflowSpecBuilder,
+    order: Order,
+) -> Result<GraphWorkflowSpec<PaymentCapture>, HorsiesError> {
+    g.on_error(OnError::Fail);
 
-impl WorkflowDefinition for OrderFulfillment {
-    type Output = PaymentCapture;
-    type Parameters = Order;
-
-    fn name() -> &'static str {
-        "order_fulfillment"
+    let validate = g.task(
+        validate_order::node()
+            .node_id("validate_order")
+            .set(validate_order::fields::order_id(), order.order_id.clone())?,
+    )?;
+    let mut reservations = Vec::new();
+    for line in &order.lines {
+        reservations.push(
+            g.task(
+                reserve_stock::node()
+                    .node_id(format!("reserve_stock_{}", line.line_no))
+                    .set(reserve_stock::fields::order_id(), order.order_id.clone())?
+                    .set(reserve_stock::fields::line_no(), line.line_no)?
+                    .set(reserve_stock::fields::sku(), line.sku.clone())?
+                    .set(reserve_stock::fields::quantity(), line.quantity)?
+                    .waits_for(validate),
+            )?,
+        );
     }
-
-    fn definition_key() -> &'static str {
-        "acme.order_fulfillment.v1"
-    }
-
-    fn build_with(
-        mut builder: WorkflowSpecBuilder,
-        order: Order,
-    ) -> Result<WorkflowSpec, HorsiesError> {
-        builder
-            .definition_key(Self::definition_key())
-            .on_error(OnError::Fail);
-
-        let validate = builder.task(
-            validate_order::node()
-                .node_id("validate_order")
-                .set(validate_order::fields::order_id(), order.order_id.clone())?,
-        )?;
-        let mut reservations = Vec::new();
-        for line in &order.lines {
-            reservations.push(
-                builder.task(
-                    reserve_stock::node()
-                        .node_id(format!("reserve_stock_{}", line.line_no))
-                        .set(reserve_stock::fields::order_id(), order.order_id.clone())?
-                        .set(reserve_stock::fields::line_no(), line.line_no)?
-                        .set(reserve_stock::fields::sku(), line.sku.clone())?
-                        .set(reserve_stock::fields::quantity(), line.quantity)?
-                        .waits_for(validate),
-                )?,
-            );
-        }
-        let authorize = builder.task(
-            authorize_payment::node()
-                .node_id("authorize_payment")
-                .set(authorize_payment::fields::order_id(), order.order_id.clone())?
-                .set(authorize_payment::fields::amount_cents(), order.total_cents)?
-                .waits_for_all(reservations.iter().copied()),
-        )?;
-        let capture = builder.task(
-            capture_payment::node()
-                .node_id("capture_payment")
-                .set(capture_payment::fields::order_id(), order.order_id.clone())?
-                .arg_from(capture_payment::fields::authorization(), authorize),
-        )?;
-        builder.task(
-            send_order_email::node()
-                .node_id("send_order_email")
-                .set(send_order_email::fields::order_id(), order.order_id)?
-                .arg_from(send_order_email::fields::capture(), capture)
-                .allow_failed_dependencies(true),
-        )?;
-        builder.output(capture);
-        builder.build()
-    }
+    let authorize = g.task(
+        authorize_payment::node()
+            .node_id("authorize_payment")
+            .set(authorize_payment::fields::order_id(), order.order_id.clone())?
+            .set(authorize_payment::fields::amount_cents(), order.total_cents)?
+            .waits_for_all(reservations.iter().copied()),
+    )?;
+    let capture = g.task(
+        capture_payment::node()
+            .node_id("capture_payment")
+            .set(capture_payment::fields::order_id(), order.order_id.clone())?
+            .arg_from(capture_payment::fields::authorization(), authorize),
+    )?;
+    g.task(
+        send_order_email::node()
+            .node_id("send_order_email")
+            .set(send_order_email::fields::order_id(), order.order_id)?
+            .arg_from(send_order_email::fields::capture(), capture)
+            .allow_failed_dependencies(true),
+    )?;
+    g.finish(capture)
 }
 
 pub fn check_order() -> Order {
@@ -284,14 +269,14 @@ pub fn check_order() -> Order {
 }
 ```
 
-- `type Output` is the type of the output node. `type Parameters` is the input of the workflow.
-- `build_with` gets a builder of the app, named after the definition. It adds the nodes and calls `builder.build()`.
+- The return type `GraphWorkflowSpec<PaymentCapture>` is the type of the output node. The parameters after `g` are the input of the workflow.
+- The function gets a spec builder of the app, named after the builder. It adds the nodes and calls `g.finish(node)`.
 - `validate_order::node()` is the node of the task. `validate_order::fields::order_id()` is the field token of one parameter. A value of the wrong type is a compile error.
-- `builder.task(node)` returns a `TypedNodeRef`. Later nodes use it in `waits_for`, `waits_for_all` and `arg_from`.
+- `g.task(node)` returns a `TypedNodeRef`. Later nodes use it in `waits_for`, `waits_for_all` and `arg_from`.
 - The loop adds one node for each order line. The number of nodes follows the order.
-- `builder.output(capture)` makes the node `capture_payment` the result of the workflow.
+- `g.finish(capture)` makes the node `capture_payment` the result of the workflow.
 - `OnError::Fail` is the default. A failed node fails the workflow after the DAG resolves. `OnError::Pause` pauses the workflow at a failed node, and `handle.resume()` continues it.
-- The definition key is the stable identity of the workflow. Keep it when you rename the type.
+- The builder name is the stable identity of the workflow. Keep it when you rename the function.
 
 ## Register the Workflow
 
@@ -299,28 +284,22 @@ In `src/workflows/mod.rs`:
 
 <!-- rust-check: skip partial -- uses the workflows module of the example package -->
 ```rust
-use horsies::{Horsies, HorsiesError, WorkflowDefinition};
-
-use crate::domain::Order;
+use horsies::{Horsies, HorsiesError};
 
 pub mod order_fulfillment;
 
-use order_fulfillment::{check_order, OrderFulfillment};
+use order_fulfillment::{check_order, fulfill_order};
 
 pub fn register(app: &mut Horsies) -> Result<(), HorsiesError> {
-    let _template = app.register_workflow_definition_with::<OrderFulfillment>()?;
-    app.check_workflow_builder(
-        OrderFulfillment::name(),
-        |builder, order: &Order| OrderFulfillment::build_with(builder, order.clone()),
-    )
-    .case(check_order())
-    .register()?;
+    let _builder = fulfill_order::registration()
+        .add_check_case(fulfill_order::Input { order: check_order() })
+        .register(app)?;
     Ok(())
 }
 ```
 
-- `register_workflow_definition_with` registers a definition that has parameters. It returns a `WorkflowTemplate`, which starts the workflow with `start(parameters)`.
-- `check_workflow_builder` gives `app.check()` a case to build. The check cannot invent an `Order`.
+- `fulfill_order::registration()` makes the registration of the builder. `register(app)` returns a `GraphWorkflowBuilder`, which starts the workflow with `start(input)`.
+- `add_check_case` gives `app.check()` a case to build. The check cannot invent an `Order`.
 - Register the tasks first. A workflow node of a task that the app does not register is refused (`HRS-302`).
 
 In `src/lib.rs`, add `pub mod workflows;`. In `src/app.rs`, list the registrars in this order:
@@ -346,7 +325,7 @@ use std::time::Duration;
 
 use getting_started::app::build_app;
 use getting_started::domain::{AcmeCode, Order, OrderLine, OrderValidation};
-use getting_started::workflows::order_fulfillment::OrderFulfillment;
+use getting_started::workflows::order_fulfillment::fulfill_order;
 use horsies::{NodeKey, TaskOutcome, WaitLimit};
 
 #[tokio::main]
@@ -361,7 +340,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ],
     };
 
-    let handle = app.start_workflow_with::<OrderFulfillment>(order).await?;
+    let handle = fulfill_order::start(&app, order).await?;
     match handle.get(WaitLimit::Within(Duration::from_secs(30))).await {
         Ok(TaskOutcome::Succeeded(capture)) => println!("captured {} cents", capture.amount_cents),
         Ok(TaskOutcome::Failed(error)) => println!("workflow failed: {}", error.code()),
@@ -387,22 +366,23 @@ captured 4900 cents
 validated ACME-1001
 ```
 
-- `app.start_workflow_with::<OrderFulfillment>(order)` builds the spec from the order and starts it. It refuses with `ValidationFailed` when this app did not register the definition.
+- `fulfill_order::start(&app, order)` builds the spec from the order and starts it. It refuses with `ValidationFailed` when this app did not register the builder.
 - `handle.get(wait)` waits for the workflow, up to the limit. It returns `Ok(TaskOutcome::Succeeded(value))` with the value of the output node.
-- `handle.result_for::<V, E>(&key)` reads the outcome of one node, with its types. It does not wait. It returns `Err(WorkflowReadError::ResultNotReady { .. })` for a node that has not ended.
+- `handle.result_for::<V, E>(&key)` reads the outcome of one node, with its types. It does not wait. It returns `Err(GraphWorkflowReadError::ResultNotReady { .. })` for a node that has not ended.
 - `Ok(TaskOutcome::Failed(error))` of `get` holds the stored error of a failed workflow. The code is read as checked text, because a workflow holds the codes of many tasks.
 
-## Start a Spec Without Registration
+## Start from the Registered Builder
 
-A spec that you build yourself needs no registration. Build it on a builder of the app, and start it with the type of its output:
+The registration returns the builder, and the app finds it by its name and types. Start it with an input:
 
-<!-- rust-check: skip partial -- a fragment that uses the definition and the order of this page -->
+<!-- rust-check: skip partial -- a fragment that uses the builder and the order of this page -->
 ```rust
-let spec = OrderFulfillment::build_with(app.workflow_builder("order_fulfillment"), order)?;
-let handle = app.start::<PaymentCapture>(&spec).await?;
+let builder = app
+    .graph_workflow_builder::<fulfill_order::Input, PaymentCapture>("order_fulfillment")?;
+let handle = builder.start(fulfill_order::Input { order }).await?;
 ```
 
-A spec started this way has a definition key but no registration. A sub-workflow node in it needs a registered child. See [Workflow API](/horsies/rust/concepts/workflows/workflow-api/).
+A child graph node in the spec needs a registered child. See [Workflow API](/horsies/rust/concepts/workflows/workflow-api/).
 
 ## Handling Upstream Results
 
@@ -428,6 +408,6 @@ In this workflow:
 | `.waits_for(node)`, `.waits_for_all(nodes)` | The nodes that must end before this node runs. No data moves |
 | `.arg_from(field, source)` | The outcome of `source` becomes a parameter. The node waits for `source` |
 | `.allow_failed_dependencies(true)` | The node runs when a dependency failed or was skipped |
-| `builder.output(node)` | The node whose value is the result of the workflow |
+| `g.finish(node)` | The node whose value is the result of the workflow |
 | `OnError` | `Fail` fails the workflow after the DAG resolves. `Pause` pauses it at a failed node |
 | `handle.result_for::<V, E>(&key)` | The typed outcome of one node. It does not wait |

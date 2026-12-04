@@ -198,84 +198,62 @@ async fn send_receipt(
 
 ```rust
 use horsies::{
-    Horsies, HorsiesError, WorkflowDefinition, WorkflowHandle, WorkflowSpec, WorkflowSpecBuilder,
-    WorkflowStartError, WorkflowTemplate,
+    graph_workflow_builder, GraphWorkflowBuilder, GraphWorkflowHandle, GraphWorkflowSpec,
+    GraphWorkflowSpecBuilder, Horsies, HorsiesError, WorkflowStartError,
 };
-use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct CheckoutParams {
+#[graph_workflow_builder("checkout_steps")]
+fn checkout_steps(
+    mut g: GraphWorkflowSpecBuilder,
     order_id: String,
     customer_id: String,
     customer_email: String,
     amount_cents: u64,
-}
-
-struct Checkout;
-
-impl WorkflowDefinition for Checkout {
-    type Output = String;
-    type Parameters = CheckoutParams;
-
-    fn name() -> &'static str {
-        "checkout"
-    }
-
-    fn definition_key() -> &'static str {
-        "shop.checkout.v1"
-    }
-
-    fn build_with(
-        mut builder: WorkflowSpecBuilder,
-        params: CheckoutParams,
-    ) -> Result<WorkflowSpec, HorsiesError> {
-        builder.definition_key(Self::definition_key());
-        let charge = builder.task(
-            charge_card::node()
-                .node_id("charge_card")
-                .set(charge_card::fields::order_id(), params.order_id.clone())?
-                .set(charge_card::fields::customer_id(), params.customer_id)?
-                .set(charge_card::fields::amount_cents(), params.amount_cents)?,
-        )?;
-        let invoice = builder.task(
-            write_invoice::node()
-                .node_id("write_invoice")
-                .set(write_invoice::fields::order_id(), params.order_id.clone())?
-                .arg_from(write_invoice::fields::charge(), charge),
-        )?;
-        let receipt = builder.task(
-            send_receipt::node()
-                .node_id("send_receipt")
-                .set(send_receipt::fields::order_id(), params.order_id)?
-                .set(send_receipt::fields::to_address(), params.customer_email)?
-                .arg_from(send_receipt::fields::invoice(), invoice),
-        )?;
-        builder.output(receipt);
-        builder.build()
-    }
+) -> Result<GraphWorkflowSpec<String>, HorsiesError> {
+    let charge = g.task(
+        charge_card::node()
+            .node_id("charge_card")
+            .set(charge_card::fields::order_id(), order_id.clone())?
+            .set(charge_card::fields::customer_id(), customer_id)?
+            .set(charge_card::fields::amount_cents(), amount_cents)?,
+    )?;
+    let invoice = g.task(
+        write_invoice::node()
+            .node_id("write_invoice")
+            .set(write_invoice::fields::order_id(), order_id.clone())?
+            .arg_from(write_invoice::fields::charge(), charge),
+    )?;
+    let receipt = g.task(
+        send_receipt::node()
+            .node_id("send_receipt")
+            .set(send_receipt::fields::order_id(), order_id)?
+            .set(send_receipt::fields::to_address(), customer_email)?
+            .arg_from(send_receipt::fields::invoice(), invoice),
+    )?;
+    g.finish(receipt)
 }
 
 fn register_checkout(
     app: &mut Horsies,
-) -> Result<WorkflowTemplate<CheckoutParams, String>, HorsiesError> {
+) -> Result<GraphWorkflowBuilder<checkout_steps::Input, String>, HorsiesError> {
     let _charge_card = charge_card::register(app)?;
     let _write_invoice = write_invoice::register(app)?;
     let _send_receipt = send_receipt::register(app)?;
-    app.register_workflow_definition_with::<Checkout>()
+    checkout_steps::register(app)
 }
 
 async fn start_checkout(
-    checkout: &WorkflowTemplate<CheckoutParams, String>,
-    params: CheckoutParams,
-) -> Result<WorkflowHandle<String>, WorkflowStartError> {
-    checkout.start(params).await
+    builder: &GraphWorkflowBuilder<checkout_steps::Input, String>,
+    input: checkout_steps::Input,
+) -> Result<GraphWorkflowHandle<String>, WorkflowStartError> {
+    builder.start(input).await
 }
 ```
 
 - `.arg_from(write_invoice::fields::charge(), charge)` gives the result of the `charge_card` node to the `charge` parameter, and the node waits for `charge_card`.
 - The `node_id` of a node is the name of the step in the web UI, and the key of its result in `handle.results()`.
-- Call `register_checkout` when `main` builds the app. Register the tasks before the definition. See [Workflow API](/horsies/rust/concepts/workflows/workflow-api/#register-and-start).
-- `checkout.start(params)` returns the `WorkflowHandle<String>` or a `WorkflowStartError`. To start one checkout per order, call `checkout.start_with_id(params, workflow_id)` with an id derived from the order id. A start with that id and the same start command starts nothing and returns the handle of the first workflow. A start with that id and another start command, for example another amount, returns `WORKFLOW_COMMAND_CONFLICT`. See [Register and Start](/horsies/rust/concepts/workflows/workflow-api/#register-and-start).
+- Call `register_checkout` when `main` builds the app. Register the tasks before the builder. See [Workflow API](/horsies/rust/concepts/workflows/workflow-api/#register-and-start).
+- `builder.start(input)` returns the `GraphWorkflowHandle<String>` or a `WorkflowStartError`. To start one checkout per order, call `builder.start_with_id(input, run_id)` with an id derived from the order id. A start with that id and the same start command starts nothing and returns the handle of the first workflow. A start with that id and another start command, for example another amount, returns `WORKFLOW_COMMAND_CONFLICT`. See [Register and Start](/horsies/rust/concepts/workflows/workflow-api/#register-and-start).
 
 ## What Runs Again
 

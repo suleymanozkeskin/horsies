@@ -1,6 +1,6 @@
 ---
 name: horsies
-description: Guidance for the horsies Rust crate, the Rust client of the horsies task queue and workflow engine (PostgreSQL broker). Use when code has `use horsies::...`, `#[horsies::task]`, `#[horsies::blocking_task]`, `TaskError<E>`, `TaskOutcome`, `WorkflowDefinition`, `WorkflowSpecBuilder` or `horsies::cli::run`, or when the user works on horsies tasks, workflows, configuration, workers, scheduling or monitoring in Rust.
+description: Guidance for the horsies Rust crate, the Rust client of the horsies task queue and workflow engine (PostgreSQL broker). Use when code has `use horsies::...`, `#[horsies::task]`, `#[horsies::blocking_task]`, `TaskError<E>`, `TaskOutcome`, `graph_workflow_builder`, `GraphWorkflowSpecBuilder` or `horsies::cli::run`, or when the user works on horsies tasks, workflows, configuration, workers, scheduling or monitoring in Rust.
 ---
 
 # horsies (Rust) — Quick Reference
@@ -15,7 +15,7 @@ folder only when the task needs it:
 | File | When to open |
 |---|---|
 | `tasks.md` | `#[horsies::task]`, the stored input, `TaskError<E>`, `TaskRuntime`, the fencing token, the cancel signals (an operator cancel, the deadline), sends, `TaskOutcome` and `ReadError`, the blocking API, rerun |
-| `workflows.md` | `WorkflowDefinition`, `WorkflowSpecBuilder`, `TaskNode`, `arg_from`, the workflow context, sub-workflows, starts, `WorkflowHandle` |
+| `workflows.md` | `graph_workflow_builder`, `GraphWorkflowSpecBuilder`, `TaskNode`, `arg_from`, the graph context, sub-workflows, starts, `GraphWorkflowHandle` |
 | `configs.md` | `Horsies::new`, `AppConfig`, queues, worker profiles, child start hooks, schedules, `check`, `horsies::cli::run`, the shipped `horsies` binary |
 | `monitoring.md` | `horsies::monitoring` queries, `cancel_task`, workflow actions, the axum mount `horsies::web::router`, `horsies web` |
 
@@ -238,8 +238,8 @@ returns `ASYNC_CONTEXT` (`TaskSendError::AsyncContext`,
 use std::convert::Infallible;
 
 use horsies::{
-    task, HorsiesError, TaskError, TaskOutcome, WorkflowDefinitionConfig, WorkflowDefinition,
-    WorkflowSpecBuilder,
+    graph_workflow_builder, task, GraphWorkflowSpec, GraphWorkflowSpecBuilder, HorsiesError,
+    TaskError, TaskOutcome,
 };
 
 #[task("fetch_report")]
@@ -257,42 +257,26 @@ async fn publish_report(
     }
 }
 
-struct DailyReport;
-
-impl WorkflowDefinition for DailyReport {
-    type Output = usize;
-    type Parameters = ();
-
-    fn name() -> &'static str {
-        "daily_report"
-    }
-
-    fn definition_key() -> &'static str {
-        "reports.daily_report.v1"
-    }
-
-    fn define(builder: &mut WorkflowSpecBuilder) -> Result<WorkflowDefinitionConfig, HorsiesError> {
-        let fetched = builder.task(
-            fetch_report::node().set(fetch_report::fields::region(), "eu".to_owned())?,
-        )?;
-        let published = builder.task(
-            publish_report::node().arg_from(publish_report::fields::report(), fetched),
-        )?;
-        Ok(WorkflowDefinitionConfig::new().output(published))
-    }
+#[graph_workflow_builder("daily_report")]
+fn daily_report(mut g: GraphWorkflowSpecBuilder) -> Result<GraphWorkflowSpec<usize>, HorsiesError> {
+    let fetched =
+        g.task(fetch_report::node().set(fetch_report::fields::region(), "eu".to_owned())?)?;
+    let published =
+        g.task(publish_report::node().arg_from(publish_report::fields::report(), fetched))?;
+    g.finish(published)
 }
 ```
 
 - `arg_from` gives the dependency's outcome to a parameter of type
   `TaskOutcome<S, E>`, and the node waits for the dependency.
-- Register the definition in `build_app` with
-  `app.register_workflow_definition::<DailyReport>()?`, after the tasks.
-  The app gives `define` a builder of the app. `builder.task(node)`
-  resolves each node against the tasks of that app. A task that the app
-  does not register is `HRS-302`.
-- Start it with `function.start().await` or
-  `app.start_workflow::<DailyReport>().await`. A start names its app, as a
-  send does. See `workflows.md`.
+- The attribute names the graph. The builder function sits at module level.
+- Register the builder in `build_app` with `daily_report::register(&mut app)?`,
+  after the tasks. The app gives the function a spec builder of the app.
+  `g.task(node)` resolves each node against the tasks of that app. A task
+  that the app does not register is `HRS-302`.
+- Start it with `builder.start(()).await` or
+  `daily_report::start(&app).await`. A start names its app, as a send does.
+  See `workflows.md`.
 
 ## Result Types
 
@@ -302,9 +286,9 @@ impl WorkflowDefinition for DailyReport {
 | `send`, `send_with_options`, `resend` | `Result<TaskHandle<T, E>, TaskSendError>` |
 | `TaskHandle::get`, `Horsies::get_result` | `Result<TaskOutcome<T, E>, ReadError>` |
 | `TaskHandle::info`, `Horsies::get_task_info` | `Result<TaskInfo, ReadError>` |
-| Workflow start | `Result<WorkflowHandle<T>, WorkflowStartError>` |
-| `WorkflowHandle::get` | `Result<TaskOutcome<T, CustomCode>, WorkflowReadError>` |
-| `WorkflowHandle::status`, `cancel`, `pause`, `resume` | `HandleResult<_>` (`Result<_, WorkflowHandleError>`) |
+| Workflow start | `Result<GraphWorkflowHandle<T>, WorkflowStartError>` |
+| `GraphWorkflowHandle::get` | `Result<TaskOutcome<T, CustomCode>, GraphWorkflowReadError>` |
+| `GraphWorkflowHandle::status`, `cancel`, `pause`, `resume` | `HandleResult<_>` (`Result<_, WorkflowHandleError>`) |
 | Health reads on the app | `Result<_, DatabaseOperationError>` |
 | Config, registration, `provide` | `Result<_, HorsiesError>` (`HRS-xxx` codes) |
 | `check`, `check_live` | `Result<CheckPassed, ValidationReport>` |
@@ -317,7 +301,7 @@ is safe. The codes and their meaning are on the shared docs page
 A fork is never an error value. Every public call that runs on the core,
 async or blocking, panics in a process that was forked without `exec`
 after the core's process runtime started in its parent: the sends, the
-reads, `check_live`, the workflow starts, `WorkflowHandle`,
+reads, `check_live`, the workflow starts, `GraphWorkflowHandle`,
 `horsies::monitoring`, `rerun_task`, `rerun_task_in`, `command_result`,
 `run_worker` and `run_scheduler`. The panic names the call, both process
 ids and the fix; nothing ran. Start child processes with `exec`

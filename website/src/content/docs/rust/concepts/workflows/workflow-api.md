@@ -1,13 +1,13 @@
 ---
 title: Workflow API
-summary: Define a workflow with WorkflowDefinition, register it, start it, and read and control it through WorkflowHandle.
+summary: Define a workflow with a graph workflow builder, register it, start it, and read and control it through GraphWorkflowHandle.
 related: [typed-node-builder, subworkflows, ../../tasks/retrieving-results, ../../../concepts/workflows/workflow-semantics]
-tags: [rust, workflow, WorkflowDefinition, WorkflowSpecBuilder, WorkflowHandle, WorkflowStartError]
+tags: [rust, workflow, graph_workflow_builder, GraphWorkflowSpecBuilder, GraphWorkflowHandle, WorkflowStartError]
 ---
 
 # Workflow API
 
-A workflow is a DAG of task nodes and sub-workflow nodes. The client builds the spec as data: `WorkflowSpecBuilder::build` checks it with the rules and the `HRS-xxx` codes of the Python client before anything is written. A builder comes from an app (`app.workflow_builder(name)`, or `rt.workflow_builder(name)` in a task body), and resolves each task node against the tasks of that app. The statuses, the joins, the failure propagation, pause and resume are on [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/).
+A workflow is a DAG of task nodes and sub-workflow nodes. The client builds the spec as data: `GraphWorkflowSpecBuilder::finish` checks it with the rules and the `HRS-xxx` codes of the Python client before anything is written. A graph workflow builder is a function that gets a `GraphWorkflowSpecBuilder` of the app that registers it, and that resolves each task node against the tasks of that app. The statuses, the joins, the failure propagation, pause and resume are on [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/).
 
 ## Define and Start a Workflow
 
@@ -16,8 +16,8 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use horsies::{
-    task, Horsies, HorsiesError, TaskError, TaskOutcome, WaitLimit, WorkflowDefinitionConfig,
-    WorkflowDefinition, WorkflowFunction, WorkflowSpecBuilder,
+    graph_workflow_builder, task, GraphWorkflowBuilder, GraphWorkflowSpec,
+    GraphWorkflowSpecBuilder, Horsies, HorsiesError, TaskError, TaskOutcome, WaitLimit,
 };
 
 #[task("fetch_report")]
@@ -35,41 +35,27 @@ async fn publish_report(
     }
 }
 
-struct DailyReport;
-
-impl WorkflowDefinition for DailyReport {
-    type Output = usize;
-    type Parameters = ();
-
-    fn name() -> &'static str {
-        "daily_report"
-    }
-
-    fn definition_key() -> &'static str {
-        "reports.daily_report.v1"
-    }
-
-    fn define(builder: &mut WorkflowSpecBuilder) -> Result<WorkflowDefinitionConfig, HorsiesError> {
-        let fetched = builder.task(
-            fetch_report::node().set(fetch_report::fields::region(), "eu".to_owned())?,
-        )?;
-        let published = builder.task(
-            publish_report::node().arg_from(publish_report::fields::report(), fetched),
-        )?;
-        Ok(WorkflowDefinitionConfig::new().output(published))
-    }
+#[graph_workflow_builder("daily_report")]
+fn daily_report(mut g: GraphWorkflowSpecBuilder) -> Result<GraphWorkflowSpec<usize>, HorsiesError> {
+    let fetched =
+        g.task(fetch_report::node().set(fetch_report::fields::region(), "eu".to_owned())?)?;
+    let published =
+        g.task(publish_report::node().arg_from(publish_report::fields::report(), fetched))?;
+    g.finish(published)
 }
 
-fn register_daily_report(app: &mut Horsies) -> Result<WorkflowFunction<usize>, HorsiesError> {
+fn register_daily_report(
+    app: &mut Horsies,
+) -> Result<GraphWorkflowBuilder<(), usize>, HorsiesError> {
     let _fetch = fetch_report::register(app)?;
     let _publish = publish_report::register(app)?;
-    app.register_workflow_definition::<DailyReport>()
+    daily_report::register(app)
 }
 
 async fn run_daily_report(
-    daily_report: &WorkflowFunction<usize>,
+    builder: &GraphWorkflowBuilder<(), usize>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let handle = daily_report.start().await?;
+    let handle = builder.start(()).await?;
     match handle.get(WaitLimit::Within(Duration::from_secs(60))).await? {
         TaskOutcome::Succeeded(length) => println!("published {length} bytes"),
         TaskOutcome::Failed(error) => println!("the workflow ended with {}", error.code().as_str()),
@@ -78,54 +64,60 @@ async fn run_daily_report(
 }
 ```
 
-- Register the tasks first, then the definitions. `register_workflow_definition` builds the spec at once on a builder of the app. `builder.task(node)` refuses a task that the app does not register yet with `HRS-302`.
-- Register every definition when `main` builds the app, so that each process, the worker children included, has it.
+- Register the tasks first, then the builders. A builder without input builds its spec when it registers. `g.task(node)` refuses a task that the app does not register yet with `HRS-302`.
+- Register every builder when `main` builds the app, so that each process, the worker children included, has it.
 
 The nodes, the field tokens and the data flow are on [Typed Node Builder](/horsies/rust/concepts/workflows/typed-node-builder/). A node whose run is a child workflow is on [Subworkflows](/horsies/rust/concepts/workflows/subworkflows/).
 
-## WorkflowDefinition
+## Graph Workflow Builder
 
 | Item | Rule |
 |------|------|
-| `type Output` | The type of the workflow's result: the output node's type, or `NoWorkflowOutput` for a workflow with no output node: the value of its sub-workflow node and of `get()` of its handle. The values of the nodes come from `results()`, `nodes()` and `result_for()` |
-| `type Parameters` | The parameters of `build_with` (`Serialize + DeserializeOwned`); `()` for a definition without parameters |
-| `fn name()` | The workflow name, unique in the app |
-| `fn definition_key()` | The stable identity, unique in the app. A start and the engine find the workflow by it |
-| `fn on_error()` | Default `OnError::Fail`. `OnError::Pause` pauses the workflow at a failed node |
-| `fn define(builder)` | A definition without parameters adds its nodes to `builder` and returns a `WorkflowDefinitionConfig`. The builder is a builder of the app, with the name, the definition key and `on_error` |
-| `fn build_with(builder, parameters)` | A definition with parameters builds its spec from the parameters on `builder`, a builder of the app named after the definition. See [Subworkflows](/horsies/rust/concepts/workflows/subworkflows/#a-definition-with-parameters) |
-| `fn build(builder)` | Provided: sets the definition key and `on_error` on `builder`, runs `define`, then `WorkflowSpecBuilder::build`. Refuses an `Output` that is not the output node's type (`HRS-025`) |
-| `fn node(parameters)` | Provided: a sub-workflow node of this definition |
+| `#[graph_workflow_builder("name")]` | The builder name, unique in the app. It is the identity of the graph: a start and the engine find the workflow by it |
+| The first parameter | `mut g: GraphWorkflowSpecBuilder`, taken by value |
+| The other parameters | Each is a field of the generated `Input`, keyed by the parameter name (`Serialize + DeserializeOwned`). A builder with no other parameter has the input `()`. See [Subworkflows](/horsies/rust/concepts/workflows/subworkflows/#a-builder-with-input) |
+| The return type | `Result<GraphWorkflowSpec<T>, HorsiesError>`. `T` is the type of the workflow's result: the type of the node that `g.finish(node)` names, or `NoGraphOutput` for `g.finish_without_output()`. It is the value of its child graph node and of `get()` of its handle. The values of the nodes come from `results()`, `nodes()` and `result_for()` |
+| `g.on_error(OnError)` | Default `OnError::Fail`. `OnError::Pause` pauses the workflow at a failed node |
 
-A definition implements `define` or `build_with`. A definition with neither is refused when it is built. The app makes the builder of each build from itself: `app.workflow_builder(D::name())`. So the task nodes of a definition resolve against the tasks of the app that registered it.
+The attribute makes a module with the name of the function. For a builder `x`:
 
-`WorkflowDefinitionConfig::new()` has no output node and no success policy. `.output(node)` sets the node whose result is the workflow's result; `.success_policy(policy)` sets when the workflow succeeds.
+| Item | Is |
+|------|----|
+| `x::NAME` | The builder name |
+| `x::Input`, `x::fields::<name>()` | The input struct and the field tokens. Only for a builder with input parameters |
+| `x::registration()` | A `GraphWorkflowBuilderRegistration`: `add_check_case(input)`, then `register(&mut app)` |
+| `x::register(&mut app)` | Registers the builder with no check case. Returns `GraphWorkflowBuilder<x::Input, T>` |
+| `x::builder(&rt)` | The builder in the app of a `TaskRuntime` |
+| `x::build(&app, fields..)` | The `GraphWorkflowSpec<T>`. No start |
+| `x::start(&app, fields..)` | Builds and starts. Returns `GraphWorkflowHandle<T>` |
+| `x::node()` | A child graph node |
+| `x::handle(&app, run_id)` | The `GraphWorkflowHandle<T>` of a started run. No I/O |
 
-## WorkflowSpecBuilder
+Put the function at module level: the generated module calls it as `super::name`. For a computed name, or an input struct that exists already, use `app.register_graph_workflow_builder(name, closure)`. The app makes the spec builder of each build from itself, so the task nodes of a builder resolve against the tasks of the app that registered it.
+
+## GraphWorkflowSpecBuilder
 
 | Method | Does |
 |--------|------|
-| `app.workflow_builder(name)`, `rt.workflow_builder(name)` | A builder of the app, with `on_error` FAIL and no node |
-| `.task(node)` | Adds a task node. Returns `Result<TypedNodeRef<T>, HorsiesError>`, `T` the task's output type. The node takes the queue (unless it names one), the options and the workflow context flag of the task's registration on the builder's app |
-| `.sub_workflow(node)` | Adds a sub-workflow node. Returns `TypedNodeRef<T>`, `T` the child's output type |
-| `.definition_key(key)` | Sets the definition key. A start refuses a spec without one |
-| `.on_error(OnError)` | Sets what a failed node does to the workflow |
-| `.output(node)` | Sets the node whose result is the workflow's result |
-| `.success_policy(policy)` | Sets when the workflow succeeds |
-| `.build()` | `Result<WorkflowSpec, HorsiesError>` |
+| `g` | A spec builder of the app, with `on_error` FAIL and no node |
+| `.task(node)` | Adds a task node. Returns `Result<TypedNodeRef<T>, HorsiesError>`, `T` the task's output type. The node takes the queue (unless it names one), the options and the graph context flag of the task's registration on the builder's app |
+| `.graph_workflow(node)` | Adds a child graph node. Returns `TypedNodeRef<T>`, `T` the child's output type |
+| `.on_error(OnError)` | Sets what a failed node does to the workflow. Takes `&mut self` |
+| `.success_policy(policy)` | Sets when the workflow succeeds. Takes `&mut self` |
+| `.finish(node)` | Sets the node whose result is the workflow's result, and checks the spec. `Result<GraphWorkflowSpec<T>, HorsiesError>` |
+| `.finish_without_output()` | The same, with no output node. `Result<GraphWorkflowSpec<NoGraphOutput>, HorsiesError>` |
 
 - `.task(node)` refuses with `HRS-302` (`WORKFLOW_UNREGISTERED_TASK`) when the builder's app does not register the task, or registers it with another input or output type. The node is not added.
 - A node is added after the nodes it references, so a spec has no cycle.
 - A reference that another builder returned is refused: `HRS-006` in a node, `HRS-011` as the output, `HRS-012` in the success policy.
 - A node with no given node id gets `<workflow name slug>:<index>`.
-- `build` checks in two gates. The first gate checks the name, the node count (at most 10,000), the node ids and the references, and stops the build at a refusal. The second gate reports its refusals together: the context sources, the joins, the priorities, the success policy, and the input of each node read with its task's input type. One refusal keeps its code; several are one `HorsiesError` with a note each. The codes are on the [Errors Reference](/horsies/tasks/errors/#workflow-validation-hrs-001-hrs-099).
+- `finish` checks in two gates. The first gate checks the name, the node count (at most 10,000), the node ids and the references, and stops the build at a refusal. The second gate reports its refusals together: the context sources, the joins, the priorities, the success policy, and the input of each node read with its task's input type. One refusal keeps its code; several are one `HorsiesError` with a note each. The codes are on the [Errors Reference](/horsies/tasks/errors/#workflow-validation-hrs-001-hrs-099).
 
-`WorkflowSpec` is immutable:
+`GraphWorkflowSpec<T>` is immutable:
 
 | Method | Returns |
 |--------|---------|
-| `name()` | The workflow name |
-| `definition_key()` | `Option<&str>` |
+| `name()` | The builder name |
 | `on_error()` | `OnError` |
 | `node_count()` | The number of nodes |
 | `node_ids()` | The node ids in node order |
@@ -135,31 +127,29 @@ A definition implements `define` or `build_with`. A definition with neither is r
 
 | Method | Returns |
 |--------|---------|
-| `app.register_workflow_definition::<D>()` | `Result<WorkflowFunction<D::Output>, HorsiesError>`, for a definition without parameters. Builds the spec now |
-| `app.register_workflow_definition_with::<D>()` | `Result<WorkflowTemplate<D::Parameters, D::Output>, HorsiesError>`, for a definition with parameters |
-| `app.start_workflow::<D>()` | Starts `D` through its registration on this app (`register_workflow_definition`) |
-| `app.start_workflow_with::<D>(parameters)` | Starts `D` with `parameters` through its registration on this app (`register_workflow_definition_with`): the build, then the start |
-| `app.start::<T>(&spec)`, `app.start_with_id::<T>(&spec, workflow_id)` | Starts a spec that needs no registration. Its sub-workflow children must be registered |
-| `rt.start::<T>(&spec)`, `rt.start_with_id::<T>(&spec, workflow_id)` | The same, from a task body through its `TaskRuntime` |
-| `app.workflow_handle::<T>(workflow_id)` | The `WorkflowHandle<T>` of a started workflow. No I/O |
+| `x::register(&mut app)` | `Result<GraphWorkflowBuilder<x::Input, T>, HorsiesError>`. A builder without input builds its spec now |
+| `app.register_graph_workflow_builder(name, closure)` | `Result<GraphWorkflowBuilder<I, T>, HorsiesError>`, for a computed name or an existing input struct |
+| `x::start(&app, fields..)` | Starts the builder through its registration on this app: the build, then the start |
+| `app.graph_workflow_builder::<I, T>(name)`, `rt.graph_workflow_builder::<I, T>(name)` | The registered builder with its input and output types. `GraphWorkflowBuilderNotFound` for a name or types that the app does not register |
+| `x::handle(&app, run_id)`, `builder.handle(run_id)` | The `GraphWorkflowHandle<T>` of a started workflow. No I/O |
 
-The registration refuses an empty name (`HRS-001`), an empty definition key (`HRS-016`), a name or a definition key that another registered definition has (`HRS-017`), and, for a definition without parameters, a task node on a queue that the app does not admit (`HRS-014`). After a refusal nothing is registered.
+The registration refuses an empty name (`HRS-001`), a name that another registered builder has (`HRS-017`), and, for a builder without input, a task node on a queue that the app does not admit (`HRS-014`). After a refusal nothing is registered.
 
-| `WorkflowFunction<T>` | `WorkflowTemplate<P, T>` |
-|-----------------------|--------------------------|
-| `start()` | `start(parameters)` |
-| `start_with_id(workflow_id)` | `start_with_id(parameters, workflow_id)` |
-| `resend_start(&error)` | – |
-| `handle(workflow_id)` | `handle(workflow_id)` |
-| `spec()`, `name()`, `definition_key()` (`Option<&str>`) | `build(parameters)`, `node(parameters)`, `name()`, `definition_key()` (`&str`) |
+| `GraphWorkflowBuilder<I, T>` | Does |
+|------------------------------|------|
+| `start(input)` | Builds and starts. Pass `()` for a builder without input |
+| `start_with_id(input, run_id)` | The same, with this run id |
+| `resend_start(input, &error)` | Starts again after a failed start |
+| `handle(run_id)` | The handle of a started run |
+| `build(input)`, `node()`, `name()` | The spec, a child graph node, the builder name |
 
-Clones of a function or a template share one app.
+Clones of a builder share one app.
 
 A start runs these steps in order:
 
-1. The definition key of the spec: a spec without one is `VALIDATION_FAILED`.
-2. The output type of the spec against the handle's type `T` (`HRS-025`).
-3. The check of the spec against the app's registered definitions, and its conversion to the core's spec data.
+1. The lookup of the builder on the app: a builder that the app does not register with these types is `VALIDATION_FAILED`.
+2. The build of the spec from the input.
+3. The check of the spec against the app's registered builders, and its conversion to the core's spec data.
 4. The connect of the handle and the schema install.
 5. The start of the workflow through the core.
 
@@ -171,20 +161,20 @@ Steps 1 to 3 refuse with `ValidationFailed` before any I/O.
   - The id holds a sub-workflow: `WORKFLOW_COMMAND_CONFLICT`.
   - Another workflow name: `WORKFLOW_ID_CONFLICT`.
   - A run started before this release has no stored start command: the handle of that workflow, with no compare.
-- A start names its app, as a send does. `app.start_workflow::<D>()` and `app.start_workflow_with::<D>(parameters)` on an app that does not register `D` in that form are `VALIDATION_FAILED` with the cause `PreconditionFailed`. Nothing is written, and the build does not run. A registration on another app of the process does not count.
+- A start names its app, as a send does. `x::start(&app, ..)` on an app that does not register the builder with these types is `VALIDATION_FAILED` with the cause `PreconditionFailed`. Nothing is written, and the build does not run. A registration on another app of the process does not count.
 - With `AppConfig.resend_on_transient_error`, the core runs a retryable start failure again with the same workflow id and start time, up to 3 times.
 - In a worker child a start goes through the child's producer handle, as a send does.
 
 ### Start from a Task
 
-A task can build a spec at run time and start it through its `TaskRuntime`. `rt.workflow_builder(name)` gives a builder of the task's app. The task does not wait for the workflow: a wait in a worker child is refused with `WAIT_INSIDE_TASK`.
+A task starts a registered builder through its `TaskRuntime`: `x::builder(&rt)` gives the builder of the task's app. The task does not wait for the workflow: a wait in a worker child is refused with `WAIT_INSIDE_TASK`.
 
 ```rust
 use std::convert::Infallible;
 
 use horsies::{
-    task, CustomErrorCode, HorsiesError, TaskError, TaskOutcome, TaskRuntime, WorkflowSpec,
-    WorkflowSpecBuilder,
+    graph_workflow_builder, task, CustomErrorCode, GraphWorkflowSpec, GraphWorkflowSpecBuilder,
+    HorsiesError, TaskError, TaskOutcome, TaskRuntime,
 };
 use uuid::Uuid;
 
@@ -209,31 +199,29 @@ async fn format_report(
     }
 }
 
-fn report_spec(
-    mut builder: WorkflowSpecBuilder,
+#[graph_workflow_builder("regional_report")]
+fn regional_report(
+    mut g: GraphWorkflowSpecBuilder,
     region: String,
-) -> Result<WorkflowSpec, HorsiesError> {
-    builder.definition_key("reports.regional_report.v1");
-    let sales = builder.task(fetch_sales::node().set(fetch_sales::fields::region(), region)?)?;
-    let report =
-        builder.task(format_report::node().arg_from(format_report::fields::sales(), sales))?;
-    builder.output(report);
-    builder.build()
+) -> Result<GraphWorkflowSpec<String>, HorsiesError> {
+    let sales = g.task(fetch_sales::node().set(fetch_sales::fields::region(), region)?)?;
+    let report = g.task(format_report::node().arg_from(format_report::fields::sales(), sales))?;
+    g.finish(report)
 }
 
 #[task("start_report")]
 async fn start_report(rt: TaskRuntime, region: String) -> Result<Uuid, TaskError<ReportCode>> {
-    let spec = report_spec(rt.workflow_builder("regional_report"), region)
-        .map_err(|refused| TaskError::custom(ReportCode::SpecRefused, refused.to_string()))?;
-    let handle = rt
-        .start::<String>(&spec)
+    let builder = regional_report::builder(&rt)
+        .map_err(|missing| TaskError::custom(ReportCode::SpecRefused, missing.to_string()))?;
+    let handle = builder
+        .start(regional_report::Input { region })
         .await
         .map_err(|error| TaskError::custom(ReportCode::StartFailed, error.to_string()))?;
-    Ok(handle.workflow_id())
+    Ok(handle.run_id())
 }
 ```
 
-`rt.start_with_id` with an id that the task derives from its input starts the workflow once: after a retry of the task, the start finds the workflow and starts nothing. The retry builds the spec again, so the spec must be the same on each attempt. A spec that changes between two attempts (a value from the clock, for example) is another start command, and the start is `WORKFLOW_COMMAND_CONFLICT`.
+`builder.start_with_id(input, run_id)` with an id that the task derives from its input starts the workflow once: after a retry of the task, the start finds the workflow and starts nothing. The retry builds the spec again, so the spec must be the same on each attempt. A spec that changes between two attempts (a value from the clock, for example) is another start command, and the start is `WORKFLOW_COMMAND_CONFLICT`.
 
 ### WorkflowStartError
 
@@ -255,7 +243,7 @@ async fn start_report(rt: TaskRuntime, region: String) -> Result<Uuid, TaskError
 
 | `WorkflowStartErrorCode` | When |
 |--------------------------|------|
-| `ValidationFailed` | Before any I/O: no definition key, an output type that is not the handle's (`HRS-025`), a sub-workflow node of a definition that is not registered (`HRS-020`), parameters given to a definition without parameters (`HRS-022`), a template build that refused, a start before the registration in the process. At the start: a spec or a sub-workflow child spec that the core refuses |
+| `ValidationFailed` | Before any I/O: a child graph node of a builder that is not registered on the app with the node's input and output types (`HRS-020`), a build that refused, a start of a builder that the app does not register. At the start: a spec or a sub-workflow child spec that the core refuses |
 | `WorkflowIdConflict` | The id belongs to another workflow name. Nothing was written |
 | `WorkflowCommandConflict` | The id holds a workflow of the same name that another start command started, or a sub-workflow. Nothing was written. Not retryable |
 | `EnqueueFailed` | The connect, the schema install, the client family check, the database, or the build of a sub-workflow child failed. `retryable` is the classification of the cause. When the commit reply was lost, a start again with the same id finds the workflow |
@@ -265,21 +253,21 @@ async fn start_report(rt: TaskRuntime, region: String) -> Result<Uuid, TaskError
 | `ReleaseLineNotYetAdvanced` | The database does not admit this build's release line yet. Nothing was written. `resend_start` succeeds after the advance settles |
 | `ReleaseLineMigrationFailed` | `horsies upgrade` recorded an advance migration that the server refused with a permanent SQLSTATE. Nothing was written. Not retryable: `resend_start` refuses it. Fix the cause that `version`, `sqlstate` and `failure` name, then run `horsies upgrade` with a build of `to_line`. |
 
-`WorkflowFunction::resend_start(&error)` starts again with the error's `workflow_id`. It takes an `EnqueueFailed`, an `AsyncContext` or a `ReleaseLineNotYetAdvanced` error. It refuses with `ValidationFailed` an error with another code and an error of another workflow name. For a template, call `start_with_id(parameters, workflow_id)` with the error's id. The meaning of each code is on the [Errors Reference](/horsies/tasks/errors/#workflow-start-error-codes).
+`GraphWorkflowBuilder::resend_start(input, &error)` starts again with the error's `workflow_id`. It takes an `EnqueueFailed`, an `AsyncContext` or a `ReleaseLineNotYetAdvanced` error. It refuses with `ValidationFailed` an error with another code and an error of another workflow name. `start_with_id(input, run_id)` with the error's id does the same. The meaning of each code is on the [Errors Reference](/horsies/tasks/errors/#workflow-start-error-codes).
 
-## WorkflowHandle
+## GraphWorkflowHandle
 
 | Method | Returns |
 |--------|---------|
-| `workflow_id()` | `Uuid` |
-| `get(wait)` | `Result<TaskOutcome<T, CustomCode>, WorkflowReadError>`: waits while the workflow runs, up to `wait: WaitLimit` |
-| `result_for::<V, E>(&key)` | `Result<TaskOutcome<V, E>, WorkflowReadError>`: the outcome of one node, read with its types. Not a wait |
+| `run_id()` | `Uuid` |
+| `get(wait)` | `Result<TaskOutcome<T, CustomCode>, GraphWorkflowReadError>`: waits while the workflow runs, up to `wait: WaitLimit` |
+| `result_for::<V, E>(&key)` | `Result<TaskOutcome<V, E>, GraphWorkflowReadError>`: the outcome of one node, read with its types. Not a wait |
 | `status()` | `HandleResult<WorkflowStatus>` |
 | `results()` | `HandleResult<BTreeMap<String, NodeResult>>`: the stored result of each node that has one, by node id. A node stored without a node id is left out |
-| `tasks()` | `HandleResult<Vec<WorkflowNodeInfo>>`: every node in index order |
+| `nodes()` | `HandleResult<Vec<GraphNodeInfo>>`: every node in index order |
 | `cancel()` | `HandleResult<()>`: cancels the workflow and its descendants. A workflow that ended is left as it is |
 | `pause()` | `HandleResult<bool>`: `true` when an ACTIVE workflow paused, `false` when it is not ACTIVE |
-| `resume()` | `HandleResult<bool>`: `true` when a PAUSED workflow resumed, `false` when it is not PAUSED. The children that the resume owes build from the app's registered definitions |
+| `resume()` | `HandleResult<bool>`: `true` when a PAUSED workflow resumed, `false` when it is not PAUSED. The children that the resume owes build from the app's registered builders |
 
 `HandleResult<T>` is `Result<T, WorkflowHandleError>`. Clones of a handle share one workflow.
 
@@ -291,11 +279,11 @@ async fn start_report(rt: TaskRuntime, region: String) -> Result<Uuid, TaskError
 - checks the limit first: a `WaitLimit::Within` limit above `MAX_WAIT_LIMIT_MS` (4,294,967,295 ms) is `InvalidInput`, before any statement;
 - in a worker child, is refused with `WaitInsideTask` before any statement.
 
-A workflow with no output node declares `type Output = NoWorkflowOutput`. Its handle reads it as `Succeeded(NoWorkflowOutput)`, or `Failed` with its stored error: the node outcomes are not in it. `results()`, `nodes()` and `result_for()` give the value of each node; the value of a node in `results()` is its stored text, and `decode::<T>()` reads it with the node's type, an integer of any width with all its digits. `NoWorkflowOutput` is also the value of the sub-workflow node of a child with no output node (see [Subworkflows](/horsies/rust/concepts/workflows/subworkflows/#a-child-with-no-output-node)).
+A workflow with no output node returns `GraphWorkflowSpec<NoGraphOutput>` (`g.finish_without_output()`). Its handle reads it as `Succeeded(NoGraphOutput)`, or `Failed` with its stored error: the node outcomes are not in it. `results()`, `nodes()` and `result_for()` give the value of each node; the value of a node in `results()` is its stored text, and `decode::<T>()` reads it with the node's type, an integer of any width with all its digits. `NoGraphOutput` is also the value of the sub-workflow node of a child with no output node (see [Subworkflows](/horsies/rust/concepts/workflows/subworkflows/#a-child-with-no-output-node)).
 
 `NodeResult` is `Outcome(TaskOutcome<JsonText, CustomCode>)` or `Unreadable { cause }`.
 
-`WorkflowNodeInfo`:
+`GraphNodeInfo`:
 
 | Field | Type |
 |-------|------|
@@ -305,25 +293,25 @@ A workflow with no output node declares `type Output = NoWorkflowOutput`. Its ha
 | `status` | `WorkflowNodeStatus` |
 | `result` | `Option<NodeResult>` |
 | `started_at`, `completed_at` | `Option<DateTime<Utc>>` |
-| `sub_workflow_id` | `Option<Uuid>`: the child of a sub-workflow node |
-| `sub_workflow_summary` | `Option<SubWorkflowSummary>`: the summary of the ended child |
+| `child_run_id` | `Option<Uuid>`: the child of a sub-workflow node |
+| `child_run_summary` | `Option<SubWorkflowSummary>`: the summary of the ended child |
 
-### WorkflowReadError
+### GraphWorkflowReadError
 
 | Variant | Code | When |
 |---------|------|------|
-| `WaitTimeout { workflow_id }` | `WAIT_TIMEOUT` | The workflow had not ended when the limit passed. A later read may find it ended |
-| `WorkflowNotFound { workflow_id }` | `RUN_NOT_FOUND` | No workflow has the id |
-| `NodeNotFound { workflow_id, node_id }` | `NODE_NOT_FOUND` | `result_for`: the workflow has no node of the id. The same id gives the same error on every read |
-| `ResultNotReady { workflow_id, node_id }` | `RESULT_NOT_READY` | `result_for`: the node exists and stores no result yet |
-| `ResultDeserializationError { workflow_id, cause }` | `RESULT_DESERIALIZATION_ERROR` | The stored value does not read with the handle's types; `cause` names no value |
-| `UnknownCustomCode { workflow_id, cause }` | `UNKNOWN_CUSTOM_CODE` | The stored custom code is not a code of `E` |
-| `InvalidInput { workflow_id, cause }` | `INVALID_INPUT` | `get`: the `Within` limit is above `MAX_WAIT_LIMIT_MS`; `cause` is `WaitLimitRefused`. Nothing was read |
+| `WaitTimeout { run_id }` | `WAIT_TIMEOUT` | The workflow had not ended when the limit passed. A later read may find it ended |
+| `RunNotFound { run_id }` | `RUN_NOT_FOUND` | No workflow has the id |
+| `NodeNotFound { run_id, node_id }` | `NODE_NOT_FOUND` | `result_for`: the workflow has no node of the id. The same id gives the same error on every read |
+| `ResultNotReady { run_id, node_id }` | `RESULT_NOT_READY` | `result_for`: the node exists and stores no result yet |
+| `ResultDeserializationError { run_id, cause }` | `RESULT_DESERIALIZATION_ERROR` | The stored value does not read with the handle's types; `cause` names no value |
+| `UnknownCustomCode { run_id, cause }` | `UNKNOWN_CUSTOM_CODE` | The stored custom code is not a code of `E` |
+| `InvalidInput { run_id, cause }` | `INVALID_INPUT` | `get`: the `Within` limit is above `MAX_WAIT_LIMIT_MS`; `cause` is `WaitLimitRefused`. Nothing was read |
 | `WaitInsideTask { message }` | `WAIT_INSIDE_TASK` | A wait in a worker child. Nothing was read |
 | `AsyncContext { message }` | `ASYNC_CONTEXT` | A blocking `get` or `result_for` (`handle.blocking()`) on a thread that runs a tokio runtime. Nothing was read |
 | `DatabaseError { database_code, message, retryable }` | `DATABASE_ERROR` | The database or the connection failed; `database_code` is the `WorkflowHandleErrorCode` of the failed operation. From `result_for`, the message names the node: `DB query failed for result_for node <node_id> in workflow <id>: <cause>` |
 
-`WorkflowReadError::code()` returns the built-in code of the failure.
+`GraphWorkflowReadError::code()` returns the built-in code of the failure.
 
 ### WorkflowHandleError
 
@@ -342,16 +330,18 @@ The meaning of each code is on the [Errors Reference](/horsies/tasks/errors/#wor
 ## Success Policy and on_error
 
 ```rust
-use horsies::{SuccessCase, SuccessPolicy, TypedNodeRef, WorkflowDefinitionConfig};
+use horsies::{GraphWorkflowSpecBuilder, OnError, SuccessCase, SuccessPolicy, TypedNodeRef};
 
-fn checkout_config(
+fn set_checkout_policy(
+    g: &mut GraphWorkflowSpecBuilder,
     charged: TypedNodeRef<u64>,
     receipt: TypedNodeRef<String>,
     audit: TypedNodeRef<bool>,
-) -> WorkflowDefinitionConfig {
+) {
     let policy = SuccessPolicy::new(vec![SuccessCase::new([charged.untyped(), receipt.untyped()])])
         .optional([audit]);
-    WorkflowDefinitionConfig::new().output(receipt).success_policy(policy)
+    g.success_policy(policy);
+    g.on_error(OnError::Pause);
 }
 ```
 
@@ -374,48 +364,51 @@ The rules are on [Workflow Semantics](/horsies/concepts/workflows/workflow-seman
 
 Both have `is_terminal()`. The transitions are on [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/#workflow-status-lifecycle).
 
-## Check Cases of a Dynamic Builder
+## Check Cases of a Builder With Input
 
-The check builds each definition without parameters. A function that builds a spec at run time has no registration that the check can build: register check cases for it.
+The check builds each builder without input. A builder with input has no spec to build until it gets an input: register check cases for it.
 
 <!-- rust-check: alone -->
 ```rust
 use std::convert::Infallible;
 
-use horsies::{task, Horsies, HorsiesError, TaskError, WorkflowSpec, WorkflowSpecBuilder};
+use horsies::{
+    graph_workflow_builder, task, GraphWorkflowSpec, GraphWorkflowSpecBuilder, Horsies,
+    HorsiesError, TaskError,
+};
 
 #[task("fetch_report")]
 async fn fetch_report(region: String) -> Result<String, TaskError<Infallible>> {
     Ok(format!("report of {region}"))
 }
 
-fn region_spec(
-    mut builder: WorkflowSpecBuilder,
-    region: &String,
-) -> Result<WorkflowSpec, HorsiesError> {
-    builder.definition_key("reports.region_fetch.v1");
-    let fetched = builder.task(
-        fetch_report::node().set(fetch_report::fields::region(), region.clone())?,
-    )?;
-    builder.output(fetched);
-    builder.build()
+#[graph_workflow_builder("region_fetch")]
+fn region_fetch(
+    mut g: GraphWorkflowSpecBuilder,
+    region: String,
+) -> Result<GraphWorkflowSpec<String>, HorsiesError> {
+    let fetched = g.task(fetch_report::node().set(fetch_report::fields::region(), region)?)?;
+    g.finish(fetched)
 }
 
-fn register_region_checks(app: &Horsies) -> Result<(), HorsiesError> {
-    app.check_workflow_builder("region_fetch", region_spec)
-        .cases(["eu".to_owned(), "us".to_owned()])
-        .register()
+fn register_region_checks(app: &mut Horsies) -> Result<(), HorsiesError> {
+    let _fetch = fetch_report::register(app)?;
+    let _builder = region_fetch::registration()
+        .add_check_case(region_fetch::Input { region: "eu".to_owned() })
+        .add_check_case(region_fetch::Input { region: "us".to_owned() })
+        .register(app)?;
+    Ok(())
 }
 ```
 
-`check_workflow_builder(name, builder)` returns a `WorkflowCheckBuilderRegistration` with `case(case)`, `cases(cases)` and `register()`. `register` refuses a builder with no case (`HRS-027`). `app.check()` builds and checks a spec from each case. For each case, `builder` gets a new workflow builder of the app named `name`, then the case. A task body that builds the same spec at run time gets its builder from `rt.workflow_builder(name)`. For a definition with parameters, pass the builder on to `build_with`: `app.check_workflow_builder(D::name(), |builder, params: &D::Parameters| D::build_with(builder, parameters.clone()))`. See [CLI Reference](/horsies/rust/cli/).
+`x::registration()` returns a `GraphWorkflowBuilderRegistration` with `add_check_case(input)` and `register(&mut app)`. For the closure form, use `GraphWorkflowBuilderRegistration::new(name, closure)`. `app.check()` builds and checks a spec from each case, and walks the child graphs of that spec. For each case, the builder gets a new spec builder of the app, then the case. A task body that builds the same spec at run time gets its builder from `x::builder(&rt)`. See [CLI Reference](/horsies/rust/cli/).
 
 ## Things to Avoid
 
 **Do not wait for a workflow in a task body.** `handle.get(..)` in a worker child is `WaitInsideTask`. Start the workflow and return its id, or make the waiting work a node of the workflow.
 
-**Do not register a definition before its tasks.** A definition without parameters builds at registration on a builder of the app, and `builder.task(node)` refuses a task that the app does not register yet (`HRS-302`).
+**Do not register a builder before its tasks.** A builder without input builds at registration on a spec builder of the app, and `g.task(node)` refuses a task that the app does not register yet (`HRS-302`).
 
-**Do not build a spec on a builder of another app.** A builder resolves its task nodes against its own app. Two apps in one process share no registration.
+**Do not build a spec for another app.** A spec builder resolves its task nodes against its own app. Two apps in one process share no registration.
 
-**Do not start a spec without a definition key.** The builder of a spec built by hand has none: call `builder.definition_key(..)`.
+**Do not put the builder function inside a function body.** The generated module calls it as `super::name`.

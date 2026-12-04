@@ -230,15 +230,14 @@ fn with_profiles(config: AppConfig) -> AppConfig {
 |---|---|
 | `task_name::register(&mut app)` | Registers a task of `#[horsies::task]` (see `tasks.md`) |
 | `register(name, task)`, `register_with_queue(name, task, queue)` | Registers a task built with `async_task_fn!` or `blocking_task_fn!` |
-| `register_workflow_definition::<D>()`, `register_workflow_definition_with::<D>()` | Registers a workflow definition (see `workflows.md`) |
+| `register_graph_workflow_builder(name, closure)` | Registers a graph workflow builder; the attribute form is `x::register(&mut app)` (see `workflows.md`) |
 | `provide(value)` | Gives a value of type `T` to task bodies, which read it with `TaskRuntime::state::<T>()` |
 | `discover(registrars)` | Runs each `fn(&mut Horsies) -> Result<(), HorsiesError>` on the app in order; stops at the first refusal |
 | `on_child_start(hook)` | Runs an async hook once in every task child |
 | `on_event::<E>(name, handler)`, `on_event_blocking::<E>(name, handler)` | Registers a handler of the events of type `E`; it runs in the worker's handler child (monitoring.md, Event Handlers) |
 | `on_handler_child_start(hook)` | Runs an async hook once in every handler child |
 | `task_runtime()` | The `TaskRuntime` that task bodies take |
-| `workflow_builder(name)` | A `WorkflowSpecBuilder` whose task nodes resolve against the tasks of this app (see `workflows.md`) |
-| `start_workflow::<D>()`, `start_workflow_with::<D>(params)` | Starts the definition `D` through its registration on this app; `VALIDATION_FAILED` when this app does not register `D` (see `workflows.md`) |
+| `graph_workflow_builder::<I, T>(name)` | The registered `GraphWorkflowBuilder<I, T>` of this app; `GraphWorkflowBuilderNotFound` when this app does not register it with these types (see `workflows.md`) |
 
 ```rust
 use horsies::{Horsies, HorsiesError};

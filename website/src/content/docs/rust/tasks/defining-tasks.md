@@ -168,7 +168,7 @@ async fn sync_feed(rt: TaskRuntime, feed_url: String) -> Result<u32, TaskError<F
 | `max_retries()` | `Result<MaxRetries, TaskAttemptRefused>`: the retry budget of the task, 0 to 20 (`.get()`) |
 | `retries_left()` | `Result<RetriesLeft, TaskAttemptRefused>`: `max_retries - (attempt - 1)`, and 0 past the budget. A non-retryable error code or `good_until` can end the retries before it reaches 0, so the last attempt is not known in advance |
 | `task_function::<A, T, E>(task_name)` | `Result<TaskFunction<A, T, E>, TaskFunctionNotFound>` (`NotRegistered`, `OtherTypes`) |
-| `workflow_builder(name)` | A `WorkflowSpecBuilder` of the app of the runtime: its task nodes resolve against that app. See [Workflow API](/horsies/rust/concepts/workflows/workflow-api/) |
+| `graph_workflow_builder::<I, T>(name)` | The registered `GraphWorkflowBuilder<I, T>` of the app of the runtime. See [Workflow API](/horsies/rust/concepts/workflows/workflow-api/) |
 
 The cancel signal fires in three cases. The first cause stays: a later cause does not change it.
 

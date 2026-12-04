@@ -195,7 +195,7 @@ async fn cancel_pending(app: &Horsies, task_id: Uuid) -> Result<bool, String> {
 
 - `policy` is a `CancelPolicy`: `PendingOrClaimedOnly` or `IncludeRunning`. The web body is `{"policy": "INCLUDE_RUNNING"}` or `{"policy": "PENDING_OR_CLAIMED_ONLY"}`; a body with no `policy` key cancels with `PendingOrClaimedOnly`.
 - PENDING and CLAIMED tasks are cancelled. A RUNNING task is cancelled only with `CancelPolicy::IncludeRunning`: the row becomes CANCELLED with an attempt of outcome `Cancelled`, and the worker gives the cancel to the task code (`TaskRuntime::cancelled()`, `is_cancelled()` and `cancel_state()`; Python `asyncio.CancelledError` and `runtime.cancel_state()`). The code stops when it reads the cancel. An `isolated` task with `cancel_grace_ms` is killed when it has not stopped `cancel_grace_ms` later.
-- A workflow task is refused: use `WorkflowHandle::cancel`, `pause` and `resume`. See [Workflow API](/horsies/rust/concepts/workflows/workflow-api/#workflowhandle).
+- A workflow task is refused: use `GraphWorkflowHandle::cancel`, `pause` and `resume`. See [Workflow API](/horsies/rust/concepts/workflows/workflow-api/#graphworkflowhandle).
 
 The rules are on [Action Semantics](/horsies/monitoring/action-semantics/#task-cancel).
 

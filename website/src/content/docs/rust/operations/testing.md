@@ -2,7 +2,7 @@
 title: Testing
 summary: Test task bodies by calling them, give them a TaskRuntime, the facts of a run (TestRun), a dependency's outcome or a workflow context, check the app without a database, and suppress sends.
 related: [../tasks/defining-tasks, ../concepts/workflows/typed-node-builder, ../configuration/app-config, ../cli]
-tags: [rust, testing, unit test, TaskRuntime, TestRun, WorkflowContext, suppress_sends, check]
+tags: [rust, testing, unit test, TaskRuntime, TestRun, GraphContext, suppress_sends, check]
 ---
 
 # Testing
@@ -164,16 +164,16 @@ async fn a_skipped_charge_is_reported() {
 
 ## Build a Workflow Context
 
-A task with the `workflow_context` attribute takes a `WorkflowContext`. A test builds one from the form of the `workflow_context` member: `workflow_id`, `task_index`, `task_name`, and `results_by_id`, the stored result of each node by node id. `serde_json::to_value` of a `TaskOutcome` writes a stored result.
+A task with the `workflow_context` attribute takes a `GraphContext`. A test builds one from the form of the `workflow_context` member: `workflow_id`, `task_index`, `task_name`, and `results_by_id`, the stored result of each node by node id. `serde_json::to_value` of a `TaskOutcome` writes a stored result.
 
 ```rust
 use std::convert::Infallible;
 
-use horsies::{task, NodeKey, TaskError, TaskOutcome, WorkflowContext};
+use horsies::{task, GraphContext, NodeKey, TaskError, TaskOutcome};
 use serde_json::json;
 
 #[task("audit_checkout", workflow_context)]
-async fn audit_checkout(workflow_context: WorkflowContext) -> Result<bool, TaskError<Infallible>> {
+async fn audit_checkout(workflow_context: GraphContext) -> Result<bool, TaskError<Infallible>> {
     let charged = workflow_context.result_for::<u64, Infallible>(&NodeKey::new("charge"));
     Ok(matches!(charged, Ok(TaskOutcome::Succeeded(_))))
 }
@@ -181,7 +181,7 @@ async fn audit_checkout(workflow_context: WorkflowContext) -> Result<bool, TaskE
 #[tokio::test]
 async fn a_completed_charge_passes_the_audit() {
     let charged = serde_json::to_value(TaskOutcome::<u64, Infallible>::Succeeded(900)).unwrap();
-    let context: WorkflowContext = serde_json::from_value(json!({
+    let context: GraphContext = serde_json::from_value(json!({
         "workflow_id": "00000000-0000-0000-0000-000000000007",
         "task_index": 2,
         "task_name": "audit_checkout",

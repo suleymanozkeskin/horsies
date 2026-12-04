@@ -1,8 +1,8 @@
 ---
 title: Typed Node Builder
-summary: Build the task nodes of a workflow with task_name::node(), the field tokens of task_name::fields, arg_from and the workflow context.
+summary: Build the task nodes of a workflow with task_name::node(), the field tokens of task_name::fields, arg_from and the graph context.
 related: [workflow-api, subworkflows, ../../tasks/defining-tasks, ../../../concepts/workflows/workflow-semantics]
-tags: [rust, workflow, TaskNode, InputField, arg_from, WorkflowContext]
+tags: [rust, workflow, TaskNode, InputField, arg_from, GraphContext]
 ---
 
 # Typed Node Builder
@@ -16,7 +16,10 @@ A task node has the types of its task: `TaskNode<T, I>`, with `T` the task's out
 ```rust
 use std::convert::Infallible;
 
-use horsies::{task, Horsies, HorsiesError, TaskError, TaskOutcome, WorkflowSpec};
+use horsies::{
+    graph_workflow_builder, task, GraphWorkflowSpec, GraphWorkflowSpecBuilder, HorsiesError,
+    TaskError, TaskOutcome,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -41,23 +44,24 @@ async fn send_receipt(
     }
 }
 
-fn checkout_spec(app: &Horsies, order: Order) -> Result<WorkflowSpec, HorsiesError> {
-    let mut builder = app.workflow_builder("checkout");
-    builder.definition_key("shop.checkout.v1");
+#[graph_workflow_builder("checkout")]
+fn checkout(
+    mut g: GraphWorkflowSpecBuilder,
+    order: Order,
+) -> Result<GraphWorkflowSpec<String>, HorsiesError> {
     let order_id = order.order_id.clone();
-    let charged = builder.task(
+    let charged = g.task(
         charge_order::node()
             .node_id("charge")
             .set(charge_order::fields::order(), order)?,
     )?;
-    let receipt = builder.task(
+    let receipt = g.task(
         send_receipt::node()
             .node_id("receipt")
             .set(send_receipt::fields::order_id(), order_id)?
             .arg_from(send_receipt::fields::charged(), charged),
     )?;
-    builder.output(receipt);
-    builder.build()
+    g.finish(receipt)
 }
 ```
 
@@ -67,7 +71,7 @@ fn checkout_spec(app: &Horsies, order: Order) -> Result<WorkflowSpec, HorsiesErr
 | `function.node()` | `TaskNode<T, A>` of a `TaskFunction<A, T, E>`, the same node |
 | `task_name::fields::<name>()` | `InputField<task_name::Input, F>`: the token of the parameter `<name>` of type `F` |
 
-A new node has the input `{}`. Add it with `builder.task(node)`, which returns `Result<TypedNodeRef<T>, HorsiesError>`. `builder.task` gives the node the queue (unless the node names one with `.queue(name)`), the priority of that queue, the options and the workflow context flag of the task's registration on the builder's app. It refuses with `HRS-302` (`HorsiesErrorCode::WorkflowUnregisteredTask`) when the builder's app does not register the task, or registers it with another input or output type. The node is then not added.
+A new node has the input `{}`. Add it with `g.task(node)`, which returns `Result<TypedNodeRef<T>, HorsiesError>`. `g.task` gives the node the queue (unless the node names one with `.queue(name)`), the priority of that queue, the options and the graph context flag of the task's registration on the builder's app. It refuses with `HRS-302` (`HorsiesErrorCode::WorkflowUnregisteredTask`) when the builder's app does not register the task, or registers it with another input or output type. The node is then not added.
 
 ## Set the Input
 
@@ -79,7 +83,7 @@ A new node has the input `{}`. Add it with `builder.task(node)`, which returns `
 
 Each method returns `Result<TaskNode<T, I>, HorsiesError>`. The text of `input_json` is in the stored form: one member per parameter, by name. See [Defining Tasks](/horsies/rust/tasks/defining-tasks/#define-a-task).
 
-`WorkflowSpecBuilder::build` decodes the input of each node with the task's input type:
+`GraphWorkflowSpecBuilder::finish` decodes the input of each node with the task's input type:
 
 | Input | Code |
 |-------|------|
@@ -95,7 +99,7 @@ Each method returns `Result<TaskNode<T, I>, HorsiesError>`. The text of `input_j
 
 - `S` is the output type of `source`. A source of another output type is a compile error.
 - `E` reads the custom codes of the source's task. `horsies::CustomCode` reads any custom code as checked text. A stored custom code that `E` does not name fails the input decode of the run with `WORKER_SERIALIZATION_ERROR`. The same failure follows a stored custom code that the source's task does not declare, when the task declares codes, whatever `E` is; a source task that declares no code reads any code.
-- `arg_from` refuses nothing when it is called. `build` checks the node.
+- `arg_from` refuses nothing when it is called. `finish` checks the node.
 
 What the parameter gets:
 
@@ -105,54 +109,54 @@ What the parameter gets:
 | FAILED | The node is SKIPPED | The node runs with `TaskOutcome::Failed(error)` |
 | SKIPPED | The node is SKIPPED | The node runs with `Failed` and the code `UPSTREAM_SKIPPED` |
 
-A `TaskOutcome<S, E>` parameter has no default. A node that joins on any or on a quorum can start before a source ended, so `build` refuses `arg_from` on such a node with `HRS-013`. Give that node its dependency results through the workflow context. The rules are on [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/#dependency-semantics).
+A `TaskOutcome<S, E>` parameter has no default. A node that joins on any or on a quorum can start before a source ended, so `finish` refuses `arg_from` on such a node with `HRS-013`. Give that node its dependency results through the graph context. The rules are on [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/#dependency-semantics).
 
-## Read Results through the Workflow Context
+## Read Results through the Graph Context
 
-A task that takes the workflow context has the attribute `workflow_context` and a parameter named `workflow_context` of type `WorkflowContext`. The node names the dependencies whose results the context holds with `.workflow_context_from(nodes)`.
+A task that takes the graph context has the attribute `workflow_context` and a parameter named `workflow_context` of type `GraphContext`. The node names the dependencies whose results the context holds with `.graph_context_from(nodes)`.
 
 ```rust
 use std::convert::Infallible;
 
-use horsies::{task, NodeKey, TaskError, TaskOutcome, WorkflowContext};
+use horsies::{task, GraphContext, NodeKey, TaskError, TaskOutcome};
 
 #[task("audit_checkout", workflow_context)]
-async fn audit_checkout(workflow_context: WorkflowContext) -> Result<bool, TaskError<Infallible>> {
+async fn audit_checkout(workflow_context: GraphContext) -> Result<bool, TaskError<Infallible>> {
     let charged = workflow_context.result_for::<u64, Infallible>(&NodeKey::new("charge"));
     Ok(matches!(charged, Ok(TaskOutcome::Succeeded(_))))
 }
 ```
 
-In the spec of [Build a Node](#build-a-node):
+In the builder of [Build a Node](#build-a-node):
 
-<!-- rust-check: skip partial -- a fragment of checkout_spec above: builder and charged are its locals -->
+<!-- rust-check: skip partial -- a fragment of checkout above: g and charged are its locals -->
 ```rust
-let _audit = builder.task(
+let _audit = g.task(
     audit_checkout::node()
         .waits_for(charged)
-        .workflow_context_from([charged]),
+        .graph_context_from([charged]),
 )?;
 ```
 
-- Each node of `workflow_context_from` must be a dependency of the node: `HRS-009` otherwise. `waits_for` and `arg_from` make a dependency.
-- `workflow_context_from` on a task without the `workflow_context` attribute is `HRS-010`.
-- The worker writes the context into the parameter `workflow_context` only for a node with `workflow_context_from`. A node of such a task without `workflow_context_from` is `HRS-020`: its parameter has no value.
-- Give each context source a node id, and read it with `NodeKey::new(id)`. `WorkflowSpec::key(node_ref)` and `TaskNode::key()` also give the key.
+- Each node of `graph_context_from` must be a dependency of the node: `HRS-009` otherwise. `waits_for` and `arg_from` make a dependency.
+- `graph_context_from` on a task without the `workflow_context` attribute is `HRS-010`.
+- The worker writes the context into the parameter `workflow_context` only for a node with `graph_context_from`. A node of such a task without `graph_context_from` is `HRS-020`: its parameter has no value.
+- Give each context source a node id, and read it with `NodeKey::new(id)`. `GraphWorkflowSpec::key(node_ref)` and `TaskNode::key()` also give the key.
 
-| `WorkflowContext` method | Returns |
+| `GraphContext` method | Returns |
 |--------------------------|---------|
 | `workflow_id()` | The workflow's `Uuid` |
 | `node_index()` | The index of the task's node |
 | `task_name()` | The task name of the node |
-| `result_for::<T, E>(&key)` | `Result<TaskOutcome<T, E>, WorkflowContextError>` |
+| `result_for::<T, E>(&key)` | `Result<TaskOutcome<T, E>, GraphContextError>` |
 | `has_result(node_id)` | Whether the context holds the node's result |
-| `summary_for(&key)` | `Result<&SubWorkflowSummary, WorkflowContextError>` of a sub-workflow node |
-| `output_for::<T>(&key)` | `Result<Option<T>, WorkflowContextError>`: the output of a sub-workflow node's child; `None` when the child stored none |
+| `summary_for(&key)` | `Result<&SubWorkflowSummary, GraphContextError>` of a sub-workflow node |
+| `output_for::<T>(&key)` | `Result<Option<T>, GraphContextError>`: the output of a sub-workflow node's child; `None` when the child stored none |
 | `has_summary(node_id)` | Whether the context holds the node's summary |
 
-| `WorkflowContextError` | When |
+| `GraphContextError` | When |
 |------------------------|------|
-| `NodeNotInContext { node_id }` | The context holds no entry for the node: it is not in `workflow_context_from`, or it did not end. The core code for this state is `NODE_NOT_IN_CONTEXT` |
+| `NodeNotInContext { node_id }` | The context holds no entry for the node: it is not in `graph_context_from`, or it did not end. The core code for this state is `NODE_NOT_IN_CONTEXT` |
 | `ResultDeserializationError { node_id, cause }` | The stored value does not read as the asked type; `cause` names no value |
 | `UnknownCustomCode { node_id, cause }` | The stored error has a custom code that `E` does not name |
 
@@ -176,26 +180,26 @@ let _audit = builder.task(
 
 | Type | Is |
 |------|----|
-| `TypedNodeRef<T>` | What `builder.task` and `builder.sub_workflow` return: a node of this builder with the output type `T`. `Copy`. `untyped()` returns its `NodeRef`; it converts with `Into<NodeRef>` |
-| `NodeRef` | A reference with no output type. `waits_for`, `workflow_context_from`, `output` and `SuccessCase::new` take `Into<NodeRef>` |
+| `TypedNodeRef<T>` | What `g.task` and `g.graph_workflow` return: a node of this spec builder with the output type `T`. `Copy`. `untyped()` returns its `NodeRef`; it converts with `Into<NodeRef>` |
+| `NodeRef` | A reference with no output type. `waits_for`, `graph_context_from` and `SuccessCase::new` take `Into<NodeRef>` |
 | `NodeKey<T>` | The key of a node's result: its node id, with the output type `T`. `NodeKey::new(node_id)`, `node_id()` |
 | `InputField<I, F>` | The token of the field `F` of the input type `I`. `name()` returns the member name |
 
 ## Things to Avoid
 
-**Do not take a dependency's result in a node that joins on any or on a quorum.** `arg_from` on such a node is `HRS-013`. Read the results through the workflow context.
+**Do not take a dependency's result in a node that joins on any or on a quorum.** `arg_from` on such a node is `HRS-013`. Read the results through the graph context.
 
-**Do not name a context source that the node does not wait for.** `workflow_context_from` without a dependency on the node is `HRS-009`.
+**Do not name a context source that the node does not wait for.** `graph_context_from` without a dependency on the node is `HRS-009`.
 
 <!-- rust-check: skip elided -- a Wrong / Correct pair of expressions -->
 ```rust
 // Wrong
-audit_checkout::node().workflow_context_from([charged])
+audit_checkout::node().graph_context_from([charged])
 
 // Correct
-audit_checkout::node().waits_for(charged).workflow_context_from([charged])
+audit_checkout::node().waits_for(charged).graph_context_from([charged])
 ```
 
-**Do not add a node to a builder of an app that does not register its task.** `builder.task(node)` is then `HRS-302`. Register the task on the app that makes the builder.
+**Do not add a node to a builder of an app that does not register its task.** `g.task(node)` is then `HRS-302`. Register the task on the app that makes the spec builder.
 
 **Do not write the fields of a struct parameter at the top level of `input_json`.** A task `fn charge_order(order: Order)` reads `{"order": {...}}`.

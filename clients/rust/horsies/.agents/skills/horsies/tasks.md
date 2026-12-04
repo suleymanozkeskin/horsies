@@ -218,8 +218,7 @@ fn register_mail(app: &mut Horsies) -> Result<(), HorsiesError> {
 | `fencing_token()` | `Result<FencingToken, FencingTokenRefused>`: the task id (`task_id()`) and the value (`value().get()`) of the run |
 | `task_id()`, `attempt()`, `max_retries()`, `retries_left()` | `Result<_, TaskAttemptRefused>`: the task id (the same on every attempt: an idempotency key), the attempt number (`AttemptNumber`, 1 = first run), the retry budget (`MaxRetries`, 0 to 20), and `max_retries - (attempt - 1)` (`RetriesLeft`, 0 past the budget); each number via `.get()`; outside a run `Err(TaskAttemptRefused::NotInARun)` |
 | `task_function::<A, T, E>(task_name)` | `Result<TaskFunction<A, T, E>, TaskFunctionNotFound>` |
-| `workflow_builder(name)` | A `WorkflowSpecBuilder` of the app of the runtime; its task nodes resolve against that app |
-| `start::<T>(&spec)`, `start_with_id::<T>(&spec, workflow_id)` | Starts a workflow that the task built (see `workflows.md`) |
+| `graph_workflow_builder::<I, T>(name)` | The registered `GraphWorkflowBuilder<I, T>` of the app of the runtime; start it with `builder.start(input)` (see `workflows.md`) |
 
 - Each process builds its own state: every worker child runs `main` again.
 - `provide` refuses a second value of one type (wrap it in a newtype) and a
@@ -666,14 +665,12 @@ calling thread.
 |---|---|---|
 | `TaskFunctionView` | `task_function.blocking()` | `send`, `send_with_options`, `with_options(..).send`, `resend` |
 | `TaskHandleView` | `handle.blocking()` | `get`, `info` |
-| `HorsiesView` | `app.blocking()` | `get_result`, `get_raw_result`, `get_task_info`, `install_schema`, `ping_database`, `ping_workers`, `list_worker_states`, `get_worker_state`, `get_worker_state_history`, `get_execution_class_coverage`, `get_execution_class_report`, `check_live`, `start`, `start_with_id`, `start_workflow`, `start_workflow_with` |
-| `WorkflowFunctionView` | `workflow_function.blocking()` | `start`, `start_with_id`, `resend_start` |
-| `WorkflowTemplateView` | `workflow_template.blocking()` | `start`, `start_with_id` |
-| `WorkflowHandleView` | `workflow_handle.blocking()` | `get`, `result_for`, `status`, `results`, `nodes`, `cancel`, `pause`, `resume` |
+| `HorsiesView` | `app.blocking()` | `get_result`, `get_raw_result`, `get_task_info`, `install_schema`, `ping_database`, `ping_workers`, `list_worker_states`, `get_worker_state`, `get_worker_state_history`, `get_execution_class_coverage`, `get_execution_class_report`, `check_live` |
+| `GraphWorkflowBuilderView` | `builder.blocking()` | `start`, `start_with_id`, `resend_start` |
+| `GraphWorkflowHandleView` | `graph_workflow_handle.blocking()` | `get`, `result_for`, `status`, `results`, `nodes`, `cancel`, `pause`, `resume` |
 
-The starts of a definition by its type are methods of the app view:
-`app.blocking().start_workflow::<D>()` and
-`app.blocking().start_workflow_with::<D>(params)`.
+The starts of a graph workflow builder are methods of its view:
+`builder.blocking().start(input)`.
 
 - On a thread that runs a tokio runtime, a blocking call runs nothing and
   returns the `ASYNC_CONTEXT` member of its catalog:
@@ -684,15 +681,15 @@ The starts of a definition by its type are methods of the app view:
   `WorkflowStartError::AsyncContext` (with the `workflow_id` of the
   start; `resend_start(&error).await` completes the same start from async
   code), `WorkflowHandleError::AsyncContext`, or
-  `WorkflowReadError::AsyncContext`.
+  `GraphWorkflowReadError::AsyncContext`.
 - The thread of a `#[blocking_task]` body in a worker child drives no async
   task, so a blocking send or workflow start works there. A result wait in
   a worker child is still `WaitInsideTask`.
 - A refused input is refused before the thread check: a suppressed send is
   `Suppressed` on any thread, and a read with a `Within` limit above
   `MAX_WAIT_LIMIT_MS` is `InvalidInput` on any thread. A workflow start
-  checks the thread first, as Python's `WorkflowSpec.start`: on a runtime
-  thread a template's build does not run. `resend_start` checks its error
+  checks the thread first, as Python's `builder.start`: on a runtime
+  thread the builder's build does not run. `resend_start` checks its error
   first.
 
 ## Rerun a Terminal Task

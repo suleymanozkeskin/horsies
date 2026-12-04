@@ -219,7 +219,7 @@ async fn cancel_pending(app: &Horsies, task_id: Uuid) -> Result<bool, String> {
   kill by default: an `isolated` task with `cancel_grace_ms` is killed when
   it has not stopped `cancel_grace_ms` after the cancel.
 - A waiting `TaskHandle::get` returns `Failed` with `TASK_CANCELLED`.
-- A workflow task is refused: use `WorkflowHandle::cancel`, `pause` and
+- A workflow task is refused: use `GraphWorkflowHandle::cancel`, `pause` and
   `resume`.
 
 `TaskActionError` is an enum, one variant per state, each with `message`
