@@ -80,6 +80,34 @@ function workflowApp(): Horsies {
   return created.value;
 }
 
+/** A builder from a user's factory function: one per region, named by the region, with a node id of its own. */
+function dailyPing(region: string) {
+  return defineGraphWorkflowBuilder(
+    { name: `daily_ping_${region}`, outputType: h.int(), parameters: { n: h.int() }, checkCases: [{ n: 1 }] },
+    (g, { n }) => ({ output: g.task(ping, { n }, { nodeId: `ping_${region}` }) }),
+  );
+}
+
+/** The app of `ping` and `charge` with the builders of `dailyPing` for two regions; a failed create fails the test. */
+function factoryApp(): Horsies {
+  const created = createHorsies(
+    {
+      database: { databaseUrl: DATABASE_URL },
+      databaseOutageTolerance: OutageTolerance.none(),
+      idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
+      tasks: [ping, charge],
+      graphWorkflowBuilders: [dailyPing("eu"), dailyPing("us")],
+    },
+    fakeEnvironment(),
+  );
+
+  if (!created.ok) {
+    assert.fail(`the factory app was refused: ${created.error.refusals.map((refused) => refused.code).join(", ")}`);
+  }
+
+  return created.value;
+}
+
 /** The scope and the report name of each check: `check`, the worker start, the scheduler start. */
 const EACH_CHECK: readonly (readonly [CheckScope, CheckPhaseName])[] = [
   ["withSchedules", "check"],
@@ -241,6 +269,17 @@ describe("the static check", () => {
           ["HRS-037", "graph workflow builder loop > again > again"],
         ],
       );
+    }
+  });
+
+  test("builders from a user's factory function, with computed names, pass create and each check", () => {
+    for (const [scope, phase] of EACH_CHECK) {
+      const app = factoryApp();
+
+      app.implement(ping, ({ n }, { ok }) => ok(n));
+      app.implement(charge, async (_input, { ok }) => ok(null));
+
+      assert.equal(staticCheck(contextOf(app), fakeChecks(), scope, phase).kind, "passed", `${scope} ${phase}`);
     }
   });
 
