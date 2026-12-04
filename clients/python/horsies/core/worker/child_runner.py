@@ -1914,9 +1914,9 @@ def _encode_task_outcome(
         )
     with spans.excluded():
         ser = dumps_json(envelope)
-    if is_err(ser):
-        return _serialization_error_response(task_name, ser.err_value)
-    return encoded_result(task_name, ser.ok_value, result_outcome_of(out))
+        if is_err(ser):
+            return _serialization_error_response(task_name, ser.err_value)
+        return encoded_result(task_name, ser.ok_value, result_outcome_of(out))
 
 
 @dataclass(frozen=True, slots=True)
