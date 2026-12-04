@@ -49,8 +49,10 @@ $$;
 
 -- The arguments of a tree, as the arrays of horsies_run_start, from a JSON description. p_workflows: [{"id",
 -- "name", "on_error", "parent", "parent_index", "depth", "output", "policy"}], the top row first. p_nodes: [{"wf",
--- "idx", "deps", "args_from", "ctx", "join", "min", "allow", "sub", "params", "input", "node_id", "good_until"}]; "wf"
--- defaults to the top row's id; "params" is the sub_workflow_params of a sub-workflow node (NOT_GIVEN when absent).
+-- "idx", "deps", "args_from", "ctx", "join", "min", "allow", "tolerated", "sub", "params", "input", "node_id",
+-- "good_until"}]; "wf" defaults to the top row's id; "allow" is the tolerance kind, NONE, ALL or ONLY (NONE when
+-- absent); "tolerated" is the list of an ONLY node, written as its JSON text (NULL when absent); "params" is the
+-- sub_workflow_params of a sub-workflow node (NOT_GIVEN when absent).
 -- A task node stores the options {"retry":"none"}, with "good_until" added when the node has one, as the clients'
 -- starts merge the deadline into the stored options.
 -- p_failed: [{"wf", "idx", "result"}].
@@ -60,7 +62,8 @@ RETURNS TABLE (
     success_policies text[], parent_workflow_ids uuid[], parent_task_indexes integer[], depths integer[],
     node_workflow_ids uuid[], node_task_indexes integer[], node_ids text[], node_task_names text[],
     node_inputs text[], node_queue_names text[], node_priorities integer[], node_dependencies text[],
-    node_args_from text[], node_workflow_ctx_from text[], node_allow_failed_deps boolean[], node_join_types text[],
+    node_args_from text[], node_workflow_ctx_from text[], node_allow_failed_dependencies text[],
+    node_allow_failed_dependency_indices text[], node_join_types text[],
     node_min_successes integer[], node_task_options text[], node_max_retries integer[], node_executions text[],
     node_good_untils timestamp with time zone[], node_retention_class_keys text[], node_is_subworkflow boolean[],
     node_sub_workflow_names text[], node_sub_definition_keys text[], node_sub_workflow_params text[],
@@ -82,7 +85,8 @@ RETURNS TABLE (
                coalesce((x -> 'deps')::text, '[]') AS deps,
                (x -> 'args_from')::text AS args_from,
                (x -> 'ctx')::text AS ctx,
-               coalesce((x ->> 'allow')::boolean, FALSE) AS allow,
+               coalesce(x ->> 'allow', 'NONE') AS allow,
+               (x -> 'tolerated')::text AS tolerated,
                coalesce(x ->> 'join', 'all') AS join_type,
                (x ->> 'min')::integer AS min_success,
                coalesce((x ->> 'sub')::boolean, FALSE) AS sub,
@@ -109,7 +113,8 @@ RETURNS TABLE (
         (SELECT array_agg('default'::text ORDER BY position) FROM n),
         (SELECT array_agg(50 ORDER BY position) FROM n), (SELECT array_agg(deps ORDER BY position) FROM n),
         (SELECT array_agg(args_from ORDER BY position) FROM n), (SELECT array_agg(ctx ORDER BY position) FROM n),
-        (SELECT array_agg(allow ORDER BY position) FROM n), (SELECT array_agg(join_type ORDER BY position) FROM n),
+        (SELECT array_agg(allow ORDER BY position) FROM n), (SELECT array_agg(tolerated ORDER BY position) FROM n),
+        (SELECT array_agg(join_type ORDER BY position) FROM n),
         (SELECT array_agg(min_success ORDER BY position) FROM n),
         (SELECT array_agg(CASE
             WHEN sub THEN NULL
@@ -146,8 +151,9 @@ RETURNS SETOF horsies_run_advance_row LANGUAGE sql AS $$
         a.workflow_ids, a.names, a.definition_keys, a.on_errors, a.output_task_indexes, a.success_policies,
         a.parent_workflow_ids, a.parent_task_indexes, a.depths, '2030-01-01 00:00:00+00',
         a.node_workflow_ids, a.node_task_indexes, a.node_ids, a.node_task_names, a.node_inputs, a.node_queue_names,
-        a.node_priorities, a.node_dependencies, a.node_args_from, a.node_workflow_ctx_from, a.node_allow_failed_deps,
-        a.node_join_types, a.node_min_successes, a.node_task_options, a.node_max_retries, a.node_executions,
+        a.node_priorities, a.node_dependencies, a.node_args_from, a.node_workflow_ctx_from,
+        a.node_allow_failed_dependencies, a.node_allow_failed_dependency_indices, a.node_join_types,
+        a.node_min_successes, a.node_task_options, a.node_max_retries, a.node_executions,
         a.node_good_untils, a.node_retention_class_keys, a.node_is_subworkflow, a.node_sub_workflow_names,
         a.node_sub_definition_keys, a.node_sub_workflow_params, a.failed_workflow_ids, a.failed_task_indexes,
         a.failed_results, CASE WHEN p_trace_id IS NULL THEN 'NO_CARRIER' ELSE 'CARRIER' END, p_trace_carrier,
@@ -166,8 +172,9 @@ RETURNS SETOF horsies_run_advance_row LANGUAGE sql AS $$
         a.workflow_ids, a.names, a.definition_keys, a.on_errors, a.output_task_indexes, a.success_policies,
         a.parent_workflow_ids, a.parent_task_indexes, a.depths,
         a.node_workflow_ids, a.node_task_indexes, a.node_ids, a.node_task_names, a.node_inputs, a.node_queue_names,
-        a.node_priorities, a.node_dependencies, a.node_args_from, a.node_workflow_ctx_from, a.node_allow_failed_deps,
-        a.node_join_types, a.node_min_successes, a.node_task_options, a.node_max_retries, a.node_executions,
+        a.node_priorities, a.node_dependencies, a.node_args_from, a.node_workflow_ctx_from,
+        a.node_allow_failed_dependencies, a.node_allow_failed_dependency_indices, a.node_join_types,
+        a.node_min_successes, a.node_task_options, a.node_max_retries, a.node_executions,
         a.node_good_untils, a.node_retention_class_keys, a.node_is_subworkflow, a.node_sub_workflow_names,
         a.node_sub_definition_keys, a.node_sub_workflow_params, a.failed_workflow_ids, a.failed_task_indexes,
         a.failed_results
@@ -181,7 +188,7 @@ RETURNS SETOF horsies_run_advance_row LANGUAGE sql AS $$
         p_parent, p_index, 'FAILURE', p_result, NULL,
         NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
         NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
-        NULL, NULL, NULL, NULL,
+        NULL, NULL, NULL, NULL, NULL,
         NULL, NULL, NULL
     )
 $$;
@@ -196,8 +203,9 @@ RETURNS SETOF horsies_run_advance_row LANGUAGE sql AS $$
         a.workflow_ids, a.names, a.definition_keys, a.on_errors, a.output_task_indexes, a.success_policies,
         a.parent_workflow_ids, a.parent_task_indexes, a.depths, '2030-01-01 00:00:00+00',
         a.node_workflow_ids, a.node_task_indexes, a.node_ids, a.node_task_names, a.node_inputs, a.node_queue_names,
-        a.node_priorities, a.node_dependencies, a.node_args_from, a.node_workflow_ctx_from, a.node_allow_failed_deps,
-        a.node_join_types, a.node_min_successes, a.node_task_options, a.node_max_retries, a.node_executions,
+        a.node_priorities, a.node_dependencies, a.node_args_from, a.node_workflow_ctx_from,
+        a.node_allow_failed_dependencies, a.node_allow_failed_dependency_indices, a.node_join_types,
+        a.node_min_successes, a.node_task_options, a.node_max_retries, a.node_executions,
         a.node_good_untils, a.node_retention_class_keys, a.node_is_subworkflow, a.node_sub_workflow_names,
         a.node_sub_definition_keys, a.node_sub_workflow_params, a.failed_workflow_ids, a.failed_task_indexes,
         a.failed_results, p_trace_kind, p_trace_carrier, p_trace_id, 1::smallint,
@@ -215,8 +223,9 @@ RETURNS SETOF horsies_run_advance_row LANGUAGE sql AS $$
         a.workflow_ids, a.names, a.definition_keys, a.on_errors, a.output_task_indexes, a.success_policies,
         a.parent_workflow_ids, a.parent_task_indexes, a.depths, '2030-01-01 00:00:00+00',
         a.node_workflow_ids, a.node_task_indexes, a.node_ids, a.node_task_names, a.node_inputs, a.node_queue_names,
-        a.node_priorities, a.node_dependencies, a.node_args_from, a.node_workflow_ctx_from, a.node_allow_failed_deps,
-        a.node_join_types, a.node_min_successes, a.node_task_options, a.node_max_retries, a.node_executions,
+        a.node_priorities, a.node_dependencies, a.node_args_from, a.node_workflow_ctx_from,
+        a.node_allow_failed_dependencies, a.node_allow_failed_dependency_indices, a.node_join_types,
+        a.node_min_successes, a.node_task_options, a.node_max_retries, a.node_executions,
         a.node_good_untils, a.node_retention_class_keys, a.node_is_subworkflow, a.node_sub_workflow_names,
         a.node_sub_definition_keys, a.node_sub_workflow_params, a.failed_workflow_ids, a.failed_task_indexes,
         a.failed_results, 'NO_CARRIER', NULL, NULL, p_version, p_fingerprint, build_release_line()

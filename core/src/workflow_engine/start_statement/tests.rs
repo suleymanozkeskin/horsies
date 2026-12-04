@@ -6,7 +6,9 @@ use std::sync::Arc;
 
 use super::*;
 use crate::broker::workflow_start::ClientStartOutcome;
-use crate::core::workflow::node::{JoinType, SubWorkflowParameters};
+use crate::core::workflow::node::{
+    FailedDependencyTolerance, JoinType, SubWorkflowParameters, ToleratedDependencies,
+};
 use crate::core::{SuccessCase, SuccessPolicy};
 use crate::test_support::child_specs::{TestBuildRefused, TestChildBuild, TestChildSpecs};
 use crate::test_support::sql;
@@ -39,7 +41,7 @@ fn task_node(index: usize, dependencies: Vec<usize>) -> AnyNode {
         workflow_context_from: None,
         queue: Some("default".to_owned()),
         priority: Some(100),
-        allow_failed_dependencies: false,
+        allow_failed_dependencies: FailedDependencyTolerance::None,
         join: JoinType::All,
         min_success: None,
         good_until: None,
@@ -241,7 +243,10 @@ fn the_start_command_holds_the_top_row_and_its_nodes_only() {
     );
 
     let arguments = arguments_of(&spec, workflow_id, &children_with_child()).expect("arguments");
-    let command = arguments.top_start_command();
+    let command = match arguments.top_start_command() {
+        StartCommand::V1(command) => command,
+        StartCommand::V2(command) => panic!("a spec with no ONLY node is version 1: {command:?}"),
+    };
 
     assert_eq!(arguments.workflow_ids.len(), 2, "the top row and its child");
     assert_eq!(command.name, "command_rows");
@@ -468,6 +473,84 @@ fn the_arguments_hold_one_aligned_element_per_row() {
     assert!(!arguments.has_failed_records());
 }
 
+/// The tolerated list `[0]`.
+fn only_first() -> FailedDependencyTolerance {
+    FailedDependencyTolerance::Only(ToleratedDependencies::from_stored(vec![0]).expect("a list"))
+}
+
+/// A spec of two roots and a join ALL node over both, whose tolerance is
+/// `tolerance`.
+fn tolerating_spec(name: &str, tolerance: FailedDependencyTolerance) -> WorkflowSpec {
+    let mut joined = task_node(2, vec![0, 1]);
+    joined.allow_failed_dependencies = tolerance;
+    spec_of(
+        name,
+        vec![task_node(0, vec![]), task_node(1, vec![]), joined],
+    )
+}
+
+/// The bind takes the stored kind of each node and, on `ONLY`, its stored
+/// list; NULL on `NONE` and `ALL`.
+#[test]
+fn the_tolerance_columns_hold_the_stored_kind_and_list_of_each_node() {
+    let mut spec = tolerating_spec("tolerance_columns", only_first());
+    spec.tasks[1].allow_failed_dependencies = FailedDependencyTolerance::All;
+
+    let arguments =
+        arguments_of(&spec, Uuid::new_v4(), &TestChildSpecs::empty()).expect("arguments");
+    let columns = arguments.tolerance_columns();
+
+    assert_eq!(columns.kinds, vec!["NONE", "ALL", "ONLY"]);
+    assert_eq!(columns.lists, vec![None, None, Some("[0]".to_owned())]);
+}
+
+/// The start command of a spec with an `ONLY` node is version 2, with the
+/// stored kind and list of each node; without one it is version 1, whose
+/// boolean is `false` on `NONE` and `true` on `ALL`.
+#[test]
+fn the_start_command_takes_version_2_only_for_an_only_node() {
+    let arguments_with = |tolerance: FailedDependencyTolerance| {
+        arguments_of(
+            &tolerating_spec("command_version", tolerance),
+            Uuid::new_v4(),
+            &TestChildSpecs::empty(),
+        )
+        .expect("arguments")
+    };
+
+    let with_only = arguments_with(only_first());
+    match with_only.top_start_command() {
+        StartCommand::V2(command) => {
+            let kinds: Vec<&str> = command
+                .nodes
+                .iter()
+                .map(|node| node.allow_failed_dependencies)
+                .collect();
+            assert_eq!(kinds, vec!["NONE", "NONE", "ONLY"]);
+            assert_eq!(
+                command.nodes[2].allow_failed_dependency_indices.as_deref(),
+                Some("[0]")
+            );
+        }
+        StartCommand::V1(command) => panic!("an ONLY node is version 2: {command:?}"),
+    }
+    for (tolerance, expected) in [
+        (FailedDependencyTolerance::None, false),
+        (FailedDependencyTolerance::All, true),
+    ] {
+        let arguments = arguments_with(tolerance.clone());
+        match arguments.top_start_command() {
+            StartCommand::V1(command) => {
+                assert_eq!(
+                    command.nodes[2].allow_failed_dependencies, expected,
+                    "{tolerance:?}"
+                );
+            }
+            StartCommand::V2(command) => panic!("{tolerance:?} is version 1: {command:?}"),
+        }
+    }
+}
+
 /// A sub-workflow root whose child has no registration under its key gets
 /// no pre-built child: a failed-node record carries its error envelope
 /// (`CHILD_GRAPH_LOAD_FAILED`, Python's message with the workflow name and
@@ -583,7 +666,7 @@ const CLIENT_FAILURE_RESULT: &str =
 /// and the queue classes `classes`.
 fn client_spec(name: &str, nodes: &serde_json::Value, classes: &serde_json::Value) -> ClientSpec {
     let document = serde_json::json!({
-        "data_version": 1,
+        "data_version": 2,
         "name": name,
         "definition_key": {"kind": "KEYED", "key": format!("tests.start_statement.{name}.v1")},
         "on_error": "FAIL",
@@ -606,8 +689,8 @@ fn client_node(index: u32, body: &serde_json::Value) -> serde_json::Value {
         "input_json": "{}",
         "dependencies": [],
         "args_from": {},
-        "workflow_context_from": [],
-        "allow_failed_dependencies": false,
+        "graph_context_from": [],
+        "allow_failed_dependencies": {"kind": "NONE"},
         "join": {"kind": "ALL"},
         "body": body,
     })
@@ -624,7 +707,7 @@ fn task_body(queue: &str) -> serde_json::Value {
 
 fn sub_body(definition_key: &str) -> serde_json::Value {
     serde_json::json!({
-        "kind": "SUB_WORKFLOW",
+        "kind": "CHILD_GRAPH",
         "definition_key": definition_key,
         "params": "NOT_GIVEN",
     })
@@ -1002,5 +1085,78 @@ async fn a_start_that_meets_a_dropped_function_with_no_advance_keeps_the_refusal
             panic!("{form}: expected a refused statement, got {refused:?}");
         };
         assert_eq!(cause.server_error().code().code(), "42883", "{form}");
+    }
+}
+
+/// The stored start command version of the workflow row `workflow_id`.
+async fn stored_command_version(pool: &sql::TestPool, workflow_id: Uuid) -> i16 {
+    let (version,): (Option<i16>,) =
+        sql::query_as("SELECT command_fingerprint_version FROM horsies_runs WHERE id = $1")
+            .bind(workflow_id)
+            .fetch_one(pool)
+            .await
+            .expect("read the stored start command version");
+    version.expect("a top-level run stores its start command version")
+}
+
+/// Starts `spec` as `workflow_id` with no children and a new broker.
+async fn started(pool: &sql::TestPool, spec: &WorkflowSpec, workflow_id: Uuid) {
+    let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
+    let children = TestChildSpecs::empty();
+    let outcome = broker
+        .start_client_workflow(
+            &children.client_spec(spec),
+            workflow_id,
+            chrono::Utc::now(),
+            crate::telemetry::trace_carrier::SendTrace::NoCarrier,
+            false,
+            &children,
+        )
+        .await
+        .expect("start");
+    assert_eq!(outcome, ClientStartOutcome::Started);
+}
+
+/// A start with a node whose tolerance is `ONLY` stores fingerprint version
+/// 2, and the stored list of the node.
+#[tokio::test]
+async fn a_start_with_an_only_node_writes_fingerprint_version_2() {
+    let pool = crate::test_support::migrated_pool().await;
+    let workflow_id = Uuid::new_v4();
+    let spec = tolerating_spec("only_start", only_first());
+
+    started(&pool, &spec, workflow_id).await;
+
+    assert_eq!(stored_command_version(&pool, workflow_id).await, 2);
+    let (kind, indices): (String, Option<Vec<i32>>) = sql::query_as(
+        "SELECT allow_failed_dependencies, allow_failed_dependency_indices
+         FROM horsies_graph_nodes WHERE run_id = $1 AND node_index = 2",
+    )
+    .bind(workflow_id)
+    .fetch_one(&pool)
+    .await
+    .expect("the ONLY node row");
+    assert_eq!((kind.as_str(), indices), ("ONLY", Some(vec![0])));
+}
+
+/// A start with no `ONLY` node stores fingerprint version 1, the version of
+/// a release before `ONLY`.
+#[tokio::test]
+async fn a_start_without_only_writes_version_1() {
+    let pool = crate::test_support::migrated_pool().await;
+    for tolerance in [
+        FailedDependencyTolerance::None,
+        FailedDependencyTolerance::All,
+    ] {
+        let workflow_id = Uuid::new_v4();
+        let spec = tolerating_spec("plain_start", tolerance.clone());
+
+        started(&pool, &spec, workflow_id).await;
+
+        assert_eq!(
+            stored_command_version(&pool, workflow_id).await,
+            1,
+            "{tolerance:?}"
+        );
     }
 }

@@ -11,7 +11,7 @@ use super::support::{
     node_status, node_task_input, ok, shared_pool, spec, start, stored_result, stored_result_error,
     sub_workflow_node, task_node, try_finish_task, workflow, workflow_status, IsolatedDatabase,
 };
-use crate::core::workflow::node::{JoinType, SubWorkflowParameters};
+use crate::core::workflow::node::{FailedDependencyTolerance, JoinType, SubWorkflowParameters};
 use crate::core::{
     AnyNode, HorsiesError, RunState, SubWorkflowSummary, TaskError, TaskResult, WorkflowSpec,
 };
@@ -659,7 +659,7 @@ async fn a_failed_child_summary_holds_its_counts_and_error_summary() {
     let child_specs = subworkflow_children();
     let mut post = after(task_node(1, "summary_fail_post"), &[0]);
     post.workflow_context_from = Some(vec!["node_0".to_owned()]);
-    post.allow_failed_dependencies = true;
+    post.allow_failed_dependencies = FailedDependencyTolerance::All;
     let parent_id = start(
         &pool,
         &spec(

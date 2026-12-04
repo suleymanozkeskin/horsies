@@ -5,6 +5,7 @@
 
 mod support;
 
+mod allow_failed_only;
 mod claim_filter;
 mod completion_branches;
 mod completion_edges;

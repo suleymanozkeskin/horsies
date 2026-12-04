@@ -79,14 +79,14 @@ describe("specDataTextOf", () => {
 
     assert.equal(
       text,
-      '{"data_version":1,"name":"flow","definition_key":{"kind":"KEYED","key":"tests.flow.v1"},"on_error":"PAUSE",' +
+      '{"data_version":2,"name":"flow","definition_key":{"kind":"KEYED","key":"tests.flow.v1"},"on_error":"PAUSE",' +
         '"output":{"kind":"NODE","index":0},"success_policy":{"kind":"NO_POLICY"},' +
         '"queue_classes":{"default":"class_default"},"nodes":[' +
         taskNode(
           0,
           "ping",
-          '"task_name":"ping","input_json":"{}","dependencies":[],"args_from":{},"workflow_context_from":[],' +
-            '"allow_failed_dependencies":false,"join":{"kind":"ALL"}',
+          '"task_name":"ping","input_json":"{}","dependencies":[],"args_from":{},"graph_context_from":[],' +
+            '"allow_failed_dependencies":{"kind":"NONE"},"join":{"kind":"ALL"}',
         ) +
         "]}",
     );
@@ -101,7 +101,7 @@ describe("specDataTextOf", () => {
 
     assert.match(
       text,
-      /"node_id":"add","task_name":"add","input_json":"\{\\"a\\":2\}","dependencies":\[0\],"args_from":\{"b":0\},"workflow_context_from":\[\],"allow_failed_dependencies":true/,
+      /"node_id":"add","task_name":"add","input_json":"\{\\"a\\":2\}","dependencies":\[0\],"args_from":\{"b":0\},"graph_context_from":\[\],"allow_failed_dependencies":\{"kind":"ALL"\}/,
     );
   });
 
@@ -168,7 +168,7 @@ describe("specDataTextOf", () => {
 
     assert.match(
       text,
-      /"node_id":"leaf","task_name":"leaf","input_json":"\{\}".*"body":\{"kind":"SUB_WORKFLOW","definition_key":"tests.leaf.v1","params":"NOT_GIVEN"\}/,
+      /"node_id":"leaf","task_name":"leaf","input_json":"\{\}".*"body":\{"kind":"CHILD_GRAPH","definition_key":"tests.leaf.v1","params":"NOT_GIVEN"\}/,
     );
     assert.match(
       text,

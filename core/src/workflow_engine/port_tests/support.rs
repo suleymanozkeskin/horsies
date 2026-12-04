@@ -30,7 +30,7 @@ use crate::core::history::maintenance::coverage::{
 use crate::core::lifecycle::{OwnedClaim, TerminalizationOutcome};
 use crate::core::workflow::context::WORKFLOW_CTX_KWARG;
 use crate::core::workflow::handle_types::HandleResult;
-use crate::core::workflow::node::{JoinType, SubWorkflowParameters};
+use crate::core::workflow::node::{FailedDependencyTolerance, JoinType, SubWorkflowParameters};
 use crate::core::workflow::policy::{SuccessCase, SuccessPolicy};
 use crate::core::{
     AnyNode, OnError, OutcomeCode, RetrievalCode, RunState, SubWorkflowSummary, TaskError,
@@ -682,7 +682,7 @@ pub(super) fn task_node(index: usize, task_name: &str) -> AnyNode {
         workflow_context_from: None,
         queue: Some(PORT_QUEUE.to_owned()),
         priority: Some(100),
-        allow_failed_dependencies: false,
+        allow_failed_dependencies: FailedDependencyTolerance::None,
         join: JoinType::All,
         min_success: None,
         good_until: None,

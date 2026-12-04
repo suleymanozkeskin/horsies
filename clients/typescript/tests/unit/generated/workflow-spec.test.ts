@@ -29,14 +29,14 @@ const FIRST_NODE: SpecNode = {
   input_json: CHARGE_INPUT,
   dependencies: [],
   args_from: new Map(),
-  workflow_context_from: [],
-  allow_failed_dependencies: false,
+  graph_context_from: [],
+  allow_failed_dependencies: { kind: "NONE" },
   join: { kind: "ALL" },
   body: { kind: "TASK", queue: "default", priority: 100, task_options: { kind: "NO_OPTIONS" } },
 };
 
 const POLICY_AND_QUORUM: WorkflowSpecData = {
-  data_version: 1,
+  data_version: 2,
   name: "checkout",
   definition_key: { kind: "KEYED", key: "tests.checkout.v1" },
   on_error: "PAUSE",
@@ -61,7 +61,7 @@ const DAY_INPUT = String.raw`{"day":"2026-11-17"}`;
 const FETCH_OPTIONS = String.raw`{"retry_policy":null,"good_until":"2026-11-18T00:00:00+00:00","timeout_ms":5000,"execution":"ISOLATED","cancel_grace_ms":null}`;
 
 const EVERY_KIND: WorkflowSpecData = {
-  data_version: 1,
+  data_version: 2,
   name: "nightly",
   definition_key: { kind: "UNKEYED" },
   on_error: "FAIL",
@@ -76,8 +76,8 @@ const EVERY_KIND: WorkflowSpecData = {
       input_json: DAY_INPUT,
       dependencies: [],
       args_from: new Map(),
-      workflow_context_from: [],
-      allow_failed_dependencies: false,
+      graph_context_from: [],
+      allow_failed_dependencies: { kind: "NONE" },
       join: { kind: "ALL" },
       body: {
         kind: "TASK",
@@ -93,10 +93,10 @@ const EVERY_KIND: WorkflowSpecData = {
       input_json: DAY_INPUT,
       dependencies: [0],
       args_from: new Map([["rows", 0]]),
-      workflow_context_from: [],
-      allow_failed_dependencies: false,
+      graph_context_from: [],
+      allow_failed_dependencies: { kind: "NONE" },
       join: { kind: "ALL" },
-      body: { kind: "SUB_WORKFLOW", definition_key: "tests.report.v1", params: "GIVEN" },
+      body: { kind: "CHILD_GRAPH", definition_key: "tests.report.v1", params: "GIVEN" },
     },
     {
       index: 2,
@@ -105,8 +105,8 @@ const EVERY_KIND: WorkflowSpecData = {
       input_json: "{}",
       dependencies: [0, 1],
       args_from: new Map(),
-      workflow_context_from: ["fetch", "report"],
-      allow_failed_dependencies: true,
+      graph_context_from: ["fetch", "report"],
+      allow_failed_dependencies: { kind: "ALL" },
       join: { kind: "ANY" },
       body: { kind: "TASK", queue: "default", priority: 100, task_options: { kind: "NO_OPTIONS" } },
     },

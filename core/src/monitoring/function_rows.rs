@@ -28,15 +28,16 @@ use crate::core::task::error::{ContractCode, OperationalCode, OutcomeCode, Retri
 use crate::core::task::result::TaskResult;
 use crate::core::task::Execution;
 use crate::core::types::status::TaskStatus;
+use crate::core::workflow::node::FailedDependencyTolerance;
 use crate::db::{ParameterType, Row, TypedStatement};
 use crate::telemetry::trace_carrier::stored_trace_id_text;
 use crate::worker::executor::protocol::TaskOrigin;
 
 use super::models::{
-    Breakdown, BreakdownCounts, BreakdownGroup, ErrorCategory, GroupRow, ScheduleStateInfo,
-    StatusCount, TaskAttemptDetail, TaskDetail, TaskDetailNotFound, TaskDetailRead, TaskRowInfo,
-    TaskSummary, WorkflowEdge, WorkflowNodeDetail, WorkflowNodeSummary, WorkflowRunDetail,
-    WorkflowRunSummary,
+    Breakdown, BreakdownCounts, BreakdownGroup, ErrorCategory, GroupRow, NodeAllowFailed,
+    ScheduleStateInfo, StatusCount, TaskAttemptDetail, TaskDetail, TaskDetailNotFound,
+    TaskDetailRead, TaskRowInfo, TaskSummary, WorkflowEdge, WorkflowNodeDetail,
+    WorkflowNodeSummary, WorkflowRunDetail, WorkflowRunSummary,
 };
 use super::queries::{duration, elapsed, normalize_optional_text, TaskGroupBy};
 use super::timing::{
@@ -201,7 +202,8 @@ pub(super) static MONITORING_WORKFLOW_RUN: TypedStatement = TypedStatement::new(
     "monitoring_workflow_run",
     "SELECT row_kind, row_position, workflow_id, workflow_name, definition_key, status,
             created_at, started_at, completed_at, task_index, node_id, task_name, dependencies,
-            allow_failed_deps, is_subworkflow, sub_workflow_id, child_total, child_failed,
+            allow_failed_dependencies, allow_failed_dependency_indices, is_subworkflow,
+            sub_workflow_id, child_total, child_failed,
             trace_id, as_of, captured_since, timing_rows, node_created_at, node_task_id,
             child_created_at, child_completed_at, event_id, event_kind, occurred_at,
             terminalization_kind, location, task_id, enqueued_at, claimed_at,
@@ -925,7 +927,7 @@ struct NodeColumns {
     node_status: String,
     is_sub_workflow: bool,
     sub_workflow_id: Option<Uuid>,
-    allow_failed_dependencies: bool,
+    allow_failed_dependencies: NodeAllowFailed,
     started_at: Option<DateTime<Utc>>,
     completed_at: Option<DateTime<Utc>>,
     execution_seconds: Option<TimeDelta>,
@@ -999,9 +1001,7 @@ fn node_row(row: &Row, statement: &TypedStatement) -> Result<NodeRow, RowDecodeE
             node_status,
             is_sub_workflow: is_subworkflow,
             sub_workflow_id,
-            // The stored column name differs from the public name on purpose:
-            // the function output keeps the stored form.
-            allow_failed_dependencies: column(row, statement, "allow_failed_deps")?,
+            allow_failed_dependencies: node_allow_failed(row, statement)?,
             started_at,
             completed_at,
             execution_seconds,
@@ -1010,6 +1010,38 @@ fn node_row(row: &Row, statement: &TypedStatement) -> Result<NodeRow, RowDecodeE
         },
         dependencies,
         facts,
+    })
+}
+
+/// The tolerance of a `NODE` row: the columns `allow_failed_dependencies`
+/// (the kind) and `allow_failed_dependency_indices` (the list), read through
+/// [`FailedDependencyTolerance::from_stored`].
+///
+/// Pure. Outcomes: `Ok`; [`RowDecodeError`] for a column that does not
+/// decode, and for a pair that no writer writes (an unknown kind, a list on
+/// `NONE` or `ALL`, no list on `ONLY`, a list that is empty, not strictly
+/// ascending, or out of range).
+fn node_allow_failed(
+    row: &Row,
+    statement: &TypedStatement,
+) -> Result<NodeAllowFailed, RowDecodeError> {
+    let kind: String = column(row, statement, "allow_failed_dependencies")?;
+    let indices: Option<Vec<i32>> = column(row, statement, "allow_failed_dependency_indices")?;
+    let tolerance = FailedDependencyTolerance::from_stored(&kind, indices)
+        .map_err(|refused| shape(statement, format!("node tolerance: {refused}")))?;
+    Ok(match tolerance {
+        FailedDependencyTolerance::None => NodeAllowFailed::None,
+        FailedDependencyTolerance::All => NodeAllowFailed::All,
+        FailedDependencyTolerance::Only(tolerated) => NodeAllowFailed::Only {
+            dependency_indices: tolerated
+                .indices()
+                .iter()
+                .map(|index| {
+                    i32::try_from(*index)
+                        .expect("a tolerated index is below MAX_WORKFLOW_NODES, which fits i32")
+                })
+                .collect(),
+        },
     })
 }
 
@@ -1800,7 +1832,7 @@ mod tests {
                 node_status: status.to_owned(),
                 is_sub_workflow: false,
                 sub_workflow_id: None,
-                allow_failed_dependencies: false,
+                allow_failed_dependencies: NodeAllowFailed::None,
                 started_at: None,
                 completed_at: None,
                 execution_seconds: None,

@@ -2338,3 +2338,232 @@ replace = '''
 command = 'uvx --with pyyaml pytest .github/scripts/test_group_verify.py::test_the_contract_check_of_a_program_commit_compares_with_its_checkpoint'
 expect = "fail"
 timeout_minutes = 10
+# ---- Spec data: the dependencies of a node name each node at most once ----
+# The mutation removes the repeat test, so a repeated dependency parses and its node waits for ever.
+[[check]]
+id = "spec-data-dependency-no-repeat"
+file = "core/src/workflow_engine/spec_data.rs"
+find = '''
+        if !named.insert(position) {
+'''
+replace = '''
+        if false {
+'''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::spec_data::tests::a_repeated_dependency_is_refused_at_its_item --exact'
+expect = "fail"
+# ---- The failure tolerance ONLY: readiness, start, parse, monitoring read, fingerprint ----
+# The mutation counts every failed or skipped dependency of an ONLY node, so a tolerated failure skips the node.
+[[check]]
+id = "allow-failed-only-tolerates-listed"
+file = "core/migrations/1038_allow_failed_only.sql"
+find = '''
+                   WHEN 'ONLY' THEN c.strict_failed_or_skipped > 0
+'''
+replace = '''
+                   WHEN 'ONLY' THEN c.failed_or_skipped > 0
+'''
+command = 'cargo test -p horsies-core --lib -- sql_tests::allow_failed_only_sql::allow_failed_only_cases_pass --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_afonly1_" }
+# The mutation tolerates every dependency of an ONLY node, so a failure of a dependency that it does not list runs it.
+[[check]]
+id = "allow-failed-only-strict-unlisted"
+file = "core/migrations/1038_allow_failed_only.sql"
+find = '''
+                   WHEN 'ONLY' THEN c.strict_failed_or_skipped > 0
+'''
+replace = '''
+                   WHEN 'ONLY' THEN FALSE
+'''
+command = 'cargo test -p horsies-core --lib -- sql_tests::allow_failed_only_sql::allow_failed_only_cases_pass --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_afonly2_" }
+# The mutation counts only FAILED as strict, so a SKIPPED dependency that the node does not list runs it.
+[[check]]
+id = "allow-failed-only-skipped-is-strict"
+file = "core/migrations/1038_allow_failed_only.sql"
+find = '''
+                       WHERE s.status IN ('FAILED', 'SKIPPED')
+                         AND s.node_index <> ALL (coalesce(d.allow_failed_dependency_indices, ARRAY[]::integer[]))
+'''
+replace = '''
+                       WHERE s.status = 'FAILED'
+                         AND s.node_index <> ALL (coalesce(d.allow_failed_dependency_indices, ARRAY[]::integer[]))
+'''
+command = 'cargo test -p horsies-core --lib -- sql_tests::allow_failed_only_sql::allow_failed_only_cases_pass --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_afonly3_" }
+# The mutation lets a NONE node run after a failed or skipped dependency.
+[[check]]
+id = "allow-failed-none-arm"
+file = "core/migrations/1038_allow_failed_only.sql"
+find = '''
+                   WHEN 'NONE' THEN c.failed_or_skipped > 0
+'''
+replace = '''
+                   WHEN 'NONE' THEN FALSE
+'''
+command = 'cargo test -p horsies-core --lib -- sql_tests::allow_failed_only_sql::allow_failed_only_cases_pass --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_afnone1_" }
+# The mutation skips an ALL node after a failed or skipped dependency, as a NONE node.
+[[check]]
+id = "allow-failed-all-arm"
+file = "core/migrations/1038_allow_failed_only.sql"
+find = '''
+                   WHEN 'ALL' THEN FALSE
+'''
+replace = '''
+                   WHEN 'ALL' THEN c.failed_or_skipped > 0
+'''
+command = 'cargo test -p horsies-core --lib -- sql_tests::allow_failed_only_sql::allow_failed_only_cases_pass sql_tests::baseline_workflow_functions::workflow_function_cases_pass workflow_engine::port_tests::dataflow'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_afall1_" }
+# The mutation stores every dependency of an ONLY node as its list.
+[[check]]
+id = "allow-failed-only-start-writes-list"
+file = "core/migrations/1038_allow_failed_only.sql"
+find = '''
+           n.allow_failed_dependencies, n.tolerated_indices,
+'''
+replace = '''
+           n.allow_failed_dependencies, CASE WHEN n.allow_failed_dependencies = 'ONLY' THEN n.dependencies END,
+'''
+command = 'cargo test -p horsies-core --lib -- sql_tests::allow_failed_only_sql::allow_failed_only_cases_pass --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_afonly4_" }
+# The mutation removes the list array from the length check, so a list array of another length starts.
+[[check]]
+id = "allow-failed-tree-check-list-cardinality"
+file = "core/migrations/1038_allow_failed_only.sql"
+find = '''
+              cardinality(p_node_allow_failed_dependency_indices),
+'''
+replace = '''
+'''
+command = 'cargo test -p horsies-core --lib -- sql_tests::allow_failed_only_sql::allow_failed_only_cases_pass --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_afonly5_" }
+# The mutation gives the NODE row of the run read no list, so an ONLY node does not read.
+[[check]]
+id = "allow-failed-only-monitoring-node-row-list"
+file = "core/migrations/1038_allow_failed_only.sql"
+find = '''
+           n.allow_failed_dependencies, n.allow_failed_dependency_indices,
+'''
+replace = '''
+           n.allow_failed_dependencies, NULL::integer[],
+'''
+command = 'cargo test -p horsies-core --lib -- monitoring::tests::an_only_node_reads_with_its_tolerated_dependencies --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_afmon2_" }
+# The mutation parses ONLY on join ANY.
+[[check]]
+id = "spec-data-only-requires-join-all"
+file = "core/src/workflow_engine/spec_data.rs"
+find = '''
+        (SpecAllowFailed::Only { .. }, SpecJoin::Any) => {
+            Err(ToleranceRefused::OnlyWithoutJoinAll {
+                join: OtherJoin::Any,
+            })
+        }
+'''
+replace = '''
+        (SpecAllowFailed::Only { dependencies }, SpecJoin::Any) => {
+            tolerated_dependencies(dependencies, node_dependencies, node_count)
+                .map(FailedDependencyTolerance::Only)
+        }
+'''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::spec_data::tests::an_only_tolerance_on_join_any_is_refused --exact'
+expect = "fail"
+# The mutation parses ONLY on join QUORUM.
+[[check]]
+id = "spec-data-only-requires-join-all-not-quorum"
+file = "core/src/workflow_engine/spec_data.rs"
+find = '''
+        (SpecAllowFailed::Only { .. }, SpecJoin::Quorum { .. }) => {
+            Err(ToleranceRefused::OnlyWithoutJoinAll {
+                join: OtherJoin::Quorum,
+            })
+        }
+'''
+replace = '''
+        (SpecAllowFailed::Only { dependencies }, SpecJoin::Quorum { .. }) => {
+            tolerated_dependencies(dependencies, node_dependencies, node_count)
+                .map(FailedDependencyTolerance::Only)
+        }
+'''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::spec_data::tests::an_only_tolerance_on_join_quorum_is_refused --exact'
+expect = "fail"
+# The mutation parses an empty ONLY list; only the node insert refuses it, later.
+[[check]]
+id = "spec-data-only-list-not-empty"
+file = "core/src/workflow_engine/spec_data.rs"
+find = '''
+    if listed.is_empty() {
+'''
+replace = '''
+    if false {
+'''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::spec_data::tests::an_empty_only_list_is_refused --exact'
+expect = "fail"
+# The mutation parses an ONLY list item that is not a dependency of the node.
+[[check]]
+id = "spec-data-only-names-a-dependency"
+file = "core/src/workflow_engine/spec_data.rs"
+find = '''
+    if !node_dependencies.contains(&position) {
+'''
+replace = '''
+    if false {
+'''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::spec_data::tests::an_only_list_that_names_no_dependency_of_the_node_is_refused --exact'
+expect = "fail"
+# The mutation parses an ONLY list that repeats an index.
+[[check]]
+id = "spec-data-only-strictly-ascending"
+file = "core/src/workflow_engine/spec_data.rs"
+find = '''
+    if previous.is_some_and(|previous| position <= previous) {
+'''
+replace = '''
+    if previous.is_some_and(|previous| position < previous) {
+'''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::spec_data::tests::an_only_list_that_is_not_strictly_ascending_is_refused --exact'
+expect = "fail"
+# The mutation reads a stored ONLY tolerance as ALL.
+[[check]]
+id = "monitoring-reads-only-with-its-list"
+file = "core/src/core/workflow/node.rs"
+find = '''
+            ("ONLY", Some(indices)) => ToleratedDependencies::from_stored(indices).map(Self::Only),
+'''
+replace = '''
+            ("ONLY", Some(_)) => Ok(Self::All),
+'''
+command = 'cargo test -p horsies-core --lib -- monitoring::tests::an_only_node_reads_with_its_tolerated_dependencies --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_afmon1_" }
+# The mutation gives ONLY the version-1 form of ALL, so a start with an ONLY node writes fingerprint version 1.
+[[check]]
+id = "fingerprint-version-2-for-only"
+file = "core/src/workflow_engine/start_statement.rs"
+find = '''
+        FailedDependencyTolerance::Only(_) => Err(HasOnly),
+'''
+replace = '''
+        FailedDependencyTolerance::Only(_) => Ok(true),
+'''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::start_statement::tests::a_start_with_an_only_node_writes_fingerprint_version_2 workflow_engine::start_statement::tests::a_start_without_only_writes_version_1'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_affp1_" }

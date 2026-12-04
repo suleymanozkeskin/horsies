@@ -38,6 +38,49 @@ there is no migration contract between pre-1.0 versions.
   write both columns. The migration is `Exclusive` and runs in the advance
   to release line 3.
 
+- **Breaking: a node can tolerate the failure of chosen dependencies
+  (migration 1038).** The tolerance of a node is one of `NONE` (a failed or
+  skipped dependency skips the node), `ALL` (the node runs after every
+  dependency ended) and `ONLY` with a list of dependency indexes (the listed
+  dependencies are tolerated; a failed or skipped dependency that is not
+  listed skips the node). `ONLY` is valid only with join `all`; joins `any`
+  and `quorum` do not read the tolerance. The input member of a tolerated
+  dependency that ended `SKIPPED` holds `UPSTREAM_SKIPPED`, as under `ALL`.
+  - Workflow spec data is version 2: `nodes[i].allow_failed_dependencies` is
+    `{"kind": "NONE"}`, `{"kind": "ALL"}` or
+    `{"kind": "ONLY", "dependencies": [i, ...]}`, the list strictly ascending,
+    not empty, each item a dependency of the node. The body kind of a child
+    graph node is `CHILD_GRAPH` (was `SUB_WORKFLOW`), the value of its stored
+    `node_kind`, and the node member `workflow_context_from` is
+    `graph_context_from`. The core refuses version 1 and each rule at its
+    field path. The Python, Rust and TypeScript clients write `ALL` for
+    `allow_failed_dependencies=True` and `NONE` otherwise; their
+    `workflow_context_from` options keep their names.
+  - Migration 1038 (online, in the advance to release line 3): the readiness
+    of `horsies_run_promote_level` applies the tolerance per dependency; the
+    start functions `horsies_run_start`, `horsies_run_child_start`,
+    `horsies_run_start_tree`, `horsies_run_start_nodes` and
+    `horsies_run_tree_check` take the kind and the list of each node in place
+    of the boolean, and the old forms are dropped; `horsies_monitoring_run`
+    gives the columns `allow_failed_dependencies` and
+    `allow_failed_dependency_indices` in place of `allow_failed_deps`. No
+    table changes.
+  - Monitoring: `allow_failed_dependencies` of a run node is
+    `{"kind": "none"}`, `{"kind": "all"}` or
+    `{"kind": "only", "dependency_indices": [i, ...]}` in place of a boolean
+    (`NodeAllowFailed`).
+  - A start with an `ONLY` node stores start command fingerprint version 2;
+    a start without one keeps version 1 and its digest.
+
+- **The core refuses a repeated node in a node's dependencies.** The parse
+  of workflow spec data refuses a `dependencies` item that names the node of
+  an earlier item of the same node, at the field path
+  `nodes[i].dependencies[k]` of the repeat. The order of the list stays free.
+  Before, a repeat was stored, and readiness counted it twice against the
+  node rows of the dependencies, so the node stayed `PENDING`. No client
+  sends a repeat: the Python, Rust and TypeScript spec builders keep each
+  dependency once.
+
 - **Web UI: run states and task origin.** The run list filter and the run views
   use the run states `ACTIVE`, `PAUSED`, `BLOCKED`,
   `RUNNING_IF_NOT_COMPLETE_ACTIONS`, `COMPLETED`, `FAILED`, `CANCELLED` and
