@@ -128,6 +128,8 @@ WORKER_ID: Final = 'worker-1'
 BODY_LOGGER: Final = 'horsies.test_attempt_span'
 SCENARIO_TIMEOUT_S: Final = 5.0
 """The longest wait of a test for a thread of the code under test."""
+LOWERED_BODY_BYTES: Final = 10
+"""The frame body bound of a test that puts an envelope above it."""
 
 APP = Horsies(
     AppConfig(
@@ -604,6 +606,30 @@ class TestTheStatusOfTheSpan:
         assert attempt.status.status_code == StatusCode.ERROR
         assert (attempt.attributes or {})['error.type'] == 'LIMIT_REACHED'
         assert [event.name for event in attempt.events] == []
+
+    def test_an_error_above_the_bound_ends_with_the_code_that_is_stored(
+        self,
+        traced: _Traced,
+        task_loop: TaskLoop,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The envelope of the task's own error is above a lowered frame body
+        bound: the span and the stored envelope both end with the over-bound
+        error, and the stored data keeps the code of the refused error."""
+        monkeypatch.setattr(child_runner, 'MAX_BODY_BYTES', LOWERED_BODY_BYTES)
+
+        returned = _run_isolated('returns_error', NO_CARRIER, task_loop)
+
+        attempt = traced.one('run returns_error')
+        assert attempt.status.status_code == StatusCode.ERROR
+        assert (attempt.attributes or {})['error.type'] == 'WORKER_SERIALIZATION_ERROR'
+        match returned:
+            case SetRunning(result=ResultEnvelope(text=text)):
+                assert text == core.error_over_bound_envelope_text(
+                    'returns_error', 'LIMIT_REACHED',
+                )
+            case _:
+                raise AssertionError(f'the run did not set RUNNING: {returned!r}')
 
     def test_an_exception_of_the_body_is_recorded_before_its_mapped_code(
         self,

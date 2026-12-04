@@ -85,7 +85,6 @@ from horsies.core.worker.shared_child import (
     SeatLoop,
     SeatReturn,
     StoppedBeforeRunning,
-    bounded_result_frame,
 )
 from tests.fixtures.core_frames import (
     async_work,
@@ -155,7 +154,7 @@ class _RecordingWriter:
     def send(self, frame: ChildFrame) -> None:
         self.frames.append(frame)
 
-    def send_result(self, task_name: str, frame: FrameWithResult) -> None:
+    def send_result(self, frame: FrameWithResult) -> None:
         self.frames.append(frame)
 
     def set_progress(self, frame: EndProgressFrame) -> None:
@@ -2199,69 +2198,6 @@ class TestFrameWriter:
             writer.send(ReadyFrame(pid=3, rss=RssMb(1.0)))
         assert exits[0][1] == shared_child.CHILD_DEFECT_EXIT_CODE
         unblock.set()
-
-    def test_results_are_bounded_in_the_writer_thread(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        monkeypatch.setattr(child_main, 'MAX_BODY_BYTES', 10)
-        written: list[ChildFrame] = []
-        writer = FrameWriter(written.append, capacity=2)
-        assert writer.start().is_ok()
-        big = SharedResultFrame(
-            dispatch=4,
-            task_id=_task_id(4),
-            end=ResultEnvelope('x' * 11),
-            started=StartReported(STARTED_AT),
-            rss=RssMb(1.0),
-        )
-        writer.send_result('fetch', big)
-        writer.close(RUN_TIMEOUT_S)
-
-        match written:
-            case [SharedResultFrame(end=ResultEnvelope(text=text))]:
-                assert text == core.result_over_bound_envelope_text('fetch')
-            case _:
-                raise AssertionError(written)
-
-
-class TestBoundedResultFrame:
-    def test_a_leftover_cancel_report_bounds_what_the_task_returned(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        monkeypatch.setattr(child_main, 'MAX_BODY_BYTES', 10)
-        frame = LeftoverCancelFrame(
-            dispatch=1,
-            task_id=_task_id(1),
-            returned=ResultEnvelope('x' * 11),
-            started_at=STARTED_AT,
-        )
-
-        bounded = bounded_result_frame('fetch', frame)
-
-        assert isinstance(bounded, LeftoverCancelFrame)
-        assert bounded.returned.text == core.result_over_bound_envelope_text('fetch')
-
-    def test_a_timed_out_end_passes_unchanged(self) -> None:
-        frame = SharedResultFrame(
-            dispatch=1,
-            task_id=_task_id(1),
-            end=SeatTimedOut(),
-            started=StartNotReported(),
-            rss=RssMb(1.0),
-        )
-        assert bounded_result_frame('x', frame) == frame
-
-    def test_a_result_within_the_bound_passes_unchanged(self) -> None:
-        frame = SharedResultFrame(
-            dispatch=1,
-            task_id=_task_id(1),
-            end=ResultEnvelope('{}'),
-            started=StartReported(STARTED_AT),
-            rss=RssMb(1.0),
-        )
-        assert bounded_result_frame('x', frame) == frame
 
 
 RUN_FRAMES: Final = 4

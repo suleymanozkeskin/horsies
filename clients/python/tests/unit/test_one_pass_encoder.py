@@ -62,7 +62,12 @@ from horsies.core.worker.child_frames import (
     encode_child_frame,
 )
 from horsies.core.worker.child_main import write_child_frame
-from horsies.core.worker.run_return import NothingRaised, ResultEnvelope, ResultFailed
+from horsies.core.worker.run_return import (
+    NothingRaised,
+    ResultEnvelope,
+    ResultFailed,
+    ResultSucceeded,
+)
 from tests.fixtures.run_return import STARTED_AT
 
 pytestmark = [
@@ -852,7 +857,7 @@ def test_a_result_at_the_bound_is_written() -> None:
 
 
 def test_the_over_bound_response_is_the_text_of_the_core() -> None:
-    response = child_runner._result_over_bound_response('t')  # pyright: ignore[reportPrivateUsage]
+    response = child_runner.over_bound_result('t', ResultSucceeded())
 
     assert response.envelope.text == core.result_over_bound_envelope_text('t')
     assert response.outcome == ResultFailed(SERIALIZATION_ERROR, NothingRaised())

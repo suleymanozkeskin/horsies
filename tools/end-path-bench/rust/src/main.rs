@@ -342,6 +342,25 @@ big_tasks!("tagged", Tagged, tagged, big_tagged_async "big_tagged_async", big_ta
 big_tasks!("ints", Vec<i64>, ints, big_ints_async "big_ints_async", big_ints_thread "big_ints_thread", big_ints_isolated "big_ints_isolated");
 big_tasks!("page", Page, page, big_page_async "big_page_async", big_page_thread "big_page_thread", big_page_isolated "big_page_isolated");
 
+/// The input arm: a large text input; returns its length.
+#[task("in_str_async", execution = shared_async, timeout_ms = 60_000)]
+pub async fn in_str_async(rt: TaskRuntime, text: String) -> Result<i64, TaskError<Infallible>> {
+    note_return(&rt, "in_str");
+    Ok(i64::try_from(text.len()).expect("a length fits an i64"))
+}
+
+#[blocking_task("in_str_thread", execution = shared_thread, timeout_ms = 60_000)]
+pub fn in_str_thread(rt: TaskRuntime, text: String) -> Result<i64, TaskError<Infallible>> {
+    note_return(&rt, "in_str");
+    Ok(i64::try_from(text.len()).expect("a length fits an i64"))
+}
+
+#[blocking_task("in_str_isolated", timeout_ms = 60_000)]
+pub fn in_str_isolated(rt: TaskRuntime, text: String) -> Result<i64, TaskError<Infallible>> {
+    note_return(&rt, "in_str");
+    Ok(i64::try_from(text.len()).expect("a length fits an i64"))
+}
+
 /// Sleeps past its deadline. The deadline fires the cancel signal, and the
 /// body ends at once (a body that runs past the cancel grace needs a second
 /// cancel, which closes the child).
@@ -404,7 +423,7 @@ fn build_app() -> Result<Horsies, String> {
         ($($name:ident),*) => { $( $name::register(&mut app).map_err(|e| e.to_string())?; )* };
     }
     all_big!(register);
-    register!(short_async, short_thread, keeper_thread);
+    register!(short_async, short_thread, keeper_thread, in_str_async, in_str_thread, in_str_isolated);
     app.on_child_start(start_child);
     app.on_event::<AttemptEnded>("bench_ended", async |event: AttemptEnded| -> Result<(), HandlerError> {
         let end = format!("{:?}", event.end);
@@ -430,6 +449,11 @@ fn arg(item: &PlanItem, name: &str) -> f64 {
     item.args.get(name).copied().unwrap_or(0.0)
 }
 
+/// The text input of an `in_str_*` item: `size` bytes of JSON text.
+fn input_text(item: &PlanItem) -> String {
+    "x".repeat(arg(item, "size") as usize - 2)
+}
+
 async fn send_one(app: &Horsies, item: &PlanItem) -> Result<String, String> {
     let return_at = arg(item, "return_at");
     let slot = arg(item, "slot") as u32;
@@ -446,6 +470,9 @@ async fn send_one(app: &Horsies, item: &PlanItem) -> Result<String, String> {
         "short_async" => short_async::send(app, seq).await.map(|h| h.task_id().to_string()).map_err(|e| e.to_string()),
         "short_thread" => short_thread::send(app, seq).await.map(|h| h.task_id().to_string()).map_err(|e| e.to_string()),
         "keeper_thread" => keeper_thread::send(app, seq).await.map(|h| h.task_id().to_string()).map_err(|e| e.to_string()),
+        "in_str_async" => in_str_async::send(app, input_text(item)).await.map(|h| h.task_id().to_string()).map_err(|e| e.to_string()),
+        "in_str_thread" => in_str_thread::send(app, input_text(item)).await.map(|h| h.task_id().to_string()).map_err(|e| e.to_string()),
+        "in_str_isolated" => in_str_isolated::send(app, input_text(item)).await.map(|h| h.task_id().to_string()).map_err(|e| e.to_string()),
         other => Err(format!("unknown task {other}")),
     }
 }

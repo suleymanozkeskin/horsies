@@ -68,7 +68,11 @@ the encoder of the core wrote (``encode_ok_value``), which Python holds no
 @dataclass(frozen=True, slots=True)
 class ResultEnvelope:
     """The run produced its result envelope: the task's value or its task
-    error, as the JSON text that the worker stores."""
+    error, as the JSON text that the worker stores. The text is at most the
+    frame body bound (``MAX_BODY_BYTES``): only ``child_runner.encoded_result``
+    and the over-bound error that it falls back to
+    (``child_runner.over_bound_result``) build one, so a frame sends it as it
+    is."""
 
     text: ResultText
 

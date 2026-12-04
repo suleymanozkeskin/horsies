@@ -13,7 +13,8 @@
 //   calls; the product keeps no record of them.
 // - `keys`: the time of one `Object.keys` call on the record value, measured in the start hook on the same object.
 //
-// `node bench.ts send <plan.json>` sends the tasks of a plan and writes their ids to `$BENCH_OUT/sent.json`.
+// `node bench.ts send <plan.json>` sends the tasks of a plan and writes their ids to `$BENCH_OUT/sent.json`. An
+// `in_str_*` item builds its text input of `size` bytes in the sender (the input arm of the size sweep).
 // `node bench.ts worker --profile <mode>` runs the worker. A JavaScript string holds at most about 512 MiB, so a text
 // value is an array of strings of at most `TEXT_PART_BYTES` each.
 
@@ -295,7 +296,26 @@ const shortAsync = defineTask({ name: "short_async", input: { seq: h.int() }, ou
 const shortThread = defineTask({ name: "short_thread", input: { seq: h.int() }, output: h.int(), execution: "SHARED_THREAD", timeoutMs: SHORT_TIMEOUT_MS });
 const keeperThread = defineTask({ name: "keeper_thread", input: { seq: h.int() }, output: h.int(), execution: "SHARED_THREAD", timeoutMs: KEEPER_TIMEOUT_MS });
 
-const TASKS = new Map<string, unknown>([...BIG.entries(), ["short_async", shortAsync], ["short_thread", shortThread], ["keeper_thread", keeperThread]]);
+const IN_TASKS = new Map(
+  ["async", "thread", "isolated"].map((mode) => [
+    `in_str_${mode}`,
+    defineTask({
+      name: `in_str_${mode}`,
+      input: { text: h.array(h.string()) },
+      output: h.int(),
+      execution: (mode === "async" ? "SHARED_ASYNC" : mode === "thread" ? "SHARED_THREAD" : "ISOLATED") as "SHARED_ASYNC",
+      timeoutMs: BIG_TIMEOUT_MS,
+    }),
+  ]),
+);
+
+const TASKS = new Map<string, unknown>([
+  ...BIG.entries(),
+  ...IN_TASKS.entries(),
+  ["short_async", shortAsync],
+  ["short_thread", shortThread],
+  ["keeper_thread", keeperThread],
+]);
 
 const config: HorsiesConfig = {
   databaseOutageTolerance: OutageTolerance.none(),
@@ -374,6 +394,14 @@ for (const [name, task] of BIG.entries()) {
   });
 }
 
+// The input arm: a large text input (parts of at most `TEXT_PART_BYTES`); returns the number of parts.
+for (const task of IN_TASKS.values()) {
+  app.implement(task, async ({ text }, runtime) => {
+    noteReturn(runtime.taskId, "in_str", 0);
+    return runtime.ok(text.length);
+  });
+}
+
 app.implement(shortAsync, async ({ seq }, runtime) => {
   noteShort(runtime.taskId);
   await sleep(SHORT_SLEEP_MS, undefined, { signal: runtime.signal });
@@ -425,7 +453,8 @@ async function sendPlan(planPath: string): Promise<number> {
 
   for (const item of plan) {
     await sleep(Math.max(0, item.at * 1000 - Date.now()));
-    const result = await app.send(TASKS.get(item.task) as typeof shortAsync, item.args as never);
+    const args = item.task.startsWith("in_str_") ? { text: textParts(item.args["size"] ?? 0) } : item.args;
+    const result = await app.send(TASKS.get(item.task) as typeof shortAsync, args as never);
 
     if (!result.ok) {
       process.stderr.write(`bench: send of ${item.task} failed: ${JSON.stringify(result.error)}\n`);

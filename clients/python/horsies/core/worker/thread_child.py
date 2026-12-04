@@ -180,7 +180,7 @@ class FrameSink(Protocol):
 
     def send(self, frame: ChildFrame) -> None: ...
 
-    def send_result(self, task_name: str, frame: SharedResultFrame) -> None: ...
+    def send_result(self, frame: SharedResultFrame) -> None: ...
 
     def set_progress(self, frame: EndProgressFrame) -> None: ...
 
@@ -939,7 +939,6 @@ class ThreadRunTable:
                 case _ as unreachable:
                     assert_never(unreachable)
             self._writer.send_result(
-                run.frame.task_name,
                 SharedResultFrame(
                     dispatch=dispatch,
                     task_id=run.frame.task_id,

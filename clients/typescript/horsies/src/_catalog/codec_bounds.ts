@@ -31,3 +31,15 @@ export const RESULT_OVER_BOUND_MESSAGE = "the result is above the 1073741780 byt
 export const RESULT_OVER_BOUND_TASK_NAME_KEY = "task_name";
 
 export const RESULT_OVER_BOUND_BYTES_KEY = "result_bytes_above";
+
+export const REFUSED_OUTCOME_KEY = "refused_outcome";
+
+export const REFUSED_OUTCOME_VALUE = "value";
+
+export const MAX_EXCEPTION_TEXT_BYTES = 16_384;
+
+export const MAX_TRACEBACK_BYTES = 65_536;
+
+export const EXCEPTION_CUT_MARK = "[cut]";
+
+export const MIN_STORED_SIZE = 2_097_152;

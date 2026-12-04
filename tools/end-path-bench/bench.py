@@ -8,6 +8,21 @@ the cell recorded and writes one table per pass-rule line.
   cell under ``DIR``), then write the tables.
 - ``bench.py tables --out DIR``: write the tables of the cells in ``DIR``.
 
+- ``bench.py run --matrix sweep ...``: the size sweep of the result-size
+  study: one large text result of 64 to 512 MiB (``sNNN``), two or four large
+  results at once (``c2s128``, ``c4s64``), one large task input (``inNNN``)
+  and the result columns at ``SET STORAGE EXTERNAL`` (``extNNN``), with the
+  memory of each container polled every ``MEMORY_POLL_S`` seconds.
+- ``bench.py sweep-tables --out DIR``: the memory multiples of the sweep.
+- ``bench.py bisect --out DIR --client C --size-mib N --side worker|postgres``:
+  the lowest cap of one container, in steps of ``--step-mib``, with no
+  ``oom_kill`` and the result stored.
+
+The sweep is an out-of-memory probe: it runs only on the Linux lab host,
+inside containers with ``--memory`` equal to ``--memory-swap``. The driver
+refuses to start elsewhere, and stops the run when the host kernel log has a
+new global out-of-memory kill.
+
 Environment: ``BENCH_WORKER_MEMORY`` and ``BENCH_PG_MEMORY`` set the memory
 caps (default 4 GiB and 2,816 MiB: their sum stays below the 7.5 GiB of the
 lab host). ``BENCH_KEEP_VALUES=1`` makes the Python child keep each value
@@ -28,8 +43,9 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
 from collections.abc import Callable
@@ -42,11 +58,18 @@ SEATS: Final = 16
 NETWORK: Final = 'end-path-bench-net'
 PG: Final = 'end-path-bench-pg'
 BURN: Final = 'end-path-bench-burn'
+SENDER: Final = 'end-path-bench-sender'
 WORKER: Final = 'end-path-bench-worker'
 PG_IMAGE: Final = 'docker.io/library/postgres:18'
 PG_MEMORY: Final = os.environ.get('BENCH_PG_MEMORY', '2816m')
 WORKER_MEMORY: Final = os.environ.get('BENCH_WORKER_MEMORY', '4g')
 BURN_MEMORY: Final = '64m'
+SENDER_MEMORY: Final = os.environ.get('BENCH_SENDER_MEMORY', '3g')
+SENDER_BOUND_S: Final = 300.0
+MEMORY_POLL_S: Final = 0.05
+SWEEP_SIZES_MIB: Final = (64, 128, 256, 512)
+CGROUP_CONTROLLERS: Final = Path('/sys/fs/cgroup/cgroup.controllers')
+GLOBAL_OOM_MARK: Final = 'Out of memory: Killed process'
 # With the worker, 2 runnable processes per vCPU on the 2-vCPU lab host:
 # 3 busy loops plus the worker process.
 BURNERS_WITH_WORKER_AT_TWO_PER_VCPU: Final = 3
@@ -80,6 +103,16 @@ DEADLINE_MESSAGE: Final = 'a task reached its timeout_ms'
 
 
 @dataclass(frozen=True)
+class Caps:
+    """The memory caps of the worker and Postgres containers (docker syntax: ``4g``, ``2816m``)."""
+    worker: str
+    postgres: str
+
+
+DEFAULT_CAPS: Final = Caps(worker=WORKER_MEMORY, postgres=PG_MEMORY)
+
+
+@dataclass(frozen=True)
 class Big:
     kind: str
     size: int
@@ -94,6 +127,8 @@ class Cell:
     scenario: str
     bigs: tuple[Big, ...]
     shorts: bool
+    inputs: bool = False
+    storage: str = 'default'
 
     @property
     def name(self) -> str:
@@ -166,6 +201,8 @@ def matrix() -> list[Cell]:
 
 
 def value_specs(cell: Cell) -> list[dict[str, Any]]:
+    if cell.inputs:
+        return []
     counts: dict[tuple[str, int], int] = {}
     for big in cell.bigs:
         counts[(big.kind, big.size)] = counts.get((big.kind, big.size), 0) + 1
@@ -174,6 +211,11 @@ def value_specs(cell: Cell) -> list[dict[str, Any]]:
 
 def send_plan(cell: Cell, now: float) -> list[dict[str, Any]]:
     """The tasks to send, each at its time (epoch seconds)."""
+    if cell.inputs:
+        return [
+            {'at': now, 'task': f'in_str_{cell.mode}', 'role': 'big', 'args': {'size': big.size}}
+            for big in cell.bigs
+        ]
     start = now + LEAD_S
     return_at = start + RETURN_AFTER_SEND_S
     plan: list[dict[str, Any]] = []
@@ -223,9 +265,13 @@ def running(name: str) -> bool:
     return done.stdout.strip() == 'true'
 
 
-def cgroup_file(name: str, file_name: str) -> Path:
+def cgroup_dir(name: str) -> Path:
     container_id = sh(['docker', 'inspect', '-f', '{{.Id}}', name]).stdout.strip()
-    return Path(f'/sys/fs/cgroup/system.slice/docker-{container_id}.scope/{file_name}')
+    return Path(f'/sys/fs/cgroup/system.slice/docker-{container_id}.scope')
+
+
+def cgroup_file(name: str, file_name: str) -> Path:
+    return cgroup_dir(name) / file_name
 
 
 def oom_kills(name: str) -> int:
@@ -260,25 +306,25 @@ def wait_postgres() -> None:
     raise RuntimeError('postgres did not start')
 
 
-def restart_postgres() -> None:
+def restart_postgres(caps: Caps) -> None:
     """A fresh Postgres process per cell: its memory peak counts that cell only."""
     if not running(PG):
-        start_postgres()
-    sh(['docker', 'update', '--memory', PG_MEMORY, '--memory-swap', PG_MEMORY, PG])
+        start_postgres(caps)
+    sh(['docker', 'update', '--memory', caps.postgres, '--memory-swap', caps.postgres, PG])
     sh(['docker', 'restart', '-t', '10', PG])
     wait_postgres()
     time.sleep(1.0)
     wait_postgres()
 
 
-def start_postgres() -> None:
+def start_postgres(caps: Caps) -> None:
     if running(PG):
         return
     sh(['docker', 'rm', '-f', '-v', PG], check=False)
     sh(['docker', 'network', 'create', NETWORK], check=False)
     sh([
-        'docker', 'run', '-d', '--name', PG, '--network', NETWORK, '--memory', PG_MEMORY,
-        '--memory-swap', PG_MEMORY, '-e', 'POSTGRES_HOST_AUTH_METHOD=trust', '--shm-size', '256m',
+        'docker', 'run', '-d', '--name', PG, '--network', NETWORK, '--memory', caps.postgres,
+        '--memory-swap', caps.postgres, '-e', 'POSTGRES_HOST_AUTH_METHOD=trust', '--shm-size', '256m',
         PG_IMAGE, '-c', 'max_connections=200',
     ])
     wait_postgres()
@@ -397,20 +443,162 @@ def wait_for(task_ids: list[str], bound_s: float, cap_hit: Callable[[], bool]) -
     return rows
 
 
-def run_cell(cell: Cell, cell_dir: Path) -> None:
-    """Run one cell and leave its records in ``cell_dir``."""
-    cell_dir.mkdir(parents=True, exist_ok=True)
-    for stale in cell_dir.iterdir():
-        stale.unlink()
-    meta: dict[str, Any] = {'cell': asdict(cell), 'name': cell.name, 'started': time.time()}
-    start_postgres()
-    restart_postgres()
-    meta['caps'] = {'worker': WORKER_MEMORY, 'postgres': PG_MEMORY}
-    pg_oom_before = oom_kills(PG)
-    psql(f'DROP DATABASE IF EXISTS {CELL_DB}')
-    psql(f'CREATE DATABASE {CELL_DB} TEMPLATE tpl_{cell.client}')
-    set_load(cell.load)
-    sh(['docker', 'rm', '-f', '-v', WORKER], check=False)
+class HostOutOfMemory(RuntimeError):
+    """The host kernel killed a process by a global out-of-memory kill: a
+    process outside every container cap. The sweep stops."""
+
+
+def require_capped_linux_host() -> None:
+    """The sweep is an out-of-memory probe: refuse to run without the cgroup v2
+    hierarchy of a Linux host (the lab host), so it never runs as a bare
+    process on another machine."""
+    if sys.platform != 'linux' or not CGROUP_CONTROLLERS.exists():
+        raise SystemExit('bench.py: the sweep runs only on the Linux lab host (cgroup v2 not found)')
+
+
+def global_oom_kills() -> int:
+    """The count of global out-of-memory kills in the kernel log. A kill at a
+    container cap says 'Memory cgroup out of memory'; a global kill says
+    'Out of memory'."""
+    done = sh(['dmesg'], check=False)
+    if done.returncode != 0:
+        raise RuntimeError(f'dmesg failed ({done.returncode}): {done.stderr[-500:]}')
+    return sum(1 for line in done.stdout.splitlines() if GLOBAL_OOM_MARK in line)
+
+
+def read_memory_stat(cgroup: Path) -> dict[str, int] | None:
+    """``memory.current`` (as ``current``) and the ``anon``, ``file`` and
+    ``shmem`` lines of ``memory.stat`` of the cgroup directory ``cgroup`` in
+    bytes; None once the cgroup is gone."""
+    try:
+        stat_text = (cgroup / 'memory.stat').read_text()
+        current_text = (cgroup / 'memory.current').read_text()
+    except FileNotFoundError:
+        return None
+    wanted = {'anon', 'file', 'shmem'}
+    values = {key: int(value) for key, value in (line.split() for line in stat_text.splitlines()) if key in wanted}
+    return {**values, 'current': int(current_text)}
+
+
+@dataclass
+class ContainerMemory:
+    """The polled maxima of one container, in bytes."""
+    path_name: str
+    cgroup: Path
+    samples: int = 0
+    current_max: int = 0
+    anon_max: int = 0
+    file_max: int = 0
+    shmem_max: int = 0
+    anon_plus_shmem_max: int = 0
+    last_at: float = 0.0
+    max_gap_s: float = 0.0
+    last: dict[str, int] = field(default_factory=dict[str, int])
+    idle: dict[str, int] | None = None
+
+
+class MemorySampler:
+    """Polls ``memory.stat`` of the watched containers every
+    ``MEMORY_POLL_S`` seconds in a thread, and keeps the maxima. cgroup v2
+    has no peak of ``anon``: the true peak can exceed the polled maximum by
+    what the container allocates in one poll gap (``max_gap_s`` is the
+    longest gap that was seen)."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.containers: dict[str, ContainerMemory] = {}
+        self.stop = threading.Event()
+        self.thread = threading.Thread(target=self.loop, name='memory-sampler', daemon=True)
+
+    def watch(self, label: str, container: str) -> None:
+        cgroup = cgroup_dir(container)
+        with self.lock:
+            self.containers[container] = ContainerMemory(path_name=label, cgroup=cgroup)
+
+    def start(self) -> None:
+        self.thread.start()
+
+    def finish(self) -> None:
+        self.stop.set()
+        self.thread.join(timeout=10.0)
+
+    def mark_idle(self) -> None:
+        """Keep the last sample of each container as its idle level."""
+        with self.lock:
+            for memory in self.containers.values():
+                memory.idle = dict(memory.last) or None
+
+    def loop(self) -> None:
+        while not self.stop.is_set():
+            with self.lock:
+                names = list(self.containers)
+            for name in names:
+                sample = read_memory_stat(self.containers[name].cgroup)
+                now = time.time()
+                if sample is None:
+                    continue
+                with self.lock:
+                    memory = self.containers[name]
+                    if memory.last_at:
+                        memory.max_gap_s = max(memory.max_gap_s, now - memory.last_at)
+                    memory.last_at = now
+                    memory.samples += 1
+                    memory.last = sample
+                    memory.current_max = max(memory.current_max, sample['current'])
+                    memory.anon_max = max(memory.anon_max, sample.get('anon', 0))
+                    memory.file_max = max(memory.file_max, sample.get('file', 0))
+                    memory.shmem_max = max(memory.shmem_max, sample.get('shmem', 0))
+                    memory.anon_plus_shmem_max = max(
+                        memory.anon_plus_shmem_max, sample.get('anon', 0) + sample.get('shmem', 0))
+            self.stop.wait(MEMORY_POLL_S)
+
+    def report(self) -> dict[str, Any]:
+        """Per container label: the maxima and the idle level, in MiB."""
+        out: dict[str, Any] = {'poll_s': MEMORY_POLL_S}
+        with self.lock:
+            for memory in self.containers.values():
+                idle = memory.idle or {}
+                out[memory.path_name] = {
+                    'samples': memory.samples, 'max_gap_s': memory.max_gap_s,
+                    'current_max_mib': memory.current_max / MIB, 'anon_max_mib': memory.anon_max / MIB,
+                    'file_max_mib': memory.file_max / MIB, 'shmem_max_mib': memory.shmem_max / MIB,
+                    'anon_plus_shmem_max_mib': memory.anon_plus_shmem_max / MIB,
+                    'idle_anon_mib': idle.get('anon', 0) / MIB, 'idle_shmem_mib': idle.get('shmem', 0) / MIB,
+                    'idle_file_mib': idle.get('file', 0) / MIB,
+                }
+        return out
+
+
+EXTERNAL_STORAGE_SQL: Final = """
+DO $$
+DECLARE target record;
+BEGIN
+    FOR target IN
+        SELECT c.oid::regclass AS relation, a.attname AS column_name
+        FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND a.attnum > 0 AND NOT a.attisdropped
+          AND a.attname IN ('result', 'result_payload')
+    LOOP
+        EXECUTE format('ALTER TABLE %s ALTER COLUMN %I SET STORAGE EXTERNAL', target.relation, target.column_name);
+    END LOOP;
+END $$;
+"""
+
+STORAGE_CHECK_SQL: Final = """
+SELECT c.oid::regclass::text, a.attname, a.attstorage
+FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND a.attnum > 0 AND NOT a.attisdropped
+  AND a.attname IN ('result', 'result_payload') ORDER BY 1, 2
+"""
+
+
+def storage_columns() -> list[list[str]]:
+    """The (table, column, ``attstorage``) rows of the result columns of the cell database."""
+    return [line.split('\t') for line in psql(STORAGE_CHECK_SQL, CELL_DB).splitlines()]
+
+
+def start_worker(cell: Cell, cell_dir: Path, caps: Caps) -> None:
     environment = [
         '-e', f'BENCH_MODE={cell.mode}', '-e', f'BENCH_VALUES={json.dumps(value_specs(cell))}',
         '-e', 'BENCH_OUT=/out', '-e', f'BENCH_DB_URL={database_url(CELL_DB)}',
@@ -418,20 +606,71 @@ def run_cell(cell: Cell, cell_dir: Path) -> None:
         '-e', f"BENCH_KEEP_VALUES={os.environ.get('BENCH_KEEP_VALUES', '0')}",
     ]
     sh([
-        'docker', 'run', '-d', '--name', WORKER, '--network', NETWORK, '--memory', WORKER_MEMORY,
-        '--memory-swap', WORKER_MEMORY, '-v', f'{cell_dir.resolve()}:/out', *environment,
+        'docker', 'run', '-d', '--name', WORKER, '--network', NETWORK, '--memory', caps.worker,
+        '--memory-swap', caps.worker, '-v', f'{cell_dir.resolve()}:/out', *environment,
         IMAGES[cell.client], *worker_command(cell),
     ])
+
+
+def run_separate_sender(cell: Cell, cell_dir: Path) -> dict[str, Any]:
+    """Send the plan from a container of its own (the input arm): the memory of
+    the sender is not in the worker cgroup. The container ends before the
+    worker starts."""
+    sh(['docker', 'rm', '-f', '-v', SENDER], check=False)
+    environment = ['-e', 'BENCH_OUT=/out', '-e', f'BENCH_DB_URL={database_url(CELL_DB)}',
+                   '-e', f'BENCH_MODE={cell.mode}', '-e', f'NODE_OPTIONS=--max-old-space-size={NODE_HEAP_MB}']
+    sent = sh([
+        'docker', 'run', '--name', SENDER, '--network', NETWORK, '--memory', SENDER_MEMORY,
+        '--memory-swap', SENDER_MEMORY, '-v', f'{cell_dir.resolve()}:/out', *environment,
+        IMAGES[cell.client], *sender_command(cell),
+    ], check=False, timeout=SENDER_BOUND_S)
+    state = sh(['docker', 'inspect', '-f', '{{json .State}}', SENDER], check=False).stdout
+    sh(['docker', 'rm', '-f', '-v', SENDER], check=False)
+    return {'code': sent.returncode, 'stderr': sent.stderr[-4000:], 'state': state}
+
+
+def run_cell(cell: Cell, cell_dir: Path, caps: Caps = DEFAULT_CAPS) -> None:
+    """Run one cell and leave its records in ``cell_dir``."""
+    cell_dir.mkdir(parents=True, exist_ok=True)
+    for stale in cell_dir.iterdir():
+        stale.unlink()
+    meta: dict[str, Any] = {'cell': asdict(cell), 'name': cell.name, 'started': time.time()}
+    global_oom_before = global_oom_kills() if CGROUP_CONTROLLERS.exists() else 0
+    start_postgres(caps)
+    restart_postgres(caps)
+    meta['caps'] = {'worker': caps.worker, 'postgres': caps.postgres}
+    pg_oom_before = oom_kills(PG)
+    psql(f'DROP DATABASE IF EXISTS {CELL_DB}')
+    psql(f'CREATE DATABASE {CELL_DB} TEMPLATE tpl_{cell.client}')
+    if cell.storage == 'external':
+        psql(EXTERNAL_STORAGE_SQL, CELL_DB)
+    meta['storage_columns'] = storage_columns()
+    set_load(cell.load)
+    sampler = MemorySampler()
+    sampler.watch('postgres', PG)
+    sampler.start()
+    sh(['docker', 'rm', '-f', '-v', WORKER], check=False)
+    sent_before_worker = False
+    if cell.inputs:
+        plan = send_plan(cell, time.time())
+        (cell_dir / 'plan.json').write_text(json.dumps(plan))
+        sampler.mark_idle()
+        meta['sender'] = run_separate_sender(cell, cell_dir)
+        sent_before_worker = True
+    start_worker(cell, cell_dir, caps)
+    sampler.watch('worker', WORKER)
     worker_oom_before = oom_kills(WORKER)
     ready_by = time.time() + READY_BOUND_S
     while not ready_lines(cell_dir) and time.time() < ready_by and running(WORKER):
         time.sleep(POLL_S)
     meta['ready'] = bool(ready_lines(cell_dir))
     if meta['ready']:
-        plan = send_plan(cell, time.time())
-        (cell_dir / 'plan.json').write_text(json.dumps(plan))
-        sent = sh(['docker', 'exec', WORKER, *sender_command(cell)], check=False, timeout=120.0)
-        meta['sender'] = {'code': sent.returncode, 'stderr': sent.stderr[-4000:]}
+        if not sent_before_worker:
+            plan = send_plan(cell, time.time())
+            (cell_dir / 'plan.json').write_text(json.dumps(plan))
+            sampler.mark_idle()
+            sent = sh(['docker', 'exec', WORKER, *sender_command(cell)], check=False, timeout=120.0)
+            meta['sender'] = {'code': sent.returncode, 'stderr': sent.stderr[-4000:]}
         sent_path = cell_dir / 'sent.json'
         sent_items: list[dict[str, Any]] = json.loads(sent_path.read_text()) if sent_path.exists() else []
         others = [item['task_id'] for item in sent_items if item['role'] != 'keeper']
@@ -446,6 +685,8 @@ def run_cell(cell: Cell, cell_dir: Path) -> None:
         meta['keeper_released'] = time.time()
         rows.update(wait_for(keepers, KEEPER_BOUND_S, cap_hit))
         (cell_dir / 'outcomes.json').write_text(json.dumps(rows))
+    sampler.finish()
+    meta['memory'] = sampler.report()
     meta['worker_oom_kills'] = oom_kills(WORKER) - worker_oom_before if running(WORKER) else None
     meta['worker_peak_mib'] = memory_peak_mib(WORKER) if running(WORKER) else None
     meta['pg_peak_mib'] = memory_peak_mib(PG) if running(PG) else None
@@ -459,12 +700,15 @@ def run_cell(cell: Cell, cell_dir: Path) -> None:
     (cell_dir / 'worker.log').write_text(logs.stdout + logs.stderr)
     sh(['docker', 'rm', '-f', '-v', WORKER], check=False)
     sh(['docker', 'rm', '-f', '-v', BURN], check=False)
-    (cell_dir / 'meta.json').write_text(json.dumps(meta, indent=1))
-    (cell_dir / 'result.json').write_text(json.dumps(analyze(cell_dir), indent=1))
     if running(PG):
         wait_postgres()
         sh(['docker', 'exec', PG, 'psql', '-U', 'postgres', '-c', f'DROP DATABASE IF EXISTS {CELL_DB} WITH (FORCE)'],
            check=False)
+    meta['global_oom_kills'] = (global_oom_kills() - global_oom_before) if CGROUP_CONTROLLERS.exists() else 0
+    (cell_dir / 'meta.json').write_text(json.dumps(meta, indent=1))
+    (cell_dir / 'result.json').write_text(json.dumps(analyze(cell_dir), indent=1))
+    if meta['global_oom_kills'] > 0:
+        raise HostOutOfMemory(f"{cell.name}: {meta['global_oom_kills']} global out-of-memory kill(s) in the kernel log")
 
 
 # ---------------------------------------------------------------- analysis
@@ -536,6 +780,7 @@ def analyze(cell_dir: Path) -> dict[str, Any]:
     cell = Cell(
         client=cell_fields['client'], mode=cell_fields['mode'], load=cell_fields['load'],
         scenario=cell_fields['scenario'], bigs=tuple(Big(**big) for big in bigs_fields), shorts=cell_fields['shorts'],
+        inputs=cell_fields.get('inputs', False), storage=cell_fields.get('storage', 'default'),
     )
     result: dict[str, Any] = {'name': cell.name, 'client': cell.client, 'mode': cell.mode, 'load': cell.load,
                               'scenario': cell.scenario, 'ready': meta['ready']}
@@ -568,6 +813,12 @@ def analyze(cell_dir: Path) -> dict[str, Any]:
         'pg_running': meta.get('pg_running'),
     }
     result['caps'] = meta.get('caps')
+    result['memory'] = meta.get('memory')
+    result['global_oom_kills'] = meta.get('global_oom_kills')
+    result['inputs'] = cell.inputs
+    result['storage'] = cell.storage
+    result['bigs_planned'] = [{'kind': big.kind, 'size': big.size} for big in cell.bigs]
+    result['storage_columns'] = meta.get('storage_columns')
     result['worker_peak_mib'] = meta.get('worker_peak_mib')
     result['pg_peak_mib'] = meta.get('pg_peak_mib')
     worker_cap_hit = bool(meta.get('worker_oom_kills')) or bool(worker_state.get('OOMKilled'))
@@ -938,14 +1189,280 @@ def write_tables(out: Path) -> None:
     (out / 'cells.md').write_text(cell_table(out))
 
 
+# ---------------------------------------------------------------- the size sweep
+
+
+def sweep_matrix() -> list[Cell]:
+    """The cells of the size sweep, idle load, no short tasks: per client, per class a base cell (1 KiB) and one
+    large text result of each size; the shared classes also two and four large results at once; the input arm
+    (one large task input, from a sender container that ends before the worker starts); the storage arm (the
+    result columns at ``SET STORAGE EXTERNAL``, async class)."""
+    cells: list[Cell] = []
+    for client in ('py', 'rs', 'ts'):
+        for mode in ('async', 'thread', 'isolated'):
+            cells.append(Cell(client, mode, 'idle', 'base', one('str', KIB), False))
+            for size in SWEEP_SIZES_MIB:
+                cells.append(Cell(client, mode, 'idle', f's{size}', one('str', size * MIB), False))
+        for mode in ('async', 'thread'):
+            cells.append(Cell(client, mode, 'idle', 'c2s128', (Big('str', 128 * MIB, 0.0),) * 2, False))
+            cells.append(Cell(client, mode, 'idle', 'c4s64', (Big('str', 64 * MIB, 0.0),) * 4, False))
+        for mode in ('async', 'thread', 'isolated'):
+            cells.append(Cell(client, mode, 'idle', 'in1k', one('in_str', KIB), False, inputs=True))
+            for size in SWEEP_SIZES_MIB:
+                cells.append(Cell(client, mode, 'idle', f'in{size}', one('in_str', size * MIB), False, inputs=True))
+        for size in SWEEP_SIZES_MIB:
+            cells.append(Cell(client, 'async', 'idle', f'ext{size}', one('str', size * MIB), False, storage='external'))
+    return cells
+
+
+def planned_mib(result: dict[str, Any]) -> float:
+    """The planned size of all large values of the cell, in MiB."""
+    return sum(big['size'] for big in result['bigs_planned']) / MIB
+
+
+def sweep_base(results: list[dict[str, Any]], result: dict[str, Any]) -> dict[str, Any] | None:
+    """The base cell of ``result``: the input arm has its own (``in1k``); the others take ``base`` of the same
+    client and class, the storage arm that of the async class."""
+    wanted = 'in1k' if result['inputs'] else 'base'
+    for other in results:
+        if (other['client'], other['mode'], other['scenario']) == (result['client'], result['mode'], wanted):
+            return other
+    return None
+
+
+def cell_complete(result: dict[str, Any]) -> bool:
+    """Every large value stored, no container at its cap."""
+    return bool(result.get('bigs_completed')) and not result.get('cap_hits')
+
+
+def multiple(result: dict[str, Any], base: dict[str, Any], label: str, key: str) -> float | None:
+    """``(maximum of the cell - maximum of the base) / S`` of container ``label``; None without a poll."""
+    memory: dict[str, Any] = result.get('memory') or {}
+    base_memory: dict[str, Any] = base.get('memory') or {}
+    if label not in memory or label not in base_memory:
+        return None
+    return (memory[label][key] - base_memory[label][key]) / planned_mib(result)
+
+
+def line_fit(points: list[tuple[float, float]]) -> tuple[float, float] | None:
+    """The least squares (slope, intercept) of ``points``; None with fewer than two distinct x."""
+    xs = {x for x, _ in points}
+    if len(xs) < 2:
+        return None
+    count = len(points)
+    mean_x = sum(x for x, _ in points) / count
+    mean_y = sum(y for _, y in points) / count
+    slope = sum((x - mean_x) * (y - mean_y) for x, y in points) / sum((x - mean_x) ** 2 for x, _ in points)
+    return slope, mean_y - slope * mean_x
+
+
+def round_down_power_of_two(value_mib: float) -> int:
+    """The largest power of two (MiB) not above ``value_mib``; 0 below 1 MiB."""
+    power = 1
+    if value_mib < power:
+        return 0
+    while power * 2 <= value_mib:
+        power *= 2
+    return power
+
+
+Predicate = Callable[[dict[str, Any]], bool]
+
+
+def is_result_arm_row(result: dict[str, Any]) -> bool:
+    return not result['inputs'] and result['storage'] == 'default' and result['scenario'].startswith(('base', 's'))
+
+
+def is_result_cell(result: dict[str, Any]) -> bool:
+    return not result['inputs'] and result['storage'] == 'default' and result['scenario'].startswith('s')
+
+
+def is_at_once_row(result: dict[str, Any]) -> bool:
+    return result['scenario'].startswith('c')
+
+
+def is_input_row(result: dict[str, Any]) -> bool:
+    return bool(result['inputs'])
+
+
+def is_input_cell(result: dict[str, Any]) -> bool:
+    return bool(result['inputs']) and result['scenario'] != 'in1k'
+
+
+def is_storage_row(result: dict[str, Any]) -> bool:
+    return result['storage'] == 'external'
+
+
+def sweep_row(results: list[dict[str, Any]], result: dict[str, Any]) -> str:
+    base = sweep_base(results, result)
+    memory: dict[str, Any] = result.get('memory') or {}
+    worker: dict[str, Any] = memory.get('worker') or {}
+    postgres: dict[str, Any] = memory.get('postgres') or {}
+    bound = '' if cell_complete(result) else '>'
+    m_w = multiple(result, base, 'worker', 'anon_max_mib') if base else None
+    m_pg = multiple(result, base, 'postgres', 'anon_plus_shmem_max_mib') if base else None
+    hits = ', '.join(result.get('cap_hits') or []) or '-'
+    caps: dict[str, Any] = result.get('caps') or {}
+    caps_text = f"{caps.get('worker', 'n/r')} / {caps.get('postgres', 'n/r')}"
+    flag = fmt(m_w, 2) if m_w is None else f'{bound}{m_w:.2f}'
+    flag_pg = fmt(m_pg, 2) if m_pg is None else f'{bound}{m_pg:.2f}'
+    return (f"| {result['name']} | {planned_mib(result):.0f} | {caps_text} | {fmt(result.get('bigs_completed'))} | {hits} | "
+            f"{fmt(worker.get('anon_max_mib'), 0)} | {fmt(worker.get('file_max_mib'), 0)} | "
+            f"{fmt(worker.get('shmem_max_mib'), 0)} | {fmt(result.get('worker_peak_mib'), 0)} | {flag} | "
+            f"{fmt(postgres.get('anon_max_mib'), 0)} | {fmt(postgres.get('file_max_mib'), 0)} | "
+            f"{fmt(postgres.get('shmem_max_mib'), 0)} | {fmt(postgres.get('anon_plus_shmem_max_mib'), 0)} | "
+            f"{fmt(result.get('pg_peak_mib'), 0)} | {flag_pg} | "
+            f"{fmt(max(worker.get('max_gap_s', 0.0), postgres.get('max_gap_s', 0.0)), 2)} |")
+
+
+SWEEP_HEADER: Final = (
+    '| cell | S MiB | caps worker / pg | stored | cap hits | worker anon | worker file | worker shmem | worker memory.peak | m_w '
+    '| pg anon | pg file | pg shmem | pg anon+shmem | pg memory.peak | m_pg | longest poll gap s |\n'
+    '|' + ' --- |' * 17
+)
+
+REFERENCE_PG_MIB: Final = 2816 - 105
+REFERENCE_WORKER_MIB: Final = 4096 - 955
+REFERENCE_C: Final = 2
+CEILING_MIB: Final = 1023
+
+
+def sweep_tables(out: Path) -> str:
+    results = load_results(out)
+    sweep = [r for r in results if r.get('memory')]
+    lines: list[str] = [f'Polled every {MEMORY_POLL_S} s; "longest poll gap" is the largest time between two samples '
+                        'of one container (the bound of the error of every polled maximum). `>` marks a lower bound '
+                        '(a container reached its cap, or a value was not stored).', '']
+    arms: list[tuple[str, Predicate]] = [
+        ('Result arm: one large text result', is_result_arm_row),
+        ('Several large results at once', is_at_once_row),
+        ('Input arm: one large task input', is_input_row),
+        ('Storage arm: result columns at STORAGE EXTERNAL', is_storage_row),
+    ]
+    for title, keep in arms:
+        lines += [f'### {title}', '', SWEEP_HEADER]
+        lines += [sweep_row(sweep, r) for r in sorted(sweep, key=lambda r: (r['client'], r['mode'], planned_mib(r)))
+                  if keep(r)]
+        lines.append('')
+    lines += ['### Fitted multiples (completed cells; value minus the base cell, per MiB of S)', '',
+              '| client | class | arm | side | cells | largest point multiple | slope | intercept MiB |',
+              '| --- | --- | --- | --- | --- | --- | --- | --- |']
+    largest: dict[tuple[str, str, str], float] = {}
+    for client in ('py', 'rs', 'ts'):
+        for mode in ('async', 'thread', 'isolated'):
+            fit_arms: list[tuple[str, Predicate]] = [
+                ('result', is_result_cell), ('input', is_input_cell), ('storage', is_storage_row)]
+            for arm, keep in fit_arms:
+                group = [r for r in sweep if (r['client'], r['mode']) == (client, mode) and keep(r)
+                         and cell_complete(r)]
+                for side, label, key in (('worker anon', 'worker', 'anon_max_mib'),
+                                         ('pg anon+shmem', 'postgres', 'anon_plus_shmem_max_mib')):
+                    points: list[tuple[float, float]] = []
+                    for r in group:
+                        base = sweep_base(sweep, r)
+                        if base and label in (r['memory'] or {}) and label in (base['memory'] or {}):
+                            points.append((planned_mib(r), r['memory'][label][key] - base['memory'][label][key]))
+                    if not points:
+                        continue
+                    fit = line_fit(points)
+                    point_max = max(y / x for x, y in points)
+                    largest[(client, arm, side)] = max(largest.get((client, arm, side), 0.0), point_max)
+                    slope = f'{fit[0]:.2f}' if fit else 'n/r'
+                    intercept = f'{fit[1]:.0f}' if fit else 'n/r'
+                    lines.append(f'| {client} | {mode} | {arm} | {side} | {len(points)} | {point_max:.2f} | '
+                                 f'{slope} | {intercept} |')
+    lines += ['', '### Largest point multiple per client (completed cells, over classes)', '',
+              '| client | arm | worker anon | pg anon+shmem |', '| --- | --- | --- | --- |']
+    for client in ('py', 'rs', 'ts'):
+        for arm in ('result', 'input', 'storage'):
+            worker = largest.get((client, arm, 'worker anon'))
+            postgres = largest.get((client, arm, 'pg anon+shmem'))
+            lines.append(f'| {client} | {arm} | {fmt(worker, 2)} | {fmt(postgres, 2)} |')
+    m_w = max((v for (_, arm, side), v in largest.items() if arm == 'result' and side == 'worker anon'), default=None)
+    m_pg = max((v for (_, arm, side), v in largest.items() if arm == 'result' and side == 'pg anon+shmem'),
+               default=None)
+    lines += ['', '### Default of the formula', '',
+              f'`S_default = min(S_ceiling, round_down(M_pg / (c_pg x m_pg)), round_down(M_w / (c_w x m_w)))` with '
+              f'M_pg = {REFERENCE_PG_MIB} MiB, M_w = {REFERENCE_WORKER_MIB} MiB, c_pg = c_w = {REFERENCE_C}, '
+              f'S_ceiling = {CEILING_MIB} MiB.', '']
+    if m_w is not None and m_pg is not None:
+        pg_term = REFERENCE_PG_MIB / (REFERENCE_C * m_pg)
+        worker_term = REFERENCE_WORKER_MIB / (REFERENCE_C * m_w)
+        lines += [f'- m_pg = {m_pg:.2f}: PostgreSQL term {pg_term:.0f} MiB -> {round_down_power_of_two(pg_term)} MiB',
+                  f'- m_w = {m_w:.2f}: worker term {worker_term:.0f} MiB -> {round_down_power_of_two(worker_term)} MiB',
+                  f'- S_default = {min(CEILING_MIB, round_down_power_of_two(pg_term), round_down_power_of_two(worker_term))} MiB']
+    return '\n'.join(lines) + '\n'
+
+
+# ---------------------------------------------------------------- the cap bisection
+
+
+def bisect_caps(out: Path, client: str, mode: str, size_mib: int, side: str, low_mib: int, high_mib: int,
+                step_mib: int, fixed_cap: str) -> list[dict[str, Any]]:
+    """Find the lowest cap of ``side`` (``worker`` or ``postgres``) in steps of ``step_mib`` at which one text
+    result of ``size_mib`` is stored with no ``oom_kill`` and no container at its cap; the other container keeps
+    ``fixed_cap``. It assumes that a cap which passes keeps passing at every higher cap. Each trial is one cell
+    under ``out``. Returns the trials in order."""
+    cell = Cell(client, mode, 'idle', f's{size_mib}', one('str', size_mib * MIB), False)
+    trials: list[dict[str, Any]] = []
+
+    def trial(cap_mib: int) -> bool:
+        caps = Caps(worker=f'{cap_mib}m', postgres=fixed_cap) if side == 'worker' else Caps(worker=fixed_cap,
+                                                                                         postgres=f'{cap_mib}m')
+        cell_dir = out / f'bisect-{client}-{mode}-s{size_mib}-{side}-{cap_mib}'
+        run_cell(cell, cell_dir, caps)
+        result: dict[str, Any] = json.loads((cell_dir / 'result.json').read_text())
+        passed = cell_complete(result)
+        trials.append({'cap_mib': cap_mib, 'passed': passed, 'cap_hits': result.get('cap_hits'),
+                       'worker_oom_kills': result.get('kills', {}).get('worker_oom_kills'),
+                       'pg_oom_kills': result.get('kills', {}).get('pg_oom_kills'),
+                       'memory': result.get('memory')})
+        print(f'bisect {client} {side} cap {cap_mib} MiB: {"pass" if passed else "FAIL"}', flush=True)
+        return passed
+
+    if not trial(high_mib):
+        return trials
+    if trial(low_mib):
+        return trials
+    low, high = low_mib, high_mib
+    while high - low > step_mib:
+        middle = (low + high) // 2
+        if trial(middle):
+            high = middle
+        else:
+            low = middle
+    return trials
+
+
+def bisect_summary(trials: list[dict[str, Any]], step_mib: int) -> str:
+    passed = sorted(t['cap_mib'] for t in trials if t['passed'])
+    failed = sorted(t['cap_mib'] for t in trials if not t['passed'])
+    if not passed:
+        return f'no pass up to {max(failed)} MiB'
+    lowest = passed[0]
+    below = [cap for cap in failed if cap < lowest]
+    bound = f'highest failing cap {max(below)} MiB' if below else 'no failing cap below it (the lowest cap tried)'
+    return f'lowest passing cap {lowest} MiB ({bound}; resolution {step_mib} MiB)'
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or 'The end-path lab bench.').splitlines()[0])
-    parser.add_argument('command', choices=['run', 'tables', 'list'])
+    parser.add_argument('command', choices=['run', 'tables', 'list', 'sweep-tables', 'bisect'])
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--only', default=None, help='a regular expression on the cell names')
     parser.add_argument('--resume', action='store_true', help='skip the cells that have a result')
+    parser.add_argument('--matrix', choices=['end-path', 'sweep'], default='end-path')
+    parser.add_argument('--client', choices=['py', 'rs', 'ts'], default=None)
+    parser.add_argument('--mode', choices=['async', 'thread', 'isolated'], default='async')
+    parser.add_argument('--size-mib', type=int, default=256)
+    parser.add_argument('--side', choices=['worker', 'postgres'], default='worker')
+    parser.add_argument('--low-mib', type=int, default=256)
+    parser.add_argument('--high-mib', type=int, default=3500)
+    parser.add_argument('--step-mib', type=int, default=64)
+    parser.add_argument('--fixed-cap', default='3072m', help='the cap of the container that is not bisected')
     args = parser.parse_args()
-    cells = [cell for cell in matrix() if args.only is None or re.search(args.only, cell.name)]
+    source = sweep_matrix() if args.matrix == 'sweep' else matrix()
+    cells = [cell for cell in source if args.only is None or re.search(args.only, cell.name)]
     match args.command:
         case 'list':
             for cell in cells:
@@ -953,12 +1470,17 @@ def main() -> int:
             print(f'{len(cells)} cells', file=sys.stderr)
             return 0
         case 'run':
+            require_capped_linux_host()
             args.out.mkdir(parents=True, exist_ok=True)
             for index, cell in enumerate(cells, start=1):
                 if args.resume and (args.out / cell.name / 'result.json').exists():
                     continue
                 began = time.time()
-                run_cell(cell, args.out / cell.name)
+                try:
+                    run_cell(cell, args.out / cell.name)
+                except HostOutOfMemory as error:
+                    print(f'STOP: {error}', file=sys.stderr, flush=True)
+                    return 3
                 result: dict[str, Any] = json.loads((args.out / cell.name / 'result.json').read_text())
                 print(f"[{index}/{len(cells)}] {cell.name}: kills={result.get('kill_count')} "
                       f"completed={result.get('bigs_completed')} gap={fmt(result.get('gap_ms'))} "
@@ -969,6 +1491,24 @@ def main() -> int:
             return 0
         case 'tables':
             write_tables(args.out)
+            return 0
+        case 'sweep-tables':
+            (args.out / 'sweep.md').write_text(sweep_tables(args.out))
+            return 0
+        case 'bisect':
+            require_capped_linux_host()
+            if args.client is None:
+                raise SystemExit('bench.py: bisect needs --client')
+            try:
+                trials = bisect_caps(args.out, args.client, args.mode, args.size_mib, args.side, args.low_mib,
+                                     args.high_mib, args.step_mib, args.fixed_cap)
+            except HostOutOfMemory as error:
+                print(f'STOP: {error}', file=sys.stderr, flush=True)
+                return 3
+            summary = bisect_summary(trials, args.step_mib)
+            print(f'bisect result {args.client} {args.mode} s{args.size_mib} {args.side}: {summary}', flush=True)
+            name = f'bisect-{args.client}-{args.mode}-s{args.size_mib}-{args.side}.json'
+            (args.out / name).write_text(json.dumps({'summary': summary, 'trials': trials}, indent=1))
             return 0
         case _:
             raise ValueError(args.command)

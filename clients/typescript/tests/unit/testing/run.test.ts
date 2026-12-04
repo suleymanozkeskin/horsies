@@ -13,6 +13,8 @@ import { TaskRuntime, type WorkflowTaskRuntime } from "../../../horsies/src/chil
 import { taskIdFromCore } from "../../../horsies/src/contract/ids.ts";
 import {
   MAX_RESULT_VALUE_BYTES,
+  REFUSED_OUTCOME_KEY,
+  REFUSED_OUTCOME_VALUE,
   RESULT_OVER_BOUND_BYTES_KEY,
   RESULT_OVER_BOUND_MESSAGE,
   RESULT_OVER_BOUND_TASK_NAME_KEY,
@@ -286,13 +288,20 @@ describe("the result blocks of a test run", () => {
         kind: "builtIn",
         code: "WORKER_SERIALIZATION_ERROR",
         message: RESULT_OVER_BOUND_MESSAGE,
-        data: { [RESULT_OVER_BOUND_TASK_NAME_KEY]: "text_out", [RESULT_OVER_BOUND_BYTES_KEY]: MAX_RESULT_VALUE_BYTES },
+        data: {
+          [RESULT_OVER_BOUND_TASK_NAME_KEY]: "text_out",
+          [RESULT_OVER_BOUND_BYTES_KEY]: MAX_RESULT_VALUE_BYTES,
+          [REFUSED_OUTCOME_KEY]: REFUSED_OUTCOME_VALUE,
+        },
         exception: null,
         subWorkflow: null,
       },
     });
     assert.equal(RESULT_OVER_BOUND_MESSAGE, `the result is above the ${String(MAX_RESULT_VALUE_BYTES)} byte bound`);
-    assert.deepEqual([RESULT_OVER_BOUND_TASK_NAME_KEY, RESULT_OVER_BOUND_BYTES_KEY], ["task_name", "result_bytes_above"]);
+    assert.deepEqual(
+      [RESULT_OVER_BOUND_TASK_NAME_KEY, RESULT_OVER_BOUND_BYTES_KEY, REFUSED_OUTCOME_KEY, REFUSED_OUTCOME_VALUE],
+      ["task_name", "result_bytes_above", "refused_outcome", "value"],
+    );
   });
 
   test("a result at the bound of the blocks is kept", async () => {
