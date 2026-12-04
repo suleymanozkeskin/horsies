@@ -138,7 +138,13 @@ const WORKFLOW_SAMPLE: WorkflowSpecData = {
       graph_context_from: [],
       allow_failed_dependencies: { kind: "NONE" },
       join: { kind: "ALL" },
-      body: { kind: "TASK", queue: "default", priority: 100, task_options: { kind: "NO_OPTIONS" } },
+      body: {
+        kind: "TASK",
+        queue: "default",
+        priority: 100,
+        task_options: { kind: "NO_OPTIONS" },
+        if_run_does_not_complete: { kind: "NONE" },
+      },
     },
     {
       index: 1,
@@ -150,7 +156,13 @@ const WORKFLOW_SAMPLE: WorkflowSpecData = {
       graph_context_from: [],
       allow_failed_dependencies: { kind: "NONE" },
       join: { kind: "QUORUM", min_success: 1 },
-      body: { kind: "TASK", queue: "default", priority: 3, task_options: { kind: "NO_OPTIONS" } },
+      body: {
+        kind: "TASK",
+        queue: "default",
+        priority: 3,
+        task_options: { kind: "NO_OPTIONS" },
+        if_run_does_not_complete: { kind: "NONE" },
+      },
     },
   ],
 };

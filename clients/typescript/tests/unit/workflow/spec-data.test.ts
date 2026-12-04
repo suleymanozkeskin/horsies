@@ -69,7 +69,8 @@ function textOf(build: (w: WorkflowBuilder) => BuildReturn, facts: ConversionFac
 function taskNode(index: number, id: string, rest: string): string {
   return (
     `{"index":${index},"node_id":"${id}",${rest},"body":{"kind":"TASK","queue":"default","priority":100,` +
-    `"task_options":{"kind":"ENCODED","json":"{\\"task\\":\\"${id === "add" ? "add" : "ping"}\\"}"}}}`
+    `"task_options":{"kind":"ENCODED","json":"{\\"task\\":\\"${id === "add" ? "add" : "ping"}\\"}"},` +
+    `"if_run_does_not_complete":{"kind":"NONE"}}}`
   );
 }
 

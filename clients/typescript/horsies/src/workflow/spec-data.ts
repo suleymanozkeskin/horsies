@@ -152,6 +152,8 @@ function body(name: string, value: CheckedBody, facts: ConversionFacts): SpecNod
         queue: value.queue,
         priority: priorityOf(value.queue, value.priority, facts),
         task_options: { kind: "ENCODED", json: facts.taskOptionsText(name, value.deadline) },
+        // The DSL declares no action yet: every task node writes NONE.
+        if_run_does_not_complete: { kind: "NONE" },
       };
     case "subWorkflow":
       return { kind: "CHILD_GRAPH", definition_key: value.definitionKey, params: value.params };

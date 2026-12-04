@@ -32,7 +32,13 @@ const FIRST_NODE: SpecNode = {
   graph_context_from: [],
   allow_failed_dependencies: { kind: "NONE" },
   join: { kind: "ALL" },
-  body: { kind: "TASK", queue: "default", priority: 100, task_options: { kind: "NO_OPTIONS" } },
+  body: {
+    kind: "TASK",
+    queue: "default",
+    priority: 100,
+    task_options: { kind: "NO_OPTIONS" },
+    if_run_does_not_complete: { kind: "NONE" },
+  },
 };
 
 const POLICY_AND_QUORUM: WorkflowSpecData = {
@@ -51,7 +57,13 @@ const POLICY_AND_QUORUM: WorkflowSpecData = {
       node_id: "second",
       dependencies: [0],
       join: { kind: "QUORUM", min_success: 1 },
-      body: { kind: "TASK", queue: "default", priority: 3, task_options: { kind: "NO_OPTIONS" } },
+      body: {
+        kind: "TASK",
+        queue: "default",
+        priority: 3,
+        task_options: { kind: "NO_OPTIONS" },
+        if_run_does_not_complete: { kind: "NONE" },
+      },
     },
   ],
 };
@@ -84,6 +96,7 @@ const EVERY_KIND: WorkflowSpecData = {
         queue: "default",
         priority: 10,
         task_options: { kind: "ENCODED", json: FETCH_OPTIONS },
+        if_run_does_not_complete: { kind: "NONE" },
       },
     },
     {
@@ -108,7 +121,13 @@ const EVERY_KIND: WorkflowSpecData = {
       graph_context_from: ["fetch", "report"],
       allow_failed_dependencies: { kind: "ALL" },
       join: { kind: "ANY" },
-      body: { kind: "TASK", queue: "default", priority: 100, task_options: { kind: "NO_OPTIONS" } },
+      body: {
+        kind: "TASK",
+        queue: "default",
+        priority: 100,
+        task_options: { kind: "NO_OPTIONS" },
+        if_run_does_not_complete: { kind: "NONE" },
+      },
     },
   ],
 };

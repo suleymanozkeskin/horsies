@@ -29,8 +29,27 @@ const taskOptions = h.union("kind", [
   h.object({ kind: h.literal("NO_OPTIONS") }),
 ]);
 
+const action = h.union("kind", [
+  h.object({ kind: h.literal("NONE") }),
+  h.object({
+    kind: h.literal("ACTION"),
+    task_name: h.string(),
+    output_parameter: h.string(),
+    bound_arguments_json: h.string(),
+    queue: h.string(),
+    priority: h.int(),
+    task_options: taskOptions,
+  }),
+]);
+
 const body = h.union("kind", [
-  h.object({ kind: h.literal("TASK"), queue: h.string(), priority: h.int(), task_options: taskOptions }),
+  h.object({
+    kind: h.literal("TASK"),
+    queue: h.string(),
+    priority: h.int(),
+    task_options: taskOptions,
+    if_run_does_not_complete: action,
+  }),
   h.object({ kind: h.literal("CHILD_GRAPH"), definition_key: h.string(), params: h.enum(["GIVEN", "NOT_GIVEN"]) }),
 ]);
 

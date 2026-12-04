@@ -56,7 +56,13 @@ export function taskNodeTimeText(facts: NodeTimeFacts): string {
     graph_context_from: [],
     allow_failed_dependencies: { kind: "NONE" },
     join: { kind: "ALL" },
-    body: { kind: "TASK", queue: "default", priority: 100, task_options: { kind: "ENCODED", json: JSON.stringify(options) } },
+    body: {
+      kind: "TASK",
+      queue: "default",
+      priority: 100,
+      task_options: { kind: "ENCODED", json: JSON.stringify(options) },
+      if_run_does_not_complete: { kind: "NONE" },
+    },
   };
 
   return JSON.stringify({
