@@ -2322,13 +2322,15 @@ expect = "fail"
 timeout_minutes = 10
 
 # ---- Exception texts: the cuts, the mark, the least stored size, and the code that an over-bound error keeps ----
-# Each mutation removes one property: the mark inside the bound, the published sizes, the cut at each writer of an
-# exception record, the refused code in the data of the over-bound error, and the least stored size.
+# Each mutation removes one property: the mark inside the bound, the published sizes, the size of the Python and
+# TypeScript closed bounds, the cut at each writer of an exception record, the refused code in the data of the
+# over-bound error, the bound at each Python builder of a result envelope, the end of the attempt span, and the least
+# stored size.
 
 [[check]]
 id = "exception-cut-mark-inside-the-bound"
 file = "core/src/core/task/exception_text.rs"
-find = '''let mut end = limit.saturating_sub(EXCEPTION_CUT_MARK.len());'''
+find = '''let mut end = limit - EXCEPTION_CUT_MARK.len();'''
 replace = '''let mut end = limit;'''
 command = '''cargo test -p horsies-core --lib -- core::task::exception_text'''
 expect = "fail"
@@ -2346,9 +2348,18 @@ timeout_minutes = 45
 [[check]]
 id = "panic-hook-cuts-the-panic-text"
 file = "core/src/worker/executor/child_host/panic.rs"
-find = '''text: cut(payload_text(info.payload()), MAX_EXCEPTION_TEXT_BYTES),'''
+find = '''text: cut(payload_text(info.payload()), ExceptionTextBound::Text),'''
 replace = '''text: payload_text(info.payload()),'''
 command = '''cargo test -p horsies-core --lib -- child_host::panic::tests::the_hook_cuts_a_long_panic_text_with_the_mark_inside_the_bound'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "panic-backtrace-is-cut"
+file = "core/src/worker/executor/child_host/panic.rs"
+find = '''PanicBacktrace::Captured(cut(text, ExceptionTextBound::Traceback))'''
+replace = '''PanicBacktrace::Captured(text)'''
+command = '''cargo test -p horsies-core --lib -- child_host::panic::tests::a_long_backtrace_keeps_its_head_with_the_mark_inside_the_bound'''
 expect = "fail"
 timeout_minutes = 45
 
@@ -2391,17 +2402,28 @@ timeout_minutes = 45
 [[check]]
 id = "python-cut-keeps-the-mark-inside-the-bound"
 file = "clients/python/horsies/core/codec/exception_cut.py"
-find = '''kept_bytes = bound_bytes - _MARK_BYTES'''
-replace = '''kept_bytes = bound_bytes'''
+find = '''kept_bytes = limit_bytes - _MARK_BYTES'''
+replace = '''kept_bytes = limit_bytes'''
 command = '''cd clients/python && uv run pytest tests/unit/test_exception_cut.py -q'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "python-traceback-bound-is-the-traceback-size"
+file = "clients/python/horsies/core/codec/exception_cut.py"
+find = '''        case ExceptionTextBound.TRACEBACK:
+            return MAX_TRACEBACK_BYTES'''
+replace = '''        case ExceptionTextBound.TRACEBACK:
+            return MAX_EXCEPTION_TEXT_BYTES'''
+command = '''cd clients/python && uv run pytest tests/unit/test_exception_cut.py -q -k TestBoundBytes'''
 expect = "fail"
 timeout_minutes = 45
 
 [[check]]
 id = "python-traceback-keeps-its-tail"
 file = "clients/python/horsies/core/codec/error_payload.py"
-find = '''_traceback_without_input(exc), MAX_TRACEBACK_BYTES, KeptEnd.TAIL,'''
-replace = '''_traceback_without_input(exc), MAX_TRACEBACK_BYTES, KeptEnd.HEAD,'''
+find = '''_traceback_without_input(exc), ExceptionTextBound.TRACEBACK, KeptEnd.TAIL,'''
+replace = '''_traceback_without_input(exc), ExceptionTextBound.TRACEBACK, KeptEnd.HEAD,'''
 command = '''cd clients/python && uv run pytest tests/unit/test_exception_cut.py -q'''
 expect = "fail"
 timeout_minutes = 45
@@ -2409,8 +2431,10 @@ timeout_minutes = 45
 [[check]]
 id = "python-repr-is-cut"
 file = "clients/python/horsies/core/codec/error_payload.py"
-find = '''_repr_without_input(exc), MAX_EXCEPTION_TEXT_BYTES, KeptEnd.HEAD,'''
-replace = '''_repr_without_input(exc), MAX_EXCEPTION_TEXT_BYTES * 8, KeptEnd.HEAD,'''
+find = '''repr=cut_exception_text(
+            _repr_without_input(exc), ExceptionTextBound.TEXT, KeptEnd.HEAD,
+        ),'''
+replace = '''repr=_repr_without_input(exc),'''
 command = '''cd clients/python && uv run pytest tests/unit/test_exception_cut.py -q'''
 expect = "fail"
 timeout_minutes = 45
@@ -2435,19 +2459,70 @@ timeout_minutes = 45
 
 [[check]]
 id = "python-over-bound-error-keeps-the-refused-code"
-file = "clients/python/horsies/core/worker/child_main.py"
+file = "clients/python/horsies/core/worker/child_runner.py"
 find = '''text = core.error_over_bound_envelope_text(task_name, error_code)'''
 replace = '''text = core.result_over_bound_envelope_text(task_name)'''
-command = '''cd clients/python && uv run pytest tests/unit/test_exception_cut.py -q'''
+command = '''cd clients/python && uv run pytest tests/unit/test_exception_cut.py -q -k TestOverBoundResult'''
 expect = "fail"
 timeout_minutes = 45
 
 [[check]]
-id = "python-error-envelope-names-its-code"
+id = "python-over-bound-result-ends-with-the-stored-code"
 file = "clients/python/horsies/core/worker/child_runner.py"
-find = '''ResultEnvelope(serialize_error_payload(error), refused_of(outcome)),'''
-replace = '''ResultEnvelope(serialize_error_payload(error)),'''
-command = '''cd clients/python && uv run pytest tests/unit/test_exception_cut.py -q'''
+find = '''return EncodedResult(ResultEnvelope(text), OVER_BOUND_OUTCOME)'''
+replace = '''return EncodedResult(ResultEnvelope(text), refused)'''
+command = '''cd clients/python && uv run pytest tests/unit/test_attempt_span.py -q -k an_error_above_the_bound_ends_with_the_code_that_is_stored'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "python-envelope-builder-applies-the-bound"
+file = "clients/python/horsies/core/worker/child_runner.py"
+find = '''    if size <= MAX_BODY_BYTES:
+        return EncodedResult(ResultEnvelope(text), outcome)'''
+replace = '''    if size <= MAX_BODY_BYTES or True:
+        return EncodedResult(ResultEnvelope(text), outcome)'''
+command = '''cd clients/python && uv run pytest tests/unit/test_exception_cut.py -q -k TestEncodedResult'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "python-error-built-by-the-run-is-bounded"
+file = "clients/python/horsies/core/worker/child_runner.py"
+find = '''    return encoded_result(
+        task_name, serialize_error_payload(error), result_outcome_of(Err(error)),
+    )'''
+replace = '''    return EncodedResult(
+        ResultEnvelope(serialize_error_payload(error)), result_outcome_of(Err(error)),
+    )'''
+command = '''cd clients/python && uv run pytest tests/unit/test_exception_cut.py -q -k an_error_that_the_run_built_keeps_its_code'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "python-task-error-envelope-is-bounded"
+file = "clients/python/horsies/core/worker/child_runner.py"
+find = '''    return encoded_result(task_name, ser.ok_value, result_outcome_of(out))'''
+replace = '''    return EncodedResult(ResultEnvelope(ser.ok_value), result_outcome_of(out))'''
+command = '''cd clients/python && uv run pytest tests/unit/test_exception_cut.py -q -k a_task_s_own_error_keeps_its_code'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "python-one-pass-envelope-is-bounded"
+file = "clients/python/horsies/core/worker/child_runner.py"
+find = '''            return encoded_result(task_name, written, outcome)'''
+replace = '''            return EncodedResult(ResultEnvelope(written), outcome)'''
+command = '''cd clients/python && uv run pytest tests/unit/test_exception_cut.py -q -k a_value_of_the_one_pass_encoder_is_named_as_a_value'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "python-unhandled-exception-function-name-is-cut"
+file = "clients/python/horsies/core/task_decorator.py"
+find = '''f'Unhandled exception in task {bounded_function_name(function)}: ''''
+replace = '''f'Unhandled exception in task {function.__name__}: ''''
+command = '''cd clients/python && uv run pytest tests/unit/test_task_decorator.py -q -k a_long_function_name_is_cut_in_the_message'''
 expect = "fail"
 timeout_minutes = 45
 
@@ -2461,10 +2536,21 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
+id = "typescript-traceback-bound-is-the-traceback-size"
+file = "clients/typescript/horsies/src/child/thrown-error.ts"
+find = '''    case "traceback":
+      return MAX_TRACEBACK_BYTES;'''
+replace = '''    case "traceback":
+      return MAX_EXCEPTION_TEXT_BYTES;'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/child/thrown-error.test.ts'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
 id = "typescript-traceback-uses-the-traceback-bound"
 file = "clients/typescript/horsies/src/child/thrown-error.ts"
-find = '''cutExceptionText(chainText(error), MAX_TRACEBACK_BYTES)'''
-replace = '''cutExceptionText(chainText(error), MAX_EXCEPTION_TEXT_BYTES)'''
+find = '''cutExceptionText(chainText(error), "traceback")'''
+replace = '''cutExceptionText(chainText(error), "text")'''
 command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/child/thrown-error.test.ts'''
 expect = "fail"
 timeout_minutes = 45
