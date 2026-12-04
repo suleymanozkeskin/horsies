@@ -91,13 +91,13 @@ A blocking call on a thread where a tokio runtime is current (`tokio::runtime::H
 | `get`, `info`, `get_result`, `get_raw_result`, `get_task_info` | `ReadError::AsyncContext { message }` |
 | A health read | `DatabaseOperationError::AsyncContext`, not retryable |
 | `check_live` | `ValidationReport` with `HRS-217` (`CheckLiveAsyncContext`), after the static check passed |
-| A workflow start or `resend_start` | `RunStartError::AsyncContext` with the `workflow_id` of the start, not retryable, and nothing written |
+| A workflow start or `resend_start` | `RunStartError::AsyncContext` with the `run_id` of the start, not retryable, and nothing written |
 | `status`, `results`, `nodes`, `cancel`, `pause`, `resume` | `RunHandleError::AsyncContext`, not retryable |
 | `WorkflowHandleView::get`, `result_for` | `WorkflowReadError::AsyncContext { message }` |
 
 `resend(&error).await` with a `TaskSendError::AsyncContext` completes the same send from async code, with the same task id and payload. See [Resend a Failed Send](/horsies/rust/tasks/sending-tasks/#resend-a-failed-send).
 
-`resend_start(&error).await` with a `RunStartError::AsyncContext` error completes the same start from async code, with the error's `workflow_id`.
+`resend_start(&error).await` with a `RunStartError::AsyncContext` error completes the same start from async code, with the error's `run_id`.
 
 ## Order of the Checks
 
@@ -119,7 +119,7 @@ When the operating system refused the threads of the core's process runtime, the
 | A read | `ReadError::DatabaseError` |
 | A health read | `DatabaseOperationError::OperationFailed` with the code of the read |
 | `check_live` | `ValidationReport` with the connectivity refusal |
-| A workflow start | `RunStartError::EnqueueFailed` with the `workflow_id` of the start |
+| A workflow start | `RunStartError::EnqueueFailed` with the `run_id` of the start |
 | `status`, `results`, `nodes`, `cancel`, `pause`, `resume` | `RunHandleError::DatabaseOperationFailed` |
 | `WorkflowHandleView::get`, `result_for` | `WorkflowReadError::DatabaseError` with `DatabaseOperationFailed` |
 

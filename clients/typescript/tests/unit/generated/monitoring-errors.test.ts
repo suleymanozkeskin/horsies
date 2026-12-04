@@ -86,16 +86,16 @@ describe("taskActionCoreErrorFromNative", () => {
     });
   });
 
-  test("TaskActionIsWorkflowTask", () => {
+  test("TaskActionNotAPlainTask", () => {
     const value = taskActionCoreErrorFromNative({
-      class: "TaskActionIsWorkflowTask",
+      class: "TaskActionNotAPlainTask",
       slots: { message: MESSAGE, task_id: TASK_ID, current_status: TaskStatus.RUNNING },
     });
 
     expectConverted(value, {
       shown: {
-        kind: "isWorkflowTask",
-        code: "TASK_IS_WORKFLOW_TASK",
+        kind: "notAPlainTask",
+        code: "NOT_A_PLAIN_TASK",
         retryable: false,
         taskId: TASK_ID,
         currentStatus: TaskStatus.RUNNING,

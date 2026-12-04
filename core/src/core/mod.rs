@@ -19,7 +19,7 @@ pub use config::{
     CronNumericTerm, CronOrdinal, CronSchedule, CustomQueueConfig, CustomQueueConfigError,
     DailySchedule, DaySelector, EnqueueRetention, HeldResultsBudget, HeldResultsBudgetOverride,
     HourlySchedule, IntervalSchedule, Month, MonthlySchedule, OutageDuration, OutageLimit,
-    OutageTolerance, OutageToleranceInvalid, PausedAgeRefused, PausedWorkflowAge, PayloadPolicy,
+    OutageTolerance, OutageToleranceInvalid, PausedAgeRefused, PausedRunAge, PayloadPolicy,
     PostgresConfig, PostgresConfigError, QueueMode, RecoveryConfig, RecoveryConfigError,
     ResilienceConfigError, ResolvedHeldResults, RetentionChoice, RetentionClassKeyRefused,
     RetentionConfig, RetentionConfigError, ScheduleConfig, SchedulePattern, SessionDatabase,

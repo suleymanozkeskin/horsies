@@ -63,7 +63,7 @@ Returned by `.start()`, `.start_async()`, `start_workflow()`, and `start_workflo
 
 **RunStartError variants:**
 
-`RunStartError` is a union with one frozen variant per `RunStartErrorCode` member. Every variant has `code`, `message`, `retryable`, `workflow_name` and `workflow_id`. `workflow_id` is the id that this start used: the caller's id, or the id minted for the start. `message` and the cause do not show in `repr()`.
+`RunStartError` is a union with one frozen variant per `RunStartErrorCode` member. Every variant has `code`, `message`, `retryable`, `workflow_name` and `run_id`. `run_id` is the id that this start used: the caller's id, or the id minted for the start. `message` and the cause do not show in `repr()`.
 
 | Variant | `code` | Other fields | `retryable` | After the failure |
 |---|---|---|---|---|
@@ -76,7 +76,7 @@ Returned by `.start()`, `.start_async()`, `start_workflow()`, and `start_workflo
 | `RunStartReleaseLineNewer` | `RELEASE_LINE_NEWER` | `stored`, `own_line` | `False` | Nothing written |
 | `RunStartReleaseLineSuperseded` | `RELEASE_LINE_SUPERSEDED` | `own_line`, `to_line` | `False` | Nothing written |
 | `RunStartReleaseLineNotYetAdvanced` | `RELEASE_LINE_NOT_YET_ADVANCED` | `stored`, `own_line` | `True` | Nothing written |
-| `RunStartReleaseLineMigrationFailed` | `RELEASE_LINE_MIGRATION_FAILED` | `workflow_name`, `workflow_id`, `from_line`, `to_line`, `own_line`, `version`, `sqlstate`, `failure`, `failed_at` | `False` | Nothing written |
+| `RunStartReleaseLineMigrationFailed` | `RELEASE_LINE_MIGRATION_FAILED` | `workflow_name`, `run_id`, `from_line`, `to_line`, `own_line`, `version`, `sqlstate`, `failure`, `failed_at` | `False` | Nothing written |
 
 `NoCause()` means that a check refused the input without a Python exception. Match on `cause` before `raise ... from`.
 

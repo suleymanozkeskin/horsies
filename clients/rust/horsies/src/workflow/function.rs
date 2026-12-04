@@ -202,7 +202,7 @@ where
             .map_err(|error| RunStartError::ValidationFailed {
                 message: error.to_string(),
                 workflow_name: self.name.to_owned(),
-                workflow_id,
+                run_id: workflow_id,
                 cause: StartRefusalCause::Check,
             })?;
         self.starter.start(&spec, workflow_id).await
@@ -536,7 +536,7 @@ fn not_registered(name: &str, method: &str, workflow_id: Uuid) -> RunStartError 
              app that starts it"
         ),
         workflow_name: name.to_owned(),
-        workflow_id,
+        run_id: workflow_id,
         cause: StartRefusalCause::Check,
     }
 }

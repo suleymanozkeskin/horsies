@@ -874,7 +874,7 @@ async fn blocking_app_starts_write_find_or_refuse_by_the_workflow_id() {
                     RunStartErrorCode::WorkflowIdConflict,
                     "{refused}"
                 );
-                assert_eq!(refused.workflow_id(), started);
+                assert_eq!(refused.run_id(), started);
             }
             Ok(handle) => panic!(
                 "the start with a taken id answered workflow {}",
@@ -890,7 +890,7 @@ async fn blocking_app_starts_write_find_or_refuse_by_the_workflow_id() {
                     RunStartErrorCode::WorkflowCommandConflict,
                     "{refused}"
                 );
-                assert_eq!(refused.workflow_id(), started);
+                assert_eq!(refused.run_id(), started);
                 assert!(!refused.retryable());
             }
             Ok(handle) => panic!(
@@ -939,7 +939,7 @@ async fn two_concurrent_starts_with_one_id_and_two_commands_write_one_workflow()
         (Ok(_), Err(refused)) | (Err(refused), Ok(_))
             if refused.code() == RunStartErrorCode::WorkflowCommandConflict =>
         {
-            assert_eq!(refused.workflow_id(), workflow_id);
+            assert_eq!(refused.run_id(), workflow_id);
             node_ids(&database, workflow_id).await
         }
         (first_start, second_start) => panic!(
@@ -1116,7 +1116,7 @@ async fn a_blocking_resend_start_writes_the_refused_start_with_its_workflow_id()
             .resend_start(&refused)
             .expect("the blocking retry of the refused start")
             .workflow_id();
-        assert_eq!(started, refused.workflow_id());
+        assert_eq!(started, refused.run_id());
         started
     })
     .await;

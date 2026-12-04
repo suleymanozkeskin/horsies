@@ -4,7 +4,7 @@
 //! no spans calls the client; a client that panics is caught and the
 //! handlers still get the event; the node of a workflow task is read on the
 //! reader task, never on the dispatch; a failed read, a full queue and the
-//! stop give `WorkflowNotKnown` and are counted. No database and no process:
+//! stop give `RunNotKnown` and are counted. No database and no process:
 //! the node reads are stubs, and the service writes to a socket pair.
 
 use std::collections::BTreeMap;
@@ -34,8 +34,8 @@ use crate::core::config::bounded::BoundedU32;
 use crate::core::task::Execution;
 use crate::core::{BuiltInTaskCode, OperationalCode, OutcomeCode};
 use crate::events::{
-    AnyEvent, AttemptEnd, AttemptEnded, AttemptStart, ChildResult, SlotRecovered, TaskTrace,
-    WorkerDecision, WorkflowPlace,
+    AnyEvent, AttemptEnd, AttemptEnded, AttemptStart, ChildResult, RunPlace, SlotRecovered,
+    TaskTrace, WorkerDecision,
 };
 use crate::process_exit::ProcessExit;
 use crate::worker::executor::protocol::{
@@ -181,7 +181,7 @@ fn next_value<T>(receiver: &Receiver<T>) -> T {
 
 /// The end of an attempt that the worker ended for `reason`, of a task whose
 /// send stored a carrier, on an isolated child.
-fn decided(reason: WorkerDecision, workflow: WorkflowPlace) -> AttemptEnd {
+fn decided(reason: WorkerDecision, workflow: RunPlace) -> AttemptEnd {
     AttemptEnd::DecidedByWorker {
         reason,
         error_code: reason.error_code(),
@@ -438,10 +438,7 @@ async fn the_span_of_an_attempt_that_the_worker_ended_comes_once_before_its_hand
     let reads = StubReads::answering(NodeRead::Failed("a plain task reads no node".to_owned()));
     let spans = recording_spans(seen_tx.clone(), &reads);
     let events = [
-        attempt_ended(decided(
-            WorkerDecision::TimedOut,
-            WorkflowPlace::NotInWorkflow,
-        )),
+        attempt_ended(decided(WorkerDecision::TimedOut, RunPlace::NotInRun)),
         attempt_ended(reported()),
         attempt_ended(not_known()),
         slot_recovered(),
@@ -454,7 +451,7 @@ async fn the_span_of_an_attempt_that_the_worker_ended_comes_once_before_its_hand
         vec![
             Seen::Span(expected_span(
                 WorkerDecision::TimedOut,
-                EndedWorkflow::Known(RunWorkflow::NotInWorkflow)
+                EndedWorkflow::Known(RunWorkflow::NotInRun)
             )),
             Seen::Handled("decided"),
             Seen::Handled("reported"),
@@ -476,10 +473,7 @@ async fn a_timeout_that_the_child_reported_gets_no_worker_made_span() {
     let reads = StubReads::answering(NodeRead::Failed("a plain task reads no node".to_owned()));
     let spans = recording_spans(seen_tx.clone(), &reads);
     let events = [
-        attempt_ended(decided(
-            WorkerDecision::TimedOut,
-            WorkflowPlace::NotInWorkflow,
-        )),
+        attempt_ended(decided(WorkerDecision::TimedOut, RunPlace::NotInRun)),
         attempt_ended(timed_out_in_child()),
     ];
 
@@ -489,7 +483,7 @@ async fn a_timeout_that_the_child_reported_gets_no_worker_made_span() {
         started_at: placed_at(),
         ..expected_span(
             WorkerDecision::TimedOut,
-            EndedWorkflow::Known(RunWorkflow::NotInWorkflow),
+            EndedWorkflow::Known(RunWorkflow::NotInRun),
         )
     };
     assert_eq!(
@@ -532,7 +526,7 @@ async fn each_reason_gives_one_span_with_its_code_and_the_node_that_was_read() {
         ),
     ];
     for (reason, code) in &cases {
-        let event = attempt_ended(decided(*reason, WorkflowPlace::WorkflowNotKnown));
+        let event = attempt_ended(decided(*reason, RunPlace::RunNotKnown));
         assert_eq!(step.step(&event), EndedSpanStep::WaitsForNode, "{reason:?}");
         match next_value(&seen) {
             Seen::Span(span) => {
@@ -559,18 +553,15 @@ async fn each_reason_gives_one_span_with_its_code_and_the_node_that_was_read() {
     assert_eq!(spans.read_failures().counts(), SpanReadCounts::default());
     let off = spans_with(EndedSpanScope::NoSpans, &reads);
     let off_step = started(&off, 16);
-    let decided_event = attempt_ended(decided(
-        WorkerDecision::TimedOut,
-        WorkflowPlace::WorkflowNotKnown,
-    ));
+    let decided_event = attempt_ended(decided(WorkerDecision::TimedOut, RunPlace::RunNotKnown));
     assert_eq!(off_step.step(&decided_event), EndedSpanStep::SpansOff);
     off_step.stop(WAIT).await;
     assert_eq!(reads.reads().len(), cases.len(), "spans off read no node");
 }
 
 /// A workflow task killed at its timeout whose node read fails gets its
-/// span with `WorkflowNotKnown`, and the failure is counted; a read that
-/// finds no node gives `WorkflowNotKnown` and counts nothing.
+/// span with `RunNotKnown`, and the failure is counted; a read that
+/// finds no node gives `RunNotKnown` and counts nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_read_gives_workflow_not_known_and_counts_the_failure() {
     let cases = [
@@ -581,10 +572,7 @@ async fn a_failed_read_gives_workflow_not_known_and_counts_the_failure() {
         let (seen_tx, seen) = channel::<Seen>();
         let reads = StubReads::answering(answer.clone());
         let spans = recording_spans(seen_tx, &reads);
-        let event = attempt_ended(decided(
-            WorkerDecision::TimedOut,
-            WorkflowPlace::WorkflowNotKnown,
-        ));
+        let event = attempt_ended(decided(WorkerDecision::TimedOut, RunPlace::RunNotKnown));
 
         let step = started(&spans, 16);
 
@@ -592,7 +580,7 @@ async fn a_failed_read_gives_workflow_not_known_and_counts_the_failure() {
         match next_value(&seen) {
             Seen::Span(span) => assert_eq!(
                 span,
-                expected_span(WorkerDecision::TimedOut, EndedWorkflow::WorkflowNotKnown),
+                expected_span(WorkerDecision::TimedOut, EndedWorkflow::RunNotKnown),
                 "{answer:?}"
             ),
             other => panic!("{answer:?} gives one span, not {other:?}"),
@@ -612,7 +600,7 @@ async fn a_failed_read_gives_workflow_not_known_and_counts_the_failure() {
 
 /// While the read of a node is held, the dispatch goes on: each later span
 /// of a workflow task waits in the queue, and a span that does not fit is
-/// made at once with `WorkflowNotKnown` and counted `not_read`. The spans
+/// made at once with `RunNotKnown` and counted `not_read`. The spans
 /// that waited get their node when the read ends.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_full_queue_makes_the_span_at_once_and_counts_it() {
@@ -620,10 +608,7 @@ async fn a_full_queue_makes_the_span_at_once_and_counts_it() {
     let (reads, entered) = HeldReads::answering(NodeRead::Linked(linked_node()));
     let spans = recording_spans(seen_tx, &reads);
     let step = started(&spans, 1);
-    let event = attempt_ended(decided(
-        WorkerDecision::TimedOut,
-        WorkflowPlace::WorkflowNotKnown,
-    ));
+    let event = attempt_ended(decided(WorkerDecision::TimedOut, RunPlace::RunNotKnown));
 
     assert_eq!(step.step(&event), EndedSpanStep::WaitsForNode);
     let _first_read = tokio::task::block_in_place(|| entered.recv_timeout(WAIT).unwrap());
@@ -634,7 +619,7 @@ async fn a_full_queue_makes_the_span_at_once_and_counts_it() {
         next_value(&seen),
         Seen::Span(expected_span(
             WorkerDecision::TimedOut,
-            EndedWorkflow::WorkflowNotKnown
+            EndedWorkflow::RunNotKnown
         ))
     );
     assert_eq!(
@@ -662,7 +647,7 @@ async fn a_full_queue_makes_the_span_at_once_and_counts_it() {
 
 /// At the stop, the reader task gets the drain; then the span whose read is
 /// held and each span left in the queue are made once with
-/// `WorkflowNotKnown`, and counted `not_read`. A read that ends later makes
+/// `RunNotKnown`, and counted `not_read`. A read that ends later makes
 /// no second span.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_stop_makes_each_span_left_once_with_no_node() {
@@ -670,10 +655,7 @@ async fn the_stop_makes_each_span_left_once_with_no_node() {
     let (reads, entered) = HeldReads::answering(NodeRead::Linked(linked_node()));
     let spans = recording_spans(seen_tx, &reads);
     let step = started(&spans, 16);
-    let event = attempt_ended(decided(
-        WorkerDecision::ChildLost,
-        WorkflowPlace::WorkflowNotKnown,
-    ));
+    let event = attempt_ended(decided(WorkerDecision::ChildLost, RunPlace::RunNotKnown));
     assert_eq!(step.step(&event), EndedSpanStep::WaitsForNode);
     let _first_read = tokio::task::block_in_place(|| entered.recv_timeout(WAIT).unwrap());
     assert_eq!(step.step(&event), EndedSpanStep::WaitsForNode);
@@ -688,7 +670,7 @@ async fn the_stop_makes_each_span_left_once_with_no_node() {
         vec![
             Seen::Span(expected_span(
                 WorkerDecision::ChildLost,
-                EndedWorkflow::WorkflowNotKnown
+                EndedWorkflow::RunNotKnown
             ));
             3
         ]
@@ -715,10 +697,7 @@ async fn a_held_node_read_never_holds_an_event() {
 
     serving
         .send(&[
-            attempt_ended(decided(
-                WorkerDecision::TimedOut,
-                WorkflowPlace::WorkflowNotKnown,
-            )),
+            attempt_ended(decided(WorkerDecision::TimedOut, RunPlace::RunNotKnown)),
             attempt_ended(reported()),
         ])
         .await;
@@ -758,10 +737,7 @@ async fn a_client_that_panics_is_caught_and_the_handlers_still_get_the_event() {
             &reads,
         )
     };
-    let event = attempt_ended(decided(
-        WorkerDecision::ChildLost,
-        WorkflowPlace::NotInWorkflow,
-    ));
+    let event = attempt_ended(decided(WorkerDecision::ChildLost, RunPlace::NotInRun));
     let step = started(&panicking(), 16);
     assert_eq!(step.step(&event), EndedSpanStep::Panicked);
     step.stop(WAIT).await;

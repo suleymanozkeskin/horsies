@@ -3,7 +3,7 @@
 //!
 //! - The outcome is the cancelled record, or the raw record of the core's
 //!   `TaskActionError` (`TaskActionNotFound`, `TaskActionNotCancellable`,
-//!   `TaskActionIsWorkflowTask`, `TaskActionDatabaseOperationFailed`,
+//!   `TaskActionNotAPlainTask`, `TaskActionDatabaseOperationFailed`,
 //!   `TaskActionOutcomeUnknown` or `TaskActionStoredDataInvalid`), with
 //!   `cancel_task` as the subject of its exception. The core gives each class
 //!   its message.

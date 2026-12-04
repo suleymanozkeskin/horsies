@@ -496,7 +496,7 @@ The workflow id comes from the task's input, so the workflow starts once: after 
 
 ### RunStartError
 
-`RunStartError<R>` is a union told apart by `kind`, named after its `code`. Every member has `kind`, `code`, `retryable`, `message` and `workflowId`: the id of the start, the caller's or the new one. Every member but `SEAT_RELAY_FULL` has `workflowName`.
+`RunStartError<R>` is a union told apart by `kind`, named after its `code`. Every member has `kind`, `code`, `retryable`, `message` and `runId`: the id of the start, the caller's or the new one. Every member but `SEAT_RELAY_FULL` has `workflowName`.
 
 | `kind` | `code` | `retryable` | Other members | When |
 |--------|--------|-------------|---------------|------|

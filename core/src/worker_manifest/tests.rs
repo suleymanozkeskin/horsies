@@ -181,7 +181,7 @@ fn retention_section() -> Value {
     json!({
         "worker_state_retention": {"kind": "HOURS", "hours": 168},
         "terminal_record_retention": {"kind": "NO_PRUNING"},
-        "paused_workflow_cancel_after": {"kind": "AFTER", "micros": 86_400_000_001_u64},
+        "paused_run_cancel_after": {"kind": "AFTER", "micros": 86_400_000_001_u64},
         "history_leaf_horizon_days": 3,
         "heartbeat_leaf_horizon_hours": 6,
         "retention_periods": [7, 90],
@@ -862,8 +862,8 @@ fn the_retention_section_maps_to_the_config_field_by_field() {
     assert_eq!(config.terminal_record_retention_hours, None);
     assert_eq!(
         config
-            .paused_workflow_cancel_after
-            .map(crate::core::config::PausedWorkflowAge::micros),
+            .paused_run_cancel_after
+            .map(crate::core::config::PausedRunAge::micros),
         Some(86_400_000_001)
     );
     assert_eq!(config.history_leaf_horizon_days, 3);
@@ -890,11 +890,11 @@ fn a_retention_rule_that_is_off_maps_to_none() {
     let mut document = manifest(&json!({"batch": full_profile()}), &named("batch"));
     document["retention"]["worker_state_retention"] = json!({"kind": "NO_PRUNING"});
     document["retention"]["terminal_record_retention"] = json!({"kind": "HOURS", "hours": 43_800});
-    document["retention"]["paused_workflow_cancel_after"] = json!({"kind": "NO_EXPIRY"});
+    document["retention"]["paused_run_cancel_after"] = json!({"kind": "NO_EXPIRY"});
     let config = parsed(&document).retention.to_config();
     assert_eq!(config.worker_state_retention_hours, None);
     assert_eq!(config.terminal_record_retention_hours, Some(43_800));
-    assert_eq!(config.paused_workflow_cancel_after, None);
+    assert_eq!(config.paused_run_cancel_after, None);
 }
 
 /// A period outside 1 to 1825 days, a paused age of 0 and a paused age
@@ -914,21 +914,21 @@ fn a_retention_value_outside_its_bounds_is_refused() {
         );
     }
     let mut document = manifest(&json!({"batch": full_profile()}), &named("batch"));
-    document["retention"]["paused_workflow_cancel_after"] = json!({"kind": "AFTER", "micros": 0});
-    assert!(refused_path(&document).starts_with("retention.paused_workflow_cancel_after"));
+    document["retention"]["paused_run_cancel_after"] = json!({"kind": "AFTER", "micros": 0});
+    assert!(refused_path(&document).starts_with("retention.paused_run_cancel_after"));
     let mut document = manifest(&json!({"batch": full_profile()}), &named("batch"));
-    document["retention"]["paused_workflow_cancel_after"] =
+    document["retention"]["paused_run_cancel_after"] =
         json!({"kind": "AFTER", "micros": MAX_PAUSED_AGE_MICROS + 1});
-    assert!(refused_path(&document).starts_with("retention.paused_workflow_cancel_after"));
+    assert!(refused_path(&document).starts_with("retention.paused_run_cancel_after"));
     let mut document = manifest(&json!({"batch": full_profile()}), &named("batch"));
-    document["retention"]["paused_workflow_cancel_after"] =
+    document["retention"]["paused_run_cancel_after"] =
         json!({"kind": "AFTER", "micros": MAX_PAUSED_AGE_MICROS});
     let config = parsed(&document).retention.to_config();
     assert_eq!(
         config
-            .paused_workflow_cancel_after
-            .map(crate::core::config::PausedWorkflowAge::micros),
-        Some(crate::core::config::PausedWorkflowAge::MAX_MICROS)
+            .paused_run_cancel_after
+            .map(crate::core::config::PausedRunAge::micros),
+        Some(crate::core::config::PausedRunAge::MAX_MICROS)
     );
 }
 

@@ -71,7 +71,7 @@ from horsies.core.worker.child_frames import NoTraceCarrier, TaskTrace, StoredTr
 from horsies.core.worker.run_return import (
     BodyInterrupted,
     InWorkflow,
-    NotInWorkflow,
+    NotInRun,
     NothingRaised,
     RaisedInRun,
     ResultFailed,
@@ -300,7 +300,7 @@ def workflow_attributes(workflow: RunWorkflow) -> dict[str, AttributeValue]:
                 WORKFLOW_NODE_KEY: node_index,
                 WORKFLOW_ROOT_ID_KEY: str(root_workflow_id),
             }
-        case NotInWorkflow():
+        case NotInRun():
             return {}
         case _ as unreachable:
             assert_never(unreachable)

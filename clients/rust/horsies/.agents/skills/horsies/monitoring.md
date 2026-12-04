@@ -191,7 +191,7 @@ async fn cancel_pending(app: &Horsies, task_id: Uuid) -> Result<bool, String> {
         Ok(_cancelled) => Ok(true),
         Err(TaskActionError::NotCancellable { .. } | TaskActionError::NotFound { .. }) => Ok(false),
         Err(
-            error @ (TaskActionError::IsWorkflowTask { .. }
+            error @ (TaskActionError::NotAPlainTask { .. }
             | TaskActionError::DatabaseOperationFailed { .. }
             | TaskActionError::OutcomeUnknown { .. }
             | TaskActionError::StoredDataInvalid { .. }),
@@ -230,7 +230,7 @@ and `task_id`; `code()`, `message()`, `retryable()`, `task_id()` and
 |---|---|---|
 | `NotFound` | 404 | No live or history row has the id. Nothing changed |
 | `NotCancellable { current_status, .. }` | 409 | Terminal, or RUNNING with `CancelPolicy::PendingOrClaimedOnly`; `current_status` is the status found. Nothing changed |
-| `IsWorkflowTask { current_status, .. }` | 400 | The task belongs to a workflow. Nothing changed |
+| `NotAPlainTask { current_status, .. }` | 400 | The task belongs to a workflow. Nothing changed |
 | `DatabaseOperationFailed { retryable, cause, .. }` | 503 when `retryable`, else 500 | The statement or the connect failed; `cause` is the `Box<BrokerError>`. Nothing was written, or the commit reply was lost. A repeated cancel tells which: a committed cancel answers `NotCancellable` with `CANCELLED` |
 | `StoredDataInvalid { cause, .. }` | 500 | Stored data does not parse; `cause` is the `OutcomeDecodeError`. Nothing changed |
 

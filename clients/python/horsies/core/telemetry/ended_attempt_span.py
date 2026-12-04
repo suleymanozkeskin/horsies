@@ -24,7 +24,7 @@ from `AppConfig.tracing` (`ended_attempt_spans_of`):
   OpenTelemetry API.
 
 The worker does not know the workflow node of a workflow task: the start
-write of the child read it, and the event carries `WORKFLOW_NOT_KNOWN`. For
+write of the child read it, and the event carries `RUN_NOT_KNOWN`. For
 such an attempt the handler child reads the node by the task id with one
 bounded read of the core (`WorkflowNodeReader`, `CoreHandle.task_workflow_node`),
 so the span has the workflow attributes of the span of a child. The read
@@ -32,17 +32,17 @@ never runs on the control thread, which routes the events to the handlers:
 
 - The control thread puts the span in the node read queue
   (`NodeReadQueue`, at most `NODE_READ_QUEUE_SPANS`) and goes on. A full
-  queue makes the span at once with `WorkflowNotKnown`.
+  queue makes the span at once with `RunNotKnown`.
 - One reader thread (`start_node_reader`) reads the node of each span in
   turn, within `TASK_WORKFLOW_NODE_READ_END` of the core (12 s at most, 2 s
   when the cancel of a statement past its bound is answered), then makes
   the span.
 - At the stop, the reader thread gets the drain time of the handler
-  threads; each span left is made with `WorkflowNotKnown`
+  threads; each span left is made with `RunNotKnown`
   (`end_node_reads_at_stop`).
 
 A read that finds no node leaves the span with no workflow attribute
-(`WorkflowNotKnown`). A read that fails (`read_failed`), and a span made
+(`RunNotKnown`). A read that fails (`read_failed`), and a span made
 with no read (`not_read`), are counted (`SpanReadFailures`, sent in the
 `handler_stats` frames to the metric
 `horsies.spans.worker_ended.read_failures`) and logged: the first of each
@@ -83,7 +83,7 @@ from horsies.core.telemetry.attempt_span import (
 )
 from horsies.core.types.result import Err, Ok, Result
 from horsies.core.worker.child_frames import NO_SPAN_READS, SpanReadCounts
-from horsies.core.worker.run_return import InWorkflow, NotInWorkflow
+from horsies.core.worker.run_return import InWorkflow, NotInRun
 
 _logger = get_logger('telemetry')
 
@@ -98,7 +98,7 @@ stay under 10 s."""
 NODE_READ_QUEUE_SPANS: Final = 1_000
 """The most spans that wait for the node read of their workflow task. The
 control thread never waits for a read: a span that does not fit is made at
-once with `WorkflowNotKnown` and counted `not_read`."""
+once with `RunNotKnown` and counted `not_read`."""
 
 NODE_READ_FAILURE_LOG_EVERY: Final = 1_000
 """After the first span of each reason made with no workflow node, one log
@@ -106,13 +106,13 @@ line per this many of that reason."""
 
 
 @dataclass(frozen=True, slots=True)
-class WorkflowNotKnown:
+class RunNotKnown:
     """A workflow node links the task, and the handler child has no node for
     it: the read failed, found no node, or did not run. The span has no
     workflow attribute."""
 
 
-type EndedWorkflow = InWorkflow | NotInWorkflow | WorkflowNotKnown
+type EndedWorkflow = InWorkflow | NotInRun | RunNotKnown
 """The workflow node of the task of an attempt that the worker ended, for
 its span."""
 
@@ -499,7 +499,7 @@ def start_node_reader(spans: EndedAttemptSpans) -> Result[None, ReaderThreadRefu
 def read_nodes_for_spans(spans: OtelEndedAttemptSpans) -> None:
     """Reader thread body: for each span of `spans.read_queue`, read its
     node (one bounded read of the core), then make it, until the queue is
-    closed. A failed read gives `WorkflowNotKnown` and is counted
+    closed. A failed read gives `RunNotKnown` and is counted
     `read_failed`. A span that the stop took while its node was read is
     made by the stop."""
     while True:
@@ -528,16 +528,16 @@ def workflow_of_read(
     read_failures: SpanReadFailures,
 ) -> EndedWorkflow:
     """The workflow node of the span of `task_id` that `read` gave:
-    `WorkflowNotKnown` when the read found no node, or failed (counted
+    `RunNotKnown` when the read found no node, or failed (counted
     `read_failed` in `read_failures`)."""
     match read:
         case InWorkflow() as node:
             return node
         case NodeNotLinked():
-            return WorkflowNotKnown()
+            return RunNotKnown()
         case NodeReadFailed(detail=detail):
             read_failures.record_read_failed(task_id, detail)
-            return WorkflowNotKnown()
+            return RunNotKnown()
         case _ as unreachable:
             assert_never(unreachable)
 
@@ -586,8 +586,8 @@ def make_ended_attempt_span(spans: EndedAttemptSpans, event: AnyEvent) -> EndedS
     """The step of the control thread for one event, before the handlers
     get it: with `OtelEndedAttemptSpans`, the span of an `AttemptEnded`
     whose end is `AttemptEndDecidedByWorker`. A plain task gets its span at
-    once. A workflow task (`WORKFLOW_NOT_KNOWN`) goes to the node read
-    queue; a full queue makes its span at once with `WorkflowNotKnown`,
+    once. A workflow task (`RUN_NOT_KNOWN`) goes to the node read
+    queue; a full queue makes its span at once with `RunNotKnown`,
     counted `not_read`. Never waits for a read. An `Exception` of the
     recorder is logged once per process and goes no further."""
     match spans:
@@ -603,16 +603,16 @@ def make_ended_attempt_span(spans: EndedAttemptSpans, event: AnyEvent) -> EndedS
         case _:
             return NotEndedByWorker()
     match decided.workflow:
-        case 'NOT_IN_WORKFLOW':
-            return _make_span(otel.recorder, ended, decided, NotInWorkflow())
-        case 'WORKFLOW_NOT_KNOWN':
+        case 'NOT_IN_RUN':
+            return _make_span(otel.recorder, ended, decided, NotInRun())
+        case 'RUN_NOT_KNOWN':
             pass
     match otel.read_queue.offer(WaitingSpan(ended=ended, decided=decided)):
         case SpanQueued():
             return EndedSpanWaitsForNode()
         case ReadQueueFull():
             otel.read_failures.record_not_read(ended.task_id, NotReadCause.QUEUE_FULL)
-            return _make_span(otel.recorder, ended, decided, WorkflowNotKnown())
+            return _make_span(otel.recorder, ended, decided, RunNotKnown())
         case _ as unreachable:
             assert_never(unreachable)
 
@@ -620,7 +620,7 @@ def make_ended_attempt_span(spans: EndedAttemptSpans, event: AnyEvent) -> EndedS
 def end_node_reads_at_stop(spans: EndedAttemptSpans, timeout_s: float) -> int:
     """At the stop, after the control thread ended: give the reader thread
     at most `timeout_s` for the spans that wait, then close the queue and
-    make each span left with `WorkflowNotKnown`, counted `not_read`. The
+    make each span left with `RunNotKnown`, counted `not_read`. The
     span that the reader thread makes at the close stays with it. Returns
     the spans made here."""
     match spans:
@@ -634,7 +634,7 @@ def end_node_reads_at_stop(spans: EndedAttemptSpans, timeout_s: float) -> int:
     left = otel.read_queue.close()
     for waiting in left:
         otel.read_failures.record_not_read(waiting.ended.task_id, NotReadCause.CHILD_STOPPED)
-        _ = _make_span(otel.recorder, waiting.ended, waiting.decided, WorkflowNotKnown())
+        _ = _make_span(otel.recorder, waiting.ended, waiting.decided, RunNotKnown())
     return len(left)
 
 

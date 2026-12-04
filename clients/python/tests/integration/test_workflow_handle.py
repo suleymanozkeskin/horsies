@@ -204,7 +204,7 @@ class TestWorkflowHandleGet:
 
         # The core refuses an age of 0; the workflow paused more than 1 µs ago.
         handle_of_core = broker._core_handle  # pyright: ignore[reportPrivateUsage]
-        match await handle_of_core.expire_paused_workflows_async(older_than_us=1, batch_size=1):
+        match await handle_of_core.expire_paused_runs_async(older_than_us=1, batch_size=1):
             case core.PausedExpired(expired=expired):
                 assert expired == 1
             case core.PausedExpiryFailed(message=message):
@@ -1459,7 +1459,7 @@ def _assert_failed_connect(
     retryable, and the core's class of the cause with the operation as its
     subject and the broker error's own text."""
     assert type(error) is RunHandleDatabaseOperationFailed
-    assert error.workflow_id == workflow_id
+    assert error.run_id == workflow_id
     assert error.retryable is True
     prefix = f'{label} failed for workflow {workflow_id}: '
     assert error.message.startswith(prefix)
@@ -1510,7 +1510,7 @@ class TestWorkflowHandleInfraErrors:
 
         assert is_err(status_r)
         assert status_r.err_value.code == RunHandleErrorCode.DATABASE_OPERATION_FAILED
-        assert status_r.err_value.workflow_id == str(handle.workflow_id)
+        assert status_r.err_value.run_id == str(handle.workflow_id)
         assert status_r.err_value.retryable is True
         _assert_failed_connect(
             status_r.err_value, 'Status', 'workflow_status', str(handle.workflow_id),
@@ -1619,7 +1619,7 @@ class TestWorkflowHandleInfraErrors:
 
         assert is_err(results_r)
         assert results_r.err_value.code == RunHandleErrorCode.DATABASE_OPERATION_FAILED
-        assert results_r.err_value.workflow_id == str(handle.workflow_id)
+        assert results_r.err_value.run_id == str(handle.workflow_id)
         _assert_failed_connect(
             results_r.err_value, 'Results', 'workflow_node_results', str(handle.workflow_id),
         )
@@ -1814,7 +1814,7 @@ def _expiry_error_json(older_than: timedelta) -> str:
         encode_task_error(
             TaskError(
                 code=OutcomeCode.RUN_EXPIRED,
-                message=f'paused_workflow_cancel_after elapsed: {older_than}',
+                message=f'paused_run_cancel_after elapsed: {older_than}',
             ),
         ),
     ):
@@ -1904,8 +1904,8 @@ class TestPausedExpiryAge:
     """The paused age goes to the database as exact microseconds.
 
     The reaper's paused expiry runs in the core
-    (``ReaperMixin._expire_paused_workflows``,
-    ``CoreHandle.expire_paused_workflows_async``): it sends
+    (``ReaperMixin._expire_paused_runs``,
+    ``CoreHandle.expire_paused_runs_async``): it sends
     ``older_than // timedelta(microseconds=1)``, reads the candidates and calls
     ``horsies_run_expire_paused`` for each, in autocommit.
     """

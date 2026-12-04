@@ -403,7 +403,7 @@ cancel_task(app, task_id: uuid.UUID, *, policy=CancelPolicy.PENDING_OR_CLAIMED_O
   `cancel_grace_ms`; a `SHARED_THREAD` thread runs until it returns. A lost
   notice is found by one read after a listener reconnect or a runner
   heartbeat that does not land.
-- Workflow-bound rows are REFUSED (`TASK_IS_WORKFLOW_TASK`) — workflow rows
+- Workflow-bound rows are REFUSED (`NOT_A_PLAIN_TASK`) — workflow rows
   are managed only by the workflow primitives (`handle.pause/resume/cancel`).
 - There is no manual retry action: a terminal record is immutable, and
   re-execution is a new request through the rerun contract.
@@ -419,7 +419,7 @@ cancel_task(app, task_id: uuid.UUID, *, policy=CancelPolicy.PENDING_OR_CLAIMED_O
 |---|---|---|---|---|---|
 | `TASK_NOT_FOUND` | `TaskActionNotFound` | — | `False` | 404 | No live or history row has the id; nothing changed |
 | `TASK_NOT_CANCELLABLE` | `TaskActionNotCancellable` | `current_status: TaskStatus` | `False` | 409 | The task is terminal, or `RUNNING` with `CancelPolicy.PENDING_OR_CLAIMED_ONLY`; nothing changed |
-| `TASK_IS_WORKFLOW_TASK` | `TaskActionIsWorkflowTask` | `current_status: TaskStatus` | `False` | 400 | The task belongs to a workflow; nothing changed |
+| `NOT_A_PLAIN_TASK` | `TaskActionNotAPlainTask` | `current_status: TaskStatus` | `False` | 400 | The task belongs to a workflow; nothing changed |
 | `DATABASE_OPERATION_FAILED` | `TaskActionDatabaseOperationFailed` | `cause` (the core's class of the cause, or the refusal of the core boundary) | the core's classification | 503 when `retryable`, else 500 | The cancel failed before the server committed it: the statement was not sent, or the server refused it. Nothing changed |
 | `OUTCOME_UNKNOWN` | `TaskActionOutcomeUnknown` | `cause` (the core's class of the cause) | the core's classification | 503 when `retryable`, else 500 | The cancel statement was sent and its reply was lost: the cancel may have committed. A repeated cancel tells which: a committed cancel answers `TASK_NOT_CANCELLABLE` with `CANCELLED`, and a cancel that did not commit cancels the task |
 | `STORED_DATA_INVALID` | `TaskActionStoredDataInvalid` | `cause` (the `OutcomeDecodeError`) | `False` | 500 | Stored data does not parse: the cancel outcome row does not decode, for example a history status that is not a `TaskStatus` member; nothing changed |
@@ -466,7 +466,7 @@ from horsies.monitoring import (
     # Actions
     cancel_task, CancelPolicy, TaskCancelled,
     TaskActionError, TaskActionErrorCode,
-    TaskActionNotFound, TaskActionNotCancellable, TaskActionIsWorkflowTask,
+    TaskActionNotFound, TaskActionNotCancellable, TaskActionNotAPlainTask,
     TaskActionDatabaseOperationFailed, TaskActionOutcomeUnknown, TaskActionStoredDataInvalid,
     # Result / errors
     MonitoringResult, MonitoringQueryError, MonitoringQueryErrorCode,

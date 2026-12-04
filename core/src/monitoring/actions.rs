@@ -157,10 +157,10 @@ fn workflow_not_found(workflow_id: Uuid) -> ActionOutcome {
 fn task_action_failed(error: TaskActionError) -> ActionOutcome {
     match error {
         TaskActionError::NotFound { message, .. } => detail(404, message),
-        TaskActionError::IsWorkflowTask { .. } => ActionOutcome {
+        TaskActionError::NotAPlainTask { .. } => ActionOutcome {
             status_code: 400,
             body: ActionBody::Code {
-                code: TaskActionErrorCode::TaskIsWorkflowTask,
+                code: TaskActionErrorCode::NotAPlainTask,
             },
         },
         TaskActionError::NotCancellable { current_status, .. } => conflict(
@@ -368,14 +368,14 @@ mod tests {
             conflict(ActionConflictCode::TaskNotCancellable, None).result_word(),
             "TASK_NOT_CANCELLABLE"
         );
-        let workflow_task = TaskActionError::IsWorkflowTask {
+        let workflow_task = TaskActionError::NotAPlainTask {
             message: "a workflow task".to_owned(),
             task_id: Uuid::nil(),
             current_status: crate::TaskStatus::Pending,
         };
         assert_eq!(
             task_action_failed(workflow_task).result_word(),
-            "TASK_IS_WORKFLOW_TASK"
+            "NOT_A_PLAIN_TASK"
         );
         assert_eq!(detail(503, "down").result_word(), "error");
         for code in [

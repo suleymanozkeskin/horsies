@@ -1097,7 +1097,7 @@ class RetentionManifest:
 
     terminal_record_retention: TerminalRecordRetention
 
-    paused_workflow_cancel_after: PausedRunExpiry
+    paused_run_cancel_after: PausedRunExpiry
 
     history_leaf_horizon_days: int
 

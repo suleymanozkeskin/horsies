@@ -298,7 +298,7 @@ async fn a_retry_of_an_error_that_is_not_enqueue_failed_is_refused() {
     let error = RunStartError::ValidationFailed {
         message: "earlier".to_owned(),
         workflow_name: "daily".to_owned(),
-        workflow_id: Uuid::nil(),
+        run_id: Uuid::nil(),
         cause: horsies_core::StartRefusalCause::Check,
     };
     let refused = function.resend_start(&error).await.unwrap_err();
@@ -355,7 +355,7 @@ async fn a_refused_start_names_the_id_of_its_start() {
         .await
         .unwrap_err();
     assert_eq!(refused.code(), RunStartErrorCode::ValidationFailed);
-    assert_eq!(refused.workflow_id(), workflow_id);
+    assert_eq!(refused.run_id(), workflow_id);
 }
 
 /// A start by type takes the definition only in the form of its

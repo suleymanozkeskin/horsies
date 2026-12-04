@@ -95,7 +95,7 @@ MOVED_TO_RETENTION: frozenset[str] = frozenset({
     'history_leaf_horizon_days',
     'heartbeat_leaf_horizon_hours',
     'partition_maintenance_interval_seconds',
-    'paused_workflow_cancel_after',
+    'paused_run_cancel_after',
 })
 """Fields that now live on `AppConfig.retention`. Named here so the
 refusal can point at the exact successor rather than a page."""

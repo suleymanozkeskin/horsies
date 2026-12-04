@@ -14,7 +14,7 @@ describe("runStartCoreErrorFromNative", () => {
       slots: {
         message: MESSAGE,
         workflow_name: WORKFLOW_NAME,
-        workflow_id: WORKFLOW_ID,
+        run_id: WORKFLOW_ID,
         cause: NO_CAUSE,
       },
     });
@@ -25,7 +25,7 @@ describe("runStartCoreErrorFromNative", () => {
         code: "VALIDATION_FAILED",
         retryable: false,
         workflowName: WORKFLOW_NAME,
-        workflowId: WORKFLOW_ID,
+        runId: WORKFLOW_ID,
       },
       hidden: ["message", "cause"],
       message: MESSAGE,
@@ -39,7 +39,7 @@ describe("runStartCoreErrorFromNative", () => {
       slots: {
         message: MESSAGE,
         workflow_name: WORKFLOW_NAME,
-        workflow_id: WORKFLOW_ID,
+        run_id: WORKFLOW_ID,
         existing_workflow_name: "refund_order",
       },
     });
@@ -50,7 +50,7 @@ describe("runStartCoreErrorFromNative", () => {
         code: "WORKFLOW_ID_CONFLICT",
         retryable: false,
         workflowName: WORKFLOW_NAME,
-        workflowId: WORKFLOW_ID,
+        runId: WORKFLOW_ID,
         existingWorkflowName: "refund_order",
       },
       hidden: ["message"],
@@ -62,7 +62,7 @@ describe("runStartCoreErrorFromNative", () => {
   test("RunStartCommandConflict", () => {
     const value = runStartCoreErrorFromNative({
       class: "RunStartCommandConflict",
-      slots: { message: MESSAGE, workflow_name: WORKFLOW_NAME, workflow_id: WORKFLOW_ID },
+      slots: { message: MESSAGE, workflow_name: WORKFLOW_NAME, run_id: WORKFLOW_ID },
     });
 
     expectConverted(value, {
@@ -71,7 +71,7 @@ describe("runStartCoreErrorFromNative", () => {
         code: "WORKFLOW_COMMAND_CONFLICT",
         retryable: false,
         workflowName: WORKFLOW_NAME,
-        workflowId: WORKFLOW_ID,
+        runId: WORKFLOW_ID,
       },
       hidden: ["message"],
       message: MESSAGE,
@@ -86,7 +86,7 @@ describe("runStartCoreErrorFromNative", () => {
         message: MESSAGE,
         retryable: true,
         workflow_name: WORKFLOW_NAME,
-        workflow_id: WORKFLOW_ID,
+        run_id: WORKFLOW_ID,
         cause: CONNECTION_FAILURE,
       },
     });
@@ -97,7 +97,7 @@ describe("runStartCoreErrorFromNative", () => {
         code: "ENQUEUE_FAILED",
         retryable: true,
         workflowName: WORKFLOW_NAME,
-        workflowId: WORKFLOW_ID,
+        runId: WORKFLOW_ID,
       },
       hidden: ["message", "cause"],
       message: MESSAGE,

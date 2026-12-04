@@ -371,7 +371,7 @@ class CoreHandle:
         budget has passed. Writes; each batch commits alone. A negative value raises
         OverflowError.
         """
-    def expire_paused_workflows_async(self, older_than_us: int, batch_size: int) -> asyncio.Future[PausedExpired | PausedExpiryFailed]:
+    def expire_paused_runs_async(self, older_than_us: int, batch_size: int) -> asyncio.Future[PausedExpired | PausedExpiryFailed]:
         """Expire the PAUSED workflows older than older_than_us microseconds, at most batch_size,
         oldest first. Writes; each candidate commits alone.
         """
@@ -1470,7 +1470,7 @@ class AttemptStarted:
     @property
     def started_at(self) -> datetime.datetime: ...
     @property
-    def workflow(self) -> RunWorkflowNode | Literal['NOT_IN_WORKFLOW']: ...
+    def workflow(self) -> RunWorkflowNode | Literal['NOT_IN_RUN']: ...
 
 
 @final

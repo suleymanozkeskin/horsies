@@ -285,7 +285,7 @@ export const highTrafficConfig: AppConfigInput = {
 | A number field that is not a whole number in the range of its core field | The code of its section, with "must be a whole number from MIN to MAX" |
 | A text with a lone UTF-16 surrogate | The code of its section, with "holds a lone surrogate". The message holds no part of the text |
 | A `fromEnv` secret whose variable is not set | `HRS-203` |
-| `retention.pausedWorkflowCancelAfter` with years or months, or not whole microseconds | `HRS-216` |
+| `retention.pausedRunCancelAfter` with years or months, or not whole microseconds | `HRS-216` |
 
 The code of a section: queues `HRS-200`, `clusterWideCap` `HRS-201`,
 `claim` and `maxClaimRenewAgeMs` `HRS-202`, `database` URLs `HRS-203`,
@@ -310,7 +310,7 @@ The code of a section: queues `HRS-200`, `clusterWideCap` `HRS-201`,
 |---|---|
 | `payload` | `warnBytes` (a send above it logs a warning, once per task name), `rejectBytes` (a send above it is refused with `PAYLOAD_TOO_LARGE`). Each is `{ kind: "bytes", bytes }` or `{ kind: "noBound" }` |
 | `recovery` | `requeueStaleClaimed`, `claimedStaleThresholdMs`, `failStaleRunning`, `terminateOrphanedWorkflowTasks`, `orphanTaskAuditIntervalMs`, `runningStaleThresholdMs`, `finalizingStaleThresholdMs`, `crashedWorkerRecoveryGraceMs`, `finalizationQuarantineAfterAttempts`, `workflowRecoveryFailureLimit`, `noCapableWorkerGraceMs` (0 to 86,400,000; how long a claimed task that no live worker can run waits for one before it fails with `WORKER_RESOLUTION_ERROR`; the returning worker's setting applies, so in a deploy the old workers' setting decides it), `checkIntervalMs`, `runnerHeartbeatIntervalMs`, `claimerHeartbeatIntervalMs`, `workerStateSnapshotIntervalMs` |
-| `retention` | `workerStateRetention`, `terminalRecordRetention` (`HoursRetention`: `{ kind: "hours", hours }` or `{ kind: "noPruning" }`), `pausedWorkflowCancelAfter` (`{ kind: "never" }` or `{ kind: "after", age: Temporal.Duration }`), `historyLeafHorizonDays`, `heartbeatLeafHorizonHours`, `retentionPeriods` (`{ days }[]`), `queueRetention` (by queue name: `{ kind: "days", days }` or `{ kind: "forever" }`), `partitionMaintenanceIntervalSeconds`, `retentionSweepIntervalSeconds`, `retentionDeleteBatchSize` |
+| `retention` | `workerStateRetention`, `terminalRecordRetention` (`HoursRetention`: `{ kind: "hours", hours }` or `{ kind: "noPruning" }`), `pausedRunCancelAfter` (`{ kind: "never" }` or `{ kind: "after", age: Temporal.Duration }`), `historyLeafHorizonDays`, `heartbeatLeafHorizonHours`, `retentionPeriods` (`{ days }[]`), `queueRetention` (by queue name: `{ kind: "days", days }` or `{ kind: "forever" }`), `partitionMaintenanceIntervalSeconds`, `retentionSweepIntervalSeconds`, `retentionDeleteBatchSize` |
 | `resilience` | `databaseRetryInitialMs`, `databaseRetryMaxMs`, `databaseRetryMaxAttempts` (`{ kind: "attempts", attempts }` with at least 1, or `{ kind: "noLimit" }`), `notifyPollIntervalMs` |
 
 The core checks the range of each field. The ranges are on the shared

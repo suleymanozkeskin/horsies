@@ -246,7 +246,7 @@ class TestStartAnswers:
                 "'other.flow', cannot start workflow name 'start_core.flow' with the same id"
             ),
             workflow_name='start_core.flow',
-            workflow_id=WORKFLOW_ID,
+            run_id=WORKFLOW_ID,
             existing_workflow_name='other.flow',
         )
         broker = _broker(conflict)
@@ -257,7 +257,7 @@ class TestStartAnswers:
         assert error is conflict
         assert isinstance(error, RunStartIdConflict)
         assert error.existing_workflow_name == 'other.flow'
-        assert error.workflow_id == WORKFLOW_ID
+        assert error.run_id == WORKFLOW_ID
 
     @pytest.mark.asyncio(loop_scope='function')
     async def test_an_id_held_by_another_start_command_is_the_command_conflict(self) -> None:
@@ -268,7 +268,7 @@ class TestStartAnswers:
                 'send the same command'
             ),
             workflow_name='start_core.flow',
-            workflow_id=WORKFLOW_ID,
+            run_id=WORKFLOW_ID,
         )
         broker = _broker(conflict)
         result = await start_workflow_async(_spec(), broker, WORKFLOW_ID, SENT_AT)
@@ -279,7 +279,7 @@ class TestStartAnswers:
         assert isinstance(error, RunStartCommandConflict)
         assert error.code is RunStartErrorCode.WORKFLOW_COMMAND_CONFLICT
         assert error.retryable is False
-        assert error.workflow_id == WORKFLOW_ID
+        assert error.run_id == WORKFLOW_ID
 
     @pytest.mark.asyncio(loop_scope='function')
     async def test_a_failed_start_is_the_enqueue_failure_with_its_retry_rule(self) -> None:
@@ -288,7 +288,7 @@ class TestStartAnswers:
             message='connection refused',
             retryable=True,
             workflow_name='start_core.flow',
-            workflow_id=WORKFLOW_ID,
+            run_id=WORKFLOW_ID,
             cause=cause,
         )
         broker = _broker(failed)

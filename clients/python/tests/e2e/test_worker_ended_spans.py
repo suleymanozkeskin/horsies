@@ -138,7 +138,7 @@ async def test_a_workflow_task_killed_at_its_timeout_gets_a_span_with_its_node(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The event of the attempt carries WORKFLOW_NOT_KNOWN; the handler child
+    """The event of the attempt carries RUN_NOT_KNOWN; the handler child
     reads the node by the task id, so the span has the workflow attributes
     of the span of a child."""
     out = tmp_path / 'span_lines.txt'

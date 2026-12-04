@@ -323,7 +323,7 @@ fn start_error(error: ClientStartError, workflow_name: &str, workflow_id: Uuid) 
         ) => RunStartError::ValidationFailed {
             message: refused.to_string(),
             workflow_name: workflow_name.to_owned(),
-            workflow_id,
+            run_id: workflow_id,
             cause: StartRefusalCause::Error(Box::new(refused)),
         },
         start_failure @ (ClientStartError::SchemaInstall(_)

@@ -54,7 +54,7 @@ function bodyFacts(carrier: Extract<BodyFactsRecord, { kind: "recorded" }>["carr
     attempt: 1,
     workerId: "worker-1",
     execution: "ISOLATED",
-    workflow: { kind: "notInWorkflow" },
+    workflow: { kind: "notInRun" },
     carrier,
   };
 }

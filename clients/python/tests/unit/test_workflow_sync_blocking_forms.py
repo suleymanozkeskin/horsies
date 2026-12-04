@@ -512,7 +512,7 @@ START_ANSWERS: Final[dict[str, object]] = {
             "'other.flow', cannot start workflow name 'blocking_forms.flow' with the same id"
         ),
         workflow_name='blocking_forms.flow',
-        workflow_id=WORKFLOW_ID,
+        run_id=WORKFLOW_ID,
         existing_workflow_name='other.flow',
     ),
     'command_differs': RunStartCommandConflict(
@@ -522,13 +522,13 @@ START_ANSWERS: Final[dict[str, object]] = {
             'send the same command'
         ),
         workflow_name='blocking_forms.flow',
-        workflow_id=WORKFLOW_ID,
+        run_id=WORKFLOW_ID,
     ),
     'start_failed': RunStartEnqueueFailed(
         message='connection refused',
         retryable=True,
         workflow_name='blocking_forms.flow',
-        workflow_id=WORKFLOW_ID,
+        run_id=WORKFLOW_ID,
         cause=CONNECTION_LOST,
     ),
     'core_cannot_run_the_call': CORE_REFUSAL,

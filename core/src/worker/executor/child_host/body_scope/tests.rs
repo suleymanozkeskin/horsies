@@ -682,7 +682,7 @@ fn a_thread_seat_body_runs_inside_the_span_on_the_seat_thread() {
         attempt: AttemptNumber::SMALLEST,
         worker_id: "scope-worker",
         execution: Execution::SharedThread,
-        workflow: RunWorkflow::NotInWorkflow,
+        workflow: RunWorkflow::NotInRun,
         carrier: &carrier,
     });
     let result = run_blocking_body(
@@ -755,7 +755,7 @@ async fn an_isolated_run_opens_its_scope_with_its_facts_and_its_stored_carrier()
                     attempt: third_attempt(),
                     worker_id: WORKER_ID.to_owned(),
                     execution: Execution::Isolated,
-                    workflow: RunWorkflow::NotInWorkflow,
+                    workflow: RunWorkflow::NotInRun,
                     carrier: BodyCarrier::Carrier(carrier_map()),
                 },
                 span,

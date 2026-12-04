@@ -99,7 +99,7 @@ function startSlots(workflowName: string): RawCatalogError["slots"] {
   return [
     { name: "message", value: { kind: "text", text: `start of ${workflowName}` } },
     { name: "workflow_name", value: { kind: "text", text: workflowName } },
-    { name: "workflow_id", value: { kind: "uuid", text: WORKFLOW_ID } },
+    { name: "run_id", value: { kind: "uuid", text: WORKFLOW_ID } },
   ];
 }
 

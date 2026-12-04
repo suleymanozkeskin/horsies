@@ -4,10 +4,10 @@
 ``start_async`` return ``WorkflowStartResult[WorkflowHandle[T]]``. The error
 side is ``RunStartError``: a union with one frozen variant per
 ``RunStartErrorCode`` member. Every variant has ``code``, ``message``,
-``retryable``, ``workflow_name`` and ``workflow_id``. Callers match on the
+``retryable``, ``workflow_name`` and ``run_id``. Callers match on the
 variant.
 
-``workflow_id`` is the id that this start used: the caller's id, or the id
+``run_id`` is the id that this start used: the caller's id, or the id
 minted for the start when the caller gave none.
 
 The resend methods ``WorkflowSpec.resend_start`` / ``resend_start_async`` take a
@@ -55,7 +55,7 @@ class RunStartDatabaseNotConfigured:
     retryable: ClassVar[bool] = False
     message: str = field(repr=False)
     workflow_name: str
-    workflow_id: str
+    run_id: str
 
     def failure_cause(self) -> BaseException | NoCause:
         """The exception of the cause, or ``NoCause()`` when no exception caused it.

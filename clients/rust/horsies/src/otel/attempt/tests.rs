@@ -49,7 +49,7 @@ fn run_with(task_id: Uuid, carrier: &BodyCarrier) -> BodyRun<'_> {
         attempt: AttemptNumber::try_from(2).unwrap(),
         worker_id: WORKER_ID,
         execution: Execution::SharedAsync,
-        workflow: RunWorkflow::NotInWorkflow,
+        workflow: RunWorkflow::NotInRun,
         carrier,
     }
 }

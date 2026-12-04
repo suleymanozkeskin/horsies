@@ -1255,7 +1255,7 @@ mod tests {
             "  const checkedPlacedAt = readTime(itemAt(fields, 3));\n",
             "  const checkedChildExecution = readExecution(itemAt(fields, 4));\n",
             "  const checkedWorkerId = readText(itemAt(fields, 5), 255);\n",
-            "  const checkedWorkflow = readWorkflowPlace(itemAt(fields, 6));\n",
+            "  const checkedWorkflow = readRunPlace(itemAt(fields, 6));\n",
         ] {
             assert!(text.contains(check), "{check}");
         }

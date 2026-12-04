@@ -108,7 +108,7 @@ export function startValidationFailed(
 ): RunStartValidationFailed {
   const error = runStartCoreErrorFromNative({
     class: "RunStartValidationFailed",
-    slots: { message, workflow_name: workflowName, workflow_id: workflowId, cause },
+    slots: { message, workflow_name: workflowName, run_id: workflowId, cause },
   });
 
   if (error.kind !== "validationFailed") {

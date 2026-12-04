@@ -194,7 +194,7 @@ export type {
   MonitoringQueryHistoryContractViolation,
   TaskActionCoreError,
   TaskActionDatabaseOperationFailed,
-  TaskActionIsWorkflowTask,
+  TaskActionNotAPlainTask,
   TaskActionNotCancellable,
   TaskActionNotFound,
   TaskActionOutcomeUnknown,

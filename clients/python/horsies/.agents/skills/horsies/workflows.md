@@ -252,7 +252,7 @@ match spec.start():
 
 ### RunStartError
 
-`RunStartError` is a union with one frozen variant per `RunStartErrorCode` member. Every variant has `code`, `message`, `retryable`, `workflow_name` and `workflow_id` (the id that this start used, minted when the caller gave none). Match on the variant.
+`RunStartError` is a union with one frozen variant per `RunStartErrorCode` member. Every variant has `code`, `message`, `retryable`, `workflow_name` and `run_id` (the id that this start used, minted when the caller gave none). Match on the variant.
 
 | Variant | `code` | Other fields | `retryable` |
 |---|---|---|---|
@@ -454,7 +454,7 @@ PAUSED → ACTIVE (resume) | CANCELLED | EXPIRED (age policy)
 **`PAUSED` is NOT terminal** — workflow can resume.
 
 `CANCELLED` means someone decided; `EXPIRED` means time ran out. A workflow
-PAUSED longer than `AppConfig.retention.paused_workflow_cancel_after`
+PAUSED longer than `AppConfig.retention.paused_run_cancel_after`
 (a `timedelta`, default `None` = disabled) is expired by policy, with the
 policy name and age recorded on the run's `error`. An expired child
 propagates to its parent exactly as a cancelled one. **Exhaustive matches

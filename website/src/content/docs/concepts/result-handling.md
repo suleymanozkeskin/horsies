@@ -230,7 +230,7 @@ A read gives these codes as `read_error.code`, not inside a `TaskError`. Each co
 | `TASK_EXPIRED` | Task's `good_until` deadline passed before execution started |
 | `TASK_TIMEOUT` | Task exceeded its `timeout_ms` execution limit: the worker killed its child process, or, for a `SHARED_ASYNC` task on a shared async child, cancelled it and ended its work. `data` has `task_id` and `timeout_ms`; a `SHARED_ASYNC` task on a shared async child also has `cancel_end`: `RETURNED_AFTER_SIGNAL`, `DROPPED_AFTER_GRACE` or `KILLED_WITH_CHILD` ([The Timeout](/horsies/workers/shared-async-tasks/#the-timeout)). A shared child run whose body returned before its deadline and whose result encode reports no new work for its backstop window (the cancel grace and 10 seconds for a shared async run, 10 seconds for a shared thread run) also ends `TASK_TIMEOUT`, and its retry runs in an isolated child |
 | `RUN_PAUSED` | Workflow was paused |
-| `RUN_EXPIRED` | A paused workflow passed `paused_workflow_cancel_after` and expired |
+| `RUN_EXPIRED` | A paused workflow passed `paused_run_cancel_after` and expired |
 | `RUN_FAILED` | Workflow failed |
 | `RUN_CANCELLED` | Workflow was cancelled |
 | `UPSTREAM_SKIPPED` | Upstream task in workflow was skipped |

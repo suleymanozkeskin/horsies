@@ -70,7 +70,7 @@ if TYPE_CHECKING:
     from horsies.core.brokers.postgres import PostgresBroker
     from horsies.core.models.workflow import WorkflowSpec
 
-logger = get_logger('workflow.engine')
+logger = get_logger('run.engine')
 
 BUILD_FAILURE_TEXT_CHARS: Final = 200
 """Characters of an exception text that a node error keeps."""

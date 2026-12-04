@@ -116,7 +116,7 @@ variants TaskTrace
   Carrier(text: Text(2048))
   NoCarrier
 
-choice WorkflowPlace: NOT_IN_WORKFLOW | WORKFLOW_NOT_KNOWN
+choice WorkflowPlace: NOT_IN_RUN | WORKFLOW_NOT_KNOWN
 
 variants AttemptEnd
   ReportedByChild(result: ChildResult, start: AttemptStart)

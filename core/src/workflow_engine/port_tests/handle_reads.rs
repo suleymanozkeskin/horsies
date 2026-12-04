@@ -12,14 +12,14 @@ use super::support::{
     ParentLink, WorkflowSeed,
 };
 use crate::core::workflow::handle_types::RunHandleErrorCode;
-use crate::core::PausedWorkflowAge;
+use crate::core::PausedRunAge;
 use crate::core::{
     GraphNodeStatus, OnError, RunState, SubWorkflowSummary, TaskResult, WorkflowSpec,
 };
 use crate::test_support::child_specs::TestChildSpecs;
 use crate::test_support::sql::{self, TestPool};
 use crate::workflow_engine::error::WorkflowError;
-use crate::workflow_engine::lifecycle::expire_paused_workflows;
+use crate::workflow_engine::lifecycle::expire_paused_runs;
 use crate::workflow_engine::query::{NodeResultRead, NodesRead};
 
 /// How long `get()` waits for a workflow that is terminal before the call.
@@ -164,8 +164,8 @@ async fn an_expired_pause_reads_expired_and_get_gives_workflow_expired() {
     let db = IsolatedDatabase::create().await;
     let workflow_id = paused_an_hour_ago(&db.pool, "get_expired_pause").await;
 
-    let age = PausedWorkflowAge::parse(chrono::Duration::milliseconds(1)).expect("an age of 1 ms");
-    let expired = expire_paused_workflows(&broker(&db.pool), age, 1)
+    let age = PausedRunAge::parse(chrono::Duration::milliseconds(1)).expect("an age of 1 ms");
+    let expired = expire_paused_runs(&broker(&db.pool), age, 1)
         .await
         .expect("paused expiry");
 
@@ -189,8 +189,8 @@ async fn the_smallest_age_expires_a_paused_workflow() {
     let db = IsolatedDatabase::create().await;
     let workflow_id = paused_an_hour_ago(&db.pool, "get_expired_pause_zero_age").await;
 
-    let age = PausedWorkflowAge::parse(chrono::Duration::microseconds(1)).expect("an age of 1 µs");
-    let expired = expire_paused_workflows(&broker(&db.pool), age, 1)
+    let age = PausedRunAge::parse(chrono::Duration::microseconds(1)).expect("an age of 1 µs");
+    let expired = expire_paused_runs(&broker(&db.pool), age, 1)
         .await
         .expect("paused expiry with the smallest age");
 
@@ -199,7 +199,7 @@ async fn the_smallest_age_expires_a_paused_workflow() {
     db.drop().await;
 }
 
-/// The longest age the config takes (`PausedWorkflowAge::MAX_DAYS`) runs
+/// The longest age the config takes (`PausedRunAge::MAX_DAYS`) runs
 /// the candidate read without a timestamp or interval range error: an hour
 /// old pause is not a candidate, and nothing is expired.
 #[tokio::test]
@@ -207,9 +207,9 @@ async fn the_longest_age_reads_its_candidates_without_a_range_error() {
     let db = IsolatedDatabase::create().await;
     let workflow_id = paused_an_hour_ago(&db.pool, "longest_paused_age").await;
 
-    let age = PausedWorkflowAge::parse(chrono::Duration::days(PausedWorkflowAge::MAX_DAYS))
+    let age = PausedRunAge::parse(chrono::Duration::days(PausedRunAge::MAX_DAYS))
         .expect("the longest age");
-    let expired = expire_paused_workflows(&broker(&db.pool), age, 1)
+    let expired = expire_paused_runs(&broker(&db.pool), age, 1)
         .await
         .expect("paused expiry with the longest age");
 

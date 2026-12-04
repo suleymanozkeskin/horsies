@@ -126,7 +126,7 @@ fn set_workflow_attributes(span: &tracing::Span, workflow: RunWorkflow) {
 /// same set for the node that the handler child read. Pure.
 pub(super) fn workflow_attributes(workflow: RunWorkflow) -> Vec<KeyValue> {
     match workflow {
-        RunWorkflow::NotInWorkflow => Vec::new(),
+        RunWorkflow::NotInRun => Vec::new(),
         RunWorkflow::InWorkflow {
             workflow_id,
             node_index,

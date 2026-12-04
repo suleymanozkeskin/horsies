@@ -67,14 +67,14 @@ def enqueue_cause_is_an_exception() -> None:
         message='start failed',
         retryable=True,
         workflow_name='wf',
-        workflow_id='id',
+        run_id='id',
         cause=ConnectionError('lost'),
     )
     _ = RunStartEnqueueFailed(
         message='start failed',
         retryable=True,
         workflow_name='wf',
-        workflow_id='id',
+        run_id='id',
         cause=NoCause(),  # pyright: ignore[reportArgumentType]
     )
 

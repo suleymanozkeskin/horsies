@@ -314,7 +314,7 @@ mod tests {
                     horsies_core::RunStartErrorCode::WorkflowIdConflict
                 );
                 assert_eq!(conflict.workflow_name(), NAME);
-                assert_eq!(conflict.workflow_id(), id);
+                assert_eq!(conflict.run_id(), id);
                 assert_eq!(
                     slot(&conflict, "existing_workflow_name"),
                     Some(SlotData::Str("other"))
@@ -366,7 +366,7 @@ mod tests {
                         horsies_core::RunStartErrorCode::WorkflowCommandConflict
                     );
                     assert_eq!(conflict.workflow_name(), NAME);
-                    assert_eq!(conflict.workflow_id(), id);
+                    assert_eq!(conflict.run_id(), id);
                     assert!(!conflict.retryable());
                     assert_eq!(conflict.message(), message);
                 }
@@ -439,7 +439,7 @@ mod tests {
                 );
                 assert_eq!(failed.message(), refused().to_string());
                 assert!(failed.retryable());
-                assert_eq!(failed.workflow_id(), Uuid::from_u128(9));
+                assert_eq!(failed.run_id(), Uuid::from_u128(9));
                 assert_eq!(failed.failure_cause(), FailureCause::Connection);
             }
             _ => panic!("a failed connect fails the start"),

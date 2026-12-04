@@ -272,13 +272,13 @@ fn action_models_and_task_mapping_serialize_exactly() {
             r#"{"detail":"Task missing"}"#,
         ),
         (
-            TaskActionError::IsWorkflowTask {
+            TaskActionError::NotAPlainTask {
                 message: "workflow".to_owned(),
                 task_id,
                 current_status: TaskStatus::Running,
             },
             400,
-            r#"{"code":"TASK_IS_WORKFLOW_TASK"}"#,
+            r#"{"code":"NOT_A_PLAIN_TASK"}"#,
         ),
         (
             TaskActionError::NotCancellable {
@@ -482,10 +482,7 @@ async fn task_cancel_live_miss_and_workflow_diagnoses_are_exact() {
     )
     .await;
     assert_eq!(live_refusal.status_code(), 400);
-    assert_eq!(
-        body_json(&live_refusal),
-        r#"{"code":"TASK_IS_WORKFLOW_TASK"}"#
-    );
+    assert_eq!(body_json(&live_refusal), r#"{"code":"NOT_A_PLAIN_TASK"}"#);
     assert_eq!(
         sql::query_scalar::<String>("SELECT status FROM horsies_tasks WHERE id = $1")
             .bind(workflow_live.id)
@@ -506,7 +503,7 @@ async fn task_cancel_live_miss_and_workflow_diagnoses_are_exact() {
     assert_eq!(history_refusal.status_code(), 400);
     assert_eq!(
         body_json(&history_refusal),
-        r#"{"code":"TASK_IS_WORKFLOW_TASK"}"#
+        r#"{"code":"NOT_A_PLAIN_TASK"}"#
     );
 
     clean_w3(&pool).await;

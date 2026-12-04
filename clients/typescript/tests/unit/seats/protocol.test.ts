@@ -26,7 +26,7 @@ const RECORDED_FACTS = {
   attempt: 1,
   workerId: "worker-1",
   execution: "SHARED_THREAD",
-  workflow: { kind: "notInWorkflow" },
+  workflow: { kind: "notInRun" },
   carrier: { kind: "noCarrier" },
 } as const;
 

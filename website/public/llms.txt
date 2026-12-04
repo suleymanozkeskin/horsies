@@ -356,7 +356,7 @@ making web request, local will cost you less tokens and greater knowledgebase at
 - .start_async(workflow_id=None) -> WorkflowStartResult[WorkflowHandle[T]]
 - .resend_start(error: WorkflowStartResendable) -> WorkflowStartResult[WorkflowHandle[T]] (start again after a failed start, sync)
 - .resend_start_async(error: WorkflowStartResendable) -> WorkflowStartResult[WorkflowHandle[T]] (start again after a failed start, async)
-- resend_start: builds the same spec again and starts with the error's workflow_id; a committed first attempt comes back as the existing handle; WorkflowStartResendable = RunStartEnqueueFailed | RunStartAsyncContext | RunStartReleaseLineNotYetAdvanced; another variant fails an assertion; another workflow's error returns RunStartValidationFailed
+- resend_start: builds the same spec again and starts with the error's run_id; a committed first attempt comes back as the existing handle; WorkflowStartResendable = RunStartEnqueueFailed | RunStartAsyncContext | RunStartReleaseLineNotYetAdvanced; another variant fails an assertion; another workflow's error returns RunStartValidationFailed
 - Validates DAG on construction (cycles, deps, args_from, node_ids, etc.)
 
 ### WorkflowHandle
@@ -374,7 +374,7 @@ making web request, local will cost you less tokens and greater knowledgebase at
 - RunHandleErrorCode: RUN_NOT_FOUND, DATABASE_OPERATION_FAILED, STORED_DATA_INVALID, RESUME_RECOVERY_FAILED, ASYNC_CONTEXT, INVALID_RUN_ID
 
 ### RunState (enum)
-- PENDING -> RUNNING -> COMPLETED | FAILED | PAUSED | CANCELLED; PAUSED -> EXPIRED when paused_workflow_cancel_after elapses
+- PENDING -> RUNNING -> COMPLETED | FAILED | PAUSED | CANCELLED; PAUSED -> EXPIRED when paused_run_cancel_after elapses
 - .is_terminal -> bool
 - RUN_TERMINAL_STATES: frozenset = {COMPLETED, FAILED, CANCELLED, EXPIRED}
 
@@ -461,8 +461,8 @@ making web request, local will cost you less tokens and greater knowledgebase at
 - WorkflowStartResult[T] = Result[T, RunStartError]
 - Ok(WorkflowHandle): workflow created and root tasks enqueued
 - Err(RunStartError): start failed; match on the variant
-- RunStartError is a union of frozen variants; every variant has code (RunStartErrorCode), message (str), retryable (bool), workflow_name (str), workflow_id (str, the id this start used)
-- Variants: RunStartDatabaseNotConfigured; RunStartValidationFailed (cause: BaseException | NoCause); RunStartIdConflict (existing_workflow_name: str); RunStartCommandConflict; RunStartEnqueueFailed (retryable = the core's classification, cause: BaseException); RunStartAsyncContext; RunStartReleaseLineNewer (stored, own_line; not retryable); RunStartReleaseLineSuperseded (own_line, to_line; not retryable); RunStartReleaseLineNotYetAdvanced (stored, own_line; retryable); RunStartReleaseLineMigrationFailed (workflow_name, workflow_id, from_line, to_line, own_line, version, sqlstate, failure, failed_at; not retryable)
+- RunStartError is a union of frozen variants; every variant has code (RunStartErrorCode), message (str), retryable (bool), workflow_name (str), run_id (str, the id this start used)
+- Variants: RunStartDatabaseNotConfigured; RunStartValidationFailed (cause: BaseException | NoCause); RunStartIdConflict (existing_workflow_name: str); RunStartCommandConflict; RunStartEnqueueFailed (retryable = the core's classification, cause: BaseException); RunStartAsyncContext; RunStartReleaseLineNewer (stored, own_line; not retryable); RunStartReleaseLineSuperseded (own_line, to_line; not retryable); RunStartReleaseLineNotYetAdvanced (stored, own_line; retryable); RunStartReleaseLineMigrationFailed (workflow_name, run_id, from_line, to_line, own_line, version, sqlstate, failure, failed_at; not retryable)
 - RunStartErrorCode: DATABASE_NOT_CONFIGURED, VALIDATION_FAILED, WORKFLOW_ID_CONFLICT, WORKFLOW_COMMAND_CONFLICT, ENQUEUE_FAILED, ASYNC_CONTEXT, RELEASE_LINE_NEWER, RELEASE_LINE_SUPERSEDED, RELEASE_LINE_NOT_YET_ADVANCED, RELEASE_LINE_MIGRATION_FAILED
 - RELEASE_LINE_NEWER: the database is at a release line above this build's; nothing was written; a build of the database's line starts it
 - RELEASE_LINE_SUPERSEDED: an advance away from this build's line is migrating; nothing was written; run a build of the target line
@@ -511,7 +511,7 @@ making web request, local will cost you less tokens and greater knowledgebase at
 
 ### RetentionConfig
 - Reached as AppConfig.retention
-- paused_workflow_cancel_after: timedelta | None (default None; a positive duration of at most 365,000 days, else HRS-216)
+- paused_run_cancel_after: timedelta | None (default None; a positive duration of at most 365,000 days, else HRS-216)
 - worker_state_retention_hours: int | None (default 168 / 7 days, range 1-8760, None disables pruning)
 - terminal_record_retention_hours: int | None (default 720 / 30 days, range 1-43800, None disables pruning; applies to terminal workflow rows)
 - history_leaf_horizon_days: int (default 3, range 2-14)

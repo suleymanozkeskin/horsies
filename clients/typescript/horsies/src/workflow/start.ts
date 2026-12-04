@@ -282,7 +282,7 @@ export async function resendStart<R extends BuildReturn>(
     const message =
       "resendStart takes an ENQUEUE_FAILED or RELEASE_LINE_NOT_YET_ADVANCED error that a start of this process gave";
 
-    return err(startValidationFailed(message, error.workflowName, error.workflowId, ruleRefused(message)));
+    return err(startValidationFailed(message, error.workflowName, error.runId, ruleRefused(message)));
   }
 
   return startPrepared<R>(context, kept.retry.specData, kept.retry);

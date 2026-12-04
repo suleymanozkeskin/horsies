@@ -25,7 +25,7 @@ class RunStartValidationFailed:
     retryable: ClassVar[bool] = False
     message: str = field(repr=False)
     workflow_name: str
-    workflow_id: str
+    run_id: str
     cause: BaseException | NoCause = field(repr=False)
 
     def failure_cause(self) -> BaseException | NoCause:
@@ -50,7 +50,7 @@ class RunStartIdConflict:
     retryable: ClassVar[bool] = False
     message: str = field(repr=False)
     workflow_name: str
-    workflow_id: str
+    run_id: str
     existing_workflow_name: str
 
     def failure_cause(self) -> BaseException | NoCause:
@@ -69,7 +69,7 @@ class RunStartCommandConflict:
     The run has the name of this start. Its stored start command (the
     nodes, their inputs and options, and the workflow settings) differs
     from the command of this start, or the run is a sub-workflow, which has
-    no start command. ``workflow_id`` is the id of that run. A start with
+    no start command. ``run_id`` is the id of that run. A start with
     this id must send the same command; another command is refused again,
     so send the same command or use another id. The resend methods refuse
     this error.
@@ -79,7 +79,7 @@ class RunStartCommandConflict:
     retryable: ClassVar[bool] = False
     message: str = field(repr=False)
     workflow_name: str
-    workflow_id: str
+    run_id: str
 
     def failure_cause(self) -> BaseException | NoCause:
         """The exception of the cause, or ``NoCause()`` when no exception caused it.
@@ -105,7 +105,7 @@ class RunStartEnqueueFailed:
     message: str = field(repr=False)
     retryable: bool
     workflow_name: str
-    workflow_id: str
+    run_id: str
     cause: BaseException = field(repr=False)
 
     def failure_cause(self) -> BaseException | NoCause:
@@ -130,7 +130,7 @@ class RunStartAsyncContext:
     retryable: ClassVar[bool] = False
     message: str = field(repr=False)
     workflow_name: str
-    workflow_id: str
+    run_id: str
 
     def failure_cause(self) -> BaseException | NoCause:
         """The exception of the cause, or ``NoCause()`` when no exception caused it.
@@ -155,7 +155,7 @@ class RunStartReleaseLineNewer:
     retryable: ClassVar[bool] = False
     message: str = field(repr=False)
     workflow_name: str
-    workflow_id: str
+    run_id: str
     stored: str
     own_line: int
 
@@ -182,7 +182,7 @@ class RunStartReleaseLineSuperseded:
     retryable: ClassVar[bool] = False
     message: str = field(repr=False)
     workflow_name: str
-    workflow_id: str
+    run_id: str
     own_line: int
     to_line: int
 
@@ -210,7 +210,7 @@ class RunStartReleaseLineNotYetAdvanced:
     retryable: ClassVar[bool] = True
     message: str = field(repr=False)
     workflow_name: str
-    workflow_id: str
+    run_id: str
     stored: str
     own_line: int
 
@@ -240,7 +240,7 @@ class RunStartReleaseLineMigrationFailed:
     retryable: ClassVar[bool] = False
     message: str = field(repr=False)
     workflow_name: str
-    workflow_id: str
+    run_id: str
     from_line: int
     to_line: int
     own_line: int

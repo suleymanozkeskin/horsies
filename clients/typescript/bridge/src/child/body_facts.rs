@@ -83,7 +83,7 @@ impl BodyExecution {
 )]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BodyWorkflowRecord {
-    NotInWorkflow,
+    NotInRun,
     InWorkflow {
         workflow_id: String,
         node_index: u32,
@@ -95,7 +95,7 @@ impl BodyWorkflowRecord {
     /// The record of the core's node. Pure.
     pub(crate) fn of(workflow: RunWorkflow) -> Self {
         match workflow {
-            RunWorkflow::NotInWorkflow => Self::NotInWorkflow,
+            RunWorkflow::NotInRun => Self::NotInRun,
             RunWorkflow::InWorkflow {
                 workflow_id,
                 node_index,
@@ -406,7 +406,7 @@ mod tests {
             attempt: 1,
             worker_id: "worker".to_owned(),
             execution: BodyExecution::SharedAsync,
-            workflow: BodyWorkflowRecord::NotInWorkflow,
+            workflow: BodyWorkflowRecord::NotInRun,
             carrier: BodyCarrierRecord::NoCarrier,
         }
     }

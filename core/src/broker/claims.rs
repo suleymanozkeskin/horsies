@@ -993,7 +993,7 @@ pub enum RunWorkflow {
     /// No workflow node links the task: a task of a send or a schedule. A
     /// workflow task with no linked node does not start
     /// ([`StartMiss::NodeNotLinked`]).
-    NotInWorkflow,
+    NotInRun,
     /// The node at `node_index` of the workflow `workflow_id` links the
     /// task. `root_workflow_id` is the top-level workflow of its tree: the
     /// workflow itself for a top-level workflow, its root for a
@@ -1185,7 +1185,7 @@ fn started_workflow(columns: StartWorkflowColumns) -> Result<RunWorkflow, String
         columns.workflow_task_index,
         columns.root_workflow_id,
     ) {
-        (None, None, None) => Ok(RunWorkflow::NotInWorkflow),
+        (None, None, None) => Ok(RunWorkflow::NotInRun),
         (Some(workflow_id), Some(stored_index), Some(root_workflow_id)) => {
             let node_index = u32::try_from(stored_index)
                 .ok()

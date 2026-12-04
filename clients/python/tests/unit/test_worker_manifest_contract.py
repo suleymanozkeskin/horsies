@@ -44,7 +44,7 @@ from horsies.core.models.recovery import (
     RecoveryConfig,
 )
 from horsies.core.models.resilience import WorkerResilienceConfig
-from horsies.core.models.retention import PAUSED_WORKFLOW_AGE_MAX, RetentionConfig
+from horsies.core.models.retention import PAUSED_RUN_AGE_MAX, RetentionConfig
 from horsies.core.models.tasks import Execution
 from horsies.core.models.worker_profile import (
     DEFAULT_DRAIN_TIMEOUT,
@@ -188,7 +188,7 @@ RECOVERY_FLAGS: Final[frozenset[str]] = frozenset(
 RETENTION_FIELDS: Final[dict[str, str]] = {
     'worker_state_retention_hours': 'worker_state_retention',
     'terminal_record_retention_hours': 'terminal_record_retention',
-    'paused_workflow_cancel_after': 'paused_workflow_cancel_after',
+    'paused_run_cancel_after': 'paused_run_cancel_after',
     'history_leaf_horizon_days': 'history_leaf_horizon_days',
     'heartbeat_leaf_horizon_hours': 'heartbeat_leaf_horizon_hours',
     'retention_periods': 'retention_periods',
@@ -1067,7 +1067,7 @@ class TestRetention:
             terminal_record_retention=wire.TerminalRecordRetentionHours(
                 hours=24 * 30,
             ),
-            paused_workflow_cancel_after=wire.PausedRunExpiryNoExpiry(),
+            paused_run_cancel_after=wire.PausedRunExpiryNoExpiry(),
             history_leaf_horizon_days=3,
             heartbeat_leaf_horizon_hours=6,
             retention_periods=(),
@@ -1081,7 +1081,7 @@ class TestRetention:
         config = RetentionConfig(
             worker_state_retention_hours=None,
             terminal_record_retention_hours=None,
-            paused_workflow_cancel_after=timedelta(days=2, microseconds=7),
+            paused_run_cancel_after=timedelta(days=2, microseconds=7),
             retention_periods=(timedelta(days=7), timedelta(days=90)),
             queue_retention={'high': timedelta(days=14), 'low': None},
         )
@@ -1090,7 +1090,7 @@ class TestRetention:
         assert section.terminal_record_retention == (
             wire.TerminalRecordRetentionNoPruning()
         )
-        assert section.paused_workflow_cancel_after == (
+        assert section.paused_run_cancel_after == (
             wire.PausedRunExpiryAfter(micros=2 * 86_400_000_000 + 7)
         )
         assert section.retention_periods == (7, 90)
@@ -1102,20 +1102,20 @@ class TestRetention:
     def test_the_paused_age_bound_is_the_manifest_bound(self) -> None:
         """Pydantic refuses an age above the bound, so the longest age it
         accepts is the longest age the manifest holds."""
-        assert PAUSED_WORKFLOW_AGE_MAX == timedelta(days=365_000)
-        assert PAUSED_WORKFLOW_AGE_MAX // timedelta(microseconds=1) == (
+        assert PAUSED_RUN_AGE_MAX == timedelta(days=365_000)
+        assert PAUSED_RUN_AGE_MAX // timedelta(microseconds=1) == (
             wire.PAUSED_AGE_MICROS_MAX
         )
         config = RetentionConfig(
-            paused_workflow_cancel_after=PAUSED_WORKFLOW_AGE_MAX,
+            paused_run_cancel_after=PAUSED_RUN_AGE_MAX,
         )
-        assert retention_manifest(config).paused_workflow_cancel_after == (
+        assert retention_manifest(config).paused_run_cancel_after == (
             wire.PausedRunExpiryAfter(micros=wire.PAUSED_AGE_MICROS_MAX)
         )
 
     def test_a_paused_age_that_validation_refuses_is_a_defect_here(self) -> None:
         unvalidated = RetentionConfig.model_construct(
-            paused_workflow_cancel_after=timedelta.max,
+            paused_run_cancel_after=timedelta.max,
         )
         with pytest.raises(AssertionError, match='validated paused workflow age'):
             retention_manifest(unvalidated)
@@ -1293,7 +1293,7 @@ class TestDocument:
     def test_the_sections_are_written_in_the_form_the_core_parses(self) -> None:
         document = self._document()
         assert document['recovery']['running_stale_threshold_ms'] == 300_000
-        assert document['retention']['paused_workflow_cancel_after'] == {
+        assert document['retention']['paused_run_cancel_after'] == {
             'kind': 'NO_EXPIRY',
         }
         assert document['retention']['worker_state_retention'] == {

@@ -8,7 +8,7 @@ right and is now history: how long its record survives, how partitions
 are kept ahead of writes, and how the maintenance owner ages them out.
 A knob that decides when a record is deleted was never a recovery knob.
 
-`paused_workflow_cancel_after` moves here with them: expiring a
+`paused_run_cancel_after` moves here with them: expiring a
 workflow that has sat paused past a declared age is a data-lifecycle
 policy on workflow rows, not a response to a crash.
 """
@@ -42,9 +42,9 @@ from horsies.core.history.periods import (
 )
 from horsies.core.types.result import Err, Ok
 
-PAUSED_WORKFLOW_AGE_MAX: Final = timedelta(microseconds=PAUSED_AGE_MICROS_MAX)
-"""The longest `paused_workflow_cancel_after`: 365,000 days (1,000
-years of 365 days), the core's bound (`PausedWorkflowAge::MAX_DAYS`).
+PAUSED_RUN_AGE_MAX: Final = timedelta(microseconds=PAUSED_AGE_MICROS_MAX)
+"""The longest `paused_run_cancel_after`: 365,000 days (1,000
+years of 365 days), the core's bound (`PausedRunAge::MAX_DAYS`).
 
 The expiry reads `updated_at < now() - <age>`. PostgreSQL's lowest
 `timestamptz` is 4714-11-24 BC, so with this bound `now() - <age>` stays
@@ -136,7 +136,7 @@ class RetentionConfig(BaseModel):
         ),
     )
 
-    paused_workflow_cancel_after: timedelta | None = Field(
+    paused_run_cancel_after: timedelta | None = Field(
         default=None,
         description=(
             'Age past which a PAUSED workflow is expired by policy '
@@ -216,28 +216,28 @@ class RetentionConfig(BaseModel):
     def paused_expiry_age_is_positive(self) -> Self:
         """A zero or negative age would expire every pause instantly."""
         if (
-            self.paused_workflow_cancel_after is not None
-            and self.paused_workflow_cancel_after <= timedelta(0)
+            self.paused_run_cancel_after is not None
+            and self.paused_run_cancel_after <= timedelta(0)
         ):
             raise ValueError(
-                'paused_workflow_cancel_after must be a positive '
+                'paused_run_cancel_after must be a positive '
                 'duration; use None to disable the sweep'
             )
         return self
 
     @model_validator(mode='after')
     def paused_expiry_age_is_within_the_bound(self) -> Self:
-        """Refuse an age longer than `PAUSED_WORKFLOW_AGE_MAX`.
+        """Refuse an age longer than `PAUSED_RUN_AGE_MAX`.
 
         The expiry subtracts the age from `now()`; a longer age can leave
         PostgreSQL's timestamp range, and every sweep would then fail.
         """
-        match self.paused_workflow_cancel_after:
-            case timedelta() as age if age > PAUSED_WORKFLOW_AGE_MAX:
+        match self.paused_run_cancel_after:
+            case timedelta() as age if age > PAUSED_RUN_AGE_MAX:
                 raise ConfigurationError(
                     message=(
-                        f'paused_workflow_cancel_after ({age}) is longer '
-                        f'than {PAUSED_WORKFLOW_AGE_MAX.days} days'
+                        f'paused_run_cancel_after ({age}) is longer '
+                        f'than {PAUSED_RUN_AGE_MAX.days} days'
                     ),
                     code=HorsiesErrorCode.CONFIG_INVALID_RETENTION,
                     notes=[
@@ -245,7 +245,7 @@ class RetentionConfig(BaseModel):
                         "result must stay inside PostgreSQL's timestamp range",
                     ],
                     help_text=(
-                        f'use at most timedelta(days={PAUSED_WORKFLOW_AGE_MAX.days}), '
+                        f'use at most timedelta(days={PAUSED_RUN_AGE_MAX.days}), '
                         'or None to disable the sweep'
                     ),
                 )

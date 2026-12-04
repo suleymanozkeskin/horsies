@@ -54,7 +54,7 @@ from horsies.core.worker.task_loop import (
     TaskLoop,
 )
 from horsies.core.worker.child_runner import RunTheTask
-from horsies.core.worker.run_return import NotInWorkflow, StartedRunning
+from horsies.core.worker.run_return import NotInRun, StartedRunning
 from tests.fixtures.core_frames import init_frame
 from tests.fixtures.run_return import wire_of
 
@@ -103,7 +103,7 @@ def no_task_loop() -> Iterator[TaskLoop]:
 
 _STARTED = StartedRunning(
     datetime(2026, 11, 17, 10, 0, 1, tzinfo=timezone.utc),
-    NotInWorkflow(),
+    NotInRun(),
 )
 """The start that the stubbed RUNNING update returns."""
 

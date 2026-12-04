@@ -1,5 +1,5 @@
 //! The paused workflow expiry of the reaper through the core
-//! (`PostgresBroker::expire_paused_workflows`): one read of the candidates,
+//! (`PostgresBroker::expire_paused_runs`): one read of the candidates,
 //! then one `horsies_run_expire_paused` per candidate.
 //!
 //! The outcome is `PausedExpired` or `PausedExpiryFailed`. The Python reaper
@@ -8,7 +8,7 @@
 
 use std::num::NonZeroU32;
 
-use horsies_core::{FailureCause, PausedWorkflowAge, WorkflowError};
+use horsies_core::{FailureCause, PausedRunAge, WorkflowError};
 use pyo3::prelude::*;
 use pyo3::IntoPyObjectExt;
 
@@ -33,12 +33,12 @@ pub struct PausedExpiryFailed {
     /// The cause, with its subject.
     pub message: String,
     pub retryable: bool,
-    /// The cause, with the subject `expire_paused_workflows`.
+    /// The cause, with the subject `expire_paused_runs`.
     pub exception: FailureException,
 }
 
 /// The subject of the exception of a failed call.
-const SUBJECT: &str = "expire_paused_workflows";
+const SUBJECT: &str = "expire_paused_runs";
 
 /// The outcome of one paused expiry call.
 pub enum PausedExpiryOutcome {
@@ -63,8 +63,8 @@ impl<'py> IntoPyObject<'py> for PausedExpiryOutcome {
 fn expiry_arguments(
     older_than_us: i64,
     batch_size: u32,
-) -> Result<(PausedWorkflowAge, NonZeroU32), String> {
-    let age = PausedWorkflowAge::parse(chrono::Duration::microseconds(older_than_us))
+) -> Result<(PausedRunAge, NonZeroU32), String> {
+    let age = PausedRunAge::parse(chrono::Duration::microseconds(older_than_us))
         .map_err(|refused| format!("the paused expiry age is refused: {refused}"))?;
     let batch_size = NonZeroU32::new(batch_size)
         .ok_or_else(|| "the paused expiry needs a batch size of 1 or more, not 0".to_owned())?;
@@ -86,7 +86,7 @@ fn expiry_outcome(answer: Result<u64, WorkflowError>) -> PausedExpiryOutcome {
 /// Expire the PAUSED workflows older than `older_than_us` microseconds, at
 /// most `batch_size`. Writes; each candidate commits alone, and a caller
 /// that leaves early does not stop the call.
-pub async fn expire_paused_workflows_operation(
+pub async fn expire_paused_runs_operation(
     connection: BrokerConnection,
     older_than_us: i64,
     batch_size: u32,
@@ -116,7 +116,7 @@ pub async fn expire_paused_workflows_operation(
             })
         }
     };
-    expiry_outcome(broker.expire_paused_workflows(age, batch_size).await)
+    expiry_outcome(broker.expire_paused_runs(age, batch_size).await)
 }
 
 #[cfg(test)]
@@ -133,11 +133,10 @@ mod tests {
         assert!(zero_age.contains("age is refused"), "{zero_age}");
         let negative = expiry_arguments(-1, 50).expect_err("a negative age");
         assert!(negative.contains("age is refused"), "{negative}");
-        let (longest, _) =
-            expiry_arguments(PausedWorkflowAge::MAX_MICROS, 50).expect("the longest age");
-        assert_eq!(longest.micros(), PausedWorkflowAge::MAX_MICROS);
-        let too_long = expiry_arguments(PausedWorkflowAge::MAX_MICROS + 1, 50)
-            .expect_err("an age above the bound");
+        let (longest, _) = expiry_arguments(PausedRunAge::MAX_MICROS, 50).expect("the longest age");
+        assert_eq!(longest.micros(), PausedRunAge::MAX_MICROS);
+        let too_long =
+            expiry_arguments(PausedRunAge::MAX_MICROS + 1, 50).expect_err("an age above the bound");
         assert!(too_long.contains("age is refused"), "{too_long}");
         assert!(too_long.contains("longer than"), "{too_long}");
         let zero_batch = expiry_arguments(1, 0).expect_err("a batch of zero");

@@ -386,7 +386,7 @@ def test_spec_start_returns_async_context(app: Horsies) -> None:
     assert result.err_value.code is RunStartErrorCode.ASYNC_CONTEXT
     assert result.err_value.retryable is False
     assert result.err_value.workflow_name == 'async_context_wf'
-    assert result.err_value.workflow_id == WORKFLOW_ID
+    assert result.err_value.run_id == WORKFLOW_ID
     assert 'await spec.start_async(' in result.err_value.message
     _assert_nothing_ran(app.get_broker())
 
@@ -398,7 +398,7 @@ def test_spec_resend_start_returns_async_context(app: Horsies) -> None:
 
     assert is_err(result)
     assert result.err_value.code is RunStartErrorCode.ASYNC_CONTEXT
-    assert result.err_value.workflow_id == WORKFLOW_ID
+    assert result.err_value.run_id == WORKFLOW_ID
     _assert_nothing_ran(app.get_broker())
 
 
@@ -408,7 +408,7 @@ def test_spec_resend_start_accepts_an_async_context_error(app: Horsies) -> None:
     refused = RunStartAsyncContext(
         message='refused',
         workflow_name='async_context_wf',
-        workflow_id=WORKFLOW_ID,
+        run_id=WORKFLOW_ID,
     )
     started = MagicMock()
 
@@ -674,7 +674,7 @@ def _failed_start() -> RunStartEnqueueFailed:
         message='connection lost',
         retryable=True,
         workflow_name='async_context_wf',
-        workflow_id=WORKFLOW_ID,
+        run_id=WORKFLOW_ID,
         cause=ConnectionError('connection lost'),
     )
 

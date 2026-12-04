@@ -39,7 +39,7 @@ export type HandlerEventAnswer = { readonly kind: "handled" } | { readonly kind:
 /** The workflow node of an attempt that the worker ended: known, or not known (the span has no workflow attribute). */
 export type EndedWorkflowRecord =
   | { readonly kind: "known"; readonly workflow: BodyWorkflowRecord }
-  | { readonly kind: "workflowNotKnown" };
+  | { readonly kind: "runNotKnown" };
 
 /**
  * The facts of the span of one attempt that the worker ended. `attempt` is from 1; `execution` is the kind of the

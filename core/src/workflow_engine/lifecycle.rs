@@ -1,6 +1,6 @@
 use crate::broker::core_rows::{column, one_row, RowDecodeError};
 use crate::broker::PostgresBroker;
-use crate::core::config::retention::PausedWorkflowAge;
+use crate::core::config::retention::PausedRunAge;
 use crate::core::workflow::handle_types::{HandleOperation, HandleResult, RunHandleError};
 #[cfg(test)]
 use crate::test_support::child_specs::TestChildSpecs;
@@ -26,7 +26,7 @@ fn test_uuid(value: &str) -> Uuid {
 
 /// The PAUSED workflows whose last status change is older than `$1`
 /// microseconds, oldest first, at most `$2` (`idx_horsies_runs_paused_age`).
-/// Python: the candidate read of `expire_paused_workflows`
+/// Python: the candidate read of `expire_paused_runs`
 /// (`core/workflows/lifecycle.py:1019-1031`).
 static PAUSED_EXPIRY_CANDIDATES: TypedStatement = TypedStatement::new(
     "paused_expiry_candidates",
@@ -209,7 +209,7 @@ pub async fn cancel_workflow(broker: &PostgresBroker, workflow_id: Uuid) -> Hand
 }
 
 /// Expires the PAUSED workflows older than the age policy `older_than`, at most `batch_size` per call (Python
-/// `expire_paused_workflows`, `core/workflows/lifecycle.py:964-1096`).
+/// `expire_paused_runs`, `core/workflows/lifecycle.py:964-1096`).
 ///
 /// - One read of the candidates, oldest first ([`PAUSED_EXPIRY_CANDIDATES`]), then
 ///   `horsies_run_expire_paused` per candidate, each one statement in autocommit. Every statement runs on
@@ -217,11 +217,11 @@ pub async fn cancel_workflow(broker: &PostgresBroker, workflow_id: Uuid) -> Hand
 /// - The function locks the workflow row, then the live tasks behind its nodes, then its live nodes; it writes
 ///   EXPIRED only while the workflow is PAUSED and older than the age, so a resume that committed first wins.
 ///   The stored error is `RUN_EXPIRED` with the policy and the age in seconds, and the message
-///   `paused_workflow_cancel_after elapsed: <age>` with Python's `str(timedelta)` of the age.
+///   `paused_run_cancel_after elapsed: <age>` with Python's `str(timedelta)` of the age.
 /// - The age goes to the database in exact microseconds (`<micros> * interval '1 microsecond'`, a time interval
 ///   with no day field), as Python sends it: no rounding, and the same age in any session time zone. The config
-///   reader built the age ([`PausedWorkflowAge::parse`]), so it is a whole number of microseconds from 1 to
-///   [`PausedWorkflowAge::MAX_MICROS`], and `NOW()` minus the age stays inside PostgreSQL's timestamp range.
+///   reader built the age ([`PausedRunAge::parse`]), so it is a whole number of microseconds from 1 to
+///   [`PausedRunAge::MAX_MICROS`], and `NOW()` minus the age stays inside PostgreSQL's timestamp range.
 ///
 /// Returns: the count of workflows that this call expired.
 ///
@@ -233,27 +233,27 @@ pub async fn cancel_workflow(broker: &PostgresBroker, workflow_id: Uuid) -> Hand
 ///   (`OutcomeUnknown`).
 /// - [`WorkflowError::StepContract`]: a row outside the function's contract. The candidate's statement
 ///   committed whatever it wrote.
-pub async fn expire_paused_workflows(
+pub async fn expire_paused_runs(
     broker: &PostgresBroker,
-    older_than: PausedWorkflowAge,
+    older_than: PausedRunAge,
     batch_size: i64,
 ) -> Result<u64, WorkflowError> {
-    expire_paused_workflows_under(broker, older_than, batch_size, &Unfenced)
+    expire_paused_runs_under(broker, older_than, batch_size, &Unfenced)
         .await
         .map(Fenced::ran)
 }
 
-/// [`expire_paused_workflows`] under `fence`. Admits [`PassUnit::WorkerParentWork`] before the candidate read
+/// [`expire_paused_runs`] under `fence`. Admits [`PassUnit::WorkerParentWork`] before the candidate read
 /// and before each candidate's statement.
 ///
 /// After a refusal, [`Fenced::Stopped`] carries it: the candidates before it are expired and keep their
 /// effects, and the refused candidate and the rest wait for the next call. The count of the expired workflows
 /// is dropped.
 ///
-/// Errors: as [`expire_paused_workflows`].
-pub(crate) async fn expire_paused_workflows_under<F: PassFence>(
+/// Errors: as [`expire_paused_runs`].
+pub(crate) async fn expire_paused_runs_under<F: PassFence>(
     broker: &PostgresBroker,
-    older_than: PausedWorkflowAge,
+    older_than: PausedRunAge,
     batch_size: i64,
     fence: &F,
 ) -> Result<Fenced<u64, F::Refusal>, WorkflowError> {
@@ -318,10 +318,10 @@ pub(crate) async fn expire_paused_workflows_under<F: PassFence>(
 /// Pure.
 ///
 /// Errors: [`WorkflowError::Serialization`] when the error does not encode.
-fn paused_expiry_error(older_than: PausedWorkflowAge) -> Result<String, WorkflowError> {
+fn paused_expiry_error(older_than: PausedRunAge) -> Result<String, WorkflowError> {
     let micros = older_than.micros();
     let message = format!(
-        "paused_workflow_cancel_after elapsed: {}",
+        "paused_run_cancel_after elapsed: {}",
         // The age is above zero, so its absolute value is the age.
         python_timedelta_text(micros.unsigned_abs()),
     );
@@ -879,8 +879,8 @@ mod p7_lifecycle_tests {
     use crate::test_support::sql::{self, TestPool};
 
     /// An age that the config reader accepted. A test defect panics.
-    fn age(duration: chrono::Duration) -> PausedWorkflowAge {
-        PausedWorkflowAge::parse(duration).expect("a test age of whole microseconds above zero")
+    fn age(duration: chrono::Duration) -> PausedRunAge {
+        PausedRunAge::parse(duration).expect("a test age of whole microseconds above zero")
     }
 
     /// Python's `str(timedelta)` of the paused age: a zero duration is `0:00:00`, the smallest age has six
@@ -912,8 +912,7 @@ mod p7_lifecycle_tests {
     #[tokio::test]
     async fn a_batch_size_below_one_is_refused() {
         let refused =
-            expire_paused_workflows(&unreachable_broker(), age(chrono::Duration::hours(1)), 0)
-                .await;
+            expire_paused_runs(&unreachable_broker(), age(chrono::Duration::hours(1)), 0).await;
         assert!(
             matches!(refused, Err(WorkflowError::Validation(_))),
             "{refused:?}"
@@ -924,8 +923,7 @@ mod p7_lifecycle_tests {
     #[tokio::test]
     async fn a_failed_candidate_read_is_a_broker_error() {
         let failed =
-            expire_paused_workflows(&unreachable_broker(), age(chrono::Duration::hours(1)), 10)
-                .await;
+            expire_paused_runs(&unreachable_broker(), age(chrono::Duration::hours(1)), 10).await;
         assert!(
             matches!(failed, Err(WorkflowError::Broker(_))),
             "{failed:?}"
@@ -934,8 +932,8 @@ mod p7_lifecycle_tests {
 
     /// The age goes to the database in exact microseconds, as Python's `older_than // timedelta(microseconds=1)`:
     /// a part below one millisecond is kept, and one day is 86 400 000 000 microseconds. The sweep sends
-    /// `PausedWorkflowAge::micros`; the config reader's tests pin the refusals (a negative or zero age, a part
-    /// below one microsecond, an age longer than `PausedWorkflowAge::MAX_DAYS`).
+    /// `PausedRunAge::micros`; the config reader's tests pin the refusals (a negative or zero age, a part
+    /// below one microsecond, an age longer than `PausedRunAge::MAX_DAYS`).
     #[test]
     fn the_paused_age_is_exact_microseconds() {
         assert_eq!(age(chrono::Duration::microseconds(500)).micros(), 500);
@@ -954,7 +952,7 @@ mod p7_lifecycle_tests {
         assert_eq!(error.error_code, OutcomeCode::RunExpired.into());
         assert_eq!(
             error.message.as_deref(),
-            Some("paused_workflow_cancel_after elapsed: 1:00:00.000250"),
+            Some("paused_run_cancel_after elapsed: 1:00:00.000250"),
         );
         assert_eq!(
             error.data_value(),
@@ -1148,7 +1146,7 @@ mod p7_lifecycle_tests {
             .await
             .unwrap();
 
-        let expired = expire_paused_workflows(
+        let expired = expire_paused_runs(
             &PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust),
             age(chrono::Duration::hours(1)),
             10,
@@ -1172,7 +1170,7 @@ mod p7_lifecycle_tests {
         assert_eq!(error.error_code, OutcomeCode::RunExpired.into());
         assert_eq!(
             error.message.as_deref(),
-            Some("paused_workflow_cancel_after elapsed: 1:00:00"),
+            Some("paused_run_cancel_after elapsed: 1:00:00"),
         );
         let archived: (String, String) = sql::query_as(
             "SELECT status, terminalization_kind
@@ -1232,7 +1230,7 @@ mod p7_lifecycle_tests {
             .unwrap();
 
         assert_eq!(
-            expire_paused_workflows(
+            expire_paused_runs(
                 &PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust),
                 age(chrono::Duration::hours(1)),
                 10,
@@ -1341,7 +1339,7 @@ mod p7_lifecycle_tests {
         .unwrap();
 
         assert_eq!(
-            expire_paused_workflows(
+            expire_paused_runs(
                 &PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust),
                 age(chrono::Duration::hours(1)),
                 10,

@@ -39,7 +39,7 @@ pub enum RunState {
     /// User cancelled via WorkflowHandle.cancel().
     #[code_catalog(terminal)]
     Cancelled,
-    /// A paused workflow exceeded `paused_workflow_cancel_after`.
+    /// A paused workflow exceeded `paused_run_cancel_after`.
     #[code_catalog(terminal)]
     Expired,
 }

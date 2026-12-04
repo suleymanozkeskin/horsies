@@ -50,7 +50,7 @@ use crate::operations::monitoring_reads::{
     workflow_node_operation, workflow_run_operation, workflow_runs_operation, TaskBreakdownQuery,
     TaskFacetsQuery, TaskListQuery, TaskStatusCountsQuery, WorkflowRunsQuery,
 };
-use crate::operations::paused_expiry::expire_paused_workflows_operation;
+use crate::operations::paused_expiry::expire_paused_runs_operation;
 use crate::operations::pruning::prune_expired_partitions_operation;
 use crate::operations::queue_starts::{count_queue_starts_operation, QueueStartsRequest};
 use crate::operations::release::{release_claims_operation, ReleaseClaimsRequest};
@@ -1130,7 +1130,7 @@ impl CoreHandle {
 
     /// Cancel one plain task (`horsies_cancel_task`): `TaskCancelledRecord`,
     /// or a generated `TaskActionCoreError` class (`TaskActionNotFound`,
-    /// `TaskActionNotCancellable`, `TaskActionIsWorkflowTask`,
+    /// `TaskActionNotCancellable`, `TaskActionNotAPlainTask`,
     /// `TaskActionDatabaseOperationFailed` or `TaskActionStoredDataInvalid`). A
     /// RUNNING task is cancelled only with the policy `INCLUDE_RUNNING`;
     /// `PENDING_OR_CLAIMED_ONLY` refuses it. Writes, in one statement.
@@ -1677,7 +1677,7 @@ impl CoreHandle {
     /// candidate commits alone. Awaitable only: its caller, the reaper, runs
     /// on the worker's event loop. A batch size that does not fit in 32 bits
     /// raises `OverflowError`.
-    fn expire_paused_workflows_async<'py>(
+    fn expire_paused_runs_async<'py>(
         &self,
         py: Python<'py>,
         older_than_us: i64,
@@ -1687,9 +1687,9 @@ impl CoreHandle {
         call_async(
             py,
             core,
-            "CoreHandle.expire_paused_workflows_async",
+            "CoreHandle.expire_paused_runs_async",
             CallKind::Write,
-            expire_paused_workflows_operation(self.connection(), older_than_us, batch_size),
+            expire_paused_runs_operation(self.connection(), older_than_us, batch_size),
         )
     }
 

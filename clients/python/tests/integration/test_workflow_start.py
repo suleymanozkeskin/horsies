@@ -591,7 +591,7 @@ class TestWorkflowStart:
             assert isinstance(error, RunStartCommandConflict)
             assert error.code == RunStartErrorCode.WORKFLOW_COMMAND_CONFLICT
             assert error.retryable is False
-            assert error.workflow_id == custom_id
+            assert error.run_id == custom_id
             assert error.workflow_name == 'idempotent_command_wf'
 
         task_count = await session.execute(
@@ -753,7 +753,7 @@ class TestWorkflowStart:
                 pytest.fail(f'one start wins and the other is refused, got {outcome}')
         assert is_err(refused)
         assert isinstance(refused.err_value, RunStartCommandConflict)
-        assert refused.err_value.workflow_id == custom_id
+        assert refused.err_value.run_id == custom_id
 
         task_count = await session.execute(
             text('SELECT COUNT(*) FROM horsies_graph_nodes WHERE run_id = :wf_id'),

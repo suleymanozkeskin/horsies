@@ -91,7 +91,7 @@ from .handle_types import (
 from .no_output import NoWorkflowOutput
 from .nodes import NodeKey
 
-logger = get_logger('workflow.handle')
+logger = get_logger('run.handle')
 
 
 if TYPE_CHECKING:

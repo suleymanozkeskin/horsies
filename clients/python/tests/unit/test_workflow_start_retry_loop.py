@@ -62,7 +62,7 @@ def _failure_record(cause: BaseException, *, retryable: bool) -> RunStartEnqueue
         message=f'start failed: {cause}',
         retryable=retryable,
         workflow_name='test-wf',
-        workflow_id=WORKFLOW_ID,
+        run_id=WORKFLOW_ID,
         cause=cause,
     )
 

@@ -917,7 +917,7 @@ fn vector_events() -> Vec<(&'static str, AnyEvent)> {
                     placed_at: time(1_700_000_000_000_000_000),
                     child_execution: Execution::SharedAsync,
                     worker_id: text(VECTOR_WORKER_ID),
-                    workflow: WorkflowPlace::NotInWorkflow,
+                    workflow: RunPlace::NotInRun,
                 },
                 30_000_000_000,
             )
@@ -935,7 +935,7 @@ fn vector_events() -> Vec<(&'static str, AnyEvent)> {
                     placed_at: time(1_700_000_000_000_000_000),
                     child_execution: Execution::SharedAsync,
                     worker_id: text(VECTOR_WORKER_ID),
-                    workflow: WorkflowPlace::NotInWorkflow,
+                    workflow: RunPlace::NotInRun,
                 },
                 30_000_000_000,
             )
@@ -955,7 +955,7 @@ fn vector_events() -> Vec<(&'static str, AnyEvent)> {
                     placed_at: time(1_700_000_000_000_000_000),
                     child_execution: Execution::Isolated,
                     worker_id: text(VECTOR_WORKER_ID),
-                    workflow: WorkflowPlace::WorkflowNotKnown,
+                    workflow: RunPlace::RunNotKnown,
                 },
                 30_000_000_000,
             )

@@ -73,13 +73,13 @@ fn block_start<H>(
         Place::AsyncContext => Err(RunStartError::AsyncContext {
             message: async_context_message(&names.blocking_call, names.async_call),
             workflow_name: names.workflow_name.to_owned(),
-            workflow_id,
+            run_id: workflow_id,
         }),
         Place::RuntimeStartFailed(failed) => Err(RunStartError::EnqueueFailed {
             message: format!("the start did not run: {failed}"),
             retryable: true,
             workflow_name: names.workflow_name.to_owned(),
-            workflow_id,
+            run_id: workflow_id,
             cause: Box::new(WorkflowError::Broker(BrokerError::ProcessRuntime(
                 ProcessRuntimeRefusal::StartFailed {
                     cause: failed.cause,

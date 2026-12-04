@@ -24,7 +24,7 @@ if TYPE_CHECKING:
     from horsies.core.models.outcome import TaskOutcome
     from horsies.core.models.tasks import TaskError
 
-logger = get_logger('workflow.engine')
+logger = get_logger('run.engine')
 
 
 def _missing_result_entry(

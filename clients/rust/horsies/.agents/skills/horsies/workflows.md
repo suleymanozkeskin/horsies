@@ -391,13 +391,13 @@ async fn run_checkout(
 ### `RunStartError`
 
 An enum with one variant per state: `ValidationFailed { message,
-workflow_name, workflow_id, cause }`, `IdConflict { message,
-workflow_name, workflow_id, existing_workflow_name }`, `CommandConflict {
-message, workflow_name, workflow_id }`, `EnqueueFailed {
-message, retryable, workflow_name, workflow_id, cause }` and `AsyncContext {
-message, workflow_name, workflow_id }`. The methods `code()`, `message()`,
-`retryable()`, `workflow_name()`, `workflow_id()` and `failure_cause()` read
-every variant. `workflow_id` is the id of the start: the caller's, or the
+workflow_name, run_id, cause }`, `IdConflict { message,
+workflow_name, run_id, existing_workflow_name }`, `CommandConflict {
+message, workflow_name, run_id }`, `EnqueueFailed {
+message, retryable, workflow_name, run_id, cause }` and `AsyncContext {
+message, workflow_name, run_id }`. The methods `code()`, `message()`,
+`retryable()`, `workflow_name()`, `run_id()` and `failure_cause()` read
+every variant. `run_id` is the id of the start: the caller's, or the
 id minted for it before the checks. The `cause` of `ValidationFailed` is a
 `StartRefusalCause`: `Error(WorkflowError)` for a refusal by the engine,
 `Check` for a refusal that a check found. The `cause` of `EnqueueFailed` is
@@ -410,10 +410,10 @@ is `WorkflowError::Broker`.
 | `WorkflowIdConflict` | The id belongs to another workflow name. Nothing was written |
 | `WorkflowCommandConflict` | The id holds a workflow of the same name that another start command started, or a sub-workflow. Nothing was written. Not retryable |
 | `EnqueueFailed` | The connect, the schema install or the start failed. `retryable` is the classification of the cause. A start again with the same id finds the workflow when the commit reply was lost |
-| `AsyncContext` | A blocking start (`horsies::blocking`) on a thread that runs a tokio runtime. Nothing was written; `workflow_id` is the id of the start. Not retryable |
+| `AsyncContext` | A blocking start (`horsies::blocking`) on a thread that runs a tokio runtime. Nothing was written; `run_id` is the id of the start. Not retryable |
 
 `WorkflowFunction::resend_start(&error)` starts again with the error's
-`workflow_id`. It takes an `EnqueueFailed` or an `AsyncContext` error. It
+`run_id`. It takes an `EnqueueFailed` or an `AsyncContext` error. It
 refuses with `ValidationFailed` an error with another code and an error of
 another workflow name. For a template, call `start_with_id(parameters, workflow_id)`
 with the error's id.

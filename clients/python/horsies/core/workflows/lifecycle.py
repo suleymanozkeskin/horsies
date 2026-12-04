@@ -53,7 +53,7 @@ from horsies.core.telemetry.send_telemetry import (
     workflow_start_end,
 )
 
-logger = get_logger('workflow.engine')
+logger = get_logger('run.engine')
 
 # Internal retry constants for resend_on_transient_error.
 
@@ -325,7 +325,7 @@ def _start_request(
         return Err(RunStartValidationFailed(
             message=str(exc),
             workflow_name=spec.name,
-            workflow_id=wf_id,
+            run_id=wf_id,
             cause=exc,
         ))
 
@@ -337,7 +337,7 @@ def _start_request(
             return Err(RunStartValidationFailed(
                 message=f'the spec data of workflow {spec.name!r} does not encode: {refused}',
                 workflow_name=spec.name,
-                workflow_id=wf_id,
+                run_id=wf_id,
                 cause=refused,
             ))
         case _ as unreachable:
@@ -369,7 +369,7 @@ def _start_call_failed(
         message=f'start of workflow {spec.name!r}: {type(exc).__name__}: {exc}',
         retryable=core_error_retryable(exc),
         workflow_name=spec.name,
-        workflow_id=wf_id,
+        run_id=wf_id,
         cause=exc,
     )
 
@@ -398,7 +398,7 @@ def _start_answer(
     ``RunStartReleaseLineSuperseded``,
     ``RunStartReleaseLineNotYetAdvanced``,
     ``RunStartReleaseLineMigrationFailed``), returned
-    as it is: its ``workflow_id`` is the canonical text of ``workflow_key``,
+    as it is: its ``run_id`` is the canonical text of ``workflow_key``,
     and ``wf_id`` as given when the caller gave that text."""
     from horsies._core import (
         WorkflowExists,
@@ -525,7 +525,7 @@ def _start_with_trace(
                 'start_workflow_async(...)',
             ),
             workflow_name=spec.name,
-            workflow_id=wf_id,
+            run_id=wf_id,
         ))
     workflow_sent_at = sent_at or datetime.now(timezone.utc)
     match _start_request(

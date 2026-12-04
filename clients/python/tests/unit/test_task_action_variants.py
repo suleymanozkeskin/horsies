@@ -34,7 +34,7 @@ from horsies.monitoring.task_actions import (
     TaskActionDatabaseOperationFailed,
     TaskActionError,
     TaskActionErrorCode,
-    TaskActionIsWorkflowTask,
+    TaskActionNotAPlainTask,
     TaskActionNotCancellable,
     TaskActionNotFound,
     TaskActionOutcomeUnknown,
@@ -59,7 +59,7 @@ def _every_variant(cause: BaseException) -> list[TaskActionError]:
         TaskActionNotCancellable(
             message=message, task_id=TASK_ID, current_status=TaskStatus.COMPLETED,
         ),
-        TaskActionIsWorkflowTask(
+        TaskActionNotAPlainTask(
             message=message, task_id=TASK_ID, current_status=TaskStatus.FAILED,
         ),
         TaskActionDatabaseOperationFailed(
@@ -112,7 +112,7 @@ class TestVariantCatalog:
         text = repr(error)
 
         match error:
-            case TaskActionNotCancellable() | TaskActionIsWorkflowTask():
+            case TaskActionNotCancellable() | TaskActionNotAPlainTask():
                 assert repr(error.current_status) in text
             case _:
                 assert 'current_status' not in text
@@ -176,7 +176,7 @@ def _core_errors() -> list[TaskActionError]:
             task_id=TASK_ID,
             current_status=TaskStatus.RUNNING,
         ),
-        TaskActionIsWorkflowTask(
+        TaskActionNotAPlainTask(
             message=(
                 f'Task {TASK_ID} belongs to a workflow; use the workflow actions instead.'
             ),

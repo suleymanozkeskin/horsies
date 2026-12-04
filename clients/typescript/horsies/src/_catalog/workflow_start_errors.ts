@@ -8,7 +8,7 @@ export interface RunStartValidationFailed {
   readonly retryable: false;
   readonly message: string;
   readonly workflowName: string;
-  readonly workflowId: string;
+  readonly runId: string;
   readonly cause: CoreCause | NoCause;
 }
 
@@ -18,7 +18,7 @@ export interface RunStartIdConflict {
   readonly retryable: false;
   readonly message: string;
   readonly workflowName: string;
-  readonly workflowId: string;
+  readonly runId: string;
   readonly existingWorkflowName: string;
 }
 
@@ -28,7 +28,7 @@ export interface RunStartCommandConflict {
   readonly retryable: false;
   readonly message: string;
   readonly workflowName: string;
-  readonly workflowId: string;
+  readonly runId: string;
 }
 
 export interface RunStartEnqueueFailed {
@@ -37,7 +37,7 @@ export interface RunStartEnqueueFailed {
   readonly message: string;
   readonly retryable: boolean;
   readonly workflowName: string;
-  readonly workflowId: string;
+  readonly runId: string;
   readonly cause: CoreCause;
 }
 
@@ -47,7 +47,7 @@ export interface RunStartReleaseLineNewer {
   readonly retryable: false;
   readonly message: string;
   readonly workflowName: string;
-  readonly workflowId: string;
+  readonly runId: string;
   readonly stored: string;
   readonly ownLine: number;
 }
@@ -58,7 +58,7 @@ export interface RunStartReleaseLineSuperseded {
   readonly retryable: false;
   readonly message: string;
   readonly workflowName: string;
-  readonly workflowId: string;
+  readonly runId: string;
   readonly ownLine: number;
   readonly toLine: number;
 }
@@ -69,7 +69,7 @@ export interface RunStartReleaseLineNotYetAdvanced {
   readonly retryable: true;
   readonly message: string;
   readonly workflowName: string;
-  readonly workflowId: string;
+  readonly runId: string;
   readonly stored: string;
   readonly ownLine: number;
 }
@@ -80,7 +80,7 @@ export interface RunStartReleaseLineMigrationFailed {
   readonly retryable: false;
   readonly message: string;
   readonly workflowName: string;
-  readonly workflowId: string;
+  readonly runId: string;
   readonly fromLine: number;
   readonly toLine: number;
   readonly ownLine: number;
@@ -105,7 +105,7 @@ export interface NativeRunStartValidationFailed {
   readonly slots: {
     readonly message: string;
     readonly workflow_name: string;
-    readonly workflow_id: string;
+    readonly run_id: string;
     readonly cause: CoreCause | NoCause;
   };
 }
@@ -115,7 +115,7 @@ export interface NativeRunStartIdConflict {
   readonly slots: {
     readonly message: string;
     readonly workflow_name: string;
-    readonly workflow_id: string;
+    readonly run_id: string;
     readonly existing_workflow_name: string;
   };
 }
@@ -125,7 +125,7 @@ export interface NativeRunStartCommandConflict {
   readonly slots: {
     readonly message: string;
     readonly workflow_name: string;
-    readonly workflow_id: string;
+    readonly run_id: string;
   };
 }
 
@@ -135,7 +135,7 @@ export interface NativeRunStartEnqueueFailed {
     readonly message: string;
     readonly retryable: boolean;
     readonly workflow_name: string;
-    readonly workflow_id: string;
+    readonly run_id: string;
     readonly cause: CoreCause;
   };
 }
@@ -145,7 +145,7 @@ export interface NativeRunStartReleaseLineNewer {
   readonly slots: {
     readonly message: string;
     readonly workflow_name: string;
-    readonly workflow_id: string;
+    readonly run_id: string;
     readonly stored: string;
     readonly own_line: bigint;
   };
@@ -156,7 +156,7 @@ export interface NativeRunStartReleaseLineSuperseded {
   readonly slots: {
     readonly message: string;
     readonly workflow_name: string;
-    readonly workflow_id: string;
+    readonly run_id: string;
     readonly own_line: bigint;
     readonly to_line: bigint;
   };
@@ -167,7 +167,7 @@ export interface NativeRunStartReleaseLineNotYetAdvanced {
   readonly slots: {
     readonly message: string;
     readonly workflow_name: string;
-    readonly workflow_id: string;
+    readonly run_id: string;
     readonly stored: string;
     readonly own_line: bigint;
   };
@@ -178,7 +178,7 @@ export interface NativeRunStartReleaseLineMigrationFailed {
   readonly slots: {
     readonly message: string;
     readonly workflow_name: string;
-    readonly workflow_id: string;
+    readonly run_id: string;
     readonly from_line: bigint;
     readonly to_line: bigint;
     readonly own_line: bigint;
@@ -227,7 +227,7 @@ export function runStartCoreErrorFromNative(raw: NativeRunStartCoreError): RunSt
         retryable: false,
         message: raw.slots.message,
         workflowName: raw.slots.workflow_name,
-        workflowId: raw.slots.workflow_id,
+        runId: raw.slots.run_id,
         cause: Object.freeze({ ...raw.slots.cause }),
       };
 
@@ -246,7 +246,7 @@ export function runStartCoreErrorFromNative(raw: NativeRunStartCoreError): RunSt
         retryable: false,
         message: raw.slots.message,
         workflowName: raw.slots.workflow_name,
-        workflowId: raw.slots.workflow_id,
+        runId: raw.slots.run_id,
         existingWorkflowName: raw.slots.existing_workflow_name,
       };
 
@@ -264,7 +264,7 @@ export function runStartCoreErrorFromNative(raw: NativeRunStartCoreError): RunSt
         retryable: false,
         message: raw.slots.message,
         workflowName: raw.slots.workflow_name,
-        workflowId: raw.slots.workflow_id,
+        runId: raw.slots.run_id,
       };
 
       return Object.freeze(
@@ -281,7 +281,7 @@ export function runStartCoreErrorFromNative(raw: NativeRunStartCoreError): RunSt
         message: raw.slots.message,
         retryable: raw.slots.retryable,
         workflowName: raw.slots.workflow_name,
-        workflowId: raw.slots.workflow_id,
+        runId: raw.slots.run_id,
         cause: Object.freeze({ ...raw.slots.cause }),
       };
 
@@ -300,7 +300,7 @@ export function runStartCoreErrorFromNative(raw: NativeRunStartCoreError): RunSt
         retryable: false,
         message: raw.slots.message,
         workflowName: raw.slots.workflow_name,
-        workflowId: raw.slots.workflow_id,
+        runId: raw.slots.run_id,
         stored: raw.slots.stored,
         ownLine: releaseLineOfNative(raw.slots.own_line, "own_line"),
       };
@@ -319,7 +319,7 @@ export function runStartCoreErrorFromNative(raw: NativeRunStartCoreError): RunSt
         retryable: false,
         message: raw.slots.message,
         workflowName: raw.slots.workflow_name,
-        workflowId: raw.slots.workflow_id,
+        runId: raw.slots.run_id,
         ownLine: releaseLineOfNative(raw.slots.own_line, "own_line"),
         toLine: releaseLineOfNative(raw.slots.to_line, "to_line"),
       };
@@ -338,7 +338,7 @@ export function runStartCoreErrorFromNative(raw: NativeRunStartCoreError): RunSt
         retryable: true,
         message: raw.slots.message,
         workflowName: raw.slots.workflow_name,
-        workflowId: raw.slots.workflow_id,
+        runId: raw.slots.run_id,
         stored: raw.slots.stored,
         ownLine: releaseLineOfNative(raw.slots.own_line, "own_line"),
       };
@@ -357,7 +357,7 @@ export function runStartCoreErrorFromNative(raw: NativeRunStartCoreError): RunSt
         retryable: false,
         message: raw.slots.message,
         workflowName: raw.slots.workflow_name,
-        workflowId: raw.slots.workflow_id,
+        runId: raw.slots.run_id,
         fromLine: releaseLineOfNative(raw.slots.from_line, "from_line"),
         toLine: releaseLineOfNative(raw.slots.to_line, "to_line"),
         ownLine: releaseLineOfNative(raw.slots.own_line, "own_line"),

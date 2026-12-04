@@ -1046,7 +1046,7 @@ const CORE_HANDLE_METHODS: &[StubFunction] = &[
         doc: "One workflow retention pass of the reaper, in batches until one deletes nothing or the\nbudget has passed. Writes; each batch commits alone. A negative value raises\nOverflowError.",
     },
     StubFunction {
-        name: "expire_paused_workflows_async",
+        name: "expire_paused_runs_async",
         parameters: EXPIRE_PAUSED_WORKFLOWS_PARAMETERS,
         returns: TypeText::FutureOf("PausedExpired | PausedExpiryFailed"),
         doc: "Expire the PAUSED workflows older than older_than_us microseconds, at most batch_size,\noldest first. Writes; each candidate commits alone.",
@@ -2248,7 +2248,7 @@ const RECORD_CLASSES: &[StubClass] = &[
         properties: &[
             property("task_id", "uuid.UUID"),
             property("started_at", "datetime.datetime"),
-            property("workflow", "RunWorkflowNode | Literal['NOT_IN_WORKFLOW']"),
+            property("workflow", "RunWorkflowNode | Literal['NOT_IN_RUN']"),
         ],
         methods: &[],
     },

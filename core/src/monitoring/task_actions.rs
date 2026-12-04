@@ -24,7 +24,7 @@ use super::models::CancelPolicy;
 pub enum TaskActionErrorCode {
     TaskNotFound,
     TaskNotCancellable,
-    TaskIsWorkflowTask,
+    NotAPlainTask,
     DatabaseOperationFailed,
     /// The cancel statement went to the server and its reply was lost: the
     /// cancel may have committed. A repeated cancel tells which, because a
@@ -93,11 +93,11 @@ pub enum TaskActionError {
     /// cancel on its workflow. ``current_status`` is the task's status.
     #[error("{message}")]
     #[error_class(
-        class = "TaskActionIsWorkflowTask",
-        code = "TaskIsWorkflowTask",
+        class = "TaskActionNotAPlainTask",
+        code = "NotAPlainTask",
         never_retryable
     )]
-    IsWorkflowTask {
+    NotAPlainTask {
         #[error_slot(slot_type = "Str", hidden)]
         message: String,
         #[error_slot(slot_type = "Uuid")]
@@ -221,7 +221,7 @@ impl TaskActionError {
         match self {
             Self::NotFound { message, .. }
             | Self::NotCancellable { message, .. }
-            | Self::IsWorkflowTask { message, .. }
+            | Self::NotAPlainTask { message, .. }
             | Self::DatabaseOperationFailed { message, .. }
             | Self::OutcomeUnknown { message, .. }
             | Self::StoredDataInvalid { message, .. } => message,
@@ -236,7 +236,7 @@ impl TaskActionError {
             | Self::OutcomeUnknown { retryable, .. } => *retryable,
             Self::NotFound { .. }
             | Self::NotCancellable { .. }
-            | Self::IsWorkflowTask { .. }
+            | Self::NotAPlainTask { .. }
             | Self::StoredDataInvalid { .. } => false,
         }
     }
@@ -246,7 +246,7 @@ impl TaskActionError {
         match self {
             Self::NotFound { task_id, .. }
             | Self::NotCancellable { task_id, .. }
-            | Self::IsWorkflowTask { task_id, .. }
+            | Self::NotAPlainTask { task_id, .. }
             | Self::DatabaseOperationFailed { task_id, .. }
             | Self::OutcomeUnknown { task_id, .. }
             | Self::StoredDataInvalid { task_id, .. } => *task_id,
@@ -262,7 +262,7 @@ impl TaskActionError {
                 cause.failure_cause()
             }
             Self::StoredDataInvalid { .. } => FailureCause::ContractViolation,
-            Self::NotFound { .. } | Self::NotCancellable { .. } | Self::IsWorkflowTask { .. } => {
+            Self::NotFound { .. } | Self::NotCancellable { .. } | Self::NotAPlainTask { .. } => {
                 FailureCause::PreconditionFailed
             }
         }
@@ -287,7 +287,7 @@ fn not_found(task_id: Uuid) -> TaskActionError {
 }
 
 fn workflow_bound(task_id: Uuid, current_status: TaskStatus) -> TaskActionError {
-    TaskActionError::IsWorkflowTask {
+    TaskActionError::NotAPlainTask {
         message: format!("Task {task_id} belongs to a workflow; use the workflow actions instead."),
         task_id,
         current_status,
@@ -319,7 +319,7 @@ fn stored_data_invalid(task_id: Uuid, cause: OutcomeDecodeError) -> TaskActionEr
 /// [`CancelPolicy::IncludeRunning`]: the same statement records the running
 /// attempt with the outcome `CANCELLED`, and the worker that runs it gets the
 /// cancel notice and gives the cancel to the task code. A workflow task, live or
-/// finished, is `TaskIsWorkflowTask`; a finished plain task is
+/// finished, is `NotAPlainTask`; a finished plain task is
 /// `TaskNotCancellable` with its terminal status; a task held nowhere is
 /// `TaskNotFound`.
 ///

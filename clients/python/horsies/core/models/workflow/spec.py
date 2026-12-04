@@ -1774,7 +1774,7 @@ class WorkflowSpec(Generic[OutT]):
             return _Err(RunStartDatabaseNotConfigured(
                 message='WorkflowSpec requires a broker. Use app.workflow() or set broker.',
                 workflow_name=self.name,
-                workflow_id=workflow_id or str(_uuid.uuid4()),
+                run_id=workflow_id or str(_uuid.uuid4()),
             ))
 
         if in_running_event_loop():
@@ -1814,7 +1814,7 @@ class WorkflowSpec(Generic[OutT]):
             return _Err(RunStartDatabaseNotConfigured(
                 message='WorkflowSpec requires a broker. Use app.workflow() or set broker.',
                 workflow_name=self.name,
-                workflow_id=workflow_id or str(_uuid.uuid4()),
+                run_id=workflow_id or str(_uuid.uuid4()),
             ))
 
         # Import here to avoid circular imports
@@ -1847,7 +1847,7 @@ class WorkflowSpec(Generic[OutT]):
                 f'spec.{operation}_async(...)',
             ),
             workflow_name=self.name,
-            workflow_id=workflow_id or str(_uuid.uuid4()),
+            run_id=workflow_id or str(_uuid.uuid4()),
         ))
 
     def _validate_start_retry(
@@ -1886,10 +1886,10 @@ class WorkflowSpec(Generic[OutT]):
                     f'but this workflow is {self.name!r}'
                 ),
                 workflow_name=self.name,
-                workflow_id=error.workflow_id,
+                run_id=error.run_id,
                 cause=NoCause(),
             ))
-        return _Ok(error.workflow_id)
+        return _Ok(error.run_id)
 
     def resend_start(
         self, error: 'WorkflowStartResendable',

@@ -34,7 +34,7 @@ export type ActionEvent =
   | { type: 'succeeded'; at: number }
   | { type: 'conflict'; currentStatus: string | null }
   | { type: 'not-found' }
-  /** 400 TASK_IS_WORKFLOW_TASK — unreachable via the UI; treated as a no-op. */
+  /** 400 NOT_A_PLAIN_TASK — unreachable via the UI; treated as a no-op. */
   | { type: 'workflow-managed' }
   | { type: 'forbidden' }
   | { type: 'unavailable'; detail: string | null }

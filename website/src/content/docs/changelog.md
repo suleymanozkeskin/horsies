@@ -14,7 +14,7 @@ there is no migration contract between pre-1.0 versions.
 ## Unreleased
 
 - **Breaking: graph names in the generated catalogs and the `check` codes.**
-  The `HRS` codes keep their numbers and take the graph names of the sheet:
+  The `HRS` codes keep their numbers and take graph names:
   `WORKFLOW_NO_NAME` is `GRAPH_BUILDER_NO_NAME`, `WORKFLOW_NO_ROOT_TASKS` is
   `GRAPH_NO_ROOT_NODES`, `WORKFLOW_INVALID_KWARG_KEY` is
   `GRAPH_UNKNOWN_INPUT`, `WORKFLOW_UNREGISTERED_TASK` (HRS-302) is
@@ -26,8 +26,9 @@ there is no migration contract between pre-1.0 versions.
   HRS-041 `GRAPH_ALLOW_FAILED_ONLY_NOT_A_DEPENDENCY`, HRS-042
   `GRAPH_ALLOW_FAILED_ONLY_EMPTY`, HRS-303 `GRAPH_BUILDER_DUPLICATE_NAME` and
   HRS-304 `GRAPH_BUILDER_NOT_REGISTERED`. The Rust error category
-  `HorsiesErrorCategory::Workflow` is `GraphWorkflow`. The clients refuse
-  with the new codes in a later change.
+  `HorsiesErrorCategory::Workflow` is `GraphWorkflow`, and its display text is
+  `graph workflow validation`. The clients refuse with the new codes in a
+  later change.
 
 - **Breaking: generated catalog names.** `WorkflowNodeStatus` is
   `GraphNodeStatus`; `WorkflowStatus` is `RunState` and
@@ -42,7 +43,29 @@ there is no migration contract between pre-1.0 versions.
   `MAX_CHECK_CHILD_GRAPH_BUILDS` and `MAX_RUNS_LIMIT`;
   `PausedWorkflowExpiry*` is `PausedRunExpiry*`; `RunTrace` and
   `RunTraceCarrier` are `TaskTrace` and `TaskTraceCarrier`; `WorkflowSpecData`
-  is `GraphWorkflowSpecData`. No value stored in the database or sent between processes changes.
+  is `GraphWorkflowSpecData`. The start error slot `workflow_id` is `run_id`
+  on the nine `RunStart*` classes (Rust: `RunStartError::run_id()`).
+  `WorkflowPlace` is `RunPlace`, and its values `NOT_IN_WORKFLOW` and
+  `WORKFLOW_NOT_KNOWN` are `NOT_IN_RUN` and `RUN_NOT_KNOWN`; they are in the
+  internal field `workflow` of an event of an attempt that the worker ended.
+  The monitoring answer `TASK_IS_WORKFLOW_TASK` is `NOT_A_PLAIN_TASK`, and
+  `TaskActionIsWorkflowTask` is `TaskActionNotAPlainTask` (Rust:
+  `TaskActionError::NotAPlainTask`; TypeScript: the kind `notAPlainTask`);
+  the web API and the monitoring answers carry the new code. The config field
+  and the worker manifest key `paused_workflow_cancel_after` is
+  `paused_run_cancel_after` (TypeScript: `pausedRunCancelAfter`), and the Rust
+  type `PausedWorkflowAge` is `PausedRunAge`; the message of a `RUN_EXPIRED`
+  error that a paused run gets is `paused_run_cancel_after elapsed: <age>`.
+  Update code that matches an old name or value. No value stored in the
+  database changes. The spec kind `SUB_WORKFLOW` and the key
+  `workflow_context_from` change with the version change of the spec data,
+  and the label `WorkflowValidationError` in the text of a node error changes
+  with the rename of the Python class.
+
+- **Breaking: Python logger names.** The loggers `horsies.workflow.engine`,
+  `horsies.workflow.handle` and `horsies.workflow.recovery` are
+  `horsies.run.engine`, `horsies.run.handle` and `horsies.run.recovery`, as in
+  the TypeScript client. The span attributes `horsies.workflow.*` do not change.
 
 - **Web UI: run states and task origin.** The run list filter and the run views
   use the run states `ACTIVE`, `PAUSED`, `BLOCKED`,
@@ -136,7 +159,7 @@ there is no migration contract between pre-1.0 versions.
   recovery failures. These do not change: the Python fields
   `SubWorkflowFailure.sub_workflow_id` and `sub_workflow_summary`, the
   `workflow_context` member that a task reads (`workflow_id`,
-  `task_index`), the config field `paused_workflow_cancel_after`, and the
+  `task_index`), and the
   message texts. A user key that starts with `__h_` stays refused. Upgrade:
   the run-table migration writes the new keys and values of a run result, a
   run error, a node result and a phase-2 quarantine record (with the

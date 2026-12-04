@@ -175,7 +175,7 @@ pub async fn list_schedules(app: &Horsies) -> MonitoringResult<Vec<ScheduleState
 /// returns is dropped. An `ISOLATED` task with `cancel_grace_ms` is killed
 /// with its child that long after the cancel reached it.
 ///
-/// Errors: `TASK_NOT_FOUND`, `TASK_IS_WORKFLOW_TASK`,
+/// Errors: `TASK_NOT_FOUND`, `NOT_A_PLAIN_TASK`,
 /// `TASK_NOT_CANCELLABLE` (with the current status), `STORED_DATA_INVALID`,
 /// `DATABASE_OPERATION_FAILED` (nothing changed; also for a failed connect),
 /// and `OUTCOME_UNKNOWN` (the statement was sent and its reply was lost: the

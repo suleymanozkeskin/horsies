@@ -303,7 +303,7 @@ class TestWorkflowStartErrors:
         assert r.err_value.code == RunStartErrorCode.DATABASE_NOT_CONFIGURED
         assert r.err_value.retryable is False
         assert r.err_value.workflow_name == 'no_broker'
-        assert r.err_value.workflow_id  # always populated
+        assert r.err_value.run_id  # always populated
 
     async def test_start_unresolved_queue(
         self,
@@ -326,7 +326,7 @@ class TestWorkflowStartErrors:
         assert 'unresolved queue' in r.err_value.message
         assert r.err_value.retryable is False
         assert r.err_value.workflow_name == 'val_q_wf'
-        assert r.err_value.workflow_id  # always populated
+        assert r.err_value.run_id  # always populated
 
     async def test_start_missing_definition_key(
         self,
@@ -394,7 +394,7 @@ class TestWorkflowStartErrors:
         assert r.err_value.retryable is True
         assert 'Schema initialization failed' in r.err_value.message
         assert 'connection refused' in r.err_value.message.lower()
-        assert r.err_value.workflow_id  # always populated
+        assert r.err_value.run_id  # always populated
 
     async def test_start_db_transient_error(
         self,
@@ -419,7 +419,7 @@ class TestWorkflowStartErrors:
         assert is_err(r)
         assert r.err_value.code == RunStartErrorCode.ENQUEUE_FAILED
         assert r.err_value.retryable is True
-        assert r.err_value.workflow_id  # always populated
+        assert r.err_value.run_id  # always populated
 
     async def test_start_rollback_integrity(
         self,
@@ -537,7 +537,7 @@ class TestWorkflowStartErrors:
         assert r.err_value.code == RunStartErrorCode.ENQUEUE_FAILED
         assert r.err_value.retryable is True
         assert r.err_value.workflow_name == 'sync_fail_wf'
-        assert r.err_value.workflow_id  # always populated
+        assert r.err_value.run_id  # always populated
         assert 'CoreCallTimedOut' in r.err_value.message
         core_handle.start_workflow.assert_called_once()
         core_handle.start_workflow_async.assert_not_called()

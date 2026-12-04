@@ -245,7 +245,7 @@ export async function cancelPending(app: Horsies, storedId: string): Promise<boo
     case "notFound":
     case "notCancellable":
       return false;
-    case "isWorkflowTask":
+    case "notAPlainTask":
     case "databaseOperationFailed":
     case "outcomeUnknown":
     case "storedDataInvalid":
@@ -285,7 +285,7 @@ export async function cancelPending(app: Horsies, storedId: string): Promise<boo
 |---|---|
 | `TASK_NOT_FOUND` | No live or history row has the id. Nothing changed |
 | `TASK_NOT_CANCELLABLE` | Terminal, or `RUNNING` with `pendingOrClaimedOnly`; `currentStatus` is the status found. Nothing changed |
-| `TASK_IS_WORKFLOW_TASK` | The task belongs to a workflow; `currentStatus` is the status found. Nothing changed |
+| `NOT_A_PLAIN_TASK` | The task belongs to a workflow; `currentStatus` is the status found. Nothing changed |
 | `DATABASE_OPERATION_FAILED` | The connect failed, the statement was not sent, or the server refused it. Nothing changed; `retryable` follows the cause |
 | `OUTCOME_UNKNOWN` | The statement was sent and its reply was lost; `retryable` follows the cause. A repeated cancel tells which: a committed cancel answers `TASK_NOT_CANCELLABLE` with `CANCELLED`, and a cancel that did not commit cancels the task |
 | `STORED_DATA_INVALID` | Stored data does not parse. Nothing changed |

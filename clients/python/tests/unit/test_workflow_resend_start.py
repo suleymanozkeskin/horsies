@@ -46,7 +46,7 @@ def _enqueue_failed(
         message='DB connection lost',
         retryable=True,
         workflow_name=workflow_name,
-        workflow_id=workflow_id,
+        run_id=workflow_id,
         cause=ConnectionError('lost'),
     )
 
@@ -57,7 +57,7 @@ def _retryable_variants(workflow_id: str) -> list[WorkflowStartResendable]:
         RunStartAsyncContext(
             message='sync start in a running loop',
             workflow_name='test-wf',
-            workflow_id=workflow_id,
+            run_id=workflow_id,
         ),
     ]
 
@@ -65,24 +65,24 @@ def _retryable_variants(workflow_id: str) -> list[WorkflowStartResendable]:
 def _refused_variants() -> list[RunStartError]:
     return [
         RunStartDatabaseNotConfigured(
-            message='No broker', workflow_name='test-wf', workflow_id='wf-123',
+            message='No broker', workflow_name='test-wf', run_id='wf-123',
         ),
         RunStartValidationFailed(
             message='Bad DAG',
             workflow_name='test-wf',
-            workflow_id='wf-123',
+            run_id='wf-123',
             cause=NoCause(),
         ),
         RunStartIdConflict(
             message='id taken',
             workflow_name='test-wf',
-            workflow_id='wf-123',
+            run_id='wf-123',
             existing_workflow_name='other-wf',
         ),
         RunStartCommandConflict(
             message='id held by another start command',
             workflow_name='test-wf',
-            workflow_id='wf-123',
+            run_id='wf-123',
         ),
     ]
 
@@ -129,7 +129,7 @@ class TestValidateStartRetry:
         assert isinstance(result.err_value, RunStartValidationFailed)
         assert 'cross-workflow' in result.err_value.message
         assert result.err_value.cause == NoCause()
-        assert result.err_value.workflow_id == 'wf-123'
+        assert result.err_value.run_id == 'wf-123'
 
 
 # =============================================================================

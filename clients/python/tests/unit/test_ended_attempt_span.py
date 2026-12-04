@@ -68,7 +68,7 @@ from horsies.core.telemetry.ended_attempt_span import (
     OtelEndedAttemptSpans,
     ReaderThreadRefused,
     WorkflowNodeReader,
-    WorkflowNotKnown,
+    RunNotKnown,
     end_node_reads_at_stop,
     ended_attempt_spans_of,
     flush_ended_attempt_spans_at_stop,
@@ -85,7 +85,7 @@ from horsies.core.worker.child_frames import (
 )
 from horsies.core.worker.core_run import WorkerLaunch, worker_manifest_json
 from horsies.core.worker.handler_child import EventDispatch, decode_event_text
-from horsies.core.worker.run_return import InWorkflow, NotInWorkflow
+from horsies.core.worker.run_return import InWorkflow, NotInRun
 from horsies.core.worker_manifest import worker_ended_spans_manifest
 
 pytestmark = [pytest.mark.unit]
@@ -185,7 +185,7 @@ def _workflow_event() -> events.AnyEvent:
             execution=TIMEOUT_KILL.execution,
             child_execution=TIMEOUT_KILL.child_execution,
             trace_wire=['NoCarrier'],
-            workflow='WORKFLOW_NOT_KNOWN',
+            workflow='RUN_NOT_KNOWN',
         ),
     )
 
@@ -249,7 +249,7 @@ def _ended_text(
     execution: str,
     child_execution: str,
     trace_wire: list[object],
-    workflow: str = 'NOT_IN_WORKFLOW',
+    workflow: str = 'NOT_IN_RUN',
 ) -> str:
     """The wire text of the `AttemptEnded` of an attempt that the worker
     ended, as the core writes it in an `events` frame."""
@@ -415,7 +415,7 @@ class TestTheSpanOfAnAttemptThatTheWorkerEnded:
                 attempt=ATTEMPT,
                 worker_id=WORKER_ID,
                 execution=Execution.ISOLATED,
-                workflow=NotInWorkflow(),
+                workflow=NotInRun(),
                 trace=NoTraceCarrier(),
             ),
         )
@@ -482,7 +482,7 @@ class TestTheSpanOfAnAttemptThatTheWorkerEnded:
                     execution=TIMEOUT_KILL.execution,
                     child_execution=TIMEOUT_KILL.child_execution,
                     trace_wire=['Carrier', carrier],
-                    workflow='WORKFLOW_NOT_KNOWN',
+                    workflow='RUN_NOT_KNOWN',
                 ),
             ],
         )
@@ -527,7 +527,7 @@ class TestTheSpanOfAnAttemptThatTheWorkerEnded:
                 execution=TIMEOUT_KILL.execution,
                 child_execution=TIMEOUT_KILL.child_execution,
                 trace_wire=['Carrier', carrier],
-                workflow='WORKFLOW_NOT_KNOWN',
+                workflow='RUN_NOT_KNOWN',
             ),
         )
 
@@ -557,7 +557,7 @@ class TestTheSpanOfAnAttemptThatTheWorkerEnded:
             ),
         )
 
-        assert make_ended_attempt_span(spans, event) == EndedSpanMade(workflow=NotInWorkflow())
+        assert make_ended_attempt_span(spans, event) == EndedSpanMade(workflow=NotInRun())
         assert nodes.reads == []
         assert spans.read_failures.counts() == NO_SPAN_READS
 
@@ -612,7 +612,7 @@ class TestTheNodeReader:
         with caplog.at_level(logging.WARNING, logger='horsies.telemetry'):
             steps = [make_ended_attempt_span(spans, _workflow_event()) for _ in range(2)]
 
-        assert steps == [EndedSpanWaitsForNode(), EndedSpanMade(workflow=WorkflowNotKnown())]
+        assert steps == [EndedSpanWaitsForNode(), EndedSpanMade(workflow=RunNotKnown())]
         made = traced.named(SPAN_NAME)
         assert len(made) == 1
         assert dict(made[0].attributes or {}) == _expected_attributes(TIMEOUT_KILL)
@@ -950,5 +950,5 @@ class TestTheFactsOfTheSpan:
             ),
         )
         assert make_ended_attempt_span(traced.recorder(ChildOfSend()), event) == EndedSpanMade(
-            workflow=NotInWorkflow()
+            workflow=NotInRun()
         )

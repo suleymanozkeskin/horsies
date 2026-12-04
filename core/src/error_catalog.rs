@@ -1252,7 +1252,7 @@ mod tests {
                 task_id: TASK,
                 current_status: crate::TaskStatus::Completed,
             },
-            TaskActionError::IsWorkflowTask {
+            TaskActionError::NotAPlainTask {
                 message: format!(
                     "Task {TASK} belongs to a workflow; use the workflow actions instead."
                 ),
@@ -2388,38 +2388,38 @@ mod tests {
             RunStartError::ValidationFailed {
                 message: "refused".to_owned(),
                 workflow_name: name(),
-                workflow_id: WORKFLOW,
+                run_id: WORKFLOW,
                 cause: StartRefusalCause::Check,
             },
             RunStartError::id_conflict("report", WORKFLOW, "other".to_owned()),
             RunStartError::CommandConflict {
                 message: "another command".to_owned(),
                 workflow_name: name(),
-                workflow_id: WORKFLOW,
+                run_id: WORKFLOW,
             },
             RunStartError::EnqueueFailed {
                 message: "failed".to_owned(),
                 retryable: true,
                 workflow_name: name(),
-                workflow_id: WORKFLOW,
+                run_id: WORKFLOW,
                 cause: Box::new(WorkflowError::Broker(refused())),
             },
             RunStartError::AsyncContext {
                 message: "sync call inside a loop".to_owned(),
                 workflow_name: name(),
-                workflow_id: WORKFLOW,
+                run_id: WORKFLOW,
             },
             RunStartError::ReleaseLineNewer {
                 message: "the database admits a newer line".to_owned(),
                 workflow_name: name(),
-                workflow_id: WORKFLOW,
+                run_id: WORKFLOW,
                 stored: newer_stored_line(),
                 own_line: crate::RELEASE_LINE,
             },
             RunStartError::ReleaseLineSuperseded {
                 message: "an advance away from this line runs".to_owned(),
                 workflow_name: name(),
-                workflow_id: WORKFLOW,
+                run_id: WORKFLOW,
                 own_line: crate::RELEASE_LINE,
                 to_line: crate::broker::release_line::ReleaseLine::from_stored(
                     crate::RELEASE_LINE.as_sql() + 1,
@@ -2429,7 +2429,7 @@ mod tests {
             RunStartError::ReleaseLineNotYetAdvanced {
                 message: "the database does not admit this line yet".to_owned(),
                 workflow_name: name(),
-                workflow_id: WORKFLOW,
+                run_id: WORKFLOW,
                 stored: crate::broker::release_line::StoredLine::NoSchema,
                 own_line: crate::RELEASE_LINE,
             },
@@ -2438,7 +2438,7 @@ mod tests {
                 RunStartError::ReleaseLineMigrationFailed {
                     message: failed.to_string(),
                     workflow_name: name(),
-                    workflow_id: WORKFLOW,
+                    run_id: WORKFLOW,
                     from_line: failed.from,
                     to_line: failed.to,
                     own_line: failed.own_line,

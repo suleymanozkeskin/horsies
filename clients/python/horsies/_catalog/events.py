@@ -43,7 +43,7 @@ __all__ = [
     'TaskTraceCarrier',
     'TaskTraceNoCarrier',
     'TaskTrace',
-    'WorkflowPlace',
+    'RunPlace',
     'LostClaimEndReportedByChild',
     'LostClaimEndChildKilled',
     'LostClaimEndChildLost',
@@ -325,13 +325,13 @@ type TaskTrace = (
 """The stored trace carrier of a task."""
 
 
-type WorkflowPlace = Literal['NOT_IN_WORKFLOW', 'WORKFLOW_NOT_KNOWN']
-"""What the worker knows of the workflow node that links a task, when it
+type RunPlace = Literal['NOT_IN_RUN', 'RUN_NOT_KNOWN']
+"""What the worker knows of the graph node that links a task, when it
 ends an attempt of the task itself.
 
-`NOT_IN_WORKFLOW`: No workflow node links the task: the claim read a plain task.
+`NOT_IN_RUN`: No graph node links the task: the claim read a plain task.
 
-`WORKFLOW_NOT_KNOWN`: A workflow node links the task. The worker does not know the workflow id, the node index or the root workflow: the start write of the child read them, and the child reported no end.
+`RUN_NOT_KNOWN`: A graph node links the task. The worker does not know the run id, the node index or the root run: the start write of the child read them, and the child reported no end.
 """
 
 
@@ -409,7 +409,7 @@ class AttemptEndDecidedByWorker:
     worker_id: str = field(repr=False)
     """Internal: the worker that claimed the task and ended the attempt."""
 
-    workflow: WorkflowPlace = field(repr=False)
+    workflow: RunPlace = field(repr=False)
     """Internal: what the worker knows of the workflow node of the task."""
 
 
@@ -1474,15 +1474,15 @@ def _read_task_trace_no_carrier(fields: list[object], here: _At) -> Result[TaskT
     return Ok(TaskTraceNoCarrier())
 
 
-def _read_workflow_place(value: object, at: _At) -> Result[WorkflowPlace, MalformedEvent]:
-    """A value of `WorkflowPlace`."""
+def _read_run_place(value: object, at: _At) -> Result[RunPlace, MalformedEvent]:
+    """A value of `RunPlace`."""
     match value:
-        case 'NOT_IN_WORKFLOW':
-            return Ok('NOT_IN_WORKFLOW')
-        case 'WORKFLOW_NOT_KNOWN':
-            return Ok('WORKFLOW_NOT_KNOWN')
+        case 'NOT_IN_RUN':
+            return Ok('NOT_IN_RUN')
+        case 'RUN_NOT_KNOWN':
+            return Ok('RUN_NOT_KNOWN')
         case str():
-            return at.refuse(f'WorkflowPlace has no value {value[:_MAX_REFUSED_NAME_CHARS]!r}')
+            return at.refuse(f'RunPlace has no value {value[:_MAX_REFUSED_NAME_CHARS]!r}')
         case _:
             return at.refuse('expected a JSON string')
 
@@ -1639,7 +1639,7 @@ def _read_attempt_end_decided_by_worker(fields: list[object], here: _At) -> Resu
             pass
         case Err() as refused:
             return refused
-    match _read_workflow_place(wire_workflow, here.inside('workflow')):
+    match _read_run_place(wire_workflow, here.inside('workflow')):
         case Ok(value_workflow):
             pass
         case Err() as refused:

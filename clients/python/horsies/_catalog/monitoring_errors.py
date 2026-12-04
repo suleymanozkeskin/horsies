@@ -11,7 +11,7 @@ from horsies._catalog.error_detail import NoCause
 from horsies._catalog.monitoring import MonitoringQueryErrorCode, TaskActionErrorCode
 from horsies._catalog.status import TaskStatus
 
-__all__ = ['MonitoringQueryDatabaseOperationFailed', 'MonitoringQueryHistoryContractViolation', 'TaskActionNotFound', 'TaskActionNotCancellable', 'TaskActionIsWorkflowTask', 'TaskActionDatabaseOperationFailed', 'TaskActionOutcomeUnknown', 'TaskActionStoredDataInvalid', 'MonitoringQueryCoreError', 'TaskActionCoreError']
+__all__ = ['MonitoringQueryDatabaseOperationFailed', 'MonitoringQueryHistoryContractViolation', 'TaskActionNotFound', 'TaskActionNotCancellable', 'TaskActionNotAPlainTask', 'TaskActionDatabaseOperationFailed', 'TaskActionOutcomeUnknown', 'TaskActionStoredDataInvalid', 'MonitoringQueryCoreError', 'TaskActionCoreError']
 
 
 @dataclass(slots=True, frozen=True)
@@ -114,14 +114,14 @@ class TaskActionNotCancellable:
 
 
 @dataclass(slots=True, frozen=True)
-class TaskActionIsWorkflowTask:
+class TaskActionNotAPlainTask:
     """The task belongs to a workflow. Nothing changed.
 
     Only the workflow primitives drive a workflow task: pause, resume and
     cancel on its workflow. ``current_status`` is the task's status.
     """
 
-    code: ClassVar[TaskActionErrorCode] = TaskActionErrorCode.TASK_IS_WORKFLOW_TASK
+    code: ClassVar[TaskActionErrorCode] = TaskActionErrorCode.NOT_A_PLAIN_TASK
     retryable: ClassVar[bool] = False
     message: str = field(repr=False)
     task_id: uuid.UUID
@@ -228,7 +228,7 @@ type MonitoringQueryCoreError = (
 type TaskActionCoreError = (
     TaskActionNotFound
     | TaskActionNotCancellable
-    | TaskActionIsWorkflowTask
+    | TaskActionNotAPlainTask
     | TaskActionDatabaseOperationFailed
     | TaskActionOutcomeUnknown
     | TaskActionStoredDataInvalid

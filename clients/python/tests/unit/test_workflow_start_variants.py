@@ -2,7 +2,7 @@
 
 ``RunStartError`` is a union with one frozen variant per
 ``RunStartErrorCode`` member. A variant's repr hides the message and
-the cause. Every variant carries ``workflow_name`` and ``workflow_id``.
+the cause. Every variant carries ``workflow_name`` and ``run_id``.
 
 A refused spec keeps its ``WorkflowValidationError`` as the cause
 (``start_workflow_async``); ``test_workflow_start_through_core.py`` tests
@@ -45,7 +45,7 @@ WORKFLOW_ID = '6a0d2b5e-3f4c-4e71-9b82-1c2d3e4f5a6b'
 def _every_variant(cause: BaseException) -> list[RunStartError]:
     """One value of each variant; each cause field holds ``cause``."""
     message = f'failed: {MESSAGE_MARKER}'
-    ids = {'workflow_name': 'wf', 'workflow_id': WORKFLOW_ID}
+    ids = {'workflow_name': 'wf', 'run_id': WORKFLOW_ID}
     return [
         RunStartDatabaseNotConfigured(message=message, **ids),
         RunStartValidationFailed(message=message, cause=cause, **ids),
@@ -123,7 +123,7 @@ class TestVariantCatalog:
         assert isinstance(error.code, RunStartErrorCode)
         assert isinstance(error.retryable, bool)
         assert error.workflow_name == 'wf'
-        assert error.workflow_id == WORKFLOW_ID
+        assert error.run_id == WORKFLOW_ID
 
     @pytest.mark.parametrize(
         'error', _every_variant(RuntimeError('x')), ids=_variant_id,

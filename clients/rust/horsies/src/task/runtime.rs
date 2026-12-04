@@ -586,6 +586,6 @@ mod tests {
             .start_with_id::<u32>(&spec, uuid::Uuid::nil())
             .await
             .unwrap_err();
-        assert_eq!(refused.workflow_id(), uuid::Uuid::nil());
+        assert_eq!(refused.run_id(), uuid::Uuid::nil());
     }
 }

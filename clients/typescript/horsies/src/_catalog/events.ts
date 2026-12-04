@@ -121,9 +121,9 @@ export type TaskTrace =
   | TaskTraceCarrier
   | TaskTraceNoCarrier;
 
-export type WorkflowPlace =
-  | "NOT_IN_WORKFLOW"
-  | "WORKFLOW_NOT_KNOWN";
+export type RunPlace =
+  | "NOT_IN_RUN"
+  | "RUN_NOT_KNOWN";
 
 export interface LostClaimEndReportedByChild {
   readonly kind: "reportedByChild";
@@ -1133,13 +1133,13 @@ function readTaskTrace(value: WireJson): DecodeResult<TaskTrace, ValueRefusal> {
   }
 }
 
-const WORKFLOW_PLACE_VALUES: ReadonlyArray<WorkflowPlace> = [
-  "NOT_IN_WORKFLOW",
-  "WORKFLOW_NOT_KNOWN",
+const RUN_PLACE_VALUES: ReadonlyArray<RunPlace> = [
+  "NOT_IN_RUN",
+  "RUN_NOT_KNOWN",
 ];
 
-function readWorkflowPlace(value: WireJson): DecodeResult<WorkflowPlace, ValueRefusal> {
-  return readChoice(value, "WorkflowPlace", WORKFLOW_PLACE_VALUES);
+function readRunPlace(value: WireJson): DecodeResult<RunPlace, ValueRefusal> {
+  return readChoice(value, "RunPlace", RUN_PLACE_VALUES);
 }
 
 function readLostClaimEndReportedByChild(
@@ -1275,7 +1275,7 @@ function readAttemptEndDecidedByWorker(
     return refuseInside("worker_id", checkedWorkerId.error);
   }
 
-  const checkedWorkflow = readWorkflowPlace(itemAt(fields, 6));
+  const checkedWorkflow = readRunPlace(itemAt(fields, 6));
 
   if (!checkedWorkflow.ok) {
     return refuseInside("workflow", checkedWorkflow.error);

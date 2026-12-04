@@ -489,7 +489,7 @@ mod tests {
         assert_python_members::<TaskActionErrorCode>(&[
             "TASK_NOT_FOUND",
             "TASK_NOT_CANCELLABLE",
-            "TASK_IS_WORKFLOW_TASK",
+            "NOT_A_PLAIN_TASK",
             "DATABASE_OPERATION_FAILED",
             "OUTCOME_UNKNOWN",
             "STORED_DATA_INVALID",

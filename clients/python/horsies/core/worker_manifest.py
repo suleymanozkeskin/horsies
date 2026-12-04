@@ -518,8 +518,8 @@ def retention_manifest(config: RetentionConfig) -> wire.RetentionManifest:
         terminal_record_retention=_terminal_record_retention(
             config.terminal_record_retention_hours,
         ),
-        paused_workflow_cancel_after=_paused_expiry(
-            config.paused_workflow_cancel_after,
+        paused_run_cancel_after=_paused_expiry(
+            config.paused_run_cancel_after,
         ),
         history_leaf_horizon_days=config.history_leaf_horizon_days,
         heartbeat_leaf_horizon_hours=config.heartbeat_leaf_horizon_hours,

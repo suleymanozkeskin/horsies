@@ -124,7 +124,7 @@ fn each_end_makes_one_span_under_the_send_with_its_times_status_and_attributes()
             &carrier,
             end,
             &code,
-            EndedWorkflow::Known(RunWorkflow::NotInWorkflow),
+            EndedWorkflow::Known(RunWorkflow::NotInRun),
         ));
 
         assert_eq!(spans.len(), 1, "{end:?}: {spans:?}");
@@ -214,7 +214,7 @@ fn a_workflow_task_whose_node_is_not_known_has_no_workflow_attribute() {
         &carrier,
         TIMEOUT_KILL,
         &code,
-        EndedWorkflow::WorkflowNotKnown,
+        EndedWorkflow::RunNotKnown,
     ));
 
     let span = span_named(&spans, SPAN_NAME);
@@ -238,7 +238,7 @@ fn a_task_with_no_carrier_gets_a_root_span() {
         &carrier,
         CRASH,
         &code,
-        EndedWorkflow::Known(RunWorkflow::NotInWorkflow),
+        EndedWorkflow::Known(RunWorkflow::NotInRun),
     ));
 
     let span = span_named(&spans, SPAN_NAME);

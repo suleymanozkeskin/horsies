@@ -95,7 +95,7 @@ from horsies.core.worker.run_return import (
     BodyInterrupted,
     EncodedResult,
     InWorkflow,
-    NotInWorkflow,
+    NotInRun,
     NothingRaised,
     RaisedInRun,
     ResultEnvelope,
@@ -667,7 +667,7 @@ class TestTheStatusOfTheSpan:
 
 def _subject(
     trace_value: TaskTrace = NoTraceCarrier(),
-    workflow: RunWorkflow = NotInWorkflow(),
+    workflow: RunWorkflow = NotInRun(),
 ) -> AttemptSubject:
     return AttemptSubject(
         task_id=str(TASK_ID),
@@ -710,7 +710,7 @@ class TestTheAttributesOfASubject:
             'horsies.workflow.node': 0,
             'horsies.workflow.root_id': str(ROOT_WORKFLOW_ID),
         }
-        assert attempt_otel.workflow_attributes(NotInWorkflow()) == {}
+        assert attempt_otel.workflow_attributes(NotInRun()) == {}
 
 
 class TestTheEndOfEachOutcome:
@@ -814,14 +814,14 @@ class TestTracingOff:
             from horsies.core.worker import child_main, shared_runner, thread_runner
             from horsies.core.worker.child_frames import NoTraceCarrier
             from horsies.core.worker.run_return import (
-                EncodedResult, NotInWorkflow, ResultEnvelope, ResultSucceeded,
+                EncodedResult, NotInRun, ResultEnvelope, ResultSucceeded,
             )
 
             use_attempt_spans(attempt_spans_of(NoTracing()))
             returned = run_in_attempt_span(
                 AttemptSubject(
                     task_id='t', task_name='task', queue_name='q', attempt=1, worker_id='w',
-                    execution=Execution.ISOLATED, workflow=NotInWorkflow(), trace=NoTraceCarrier(),
+                    execution=Execution.ISOLATED, workflow=NotInRun(), trace=NoTraceCarrier(),
                 ),
                 lambda: EncodedResult(ResultEnvelope('{}'), ResultSucceeded()),
                 isolated_body_end,
@@ -865,7 +865,7 @@ class TestSharedAsyncSeats:
                 attempt=1,
                 worker_id=WORKER_ID,
                 execution=Execution.SHARED_ASYNC,
-                workflow=NotInWorkflow(),
+                workflow=NotInRun(),
                 trace=NoTraceCarrier(),
             )
 

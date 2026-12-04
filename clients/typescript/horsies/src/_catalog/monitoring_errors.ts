@@ -36,9 +36,9 @@ export interface TaskActionNotCancellable {
   readonly currentStatus: TaskStatus;
 }
 
-export interface TaskActionIsWorkflowTask {
-  readonly kind: "isWorkflowTask";
-  readonly code: "TASK_IS_WORKFLOW_TASK";
+export interface TaskActionNotAPlainTask {
+  readonly kind: "notAPlainTask";
+  readonly code: "NOT_A_PLAIN_TASK";
   readonly retryable: false;
   readonly message: string;
   readonly taskId: string;
@@ -79,7 +79,7 @@ export type MonitoringQueryCoreError =
 export type TaskActionCoreError =
   | TaskActionNotFound
   | TaskActionNotCancellable
-  | TaskActionIsWorkflowTask
+  | TaskActionNotAPlainTask
   | TaskActionDatabaseOperationFailed
   | TaskActionOutcomeUnknown
   | TaskActionStoredDataInvalid;
@@ -118,8 +118,8 @@ export interface NativeTaskActionNotCancellable {
   };
 }
 
-export interface NativeTaskActionIsWorkflowTask {
-  readonly class: "TaskActionIsWorkflowTask";
+export interface NativeTaskActionNotAPlainTask {
+  readonly class: "TaskActionNotAPlainTask";
   readonly slots: {
     readonly message: string;
     readonly task_id: string;
@@ -165,7 +165,7 @@ export type NativeMonitoringQueryCoreError =
 export type NativeTaskActionCoreError =
   | NativeTaskActionNotFound
   | NativeTaskActionNotCancellable
-  | NativeTaskActionIsWorkflowTask
+  | NativeTaskActionNotAPlainTask
   | NativeTaskActionDatabaseOperationFailed
   | NativeTaskActionOutcomeUnknown
   | NativeTaskActionStoredDataInvalid;
@@ -255,10 +255,10 @@ export function taskActionCoreErrorFromNative(raw: NativeTaskActionCoreError): T
       );
     }
 
-    case "TaskActionIsWorkflowTask": {
-      const value: TaskActionIsWorkflowTask = {
-        kind: "isWorkflowTask",
-        code: "TASK_IS_WORKFLOW_TASK",
+    case "TaskActionNotAPlainTask": {
+      const value: TaskActionNotAPlainTask = {
+        kind: "notAPlainTask",
+        code: "NOT_A_PLAIN_TASK",
         retryable: false,
         message: raw.slots.message,
         taskId: raw.slots.task_id,

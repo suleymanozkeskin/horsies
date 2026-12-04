@@ -30,7 +30,7 @@ pub enum HorsiesErrorCategory {
 impl std::fmt::Display for HorsiesErrorCategory {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::GraphWorkflow => write!(f, "workflow validation"),
+            Self::GraphWorkflow => write!(f, "graph workflow validation"),
             Self::Task => write!(f, "task definition"),
             Self::Config => write!(f, "configuration"),
             Self::Registry => write!(f, "registry"),
@@ -1057,7 +1057,7 @@ mod tests {
     fn error_category_display() {
         assert_eq!(
             HorsiesErrorCategory::GraphWorkflow.to_string(),
-            "workflow validation"
+            "graph workflow validation"
         );
         assert_eq!(HorsiesErrorCategory::Task.to_string(), "task definition");
         assert_eq!(HorsiesErrorCategory::Config.to_string(), "configuration");

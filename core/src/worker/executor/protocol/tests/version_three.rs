@@ -928,7 +928,7 @@ fn largest_attempt_ended(text: &str) -> crate::events::AnyEvent {
             i64::MAX,
             "SHARED_THREAD",
             "\u{1}".repeat(crate::events::MAX_EVENT_WORKER_ID_CHARS),
-            "WORKFLOW_NOT_KNOWN"
+            "RUN_NOT_KNOWN"
         ],
         u64::MAX,
     ]);

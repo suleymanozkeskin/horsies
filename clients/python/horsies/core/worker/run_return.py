@@ -127,20 +127,20 @@ class InWorkflow:
 
 
 @dataclass(frozen=True, slots=True)
-class NotInWorkflow:
+class NotInRun:
     """No workflow node links the task: a task of a send or a schedule."""
 
 
-type RunWorkflow = InWorkflow | NotInWorkflow
+type RunWorkflow = InWorkflow | NotInRun
 """The workflow node that links a started task."""
 
 
-def run_workflow_of(workflow: RunWorkflowNode | Literal['NOT_IN_WORKFLOW']) -> RunWorkflow:
+def run_workflow_of(workflow: RunWorkflowNode | Literal['NOT_IN_RUN']) -> RunWorkflow:
     """The workflow node of a start (``core.AttemptStarted.workflow``),
     frozen. Pure."""
     match workflow:
-        case 'NOT_IN_WORKFLOW':
-            return NotInWorkflow()
+        case 'NOT_IN_RUN':
+            return NotInRun()
         case RunWorkflowNode(
             workflow_id=workflow_id,
             node_index=node_index,

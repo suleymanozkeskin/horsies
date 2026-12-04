@@ -22,7 +22,7 @@ export type BodyExecution = "ISOLATED" | "SHARED_ASYNC" | "SHARED_THREAD";
 
 /** The workflow node that links a run, as its start read it. */
 export type BodyWorkflowRecord =
-  | { readonly kind: "notInWorkflow" }
+  | { readonly kind: "notInRun" }
   | {
       readonly kind: "inWorkflow";
       readonly workflowId: string;

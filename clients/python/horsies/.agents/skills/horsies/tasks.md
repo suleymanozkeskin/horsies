@@ -325,7 +325,7 @@ Terminal lifecycle outcomes for tasks and workflows:
 - `TASK_EXPIRED` — task's `good_until` deadline passed before execution started (PENDING or CLAIMED)
 - `TASK_TIMEOUT` — task exceeded its `timeout_ms`; child process killed, retry opt-in via `retry_for`
 - `RUN_PAUSED` — workflow is paused
-- `RUN_EXPIRED` — a paused workflow passed `paused_workflow_cancel_after` and expired; `data` holds the policy name and the age
+- `RUN_EXPIRED` — a paused workflow passed `paused_run_cancel_after` and expired; `data` holds the policy name and the age
 - `RUN_FAILED` — workflow has failed
 - `RUN_CANCELLED` — workflow was cancelled
 - `UPSTREAM_SKIPPED` — upstream task was skipped

@@ -237,19 +237,19 @@ async fn start_report(rt: TaskRuntime, region: String) -> Result<Uuid, TaskError
 
 ### RunStartError
 
-`RunStartError` is an enum with one variant per state. Every variant has `message`, `workflow_name` and `workflow_id`, the id of the start: the caller's, or the id minted for it before the checks. The methods `code()`, `message()`, `retryable()`, `workflow_name()`, `workflow_id()` and `failure_cause()` read them.
+`RunStartError` is an enum with one variant per state. Every variant has `message`, `workflow_name` and `run_id`, the id of the start: the caller's, or the id minted for it before the checks. The methods `code()`, `message()`, `retryable()`, `workflow_name()`, `run_id()` and `failure_cause()` read them.
 
 | Variant | `code()` | Other fields |
 |---------|----------|--------------|
-| `ValidationFailed` | `ValidationFailed` | `workflow_id`, `cause`: a `StartRefusalCause`, the `WorkflowError` that refused the start (`Error`) or a check that found the refusal with no error (`Check`) |
-| `IdConflict` | `WorkflowIdConflict` | `workflow_id`, `existing_workflow_name` |
-| `CommandConflict` | `WorkflowCommandConflict` | `workflow_id` |
-| `EnqueueFailed` | `EnqueueFailed` | `workflow_id`, `retryable`, `cause`: the `WorkflowError` that the start met; a failed connect or schema install is `WorkflowError::Broker` |
-| `AsyncContext` | `AsyncContext` | `workflow_id` |
-| `ReleaseLineNewer` | `ReleaseLineNewer` | `workflow_id`, `stored`, `own_line` |
-| `ReleaseLineSuperseded` | `ReleaseLineSuperseded` | `workflow_id`, `own_line`, `to_line` |
-| `ReleaseLineNotYetAdvanced` | `ReleaseLineNotYetAdvanced` | `workflow_id`, `stored`, `own_line` |
-| `ReleaseLineMigrationFailed` | `ReleaseLineMigrationFailed` | `workflow_id`, `from_line`, `to_line`, `own_line`, `version`, `sqlstate`, `failure`, `failed_at` |
+| `ValidationFailed` | `ValidationFailed` | `run_id`, `cause`: a `StartRefusalCause`, the `WorkflowError` that refused the start (`Error`) or a check that found the refusal with no error (`Check`) |
+| `IdConflict` | `WorkflowIdConflict` | `run_id`, `existing_workflow_name` |
+| `CommandConflict` | `WorkflowCommandConflict` | `run_id` |
+| `EnqueueFailed` | `EnqueueFailed` | `run_id`, `retryable`, `cause`: the `WorkflowError` that the start met; a failed connect or schema install is `WorkflowError::Broker` |
+| `AsyncContext` | `AsyncContext` | `run_id` |
+| `ReleaseLineNewer` | `ReleaseLineNewer` | `run_id`, `stored`, `own_line` |
+| `ReleaseLineSuperseded` | `ReleaseLineSuperseded` | `run_id`, `own_line`, `to_line` |
+| `ReleaseLineNotYetAdvanced` | `ReleaseLineNotYetAdvanced` | `run_id`, `stored`, `own_line` |
+| `ReleaseLineMigrationFailed` | `ReleaseLineMigrationFailed` | `run_id`, `from_line`, `to_line`, `own_line`, `version`, `sqlstate`, `failure`, `failed_at` |
 
 `retryable()` is `false` for every variant but `EnqueueFailed` (the classification of its cause) and `ReleaseLineNotYetAdvanced` (always `true`).
 
@@ -259,13 +259,13 @@ async fn start_report(rt: TaskRuntime, region: String) -> Result<Uuid, TaskError
 | `WorkflowIdConflict` | The id belongs to another workflow name. Nothing was written |
 | `WorkflowCommandConflict` | The id holds a workflow of the same name that another start command started, or a sub-workflow. Nothing was written. Not retryable |
 | `EnqueueFailed` | The connect, the schema install, the client family check, the database, or the build of a sub-workflow child failed. `retryable` is the classification of the cause. When the commit reply was lost, a start again with the same id finds the workflow |
-| `AsyncContext` | A blocking start of `horsies::blocking` on a thread that runs a tokio runtime. Nothing was written; `workflow_id` is the id of the start. Not retryable. See [Blocking API](/horsies/rust/tasks/blocking-api/) |
+| `AsyncContext` | A blocking start of `horsies::blocking` on a thread that runs a tokio runtime. Nothing was written; `run_id` is the id of the start. Not retryable. See [Blocking API](/horsies/rust/tasks/blocking-api/) |
 | `ReleaseLineNewer` | The database is at a release line above this build's. Nothing was written. Not retryable for this build |
 | `ReleaseLineSuperseded` | An advance away from this build's line is migrating. Nothing was written. Not retryable for this build: run a build of the target line |
 | `ReleaseLineNotYetAdvanced` | The database does not admit this build's release line yet. Nothing was written. `resend_start` succeeds after the advance settles |
 | `ReleaseLineMigrationFailed` | `horsies upgrade` recorded an advance migration that the server refused with a permanent SQLSTATE. Nothing was written. Not retryable: `resend_start` refuses it. Fix the cause that `version`, `sqlstate` and `failure` name, then run `horsies upgrade` with a build of `to_line`. |
 
-`WorkflowFunction::resend_start(&error)` starts again with the error's `workflow_id`. It takes an `EnqueueFailed`, an `AsyncContext` or a `ReleaseLineNotYetAdvanced` error. It refuses with `ValidationFailed` an error with another code and an error of another workflow name. For a template, call `start_with_id(parameters, workflow_id)` with the error's id. The meaning of each code is on the [Errors Reference](/horsies/tasks/errors/#workflow-start-error-codes).
+`WorkflowFunction::resend_start(&error)` starts again with the error's `run_id`. It takes an `EnqueueFailed`, an `AsyncContext` or a `ReleaseLineNotYetAdvanced` error. It refuses with `ValidationFailed` an error with another code and an error of another workflow name. For a template, call `start_with_id(parameters, run_id)` with the error's id. The meaning of each code is on the [Errors Reference](/horsies/tasks/errors/#workflow-start-error-codes).
 
 ## WorkflowHandle
 

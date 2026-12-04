@@ -157,7 +157,7 @@ const MOVED_TO_RETENTION: [&str; 9] = [
     "heartbeat_leaf_horizon_hours",
     "history_leaf_horizon_days",
     "partition_maintenance_interval_seconds",
-    "paused_workflow_cancel_after",
+    "paused_run_cancel_after",
     "retention_classes",
     "retention_delete_batch_size",
     "retention_sweep_interval_seconds",

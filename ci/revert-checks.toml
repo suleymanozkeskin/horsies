@@ -2337,3 +2337,19 @@ replace = '''
 command = 'cargo test -p horsies-core --lib -- core::error::tests::graph_check_codes_have_their_numbers_and_categories --exact'
 expect = "fail"
 timeout_minutes = 45
+
+# The mutation moves HRS-042 into the Registry category, so the category test refuses it.
+[[check]]
+id = "graph-check-code-category"
+file = "core/src/core/error/mod.rs"
+find = '''
+            | Self::GraphAllowFailedOnlyNotADependency
+            | Self::GraphAllowFailedOnlyEmpty => HorsiesErrorCategory::GraphWorkflow,
+'''
+replace = '''
+            | Self::GraphAllowFailedOnlyNotADependency => HorsiesErrorCategory::GraphWorkflow,
+            Self::GraphAllowFailedOnlyEmpty => HorsiesErrorCategory::Registry,
+'''
+command = 'cargo test -p horsies-core --lib -- core::error::tests::graph_check_codes_have_their_numbers_and_categories --exact'
+expect = "fail"
+timeout_minutes = 45

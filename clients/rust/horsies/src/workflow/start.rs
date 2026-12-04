@@ -104,7 +104,7 @@ impl WorkflowStarter {
         let validation_failed = |message: String| RunStartError::ValidationFailed {
             message,
             workflow_name: spec.name().to_owned(),
-            workflow_id,
+            run_id: workflow_id,
             cause: StartRefusalCause::Check,
         };
         let validation = |error: HorsiesError| validation_failed(error.to_string());
@@ -218,7 +218,7 @@ fn start_error(error: ClientStartError, workflow_name: &str, workflow_id: Uuid) 
         ) => RunStartError::ValidationFailed {
             message: refused.to_string(),
             workflow_name: workflow_name.to_owned(),
-            workflow_id,
+            run_id: workflow_id,
             cause: StartRefusalCause::Error(Box::new(refused)),
         },
         failed @ (ClientStartError::SchemaInstall(_)
@@ -338,7 +338,7 @@ mod tests {
             assert_eq!(failed.code(), code, "{text}");
             assert_eq!(failed.message(), text);
             assert_eq!(failed.workflow_name(), "nightly", "{text}");
-            assert_eq!(failed.workflow_id(), Uuid::nil(), "{text}");
+            assert_eq!(failed.run_id(), Uuid::nil(), "{text}");
             assert_eq!(failed.failure_cause(), cause, "{text}");
         }
     }

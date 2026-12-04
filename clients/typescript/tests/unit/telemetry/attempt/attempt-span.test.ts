@@ -32,7 +32,7 @@ function factsWith(carrier: BodyCarrierRecord, workflow: Extract<BodyFactsRecord
   };
 }
 
-const NOT_IN_WORKFLOW = { kind: "notInWorkflow" } as const;
+const NOT_IN_RUN = { kind: "notInRun" } as const;
 
 function observerOf(parentage: AttemptParentage, api: OtelApi = loadedApi()): { observer: BodyObserver; written: string[] } {
   const { notMade, written } = recordedNotMade();
@@ -75,7 +75,7 @@ describe("the attempt span", () => {
   });
 
   test("one CONSUMER span `run <task_name>` with the attributes of the Python client", async () => {
-    await runBody(observerOf("childOfSend").observer, factsWith({ kind: "noCarrier" }, NOT_IN_WORKFLOW), { kind: "returned" });
+    await runBody(observerOf("childOfSend").observer, factsWith({ kind: "noCarrier" }, NOT_IN_RUN), { kind: "returned" });
 
     const span = onlySpan(sdk.spans(), "run resize");
 
@@ -111,7 +111,7 @@ describe("the attempt span", () => {
   test("childOfSend: the send span is the parent", async () => {
     const { carrier, send } = sendCarrier();
 
-    await runBody(observerOf("childOfSend").observer, factsWith(carrier, NOT_IN_WORKFLOW), { kind: "returned" });
+    await runBody(observerOf("childOfSend").observer, factsWith(carrier, NOT_IN_RUN), { kind: "returned" });
 
     const span = onlySpan(sdk.spans(), "run resize");
 
@@ -123,7 +123,7 @@ describe("the attempt span", () => {
   test("linkedToSend: a root span with a link to the send span", async () => {
     const { carrier, send } = sendCarrier();
 
-    await runBody(observerOf("linkedToSend").observer, factsWith(carrier, NOT_IN_WORKFLOW), { kind: "returned" });
+    await runBody(observerOf("linkedToSend").observer, factsWith(carrier, NOT_IN_RUN), { kind: "returned" });
 
     const span = onlySpan(sdk.spans(), "run resize");
 
@@ -161,7 +161,7 @@ describe("the attempt span", () => {
 
       await runBody(
         observerOf(parentage).observer,
-        factsWith({ kind: "carrier", entries }, NOT_IN_WORKFLOW),
+        factsWith({ kind: "carrier", entries }, NOT_IN_RUN),
         { kind: "returned" },
         async () => {
           tenant = otel.propagation.getBaggage(otel.context.active())?.getEntry("tenant")?.value;
@@ -174,7 +174,7 @@ describe("the attempt span", () => {
   test("linkedToSend with a carrier that holds no valid span: a root span with no link", async () => {
     const carrier: BodyCarrierRecord = { kind: "carrier", entries: [{ key: "traceparent", value: "not-a-traceparent" }] };
 
-    await runBody(observerOf("linkedToSend").observer, factsWith(carrier, NOT_IN_WORKFLOW), { kind: "returned" });
+    await runBody(observerOf("linkedToSend").observer, factsWith(carrier, NOT_IN_RUN), { kind: "returned" });
 
     const span = onlySpan(sdk.spans(), "run resize");
 
@@ -183,7 +183,7 @@ describe("the attempt span", () => {
 
   test("no carrier: a root span with no link, in both parentages", async () => {
     for (const parentage of ["childOfSend", "linkedToSend"] as const) {
-      await runBody(observerOf(parentage).observer, factsWith({ kind: "noCarrier" }, NOT_IN_WORKFLOW), { kind: "returned" });
+      await runBody(observerOf(parentage).observer, factsWith({ kind: "noCarrier" }, NOT_IN_RUN), { kind: "returned" });
     }
 
     for (const span of sdk.spans()) {
@@ -194,7 +194,7 @@ describe("the attempt span", () => {
   test("a user span in the body nests under the attempt span, after an await and in a timer", async () => {
     const tracer = otel.trace.getTracer("user");
 
-    await runBody(observerOf("childOfSend").observer, factsWith({ kind: "noCarrier" }, NOT_IN_WORKFLOW), { kind: "returned" }, async () => {
+    await runBody(observerOf("childOfSend").observer, factsWith({ kind: "noCarrier" }, NOT_IN_RUN), { kind: "returned" }, async () => {
       tracer.startSpan("first").end();
       await sleep(1);
       tracer.startSpan("after await").end();
@@ -223,7 +223,7 @@ describe("the attempt span", () => {
     ];
 
     for (const [end] of ends) {
-      await runBody(observerOf("childOfSend").observer, factsWith({ kind: "noCarrier" }, NOT_IN_WORKFLOW), end);
+      await runBody(observerOf("childOfSend").observer, factsWith({ kind: "noCarrier" }, NOT_IN_RUN), end);
     }
 
     assert.deepEqual(
@@ -233,7 +233,7 @@ describe("the attempt span", () => {
   });
 
   test("SHARED_ASYNC: a body that never settles gets its span at the core's deadline decision", () => {
-    const observation = observerOf("childOfSend").observer.enter(factsWith({ kind: "noCarrier" }, NOT_IN_WORKFLOW));
+    const observation = observerOf("childOfSend").observer.enter(factsWith({ kind: "noCarrier" }, NOT_IN_RUN));
 
     void observation.run(async () => new Promise<never>(() => undefined));
     observation.cancelled("DEADLINE");
@@ -244,7 +244,7 @@ describe("the attempt span", () => {
   });
 
   test("SHARED_ASYNC: an operator cancel ends the span with TASK_CANCELLED; a later end and throw change nothing", () => {
-    const observation = observerOf("childOfSend").observer.enter(factsWith({ kind: "noCarrier" }, NOT_IN_WORKFLOW));
+    const observation = observerOf("childOfSend").observer.enter(factsWith({ kind: "noCarrier" }, NOT_IN_RUN));
 
     observation.cancelled("OPERATOR");
     observation.thrown(new Error("late"));
@@ -257,7 +257,7 @@ describe("the attempt span", () => {
   });
 
   test("SHARED_ASYNC: a lost claim ends the span with CLAIM_LOST, as the core ends the body", () => {
-    const observation = observerOf("childOfSend").observer.enter(factsWith({ kind: "noCarrier" }, NOT_IN_WORKFLOW));
+    const observation = observerOf("childOfSend").observer.enter(factsWith({ kind: "noCarrier" }, NOT_IN_RUN));
 
     observation.cancelled("CLAIM_LOST");
 
@@ -265,7 +265,7 @@ describe("the attempt span", () => {
   });
 
   test("ISOLATED: the span ends with the body, not at the cancel signal", () => {
-    const facts = { ...factsWith({ kind: "noCarrier" }, NOT_IN_WORKFLOW), execution: "ISOLATED" } as const;
+    const facts = { ...factsWith({ kind: "noCarrier" }, NOT_IN_RUN), execution: "ISOLATED" } as const;
     const observation = observerOf("childOfSend").observer.enter(facts);
 
     observation.cancelled("OPERATOR");
@@ -275,7 +275,7 @@ describe("the attempt span", () => {
   });
 
   test("a thrown value is recorded on the span", async () => {
-    const observation = observerOf("childOfSend").observer.enter(factsWith({ kind: "noCarrier" }, NOT_IN_WORKFLOW));
+    const observation = observerOf("childOfSend").observer.enter(factsWith({ kind: "noCarrier" }, NOT_IN_RUN));
 
     observation.thrown(new RangeError("out of range"));
     observation.end({ kind: "failed", code: "UNHANDLED_EXCEPTION" });
@@ -312,7 +312,7 @@ describe("the attempt span with no SDK or a broken SDK", () => {
     const { observer } = observerOf("childOfSend");
     let ran = false;
 
-    await runBody(observer, factsWith({ kind: "noCarrier" }, NOT_IN_WORKFLOW), { kind: "returned" }, async () => {
+    await runBody(observer, factsWith({ kind: "noCarrier" }, NOT_IN_RUN), { kind: "returned" }, async () => {
       ran = true;
     });
     await observer.flush();
@@ -336,7 +336,7 @@ describe("the attempt span with no SDK or a broken SDK", () => {
     let runs = 0;
 
     for (let body = 0; body < 2; body += 1) {
-      await runBody(observer, factsWith({ kind: "noCarrier" }, NOT_IN_WORKFLOW), { kind: "returned" }, async () => {
+      await runBody(observer, factsWith({ kind: "noCarrier" }, NOT_IN_RUN), { kind: "returned" }, async () => {
         runs += 1;
       });
     }
@@ -362,7 +362,7 @@ describe("an attempt span that cannot end", () => {
     let runs = 0;
 
     for (let body = 0; body < 2; body += 1) {
-      await runBody(observer, factsWith({ kind: "noCarrier" }, NOT_IN_WORKFLOW), { kind: "returned" }, async () => {
+      await runBody(observer, factsWith({ kind: "noCarrier" }, NOT_IN_RUN), { kind: "returned" }, async () => {
         runs += 1;
       });
     }

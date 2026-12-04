@@ -297,7 +297,7 @@ mod tests {
             attempt: horsies_core::events::AttemptNumber::try_from(3).unwrap(),
             worker_id: "worker-7",
             execution: Execution::Isolated,
-            workflow: RunWorkflow::NotInWorkflow,
+            workflow: RunWorkflow::NotInRun,
             carrier: &carrier,
         };
         let buffer = Arc::new(Mutex::new(Vec::new()));

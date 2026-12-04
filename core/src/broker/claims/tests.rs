@@ -485,7 +485,7 @@ fn a_started_row_carries_its_start() {
         ),
         Ok(StartOutcome::Started {
             started_at: instant(),
-            workflow: RunWorkflow::NotInWorkflow,
+            workflow: RunWorkflow::NotInRun,
         })
     );
 }

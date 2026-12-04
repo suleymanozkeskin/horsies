@@ -443,7 +443,7 @@ the first refusal. Every refusal before the core's write writes nothing.
   `app.start` (typecheck); only a sub-workflow node runs it.
 
 `RunStartError<R>`, told apart by `kind`, named after its `code`. Every
-variant has `message`, `workflowName`, `workflowId` (the id of the start:
+variant has `message`, `workflowName`, `runId` (the id of the start:
 the caller's, or the one minted for it) and `retryable`.
 
 | `kind` | `code` | Fields | When |

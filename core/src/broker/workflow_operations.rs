@@ -7,7 +7,7 @@
 //!   of a workflow tree.
 //! - [`PostgresBroker::resume_client_workflow`]: `horsies_run_resume`, the
 //!   resume of a PAUSED tree, with its child starts from the client's source.
-//! - [`PostgresBroker::expire_paused_workflows`][]: `horsies_run_expire_paused`
+//! - [`PostgresBroker::expire_paused_runs`][]: `horsies_run_expire_paused`
 //!   per candidate, the paused expiry of the reaper.
 //! - [`PostgresBroker::delete_expired_workflows`]: the workflow retention
 //!   delete of the reaper, in bounded batches (not a 0005 function: one
@@ -27,7 +27,7 @@ use uuid::Uuid;
 use crate::broker::core_rows::ReadUnit;
 use crate::broker::error::BrokerError;
 use crate::broker::postgres::PostgresBroker;
-use crate::core::config::retention::PausedWorkflowAge;
+use crate::core::config::retention::PausedRunAge;
 use crate::core::workflow::handle_types::HandleResult;
 use crate::db::{CheckoutClass, ParameterType, TypedStatement};
 use crate::worker::recovery::fence::{Fenced, PassFence, PassUnit, Unfenced};
@@ -147,7 +147,7 @@ impl PostgresBroker {
     }
 
     /// Expire the PAUSED workflows older than `older_than`, at most
-    /// `batch_size` per call (Python `expire_paused_workflows`,
+    /// `batch_size` per call (Python `expire_paused_runs`,
     /// `clients/python/horsies/core/workflows/lifecycle.py`): one read of the
     /// candidates, oldest first, then one `horsies_run_expire_paused` per
     /// candidate in autocommit, on the main core pool with the reserve. A
@@ -159,19 +159,19 @@ impl PostgresBroker {
     /// Returns: the count of workflows that this call expired.
     ///
     /// Errors: the errors of
-    /// [`crate::workflow_engine::lifecycle::expire_paused_workflows`], and a
+    /// [`crate::workflow_engine::lifecycle::expire_paused_runs`], and a
     /// refused or failed client family check as [`WorkflowError::Broker`]. The
     /// candidates before a failed one are expired; the rest wait for the next
     /// call.
-    pub async fn expire_paused_workflows(
+    pub async fn expire_paused_runs(
         &self,
-        older_than: PausedWorkflowAge,
+        older_than: PausedRunAge,
         batch_size: NonZeroU32,
     ) -> Result<u64, WorkflowError> {
         self.ensure_client_family_for_write()
             .await
             .map_err(WorkflowError::Broker)?;
-        lifecycle::expire_paused_workflows(self, older_than, i64::from(batch_size.get())).await
+        lifecycle::expire_paused_runs(self, older_than, i64::from(batch_size.get())).await
     }
 
     /// One workflow retention pass (the workflow part of the retention

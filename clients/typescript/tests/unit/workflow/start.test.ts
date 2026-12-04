@@ -200,7 +200,7 @@ describe("app.start", () => {
 
       assert(!started.ok && (started.error.kind === "releaseLineNewer" || started.error.kind === "releaseLineNotYetAdvanced"));
       assert.deepEqual(
-        [started.error.kind, started.error.code, started.error.retryable, started.error.workflowName, started.error.workflowId],
+        [started.error.kind, started.error.code, started.error.retryable, started.error.workflowName, started.error.runId],
         [kind, code, retryable, "hello", WORKFLOW_ID],
       );
       assert.deepEqual([started.error.stored, started.error.ownLine], ["Settled(3)", 2]);
@@ -214,7 +214,7 @@ describe("app.start", () => {
 
     assert(!started.ok && started.error.kind === "releaseLineSuperseded");
     assert.deepEqual(
-      [started.error.code, started.error.retryable, started.error.workflowName, started.error.workflowId, started.error.ownLine, started.error.toLine],
+      [started.error.code, started.error.retryable, started.error.workflowName, started.error.runId, started.error.ownLine, started.error.toLine],
       ["RELEASE_LINE_SUPERSEDED", false, "hello", WORKFLOW_ID, 2, 3],
     );
     assert.deepEqual(Object.keys(started.error).includes("stored"), false);
@@ -304,7 +304,7 @@ describe("app.resendStart", () => {
     const started = await area.start(hello, { who: "secret-value" });
 
     assert(!started.ok && started.error.code === "RELEASE_LINE_NOT_YET_ADVANCED");
-    assert.deepEqual(Object.keys(started.error), ["kind", "code", "retryable", "workflowName", "workflowId", "stored", "ownLine"]);
+    assert.deepEqual(Object.keys(started.error), ["kind", "code", "retryable", "workflowName", "runId", "stored", "ownLine"]);
 
     const retried = await area.resendStart(started.error);
 
@@ -352,7 +352,7 @@ describe("app.resendStart", () => {
       retryable: true,
       message: "m",
       workflowName: "hello",
-      workflowId: WORKFLOW_ID,
+      runId: WORKFLOW_ID,
       cause: { kind: "noCause" },
     } as const;
 

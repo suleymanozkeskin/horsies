@@ -287,16 +287,16 @@ pub enum TaskTrace {
     NoCarrier,
 }
 
-/// What the worker knows of the workflow node that links a task, when it
+/// What the worker knows of the graph node that links a task, when it
 /// ends an attempt of the task itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, horsies_core_derive::EventSchema)]
-pub enum WorkflowPlace {
-    /// No workflow node links the task: the claim read a plain task.
-    NotInWorkflow,
-    /// A workflow node links the task. The worker does not know the workflow
-    /// id, the node index or the root workflow: the start write of the child
-    /// read them, and the child reported no end.
-    WorkflowNotKnown,
+pub enum RunPlace {
+    /// No graph node links the task: the claim read a plain task.
+    NotInRun,
+    /// A graph node links the task. The worker does not know the run id, the
+    /// node index or the root run: the start write of the child read them,
+    /// and the child reported no end.
+    RunNotKnown,
 }
 
 /// How an attempt ended.
@@ -335,7 +335,7 @@ pub enum AttemptEnd {
         worker_id: WorkerIdText,
         /// Internal: what the worker knows of the workflow node of the task.
         #[event_schema(internal)]
-        workflow: WorkflowPlace,
+        workflow: RunPlace,
     },
     /// The worker killed the child and did not see its exit. Nothing was
     /// written: stale recovery or the claim lease decides the task.
