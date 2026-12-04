@@ -2073,7 +2073,7 @@ find = '''               v_node.node_kind = 'CHILD_GRAPH', v_node.task_id, v_nod
 replace = '''               v_node.node_kind = 'CHILD_GRAPH', v_node.task_id, v_node.result,
                NULL::text, NULL::uuid, NULL::character varying, NULL::character varying, NULL::integer, NULL::text,
                NULL::boolean, NULL::integer,'''
-command = 'cargo test -p horsies-core --lib -- monitoring::workflow_schedule_spec_tests::a_node_whose_task_is_gone_still_resolves_without_a_leaf --exact'
+command = 'cargo test -p horsies-core --lib -- monitoring::tests::workflow_graph_node_and_schedule_reads_match_the_contract --exact'
 expect = "fail"
 timeout_minutes = 45
 env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }

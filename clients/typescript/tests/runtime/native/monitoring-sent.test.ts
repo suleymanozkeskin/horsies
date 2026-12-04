@@ -138,7 +138,7 @@ describe("the monitoring reads and the cancel on sent tasks", () => {
     assert.ok(run.ok && run.value.kind === "found", JSON.stringify(run));
     assert.equal(run.value.run.run.workflowId, workflowId);
     assert.equal(run.value.run.run.workflowName, sentWorkflow.name);
-    assert.equal(run.value.run.run.status, "RUNNING");
+    assert.equal(run.value.run.run.status, "ACTIVE");
     assert.equal(run.value.run.nodes.length, 1);
 
     const node = await currentApp().monitoring.getWorkflowNode(workflowId, 0);

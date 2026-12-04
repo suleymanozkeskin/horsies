@@ -7,6 +7,7 @@
 #   lab.sh build     Check the free disk, then build (one CPU, one cargo job, release): the Python
 #                    wheel, the TypeScript addon and the Rust bench binary; then the three images.
 #   lab.sh run ARGS  Run `bench.py run --out $BENCH_HOME/results ARGS`.
+#   lab.sh bisect ARGS  Run `bench.py bisect --out $BENCH_HOME/results ARGS` (the lowest cap of one container).
 #   lab.sh clean     Remove the bench containers, network, images and the cargo target directory.
 #   lab.sh release   End the hold.
 set -euo pipefail
@@ -122,9 +123,15 @@ run() {
     python3 "$REPO/tools/end-path-bench/bench.py" run --out "$BENCH_HOME/results" "$@"
 }
 
+bisect() {
+    require_hold
+    check_disk
+    python3 "$REPO/tools/end-path-bench/bench.py" bisect --out "$BENCH_HOME/results" "$@"
+}
+
 clean() {
     require_hold
-    docker rm -f -v end-path-bench-worker end-path-bench-burn end-path-bench-pg end-path-bench-build 2>/dev/null || true
+    docker rm -f -v end-path-bench-worker end-path-bench-burn end-path-bench-sender end-path-bench-pg end-path-bench-build 2>/dev/null || true
     docker network rm end-path-bench-net 2>/dev/null || true
     docker image rm end-path-bench-py:bench end-path-bench-rs:bench end-path-bench-ts:bench 2>/dev/null || true
     rm -rf "$BENCH_HOME/target" "$BENCH_HOME/ctx" "$BENCH_HOME/cargo-home" "$BENCH_HOME/uv-cache" \
@@ -136,7 +143,8 @@ case "${1:-}" in
     hold) hold ;;
     build) build ;;
     run) shift; run "$@" ;;
+    bisect) shift; bisect "$@" ;;
     clean) clean ;;
     release) release ;;
-    *) echo "usage: lab.sh hold | build | run [bench.py args] | clean | release" >&2; exit 2 ;;
+    *) echo "usage: lab.sh hold | build | run [bench.py args] | bisect [bench.py args] | clean | release" >&2; exit 2 ;;
 esac
