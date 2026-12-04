@@ -492,7 +492,7 @@ fn a_task_body_without_the_action_member_is_refused() {
 #[test]
 fn each_refused_action_fact_is_refused_at_its_path() {
     let task_options = |json: &str| json!({"kind": "ENCODED", "json": json});
-    let cases: [(&str, &str, Value, String); 12] = [
+    let cases: [(&str, &str, Value, String); 15] = [
         (
             "an empty task name",
             "task_name",
@@ -524,6 +524,12 @@ fn each_refused_action_fact_is_refused_at_its_path() {
             "output_parameter".to_owned(),
         ),
         (
+            "an engine key other than the meta key as the output parameter",
+            "output_parameter",
+            json!("__h_graph_meta__"),
+            "output_parameter".to_owned(),
+        ),
+        (
             "bound arguments that break the strict read rule",
             "bound_arguments_json",
             json!("{\"reason\":1.0e999}"),
@@ -548,6 +554,12 @@ fn each_refused_action_fact_is_refused_at_its_path() {
             format!("bound_arguments_json.{ACTION_META_KWARG}"),
         ),
         (
+            "a bound argument with an engine key one level deep",
+            "bound_arguments_json",
+            json!("{\"a\":{\"__h_x\":1}}"),
+            "bound_arguments_json.a".to_owned(),
+        ),
+        (
             "a queue of 53 bytes",
             "queue",
             json!("q".repeat(53)),
@@ -557,6 +569,12 @@ fn each_refused_action_fact_is_refused_at_its_path() {
             "task options that are not an object",
             "task_options",
             task_options("[3]"),
+            "task_options".to_owned(),
+        ),
+        (
+            "task options of a shared class with no timeout",
+            "task_options",
+            task_options("{\"execution\":\"SHARED_THREAD\"}"),
             "task_options".to_owned(),
         ),
         (
@@ -576,6 +594,26 @@ fn each_refused_action_fact_is_refused_at_its_path() {
             "{case}"
         );
     }
+}
+
+/// A value exactly at its bound is accepted: a task name of 255
+/// characters, an output parameter of 255 bytes and a queue of 52 bytes.
+#[test]
+fn an_action_with_each_value_at_its_bound_is_accepted() {
+    let queue = "q".repeat(52);
+    let mut declared = action();
+    declared["task_name"] = json!("é".repeat(255));
+    declared["output_parameter"] = json!("p".repeat(255));
+    declared["queue"] = json!(queue);
+    let mut document = declaring(declared);
+    document["queue_classes"][queue.as_str()] = json!("standard_7d");
+    let client = parsed(&document).expect("values at their bounds are accepted");
+    let NodeAction::Declared(declaration) = &client.spec().tasks[0].action else {
+        panic!("node 0 declares an action");
+    };
+    assert_eq!(declaration.task_name().chars().count(), 255);
+    assert_eq!(declaration.output_parameter().as_str().len(), 255);
+    assert_eq!(declaration.queue().len(), 52);
 }
 
 /// The priority of an action is refused by its type, at the body of the

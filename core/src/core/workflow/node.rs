@@ -1,10 +1,11 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::marker::PhantomData;
 
 use chrono::{DateTime, Utc};
-use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 
+use crate::core::codec::user_value::{check_input_members, is_engine_key, InputRefused};
 use crate::core::codec::{from_json_str, JsonReadError, StrictJsonError};
 use crate::core::config::queue::MAX_QUEUE_NAME_BYTES;
 use crate::core::history::enqueue::{
@@ -364,6 +365,7 @@ impl ActionDeclaration {
     /// [`ActionDeclarationRefused::BoundArgumentsNotObject`];
     /// [`ActionDeclarationRefused::MemberIsOutputParameter`];
     /// [`ActionDeclarationRefused::MemberIsMetaKey`];
+    /// [`ActionDeclarationRefused::BoundArgumentsEngineKey`];
     /// [`ActionDeclarationRefused::QueueOverBound`];
     /// [`ActionDeclarationRefused::PriorityOutOfRange`];
     /// [`ActionDeclarationRefused::TaskOptions`] (the refusals of
@@ -474,14 +476,16 @@ impl TryFrom<ActionFacts> for ActionDeclaration {
     }
 }
 
-/// Refuses bound arguments that are not one strict JSON object, or that
-/// name a member as the output parameter or as [`ACTION_META_KWARG`]: the
-/// input of the action task puts its own values under those keys. Pure.
+/// Refuses bound arguments that are not one strict JSON object, that name a
+/// member as the output parameter or as [`ACTION_META_KWARG`] (the input of
+/// the action task puts its own values under those keys), or that break the
+/// rule of a user value: no engine key as a member name or at any depth in a
+/// member value, as the child host reads the input. Pure.
 fn check_bound_arguments(
     text: &str,
     output_parameter: &OutputParameter,
 ) -> Result<(), ActionDeclarationRefused> {
-    let members: BTreeMap<String, IgnoredAny> =
+    let members: BTreeMap<String, Box<RawValue>> =
         from_json_str(text).map_err(|error| match error {
             JsonReadError::Refused(source) => {
                 ActionDeclarationRefused::BoundArgumentsRefused { source }
@@ -494,9 +498,29 @@ fn check_bound_arguments(
         }),
         false => match members.contains_key(ACTION_META_KWARG) {
             true => Err(ActionDeclarationRefused::MemberIsMetaKey),
-            false => Ok(()),
+            false => check_user_members(&members),
         },
     }
+}
+
+/// The user-value rule on the members of the bound arguments, which passed
+/// the strict read rule. Pure.
+fn check_user_members(
+    members: &BTreeMap<String, Box<RawValue>>,
+) -> Result<(), ActionDeclarationRefused> {
+    let parts: Vec<(String, &RawValue)> = members
+        .iter()
+        .map(|(name, value)| (name.clone(), value.as_ref()))
+        .collect();
+    check_input_members(&parts, &HashSet::new()).map_err(|source| {
+        let member = match &source {
+            InputRefused::KwargName { name } | InputRefused::Kwarg { name, .. } => name.clone(),
+            InputRefused::Arg { .. } => {
+                unreachable!("object members have names, never positions: {source}")
+            }
+        };
+        ActionDeclarationRefused::BoundArgumentsEngineKey { member, source }
+    })
 }
 
 /// Refuses task options whose deadline key holds a value other than JSON
@@ -537,6 +561,13 @@ pub enum ActionDeclarationRefused {
     /// A member of the bound arguments has the name [`ACTION_META_KWARG`].
     #[error("the bound arguments name a member as the reserved key {ACTION_META_KWARG}")]
     MemberIsMetaKey,
+    /// A member of the bound arguments breaks the rule of a user value: its
+    /// name is an engine key, or an engine key is inside its value.
+    #[error("the bound argument {member:?} is refused: {source}")]
+    BoundArgumentsEngineKey {
+        member: String,
+        source: InputRefused,
+    },
     /// The queue name is longer than its stored bound.
     #[error("the queue name has {bytes} bytes, more than {MAX_QUEUE_NAME_BYTES}")]
     QueueOverBound { bytes: usize },
@@ -552,8 +583,8 @@ pub enum ActionDeclarationRefused {
 }
 
 /// The name of the parameter of an action task that takes the output of
-/// its node: 1 to [`ACTION_OUTPUT_PARAMETER_MAX_BYTES`] bytes, and not the
-/// reserved key [`ACTION_META_KWARG`]. Only [`OutputParameter::parse`]
+/// its node: 1 to [`ACTION_OUTPUT_PARAMETER_MAX_BYTES`] bytes, and no engine
+/// key (the reserved key [`ACTION_META_KWARG`] is one). Only [`OutputParameter::parse`]
 /// constructs it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
@@ -572,7 +603,7 @@ impl OutputParameter {
         ) {
             (true, _) => Err(OutputParameterRefused::Empty),
             (false, true) => Err(OutputParameterRefused::OverBound { bytes: name.len() }),
-            (false, false) if name == ACTION_META_KWARG => Err(OutputParameterRefused::ReservedKey),
+            (false, false) if is_engine_key(&name) => Err(OutputParameterRefused::ReservedKey),
             (false, false) => Ok(Self(name)),
         }
     }
@@ -608,8 +639,9 @@ pub enum OutputParameterRefused {
         "the output parameter has {bytes} bytes, more than {ACTION_OUTPUT_PARAMETER_MAX_BYTES}"
     )]
     OverBound { bytes: usize },
-    /// The name is the reserved key of the action metadata.
-    #[error("the output parameter is the reserved key {ACTION_META_KWARG}")]
+    /// The name is an engine key, such as the reserved key
+    /// [`ACTION_META_KWARG`].
+    #[error("the output parameter is an engine key")]
     ReservedKey,
 }
 
@@ -814,6 +846,54 @@ mod tests {
         );
         assert_ne!(refused, text);
         assert!(serde_json::from_str::<NodeAction>(&refused).is_err());
+    }
+
+    /// The output parameter refuses every engine key, not only the meta key:
+    /// the child host refuses or removes each of them in the action input.
+    #[test]
+    fn an_output_parameter_that_is_an_engine_key_is_refused() {
+        for name in [
+            ACTION_META_KWARG,
+            "__h_graph_meta__",
+            "__h_graph_context__",
+            "__h_x",
+            "__horsies_x",
+        ] {
+            assert_eq!(
+                OutputParameter::parse(name.to_owned()),
+                Err(OutputParameterRefused::ReservedKey),
+                "{name}"
+            );
+        }
+        assert!(OutputParameter::parse("rows".to_owned()).is_ok());
+    }
+
+    /// A bound argument with an engine key at any depth is refused at its
+    /// member.
+    #[test]
+    fn a_bound_argument_with_an_engine_key_is_refused_at_its_member() {
+        for (text, member) in [
+            (r#"{"__h_x":1}"#, "__h_x"),
+            (r#"{"a":{"__h_x":1}}"#, "a"),
+            (r#"{"ok":1,"a":[{"b":{"__horsies_x":1}}]}"#, "a"),
+        ] {
+            let facts = ActionFacts {
+                task_name: "refund".to_owned(),
+                output_parameter: "output".to_owned(),
+                bound_arguments_json: text.to_owned(),
+                queue: "default".to_owned(),
+                priority: 50,
+                task_options_json: None,
+            };
+            match ActionDeclaration::check(facts) {
+                Err(ActionDeclarationRefused::BoundArgumentsEngineKey {
+                    member: found, ..
+                }) => {
+                    assert_eq!(found, member, "{text}");
+                }
+                other => panic!("{text}: {other:?}"),
+            }
+        }
     }
 
     fn only(indices: Vec<i32>) -> FailedDependencyTolerance {

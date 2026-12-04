@@ -810,6 +810,9 @@ fn action_refusal_path(refused: &ActionDeclarationRefused, path: &str) -> String
         ActionDeclarationRefused::MemberIsMetaKey => {
             format!("{path}.bound_arguments_json.{ACTION_META_KWARG}")
         }
+        ActionDeclarationRefused::BoundArgumentsEngineKey { member, .. } => {
+            format!("{path}.bound_arguments_json.{member}")
+        }
         ActionDeclarationRefused::QueueOverBound { .. } => format!("{path}.queue"),
         ActionDeclarationRefused::PriorityOutOfRange => format!("{path}.priority"),
         ActionDeclarationRefused::TaskOptions(_) => format!("{path}.task_options"),

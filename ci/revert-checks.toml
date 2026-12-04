@@ -2583,3 +2583,18 @@ command = 'cargo test -p horsies-core --lib -- workflow_engine::start_statement:
 expect = "fail"
 timeout_minutes = 45
 env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_affp1_" }
+
+# The output parameter of an action refuses every engine key. The mutation refuses only the meta key, so the child host
+# meets an engine key as the node output member at the action's run.
+[[check]]
+id = "action-output-parameter-refuses-every-engine-key"
+file = "core/src/core/workflow/node.rs"
+find = '''
+            (false, false) if is_engine_key(&name) => Err(OutputParameterRefused::ReservedKey),
+'''
+replace = '''
+            (false, false) if name == ACTION_META_KWARG => Err(OutputParameterRefused::ReservedKey),
+'''
+command = 'cargo test -p horsies-core --lib -- core::workflow::node::tests::an_output_parameter_that_is_an_engine_key_is_refused --exact'
+expect = "fail"
+timeout_minutes = 45
