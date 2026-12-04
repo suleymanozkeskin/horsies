@@ -4711,7 +4711,13 @@ const FUNCTIONS: &[StubFunction] = &[
         name: "result_over_bound_envelope_text",
         parameters: &[positional("task_name", "str")],
         returns: TypeText::Plain("str"),
-        doc: "The text of the stored envelope of a result of the task that is above the bound of a\nframe body: WORKER_SERIALIZATION_ERROR with the task name and the bound in its data. The\ncore writes it, the same text as for a Rust or TypeScript task. Pure.",
+        doc: "The text of the stored envelope of an ok value of the task that is above the bound of a\nframe body: WORKER_SERIALIZATION_ERROR with the task name, the bound and refused_outcome set to value in its data. The\ncore writes it, the same text as for a Rust or TypeScript task. Pure.",
+    },
+    StubFunction {
+        name: "error_over_bound_envelope_text",
+        parameters: &[positional("task_name", "str"), positional("error_code", "str")],
+        returns: TypeText::Plain("str"),
+        doc: "The text of the stored envelope of an error of the task that is above the bound of a\nframe body: WORKER_SERIALIZATION_ERROR with the task name, the bound, refused_outcome set\nto error and the stored code error_code of the refused error in its data. The core writes\nit, the same text as for a Rust or TypeScript task. Pure.",
     },
     StubFunction {
         name: "migration_sql_files",

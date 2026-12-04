@@ -26,8 +26,9 @@ use horsies_core::core::task::error::{
 };
 use horsies_core::core::task::result::TASK_RESULT_ENVELOPE_KEY;
 use horsies_core::core::task::{
-    result_over_bound_message, MAX_RESULT_VALUE_BYTES, RESULT_OVER_BOUND_BYTES_KEY,
-    RESULT_OVER_BOUND_TASK_NAME_KEY,
+    result_over_bound_message, EXCEPTION_CUT_MARK, MAX_EXCEPTION_TEXT_BYTES,
+    MAX_RESULT_VALUE_BYTES, MAX_TRACEBACK_BYTES, MIN_STORED_SIZE, REFUSED_OUTCOME_KEY,
+    REFUSED_OUTCOME_VALUE, RESULT_OVER_BOUND_BYTES_KEY, RESULT_OVER_BOUND_TASK_NAME_KEY,
 };
 use horsies_core::core::workflow::spec::MAX_GRAPH_NODES;
 use horsies_core::events::{
@@ -371,13 +372,15 @@ fn codec_constants() -> Vec<PublishedConstant> {
             }),
     );
     constants.extend(result_over_bound_constants());
+    constants.extend(exception_cut_constants());
     constants
 }
 
 /// The bound of a result value and the parts of the core's over-bound error
 /// of a result: a test run of the TypeScript client, which has no core,
-/// ends an over-bound result with the core's text and keys.
-fn result_over_bound_constants() -> [PublishedConstant; 4] {
+/// ends an over-bound result with the core's text and keys. A test run
+/// refuses a value only, so the keys of a refused error are not rendered.
+fn result_over_bound_constants() -> [PublishedConstant; 6] {
     // The message is built from the bound at run time. One leak per call of
     // the generator gives it the `'static` life of the other texts.
     let message: &'static str = Box::leak(result_over_bound_message().into_boxed_str());
@@ -397,6 +400,38 @@ fn result_over_bound_constants() -> [PublishedConstant; 4] {
         PublishedConstant::Text {
             name: "RESULT_OVER_BOUND_BYTES_KEY",
             value: RESULT_OVER_BOUND_BYTES_KEY,
+        },
+        PublishedConstant::Text {
+            name: "REFUSED_OUTCOME_KEY",
+            value: REFUSED_OUTCOME_KEY,
+        },
+        PublishedConstant::Text {
+            name: "REFUSED_OUTCOME_VALUE",
+            value: REFUSED_OUTCOME_VALUE,
+        },
+    ]
+}
+
+/// The cuts of the texts of an exception record and the least stored size:
+/// the child cuts a thrown error by the core's bounds and its mark, and its
+/// test builds the largest envelope against the least size.
+fn exception_cut_constants() -> [PublishedConstant; 4] {
+    [
+        PublishedConstant::Integer {
+            name: "MAX_EXCEPTION_TEXT_BYTES",
+            value: MAX_EXCEPTION_TEXT_BYTES as i128,
+        },
+        PublishedConstant::Integer {
+            name: "MAX_TRACEBACK_BYTES",
+            value: MAX_TRACEBACK_BYTES as i128,
+        },
+        PublishedConstant::Text {
+            name: "EXCEPTION_CUT_MARK",
+            value: EXCEPTION_CUT_MARK,
+        },
+        PublishedConstant::Integer {
+            name: "MIN_STORED_SIZE",
+            value: i128::from(MIN_STORED_SIZE),
         },
     ]
 }
@@ -894,8 +929,18 @@ mod tests {
                 RESULT_OVER_BOUND_TASK_NAME_KEY,
             ),
             ("RESULT_OVER_BOUND_BYTES_KEY", RESULT_OVER_BOUND_BYTES_KEY),
+            ("REFUSED_OUTCOME_KEY", REFUSED_OUTCOME_KEY),
+            ("REFUSED_OUTCOME_VALUE", REFUSED_OUTCOME_VALUE),
+            ("EXCEPTION_CUT_MARK", EXCEPTION_CUT_MARK),
         ] {
             assert!(text.contains(&text_statement(name, value)), "{name}");
+        }
+        for (name, value) in [
+            ("MAX_EXCEPTION_TEXT_BYTES", MAX_EXCEPTION_TEXT_BYTES as i128),
+            ("MAX_TRACEBACK_BYTES", MAX_TRACEBACK_BYTES as i128),
+            ("MIN_STORED_SIZE", i128::from(MIN_STORED_SIZE)),
+        ] {
+            assert!(text.contains(&integer_statement(name, value)), "{name}");
         }
         assert!(text.contains(&integer_statement(
             "MAX_RESULT_VALUE_BYTES",
@@ -913,7 +958,7 @@ mod tests {
             "\nexport const ENGINE_KEY_PREFIXES: ReadonlyArray<string> = Object.freeze([{}]);\n",
             prefixes.join(", ")
         )));
-        assert_eq!(text.matches("export const ").count(), 16);
+        assert_eq!(text.matches("export const ").count(), 22);
     }
 
     /// Each refusal of a user value has its stored cause under the constant

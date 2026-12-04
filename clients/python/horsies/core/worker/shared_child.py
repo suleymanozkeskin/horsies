@@ -132,8 +132,6 @@ from horsies.core.worker.child_inbox import NoFrameYet, ParentFrameInbox
 from horsies.core.worker.run_lease import RunCount
 from horsies.core.worker.child_main import (
     BAD_PARENT_FRAME_EXIT_CODE,
-    bounded_end,
-    bounded_envelope,
     end_shared_child_after_frame,
     _read_rss,
     write_child_frame,
@@ -325,72 +323,22 @@ type FrameWithResult = SharedResultFrame | LeftoverCancelFrame | LeftoverStuckFr
 
 @dataclass(frozen=True, slots=True)
 class _ResultToWrite:
-    """A frame with a result, and the name of its task for the size bound."""
+    """A frame with a result: after its write, the thread ends the child when
+    its run met the stopped core (``_end_after_written``)."""
 
-    task_name: str
     frame: FrameWithResult
-
-
-def bounded_result_frame(task_name: str, frame: FrameWithResult) -> FrameWithResult:
-    """Make a frame with a result safe to write: a result too large to store
-    becomes a typed failure, as for an isolated child (``bounded_envelope``).
-    A stop or a timed-out end has no result and passes unchanged."""
-    match frame:
-        case SharedResultFrame():
-            return _bounded_shared_result(task_name, frame)
-        case LeftoverCancelFrame(returned=returned):
-            return LeftoverCancelFrame(
-                dispatch=frame.dispatch,
-                task_id=frame.task_id,
-                returned=bounded_envelope(task_name, returned),
-                started_at=frame.started_at,
-            )
-        case LeftoverStuckFrame(returned=returned):
-            return LeftoverStuckFrame(
-                dispatch=frame.dispatch,
-                task_id=frame.task_id,
-                tasks=frame.tasks,
-                executor_items=frame.executor_items,
-                names=frame.names,
-                returned=bounded_envelope(task_name, returned),
-                started_at=frame.started_at,
-            )
-        case _ as unreachable:
-            assert_never(unreachable)
-
-
-def _bounded_shared_result(
-    task_name: str, frame: SharedResultFrame
-) -> SharedResultFrame:
-    match frame.end:
-        case (
-            ResultEnvelope()
-            | StoppedBeforeRunning()
-            | CoreStoppedBeforeStart()
-            | CoreStoppedAfterBody()
-        ) as finished:
-            return SharedResultFrame(
-                dispatch=frame.dispatch,
-                task_id=frame.task_id,
-                end=bounded_end(task_name, finished),
-                started=frame.started,
-                rss=frame.rss,
-            )
-        case SeatTimedOut() | SeatCancelled():
-            return frame
-        case _ as unreachable:
-            assert_never(unreachable)
 
 
 class FrameWriter:
     """Writes child frames from a thread of its own.
 
     ``send`` and ``send_result`` queue a frame and return at once. The thread
-    bounds each result, then writes each frame with ``write`` (in a child,
-    ``write_child_frame``: the core encodes the head of the frame and writes
-    it and the result text with the GIL released), so no write of a large
-    result holds the loop or the GIL. The encode of the result itself runs
-    before the frame is queued, in slices (``end_path``). A full queue is a
+    writes each frame with ``write`` (in a child, ``write_child_frame``: the
+    core encodes the head of the frame and writes it and the result text with
+    the GIL released), so no write of a large result holds the loop or the
+    GIL. The encode of the result itself runs before the frame is queued, in
+    slices (``end_path``), and its builder bounds it
+    (``child_runner.encoded_result``). A full queue is a
     defect of the caller: the process ends at once. A failed write ends the
     process in ``write`` (the parent is gone). Once a result frame of a run
     that met the stopped core of the child is written, the thread ends the
@@ -454,9 +402,9 @@ class FrameWriter:
         """Queue one frame. Never blocks."""
         self._put(frame)
 
-    def send_result(self, task_name: str, frame: FrameWithResult) -> None:
-        """Queue one frame with a result of task ``task_name``. Never blocks."""
-        self._put(_ResultToWrite(task_name, frame))
+    def send_result(self, frame: FrameWithResult) -> None:
+        """Queue one frame with a result. Never blocks."""
+        self._put(_ResultToWrite(frame))
 
     def set_progress(self, frame: EndProgressFrame) -> None:
         """Set the progress entry of the run of ``frame``. Never blocks, and
@@ -566,9 +514,9 @@ class FrameWriter:
                     self._body_runs[dispatch] = left
 
     def _write_result(self, item: _ResultToWrite) -> None:
-        """Bound, encode and write one frame with a result, then end the
-        child when its run met the stopped core (``_end_after_written``)."""
-        self._write(bounded_result_frame(item.task_name, item.frame))
+        """Encode and write one frame with a result, then end the child when
+        its run met the stopped core (``_end_after_written``)."""
+        self._write(item.frame)
         _end_after_written(item.frame)
 
 
@@ -1215,7 +1163,6 @@ class SeatLoop:
         seat.stop = _LeftoverCancel(left)
         returned = _returned_run(seat)
         self._writer.send_result(
-            seat.frame.task_name,
             LeftoverCancelFrame(
                 dispatch=dispatch,
                 task_id=seat.frame.task_id,
@@ -1287,7 +1234,6 @@ class SeatLoop:
                 _log_left_work(seat.frame, left, _LeftWorkEnd.STUCK)
                 returned = _returned_run(seat)
                 self._writer.send_result(
-                    seat.frame.task_name,
                     LeftoverStuckFrame(
                         dispatch=dispatch,
                         task_id=seat.frame.task_id,
@@ -1495,7 +1441,6 @@ class SeatLoop:
             case _ as unreachable:
                 assert_never(unreachable)
         self._writer.send_result(
-            seat.frame.task_name,
             SharedResultFrame(
                 dispatch=dispatch,
                 task_id=seat.frame.task_id,

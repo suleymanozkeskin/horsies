@@ -5,10 +5,11 @@
 //! of the refusals of stored options (`error_data.json`) through
 //! `run::refusal_end`.
 
-use super::run::{refusal_end, result_end};
+use super::run::{error_end_under, refusal_end, result_end};
+use crate::core::task::error::{OperationalCode, TaskError};
 use crate::core::task::fn_trait::RawTaskResult;
 use crate::core::task::result::{read_task_result_text, TaskResultText};
-use crate::core::task::{result_over_bound_envelope_text, ResultBlocks};
+use crate::core::task::{result_over_bound_envelope_text, RefusedOutcome, ResultBlocks};
 use crate::events::AttemptStart;
 use crate::stored_form_vectors::error_data::{vector, ErrorVector};
 use crate::stored_form_vectors::result_envelope::form;
@@ -128,18 +129,47 @@ fn the_child_host_writes_python_s_text_for_each_stored_options_refusal() {
 }
 
 /// The text of a result above the bound of a result is the vector's text
-/// from the two writers that this test reaches: `result_over_bound_envelope_text`,
-/// which a client that frames its own result calls, and `result_end` for the
-/// over-bound outcome of a body. Every path to the error calls
-/// `result_over_bound_error`, so an ok value above the bound writes the same text.
+/// from the writers that this test reaches: `result_over_bound_envelope_text`,
+/// which a client that frames its own result calls, `result_end` for the
+/// over-bound outcome of a body (a value), and `error_end_under` for an error
+/// envelope above its bound. Every path to the error calls
+/// `result_over_bound_error`.
 #[test]
 fn every_writer_of_the_over_bound_error_writes_the_vector_text() {
-    let vector = vector("worker_serialization_error_result_over_bound");
-    let task_name = input_text(&vector, "task_name");
-    assert_eq!(result_over_bound_envelope_text(task_name), vector.text);
+    let value_vector = vector("worker_serialization_error_result_over_bound");
+    let task_name = input_text(&value_vector, "task_name");
+    assert_eq!(
+        input_text(&value_vector, "refused_outcome"),
+        "value",
+        "the vector names a refused value"
+    );
+    assert_eq!(
+        result_over_bound_envelope_text(task_name, &RefusedOutcome::Value),
+        value_vector.text
+    );
     let over = ResultBlocks::with_bound(4).append(b"12345").unwrap_err();
     match result_end(task_name, RawTaskResult::OverBound(over)) {
-        RunEnd::Result(envelope) => assert_eq!(envelope.to_text(), vector.text),
+        RunEnd::Result(envelope) => assert_eq!(envelope.to_text(), value_vector.text),
+        other => panic!("the child host ended with {other:?}"),
+    }
+
+    let error_vector = vector("worker_serialization_error_error_over_bound");
+    let code = input_text(&error_vector, "refused_error_code");
+    assert_eq!(
+        input_text(&error_vector, "refused_outcome"),
+        "error",
+        "the vector names a refused error"
+    );
+    let refused = RefusedOutcome::Error {
+        code: code.to_owned(),
+    };
+    assert_eq!(
+        result_over_bound_envelope_text(task_name, &refused),
+        error_vector.text
+    );
+    let refused_error = TaskError::built_in(OperationalCode::UnhandledException, "x".repeat(64));
+    match error_end_under(task_name, refused_error, 16) {
+        RunEnd::Result(envelope) => assert_eq!(envelope.to_text(), error_vector.text),
         other => panic!("the child host ended with {other:?}"),
     }
 }

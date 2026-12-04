@@ -57,13 +57,17 @@ from horsies.core.codec.typed import (
     TypeAnnotation,
     lone_surrogate_text,
 )
+from horsies.core.codec.error_payload import (
+    bounded_exception_text,
+    bounded_exception_type_name,
+    bounded_function_name,
+)
 from horsies.core.codec.signature_check import (
     SignatureValidationError,
     check_task_signature,
 )
 from horsies.core.codec.validation_errors import (
     ValueValidationError,
-    exception_text,
     validation_error_entries,
     validation_summary,
     without_validation_input,
@@ -2245,8 +2249,11 @@ def create_task_wrapper(
                 return Err(TaskError(
                     exception=exc,
                     code=cast('C | BuiltInTaskCode', mapped_code(resolved_code, code_type)),
-                    message=f'Unhandled exception in task {function.__name__}: {type(exc).__name__}: {exception_text(exc)}',
-                    data={'exception_type': type(exc).__name__},
+                    message=(
+                        f'Unhandled exception in task {bounded_function_name(function)}: '
+                        f'{bounded_exception_type_name(exc)}: {bounded_exception_text(exc)}'
+                    ),
+                    data={'exception_type': bounded_exception_type_name(exc)},
                 ))
 
     # Pre-serialize task_options once so the send/send_async closures

@@ -4362,9 +4362,17 @@ def encode_ok_value(plan: EncodePlan, value: object, spans: object) -> EncodedTe
 
 
 def result_over_bound_envelope_text(task_name: str) -> str:
-    """The text of the stored envelope of a result of the task that is above the bound of a
-    frame body: WORKER_SERIALIZATION_ERROR with the task name and the bound in its data. The
+    """The text of the stored envelope of an ok value of the task that is above the bound of a
+    frame body: WORKER_SERIALIZATION_ERROR with the task name, the bound and refused_outcome set to value in its data. The
     core writes it, the same text as for a Rust or TypeScript task. Pure.
+    """
+
+
+def error_over_bound_envelope_text(task_name: str, error_code: str) -> str:
+    """The text of the stored envelope of an error of the task that is above the bound of a
+    frame body: WORKER_SERIALIZATION_ERROR with the task name, the bound, refused_outcome set
+    to error and the stored code error_code of the refused error in its data. The core writes
+    it, the same text as for a Rust or TypeScript task. Pure.
     """
 
 

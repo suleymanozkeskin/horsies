@@ -481,6 +481,11 @@ jobs:
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: group-verify-step.sh typescript-generator cargo test -p horsies-typescript-codegen
 
+      - name: Test the TypeScript bridge crate
+        id: typescript-bridge
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: group-verify-step.sh typescript-bridge cargo test -p horsies-typescript --lib
+
       - name: Disk use
         if: always()
         run: df -h /

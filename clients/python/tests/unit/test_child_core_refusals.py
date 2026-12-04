@@ -536,7 +536,7 @@ class TestTheEndAfterAWrittenFrame:
             capacity=4,
         )
         writer.start().unwrap()
-        writer.send_result('task', _shared_result(end))
+        writer.send_result(_shared_result(end))
         writer._thread.join(WRITER_JOIN_S)
 
         assert not writer._thread.is_alive()
