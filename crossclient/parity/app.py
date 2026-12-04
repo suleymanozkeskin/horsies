@@ -48,14 +48,11 @@ from horsies.core.models.workflow import (
 )
 from horsies.core.types.result import Err, Ok, Result
 from crossclient.parity.spec import (
-    CHAIN_DEFINITION_KEY as CHAIN_DEFINITION_KEY,
     CHAIN_NAME as CHAIN_NAME,
-    CHILD_DEFINITION_KEY as CHILD_DEFINITION_KEY,
     CHILD_NAME as CHILD_NAME,
     DATABASE_URL_ENV as DATABASE_URL_ENV,
     DRAIN_TIMEOUT as DRAIN_TIMEOUT,
     ISOLATED as ISOLATED,
-    PARENT_DEFINITION_KEY as PARENT_DEFINITION_KEY,
     PARENT_NAME as PARENT_NAME,
     PAST_THE_DEADLINE_S as PAST_THE_DEADLINE_S,
     RETRY_POLICY as RETRY_POLICY,
@@ -263,7 +260,7 @@ def thread_past_deadline() -> Result[str, TaskError]:
 
 # ---- Workflow ----
 
-@app.graph_workflow_builder(CHAIN_DEFINITION_KEY)
+@app.graph_workflow_builder(CHAIN_NAME)
 def chain_builder() -> GraphWorkflowSpec[int]:
     """Two nodes: the second takes the result of the first."""
     chain_add = TaskNode(function=add, kwargs={'a': 2, 'b': 3}, node_id='add')
@@ -280,7 +277,7 @@ def chain_builder() -> GraphWorkflowSpec[int]:
     )
 
 
-@app.graph_workflow_builder(CHILD_DEFINITION_KEY)
+@app.graph_workflow_builder(CHILD_NAME)
 def child_builder() -> GraphWorkflowSpec[int]:
     """The child of `parity_parent`: one node, its output."""
     child_add = TaskNode(function=add, kwargs={'a': 2, 'b': 3}, node_id='add')
@@ -291,7 +288,7 @@ def child_builder() -> GraphWorkflowSpec[int]:
     )
 
 
-@app.graph_workflow_builder(PARENT_DEFINITION_KEY)
+@app.graph_workflow_builder(PARENT_NAME)
 def parent_builder() -> GraphWorkflowSpec[int]:
     """A child graph node of `child_builder`, then a node that takes the
     child's output."""

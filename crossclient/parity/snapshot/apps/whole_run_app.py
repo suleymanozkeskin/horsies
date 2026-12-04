@@ -375,7 +375,7 @@ def waits_for_release() -> Result[str, TaskError]:
     return Ok('released')
 
 
-CHILD_CHAIN_NAME: Final = 'crossclient.parity.snapshot.whole_run.child_chain.v1'
+CHILD_CHAIN_NAME: Final = 'whole_run_child_chain'
 """The registered name of the child graph of the chain."""
 
 
@@ -391,7 +391,7 @@ def child_chain(*, value: int) -> GraphWorkflowSpec[int]:
 child_chain.add_check_case(value=1)
 
 
-@app.graph_workflow_builder('crossclient.parity.snapshot.whole_run.chain.v1')
+@app.graph_workflow_builder('whole_run_chain')
 def chain_with_subworkflow_builder() -> GraphWorkflowSpec[int]:
     """A task, a child graph that the worker builds, then a task."""
     chain_first = TaskNode(function=double, kwargs={'value': 1}, node_id='first')
@@ -413,9 +413,7 @@ chain_with_subworkflow = chain_with_subworkflow_builder.build()
 """The graph of `chain_with_subworkflow_builder`."""
 
 
-@app.graph_workflow_builder(
-    'crossclient.parity.snapshot.whole_run.child_from_result.v1',
-)
+@app.graph_workflow_builder('whole_run_child_from_result')
 def child_from_result(
     *,
     doubled: TaskOutcome[int, TaskError],
@@ -439,7 +437,7 @@ def child_from_result(
 child_from_result.add_check_case(doubled=Succeeded(1))
 
 
-@app.graph_workflow_builder('crossclient.parity.snapshot.whole_run.refused_child.v1')
+@app.graph_workflow_builder('whole_run_refused_child')
 def refused_child(*, value: int) -> GraphWorkflowSpec[int]:
     """A child graph whose build raises for a positive `value`: its node
     fails with `RUN_ENQUEUE_FAILED`. The check case `value=0` builds a
@@ -453,9 +451,7 @@ def refused_child(*, value: int) -> GraphWorkflowSpec[int]:
 refused_child.add_check_case(value=0)
 
 
-@app.graph_workflow_builder(
-    'crossclient.parity.snapshot.whole_run.chain_from_result.v1',
-)
+@app.graph_workflow_builder('whole_run_chain_from_result')
 def chain_from_result_builder() -> GraphWorkflowSpec[int]:
     """A task, then a child graph that the worker builds from the task's
     result; the child's start builds a grandchild."""
@@ -472,9 +468,7 @@ chain_from_result = chain_from_result_builder.build()
 """The graph of `chain_from_result_builder`."""
 
 
-@app.graph_workflow_builder(
-    'crossclient.parity.snapshot.whole_run.refused_chain.v1',
-)
+@app.graph_workflow_builder('whole_run_chain_with_refused_child')
 def chain_with_refused_child_builder() -> GraphWorkflowSpec[int]:
     """A task, then a child graph whose build in the worker raises: the
     node and the workflow fail."""
@@ -491,7 +485,7 @@ chain_with_refused_child = chain_with_refused_child_builder.build()
 """The graph of `chain_with_refused_child_builder`."""
 
 
-@app.graph_workflow_builder('crossclient.parity.snapshot.whole_run.pause_chain.v1')
+@app.graph_workflow_builder('whole_run_pause_chain')
 def pause_chain_builder() -> GraphWorkflowSpec[int]:
     """A node that runs until the runner paused the workflow, then a node
     that the pause holds."""

@@ -64,11 +64,8 @@ RETRY_POLICY: Final = RetryPolicy.fixed([1, 1], retry_for=[ParityCode.TRANSIENT]
 policy declares `error_codes=ParityCode`."""
 
 CHAIN_NAME: Final = 'parity_chain'
-CHAIN_DEFINITION_KEY: Final = 'crossclient.parity.chain.v1'
 CHILD_NAME: Final = 'parity_child'
-CHILD_DEFINITION_KEY: Final = 'crossclient.parity.child.v1'
 PARENT_NAME: Final = 'parity_parent'
-PARENT_DEFINITION_KEY: Final = 'crossclient.parity.parent.v1'
 
 SCHEDULE_NAME: Final = 'parity_slots'
 SLOT_TASK_NAME: Final = 'parity.add'
