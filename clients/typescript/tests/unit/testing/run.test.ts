@@ -9,7 +9,7 @@ import { z } from "zod";
 import { servedMembers } from "../../../horsies/src/child/app-members.ts";
 import { AttemptNumber } from "../../../horsies/src/child/attempt.ts";
 import { MaxRetries } from "../../../horsies/src/child/retry-budget.ts";
-import { TaskRuntime, type WorkflowTaskRuntime } from "../../../horsies/src/child/runtime.ts";
+import { TaskRuntime, type GraphContextTaskRuntime } from "../../../horsies/src/child/runtime.ts";
 import { taskIdFromCore } from "../../../horsies/src/contract/ids.ts";
 import {
   MAX_RESULT_VALUE_BYTES,
@@ -23,7 +23,7 @@ import { encodeWithReadBack } from "../../../horsies/src/codec/read-back.ts";
 import { implementationOf, implementationParts } from "../../../horsies/src/contract/implementation.ts";
 import { runImplementation, TestRunBlocks } from "../../../horsies/src/testing/run.ts";
 import { defineTask } from "../../../horsies/src/contract/public.ts";
-import type { StoredWorkflowContext } from "../../../horsies/src/testing/task-runtime.ts";
+import type { StoredGraphContext } from "../../../horsies/src/testing/task-runtime.ts";
 import { h } from "../../../horsies/src/wire/public.ts";
 import { kindOf } from "../../../horsies/src/wire/wire-type.ts";
 import { FakeChildNative } from "../child/child-native.ts";
@@ -51,7 +51,7 @@ const produce = defineTask({ name: "produce", input: {}, output: h.int() });
 const audit = defineTask({ name: "audit", input: {}, output: h.int(), graphContext: true });
 
 /** The stored form of the context of a node whose `graphContextFrom` names the node `produce`, which returned 10. */
-const STORED_CONTEXT: StoredWorkflowContext = {
+const STORED_CONTEXT: StoredGraphContext = {
   workflow_id: "0190a5b2-7c3d-7e4f-8a9b-0c1d2e3f4a5d",
   task_index: 1,
   task_name: "audit",
@@ -74,7 +74,7 @@ function budget(value: number): MaxRetries {
   return parsed.ok ? parsed.value : assert.fail(parsed.error.reason);
 }
 
-function runtime(): WorkflowTaskRuntime {
+function runtime(): GraphContextTaskRuntime {
   return TaskRuntime.forTest({ taskId: TASK_ID, attempt: attempt(3) });
 }
 

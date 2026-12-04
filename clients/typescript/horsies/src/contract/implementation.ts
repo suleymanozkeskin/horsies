@@ -4,8 +4,8 @@
 import type {
   TaskRuntime,
   ThreadTaskRuntime,
-  ThreadWorkflowTaskRuntime,
-  WorkflowTaskRuntime,
+  ThreadGraphContextTaskRuntime,
+  GraphContextTaskRuntime,
 } from "../child/runtime.ts";
 import { runImplementation } from "../testing/run.ts";
 import type { Execution } from "../_catalog/monitoring_models.ts";
@@ -34,9 +34,9 @@ export interface BodyRuntimes {
  * with the member `graphContext`.
  */
 export interface ContextBodyRuntimes {
-  readonly ISOLATED: WorkflowTaskRuntime;
-  readonly SHARED_ASYNC: WorkflowTaskRuntime;
-  readonly SHARED_THREAD: ThreadWorkflowTaskRuntime;
+  readonly ISOLATED: GraphContextTaskRuntime;
+  readonly SHARED_ASYNC: GraphContextTaskRuntime;
+  readonly SHARED_THREAD: ThreadGraphContextTaskRuntime;
 }
 
 /**

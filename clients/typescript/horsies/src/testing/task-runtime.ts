@@ -37,7 +37,7 @@ export type TestStateEntries<Keys extends readonly AnyStateKey[]> = { readonly [
  * The stored form of a graph context: the `workflow_context` member that the core writes into the input of a task with
  * `graphContext: true`.
  */
-export interface StoredWorkflowContext {
+export interface StoredGraphContext {
   /** The workflow id, in the lower-case 8-4-4-4-12 form. */
   readonly workflow_id: string;
   /** The index of the task's node in its workflow: 0 or more. */
@@ -59,7 +59,7 @@ export interface TestRuntimeOptions<Keys extends readonly AnyStateKey[]> {
   /** The app state of the test: `[[Db, fakePool]]`. */
   readonly state?: TestStateEntries<Keys>;
   /** The graph context of the run, in its stored form. Left out: `noContext`, as a run outside a workflow. */
-  readonly graphContext?: StoredWorkflowContext;
+  readonly graphContext?: StoredGraphContext;
   /**
    * The cancel state of the run for the whole call: `{ kind: "requested", cause: "OPERATOR" }` tests the stop path of
    * a body. A requested state also fires `signal` before the body starts. Left out: `{ kind: "notRequested" }`.
@@ -93,7 +93,7 @@ export function testRunControls<Keys extends readonly AnyStateKey[]>(options: Te
  * The graph context of a test runtime: the context of `stored`, or `noContext` when the test gives none. A form
  * that the codec writer or the context reader refuses throws `TypeError` (a mistake of the test). Pure.
  */
-export function testWorkflowContext(stored: StoredWorkflowContext | undefined): RuntimeGraphContext {
+export function testGraphContext(stored: StoredGraphContext | undefined): RuntimeGraphContext {
   if (stored === undefined) {
     return NO_GRAPH_CONTEXT;
   }

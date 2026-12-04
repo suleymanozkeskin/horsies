@@ -13,7 +13,7 @@
 //   (`{ cause: "LEFT_WORK" }`). `work` is a function, so a refusal starts nothing. A plain Promise that the body does
 //   not await is not tracked.
 // - `state(key)` returns the value that the key's provider built in this process.
-// - `graphContext`, in the runtime type of a task with `graphContext: true` only (`WorkflowTaskRuntime`): the
+// - `graphContext`, in the runtime type of a task with `graphContext: true` only (`GraphContextTaskRuntime`): the
 //   context that the core wrote into the run's input, or `noContext`. Every runtime object holds the member; the
 //   class type does not name it, so a body of a task that takes no context cannot read it.
 //
@@ -24,7 +24,7 @@
 // with the contract's `ok` and `err`.
 
 import type { TaskId } from "../contract/ids.ts";
-import { testRunControls, type TestRuntimeOptions, testWorkflowContext } from "../testing/task-runtime.ts";
+import { testRunControls, type TestRuntimeOptions, testGraphContext } from "../testing/task-runtime.ts";
 import type { Result } from "../wire/result.ts";
 import type { RuntimeGraphContext } from "../workflow/context.ts";
 import type { AttemptNumber } from "./attempt.ts";
@@ -71,7 +71,7 @@ export interface RunControls {
 }
 
 /** The constructor of a runtime, for `taskRuntimeOf` in this module. */
-let constructRuntime: (controls: RunControls, context: RuntimeGraphContext) => WorkflowTaskRuntime;
+let constructRuntime: (controls: RunControls, context: RuntimeGraphContext) => GraphContextTaskRuntime;
 
 /** The run context of a task body. The child builds it; `TaskRuntime.forTest` builds one with no worker. */
 export class TaskRuntime {
@@ -103,9 +103,9 @@ export class TaskRuntime {
   readonly state: <T>(key: StateKey<T>) => T;
 
   static {
-    constructRuntime = (controls: RunControls, context: RuntimeGraphContext): WorkflowTaskRuntime =>
+    constructRuntime = (controls: RunControls, context: RuntimeGraphContext): GraphContextTaskRuntime =>
       // SAFETY: the constructor defines the `graphContext` member, frozen, on every runtime object.
-      new TaskRuntime(controls, context) as WorkflowTaskRuntime;
+      new TaskRuntime(controls, context) as GraphContextTaskRuntime;
   }
 
   private constructor(controls: RunControls, context: RuntimeGraphContext) {
@@ -119,7 +119,7 @@ export class TaskRuntime {
     this.spawn = <T>(name: string, work: SpawnedWork<T>): Result<Promise<T>, SpawnRefused> =>
       controls.spawn(name, work);
     this.state = <T>(key: StateKey<T>): T => controls.state(key);
-    // The member of `WorkflowTaskRuntime`. The class type does not name it: a body of a task that takes no context has
+    // The member of `GraphContextTaskRuntime`. The class type does not name it: a body of a task that takes no context has
     // the type `TaskRuntime`, with no `graphContext`.
     Object.defineProperty(this, "graphContext", { value: context, enumerable: true });
     Object.freeze(this);
@@ -135,8 +135,8 @@ export class TaskRuntime {
    * body of a task with or without `graphContext: true`. A stored form that does not read as a graph context
    * throws `TypeError`.
    */
-  static forTest<const Keys extends readonly AnyStateKey[]>(options: TestRuntimeOptions<Keys>): WorkflowTaskRuntime {
-    return constructRuntime(testRunControls(options), testWorkflowContext(options.graphContext));
+  static forTest<const Keys extends readonly AnyStateKey[]>(options: TestRuntimeOptions<Keys>): GraphContextTaskRuntime {
+    return constructRuntime(testRunControls(options), testGraphContext(options.graphContext));
   }
 }
 
@@ -144,16 +144,16 @@ export class TaskRuntime {
 export type ThreadTaskRuntime = Pick<TaskRuntime, "taskId" | "attempt" | "maxRetries" | "retriesLeft" | "fencingToken" | "signal" | "cancelState" | "state">;
 
 /** The runtime of an `ISOLATED` or `SHARED_ASYNC` body of a task with `graphContext: true`. */
-export type WorkflowTaskRuntime = TaskRuntime & {
+export type GraphContextTaskRuntime = TaskRuntime & {
   /** The context that the core wrote for the run's node (its `graphContextFrom`), or `noContext`. */
   readonly graphContext: RuntimeGraphContext;
 };
 
 /** The runtime of a `SHARED_THREAD` body of a task with `graphContext: true`: it has no `spawn`. */
-export type ThreadWorkflowTaskRuntime = ThreadTaskRuntime & Pick<WorkflowTaskRuntime, "graphContext">;
+export type ThreadGraphContextTaskRuntime = ThreadTaskRuntime & Pick<GraphContextTaskRuntime, "graphContext">;
 
 /** The runtime of `controls` with the graph context of the run's input. Not exported from an entry point. */
-export function taskRuntimeOf(controls: RunControls, context: RuntimeGraphContext): WorkflowTaskRuntime {
+export function taskRuntimeOf(controls: RunControls, context: RuntimeGraphContext): GraphContextTaskRuntime {
   return constructRuntime(controls, context);
 }
 
