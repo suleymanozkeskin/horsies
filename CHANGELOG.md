@@ -26,7 +26,8 @@ and there is no migration contract between pre-1.0 versions.
   `horsies-core` crate (`core::task`): `MAX_EXCEPTION_TEXT_BYTES`,
   `MAX_TRACEBACK_BYTES`, `EXCEPTION_CUT_MARK` and `MIN_STORED_SIZE` (2 MiB,
   the least bound of a stored result envelope: it holds the largest error
-  envelope that the library writes under these cuts). The Python and
+  envelope that the library writes from a cut exception record; an error
+  text with a validation summary is not cut yet). The Python and
   TypeScript clients render these constants into internal modules
   (`horsies._catalog.exception_bounds`, `_catalog/codec_bounds.ts`) that are
   not part of their public API.

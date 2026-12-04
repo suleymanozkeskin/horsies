@@ -2,7 +2,8 @@
 
 Every client stores the texts of an exception cut to the bounds of
 ``horsies._catalog.exception_bounds``, rendered from horsies-core, so the
-largest error envelope that the library writes has a known size. The rule of
+largest error envelope that the library writes from an exception record has a
+known size. The rule of
 a cut is the rule of the core (``core::task::exception_text``):
 
 - A text of at most the bound in UTF-8 bytes is kept whole.

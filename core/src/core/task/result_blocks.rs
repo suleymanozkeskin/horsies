@@ -56,8 +56,10 @@ pub const REFUSED_OUTCOME_VALUE: &str = "value";
 pub const REFUSED_OUTCOME_ERROR: &str = "error";
 
 /// The least bound of a stored result envelope, in bytes: 2 MiB. It holds
-/// the largest error envelope that the library writes under the cuts of
-/// [`MAX_EXCEPTION_TEXT_BYTES`] and [`MAX_TRACEBACK_BYTES`]. The worst case
+/// the largest error envelope that the library writes from a cut exception
+/// record (the exception text, the traceback, the exception type name and
+/// the function name) under the cuts of [`MAX_EXCEPTION_TEXT_BYTES`] and
+/// [`MAX_TRACEBACK_BYTES`]. The worst case
 /// is each text at its cut, each byte a control character that JSON writes
 /// as `\u00XX` (6 bytes), and the longest task name (255 characters):
 /// - Python: 192 KiB of cut text, about 1.13 MiB;
@@ -66,6 +68,12 @@ pub const REFUSED_OUTCOME_ERROR: &str = "error";
 ///
 /// The next power of two in MiB is 2 MiB. Each client has a test that builds
 /// its worst envelope and asserts that it fits.
+///
+/// It does not hold a library error whose text carries a validation summary
+/// (the failing fields of a validated value, as in `RETURN_TYPE_MISMATCH`):
+/// the field locations and the validator texts of the summary are not cut.
+/// Such an error above the bound is stored as the over-bound error, and its
+/// code stays in [`REFUSED_ERROR_CODE_KEY`].
 pub const MIN_STORED_SIZE: u64 = 2 * 1024 * 1024;
 
 // The bounds of the cuts, for the links of the doc comment above.
