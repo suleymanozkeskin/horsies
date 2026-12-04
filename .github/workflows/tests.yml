@@ -1037,6 +1037,9 @@ jobs:
       - name: Test the codegen crate
         run: cargo test -p horsies-typescript-codegen
 
+      - name: Test the bridge crate
+        run: cargo test -p horsies-typescript --lib
+
   # The end-to-end layers of the TypeScript client on Node and on Bun, through
   # the built package: the job builds `horsies` (tsconfig.build.json) and the
   # platform package, installs both into the workspace's node_modules
