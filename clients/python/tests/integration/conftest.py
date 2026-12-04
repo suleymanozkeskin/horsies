@@ -137,7 +137,7 @@ async def clean_workflow_tables(
     broker: PostgresBroker,  # noqa: ARG001 - ensures schema migrations are applied
 ) -> AsyncGenerator[None, None]:
     """Truncate workflow tables before each test."""
-    await session.execute(text('TRUNCATE horsies_workflow_tasks, horsies_workflows, horsies_tasks CASCADE'))
+    await session.execute(text('TRUNCATE horsies_graph_nodes, horsies_runs, horsies_tasks CASCADE'))
     await session.commit()
     yield
 
@@ -426,7 +426,7 @@ async def finish_phase_one(
 
     Commits ``session`` first. A PENDING or CLAIMED task is claimed and run
     by ``FINISH_WORKER_ID``; then phase 1 writes the success, or the failure
-    of an error result with no retry (``horsies_finish_workflow_success``,
+    of an error result with no retry (``horsies_finish_graph_node_task_success``,
     ``horsies_finish_failed_attempt``), and returns the node facts it read.
     A task that is no longer live (its phase 1 committed earlier) returns
     ``UNKNOWN``: phase 2 replays in the transaction form. Fails the test
@@ -436,8 +436,8 @@ async def finish_phase_one(
     node = (
         await session.execute(
             text("""
-                SELECT task_id, task_name FROM horsies_workflow_tasks
-                WHERE workflow_id = :wf_id AND task_index = :idx
+                SELECT task_id, task_name FROM horsies_graph_nodes
+                WHERE run_id = :wf_id AND node_index = :idx
             """),
             {'wf_id': workflow_id, 'idx': task_index},
         )
@@ -508,8 +508,8 @@ async def get_task_status(
     """Get workflow task status by index."""
     result = await session.execute(
         text("""
-            SELECT status FROM horsies_workflow_tasks
-            WHERE workflow_id = :wf_id AND task_index = :idx
+            SELECT status FROM horsies_graph_nodes
+            WHERE run_id = :wf_id AND node_index = :idx
         """),
         {'wf_id': workflow_id, 'idx': task_index},
     )
@@ -523,7 +523,7 @@ async def get_workflow_status(
 ) -> str:
     """Get workflow status by id."""
     result = await session.execute(
-        text("""SELECT status FROM horsies_workflows WHERE id = :wf_id"""),
+        text("""SELECT status FROM horsies_runs WHERE id = :wf_id"""),
         {'wf_id': workflow_id},
     )
     row = result.fetchone()

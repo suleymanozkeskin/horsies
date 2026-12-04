@@ -635,7 +635,7 @@ mod finish {
         )
         .await;
         set_started(&pool, task_id, Since::SecondsAgo(600.0)).await;
-        let workflow_id = link_workflow_task(&pool, task_id, "RUNNING", "RUNNING").await;
+        let workflow_id = link_workflow_task(&pool, task_id, "RUNNING", "ACTIVE").await;
 
         let outcome = recover(&core, &finish(task_id, StaleRetry::NoRetry)).await;
 
@@ -975,7 +975,7 @@ mod requeue {
         let fresh = stale_claim(&pool, Origin::Send).await;
         let orphan = stale_claim(&pool, Origin::WorkflowNode).await;
         let linked = stale_claim(&pool, Origin::WorkflowNode).await;
-        let workflow_id = link_workflow_task(&pool, linked, "ENQUEUED", "RUNNING").await;
+        let workflow_id = link_workflow_task(&pool, linked, "ENQUEUED", "ACTIVE").await;
         set_finalizing(&pool, silent, Since::SecondsAgo(0.0)).await;
         beat(&pool, beaten, BeatRole::Claimer, Duration::zero()).await;
         sql::query("UPDATE horsies_tasks SET claimed_at = NOW() WHERE id = $1")

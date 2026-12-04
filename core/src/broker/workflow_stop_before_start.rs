@@ -1,5 +1,5 @@
 //! The stop of a claimed workflow task whose start missed, on the statement
-//! layer: `horsies_workflow_task_stop_before_start`
+//! layer: `horsies_run_task_stop_before_start`
 //! (`0005_workflow_functions.sql`), one statement in autocommit. The caller
 //! sends it after the start statement ended, so it holds no row lock of the
 //! start.
@@ -14,7 +14,7 @@
 //!   and the node of an abandoned task is READY again with no task,
 //!   [`StopBeforeStart::Abandoned`];
 //! - the workflow is CANCELLED: the claim is cancelled
-//!   (`WORKFLOW_CANCEL_CLAIM`, also a row requeued to PENDING), and the node
+//!   (`RUN_CANCEL_CLAIM`, also a row requeued to PENDING), and the node
 //!   of a cancelled task is skipped, [`StopBeforeStart::Cancelled`];
 //! - the claim is still startable and a node links it live in a RUNNING
 //!   workflow: nothing is written; a resume came first, and the caller runs
@@ -42,13 +42,13 @@ use crate::core::lifecycle::OwnedClaim;
 use crate::db::WorkDeadline;
 use crate::db::{CorePool, ParameterType, TypedStatement};
 
-/// `horsies_workflow_task_stop_before_start`. Parameters in order: the task,
+/// `horsies_run_task_stop_before_start`. Parameters in order: the task,
 /// the worker, the claim generation, the stored result of an expiry, the
 /// orphan self-heal. One row: the step that ran and the outcome of its move.
 static STOP_BEFORE_START: TypedStatement = TypedStatement::new(
     "workflow_task_stop_before_start",
     "SELECT outcome, move_outcome \
-     FROM horsies_workflow_task_stop_before_start($1, $2, $3, $4, $5)",
+     FROM horsies_run_task_stop_before_start($1, $2, $3, $4, $5)",
     &[
         ParameterType::Uuid,
         ParameterType::Text,
@@ -211,7 +211,7 @@ fn decode_stop(outcome: &str, move_outcome: Option<&str>) -> Result<StopBeforeSt
 }
 
 /// Stop the claimed workflow task `task_id` of `fence` on `pool`: one
-/// `horsies_workflow_task_stop_before_start` statement in autocommit, as a
+/// `horsies_run_task_stop_before_start` statement in autocommit, as a
 /// child write within `deadline`, the deadline of the start attempt whose
 /// miss path it is ([`crate::broker::child_writes::query_within`]), with the
 /// core's stored `TASK_EXPIRED` error for an expiry (the task and worker ids
@@ -250,14 +250,14 @@ pub(crate) async fn stop_before_start(
     let move_outcome = column::<Option<String>>(&row, statement, "move_outcome")?;
     decode_stop(&outcome, move_outcome.as_deref()).map_err(|cause| {
         BrokerError::TerminalizationContract(format!(
-            "horsies_workflow_task_stop_before_start for task {task_id}: {cause}"
+            "horsies_run_task_stop_before_start for task {task_id}: {cause}"
         ))
     })
 }
 
 impl PostgresBroker {
     /// Stop a claimed workflow task whose start missed
-    /// (`horsies_workflow_task_stop_before_start`): one statement in
+    /// (`horsies_run_task_stop_before_start`): one statement in
     /// autocommit on the main core pool, checked out as reserved work, fenced
     /// to `fence` (this worker, the claim generation of the start), within
     /// `deadline`, the rest of the start attempt whose miss path it is

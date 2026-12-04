@@ -432,9 +432,9 @@ PARENT_B: Final = '0191aaaa-bbbb-7ccc-8ddd-eeeeffff0002'
 def _parent_and_child(parent: str, child: str, named: str) -> list[RawRow]:
     error = json.dumps(
         {
-            'error_code': 'SUB_WORKFLOW_FAILED',
+            'error_code': 'CHILD_RUN_FAILED',
             'message': f'Subworkflow {named} failed',
-            'sub_workflow_id': child,
+            'child_run_id': child,
         }
     )
     result = json.dumps(
@@ -442,9 +442,9 @@ def _parent_and_child(parent: str, child: str, named: str) -> list[RawRow]:
             '__h_task_result__': True,
             'ok': None,
             'err': {
-                'error_code': 'SUB_WORKFLOW_FAILED',
+                'error_code': 'CHILD_RUN_FAILED',
                 'message': f'Subworkflow {named} failed with status FAILED',
-                'sub_workflow_id': child,
+                'child_run_id': child,
             },
         }
     )
@@ -471,14 +471,14 @@ def test_a_child_id_in_the_error_and_the_node_result_compares_by_its_label() -> 
     assert child_row[table.rules.position('id')] == child
     error = _leaves(parent_row[table.rules.position('error')])
     result = _leaves(parent_row[table.rules.position('result')])
-    # keys sorted: message, then sub_workflow_id
+    # keys sorted: child_run_id, then message
     assert error == [
-        LabelledText(parts=('Subworkflow ', child, ' failed')),
         child,
+        LabelledText(parts=('Subworkflow ', child, ' failed')),
     ]
     assert result == [
-        LabelledText(parts=('Subworkflow ', child, ' failed with status FAILED')),
         child,
+        LabelledText(parts=('Subworkflow ', child, ' failed with status FAILED')),
     ]
 
 
@@ -581,18 +581,18 @@ def _crash_error(run: Run) -> dict[str, object]:
 
 def _skipped_error(named: str) -> dict[str, object]:
     return {
-        'error_code': 'WORKFLOW_OUTPUT_SKIPPED',
+        'error_code': 'RUN_OUTPUT_SKIPPED',
         'message': f'Workflow {named} is COMPLETED and has no output',
-        'data': {'workflow_id': named, 'output_task_index': 1},
+        'data': {'run_id': named, 'output_node_index': 1},
     }
 
 
 def _child_failed_error(named: str) -> dict[str, object]:
     return {
-        'error_code': 'SUB_WORKFLOW_FAILED',
+        'error_code': 'CHILD_RUN_FAILED',
         'message': f'Subworkflow {named} failed with status FAILED',
-        'sub_workflow_id': named,
-        'sub_workflow_summary': {
+        'child_run_id': named,
+        'child_run_summary': {
             'status': 'FAILED',
             'error_summary': f'Subworkflow {named} failed with status FAILED',
         },
@@ -606,7 +606,7 @@ def _unparsed_child_error(named: str) -> dict[str, object]:
             f'Child workflow {named} is COMPLETED and its stored result does not '
             'parse: the result is NULL'
         ),
-        'data': {'workflow_id': named},
+        'data': {'run_id': named},
     }
 
 
@@ -625,10 +625,10 @@ def _task_input(run: Run, named: str) -> dict[str, object]:
         'value': 1,
         'upstream': _args_from_entry(_envelope(_skipped_error(named))),
         'unparsed': _args_from_entry(_envelope(_unparsed_child_error(named))),
-        '__h_workflow_meta__': {'workflow_id': run.workflow, 'task_index': 2},
-        '__h_workflow_ctx__': {
-            'workflow_id': named,
-            'task_index': 2,
+        '__h_graph_meta__': {'run_id': run.workflow, 'node_index': 2},
+        '__h_graph_context__': {
+            'run_id': named,
+            'node_index': 2,
             'task_name': 'consume',
             'results_by_id': {
                 'source:0': _envelope(_skipped_error(named)),

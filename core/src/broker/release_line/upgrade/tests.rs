@@ -4,18 +4,22 @@
 //! tokio clock paused, so the drain waits take no wall time.
 
 use std::collections::VecDeque;
+use std::num::NonZeroU64;
 use std::time::Duration;
 
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use super::database::{recorded_bound, sessions_admitted};
+use super::database::{
+    custom_code_query_of, recorded_bound, sessions_admitted, CustomCodeQueryMissing,
+};
 use super::run::{
     finish_advance, run_upgrade, withdraw_advance, InstallFailure, PortFailure, UpgradePort,
 };
 use super::*;
 use crate::broker::migrations::{AdvanceSettle, InstallRan};
 use crate::broker::release_line::boot::{AdvanceHolder, WithdrawAnswer};
+use crate::core::task::OutcomeCode;
 
 fn line(value: i32) -> ReleaseLine {
     ReleaseLine::from_stored(value).expect("a line")
@@ -91,6 +95,7 @@ enum Call {
     TakeHolder,
     ReleaseHolder,
     ReadLine,
+    CustomCodes,
     Lineless,
     Request { from: ReleaseLine, to: ReleaseLine },
     Withdraw { to: ReleaseLine },
@@ -115,6 +120,7 @@ impl Call {
             Self::TakeHolder
             | Self::ReleaseHolder
             | Self::ReadLine
+            | Self::CustomCodes
             | Self::Lineless
             | Self::Waited
             | Self::ReadFailure => false,
@@ -128,6 +134,10 @@ impl Call {
 struct ScriptedDatabase {
     holder: VecDeque<HolderTake>,
     lines: VecDeque<LineReading>,
+    /// The findings of the custom-code check; empty when the database holds
+    /// no custom code with the text of a built-in code and no unread
+    /// attempt archive.
+    custom_code_findings: Vec<CustomCodeFinding>,
     lineless: VecDeque<LinelessRead>,
     requests: VecDeque<RequestAnswer>,
     withdraws: VecDeque<WithdrawAnswer>,
@@ -193,6 +203,14 @@ impl UpgradePort for ScriptedDatabase {
     async fn read_line(&mut self) -> Result<LineReading, PortFailure> {
         self.record(Call::ReadLine);
         Ok(next(&mut self.lines, "read_line"))
+    }
+
+    async fn custom_codes(&mut self) -> Result<CustomCodeCheck, PortFailure> {
+        self.record(Call::CustomCodes);
+        match CustomCodeFindings::of(self.custom_code_findings.clone()) {
+            None => Ok(CustomCodeCheck::NoneHeld),
+            Some(findings) => Ok(CustomCodeCheck::Found(findings)),
+        }
     }
 
     async fn lineless_workers(
@@ -312,6 +330,112 @@ async fn a_held_advance_is_in_progress_and_the_run_writes_nothing() {
         "{ended:?}"
     );
     assert_eq!(database.calls, vec![Call::TakeHolder]);
+}
+
+/// A stored custom code with the text of a renamed built-in code, or an
+/// attempt archive of a version that the check does not read, ends the run
+/// right after the holder try, before any read of the line and before any
+/// write; the error names each finding, its place and its row count.
+#[tokio::test(start_paused = true)]
+async fn a_custom_code_named_as_a_built_in_code_ends_the_run_before_any_write() {
+    let findings = vec![
+        CustomCodeFinding::Held(HeldCustomCode {
+            place: CustomCodePlace::AttemptErrorCode,
+            code: OutcomeCode::RunFailed.into(),
+            rows: NonZeroU64::new(3).expect("3 is not zero"),
+        }),
+        CustomCodeFinding::UnreadAttemptArchive(UnreadAttemptArchive {
+            version: 3,
+            rows: NonZeroU64::MIN,
+        }),
+        CustomCodeFinding::Held(HeldCustomCode {
+            place: CustomCodePlace::NodeTaskOptions,
+            code: OutcomeCode::RunExpired.into(),
+            rows: NonZeroU64::MIN,
+        }),
+    ];
+    let mut database = ScriptedDatabase {
+        custom_code_findings: findings.clone(),
+        ..advance_from_line_one()
+    };
+    let ended = run(&mut database).await;
+    let error = ended.expect_err("a held custom code ends the run");
+    assert_eq!(error.name(), "CUSTOM_CODE_CHECK_REFUSED");
+    assert_eq!(
+        error.to_string(),
+        "stored custom error codes have the text of a built-in code of this build, or the check \
+         cannot read their place: RUN_FAILED in horsies_task_attempts.error_code (3 rows); \
+         attempt archive version 3, which the check does not read, in \
+         horsies_task_history.attempt_snapshot (1 rows); RUN_EXPIRED in \
+         horsies_workflow_tasks.task_options (1 rows); nothing was written"
+    );
+    assert!(
+        matches!(
+            &error,
+            UpgradeError::CustomCodeCheckRefused { findings: named }
+                if named.iter().cloned().collect::<Vec<_>>() == findings
+        ),
+        "{error:?}"
+    );
+    assert_eq!(database.calls, vec![Call::TakeHolder, Call::CustomCodes]);
+    assert_eq!(database.writes(), vec![]);
+}
+
+/// The custom-code query of the run-table migration that this build embeds
+/// is found between its marker lines, and it is the read-only `SELECT` of
+/// the three columns that the port reads.
+#[test]
+fn the_custom_code_query_is_found_between_its_marker_lines() {
+    let migration = crate::broker::migrations::LATER_MIGRATION_FILES
+        .iter()
+        .find(|(version, _, _)| *version == crate::broker::migrations::RUN_TABLES_MIGRATION_VERSION)
+        .map(|(_, _, text)| *text)
+        .expect("the run-table migration is embedded");
+    let query = custom_code_query_of(migration).expect("the query marker lines are in order");
+    assert!(query.starts_with("WITH built_in(code) AS ("), "{query}");
+    assert!(
+        query.contains("SELECT found.place, found.code, found.archive_version, found.row_count"),
+        "{query}"
+    );
+    assert!(!query.contains(';'), "{query}");
+    assert_eq!(
+        custom_code_query_of("-- END CUSTOM CODE QUERY\nSELECT 1\n-- BEGIN CUSTOM CODE QUERY\n"),
+        Err(CustomCodeQueryMissing)
+    );
+    assert_eq!(
+        custom_code_query_of("SELECT 1\n"),
+        Err(CustomCodeQueryMissing)
+    );
+}
+
+/// The places of the custom-code query of the embedded run-table migration
+/// are the places of [`CustomCodePlace`], each once: the port parses every
+/// place that the query writes, and every place of the type is read.
+#[test]
+fn each_place_of_the_custom_code_query_is_a_custom_code_place() {
+    let migration = crate::broker::migrations::LATER_MIGRATION_FILES
+        .iter()
+        .find(|(version, _, _)| *version == crate::broker::migrations::RUN_TABLES_MIGRATION_VERSION)
+        .map(|(_, _, text)| *text)
+        .expect("the run-table migration is embedded");
+    let query = custom_code_query_of(migration).expect("the query marker lines are in order");
+    let mut places: Vec<&str> = query
+        .split("SELECT '")
+        .skip(1)
+        .filter_map(|after| after.split('\'').next())
+        .collect();
+    places.sort_unstable();
+    places.dedup();
+    let mut expected: Vec<&str> = CustomCodePlace::ALL
+        .iter()
+        .map(|place| place.column())
+        .collect();
+    expected.sort_unstable();
+    assert_eq!(places, expected);
+    for place in CustomCodePlace::ALL {
+        assert_eq!(CustomCodePlace::of_column(place.column()), Some(place));
+    }
+    assert_eq!(CustomCodePlace::of_column("horsies_runs.result"), None);
 }
 
 // ---------------------------------------------------------------------------
@@ -471,6 +595,7 @@ async fn an_older_line_is_requested_drained_migrated_and_settled() {
         database.calls,
         vec![
             Call::TakeHolder,
+            Call::CustomCodes,
             Call::ReadLine,
             Call::Request {
                 from: line(1),
@@ -580,9 +705,10 @@ async fn an_abandoned_request_to_another_line_is_withdrawn_and_this_line_request
         "{ended:?}"
     );
     assert_eq!(
-        database.calls[..5],
+        database.calls[..6],
         [
             Call::TakeHolder,
+            Call::CustomCodes,
             Call::ReadLine,
             Call::ReleaseHolder,
             Call::Withdraw { to: line(3) },
@@ -902,6 +1028,9 @@ async fn a_statement_that_fails_in_the_drain_names_the_request_that_stays() {
         async fn read_line(&mut self) -> Result<LineReading, PortFailure> {
             self.0.read_line().await
         }
+        async fn custom_codes(&mut self) -> Result<CustomCodeCheck, PortFailure> {
+            self.0.custom_codes().await
+        }
         async fn lineless_workers(
             &mut self,
             reading: LineReading,
@@ -980,8 +1109,13 @@ async fn a_run_that_found_no_line_table_takes_the_holder_before_it_writes() {
         "{ended:?}"
     );
     assert_eq!(
-        database.calls[..3],
-        [Call::TakeHolder, Call::ReadLine, Call::TakeHolder]
+        database.calls[..4],
+        [
+            Call::TakeHolder,
+            Call::CustomCodes,
+            Call::ReadLine,
+            Call::TakeHolder
+        ]
     );
 
     let mut held = ScriptedDatabase {

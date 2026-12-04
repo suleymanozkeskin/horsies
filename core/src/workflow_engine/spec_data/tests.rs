@@ -213,6 +213,21 @@ fn an_index_that_names_no_node_is_refused_with_its_path() {
 }
 
 #[test]
+fn a_repeated_dependency_is_refused_at_its_item() {
+    let mut document = sample();
+    document["nodes"][2]["dependencies"] = json!([1, 0, 1]);
+    let refused = refusal(&document);
+    assert_eq!(refused.field_path, "nodes[2].dependencies[2]");
+    assert_eq!(refused.cause, "names the node of an earlier dependency");
+
+    // The rule is no repeat, not ascending order: a descending list reads in
+    // its given order.
+    document["nodes"][2]["dependencies"] = json!([1, 0]);
+    let client = parsed(&document).expect("a descending list parses");
+    assert_eq!(client.spec().tasks[2].dependencies, vec![1, 0]);
+}
+
+#[test]
 fn a_task_queue_without_a_class_and_a_class_of_no_task_queue_are_refused() {
     let mut missing = sample();
     missing["queue_classes"] = json!({"default": "standard_30d"});

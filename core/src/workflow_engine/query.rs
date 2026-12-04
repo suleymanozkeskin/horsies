@@ -4,9 +4,9 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::broker::core_rows::{column, first_row, RowDecodeError};
-use crate::broker::process_listener::{fixed_channel, ListenError, WORKFLOW_DONE_CHANNEL};
+use crate::broker::process_listener::{fixed_channel, ListenError, RUN_DONE_CHANNEL};
 use crate::broker::{BrokerError, PostgresBroker};
-use crate::core::WorkflowStatus;
+use crate::core::RunState;
 use crate::db::{
     CheckoutClass, FromSql, ParameterType, PayloadFilter, Row, TypedStatement, WakeEvent,
     WakeSubscription,
@@ -25,29 +25,32 @@ use crate::workflow_engine::steps::run_alone;
 /// The status of one workflow.
 static WORKFLOW_STATUS: TypedStatement = TypedStatement::new(
     "workflow_status",
-    "SELECT status FROM horsies_workflows WHERE id = $1",
+    "SELECT status FROM horsies_runs WHERE id = $1",
     &[ParameterType::Uuid],
 );
 
 /// The status, the stored result and the stored error of one workflow.
 static WORKFLOW_RESULT: TypedStatement = TypedStatement::new(
     "workflow_result",
-    "SELECT status, result, error FROM horsies_workflows WHERE id = $1",
+    "SELECT status, result, error FROM horsies_runs WHERE id = $1",
     &[ParameterType::Uuid],
 );
 
 /// Every node of one workflow, in index order, from the workflow row (Python
 /// `GET_WORKFLOW_TASKS_SQL`, `clients/python/horsies/core/models/workflow/handle.py`): no row means no
 /// workflow has the id; one row whose `workflow_task_id` is NULL means the workflow has no node.
+/// `is_subworkflow` is NULL for a node that is neither a task nor a child graph; the read refuses it.
 static WORKFLOW_NODES: TypedStatement = TypedStatement::new(
     "workflow_nodes",
-    "SELECT wt.id AS workflow_task_id, wt.node_id, wt.task_index, wt.task_name, wt.status,
-            wt.result, wt.started_at, wt.completed_at, wt.sub_workflow_id,
-            wt.sub_workflow_summary, wt.is_subworkflow, wt.sub_definition_key
-     FROM horsies_workflows w
-     LEFT JOIN horsies_workflow_tasks wt ON wt.workflow_id = w.id
+    "SELECT wt.id AS workflow_task_id, wt.node_id, wt.node_index, wt.task_name, wt.status,
+            wt.result, wt.started_at, wt.completed_at, wt.child_run_id,
+            wt.child_run_summary,
+            CASE wt.node_kind WHEN 'CHILD_GRAPH' THEN TRUE WHEN 'TASK' THEN FALSE END AS is_subworkflow,
+            wt.child_builder_name
+     FROM horsies_runs w
+     LEFT JOIN horsies_graph_nodes wt ON wt.run_id = w.id
      WHERE w.id = $1
-     ORDER BY wt.task_index",
+     ORDER BY wt.node_index",
     &[ParameterType::Uuid],
 );
 
@@ -57,10 +60,11 @@ static WORKFLOW_NODES: TypedStatement = TypedStatement::new(
 static WORKFLOW_NODE_RESULTS: TypedStatement = TypedStatement::new(
     "workflow_node_results",
     "SELECT wt.id AS workflow_task_id, wt.node_id, wt.task_name, wt.result,
-            wt.is_subworkflow, wt.sub_definition_key
-     FROM horsies_workflows w
-     LEFT JOIN horsies_workflow_tasks wt
-            ON wt.workflow_id = w.id
+            CASE wt.node_kind WHEN 'CHILD_GRAPH' THEN TRUE WHEN 'TASK' THEN FALSE END AS is_subworkflow,
+            wt.child_builder_name
+     FROM horsies_runs w
+     LEFT JOIN horsies_graph_nodes wt
+            ON wt.run_id = w.id
            AND wt.result IS NOT NULL
      WHERE w.id = $1",
     &[ParameterType::Uuid],
@@ -73,10 +77,11 @@ static WORKFLOW_NODE_RESULTS: TypedStatement = TypedStatement::new(
 static NODE_RESULT: TypedStatement = TypedStatement::new(
     "workflow_node_result",
     "SELECT wt.id AS workflow_task_id, wt.task_name, wt.result,
-            wt.is_subworkflow, wt.sub_definition_key
-     FROM horsies_workflows w
-     LEFT JOIN horsies_workflow_tasks wt
-            ON wt.workflow_id = w.id
+            CASE wt.node_kind WHEN 'CHILD_GRAPH' THEN TRUE WHEN 'TASK' THEN FALSE END AS is_subworkflow,
+            wt.child_builder_name
+     FROM horsies_runs w
+     LEFT JOIN horsies_graph_nodes wt
+            ON wt.run_id = w.id
            AND wt.node_id = $2
      WHERE w.id = $1",
     &[ParameterType::Uuid, ParameterType::Text],
@@ -216,16 +221,16 @@ fn workflow_result_row(row: &Row) -> Result<WorkflowResultRow, WorkflowError> {
 fn stored_node(row: &Row) -> Result<StoredNode, WorkflowError> {
     Ok(StoredNode {
         node_id: read_column(row, &WORKFLOW_NODES, "node_id")?,
-        task_index: read_column(row, &WORKFLOW_NODES, "task_index")?,
+        task_index: read_column(row, &WORKFLOW_NODES, "node_index")?,
         task_name: read_column(row, &WORKFLOW_NODES, "task_name")?,
         status: read_column(row, &WORKFLOW_NODES, "status")?,
         result: read_column(row, &WORKFLOW_NODES, "result")?,
         started_at: read_column(row, &WORKFLOW_NODES, "started_at")?,
         completed_at: read_column(row, &WORKFLOW_NODES, "completed_at")?,
-        sub_workflow_id: read_column(row, &WORKFLOW_NODES, "sub_workflow_id")?,
-        sub_workflow_summary: read_column(row, &WORKFLOW_NODES, "sub_workflow_summary")?,
+        sub_workflow_id: read_column(row, &WORKFLOW_NODES, "child_run_id")?,
+        sub_workflow_summary: read_column(row, &WORKFLOW_NODES, "child_run_summary")?,
         is_subworkflow: read_column(row, &WORKFLOW_NODES, "is_subworkflow")?,
-        sub_definition_key: read_column(row, &WORKFLOW_NODES, "sub_definition_key")?,
+        sub_definition_key: read_column(row, &WORKFLOW_NODES, "child_builder_name")?,
     })
 }
 
@@ -240,7 +245,7 @@ fn stored_node_result(
         task_name: read_column(row, statement, "task_name")?,
         result: read_column(row, statement, "result")?,
         is_subworkflow: read_column(row, statement, "is_subworkflow")?,
-        sub_definition_key: read_column(row, statement, "sub_definition_key")?,
+        sub_definition_key: read_column(row, statement, "child_builder_name")?,
     })
 }
 
@@ -323,7 +328,7 @@ fn node_result_of_row(row: &Row, node_id: &str) -> Result<NodeResultRead, Workfl
             task_name: read_column(row, &NODE_RESULT, "task_name")?,
             result,
             is_subworkflow: read_column(row, &NODE_RESULT, "is_subworkflow")?,
-            sub_definition_key: read_column(row, &NODE_RESULT, "sub_definition_key")?,
+            sub_definition_key: read_column(row, &NODE_RESULT, "child_builder_name")?,
         })),
     }
 }
@@ -351,7 +356,7 @@ async fn stored_status(
 pub async fn get_workflow_status(
     broker: &PostgresBroker,
     workflow_id: Uuid,
-) -> Result<WorkflowStatus, WorkflowError> {
+) -> Result<RunState, WorkflowError> {
     match stored_status(broker, workflow_id).await? {
         Some(status) => parse_workflow_status(&status),
         None => Err(WorkflowError::WorkflowNotFound { workflow_id }),
@@ -412,21 +417,21 @@ pub async fn wait_workflow_end(
 /// Panics: a PENDING or RUNNING row, which the fetch never returns as terminal (a defect).
 fn workflow_end(workflow_id: Uuid, row: WorkflowResultRow) -> Result<WorkflowEnd, WorkflowError> {
     match parse_workflow_status(&row.status)? {
-        WorkflowStatus::Completed => Ok(WorkflowEnd::Completed { result: row.result }),
-        WorkflowStatus::Failed => Ok(WorkflowEnd::Ended {
+        RunState::Completed => Ok(WorkflowEnd::Completed { result: row.result }),
+        RunState::Failed => Ok(WorkflowEnd::Ended {
             status: TerminalErrorStatus::Failed,
             error: row.error,
         }),
-        WorkflowStatus::Cancelled => Ok(WorkflowEnd::Ended {
+        RunState::Cancelled => Ok(WorkflowEnd::Ended {
             status: TerminalErrorStatus::Cancelled,
             error: row.error,
         }),
-        WorkflowStatus::Expired => Ok(WorkflowEnd::Ended {
+        RunState::Expired => Ok(WorkflowEnd::Ended {
             status: TerminalErrorStatus::Expired,
             error: row.error,
         }),
-        WorkflowStatus::Paused => Ok(WorkflowEnd::Paused),
-        WorkflowStatus::Pending | WorkflowStatus::Running => panic!(
+        RunState::Paused => Ok(WorkflowEnd::Paused),
+        RunState::Active => panic!(
             "the wait for workflow {workflow_id} took a {} row as terminal (a defect)",
             row.status
         ),
@@ -444,7 +449,7 @@ enum TerminalWait {
 /// Wait until the workflow row is COMPLETED, FAILED, CANCELLED, EXPIRED or PAUSED, or until
 /// `timeout` (none: no limit), with the pattern of `PostgresBroker::get_raw_result_record`:
 /// 1. read the row; a terminal or absent row returns at once;
-/// 2. subscribe a wake for the workflow id on `workflow_done` on the broker's listener;
+/// 2. subscribe a wake for the workflow id on `horsies_run_done` on the broker's listener;
 /// 3. read again (race guard);
 /// 4. wait for a wake, a listener gap, the repoll interval or the deadline, then read again;
 ///    at the deadline one last read decides.
@@ -511,13 +516,13 @@ async fn wait_for_terminal_row(
     }
 }
 
-/// Repoll interval of a subscribed workflow result wait: a lost `workflow_done` wake costs at
+/// Repoll interval of a subscribed workflow result wait: a lost `horsies_run_done` wake costs at
 /// most this much (Python's 5 s, `WorkflowHandle.get_async`).
 pub(crate) const WORKFLOW_RESULT_REPOLL_SUBSCRIBED: Duration = Duration::from_secs(5);
 
 /// How a workflow result wait learns that the workflow may have ended.
 enum WorkflowWaitMode {
-    /// A wake for the workflow id on `workflow_done`; a listener gap also
+    /// A wake for the workflow id on `horsies_run_done`; a listener gap also
     /// wakes it. Reads again at least every [`WORKFLOW_RESULT_REPOLL_SUBSCRIBED`].
     Subscribed(WakeSubscription),
     /// No listener: reads again every [`WORKFLOW_RESULT_REPOLL_POLLING`].
@@ -531,7 +536,7 @@ impl WorkflowWaitMode {
         let filter = PayloadFilter::Payload(workflow_id.to_string());
         match broker
             .listener()
-            .subscribe_wake(fixed_channel(WORKFLOW_DONE_CHANNEL), filter)
+            .subscribe_wake(fixed_channel(RUN_DONE_CHANNEL), filter)
             .await
         {
             Ok(subscription) => WorkflowWaitMode::Subscribed(subscription),
@@ -543,7 +548,7 @@ impl WorkflowWaitMode {
                 tracing::warn!(
                     %workflow_id,
                     error = %error,
-                    "LISTEN unavailable; falling back to polling for workflow_done. If using \
+                    "LISTEN unavailable; falling back to polling for horsies_run_done. If using \
                      PgBouncer transaction pooling, set PostgresConfig.session_database \
                      to a separate direct/session-capable Postgres URL. Original error: {error}",
                 );
@@ -602,12 +607,12 @@ async fn try_fetch_terminal_result(
 
     match row {
         Some(r) => match parse_workflow_status(&r.status)? {
-            WorkflowStatus::Completed
-            | WorkflowStatus::Failed
-            | WorkflowStatus::Paused
-            | WorkflowStatus::Cancelled
-            | WorkflowStatus::Expired => Ok(TerminalFetch::Terminal(r)),
-            WorkflowStatus::Pending | WorkflowStatus::Running => Ok(TerminalFetch::NotTerminal),
+            RunState::Completed
+            | RunState::Failed
+            | RunState::Paused
+            | RunState::Cancelled
+            | RunState::Expired => Ok(TerminalFetch::Terminal(r)),
+            RunState::Active => Ok(TerminalFetch::NotTerminal),
         },
         None => Ok(TerminalFetch::NotFound),
     }
@@ -632,8 +637,8 @@ impl TerminalErrorStatus {
     }
 }
 
-fn parse_workflow_status(s: &str) -> Result<WorkflowStatus, WorkflowError> {
-    WorkflowStatus::try_from(s).map_err(WorkflowError::InvalidStatus)
+fn parse_workflow_status(s: &str) -> Result<RunState, WorkflowError> {
+    RunState::try_from(s).map_err(WorkflowError::InvalidStatus)
 }
 
 #[cfg(test)]
@@ -678,11 +683,11 @@ mod wait_tests {
 
         // A RUNNING workflow that never completes.
         sql::query(
-            "INSERT INTO horsies_workflows (
-                id, name, status, on_error, output_task_index, definition_key, depth,
-                root_workflow_id, sent_at, created_at, started_at, updated_at
-            ) VALUES ($1, 'p2_wf', 'RUNNING', 'fail', NULL, 'test.p2.v1', 0, $1,
-                      NOW(), NOW(), NOW(), NOW())",
+            "INSERT INTO horsies_runs (
+                id, name, status, on_error, output_node_index, definition_key, depth,
+                root_run_id, sent_at, created_at, started_at, updated_at, form, build_stage
+            ) VALUES ($1, 'p2_wf', 'ACTIVE', 'fail', NULL, 'test.p2.v1', 0, $1,
+                      NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')",
         )
         .bind(workflow_id)
         .execute(&pool)
@@ -698,7 +703,7 @@ mod wait_tests {
         });
         let results = futures::future::join_all(waits).await;
 
-        sql::query("DELETE FROM horsies_workflows WHERE id = $1")
+        sql::query("DELETE FROM horsies_runs WHERE id = $1")
             .bind(workflow_id)
             .execute(&pool)
             .await
@@ -748,11 +753,11 @@ mod wait_tests {
         broker.ensure_schema_initialized().await.expect("schema");
         let workflow_id = Uuid::new_v4();
         sql::query(
-            "INSERT INTO horsies_workflows (
+            "INSERT INTO horsies_runs (
                  id, name, status, on_error, definition_key, depth,
-                 root_workflow_id, sent_at, created_at, started_at, updated_at
-             ) VALUES ($1, 'zero_timeout_get', 'RUNNING', 'fail', $2, 0, $1,
-                       NOW(), NOW(), NOW(), NOW())",
+                 root_run_id, sent_at, created_at, started_at, updated_at, form, build_stage
+             ) VALUES ($1, 'zero_timeout_get', 'ACTIVE', 'fail', $2, 0, $1,
+                       NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')",
         )
         .bind(workflow_id)
         .bind(format!("test.zero-timeout-get.{workflow_id}"))
@@ -769,7 +774,7 @@ mod wait_tests {
         assert_eq!(running.expect("the wait"), WorkflowWait::TimedOut);
 
         sql::query(
-            "UPDATE horsies_workflows
+            "UPDATE horsies_runs
              SET status = 'COMPLETED', result = $2, completed_at = NOW(), updated_at = NOW()
              WHERE id = $1",
         )
@@ -791,7 +796,7 @@ mod wait_tests {
             })
         );
 
-        sql::query("DELETE FROM horsies_workflows WHERE id = $1")
+        sql::query("DELETE FROM horsies_runs WHERE id = $1")
             .bind(workflow_id)
             .execute(&pool)
             .await
@@ -807,11 +812,11 @@ mod wait_tests {
         broker.ensure_schema_initialized().await.expect("schema");
         let workflow_id = Uuid::new_v4();
         sql::query(
-            "INSERT INTO horsies_workflows (
+            "INSERT INTO horsies_runs (
                  id, name, status, on_error, definition_key, depth,
-                 root_workflow_id, sent_at, created_at, started_at, updated_at
+                 root_run_id, sent_at, created_at, started_at, updated_at, form, build_stage
              ) VALUES ($1, 'p7_paused_get', 'PAUSED', 'fail', $2, 0, $1,
-                       NOW(), NOW(), NOW(), NOW())",
+                       NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')",
         )
         .bind(workflow_id)
         .bind(format!("test.p7.paused-get.{workflow_id}"))
@@ -830,7 +835,7 @@ mod wait_tests {
             WorkflowWait::Ended(WorkflowEnd::Paused)
         );
 
-        sql::query("DELETE FROM horsies_workflows WHERE id = $1")
+        sql::query("DELETE FROM horsies_runs WHERE id = $1")
             .bind(workflow_id)
             .execute(&crate::test_support::migrated_pool().await)
             .await
@@ -846,12 +851,12 @@ mod wait_tests {
         broker.ensure_schema_initialized().await.expect("schema");
         let workflow_id = Uuid::new_v4();
         let persisted = TaskError {
-            error_code: OutcomeCode::WorkflowExpired.into(),
+            error_code: OutcomeCode::RunExpired.into(),
             message: Some("paused_workflow_cancel_after elapsed: 3600 seconds".to_owned()),
             exception: None,
             data: Some(crate::core::codec::JsonText::of_engine_value(
                 &serde_json::json!({
-                    "policy": "paused_workflow_cancel_after",
+                    "policy": "paused_run_cancel_after",
                     "older_than_seconds": 3600.0,
                 }),
             )),
@@ -859,12 +864,12 @@ mod wait_tests {
         };
         let stored = serde_json::to_string(&persisted).unwrap();
         sql::query(
-            "INSERT INTO horsies_workflows (
+            "INSERT INTO horsies_runs (
                  id, name, status, on_error, error, definition_key, depth,
-                 root_workflow_id, sent_at, created_at, started_at,
-                 completed_at, updated_at
+                 root_run_id, sent_at, created_at, started_at,
+                 completed_at, updated_at, form, build_stage
              ) VALUES ($1, 'p7_expired_get', 'EXPIRED', 'fail', $2, $3, 0, $1,
-                       NOW(), NOW(), NOW(), NOW(), NOW())",
+                       NOW(), NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')",
         )
         .bind(workflow_id)
         .bind(&stored)
@@ -888,7 +893,7 @@ mod wait_tests {
         assert_eq!(error.message, persisted.message);
         assert_eq!(error.data, persisted.data);
 
-        sql::query("DELETE FROM horsies_workflows WHERE id = $1")
+        sql::query("DELETE FROM horsies_runs WHERE id = $1")
             .bind(workflow_id)
             .execute(&crate::test_support::migrated_pool().await)
             .await
@@ -906,12 +911,12 @@ mod wait_tests {
         broker.ensure_schema_initialized().await.expect("schema");
         let workflow_id = Uuid::new_v4();
         sql::query(
-            "INSERT INTO horsies_workflows (
+            "INSERT INTO horsies_runs (
                  id, name, status, on_error, error, definition_key, depth,
-                 root_workflow_id, sent_at, created_at, started_at,
-                 completed_at, updated_at
+                 root_run_id, sent_at, created_at, started_at,
+                 completed_at, updated_at, form, build_stage
              ) VALUES ($1, 'p7_expired_corrupt_get', 'EXPIRED', 'fail',
-                       '{corrupt', $2, 0, $1, NOW(), NOW(), NOW(), NOW(), NOW())",
+                       '{corrupt', $2, 0, $1, NOW(), NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')",
         )
         .bind(workflow_id)
         .bind(format!("test.p7.expired-corrupt-get.{workflow_id}"))
@@ -930,7 +935,7 @@ mod wait_tests {
             })
         );
 
-        sql::query("DELETE FROM horsies_workflows WHERE id = $1")
+        sql::query("DELETE FROM horsies_runs WHERE id = $1")
             .bind(workflow_id)
             .execute(&crate::test_support::migrated_pool().await)
             .await

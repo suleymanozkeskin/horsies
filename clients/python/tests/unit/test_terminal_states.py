@@ -73,13 +73,12 @@ class TestWorkflowStatusTerminal:
         assert WorkflowStatus.EXPIRED.is_terminal is True
 
     def test_expired_status_notifies_result_waiters(self) -> None:
-        sql = installed_function('horsies_notify_workflow_status_change')
+        sql = installed_function('horsies_notify_run_status_change')
         assert "'COMPLETED', 'FAILED', 'CANCELLED', 'PAUSED', 'EXPIRED'" in sql
 
     def test_non_terminal_members(self) -> None:
         """is_terminal returns False for each non-terminal member."""
-        assert WorkflowStatus.PENDING.is_terminal is False
-        assert WorkflowStatus.RUNNING.is_terminal is False
+        assert WorkflowStatus.ACTIVE.is_terminal is False
         assert WorkflowStatus.PAUSED.is_terminal is False
 
     def test_frozenset_contents(self) -> None:
@@ -108,7 +107,7 @@ class TestWorkflowStatusTerminal:
     def test_frozenset_is_immutable(self) -> None:
         """Frozenset cannot be modified."""
         with pytest.raises(AttributeError):
-            WORKFLOW_TERMINAL_STATES.add(WorkflowStatus.PENDING)  # type: ignore[attr-defined]
+            WORKFLOW_TERMINAL_STATES.add(WorkflowStatus.ACTIVE)  # type: ignore[attr-defined]
 
 
 @pytest.mark.unit

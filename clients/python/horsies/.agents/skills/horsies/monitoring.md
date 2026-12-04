@@ -174,7 +174,7 @@ task_breakdown(app, *, window, group_by, ..., limit)         # limit: BreakdownL
 list_tasks(app, *, window, statuses, ..., sort_field, sort_direction, page)  # sort_direction: SortDirection; page: TaskPage
 get_task_detail(app, task_id)                        # task_id: uuid.UUID; TaskDetailRead: TaskDetail, or TaskDetailNotFound when absent; task_row.trace_id: 32 hex digits or None
 list_workflow_names(app)                             # at most 10,000 names; a cut is logged as a warning
-list_workflow_runs(app, *, workflow_name, status, limit)  # limit: WorkflowRunsLimit
+list_workflow_runs(app, *, workflow_name, status, limit)  # status: WorkflowStatus or None (every state); limit: WorkflowRunsLimit
 get_workflow_run(app, workflow_id)                   # full DAG: nodes, edges, failed_indices, trace_id of the start, timing
 get_workflow_node(app, workflow_id, node_index)
 list_schedules(app)                                  # next run, then name; at most 10,000; a cut is logged
@@ -266,7 +266,7 @@ A task that reaches a terminal status leaves `horsies_tasks` for the
 `horsies_task_history` archive in the same transaction. Detail, result, and
 attempt-history reads resolve on **both** sides, so a moved task still
 answers. `get_task_detail` and `get_workflow_node` each send one statement
-(`horsies_monitoring_task_detail`, `horsies_monitoring_workflow_node`), so
+(`horsies_monitoring_task_detail`, `horsies_monitoring_graph_node`), so
 the live read and the history read see the same rows.
 
 `TaskDetailNotFound.reason` is a `TaskAbsenceReason`. The web route answers
@@ -432,7 +432,7 @@ an outcome.
 
 The web app subscribes on the process listener of its broker (no connection
 of its own; subscriptions start at the first stream) to `horsies_task_status`,
-`horsies_workflow_status`, and `horsies_worker_state`, coalesces notifies
+`horsies_run_status`, and `horsies_worker_state`, coalesces notifies
 (250 ms), and fans out over `GET /api/events` (SSE). After a listener
 reconnect each stream gets one event with no ids per topic; a broker with
 `SchemaMode.ASSUME_INITIALIZED` has no listener, and its stream sends `degraded`.

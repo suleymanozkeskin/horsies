@@ -39,24 +39,25 @@ pub struct TaskRow {
     pub started_at: Option<DateTime<Utc>>,
     /// The time of the terminal status; only a history row has one.
     pub terminal_at: Option<DateTime<Utc>>,
-    pub is_workflow_task: bool,
+    /// The stored task origin text: `PLAIN` or `GRAPH_NODE`.
+    pub task_origin: String,
 }
 
 const TASK_COLUMNS: &str = "task_id, task_name, queue_name, priority, status, retry_count, \
                             max_retries, error_code, worker_id, sent_at, claimed_at, started_at, \
-                            terminal_at, is_workflow_task";
+                            terminal_at, task_origin";
 
 /// Both tables as one relation with the columns of [`TaskRow`].
 const TASK_ROWS: &str = "(SELECT id AS task_id, task_name::text, queue_name::text, priority, \
                          status::text, retry_count, max_retries, NULL::text AS error_code, \
                          claimed_by_worker_id::text AS worker_id, sent_at, claimed_at, \
-                         started_at, NULL::timestamptz AS terminal_at, is_workflow_task \
+                         started_at, NULL::timestamptz AS terminal_at, task_origin \
                          FROM horsies_tasks \
                          UNION ALL \
                          SELECT task_id, task_name::text, queue_name::text, priority, \
                          status::text, retry_count, max_retries, error_code, \
                          last_claimed_worker_id::text AS worker_id, sent_at, claimed_at, \
-                         started_at, terminal_at, is_workflow_task \
+                         started_at, terminal_at, task_origin \
                          FROM horsies_task_history) AS task_rows";
 
 fn task_row(row: &Row) -> TaskRow {
@@ -74,7 +75,7 @@ fn task_row(row: &Row) -> TaskRow {
         claimed_at: row.get(10),
         started_at: row.get(11),
         terminal_at: row.get(12),
-        is_workflow_task: row.get(13),
+        task_origin: row.get(13),
     }
 }
 
@@ -161,7 +162,7 @@ pub async fn count_tasks(client: &Client, task_name: &str, status: &str) -> i64 
 pub async fn workflow_status(client: &Client, workflow_id: Uuid) -> Option<String> {
     client
         .query_opt(
-            "SELECT status::text FROM horsies_workflows WHERE id = $1",
+            "SELECT status::text FROM horsies_runs WHERE id = $1",
             &[&workflow_id],
         )
         .await
@@ -217,9 +218,9 @@ pub struct NodeRow {
 pub async fn workflow_nodes(client: &Client, workflow_id: Uuid) -> Vec<NodeRow> {
     client
         .query(
-            "SELECT task_index, node_id::text, task_name::text, status::text, task_id, \
-             sub_workflow_id, result, started_at, completed_at \
-             FROM horsies_workflow_tasks WHERE workflow_id = $1 ORDER BY task_index",
+            "SELECT node_index, node_id::text, task_name::text, status::text, task_id, \
+             child_run_id, result, started_at, completed_at \
+             FROM horsies_graph_nodes WHERE run_id = $1 ORDER BY node_index",
             &[&workflow_id],
         )
         .await
@@ -275,7 +276,7 @@ pub async fn wait_for_node_status(
 pub async fn workflow_error(client: &Client, workflow_id: Uuid) -> Option<String> {
     client
         .query_one(
-            "SELECT error FROM horsies_workflows WHERE id = $1",
+            "SELECT error FROM horsies_runs WHERE id = $1",
             &[&workflow_id],
         )
         .await
@@ -287,8 +288,8 @@ pub async fn workflow_error(client: &Client, workflow_id: Uuid) -> Option<String
 pub async fn child_workflows(client: &Client, workflow_id: Uuid) -> Vec<(i32, Uuid, String)> {
     client
         .query(
-            "SELECT parent_task_index, id, status::text FROM horsies_workflows \
-             WHERE parent_workflow_id = $1 ORDER BY parent_task_index",
+            "SELECT parent_node_index, id, status::text FROM horsies_runs \
+             WHERE parent_run_id = $1 ORDER BY parent_node_index",
             &[&workflow_id],
         )
         .await

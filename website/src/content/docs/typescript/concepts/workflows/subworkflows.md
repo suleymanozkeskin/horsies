@@ -116,7 +116,7 @@ export const dailyRegions = defineWorkflow(
 - The build gets `regions` as a `TaskOutcome` typed by `listRegions`. A FAILED or SKIPPED source skips the node, unless the node has `allowFailedDependencies: true`; then the build gets the `failed` outcome.
 - A check case gives every parameter. A parameter declared `h.taskOutcome` takes the outcome that its upstream node would give: `{ kind: "succeeded", value }` or `{ kind: "failed", error }`. Give the cases that reach each branch of the build.
 - `regionFanOut` runs only as a child: `app.start` of it is a type error, because a sender cannot give an `h.taskOutcome` parameter.
-- A build that throws, returns a thenable or gives nodes that fail the checks fails its node with `WORKFLOW_ENQUEUE_FAILED`. The workflow step goes on.
+- A build that throws, returns a thenable or gives nodes that fail the checks fails its node with `RUN_ENQUEUE_FAILED`. The workflow step goes on.
 
 ### The Wait for the Build
 
@@ -149,7 +149,7 @@ const app = created.value;
 ```
 
 - A sub-workflow node of a child that the app does not list is `HRS-020`: a refusal of `Horsies.create` for a parent with no params, and `VALIDATION_FAILED` at a start.
-- At run time, a child whose definition key the process does not list fails its node with `SUBWORKFLOW_LOAD_FAILED`.
+- At run time, a child whose definition key the process does not list fails its node with `CHILD_GRAPH_LOAD_FAILED`.
 - A resume of a PAUSED workflow builds the children that it owes from the workflows of the app of the handle.
 
 ## Read a Child's Result
@@ -201,7 +201,7 @@ export async function readRegion(text: string): Promise<void> {
 }
 ```
 
-A failed child gives its node a `TaskError` with `kind: "builtIn"` and the code `SUB_WORKFLOW_FAILED`. Its `subWorkflow` is a `SubWorkflowFailure`: the child's `workflowId` and its `summary`. A task error that no child gave has `subWorkflow: null`.
+A failed child gives its node a `TaskError` with `kind: "builtIn"` and the code `CHILD_RUN_FAILED`. Its `subWorkflow` is a `SubWorkflowFailure`: the child's `workflowId` and its `summary`. A task error that no child gave has `subWorkflow: null`.
 
 `SubWorkflowSummary`:
 
@@ -214,7 +214,7 @@ A failed child gives its node a `TaskError` with `kind: "builtIn"` and the code 
 
 ## Nesting Limit
 
-A child is at most 32 levels deep. At run time the engine does not start a deeper child, and its node fails with `SUBWORKFLOW_DEPTH_LIMIT_REACHED`.
+A child is at most 32 levels deep. At run time the engine does not start a deeper child, and its node fails with `CHILD_GRAPH_DEPTH_LIMIT_REACHED`.
 
 ## Things to Avoid
 

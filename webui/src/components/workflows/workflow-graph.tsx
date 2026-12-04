@@ -22,7 +22,7 @@ import { useWorkflowRun } from '@/hooks/use-workflow-run';
 import { assertNever } from '@/lib/exhaustive';
 import { formatMilliseconds } from '@/lib/format-duration';
 import { statusLabel } from '@/lib/status-utils';
-import type { WorkflowNode, WorkflowRunDetail } from '@/types/workflows';
+import type { WorkflowNode, WorkflowRunDetail, WorkflowRunState } from '@/types/workflows';
 
 import { layoutWorkflow, NODE_H, NODE_W, type NodePosition } from './layout';
 import { TimingLegend, type LegendMark } from './legend';
@@ -96,7 +96,7 @@ const drillableId = (node: WorkflowNode): string | null =>
  * of a tolerant join, the layers icon and the count of a sub-workflow, and
  * the badge of a node that runs on under a cancelled run. One line each, for
  * the tooltip of the card. */
-export function graphNodeFacts(node: WorkflowNode, runStatus: string): string[] {
+export function graphNodeFacts(node: WorkflowNode, runState: WorkflowRunState): string[] {
   const facts: string[] = [];
   if (node.node_id !== null && node.node_id !== node.task_name) {
     facts.push(`Task: ${node.task_name}.`);
@@ -111,7 +111,7 @@ export function graphNodeFacts(node: WorkflowNode, runStatus: string): string[] 
         (drillableId(node) === null ? '' : ' Double-click to open it.')
     );
   }
-  const residual = residualState(runStatus, node.node_status, null);
+  const residual = residualState(runState, node.node_status, null);
   if (residual !== null) {
     facts.push(RESIDUAL_COPY[residual].tooltip);
   }

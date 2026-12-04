@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from horsies.core.brokers.postgres import PostgresBroker
 from horsies.core.models.broker import PostgresConfig
 # The audit statement before the redesign is the body of
-# horsies_workflow_recovery_audit_page; the plan and lock tests read it here.
+# horsies_run_recovery_audit_page; the plan and lock tests read it here.
 from tests.integration.conftest import DB_URL
 from tests.integration.isolated_database import isolated_test_database
 from tests.broker_resources_support import current_resources
@@ -116,7 +116,7 @@ async def _seed_orphan_task_plan_fixture(
             text('''
                 INSERT INTO horsies_tasks (
                     id, task_name, queue_name, priority, input, status, sent_at,
-                    enqueued_at, is_workflow_task, retry_count, max_retries,
+                    enqueued_at, task_origin, retry_count, max_retries,
                     command_fingerprint_version, command_fingerprint,
                     retention_class_key, retain_rerun_input, created_at, updated_at,
                     execution
@@ -127,7 +127,7 @@ async def _seed_orphan_task_plan_fixture(
                            + item * interval '1 millisecond',
                     TIMESTAMPTZ '2026-02-01 00:00:00+00'
                            + item * interval '1 millisecond',
-                    TRUE, 0, 0, NULL, NULL, 'standard_30d', FALSE,
+                    'GRAPH_NODE', 0, 0, NULL, NULL, 'standard_30d', FALSE,
                     TIMESTAMPTZ '2026-02-01 00:00:00+00'
                            + item * interval '1 millisecond',
                     NOW(), 'ISOLATED'
@@ -136,30 +136,30 @@ async def _seed_orphan_task_plan_fixture(
             {'rows': rows},
         )
         await connection.execute(text('''
-            INSERT INTO horsies_workflows (
-                id, name, status, on_error, depth, root_workflow_id,
-                sent_at, created_at, updated_at
+            INSERT INTO horsies_runs (
+                id, name, status, on_error, depth, root_run_id,
+                sent_at, created_at, updated_at, form, build_stage
             ) VALUES (
                 md5('orphan-plan-workflow')::uuid, 'orphan_plan',
-                'RUNNING', 'fail', 0, md5('orphan-plan-workflow')::uuid,
+                'ACTIVE', 'fail', 0, md5('orphan-plan-workflow')::uuid,
                 TIMESTAMPTZ '2026-02-01 00:00:00+00',
-                TIMESTAMPTZ '2026-02-01 00:00:00+00', NOW()
+                TIMESTAMPTZ '2026-02-01 00:00:00+00', NOW(), 'GRAPH', 'BUILT'
             )
         '''))
         await connection.execute(
             text('''
-                INSERT INTO horsies_workflow_tasks (downstream_subworkflow,
-                    id, workflow_id, task_index, task_name, input, queue_name,
-                    priority, dependencies, allow_failed_deps, join_type,
-                    status, task_id, is_subworkflow, created_at,
+                INSERT INTO horsies_graph_nodes (downstream_child_graph,
+                    id, run_id, node_index, task_name, input, queue_name,
+                    priority, dependencies, allow_failed_dependencies, join_type,
+                    status, task_id, node_kind, created_at,
                     max_retries, execution, retention_class_key
                 )
                 SELECT 'NONE', md5('orphan-plan-node-' || item::text)::uuid,
                        md5('orphan-plan-workflow')::uuid,
                        item, 'orphan_plan_task', '{}', 'default', 100,
-                       '{}'::integer[], FALSE, 'all', 'RUNNING',
+                       '{}'::integer[], 'NONE', 'all', 'RUNNING',
                        md5('orphan-plan-task-' || item::text)::uuid,
-                       FALSE,
+                       'TASK',
                        TIMESTAMPTZ '2026-02-01 00:00:00+00'
                            + item * interval '1 millisecond',
                        0, 'ISOLATED', 'standard_30d'
@@ -168,7 +168,7 @@ async def _seed_orphan_task_plan_fixture(
             {'linked_rows': rows - 1},
         )
         await connection.execute(text(
-            'ANALYZE horsies_tasks, horsies_workflow_tasks'
+            'ANALYZE horsies_tasks, horsies_graph_nodes'
         ))
 
 
@@ -182,7 +182,7 @@ async def _insert_new_orphan_task(
             text('''
                 INSERT INTO horsies_tasks (
                     id, task_name, queue_name, priority, input, status, sent_at,
-                    enqueued_at, is_workflow_task, retry_count, max_retries,
+                    enqueued_at, task_origin, retry_count, max_retries,
                     command_fingerprint_version, command_fingerprint,
                     retention_class_key, retain_rerun_input, created_at, updated_at,
                     execution
@@ -193,7 +193,7 @@ async def _insert_new_orphan_task(
                         + :item * interval '1 second',
                     TIMESTAMPTZ '2026-03-01 00:00:00+00'
                         + :item * interval '1 second',
-                    TRUE, 0, 0, NULL, NULL, 'standard_30d', FALSE,
+                    'GRAPH_NODE', 0, 0, NULL, NULL, 'standard_30d', FALSE,
                     TIMESTAMPTZ '2026-03-01 00:00:00+00'
                         + :item * interval '1 second',
                     NOW(), 'ISOLATED'
@@ -302,7 +302,7 @@ async def test_orphan_task_scan_has_a_strict_plan_and_reaches_cycle_end(
     # whether autovacuum analyzed the tables before the EXPLAIN.
     async with engine.begin() as connection:
         await connection.execute(text(
-            'ANALYZE horsies_tasks, horsies_workflow_tasks, horsies_workflows'
+            'ANALYZE horsies_tasks, horsies_graph_nodes, horsies_runs'
         ))
 
     async with engine.begin() as connection:

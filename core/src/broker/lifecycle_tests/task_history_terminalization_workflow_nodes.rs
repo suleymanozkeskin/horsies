@@ -14,11 +14,11 @@ use crate::test_support::sql;
 const SWEEP_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 fn paused_sweep(workflow_ids: Vec<Uuid>) -> TerminalizationCommand {
-    TerminalizationCommand::AbandonNodesOfPausedWorkflows { workflow_ids }
+    TerminalizationCommand::AbandonNodesOfPausedRuns { workflow_ids }
 }
 
 fn cancelled_sweep(workflow_ids: Vec<Uuid>) -> TerminalizationCommand {
-    TerminalizationCommand::CancelNodesOfCancelledWorkflow { workflow_ids }
+    TerminalizationCommand::CancelNodesOfCancelledRun { workflow_ids }
 }
 
 fn claimed_workflow_task() -> TaskSeed {
@@ -42,7 +42,7 @@ fn swept_ids(outcomes: &[TerminalizationOutcome]) -> Vec<Uuid> {
 async fn running_workflow_is_untouched_by_both_sweeps() {
     let pool = pool().await;
     let task_id = seed_task(&pool, &claimed_workflow_task()).await;
-    let workflow_id = link_workflow_task(&pool, task_id, "ENQUEUED", "RUNNING").await;
+    let workflow_id = link_workflow_task(&pool, task_id, "ENQUEUED", "ACTIVE").await;
 
     for command in [
         paused_sweep(vec![workflow_id]),
@@ -74,7 +74,7 @@ async fn paused_sweep_judges_from_the_capture_not_a_reread() {
     let node_row_id = seed_node(&pool, workflow_id, Some(task_id), "ENQUEUED").await;
 
     let mut progress = pool.begin().await.expect("begin node progress");
-    sql::query("UPDATE horsies_workflow_tasks SET status = 'RUNNING' WHERE id = $1")
+    sql::query("UPDATE horsies_graph_nodes SET status = 'RUNNING' WHERE id = $1")
         .bind(node_row_id)
         .execute(&mut *progress)
         .await
@@ -97,7 +97,7 @@ async fn paused_sweep_judges_from_the_capture_not_a_reread() {
             .await
             .expect("history row")
             .terminalization_kind,
-        "PAUSE_ABANDON_WORKFLOW"
+        "PAUSE_ABANDON_SWEEP"
     );
     cleanup_tasks(&pool, &[task_id]).await;
     cleanup_workflows(&pool, &[workflow_id]).await;

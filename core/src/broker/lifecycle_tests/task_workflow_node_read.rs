@@ -20,7 +20,7 @@ fn broker_of(pool: &sql::TestPool) -> PostgresBroker {
 async fn a_linked_task_reads_its_workflow_its_node_and_its_root() {
     let pool = pool().await;
     let workflow_id = Uuid::new_v4();
-    seed_workflow(&pool, workflow_id, "RUNNING").await;
+    seed_workflow(&pool, workflow_id, "ACTIVE").await;
     let first_task = Uuid::new_v4();
     let task_id = Uuid::new_v4();
     let _first = seed_node(&pool, workflow_id, Some(first_task), "ENQUEUED").await;
@@ -45,8 +45,8 @@ async fn a_linked_task_reads_its_workflow_its_node_and_its_root() {
 async fn a_workflow_with_no_stored_root_is_its_own_root() {
     let pool = pool().await;
     let workflow_id = Uuid::new_v4();
-    seed_workflow(&pool, workflow_id, "RUNNING").await;
-    sql::query("UPDATE horsies_workflows SET root_workflow_id = NULL WHERE id = $1")
+    seed_workflow(&pool, workflow_id, "ACTIVE").await;
+    sql::query("UPDATE horsies_runs SET root_run_id = NULL WHERE id = $1")
         .bind(workflow_id)
         .execute(&pool)
         .await

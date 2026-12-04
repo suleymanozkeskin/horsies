@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
@@ -1955,7 +1955,7 @@ def decide_l39_verdict(obs: L39Observation) -> VerdictDecision:
 
     # Check fault proof BEFORE RED: outage must actually disable worker proxies, drop all
     # worker backends, span strictly > workflow_recovery_failure_limit reaper check intervals,
-    # and keep workflows in RUNNING state at outage start.
+    # and keep workflows in ACTIVE state at outage start.
     fault_proven = (
         obs.proxies_disabled_initial
         and obs.proxies_disabled_before_restore
@@ -3773,38 +3773,6 @@ PG_LOCK_NOT_AVAILABLE_SQLSTATE: Final = '55P03'
 
 
 @dataclass(frozen=True, slots=True)
-class SchemaInitFailureSummary:
-    """Structured classification of a ``DatabaseOperationFailed`` returned by schema init."""
-
-    is_schema_init_failed: bool
-    retryable: bool
-    sqlstate: str | None
-
-
-def extract_schema_init_failure(err: object) -> SchemaInitFailureSummary:
-    """Extract ``SCHEMA_INIT_FAILED`` code, ``retryable``, and structured ``CoreServerError.sqlstate``. Pure.
-
-    Matches structured ``sqlstate`` from ``err.failure_cause()`` only — never matches
-    error message text substrings.
-    """
-    code = getattr(err, 'code', None)
-    code_val = code.value if hasattr(code, 'value') else code
-    is_schema_init_failed = str(code_val) == 'SCHEMA_INIT_FAILED'
-    retryable = bool(getattr(err, 'retryable', False))
-    sqlstate: str | None = None
-    failure_cause_fn = getattr(err, 'failure_cause', None)
-    cause = failure_cause_fn() if callable(failure_cause_fn) else getattr(err, 'cause', None)
-    raw_sqlstate = getattr(cause, 'sqlstate', None)
-    if isinstance(raw_sqlstate, str) and raw_sqlstate:
-        sqlstate = raw_sqlstate
-    return SchemaInitFailureSummary(
-        is_schema_init_failed=is_schema_init_failed,
-        retryable=retryable,
-        sqlstate=sqlstate,
-    )
-
-
-@dataclass(frozen=True, slots=True)
 class DdlWaitEpisode:
     """One ``AccessExclusiveLock`` wait episode of an Online migration observed on PostgreSQL's clock."""
 
@@ -3827,13 +3795,23 @@ class DdlWaitEpisode:
         return round(max(0.0, self.last_seen_epoch - self.first_seen_epoch), 3)
 
 
+UPGRADE_OUTCOME_LOCK_WAIT_EXHAUSTED: Final = 'LOCK_WAIT_EXHAUSTED'
+UPGRADE_OUTCOME_SETTLED: Final = 'SETTLED'
+
+
+def upgrade_report_names_lock_wait_on(text: str, *, version: int) -> bool:
+    """Whether the report text of ``horsies upgrade`` says that migration ``version`` waited for a
+    lock on every run and the server answered SQLSTATE ``55P03``. Pure."""
+    return f'schema migration {version} waited for a lock' in text and PG_LOCK_NOT_AVAILABLE_SQLSTATE in text
+
+
 @dataclass(frozen=True, slots=True)
 class L23ExhaustedSubcaseObservation:
-    """Observed facts for L23 sub-case 1: persistent reader exhausts 5 runs of Online migration 1014.
+    """Observed facts for L23 sub-case 1: a persistent reader exhausts every run of Online migration 1014.
 
-    Runner beats and worker fail-closed are not exercised by this fault (migration 1014 locks its
-    own table rather than ``horsies_tasks`` / ``horsies_heartbeats``) and are excluded from proven
-    verdict assertions.
+    The lock wait is the caller work bound: an advance drains the live workers before it runs
+    migrations, so no worker tolerance applies. Runner beats and worker fail-closed are not
+    exercised by this fault (migration 1014 locks its own table).
     """
 
     expected_lock_wait_s: float
@@ -3841,75 +3819,43 @@ class L23ExhaustedSubcaseObservation:
     elapsed_lower_bound_s: float
     elapsed_upper_bound_s: float
     elapsed_s: float
-    rewound_to_version: int
-    expected_rewound_version: int
+    installed_through_version: int
+    expected_installed_through_version: int
+    online_migration_version: int
     reader_lock_granted: bool
-    live_worker_tolerances_ms: tuple[int | None, ...]
-    expected_live_worker_tolerance_ms: int
     ddl_wait_episodes_observed: int
     ddl_episode_durations_s: tuple[float, ...]
     episode_duration_lower_bound_s: float
     episode_duration_upper_bound_s: float
-    queued_keyed_send_blocked_proven: bool
-    queued_keyed_send_succeeded: bool
-    queued_keyed_send_elapsed_s: float | None
-    queued_keyed_send_upper_bound_s: float
-    install_returned_err: bool
-    install_failure_is_schema_init: bool
-    install_failure_retryable: bool
-    install_failure_sqlstate: str | None
+    upgrade_outcome: str | None
+    upgrade_report_text: str
     migrations_max_version_after: int
-    worker_running_throughout: bool
-    worker_exit_code: int | None
-    reaper_running_after: bool
-    reaper_restart_count: int
     setup_failed: bool = False
 
 
 @dataclass(frozen=True, slots=True)
 class L23RetrySubcaseObservation:
-    """Observed facts for L23 sub-case 2: reader ends after run 1's 55P03 wait -> retry succeeds."""
+    """Observed facts for L23 sub-case 2: the reader ends after run 1's 55P03 wait -> the same upgrade settles."""
 
-    rewound_to_version: int
-    expected_rewound_version: int
+    installed_through_version: int
+    expected_installed_through_version: int
     reader_lock_granted: bool
     first_wait_episode_completed_before_release: bool
-    install_succeeded: bool
+    upgrade_outcome: str | None
+    upgrade_report_text: str
     migrations_max_version_after: int
     expected_final_version: int
     setup_failed: bool = False
 
 
 @dataclass(frozen=True, slots=True)
-class L23ZeroToleranceSubcaseObservation:
-    """Observed facts for L23 sub-case 3: live worker with ``OutageTolerance.none()`` (T=0) -> 1ms floor."""
-
-    rewound_to_version: int
-    expected_rewound_version: int
-    reader_lock_granted: bool
-    zero_tol_worker_live_and_recorded_zero: bool
-    install_returned_err: bool
-    install_failure_is_schema_init: bool
-    install_failure_retryable: bool
-    install_failure_sqlstate: str | None
-    elapsed_s: float
-    floor_elapsed_lower_bound_s: float
-    floor_elapsed_upper_bound_s: float
-    migrations_max_version_after: int
-    zero_tol_worker_exit_code: int | None
-    setup_failed: bool = False
-
-
-@dataclass(frozen=True, slots=True)
 class L23Observation:
-    """Combined L23 observation across persistent-reader exhaustion, retry recovery, and T=0 1ms floor."""
+    """Combined L23 observation across persistent-reader exhaustion and retry recovery."""
 
     exhausted_case: L23ExhaustedSubcaseObservation | None
     retry_case: L23RetrySubcaseObservation | None
-    zero_tol_case: L23ZeroToleranceSubcaseObservation | None
     exhausted_post_fault_error: str | None = None
     retry_post_fault_error: str | None = None
-    zero_tol_post_fault_error: str | None = None
 
 
 def evaluate_l23_exhausted_subcase(
@@ -3919,18 +3865,10 @@ def evaluate_l23_exhausted_subcase(
     if obs.setup_failed:
         return Verdict.SETUP_FAILED, None
 
-    tolerances_valid = bool(obs.live_worker_tolerances_ms) and all(
-        t == obs.expected_live_worker_tolerance_ms for t in obs.live_worker_tolerances_ms
-    )
     if (
-        obs.rewound_to_version != obs.expected_rewound_version
+        obs.installed_through_version != obs.expected_installed_through_version
         or not obs.reader_lock_granted
-        or not tolerances_valid
         or obs.ddl_wait_episodes_observed < 1
-        or not obs.queued_keyed_send_blocked_proven
-        or (not obs.worker_running_throughout and obs.worker_exit_code == SIGKILL_EXIT_CODE)
-        or not obs.reaper_running_after
-        or obs.reaper_restart_count != 0
     ):
         return Verdict.INCONCLUSIVE, None
 
@@ -3940,8 +3878,7 @@ def evaluate_l23_exhausted_subcase(
         f'ep_dur={list(obs.ddl_episode_durations_s)}s'
         f'in[{obs.episode_duration_lower_bound_s:g},{obs.episode_duration_upper_bound_s:g}],'
         f'elapsed={obs.elapsed_s}sin[{obs.elapsed_lower_bound_s:g},{obs.elapsed_upper_bound_s:g}],'
-        f'sqlstate={obs.install_failure_sqlstate},retryable={obs.install_failure_retryable},'
-        f'queued_send_ok={obs.queued_keyed_send_succeeded}@{obs.queued_keyed_send_elapsed_s}s,'
+        f'upgrade={obs.upgrade_outcome},'
         f'max_ver={obs.migrations_max_version_after})'
     )
 
@@ -3953,21 +3890,16 @@ def evaluate_l23_exhausted_subcase(
             for dur in obs.ddl_episode_durations_s
         )
     )
-    send_ok = (
-        obs.queued_keyed_send_succeeded
-        and obs.queued_keyed_send_elapsed_s is not None
-        and obs.queued_keyed_send_elapsed_s <= obs.queued_keyed_send_upper_bound_s
-    )
     ok = (
-        obs.install_returned_err
-        and obs.install_failure_is_schema_init
-        and obs.install_failure_retryable
-        and obs.install_failure_sqlstate == PG_LOCK_NOT_AVAILABLE_SQLSTATE
+        obs.upgrade_outcome == UPGRADE_OUTCOME_LOCK_WAIT_EXHAUSTED
+        and upgrade_report_names_lock_wait_on(
+            obs.upgrade_report_text,
+            version=obs.online_migration_version,
+        )
         and obs.ddl_wait_episodes_observed == obs.install_max_attempts
         and episodes_durations_ok
         and elapsed_ok
-        and obs.migrations_max_version_after == obs.expected_rewound_version
-        and send_ok
+        and obs.migrations_max_version_after == obs.expected_installed_through_version
     )
     return (Verdict.GREEN if ok else Verdict.RED), frag
 
@@ -3978,7 +3910,7 @@ def evaluate_l23_retry_subcase(obs: L23RetrySubcaseObservation) -> tuple[Verdict
         return Verdict.SETUP_FAILED, None
 
     if (
-        obs.rewound_to_version != obs.expected_rewound_version
+        obs.installed_through_version != obs.expected_installed_through_version
         or not obs.reader_lock_granted
         or not obs.first_wait_episode_completed_before_release
     ):
@@ -3986,79 +3918,41 @@ def evaluate_l23_retry_subcase(obs: L23RetrySubcaseObservation) -> tuple[Verdict
 
     frag = (
         f'retry_ok(first_55P03_wait_done={obs.first_wait_episode_completed_before_release},'
-        f'installed={obs.install_succeeded},'
+        f'upgrade={obs.upgrade_outcome},'
         f'max_ver={obs.migrations_max_version_after}/{obs.expected_final_version})'
     )
     ok = (
-        obs.install_succeeded
+        obs.upgrade_outcome == UPGRADE_OUTCOME_SETTLED
         and obs.migrations_max_version_after == obs.expected_final_version
     )
     return (Verdict.GREEN if ok else Verdict.RED), frag
 
 
-def evaluate_l23_zero_tolerance_subcase(
-    obs: L23ZeroToleranceSubcaseObservation,
-) -> tuple[Verdict, str | None]:
-    """Evaluate L23 ``T=0`` (``OutageTolerance.none()``) 1ms floor sub-case independently. Pure."""
-    if obs.setup_failed:
-        return Verdict.SETUP_FAILED, None
-
-    if (
-        obs.rewound_to_version != obs.expected_rewound_version
-        or not obs.reader_lock_granted
-        or not obs.zero_tol_worker_live_and_recorded_zero
-    ):
-        return Verdict.INCONCLUSIVE, None
-
-    frag = (
-        f't0_1ms_floor(sqlstate={obs.install_failure_sqlstate},'
-        f'retryable={obs.install_failure_retryable},'
-        f'elapsed={obs.elapsed_s}sin[{obs.floor_elapsed_lower_bound_s:g},'
-        f'{obs.floor_elapsed_upper_bound_s:g}],'
-        f'max_ver={obs.migrations_max_version_after},'
-        f'zero_worker_exit={obs.zero_tol_worker_exit_code})'
-    )
-    ok = (
-        obs.install_returned_err
-        and obs.install_failure_is_schema_init
-        and obs.install_failure_retryable
-        and obs.install_failure_sqlstate == PG_LOCK_NOT_AVAILABLE_SQLSTATE
-        and obs.floor_elapsed_lower_bound_s <= obs.elapsed_s <= obs.floor_elapsed_upper_bound_s
-        and obs.migrations_max_version_after == obs.expected_rewound_version
-        and obs.zero_tol_worker_exit_code == 0
-    )
-    return (Verdict.GREEN if ok else Verdict.RED), frag
-
-
 def decide_l23_verdict(obs: L23Observation) -> VerdictDecision:
-    """Decide L23 verdict across persistent-reader exhaustion, retry recovery, and T=0 1ms floor. Pure."""
+    """Decide L23 verdict across persistent-reader exhaustion and retry recovery. Pure."""
     if (
         obs.exhausted_case is None
         and obs.retry_case is None
-        and obs.zero_tol_case is None
         and obs.exhausted_post_fault_error is None
         and obs.retry_post_fault_error is None
-        and obs.zero_tol_post_fault_error is None
     ):
         return VerdictDecision(verdict=Verdict.SETUP_FAILED)
 
     verdicts: list[Verdict] = []
     proof_parts: list[str] = []
 
-    for case, post_err, evaluator in (
-        (obs.exhausted_case, obs.exhausted_post_fault_error, evaluate_l23_exhausted_subcase),
-        (obs.retry_case, obs.retry_post_fault_error, evaluate_l23_retry_subcase),
-        (obs.zero_tol_case, obs.zero_tol_post_fault_error, evaluate_l23_zero_tolerance_subcase),
-    ):
-        if case is None:
-            verdicts.append(
-                Verdict.INCONCLUSIVE if post_err is not None else Verdict.SETUP_FAILED,
-            )
-        else:
-            v, frag = evaluator(case)  # type: ignore[operator]
-            verdicts.append(v)
-            if frag is not None:
-                proof_parts.append(frag)
+    exhausted_verdict, exhausted_frag = _l23_case_verdict(
+        obs.exhausted_case,
+        obs.exhausted_post_fault_error,
+        evaluate_l23_exhausted_subcase,
+    )
+    retry_verdict, retry_frag = _l23_case_verdict(
+        obs.retry_case,
+        obs.retry_post_fault_error,
+        evaluate_l23_retry_subcase,
+    )
+    verdicts.extend((exhausted_verdict, retry_verdict))
+    proof_parts.extend(frag for frag in (exhausted_frag, retry_frag) if frag is not None)
 
     proof = 'ddl_behind_reader:' + ';'.join(proof_parts) if proof_parts else None
     if Verdict.RED in verdicts:
@@ -4068,6 +3962,19 @@ def decide_l23_verdict(obs: L23Observation) -> VerdictDecision:
     if Verdict.INCONCLUSIVE in verdicts:
         return VerdictDecision(verdict=Verdict.INCONCLUSIVE, fault_proof=proof)
     return VerdictDecision(verdict=Verdict.GREEN, fault_proof=proof)
+
+
+def _l23_case_verdict[CaseT](
+    case: CaseT | None,
+    post_fault_error: str | None,
+    evaluator: Callable[[CaseT], tuple[Verdict, str | None]],
+) -> tuple[Verdict, str | None]:
+    """The verdict and proof fragment of one L23 sub-case; a missing case is INCONCLUSIVE
+    after the fault and SETUP_FAILED before it. Pure."""
+    if case is None:
+        missing = Verdict.INCONCLUSIVE if post_fault_error is not None else Verdict.SETUP_FAILED
+        return missing, None
+    return evaluator(case)
 
 
 # --------------------------------------------------------------------------- #

@@ -60,7 +60,7 @@ async fn fail(pool: &TestPool, workflow_id: Uuid, index: i32, error_code: &str) 
 /// load-failure mark of a sub-workflow node changes nothing on a node that
 /// is already COMPLETED, FAILED or SKIPPED, and the workflow stores no error.
 /// The core writes the mark through the `FAILURE` child start
-/// (`horsies_workflow_child_start`), which answers `STALE` for a terminal node
+/// (`horsies_run_child_start`), which answers `STALE` for a terminal node
 /// and keeps its result.
 #[tokio::test]
 async fn a_load_failure_mark_does_not_overwrite_a_terminal_node() {
@@ -108,7 +108,7 @@ async fn a_load_failure_mark_does_not_overwrite_a_terminal_node() {
 /// error envelope `$3`: NULL for the call time and for the 34 tree arrays
 /// (`child_start::failure_statement` binds the same).
 const LOAD_FAILURE_MARK_SQL: &str = "\
-SELECT disposition FROM horsies_workflow_child_start($1, $2, 'FAILURE', $3, NULL,
+SELECT disposition FROM horsies_run_child_start($1, $2, 'FAILURE', $3, NULL,
     NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
     NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
     NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
@@ -193,7 +193,7 @@ async fn the_stored_error_is_the_one_of_the_lowest_failed_index() {
     fail(&pool, workflow_id, 1, "SECOND_ERROR").await;
     fail(&pool, workflow_id, 0, "FIRST_ERROR").await;
 
-    assert_eq!(workflow_status(&pool, workflow_id).await, "RUNNING");
+    assert_eq!(workflow_status(&pool, workflow_id).await, "ACTIVE");
     assert_eq!(
         workflow_error_code(&pool, workflow_id).await.as_deref(),
         Some("FIRST_ERROR")
@@ -275,7 +275,7 @@ async fn an_args_from_key_that_names_an_input_member_fails_the_node() {
     let error = super::support::stored_result_error(
         &conflicted.result.expect("the node stores its failure"),
     );
-    assert_eq!(code(&error).as_deref(), Some("WORKFLOW_ENQUEUE_FAILED"));
+    assert_eq!(code(&error).as_deref(), Some("RUN_ENQUEUE_FAILED"));
     assert!(
         error
             .message
@@ -330,7 +330,7 @@ async fn a_child_builder_failure_at_promotion_fails_the_node() {
     assert_eq!(failed.sub_workflow_id, None);
     let error =
         super::support::stored_result_error(&failed.result.expect("the node stores its failure"));
-    assert_eq!(code(&error).as_deref(), Some("WORKFLOW_ENQUEUE_FAILED"));
+    assert_eq!(code(&error).as_deref(), Some("RUN_ENQUEUE_FAILED"));
     assert!(
         error
             .message
@@ -345,8 +345,8 @@ async fn a_child_builder_failure_at_promotion_fails_the_node() {
 /// cannot read (the start refuses such options, so only a changed row holds them).
 async fn store_node_options(pool: &TestPool, workflow_id: Uuid, task_index: i32, options: &str) {
     sql::query(
-        "UPDATE horsies_workflow_tasks SET task_options = $3
-         WHERE workflow_id = $1 AND task_index = $2",
+        "UPDATE horsies_graph_nodes SET task_options = $3
+         WHERE run_id = $1 AND node_index = $2",
     )
     .bind(workflow_id)
     .bind(task_index)
@@ -363,7 +363,7 @@ async fn store_node_options(pool: &TestPool, workflow_id: Uuid, task_index: i32,
 /// `clients/python/horsies/core/codec/task_options.py:103`), with the node index and the workflow id in `data`. It gets no
 /// task row, and its failure is applied: with `on_error = fail` and no other node left, the workflow fails.
 /// The node is not left READY, and the step that promoted it is not rolled back. The baseline step writes the
-/// same error (`horsies_workflow_unbuildable_nodes`, `horsies_workflow_task_options_refusal`).
+/// same error (`horsies_run_unbuildable_nodes`, `horsies_run_task_options_refusal`).
 #[tokio::test]
 async fn a_task_node_that_cannot_be_prepared_at_promotion_fails_alone() {
     let db = IsolatedDatabase::create().await;
@@ -407,8 +407,8 @@ async fn a_task_node_that_cannot_be_prepared_at_promotion_fails_alone() {
     assert_eq!(
         error.data_value(),
         Some(serde_json::json!({
-            "workflow_id": workflow_id.to_string(),
-            "task_index": 1,
+            "run_id": workflow_id.to_string(),
+            "node_index": 1,
         }))
     );
     assert_eq!(workflow_status(&db.pool, workflow_id).await, "FAILED");
@@ -421,7 +421,7 @@ async fn a_task_node_that_cannot_be_prepared_at_promotion_fails_alone() {
 /// The node stores task options that are not an object, which Python refuses at promotion
 /// (`clients/python/horsies/core/workflows/engine.py:798-805`). A stored `good_until` that the database cannot read does not
 /// fail the node: Python passes its text to the task insert, which raises, and the step rolls back
-/// (`clients/python/horsies/core/workflows/engine.py:832-835`; the baseline `horsies_workflow_node_tasks_insert`).
+/// (`clients/python/horsies/core/workflows/engine.py:832-835`; the baseline `horsies_run_node_tasks_insert`).
 #[tokio::test]
 async fn a_node_that_cannot_be_prepared_pauses_the_workflow_and_promotes_no_sibling() {
     let db = IsolatedDatabase::create().await;
@@ -631,7 +631,7 @@ async fn a_skipped_required_node_gives_workflow_success_case_not_met() {
     assert_eq!(workflow_status(&pool, workflow_id).await, "FAILED");
     assert_eq!(
         workflow_error_code(&pool, workflow_id).await.as_deref(),
-        Some("WORKFLOW_SUCCESS_CASE_NOT_MET")
+        Some("RUN_SUCCESS_CASE_NOT_MET")
     );
 }
 
@@ -675,7 +675,7 @@ async fn a_failure_in_the_middle_of_a_start_leaves_no_row() {
     .await;
     super::support::execute(
         &db.pool,
-        "CREATE TRIGGER port_test_refuse_nodes BEFORE INSERT ON horsies_workflow_tasks
+        "CREATE TRIGGER port_test_refuse_nodes BEFORE INSERT ON horsies_graph_nodes
          FOR EACH ROW EXECUTE FUNCTION port_test_refuse_nodes()",
     )
     .await;
@@ -701,7 +701,7 @@ async fn a_failure_in_the_middle_of_a_start_leaves_no_row() {
         "{error:?}"
     );
     let rows: i64 =
-        sql::query_scalar("SELECT count(*) FROM horsies_workflows WHERE name = 'rollback_wf'")
+        sql::query_scalar("SELECT count(*) FROM horsies_runs WHERE name = 'rollback_wf'")
             .fetch_one(&db.pool)
             .await
             .expect("count the workflow rows");
@@ -710,9 +710,9 @@ async fn a_failure_in_the_middle_of_a_start_leaves_no_row() {
 }
 
 /// The build-failure mark of task node 0 of workflow `$1` under
-/// `on_error = fail` (`horsies_workflow_fail_unbuildable`, Python
+/// `on_error = fail` (`horsies_run_fail_unbuildable`, Python
 /// `_fail_enqueued_task`): the indexes that it wrote FAILED.
-const FAIL_UNBUILDABLE_SQL: &str = "SELECT horsies_workflow_fail_unbuildable($1, ARRAY[0], 'fail')";
+const FAIL_UNBUILDABLE_SQL: &str = "SELECT horsies_run_fail_unbuildable($1, ARRAY[0], 'fail')";
 
 /// `TestOnErrorFail.test_late_enqueue_failure_does_not_overwrite_terminal_task`:
 /// the build-failure mark of a task node writes only an ENQUEUED node. A node
@@ -813,7 +813,7 @@ async fn a_failure_with_a_dependent_that_still_runs_stores_the_error_and_keeps_r
 
     fail(&pool, workflow_id, 0, "TEST_FAIL").await;
 
-    assert_eq!(workflow_status(&pool, workflow_id).await, "RUNNING");
+    assert_eq!(workflow_status(&pool, workflow_id).await, "ACTIVE");
     assert_eq!(
         workflow_error_code(&pool, workflow_id).await.as_deref(),
         Some("TEST_FAIL")
@@ -946,7 +946,7 @@ async fn a_resume_enqueues_a_node_whose_dependency_finished_while_paused() {
         .expect("resume()");
 
     assert!(resumed);
-    assert_eq!(workflow_status(&pool, workflow_id).await, "RUNNING");
+    assert_eq!(workflow_status(&pool, workflow_id).await, "ACTIVE");
     assert_eq!(node_status(&pool, workflow_id, 2).await, "ENQUEUED");
     super::support::end_workflows(&pool, &[workflow_id]).await;
 }
@@ -1094,7 +1094,7 @@ async fn one_met_case_of_several_completes_the_workflow() {
 /// `test_stored_max_retries.py::TestWorkflowPaths::test_node_promotion_refuses_a_negative_limit`:
 /// the promotion refuses the stored options of a task node whose retry limit
 /// is negative, with Python's text: the node index, then pydantic's detail
-/// (`horsies_workflow_task_options_refusal`, Python
+/// (`horsies_run_task_options_refusal`, Python
 /// `_build_enqueued_task_params`). The promotion fails the node with this
 /// message (`a_task_node_that_cannot_be_prepared_at_promotion_fails_alone`).
 #[tokio::test]
@@ -1104,7 +1104,7 @@ async fn the_promotion_refuses_a_negative_retry_limit_with_python_s_text() {
         "backoff_strategy": "exponential", "jitter": true, "retry_for": ["TRANSIENT"]}}"#;
 
     let refusal: Option<String> =
-        sql::query_scalar("SELECT horsies_workflow_task_options_refusal($1, 3)")
+        sql::query_scalar("SELECT horsies_run_task_options_refusal($1, 3)")
             .bind(options)
             .fetch_one(&pool)
             .await

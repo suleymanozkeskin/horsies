@@ -285,21 +285,21 @@ export const allRegions = defineWorkflow(
 - List the child in `Horsies.create({ workflows })`. A start of a parent
   whose child is not listed is `VALIDATION_FAILED` (`HRS-020`). A child
   whose definition key the app of the worker does not list fails its node
-  with `SUBWORKFLOW_LOAD_FAILED`.
+  with `CHILD_GRAPH_LOAD_FAILED`.
 - The engine asks the app for the child's spec inside a workflow step and
   runs the child's build there. The wait for the JavaScript thread to take
   that call is bounded at 5 s; past the bound the step rolls back and runs
   again through its retry or the workflow recovery. The Python client has no
   such bound. A child build that throws, or whose spec fails a check, fails
-  its node with `WORKFLOW_ENQUEUE_FAILED`.
+  its node with `RUN_ENQUEUE_FAILED`.
 - The depth limit of nested children is 32: a deeper node fails with
-  `SUBWORKFLOW_DEPTH_LIMIT_REACHED`. `check` reports a nesting that reaches
+  `CHILD_GRAPH_DEPTH_LIMIT_REACHED`. `check` reports a nesting that reaches
   it for certain (`HRS-036`) and a child that includes itself with the same
   parameters and no wait between (`HRS-037`). The walk of one root builds at
   most `MAX_CHECK_SUBWORKFLOW_BUILDS` children (`MAX_WORKFLOW_NODES` times
   `MAX_SUBWORKFLOW_DEPTH`, 320,000); at the bound it stops and reports
   `HRS-039`.
-- A failed child fails its node with `SUB_WORKFLOW_FAILED`. The node's
+- A failed child fails its node with `CHILD_RUN_FAILED`. The node's
   `error.subWorkflow` holds the child's `workflowId` and its `summary`
   (status, output, task counts, error summary).
 
@@ -472,15 +472,15 @@ instant again. It takes an `ENQUEUE_FAILED` or a
 | `status()` | `Result<WorkflowStatus, HandleCoreError>` |
 | `results()` | `Result<ReadonlyMap<string, NodeResult>, HandleCoreError>`: the stored result of each node that has one, by node id |
 | `nodes()` | `Result<readonly WorkflowNodeInfo[], HandleCoreError>`: every node in index order |
-| `pause()` | `Result<boolean, HandleCoreError>`: `true` when a RUNNING workflow paused |
+| `pause()` | `Result<boolean, HandleCoreError>`: `true` when an ACTIVE workflow paused |
 | `resume()` | `Result<boolean, HandleCoreError>`: `true` when a PAUSED workflow resumed |
 | `cancel()` | `Result<void, HandleCoreError>`: cancels the workflow and its descendants |
 
 - `get` reads custom codes as open text (`string`), because a workflow holds
   the codes of many tasks. A FAILED, CANCELLED or EXPIRED workflow is
   `failed` with its stored error, or with the built-in code of its status
-  (`WORKFLOW_FAILED`, `WORKFLOW_CANCELLED`, `WORKFLOW_EXPIRED`). A PAUSED
-  workflow is `failed` with `WORKFLOW_PAUSED`; a resume can continue it.
+  (`RUN_FAILED`, `RUN_CANCELLED`, `RUN_EXPIRED`). A PAUSED
+  workflow is `failed` with `RUN_PAUSED`; a resume can continue it.
 - `NodeResult` is `{ kind: "outcome", outcome }` (a
   `TaskOutcome<JsonValue, string>`) or `{ kind: "unreadable", cause }`.
 - `WorkflowNodeInfo` has `nodeId`, `index`, `name`, `status`
@@ -534,7 +534,7 @@ export async function checkoutState(app: Horsies, text: string): Promise<void> {
 | `WorkflowReadError` `kind` | `code` | Fields | When |
 |---|---|---|---|
 | `waitTimeout` | `WAIT_TIMEOUT` | - | The workflow had not ended when the wait ended |
-| `workflowNotFound` | `WORKFLOW_NOT_FOUND` | - | No workflow has the id (also the answer of a `resultFor` of an id that no workflow has) |
+| `workflowNotFound` | `RUN_NOT_FOUND` | - | No workflow has the id (also the answer of a `resultFor` of an id that no workflow has) |
 | `nodeNotFound` | `NODE_NOT_FOUND` | - | `resultFor`: the workflow has no node of the id |
 | `resultNotReady` | `RESULT_NOT_READY` | - | `resultFor`: the node exists and stores no result yet |
 | `resultDeserializationError` | `RESULT_DESERIALIZATION_ERROR` | `cause` | The stored value does not read with the handle's types |
@@ -554,13 +554,13 @@ export async function checkoutState(app: Horsies, text: string): Promise<void> {
 | `notFound` | `WORKFLOW_NOT_FOUND` | No workflow has the id |
 | `databaseOperationFailed` | `DATABASE_OPERATION_FAILED` | The database or the connection failed; `retryable` is the classification of the cause |
 | `storedDataInvalid` | `STORED_DATA_INVALID` | A stored value does not read |
-| `resumeRecoveryFailed` | `RESUME_RECOVERY_FAILED` | `resume` committed and the work after it failed: the workflow is RUNNING |
+| `resumeRecoveryFailed` | `RESUME_RECOVERY_FAILED` | `resume` committed and the work after it failed: the workflow is ACTIVE |
 
 ## Statuses
 
 | `WorkflowStatus` (`WORKFLOW_STATUSES`) | `WorkflowNodeStatus` |
 |---|---|
-| `PENDING`, `RUNNING`, `COMPLETED`, `FAILED`, `PAUSED`, `CANCELLED`, `EXPIRED` | `PENDING`, `READY`, `ENQUEUED`, `RUNNING`, `COMPLETED`, `FAILED`, `SKIPPED` |
+| `ACTIVE`, `COMPLETED`, `FAILED`, `PAUSED`, `CANCELLED`, `EXPIRED` | `PENDING`, `READY`, `ENQUEUED`, `RUNNING`, `COMPLETED`, `FAILED`, `SKIPPED` |
 
 ## Check Cases
 

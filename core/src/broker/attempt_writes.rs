@@ -4,7 +4,7 @@
 //!   terminal failure.
 //! - `horsies_charge_refused_start`: the same for a start refused for good,
 //!   from CLAIMED or from RUNNING (the claimed-row rule `CHARGE`).
-//! - `horsies_finish_workflow_success`: the attempt row, the history row and
+//! - `horsies_finish_graph_node_task_success`: the attempt row, the history row and
 //!   the phase-2 record of a workflow task's success.
 //!
 //! Each function takes the task advisory lock, then the row lock under the
@@ -103,12 +103,12 @@ static CHARGE_REFUSED_START: TypedStatement = TypedStatement::new(
     ],
 );
 
-/// `horsies_finish_workflow_success`. Parameters in order: task id, worker
+/// `horsies_finish_graph_node_task_success`. Parameters in order: task id, worker
 /// id, claim generation, result, attempt placement kind, slot wait in
 /// microseconds.
 static FINISH_WORKFLOW_SUCCESS: TypedStatement = TypedStatement::new(
     "finish_workflow_success",
-    "SELECT * FROM horsies_finish_workflow_success($1, $2, $3, $4, $5, $6)",
+    "SELECT * FROM horsies_finish_graph_node_task_success($1, $2, $3, $4, $5, $6)",
     &[
         ParameterType::Uuid,
         ParameterType::Text,

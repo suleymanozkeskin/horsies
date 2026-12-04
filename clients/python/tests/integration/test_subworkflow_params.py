@@ -1,6 +1,6 @@
 """The params choice that a workflow start stores on a sub-workflow node.
 
-``horsies_workflow_tasks.sub_workflow_params`` is ``GIVEN`` when the node
+``horsies_graph_nodes.child_input_given`` is ``GIVEN`` when the node
 definition was given params for the child's ``build_with`` (its ``kwargs``),
 ``NOT_GIVEN`` when it was given none, and NULL on a task node. ``args_from``
 does not count: the engine injects those values. The workflow start and the
@@ -108,13 +108,13 @@ async def _params(session: AsyncSession, workflow_id: str) -> dict[int, str | No
     rows = (
         await session.execute(
             text("""
-                SELECT task_index, sub_workflow_params FROM horsies_workflow_tasks
-                WHERE workflow_id = :wf
+                SELECT node_index, child_input_given FROM horsies_graph_nodes
+                WHERE run_id = :wf
             """),
             {'wf': workflow_id},
         )
     ).fetchall()
-    return {row.task_index: row.sub_workflow_params for row in rows}
+    return {row.node_index: row.child_input_given for row in rows}
 
 
 @pytest.mark.asyncio(loop_scope='function')
@@ -171,7 +171,7 @@ class TestSubWorkflowParams:
         handle = await start_ok(spec, broker)
         child_id = (
             await session.execute(
-                text('SELECT id FROM horsies_workflows WHERE parent_workflow_id = :p'),
+                text('SELECT id FROM horsies_runs WHERE parent_run_id = :p'),
                 {'p': handle.workflow_id},
             )
         ).scalar_one()

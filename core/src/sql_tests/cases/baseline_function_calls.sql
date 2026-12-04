@@ -12,7 +12,7 @@ CREATE FUNCTION fixture_task(
         created_at, command_fingerprint_version, command_fingerprint, idempotency_key_digest, status, enqueued_at,
         claimed_at, claimed_by_worker_id, claim_expires_at, started_at, finalizing_at, finalizing_by_worker_id,
         worker_pid, worker_hostname, worker_process_name, retry_count, max_retries, next_retry_at, good_until,
-        is_workflow_task, updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
+        task_origin, updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
     ) VALUES (
         p_id, 'fixture.task', 'default', 100, '{"x":1}', NULL, 'ISOLATED', 'forever', now(),
         now(),
@@ -28,33 +28,33 @@ CREATE FUNCTION fixture_task(
         CASE WHEN p_status = 'RUNNING' THEN 'host' END,
         CASE WHEN p_status = 'RUNNING' THEN 'proc' END,
         0, 1, NULL, p_good_until,
-        p_is_workflow, now(), TRUE, NULL, NULL
+        CASE WHEN p_is_workflow THEN 'GRAPH_NODE' ELSE 'PLAIN' END, now(), TRUE, NULL, NULL
     )
 $$;
 
 CREATE FUNCTION fixture_workflow(p_id uuid, p_status text) RETURNS void LANGUAGE sql AS $$
-    INSERT INTO horsies_workflows (
-        id, name, definition_key, status, on_error, output_task_index, success_policy, result, error,
-        parent_workflow_id, parent_task_index, root_workflow_id, depth, sent_at, created_at, started_at,
-        completed_at, updated_at
+    INSERT INTO horsies_runs (
+        id, name, definition_key, status, on_error, output_node_index, success_policy, result, error,
+        parent_run_id, parent_node_index, root_run_id, depth, sent_at, created_at, started_at,
+        completed_at, updated_at, form, build_stage
     ) VALUES (
         p_id, 'fixture.workflow', NULL, p_status, 'fail', NULL, NULL, NULL, NULL,
-        NULL, NULL, p_id, 0, now(), now(), now(), NULL, now()
+        NULL, NULL, p_id, 0, now(), now(), now(), NULL, now(), 'GRAPH', 'BUILT'
     )
 $$;
 
 CREATE FUNCTION fixture_node(p_id uuid, p_workflow uuid, p_index integer, p_status text, p_task uuid)
 RETURNS void LANGUAGE sql AS $$
-    INSERT INTO horsies_workflow_tasks (
-        id, workflow_id, task_index, node_id, task_name, input, queue_name, priority, dependencies, args_from,
-        workflow_ctx_from, allow_failed_deps, join_type, min_success, task_options, max_retries, execution,
-        good_until, retention_class_key, downstream_subworkflow, status, task_id, is_subworkflow, sub_workflow_id,
-        sub_workflow_name, sub_definition_key, sub_workflow_params, sub_workflow_summary, result, error,
+    INSERT INTO horsies_graph_nodes (
+        id, run_id, node_index, node_id, task_name, input, queue_name, priority, dependencies, args_from,
+        context_from, allow_failed_dependencies, join_type, min_success, task_options, max_retries, execution,
+        good_until, retention_class_key, downstream_child_graph, status, task_id, node_kind, child_run_id,
+        child_workflow_name, child_builder_name, child_input_given, child_run_summary, result, error,
         created_at, started_at, completed_at
     ) VALUES (
         p_id, p_workflow, p_index, 'node_' || p_index, 'fixture.task', '{"x":1}', 'default', 100, '{}', NULL,
-        NULL, FALSE, 'all', NULL, NULL, 1, 'ISOLATED',
-        NULL, 'forever', 'NONE', p_status, p_task, FALSE, NULL, NULL,
+        NULL, 'NONE', 'all', NULL, NULL, 1, 'ISOLATED',
+        NULL, 'forever', 'NONE', p_status, p_task, 'TASK', NULL, NULL,
         NULL, NULL, NULL, NULL, NULL, now(), NULL,
         NULL
     )
@@ -95,7 +95,7 @@ SELECT expect_value(
 );
 
 -- Non-runnable lookup and the success completions.
-SELECT * FROM horsies_find_non_runnable_workflow_tasks(ARRAY['00000000-0000-7000-8000-000000000001'::uuid]);
+SELECT * FROM horsies_find_non_runnable_graph_node_tasks(ARRAY['00000000-0000-7000-8000-000000000001'::uuid]);
 UPDATE horsies_tasks SET status = 'RUNNING', claim_expires_at = NULL, started_at = now(),
     worker_pid = 1, worker_hostname = 'h', worker_process_name = 'p'
 WHERE id = '00000000-0000-7000-8000-000000000001';
@@ -164,7 +164,7 @@ SELECT expect_value(
 
 -- Pending expiry: one plain task and one workflow task with its deferred phase-2 record.
 SELECT fixture_task('00000000-0000-7000-8000-000000000009', 'PENDING', NULL, FALSE, now() - interval '1 minute');
-SELECT fixture_workflow('00000000-0000-7000-8000-0000000000a1', 'RUNNING');
+SELECT fixture_workflow('00000000-0000-7000-8000-0000000000a1', 'ACTIVE');
 SELECT fixture_task('00000000-0000-7000-8000-00000000000a', 'PENDING', NULL, TRUE, now() - interval '1 minute');
 SELECT fixture_node(
     '00000000-0000-7000-8000-0000000000b1', '00000000-0000-7000-8000-0000000000a1', 0, 'ENQUEUED',
@@ -177,7 +177,7 @@ SELECT expect_value(
 );
 SELECT expect_value(
     'pending record',
-    (SELECT terminalization_kind || ':' || recovery_source FROM horsies_workflow_phase2_pending
+    (SELECT terminalization_kind || ':' || recovery_source FROM horsies_run_phase2_pending
      WHERE task_id = '00000000-0000-7000-8000-00000000000a'),
     'EXPIRE_PENDING:HISTORY'
 );
@@ -219,7 +219,7 @@ SELECT fixture_node(
 );
 SELECT expect_value(
     'finish_workflow_success',
-    (SELECT outcome FROM horsies_finish_workflow_success(
+    (SELECT outcome FROM horsies_finish_graph_node_task_success(
         '00000000-0000-7000-8000-00000000000c', 'w1',
         (SELECT claimed_at FROM horsies_tasks WHERE id = '00000000-0000-7000-8000-00000000000c'), '{"ok":1}',
         'NOT_OBSERVED', NULL)),
@@ -291,7 +291,7 @@ SELECT fixture_node(
 );
 SELECT expect_value(
     'abandon_nodes_of_paused_workflows',
-    (SELECT count(*)::text FROM horsies_abandon_nodes_of_paused_workflows(
+    (SELECT count(*)::text FROM horsies_abandon_nodes_of_paused_runs(
         ARRAY['00000000-0000-7000-8000-0000000000a2'::uuid])),
     '1'
 );
@@ -303,7 +303,7 @@ SELECT fixture_node(
 );
 SELECT expect_value(
     'cancel_nodes_of_cancelled_workflow',
-    (SELECT count(*)::text FROM horsies_cancel_nodes_of_cancelled_workflow(
+    (SELECT count(*)::text FROM horsies_cancel_nodes_of_cancelled_run(
         ARRAY['00000000-0000-7000-8000-0000000000a3'::uuid])),
     '1'
 );

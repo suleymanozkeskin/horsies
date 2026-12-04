@@ -23,7 +23,7 @@ const CASES_SQL: &str = include_str!("cases/send_in_cases.sql");
 const SETUP_SQL: &str = r#"
 CREATE FUNCTION horsies_task_provenance_staged(p_task_id uuid)
 RETURNS TABLE (
-    task_id uuid, status text, terminal_at timestamptz, terminalization_kind text, is_workflow_task boolean,
+    task_id uuid, status text, terminal_at timestamptz, terminalization_kind text, task_origin text,
     command_fingerprint_version smallint, command_fingerprint bytea, sent_at timestamptz
 )
 LANGUAGE sql STABLE AS $$
@@ -54,7 +54,7 @@ LANGUAGE sql AS $$
     SELECT e.outcome || ':' || e.task_id::text
     FROM horsies_enqueue_task(
         p_id, 'sin2.task', 'q_sin2', 100, '{}', NULL, 'ISOLATED', 'forever', TRUE, 3, NULL, now(), 'NOW', NULL, NULL,
-        1::smallint, sha256(p_fingerprint_seed::bytea), 'FIRST_RUN', NULL, NULL, 'KEYED', sha256(p_key_seed::bytea),
+        1::smallint, sha256(p_fingerprint_seed::bytea), 'ORIGINAL', NULL, NULL, 'KEYED', sha256(p_key_seed::bytea),
         1::smallint, interval '1 hour', 'FIRST', 'NO_CARRIER', NULL, NULL, build_release_line()
     ) e
 $$;

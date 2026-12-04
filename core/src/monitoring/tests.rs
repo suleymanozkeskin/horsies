@@ -12,6 +12,7 @@ use crate::test_support::history::{covered_history_instant, stored_class_key, Se
 use crate::test_support::migrated_pool;
 use crate::test_support::sql::{self, TestPool, TestPoolOptions};
 use crate::test_support::terminal_writes::{self, TerminalFailure};
+use crate::worker::executor::protocol::TaskOrigin;
 
 use super::*;
 
@@ -294,7 +295,7 @@ fn every_w2_model_serializes_the_contract_field_set() {
         priority: 100,
         retry_count: 0,
         max_retries: 0,
-        is_workflow_task: false,
+        task_origin: TaskOrigin::Plain,
         error_code: None,
         error_category: None,
         worker_hostname: None,
@@ -327,7 +328,7 @@ fn every_w2_model_serializes_the_contract_field_set() {
         workflow_id: task_id,
         workflow_name: "w".to_owned(),
         definition_key: None,
-        status: "RUNNING".to_owned(),
+        status: "ACTIVE".to_owned(),
         created_at: Some(now),
         completed_at: None,
         wall_seconds: Some(Duration::zero()),
@@ -562,7 +563,7 @@ fn every_w2_model_serializes_the_contract_field_set() {
                 "priority",
                 "retry_count",
                 "max_retries",
-                "is_workflow_task",
+                "task_origin",
                 "error_code",
                 "error_category",
                 "worker_hostname",
@@ -588,7 +589,7 @@ fn every_w2_model_serializes_the_contract_field_set() {
                 task_name: "t".to_owned(),
                 queue: "q".to_owned(),
                 priority: 100,
-                is_workflow_task: false,
+                task_origin: TaskOrigin::Plain,
                 error_category: None,
                 attempts: vec![attempt],
                 workflow_id: None,
@@ -599,7 +600,7 @@ fn every_w2_model_serializes_the_contract_field_set() {
                 "task_name",
                 "queue",
                 "priority",
-                "is_workflow_task",
+                "task_origin",
                 "error_category",
                 "attempts",
                 "workflow_id",
@@ -863,7 +864,7 @@ struct TaskSeed {
     retry_count: i32,
     enqueued_seconds_ago: i64,
     started_seconds_ago: Option<i64>,
-    workflow_task: bool,
+    origin: TaskOrigin,
 }
 
 #[derive(Debug, Clone)]
@@ -929,7 +930,7 @@ impl TaskSeed {
             retry_count: 0,
             enqueued_seconds_ago: 60,
             started_seconds_ago: None,
-            workflow_task: false,
+            origin: TaskOrigin::Plain,
         }
     }
 
@@ -949,7 +950,7 @@ async fn seed_task(pool: &TestPool, seed: &TaskSeed) {
     sql::query(
         "INSERT INTO horsies_tasks (
             id, task_name, queue_name, priority, input, status, sent_at, enqueued_at,
-            started_at, claimed_at, claimed_by_worker_id, is_workflow_task, retry_count,
+            started_at, claimed_at, claimed_by_worker_id, task_origin, retry_count,
             max_retries, command_fingerprint_version, command_fingerprint, retention_class_key,
             retain_rerun_input, created_at, updated_at, execution, claim_expires_at,
             worker_pid, worker_hostname, worker_process_name
@@ -958,8 +959,8 @@ async fn seed_task(pool: &TestPool, seed: &TaskSeed) {
             CASE WHEN $6::bigint IS NULL THEN NULL
                   ELSE NOW() - make_interval(secs => $6) END,
             CASE WHEN $7::text IS NULL THEN NULL ELSE NOW() END, $7, $8, $9, 3,
-            CASE WHEN $8 THEN NULL ELSE 1 END,
-            CASE WHEN $8 THEN NULL ELSE decode(repeat('0a', 32), 'hex') END, 'forever', FALSE,
+            CASE WHEN $8 = 'GRAPH_NODE' THEN NULL ELSE 1 END,
+            CASE WHEN $8 = 'GRAPH_NODE' THEN NULL ELSE decode(repeat('0a', 32), 'hex') END, 'forever', FALSE,
             NOW(), NOW(), 'ISOLATED',
             CASE WHEN $4 = 'CLAIMED' THEN NOW() + interval '1 hour' END,
             CASE WHEN $4 = 'RUNNING' THEN 4242 END,
@@ -974,7 +975,7 @@ async fn seed_task(pool: &TestPool, seed: &TaskSeed) {
     .bind(seed.enqueued_seconds_ago)
     .bind(seed.started_seconds_ago)
     .bind(&seed.worker)
-    .bind(seed.workflow_task)
+    .bind(seed.origin.as_str())
     .bind(seed.retry_count)
     .execute(pool)
     .await
@@ -1033,7 +1034,7 @@ async fn fail_task(pool: &TestPool, task_id: Uuid, code: &str) {
 async fn clean_w2(pool: &TestPool, scope: &TestScope) {
     let pattern = scope.pattern();
     for statement in [
-        "DELETE FROM horsies_workflows WHERE name LIKE $1",
+        "DELETE FROM horsies_runs WHERE name LIKE $1",
         "DELETE FROM horsies_schedule_state WHERE schedule_name LIKE $1",
         "DELETE FROM horsies_task_history WHERE task_name LIKE $1",
         "DELETE FROM horsies_tasks WHERE task_name LIKE $1",
@@ -1064,14 +1065,14 @@ async fn live_and_history_aggregates_merge_before_caps() {
     sql::query(
         "INSERT INTO horsies_tasks (
              id, task_name, queue_name, priority, input, execution, status,
-             sent_at, enqueued_at, is_workflow_task,
+             sent_at, enqueued_at, task_origin,
              retry_count, max_retries,
              command_fingerprint_version, command_fingerprint,
              retention_class_key, retain_rerun_input, created_at, updated_at
          )
          SELECT gen_random_uuid(), $1 || lpad((g % 50)::text, 3, '0'),
                 $2, 100, 'null', 'ISOLATED', 'PENDING', NOW(),
-                NOW() - make_interval(secs => g), FALSE, 0, 3,
+                NOW() - make_interval(secs => g), 'PLAIN', 0, 3,
                 1, decode(repeat('0b', 32), 'hex'),
                 'forever', FALSE, NOW(), NOW()
          FROM generate_series(1, 100) AS g",
@@ -1568,17 +1569,17 @@ async fn the_stored_allow_failed_deps_column_reads_as_allow_failed_dependencies(
     clean_w2(&pool, &scope).await;
     let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
     let workflow_id = Uuid::new_v4();
-    seed_workflow(&pool, workflow_id, &scope.workflow("tolerant"), "RUNNING").await;
+    seed_workflow(&pool, workflow_id, &scope.workflow("tolerant"), "ACTIVE").await;
     seed_node(&pool, &scope, workflow_id, 0, "COMPLETED", &[], None, None).await;
     seed_node(&pool, &scope, workflow_id, 1, "FAILED", &[0], None, None).await;
     sql::query(
-        "UPDATE horsies_workflow_tasks SET allow_failed_deps = TRUE
-         WHERE workflow_id = $1 AND task_index = 1",
+        "UPDATE horsies_graph_nodes SET allow_failed_dependencies = 'ALL'
+         WHERE run_id = $1 AND node_index = 1",
     )
     .bind(workflow_id)
     .execute(&pool)
     .await
-    .expect("set the stored allow_failed_deps column");
+    .expect("set the stored allow_failed_dependencies column");
 
     let detail = get_workflow_run(&broker, workflow_id)
         .await
@@ -1601,13 +1602,13 @@ async fn the_stored_allow_failed_deps_column_reads_as_allow_failed_dependencies(
 
 async fn seed_workflow(pool: &TestPool, workflow_id: Uuid, name: &str, status: &str) {
     sql::query(
-        "INSERT INTO horsies_workflows (
+        "INSERT INTO horsies_runs (
              id, name, status, on_error, definition_key, depth,
-             root_workflow_id, sent_at, created_at, started_at, updated_at
+             root_run_id, sent_at, created_at, started_at, updated_at, form, build_stage
          ) VALUES (
              $1, $2, $3, 'fail', 'w2.definition.v1', 0, $1,
              NOW(), NOW() - INTERVAL '120 seconds',
-             NOW() - INTERVAL '60 seconds', NOW()
+             NOW() - INTERVAL '60 seconds', NOW(), 'GRAPH', 'BUILT'
          )",
     )
     .bind(workflow_id)
@@ -1629,15 +1630,15 @@ async fn seed_node(
     child_id: Option<Uuid>,
 ) {
     sql::query(
-        "INSERT INTO horsies_workflow_tasks (
-            downstream_subworkflow, id, workflow_id, task_index, node_id, task_name, input, queue_name, priority,
-            dependencies, allow_failed_deps, join_type, status, task_id, is_subworkflow,
-            sub_workflow_params, sub_workflow_id, created_at, started_at, completed_at,
+        "INSERT INTO horsies_graph_nodes (
+            downstream_child_graph, id, run_id, node_index, node_id, task_name, input, queue_name, priority,
+            dependencies, allow_failed_dependencies, join_type, status, task_id, node_kind,
+            child_input_given, child_run_id, created_at, started_at, completed_at,
             max_retries, execution,
             retention_class_key
         ) VALUES (
-            'NONE', $1, $2, $3, $8 || $3, $8 || 'node_task', 'null', $9, 100, $4, FALSE, 'all', $5, $6,
-            $7 IS NOT NULL, CASE WHEN $7 IS NOT NULL THEN 'NOT_GIVEN' END, $7, NOW(),
+            'NONE', $1, $2, $3, $8 || $3, $8 || 'node_task', 'null', $9, 100, $4, 'NONE', 'all', $5, $6,
+            CASE WHEN $7 IS NOT NULL THEN 'CHILD_GRAPH' ELSE 'TASK' END, CASE WHEN $7 IS NOT NULL THEN 'NOT_GIVEN' END, $7, NOW(),
             CASE WHEN $5 IN ('RUNNING', 'COMPLETED', 'FAILED')
                   THEN NOW() - INTERVAL '30 seconds' ELSE NULL END,
             CASE WHEN $5 IN ('COMPLETED', 'FAILED')
@@ -1668,11 +1669,11 @@ async fn task_detail_uses_live_attempts_then_digest_verified_history() {
     clean_w2(&pool, &scope).await;
     let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
     let workflow_id = Uuid::new_v4();
-    seed_workflow(&pool, workflow_id, &scope.workflow("detail"), "RUNNING").await;
+    seed_workflow(&pool, workflow_id, &scope.workflow("detail"), "ACTIVE").await;
     // The second run: attempt 1 failed and was retried, and the failure of
     // this run writes attempt 2.
     let mut task = scope.running("detail_task");
-    task.workflow_task = true;
+    task.origin = TaskOrigin::GraphNode;
     task.error_code = Some("TASK_EXCEPTION".to_owned());
     task.retry_count = 1;
     seed_task(&pool, &task).await;
@@ -1777,11 +1778,11 @@ async fn workflow_graph_node_and_schedule_reads_match_the_contract() {
     let child = Uuid::new_v4();
     let root_name = scope.workflow("root");
     let child_name = scope.workflow("child");
-    seed_workflow(&pool, root, &root_name, "RUNNING").await;
+    seed_workflow(&pool, root, &root_name, "ACTIVE").await;
     seed_workflow(&pool, child, &child_name, "FAILED").await;
     sql::query(
-        "UPDATE horsies_workflows
-         SET parent_workflow_id = $1, parent_task_index = 2, root_workflow_id = $1, depth = 1
+        "UPDATE horsies_runs
+         SET parent_run_id = $1, parent_node_index = 2, root_run_id = $1, depth = 1
          WHERE id = $2",
     )
     .bind(root)
@@ -1814,7 +1815,7 @@ async fn workflow_graph_node_and_schedule_reads_match_the_contract() {
         &broker,
         &WorkflowRunsQuery::new()
             .with_workflow_name(Some(root_name.clone()))
-            .with_status(Some("RUNNING".to_owned())),
+            .with_status(Some(crate::RunState::Active)),
     )
     .await
     .expect("W2 workflow runs");
@@ -1825,7 +1826,7 @@ async fn workflow_graph_node_and_schedule_reads_match_the_contract() {
         .is_some_and(|wall| wall >= Duration::seconds(120)));
     assert!(list_workflow_runs(
         &broker,
-        &WorkflowRunsQuery::new().with_status(Some("NOT_A_STATUS".to_owned())),
+        &WorkflowRunsQuery::new().with_status(Some(crate::RunState::Expired)),
     )
     .await
     .unwrap()

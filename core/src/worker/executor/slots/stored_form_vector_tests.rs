@@ -25,7 +25,7 @@ fn claimed(vector: &ErrorVector) -> ClaimedTask {
         queue_name: "default".to_owned(),
         claimed_at: Utc.with_ymd_and_hms(2026, 8, 12, 9, 10, 0).unwrap(),
         execution: ExecutionClass::SharedAsync,
-        kind: TaskKind::Plain,
+        task_origin: TaskOrigin::Plain,
         retry: RetryFacts {
             retry_count: 0,
             max_retries: 0,

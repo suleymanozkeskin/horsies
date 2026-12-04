@@ -181,7 +181,7 @@ class TestSetRunning:
         ]
 
     def test_a_workflow_task_starts_with_the_same_call(self) -> None:
-        """The function reads is_workflow_task from the locked row and
+        """The function reads task_origin from the locked row and
         writes the node in the same statement."""
         handle = _Handle(starts=[_STARTED])
 
@@ -297,7 +297,7 @@ class TestMissedStart:
         """The stop is one statement after the start, whose row lock ended
         with its statement."""
         handle = _Handle(
-            starts=[_missed('WORKFLOW_PAUSED')],
+            starts=[_missed('RUN_PAUSED')],
             stops=[_stopped('ABANDONED', 'APPLIED')],
         )
 
@@ -311,7 +311,7 @@ class TestMissedStart:
 
     def test_a_cancelled_workflow_stops_the_task_under_the_claim_fence(self) -> None:
         handle = _Handle(
-            starts=[_missed('WORKFLOW_CANCELLED')],
+            starts=[_missed('RUN_CANCELLED')],
             stops=[_stopped('CANCELLED', 'APPLIED')],
         )
 
@@ -325,10 +325,10 @@ class TestMissedStart:
         }
 
     def test_an_expired_workflow_stops_the_task_under_the_claim_fence(self) -> None:
-        """A start that misses with WORKFLOW_EXPIRED takes the stop of a
+        """A start that misses with RUN_EXPIRED takes the stop of a
         cancelled workflow: one stop call, fenced to the claim generation."""
         handle = _Handle(
-            starts=[_missed('WORKFLOW_EXPIRED')],
+            starts=[_missed('RUN_EXPIRED')],
             stops=[_stopped('CANCELLED', 'APPLIED')],
         )
 
@@ -373,7 +373,7 @@ class TestMissedStart:
         self,
     ) -> None:
         handle = _Handle(
-            starts=[_missed('WORKFLOW_PAUSED'), _STARTED],
+            starts=[_missed('RUN_PAUSED'), _STARTED],
             stops=[_record(core.ResumedBeforeStart)],
         )
 
@@ -389,7 +389,7 @@ class TestMissedStart:
 
     def test_a_failed_stop_is_ownership_unconfirmed(self) -> None:
         handle = _Handle(
-            starts=[_missed('WORKFLOW_PAUSED')],
+            starts=[_missed('RUN_PAUSED')],
             stops=[
                 _record(core.StopBeforeStartFailed, message='connection lost', kind='UNCONFIRMED'),
             ],
@@ -399,7 +399,7 @@ class TestMissedStart:
 
     def test_a_stop_refused_for_good_is_start_refused(self) -> None:
         handle = _Handle(
-            starts=[_missed('WORKFLOW_PAUSED')],
+            starts=[_missed('RUN_PAUSED')],
             stops=[
                 _record(
                     core.StopBeforeStartFailed,

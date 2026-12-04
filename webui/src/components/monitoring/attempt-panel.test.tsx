@@ -18,7 +18,7 @@ function task(attempts: TaskAttempt[], leaf: Partial<TaskRow> = {}): TaskDetail 
     task_name: 'sync_supplier_feed',
     queue: 'analytics',
     priority: 90,
-    is_workflow_task: false,
+    task_origin: 'PLAIN',
     error_category: 'OPERATIONAL',
     attempts,
     workflow_id: null,

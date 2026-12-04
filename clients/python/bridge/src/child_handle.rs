@@ -226,7 +226,7 @@ impl CoreChildHandle {
     }
 
     /// Stop a claimed workflow task whose start missed
-    /// (`horsies_workflow_task_stop_before_start`): `StoppedBeforeStart`,
+    /// (`horsies_run_task_stop_before_start`): `StoppedBeforeStart`,
     /// `ResumedBeforeStart`, or `StopBeforeStartFailed`. Writes, in one
     /// statement, checked out as reserved work. The function judges the task
     /// again under its own locks: the expiry, the abandon of a PAUSED

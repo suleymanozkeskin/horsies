@@ -30,6 +30,7 @@ use crate::test_support::sql::{self, TestPool};
 use crate::worker::execution::{
     finalize_workflow_phase, FinalizeError, FinalizeStage, PhaseTwoForm,
 };
+use crate::worker::executor::protocol::TaskOrigin;
 
 const QUEUE: &str = "lifecycle_autocommit";
 const CHANNEL: &str = "task_queue_lifecycle_autocommit";
@@ -253,7 +254,7 @@ async fn plain_phase_two(broker: &PostgresBroker) -> Result<(), FinalizeError> {
         Uuid::new_v4(),
         crate::worker::executor::slots::AttemptLog::FIRST_UNTRACED,
         QUEUE,
-        false,
+        TaskOrigin::Plain,
         false,
         PhaseTwoForm::NotKnown,
     )

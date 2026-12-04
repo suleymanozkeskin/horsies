@@ -37,6 +37,7 @@ use crate::broker::health::{
     WorkerPongPayload, WorkerStateSnapshot, WORKER_PING_CHANNEL,
 };
 use crate::broker::history_reads::{read_history_detail, read_task_result, ResultReaderSeen};
+use crate::broker::migrations::InstallThroughError;
 use crate::broker::release_line::{
     check_line_at_first_operation, classify_missing_function, classify_producer_failure,
     migrating_advance_of, refused_with_record_on_pool, AdvanceWithdrawn, LineAdmission,
@@ -117,7 +118,7 @@ mod sent_input_tests {
     fn a_sent_input_with_an_engine_key_is_refused() {
         for input in [
             r#"{"x": {"__h_task_result__": true}}"#,
-            r#"{"__h_workflow_ctx__": {}}"#,
+            r#"{"__h_graph_context__": {}}"#,
             r#"[{"a": [{"__builtin_task_code__": "X"}]}]"#,
             r#"{"x": NaN}"#,
         ] {
@@ -1507,6 +1508,35 @@ impl PostgresBroker {
         .await
     }
 
+    /// Installs the embedded chain on an empty database through migration
+    /// `through` (included), as a build whose chain ends there leaves it
+    /// ([`crate::broker::migrations::install_chain_through_on`]): the version
+    /// rows, this handle's family row and the first release line row (the
+    /// line before this build's when the migrations stop before this build's
+    /// line). It runs no advance and no later migration. Only the fault
+    /// harness calls it, to build the database of a row at a version before
+    /// a migration that cannot be undone. Writes under the fleet install
+    /// lock.
+    ///
+    /// Errors: [`InstallThroughError`]; each variant states what remains
+    /// true.
+    pub async fn install_chain_through(&self, through: i64) -> Result<(), InstallThroughError> {
+        let (open, _write) = self.core.pools_for_write().map_err(|cause| {
+            InstallThroughError::PoolSettingsRefused {
+                version: through,
+                cause,
+            }
+        })?;
+        crate::broker::migrations::install_chain_through_on(
+            open.pools().session_work(),
+            self.client_family,
+            through,
+            crate::broker::migrations::InstallLockPlan::fleet(),
+            self.statement_log,
+        )
+        .await
+    }
+
     /// `horsies upgrade --withdraw`: withdraw an advance request of the
     /// database that no running `horsies upgrade` holds, at once
     /// (`release_line::upgrade::run::withdraw_advance`). The fleet stays at
@@ -2705,7 +2735,7 @@ impl PostgresBroker {
     /// The claimed tasks of a claim pass that must not be dispatched because
     /// their workflow is PAUSED or CANCELLED, after the settle wrote what
     /// each of them needs, through
-    /// `horsies_workflow_claimed_tasks_settle`
+    /// `horsies_run_claimed_tasks_settle`
     /// ([`crate::broker::workflow_claim_settle`]):
     /// - PAUSED: this worker's claim at its claim generation is abandoned,
     ///   and the node of an abandoned task goes back to READY with no task;
@@ -4010,7 +4040,7 @@ mod fused_finalize_tests {
                 status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
                 started_at, finalizing_at, finalizing_by_worker_id,
                 worker_pid, worker_hostname, worker_process_name,
-                retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+                retry_count, max_retries, next_retry_at, good_until, task_origin,
                 updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
             ) VALUES (
                 $1, 'fused_task', 'default', 100, 'null', NULL, 'ISOLATED',
@@ -4019,7 +4049,7 @@ mod fused_finalize_tests {
                 $2, NOW(), CASE WHEN $3 IS NOT NULL THEN NOW() END, $3, CASE WHEN $2 = 'CLAIMED' THEN NOW() + interval '1 minute' END,
                 NOW(), NULL, NULL,
                 123, 'host1', 'worker-123',
-                $4, 3, NULL, NULL, FALSE,
+                $4, 3, NULL, NULL, 'PLAIN',
                 NOW(), FALSE, NULL, NULL
             )",
         )
@@ -4208,7 +4238,7 @@ mod prestart_expiry_tests {
                 status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
                 started_at, finalizing_at, finalizing_by_worker_id,
                 worker_pid, worker_hostname, worker_process_name,
-                retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+                retry_count, max_retries, next_retry_at, good_until, task_origin,
                 updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
             ) VALUES (
                 $1, 'hb_task', 'default', 100, 'null', NULL, 'ISOLATED',
@@ -4217,7 +4247,7 @@ mod prestart_expiry_tests {
                 'CLAIMED', NOW(), NOW(), $2, NOW() + interval '1 minute',
                 NULL, NULL, NULL,
                 NULL, NULL, NULL,
-                0, 3, NULL, NULL, FALSE,
+                0, 3, NULL, NULL, 'PLAIN',
                 NOW(), FALSE, NULL, NULL
             )",
         )
@@ -4376,7 +4406,7 @@ mod filter_non_runnable_tests {
 
     /// The bounded lookup of the interim function.
     const FIND_NON_RUNNABLE_WORKFLOW_TASKS_SQL: &str =
-        "SELECT id, status FROM horsies_find_non_runnable_workflow_tasks($1)";
+        "SELECT id, status FROM horsies_find_non_runnable_graph_node_tasks($1)";
 
     #[tokio::test]
     async fn bounded_lookup_preserves_rows_for_duplicates_missing_links_and_status_changes() {
@@ -4387,10 +4417,10 @@ mod filter_non_runnable_tests {
             .await
             .unwrap();
         let mut ids = Vec::new();
-        for status in ["PAUSED", "CANCELLED", "RUNNING"] {
+        for status in ["PAUSED", "CANCELLED", "ACTIVE"] {
             let workflow_id = Uuid::new_v4();
             sql::query(
-                "INSERT INTO horsies_workflows(id,name,status,on_error,depth,root_workflow_id,sent_at,created_at,updated_at) VALUES($1,'lookup_test',$2,'fail',0,$1,NOW(),NOW(),NOW())",
+                "INSERT INTO horsies_runs(id,name,status,on_error,depth,root_run_id,sent_at,created_at,updated_at, form, build_stage) VALUES($1,'lookup_test',$2,'fail',0,$1,NOW(),NOW(),NOW(), 'GRAPH', 'BUILT')",
             )
             .bind(workflow_id)
             .bind(status)
@@ -4400,7 +4430,7 @@ mod filter_non_runnable_tests {
             for index in 0..2 {
                 let task_id = Uuid::new_v4();
                 ids.push(task_id);
-                sql::query("INSERT INTO horsies_workflow_tasks(downstream_subworkflow, id,workflow_id,task_index,node_id,task_name,input,queue_name,priority,dependencies,allow_failed_deps,join_type,status,is_subworkflow,max_retries,execution,retention_class_key,task_id,created_at) VALUES('NONE', $1,$2,$3,$4,'lookup_test','null','default',100,'{}',FALSE,'all','ENQUEUED',FALSE,0,'ISOLATED','forever',$5,NOW())")
+                sql::query("INSERT INTO horsies_graph_nodes(downstream_child_graph, id,run_id,node_index,node_id,task_name,input,queue_name,priority,dependencies,allow_failed_dependencies,join_type,status,node_kind,max_retries,execution,retention_class_key,task_id,created_at) VALUES('NONE', $1,$2,$3,$4,'lookup_test','null','default',100,'{}','NONE','all','ENQUEUED','TASK',0,'ISOLATED','forever',$5,NOW())")
                     .bind(Uuid::new_v4()).bind(workflow_id).bind(index)
                     .bind(format!("node_{index}")).bind(task_id)
                     .execute(&mut *tx).await.unwrap();
@@ -4412,7 +4442,7 @@ mod filter_non_runnable_tests {
                             status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
                             started_at, finalizing_at, finalizing_by_worker_id,
                             worker_pid, worker_hostname, worker_process_name,
-                            retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+                            retry_count, max_retries, next_retry_at, good_until, task_origin,
                             updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
                         ) VALUES (
                             $1, 'lookup_test', 'default', 100, 'null', NULL, 'ISOLATED',
@@ -4421,14 +4451,14 @@ mod filter_non_runnable_tests {
                             'PENDING', NOW(), NULL, NULL, NULL,
                             NULL, NULL, NULL,
                             NULL, NULL, NULL,
-                            0, 3, NULL, NULL, FALSE,
+                            0, 3, NULL, NULL, 'PLAIN',
                             NOW(), FALSE, NULL, NULL
                         )")
                         .bind(task_id).execute(&mut *tx).await.unwrap();
                 }
             }
         }
-        let original = "SELECT t.id,w.status FROM horsies_tasks t JOIN horsies_workflow_tasks wt ON wt.task_id=t.id JOIN horsies_workflows w ON w.id=wt.workflow_id WHERE t.id=ANY($1) AND w.status IN ('PAUSED','CANCELLED')";
+        let original = "SELECT t.id,w.status FROM horsies_tasks t JOIN horsies_graph_nodes wt ON wt.task_id=t.id JOIN horsies_runs w ON w.id=wt.run_id WHERE t.id=ANY($1) AND w.status IN ('PAUSED','CANCELLED')";
         for input in [
             Vec::<Option<Uuid>>::new(),
             vec![None],
@@ -4456,7 +4486,7 @@ mod filter_non_runnable_tests {
             .await
             .unwrap();
         assert!(absent.is_empty());
-        sql::query("UPDATE horsies_workflows SET status='RUNNING' WHERE name='lookup_test'")
+        sql::query("UPDATE horsies_runs SET status='ACTIVE' WHERE name='lookup_test'")
             .execute(&mut *tx)
             .await
             .unwrap();
@@ -4483,12 +4513,12 @@ mod filter_non_runnable_tests {
         let task_id = Uuid::new_v4();
 
         sql::query(
-            "INSERT INTO horsies_workflows (
-                id, name, status, on_error, output_task_index,
-                definition_key, depth, root_workflow_id,
-                sent_at, created_at, started_at, updated_at
+            "INSERT INTO horsies_runs (
+                id, name, status, on_error, output_node_index,
+                definition_key, depth, root_run_id,
+                sent_at, created_at, started_at, updated_at, form, build_stage
             ) VALUES ($1, 'c15_wf', 'PAUSED', 'fail', NULL, 'test.c15.v1', 0, $1,
-                      NOW(), NOW(), NOW(), NOW())",
+                      NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')",
         )
         .bind(wf_id)
         .execute(&pool)
@@ -4496,14 +4526,14 @@ mod filter_non_runnable_tests {
         .expect("insert workflow");
 
         sql::query(
-            "INSERT INTO horsies_workflow_tasks (
-                downstream_subworkflow, id, workflow_id, task_index, node_id, task_name, input,
-                queue_name, priority, dependencies, allow_failed_deps, join_type,
-                status, is_subworkflow, max_retries, execution, retention_class_key,
+            "INSERT INTO horsies_graph_nodes (
+                downstream_child_graph, id, run_id, node_index, node_id, task_name, input,
+                queue_name, priority, dependencies, allow_failed_dependencies, join_type,
+                status, node_kind, max_retries, execution, retention_class_key,
                 task_id, created_at
             ) VALUES ('NONE', $1, $2, 0, 'node_0', 'c15_task', 'null',
-                      'default', 100, '{}', FALSE, 'all',
-                      'ENQUEUED', FALSE, 3, 'ISOLATED', 'standard_30d',
+                      'default', 100, '{}', 'NONE', 'all',
+                      'ENQUEUED', 'TASK', 3, 'ISOLATED', 'standard_30d',
                       $3, NOW())",
         )
         .bind(Uuid::new_v4())
@@ -4521,7 +4551,7 @@ mod filter_non_runnable_tests {
                 status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
                 started_at, finalizing_at, finalizing_by_worker_id,
                 worker_pid, worker_hostname, worker_process_name,
-                retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+                retry_count, max_retries, next_retry_at, good_until, task_origin,
                 updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
             ) VALUES (
                 $1, 'c15_task', 'default', 100, 'null', NULL, 'ISOLATED',
@@ -4530,7 +4560,7 @@ mod filter_non_runnable_tests {
                 'CLAIMED', NOW(), NOW(), 'w1', NOW() + interval '1 minute',
                 NULL, NULL, NULL,
                 NULL, NULL, NULL,
-                0, 3, NULL, NULL, TRUE,
+                0, 3, NULL, NULL, 'GRAPH_NODE',
                 NOW(), FALSE, NULL, NULL
             )",
         )
@@ -4559,17 +4589,16 @@ mod filter_non_runnable_tests {
                 .unwrap();
         assert_eq!(task_status, "CANCELLED", "task must be cancelled");
 
-        let (node_status, linked): (String, Option<Uuid>) = sql::query_as(
-            "SELECT status, task_id FROM horsies_workflow_tasks WHERE workflow_id = $1",
-        )
-        .bind(wf_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        let (node_status, linked): (String, Option<Uuid>) =
+            sql::query_as("SELECT status, task_id FROM horsies_graph_nodes WHERE run_id = $1")
+                .bind(wf_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
         assert_eq!(node_status, "READY", "node must be reset to READY");
         assert!(linked.is_none(), "node's task_id must be cleared on reset");
 
-        sql::query("DELETE FROM horsies_workflow_tasks WHERE workflow_id = $1")
+        sql::query("DELETE FROM horsies_graph_nodes WHERE run_id = $1")
             .bind(wf_id)
             .execute(&pool)
             .await
@@ -4584,7 +4613,7 @@ mod filter_non_runnable_tests {
             .execute(&pool)
             .await
             .ok();
-        sql::query("DELETE FROM horsies_workflows WHERE id = $1")
+        sql::query("DELETE FROM horsies_runs WHERE id = $1")
             .bind(wf_id)
             .execute(&pool)
             .await
@@ -4630,7 +4659,7 @@ mod terminal_at_stamp_tests {
                 status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
                 started_at, finalizing_at, finalizing_by_worker_id,
                 worker_pid, worker_hostname, worker_process_name,
-                retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+                retry_count, max_retries, next_retry_at, good_until, task_origin,
                 updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
             ) VALUES (
                 $1, 'terminal_at_task', 'default', 100, 'null', NULL, 'ISOLATED',
@@ -4639,7 +4668,7 @@ mod terminal_at_stamp_tests {
                 $2, NOW(), CASE WHEN $3 IS NOT NULL THEN NOW() END, $3, CASE WHEN $2 = 'CLAIMED' THEN NOW() + interval '1 minute' END,
                 NOW(), NULL, NULL,
                 CASE WHEN $2 = 'RUNNING' THEN 4242 END, CASE WHEN $2 = 'RUNNING' THEN 'test-host' END, CASE WHEN $2 = 'RUNNING' THEN 'test-process' END,
-                0, 3, NULL, NOW() + $4 * INTERVAL '1 second', FALSE,
+                0, 3, NULL, NOW() + $4 * INTERVAL '1 second', 'PLAIN',
                 NOW(), FALSE, NULL, NULL
             )",
         )
@@ -5190,6 +5219,50 @@ mod broker_operation_error_tests {
         }
     }
 
+    /// `install_chain_through` on a broker whose pools were closed opens new
+    /// pools first. A connection plan that no longer loads (here `~/.pgpass`
+    /// became a directory after the first open) ends it with
+    /// `PoolSettingsRefused`, before any statement.
+    #[tokio::test]
+    async fn an_install_through_whose_pools_do_not_open_again_is_pool_settings_refused() {
+        use crate::broker::migrations::InstallThroughError;
+        use crate::db::{ConnectionEnvironment, EnvironmentPassword, HomeDirectory};
+        let home = std::env::temp_dir().join(format!("horsies_install_home_{}", Uuid::new_v4()));
+        std::fs::create_dir(&home).expect("create the test home directory");
+        let core = crate::broker::pools::CoreHandle::open_with_environment(
+            &PostgresConfig::from_database_url(UNREACHABLE_URL),
+            crate::broker::pools::PoolProfile::Producer,
+            ConnectionEnvironment::new(
+                EnvironmentPassword::NotSet,
+                Vec::new(),
+                HomeDirectory::Known(home.clone()),
+            ),
+        )
+        .expect("with no password file the plans load");
+        let broker = PostgresBroker::from_test_core_handle(
+            core,
+            SchemaInitializationMode::MigrateAndValidate,
+            ProcessListener::without_session_url(),
+            crate::ClientFamily::Rust,
+        );
+        broker.close().await;
+        std::fs::create_dir(home.join(crate::db::PASSWORD_FILE_NAME))
+            .expect("a directory in place of the password file");
+
+        let ended = broker.install_chain_through(1000).await;
+
+        std::fs::remove_dir_all(&home).expect("remove the test home directory");
+        match ended {
+            Err(refused @ InstallThroughError::PoolSettingsRefused { .. }) => {
+                assert!(
+                    refused.to_string().contains("not a regular file"),
+                    "{refused}"
+                );
+            }
+            other => panic!("expected PoolSettingsRefused, got {other:?}"),
+        }
+    }
+
     fn checkout_failed(cause: crate::db::CheckoutFailure) -> BrokerError {
         BrokerError::Statement(StatementFailure::NotSent {
             statement: "read",
@@ -5525,7 +5598,7 @@ mod stale_and_expired_list_tests {
                  id, task_name, queue_name, priority, input, task_options, execution,
                  retention_class_key, sent_at, created_at, command_fingerprint_version,
                  command_fingerprint, status, enqueued_at, claimed_at, started_at, good_until,
-                 retry_count, max_retries, is_workflow_task, updated_at, retain_rerun_input
+                 retry_count, max_retries, task_origin, updated_at, retain_rerun_input
              ) VALUES (
                  $1, $2, 'default', 100, '{}', NULL, 'ISOLATED',
                  'forever', NOW(), NOW(), 1,
@@ -5533,7 +5606,7 @@ mod stale_and_expired_list_tests {
                  CASE WHEN $3 = 'RUNNING' THEN NOW() - INTERVAL '10 minutes' END,
                  CASE WHEN $3 = 'RUNNING' THEN NOW() - INTERVAL '10 minutes' END,
                  NOW() - $4 * INTERVAL '1 minute',
-                 0, 0, FALSE, NOW(), FALSE
+                 0, 0, 'PLAIN', NOW(), FALSE
              )",
         )
         .bind(task_id)
@@ -6330,6 +6403,7 @@ mod task_info_code_tests {
     use super::*;
     use crate::broker::result_types::DatabaseErrorCode;
     use crate::db::StatementFailure;
+    use crate::worker::executor::protocol::TaskOrigin;
 
     /// The task of the reads in these tests.
     const TASK_INFO_TEST_ID: Uuid = Uuid::from_u128(0x0192_b3a4_0000_7000_8000_0000_0000_0002);
@@ -6446,7 +6520,7 @@ mod task_info_code_tests {
             rerun_of_task_id: None,
             rerun_root_task_id: None,
             workflow_id: None,
-            is_workflow_task: false,
+            task_origin: TaskOrigin::Plain,
             rerun_input_disposition: "NOT_REQUESTED".to_owned(),
             rerun_input_version: None,
             rerun_input_codec: None,

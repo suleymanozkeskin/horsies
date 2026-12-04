@@ -28,12 +28,12 @@ async def _insert_retry_window_workflow_task(
     sent_at, fingerprint = compute_test_command_fingerprint(task_name='lifecycle_regression_task')
     await session.execute(
         text("""
-            INSERT INTO horsies_workflows
+            INSERT INTO horsies_runs
                 (id, name, status, on_error, sent_at, created_at, updated_at,
-                 depth, root_workflow_id)
+                 depth, root_run_id, form, build_stage)
             VALUES
-                (:workflow_id, 'retry-window-regression', 'RUNNING', 'fail',
-                 NOW(), NOW(), NOW(), 0, :workflow_id)
+                (:workflow_id, 'retry-window-regression', 'ACTIVE', 'fail',
+                 NOW(), NOW(), NOW(), 0, :workflow_id, 'GRAPH', 'BUILT')
         """),
         {'workflow_id': workflow_id},
     )
@@ -44,12 +44,12 @@ async def _insert_retry_window_workflow_task(
                     id, task_name, queue_name, priority, input, status, sent_at,
                     enqueued_at, created_at, updated_at, claimed_at,
                     claimed_by_worker_id, claim_expires_at, retry_count, max_retries,
-                    is_workflow_task, retention_class_key, command_fingerprint_version,
+                    task_origin, retention_class_key, command_fingerprint_version,
                     command_fingerprint, retain_rerun_input, execution
                 ) VALUES (
                     :task_id, 'lifecycle_regression_task', 'default', 100, '{}',
                     'CLAIMED', :sent_at, NOW(), NOW(), NOW(), NOW(), :worker_id,
-                    NOW() + INTERVAL '60 seconds', 1, 3, TRUE, 'standard_30d', NULL,
+                    NOW() + INTERVAL '60 seconds', 1, 3, 'GRAPH_NODE', 'standard_30d', NULL,
                     NULL, FALSE, 'ISOLATED'
                 )
         """),
@@ -62,17 +62,17 @@ async def _insert_retry_window_workflow_task(
     )
     await session.execute(
         text("""
-            INSERT INTO horsies_workflow_tasks
-                (downstream_subworkflow, id, workflow_id, task_index, node_id, task_name, input,
+            INSERT INTO horsies_graph_nodes
+                (downstream_child_graph, id, run_id, node_index, node_id, task_name, input,
                  queue_name, priority, dependencies, args_from,
-                 workflow_ctx_from, allow_failed_deps, join_type, task_options,
-                 status, task_id, is_subworkflow, created_at, started_at,
+                 context_from, allow_failed_dependencies, join_type, task_options,
+                 status, task_id, node_kind, created_at, started_at,
                  max_retries, execution, retention_class_key)
             VALUES
                 ('NONE', :workflow_task_id, :workflow_id, 0, 'retry_node',
                  'lifecycle_regression_task', '{}', 'default', 100,
-                 ARRAY[]::integer[], NULL, NULL, FALSE, 'all', NULL,
-                 'RUNNING', :task_id, FALSE, NOW(), NOW(),
+                 ARRAY[]::integer[], NULL, NULL, 'NONE', 'all', NULL,
+                 'RUNNING', :task_id, 'TASK', NOW(), NOW(),
                  0, 'ISOLATED', 'standard_30d')
         """),
         {
@@ -110,8 +110,8 @@ async def test_pause_resets_retry_window_claimed_workflow_task(
                        t.status AS task_status,
                        t.error_code,
                        t.terminalization_kind
-                FROM horsies_workflows w
-                JOIN horsies_workflow_tasks wt ON wt.workflow_id = w.id
+                FROM horsies_runs w
+                JOIN horsies_graph_nodes wt ON wt.run_id = w.id
                 JOIN itest_task_rows t ON t.id = CAST(:task_id AS uuid)
                 WHERE w.id = :workflow_id
                   AND wt.id = :workflow_task_id
@@ -129,6 +129,6 @@ async def test_pause_resets_retry_window_claimed_workflow_task(
     assert row.workflow_task_task_id is None
     assert row.task_status == 'CANCELLED'
     assert row.error_code == 'TASK_CANCELLED'
-    assert row.terminalization_kind == 'PAUSE_ABANDON_WORKFLOW'
+    assert row.terminalization_kind == 'PAUSE_ABANDON_SWEEP'
 
 

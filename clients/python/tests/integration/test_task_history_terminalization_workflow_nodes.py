@@ -51,7 +51,7 @@ async def history_row(connection: AsyncConnection, task_id: str) -> Any:
         await connection.execute(
             text(
                 'SELECT status, terminalization_kind, error_code, '
-                'final_failed_reason, workflow_id, rerun_input_disposition '
+                'final_failed_reason, run_id, rerun_input_disposition '
                 'FROM horsies_task_history '
                 'WHERE task_id = CAST(:task_id AS uuid)'
             ),
@@ -73,7 +73,7 @@ async def seeded_workflow_task(
         class_key=CLASS_KEY,
         status=task_status,
         worker=worker,
-        is_workflow_task=True,
+        task_origin='GRAPH_NODE',
     )
     workflow_id = await create_workflow(connection, status=workflow_status)
     await link_workflow_node(
@@ -110,7 +110,7 @@ class TestPauseAbandonSingle:
             assert row.final_failed_reason == (
                 'Workflow paused before task start'
             )
-            assert str(row.workflow_id) == workflow_id
+            assert str(row.run_id) == workflow_id
             assert row.rerun_input_disposition == 'NEVER_ELIGIBLE'
 
 
@@ -163,7 +163,7 @@ class TestWorkflowCancelSingle:
         self, terminalization_schema: HistorySchema
     ) -> None:
         """A node has no CANCELLED status: the CHECK
-        horsies_workflow_tasks_status_known refuses it. The node of a
+        horsies_graph_nodes_status_known refuses it. The node of a
         requeued PENDING task in a cancelled workflow is ENQUEUED, as the
         carve-out test seeds it."""
         async with terminalization_schema.engine.begin() as connection:
@@ -179,7 +179,7 @@ class TestWorkflowCancelSingle:
             assert isinstance(raised.value.orig, psycopg.errors.CheckViolation)
             assert (
                 raised.value.orig.diag.constraint_name
-                == 'horsies_workflow_tasks_status_known'
+                == 'horsies_graph_nodes_status_known'
             )
 
 
@@ -271,11 +271,11 @@ class TestWorkflowStateMatrix:
         async with terminalization_schema.engine.begin() as connection:
             await prepare_move_storage(connection, CLASS_KEY)
             task_id, workflow_id = await seeded_workflow_task(
-                connection, workflow_status='RUNNING', node_status='ENQUEUED'
+                connection, workflow_status='ACTIVE', node_status='ENQUEUED'
             )
             for sweep in (
-                'horsies_abandon_nodes_of_paused_workflows',
-                'horsies_cancel_nodes_of_cancelled_workflow',
+                'horsies_abandon_nodes_of_paused_runs',
+                'horsies_cancel_nodes_of_cancelled_run',
             ):
                 outcomes = (
                     await connection.execute(
@@ -310,7 +310,7 @@ class TestWorkflowStateMatrix:
                 class_key=CLASS_KEY,
                 status='CLAIMED',
                 worker=WORKER,
-                is_workflow_task=True,
+                task_origin='GRAPH_NODE',
             )
             await link_workflow_node(
                 connection, swept,
@@ -321,7 +321,7 @@ class TestWorkflowStateMatrix:
                 class_key=CLASS_KEY,
                 status='PENDING',
                 worker=None,
-                is_workflow_task=True,
+                task_origin='GRAPH_NODE',
             )
             await link_workflow_node(
                 connection, pending_survivor,
@@ -332,7 +332,7 @@ class TestWorkflowStateMatrix:
                     await connection.execute(
                         text(
                             'SELECT * FROM '
-                            'horsies_abandon_nodes_of_paused_workflows('
+                            'horsies_abandon_nodes_of_paused_runs('
                             'ARRAY[CAST(:workflow_id AS uuid)])'
                         ),
                         {'workflow_id': workflow_id},
@@ -341,7 +341,7 @@ class TestWorkflowStateMatrix:
             )
             assert {str(row.task_id) for row in outcomes} == {swept}
             assert outcomes[0].terminalization_kind == (
-                'PAUSE_ABANDON_WORKFLOW'
+                'PAUSE_ABANDON_SWEEP'
             )
             row = await history_row(connection, swept)
             assert row.error_code == 'TASK_CANCELLED'
@@ -373,7 +373,7 @@ class TestWorkflowStateMatrix:
                 class_key=CLASS_KEY,
                 status='CLAIMED',
                 worker=WORKER,
-                is_workflow_task=True,
+                task_origin='GRAPH_NODE',
             )
             node_id = await link_workflow_node(
                 connection, task_id,
@@ -387,7 +387,7 @@ class TestWorkflowStateMatrix:
             # waits on the other.
             await progress.execute(
                 text(
-                    "UPDATE horsies_workflow_tasks SET status = 'RUNNING' "
+                    "UPDATE horsies_graph_nodes SET status = 'RUNNING' "
                     'WHERE id = CAST(:node_id AS uuid)'
                 ),
                 {'node_id': node_id},
@@ -398,7 +398,7 @@ class TestWorkflowStateMatrix:
                         await connection.execute(
                             text(
                                 'SELECT * FROM '
-                                'horsies_abandon_nodes_of_paused_workflows('
+                                'horsies_abandon_nodes_of_paused_runs('
                                 'ARRAY[CAST(:workflow_id AS uuid)])'
                             ),
                             {'workflow_id': workflow_id},
@@ -436,7 +436,7 @@ class TestWorkflowStateMatrix:
                 class_key=CLASS_KEY,
                 status='PENDING',
                 worker=None,
-                is_workflow_task=True,
+                task_origin='GRAPH_NODE',
             )
             await link_workflow_node(
                 connection, swept,
@@ -447,7 +447,7 @@ class TestWorkflowStateMatrix:
                 class_key=CLASS_KEY,
                 status='CLAIMED',
                 worker=WORKER,
-                is_workflow_task=True,
+                task_origin='GRAPH_NODE',
             )
             await link_workflow_node(
                 connection, running_survivor,
@@ -458,7 +458,7 @@ class TestWorkflowStateMatrix:
                     await connection.execute(
                         text(
                             'SELECT * FROM '
-                            'horsies_cancel_nodes_of_cancelled_workflow('
+                            'horsies_cancel_nodes_of_cancelled_run('
                             'ARRAY[CAST(:workflow_id AS uuid)])'
                         ),
                         {'workflow_id': workflow_id},
@@ -467,7 +467,7 @@ class TestWorkflowStateMatrix:
             )
             assert {str(row.task_id) for row in outcomes} == {swept}
             row = await history_row(connection, swept)
-            assert row.terminalization_kind == 'WORKFLOW_CANCEL_WORKFLOW'
+            assert row.terminalization_kind == 'RUN_CANCEL_SWEEP'
             assert row.error_code is None
             assert row.final_failed_reason is None
             survivors = {
@@ -492,7 +492,7 @@ class TestWorkflowStateMatrix:
                 class_key=CLASS_KEY,
                 status='CLAIMED',
                 worker=WORKER,
-                is_workflow_task=True,
+                task_origin='GRAPH_NODE',
             )
             await link_workflow_node(
                 connection, named_task,
@@ -506,7 +506,7 @@ class TestWorkflowStateMatrix:
                     await connection.execute(
                         text(
                             'SELECT * FROM '
-                            'horsies_abandon_nodes_of_paused_workflows('
+                            'horsies_abandon_nodes_of_paused_runs('
                             'ARRAY[CAST(:workflow_id AS uuid)])'
                         ),
                         {'workflow_id': named_workflow},

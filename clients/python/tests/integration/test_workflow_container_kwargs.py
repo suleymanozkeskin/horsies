@@ -74,8 +74,8 @@ async def _node_kwargs(
     row = (
         await session.execute(
             text("""
-                SELECT input FROM horsies_workflow_tasks
-                WHERE workflow_id = :wf_id AND task_index = :idx
+                SELECT input FROM horsies_graph_nodes
+                WHERE run_id = :wf_id AND node_index = :idx
             """),
             {'wf_id': workflow_id, 'idx': task_index},
         )
@@ -93,8 +93,8 @@ async def _enqueued_kwargs(
         await session.execute(
             text("""
                 SELECT t.input FROM horsies_tasks t
-                JOIN horsies_workflow_tasks wt ON wt.task_id = t.id
-                WHERE wt.workflow_id = :wf_id AND wt.task_index = :idx
+                JOIN horsies_graph_nodes wt ON wt.task_id = t.id
+                WHERE wt.run_id = :wf_id AND wt.node_index = :idx
             """),
             {'wf_id': workflow_id, 'idx': task_index},
         )
@@ -103,7 +103,7 @@ async def _enqueued_kwargs(
     stored = _stored(row[0])
     assert isinstance(stored, dict)
     return {
-        key: value for key, value in stored.items() if key != '__h_workflow_meta__'
+        key: value for key, value in stored.items() if key != '__h_graph_meta__'
     }
 
 
@@ -162,7 +162,7 @@ class TestContainerKwargsAtStart:
         app: Horsies,
     ) -> tuple[AsyncSession, PostgresBroker, Horsies]:
         await session.execute(
-            text('TRUNCATE horsies_workflow_tasks, horsies_workflows, horsies_tasks CASCADE'),
+            text('TRUNCATE horsies_graph_nodes, horsies_runs, horsies_tasks CASCADE'),
         )
         await session.commit()
         return session, broker, app
@@ -224,8 +224,8 @@ class TestContainerKwargsAtStart:
             child_row = (
                 await session.execute(
                     text("""
-                        SELECT sub_workflow_id FROM horsies_workflow_tasks
-                        WHERE workflow_id = :wf_id AND task_index = 0
+                        SELECT child_run_id FROM horsies_graph_nodes
+                        WHERE run_id = :wf_id AND node_index = 0
                     """),
                     {'wf_id': handle.workflow_id},
                 )

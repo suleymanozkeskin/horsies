@@ -344,7 +344,7 @@ pub struct StoredTraceIdLength {
 }
 
 /// The text of a stored trace id (`trace_id` of `horsies_tasks`,
-/// `horsies_workflows` and `horsies_task_history`): [`trace_id_text`], or
+/// `horsies_runs` and `horsies_task_history`): [`trace_id_text`], or
 /// `None` for a row with no trace. Pure.
 ///
 /// Errors: [`StoredTraceIdLength`] for a value that is not 16 bytes.

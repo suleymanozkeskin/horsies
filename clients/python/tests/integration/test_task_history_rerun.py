@@ -243,7 +243,7 @@ class TestRerunEndToEnd:
             # Options written before the execution class have no key.
             assert row.execution == 'ISOLATED'
             assert row.max_retries == 0
-            assert row.is_workflow_task is False
+            assert row.task_origin == 'PLAIN'
             # Lineage, atomic pair.
             assert str(row.rerun_of_task_id) == source
             assert str(row.rerun_root_task_id) == source
@@ -543,10 +543,10 @@ class TestTypedRefusals:
                 connection,
                 class_key=CLASS_KEY,
                 worker=WORKER,
-                is_workflow_task=True,
+                task_origin='GRAPH_NODE',
             )
             workflow_id = await create_workflow(
-                connection, status='RUNNING'
+                connection, status='ACTIVE'
             )
             await link_workflow_node(
                 connection,
@@ -568,7 +568,7 @@ class TestTypedRefusals:
                 policy(),
             )
             assert refusal_of(result) == RerunNotEligible(
-                source_task_id=UUID(task_id), reason=NotEligibleReason.WORKFLOW_TASK
+                source_task_id=UUID(task_id), reason=NotEligibleReason.NOT_A_PLAIN_TASK
             )
 
     @pytest.mark.asyncio

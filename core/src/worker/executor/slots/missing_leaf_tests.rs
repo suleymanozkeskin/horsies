@@ -37,7 +37,7 @@ fn claimed_now() -> ClaimedTask {
         queue_name: "default".to_owned(),
         claimed_at: Utc::now(),
         execution: ExecutionClass::Isolated,
-        kind: TaskKind::Plain,
+        task_origin: TaskOrigin::Plain,
         retry: RetryFacts {
             retry_count: 0,
             max_retries: 0,
@@ -59,7 +59,7 @@ async fn seed_running(pool: &TestPool, task_id: Uuid, claimed_at: DateTime<Utc>)
             claimed_at, claimed_by_worker_id, claim_expires_at, started_at,
             finalizing_at, finalizing_by_worker_id, worker_pid, worker_hostname,
             worker_process_name, retry_count, max_retries, next_retry_at, good_until,
-            is_workflow_task, updated_at, retain_rerun_input, rerun_of_task_id,
+            task_origin, updated_at, retain_rerun_input, rerun_of_task_id,
             rerun_root_task_id
         ) VALUES (
             $1, 'missing_leaf_test', 'default', 100, '{}', NULL, 'ISOLATED',
@@ -68,7 +68,7 @@ async fn seed_running(pool: &TestPool, task_id: Uuid, claimed_at: DateTime<Utc>)
             $2, $3, NULL, NOW(),
             NULL, NULL, 1, 'host',
             'worker', 0, 0, NULL, NULL,
-            FALSE, NOW(), FALSE, NULL,
+            'PLAIN', NOW(), FALSE, NULL,
             NULL
         )",
     )

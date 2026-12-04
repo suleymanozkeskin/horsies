@@ -20,6 +20,7 @@ use crate::core::{OperationalCode, TaskError, TaskResult, WorkflowSpec};
 use crate::test_support::child_specs::TestChildSpecs;
 use crate::test_support::sql::{self, TestPool};
 use crate::worker::execution::{persist_failed_attempt, FinalizeOutcome};
+use crate::worker::executor::protocol::TaskOrigin;
 use crate::worker::executor::slots::AttemptLog;
 use crate::workflow_engine::phase2_recovery::drive_phase2_recovery_with;
 use crate::workflow_engine::recovery::{
@@ -168,8 +169,8 @@ async fn recovery_decides_by_the_success_policy() {
 }
 
 /// `test_recover_pending_deps_failed_skip` (case 0): the node is skipped and
-/// the workflow fails. One step does both: `horsies_workflow_node_reevaluate`
-/// runs the completion check (`horsies_workflow_try_complete`) in the
+/// the workflow fails. One step does both: `horsies_run_node_reevaluate`
+/// runs the completion check (`horsies_run_try_complete`) in the
 /// transaction of the skip, so the pass counts one case-0 recovery and case
 /// 2/3 finds no workflow left.
 #[tokio::test]
@@ -251,7 +252,7 @@ async fn a_ready_sub_workflow_node_with_no_child_starts_its_child() {
     let sub = node(&db.pool, workflow_id, 1).await;
     assert_eq!(sub.status, "RUNNING");
     let child_id = sub.sub_workflow_id.expect("the child started");
-    assert_eq!(workflow_status(&db.pool, child_id).await, "RUNNING");
+    assert_eq!(workflow_status(&db.pool, child_id).await, "ACTIVE");
     db.drop().await;
 }
 
@@ -539,7 +540,7 @@ async fn crash_the_task_of_node_0(pool: &TestPool, workflow_id: Uuid) {
     let _stored = finish_phase1(pool, task_id, &crashed).await;
     assert_eq!(node_status(pool, workflow_id, 0).await, "RUNNING");
     sql::query(
-        "UPDATE horsies_workflow_phase2_pending
+        "UPDATE horsies_run_phase2_pending
          SET created_at = NOW() - INTERVAL '1 hour'
          WHERE task_id = $1",
     )
@@ -681,18 +682,18 @@ async fn end_while_draining(pool: &TestPool, workflow_id: Uuid, end: DrainEnd) {
         DrainEnd::PauseThenExpiry => {
             assert!(handle(pool, workflow_id).pause().await.expect("pause()"));
             assert_eq!(workflow_status(pool, workflow_id).await, "PAUSED");
-            // The core builds this error (`OutcomeCode::WorkflowExpired`); the SQL error helper's
+            // The core builds this error (`OutcomeCode::RunExpired`); the SQL error helper's
             // closed set holds only the codes the engine builds in SQL.
             let expiry_error = serde_json::to_string(&TaskError {
                 exception: None,
-                error_code: crate::core::OutcomeCode::WorkflowExpired.into(),
+                error_code: crate::core::OutcomeCode::RunExpired.into(),
                 data: None,
                 message: Some("expired by the test".to_owned()),
                 kind: crate::core::TaskErrorKind::Plain,
             })
             .expect("encode the expiry error");
             let expired: String =
-                sql::query_scalar("SELECT outcome FROM horsies_workflow_expire_paused($1, 0, $2)")
+                sql::query_scalar("SELECT outcome FROM horsies_run_expire_paused($1, 0, $2)")
                     .bind(workflow_id)
                     .bind(expiry_error)
                     .fetch_one(pool)
@@ -760,7 +761,7 @@ async fn claimed_retry_of_a_draining_node_ended_by(
             placement: crate::core::lifecycle::AttemptPlacement::NotObserved,
         },
         AttemptLog::FIRST_UNTRACED,
-        true,
+        TaskOrigin::GraphNode,
         crate::worker::execution::test_end_write_deadline(&broker),
     )
     .await
@@ -808,7 +809,7 @@ async fn assert_one_pass_skips_the_draining_node(
 }
 
 /// The draining hole, claim-time path: the claim-time check cancels the
-/// retry of a draining node (`WORKFLOW_CANCEL_CLAIM_BATCH`) and skips only a
+/// retry of a draining node (`RUN_CANCEL_CLAIM_BATCH`) and skips only a
 /// PENDING, READY or ENQUEUED node, so the RUNNING node stays RUNNING. One
 /// global pass writes it SKIPPED at the task's terminal time.
 #[tokio::test]
@@ -828,14 +829,14 @@ async fn a_draining_node_whose_retry_the_claim_check_cancels_is_skipped_by_one_p
         &db.pool,
         workflow_id,
         task_id,
-        "WORKFLOW_CANCEL_CLAIM_BATCH",
+        "RUN_CANCEL_CLAIM_BATCH",
     )
     .await;
     db.drop().await;
 }
 
 /// The draining hole, stop-before-start path: the stop of the claimed retry
-/// before its start cancels it (`WORKFLOW_CANCEL_CLAIM`) and skips only an
+/// before its start cancels it (`RUN_CANCEL_CLAIM`) and skips only an
 /// ENQUEUED or READY node. One global pass writes the RUNNING node SKIPPED at
 /// the task's terminal time.
 #[tokio::test]
@@ -859,13 +860,8 @@ async fn a_draining_node_whose_retry_the_stop_before_start_cancels_is_skipped_by
 
     assert_eq!(stopped, StopBeforeStart::Cancelled(StopMove::Applied));
     assert_eq!(live_status(&db.pool, task_id).await, None);
-    assert_one_pass_skips_the_draining_node(
-        &db.pool,
-        workflow_id,
-        task_id,
-        "WORKFLOW_CANCEL_CLAIM",
-    )
-    .await;
+    assert_one_pass_skips_the_draining_node(&db.pool, workflow_id, task_id, "RUN_CANCEL_CLAIM")
+        .await;
     db.drop().await;
 }
 
@@ -1019,7 +1015,7 @@ async fn an_absent_workflow_or_node_is_not_found() {
 async fn a_null_argument_is_refused() {
     let db = IsolatedDatabase::create().await;
 
-    let refused = sql::query("SELECT * FROM horsies_workflow_settle_ended_node(NULL, 0)")
+    let refused = sql::query("SELECT * FROM horsies_run_settle_ended_node(NULL, 0)")
         .execute(&db.pool)
         .await
         .expect_err("a NULL workflow id is refused");
@@ -1049,7 +1045,7 @@ async fn a_node_whose_task_ended_with_a_non_cancel_kind_raises_and_the_pass_goes
         .await
         .expect("cancel()"));
     let _stored = finish_phase1(&db.pool, running.task_id, &ok(serde_json::json!(1))).await;
-    sql::query("DELETE FROM horsies_workflow_phase2_pending WHERE task_id = $1")
+    sql::query("DELETE FROM horsies_run_phase2_pending WHERE task_id = $1")
         .bind(running.task_id)
         .execute(&db.pool)
         .await
@@ -1090,7 +1086,7 @@ async fn a_node_whose_task_ended_with_a_non_cancel_kind_raises_and_the_pass_goes
     assert_eq!(report.errors, 1, "{report:?}");
     assert_eq!(node_status(&db.pool, workflow_id, 0).await, "RUNNING");
     assert_eq!(node_status(&db.pool, other, 0).await, "SKIPPED");
-    let counted: i64 = sql::query_scalar("SELECT count(*) FROM horsies_workflow_recovery_failures")
+    let counted: i64 = sql::query_scalar("SELECT count(*) FROM horsies_run_recovery_failures")
         .fetch_one(&db.pool)
         .await
         .expect("count the recovery failures");
@@ -1215,7 +1211,7 @@ enum EndedChild {
     /// COMPLETED with a value result: the node goes COMPLETED.
     Completed,
     /// FAILED with a stored error: the node goes FAILED with
-    /// `SUB_WORKFLOW_FAILED`.
+    /// `CHILD_RUN_FAILED`.
     Failed,
 }
 
@@ -1275,19 +1271,17 @@ async fn cancelled_parent_of_an_ended_child(pool: &TestPool, ended: EndedChild) 
     (parent, child_id)
 }
 
-/// What `horsies_workflow_child_node_result` gives for `child_id`: the node
+/// What `horsies_run_child_node_result` gives for `child_id`: the node
 /// status, result and summary that the parent advance writes.
 async fn child_node_answer(
     pool: &TestPool,
     child_id: Uuid,
 ) -> (String, Option<String>, Option<String>) {
-    sql::query_as(
-        "SELECT node_status, node_result, summary FROM horsies_workflow_child_node_result($1)",
-    )
-    .bind(child_id)
-    .fetch_one(pool)
-    .await
-    .expect("read the child node answer")
+    sql::query_as("SELECT node_status, node_result, summary FROM horsies_run_child_node_result($1)")
+        .bind(child_id)
+        .fetch_one(pool)
+        .await
+        .expect("read the child node answer")
 }
 
 /// The status, result and summary of node 0 of `workflow_id`.
@@ -1302,7 +1296,7 @@ async fn node_answer(
 /// A child that COMPLETED or FAILED before the cancel of its parent, whose
 /// parent advance did not run: one pass gives the RUNNING node the row that
 /// the parent advance writes (COMPLETED with the child's result, or FAILED
-/// with `SUB_WORKFLOW_FAILED`), at the child's completion time. The parent
+/// with `CHILD_RUN_FAILED`), at the child's completion time. The parent
 /// stays CANCELLED with its completion time: no failure policy, no
 /// promotion.
 #[tokio::test]
@@ -1356,9 +1350,9 @@ async fn a_sub_workflow_node_whose_child_ended_before_the_cancel_gets_the_child_
 
 /// The two writers of a RUNNING sub-workflow node of a cancelled parent
 /// whose child COMPLETED or FAILED give one row: the parent advance that
-/// runs after the cancel (`horsies_workflow_child_finish`) and the settle of
+/// runs after the cancel (`horsies_run_child_finish`) and the settle of
 /// case 5 (`CHILD_RESULT_APPLIED`) both write the status, result and summary
-/// of `horsies_workflow_child_node_result`.
+/// of `horsies_run_child_node_result`.
 #[tokio::test]
 async fn the_parent_advance_and_the_settle_give_one_row_for_a_cancelled_parent() {
     let db = IsolatedDatabase::create().await;
@@ -1398,7 +1392,7 @@ async fn the_parent_advance_and_the_settle_give_one_row_for_a_cancelled_parent()
 // ---------------------------------------------------------------------------
 
 /// The claim-time check blocks the claimed retry of a draining node of an
-/// EXPIRED workflow: the task is cancelled (`WORKFLOW_CANCEL_CLAIM_BATCH`)
+/// EXPIRED workflow: the task is cancelled (`RUN_CANCEL_CLAIM_BATCH`)
 /// and is not dispatched, and one pass writes the RUNNING node SKIPPED at the
 /// task's terminal time.
 #[tokio::test]
@@ -1422,14 +1416,14 @@ async fn a_retry_of_a_draining_node_of_an_expired_workflow_is_blocked_at_the_cla
         &db.pool,
         workflow_id,
         task_id,
-        "WORKFLOW_CANCEL_CLAIM_BATCH",
+        "RUN_CANCEL_CLAIM_BATCH",
     )
     .await;
     db.drop().await;
 }
 
 /// The stop before start cancels the claimed retry of a draining node of an
-/// EXPIRED workflow (`WORKFLOW_CANCEL_CLAIM`), and one pass writes the
+/// EXPIRED workflow (`RUN_CANCEL_CLAIM`), and one pass writes the
 /// RUNNING node SKIPPED at the task's terminal time.
 #[tokio::test]
 async fn a_retry_of_a_draining_node_of_an_expired_workflow_is_cancelled_before_its_start() {
@@ -1456,18 +1450,13 @@ async fn a_retry_of_a_draining_node_of_an_expired_workflow_is_cancelled_before_i
 
     assert_eq!(stopped, StopBeforeStart::Cancelled(StopMove::Applied));
     assert_eq!(live_status(&db.pool, task_id).await, None);
-    assert_one_pass_skips_the_draining_node(
-        &db.pool,
-        workflow_id,
-        task_id,
-        "WORKFLOW_CANCEL_CLAIM",
-    )
-    .await;
+    assert_one_pass_skips_the_draining_node(&db.pool, workflow_id, task_id, "RUN_CANCEL_CLAIM")
+        .await;
     db.drop().await;
 }
 
 /// The start of a claimed task of an EXPIRED workflow misses with
-/// `WORKFLOW_EXPIRED` and writes nothing: the task stays CLAIMED and the
+/// `RUN_EXPIRED` and writes nothing: the task stays CLAIMED and the
 /// node RUNNING.
 #[tokio::test]
 async fn the_start_of_a_task_of_an_expired_workflow_misses() {
@@ -1501,9 +1490,7 @@ async fn the_start_of_a_task_of_an_expired_workflow_misses() {
 
     assert_eq!(
         started,
-        crate::broker::claims::StartOutcome::Missed(
-            crate::broker::claims::StartMiss::WorkflowExpired
-        )
+        crate::broker::claims::StartOutcome::Missed(crate::broker::claims::StartMiss::RunExpired)
     );
     assert_eq!(
         live_status(&db.pool, task_id).await.as_deref(),

@@ -60,19 +60,19 @@ async def seed_history_task(
     *,
     status: TaskStatus,
     result_json: str | None,
-    is_workflow_task: bool = False,
+    task_origin: str = 'PLAIN',
     workflow_id: str | None = None,
 ) -> str:
     """Write one terminal ``legacy.task`` row to history; return its id.
 
     The task was enqueued two hours and started one hour before now, by
     ``legacy-worker`` on ``legacy-host``. ``result_json`` is the stored
-    result payload; ``workflow_id`` is the history row's workflow link.
+    result payload; ``workflow_id`` is the history row's run link.
     """
     task = make_task(
         task_name='legacy.task',
         status=status,
-        is_workflow_task=is_workflow_task,
+        task_origin=task_origin,
         worker_id='legacy-worker',
         worker_hostname='legacy-host',
         enqueued_at=ago(7200),
@@ -85,7 +85,7 @@ async def seed_history_task(
             'UPDATE horsies_task_history '
             'SET result_payload = CAST(:payload AS bytea), '
             'result_digest = sha256(CAST(:payload AS bytea)), '
-            'workflow_id = CAST(:workflow_id AS uuid) '
+            'run_id = CAST(:workflow_id AS uuid) '
             'WHERE task_id = CAST(:task_id AS uuid)'
         ),
         {'payload': payload, 'workflow_id': workflow_id, 'task_id': task.id},

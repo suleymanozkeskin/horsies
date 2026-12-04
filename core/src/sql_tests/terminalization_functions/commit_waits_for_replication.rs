@@ -47,7 +47,7 @@ const SEND_SQL: &str = "
     FROM horsies_enqueue_task(
         CAST($1 AS uuid), 'commit.waits.test', 'default', 100, '{}', NULL, 'ISOLATED', CAST($7 AS text), TRUE, 0,
         NULL, CAST($2 AS timestamptz), 'NOW', NULL, NULL, 1::smallint, sha256(convert_to(CAST($3 AS text), 'UTF8')),
-        'FIRST_RUN', NULL, NULL,
+        'ORIGINAL', NULL, NULL,
         CASE WHEN CAST($4 AS text) IS NULL THEN 'UNKEYED' ELSE 'KEYED' END,
         CASE WHEN CAST($4 AS text) IS NOT NULL THEN sha256(convert_to(CAST($4 AS text), 'UTF8')) END,
         CASE WHEN CAST($4 AS text) IS NOT NULL THEN 1::smallint END,
@@ -59,27 +59,27 @@ const SEND_SQL: &str = "
 /// Sets the node of the task `$1` to COMPLETED, as a phase 2 that applied
 /// leaves it (no phase-2 record).
 const NODE_COMPLETED_SQL: &str = "
-    UPDATE horsies_workflow_tasks SET status = 'COMPLETED', completed_at = NOW() WHERE task_id = CAST($1 AS uuid)
+    UPDATE horsies_graph_nodes SET status = 'COMPLETED', completed_at = NOW() WHERE task_id = CAST($1 AS uuid)
 ";
 
-/// Phase 2 of a workflow task (`horsies_workflow_node_finish`): the
+/// Phase 2 of a workflow task (`horsies_run_node_finish`): the
 /// disposition of its outcome row. Parameter `$1` is the task id.
 const NODE_FINISH_SQL: &str = "
     SELECT disposition
-    FROM horsies_workflow_node_finish(CAST($1 AS uuid), FALSE, 'NONE')
+    FROM horsies_run_node_finish(CAST($1 AS uuid), FALSE, 'NONE')
     WHERE row_kind = 'OUTCOME'
 ";
 
 /// Sets the workflow `$1` to PAUSED, as an earlier pause leaves it.
-const WORKFLOW_PAUSED_SQL: &str = "UPDATE horsies_workflows SET status = 'PAUSED' WHERE id = $1";
+const WORKFLOW_PAUSED_SQL: &str = "UPDATE horsies_runs SET status = 'PAUSED' WHERE id = $1";
 
 /// The pause of the workflow `$1` at the release line `$2`.
-const PAUSE_SQL: &str = "SELECT outcome FROM horsies_workflow_pause($1, CAST($2 AS integer))";
+const PAUSE_SQL: &str = "SELECT outcome FROM horsies_run_pause($1, CAST($2 AS integer))";
 
 /// The resume of the workflow `$1` at the release line `$2`: the
 /// disposition of its outcome row.
 const RESUME_SQL: &str = "
-    SELECT disposition FROM horsies_workflow_resume($1, CAST($2 AS integer)) WHERE row_kind = 'OUTCOME'
+    SELECT disposition FROM horsies_run_resume($1, CAST($2 AS integer)) WHERE row_kind = 'OUTCOME'
 ";
 
 /// The recorded answer of the command `$1`.
@@ -254,7 +254,7 @@ fn pending_plain_task() -> Seed {
         status: "PENDING",
         worker_id: None,
         claimed_at: None,
-        is_workflow_task: false,
+        task_origin: "PLAIN",
     }
 }
 
@@ -293,7 +293,7 @@ async fn the_helper_writes_one_wal_record_and_takes_the_transaction_id() {
 #[tokio::test]
 async fn a_success_batch_sent_again_commits_with_a_wait() {
     let session = covered().await;
-    let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", false)).await;
+    let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", "PLAIN")).await;
     succeeded(&session, task_id).await;
 
     let replay = success_batch_writes(&session, task_id, WORKER).await;
@@ -306,7 +306,7 @@ async fn a_success_batch_sent_again_commits_with_a_wait() {
 #[tokio::test]
 async fn a_failed_attempt_sent_again_commits_with_a_wait() {
     let session = covered().await;
-    let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", false)).await;
+    let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", "PLAIN")).await;
     let first = fail_locked(&session, task_id, None).await;
     assert!(
         matches!(first, TerminalizationOutcome::Applied { .. }),
@@ -346,7 +346,7 @@ async fn a_workflow_success_sent_again_commits_with_a_wait() {
 
     let replay = call_writes(
         &session,
-        "horsies_finish_workflow_success",
+        "horsies_finish_graph_node_task_success",
         &outcome_of(WORKFLOW_SUCCESS_SQL),
         &[&task_id, &WORKER, &generation(), &LOCKED_RESULT],
     )
@@ -360,7 +360,7 @@ async fn a_workflow_success_sent_again_commits_with_a_wait() {
 #[tokio::test]
 async fn a_lost_claim_on_a_live_row_commits_with_a_wait() {
     let session = covered().await;
-    let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", false)).await;
+    let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", "PLAIN")).await;
 
     let refused = success_batch_writes(&session, task_id, OTHER_WORKER).await;
 
@@ -407,7 +407,7 @@ async fn a_node_finish_sent_again_commits_with_a_wait() {
 
     let replay = call_writes(
         &session,
-        "horsies_workflow_node_finish",
+        "horsies_run_node_finish",
         NODE_FINISH_SQL,
         &[&task_id],
     )
@@ -436,7 +436,7 @@ async fn a_send_repeated_while_its_task_is_live_commits_with_a_wait() {
 #[tokio::test]
 async fn a_send_repeated_after_its_task_ended_commits_with_a_wait() {
     let session = covered().await;
-    let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", false)).await;
+    let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", "PLAIN")).await;
     let task_sent_at: DateTime<Utc> = session
         .client()
         .query_one(SENT_AT_SQL, &[&task_id])
@@ -533,7 +533,7 @@ async fn key_replay_answer(session: &Session) -> Uuid {
 
 /// A task whose end is committed: its row is in history.
 async fn history_task(session: &Session) -> Uuid {
-    let task_id = seed(session, &Seed::claimed_by_this_worker("RUNNING", false)).await;
+    let task_id = seed(session, &Seed::claimed_by_this_worker("RUNNING", "PLAIN")).await;
     succeeded(session, task_id).await;
     task_id
 }
@@ -684,7 +684,7 @@ async fn a_pause_sent_again_commits_with_a_wait() {
 
     let repeat = call_writes(
         &session,
-        "horsies_workflow_pause",
+        "horsies_run_pause",
         PAUSE_SQL,
         &[&workflow_id, &RELEASE_LINE.as_sql()],
     )
@@ -702,7 +702,7 @@ async fn a_resume_sent_again_commits_with_a_wait() {
 
     let repeat = call_writes(
         &session,
-        "horsies_workflow_resume",
+        "horsies_run_resume",
         RESUME_SQL,
         &[&workflow_id, &RELEASE_LINE.as_sql()],
     )

@@ -9,7 +9,7 @@ use crate::core::types::status::TaskStatus;
 #[tokio::test]
 async fn applies_and_stamps_its_kind() {
     let session = covered().await;
-    let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", false)).await;
+    let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", "PLAIN")).await;
 
     match fail_locked(&session, task_id, Some("worker failure")).await {
         TerminalizationOutcome::Applied { kind, .. } => {
@@ -43,7 +43,7 @@ async fn applies_and_stamps_its_kind() {
 #[tokio::test]
 async fn a_null_reason_clears_an_earlier_attempts_reason() {
     let session = covered().await;
-    let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", false)).await;
+    let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", "PLAIN")).await;
     requeued_after_failed_attempt(&session, task_id, ATTEMPT_ONE_REASON).await;
 
     let outcome = fail_locked(&session, task_id, None).await;
@@ -66,7 +66,7 @@ async fn a_null_reason_clears_an_earlier_attempts_reason() {
 #[tokio::test]
 async fn a_supplied_reason_overwrites() {
     let session = covered().await;
-    let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", false)).await;
+    let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", "PLAIN")).await;
 
     let _outcome = fail_locked(&session, task_id, Some("attempt two crashed")).await;
 
@@ -80,7 +80,7 @@ async fn a_supplied_reason_overwrites() {
 #[tokio::test]
 async fn replay_is_already_applied() {
     let session = covered().await;
-    let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", false)).await;
+    let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", "PLAIN")).await;
     let _first = fail_locked(&session, task_id, None).await;
 
     match fail_locked(&session, task_id, None).await {
@@ -97,7 +97,7 @@ async fn replay_is_already_applied() {
 #[tokio::test]
 async fn a_stale_failure_is_a_conflict_not_a_replay() {
     let session = covered().await;
-    let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", false)).await;
+    let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", "PLAIN")).await;
     force_terminal(&session, task_id, "FAILED", "FAIL_STALE").await;
 
     match fail_locked(&session, task_id, None).await {
@@ -118,7 +118,7 @@ async fn another_worker_holds_the_claim() {
         &session,
         &Seed {
             worker_id: Some(OTHER_WORKER),
-            ..Seed::claimed_by_this_worker("RUNNING", false)
+            ..Seed::claimed_by_this_worker("RUNNING", "PLAIN")
         },
     )
     .await;
@@ -134,7 +134,7 @@ async fn another_worker_holds_the_claim() {
 #[tokio::test]
 async fn the_source_status_is_wrong() {
     let session = covered().await;
-    let task_id = seed(&session, &Seed::claimed_by_this_worker("CLAIMED", false)).await;
+    let task_id = seed(&session, &Seed::claimed_by_this_worker("CLAIMED", "PLAIN")).await;
 
     match fail_locked(&session, task_id, None).await {
         TerminalizationOutcome::SourceStateConflict {

@@ -34,8 +34,8 @@ use horsies_core::core::workflow::validate_start_retry;
 use horsies_core::process_runtime::ProcessRuntimeRefusal;
 use horsies_core::{
     process_role, wait_inside_task_message, BrokerError, CustomCode, HandleOperation, HandleResult,
-    ProcessRole, WorkflowError, WorkflowHandleError, WorkflowHandleErrorCode, WorkflowStartError,
-    WorkflowStatus,
+    ProcessRole, RunState as WorkflowStatus, WorkflowError, WorkflowHandleError,
+    WorkflowHandleErrorCode, WorkflowStartError,
 };
 use serde::de::DeserializeOwned;
 use serde::Serialize;

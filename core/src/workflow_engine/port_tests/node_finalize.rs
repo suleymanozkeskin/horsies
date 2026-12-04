@@ -31,7 +31,7 @@ use crate::worker::execution::{
     finalize_workflow_phase, persist_terminal_state, FinalizeError, FinalizeOutcome, FinalizeStage,
     PhaseTwoForm,
 };
-use crate::worker::executor::slots::{ClaimedTask, RetryFacts, TaskKind};
+use crate::worker::executor::slots::{ClaimedTask, RetryFacts, TaskOrigin};
 use crate::worker::retry::read_stored_options;
 use crate::workflow_engine::lifecycle::cancel_workflow;
 
@@ -105,8 +105,8 @@ async fn run_node_a(pool: &TestPool, workflow_id: Uuid) -> RunningNode {
     execute(
         pool,
         &format!(
-            "UPDATE horsies_workflow_tasks SET status = 'RUNNING', started_at = NOW()
-             WHERE workflow_id = '{workflow_id}'::uuid AND task_index = 0"
+            "UPDATE horsies_graph_nodes SET status = 'RUNNING', started_at = NOW()
+             WHERE run_id = '{workflow_id}'::uuid AND node_index = 0"
         ),
     )
     .await;
@@ -135,7 +135,7 @@ async fn run_node_a(pool: &TestPool, workflow_id: Uuid) -> RunningNode {
             queue_name,
             claimed_at,
             execution: Execution::from_stored(&execution).expect("a stored execution class"),
-            kind: TaskKind::WorkflowTask,
+            task_origin: TaskOrigin::GraphNode,
             retry: RetryFacts {
                 retry_count,
                 max_retries,
@@ -208,7 +208,7 @@ async fn finalize_on(
             claimed.task_id,
             claimed.log(),
             &claimed.queue_name,
-            claimed.kind.is_workflow_task(),
+            claimed.task_origin,
             capacity_notified,
             form,
         )
@@ -242,8 +242,8 @@ fn is_a_finalized_success(result: &Result<FinalizeOutcome, FinalizeError>) -> bo
 /// (task_index, status, linked to a task) of each node (Python's `_nodes`).
 async fn nodes(pool: &TestPool, workflow_id: Uuid) -> Vec<(i32, String, bool)> {
     sql::query_as(
-        "SELECT task_index, status, task_id IS NOT NULL
-         FROM horsies_workflow_tasks WHERE workflow_id = $1 ORDER BY task_index",
+        "SELECT node_index, status, task_id IS NOT NULL
+         FROM horsies_graph_nodes WHERE run_id = $1 ORDER BY node_index",
     )
     .bind(workflow_id)
     .fetch_all(pool)
@@ -260,7 +260,7 @@ fn completed_then_enqueued() -> Vec<(i32, String, bool)> {
 
 /// The phase-2 records of a task.
 async fn pending_rows(pool: &TestPool, task_id: Uuid) -> i64 {
-    sql::query_scalar("SELECT count(*) FROM horsies_workflow_phase2_pending WHERE task_id = $1")
+    sql::query_scalar("SELECT count(*) FROM horsies_run_phase2_pending WHERE task_id = $1")
         .bind(task_id)
         .fetch_one(pool)
         .await
@@ -433,7 +433,7 @@ async fn a_node_of_an_ended_workflow_completes_and_enqueues_nothing() {
                 execute(
                     &pool,
                     &format!(
-                        "UPDATE horsies_workflows
+                        "UPDATE horsies_runs
                          SET status = 'FAILED', completed_at = NOW(), updated_at = NOW()
                          WHERE id = '{}'::uuid",
                         node_a.workflow_id
@@ -576,7 +576,7 @@ async fn phase_two(
     pool: &TestPool,
     task_id: Uuid,
     queue_name: &str,
-    is_workflow_task: bool,
+    task_origin: TaskOrigin,
 ) -> Result<(), FinalizeError> {
     let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
     finalize_workflow_phase(
@@ -585,7 +585,7 @@ async fn phase_two(
         task_id,
         crate::worker::executor::slots::AttemptLog::FIRST_UNTRACED,
         queue_name,
-        is_workflow_task,
+        task_origin,
         false,
         PhaseTwoForm::NotKnown,
     )
@@ -611,7 +611,7 @@ async fn a_failure_in_the_advancement_is_a_phase_two_error_that_is_not_retryable
     let db = IsolatedDatabase::create().await;
     let (workflow_id, task_id) = seed_owed_phase_two(&db.pool, Some(poison_success_policy())).await;
 
-    let result = phase_two(&db.pool, task_id, WAKE_QUEUE, true).await;
+    let result = phase_two(&db.pool, task_id, WAKE_QUEUE, TaskOrigin::GraphNode).await;
 
     let error = assert_a_phase_two_error(&result);
     assert!(!error.retryable(), "{error}");
@@ -638,12 +638,12 @@ async fn a_database_error_in_the_advancement_that_is_not_a_connection_error_is_n
     .await;
     execute(
         &db.pool,
-        "CREATE TRIGGER port_test_refuse_node_write BEFORE UPDATE ON horsies_workflow_tasks
+        "CREATE TRIGGER port_test_refuse_node_write BEFORE UPDATE ON horsies_graph_nodes
          FOR EACH ROW EXECUTE FUNCTION port_test_refuse_node_write()",
     )
     .await;
 
-    let result = phase_two(&db.pool, task_id, WAKE_QUEUE, true).await;
+    let result = phase_two(&db.pool, task_id, WAKE_QUEUE, TaskOrigin::GraphNode).await;
 
     let error = assert_a_phase_two_error(&result);
     assert!(!error.retryable(), "{error}");
@@ -662,14 +662,14 @@ enum WakeCase {
 /// Phase 2 sends one capacity wake on the channel of
 /// the task's queue, whether or not the task has a node. As in Python, the
 /// node and its task are on the queue that phase 2 is given: the node finish
-/// wakes the queue of the node row (`horsies_workflow_node_apply`). The wake
+/// wakes the queue of the node row (`horsies_run_node_apply`). The wake
 /// is channel `task_queue_<queue>` with payload `capacity`, as every baseline
 /// write sends it; no receiver reads the payload on a queue channel.
 #[tokio::test]
 async fn phase_two_wakes_the_queue_of_the_task_once() {
     let pool = shared_pool().await;
     for case in [WakeCase::Node, WakeCase::NoNode] {
-        let (task_id, is_workflow_task) = match case {
+        let (task_id, task_origin) = match case {
             WakeCase::Node => {
                 let mut wake_node = task_node(0, "finalize_wake_task");
                 wake_node.queue = Some(WAKE_QUEUE.to_owned());
@@ -684,13 +684,13 @@ async fn phase_two_wakes_the_queue_of_the_task_once() {
                     .task_id
                     .expect("the root has a task");
                 let _stored = finish_phase1(&pool, task_id, &ok(serde_json::json!(1))).await;
-                (task_id, true)
+                (task_id, TaskOrigin::GraphNode)
             }
-            WakeCase::NoNode => (Uuid::new_v4(), false),
+            WakeCase::NoNode => (Uuid::new_v4(), TaskOrigin::Plain),
         };
         let mut listener = Notifications::listen(&pool, &[WAKE_CHANNEL]).await;
 
-        let result = phase_two(&pool, task_id, WAKE_QUEUE, is_workflow_task).await;
+        let result = phase_two(&pool, task_id, WAKE_QUEUE, task_origin).await;
 
         assert!(result.is_ok(), "{case:?}: {result:?}");
         assert_eq!(
@@ -703,7 +703,7 @@ async fn phase_two_wakes_the_queue_of_the_task_once() {
 
 /// A phase 2 that fails after the node write rolls the write back, keeps the
 /// phase-2 record and sends no wake. The node finish wakes the queue of the
-/// node row (`horsies_workflow_node_apply`), so the listener is on the
+/// node row (`horsies_run_node_apply`), so the listener is on the
 /// channel of the seeded node's queue. Control: after the stored success
 /// policy is repaired, the retry of phase 2 commits, and the same listener
 /// hears its wake.
@@ -713,7 +713,7 @@ async fn a_phase_two_that_fails_sends_no_wake() {
     let (workflow_id, task_id) = seed_owed_phase_two(&db.pool, Some(poison_success_policy())).await;
     let mut listener = Notifications::listen(&db.pool, &[SEEDED_NODE_CHANNEL]).await;
 
-    let result = phase_two(&db.pool, task_id, SEEDED_NODE_QUEUE, true).await;
+    let result = phase_two(&db.pool, task_id, SEEDED_NODE_QUEUE, TaskOrigin::GraphNode).await;
 
     let _error = assert_a_phase_two_error(&result);
     assert_eq!(listener.received().await, Vec::new());
@@ -722,10 +722,10 @@ async fn a_phase_two_that_fails_sends_no_wake() {
 
     execute(
         &db.pool,
-        &format!("UPDATE horsies_workflows SET success_policy = NULL WHERE id = '{workflow_id}'"),
+        &format!("UPDATE horsies_runs SET success_policy = NULL WHERE id = '{workflow_id}'"),
     )
     .await;
-    phase_two(&db.pool, task_id, SEEDED_NODE_QUEUE, true)
+    phase_two(&db.pool, task_id, SEEDED_NODE_QUEUE, TaskOrigin::GraphNode)
         .await
         .expect("the retry of phase 2");
     assert_eq!(node(&db.pool, workflow_id, 0).await.status, "COMPLETED");
@@ -740,8 +740,8 @@ async fn a_phase_two_that_fails_sends_no_wake() {
 /// Every column of node `task_index` of `workflow_id`, as JSON.
 async fn node_image(pool: &TestPool, workflow_id: Uuid, task_index: i32) -> serde_json::Value {
     sql::query_scalar(
-        "SELECT to_jsonb(n) FROM horsies_workflow_tasks n
-         WHERE n.workflow_id = $1 AND n.task_index = $2",
+        "SELECT to_jsonb(n) FROM horsies_graph_nodes n
+         WHERE n.run_id = $1 AND n.node_index = $2",
     )
     .bind(workflow_id)
     .bind(task_index)
@@ -756,11 +756,11 @@ async fn node_image(pool: &TestPool, workflow_id: Uuid, task_index: i32) -> serd
 /// wake is delivered.
 ///
 /// The server cannot refuse the wake: its channel is built from the queue of
-/// the node row, which `horsies_workflow_tasks_queue_name_length` bounds to
+/// the node row, which `horsies_graph_nodes_queue_name_length` bounds to
 /// 52 bytes, and the wake writes no row that a trigger could refuse. So the
 /// broker's core pools connect through the proxy (`WireProxy`), and the proxy
 /// drops the reply to the request that carries the task id, the bound
-/// parameter of `horsies_workflow_node_finish`. The step runs in the
+/// parameter of `horsies_run_node_finish`. The step runs in the
 /// transaction form (`PhaseTwoForm::NotKnown`: `BEGIN`, the step, `COMMIT`),
 /// so the proxy closes the connection before the `COMMIT` is sent, and the
 /// server rolls the transaction back. The retry on a direct connection is
@@ -783,7 +783,7 @@ async fn a_phase_two_lost_after_its_step_ran_commits_neither_the_wake_nor_the_no
         task_id,
         crate::worker::executor::slots::AttemptLog::FIRST_UNTRACED,
         SEEDED_NODE_QUEUE,
-        true,
+        TaskOrigin::GraphNode,
         false,
         PhaseTwoForm::NotKnown,
     )
@@ -800,7 +800,7 @@ async fn a_phase_two_lost_after_its_step_ran_commits_neither_the_wake_nor_the_no
     assert_eq!(listener.received().await, Vec::new());
     proxied_broker.close().await;
 
-    phase_two(&db.pool, task_id, SEEDED_NODE_QUEUE, true)
+    phase_two(&db.pool, task_id, SEEDED_NODE_QUEUE, TaskOrigin::GraphNode)
         .await
         .expect("the retry of phase 2");
     assert_eq!(node(&db.pool, workflow_id, 0).await.status, "COMPLETED");

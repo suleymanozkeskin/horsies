@@ -110,14 +110,14 @@ async fn seed(pool: &TestPool, seed: &Seed) -> Uuid {
     sql::query(
         "INSERT INTO horsies_tasks (
             id, task_name, queue_name, priority, input, status, enqueued_at, claimed_at,
-            claimed_by_worker_id, is_workflow_task, created_at, updated_at, retry_count,
+            claimed_by_worker_id, task_origin, created_at, updated_at, retry_count,
             max_retries, retention_class_key, command_fingerprint_version,
             command_fingerprint, retain_rerun_input, execution, sent_at, claim_expires_at,
             started_at, worker_pid, worker_hostname, worker_process_name
         ) VALUES (
             $1, 'class_task', $2, $3, '{}', $4, now() - ($5 * interval '1 second'),
             CASE WHEN $4 = 'PENDING' THEN NULL ELSE now() END,
-            $6, FALSE, now(), now(), 0, 0, 'forever', 1,
+            $6, 'PLAIN', now(), now(), 0, 0, 'forever', 1,
             sha256(convert_to(CAST($1 AS text), 'UTF8')), FALSE, $7, now(),
             CASE WHEN $4 = 'CLAIMED' THEN now() + interval '1 hour' END,
             CASE WHEN $4 = 'RUNNING' THEN now() END,

@@ -29,6 +29,7 @@ use crate::test_support::owed_notices::send_every_owed_notice;
 use crate::test_support::sql::{self, TestListener, TestPool, TestPoolOptions};
 use crate::test_support::terminal_writes::{self, StaleFailure, TerminalFailure};
 use crate::test_support::{cover_partitions, migrated_pool};
+use crate::worker::executor::protocol::TaskOrigin;
 
 pub(super) const WIRE_PHASE2_EXPECTATIONS: [(&str, bool); 15] = [
     ("COMPLETE_LOCKED", true),
@@ -42,10 +43,10 @@ pub(super) const WIRE_PHASE2_EXPECTATIONS: [(&str, bool); 15] = [
     ("CANCEL_ORPHAN_SWEEP", false),
     ("PAUSE_ABANDON_CLAIM", false),
     ("PAUSE_ABANDON_CLAIM_BATCH", false),
-    ("PAUSE_ABANDON_WORKFLOW", false),
-    ("WORKFLOW_CANCEL_CLAIM", false),
-    ("WORKFLOW_CANCEL_CLAIM_BATCH", false),
-    ("WORKFLOW_CANCEL_WORKFLOW", false),
+    ("PAUSE_ABANDON_SWEEP", false),
+    ("RUN_CANCEL_CLAIM", false),
+    ("RUN_CANCEL_CLAIM_BATCH", false),
+    ("RUN_CANCEL_SWEEP", false),
 ];
 
 fn uuid(value: &str) -> Uuid {
@@ -155,7 +156,7 @@ struct Seed {
     worker: Option<String>,
     claimed_at: Option<DateTime<Utc>>,
     good_until: Option<DateTime<Utc>>,
-    is_workflow_task: bool,
+    task_origin: TaskOrigin,
     started_at: Option<DateTime<Utc>>,
     idempotency_key_digest: Option<Vec<u8>>,
 }
@@ -167,7 +168,7 @@ impl Default for Seed {
             worker: Some("w1".to_owned()),
             claimed_at: Some(Utc::now()),
             good_until: None,
-            is_workflow_task: false,
+            task_origin: TaskOrigin::Plain,
             started_at: Some(Utc::now()),
             idempotency_key_digest: None,
         }
@@ -187,12 +188,13 @@ async fn seed_task(pool: &TestPool, id: &str, seed: Seed) {
             status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
             started_at, finalizing_at, finalizing_by_worker_id,
             worker_pid, worker_hostname, worker_process_name,
-            retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+            retry_count, max_retries, next_retry_at, good_until, task_origin,
             updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
         ) VALUES (
             $1, 'matrix_task', 'default', 100, 'null', NULL, 'ISOLATED',
             'forever', NOW(), NOW(),
-            CASE WHEN $7 THEN NULL ELSE 1 END, CASE WHEN $7 THEN NULL ELSE $8 END, $9,
+            CASE WHEN $7::text = 'GRAPH_NODE' THEN NULL ELSE 1 END,
+            CASE WHEN $7::text = 'GRAPH_NODE' THEN NULL ELSE $8 END, $9,
             $2, NOW(), $5, $4, CASE WHEN $2 = 'CLAIMED' THEN NOW() + interval '1 minute' END,
             $3, NULL, NULL,
             CASE WHEN $2 = 'RUNNING' THEN 4242 END,
@@ -208,7 +210,7 @@ async fn seed_task(pool: &TestPool, id: &str, seed: Seed) {
     .bind(&seed.worker)
     .bind(seed.claimed_at)
     .bind(seed.good_until)
-    .bind(seed.is_workflow_task)
+    .bind(seed.task_origin.as_str())
     .bind(vec![7_u8; 32])
     .bind(seed.idempotency_key_digest)
     .execute(pool)
@@ -218,13 +220,13 @@ async fn seed_task(pool: &TestPool, id: &str, seed: Seed) {
 
 async fn seed_workflow(pool: &TestPool, id: &str, status: &str) {
     sql::query(
-        "INSERT INTO horsies_workflows (
-            id, name, status, on_error, output_task_index,
-            definition_key, depth, root_workflow_id,
-            sent_at, created_at, started_at, updated_at
+        "INSERT INTO horsies_runs (
+            id, name, status, on_error, output_node_index,
+            definition_key, depth, root_run_id,
+            sent_at, created_at, started_at, updated_at, form, build_stage
         ) VALUES (
             $1, 'matrix_wf', $2, 'fail', NULL, 'test.matrix.v1', 0, $1,
-            NOW(), NOW(), NOW(), NOW()
+            NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT'
         )",
     )
     .bind(Uuid::parse_str(id).expect("UUID workflow id"))
@@ -236,16 +238,16 @@ async fn seed_workflow(pool: &TestPool, id: &str, status: &str) {
 
 async fn seed_wf_task(pool: &TestPool, wf_id: &str, task_id: &str, status: &str) {
     sql::query(
-        "INSERT INTO horsies_workflow_tasks (
-            downstream_subworkflow, id, workflow_id, task_index, node_id, task_name, input, queue_name, priority,
-            dependencies, allow_failed_deps, join_type, status, is_subworkflow, task_id,
+        "INSERT INTO horsies_graph_nodes (
+            downstream_child_graph, id, run_id, node_index, node_id, task_name, input, queue_name, priority,
+            dependencies, allow_failed_dependencies, join_type, status, node_kind, task_id,
             created_at, max_retries, execution, retention_class_key
         ) VALUES (
             'NONE', $1, $2,
-            COALESCE((SELECT MAX(task_index) + 1 FROM horsies_workflow_tasks
-                      WHERE workflow_id = $2), 0),
-            'node_' || $1, 'matrix_task', 'null', 'default', 100, '{}', FALSE, 'all', $3,
-            FALSE, $4, NOW(), 0, 'ISOLATED', 'standard_30d'
+            COALESCE((SELECT MAX(node_index) + 1 FROM horsies_graph_nodes
+                      WHERE run_id = $2), 0),
+            'node_' || $1, 'matrix_task', 'null', 'default', 100, '{}', 'NONE', 'all', $3,
+            'TASK', $4, NOW(), 0, 'ISOLATED', 'standard_30d'
         )",
     )
     .bind(Uuid::new_v4())
@@ -268,7 +270,7 @@ async fn seed_linked_workflow_task_at(
         task_id,
         Seed {
             status: "PENDING",
-            is_workflow_task: true,
+            task_origin: TaskOrigin::GraphNode,
             ..Seed::default()
         },
     )
@@ -326,7 +328,7 @@ async fn post_image(pool: &TestPool, id: &str) -> PostImage {
 async fn assert_phase2_presence(pool: &TestPool, id: &str, expected: bool) {
     let present: bool = sql::query_scalar(
         "SELECT EXISTS (
-             SELECT 1 FROM horsies_workflow_phase2_pending WHERE task_id = $1
+             SELECT 1 FROM horsies_run_phase2_pending WHERE task_id = $1
          )",
     )
     .bind(Uuid::parse_str(id).expect("UUID task id"))
@@ -339,7 +341,7 @@ async fn assert_phase2_presence(pool: &TestPool, id: &str, expected: bool) {
 async fn cleanup(pool: &TestPool, ids: &[&str]) {
     for id in ids {
         let task_id = Uuid::parse_str(id).expect("UUID task id");
-        sql::query("DELETE FROM horsies_workflow_phase2_pending WHERE task_id = $1")
+        sql::query("DELETE FROM horsies_run_phase2_pending WHERE task_id = $1")
             .bind(task_id)
             .execute(pool)
             .await
@@ -349,7 +351,7 @@ async fn cleanup(pool: &TestPool, ids: &[&str]) {
             .execute(pool)
             .await
             .ok();
-        sql::query("DELETE FROM horsies_workflow_tasks WHERE task_id = $1")
+        sql::query("DELETE FROM horsies_graph_nodes WHERE task_id = $1")
             .bind(task_id)
             .execute(pool)
             .await
@@ -374,12 +376,12 @@ async fn cleanup(pool: &TestPool, ids: &[&str]) {
 
 async fn cleanup_workflow(pool: &TestPool, wf_id: &str) {
     let workflow_id = Uuid::parse_str(wf_id).expect("UUID workflow id");
-    sql::query("DELETE FROM horsies_workflow_tasks WHERE workflow_id = $1")
+    sql::query("DELETE FROM horsies_graph_nodes WHERE run_id = $1")
         .bind(workflow_id)
         .execute(pool)
         .await
         .ok();
-    sql::query("DELETE FROM horsies_workflows WHERE id = $1")
+    sql::query("DELETE FROM horsies_runs WHERE id = $1")
         .bind(workflow_id)
         .execute(pool)
         .await
@@ -407,20 +409,20 @@ async fn seeded_generation(pool: &TestPool, id: &str) -> DateTime<Utc> {
 // ---------------------------------------------------------------------------
 
 /// The writer of COMPLETE_LOCKED is phase 1 of a workflow task's success
-/// (`horsies_finish_workflow_success`).
+/// (`horsies_finish_graph_node_task_success`).
 #[tokio::test]
 async fn complete_locked_moves_to_history_and_preserves_last_claim_evidence() {
     let pool = migrated_pool().await;
     let id = Uuid::new_v4().to_string();
     let workflow_id = Uuid::new_v4().to_string();
     let claimed_at = Utc::now();
-    seed_workflow(&pool, &workflow_id, "RUNNING").await;
+    seed_workflow(&pool, &workflow_id, "ACTIVE").await;
     seed_task(
         &pool,
         &id,
         Seed {
             claimed_at: Some(claimed_at),
-            is_workflow_task: true,
+            task_origin: TaskOrigin::GraphNode,
             ..Seed::default()
         },
     )
@@ -494,12 +496,12 @@ async fn complete_locked_wrong_worker_is_lost_claim_and_absent_is_absent() {
     let pool = migrated_pool().await;
     let id = Uuid::new_v4().to_string();
     let workflow_id = Uuid::new_v4().to_string();
-    seed_workflow(&pool, &workflow_id, "RUNNING").await;
+    seed_workflow(&pool, &workflow_id, "ACTIVE").await;
     seed_task(
         &pool,
         &id,
         Seed {
-            is_workflow_task: true,
+            task_origin: TaskOrigin::GraphNode,
             ..Seed::default()
         },
     )
@@ -1320,7 +1322,7 @@ async fn cancel_task_refuses_workflow_tasks_and_never_overwrites_terminal() {
             status: "PENDING",
             worker: None,
             claimed_at: None,
-            is_workflow_task: true,
+            task_origin: TaskOrigin::GraphNode,
             ..Seed::default()
         },
     )
@@ -1381,14 +1383,14 @@ async fn cancel_owned_orphan_applies_only_without_runnable_linkage() {
     let orphan = Uuid::new_v4().to_string();
     let linked = Uuid::new_v4().to_string();
     let claimed_at = Utc::now();
-    seed_workflow(&pool, &wf_id, "RUNNING").await;
+    seed_workflow(&pool, &wf_id, "ACTIVE").await;
     seed_task(
         &pool,
         &orphan,
         Seed {
             status: "CLAIMED",
             claimed_at: Some(claimed_at),
-            is_workflow_task: true,
+            task_origin: TaskOrigin::GraphNode,
             ..Seed::default()
         },
     )
@@ -1399,7 +1401,7 @@ async fn cancel_owned_orphan_applies_only_without_runnable_linkage() {
         Seed {
             status: "CLAIMED",
             claimed_at: Some(claimed_at),
-            is_workflow_task: true,
+            task_origin: TaskOrigin::GraphNode,
             ..Seed::default()
         },
     )
@@ -1423,7 +1425,7 @@ async fn cancel_owned_orphan_applies_only_without_runnable_linkage() {
     ));
     let image = post_image(&pool, &orphan).await;
     assert_eq!(image.status, "CANCELLED");
-    assert_eq!(image.error_code.as_deref(), Some("WORKFLOW_CHECK_FAILED"));
+    assert_eq!(image.error_code.as_deref(), Some("RUN_CHECK_FAILED"));
     assert_phase2_presence(&pool, &orphan, false).await;
 
     // Revert-proof: the runnable-link guard retains linked tasks, and names
@@ -1485,13 +1487,13 @@ async fn orphan_sweep_cancels_unlinked_and_retains_linked() {
     let wf_id = Uuid::new_v4().to_string();
     let orphan = Uuid::new_v4().to_string();
     let linked = Uuid::new_v4().to_string();
-    seed_workflow(&pool, &wf_id, "RUNNING").await;
+    seed_workflow(&pool, &wf_id, "ACTIVE").await;
     seed_task(
         &pool,
         &orphan,
         Seed {
             status: "CLAIMED",
-            is_workflow_task: true,
+            task_origin: TaskOrigin::GraphNode,
             ..Seed::default()
         },
     )
@@ -1501,7 +1503,7 @@ async fn orphan_sweep_cancels_unlinked_and_retains_linked() {
         &linked,
         Seed {
             status: "CLAIMED",
-            is_workflow_task: true,
+            task_origin: TaskOrigin::GraphNode,
             ..Seed::default()
         },
     )
@@ -1541,12 +1543,12 @@ async fn orphan_sweep_cursor_bounds_and_completes_a_fifty_thousand_row_audit() {
     let pool = database.pool.clone();
     let workflow_id = Uuid::parse_str("30000000-0000-7000-8000-000000000001").unwrap();
     let orphan_id = Uuid::parse_str("40000000-0000-7000-8000-00000000c351").unwrap();
-    sql::query("DELETE FROM horsies_workflow_tasks WHERE workflow_id = $1")
+    sql::query("DELETE FROM horsies_graph_nodes WHERE run_id = $1")
         .bind(workflow_id)
         .execute(&pool)
         .await
         .unwrap();
-    sql::query("DELETE FROM horsies_workflows WHERE id = $1")
+    sql::query("DELETE FROM horsies_runs WHERE id = $1")
         .bind(workflow_id)
         .execute(&pool)
         .await
@@ -1574,14 +1576,14 @@ async fn orphan_sweep_cursor_bounds_and_completes_a_fifty_thousand_row_audit() {
     .await
     .unwrap();
     sql::query(
-        "INSERT INTO horsies_workflows (
-             id, name, status, on_error, output_task_index,
-             definition_key, depth, root_workflow_id,
-             sent_at, created_at, started_at, updated_at
+        "INSERT INTO horsies_runs (
+             id, name, status, on_error, output_node_index,
+             definition_key, depth, root_run_id,
+             sent_at, created_at, started_at, updated_at, form, build_stage
          ) VALUES (
-             $1, 'bounded_recovery_cursor_workflow', 'RUNNING', 'fail', NULL,
+             $1, 'bounded_recovery_cursor_workflow', 'ACTIVE', 'fail', NULL,
              'test.bounded-recovery.cursor.v1', 0, $1,
-             NOW(), NOW(), NOW(), NOW()
+             NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT'
          )",
     )
     .bind(workflow_id)
@@ -1602,7 +1604,7 @@ async fn orphan_sweep_cursor_bounds_and_completes_a_fifty_thousand_row_audit() {
              status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
              started_at, finalizing_at, finalizing_by_worker_id,
              worker_pid, worker_hostname, worker_process_name,
-             retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+             retry_count, max_retries, next_retry_at, good_until, task_origin,
              updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
          )
          SELECT task_id, 'bounded_recovery_cursor_task', 'default', 100, 'null', NULL,
@@ -1611,7 +1613,7 @@ async fn orphan_sweep_cursor_bounds_and_completes_a_fifty_thousand_row_audit() {
                 'PENDING', NOW(), NULL, NULL, NULL,
                 NULL, NULL, NULL,
                 NULL, NULL, NULL,
-                0, 3, NULL, NULL, TRUE,
+                0, 3, NULL, NULL, 'GRAPH_NODE',
                 NOW(), TRUE, NULL, NULL
          FROM generated",
     )
@@ -1627,15 +1629,15 @@ async fn orphan_sweep_cursor_bounds_and_completes_a_fifty_thousand_row_audit() {
                      lpad(to_hex(g), 12, '0'))::uuid AS node_row_id
              FROM generate_series(1, 50000) AS g
          )
-         INSERT INTO horsies_workflow_tasks (
-             downstream_subworkflow, id, workflow_id, task_index, node_id, task_name, input,
-             queue_name, priority, dependencies, allow_failed_deps,
-             join_type, status, is_subworkflow, max_retries, execution,
+         INSERT INTO horsies_graph_nodes (
+             downstream_child_graph, id, run_id, node_index, node_id, task_name, input,
+             queue_name, priority, dependencies, allow_failed_dependencies,
+             join_type, status, node_kind, max_retries, execution,
              retention_class_key, task_id, created_at
          )
          SELECT 'NONE', node_row_id, $1, g, 'node_' || g, 'bounded_recovery_cursor_task', 'null',
-                'default', 100, '{}'::integer[], FALSE,
-                'all', 'PENDING', FALSE, 3, 'ISOLATED',
+                'default', 100, '{}'::integer[], 'NONE',
+                'all', 'PENDING', 'TASK', 3, 'ISOLATED',
                 'standard_30d', task_id, NOW()
          FROM generated",
     )
@@ -1643,7 +1645,7 @@ async fn orphan_sweep_cursor_bounds_and_completes_a_fifty_thousand_row_audit() {
     .execute(&pool)
     .await
     .unwrap();
-    sql::query("ANALYZE horsies_tasks, horsies_workflow_tasks")
+    sql::query("ANALYZE horsies_tasks, horsies_graph_nodes")
         .execute(&pool)
         .await
         .unwrap();
@@ -1668,7 +1670,7 @@ async fn orphan_sweep_cursor_bounds_and_completes_a_fifty_thousand_row_audit() {
         "WITH lower_bound AS (
              SELECT created_at, id
              FROM horsies_tasks
-             WHERE is_workflow_task = TRUE
+             WHERE task_origin = 'GRAPH_NODE'
                AND status IN ('CLAIMED', 'PENDING')
              ORDER BY created_at, id
              OFFSET 49499 LIMIT 1
@@ -1676,7 +1678,7 @@ async fn orphan_sweep_cursor_bounds_and_completes_a_fifty_thousand_row_audit() {
          upper_bound AS (
              SELECT created_at, id
              FROM horsies_tasks
-             WHERE is_workflow_task = TRUE
+             WHERE task_origin = 'GRAPH_NODE'
                AND status IN ('CLAIMED', 'PENDING')
              ORDER BY created_at DESC, id DESC
              LIMIT 1
@@ -1723,7 +1725,7 @@ async fn orphan_sweep_cursor_bounds_and_completes_a_fifty_thousand_row_audit() {
                  SELECT t.created_at, t.id
                  FROM horsies_tasks t
                  WHERE c.cycle_upper_id IS NULL
-                   AND t.is_workflow_task = TRUE
+                   AND t.task_origin = 'GRAPH_NODE'
                    AND t.status IN ('CLAIMED', 'PENDING')
                  ORDER BY t.created_at DESC, t.id DESC
                  LIMIT 1
@@ -1740,7 +1742,7 @@ async fn orphan_sweep_cursor_bounds_and_completes_a_fifty_thousand_row_audit() {
                          SELECT t.created_at, t.id
                          FROM horsies_tasks t
                          WHERE c.last_id IS NULL
-                           AND t.is_workflow_task = TRUE
+                           AND t.task_origin = 'GRAPH_NODE'
                            AND t.status IN ('CLAIMED', 'PENDING')
                            AND u.id IS NOT NULL
                            AND (t.created_at, t.id) <= (u.created_at, u.id)
@@ -1752,7 +1754,7 @@ async fn orphan_sweep_cursor_bounds_and_completes_a_fifty_thousand_row_audit() {
                          SELECT t.created_at, t.id
                          FROM horsies_tasks t
                          WHERE c.last_id IS NOT NULL
-                           AND t.is_workflow_task = TRUE
+                           AND t.task_origin = 'GRAPH_NODE'
                            AND t.status IN ('CLAIMED', 'PENDING')
                            AND u.id IS NOT NULL
                            AND (t.created_at, t.id)
@@ -1782,13 +1784,13 @@ async fn orphan_sweep_cursor_bounds_and_completes_a_fifty_thousand_row_audit() {
                  FROM horsies_tasks t
                  LEFT JOIN LATERAL (
                      SELECT TRUE AS found
-                     FROM horsies_workflow_tasks wt
+                     FROM horsies_graph_nodes wt
                      WHERE wt.task_id = t.id
                        AND wt.status IN ('ENQUEUED', 'READY', 'PENDING', 'RUNNING')
                      LIMIT 1
                  ) runnable_link ON TRUE
                  WHERE t.id = scanned.id
-                   AND t.is_workflow_task = TRUE
+                   AND t.task_origin = 'GRAPH_NODE'
                    AND t.status IN ('CLAIMED', 'PENDING')
                    AND runnable_link.found IS NULL
                  LIMIT 1
@@ -1846,13 +1848,12 @@ async fn orphan_sweep_cursor_bounds_and_completes_a_fifty_thousand_row_audit() {
     );
     // The baseline name of the unique task_id index (0002_indexes.sql).
     assert!(
-        plan.to_string()
-            .contains("ix_horsies_workflow_tasks_task_id"),
+        plan.to_string().contains("ix_horsies_graph_nodes_task_id"),
         "orphan audit must use workflow-task index probes: {plan}",
     );
     assert!(
         !plan_has_sequential_scan(&plan, "horsies_tasks")
-            && !plan_has_sequential_scan(&plan, "horsies_workflow_tasks"),
+            && !plan_has_sequential_scan(&plan, "horsies_graph_nodes"),
         "orphan audit must not scan complete task tables: {plan}",
     );
     assert!(
@@ -1860,7 +1861,7 @@ async fn orphan_sweep_cursor_bounds_and_completes_a_fifty_thousand_row_audit() {
         "orphan audit must examine one task page, one upper bound, and one identity probe per page row: {plan}",
     );
     assert!(
-        relation_rows_examined(&plan, "horsies_workflow_tasks") <= 500.0,
+        relation_rows_examined(&plan, "horsies_graph_nodes") <= 500.0,
         "orphan audit must use at most one workflow-task probe per page row: {plan}",
     );
     discovery_transaction.rollback().await.unwrap();
@@ -1886,12 +1887,12 @@ async fn orphan_sweep_cursor_bounds_and_completes_a_fifty_thousand_row_audit() {
     .unwrap();
     assert_eq!(linked_live, 50_000);
 
-    sql::query("DELETE FROM horsies_workflow_tasks WHERE workflow_id = $1")
+    sql::query("DELETE FROM horsies_graph_nodes WHERE run_id = $1")
         .bind(workflow_id)
         .execute(&pool)
         .await
         .unwrap();
-    sql::query("DELETE FROM horsies_workflows WHERE id = $1")
+    sql::query("DELETE FROM horsies_runs WHERE id = $1")
         .bind(workflow_id)
         .execute(&pool)
         .await
@@ -1905,7 +1906,7 @@ async fn orphan_sweep_cursor_bounds_and_completes_a_fifty_thousand_row_audit() {
         .execute(&pool)
         .await
         .unwrap();
-    sql::query("ANALYZE horsies_tasks, horsies_workflow_tasks")
+    sql::query("ANALYZE horsies_tasks, horsies_graph_nodes")
         .execute(&pool)
         .await
         .unwrap();
@@ -1936,7 +1937,7 @@ async fn orphan_sweep_rollback_keeps_the_candidate_for_the_next_audit() {
         task_id,
         Seed {
             status: "PENDING",
-            is_workflow_task: true,
+            task_origin: TaskOrigin::GraphNode,
             ..Seed::default()
         },
     )
@@ -2007,7 +2008,7 @@ async fn orphan_cycle_watermark_revisits_old_rows_while_new_rows_arrive() {
         &task_ids.iter().map(String::as_str).collect::<Vec<_>>(),
     )
     .await;
-    seed_workflow(&pool, &workflow_id, "RUNNING").await;
+    seed_workflow(&pool, &workflow_id, "ACTIVE").await;
     sql::query(
         "UPDATE horsies_recovery_scan_cursors
          SET last_created_at = NULL, last_id = NULL,
@@ -2036,7 +2037,7 @@ async fn orphan_cycle_watermark_revisits_old_rows_while_new_rows_arrive() {
     };
     assert!(terminalize(&pool, &command).await.unwrap().is_empty());
 
-    sql::query("DELETE FROM horsies_workflow_tasks WHERE task_id = $1")
+    sql::query("DELETE FROM horsies_graph_nodes WHERE task_id = $1")
         .bind(uuid(&task_ids[0]))
         .execute(&pool)
         .await
@@ -2100,7 +2101,7 @@ async fn abandon_owned_node_applies_and_fences_generation() {
         Seed {
             status: "CLAIMED",
             claimed_at: Some(claimed_at),
-            is_workflow_task: true,
+            task_origin: TaskOrigin::GraphNode,
             ..Seed::default()
         },
     )
@@ -2162,7 +2163,7 @@ async fn abandon_owned_nodes_reports_per_ordinal_in_caller_order() {
         Seed {
             status: "CLAIMED",
             claimed_at: Some(claimed_at),
-            is_workflow_task: true,
+            task_origin: TaskOrigin::GraphNode,
             ..Seed::default()
         },
     )
@@ -2174,7 +2175,7 @@ async fn abandon_owned_nodes_reports_per_ordinal_in_caller_order() {
             status: "CLAIMED",
             worker: Some("w-other".to_owned()),
             claimed_at: Some(claimed_at),
-            is_workflow_task: true,
+            task_origin: TaskOrigin::GraphNode,
             ..Seed::default()
         },
     )
@@ -2185,7 +2186,7 @@ async fn abandon_owned_nodes_reports_per_ordinal_in_caller_order() {
         Seed {
             status: "CLAIMED",
             claimed_at: Some(claimed_at),
-            is_workflow_task: true,
+            task_origin: TaskOrigin::GraphNode,
             ..Seed::default()
         },
     )
@@ -2287,7 +2288,7 @@ async fn abandon_nodes_of_paused_workflows_reaches_only_paused_enqueued() {
     let paused_task = Uuid::new_v4().to_string();
     let running_task = Uuid::new_v4().to_string();
     seed_workflow(&pool, &paused_wf, "PAUSED").await;
-    seed_workflow(&pool, &running_wf, "RUNNING").await;
+    seed_workflow(&pool, &running_wf, "ACTIVE").await;
     // Claims held by another worker are exactly what must be abandoned.
     seed_task(
         &pool,
@@ -2295,7 +2296,7 @@ async fn abandon_nodes_of_paused_workflows_reaches_only_paused_enqueued() {
         Seed {
             status: "CLAIMED",
             worker: Some("w-remote".to_owned()),
-            is_workflow_task: true,
+            task_origin: TaskOrigin::GraphNode,
             ..Seed::default()
         },
     )
@@ -2305,7 +2306,7 @@ async fn abandon_nodes_of_paused_workflows_reaches_only_paused_enqueued() {
         &running_task,
         Seed {
             status: "CLAIMED",
-            is_workflow_task: true,
+            task_origin: TaskOrigin::GraphNode,
             ..Seed::default()
         },
     )
@@ -2315,7 +2316,7 @@ async fn abandon_nodes_of_paused_workflows_reaches_only_paused_enqueued() {
 
     let outcomes = terminalize(
         &pool,
-        &TerminalizationCommand::AbandonNodesOfPausedWorkflows {
+        &TerminalizationCommand::AbandonNodesOfPausedRuns {
             workflow_ids: vec![uuid(&paused_wf), uuid(&running_wf)],
         },
     )
@@ -2329,7 +2330,7 @@ async fn abandon_nodes_of_paused_workflows_reaches_only_paused_enqueued() {
     );
     assert!(matches!(
         &outcomes[0],
-        TerminalizationOutcome::Applied { kind: TerminalizationKind::PauseAbandonWorkflow, observed, .. }
+        TerminalizationOutcome::Applied { kind: TerminalizationKind::PauseAbandonSweep, observed, .. }
             if observed.worker_id.as_deref() == Some("w-remote")
     ));
     assert_eq!(
@@ -2359,7 +2360,7 @@ async fn cancel_owned_node_honors_requeued_pending_carveout() {
             status: "PENDING",
             worker: None,
             claimed_at: None,
-            is_workflow_task: true,
+            task_origin: TaskOrigin::GraphNode,
             ..Seed::default()
         },
     )
@@ -2394,7 +2395,7 @@ async fn cancel_owned_node_honors_requeued_pending_carveout() {
     assert!(matches!(
         outcomes.as_slice(),
         [TerminalizationOutcome::Applied {
-            kind: TerminalizationKind::WorkflowCancelClaim,
+            kind: TerminalizationKind::RunCancelClaim,
             ..
         }]
     ));
@@ -2417,7 +2418,7 @@ async fn cancel_owned_nodes_batch_applies_owned_claims() {
         Seed {
             status: "CLAIMED",
             claimed_at: Some(gen_a),
-            is_workflow_task: true,
+            task_origin: TaskOrigin::GraphNode,
             ..Seed::default()
         },
     )
@@ -2428,7 +2429,7 @@ async fn cancel_owned_nodes_batch_applies_owned_claims() {
         Seed {
             status: "CLAIMED",
             claimed_at: Some(gen_b),
-            is_workflow_task: true,
+            task_origin: TaskOrigin::GraphNode,
             ..Seed::default()
         },
     )
@@ -2443,7 +2444,7 @@ async fn cancel_owned_nodes_batch_applies_owned_claims() {
     assert!(outcomes.iter().all(|o| matches!(
         o,
         TerminalizationOutcome::Applied {
-            kind: TerminalizationKind::WorkflowCancelClaimBatch,
+            kind: TerminalizationKind::RunCancelClaimBatch,
             ..
         }
     )));
@@ -2474,7 +2475,7 @@ async fn cancel_nodes_of_cancelled_workflow_reaches_briefly_running_enqueued() {
         &pool,
         &briefly_running,
         Seed {
-            is_workflow_task: true,
+            task_origin: TaskOrigin::GraphNode,
             ..Seed::default()
         },
     )
@@ -2485,7 +2486,7 @@ async fn cancel_nodes_of_cancelled_workflow_reaches_briefly_running_enqueued() {
         &pool,
         &started,
         Seed {
-            is_workflow_task: true,
+            task_origin: TaskOrigin::GraphNode,
             ..Seed::default()
         },
     )
@@ -2494,7 +2495,7 @@ async fn cancel_nodes_of_cancelled_workflow_reaches_briefly_running_enqueued() {
 
     let outcomes = terminalize(
         &pool,
-        &TerminalizationCommand::CancelNodesOfCancelledWorkflow {
+        &TerminalizationCommand::CancelNodesOfCancelledRun {
             workflow_ids: vec![uuid(&wf_id)],
         },
     )
@@ -2504,7 +2505,7 @@ async fn cancel_nodes_of_cancelled_workflow_reaches_briefly_running_enqueued() {
     assert_eq!(outcomes.len(), 1);
     assert!(matches!(
         &outcomes[0],
-        TerminalizationOutcome::Applied { kind: TerminalizationKind::WorkflowCancelWorkflow, observed, .. }
+        TerminalizationOutcome::Applied { kind: TerminalizationKind::RunCancelSweep, observed, .. }
             if observed.status == Some(TaskStatus::Running)
     ));
     assert_eq!(
@@ -2527,7 +2528,7 @@ async fn deferred_projection_table_mints_phase2_for_all_five_deferred_wire_kinds
     let pool = migrated_pool().await;
     drain_pending_expiry(&pool).await;
     let workflow_id = Uuid::new_v4().to_string();
-    seed_workflow(&pool, &workflow_id, "RUNNING").await;
+    seed_workflow(&pool, &workflow_id, "ACTIVE").await;
     let claimed_at = Utc::now() - Duration::hours(2);
     let complete = Uuid::new_v4().to_string();
     let failed = Uuid::new_v4().to_string();
@@ -2543,7 +2544,7 @@ async fn deferred_projection_table_mints_phase2_for_all_five_deferred_wire_kinds
             Seed {
                 claimed_at: Some(claimed_at),
                 started_at: Some(claimed_at),
-                is_workflow_task: true,
+                task_origin: TaskOrigin::GraphNode,
                 ..Seed::default()
             },
         )
@@ -2558,7 +2559,7 @@ async fn deferred_projection_table_mints_phase2_for_all_five_deferred_wire_kinds
                 status: "CLAIMED",
                 claimed_at: Some(claimed_at),
                 good_until: Some(Utc::now() - Duration::minutes(1)),
-                is_workflow_task: true,
+                task_origin: TaskOrigin::GraphNode,
                 ..Seed::default()
             },
         )
@@ -2573,7 +2574,7 @@ async fn deferred_projection_table_mints_phase2_for_all_five_deferred_wire_kinds
             worker: None,
             claimed_at: None,
             good_until: Some(Utc::now() - Duration::minutes(1)),
-            is_workflow_task: true,
+            task_origin: TaskOrigin::GraphNode,
             ..Seed::default()
         },
     )
@@ -2649,8 +2650,8 @@ async fn deferred_projection_table_mints_phase2_for_all_five_deferred_wire_kinds
 
     let pending: Vec<(Uuid, String)> = sql::query_as(
         "SELECT task_id, terminalization_kind
-         FROM horsies_workflow_phase2_pending
-         WHERE workflow_id = $1
+         FROM horsies_run_phase2_pending
+         WHERE run_id = $1
          ORDER BY terminalization_kind",
     )
     .bind(Uuid::parse_str(&workflow_id).unwrap())
@@ -2735,7 +2736,7 @@ async fn assert_batch_snapshot_encoding(pool: &TestPool) {
         let workflow_status = match operation {
             "abandon_owned" | "paused" => "PAUSED",
             "cancelled" => "CANCELLED",
-            _ => "RUNNING",
+            _ => "ACTIVE",
         };
         seed_workflow(pool, &workflow.to_string(), workflow_status).await;
         let ids = vec![Uuid::new_v4(), Uuid::new_v4()];
@@ -2755,7 +2756,7 @@ async fn assert_batch_snapshot_encoding(pool: &TestPool) {
                         "expiry" => Some(Utc::now() - Duration::seconds(60)),
                         _ => None,
                     },
-                    is_workflow_task: true,
+                    task_origin: TaskOrigin::GraphNode,
                     ..Seed::default()
                 },
             )
@@ -2811,8 +2812,8 @@ async fn assert_batch_snapshot_encoding(pool: &TestPool) {
             }
             "paused" | "cancelled" => {
                 let query = match operation {
-                    "paused" => "SELECT outcome FROM horsies_abandon_nodes_of_paused_workflows($1)",
-                    _ => "SELECT outcome FROM horsies_cancel_nodes_of_cancelled_workflow($1)",
+                    "paused" => "SELECT outcome FROM horsies_abandon_nodes_of_paused_runs($1)",
+                    _ => "SELECT outcome FROM horsies_cancel_nodes_of_cancelled_run($1)",
                 };
                 sql::query_scalar(query)
                     .bind(vec![workflow])
@@ -2884,12 +2885,15 @@ async fn assert_terminal_result_digests(pool: &TestPool) {
             let deferred = !admin && payload.is_some();
             let id = Uuid::new_v4();
             let workflow = Uuid::new_v4();
-            seed_workflow(pool, &workflow.to_string(), "RUNNING").await;
+            seed_workflow(pool, &workflow.to_string(), "ACTIVE").await;
             seed_task(
                 pool,
                 &id.to_string(),
                 Seed {
-                    is_workflow_task: deferred,
+                    task_origin: match deferred {
+                        true => TaskOrigin::GraphNode,
+                        false => TaskOrigin::Plain,
+                    },
                     ..Seed::default()
                 },
             )
@@ -2938,7 +2942,7 @@ async fn assert_terminal_result_digests(pool: &TestPool) {
             assert_eq!(digest, expected_digest);
             if deferred {
                 let deferred: Option<Vec<u8>> = sql::query_scalar(
-                    "SELECT result_digest FROM horsies_workflow_phase2_pending WHERE task_id=$1",
+                    "SELECT result_digest FROM horsies_run_phase2_pending WHERE task_id=$1",
                 )
                 .bind(id)
                 .fetch_one(&mut *tx)

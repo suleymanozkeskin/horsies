@@ -21,8 +21,8 @@ use crate::core::workflow::context::WORKFLOW_CTX_KWARG;
 use crate::core::workflow::node::{JoinType, SubWorkflowParameters};
 use crate::core::workflow::policy::SuccessPolicy;
 use crate::core::{
-    AnyNode, HorsiesError, SubWorkflowSummary, TaskResult, WorkflowNodeStatus, WorkflowSpec,
-    WorkflowStatus,
+    AnyNode, HorsiesError, RunState, SubWorkflowSummary, TaskResult, WorkflowNodeStatus,
+    WorkflowSpec,
 };
 use crate::test_support::child_specs::{TestBuildRefused, TestChildBuild, TestChildSpecs};
 use crate::test_support::sql::{self, TestPool};
@@ -263,13 +263,13 @@ fn worker_outcome(task_name: &str, input: &serde_json::Value) -> TaskResult<serd
 async fn next_enqueued(pool: &TestPool, root_id: Uuid) -> Option<(Uuid, String, String)> {
     sql::query_as(
         "SELECT n.task_id, n.task_name, t.input
-         FROM horsies_workflow_tasks n
-         JOIN horsies_workflows w ON w.id = n.workflow_id
+         FROM horsies_graph_nodes n
+         JOIN horsies_runs w ON w.id = n.run_id
          JOIN horsies_tasks t ON t.id = n.task_id
-         WHERE (w.id = $1 OR w.root_workflow_id = $1)
-           AND w.status = 'RUNNING'
+         WHERE (w.id = $1 OR w.root_run_id = $1)
+           AND w.status = 'ACTIVE'
            AND n.status = 'ENQUEUED'
-         ORDER BY w.depth DESC, n.task_index
+         ORDER BY w.depth DESC, n.node_index
          LIMIT 1",
     )
     .bind(root_id)
@@ -312,7 +312,7 @@ async fn run(pool: &TestPool, parent_spec: &WorkflowSpec) -> Uuid {
 // Reads
 // ---------------------------------------------------------------------------
 
-/// Python `_assert_subworkflow_error`: a `SUB_WORKFLOW_FAILED` error of
+/// Python `_assert_subworkflow_error`: a `CHILD_RUN_FAILED` error of
 /// `child_id` whose summary is FAILED with a failed task.
 pub(super) fn assert_subworkflow_error(
     result: &TaskResult<serde_json::Value>,
@@ -321,7 +321,7 @@ pub(super) fn assert_subworkflow_error(
     let error = error_of(result);
     assert_eq!(
         code(error).as_deref(),
-        Some("SUB_WORKFLOW_FAILED"),
+        Some("CHILD_RUN_FAILED"),
         "{error:?}"
     );
     let details = error
@@ -330,7 +330,7 @@ pub(super) fn assert_subworkflow_error(
     if let Some(child) = child_id {
         assert_eq!(details.sub_workflow_id, child);
     }
-    assert_eq!(details.sub_workflow_summary.status, WorkflowStatus::Failed);
+    assert_eq!(details.sub_workflow_summary.status, RunState::Failed);
     assert!(details.sub_workflow_summary.failed_nodes >= 1);
     details.sub_workflow_summary.clone()
 }
@@ -393,9 +393,9 @@ impl sql::FromTestRow for TreeRow {
     fn from_row(row: &tokio_postgres::Row) -> Result<Self, sql::Error> {
         Ok(Self {
             id: sql::named(row, "id")?,
-            parent_workflow_id: sql::named(row, "parent_workflow_id")?,
-            parent_task_index: sql::named(row, "parent_task_index")?,
-            root_workflow_id: sql::named(row, "root_workflow_id")?,
+            parent_workflow_id: sql::named(row, "parent_run_id")?,
+            parent_task_index: sql::named(row, "parent_node_index")?,
+            root_workflow_id: sql::named(row, "root_run_id")?,
             depth: sql::named(row, "depth")?,
             status: sql::named(row, "status")?,
         })
@@ -404,8 +404,8 @@ impl sql::FromTestRow for TreeRow {
 
 pub(super) async fn tree(pool: &TestPool, root_id: Uuid) -> Vec<TreeRow> {
     sql::query_as(
-        "SELECT id, parent_workflow_id, parent_task_index, root_workflow_id, depth, status
-         FROM horsies_workflows WHERE id = $1 OR root_workflow_id = $1 ORDER BY depth",
+        "SELECT id, parent_run_id, parent_node_index, root_run_id, depth, status
+         FROM horsies_runs WHERE id = $1 OR root_run_id = $1 ORDER BY depth",
     )
     .bind(root_id)
     .fetch_all(pool)
@@ -439,7 +439,7 @@ async fn a_child_success_reads_the_same_on_every_surface() {
     let child_id = sub.sub_workflow_id.expect("the node holds its child");
     assert_ok_value(&node_result(sub.result), &serde_json::json!(11));
     let summary = summary_of(sub.sub_workflow_summary.as_deref());
-    assert_eq!(summary.status, WorkflowStatus::Completed);
+    assert_eq!(summary.status, RunState::Completed);
     assert_eq!(
         summary
             .output
@@ -468,7 +468,7 @@ async fn a_child_success_reads_the_same_on_every_surface() {
             .as_ref()
             .expect("tasks() gives the child summary")
             .status,
-        WorkflowStatus::Completed
+        RunState::Completed
     );
     assert_ok_value(
         infos[0].result.as_ref().expect("tasks() holds the result"),
@@ -493,7 +493,7 @@ async fn a_handle_built_from_the_id_reads_status_tasks_and_results() {
 
     assert_eq!(
         rebuilt.status().await.expect("status()"),
-        WorkflowStatus::Completed
+        RunState::Completed
     );
     assert_ok_value(
         &rebuilt.get(Some(GET_WAIT)).await.expect("the result read"),
@@ -509,7 +509,7 @@ async fn a_handle_built_from_the_id_reads_status_tasks_and_results() {
             .as_ref()
             .expect("tasks() gives the child summary")
             .status,
-        WorkflowStatus::Completed
+        RunState::Completed
     );
     assert_ok_value(
         infos[0].result.as_ref().expect("tasks() holds the result"),
@@ -568,7 +568,7 @@ async fn a_child_failure_reads_the_same_sub_workflow_error_on_every_surface() {
             .as_ref()
             .expect("tasks() gives the child summary")
             .status,
-        WorkflowStatus::Failed
+        RunState::Failed
     );
     let _info = assert_subworkflow_error(
         infos[0].result.as_ref().expect("tasks() holds the result"),
@@ -619,13 +619,13 @@ async fn a_failed_child_reaches_its_dependent_through_args_from_and_the_context(
     let _through_ctx = assert_subworkflow_error(&ctx_result(&input, "node_0"), Some(child_id));
     // The context holds the stored summary text as a JSON string (Python
     // `_build_workflow_context_data`, `clients/python/horsies/core/workflows/engine.py:1666-1677`;
-    // the baseline `horsies_workflow_task_input`); the worker parses it.
+    // the baseline `horsies_run_task_input`); the worker parses it.
     let summary_text = input[WORKFLOW_CTX_KWARG]["summaries_by_id"]["node_0"]
         .as_str()
         .unwrap_or_else(|| panic!("the context holds the child summary as text: {input}"));
     let summary: SubWorkflowSummary =
         serde_json::from_str(summary_text).expect("the child summary decodes");
-    assert_eq!(summary.status, WorkflowStatus::Failed);
+    assert_eq!(summary.status, RunState::Failed);
     assert_eq!(summary.failed_nodes, 1);
 }
 

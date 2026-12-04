@@ -235,8 +235,8 @@ mod tests {
     #[test]
     fn engine_names_and_engine_keys_in_values_are_refused() {
         assert_eq!(
-            NodeInput::from_object_text(r#"{"__h_workflow_ctx__": {}}"#).unwrap_err(),
-            InputRefused::EngineKey("__h_workflow_ctx__".to_owned())
+            NodeInput::from_object_text(r#"{"__h_graph_context__": {}}"#).unwrap_err(),
+            InputRefused::EngineKey("__h_graph_context__".to_owned())
         );
         let nested = NodeInput::from_object_text(r#"{"a": {"__h_task_result__": true}}"#);
         assert!(

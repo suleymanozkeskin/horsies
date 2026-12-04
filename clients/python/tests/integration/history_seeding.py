@@ -40,7 +40,7 @@ from horsies.core.history.ddl.classes import (
 )
 from tests.attempt_snapshot_support import encode_attempt_snapshot
 
-WORKFLOW_PHASE2_PENDING: Final = 'horsies_workflow_phase2_pending'
+WORKFLOW_PHASE2_PENDING: Final = 'horsies_run_phase2_pending'
 """The phase-2 record table of the baseline."""
 
 HISTORY_SEED_CLASS_KEY = DEFAULT_RETENTION_CLASS_KEY
@@ -237,7 +237,7 @@ async def cover_history_instant(
 ITEST_TASK_ROWS_VIEW_DDL = text(
     """
     CREATE OR REPLACE VIEW itest_task_rows AS
-    SELECT id, task_name, queue_name, priority, status, is_workflow_task,
+    SELECT id, task_name, queue_name, priority, status, task_origin,
            NULL::text AS error_code, NULL::text AS failed_reason,
            NULL::timestamptz AS failed_at, NULL::timestamptz AS completed_at,
            NULL::timestamptz AS terminal_at,
@@ -253,7 +253,7 @@ ITEST_TASK_ROWS_VIEW_DDL = text(
     FROM horsies_tasks
     UNION ALL
     SELECT task_id AS id, task_name, queue_name, priority, status,
-           is_workflow_task,
+           task_origin,
            error_code,
            final_failed_reason AS failed_reason,
            CASE WHEN status <> 'COMPLETED' THEN terminal_at END AS failed_at,
@@ -408,7 +408,7 @@ async def force_terminal(
                 result_envelope_version,
                 result_payload, result_digest,
                 error_code, final_failed_reason,
-                is_workflow_task, history_schema_version,
+                task_origin, history_schema_version,
                 attempt_archive_version, attempt_snapshot,
                 attempt_snapshot_digest, rerun_input_disposition
             )
@@ -429,7 +429,7 @@ async def force_terminal(
                    CASE WHEN CAST(:payload AS bytea) IS NOT NULL
                         THEN sha256(CAST(:payload AS bytea)) END,
                    :error_code, :failed_reason,
-                   is_workflow_task, 1,
+                   task_origin, 1,
                    :snapshot_version, :snapshot_payload,
                    :snapshot_digest, 'NEVER_ELIGIBLE'
             FROM horsies_tasks WHERE id = CAST(:id AS uuid)
@@ -458,22 +458,22 @@ async def force_terminal(
     await session.execute(
         text(f"""
             INSERT INTO {WORKFLOW_PHASE2_PENDING} (
-                task_id, workflow_id, workflow_node_row_id,
+                task_id, run_id, graph_node_row_id,
                 terminalization_kind,
                 recovery_source, history_class, history_anchor,
                 history_schema_version, result_digest,
                 quarantine_task_id, created_at, attempt_count,
-                last_attempt_at, last_failure_class
+                last_attempt_at, last_failure_class, task_origin
             )
-            SELECT h.task_id, wt.workflow_id, wt.id,
+            SELECT h.task_id, wt.run_id, wt.id,
                    h.terminalization_kind,
                    'HISTORY', h.retention_class_key, h.terminal_at,
                    h.history_schema_version,
                    sha256(h.result_payload),
                    NULL, h.terminal_at, 0,
-                   NULL, NULL
+                   NULL, NULL, 'GRAPH_NODE'
             FROM horsies_task_history h
-            JOIN horsies_workflow_tasks wt ON wt.task_id = h.task_id
+            JOIN horsies_graph_nodes wt ON wt.task_id = h.task_id
             WHERE h.task_id = CAST(:id AS uuid)
               AND wt.status NOT IN
                   ('COMPLETED', 'FAILED', 'CANCELLED', 'SKIPPED')

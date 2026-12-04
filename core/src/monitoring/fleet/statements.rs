@@ -173,12 +173,13 @@ SELECT
     (SELECT count(*) FROM live l WHERE l.endpoint_state = $3::text) AS endpoint_down,
     (SELECT count(*) FROM live l WHERE l.handler_child_state = $3::text) AS handler_child_down";
 
-/// The `RUNNING` and `PAUSED` workflows, each counted on its partial index
-/// (`idx_horsies_workflows_running_recovery_scan`,
-/// `idx_horsies_workflows_paused_age`).
+/// The `ACTIVE` graph runs and the `PAUSED` runs, each counted on its
+/// partial index (`idx_horsies_runs_active_graph_recovery_scan`,
+/// `idx_horsies_runs_paused_age`). The `running` column keeps its name: it
+/// feeds the `RUNNING` label of `horsies.workflows`.
 pub(super) const WORKFLOWS_SQL: &str = "\
-SELECT (SELECT count(*) FROM horsies_workflows w WHERE w.status = 'RUNNING') AS running,
-       (SELECT count(*) FROM horsies_workflows w WHERE w.status = 'PAUSED') AS paused";
+SELECT (SELECT count(*) FROM horsies_runs w WHERE w.status = 'ACTIVE' AND w.form = 'GRAPH') AS running,
+       (SELECT count(*) FROM horsies_runs w WHERE w.status = 'PAUSED') AS paused";
 
 /// The last run of each schedule in name order, on the primary key of
 /// `horsies_schedule_state`. `$1` the schedule limit + 1.

@@ -56,7 +56,7 @@ INSERT INTO horsies_task_history (
     retention_class_key, sent_at, enqueued_at, created_at,
     retry_count, max_retries,
     result_envelope_version, result_payload, result_digest,
-    is_workflow_task, history_schema_version,
+    task_origin, history_schema_version,
     attempt_archive_version, attempt_snapshot, attempt_snapshot_digest,
     rerun_input_disposition, rerun_input_version,
     rerun_input_digest, rerun_input_inline
@@ -67,7 +67,7 @@ INSERT INTO horsies_task_history (
     :class_key, :terminal_at, :terminal_at, :terminal_at,
     0, 0,
     1, :result_payload, :result_digest,
-    :is_workflow_task, 1,
+    :task_origin, 1,
     :attempt_archive_version, :attempt_snapshot, :attempt_snapshot_digest,
     :rerun_input_disposition, :rerun_input_version,
     :rerun_input_digest, :rerun_input_inline
@@ -79,7 +79,7 @@ def history_row(
     *,
     status: str,
     terminalization_kind: str,
-    is_workflow_task: bool,
+    task_origin: str,
     result_payload: bytes | None,
     rerun_input: bytes | None,
 ) -> dict[str, object]:
@@ -99,7 +99,7 @@ def history_row(
         'result_digest': (
             sha256(result_payload).digest() if result_payload is not None else None
         ),
-        'is_workflow_task': is_workflow_task,
+        'task_origin': task_origin,
         'attempt_archive_version': snapshot.version,
         'attempt_snapshot': snapshot.payload,
         'attempt_snapshot_digest': snapshot.digest,
@@ -218,14 +218,14 @@ async def test_a_retained_failure_moves_one_envelope_copy_into_its_class_leaf(
 
 
 @pytest.mark.parametrize(
-    ('status', 'is_workflow_task'),
-    [('COMPLETED', False), ('FAILED', True)],
+    ('status', 'task_origin'),
+    [('COMPLETED', 'PLAIN'), ('FAILED', 'GRAPH_NODE')],
     ids=['completed-row', 'workflow-row'],
 )
 async def test_a_row_that_is_never_eligible_cannot_store_rerun_input(
     terminalization_schema: HistorySchema,
     status: str,
-    is_workflow_task: bool,
+    task_origin: str,
 ) -> None:
     async with terminalization_schema.engine.begin() as connection:
         await prepare_move_storage(connection, CLASS_KEY)
@@ -236,7 +236,7 @@ async def test_a_row_that_is_never_eligible_cannot_store_rerun_input(
                 terminalization_kind=(
                     'COMPLETE_LOCKED' if status == 'COMPLETED' else 'FAIL_RUNNING'
                 ),
-                is_workflow_task=is_workflow_task,
+                task_origin=task_origin,
                 result_payload=b'{}',
                 rerun_input=frame_rerun_envelope('{}', None),
             ),
@@ -254,7 +254,7 @@ async def test_an_administrative_cancel_row_cannot_store_a_result(
             history_row(
                 status='CANCELLED',
                 terminalization_kind='CANCEL_ADMIN',
-                is_workflow_task=False,
+                task_origin='PLAIN',
                 result_payload=b'{"ok":"prior"}',
                 rerun_input=None,
             ),
@@ -360,9 +360,9 @@ async def seed_pending_row(connection: AsyncConnection) -> str:
         connection,
         class_key=CLASS_KEY,
         worker=WORKER,
-        is_workflow_task=True,
+        task_origin='GRAPH_NODE',
     )
-    workflow_id = await create_workflow(connection, status='RUNNING')
+    workflow_id = await create_workflow(connection, status='ACTIVE')
     await link_workflow_node(
         connection, task_id, workflow_id=workflow_id, node_status='RUNNING'
     )
@@ -378,13 +378,13 @@ async def test_the_pending_row_pins_its_node_to_its_workflow(
     async with terminalization_schema.engine.begin() as connection:
         await prepare_move_storage(connection, CLASS_KEY)
         task_id = await seed_pending_row(connection)
-        other_workflow_id = await create_workflow(connection, status='RUNNING')
+        other_workflow_id = await create_workflow(connection, status='ACTIVE')
         with pytest.raises(IntegrityError) as raised:
             async with connection.begin_nested():
                 await connection.execute(
                     text(
-                        'UPDATE horsies_workflow_tasks '
-                        'SET workflow_id = CAST(:workflow_id AS uuid) '
+                        'UPDATE horsies_graph_nodes '
+                        'SET run_id = CAST(:workflow_id AS uuid) '
                         'WHERE task_id = CAST(:task_id AS uuid)'
                     ),
                     {'workflow_id': other_workflow_id, 'task_id': task_id},
@@ -393,7 +393,7 @@ async def test_the_pending_row_pins_its_node_to_its_workflow(
         assert isinstance(cause, psycopg.errors.ForeignKeyViolation), cause
         assert (
             cause.diag.constraint_name
-            == 'horsies_workflow_phase2_pending_node_fkey'
+            == 'horsies_run_phase2_pending_node_fkey'
         )
 
 
@@ -421,7 +421,7 @@ async def test_a_pending_column_refuses_a_value_outside_its_bound(
         # failure class and only the value under test can be refused.
         await connection.execute(
             text(
-                'UPDATE horsies_workflow_phase2_pending '
+                'UPDATE horsies_run_phase2_pending '
                 'SET attempt_count = 1, last_attempt_at = now(), '
                 "last_failure_class = 'SOURCE_ABSENT' "
                 'WHERE task_id = CAST(:task_id AS uuid)'
@@ -432,7 +432,7 @@ async def test_a_pending_column_refuses_a_value_outside_its_bound(
             async with connection.begin_nested():
                 await connection.execute(
                     text(
-                        f'UPDATE horsies_workflow_phase2_pending '
+                        f'UPDATE horsies_run_phase2_pending '
                         f'SET {column} = :value '
                         'WHERE task_id = CAST(:task_id AS uuid)'
                     ),
@@ -444,7 +444,7 @@ async def test_a_pending_column_refuses_a_value_outside_its_bound(
         stored = (
             await connection.execute(
                 text(
-                    f'SELECT {column} FROM horsies_workflow_phase2_pending '
+                    f'SELECT {column} FROM horsies_run_phase2_pending '
                     'WHERE task_id = CAST(:task_id AS uuid)'
                 ),
                 {'task_id': task_id},

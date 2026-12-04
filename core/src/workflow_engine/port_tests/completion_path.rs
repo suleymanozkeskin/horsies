@@ -117,7 +117,7 @@ async fn a_failure_under_on_error_pause_pauses_and_leaves_the_dependent_pending(
 async fn a_node_of_a_paused_workflow_stores_its_result_and_promotes_nothing() {
     let pool = shared_pool().await;
     let workflow_id = start_chain(&pool, "completion_paused", OnError::Fail).await;
-    sql::query("UPDATE horsies_workflows SET status = 'PAUSED' WHERE id = $1")
+    sql::query("UPDATE horsies_runs SET status = 'PAUSED' WHERE id = $1")
         .bind(workflow_id)
         .execute(&pool)
         .await

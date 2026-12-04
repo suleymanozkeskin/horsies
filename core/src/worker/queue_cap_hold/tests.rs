@@ -6,6 +6,7 @@
 //! `broker::claims::tests`; the free capacity of the pools in
 //! `worker::executor::slots::tests` and `shared_pool_tests`.
 
+use crate::worker::executor::protocol::TaskOrigin;
 use chrono::TimeZone;
 
 use super::*;
@@ -37,7 +38,7 @@ fn row(name: &str, queue_name: &str) -> ClaimedRow {
         input: "{}".to_owned(),
         task_options: None,
         execution: Execution::Isolated,
-        is_workflow_task: false,
+        task_origin: TaskOrigin::Plain,
         claimed_at: generation(),
         retry_count: 0,
         max_retries: 0,

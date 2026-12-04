@@ -30,7 +30,7 @@ use crate::worker::executor::protocol::{
 use crate::worker::executor::slots::{
     AttemptEnd, ChildLayout, ClaimedTask, ExecutionClass, ExitNotSeen, IsolatedDeadline,
     IsolatedPool, IsolatedPoolConfig, MemoryLimit, NotRunCause, PoolBoard, RetryFacts, Submitted,
-    TaskKind, TaskLimit, TimeoutCancel,
+    TaskLimit, TaskOrigin, TimeoutCancel,
 };
 use crate::worker::executor::supervisor::channel::KillMark;
 use crate::worker::executor::supervisor::{
@@ -457,7 +457,7 @@ async fn seed_row(
             claimed_at, claimed_by_worker_id, claim_expires_at, started_at,
             finalizing_at, finalizing_by_worker_id, worker_pid, worker_hostname,
             worker_process_name, retry_count, max_retries, next_retry_at, good_until,
-            is_workflow_task, updated_at, retain_rerun_input, rerun_of_task_id,
+            task_origin, updated_at, retain_rerun_input, rerun_of_task_id,
             rerun_root_task_id
         ) VALUES (
             $1, 'beat_fail_closed_spec', 'default', 100, '{}', NULL, 'ISOLATED',
@@ -467,7 +467,7 @@ async fn seed_row(
             CASE WHEN $4 = 'RUNNING' THEN NOW() END,
             CASE WHEN $5 THEN NOW() END, CASE WHEN $5 THEN $3 END, 7, 'beat-test-host',
             'beat-test-process', 0, 0, NULL, NULL,
-            FALSE, NOW(), FALSE, NULL,
+            'PLAIN', NOW(), FALSE, NULL,
             NULL
         )",
     )
@@ -1502,7 +1502,7 @@ fn claimed_task() -> ClaimedTask {
             .single()
             .expect("a valid claim time"),
         execution: ExecutionClass::Isolated,
-        kind: TaskKind::Plain,
+        task_origin: TaskOrigin::Plain,
         retry: RetryFacts {
             retry_count: 0,
             max_retries: 0,

@@ -13,7 +13,7 @@ import { testDatabase } from "./support.ts";
 
 /** The count of the stored workflows named `name`; 0 before the first app installs the horsies tables. */
 async function workflowCount(store: Store, name: string): Promise<number> {
-  const present = await tableExists(store, "horsies_workflows");
+  const present = await tableExists(store, "horsies_runs");
 
   assert.ok(present.ok);
 
@@ -21,7 +21,7 @@ async function workflowCount(store: Store, name: string): Promise<number> {
     return 0;
   }
 
-  const counted = await store.pool.query("SELECT count(*)::int AS workflows FROM horsies_workflows WHERE name = $1", [name]);
+  const counted = await store.pool.query("SELECT count(*)::int AS workflows FROM horsies_runs WHERE name = $1", [name]);
   const workflows: unknown = counted.rows[0]?.workflows;
 
   assert.ok(Number.isSafeInteger(workflows));

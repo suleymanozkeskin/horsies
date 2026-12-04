@@ -1,7 +1,7 @@
 ---
 title: Upgrading the Release Line
 section: shared
-summary: How to deploy a release that changes the release line - the horsies upgrade command in the Python, Rust and TypeScript CLIs, the deploy order, a Kubernetes Job with retries, the one-time stop for the first upgrade and what a stopped first upgrade leaves, exit code 82 and its restart rule, and the two ways out of an abandoned drain.
+summary: How to deploy a release that changes the release line - the horsies upgrade command in the Python, Rust and TypeScript CLIs, the deploy order, a Kubernetes Job with retries, the one-time stop for the first upgrade and what a stopped first upgrade leaves, exit code 82 and its restart rule, the two ways out of an abandoned drain, and the stored error codes, the stored keys and the custom-code check of the advance to line 3.
 related: [deployment-topology, deploying-code-changes, ../workers/worker-architecture, ../workers/heartbeats-recovery, ../cli, ../rust/cli, ../typescript/cli, ../tasks/errors]
 tags: [operations, upgrade, release line, horsies upgrade, exit code 82, kubernetes job, deploy order, supervisor]
 ---
@@ -50,7 +50,7 @@ The old build is refused in these cases:
 
 `horsies upgrade` is the only command that advances the line. It runs these steps:
 
-1. It takes the advance lock on a session of its own. A second run ends `ADVANCE_IN_PROGRESS`.
+1. It takes the advance lock on a session of its own. A second run ends `ADVANCE_IN_PROGRESS`. On a database before the run tables (line 2 or a build before the release line), it then runs the [custom-code check](#stored-error-codes-in-the-advance-to-line-3), read-only.
 2. It reads the stored line and decides. The table in [Outcomes](#outcomes) lists each case.
 3. It writes the advance request. Workers of the older line see it within 5 seconds. Each stops claiming, drains its running tasks, ends its liveness row, releases its lock, and exits with code 82.
 4. It waits until no worker of the older line holds its liveness lock. It reads the workers every 5 seconds.
@@ -112,6 +112,7 @@ The report is one line: `horsies upgrade: <OUTCOME>: <text>`. The text names wha
 | `LOCK_WAIT_EXHAUSTED` | A migration waited for a lock longer than its lock wait on every run of the install. It rolled back each time. The migrations before it stay | Yes. A rerun continues |
 | `INSTALL_FAILED` | A migration transaction rolled back, the install lock was not taken, or the stored schema refused the build. The migrations before it stay | When the named cause is transient. A rerun continues |
 | `LINE_CHANGED` | The stored line changed while the run held the advance | Yes. A rerun reads the line again |
+| `CUSTOM_CODE_CHECK_REFUSED` | Stored custom error codes have the text of a built-in code of the build, or an attempt archive has a version that the check does not read. The report names each code or archive version, its place and its row count. Nothing was written | After no stored row holds such a code or such an archive. See [Stored Error Codes in the Advance to Line 3](#stored-error-codes-in-the-advance-to-line-3) |
 | `DATABASE_UNAVAILABLE` | A statement of the run failed. The report names what stays | When the named cause is transient |
 | `INTERRUPTED` | `SIGTERM` or `SIGINT` cancelled the run. The report names what stays | Yes. A rerun continues |
 | `LEFT` (Python) | A second signal left the run. The process ends, and its session with it. The report is on stderr | Yes. A rerun continues from the stored state |
@@ -142,6 +143,64 @@ The advance wait is the largest worker wait that the run has seen, plus an obser
 With the default recovery config, one host in the session URL, `drain_timeout` of 300 s, `OutageTolerance.tolerate` of 60 s and `pool_timeout_seconds` of 30 s: lock release bound 632.5 s (for a claim budget up to 1,000 tasks; read the bound that the worker logs at start for yours), owner-gone span 110 s. The worker wait is 747.5 s, and the advance wait is 787.5 s. A drain with no failure ends when the last task ends, which is much sooner.
 
 Set the time limit of your job above the advance wait plus the time of the migrations.
+
+## Stored Error Codes in the Advance to Line 3
+
+Line 3 renames 14 built-in error codes, for example `WORKFLOW_FAILED` to `RUN_FAILED` and `SUB_WORKFLOW_FAILED` to `CHILD_RUN_FAILED`. The [changelog](/horsies/changelog/) lists all 14. The run-table migration of the advance writes the new text of each stored built-in code at its place:
+
+- the result and the error of a run;
+- the result and each `retry_for` element of the task options of a graph node;
+- the payload of a phase-2 quarantine record, with its digest, and the digest of the pending record that names it.
+
+The task-origin migration of the same advance writes them in the task tables:
+
+- the input and each `retry_for` element of the task options of a live task;
+- the code of each attempt row;
+- in the history: the error code, the result, the code of each attempt in the attempt archive, and each `retry_for` element of a stored rerun input, each with its digest; and the digest of a phase-2 pending record that names a rewritten result.
+
+A digest that did not match its value before the advance stays as it was. The error code of an orphan cancel (`CANCEL_ORPHAN`, `CANCEL_ORPHAN_SWEEP`) is `RUN_CHECK_FAILED` (was `WORKFLOW_CHECK_FAILED`), in the history rows of these two kinds too.
+
+Every other byte of these values stays. horsies writes each value in compact JSON. A value in another form makes the migration roll back, and the server error names the place:
+
+- a built-in code object with white space inside it: `a stored built-in code with its old text is left after the code rewrite`;
+- a `retry_for` list with white space: `the retry_for list of the node <id> is not in the compact form that the code rewrite reads` (`of the task <id>` for a live task, `of the rerun input of the task <id>` for a stored rerun input);
+- an attempt archive or a rerun input that holds an old code and is not in the form of its writer: `the attempt archive of the task <id> (version <n>) is not in the form that the code rewrite reads`, `the rerun input of the task <id> (version 1) is not in the form that the code rewrite reads`.
+
+### The Custom-Code Check
+
+A custom error code whose text is one of the 14 new texts would read as that built-in code after the advance. `horsies upgrade` checks for such codes before it writes anything, and the migration checks again as its first step. The check reads each code at its place: the error code of each stored task result and run error, the code columns of the attempts and of the history, the code of each attempt in an attempt archive, and each `retry_for` element of the task options and of a stored rerun input. It does not search free text: a message or a data value with such a text is not a code.
+
+The check reads the attempt archives of versions 1 and 2, the versions that horsies writes. It cannot read an archive of another version, so it reports each such version too, for example `attempt archive version 3, which the check does not read, in horsies_task_history.attempt_snapshot (1 rows)`.
+
+When the check finds such a code or such an archive, the run ends `CUSTOM_CODE_CHECK_REFUSED`. The report names each code or archive version, its place (the table and the column, by their names before the advance) and its row count, for example `RUN_FAILED in horsies_task_attempts.error_code (3 rows)`. Nothing is written, and the older workers keep running. Change the custom code in your task code, remove the rows that hold it or let their retention delete them, then run `horsies upgrade` again.
+
+A process of the older build can write such a code after the check of the command and before the migration starts: a producer or a worker during the drain, or a producer that still sends during a first upgrade. The migration then refuses with SQLSTATE 23514 (`check_violation`), its server error names each finding, and the run ends `INSTALL_FAILED`:
+
+- In the advance from line 2, the failure is recorded and the line stays `MIGRATING`. Both lines are refused until a run settles the advance: see [A Failed Advance Migration](#a-failed-advance-migration).
+- In the first upgrade of a 0.8.2 database, migrations 1010 to 1029 stay applied: see [A First Upgrade That Stops](#a-first-upgrade-that-stops).
+
+In both cases, change or remove the rows that the error names, then run `horsies upgrade` again.
+
+The check reads every row of the run, node, task, attempt and quarantine tables and of the history once, and locks no row. In `horsies upgrade` it is one statement, bounded by `pool_timeout_seconds`. For a large history, run the command with a larger `pool_timeout_seconds`.
+
+### A Keyed Resend Across the Advance
+
+The fingerprint of a send holds its task options, with `retry_for`. The advance does not rewrite stored fingerprints. A keyed send, or a send with a given task id, whose `retry_for` names one of the 14 renamed codes, sent before the advance and sent again after it with the new text, answers `KEY_CONFLICT` or `PAYLOAD_MISMATCH`. Nothing runs twice. A resend with no renamed code in its `retry_for` answers as before.
+
+## Stored Keys in the Advance to Line 3
+
+Line 3 also renames the keys that the engine writes into stored values, for example `sub_workflow_id` to `child_run_id` in the error of a failed child, and two recovery case texts. The [changelog](/horsies/changelog/) lists all of them. The run-table migration writes the new keys at the places of the codes: the result and the error of a run, the result of a graph node, and the payload of a phase-2 quarantine record, with its digest and the digest of the pending record that names it. It also writes the new case of each stored recovery failure. The task-origin migration (1037) writes the new keys of each live task input and each history result, with the digest of the result and of a pending record that names it.
+
+The migration changes a key only where the engine writes it:
+
+- `sub_workflow_id` and `sub_workflow_summary` in an error object;
+- a data key in the data of an error whose built-in code the engine writes with that key, when the data has the members that the engine writes, in their order;
+- the `policy` of a `RUN_EXPIRED` error and the `case` of a `RUN_RECOVERY_LIMIT_REACHED` error, in the same data.
+
+An `ok` value, the data of a custom code and data with other members keep their keys and values. A user value under a built-in engine code, in the engine data form, takes the new keys too: the rewrite cannot tell it from engine data. The migration rebuilds each object that it changes from its members, and every value keeps its text. A value in another form makes the migration roll back, and the server error names the place:
+
+- before any write, an object that must change and is not in the compact JSON form that horsies writes: `stored values that the key rewrite cannot read in the form of the writers`, with each place and its row count;
+- after the rewrite, an old engine key (`__h_workflow_ctx__`, `__h_workflow_meta__`) in one of these values, or a value that the rewrite would change again: `a stored key with its old text is left after the key rewrite`. The run-table migration names each place with its row count. The task-origin migration names the place and the first task that holds it (`horsies_tasks.input of the task <id>`, `horsies_task_history.result_payload of the task <id>`).
 
 ## Deploy Order
 

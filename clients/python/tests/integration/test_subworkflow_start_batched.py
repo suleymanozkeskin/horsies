@@ -33,7 +33,7 @@ pytestmark = [pytest.mark.integration]
 
 def _broken_build_def(suffix: str) -> type[WorkflowDefinition[int]]:
     """A child definition whose build_with raises: a SubWorkflowNode for it
-    fails in the child start with WORKFLOW_ENQUEUE_FAILED."""
+    fails in the child start with RUN_ENQUEUE_FAILED."""
 
     class BrokenBuild(WorkflowDefinition[int]):
         name = f'broken_build_wf_{suffix}'
@@ -114,7 +114,7 @@ async def _start_parent(
 async def _child_id(session: AsyncSession, parent_id: str) -> str:
     cid = (
         await session.execute(
-            text('SELECT id FROM horsies_workflows WHERE parent_workflow_id = :p'),
+            text('SELECT id FROM horsies_runs WHERE parent_run_id = :p'),
             {'p': parent_id},
         )
     ).scalar()
@@ -169,11 +169,11 @@ class TestBulkChildStart:
         rows = (
             await session.execute(
                 text("""
-                    SELECT wt.task_index, wt.status, wt.task_id, wt.started_at,
+                    SELECT wt.node_index, wt.status, wt.task_id, wt.started_at,
                            t.status AS task_status, t.input, t.command_fingerprint
-                    FROM horsies_workflow_tasks wt
+                    FROM horsies_graph_nodes wt
                     LEFT JOIN horsies_tasks t ON t.id = wt.task_id
-                    WHERE wt.workflow_id = :wf ORDER BY wt.task_index
+                    WHERE wt.run_id = :wf ORDER BY wt.node_index
                 """),
                 {'wf': child_id},
             )
@@ -187,7 +187,7 @@ class TestBulkChildStart:
         assert root.task_status == 'PENDING'  # claimable
         assert root.command_fingerprint is None  # workflow tasks carry none
         # dumps_json uses compact separators — assert the exact wire form.
-        assert f'"workflow_id":"{child_id}"' in root.input
+        assert f'"run_id":"{child_id}"' in root.input
 
         for dep in rows[1:]:
             assert dep.status == 'PENDING'
@@ -223,7 +223,7 @@ class TestBulkChildStart:
         leftover = (
             await session.execute(
                 text("""
-                    SELECT COUNT(*) FROM horsies_workflows
+                    SELECT COUNT(*) FROM horsies_runs
                     WHERE name IN (:parent, :child)
                 """),
                 {'parent': parent_name, 'child': child_def.name},
@@ -254,20 +254,20 @@ class TestBulkChildStart:
         rows = (
             await session.execute(
                 text("""
-                    SELECT task_index, status, task_id FROM horsies_workflow_tasks
-                    WHERE workflow_id = :wf ORDER BY task_index
+                    SELECT node_index, status, task_id FROM horsies_graph_nodes
+                    WHERE run_id = :wf ORDER BY node_index
                 """),
                 {'wf': child_id},
             )
         ).fetchall()
-        statuses = {r.task_index: r.status for r in rows}
+        statuses = {r.node_index: r.status for r in rows}
         assert statuses[0] == 'FAILED'  # the failing subworkflow root
         assert statuses[1] == 'READY'  # reverted, not ENQUEUED
         assert rows[1].task_id is None  # no runnable task row
 
         child_status = (
             await session.execute(
-                text('SELECT status FROM horsies_workflows WHERE id = :wf'),
+                text('SELECT status FROM horsies_runs WHERE id = :wf'),
                 {'wf': child_id},
             )
         ).scalar()
@@ -277,8 +277,8 @@ class TestBulkChildStart:
             await session.execute(
                 text("""
                     SELECT COUNT(*) FROM horsies_tasks t
-                    JOIN horsies_workflow_tasks wt ON wt.task_id = t.id
-                    WHERE wt.workflow_id = :wf
+                    JOIN horsies_graph_nodes wt ON wt.task_id = t.id
+                    WHERE wt.run_id = :wf
                 """),
                 {'wf': child_id},
             )
@@ -292,8 +292,8 @@ class TestBulkChildStart:
         good_status = (
             await session.execute(
                 text("""
-                    SELECT status FROM horsies_workflow_tasks
-                    WHERE workflow_id = :wf AND task_index = 1
+                    SELECT status FROM horsies_graph_nodes
+                    WHERE run_id = :wf AND node_index = 1
                 """),
                 {'wf': child_id},
             )
@@ -352,20 +352,20 @@ class TestBulkChildStart:
         rows = (
             await session.execute(
                 text("""
-                    SELECT task_index, status, task_id FROM horsies_workflow_tasks
-                    WHERE workflow_id = :wf ORDER BY task_index
+                    SELECT node_index, status, task_id FROM horsies_graph_nodes
+                    WHERE run_id = :wf ORDER BY node_index
                 """),
                 {'wf': child_id},
             )
         ).fetchall()
-        statuses = {r.task_index: r.status for r in rows}
+        statuses = {r.node_index: r.status for r in rows}
         assert statuses[0] == 'READY'
         assert rows[0].task_id is None
         assert statuses[1] == 'FAILED'
 
         child_status = (
             await session.execute(
-                text('SELECT status FROM horsies_workflows WHERE id = :wf'),
+                text('SELECT status FROM horsies_runs WHERE id = :wf'),
                 {'wf': child_id},
             )
         ).scalar()
@@ -375,8 +375,8 @@ class TestBulkChildStart:
             await session.execute(
                 text("""
                     SELECT COUNT(*) FROM horsies_tasks t
-                    JOIN horsies_workflow_tasks wt ON wt.task_id = t.id
-                    WHERE wt.workflow_id = :wf
+                    JOIN horsies_graph_nodes wt ON wt.task_id = t.id
+                    WHERE wt.run_id = :wf
                 """),
                 {'wf': child_id},
             )
@@ -390,8 +390,8 @@ class TestBulkChildStart:
         fast_status = (
             await session.execute(
                 text("""
-                    SELECT status FROM horsies_workflow_tasks
-                    WHERE workflow_id = :wf AND task_index = 0
+                    SELECT status FROM horsies_graph_nodes
+                    WHERE run_id = :wf AND node_index = 0
                 """),
                 {'wf': child_id},
             )

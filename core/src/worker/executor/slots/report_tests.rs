@@ -452,36 +452,36 @@ enum Deadline {
 #[derive(Debug, Clone, Copy)]
 struct Seed {
     held: Held,
-    kind: TaskKind,
+    task_origin: TaskOrigin,
     deadline: Deadline,
 }
 
 const RUNNING_PLAIN: Seed = Seed {
     held: Held::Running,
-    kind: TaskKind::Plain,
+    task_origin: TaskOrigin::Plain,
     deadline: Deadline::NotSet,
 };
 
 const RUNNING_WORKFLOW_TASK: Seed = Seed {
     held: Held::Running,
-    kind: TaskKind::WorkflowTask,
+    task_origin: TaskOrigin::GraphNode,
     deadline: Deadline::NotSet,
 };
 
 const CLAIMED_WORKFLOW_TASK_PAST_ITS_DEADLINE: Seed = Seed {
     held: Held::Claimed,
-    kind: TaskKind::WorkflowTask,
+    task_origin: TaskOrigin::GraphNode,
     deadline: Deadline::Passed,
 };
 
 const CLAIMED_WORKFLOW_TASK: Seed = Seed {
     held: Held::Claimed,
-    kind: TaskKind::WorkflowTask,
+    task_origin: TaskOrigin::GraphNode,
     deadline: Deadline::NotSet,
 };
 
-/// A row on `queue` held by [`WORKER`], with every baseline column named. A
-/// workflow task has no command fingerprint (baseline
+/// A row on `queue` held by [`WORKER`], with every baseline column named.
+/// Only a PLAIN row has a command fingerprint (migration 1037,
 /// `horsies_tasks_command_fingerprint_by_origin`). Returns the id and the
 /// claim generation.
 async fn seed_task(pool: &TestPool, queue: &str, seed: Seed) -> (Uuid, DateTime<Utc>) {
@@ -494,13 +494,13 @@ async fn seed_task(pool: &TestPool, queue: &str, seed: Seed) -> (Uuid, DateTime<
             status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
             started_at, finalizing_at, finalizing_by_worker_id,
             worker_pid, worker_hostname, worker_process_name,
-            retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+            retry_count, max_retries, next_retry_at, good_until, task_origin,
             updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
          ) VALUES (
             $1, $2, $3, 100, '{}', NULL, 'ISOLATED',
             'forever', NOW() - interval '31 minutes', NOW() - interval '31 minutes',
-            CASE WHEN $5 THEN NULL ELSE 1 END,
-            CASE WHEN $5 THEN NULL ELSE decode(repeat('0c', 32), 'hex') END, NULL,
+            CASE WHEN $5 = 'PLAIN' THEN 1 END,
+            CASE WHEN $5 = 'PLAIN' THEN decode(repeat('0c', 32), 'hex') END, NULL,
             $4, NOW() - interval '31 minutes',
             date_trunc('milliseconds', NOW()) - interval '30 minutes', $6,
             CASE WHEN $4 = 'CLAIMED' THEN NOW() + interval '1 minute' END,
@@ -516,7 +516,7 @@ async fn seed_task(pool: &TestPool, queue: &str, seed: Seed) -> (Uuid, DateTime<
     .bind(TASK_NAME)
     .bind(queue)
     .bind(seed.held.as_sql())
-    .bind(seed.kind.is_workflow_task())
+    .bind(seed.task_origin.as_str())
     .bind(WORKER)
     .bind(seed.deadline == Deadline::Passed)
     .fetch_one(pool)
@@ -530,25 +530,25 @@ async fn seed_task(pool: &TestPool, queue: &str, seed: Seed) -> (Uuid, DateTime<
 async fn seed_workflow(pool: &TestPool, task_id: Uuid, queue: &str, node_status: &str) -> Uuid {
     let workflow_id = Uuid::new_v4();
     sql::query(
-        "INSERT INTO horsies_workflows (
-             id, name, definition_key, status, on_error, depth, root_workflow_id,
-             sent_at, created_at, started_at, updated_at
-         ) VALUES ($1, 'report_workflow', NULL, 'RUNNING', 'fail', 0, $1,
-                   NOW(), NOW(), NOW(), NOW())",
+        "INSERT INTO horsies_runs (
+             id, name, definition_key, status, on_error, depth, root_run_id,
+             sent_at, created_at, started_at, updated_at, form, build_stage
+         ) VALUES ($1, 'report_workflow', NULL, 'ACTIVE', 'fail', 0, $1,
+                   NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')",
     )
     .bind(workflow_id)
     .execute(pool)
     .await
     .expect("seed the workflow");
     sql::query(
-        "INSERT INTO horsies_workflow_tasks (
-             downstream_subworkflow, id, workflow_id, task_index, node_id, task_name, input,
-             queue_name, priority, dependencies, allow_failed_deps, join_type, max_retries,
-             execution, retention_class_key, status, task_id, is_subworkflow, created_at,
+        "INSERT INTO horsies_graph_nodes (
+             downstream_child_graph, id, run_id, node_index, node_id, task_name, input,
+             queue_name, priority, dependencies, allow_failed_dependencies, join_type, max_retries,
+             execution, retention_class_key, status, task_id, node_kind, created_at,
              started_at
          ) VALUES ('NONE', $1, $2, 0, 'only', $3, '{}', $4, 100,
-                   '{}', FALSE, 'all', 0, 'ISOLATED',
-                   'forever', $5, $6, FALSE, NOW(),
+                   '{}', 'NONE', 'all', 0, 'ISOLATED',
+                   'forever', $5, $6, 'TASK', NOW(),
                    CASE WHEN $5 = 'RUNNING' THEN NOW() END)",
     )
     .bind(Uuid::new_v4())
@@ -564,14 +564,19 @@ async fn seed_workflow(pool: &TestPool, task_id: Uuid, queue: &str, node_status:
 }
 
 /// The claimed task of a seeded row, as the claim returns it.
-fn claimed(task_id: Uuid, queue: &str, generation: DateTime<Utc>, kind: TaskKind) -> ClaimedTask {
+fn claimed(
+    task_id: Uuid,
+    queue: &str,
+    generation: DateTime<Utc>,
+    task_origin: TaskOrigin,
+) -> ClaimedTask {
     ClaimedTask {
         task_id,
         task_name: TASK_NAME.to_owned(),
         queue_name: queue.to_owned(),
         claimed_at: generation,
         execution: ExecutionClass::Isolated,
-        kind,
+        task_origin,
         retry: RetryFacts {
             retry_count: 0,
             max_retries: 0,
@@ -678,8 +683,8 @@ async fn node_and_phase_two_record(
 ) -> (String, bool) {
     sql::query_as(
         "SELECT
-             (SELECT status::text FROM horsies_workflow_tasks WHERE workflow_id = $1),
-             EXISTS (SELECT 1 FROM horsies_workflow_phase2_pending WHERE task_id = $2)",
+             (SELECT status::text FROM horsies_graph_nodes WHERE run_id = $1),
+             EXISTS (SELECT 1 FROM horsies_run_phase2_pending WHERE task_id = $2)",
     )
     .bind(workflow_id)
     .bind(task_id)
@@ -734,7 +739,7 @@ async fn wakes_before_sentinel(
 
 async fn remove_task(pool: &TestPool, task_id: Uuid) {
     for statement in [
-        "DELETE FROM horsies_workflow_phase2_pending WHERE task_id = $1",
+        "DELETE FROM horsies_run_phase2_pending WHERE task_id = $1",
         "DELETE FROM horsies_task_attempts WHERE task_id = $1",
         "DELETE FROM horsies_heartbeats WHERE task_id = $1",
         "DELETE FROM horsies_tasks WHERE id = $1",
@@ -749,7 +754,7 @@ async fn remove_task(pool: &TestPool, task_id: Uuid) {
 }
 
 async fn remove_workflow(pool: &TestPool, workflow_id: Uuid) {
-    sql::query("DELETE FROM horsies_workflows WHERE id = $1")
+    sql::query("DELETE FROM horsies_runs WHERE id = $1")
         .bind(workflow_id)
         .execute(pool)
         .await
@@ -768,7 +773,7 @@ async fn an_undecodable_result_fails_the_task_as_a_serialization_error_with_no_r
 
     let settled = writer(&pool)
         .settle(
-            &claimed(task_id, &queue, generation, TaskKind::Plain),
+            &claimed(task_id, &queue, generation, TaskOrigin::Plain),
             reported_result(envelope),
         )
         .await;
@@ -818,7 +823,7 @@ async fn an_expired_workflow_task_replays_its_phase_two() {
 
     let settled = writer(&pool)
         .settle(
-            &claimed(task_id, &queue, generation, TaskKind::WorkflowTask),
+            &claimed(task_id, &queue, generation, TaskOrigin::GraphNode),
             stopped(StopReason::TaskExpired),
         )
         .await;
@@ -844,14 +849,14 @@ async fn an_expired_workflow_task_fails_its_node_skips_its_dependent_and_fails_t
         seed_task(&pool, &queue, CLAIMED_WORKFLOW_TASK_PAST_ITS_DEADLINE).await;
     let workflow_id = seed_workflow(&pool, task_id, &queue, "ENQUEUED").await;
     sql::query(
-        "INSERT INTO horsies_workflow_tasks (
-             downstream_subworkflow, id, workflow_id, task_index, node_id, task_name, input,
-             queue_name, priority, dependencies, allow_failed_deps, join_type, max_retries,
-             execution, retention_class_key, status, task_id, is_subworkflow, created_at,
+        "INSERT INTO horsies_graph_nodes (
+             downstream_child_graph, id, run_id, node_index, node_id, task_name, input,
+             queue_name, priority, dependencies, allow_failed_dependencies, join_type, max_retries,
+             execution, retention_class_key, status, task_id, node_kind, created_at,
              started_at
          ) VALUES ('NONE', $1, $2, 1, 'dependent', $3, '{}', $4, 100,
-                   '{0}', FALSE, 'all', 0, 'ISOLATED',
-                   'forever', 'PENDING', NULL, FALSE, NOW(), NULL)",
+                   '{0}', 'NONE', 'all', 0, 'ISOLATED',
+                   'forever', 'PENDING', NULL, 'TASK', NOW(), NULL)",
     )
     .bind(Uuid::new_v4())
     .bind(workflow_id)
@@ -868,15 +873,15 @@ async fn an_expired_workflow_task_fails_its_node_skips_its_dependent_and_fails_t
 
     let settled = writer(&pool)
         .settle(
-            &claimed(task_id, &queue, generation, TaskKind::WorkflowTask),
+            &claimed(task_id, &queue, generation, TaskOrigin::GraphNode),
             stopped(StopReason::TaskExpired),
         )
         .await;
 
     assert_eq!(settled, Settlement::NothingOwed);
     let nodes: Vec<(i32, String, Option<String>)> = sql::query_as(
-        "SELECT task_index, status::text, result FROM horsies_workflow_tasks
-         WHERE workflow_id = $1 ORDER BY task_index",
+        "SELECT node_index, status::text, result FROM horsies_graph_nodes
+         WHERE run_id = $1 ORDER BY node_index",
     )
     .bind(workflow_id)
     .fetch_all(&pool)
@@ -894,7 +899,7 @@ async fn an_expired_workflow_task_fails_its_node_skips_its_dependent_and_fails_t
     );
     assert_eq!(second_status, "SKIPPED");
     let workflow_status: String =
-        sql::query_scalar("SELECT status::text FROM horsies_workflows WHERE id = $1")
+        sql::query_scalar("SELECT status::text FROM horsies_runs WHERE id = $1")
             .bind(workflow_id)
             .fetch_one(&pool)
             .await
@@ -917,7 +922,7 @@ async fn a_plain_success_completes_in_the_fused_write_and_wakes_its_queue() {
 
     let settled = writer(&pool)
         .settle(
-            &claimed(task_id, &queue, generation, TaskKind::Plain),
+            &claimed(task_id, &queue, generation, TaskOrigin::Plain),
             reported_result(ok_envelope(42)),
         )
         .await;
@@ -950,7 +955,7 @@ async fn a_workflow_success_completes_in_the_locked_write_and_finishes_its_node(
 
     let settled = writer(&pool)
         .settle(
-            &claimed(task_id, &queue, generation, TaskKind::WorkflowTask),
+            &claimed(task_id, &queue, generation, TaskOrigin::GraphNode),
             reported_result(ok_envelope(7)),
         )
         .await;
@@ -1043,17 +1048,17 @@ async fn a_reported_end_on_a_later_claim_of_the_row_writes_nothing() {
     for (case, seed, end) in row_ending_reports() {
         let queue = test_queue();
         let (task_id, generation) = seed_task(&pool, &queue, seed).await;
-        match seed.kind {
-            TaskKind::WorkflowTask => {
+        match seed.task_origin {
+            TaskOrigin::GraphNode => {
                 workflows.push(seed_workflow(&pool, task_id, &queue, "RUNNING").await);
             }
-            TaskKind::Plain => {}
+            TaskOrigin::Plain => {}
         }
         let before = live_snapshot(&pool, task_id).await;
         let dispatched = generation - chrono::Duration::microseconds(1);
 
         let settled = writer(&pool)
-            .settle(&claimed(task_id, &queue, dispatched, seed.kind), end)
+            .settle(&claimed(task_id, &queue, dispatched, seed.task_origin), end)
             .await;
 
         assert_eq!(settled, Settlement::NotHeld, "{case}");
@@ -1088,7 +1093,7 @@ async fn the_stops_that_the_child_wrote_owe_nothing_for_a_workflow_task() {
 
         let settled = writer(&pool)
             .settle(
-                &claimed(task_id, &queue, generation, TaskKind::WorkflowTask),
+                &claimed(task_id, &queue, generation, TaskOrigin::GraphNode),
                 stopped(reason),
             )
             .await;
@@ -1109,7 +1114,10 @@ async fn settle_on_a_running_row(end: AttemptEnd) -> (HistoryFacts, Vec<AttemptR
     let (task_id, generation) = seed_task(&pool, &queue, RUNNING_PLAIN).await;
 
     let settled = writer(&pool)
-        .settle(&claimed(task_id, &queue, generation, TaskKind::Plain), end)
+        .settle(
+            &claimed(task_id, &queue, generation, TaskOrigin::Plain),
+            end,
+        )
         .await;
 
     let facts = history_facts(&pool, task_id).await;
@@ -1182,7 +1190,7 @@ async fn a_task_of_a_child_killed_at_fail_closed_is_recorded_as_crashed_by_the_w
 
     let settled = writer(&pool)
         .settle(
-            &claimed(task_id, &queue, generation, TaskKind::Plain),
+            &claimed(task_id, &queue, generation, TaskOrigin::Plain),
             AttemptEnd::of_lost_child(&killed_at_fail_closed),
         )
         .await;
@@ -1328,7 +1336,10 @@ async fn a_crash_write_sent_again_stores_python_s_retry_text() {
     let end = AttemptEnd::of_lost_child(&child_died_with_exit_code_9());
 
     let settled = writer(&pool)
-        .settle(&claimed(task_id, &queue, generation, TaskKind::Plain), end)
+        .settle(
+            &claimed(task_id, &queue, generation, TaskOrigin::Plain),
+            end,
+        )
         .await;
 
     let facts = history_facts(&pool, task_id).await;
@@ -1463,11 +1474,11 @@ async fn a_placed_end_records_the_claim_generation_plus_the_slot_wait() {
     ] {
         let queue = test_queue();
         let (task_id, generation) = seed_task(&pool, &queue, seed).await;
-        let workflow_id = match seed.kind {
-            TaskKind::WorkflowTask => Some(seed_workflow(&pool, task_id, &queue, "RUNNING").await),
-            TaskKind::Plain => None,
+        let workflow_id = match seed.task_origin {
+            TaskOrigin::GraphNode => Some(seed_workflow(&pool, task_id, &queue, "RUNNING").await),
+            TaskOrigin::Plain => None,
         };
-        let claimed_task = claimed(task_id, &queue, generation, seed.kind);
+        let claimed_task = claimed(task_id, &queue, generation, seed.task_origin);
         let writer = writer(&pool);
         let read = writer.read_end(&claimed_task, end);
 
@@ -1508,7 +1519,7 @@ async fn a_settled_end_records_no_placement() {
 
     let settled = writer(&pool)
         .settle(
-            &claimed(task_id, &queue, generation, TaskKind::Plain),
+            &claimed(task_id, &queue, generation, TaskOrigin::Plain),
             reported_result(ok_envelope(42)),
         )
         .await;

@@ -116,10 +116,10 @@ function isMemberPath(path: string, member: string): boolean {
   return path === member || path.startsWith(`${member}.`) || path.startsWith(`${member}[`);
 }
 
-/** The most characters (code points) of a workflow name: the column `horsies_workflows.name` is `varchar(255)`. */
+/** The most characters (code points) of a workflow name: the column `horsies_runs.name` is `varchar(255)`. */
 export const MAX_WORKFLOW_NAME_CHARS = 255;
 
-/** The most characters (code points) of a definition key: `horsies_workflows.definition_key` is `varchar(255)`. */
+/** The most characters (code points) of a definition key: `horsies_runs.definition_key` is `varchar(255)`. */
 export const MAX_DEFINITION_KEY_CHARS = 255;
 
 /** How a text that the core stores (a workflow name, a definition key) meets the text rules. */

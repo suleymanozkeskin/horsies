@@ -54,11 +54,11 @@ const LISTEN_SQL: [&str; 4] = [
 const PREPARE_SQL: &str = r#"
 CREATE FUNCTION horsies_task_provenance_staged(p_task_id uuid)
 RETURNS TABLE (
-    task_id uuid, status text, terminal_at timestamptz, terminalization_kind text, is_workflow_task boolean,
+    task_id uuid, status text, terminal_at timestamptz, terminalization_kind text, task_origin text,
     command_fingerprint_version smallint, command_fingerprint bytea, sent_at timestamptz
 )
 LANGUAGE sql STABLE AS $$
-    SELECT h.task_id, h.status::text, h.terminal_at, h.terminalization_kind::text, h.is_workflow_task,
+    SELECT h.task_id, h.status::text, h.terminal_at, h.terminalization_kind::text, h.task_origin,
         h.command_fingerprint_version, h.command_fingerprint, h.sent_at
     FROM horsies_task_history h
     WHERE h.task_id = p_task_id
@@ -96,7 +96,7 @@ INSERT INTO horsies_tasks (
     created_at, command_fingerprint_version, command_fingerprint, idempotency_key_digest, status, enqueued_at,
     claimed_at, claimed_by_worker_id, claim_expires_at, started_at, finalizing_at, finalizing_by_worker_id,
     worker_pid, worker_hostname, worker_process_name, retry_count, max_retries, next_retry_at, good_until,
-    is_workflow_task, updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
+    task_origin, updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
 ) VALUES (
     $1::uuid, 'lc.task', $2, 100, '{"x":1}', NULL, 'ISOLATED', 'forever', now(),
     now(), 1, sha256('lc'::bytea), NULL, $3::text, now() - interval '1 minute',
@@ -108,7 +108,7 @@ INSERT INTO horsies_tasks (
     CASE WHEN $3::text = 'RUNNING' THEN 7 END,
     CASE WHEN $3::text = 'RUNNING' THEN 'host-a' END,
     CASE WHEN $3::text = 'RUNNING' THEN 'worker-7' END,
-    0, 3, NULL, NULL, FALSE, now(), TRUE, NULL, NULL
+    0, 3, NULL, NULL, 'PLAIN', now(), TRUE, NULL, NULL
 )
 "#;
 
@@ -145,13 +145,13 @@ const START_SQL: &str = "SELECT outcome, miss_reason
 
 const KEYED_SEND_SQL: &str = r#"SELECT outcome FROM horsies_enqueue_task(
     $1::uuid, 'lc.task', 'q_sessions', 100, '{"x":1}', NULL, 'ISOLATED', 'forever', TRUE, 3, NULL,
-    $2::timestamptz, 'NOW', NULL, NULL, 1::smallint, sha256('lc'::bytea), 'FIRST_RUN', NULL, NULL,
+    $2::timestamptz, 'NOW', NULL, NULL, 1::smallint, sha256('lc'::bytea), 'ORIGINAL', NULL, NULL,
     'KEYED', sha256('session-key'::bytea), 1::smallint, interval '1 hour', 'FIRST', 'NO_CARRIER', NULL, NULL,
     build_release_line())"#;
 
 const REPEAT_SEND_SQL: &str = r#"SELECT outcome FROM horsies_enqueue_task(
     $1::uuid, 'lc.task', 'q_sessions', 100, '{"x":1}', NULL, 'ISOLATED', 'forever', TRUE, 3, NULL,
-    $2::timestamptz, 'NOW', NULL, NULL, 1::smallint, sha256('lc'::bytea), 'FIRST_RUN', NULL, NULL,
+    $2::timestamptz, 'NOW', NULL, NULL, 1::smallint, sha256('lc'::bytea), 'ORIGINAL', NULL, NULL,
     'UNKEYED', NULL, NULL, NULL, 'REPEAT', 'NO_CARRIER', NULL, NULL, build_release_line())"#;
 
 const SESSION_KEY_RESERVATIONS_SQL: &str = "SELECT count(*) FROM horsies_key_reservations
@@ -163,7 +163,7 @@ const CLAIM_SQL: &str = r#"SELECT row_kind, short_by FROM horsies_claim(
 
 const WAKE_SEND_SQL: &str = "SELECT * FROM horsies_enqueue_task(
     $1::uuid, 'lc.task', 'q_wake', 100, '{}', NULL, 'ISOLATED', 'forever', TRUE, 3, NULL, now(), 'NOW', NULL,
-    NULL, 1::smallint, sha256('wake'::bytea), 'FIRST_RUN', NULL, NULL, 'UNKEYED', NULL, NULL, NULL,
+    NULL, 1::smallint, sha256('wake'::bytea), 'ORIGINAL', NULL, NULL, 'UNKEYED', NULL, NULL, NULL,
     'FIRST', 'NO_CARRIER', NULL, NULL, build_release_line())";
 const WAKE_BATCH_SUCCESS_SQL: &str = "SELECT * FROM horsies_complete_tasks_fused(
     ARRAY[$1::uuid, $2::uuid]::uuid[], ARRAY[$3::timestamptz, $4::timestamptz]::timestamptz[],

@@ -559,7 +559,7 @@ export async function startWithRetry(): Promise<void> {
 | `status()` | `Promise<Result<WorkflowStatus, WorkflowHandleError>>` |
 | `results()` | `Promise<Result<ReadonlyMap<string, NodeResult>, WorkflowHandleError>>`: the stored result of each node that has one, by node id. A node stored without a node id is left out |
 | `nodes()` | `Promise<Result<readonly WorkflowNodeInfo[], WorkflowHandleError>>`: every node in index order |
-| `pause()` | `Promise<Result<boolean, WorkflowHandleError>>`: `true` when a RUNNING workflow paused |
+| `pause()` | `Promise<Result<boolean, WorkflowHandleError>>`: `true` when an ACTIVE workflow paused |
 | `resume()` | `Promise<Result<boolean, WorkflowHandleError>>`: `true` when a PAUSED workflow resumed. The children that the resume owes build from the app's listed workflows |
 | `cancel()` | `Promise<Result<void, WorkflowHandleError>>`: cancels the workflow and its descendants |
 
@@ -568,8 +568,8 @@ export async function startWithRetry(): Promise<void> {
 - `waitMs` is a whole number of milliseconds from 0 to 4,294,967,295. Left out, the wait has no bound. Another value is `invalidInput`, before any statement.
 - reads the result with the workflow's declared `outputType` and open custom codes (`string`), because a workflow holds the codes of many tasks;
 - for a workflow with no `outputType`, gives `NoWorkflowOutput` on success (see [A Workflow With No Output](#a-workflow-with-no-output));
-- returns `failed` with the stored error of a FAILED, CANCELLED or EXPIRED workflow, or with the library code of its status (`WORKFLOW_FAILED`, `WORKFLOW_CANCELLED`, `WORKFLOW_EXPIRED`) when it stored none;
-- returns `failed` with `WORKFLOW_PAUSED` for a PAUSED workflow, which a resume can continue;
+- returns `failed` with the stored error of a FAILED, CANCELLED or EXPIRED workflow, or with the library code of its status (`RUN_FAILED`, `RUN_CANCELLED`, `RUN_EXPIRED`) when it stored none;
+- returns `failed` with `RUN_PAUSED` for a PAUSED workflow, which a resume can continue;
 - in a process that runs task bodies, is `waitInsideTask` before any statement.
 
 `resultFor(id)` takes the id of a node of the returned object: the output node and the nodes of the success policy. Another id is a type error. The result has the output type and the codes of that node's contract.
@@ -659,7 +659,7 @@ export async function readStored(text: string): Promise<void> {
 | `kind` | `code` | Members | When |
 |--------|--------|---------|------|
 | `waitTimeout` | `WAIT_TIMEOUT` | - | The workflow had not ended when the wait ended. A later read may find it ended |
-| `workflowNotFound` | `WORKFLOW_NOT_FOUND` | - | No workflow has the id |
+| `workflowNotFound` | `RUN_NOT_FOUND` | - | No workflow has the id |
 | `resultNotReady` | `RESULT_NOT_READY` | - | `resultFor`: the node stores no result yet, or the workflow has no node of this id |
 | `resultDeserializationError` | `RESULT_DESERIALIZATION_ERROR` | `cause` | The stored value does not read with the handle's types. `cause` holds no value |
 | `unknownCustomCode` | `UNKNOWN_CUSTOM_CODE` | `storedCode` | The stored error has a custom code that the node's contract does not list |

@@ -875,7 +875,7 @@ fn an_open_attempt_in_history_ends_at_the_move() {
                 1,
                 8,
                 TASK_A,
-                TerminalizationKind::WorkflowCancelWorkflow,
+                TerminalizationKind::RunCancelSweep,
                 history(
                     times(0, 0, Some(5), None),
                     vec![],
@@ -942,7 +942,7 @@ fn a_pause_abandon_ends_a_task_and_the_resume_starts_the_next_one() {
             2,
             5,
             TASK_A,
-            TerminalizationKind::PauseAbandonWorkflow,
+            TerminalizationKind::PauseAbandonSweep,
             history(
                 times(0, 0, Some(3), None),
                 vec![],

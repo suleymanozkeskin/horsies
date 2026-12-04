@@ -192,7 +192,7 @@ def frozen_history_row(
         'result_envelope_version': 1,
         'result_payload': payload,
         'result_digest': sha256(payload).digest(),
-        'is_workflow_task': False,
+        'task_origin': 'PLAIN',
         'history_schema_version': 1,
         'attempt_archive_version': snapshot.version,
         'attempt_snapshot': snapshot.payload,
@@ -210,7 +210,7 @@ INSERT INTO horsies_task_history (
     retry_count, max_retries,
     result_envelope_version,
     result_payload, result_digest,
-    is_workflow_task, history_schema_version,
+    task_origin, history_schema_version,
     attempt_archive_version, attempt_snapshot, attempt_snapshot_digest,
     rerun_input_disposition
 ) VALUES (
@@ -221,7 +221,7 @@ INSERT INTO horsies_task_history (
     :retry_count, :max_retries,
     :result_envelope_version,
     :result_payload, :result_digest,
-    :is_workflow_task, :history_schema_version,
+    :task_origin, :history_schema_version,
     :attempt_archive_version, :attempt_snapshot, :attempt_snapshot_digest,
     :rerun_input_disposition
 )
@@ -304,7 +304,7 @@ async def insert_live_task(
     retain: bool = False,
     input_text: str = '{}',
     task_options: str | None = None,
-    is_workflow_task: bool = False,
+    task_origin: str = 'PLAIN',
     started_at_offset: timedelta = timedelta(0),
     good_until_offset: timedelta | None = None,
     task_id: str | None = None,
@@ -329,7 +329,7 @@ async def insert_live_task(
                 claimed_by_worker_id, claim_expires_at, started_at,
                 finalizing_at, finalizing_by_worker_id, worker_pid,
                 worker_hostname, worker_process_name, retry_count,
-                max_retries, next_retry_at, good_until, is_workflow_task,
+                max_retries, next_retry_at, good_until, task_origin,
                 updated_at, retain_rerun_input, rerun_of_task_id,
                 rerun_root_task_id
             ) VALUES (
@@ -340,7 +340,7 @@ async def insert_live_task(
                 :worker, :claim_expires_at, :started_at,
                 NULL, NULL, 4242,
                 'it-host', 'it-proc', 0,
-                0, NULL, :good_until, :is_workflow_task,
+                0, NULL, :good_until, :task_origin,
                 :now, :retain, NULL,
                 NULL
             )
@@ -352,9 +352,9 @@ async def insert_live_task(
             'task_options': task_options,
             'class_key': class_key,
             'now': now,
-            'fingerprint_version': None if is_workflow_task else 1,
+            'fingerprint_version': None if task_origin == 'GRAPH_NODE' else 1,
             'fingerprint': (
-                None if is_workflow_task else sha256(task_id.encode()).digest()
+                None if task_origin == 'GRAPH_NODE' else sha256(task_id.encode()).digest()
             ),
             'key_digest': key_digest,
             'status': status,
@@ -368,7 +368,7 @@ async def insert_live_task(
                 if good_until_offset is not None
                 else None
             ),
-            'is_workflow_task': is_workflow_task,
+            'task_origin': task_origin,
             'retain': retain,
         },
     )
@@ -387,16 +387,16 @@ async def create_workflow(
     await connection.execute(
         text(
             """
-            INSERT INTO horsies_workflows (
-                id, name, definition_key, status, on_error, output_task_index,
-                success_policy, result, error, parent_workflow_id,
-                parent_task_index, root_workflow_id, depth, sent_at,
-                created_at, started_at, completed_at, updated_at
+            INSERT INTO horsies_runs (
+                id, name, definition_key, status, on_error, output_node_index,
+                success_policy, result, error, parent_run_id,
+                parent_node_index, root_run_id, depth, sent_at,
+                created_at, started_at, completed_at, updated_at, form, build_stage
             ) VALUES (
                 CAST(:workflow_id AS uuid), 'it.workflow', NULL, :status,
                 'fail', NULL, NULL, NULL, NULL, NULL,
                 NULL, CAST(:workflow_id AS uuid), 0, now(),
-                now(), now(), NULL, now()
+                now(), now(), NULL, now(), 'GRAPH', 'BUILT'
             )
             """
         ),
@@ -421,22 +421,22 @@ async def link_workflow_node(
     await connection.execute(
         text(
             """
-            INSERT INTO horsies_workflow_tasks (downstream_subworkflow,
-                id, workflow_id, task_index, node_id, task_name, input,
+            INSERT INTO horsies_graph_nodes (downstream_child_graph,
+                id, run_id, node_index, node_id, task_name, input,
                 queue_name, priority, dependencies, args_from,
-                workflow_ctx_from, allow_failed_deps, join_type, min_success,
+                context_from, allow_failed_dependencies, join_type, min_success,
                 task_options, max_retries, execution, good_until,
-                retention_class_key, status, task_id, is_subworkflow,
-                sub_workflow_id, sub_workflow_name, sub_definition_key,
-                sub_workflow_params, sub_workflow_summary, result, error,
+                retention_class_key, status, task_id, node_kind,
+                child_run_id, child_workflow_name, child_builder_name,
+                child_input_given, child_run_summary, result, error,
                 created_at, started_at, completed_at
             ) VALUES ('NONE',
                 CAST(:node_id AS uuid), CAST(:workflow_id AS uuid), :task_index,
                 :node_key, 'it.move', '{}',
                 'default', 50, '{}', NULL,
-                NULL, FALSE, 'all', NULL,
+                NULL, 'NONE', 'all', NULL,
                 NULL, 0, 'ISOLATED', NULL,
-                'forever', :node_status, CAST(:task_id AS uuid), FALSE,
+                'forever', :node_status, CAST(:task_id AS uuid), 'TASK',
                 NULL, NULL, NULL,
                 NULL, NULL, NULL, NULL,
                 now(), NULL, NULL

@@ -469,7 +469,7 @@ pub(crate) async fn expire_owned_claim(
 /// node links (`horsies_cancel_owned_orphan`, the orphan self-heal of
 /// Python's finalize): one statement alone on `pool`, checked out as
 /// reserved work. The task moves to history as CANCELLED (`CANCEL_ORPHAN`,
-/// `WORKFLOW_CHECK_FAILED`). A task with a runnable node link is refused with
+/// `RUN_CHECK_FAILED`). A task with a runnable node link is refused with
 /// the `WORKFLOW_LINK_STATE` guard; any other row is refused as the shared
 /// miss classifier says.
 ///

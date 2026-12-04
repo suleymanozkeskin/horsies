@@ -20,7 +20,7 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use super::board::{ChildLayout, PoolBoard, SlotPhase};
-use super::dispatch::{AttemptEnd, ClaimedTask, ExecutionClass, RetryFacts, TaskKind};
+use super::dispatch::{AttemptEnd, ClaimedTask, ExecutionClass, RetryFacts, TaskOrigin};
 use super::pool::{
     ExitNotSeen, IsolatedPool, IsolatedPoolConfig, MemoryLimit, Submitted, TaskLimit,
 };
@@ -80,7 +80,7 @@ pub(super) fn task(number: u128, execution: ExecutionClass) -> ClaimedTask {
         queue_name: "default".to_owned(),
         claimed_at: claimed_at(),
         execution,
-        kind: TaskKind::Plain,
+        task_origin: TaskOrigin::Plain,
         retry: RetryFacts {
             retry_count: 0,
             max_retries: 0,

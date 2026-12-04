@@ -1687,44 +1687,6 @@ def fault_l22_below_tolerance(
     return Ok(f'l22_ok:{case_id}')
 
 
-@app.task(
-    name='fault_l23_ddl_runner',
-    execution=Execution.ISOLATED,
-)
-def fault_l23_ddl_runner(
-    runtime: TaskRuntime,
-    *,
-    run_id: str,
-    case_id: str,
-    hold_timeout_s: float = 240.0,
-) -> Result[str, TaskError]:
-    """ISOLATED control task for L23: stays running during online migration lock waits."""
-    _write_marker(
-        run_id,
-        f'{case_id}_ready.json',
-        {
-            'task_id': str(runtime.task_id),
-            'attempt': runtime.attempt.value,
-            'pid': os.getpid(),
-            'ppid': os.getppid(),
-            **_runtime_execution_observables(),
-            'ts_wall': time.time(),
-        },
-    )
-    _wait_for_gate(run_id, f'{case_id}_go', hold_timeout_s)
-    _write_marker(
-        run_id,
-        f'{case_id}_returning.json',
-        {
-            'task_id': str(runtime.task_id),
-            'attempt': runtime.attempt.value,
-            'pid': os.getpid(),
-            'ts_wall': time.time(),
-        },
-    )
-    return Ok(f'l23_ok:{case_id}')
-
-
 # ---------------------------------------------------------------------------
 # L6: Child OOM containment (ISOLATED siblings survive; SHARED_ASYNC all seats lost)
 # ---------------------------------------------------------------------------

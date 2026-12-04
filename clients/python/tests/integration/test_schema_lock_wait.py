@@ -84,7 +84,7 @@ async def test_waiting_migrator_does_not_block_a_concurrent_index_build(
         )
         await builder.execute(
             f'CREATE INDEX CONCURRENTLY {PROBE_INDEX_NAME} '
-            'ON horsies_workflows (name)',
+            'ON horsies_runs (name)',
         )
         await holder.execute('SELECT pg_advisory_unlock(%s)', (first_key,))
         await asyncio.wait_for(waiter, WAITER_RELEASE_TIMEOUT_SECONDS)

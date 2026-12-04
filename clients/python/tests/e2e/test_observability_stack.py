@@ -89,7 +89,7 @@ WORKER_SERIES: Final = (
 FLEET_SERIES: Final = (
     'horsies_fleet_workers',
     'horsies_fleet_seats',
-    'horsies_workflows',
+    'horsies_runs',
     'horsies_schema_version',
     'horsies_exporter_collect_failed',
     'horsies_exporter_collect_duration_seconds',

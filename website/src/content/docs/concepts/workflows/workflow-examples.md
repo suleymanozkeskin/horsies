@@ -292,7 +292,7 @@ spec = app.workflow(
 
 ## Output Node Under a Success Policy
 
-A COMPLETED workflow whose output node is SKIPPED returns `WORKFLOW_OUTPUT_SKIPPED`. See [Output Node Under a Success Policy](/horsies/concepts/workflows/workflow-semantics/#output-node-under-a-success-policy).
+A COMPLETED workflow whose output node is SKIPPED returns `RUN_OUTPUT_SKIPPED`. See [Output Node Under a Success Policy](/horsies/concepts/workflows/workflow-semantics/#output-node-under-a-success-policy).
 
 <!-- check: alone -->
 ```python
@@ -303,7 +303,7 @@ def read_label(handle: WorkflowHandle[str]) -> str | None:
     match handle.get(wait_ms=30000):
         case Ok(Succeeded(label)):
             return label
-        case Ok(Failed(error)) if error.code == OutcomeCode.WORKFLOW_OUTPUT_SKIPPED:
+        case Ok(Failed(error)) if error.code == OutcomeCode.RUN_OUTPUT_SKIPPED:
             return None  # The workflow succeeded and has no label.
         case Ok(Failed(error)):
             raise RuntimeError(error.message)

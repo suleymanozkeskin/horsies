@@ -4,11 +4,11 @@ Rule of the baseline workflow functions: every write of a node to
 COMPLETED, FAILED or SKIPPED sets ``completed_at``. Each test runs one of
 the skip writes of the core progression:
 
-- the level promotion of phase 2 (``horsies_workflow_promote_level``): a
+- the level promotion of phase 2 (``horsies_run_promote_level``): a
   join that can no longer be met, and a join ``all`` with a failed
   dependency;
 - the re-evaluation of one node by the workflow recovery pass (case 0,
-  ``horsies_workflow_node_reevaluate``): the same two cases.
+  ``horsies_run_node_reevaluate``): the same two cases.
 """
 
 from __future__ import annotations
@@ -42,8 +42,8 @@ async def _node(session: AsyncSession, workflow_id: str, index: int) -> tuple[st
     row = (
         await session.execute(
             text("""
-                SELECT status, completed_at FROM horsies_workflow_tasks
-                WHERE workflow_id = :wf_id AND task_index = :idx
+                SELECT status, completed_at FROM horsies_graph_nodes
+                WHERE run_id = :wf_id AND node_index = :idx
             """),
             {'wf_id': workflow_id, 'idx': index},
         )
@@ -57,9 +57,9 @@ async def _fail_dependencies_in_place(
     """Write the dependencies FAILED with no progression: the re-evaluation case."""
     await session.execute(
         text("""
-            UPDATE horsies_workflow_tasks
+            UPDATE horsies_graph_nodes
             SET status = 'FAILED', completed_at = NOW()
-            WHERE workflow_id = :wf_id AND task_index = ANY(:idxs)
+            WHERE run_id = :wf_id AND node_index = ANY(:idxs)
         """),
         {'wf_id': workflow_id, 'idxs': indexes},
     )

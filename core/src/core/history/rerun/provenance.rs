@@ -11,8 +11,8 @@ pub enum FieldProvenance {
     FreshRuntimeState,
 }
 
-/// One entry per column of the `horsies_tasks` table (migrations 1000 and
-/// 1001).
+/// One entry per column of the `horsies_tasks` table (migrations 1000, 1001,
+/// 1033 and 1037).
 pub const RERUN_FIELD_PROVENANCE: &[(&str, FieldProvenance)] = &[
     ("id", FieldProvenance::NewIdentity),
     ("created_at", FieldProvenance::NewIdentity),
@@ -23,7 +23,7 @@ pub const RERUN_FIELD_PROVENANCE: &[(&str, FieldProvenance)] = &[
     ("queue_name", FieldProvenance::ReplayedFromSource),
     ("priority", FieldProvenance::ReplayedFromSource),
     ("max_retries", FieldProvenance::ReplayedFromSource),
-    ("is_workflow_task", FieldProvenance::ReplayedFromSource),
+    ("task_origin", FieldProvenance::ReplayedFromSource),
     ("input", FieldProvenance::ReplayedViaEnvelope),
     ("task_options", FieldProvenance::ReplayedViaEnvelope),
     ("rerun_of_task_id", FieldProvenance::Lineage),
@@ -68,6 +68,13 @@ pub const RERUN_FIELD_PROVENANCE: &[(&str, FieldProvenance)] = &[
         "no_capable_worker_since",
         FieldProvenance::FreshRuntimeState,
     ),
+    // Decided at the enqueue from the origin of the rerun row, never the
+    // source's: a rerun row is `PLAIN`, which the run link CHECK keeps
+    // without a run, and it is not the task of a schedule slot. All three
+    // are NULL.
+    ("run_id", FieldProvenance::ResolvedAtEnqueue),
+    ("schedule_name", FieldProvenance::ResolvedAtEnqueue),
+    ("scheduled_for", FieldProvenance::ResolvedAtEnqueue),
 ];
 
 pub fn field_provenance(field: &str) -> Option<FieldProvenance> {

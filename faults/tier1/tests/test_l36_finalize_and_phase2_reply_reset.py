@@ -30,7 +30,7 @@ Proves overlap strictly from public ``horsies.monitoring`` timestamps
 (``TaskDetail.task_row.completed_at`` / ``enqueued_at`` / ``started_at``,
 ``WorkflowNodeSummary.completed_at``) against recorded wall-clock inject/clear
 bounds, with Toxiproxy state and ``pg_stat_activity`` backend drops as
-supporting evidence and ``horsies_workflow_phase2_pending`` strictly as a
+supporting evidence and ``horsies_run_phase2_pending`` strictly as a
 diagnostic metric.
 """
 

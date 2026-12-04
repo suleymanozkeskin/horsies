@@ -15,7 +15,7 @@ use crate::workflow_engine::{node_good_until, node_max_retries};
 // ---------------------------------------------------------------------------
 
 /// The typed facts that a task node row stores, parsed once at workflow start
-/// (`horsies_workflow_tasks_task_facts_by_kind`). The task row minted from the
+/// (`horsies_graph_nodes_task_facts_by_kind`). The task row minted from the
 /// node carries the same values.
 pub(crate) struct NodeTaskFacts {
     pub(crate) max_retries: i32,
@@ -54,7 +54,7 @@ pub(crate) fn node_task_facts(
 // ---------------------------------------------------------------------------
 
 /// The greatest depth of a child workflow. A top-level workflow has depth 0; a child has the depth of its
-/// parent plus 1. The baseline CHECK `horsies_workflows_depth_range` holds the same bound. Every client reads
+/// parent plus 1. The baseline CHECK `horsies_runs_depth_range` holds the same bound. Every client reads
 /// this one value (Python through the generated `_catalog.workflow_bounds`).
 pub const MAX_SUBWORKFLOW_DEPTH: i32 = 32;
 
@@ -83,11 +83,11 @@ pub(crate) fn child_workflow_depth(
         false => Ok(child_depth),
         true => Err(TaskError {
             data: Some(crate::core::codec::JsonText::of_engine_value(&serde_json::json!({
-                "workflow_id": parent_workflow_id.to_string(),
-                "task_index": task_index,
+                "run_id": parent_workflow_id.to_string(),
+                "node_index": task_index,
             }))),
             ..TaskError::built_in(
-                OperationalCode::SubworkflowDepthLimitReached,
+                OperationalCode::ChildGraphDepthLimitReached,
                 format!(
                     "Subworkflow not started: the child workflow would have depth {child_depth}, \
                      and the limit is {MAX_SUBWORKFLOW_DEPTH} (workflow {parent_workflow_name}:{task_index})"
@@ -154,7 +154,7 @@ pub(crate) fn stored_queue_and_priority(node: &AnyNode) -> Result<(&str, i32), W
 /// A node defined with an empty list takes no context, and its row stores NULL, as for no list
 /// (Python `_graph_columns`, `clients/python/horsies/core/workflows/child_build.py:479-485`). The task input of
 /// the baseline mint adds the context member for any stored array, an empty one included
-/// (`horsies_workflow_task_input`). Pure.
+/// (`horsies_run_task_input`). Pure.
 pub(crate) fn stored_workflow_context_from(node: &AnyNode) -> Option<&[String]> {
     match node.workflow_context_from.as_deref() {
         None | Some([]) => None,
@@ -312,7 +312,7 @@ mod tests {
     }
 
     /// A node with no input stores `{}`, as Python does: the start and the resume refuse a node input that
-    /// is not a JSON object text (`horsies_workflow_task_input`, `0005_workflow_functions.sql:341-343`).
+    /// is not a JSON object text (`horsies_run_task_input`, `0005_workflow_functions.sql:341-343`).
     fn node_with(is_subworkflow: bool, priority: Option<i32>) -> AnyNode {
         AnyNode {
             task_name: "t".to_owned(),
@@ -515,8 +515,8 @@ mod tests {
         assert_eq!(started, ClientStartOutcome::Started);
 
         let nodes: Vec<(i32, String, Option<String>)> = sql::query_as(
-            "SELECT task_index, downstream_subworkflow, sub_workflow_params
-             FROM horsies_workflow_tasks WHERE workflow_id = $1 ORDER BY task_index",
+            "SELECT node_index, downstream_child_graph, child_input_given
+             FROM horsies_graph_nodes WHERE run_id = $1 ORDER BY node_index",
         )
         .bind(workflow_id)
         .fetch_all(&pool)
@@ -533,14 +533,14 @@ mod tests {
 
         sql::query(
             "DELETE FROM horsies_tasks WHERE id IN (
-                SELECT task_id FROM horsies_workflow_tasks WHERE workflow_id = $1
+                SELECT task_id FROM horsies_graph_nodes WHERE run_id = $1
              )",
         )
         .bind(workflow_id)
         .execute(&pool)
         .await
         .ok();
-        sql::query("DELETE FROM horsies_workflows WHERE id = $1")
+        sql::query("DELETE FROM horsies_runs WHERE id = $1")
             .bind(workflow_id)
             .execute(&pool)
             .await
@@ -563,11 +563,11 @@ mod tests {
         let error = child_workflow_depth(32, parent, "deep_parent", 4).unwrap_err();
         assert_eq!(
             error.error_code.to_string(),
-            "SUBWORKFLOW_DEPTH_LIMIT_REACHED"
+            "CHILD_GRAPH_DEPTH_LIMIT_REACHED"
         );
         assert_eq!(
             error.data_value(),
-            Some(serde_json::json!({"workflow_id": parent.to_string(), "task_index": 4}))
+            Some(serde_json::json!({"run_id": parent.to_string(), "node_index": 4}))
         );
         assert_eq!(
             error.message.as_deref(),
@@ -610,7 +610,7 @@ mod tests {
     }
 
     /// A merged input with an `args_from` entry that has no `inner` is a refused stored input: the
-    /// builder input is not made, and the node fails with `WORKFLOW_ENQUEUE_FAILED` and the refusal.
+    /// builder input is not made, and the node fails with `RUN_ENQUEUE_FAILED` and the refusal.
     #[test]
     fn a_stored_input_with_a_malformed_entry_is_a_refused_stored_input() {
         let input = r#"{"value": {"__h_taskresult_envelope__": true, "source_task_name": "t"}}"#;
@@ -635,7 +635,7 @@ mod tests {
             3,
             &failure,
         );
-        assert_eq!(error.error_code.to_string(), "WORKFLOW_ENQUEUE_FAILED");
+        assert_eq!(error.error_code.to_string(), "RUN_ENQUEUE_FAILED");
         assert_eq!(
             error.message.as_deref(),
             Some(
@@ -645,7 +645,7 @@ mod tests {
         );
         assert_eq!(
             error.data_value(),
-            Some(serde_json::json!({"workflow_id": workflow_id.to_string(), "task_index": 3}))
+            Some(serde_json::json!({"run_id": workflow_id.to_string(), "node_index": 3}))
         );
     }
 
@@ -685,12 +685,11 @@ mod tests {
         );
         assert!(!refused.is_retryable());
         assert!(refused.to_string().contains("its own family"), "{refused}");
-        let written: i64 =
-            sql::query_scalar("SELECT COUNT(*) FROM horsies_workflows WHERE id = $1")
-                .bind(workflow_id)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+        let written: i64 = sql::query_scalar("SELECT COUNT(*) FROM horsies_runs WHERE id = $1")
+            .bind(workflow_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
         assert_eq!(written, 0);
     }
 
@@ -803,8 +802,8 @@ mod tests {
                 assert!(refused.to_string().contains(detail), "{case}: {refused}");
             }
             let rows: (i64, i64, i64) = sql::query_as(
-                "SELECT (SELECT count(*) FROM horsies_workflows WHERE id = $1),
-                        (SELECT count(*) FROM horsies_workflow_tasks WHERE workflow_id = $1),
+                "SELECT (SELECT count(*) FROM horsies_runs WHERE id = $1),
+                        (SELECT count(*) FROM horsies_graph_nodes WHERE run_id = $1),
                         (SELECT count(*) FROM horsies_tasks WHERE task_name = $2)",
             )
             .bind(workflow_id)
@@ -873,8 +872,8 @@ mod tests {
                 "{case}: {refused}"
             );
             let rows: (i64, i64, i64) = sql::query_as(
-                "SELECT (SELECT count(*) FROM horsies_workflows WHERE id = $1),
-                        (SELECT count(*) FROM horsies_workflow_tasks WHERE workflow_id = $1),
+                "SELECT (SELECT count(*) FROM horsies_runs WHERE id = $1),
+                        (SELECT count(*) FROM horsies_graph_nodes WHERE run_id = $1),
                         (SELECT count(*) FROM horsies_tasks WHERE task_name = $2)",
             )
             .bind(workflow_id)
@@ -918,9 +917,9 @@ mod tests {
 
         let limits: (i32, i32) = sql::query_as(
             "SELECT wt.max_retries, t.max_retries
-             FROM horsies_workflow_tasks wt
+             FROM horsies_graph_nodes wt
              JOIN horsies_tasks t ON t.id = wt.task_id
-             WHERE wt.workflow_id = $1 AND wt.task_index = 0",
+             WHERE wt.run_id = $1 AND wt.node_index = 0",
         )
         .bind(workflow_id)
         .fetch_one(&pool)
@@ -928,14 +927,14 @@ mod tests {
         .unwrap();
         sql::query(
             "DELETE FROM horsies_tasks WHERE id IN (
-                SELECT task_id FROM horsies_workflow_tasks WHERE workflow_id = $1
+                SELECT task_id FROM horsies_graph_nodes WHERE run_id = $1
              )",
         )
         .bind(workflow_id)
         .execute(&pool)
         .await
         .ok();
-        sql::query("DELETE FROM horsies_workflows WHERE id = $1")
+        sql::query("DELETE FROM horsies_runs WHERE id = $1")
             .bind(workflow_id)
             .execute(&pool)
             .await
@@ -977,12 +976,12 @@ mod tests {
         assert_eq!(started, ClientStartOutcome::Started);
 
         let nodes: Vec<(i32, String, bool)> = sql::query_as(
-            "SELECT wt.task_index, wt.status,
+            "SELECT wt.node_index, wt.status,
                     wt.started_at IS NOT NULL AND wt.started_at = t.enqueued_at
-             FROM horsies_workflow_tasks wt
+             FROM horsies_graph_nodes wt
              JOIN horsies_tasks t ON t.id = wt.task_id
-             WHERE wt.workflow_id = $1
-             ORDER BY wt.task_index",
+             WHERE wt.run_id = $1
+             ORDER BY wt.node_index",
         )
         .bind(workflow_id)
         .fetch_all(&pool)
@@ -998,14 +997,14 @@ mod tests {
 
         sql::query(
             "DELETE FROM horsies_tasks WHERE id IN (
-                SELECT task_id FROM horsies_workflow_tasks WHERE workflow_id = $1
+                SELECT task_id FROM horsies_graph_nodes WHERE run_id = $1
              )",
         )
         .bind(workflow_id)
         .execute(&pool)
         .await
         .ok();
-        sql::query("DELETE FROM horsies_workflows WHERE id = $1")
+        sql::query("DELETE FROM horsies_runs WHERE id = $1")
             .bind(workflow_id)
             .execute(&pool)
             .await
@@ -1049,7 +1048,7 @@ mod tests {
         }
 
         let (name, stored_sent_at): (String, chrono::DateTime<chrono::Utc>) =
-            sql::query_as("SELECT name, sent_at FROM horsies_workflows WHERE id = $1")
+            sql::query_as("SELECT name, sent_at FROM horsies_runs WHERE id = $1")
                 .bind(workflow_id)
                 .fetch_one(&pool)
                 .await
@@ -1061,7 +1060,7 @@ mod tests {
             sent_at.timestamp_micros()
         );
         let node_rows: i64 =
-            sql::query_scalar("SELECT count(*) FROM horsies_workflow_tasks WHERE workflow_id = $1")
+            sql::query_scalar("SELECT count(*) FROM horsies_graph_nodes WHERE run_id = $1")
                 .bind(workflow_id)
                 .fetch_one(&pool)
                 .await
@@ -1074,7 +1073,7 @@ mod tests {
         let pool = crate::broker::enqueue_history_tests::migrated_pool().await;
         let workflow_name = "p6_workflow_facts";
         let task_name = "p6_workflow_node_facts";
-        sql::query("DELETE FROM horsies_workflows WHERE name = $1")
+        sql::query("DELETE FROM horsies_runs WHERE name = $1")
             .bind(workflow_name)
             .execute(&pool)
             .await
@@ -1137,7 +1136,7 @@ mod tests {
     }
 
     /// A root task row stores the start call time of its workflow as `sent_at`, not the time the start
-    /// wrote the row (the start mints every root task row through `horsies_workflow_node_tasks_insert`).
+    /// wrote the row (the start mints every root task row through `horsies_run_node_tasks_insert`).
     #[tokio::test]
     async fn a_root_task_row_stores_the_start_call_time_of_its_workflow() {
         let pool = crate::broker::enqueue_history_tests::migrated_pool().await;
@@ -1186,12 +1185,12 @@ mod tests {
             .execute(&pool)
             .await
             .ok();
-        sql::query("DELETE FROM horsies_workflow_tasks WHERE workflow_id = $1")
+        sql::query("DELETE FROM horsies_graph_nodes WHERE run_id = $1")
             .bind(workflow_id)
             .execute(&pool)
             .await
             .ok();
-        sql::query("DELETE FROM horsies_workflows WHERE id = $1")
+        sql::query("DELETE FROM horsies_runs WHERE id = $1")
             .bind(workflow_id)
             .execute(&pool)
             .await

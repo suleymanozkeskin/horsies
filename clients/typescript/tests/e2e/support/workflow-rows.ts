@@ -6,7 +6,7 @@
 
 import assert from "node:assert/strict";
 
-import { TaskId, WorkflowId } from "#horsies";
+import { TaskId, WORKFLOW_STATUSES, WorkflowId, type WorkflowStatus } from "#horsies";
 import { POLL_INTERVAL_MS, pause } from "./process.ts";
 import { MICROS, pollUntil, type RowTime, rowTime, setTime, sqlText, type TaskRows } from "./rows.ts";
 
@@ -16,7 +16,7 @@ export const WORKFLOW_END_STATUSES = ["COMPLETED", "FAILED", "CANCELLED", "EXPIR
 /** A status that ends a workflow. */
 export type WorkflowEndStatus = (typeof WORKFLOW_END_STATUSES)[number];
 
-/** One node of a workflow (`horsies_workflow_tasks`). */
+/** One node of a workflow (`horsies_graph_nodes`). */
 export type NodeRow = {
   readonly taskIndex: number;
   readonly nodeId: string | null;
@@ -32,7 +32,7 @@ export type NodeRow = {
   readonly completedAt: RowTime;
 };
 
-/** One workflow and its place in its tree (`horsies_workflows`). */
+/** One workflow and its place in its tree (`horsies_runs`). */
 export type WorkflowRow = {
   readonly id: string;
   readonly name: string;
@@ -45,24 +45,38 @@ export type WorkflowRow = {
   readonly rootWorkflowId: string | null;
 };
 
-const NODE_COLUMNS = `task_index::text, node_id::text, task_name::text, status::text, task_id::text, sub_workflow_id::text,
+const NODE_COLUMNS = `node_index::text, node_id::text, task_name::text, status::text, task_id::text, child_run_id::text,
   result, ${MICROS("started_at")}, ${MICROS("completed_at")}`;
 
-const WORKFLOW_COLUMNS = `id::text, name::text, status::text, result, error, parent_workflow_id::text, parent_task_index::text,
-  depth::text, root_workflow_id::text`;
+const WORKFLOW_COLUMNS = `id::text, name::text, status::text, result, error, parent_run_id::text, parent_node_index::text,
+  depth::text, root_run_id::text`;
+
+/** The status of a workflow that has a row, or `absent` when it has none. */
+export type WorkflowStatusRead = WorkflowStatus | "absent";
+
+/** The status that `text` names; fails the test when `text` is no workflow status. Pure. */
+function workflowStatusOf(text: string): WorkflowStatus {
+  const found = WORKFLOW_STATUSES.find((status) => status === text);
+
+  assert.ok(found !== undefined, `the stored workflow status ${text} is not a WorkflowStatus`);
+
+  return found;
+}
 
 /** The status of workflow `workflowId`, or `absent` when it has no row. */
-export async function workflowStatus(rows: TaskRows, workflowId: string): Promise<string> {
+export async function workflowStatus(rows: TaskRows, workflowId: string): Promise<WorkflowStatusRead> {
   const read = await rows.query(
     `read the status of workflow ${workflowId}`,
-    `SELECT status::text FROM horsies_workflows WHERE id = ${sqlText(workflowId)}`,
+    `SELECT status::text FROM horsies_runs WHERE id = ${sqlText(workflowId)}`,
   );
 
-  return read.rows[0]?.[0] ?? "absent";
+  const text = read.rows[0]?.[0];
+
+  return text === undefined || text === null ? "absent" : workflowStatusOf(text);
 }
 
 /** Wait until workflow `workflowId` has `status`. Fails the test when `limitMs` passes first. */
-export async function waitForWorkflowStatus(rows: TaskRows, workflowId: string, status: string, limitMs: number): Promise<void> {
+export async function waitForWorkflowStatus(rows: TaskRows, workflowId: string, status: WorkflowStatus, limitMs: number): Promise<void> {
   await pollUntil(limitMs, `workflow ${workflowId} reaches ${status}`, async () => (await workflowStatus(rows, workflowId)) === status);
 }
 
@@ -102,7 +116,7 @@ export async function waitForWorkflowEnd(rows: TaskRows, workflowId: string, lim
 export async function workflowNodes(rows: TaskRows, workflowId: string): Promise<readonly NodeRow[]> {
   const read = await rows.query(
     `read the nodes of workflow ${workflowId}`,
-    `SELECT ${NODE_COLUMNS} FROM horsies_workflow_tasks WHERE workflow_id = ${sqlText(workflowId)} ORDER BY task_index`,
+    `SELECT ${NODE_COLUMNS} FROM horsies_graph_nodes WHERE run_id = ${sqlText(workflowId)} ORDER BY node_index`,
   );
 
   return read.rows.map((row) => nodeRowOf(row));
@@ -238,7 +252,7 @@ export function nodesText(nodes: readonly NodeRow[]): string {
 export async function workflowRow(rows: TaskRows, workflowId: string): Promise<WorkflowRow> {
   const read = await rows.query(
     `read workflow ${workflowId}`,
-    `SELECT ${WORKFLOW_COLUMNS} FROM horsies_workflows WHERE id = ${sqlText(workflowId)}`,
+    `SELECT ${WORKFLOW_COLUMNS} FROM horsies_runs WHERE id = ${sqlText(workflowId)}`,
   );
 
   const [row] = read.rows;
@@ -252,7 +266,7 @@ export async function workflowRow(rows: TaskRows, workflowId: string): Promise<W
 export async function workflowTree(rows: TaskRows, rootId: string): Promise<readonly WorkflowRow[]> {
   const read = await rows.query(
     `read the tree of workflow ${rootId}`,
-    `SELECT ${WORKFLOW_COLUMNS} FROM horsies_workflows WHERE id = ${sqlText(rootId)} OR root_workflow_id = ${sqlText(rootId)}
+    `SELECT ${WORKFLOW_COLUMNS} FROM horsies_runs WHERE id = ${sqlText(rootId)} OR root_run_id = ${sqlText(rootId)}
      ORDER BY depth, id`,
   );
 

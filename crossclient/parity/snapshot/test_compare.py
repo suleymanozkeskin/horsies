@@ -800,8 +800,8 @@ def test_a_tie_that_a_change_breaks_still_reports_the_change() -> None:
 
 # ---- Ties in blocks ----
 
-STATUS_EVENT: Final = 'horsies_workflow_status'
-DONE_EVENT: Final = 'workflow_done'
+STATUS_EVENT: Final = 'horsies_run_status'
+DONE_EVENT: Final = 'horsies_run_done'
 
 
 def _workflow_events(
@@ -975,7 +975,7 @@ def _seeded_task(raw_id: str, run: datetime, execution: str, status: str) -> dic
         'enqueued_at': at,
         'retry_count': '0',
         'max_retries': '0',
-        'is_workflow_task': 'false',
+        'task_origin': 'PLAIN',
         'updated_at': at,
         'retain_rerun_input': 'false',
     }
@@ -1032,17 +1032,17 @@ def test_seeded_tasks_that_differ_only_in_class_or_status_are_ordered_by_them() 
 
 
 def test_seeded_workflows_that_differ_only_in_status_are_ordered_by_it() -> None:
-    statuses = ['PAUSED', 'CANCELLED', 'RUNNING']
+    statuses = ['PAUSED', 'CANCELLED', 'ACTIVE']
     reference = _baseline(
         _baseline_raw(
-            'horsies_workflows',
+            'horsies_runs',
             [_seeded_workflow(f'a{n}', RUN_A, status) for n, status in enumerate(statuses)],
         ),
         RUN_A,
     )
     candidate = _baseline(
         _baseline_raw(
-            'horsies_workflows',
+            'horsies_runs',
             [
                 _seeded_workflow(f'b{n}', RUN_B, status)
                 for n, status in reversed(list(enumerate(statuses)))

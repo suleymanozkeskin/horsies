@@ -15,7 +15,7 @@
 //!   statement did not answer as held without a beat (CLAIMED, or
 //!   finalizing), is a beat miss ([`LiveDispatches::next_beat_misses`]). The
 //!   router reads the claim state of each miss ([`ClaimStatesReader`],
-//!   `horsies_run_claim_states`) and acts on it ([`action_of`]): a held run
+//!   `horsies_claim_states`) and acts on it ([`action_of`]): a held run
 //!   (not started, running or finalizing) and a run that its claim ended
 //!   itself get nothing; a run that an operator cancelled gets the operator
 //!   cancel; a run whose claim is lost gets a stop for the loss. Once the

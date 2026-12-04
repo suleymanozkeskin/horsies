@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use crate::broker::postgres::PostgresBroker;
 use crate::core::workflow::handle_types::{HandleOperation, HandleResult};
-use crate::core::WorkflowStatus;
+use crate::core::RunState;
 use crate::workflow_engine::lifecycle::workflow_handle_error;
 use crate::workflow_engine::query::{
     self, NodeResultRead, NodeResultsRead, NodesRead, WorkflowWait,
@@ -28,7 +28,7 @@ impl PostgresBroker {
     /// core's rule.
     ///
     /// Panics: a row that does not decode (a defect).
-    pub async fn workflow_status(&self, workflow_id: Uuid) -> HandleResult<WorkflowStatus> {
+    pub async fn workflow_status(&self, workflow_id: Uuid) -> HandleResult<RunState> {
         query::get_workflow_status(self, workflow_id)
             .await
             .map_err(|error| workflow_handle_error(&HandleOperation::Status, error, workflow_id))

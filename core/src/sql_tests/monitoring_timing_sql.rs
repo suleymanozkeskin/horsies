@@ -1,5 +1,5 @@
 //! The timing rows of the monitoring run read of migration 1001
-//! (`horsies_monitoring_workflow_run`, `core/migrations/1001_lifecycle_record.sql`).
+//! (`horsies_monitoring_run`, `core/migrations/1001_lifecycle_record.sql`).
 //!
 //! `cases/monitoring_timing_cases.sql` holds the one-session cases: the
 //! fixed number of statements of the read, the `RUN`, `NODE`, `EVENT` and

@@ -64,7 +64,7 @@ function workflowBoundTask(
     task_name: 'demo',
     queue: 'default',
     priority: 0,
-    is_workflow_task: true,
+    task_origin: 'GRAPH_NODE',
     error_category: null,
     attempts: [],
     workflow_id: null,
@@ -106,7 +106,7 @@ async function renderBar(
     history: createMemoryHistory({ initialEntries: ['/'] }),
   });
   render(<RouterProvider router={router} />);
-  if (detail.is_workflow_task) {
+  if (detail.task_origin !== 'PLAIN') {
     await screen.findByText(/Managed by workflow/);
     return;
   }
@@ -169,7 +169,7 @@ describe('task actions on a standalone row', () => {
     await renderBar(
       {
         ...detail,
-        is_workflow_task: false,
+        task_origin: 'PLAIN',
         task_row: { ...detail.task_row, status: 'PENDING' },
       },
       { shown: true, enabled: true }
@@ -181,7 +181,7 @@ describe('task actions on a standalone row', () => {
 
   it('offers no button for a failed task', async () => {
     const detail = workflowBoundTask({});
-    await renderBar({ ...detail, is_workflow_task: false });
+    await renderBar({ ...detail, task_origin: 'PLAIN' });
 
     expect(screen.queryByRole('button')).toBeNull();
   });

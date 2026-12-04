@@ -79,7 +79,7 @@ use crate::worker::execution::{
     UnreportedAttemptWrite, WriteFailure,
 };
 use crate::worker::executor::protocol::{
-    FailureDetail, ProcessId, ResultEnvelopeText, StopReason, TaskTimeoutMs,
+    FailureDetail, ProcessId, ResultEnvelopeText, StopReason, TaskOrigin, TaskTimeoutMs,
 };
 use crate::worker::finalize_batch::statement::WorkerPoolSuccessWrite;
 use crate::worker::finalize_batch::{
@@ -1537,13 +1537,13 @@ impl<W: crate::worker::finalize_batch::SuccessBatchWrite> OutcomeWriter<W> {
         send: EndSend,
         batching: &StageBatching,
     ) -> Result<PhaseOneOutcome, FinalizeError> {
-        let workflow = task.kind.is_workflow_task();
+        let task_origin = task.task_origin;
         let span_end = Instant::now() + send.span_left;
         let deadline = end_write_deadline(&self.broker, task.task_id, send.span_left)?;
         let command = match write {
             PhaseOneWrite::Success { envelope } => {
-                let written = match workflow {
-                    true => {
+                let written = match task_origin {
+                    TaskOrigin::GraphNode => {
                         persist_workflow_success(
                             &self.broker,
                             task.task_id,
@@ -1554,7 +1554,7 @@ impl<W: crate::worker::finalize_batch::SuccessBatchWrite> OutcomeWriter<W> {
                         )
                         .await
                     }
-                    false => {
+                    TaskOrigin::Plain => {
                         self.complete_plain_success(task, envelope, placement, span_end, batching)
                             .await
                     }
@@ -1567,7 +1567,7 @@ impl<W: crate::worker::finalize_batch::SuccessBatchWrite> OutcomeWriter<W> {
                     task.task_id,
                     task.log(),
                     fence(task, &self.worker_id),
-                    workflow,
+                    task_origin,
                     diagnosis,
                     placement,
                     deadline,
@@ -1579,7 +1579,7 @@ impl<W: crate::worker::finalize_batch::SuccessBatchWrite> OutcomeWriter<W> {
         };
         match claimed_row {
             ClaimedRowRule::Refuse => {
-                persist_failed_attempt(&self.broker, command, task.log(), workflow, deadline)
+                persist_failed_attempt(&self.broker, command, task.log(), task_origin, deadline)
                     .await
                     .map(PhaseOneOutcome::Finalize)
             }
@@ -1588,13 +1588,13 @@ impl<W: crate::worker::finalize_batch::SuccessBatchWrite> OutcomeWriter<W> {
                 command,
                 &self.holder,
                 task.log(),
-                workflow,
+                task_origin,
                 deadline,
             )
             .await
             .map(PhaseOneOutcome::Finalize),
             ClaimedRowRule::Release => {
-                persist_unreported_attempt(&self.broker, command, task.log(), workflow, deadline)
+                persist_unreported_attempt(&self.broker, command, task.log(), task_origin, deadline)
                     .await
                     .map(|written| match written {
                         UnreportedAttemptWrite::ClaimReleased => PhaseOneOutcome::ClaimReleased,
@@ -1883,7 +1883,7 @@ impl<W: crate::worker::finalize_batch::SuccessBatchWrite> OutcomeWriter<W> {
                 task_id: task.task_id,
                 log: task.log(),
                 queue_name: task.queue_name.clone(),
-                is_workflow_task: task.kind.is_workflow_task(),
+                task_origin: task.task_origin,
                 capacity_notified,
                 phase_two,
             },
@@ -2171,22 +2171,24 @@ impl<W: crate::worker::finalize_batch::SuccessBatchWrite> OutcomeWriter<W> {
     /// - Every other stop wrote what its case needs in the child; an
     ///   orphan that the child's stop function cancelled owes nothing more.
     async fn after_stop(&self, task: &ClaimedTask, reason: StopReason) -> Settlement {
-        match (reason, task.kind.is_workflow_task()) {
-            (StopReason::TaskExpired, true) => {
+        match (reason, task.task_origin) {
+            (StopReason::TaskExpired, TaskOrigin::GraphNode) => {
                 self.phase_two(task, false, PhaseTwoForm::NotKnown).await;
                 Settlement::NothingOwed
             }
-            (StopReason::OwnershipUnconfirmed, _) => unreachable!(
+            (StopReason::OwnershipUnconfirmed, TaskOrigin::Plain | TaskOrigin::GraphNode) => {
+                unreachable!(
                 "the read of task {} gives an unconfirmed start the end StartNotConfirmed, never \
                  StoppedBeforeRunning",
                 task.task_id,
-            ),
-            (StopReason::StartRefused, _) => unreachable!(
+            )
+            }
+            (StopReason::StartRefused, TaskOrigin::Plain | TaskOrigin::GraphNode) => unreachable!(
                 "the read of task {} gives a refused start the end StartRefused, never \
                  StoppedBeforeRunning",
                 task.task_id,
             ),
-            (StopReason::NodeNotLinked, _) => {
+            (StopReason::NodeNotLinked, TaskOrigin::Plain | TaskOrigin::GraphNode) => {
                 tracing::debug!(
                     task_id = %task.task_id,
                     attempt = task.retry.attempt().get(),
@@ -2197,12 +2199,10 @@ impl<W: crate::worker::finalize_batch::SuccessBatchWrite> OutcomeWriter<W> {
                 Settlement::NothingOwed
             }
             (
-                StopReason::TaskExpired
-                | StopReason::ClaimLost
-                | StopReason::WorkflowStopped
-                | StopReason::OrphanCancelled,
-                _,
-            ) => Settlement::NothingOwed,
+                StopReason::ClaimLost | StopReason::WorkflowStopped | StopReason::OrphanCancelled,
+                TaskOrigin::Plain | TaskOrigin::GraphNode,
+            )
+            | (StopReason::TaskExpired, TaskOrigin::Plain) => Settlement::NothingOwed,
         }
     }
 }

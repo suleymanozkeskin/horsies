@@ -101,12 +101,12 @@ async def _seed_claimed_task(session: AsyncSession, *, claimed_at: datetime) -> 
                     id, task_name, queue_name, priority, input, status, sent_at,
                     enqueued_at, created_at, updated_at, retry_count, max_retries,
                     claimed_at, claimed_by_worker_id, claim_expires_at, good_until,
-                    is_workflow_task, retention_class_key, command_fingerprint_version,
+                    task_origin, retention_class_key, command_fingerprint_version,
                     command_fingerprint, retain_rerun_input, execution
                 ) VALUES (
                     :id, :task_name, 'default', 100, '{}', 'CLAIMED', :sent_at, NOW(),
                     NOW(), NOW(), 0, 0, :claimed_at, :worker_id,
-                    NOW() + interval '1 minute', NULL, FALSE, 'standard_30d', 1,
+                    NOW() + interval '1 minute', NULL, 'PLAIN', 'standard_30d', 1,
                     :command_fingerprint, FALSE, 'SHARED_THREAD'
                 )
         """),

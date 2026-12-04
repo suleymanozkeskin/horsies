@@ -209,9 +209,9 @@ pub(super) async fn seed_task(pool: &TestPool, seed: &TaskSeed) -> Uuid {
         Origin::Send => (Some(1), Some(vec![7_u8; 32])),
         Origin::WorkflowNode => (None, None),
     };
-    let is_workflow_task = match seed.origin {
-        Origin::Send => false,
-        Origin::WorkflowNode => true,
+    let task_origin = match seed.origin {
+        Origin::Send => "PLAIN",
+        Origin::WorkflowNode => "GRAPH_NODE",
     };
     sql::query(
         "INSERT INTO horsies_tasks (
@@ -221,7 +221,7 @@ pub(super) async fn seed_task(pool: &TestPool, seed: &TaskSeed) -> Uuid {
             status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
             started_at, finalizing_at, finalizing_by_worker_id,
             worker_pid, worker_hostname, worker_process_name,
-            retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+            retry_count, max_retries, next_retry_at, good_until, task_origin,
             updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
         ) VALUES (
             $1, 'lifecycle.test', $2, 100, $14, $3, $13,
@@ -247,7 +247,7 @@ pub(super) async fn seed_task(pool: &TestPool, seed: &TaskSeed) -> Uuid {
     .bind(seed.holder.worker_id())
     .bind(seed.retry_count)
     .bind(seed.max_retries)
-    .bind(is_workflow_task)
+    .bind(task_origin)
     .bind(seed.retain_rerun_input)
     .bind(seed.execution)
     .bind(seed.input)
@@ -398,7 +398,7 @@ pub(super) async fn copy_live_row_to_history(
         "INSERT INTO horsies_task_history (
             task_id, task_name, queue_name, priority,
             command_fingerprint_version, command_fingerprint,
-            retention_class_key, is_workflow_task, workflow_id,
+            retention_class_key, task_origin, run_id,
             rerun_of_task_id, rerun_root_task_id,
             sent_at, created_at, enqueued_at, claimed_at, started_at, good_until,
             terminal_at, status, terminalization_kind, retry_count, max_retries,
@@ -411,7 +411,7 @@ pub(super) async fn copy_live_row_to_history(
         )
         SELECT id, task_name, queue_name, priority,
                command_fingerprint_version, command_fingerprint,
-               retention_class_key, is_workflow_task, NULL,
+               retention_class_key, task_origin, NULL,
                rerun_of_task_id, rerun_root_task_id,
                sent_at, created_at, enqueued_at, claimed_at, started_at, good_until,
                CASE WHEN $7 = 'NOW' THEN NOW() END, $2, $3, retry_count, max_retries,
@@ -479,7 +479,7 @@ pub(super) struct HistoryImage {
     pub(super) terminalization_kind: String,
     pub(super) error_code: Option<String>,
     pub(super) final_failed_reason: Option<String>,
-    pub(super) workflow_id: Option<Uuid>,
+    pub(super) run_id: Option<Uuid>,
     pub(super) claimed_at: Option<DateTime<Utc>>,
     pub(super) last_claimed_worker_id: Option<String>,
     pub(super) result_payload: Option<Vec<u8>>,
@@ -493,7 +493,7 @@ impl sql::FromTestRow for HistoryImage {
             terminalization_kind: sql::named(row, "terminalization_kind")?,
             error_code: sql::named(row, "error_code")?,
             final_failed_reason: sql::named(row, "final_failed_reason")?,
-            workflow_id: sql::named(row, "workflow_id")?,
+            run_id: sql::named(row, "run_id")?,
             claimed_at: sql::named(row, "claimed_at")?,
             last_claimed_worker_id: sql::named(row, "last_claimed_worker_id")?,
             result_payload: sql::named(row, "result_payload")?,
@@ -506,7 +506,7 @@ impl sql::FromTestRow for HistoryImage {
 pub(super) async fn history_row(pool: &TestPool, task_id: Uuid) -> Option<HistoryImage> {
     sql::query_as(
         "SELECT status::text AS status, terminalization_kind::text AS terminalization_kind,
-                error_code, final_failed_reason, workflow_id, claimed_at,
+                error_code, final_failed_reason, run_id, claimed_at,
                 last_claimed_worker_id::text AS last_claimed_worker_id,
                 result_payload, rerun_input_disposition::text AS rerun_input_disposition
          FROM horsies_task_history WHERE task_id = $1",
@@ -576,17 +576,17 @@ pub(super) async fn live_attempts(pool: &TestPool, task_id: Uuid) -> Vec<Attempt
 /// carries `completed_at`.
 pub(super) async fn seed_workflow(pool: &TestPool, workflow_id: Uuid, status: &str) {
     sql::query(
-        "INSERT INTO horsies_workflows (
-            id, name, definition_key, status, on_error, output_task_index,
-            success_policy, result, error, parent_workflow_id, parent_task_index,
-            root_workflow_id, depth, sent_at, created_at, started_at, completed_at,
-            updated_at
+        "INSERT INTO horsies_runs (
+            id, name, definition_key, status, on_error, output_node_index,
+            success_policy, result, error, parent_run_id, parent_node_index,
+            root_run_id, depth, sent_at, created_at, started_at, completed_at,
+            updated_at, form, build_stage
         ) VALUES (
             $1, 'lifecycle_workflow', 'lifecycle.workflow.v1', $2, 'fail', NULL,
             NULL, NULL, NULL, NULL, NULL,
             $1, 0, NOW(), NOW(), NOW(),
             CASE WHEN $2 IN ('COMPLETED', 'FAILED', 'CANCELLED', 'EXPIRED') THEN NOW() END,
-            NOW()
+            NOW(), 'GRAPH', 'BUILT'
         )",
     )
     .bind(workflow_id)
@@ -618,21 +618,21 @@ pub(super) async fn try_seed_node(
 ) -> Result<Uuid, sql::Error> {
     let node_row_id = Uuid::new_v4();
     sql::query(
-        "INSERT INTO horsies_workflow_tasks (
-            downstream_subworkflow, id, workflow_id, task_index, node_id, task_name, input, queue_name,
-            priority, dependencies, args_from, workflow_ctx_from, allow_failed_deps,
+        "INSERT INTO horsies_graph_nodes (
+            downstream_child_graph, id, run_id, node_index, node_id, task_name, input, queue_name,
+            priority, dependencies, args_from, context_from, allow_failed_dependencies,
             join_type, min_success, task_options, max_retries, execution, good_until,
-            retention_class_key, status, task_id, is_subworkflow, sub_workflow_id,
-            sub_workflow_name, sub_definition_key, sub_workflow_summary, result, error,
+            retention_class_key, status, task_id, node_kind, child_run_id,
+            child_workflow_name, child_builder_name, child_run_summary, result, error,
             created_at, started_at, completed_at
         ) VALUES (
             'NONE', $1, $2,
-            COALESCE((SELECT MAX(task_index) + 1 FROM horsies_workflow_tasks
-                      WHERE workflow_id = $2), 0),
+            COALESCE((SELECT MAX(node_index) + 1 FROM horsies_graph_nodes
+                      WHERE run_id = $2), 0),
             'node_' || $1::text, 'lifecycle.test', '{}', 'default',
-            100, '{}', NULL, NULL, FALSE,
+            100, '{}', NULL, NULL, 'NONE',
             'all', NULL, NULL, 0, 'ISOLATED', NULL,
-            'forever', $3, $4, FALSE, NULL,
+            'forever', $3, $4, 'TASK', NULL,
             NULL, NULL, NULL, NULL, NULL,
             NOW(), NULL, NULL
         )",
@@ -662,13 +662,11 @@ pub(super) async fn link_workflow_task(
 
 /// Whether a phase-2 record waits for the task.
 pub(super) async fn phase2_pending(pool: &TestPool, task_id: Uuid) -> bool {
-    sql::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM horsies_workflow_phase2_pending WHERE task_id = $1)",
-    )
-    .bind(task_id)
-    .fetch_one(pool)
-    .await
-    .expect("read phase-2 presence")
+    sql::query_scalar("SELECT EXISTS (SELECT 1 FROM horsies_run_phase2_pending WHERE task_id = $1)")
+        .bind(task_id)
+        .fetch_one(pool)
+        .await
+        .expect("read phase-2 presence")
 }
 
 /// The role of a heartbeat sender.
@@ -912,7 +910,7 @@ pub(super) async fn sweep_orphans_one_cycle(pool: &TestPool) -> Vec<Terminalizat
 /// Delete every row that a test wrote for these tasks.
 pub(super) async fn cleanup_tasks(pool: &TestPool, task_ids: &[Uuid]) {
     for statement in [
-        "DELETE FROM horsies_workflow_phase2_pending WHERE task_id = ANY($1)",
+        "DELETE FROM horsies_run_phase2_pending WHERE task_id = ANY($1)",
         "DELETE FROM horsies_task_attempts WHERE task_id = ANY($1)",
         "DELETE FROM horsies_heartbeats WHERE task_id = ANY($1)",
         "DELETE FROM horsies_tasks WHERE id = ANY($1)",
@@ -930,7 +928,7 @@ pub(super) async fn cleanup_tasks(pool: &TestPool, task_ids: &[Uuid]) {
 
 /// Delete workflows; their nodes and phase-2 records go with them.
 pub(super) async fn cleanup_workflows(pool: &TestPool, workflow_ids: &[Uuid]) {
-    sql::query("DELETE FROM horsies_workflows WHERE id = ANY($1)")
+    sql::query("DELETE FROM horsies_runs WHERE id = ANY($1)")
         .bind(workflow_ids)
         .execute(pool)
         .await
@@ -939,7 +937,7 @@ pub(super) async fn cleanup_workflows(pool: &TestPool, workflow_ids: &[Uuid]) {
 
 /// The status and the task link of the one node of a workflow.
 pub(super) async fn node_state(pool: &TestPool, workflow_id: Uuid) -> (String, Option<Uuid>) {
-    sql::query_as("SELECT status::text, task_id FROM horsies_workflow_tasks WHERE workflow_id = $1")
+    sql::query_as("SELECT status::text, task_id FROM horsies_graph_nodes WHERE run_id = $1")
         .bind(workflow_id)
         .fetch_one(pool)
         .await
@@ -1502,7 +1500,7 @@ pub(super) fn workflow_task_claimed_at(claimed_at: DateTime<Utc>) -> TaskSeed {
 
 /// The request of one 0004 claim pass of `WORKER` over `queue`, with no
 /// cap: one `ISOLATED` budget of 10 that every class routes to.
-pub(super) fn claim_request(queue: &str) -> crate::broker::claims::ClaimPassRequest {
+pub(crate) fn claim_request(queue: &str) -> crate::broker::claims::ClaimPassRequest {
     use crate::core::task::Execution;
     crate::broker::claims::ClaimPassRequest {
         worker_id: WORKER.to_owned(),
@@ -1632,8 +1630,8 @@ pub(super) struct Phase2Record {
 impl sql::FromTestRow for Phase2Record {
     fn from_row(row: &Row) -> Result<Self, sql::Error> {
         Ok(Self {
-            workflow_id: sql::named(row, "workflow_id")?,
-            workflow_node_row_id: sql::named(row, "workflow_node_row_id")?,
+            workflow_id: sql::named(row, "run_id")?,
+            workflow_node_row_id: sql::named(row, "graph_node_row_id")?,
             recovery_source: sql::named(row, "recovery_source")?,
             history_class: sql::named(row, "history_class")?,
             history_anchor: sql::named(row, "history_anchor")?,
@@ -1646,10 +1644,10 @@ impl sql::FromTestRow for Phase2Record {
 /// The phase-2 record of a task.
 pub(super) async fn phase2_record_of(pool: &TestPool, task_id: Uuid) -> Phase2Record {
     sql::query_as(
-        "SELECT workflow_id, workflow_node_row_id, recovery_source::text AS recovery_source,
+        "SELECT run_id, graph_node_row_id, recovery_source::text AS recovery_source,
                 history_class::text AS history_class, history_anchor, result_digest,
                 terminalization_kind::text AS terminalization_kind
-         FROM horsies_workflow_phase2_pending WHERE task_id = $1",
+         FROM horsies_run_phase2_pending WHERE task_id = $1",
     )
     .bind(task_id)
     .fetch_one(pool)

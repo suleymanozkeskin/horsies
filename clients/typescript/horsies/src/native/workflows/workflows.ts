@@ -95,7 +95,7 @@ export async function cancelWorkflow(handle: CoreHandle, workflowId: string): Pr
   return nativeValueAsync("cancelWorkflow", () => workflowsAddon().cancelWorkflow(handle.native, workflowId));
 }
 
-/** Pause a RUNNING workflow. */
+/** Pause an ACTIVE workflow. */
 export async function pauseWorkflow(handle: CoreHandle, workflowId: string): Promise<HandleChange> {
   return nativeValueAsync("pauseWorkflow", () => workflowsAddon().pauseWorkflow(handle.native, workflowId));
 }

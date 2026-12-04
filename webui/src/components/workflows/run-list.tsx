@@ -7,16 +7,16 @@ import {
 import { StatusChip } from '@/components/ui/status-chip';
 import { useWorkflowNames, useWorkflowRuns } from '@/hooks/use-workflow-runs';
 import { formatDuration } from '@/lib/format-duration';
-import { statusColorVar } from '@/lib/status-utils';
+import { statusColorVar, statusLabel } from '@/lib/status-utils';
 import { cn } from '@/lib/utils';
-import type { WorkflowRunSummary } from '@/types/workflows';
+import type { CoreRunState, WorkflowRunSummary } from '@/types/workflows';
 
 import { ErrorState } from '@/components/monitoring/states';
-import { RUN_STATUS_FILTERS } from './status';
+import { parseRunStatusFilter, RUN_STATUS_FILTERS, runStatusFilterOf } from './status';
 
 const STATUS_OPTIONS: SelectOption[] = RUN_STATUS_FILTERS.map(status => ({
   value: status,
-  label: status.toLowerCase(),
+  label: statusLabel(status),
   adornment: (
     <span
       className="size-2 shrink-0 rounded-full"
@@ -34,11 +34,11 @@ interface RunListProps {
 /** Left-rail run picker: filter by workflow name and status, newest-first. */
 export function RunList({ selectedRunId, onSelect }: RunListProps) {
   const [name, setName] = useState<string>('');
-  const [status, setStatus] = useState<string>('');
+  const [status, setStatus] = useState<CoreRunState | null>(null);
   const { names } = useWorkflowNames();
   const { runs, isLoading, isError } = useWorkflowRuns(
     name === '' ? null : name,
-    status === '' ? null : status
+    status
   );
 
   const nameOptions = useMemo<SelectOption[]>(
@@ -64,8 +64,8 @@ export function RunList({ selectedRunId, onSelect }: RunListProps) {
           emptyLabel="Any status"
           placeholder="Search statuses…"
           options={STATUS_OPTIONS}
-          value={status === '' ? null : status}
-          onChange={next => setStatus(next ?? '')}
+          value={status}
+          onChange={next => setStatus(runStatusFilterOf(parseRunStatusFilter(next)))}
         />
       </div>
 

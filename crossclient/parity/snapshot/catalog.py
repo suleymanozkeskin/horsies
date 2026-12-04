@@ -124,10 +124,10 @@ def stored_error_paths(error: tuple[PathStep, ...]) -> tuple[JsonPath, ...]:
       worker failure (``{"task_id": ..., "worker_id": ...}``); the stale
       recovery's crash data names the worker and holds ``data.started_at``
       and ``data.detected_at``, as in the result envelope;
-    - ``data.workflow_id``: the workflow of the recovery limit error and of
-      the output-skipped error (``WORKFLOW_OUTPUT_SKIPPED``);
-    - ``sub_workflow_id``: the child of a ``SUB_WORKFLOW_FAILED`` error;
-    - ``message`` and ``sub_workflow_summary.error_summary``: texts that name
+    - ``data.run_id``: the workflow of the recovery limit error and of
+      the output-skipped error (``RUN_OUTPUT_SKIPPED``);
+    - ``child_run_id``: the child of a ``CHILD_RUN_FAILED`` error;
+    - ``message`` and ``child_run_summary.error_summary``: texts that name
       a workflow by its id (``Subworkflow <id> failed``, ``Workflow <id> is
       COMPLETED and has no output: ...``).
     """
@@ -135,13 +135,13 @@ def stored_error_paths(error: tuple[PathStep, ...]) -> tuple[JsonPath, ...]:
     return (
         JsonPath(steps=(*data, Key(name='task_id')), rule=TASK_ID),
         JsonPath(steps=(*data, Key(name='worker_id')), rule=WORKER_ID),
-        JsonPath(steps=(*data, Key(name='workflow_id')), rule=WORKFLOW_ID),
+        JsonPath(steps=(*data, Key(name='run_id')), rule=WORKFLOW_ID),
         JsonPath(steps=(*data, Key(name='started_at')), rule=_RUN_CLOCK_TEXT),
         JsonPath(steps=(*data, Key(name='detected_at')), rule=_RUN_CLOCK_TEXT),
-        JsonPath(steps=(*error, Key(name='sub_workflow_id')), rule=WORKFLOW_ID),
+        JsonPath(steps=(*error, Key(name='child_run_id')), rule=WORKFLOW_ID),
         JsonPath(steps=(*error, Key(name='message')), rule=WORKFLOW_IDS_IN_TEXT),
         JsonPath(
-            steps=(*error, Key(name='sub_workflow_summary'), Key(name='error_summary')),
+            steps=(*error, Key(name='child_run_summary'), Key(name='error_summary')),
             rule=WORKFLOW_IDS_IN_TEXT,
         ),
     )
@@ -155,7 +155,7 @@ _RESULTS_BY_ID_ERROR: Final = (
 """The error of each stored task result of a ``results_by_id`` map (node id to
 result envelope)."""
 
-_CONTEXT: Final = Key(name='__h_workflow_ctx__')
+_CONTEXT: Final = Key(name='__h_graph_context__')
 
 ARGS_FROM_MARKER: Final = '__h_taskresult_envelope__'
 """The marker of an ``args_from`` entry: a member of a task input that the
@@ -177,10 +177,10 @@ TASK_INPUT: Final = StoredJson(
     format=Unversioned(),
     paths=(
         JsonPath(
-            steps=(Key(name='__h_workflow_meta__'), Key(name='workflow_id')),
+            steps=(Key(name='__h_graph_meta__'), Key(name='run_id')),
             rule=WORKFLOW_ID,
         ),
-        JsonPath(steps=(_CONTEXT, Key(name='workflow_id')), rule=WORKFLOW_ID),
+        JsonPath(steps=(_CONTEXT, Key(name='run_id')), rule=WORKFLOW_ID),
         *stored_error_paths((_CONTEXT, *_RESULTS_BY_ID_ERROR)),
         *stored_error_paths(_ARGS_FROM_ERROR),
         JsonPath(
@@ -195,17 +195,17 @@ TASK_INPUT: Final = StoredJson(
     ),
 )
 """A task's input. The input of an engine-minted workflow task names its
-workflow in ``__h_workflow_meta__``. The input of a task that receives the
-workflow context names its workflow in ``__h_workflow_ctx__.workflow_id``,
-holds the result of each dependency in ``__h_workflow_ctx__.results_by_id``
+workflow in ``__h_graph_meta__``. The input of a task that receives the
+workflow context names its workflow in ``__h_graph_context__.run_id``,
+holds the result of each dependency in ``__h_graph_context__.results_by_id``
 (each error by ``stored_error_paths``) and the summary of each sub-workflow
-dependency in ``__h_workflow_ctx__.summaries_by_id`` (``error_summary`` can
+dependency in ``__h_graph_context__.summaries_by_id`` (``error_summary`` can
 name a workflow). The input of a node that takes keyword arguments from its
 dependencies (``args_from``) holds one entry per argument, marked by
 ``ARGS_FROM_MARKER``; the error of the dependency's result in it
 (``inner.err``) follows ``stored_error_paths``: the output-skipped error of
 a child and the error of a child result that does not parse name the child
-in ``data.workflow_id`` and in ``message``."""
+in ``data.run_id`` and in ``message``."""
 
 WORKFLOW_ERROR: Final = StoredJson(
     storage=JsonStorage.TEXT,
@@ -213,8 +213,8 @@ WORKFLOW_ERROR: Final = StoredJson(
     paths=stored_error_paths(()),
 )
 """A stored workflow error, by ``stored_error_paths``: the recovery limit
-error names its workflow in ``data.workflow_id``; the error of a workflow
-that a failed child paused names the child in ``sub_workflow_id`` and in
+error names its workflow in ``data.run_id``; the error of a workflow
+that a failed child paused names the child in ``child_run_id`` and in
 ``message`` (``Subworkflow <id> failed``); the error that a failed task left
 holds the data of that task's error."""
 
@@ -224,10 +224,10 @@ NODE_RESULT: Final = StoredJson(
     paths=stored_error_paths((Key(name='err'),)),
 )
 """A stored node result, its error by ``stored_error_paths``: the recovery
-limit result names its workflow in ``err.data.workflow_id``; the result of a
+limit result names its workflow in ``err.data.run_id``; the result of a
 sub-workflow node whose child failed names the child in
-``err.sub_workflow_id``, in ``err.message`` (``Subworkflow <id> failed with
-status <status>``) and in ``err.sub_workflow_summary.error_summary``; the
+``err.child_run_id``, in ``err.message`` (``Subworkflow <id> failed with
+status <status>``) and in ``err.child_run_summary.error_summary``; the
 result of a task node holds its task's error data."""
 
 WORKFLOW_RESULT: Final = StoredJson(
@@ -236,7 +236,7 @@ WORKFLOW_RESULT: Final = StoredJson(
     paths=stored_error_paths((Key(name='err'),)),
 )
 """A stored workflow result, its error by ``stored_error_paths`` (the
-output-skipped error names the workflow in ``err.data.workflow_id`` and in
+output-skipped error names the workflow in ``err.data.run_id`` and in
 ``err.message``). The result of a workflow without an output node is the plain
 envelope with ``ok`` and ``err`` null: it holds no error."""
 
@@ -546,20 +546,20 @@ _LOOKUP_MANIFEST: Final = TableRules(
 )
 
 _WORKFLOWS: Final = TableRules(
-    name='horsies_workflows',
+    name='horsies_runs',
     columns=_columns(
         ('id', WORKFLOW_ID),
         ('name', EXACT),
         ('definition_key', EXACT),
         ('status', EXACT),
         ('on_error', EXACT),
-        ('output_task_index', EXACT),
+        ('output_node_index', EXACT),
         ('success_policy', JSON),
         ('result', WORKFLOW_RESULT),
         ('error', WORKFLOW_ERROR),
-        ('parent_workflow_id', WORKFLOW_ID),
-        ('parent_task_index', EXACT),
-        ('root_workflow_id', WORKFLOW_ID),
+        ('parent_run_id', WORKFLOW_ID),
+        ('parent_node_index', EXACT),
+        ('root_run_id', WORKFLOW_ID),
         ('depth', EXACT),
         ('sent_at', ORDER),
         ('created_at', RUN_CLOCK),
@@ -570,12 +570,21 @@ _WORKFLOWS: Final = TableRules(
         ('trace_id', TRACE),
         ('command_fingerprint_version', EXACT),
         ('command_fingerprint', COMMAND_FINGERPRINT),
+        ('form', EXACT),
+        ('build_stage', EXACT),
+        ('blocked_reason', EXACT),
+        ('blocked_detail', EXACT),
+        ('intended_end', EXACT),
+        ('run_key', EXACT),
+        ('start_input', EXACT),
+        ('start_input_digest', EXACT),
+        ('concurrency_scope', EXACT),
     ),
     order_by=(
         'id',
         'depth',
-        'parent_workflow_id',
-        'parent_task_index',
+        'parent_run_id',
+        'parent_node_index',
         'name',
         'definition_key',
         'sent_at',
@@ -587,11 +596,11 @@ _WORKFLOWS: Final = TableRules(
 send time and that differ only in their status."""
 
 _WORKFLOW_TASKS: Final = TableRules(
-    name='horsies_workflow_tasks',
+    name='horsies_graph_nodes',
     columns=_columns(
         ('id', WORKFLOW_NODE_ID),
-        ('workflow_id', WORKFLOW_ID),
-        ('task_index', EXACT),
+        ('run_id', WORKFLOW_ID),
+        ('node_index', EXACT),
         ('node_id', EXACT),
         ('task_name', EXACT),
         ('input', JSON),
@@ -599,8 +608,8 @@ _WORKFLOW_TASKS: Final = TableRules(
         ('priority', EXACT),
         ('dependencies', EXACT),
         ('args_from', JSON),
-        ('workflow_ctx_from', EXACT),
-        ('allow_failed_deps', EXACT),
+        ('context_from', EXACT),
+        ('allow_failed_dependencies', EXACT),
         ('join_type', EXACT),
         ('min_success', EXACT),
         ('task_options', TASK_OPTIONS),
@@ -608,22 +617,28 @@ _WORKFLOW_TASKS: Final = TableRules(
         ('execution', EXACT),
         ('good_until', ORDER),
         ('retention_class_key', EXACT),
-        ('downstream_subworkflow', EXACT),
+        ('downstream_child_graph', EXACT),
         ('status', EXACT),
         ('task_id', TASK_ID),
-        ('is_subworkflow', EXACT),
-        ('sub_workflow_id', WORKFLOW_ID),
-        ('sub_workflow_name', EXACT),
-        ('sub_definition_key', EXACT),
-        ('sub_workflow_params', EXACT),
-        ('sub_workflow_summary', SUB_WORKFLOW_SUMMARY),
+        ('node_kind', EXACT),
+        ('child_run_id', WORKFLOW_ID),
+        ('child_workflow_name', EXACT),
+        ('child_builder_name', EXACT),
+        ('child_input_given', EXACT),
+        ('child_run_summary', SUB_WORKFLOW_SUMMARY),
         ('result', NODE_RESULT),
         ('error', JSON),
         ('created_at', RUN_CLOCK),
         ('started_at', RUN_CLOCK),
         ('completed_at', RUN_CLOCK),
+        ('allow_failed_dependency_indices', EXACT),
+        ('publish_status_key', EXACT),
+        ('sleep_duration', EXACT),
+        ('sleep_until', ORDER),
+        ('signal_type', EXACT),
+        ('signal_timeout', EXACT),
     ),
-    order_by=('workflow_id', 'task_index'),
+    order_by=('run_id', 'node_index'),
     identity=('id',),
 )
 
@@ -658,7 +673,7 @@ _TASKS: Final = TableRules(
         ('max_retries', EXACT),
         ('next_retry_at', anchored('updated_at', AnchorNull.REFUSED)),
         ('good_until', ORDER),
-        ('is_workflow_task', EXACT),
+        ('task_origin', EXACT),
         ('updated_at', RUN_CLOCK),
         ('retain_rerun_input', EXACT),
         ('rerun_of_task_id', TASK_ID),
@@ -668,6 +683,9 @@ _TASKS: Final = TableRules(
         ('attempt_claims', EXACT),
         ('first_claimed_at', RUN_CLOCK),
         ('no_capable_worker_since', RUN_CLOCK),
+        ('run_id', WORKFLOW_ID),
+        ('schedule_name', EXACT),
+        ('scheduled_for', RUN_CLOCK),
     ),
     order_by=(
         'id',
@@ -698,8 +716,8 @@ _TASK_HISTORY: Final = TableRules(
         ('command_fingerprint_version', EXACT),
         ('command_fingerprint', COMMAND_FINGERPRINT),
         ('retention_class_key', EXACT),
-        ('is_workflow_task', EXACT),
-        ('workflow_id', WORKFLOW_ID),
+        ('task_origin', EXACT),
+        ('run_id', WORKFLOW_ID),
         ('rerun_of_task_id', TASK_ID),
         ('rerun_root_task_id', TASK_ID),
         ('sent_at', ORDER),
@@ -871,11 +889,11 @@ _WORKER_CAPABILITIES: Final = TableRules(
 )
 
 _PHASE2_QUARANTINE: Final = TableRules(
-    name='horsies_workflow_phase2_quarantine',
+    name='horsies_run_phase2_quarantine',
     columns=_columns(
         ('task_id', TASK_ID),
-        ('workflow_id', WORKFLOW_ID),
-        ('workflow_node_row_id', WORKFLOW_NODE_ID),
+        ('run_id', WORKFLOW_ID),
+        ('graph_node_row_id', WORKFLOW_NODE_ID),
         ('terminalization_kind', EXACT),
         ('terminal_at', RUN_CLOCK),
         ('retention_class_key', EXACT),
@@ -884,6 +902,7 @@ _PHASE2_QUARANTINE: Final = TableRules(
         ('result_payload', RESULT_ENVELOPE),
         ('result_digest', DigestOf(column='result_payload')),
         ('quarantined_at', RUN_CLOCK),
+        ('task_origin', EXACT),
     ),
     order_by=('task_id',),
     identity=('task_id',),
@@ -899,11 +918,11 @@ _PHASE2_RESULT_DIGEST: Final = Ignored(
 )
 
 _PHASE2_PENDING: Final = TableRules(
-    name='horsies_workflow_phase2_pending',
+    name='horsies_run_phase2_pending',
     columns=_columns(
         ('task_id', TASK_ID),
-        ('workflow_id', WORKFLOW_ID),
-        ('workflow_node_row_id', WORKFLOW_NODE_ID),
+        ('run_id', WORKFLOW_ID),
+        ('graph_node_row_id', WORKFLOW_NODE_ID),
         ('terminalization_kind', EXACT),
         ('recovery_source', EXACT),
         ('history_class', EXACT),
@@ -915,34 +934,39 @@ _PHASE2_PENDING: Final = TableRules(
         ('attempt_count', EXACT),
         ('last_attempt_at', RUN_CLOCK),
         ('last_failure_class', EXACT),
+        ('task_origin', EXACT),
     ),
     order_by=('task_id',),
     identity=('task_id',),
 )
 
 _WORKFLOW_EVENTS: Final = TableRules(
-    name='horsies_workflow_events',
+    name='horsies_run_events',
     columns=_columns(
-        ('workflow_id', WORKFLOW_ID),
+        ('run_id', WORKFLOW_ID),
         (
             'event_id',
             Ignored(
                 reason=(
-                    'a value of the sequence horsies_workflow_event_id, which no seed reset '
+                    'a value of the sequence horsies_run_event_id, which no seed reset '
                     'rewinds: it counts the events of every earlier run'
                 ),
             ),
         ),
         ('event_kind', EXACT),
         ('occurred_at', RUN_CLOCK),
-        ('workflow_node_row_id', WORKFLOW_NODE_ID),
+        ('graph_node_row_id', WORKFLOW_NODE_ID),
         ('task_id', TASK_ID),
         ('history_class', EXACT),
         ('terminalization_kind', EXACT),
-        ('run_workflow_id', WORKFLOW_ID),
+        ('run_level_run_id', WORKFLOW_ID),
+        ('blocked_reason', EXACT),
+        ('operator_reason', EXACT),
+        ('signal_dedup_key', EXACT),
+        ('status_key', EXACT),
     ),
-    order_by=('workflow_id', 'event_kind', 'workflow_node_row_id', 'task_id', 'occurred_at'),
-    identity=('workflow_id', 'event_kind', 'workflow_node_row_id', 'task_id'),
+    order_by=('run_id', 'event_kind', 'graph_node_row_id', 'task_id', 'occurred_at'),
+    identity=('run_id', 'event_kind', 'graph_node_row_id', 'task_id'),
 )
 """The events of a workflow run (migration 1001). A run event has no node and
 no task; a node event has no task; ``TASK_MOVED`` names its task, the class
@@ -952,19 +976,19 @@ returns of one node to READY) compare as a multiset; their order, which
 ``event_id`` holds, is not compared."""
 
 _RECOVERY_FAILURES: Final = TableRules(
-    name='horsies_workflow_recovery_failures',
+    name='horsies_run_recovery_failures',
     columns=_columns(
-        ('workflow_id', WORKFLOW_ID),
+        ('run_id', WORKFLOW_ID),
         ('failed_passes', EXACT),
         ('last_pass_id', NormalisedId(family=IdFamily.RECOVERY_PASS)),
         ('first_failed_at', RUN_CLOCK),
         ('last_failed_at', RUN_CLOCK),
         ('last_case', EXACT),
-        ('last_task_index', EXACT),
+        ('last_node_index', EXACT),
         ('last_error_type', EXACT),
     ),
-    order_by=('workflow_id',),
-    identity=('workflow_id',),
+    order_by=('run_id',),
+    identity=('run_id',),
 )
 
 _SCAN_CURSORS: Final = TableRules(
@@ -1127,8 +1151,8 @@ class NotificationPayload(Enum):
 TASK_CHANNELS: Final = ('task_new', 'task_done', 'horsies_task_status')
 """Channels whose payload is a task id (``0001_tables.sql`` triggers, ``0006_history_functions.sql`` moves)."""
 
-WORKFLOW_CHANNELS: Final = ('workflow_done', 'horsies_workflow_status')
-"""Channels whose payload is a workflow id."""
+RUN_CHANNELS: Final = ('horsies_run_done', 'horsies_run_status')
+"""Channels whose payload is a run id."""
 
 QUEUE_CHANNEL_PREFIX: Final = 'task_queue_'
 """The wake channel of a queue, ``task_queue_<queue>``; its payload is
@@ -1146,7 +1170,7 @@ def notification_payload(channel: str) -> NotificationPayload:
     match channel:
         case _ if channel in TASK_CHANNELS:
             return NotificationPayload.TASK_ID
-        case _ if channel in WORKFLOW_CHANNELS:
+        case _ if channel in RUN_CHANNELS:
             return NotificationPayload.WORKFLOW_ID
         case _ if channel.startswith(QUEUE_CHANNEL_PREFIX):
             return NotificationPayload.QUEUE_WAKE

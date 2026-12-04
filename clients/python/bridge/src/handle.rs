@@ -77,7 +77,9 @@ use crate::operations::task_lists::{
     expired_tasks_operation, stale_tasks_operation, stale_threshold,
 };
 use crate::operations::task_workflow_node::task_workflow_node_operation;
-use crate::operations::upgrade::{upgrade_operation, withdraw_operation};
+use crate::operations::upgrade::{
+    install_through_operation, upgrade_operation, withdraw_operation,
+};
 use crate::operations::worker_connections::check_worker_connections_operation;
 use crate::operations::worker_ping::{ping_request, ping_wait_bound, ping_workers_operation};
 use crate::operations::worker_reads::{
@@ -444,6 +446,30 @@ impl CoreHandle {
             "CoreHandle.withdraw_advance",
             CallKind::Write,
             withdraw_operation(self.connection()),
+        )
+    }
+
+    /// Fault harness only: install the migration chain of this build on an
+    /// empty database through migration `version` (included), with the
+    /// bookkeeping of an install and no advance
+    /// (`PostgresBroker::install_chain_through`). Answers `UpgradeDone`
+    /// (outcome `INSTALLED_THROUGH`) or `UpgradeRefused` (outcomes
+    /// `BELOW_CHAIN`, `ABOVE_CHAIN`, `NOT_IN_CHAIN`, `DATABASE_NOT_EMPTY`,
+    /// `POOLS_REFUSED`, `INSTALL_FAILED`). Writes. Blocking only. Its only
+    /// caller is the L23 row of `faults/tier1`, which needs a database before
+    /// a migration that cannot be undone. Not a public name.
+    fn fault_harness_install_chain_through(
+        &self,
+        py: Python<'_>,
+        version: i64,
+    ) -> PyResult<Py<PyAny>> {
+        let core = checked_core(py)?;
+        call_blocking(
+            py,
+            core,
+            "CoreHandle.fault_harness_install_chain_through",
+            CallKind::Write,
+            install_through_operation(self.connection(), version),
         )
     }
 
@@ -981,7 +1007,7 @@ impl CoreHandle {
     }
 
     /// Write phase 1 of a workflow task's success
-    /// (`horsies_finish_workflow_success`): `WorkflowSuccessApplied` with the
+    /// (`horsies_finish_graph_node_task_success`): `WorkflowSuccessApplied` with the
     /// phase 2 owed, a refusal (`AttemptAlreadyApplied`, `AttemptLostClaim`,
     /// `AttemptSourceStateConflict`, `AttemptTaskAbsent`), or
     /// `AttemptWriteFailed`. Writes, in one statement. Awaitable only: its
@@ -1165,7 +1191,7 @@ impl CoreHandle {
         )
     }
 
-    /// Pause one workflow tree (`horsies_workflow_pause`): `WorkflowPaused`,
+    /// Pause one workflow tree (`horsies_run_pause`): `WorkflowPaused`,
     /// `WorkflowNotRunning`, `WorkflowAbsent`, or a generated handle error
     /// class (`WorkflowHandleDatabaseOperationFailed`, `WorkflowHandleStoredDataInvalid`). Writes, in
     /// one statement; a caller that leaves does not stop it. A row outside
@@ -1197,7 +1223,7 @@ impl CoreHandle {
         )
     }
 
-    /// Start one workflow (`horsies_workflow_start`): `WorkflowStarted`,
+    /// Start one workflow (`horsies_run_start`): `WorkflowStarted`,
     /// `WorkflowExists`, or the generated `WorkflowStartIdConflict`,
     /// `WorkflowStartCommandConflict` or `WorkflowStartEnqueueFailed`
     /// (`horsies._catalog.workflow_start_errors`). Writes;
@@ -1240,7 +1266,7 @@ impl CoreHandle {
         )
     }
 
-    /// Resume one workflow tree (`horsies_workflow_resume`): `WorkflowResumed`,
+    /// Resume one workflow tree (`horsies_run_resume`): `WorkflowResumed`,
     /// `WorkflowNotPaused`, `WorkflowAbsent`, or a generated handle error
     /// class (`WorkflowHandleDatabaseOperationFailed`, `WorkflowHandleStoredDataInvalid`,
     /// `WorkflowHandleResumeRecoveryFailed`). Writes; a caller that leaves does not
@@ -1280,7 +1306,7 @@ impl CoreHandle {
         )
     }
 
-    /// Phase 2 of one finished workflow task (`horsies_workflow_node_finish`):
+    /// Phase 2 of one finished workflow task (`horsies_run_node_finish`):
     /// `NodeFinished` or `NodeFinishFailed`. Writes; the child starts it owes
     /// build their children through the child spec source. A build that
     /// raised `KeyboardInterrupt` or `SystemExit` raises it again; an
@@ -1311,7 +1337,7 @@ impl CoreHandle {
     }
 
     /// Advance the parent nodes above `child_workflow_ids`
-    /// (`horsies_workflow_child_finish`, one transaction per level):
+    /// (`horsies_run_child_finish`, one transaction per level):
     /// `ParentsAdvanced` or `ParentAdvanceStopped`. Writes; the child starts
     /// a level owes build their children through the child spec source. A
     /// build that raised `KeyboardInterrupt` or `SystemExit` raises it again;
@@ -1392,7 +1418,7 @@ impl CoreHandle {
     }
 
     /// Settle the claimed workflow tasks of one claim pass
-    /// (`horsies_workflow_claimed_tasks_settle`): `ClaimsSettled` with the
+    /// (`horsies_run_claimed_tasks_settle`): `ClaimsSettled` with the
     /// tasks of PAUSED and CANCELLED workflows, never to dispatch, or
     /// `SettleFailed`. Writes, one statement per 1000 claims. A claim with no
     /// task sends nothing.
@@ -1411,7 +1437,7 @@ impl CoreHandle {
         )
     }
 
-    /// Cancel one workflow tree (`horsies_workflow_cancel`):
+    /// Cancel one workflow tree (`horsies_run_cancel`):
     /// `WorkflowCancelled`, `WorkflowNotCancellable`, `WorkflowAbsent`, or a
     /// generated handle error class (`WorkflowHandleDatabaseOperationFailed`,
     /// `WorkflowHandleStoredDataInvalid`). Writes, in one statement; a caller that leaves does
@@ -1646,7 +1672,7 @@ impl CoreHandle {
     }
 
     /// Expire the PAUSED workflows older than `older_than_us` microseconds,
-    /// at most `batch_size`, oldest first (`horsies_workflow_expire_paused`
+    /// at most `batch_size`, oldest first (`horsies_run_expire_paused`
     /// per candidate): `PausedExpired` or `PausedExpiryFailed`. Writes; each
     /// candidate commits alone. Awaitable only: its caller, the reaper, runs
     /// on the worker's event loop. A batch size that does not fit in 32 bits
@@ -1902,7 +1928,7 @@ impl CoreHandle {
         )
     }
 
-    /// The newest root runs (`horsies_monitoring_workflow_runs`):
+    /// The newest root runs (`horsies_monitoring_runs`):
     /// `MonitoringJson` of the core's `Vec<WorkflowRunSummary>`, or
     /// a generated `MonitoringQueryCoreError` class. Reads only, in one statement. Awaitable only. A
     /// cancelled await drops the read.
@@ -1921,7 +1947,7 @@ impl CoreHandle {
         )
     }
 
-    /// One run with its nodes and edges (`horsies_monitoring_workflow_run`):
+    /// One run with its nodes and edges (`horsies_monitoring_run`):
     /// `MonitoringJson` of the core's `Option<WorkflowRunDetail>` (`null`
     /// when no run has the id), or a generated
     /// `MonitoringQueryCoreError` class. Reads only, in one
@@ -1941,7 +1967,7 @@ impl CoreHandle {
         )
     }
 
-    /// One node with its task (`horsies_monitoring_workflow_node`):
+    /// One node with its task (`horsies_monitoring_graph_node`):
     /// `MonitoringJson` of the core's `Option<WorkflowNodeDetail>` (`null`
     /// when the run has no node at the index), or a generated
     /// `MonitoringQueryCoreError` class. Reads

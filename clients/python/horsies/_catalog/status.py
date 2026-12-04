@@ -80,21 +80,18 @@ class TaskAttemptOutcome(StrEnum):
 
 
 class WorkflowStatus(StrEnum):
-    """Status of a workflow instance.
+    """The state of a run.
 
     State machine:
-      PENDING → RUNNING → COMPLETED
-                         → FAILED (on task failure with on_error=FAIL)
-                         → PAUSED (on task failure with on_error=PAUSE)
-                         → CANCELLED (user requested)
-                         → EXPIRED (paused past the configured lifetime)
+      ACTIVE → COMPLETED
+             → FAILED (on task failure with on_error=FAIL)
+             → PAUSED (on task failure with on_error=PAUSE)
+             → CANCELLED (user requested)
+      PAUSED → ACTIVE (resume), CANCELLED, EXPIRED (paused past the configured lifetime)
     """
 
-    PENDING = 'PENDING'
-    """Created but not yet started."""
-
-    RUNNING = 'RUNNING'
-    """At least one task executing or ready."""
+    ACTIVE = 'ACTIVE'
+    """The run is in progress: started, with nodes to run or running."""
 
     COMPLETED = 'COMPLETED'
     """All tasks terminal and success criteria met."""

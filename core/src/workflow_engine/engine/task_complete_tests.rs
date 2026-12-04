@@ -1,5 +1,5 @@
 //! Tests of `on_workflow_task_complete`: phase 2 of a finished workflow task
-//! through `horsies_workflow_node_finish` (database, needs
+//! through `horsies_run_node_finish` (database, needs
 //! `0005_workflow_functions.sql`). One test per outcome of its catalog that a
 //! seed can reach: `Applied`, `AppliedWorkflowEnded` (CANCELLED and FAILED),
 //! `AlreadyApplied`, `PendingAbsent`, `RecordKept` and `NodeFinish`. Two
@@ -33,11 +33,11 @@ async fn test_broker() -> PostgresBroker {
 /// that waits for node 0, PENDING.
 async fn seed_chain(pool: &TestPool, workflow_id: Uuid, task_id: Uuid) {
     sql::query(
-        "INSERT INTO horsies_workflows (
-             id, name, status, on_error, definition_key, depth, root_workflow_id,
-             sent_at, created_at, started_at, updated_at
-         ) VALUES ($1, 'task_complete', 'RUNNING', 'fail', $2, 0, $1,
-                   NOW(), NOW(), NOW(), NOW())",
+        "INSERT INTO horsies_runs (
+             id, name, status, on_error, definition_key, depth, root_run_id,
+             sent_at, created_at, started_at, updated_at, form, build_stage
+         ) VALUES ($1, 'task_complete', 'ACTIVE', 'fail', $2, 0, $1,
+                   NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')",
     )
     .bind(workflow_id)
     .bind(format!("tests.task_complete.{workflow_id}"))
@@ -47,13 +47,13 @@ async fn seed_chain(pool: &TestPool, workflow_id: Uuid, task_id: Uuid) {
     sql::query(
         "INSERT INTO horsies_tasks (
              id, task_name, queue_name, priority, input, status, sent_at, enqueued_at,
-             started_at, claimed_at, claimed_by_worker_id, is_workflow_task, retry_count,
+             started_at, claimed_at, claimed_by_worker_id, task_origin, retry_count,
              max_retries, command_fingerprint_version, command_fingerprint,
              retention_class_key, retain_rerun_input, created_at, updated_at, execution,
              worker_pid, worker_hostname, worker_process_name
          ) VALUES (
              $1, 'task_complete_root', 'default', 100, '{}', 'RUNNING', NOW(), NOW(), NOW(),
-             NOW(), $2, TRUE, 0, 0, NULL, NULL, 'standard_30d', FALSE, NOW(), NOW(),
+             NOW(), $2, 'GRAPH_NODE', 0, 0, NULL, NULL, 'standard_30d', FALSE, NOW(), NOW(),
              'ISOLATED', 4242, 'task-complete-host', 'task-complete-process'
          )",
     )
@@ -63,14 +63,14 @@ async fn seed_chain(pool: &TestPool, workflow_id: Uuid, task_id: Uuid) {
     .await
     .expect("seed task");
     sql::query(
-        "INSERT INTO horsies_workflow_tasks (
-             downstream_subworkflow, id, workflow_id, task_index, node_id, task_name, input,
-             queue_name, priority, dependencies, allow_failed_deps, join_type, status,
-             is_subworkflow, task_id, created_at, started_at, max_retries, execution,
+        "INSERT INTO horsies_graph_nodes (
+             downstream_child_graph, id, run_id, node_index, node_id, task_name, input,
+             queue_name, priority, dependencies, allow_failed_dependencies, join_type, status,
+             node_kind, task_id, created_at, started_at, max_retries, execution,
              retention_class_key
          ) VALUES (
              'NONE', $1, $2, 0, 'node_0', 'task_complete_root', '{}', 'default', 100, '{}',
-             FALSE, 'all', 'RUNNING', FALSE, $3, NOW(), NOW(), 0, 'ISOLATED', 'standard_30d'
+             'NONE', 'all', 'RUNNING', 'TASK', $3, NOW(), NOW(), 0, 'ISOLATED', 'standard_30d'
          )",
     )
     .bind(Uuid::new_v4())
@@ -80,13 +80,13 @@ async fn seed_chain(pool: &TestPool, workflow_id: Uuid, task_id: Uuid) {
     .await
     .expect("seed task node");
     sql::query(
-        "INSERT INTO horsies_workflow_tasks (
-             downstream_subworkflow, id, workflow_id, task_index, node_id, task_name, input,
-             queue_name, priority, dependencies, allow_failed_deps, join_type, status,
-             is_subworkflow, created_at, max_retries, execution, retention_class_key
+        "INSERT INTO horsies_graph_nodes (
+             downstream_child_graph, id, run_id, node_index, node_id, task_name, input,
+             queue_name, priority, dependencies, allow_failed_dependencies, join_type, status,
+             node_kind, created_at, max_retries, execution, retention_class_key
          ) VALUES (
              'NONE', $1, $2, 1, 'node_1', 'task_complete_dependent', '{}', 'default', 100,
-             '{0}', FALSE, 'all', 'PENDING', FALSE, NOW(), 0, 'ISOLATED', 'standard_30d'
+             '{0}', 'NONE', 'all', 'PENDING', 'TASK', NOW(), 0, 'ISOLATED', 'standard_30d'
          )",
     )
     .bind(Uuid::new_v4())
@@ -112,8 +112,8 @@ async fn complete_task(pool: &TestPool, task_id: Uuid) {
 /// and whether a result is stored.
 async fn nodes(pool: &TestPool, workflow_id: Uuid) -> Vec<(i32, String, bool, bool)> {
     sql::query_as(
-        "SELECT task_index, status, task_id IS NOT NULL, result IS NOT NULL
-         FROM horsies_workflow_tasks WHERE workflow_id = $1 ORDER BY task_index",
+        "SELECT node_index, status, task_id IS NOT NULL, result IS NOT NULL
+         FROM horsies_graph_nodes WHERE run_id = $1 ORDER BY node_index",
     )
     .bind(workflow_id)
     .fetch_all(pool)
@@ -122,7 +122,7 @@ async fn nodes(pool: &TestPool, workflow_id: Uuid) -> Vec<(i32, String, bool, bo
 }
 
 async fn workflow_status(pool: &TestPool, workflow_id: Uuid) -> String {
-    sql::query_scalar("SELECT status FROM horsies_workflows WHERE id = $1")
+    sql::query_scalar("SELECT status FROM horsies_runs WHERE id = $1")
         .bind(workflow_id)
         .fetch_one(pool)
         .await
@@ -130,7 +130,7 @@ async fn workflow_status(pool: &TestPool, workflow_id: Uuid) -> String {
 }
 
 async fn pending_records(pool: &TestPool, task_id: Uuid) -> i64 {
-    sql::query_scalar("SELECT count(*) FROM horsies_workflow_phase2_pending WHERE task_id = $1")
+    sql::query_scalar("SELECT count(*) FROM horsies_run_phase2_pending WHERE task_id = $1")
         .bind(task_id)
         .fetch_one(pool)
         .await
@@ -167,7 +167,7 @@ async fn a_node_of_a_live_workflow_completes_and_promotes_its_dependent() {
         ]
     );
     assert_eq!(pending_records(&pool, task_id).await, 0);
-    assert_eq!(workflow_status(&pool, workflow_id).await, "RUNNING");
+    assert_eq!(workflow_status(&pool, workflow_id).await, "ACTIVE");
 
     let replay = complete(&broker, task_id).await.expect("replay");
     assert_eq!(replay, WorkflowTaskCompletion::AlreadyApplied);
@@ -192,7 +192,7 @@ async fn a_node_of_an_ended_workflow_completes_and_enqueues_nothing() {
                 .expect("cancel the workflow")),
             _ => {
                 sql::query(
-                    "UPDATE horsies_workflows
+                    "UPDATE horsies_runs
                      SET status = 'FAILED', completed_at = NOW(), updated_at = NOW()
                      WHERE id = $1",
                 )
@@ -250,7 +250,7 @@ async fn a_record_whose_result_fails_its_check_is_kept() {
     seed_chain(&pool, workflow_id, task_id).await;
     complete_task(&pool, task_id).await;
     sql::query(
-        "UPDATE horsies_workflow_phase2_pending
+        "UPDATE horsies_run_phase2_pending
          SET result_digest = decode(repeat('ff', 32), 'hex')
          WHERE task_id = $1",
     )
@@ -289,7 +289,7 @@ async fn a_node_finish_that_raises_commits_nothing() {
         "CREATE OR REPLACE FUNCTION task_complete_inject_raise() RETURNS trigger
          LANGUAGE plpgsql AS $body$
          BEGIN
-             IF NEW.workflow_id = '{workflow_id}'::uuid AND NEW.status = 'COMPLETED' THEN
+             IF NEW.run_id = '{workflow_id}'::uuid AND NEW.status = 'COMPLETED' THEN
                  RAISE EXCEPTION 'injected node finish raise' USING ERRCODE = 'P0001';
              END IF;
              RETURN NEW;
@@ -300,7 +300,7 @@ async fn a_node_finish_that_raises_commits_nothing() {
     .await
     .expect("create the trigger function");
     sql::query(
-        "CREATE TRIGGER task_complete_inject_raise BEFORE UPDATE ON horsies_workflow_tasks
+        "CREATE TRIGGER task_complete_inject_raise BEFORE UPDATE ON horsies_graph_nodes
          FOR EACH ROW EXECUTE FUNCTION task_complete_inject_raise()",
     )
     .execute(&pool)
@@ -309,7 +309,7 @@ async fn a_node_finish_that_raises_commits_nothing() {
 
     let refused = complete(&broker, task_id).await;
 
-    sql::query("DROP TRIGGER task_complete_inject_raise ON horsies_workflow_tasks")
+    sql::query("DROP TRIGGER task_complete_inject_raise ON horsies_graph_nodes")
         .execute(&pool)
         .await
         .expect("drop the trigger");
@@ -338,11 +338,11 @@ async fn seed_after_a_failed_node(pool: &TestPool, workflow_id: Uuid, task_id: U
     ))
     .expect("encode the prior result");
     sql::query(
-        "INSERT INTO horsies_workflows (
-             id, name, status, on_error, definition_key, depth, root_workflow_id,
-             sent_at, created_at, started_at, updated_at
-         ) VALUES ($1, 'task_complete_pause', 'RUNNING', 'pause', $2, 0, $1,
-                   NOW(), NOW(), NOW(), NOW())",
+        "INSERT INTO horsies_runs (
+             id, name, status, on_error, definition_key, depth, root_run_id,
+             sent_at, created_at, started_at, updated_at, form, build_stage
+         ) VALUES ($1, 'task_complete_pause', 'ACTIVE', 'pause', $2, 0, $1,
+                   NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')",
     )
     .bind(workflow_id)
     .bind(format!("tests.task_complete.{workflow_id}"))
@@ -352,13 +352,13 @@ async fn seed_after_a_failed_node(pool: &TestPool, workflow_id: Uuid, task_id: U
     sql::query(
         "INSERT INTO horsies_tasks (
              id, task_name, queue_name, priority, input, status, sent_at, enqueued_at,
-             started_at, claimed_at, claimed_by_worker_id, is_workflow_task, retry_count,
+             started_at, claimed_at, claimed_by_worker_id, task_origin, retry_count,
              max_retries, command_fingerprint_version, command_fingerprint,
              retention_class_key, retain_rerun_input, created_at, updated_at, execution,
              worker_pid, worker_hostname, worker_process_name
          ) VALUES (
              $1, 'task_complete_current', 'default', 100, '{}', 'RUNNING', NOW(), NOW(), NOW(),
-             NOW(), $2, TRUE, 0, 0, NULL, NULL, 'standard_30d', FALSE, NOW(), NOW(),
+             NOW(), $2, 'GRAPH_NODE', 0, 0, NULL, NULL, 'standard_30d', FALSE, NOW(), NOW(),
              'ISOLATED', 4242, 'task-complete-host', 'task-complete-process'
          )",
     )
@@ -368,14 +368,14 @@ async fn seed_after_a_failed_node(pool: &TestPool, workflow_id: Uuid, task_id: U
     .await
     .expect("seed task");
     sql::query(
-        "INSERT INTO horsies_workflow_tasks (
-             downstream_subworkflow, id, workflow_id, task_index, node_id, task_name, input,
-             queue_name, priority, dependencies, allow_failed_deps, join_type, status,
-             is_subworkflow, result, created_at, completed_at, max_retries, execution,
+        "INSERT INTO horsies_graph_nodes (
+             downstream_child_graph, id, run_id, node_index, node_id, task_name, input,
+             queue_name, priority, dependencies, allow_failed_dependencies, join_type, status,
+             node_kind, result, created_at, completed_at, max_retries, execution,
              retention_class_key
          ) VALUES (
              'NONE', $1, $2, 0, 'node_0', 'task_complete_prior', '{}', 'default', 100, '{}',
-             FALSE, 'all', 'FAILED', FALSE, $3, NOW(), NOW(), 0, 'ISOLATED', 'standard_30d'
+             'NONE', 'all', 'FAILED', 'TASK', $3, NOW(), NOW(), 0, 'ISOLATED', 'standard_30d'
          )",
     )
     .bind(Uuid::new_v4())
@@ -385,14 +385,14 @@ async fn seed_after_a_failed_node(pool: &TestPool, workflow_id: Uuid, task_id: U
     .await
     .expect("seed the failed node");
     sql::query(
-        "INSERT INTO horsies_workflow_tasks (
-             downstream_subworkflow, id, workflow_id, task_index, node_id, task_name, input,
-             queue_name, priority, dependencies, allow_failed_deps, join_type, status,
-             is_subworkflow, task_id, created_at, started_at, max_retries, execution,
+        "INSERT INTO horsies_graph_nodes (
+             downstream_child_graph, id, run_id, node_index, node_id, task_name, input,
+             queue_name, priority, dependencies, allow_failed_dependencies, join_type, status,
+             node_kind, task_id, created_at, started_at, max_retries, execution,
              retention_class_key
          ) VALUES (
              'NONE', $1, $2, 1, 'node_1', 'task_complete_current', '{}', 'default', 100, '{}',
-             FALSE, 'all', 'RUNNING', FALSE, $3, NOW(), NOW(), 0, 'ISOLATED', 'standard_30d'
+             'NONE', 'all', 'RUNNING', 'TASK', $3, NOW(), NOW(), 0, 'ISOLATED', 'standard_30d'
          )",
     )
     .bind(Uuid::new_v4())
@@ -428,7 +428,7 @@ async fn fail_task(pool: &TestPool, task_id: Uuid, error: &TaskError) {
 
 /// The node that phase 2 writes FAILED pauses its workflow (`on_error`
 /// `pause`), and the workflow takes the error of that node, not the error of
-/// the node that failed before it (`horsies_workflow_record_failure`).
+/// the node that failed before it (`horsies_run_record_failure`).
 #[tokio::test]
 async fn a_pausing_workflow_records_the_error_of_the_node_that_phase_two_failed() {
     let broker = test_broker().await;
@@ -444,7 +444,7 @@ async fn a_pausing_workflow_records_the_error_of_the_node_that_phase_two_failed(
 
     assert_eq!(completion, WorkflowTaskCompletion::Applied);
     assert_eq!(workflow_status(&pool, workflow_id).await, "PAUSED");
-    let error_json: String = sql::query_scalar("SELECT error FROM horsies_workflows WHERE id = $1")
+    let error_json: String = sql::query_scalar("SELECT error FROM horsies_runs WHERE id = $1")
         .bind(workflow_id)
         .fetch_one(&pool)
         .await
@@ -490,8 +490,8 @@ async fn a_record_whose_evidence_is_in_quarantine_completes_the_node_and_drains_
     );
     let evidence: (i64, i64) = sql::query_as(
         "SELECT
-             (SELECT count(*) FROM horsies_workflow_phase2_pending WHERE task_id = $1),
-             (SELECT count(*) FROM horsies_workflow_phase2_quarantine WHERE task_id = $1)",
+             (SELECT count(*) FROM horsies_run_phase2_pending WHERE task_id = $1),
+             (SELECT count(*) FROM horsies_run_phase2_quarantine WHERE task_id = $1)",
     )
     .bind(task_id)
     .fetch_one(&pool)

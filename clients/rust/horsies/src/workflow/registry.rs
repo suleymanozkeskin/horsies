@@ -72,11 +72,11 @@ pub(crate) enum ParamsBuildRefused {
     Member { key: String, cause: String },
     /// The params do not decode as a whole (a field with no member, for
     /// one); `build_with` did not run. `text` is the decode's text. The node
-    /// stores `WORKFLOW_ENQUEUE_FAILED` with the text after Python's prefix
+    /// stores `RUN_ENQUEUE_FAILED` with the text after Python's prefix
     /// `Subworkflow build failed: `.
     Undecodable { text: String },
     /// `build_with` refused, or the spec it built has another output type.
-    /// The node stores `WORKFLOW_ENQUEUE_FAILED`.
+    /// The node stores `RUN_ENQUEUE_FAILED`.
     Failed(HorsiesError),
 }
 
@@ -449,17 +449,17 @@ impl WorkflowRegistry {
     /// `request` (Python `build_child_workflow`), in this order:
     ///
     /// 1. The definition under the node's definition key; none fails the
-    ///    node with `SUBWORKFLOW_LOAD_FAILED`.
+    ///    node with `CHILD_GRAPH_LOAD_FAILED`.
     /// 2. The builder input that the core merges ([`merged_child_input`]):
     ///    its node failures fail the node.
     /// 3. A definition without params gives its spec; one with params
     ///    decodes the input with its params type ([`decode_params`]) and runs
     ///    `build_with`. A member that does not decode, or that no params field
     ///    takes, fails the node with `WORKER_SERIALIZATION_ERROR`; params
-    ///    that do not decode as a whole with `WORKFLOW_ENQUEUE_FAILED` and
+    ///    that do not decode as a whole with `RUN_ENQUEUE_FAILED` and
     ///    the decode's text ([`params_decode_failed_error`]); a failed build,
     ///    or a spec that the conversion refuses, with
-    ///    `WORKFLOW_ENQUEUE_FAILED` and the class of the error.
+    ///    `RUN_ENQUEUE_FAILED` and the class of the error.
     /// 4. The spec, converted to the core's spec data with the classes of
     ///    the app's queues.
     ///
@@ -562,7 +562,7 @@ fn node_fails(
     }
 }
 
-/// `WORKFLOW_ENQUEUE_FAILED` of the node of `request` for a build that
+/// `RUN_ENQUEUE_FAILED` of the node of `request` for a build that
 /// failed with `error`. Pure.
 fn built_failed(request: &ChildSpecRequest, error: &HorsiesError) -> TaskError {
     build_failed_error(
@@ -587,7 +587,7 @@ fn build_raised(request: &ChildSpecRequest, cause: String) -> ChildSpecUnavailab
 /// Run `build`, user code that builds a spec, with a panic caught at this
 /// boundary: a panic is a refusal of the build with the panic text, as
 /// Python records a raised exception of `build_with`. The core then stores
-/// `WORKFLOW_ENQUEUE_FAILED` on the node, and the step goes on.
+/// `RUN_ENQUEUE_FAILED` on the node, and the step goes on.
 fn run_user_build(
     build: impl FnOnce() -> Result<WorkflowSpec, HorsiesError>,
 ) -> Result<WorkflowSpec, HorsiesError> {
@@ -914,7 +914,7 @@ fn decide_nesting(path: &[NestingStep], node_id: &str, step: NestingStep) -> Nes
                     ))
                     .with_help(
                         "nest fewer levels; at run time this node fails with \
-                         SUBWORKFLOW_DEPTH_LIMIT_REACHED",
+                         CHILD_GRAPH_DEPTH_LIMIT_REACHED",
                     ),
             ),
             false => NestingDecision::StopWithoutFinding,

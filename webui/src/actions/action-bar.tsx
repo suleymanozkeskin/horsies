@@ -14,7 +14,7 @@ import {
   WORKFLOW_CONFIRM,
   type ConfirmCopy,
 } from '@/actions/copy';
-import type { ActionAvailability } from '@/actions/eligibility';
+import { isOwnedByRun, type ActionAvailability } from '@/actions/eligibility';
 import type { TaskActionsView } from '@/actions/use-task-actions';
 import type { WorkflowActionsView } from '@/actions/use-workflow-actions';
 import { Button } from '@/components/ui/button';
@@ -160,7 +160,7 @@ export function TaskActionBar({ view }: { view: TaskActionsView }) {
   if (detail === undefined) {
     return null;
   }
-  if (detail.is_workflow_task) {
+  if (isOwnedByRun(detail.task_origin)) {
     return <ManagedByWorkflowNote detail={detail} />;
   }
   if (!canAct) {

@@ -165,6 +165,14 @@ class CoreHandle:
         holds, at once (outcome WITHDRAWN). It never withdraws a held request, nor one whose
         migrations started.
         """
+    def fault_harness_install_chain_through(self, version: int) -> UpgradeDone | UpgradeRefused:
+        """Fault harness only: install the migration chain of this build on an empty database
+        through migration version (included), with the bookkeeping of an install and no advance.
+        Outcome INSTALLED_THROUGH, or a refusal: BELOW_CHAIN, ABOVE_CHAIN, NOT_IN_CHAIN,
+        INSIDE_THIS_LINE (a migration of this build's line before the newest), DATABASE_NOT_EMPTY,
+        POOLS_REFUSED, INSTALL_FAILED. Its only caller is the L23 row of faults/tier1. Not a
+        public name.
+        """
     def check_worker_connections(self, profiles_json: str) -> list[WorkerConnectionError]:
         """The worker connection step of the live check: each profile against the server connection
         limit. No profile, or PgBouncer transaction mode, connects nothing. Reads only.
@@ -1199,7 +1207,7 @@ class AttemptSourceStateConflict:
     @property
     def task_id(self) -> uuid.UUID: ...
     @property
-    def guard(self) -> Literal['CLAIM', 'DEADLINE', 'STALENESS', 'RETRY_COUNT', 'WORKFLOW_STATUS', 'WORKFLOW_LINK_ABSENT', 'WORKFLOW_LINK_STATE', 'FOREIGN_TERMINALIZATION', 'WORKFLOW_TASK']: ...
+    def guard(self) -> Literal['CLAIM', 'DEADLINE', 'STALENESS', 'RETRY_COUNT', 'WORKFLOW_STATUS', 'WORKFLOW_LINK_ABSENT', 'WORKFLOW_LINK_STATE', 'FOREIGN_TERMINALIZATION', 'NOT_A_PLAIN_TASK']: ...
     @property
     def observed_status(self) -> str | None: ...
     @property
@@ -1401,7 +1409,7 @@ class ClaimedRowRecord:
     @property
     def execution(self) -> Literal['ISOLATED', 'SHARED_ASYNC', 'SHARED_THREAD']: ...
     @property
-    def is_workflow_task(self) -> bool: ...
+    def task_origin(self) -> Literal['PLAIN', 'GRAPH_NODE']: ...
     @property
     def claimed_at(self) -> datetime.datetime: ...
     @property
@@ -1486,7 +1494,7 @@ class AttemptMissed:
     @property
     def task_id(self) -> uuid.UUID: ...
     @property
-    def reason(self) -> Literal['DEADLINE_PASSED', 'NOT_HELD', 'LEASE_EXPIRED', 'WORKFLOW_PAUSED', 'WORKFLOW_CANCELLED', 'WORKFLOW_EXPIRED', 'NODE_NOT_LINKED']: ...
+    def reason(self) -> Literal['DEADLINE_PASSED', 'NOT_HELD', 'LEASE_EXPIRED', 'RUN_PAUSED', 'RUN_CANCELLED', 'RUN_EXPIRED', 'NODE_NOT_LINKED']: ...
 
 
 @final
@@ -2270,7 +2278,7 @@ class WorkflowStatusRead:
     @property
     def workflow_id(self) -> uuid.UUID: ...
     @property
-    def status(self) -> Literal['PENDING', 'RUNNING', 'COMPLETED', 'FAILED', 'PAUSED', 'CANCELLED', 'EXPIRED']: ...
+    def status(self) -> Literal['ACTIVE', 'COMPLETED', 'FAILED', 'PAUSED', 'CANCELLED', 'EXPIRED']: ...
 
 
 @final
@@ -2945,7 +2953,7 @@ class RerunNotEligibleRecord:
     @property
     def source_task_id(self) -> uuid.UUID: ...
     @property
-    def reason(self) -> Literal['COMPLETED_SOURCE', 'WORKFLOW_TASK']: ...
+    def reason(self) -> Literal['COMPLETED_SOURCE', 'NOT_A_PLAIN_TASK']: ...
 
 
 @final

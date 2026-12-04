@@ -80,7 +80,7 @@ health surface beside the phase-2 pass summary.
 
 A progression that raises a persistent error (see the next section) counts
 toward the same bound. At the bound the record moves to the quarantine table,
-and the workflow fails closed with `WORKFLOW_RECOVERY_LIMIT_REACHED`, because
+and the workflow fails closed with `RUN_RECOVERY_LIMIT_REACHED`, because
 discovery stops and no other path ends it. A transient raise does not count.
 
 ### Workflow recovery limit
@@ -120,12 +120,12 @@ intervals after the first pass, which is about 720 seconds.
 
 At the limit, the write runs SQL only, because engine code is what raised:
 
-- The node that raised goes `FAILED` with `WORKFLOW_RECOVERY_LIMIT_REACHED`.
+- The node that raised goes `FAILED` with `RUN_RECOVERY_LIMIT_REACHED`.
 - Other `PENDING` and `READY` nodes go `SKIPPED`.
 - The workflow keeps a stored first error. If it has none, the limit error is
   stored.
 - With no `ENQUEUED` or `RUNNING` node, the workflow goes `FAILED` at once.
-- With a live node, the workflow stays `RUNNING` until the last live node ends,
+- With a live node, the workflow stays `ACTIVE` until the last live node ends,
   as for `on_error=OnError.FAIL`. If a `success_policy` is then met by nodes
   that completed, the workflow can end `COMPLETED`.
 - The write at once does not evaluate `success_policy`, because that evaluation
@@ -133,7 +133,7 @@ At the limit, the write runs SQL only, because engine code is what raised:
 - `on_error=OnError.PAUSE` does not apply. A limit must end the workflow, and a
   `PAUSED` workflow does not end by default.
 
-If the limit write fails, the count stays, the workflow stays `RUNNING`, and a
+If the limit write fails, the count stays, the workflow stays `ACTIVE`, and a
 `CRITICAL` line names the workflow and the cause. The next raise tries the write
 again. `over_failure_limit` on the worker health surface counts such workflows
 and the ones with live nodes.

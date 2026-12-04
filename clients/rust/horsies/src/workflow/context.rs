@@ -25,8 +25,8 @@ use crate::{CustomErrorCode, TaskError, TaskOutcome, UnknownCustomCode};
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WorkflowContext {
     workflow_id: Uuid,
-    /// The index of the node. The stored key keeps the schema name
-    /// `task_index`: the SQL function that writes the context writes it.
+    /// The index of the node. The `workflow_context` field that the worker
+    /// writes for the task names it `task_index`.
     #[serde(rename = "task_index")]
     node_index: i32,
     task_name: String,
@@ -60,7 +60,7 @@ pub enum WorkflowContextError {
     /// task node's `workflow_context_from`, or the dependency did not end
     /// (Python `NodeNotInContext`; the core's `NODE_NOT_IN_CONTEXT`). A
     /// `NodeKey` always has a node id, so this client has no read of a node
-    /// without an id (`WORKFLOW_CONTEXT_MISSING_ID`).
+    /// without an id (`GRAPH_CONTEXT_MISSING_ID`).
     #[error("node '{node_id}' is not in the workflow context; name it in workflow_context_from")]
     NodeNotInContext { node_id: String },
     /// The stored value does not read as the asked type

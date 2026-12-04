@@ -7,6 +7,7 @@ import type {
   TaskFilters,
   TaskSortBy,
 } from '@/types/tasks';
+import type { CoreRunState } from '@/types/workflows';
 
 export const QUERY_ROOT = {
   taskList: 'tasks',
@@ -48,7 +49,7 @@ export const queryKeys = {
   taskDetail: (taskId: string | null) =>
     [QUERY_ROOT.taskDetail, taskId] as const,
   workflowNames: () => [QUERY_ROOT.workflowNames] as const,
-  workflowRuns: (name: string | null, status: string | null) =>
+  workflowRuns: (name: string | null, status: CoreRunState | null) =>
     [QUERY_ROOT.workflowRuns, name, status] as const,
   workflowRun: (workflowId: string | null) =>
     [QUERY_ROOT.workflowRun, workflowId] as const,

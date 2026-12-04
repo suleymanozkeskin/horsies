@@ -33,6 +33,15 @@ async def a_plain_integer_is_not_a_limit(app: Horsies) -> None:
     )
 
 
+async def a_state_name_is_not_a_run_state(app: Horsies) -> None:
+    await list_workflow_runs(
+        app,
+        workflow_name=None,
+        status='ACTIVE',  # pyright: ignore[reportArgumentType]
+        limit=WorkflowRunsLimit(value=30),
+    )
+
+
 async def one_read_refuses_the_limit_of_another(
     app: Horsies, window: MonitoringWindow,
 ) -> None:

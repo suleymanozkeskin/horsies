@@ -63,7 +63,7 @@ class WorkflowHandleDatabaseOperationFailed:
 class WorkflowHandleStoredDataInvalid:
     """A stored value of the workflow does not parse. Nothing changed.
 
-    The value is a workflow status that is not a ``WorkflowStatus``
+    The value is a workflow status that is not a ``RunState``
     (``status``), or a subworkflow summary that is not valid (``tasks``).
     ``cause`` is a ``CoreContractViolation`` with the core's message.
     Not retryable: the same call returns this error until the stored value

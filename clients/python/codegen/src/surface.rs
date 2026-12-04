@@ -502,7 +502,7 @@ const FINISH_WORKFLOW_SUCCESS_OUTCOME: &str = "WorkflowSuccessApplied | AttemptA
      AttemptLostClaim | AttemptSourceStateConflict | AttemptTaskAbsent | AttemptWriteFailed";
 const GUARD_TEXT: &str = "Literal['CLAIM', 'DEADLINE', 'STALENESS', 'RETRY_COUNT', \
      'WORKFLOW_STATUS', 'WORKFLOW_LINK_ABSENT', 'WORKFLOW_LINK_STATE', \
-     'FOREIGN_TERMINALIZATION', 'WORKFLOW_TASK']";
+     'FOREIGN_TERMINALIZATION', 'NOT_A_PLAIN_TASK']";
 const MARK_STALE_RUNNING_OUTCOME: &str =
     "StaleRunningRecovered | StaleRunningScanFull | StaleRunningScanFailed";
 const ENSURE_PARTITION_COVERAGE_OUTCOME: &str =
@@ -727,6 +727,12 @@ const CORE_HANDLE_METHODS: &[StubFunction] = &[
         parameters: &[],
         returns: TypeText::Plain("UpgradeDone | UpgradeRefused"),
         doc: "horsies upgrade --withdraw: withdraw an advance request that no running horsies upgrade\nholds, at once (outcome WITHDRAWN). It never withdraws a held request, nor one whose\nmigrations started.",
+    },
+    StubFunction {
+        name: "fault_harness_install_chain_through",
+        parameters: &[positional("version", "int")],
+        returns: TypeText::Plain("UpgradeDone | UpgradeRefused"),
+        doc: "Fault harness only: install the migration chain of this build on an empty database\nthrough migration version (included), with the bookkeeping of an install and no advance.\nOutcome INSTALLED_THROUGH, or a refusal: BELOW_CHAIN, ABOVE_CHAIN, NOT_IN_CHAIN,\nINSIDE_THIS_LINE (a migration of this build's line before the newest), DATABASE_NOT_EMPTY,\nPOOLS_REFUSED, INSTALL_FAILED. Its only caller is the L23 row of faults/tier1. Not a\npublic name.",
     },
     StubFunction {
         name: "check_worker_connections",
@@ -2198,7 +2204,7 @@ const RECORD_CLASSES: &[StubClass] = &[
                 "execution",
                 "Literal['ISOLATED', 'SHARED_ASYNC', 'SHARED_THREAD']",
             ),
-            property("is_workflow_task", "bool"),
+            property("task_origin", "Literal['PLAIN', 'GRAPH_NODE']"),
             property("claimed_at", "datetime.datetime"),
             property("retry_count", "int"),
             property("max_retries", "int"),
@@ -2266,8 +2272,8 @@ const RECORD_CLASSES: &[StubClass] = &[
             property("task_id", "uuid.UUID"),
             property(
                 "reason",
-                "Literal['DEADLINE_PASSED', 'NOT_HELD', 'LEASE_EXPIRED', 'WORKFLOW_PAUSED', \
-                 'WORKFLOW_CANCELLED', 'WORKFLOW_EXPIRED', 'NODE_NOT_LINKED']",
+                "Literal['DEADLINE_PASSED', 'NOT_HELD', 'LEASE_EXPIRED', 'RUN_PAUSED', \
+                 'RUN_CANCELLED', 'RUN_EXPIRED', 'NODE_NOT_LINKED']",
             ),
         ],
         methods: &[],
@@ -3073,7 +3079,7 @@ const WORKFLOW_CLASSES: &[StubClass] = &[
             property("workflow_id", "uuid.UUID"),
             property(
                 "status",
-                "Literal['PENDING', 'RUNNING', 'COMPLETED', 'FAILED', 'PAUSED', 'CANCELLED', 'EXPIRED']",
+                "Literal['ACTIVE', 'COMPLETED', 'FAILED', 'PAUSED', 'CANCELLED', 'EXPIRED']",
             ),
         ],
         methods: &[],
@@ -3600,7 +3606,7 @@ const HISTORY_CLASSES: &[StubClass] = &[
         name: "RerunNotEligibleRecord",
         doc: "The source is not eligible for a rerun.",
         constructor: Constructor::NoConstructor,
-        properties: &[property("source_task_id", "uuid.UUID"), property("reason", "Literal['COMPLETED_SOURCE', 'WORKFLOW_TASK']")],
+        properties: &[property("source_task_id", "uuid.UUID"), property("reason", "Literal['COMPLETED_SOURCE', 'NOT_A_PLAIN_TASK']")],
         methods: &[],
     },
     StubClass {

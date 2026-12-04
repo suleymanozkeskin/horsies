@@ -9,10 +9,10 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     advance_wait_bound, start_step, AdvanceRequester, AdvanceState, AdvanceWithdrawn, BeginAnswer,
-    DrainLedger, DrainVerdict, FinishEnd, FinishError, HolderTake, LinelessRead, MigrationFailure,
-    MigrationFailureRecord, RecordAnswer, RequestAnswer, StartRefusal, StartStep, UpgradeError,
-    UpgradeOutcome, WaitedRead, WithdrawError, WorkerListReach, MIGRATING_LOCK_WAIT_TRIES,
-    START_DECISIONS,
+    CustomCodeCheck, DrainLedger, DrainVerdict, FinishEnd, FinishError, HolderTake, LinelessRead,
+    MigrationFailure, MigrationFailureRecord, RecordAnswer, RequestAnswer, StartRefusal, StartStep,
+    UpgradeError, UpgradeOutcome, WaitedRead, WithdrawError, WorkerListReach,
+    MIGRATING_LOCK_WAIT_TRIES, START_DECISIONS,
 };
 use crate::broker::core_rows::RowDecodeError;
 use crate::broker::error::BrokerError;
@@ -133,6 +133,11 @@ pub(crate) trait UpgradePort {
     /// One read of the stored line.
     async fn read_line(&mut self) -> Result<LineReading, PortFailure>;
 
+    /// The custom-code check of the run-table migration, read-only: the
+    /// stored custom codes whose text is the text of a built-in code of
+    /// this build, on a database that holds `horsies_workflows`.
+    async fn custom_codes(&mut self) -> Result<CustomCodeCheck, PortFailure>;
+
     /// The live workers of a database with no release line, read as
     /// `reading`.
     async fn lineless_workers(&mut self, reading: LineReading)
@@ -210,6 +215,12 @@ pub(crate) async fn run_upgrade<P: UpgradePort>(
             return Err(UpgradeError::AdvanceInProgress { requested_by });
         }
     };
+    match port.custom_codes().await.map_err(|f| failed(f, nothing))? {
+        CustomCodeCheck::NoTableBeforeTheRunTables | CustomCodeCheck::NoneHeld => {}
+        CustomCodeCheck::Found(findings) => {
+            return Err(UpgradeError::CustomCodeCheckRefused { findings });
+        }
+    }
     for _decision in 0..START_DECISIONS {
         let reading = port.read_line().await.map_err(|f| failed(f, nothing))?;
         holder = hold_for(port, reading, holder).await?;

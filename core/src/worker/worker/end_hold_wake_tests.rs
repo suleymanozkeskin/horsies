@@ -24,7 +24,7 @@ use crate::worker::executor::slots::outcome::{
 };
 use crate::worker::executor::slots::pool::test_watched_placement;
 use crate::worker::executor::slots::{
-    AttemptEnd, ClaimedTask, ExecutionClass, RetryFacts, Settlement, Submitted, TaskKind,
+    AttemptEnd, ClaimedTask, ExecutionClass, RetryFacts, Settlement, Submitted, TaskOrigin,
     TerminalState, WrittenEnd,
 };
 use crate::worker::queue_cap_hold::StartCount;
@@ -85,7 +85,7 @@ fn claimed() -> ClaimedTask {
         queue_name: "default".to_owned(),
         claimed_at: Utc::now(),
         execution: ExecutionClass::Isolated,
-        kind: TaskKind::Plain,
+        task_origin: TaskOrigin::Plain,
         retry: RetryFacts {
             retry_count: 0,
             max_retries: 0,

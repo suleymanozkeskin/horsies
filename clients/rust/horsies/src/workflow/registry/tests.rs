@@ -346,8 +346,8 @@ fn params_for_a_definition_without_params_are_refused() {
 /// The child build of each definition: one with params builds from the
 /// node input; a member that does not decode fails the node with
 /// `WORKER_SERIALIZATION_ERROR`, and params that do not decode as a whole
-/// with `WORKFLOW_ENQUEUE_FAILED`; one without params gives its spec; an
-/// unregistered key fails the node with `SUBWORKFLOW_LOAD_FAILED`.
+/// with `RUN_ENQUEUE_FAILED`; one without params gives its spec; an
+/// unregistered key fails the node with `CHILD_GRAPH_LOAD_FAILED`.
 #[test]
 fn the_child_build_answers_each_definition_from_the_node_input() {
     let registry = registry();
@@ -376,13 +376,13 @@ fn the_child_build_answers_each_definition_from_the_node_input() {
         "{member}"
     );
     let whole = node_error(registry.child_spec_answer(&child_request("tests.countdown.v1", "{}")));
-    assert_eq!(whole.error_code.to_string(), "WORKFLOW_ENQUEUE_FAILED");
+    assert_eq!(whole.error_code.to_string(), "RUN_ENQUEUE_FAILED");
     match registry.child_spec_answer(&child_request("tests.plain.v1", "{}")) {
         Ok(ClientChildSpec::Built(client)) => assert_eq!(client.spec().tasks.len(), 1),
         other => panic!("expected the plain child, got {other:?}"),
     }
     let absent = node_error(registry.child_spec_answer(&child_request("tests.absent.v1", "{}")));
-    assert_eq!(absent.error_code.to_string(), "SUBWORKFLOW_LOAD_FAILED");
+    assert_eq!(absent.error_code.to_string(), "CHILD_GRAPH_LOAD_FAILED");
     assert_eq!(
         absent
             .data
@@ -405,8 +405,8 @@ fn unit_params_read_an_empty_object() {
 /// The data that a node error of the request of [`child_request`] holds.
 fn request_data() -> serde_json::Value {
     serde_json::json!({
-        "workflow_id": uuid::Uuid::nil().to_string(),
-        "task_index": 0,
+        "run_id": uuid::Uuid::nil().to_string(),
+        "node_index": 0,
     })
 }
 
@@ -577,7 +577,7 @@ fn params_that_fit_decode() {
 }
 
 /// A params field with no member: `build_with` does not run, and the node
-/// stores `WORKFLOW_ENQUEUE_FAILED` with Python's prefix, the decode's text
+/// stores `RUN_ENQUEUE_FAILED` with Python's prefix, the decode's text
 /// (no exception class) and Python's suffix, and the workflow id and the
 /// node in `data`.
 #[test]
@@ -592,7 +592,7 @@ fn a_params_field_with_no_member_fails_the_build_with_the_decode_text() {
          (workflow parent:0)",
         std::any::type_name::<Level>()
     );
-    assert_eq!(error.error_code.to_string(), "WORKFLOW_ENQUEUE_FAILED");
+    assert_eq!(error.error_code.to_string(), "RUN_ENQUEUE_FAILED");
     assert_eq!(error.message.as_deref(), Some(expected.as_str()));
     assert_eq!(
         error
@@ -600,8 +600,8 @@ fn a_params_field_with_no_member_fails_the_build_with_the_decode_text() {
             .as_ref()
             .map(|data| data.decode::<serde_json::Value>().unwrap()),
         Some(serde_json::json!({
-            "workflow_id": uuid::Uuid::nil().to_string(),
-            "task_index": 0,
+            "run_id": uuid::Uuid::nil().to_string(),
+            "node_index": 0,
         }))
     );
 }
@@ -829,7 +829,7 @@ impl WorkflowDefinition for Panicking {
 }
 
 /// A panic of build_with is a refusal of the build: the node stores
-/// WORKFLOW_ENQUEUE_FAILED, as for a raised Python exception.
+/// RUN_ENQUEUE_FAILED, as for a raised Python exception.
 #[test]
 fn a_builder_panic_is_a_failed_build() {
     let registry = registry();
@@ -838,7 +838,7 @@ fn a_builder_panic_is_a_failed_build() {
         .unwrap();
     let error =
         node_error(registry.child_spec_answer(&child_request("tests.panicking.v1", r#"{"n": 4}"#)));
-    assert_eq!(error.error_code.to_string(), "WORKFLOW_ENQUEUE_FAILED");
+    assert_eq!(error.error_code.to_string(), "RUN_ENQUEUE_FAILED");
     assert!(
         error
             .message

@@ -137,13 +137,13 @@ def test_catalog_covers_every_column_of_a_fresh_install(
     rows = {table.name: len(table.rows) for table in raw.tables}
     assert tuple(rows) == tuple(table.name for table in BASELINE_CATALOG.tables)
     # The core install with the default retention: one bookkeeping row per
-    # migration of the chain (1000 to 1034); the release line row of
+    # migration of the chain (1000 to 1037); the release line row of
     # migration 1012; the installation row of migration 1013; the classes forever,
     # heartbeats and standard_30d; the forever leaf, 7 hourly heartbeat leaves (this hour
     # and a horizon of 6) and 4 daily standard_30d leaves (today and a horizon
     # of 3); the lookup manifest of the forever leaf and the 4 daily leaves.
     assert {name: count for name, count in rows.items() if count} == {
-        'horsies_migrations': 35,
+        'horsies_migrations': 38,
         'horsies_schema_version': 1,
         'horsies_client_family': 1,
         'horsies_release_line': 1,
@@ -172,7 +172,7 @@ def test_same_state_with_other_ids_times_and_row_order_compares_equal(
     assert diff.entries == (), render_diff(diff)
     written = {table.rules.name: len(table.rows) for table in reference.snapshot.tables}
     assert written['horsies_tasks'] == 3
-    assert written['horsies_workflow_tasks'] == 2
+    assert written['horsies_graph_nodes'] == 2
     assert written['horsies_task_history'] == 1
     assert written['horsies_task_attempts'] == 1
     assert reference.snapshot.ambiguities == ()
@@ -188,7 +188,7 @@ def test_history_row_is_read_through_its_parent_with_its_leaf(
 
     history = run.snapshot.table('horsies_task_history')
     leaves = run.snapshot.table('horsies_task_history_leaf_catalog')
-    nodes = run.snapshot.table('horsies_workflow_tasks')
+    nodes = run.snapshot.table('horsies_graph_nodes')
     (history_row,) = history.rows
     extract_node = nodes.rows[0]
     forever_leaf = ExactValue(text='horsies_task_history_forever_open')
@@ -212,7 +212,7 @@ def test_one_field_difference_is_reported_as_one_column_difference(
 
     diff = compare_snapshots(reference.snapshot, candidate.snapshot)
 
-    # Labels: task#1 and task#2 come from horsies_workflow_tasks; the
+    # Labels: task#1 and task#2 come from horsies_graph_nodes; the
     # standalone tasks sort by name, so the rerun 'extract' is task#3 and
     # 'send_invoice' is task#4.
     assert diff.entries == (

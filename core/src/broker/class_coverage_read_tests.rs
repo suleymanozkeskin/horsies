@@ -105,7 +105,7 @@ async fn task(pool: &TestPool, queue: &str, execution: Execution, seeded: Seeded
             id, task_name, queue_name, priority, input, execution, retention_class_key,
             sent_at, created_at, command_fingerprint_version, command_fingerprint,
             status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
-            started_at, retry_count, max_retries, is_workflow_task, updated_at,
+            started_at, retry_count, max_retries, task_origin, updated_at,
             retain_rerun_input
         ) VALUES (
             $1, 'class_task', $2, $3, 'null', $4, 'forever',
@@ -116,7 +116,7 @@ async fn task(pool: &TestPool, queue: &str, execution: Execution, seeded: Seeded
             CASE WHEN $8::double precision IS NULL THEN NULL
                  ELSE now() + make_interval(secs => $8::double precision) END,
             CASE WHEN $5::text = 'RUNNING' THEN now() ELSE NULL END,
-            0, 0, FALSE, now(), FALSE
+            0, 0, 'PLAIN', now(), FALSE
         )",
     )
     .bind(Uuid::new_v4())
@@ -473,13 +473,13 @@ async fn the_stream_and_head_parts_probe_the_pending_class_index() {
         "INSERT INTO horsies_tasks (
             id, task_name, queue_name, priority, input, execution, retention_class_key,
             sent_at, created_at, command_fingerprint_version, command_fingerprint,
-            status, enqueued_at, retry_count, max_retries, is_workflow_task, updated_at,
+            status, enqueued_at, retry_count, max_retries, task_origin, updated_at,
             retain_rerun_input
         )
         SELECT gen_random_uuid(), 'class_task', 'q' || (g % 4), 1 + (g % 100), 'null',
                (ARRAY['ISOLATED', 'SHARED_ASYNC', 'SHARED_THREAD'])[1 + g % 3], 'forever',
                now(), now(), 1, sha256(convert_to(CAST(g AS text), 'UTF8')),
-               'PENDING', now() - g * interval '1 ms', 0, 0, FALSE, now(), FALSE
+               'PENDING', now() - g * interval '1 ms', 0, 0, 'PLAIN', now(), FALSE
         FROM generate_series(1, 20000) AS g",
     )
     .execute(pool)

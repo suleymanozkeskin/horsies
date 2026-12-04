@@ -1,5 +1,5 @@
 //! Promotion branches of one node on the step path: the stored data of a
-//! PENDING node that recovery case 0 promotes (`horsies_workflow_node_reevaluate`
+//! PENDING node that recovery case 0 promotes (`horsies_run_node_reevaluate`
 //! through the tree recovery pass), for a task node and for a sub-workflow
 //! node whose child start the step owes.
 
@@ -71,7 +71,7 @@ async fn recover(pool: &TestPool, workflow_id: Uuid, child_specs: &TestChildSpec
 
 /// Child workflows of `workflow_id`.
 async fn child_count(pool: &TestPool, workflow_id: Uuid) -> i64 {
-    sql::query_scalar("SELECT count(*) FROM horsies_workflows WHERE parent_workflow_id = $1")
+    sql::query_scalar("SELECT count(*) FROM horsies_runs WHERE parent_run_id = $1")
         .bind(workflow_id)
         .fetch_one(pool)
         .await
@@ -94,7 +94,7 @@ async fn assert_node_1_failed_alone(pool: &TestPool, workflow_id: Uuid, case: &s
     assert_eq!(error.message.as_deref(), Some(message), "{case}");
     assert_eq!(
         error.data_value(),
-        Some(serde_json::json!({"workflow_id": workflow_id.to_string(), "task_index": 1})),
+        Some(serde_json::json!({"run_id": workflow_id.to_string(), "node_index": 1})),
         "{case}"
     );
     assert_eq!(child_count(pool, workflow_id).await, 0, "{case}");
@@ -248,7 +248,7 @@ async fn a_pending_node_without_dependencies_is_promoted() {
 }
 
 /// A context node whose stored result is NULL or empty gets the entry of
-/// `horsies_workflow_source_value` and Python `_missing_result_entry`:
+/// `horsies_run_source_value` and Python `_missing_result_entry`:
 /// `RESULT_DESERIALIZATION_ERROR` naming the node, its index, its task and its
 /// status, with the dependency index in `data`. A context of task nodes only
 /// holds no summary (`TestBuildWorkflowContextData::test_empty_ctx_from_ids_no_summaries`).
@@ -358,7 +358,7 @@ async fn a_promoted_node_whose_args_from_is_a_map_of_indexes_or_empty_is_enqueue
 
 /// Stored task options that do not parse, or that are not a JSON object, fail
 /// the promoted node alone with `WORKER_SERIALIZATION_ERROR` and Python's
-/// message (`horsies_workflow_task_options_refusal`), and no task row is
+/// message (`horsies_run_task_options_refusal`), and no task row is
 /// written.
 #[tokio::test]
 async fn a_promoted_node_whose_stored_options_do_not_read_fails_alone() {
@@ -382,7 +382,7 @@ async fn a_promoted_node_whose_stored_options_do_not_read_fails_alone() {
 
 /// `TestCheckAndPromoteTask::test_a_pending_node_without_dependencies_and_join_any_is_skipped`:
 /// join `any` with no dependencies can never be met. Recovery case 0 skips
-/// the node (`horsies_workflow_promote_level`), and the skip cascade
+/// the node (`horsies_run_promote_level`), and the skip cascade
 /// processes its dependents: the dependent that waits for it (join `all`) is
 /// SKIPPED too.
 #[tokio::test]

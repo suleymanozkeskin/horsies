@@ -6,7 +6,7 @@ use uuid::Uuid;
 use crate::broker::{BrokerError, PostgresBroker};
 use crate::catalog::CodeEnum;
 use crate::core::workflow::handle_types::WorkflowHandleError;
-use crate::core::workflow::status::WorkflowStatus;
+use crate::core::workflow::status::RunState;
 use crate::db::Transience;
 use crate::workflow_engine::child_spec::{ChildSpecSource, ChildSpecUnavailable};
 use crate::workflow_engine::error::WorkflowError;
@@ -226,7 +226,7 @@ fn status_failed(workflow_id: Uuid, error: &WorkflowError) -> ActionOutcome {
 async fn current_status(
     broker: &PostgresBroker,
     workflow_id: Uuid,
-) -> Result<WorkflowStatus, ActionOutcome> {
+) -> Result<RunState, ActionOutcome> {
     crate::workflow_engine::query::get_workflow_status(broker, workflow_id)
         .await
         .map_err(|error| status_failed(workflow_id, &error))
@@ -336,7 +336,7 @@ pub async fn cancel_workflow_action(broker: &PostgresBroker, workflow_id: Uuid) 
     .await
     {
         Ok(_) => match current_status(broker, workflow_id).await {
-            Ok(WorkflowStatus::Cancelled) => succeeded("cancelled", None, None),
+            Ok(RunState::Cancelled) => succeeded("cancelled", None, None),
             Ok(status) => conflict(ActionConflictCode::StateConflict, Some(status.to_string())),
             Err(outcome) => outcome,
         },

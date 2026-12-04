@@ -23,6 +23,7 @@ use crate::broker::attempt_writes::{
 use crate::broker::lifecycle_tests::support::{single_session_pool, WireProxy};
 use crate::broker::workflow_start::{ClientStartError, ClientStartOutcome};
 use crate::broker::PostgresBroker;
+use crate::core::config::PostgresConfig;
 use crate::core::history::maintenance::coverage::{
     ensure_partition_coverage_in_pool, CoverageOutcome,
 };
@@ -32,8 +33,8 @@ use crate::core::workflow::handle_types::HandleResult;
 use crate::core::workflow::node::{JoinType, SubWorkflowParameters};
 use crate::core::workflow::policy::{SuccessCase, SuccessPolicy};
 use crate::core::{
-    AnyNode, OnError, OutcomeCode, RetrievalCode, SubWorkflowSummary, TaskError, TaskResult,
-    WorkflowNodeStatus, WorkflowSpec, WorkflowStatus,
+    AnyNode, OnError, OutcomeCode, RetrievalCode, RunState, SubWorkflowSummary, TaskError,
+    TaskResult, WorkflowNodeStatus, WorkflowSpec,
 };
 use crate::db::CheckoutClass;
 use crate::test_support::child_specs::TestChildSpecs;
@@ -47,6 +48,7 @@ use crate::worker::execution::{
     finalize_workflow_phase, persist_failed_attempt, persist_ok_result, FinalizeOutcome,
     PhaseTwoForm,
 };
+use crate::worker::executor::protocol::TaskOrigin;
 use crate::worker::executor::slots::AttemptLog;
 use crate::workflow_engine::engine::{
     on_workflow_task_complete_with, WorkflowTaskCompletion, WorkflowTaskCompletionError,
@@ -74,7 +76,7 @@ pub(super) const PORT_QUEUE: &str = "port_workflow_q";
 /// - stored on a promoted task node, they fail that node alone with
 ///   `WORKER_SERIALIZATION_ERROR` (Python `_build_enqueued_task_params`,
 ///   `clients/python/horsies/core/workflows/engine.py:798-805`; the baseline
-///   `horsies_workflow_task_options_refusal`);
+///   `horsies_run_task_options_refusal`);
 /// - on the task of a child node that has a `good_until`, the merge of the
 ///   deadline into them raises at each child start (Python
 ///   `_child_task_options_json`, `clients/python/horsies/core/workflows/engine.py:425-475`).
@@ -213,7 +215,7 @@ async fn connect(url: &str) -> TestPool {
 // Seeds
 // ---------------------------------------------------------------------------
 
-/// One `horsies_workflows` row. `sent_at`, `created_at`, `started_at` and
+/// One `horsies_runs` row. `sent_at`, `created_at`, `started_at` and
 /// `updated_at` are `NOW()`; `completed_at` is `NOW()` for a terminal status
 /// (every terminal workflow status sets it) and NULL otherwise.
 #[derive(Debug, Clone)]
@@ -259,7 +261,7 @@ impl WorkflowSeed {
             id,
             name: format!("port_{}", id.simple()),
             definition_key: Some(format!("tests.port.{}.v1", id.simple())),
-            status: "RUNNING",
+            status: "ACTIVE",
             on_error: "fail",
             output_task_index: None,
             success_policy: None,
@@ -320,16 +322,16 @@ pub(super) async fn seed_workflow(pool: &TestPool, seed: &WorkflowSeed) -> Uuid 
         ),
     };
     sql::query(
-        "INSERT INTO horsies_workflows (
-             id, name, definition_key, status, on_error, output_task_index,
-             success_policy, result, error, parent_workflow_id, parent_task_index,
-             root_workflow_id, depth, sent_at, created_at, started_at, completed_at,
-             updated_at
+        "INSERT INTO horsies_runs (
+             id, name, definition_key, status, on_error, output_node_index,
+             success_policy, result, error, parent_run_id, parent_node_index,
+             root_run_id, depth, sent_at, created_at, started_at, completed_at,
+             updated_at, form, build_stage
          ) VALUES (
              $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
              NOW(), NOW(), NOW(),
              CASE WHEN $4 IN ('COMPLETED', 'FAILED', 'CANCELLED', 'EXPIRED') THEN NOW() END,
-             NOW()
+             NOW(), 'GRAPH', 'BUILT'
          )",
     )
     .bind(seed.id)
@@ -368,7 +370,7 @@ pub(super) enum NodeKind {
     },
 }
 
-/// One `horsies_workflow_tasks` row. `created_at` is `NOW()`; `started_at` is
+/// One `horsies_graph_nodes` row. `created_at` is `NOW()`; `started_at` is
 /// `NOW()` from ENQUEUED on; `completed_at` is `NOW()` for COMPLETED, FAILED
 /// and SKIPPED.
 #[derive(Debug, Clone)]
@@ -515,17 +517,17 @@ pub(super) async fn seed_node(pool: &TestPool, seed: &NodeSeed) -> Uuid {
         JoinType::All | JoinType::Any => None,
     };
     sql::query(
-        "INSERT INTO horsies_workflow_tasks (
-             id, workflow_id, task_index, node_id, task_name, input, queue_name, priority,
-             dependencies, args_from, workflow_ctx_from, allow_failed_deps, join_type,
+        "INSERT INTO horsies_graph_nodes (
+             id, run_id, node_index, node_id, task_name, input, queue_name, priority,
+             dependencies, args_from, context_from, allow_failed_dependencies, join_type,
              min_success, task_options, max_retries, execution, good_until,
-             retention_class_key, status, task_id, is_subworkflow, sub_workflow_id,
-             sub_workflow_name, sub_definition_key, sub_workflow_params,
-             downstream_subworkflow, sub_workflow_summary, result,
+             retention_class_key, status, task_id, node_kind, child_run_id,
+             child_workflow_name, child_builder_name, child_input_given,
+             downstream_child_graph, child_run_summary, result,
              created_at, started_at, completed_at
          ) VALUES (
-             $1, $2, $3, $4, $5, $6, $27, 100, $7, $8, $9, $10, $11, $12, $13,
-             $14, $15, NULL, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26,
+             $1, $2, $3, $4, $5, $6, $27, 100, $7, $8, $9, CASE WHEN $10 THEN 'ALL' ELSE 'NONE' END, $11, $12, $13,
+             $14, $15, NULL, $16, $17, $18, CASE WHEN $19 THEN 'CHILD_GRAPH' ELSE 'TASK' END, $20, $21, $22, $23, $24, $25, $26,
              NOW(),
              CASE WHEN $17 IN ('ENQUEUED', 'RUNNING', 'COMPLETED', 'FAILED') THEN NOW() END,
              CASE WHEN $17 IN ('COMPLETED', 'FAILED', 'SKIPPED') THEN NOW() END
@@ -600,7 +602,7 @@ pub(super) async fn seed_node_task(
              claimed_at, claimed_by_worker_id, claim_expires_at, started_at,
              finalizing_at, finalizing_by_worker_id, worker_pid, worker_hostname,
              worker_process_name, retry_count, max_retries, next_retry_at, good_until,
-             is_workflow_task, updated_at, retain_rerun_input, rerun_of_task_id,
+             task_origin, updated_at, retain_rerun_input, rerun_of_task_id,
              rerun_root_task_id
          ) VALUES (
              $1, 'port_task', 'default', 100, '{}', NULL, 'ISOLATED', 'forever',
@@ -613,7 +615,7 @@ pub(super) async fn seed_node_task(
              CASE WHEN $2 = 'RUNNING' THEN $4 END,
              CASE WHEN $2 = 'RUNNING' THEN $5 END,
              CASE WHEN $2 = 'RUNNING' THEN $6 END,
-             0, 0, NULL, NULL, TRUE, NOW(), FALSE, NULL, NULL
+             0, 0, NULL, NULL, 'GRAPH_NODE', NOW(), FALSE, NULL, NULL
          )
          RETURNING claimed_at",
     )
@@ -828,7 +830,7 @@ impl WorkflowOps {
     }
 
     /// The status of the workflow (`PostgresBroker::workflow_status`).
-    pub(super) async fn status(&self) -> HandleResult<WorkflowStatus> {
+    pub(super) async fn status(&self) -> HandleResult<RunState> {
         self.broker.workflow_status(self.workflow_id).await
     }
 
@@ -937,7 +939,7 @@ pub(super) fn result_of_end(
 ) -> TaskResult<serde_json::Value> {
     match wait {
         WorkflowWait::NotFound => TaskResult::Err(TaskError::built_in(
-            RetrievalCode::WorkflowNotFound,
+            RetrievalCode::RunNotFound,
             format!("workflow {workflow_id} not found"),
         )),
         WorkflowWait::TimedOut => TaskResult::Err(TaskError::built_in(
@@ -945,7 +947,7 @@ pub(super) fn result_of_end(
             format!("workflow {workflow_id} is not terminal"),
         )),
         WorkflowWait::Ended(WorkflowEnd::Paused) => TaskResult::Err(TaskError::built_in(
-            OutcomeCode::WorkflowPaused,
+            OutcomeCode::RunPaused,
             "workflow is paused awaiting intervention",
         )),
         WorkflowWait::Ended(WorkflowEnd::Ended {
@@ -969,9 +971,9 @@ pub(super) fn result_of_end(
 /// The code of an ended status with no stored error.
 fn ended_code(status: TerminalErrorStatus) -> OutcomeCode {
     match status {
-        TerminalErrorStatus::Failed => OutcomeCode::WorkflowFailed,
-        TerminalErrorStatus::Cancelled => OutcomeCode::WorkflowCancelled,
-        TerminalErrorStatus::Expired => OutcomeCode::WorkflowExpired,
+        TerminalErrorStatus::Failed => OutcomeCode::RunFailed,
+        TerminalErrorStatus::Cancelled => OutcomeCode::RunCancelled,
+        TerminalErrorStatus::Expired => OutcomeCode::RunExpired,
     }
 }
 
@@ -1013,7 +1015,7 @@ impl NodeInfo {
     }
 }
 
-/// A stored sub-workflow summary (`horsies_workflow_tasks.sub_workflow_summary`).
+/// A stored sub-workflow summary (`horsies_graph_nodes.child_run_summary`).
 pub(super) fn stored_summary(text: &str) -> SubWorkflowSummary {
     SubWorkflowSummary::from_stored_text(text)
         .unwrap_or_else(|refused| panic!("the stored summary does not read: {refused}: {text}"))
@@ -1030,6 +1032,24 @@ pub(super) fn handle(pool: &TestPool, workflow_id: Uuid) -> WorkflowOps {
     WorkflowOps {
         workflow_id,
         broker: broker(pool),
+    }
+}
+
+/// The reads and operations of `workflow_id` on a broker of the database of
+/// `pool` whose main core pool holds one connection (`pool_size` 1,
+/// `max_overflow` 0). Every statement of the handle runs on that connection,
+/// one at a time: the drain of the owed notices too, which the pump of the
+/// handle runs on the main pool after each write (migration 1034).
+pub(super) async fn one_connection_handle(pool: &TestPool, workflow_id: Uuid) -> WorkflowOps {
+    let mut config = PostgresConfig::from_database_url(pool.url());
+    config.pool_size = 1;
+    config.max_overflow = 0;
+    let broker = PostgresBroker::connect_with(&config, crate::ClientFamily::Rust)
+        .await
+        .expect("a broker of one connection on the test database");
+    WorkflowOps {
+        workflow_id,
+        broker: Arc::new(broker),
     }
 }
 
@@ -1055,7 +1075,7 @@ async fn hold_running(pool: &TestPool, task_id: Uuid) {
     .expect("hold the task row");
     assert_eq!(held.rows_affected(), 1, "task {task_id} has no live row");
     sql::query(
-        "UPDATE horsies_workflow_tasks SET status = 'RUNNING'
+        "UPDATE horsies_graph_nodes SET status = 'RUNNING'
          WHERE task_id = $1 AND status = 'ENQUEUED'",
     )
     .bind(task_id)
@@ -1148,7 +1168,7 @@ pub(super) async fn finish_node(
 
 /// The completion check of `workflow_id` as the tree recovery pass runs it
 /// (`recovery::complete_in_tree`): the workflow row `FOR UPDATE`, then
-/// `horsies_workflow_try_complete`, in one transaction. Then the parent
+/// `horsies_run_try_complete`, in one transaction. Then the parent
 /// advance that a child it ends owes ([`advance_parent_of`]). Python:
 /// `check_workflow_completion`, which queues the parent propagation of a
 /// child that it ends.
@@ -1169,7 +1189,7 @@ pub(super) async fn complete_workflow(
 }
 
 /// Advances the parent node above the terminal child `child_workflow_id`,
-/// and each level above that the advance ends: `horsies_workflow_child_finish`,
+/// and each level above that the advance ends: `horsies_run_child_finish`,
 /// one transaction per level (`steps::advance_parents`), as phase 2 and
 /// recovery case 1.6 run it. Python: `on_subworkflow_complete`.
 pub(super) async fn advance_parent_of(
@@ -1245,8 +1265,8 @@ pub(super) async fn run_node_task(
          SET status = 'RUNNING', attempt_claims = 1, first_claimed_at = NOW(), claimed_at = NOW(), claimed_by_worker_id = $3,
              claim_expires_at = NULL, started_at = NOW(), worker_pid = $4,
              worker_hostname = $5, worker_process_name = $6, updated_at = NOW()
-         FROM horsies_workflow_tasks n
-         WHERE n.workflow_id = $1 AND n.task_index = $2 AND t.id = n.task_id
+         FROM horsies_graph_nodes n
+         WHERE n.run_id = $1 AND n.node_index = $2 AND t.id = n.task_id
            AND t.status = 'PENDING'
          RETURNING t.id, t.queue_name::text, t.claimed_at",
     )
@@ -1262,8 +1282,8 @@ pub(super) async fn run_node_task(
         panic!("node {task_index} of {workflow_id} has no PENDING task: {error}")
     });
     let started = sql::query(
-        "UPDATE horsies_workflow_tasks SET status = 'RUNNING', started_at = NOW()
-         WHERE workflow_id = $1 AND task_index = $2 AND status = 'ENQUEUED'",
+        "UPDATE horsies_graph_nodes SET status = 'RUNNING', started_at = NOW()
+         WHERE run_id = $1 AND node_index = $2 AND status = 'ENQUEUED'",
     )
     .bind(workflow_id)
     .bind(task_index)
@@ -1301,7 +1321,7 @@ pub(super) struct PhaseOneDone {
 }
 
 /// Phase 1 of the worker's finalize of `task` on `broker`: one statement,
-/// `horsies_finish_workflow_success` for a success,
+/// `horsies_finish_graph_node_task_success` for a success,
 /// `horsies_finish_failed_attempt` with no retry for a failure (the worker's
 /// `persist_ok_result` and `persist_failed_attempt`).
 ///
@@ -1323,7 +1343,7 @@ pub(super) async fn worker_phase_one(
                 AttemptLog::FIRST_UNTRACED,
                 b"1",
                 fence,
-                true,
+                TaskOrigin::GraphNode,
                 crate::core::lifecycle::AttemptPlacement::NotObserved,
                 crate::worker::execution::test_end_write_deadline(broker),
             )
@@ -1349,7 +1369,7 @@ pub(super) async fn worker_phase_one(
                 broker,
                 &failure,
                 AttemptLog::FIRST_UNTRACED,
-                true,
+                TaskOrigin::GraphNode,
                 crate::worker::execution::test_end_write_deadline(broker),
             )
             .await
@@ -1389,7 +1409,7 @@ pub(super) async fn worker_phase_two(
         task.task_id,
         AttemptLog::FIRST_UNTRACED,
         &task.queue_name,
-        true,
+        TaskOrigin::GraphNode,
         done.capacity_notified,
         done.phase_two,
     )
@@ -1474,8 +1494,8 @@ impl sql::FromTestRow for NodeRow {
             task_id: sql::named(row, "task_id")?,
             input: sql::named(row, "input")?,
             result: sql::named(row, "result")?,
-            sub_workflow_id: sql::named(row, "sub_workflow_id")?,
-            sub_workflow_summary: sql::named(row, "sub_workflow_summary")?,
+            sub_workflow_id: sql::named(row, "child_run_id")?,
+            sub_workflow_summary: sql::named(row, "child_run_summary")?,
             started_at: sql::named(row, "started_at")?,
             completed_at: sql::named(row, "completed_at")?,
         })
@@ -1484,9 +1504,9 @@ impl sql::FromTestRow for NodeRow {
 
 pub(super) async fn node(pool: &TestPool, workflow_id: Uuid, task_index: i32) -> NodeRow {
     sql::query_as(
-        "SELECT status, task_id, input, result, sub_workflow_id, sub_workflow_summary,
+        "SELECT status, task_id, input, result, child_run_id, child_run_summary,
                 started_at, completed_at
-         FROM horsies_workflow_tasks WHERE workflow_id = $1 AND task_index = $2",
+         FROM horsies_graph_nodes WHERE run_id = $1 AND node_index = $2",
     )
     .bind(workflow_id)
     .bind(task_index)
@@ -1520,7 +1540,7 @@ impl sql::FromTestRow for WorkflowRow {
 }
 
 pub(super) async fn workflow(pool: &TestPool, workflow_id: Uuid) -> WorkflowRow {
-    sql::query_as("SELECT status, result, error, completed_at FROM horsies_workflows WHERE id = $1")
+    sql::query_as("SELECT status, result, error, completed_at FROM horsies_runs WHERE id = $1")
         .bind(workflow_id)
         .fetch_one(pool)
         .await
@@ -1591,7 +1611,7 @@ pub(super) fn code(error: &TaskError) -> Option<String> {
     Some(error.error_code.to_string())
 }
 
-/// A stored workflow error (`horsies_workflows.error`).
+/// A stored workflow error (`horsies_runs.error`).
 pub(super) fn stored_error(text: &str) -> TaskError {
     serde_json::from_str(text)
         .unwrap_or_else(|error| panic!("stored workflow error does not decode: {error}: {text}"))
@@ -1688,7 +1708,7 @@ const NOTIFICATION_WAIT: std::time::Duration = std::time::Duration::from_millis(
 /// Bound of the notifications one collection reads.
 const NOTIFICATION_LIMIT: usize = 100;
 
-/// A connection that listens on `workflow_done` (Python's fixture of the same name).
+/// A connection that listens on `horsies_run_done` (Python's fixture of the same name).
 pub(super) struct WorkflowDoneListener {
     pool: TestPool,
     listener: TestListener,
@@ -1701,11 +1721,11 @@ impl WorkflowDoneListener {
         send_every_owed_notice(pool).await;
         let mut listener = TestListener::connect_with(pool)
             .await
-            .expect("connect the workflow_done listener");
+            .expect("connect the horsies_run_done listener");
         listener
-            .listen("workflow_done")
+            .listen("horsies_run_done")
             .await
-            .expect("LISTEN workflow_done");
+            .expect("LISTEN horsies_run_done");
         Self {
             pool: pool.clone(),
             listener,
@@ -1721,7 +1741,7 @@ impl WorkflowDoneListener {
         while payloads.len() < NOTIFICATION_LIMIT {
             match tokio::time::timeout(NOTIFICATION_WAIT, self.listener.recv()).await {
                 Ok(Ok(notification)) => payloads.push(notification.payload().to_owned()),
-                Ok(Err(error)) => panic!("the workflow_done listener failed: {error}"),
+                Ok(Err(error)) => panic!("the horsies_run_done listener failed: {error}"),
                 Err(_) => break,
             }
         }
@@ -1778,9 +1798,9 @@ impl Notifications {
 /// Ends the seeded workflows that a test leaves RUNNING or PAUSED.
 pub(super) async fn end_workflows(pool: &TestPool, workflow_ids: &[Uuid]) {
     sql::query(
-        "UPDATE horsies_workflows
+        "UPDATE horsies_runs
          SET status = 'CANCELLED', completed_at = NOW(), updated_at = NOW()
-         WHERE id = ANY($1) AND status IN ('PENDING', 'RUNNING', 'PAUSED')",
+         WHERE id = ANY($1) AND status IN ('ACTIVE', 'PAUSED')",
     )
     .bind(workflow_ids)
     .execute(pool)

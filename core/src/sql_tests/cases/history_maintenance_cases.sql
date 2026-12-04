@@ -71,7 +71,7 @@ LANGUAGE sql AS $$
         created_at, command_fingerprint_version, command_fingerprint, idempotency_key_digest, status, enqueued_at,
         claimed_at, claimed_by_worker_id, claim_expires_at, started_at, finalizing_at, finalizing_by_worker_id,
         worker_pid, worker_hostname, worker_process_name, retry_count, max_retries, next_retry_at, good_until,
-        is_workflow_task, updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
+        task_origin, updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
     ) VALUES (
         p_id, 'fixture.task', 'default', 50, '{"c":1}', NULL, 'ISOLATED', p_class, now(), now(),
         CASE WHEN p_is_workflow THEN NULL ELSE 1::smallint END,
@@ -81,7 +81,7 @@ LANGUAGE sql AS $$
         CASE WHEN p_status = 'PENDING' THEN NULL ELSE 'w1' END,
         CASE WHEN p_status = 'CLAIMED' THEN now() + interval '1 minute' END,
         CASE WHEN p_status = 'RUNNING' THEN now() - interval '1 second' END,
-        NULL, NULL, NULL, NULL, NULL, 0, 3, NULL, NULL, p_is_workflow, now(), TRUE, NULL, NULL
+        NULL, NULL, NULL, NULL, NULL, 0, 3, NULL, NULL, CASE WHEN p_is_workflow THEN 'GRAPH_NODE' ELSE 'PLAIN' END, now(), TRUE, NULL, NULL
     )
 $$;
 
@@ -252,12 +252,12 @@ SELECT fixture_check(
     AND fixture_reader_versions() = current_setting('fixture.versions_first')
 );
 SELECT fixture_check(
-    'publication: the provenance reader has one argument and plain columns with is_workflow_task, the fingerprint '
+    'publication: the provenance reader has one argument and plain columns with task_origin, the fingerprint '
     'and sent_at',
     pg_get_function_identity_arguments(to_regprocedure('horsies_task_provenance_staged(uuid)')) = 'p_task_id uuid'
     AND pg_get_function_result(to_regprocedure('horsies_task_provenance_staged(uuid)'))
         = 'TABLE(task_id uuid, status text, terminal_at timestamp with time zone, terminalization_kind text, '
-          'is_workflow_task boolean, command_fingerprint_version smallint, command_fingerprint bytea, '
+          'task_origin text, command_fingerprint_version smallint, command_fingerprint bytea, '
           'sent_at timestamp with time zone)'
     AND (SELECT count(*) FROM pg_proc AS p WHERE p.proname = 'horsies_task_provenance_staged') = 1
     AND to_regprocedure('horsies_task_lookup_staged(uuid)') IS NULL
@@ -952,11 +952,11 @@ SELECT fixture_expect_error(
 );
 
 SELECT fixture_check(
-    'provenance: one row with the terminal facts and is_workflow_task, for history only',
-    (SELECT status || ':' || terminalization_kind || ':' || is_workflow_task::text || ':' || (terminal_at IS NOT NULL)::text
-     FROM horsies_task_provenance_staged((SELECT id FROM ids WHERE name = 'moved'))) = 'FAILED:FAIL_RUNNING:false:true'
-    AND (SELECT status || ':' || terminalization_kind || ':' || is_workflow_task::text
-         FROM horsies_task_provenance_staged((SELECT id FROM ids WHERE name = 'workflow'))) = 'CANCELLED:CANCEL_ORPHAN:true'
+    'provenance: one row with the terminal facts and task_origin, for history only',
+    (SELECT status || ':' || terminalization_kind || ':' || task_origin || ':' || (terminal_at IS NOT NULL)::text
+     FROM horsies_task_provenance_staged((SELECT id FROM ids WHERE name = 'moved'))) = 'FAILED:FAIL_RUNNING:PLAIN:true'
+    AND (SELECT status || ':' || terminalization_kind || ':' || task_origin
+         FROM horsies_task_provenance_staged((SELECT id FROM ids WHERE name = 'workflow'))) = 'CANCELLED:CANCEL_ORPHAN:GRAPH_NODE'
 );
 SELECT fixture_check(
     'provenance: the fingerprint version, fingerprint and sent_at of the history row, from the same probe',
@@ -1018,13 +1018,13 @@ SELECT fixture_check(
     (SELECT count(*) FROM unnest(ARRAY[
         'COMPLETE_LOCKED', 'COMPLETE_FUSED', 'FAIL_RUNNING', 'FAIL_STALE', 'EXPIRE_CLAIMED', 'EXPIRE_PENDING',
         'CANCEL_ADMIN', 'CANCEL_ORPHAN', 'CANCEL_ORPHAN_SWEEP', 'PAUSE_ABANDON_CLAIM', 'PAUSE_ABANDON_CLAIM_BATCH',
-        'PAUSE_ABANDON_WORKFLOW', 'WORKFLOW_CANCEL_CLAIM', 'WORKFLOW_CANCEL_CLAIM_BATCH', 'WORKFLOW_CANCEL_WORKFLOW'
+        'PAUSE_ABANDON_SWEEP', 'RUN_CANCEL_CLAIM', 'RUN_CANCEL_CLAIM_BATCH', 'RUN_CANCEL_SWEEP'
     ]) AS k WHERE horsies_terminalization_family(k) IS NOT NULL) = 15
     AND (SELECT array_agg(DISTINCT horsies_terminalization_family(k) ORDER BY horsies_terminalization_family(k))
          FROM unnest(ARRAY[
             'COMPLETE_LOCKED', 'COMPLETE_FUSED', 'FAIL_RUNNING', 'FAIL_STALE', 'EXPIRE_CLAIMED', 'EXPIRE_PENDING',
             'CANCEL_ADMIN', 'CANCEL_ORPHAN', 'CANCEL_ORPHAN_SWEEP', 'PAUSE_ABANDON_CLAIM', 'PAUSE_ABANDON_CLAIM_BATCH',
-            'PAUSE_ABANDON_WORKFLOW', 'WORKFLOW_CANCEL_CLAIM', 'WORKFLOW_CANCEL_CLAIM_BATCH', 'WORKFLOW_CANCEL_WORKFLOW'
+            'PAUSE_ABANDON_SWEEP', 'RUN_CANCEL_CLAIM', 'RUN_CANCEL_CLAIM_BATCH', 'RUN_CANCEL_SWEEP'
          ]) AS k)
         = ARRAY['CANCEL_ADMIN', 'CANCEL_ORPHAN', 'COMPLETE', 'EXPIRE', 'FAIL_RUNNING', 'FAIL_STALE', 'PAUSE_ABANDON',
                 'WORKFLOW_CANCEL']
@@ -1110,13 +1110,13 @@ SELECT fixture_check(
 -- caller's own stop sent again is ALREADY_APPLIED, as for any caller generation.
 INSERT INTO ids VALUES ('requeued_pending', fixture_uuid7(now() - interval '1 minute'));
 SELECT fixture_task((SELECT id FROM ids WHERE name = 'requeued_pending'), 'PENDING', 'standard_7d', TRUE);
-SELECT fixture_move((SELECT id FROM ids WHERE name = 'requeued_pending'), 'CANCELLED', 'WORKFLOW_CANCEL_CLAIM', NULL);
+SELECT fixture_move((SELECT id FROM ids WHERE name = 'requeued_pending'), 'CANCELLED', 'RUN_CANCEL_CLAIM', NULL);
 SELECT fixture_check(
     'miss: history holds the same class with a NULL claimed_at (ended as PENDING): ALREADY_APPLIED, not LOST_CLAIM '
         || '(fence OWNER_AND_GENERATION)',
     (SELECT h.claimed_at IS NULL FROM horsies_task_history AS h
      WHERE h.task_id = (SELECT id FROM ids WHERE name = 'requeued_pending'))
-    AND fixture_classify((SELECT id FROM ids WHERE name = 'requeued_pending'), 'WORKFLOW_CANCEL_CLAIM',
+    AND fixture_classify((SELECT id FROM ids WHERE name = 'requeued_pending'), 'RUN_CANCEL_CLAIM',
                          'OWNER_AND_GENERATION', 'w1', now() - interval '2 seconds')
         = 'ALREADY_APPLIED'
 );
@@ -1319,7 +1319,7 @@ SELECT fixture_expect_leaf_missing(
     $sql$SELECT * FROM horsies_enqueue_task(
         (SELECT id FROM ids WHERE name = 'repeat'), 'fixture.task', 'default', 50, '{"c":1}', NULL, 'ISOLATED',
         'standard_7d', TRUE, 3, NULL, now(), 'NOW', NULL, NULL, 1::smallint, sha256('repeat'::bytea),
-        'FIRST_RUN', NULL, NULL, 'KEYED', sha256('missing-leaf-key'::bytea), 1::smallint, interval '1 hour',
+        'ORIGINAL', NULL, NULL, 'KEYED', sha256('missing-leaf-key'::bytea), 1::smallint, interval '1 hour',
         'REPEAT', 'NO_CARRIER', NULL, NULL, build_release_line()
     )$sql$,
     'horsies_task_provenance_staged(uuid)', current_setting('fixture.tomorrow')
@@ -1358,7 +1358,7 @@ SELECT fixture_check(
     AND (SELECT outcome FROM horsies_enqueue_task(
         (SELECT id FROM ids WHERE name = 'repeat'), 'fixture.task', 'default', 50, '{"c":1}', NULL, 'ISOLATED',
         'standard_7d', TRUE, 3, NULL, now(), 'NOW', NULL, NULL, 1::smallint, sha256('repeat'::bytea),
-        'FIRST_RUN', NULL, NULL, 'KEYED', sha256('missing-leaf-key'::bytea), 1::smallint, interval '1 hour',
+        'ORIGINAL', NULL, NULL, 'KEYED', sha256('missing-leaf-key'::bytea), 1::smallint, interval '1 hour',
         'REPEAT', 'NO_CARRIER', NULL, NULL, build_release_line()
     )) = 'INSERTED'
 );

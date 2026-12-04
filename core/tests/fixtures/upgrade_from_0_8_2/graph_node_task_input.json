@@ -1,0 +1,12 @@
+{
+  "form": "The input of a graph node task that a 0.8.2 enqueue stored (horsies_workflow_task_input), and the text that a claim reads after the upgrade to this build (migration 1037 writes the new stored keys). The core test broker::migrations::tests::a_graph_task_of_0_8_2_reads_its_context_after_the_upgrade writes stored_by_0_8_2 with the 0.8.2 writer, upgrades, claims and checks after_the_upgrade; each client reads after_the_upgrade as its worker does.",
+  "run_id": "00000000-0000-4000-8000-00000000f501",
+  "node_index": 1,
+  "task_name": "upgrade.reads_context",
+  "upstream_node_id": "n0",
+  "upstream_task_name": "upgrade.source",
+  "upstream_value": "upstream",
+  "value": 5,
+  "stored_by_0_8_2": "{\"value\":5,\"__h_workflow_ctx__\":{\"workflow_id\":\"00000000-0000-4000-8000-00000000f501\",\"task_index\":1,\"task_name\":\"upgrade.reads_context\",\"results_by_id\":{\"n0\":{\"__h_task_result__\":true,\"ok\":\"upstream\",\"err\":null}},\"task_name_by_id\":{\"n0\":\"upgrade.source\"},\"definition_key_by_id\":{\"n0\":null},\"summaries_by_id\":{}},\"__h_workflow_meta__\":{\"workflow_id\":\"00000000-0000-4000-8000-00000000f501\",\"task_index\":1,\"task_name\":\"upgrade.reads_context\"}}",
+  "after_the_upgrade": "{\"value\":5,\"__h_graph_context__\":{\"run_id\":\"00000000-0000-4000-8000-00000000f501\",\"node_index\":1,\"task_name\":\"upgrade.reads_context\",\"results_by_id\":{\"n0\":{\"__h_task_result__\":true,\"ok\":\"upstream\",\"err\":null}},\"task_name_by_id\":{\"n0\":\"upgrade.source\"},\"definition_key_by_id\":{\"n0\":null},\"summaries_by_id\":{}},\"__h_graph_meta__\":{\"run_id\":\"00000000-0000-4000-8000-00000000f501\",\"node_index\":1,\"task_name\":\"upgrade.reads_context\"}}"
+}

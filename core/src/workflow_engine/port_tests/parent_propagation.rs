@@ -4,9 +4,10 @@
 //! parent write fails once with a connection error.
 //!
 //! The core advances the parent after the commit that ends the child, one
-//! transaction per level (`horsies_workflow_child_finish`, from phase 2 and
+//! transaction per level (`horsies_run_child_finish`, from phase 2 and
 //! from recovery case 1.6).
 
+use crate::worker::executor::protocol::TaskOrigin;
 use uuid::Uuid;
 
 use super::support::{
@@ -139,8 +140,9 @@ async fn a_completed_child_advances_every_ancestor_level() {
 /// grandparent <- parent <- child, with the child already COMPLETED, and a
 /// fence that admits one unit. The first level of the advance is admitted:
 /// it advances the parent node and completes the parent. The fence refuses
-/// the second level, which does not run: the grandparent node and the
-/// grandparent stay RUNNING, and the drive ends stopped at the fence.
+/// the second level, which does not run: the grandparent node stays
+/// RUNNING and the grandparent stays ACTIVE, and the drive ends stopped at
+/// the fence.
 /// Recovery case 1.6 advances the grandparent node in a later pass.
 #[tokio::test]
 async fn an_advance_level_that_the_fence_refuses_does_not_run() {
@@ -194,7 +196,7 @@ async fn an_advance_level_that_the_fence_refuses_does_not_run() {
     assert_eq!(statuses(&pool, parent).await, completed_twice());
     assert_eq!(
         statuses(&pool, grandparent).await,
-        ("RUNNING".to_owned(), "RUNNING".to_owned())
+        ("RUNNING".to_owned(), "ACTIVE".to_owned())
     );
 }
 
@@ -213,7 +215,7 @@ async fn recovery_contains_a_failing_parent_advance_and_completes_the_next_paren
             "CREATE FUNCTION port_test_refuse_parent_write() RETURNS trigger
              LANGUAGE plpgsql AS $body$
              BEGIN
-                 IF NEW.workflow_id = '{poison_parent}'::uuid THEN
+                 IF NEW.run_id = '{poison_parent}'::uuid THEN
                      RAISE EXCEPTION 'parent node write refused by the test';
                  END IF;
                  RETURN NEW;
@@ -224,7 +226,7 @@ async fn recovery_contains_a_failing_parent_advance_and_completes_the_next_paren
     .await;
     execute(
         &db.pool,
-        "CREATE TRIGGER port_test_refuse_parent_write BEFORE UPDATE ON horsies_workflow_tasks
+        "CREATE TRIGGER port_test_refuse_parent_write BEFORE UPDATE ON horsies_graph_nodes
          FOR EACH ROW EXECUTE FUNCTION port_test_refuse_parent_write()",
     )
     .await;
@@ -241,7 +243,7 @@ async fn recovery_contains_a_failing_parent_advance_and_completes_the_next_paren
     assert_eq!(report.errors, 1, "{report:?}");
     assert_eq!(
         statuses(&db.pool, poison_parent).await,
-        ("RUNNING".to_owned(), "RUNNING".to_owned())
+        ("RUNNING".to_owned(), "ACTIVE".to_owned())
     );
     assert_eq!(statuses(&db.pool, ok_parent).await, completed_twice());
     db.drop().await;
@@ -283,7 +285,7 @@ async fn a_transient_failure_of_the_parent_advance_is_retried_and_completes_the_
             "CREATE FUNCTION port_test_refuse_first_parent_write() RETURNS trigger
              LANGUAGE plpgsql AS $body$
              BEGIN
-                 IF NEW.workflow_id = '{parent}'::uuid THEN
+                 IF NEW.run_id = '{parent}'::uuid THEN
                      IF nextval('port_test_parent_writes') = 1 THEN
                          RAISE EXCEPTION 'connection dropped by the test'
                              USING ERRCODE = '08006';
@@ -297,7 +299,7 @@ async fn a_transient_failure_of_the_parent_advance_is_retried_and_completes_the_
     .await;
     execute(
         &db.pool,
-        "CREATE TRIGGER port_test_refuse_first_parent_write BEFORE UPDATE ON horsies_workflow_tasks
+        "CREATE TRIGGER port_test_refuse_first_parent_write BEFORE UPDATE ON horsies_graph_nodes
          FOR EACH ROW EXECUTE FUNCTION port_test_refuse_first_parent_write()",
     )
     .await;
@@ -309,7 +311,7 @@ async fn a_transient_failure_of_the_parent_advance_is_retried_and_completes_the_
             task_id: child_task,
             log: crate::worker::executor::slots::AttemptLog::FIRST_UNTRACED,
             queue_name: "default".to_owned(),
-            is_workflow_task: true,
+            task_origin: TaskOrigin::GraphNode,
             capacity_notified: false,
             phase_two: PhaseTwoForm::NotKnown,
         },
@@ -323,13 +325,12 @@ async fn a_transient_failure_of_the_parent_advance_is_retried_and_completes_the_
         .await
         .expect("read the parent write count");
     assert_eq!(parent_writes, 2, "the refused write and its retry");
-    let records: i64 = sql::query_scalar(
-        "SELECT count(*) FROM horsies_workflow_phase2_pending WHERE task_id = $1",
-    )
-    .bind(child_task)
-    .fetch_one(&db.pool)
-    .await
-    .expect("count the phase-2 records");
+    let records: i64 =
+        sql::query_scalar("SELECT count(*) FROM horsies_run_phase2_pending WHERE task_id = $1")
+            .bind(child_task)
+            .fetch_one(&db.pool)
+            .await
+            .expect("count the phase-2 records");
     assert_eq!(records, 0, "the retry consumed the phase-2 record");
     db.drop().await;
 }

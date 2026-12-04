@@ -13,9 +13,9 @@ use uuid::Uuid;
 use super::support::{
     args_from_inner, broker, child_of, child_specs_of, claim_once, claim_pass, code, err,
     finish_node, finish_task, handle, history_row, node, node_status, node_task_input, ok,
-    seed_node, seed_node_task, seed_workflow, shared_pool, spec, start, stored_result_error,
-    sub_workflow_node, task_node, workflow_status, IsolatedDatabase, LiveStatus, NodeSeed,
-    ParentLink, WorkflowDoneListener, WorkflowSeed, PORT_QUEUE, WORKER,
+    one_connection_handle, seed_node, seed_node_task, seed_workflow, shared_pool, spec, start,
+    stored_result_error, sub_workflow_node, task_node, workflow_status, IsolatedDatabase,
+    LiveStatus, NodeSeed, ParentLink, WorkflowDoneListener, WorkflowSeed, PORT_QUEUE, WORKER,
 };
 use crate::broker::terminalization::on_test_pool::terminalize;
 use crate::core::lifecycle::outcomes::{GuardEvidence, ObservedWorkflowState};
@@ -23,7 +23,7 @@ use crate::core::lifecycle::{
     OwnedClaim, OwnedClaimBatch, TerminalizationCommand, TerminalizationOutcome,
 };
 use crate::core::workflow::handle_types::WorkflowHandleErrorCode;
-use crate::core::{OnError, TaskResult, WorkflowSpec, WorkflowStatus};
+use crate::core::{OnError, RunState, TaskResult, WorkflowSpec};
 use crate::failure_cause::{FailureCause, ServerErrorFacts};
 use crate::test_support::child_specs::TestChildSpecs;
 use crate::test_support::sql::{self, TestPool};
@@ -88,14 +88,14 @@ async fn cancel_of_a_completed_workflow_changes_nothing() {
     let workflow_handle = handle(&pool, workflow_id);
     assert_eq!(
         workflow_handle.status().await.expect("status()"),
-        WorkflowStatus::Completed
+        RunState::Completed
     );
 
     workflow_handle.cancel().await.expect("cancel()");
 
     assert_eq!(
         workflow_handle.status().await.expect("status()"),
-        WorkflowStatus::Completed
+        RunState::Completed
     );
 }
 
@@ -116,12 +116,11 @@ async fn a_descendant_cancel_locks_the_workflow_row_before_its_nodes() {
     let child_node = seed_node(&pool, &NodeSeed::task(child, 0, "PENDING")).await;
 
     let mut peer = pool.begin().await.expect("begin the peer");
-    let _locked: Uuid =
-        sql::query_scalar("SELECT id FROM horsies_workflows WHERE id = $1 FOR UPDATE")
-            .bind(child)
-            .fetch_one(&mut *peer)
-            .await
-            .expect("the peer locks the child workflow row");
+    let _locked: Uuid = sql::query_scalar("SELECT id FROM horsies_runs WHERE id = $1 FOR UPDATE")
+        .bind(child)
+        .fetch_one(&mut *peer)
+        .await
+        .expect("the peer locks the child workflow row");
     let cancel_broker = broker(&pool);
     let cancel = tokio::spawn(async move { cancel_workflow(&cancel_broker, parent).await });
     tokio::time::sleep(BLOCKED_WAIT).await;
@@ -132,7 +131,7 @@ async fn a_descendant_cancel_locks_the_workflow_row_before_its_nodes() {
 
     let node_lock = tokio::time::timeout(
         LOCK_WAIT,
-        sql::query_scalar::<Uuid>("SELECT id FROM horsies_workflow_tasks WHERE id = $1 FOR UPDATE")
+        sql::query_scalar::<Uuid>("SELECT id FROM horsies_graph_nodes WHERE id = $1 FOR UPDATE")
             .bind(child_node)
             .fetch_one(&mut *peer),
     )
@@ -167,7 +166,7 @@ async fn cancel_leaves_no_queueable_node_and_moves_the_root_task_to_history() {
     handle(&pool, workflow_id).cancel().await.expect("cancel()");
 
     let statuses: Vec<String> =
-        sql::query_scalar("SELECT status FROM horsies_workflow_tasks WHERE workflow_id = $1")
+        sql::query_scalar("SELECT status FROM horsies_graph_nodes WHERE run_id = $1")
             .bind(workflow_id)
             .fetch_all(&pool)
             .await
@@ -221,10 +220,7 @@ async fn cancel_moves_a_claimed_task_that_did_not_start_to_history() {
     assert!(!live, "nothing claimable stays in the live table");
     assert_eq!(
         history_row(&pool, task_id).await,
-        Some((
-            "CANCELLED".to_owned(),
-            "WORKFLOW_CANCEL_WORKFLOW".to_owned()
-        ))
+        Some(("CANCELLED".to_owned(), "RUN_CANCEL_SWEEP".to_owned()))
     );
     assert_eq!(node_status(&pool, workflow_id, 0).await, "SKIPPED");
 }
@@ -262,7 +258,7 @@ async fn a_claim_cannot_take_a_task_while_its_cancel_is_uncommitted() {
     .await;
     super::support::execute(
         &db.pool,
-        "CREATE TRIGGER port_test_sleep_on_cancel BEFORE UPDATE OF status ON horsies_workflows
+        "CREATE TRIGGER port_test_sleep_on_cancel BEFORE UPDATE OF status ON horsies_runs
          FOR EACH ROW EXECUTE FUNCTION port_test_sleep_on_cancel()",
     )
     .await;
@@ -363,7 +359,7 @@ async fn a_database_error_before_the_resume_commit_keeps_the_workflow_paused() {
             "CREATE FUNCTION port_test_refuse_resume() RETURNS trigger
              LANGUAGE plpgsql AS $body$
              BEGIN
-                 IF NEW.workflow_id = '{workflow_id}'::uuid THEN
+                 IF NEW.run_id = '{workflow_id}'::uuid THEN
                      RAISE EXCEPTION 'refused by the test' USING ERRCODE = '57P01';
                  END IF;
                  RETURN NEW;
@@ -374,7 +370,7 @@ async fn a_database_error_before_the_resume_commit_keeps_the_workflow_paused() {
     .await;
     super::support::execute(
         &db.pool,
-        "CREATE TRIGGER port_test_refuse_resume BEFORE UPDATE ON horsies_workflow_tasks
+        "CREATE TRIGGER port_test_refuse_resume BEFORE UPDATE ON horsies_graph_nodes
          FOR EACH ROW EXECUTE FUNCTION port_test_refuse_resume()",
     )
     .await;
@@ -399,13 +395,19 @@ async fn a_database_error_before_the_resume_commit_keeps_the_workflow_paused() {
 /// resume committed: `RESUME_RECOVERY_FAILED`, not retryable, and the
 /// workflow is RUNNING with B enqueued.
 ///
-/// A deferred constraint trigger on the status change PAUSED -> RUNNING runs
+/// A deferred constraint trigger on the status change PAUSED -> ACTIVE runs
 /// at the resume's `COMMIT` and sets the session's `search_path` to a schema
-/// with no table. The setting outlives the commit, so the next statement on
-/// that connection, the tree read of the recovery pass, fails with 42P01.
-/// The handle's broker is new and its calls run one at a time, so its main
-/// core pool holds one connection, which the resume and the recovery pass
-/// both take.
+/// with no table. The setting outlives the commit, so the tree read of the
+/// recovery pass on that connection fails with 42P01.
+///
+/// The handle's broker has a main core pool of one connection
+/// ([`one_connection_handle`]), which the resume and the recovery pass both
+/// take. The pump of the owed notices drains on the main pool after each
+/// write (migration 1034). With more connections in the pool, a drain that
+/// holds the connection of the commit sends the recovery pass to a new
+/// connection, with the default `search_path`. With one connection, the
+/// drain and the recovery pass run on it one after the other, and the
+/// recovery pass meets the lost `search_path` in either order.
 #[tokio::test]
 async fn a_database_error_after_the_resume_commit_is_resume_recovery_failed() {
     let db = IsolatedDatabase::create().await;
@@ -435,15 +437,16 @@ async fn a_database_error_after_the_resume_commit_is_resume_recovery_failed() {
     super::support::execute(
         &db.pool,
         "CREATE CONSTRAINT TRIGGER port_test_lose_search_path
-         AFTER UPDATE ON horsies_workflows
+         AFTER UPDATE ON horsies_runs
          DEFERRABLE INITIALLY DEFERRED
          FOR EACH ROW
-         WHEN (OLD.status = 'PAUSED' AND NEW.status = 'RUNNING')
+         WHEN (OLD.status = 'PAUSED' AND NEW.status = 'ACTIVE')
          EXECUTE FUNCTION port_test_lose_search_path()",
     )
     .await;
 
-    let error = handle(&db.pool, workflow_id)
+    let error = one_connection_handle(&db.pool, workflow_id)
+        .await
         .resume(&TestChildSpecs::empty())
         .await
         .expect_err("the recovery pass after the commit meets the lost search path");
@@ -451,7 +454,7 @@ async fn a_database_error_after_the_resume_commit_is_resume_recovery_failed() {
     assert_eq!(error.code(), WorkflowHandleErrorCode::ResumeRecoveryFailed);
     assert!(!error.retryable());
     assert_eq!(error.workflow_id(), workflow_id);
-    assert_eq!(workflow_status(&db.pool, workflow_id).await, "RUNNING");
+    assert_eq!(workflow_status(&db.pool, workflow_id).await, "ACTIVE");
     assert_eq!(node_status(&db.pool, workflow_id, 1).await, "ENQUEUED");
     db.drop().await;
 }
@@ -502,7 +505,7 @@ async fn a_failed_parent_advance_after_the_resume_commit_is_resume_recovery_fail
             "CREATE FUNCTION port_test_refuse_parent_advance() RETURNS trigger
              LANGUAGE plpgsql AS $body$
              BEGIN
-                 IF NEW.workflow_id = '{parent}'::uuid THEN
+                 IF NEW.run_id = '{parent}'::uuid THEN
                      PERFORM nextval('port_test_parent_advance_refusals');
                      RAISE EXCEPTION '{REFUSAL}' USING ERRCODE = 'P0001';
                  END IF;
@@ -514,7 +517,7 @@ async fn a_failed_parent_advance_after_the_resume_commit_is_resume_recovery_fail
     .await;
     super::support::execute(
         &db.pool,
-        "CREATE TRIGGER port_test_refuse_parent_advance BEFORE UPDATE ON horsies_workflow_tasks
+        "CREATE TRIGGER port_test_refuse_parent_advance BEFORE UPDATE ON horsies_graph_nodes
          FOR EACH ROW EXECUTE FUNCTION port_test_refuse_parent_advance()",
     )
     .await;
@@ -538,7 +541,7 @@ async fn a_failed_parent_advance_after_the_resume_commit_is_resume_recovery_fail
     assert!(message.contains(REFUSAL), "{message}");
     assert_eq!(workflow_status(&db.pool, child).await, "COMPLETED");
     assert_eq!(node_status(&db.pool, parent, 0).await, "RUNNING");
-    assert_eq!(workflow_status(&db.pool, parent).await, "RUNNING");
+    assert_eq!(workflow_status(&db.pool, parent).await, "ACTIVE");
     let refusals: i64 = sql::query_scalar(
         "SELECT CASE WHEN is_called THEN last_value ELSE 0 END
          FROM port_test_parent_advance_refusals",
@@ -566,7 +569,7 @@ fn sorted(mut ids: Vec<String>) -> Vec<String> {
 }
 
 /// `test_workflow_pause_notification.py::test_handle_pause_notifies_each_paused_workflow_through_the_trigger`:
-/// one `workflow_done` per paused workflow. (The Python test also checks that
+/// one `horsies_run_done` per paused workflow. (The Python test also checks that
 /// the pause path sends no `pg_notify` of its own; that is #551.)
 #[tokio::test]
 async fn a_handle_pause_notifies_each_paused_workflow_once() {
@@ -679,7 +682,7 @@ fn assert_refused_by_a_running_workflow(
         }] => {
             assert_eq!(*refused, task_id);
             assert_eq!(*observed_workflow, workflow_id);
-            assert_eq!(workflow_status, "RUNNING");
+            assert_eq!(workflow_status, "ACTIVE");
         }
         other => panic!("expected a workflow-status refusal, got {other:?}"),
     }
@@ -705,7 +708,7 @@ async fn the_claim_filter_dispatches_a_claim_whose_workflow_was_resumed() {
         (
             "ENQUEUED".to_owned(),
             Some(task_id),
-            "RUNNING".to_owned(),
+            "ACTIVE".to_owned(),
             Some("CLAIMED".to_owned()),
         )
     );
@@ -734,7 +737,7 @@ async fn the_batch_abandon_refuses_after_a_committed_resume() {
         (
             "ENQUEUED".to_owned(),
             Some(task_id),
-            "RUNNING".to_owned(),
+            "ACTIVE".to_owned(),
             Some("CLAIMED".to_owned()),
         )
     );
@@ -856,8 +859,8 @@ async fn a_resumed_node_receives_its_dependency_result() {
         "UPDATE horsies_tasks
          SET status = 'CLAIMED', attempt_claims = 1, first_claimed_at = NOW(), claimed_at = NOW(), claimed_by_worker_id = 'w-resume-test',
              claim_expires_at = NOW() + INTERVAL '60 seconds', updated_at = NOW()
-         WHERE id = (SELECT task_id FROM horsies_workflow_tasks
-                     WHERE workflow_id = $1 AND task_index = 1)",
+         WHERE id = (SELECT task_id FROM horsies_graph_nodes
+                     WHERE run_id = $1 AND node_index = 1)",
     )
     .bind(workflow_id)
     .execute(&db.pool)
@@ -969,8 +972,8 @@ async fn a_crashed_worker_fails_its_nodes_and_allow_failed_dependencies_nodes_ru
     for task_index in [4, 5] {
         let task_queue: String = sql::query_scalar(
             "SELECT t.queue_name FROM horsies_tasks t
-             JOIN horsies_workflow_tasks wt ON wt.task_id = t.id
-             WHERE wt.workflow_id = $1 AND wt.task_index = $2",
+             JOIN horsies_graph_nodes wt ON wt.task_id = t.id
+             WHERE wt.run_id = $1 AND wt.node_index = $2",
         )
         .bind(workflow_id)
         .bind(task_index)

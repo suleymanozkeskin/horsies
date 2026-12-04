@@ -72,8 +72,8 @@ def test_every_baseline_function_writes_the_same_state_twice(
     assert diff.entries == (), render_diff(diff)
     counts = _row_counts(reference)
     assert counts['horsies_task_history'] >= 15
-    assert counts['horsies_workflow_tasks'] >= 5
-    assert counts['horsies_workflow_phase2_pending'] >= 1
+    assert counts['horsies_graph_nodes'] >= 5
+    assert counts['horsies_run_phase2_pending'] >= 1
 
 
 def test_coverage_pass_history_move_and_detached_leaf_write_the_same_state_twice(

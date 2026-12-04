@@ -540,12 +540,12 @@ Rules for this pattern:
 - Import the child module in the worker (`app.discover_tasks`). See [Subworkflow Not Found in Worker](#subworkflow-not-found-in-worker).
 - With the default `allow_failed_dependencies=False`, a failed upstream node SKIPS the `SubWorkflowNode` and `build_with()` does not run.
   With `allow_failed_dependencies=True`, `build_with()` receives `Failed(task_error)` and must handle it.
-- An exception in `build_with()` fails the `SubWorkflowNode` with `WORKFLOW_ENQUEUE_FAILED`. The message starts with `Subworkflow build failed`.
+- An exception in `build_with()` fails the `SubWorkflowNode` with `RUN_ENQUEUE_FAILED`. The message starts with `Subworkflow build failed`.
 - The child start parses the task options of each child root and of each child task with `good_until`. Options that do not parse are a defect, not a node failure. They occur only when the `task_options_json` of a task function changed after registration. The child start raises `SerializationError`, and its transaction rolls back, as in the workflow start transaction.
-- The child start also encodes and serializes the kwargs of each child node. Spec construction in `build_with()` already encoded and decoded them, and refuses a value that does not fit with `WORKFLOW_KWARGS_NOT_SERIALIZABLE` (the node fails with `WORKFLOW_ENQUEUE_FAILED`). So a refusal at the child start is a defect: the child start raises `SerializationError` and its transaction rolls back.
+- The child start also encodes and serializes the kwargs of each child node. Spec construction in `build_with()` already encoded and decoded them, and refuses a value that does not fit with `WORKFLOW_KWARGS_NOT_SERIALIZABLE` (the node fails with `RUN_ENQUEUE_FAILED`). So a refusal at the child start is a defect: the child start raises `SerializationError` and its transaction rolls back.
 - `horsies check` does not expand a `SubWorkflowNode` that has `args_from`. See the note above on `@app.check_workflow_builder`.
-- A raise in the child start stops in the reaper's recovery, and the [recovery limit](/horsies/concepts/workflows/workflow-semantics/#recovery-limit) bounds it. At the limit, the `SubWorkflowNode` goes `FAILED` with `WORKFLOW_RECOVERY_LIMIT_REACHED`.
-- A child workflow that reaches the recovery limit goes `FAILED`. Its parent node then goes `FAILED` with `SUB_WORKFLOW_FAILED`, and `sub_workflow_summary.error_summary` holds the message of the child.
+- A raise in the child start stops in the reaper's recovery, and the [recovery limit](/horsies/concepts/workflows/workflow-semantics/#recovery-limit) bounds it. At the limit, the `SubWorkflowNode` goes `FAILED` with `RUN_RECOVERY_LIMIT_REACHED`.
+- A child workflow that reaches the recovery limit goes `FAILED`. Its parent node then goes `FAILED` with `CHILD_RUN_FAILED`, and `sub_workflow_summary.error_summary` holds the message of the child.
 
 ### 6.4 Accessing Subworkflow Health: SubWorkflowSummary
 
@@ -650,13 +650,13 @@ the values of its nodes with `results()`, `nodes()` or `result_for()`.
 ### 6.6 Limits
 
 - A child workflow has at most depth 32. A top-level workflow has depth 0, and a child workflow has the depth of its parent plus 1.
-  - A `SubWorkflowNode` whose child would have depth 33 does not start its child. The node goes `FAILED` with `SUBWORKFLOW_DEPTH_LIMIT_REACHED`, and the `on_error` policy of its workflow applies.
+  - A `SubWorkflowNode` whose child would have depth 33 does not start its child. The node goes `FAILED` with `CHILD_GRAPH_DEPTH_LIMIT_REACHED`, and the `on_error` policy of its workflow applies.
   - `horsies check` reports `HRS-036` for such a nesting only when no `SubWorkflowNode` on its path has `waits_for`. The engine then starts the whole chain when the top-level workflow starts, so the failure is certain. A node with `waits_for` starts after results that check does not know, so check does not report a nesting through it. The engine applies the limit at run time.
 - `horsies check` builds each child workflow of the nesting of a workflow, at most 320,000 builds for one root workflow (`MAX_WORKFLOW_NODES` times `MAX_SUBWORKFLOW_DEPTH`). At the bound the walk stops and `check` reports `HRS-039`; the rest of that nesting is not checked.
 - One step can start many child workflows: for example, the end of a node that has many `SubWorkflowNode` dependents. The engine starts them in units of work. A unit takes at most 32 child starts, and a child start after its first only while more than half of its deadline is left (`runner_heartbeat_interval_ms` on a worker, `pool_timeout_seconds` on a producer). The `SubWorkflowNode`s that a unit does not start stay `READY` and start in the next units of the same call. After a crash, workflow recovery starts them; a paused workflow starts them at its resume. The count of child starts of one step does not depend on the deadline. Two limits apply:
   - One child start must fit in one deadline: the build of the child (`build_with()`) and the insert of its child tree. A child start that takes longer is cut and rolls back, and workflow recovery tries it again at each pass.
   - The call that runs the step returns after its last unit. For a large fan-out, a `start`, a `resume` or the phase 2 of a finished task on a worker takes longer than one deadline. Workflow recovery and phase-2 recovery start units after the commit for at most one deadline, and leave the nodes that are left `READY` for the next pass of workflow recovery.
-- A `WorkflowSpec` holds at most 10,000 nodes. A spec with more nodes raises `HRS-038` when it is built. In `build_with()`, that raise fails the `SubWorkflowNode` with `WORKFLOW_ENQUEUE_FAILED`. To run more nodes, split them into `SubWorkflowNode`s: each child workflow has its own limit.
+- A `WorkflowSpec` holds at most 10,000 nodes. A spec with more nodes raises `HRS-038` when it is built. In `build_with()`, that raise fails the `SubWorkflowNode` with `RUN_ENQUEUE_FAILED`. To run more nodes, split them into `SubWorkflowNode`s: each child workflow has its own limit.
 - A definition that includes itself with the same kwargs builds the same spec at each level, because `build_with()` builds from its arguments only. When no `SubWorkflowNode` from one level to the next has `waits_for`, the nesting never ends once it starts, and `horsies check` reports `HRS-037`. Change the kwargs at each level, and end the nesting with a condition on them. When a node between the levels has `waits_for`, check does not report the nesting, and the engine applies the depth limit at run time.
 
 ---
@@ -984,7 +984,7 @@ broker.app = app  # Attach before start_workflow
 **Runtime note (post-ENQUEUED path)**:
 If this condition is hit while a workflow is already running (for example, dependency completion triggers
 subworkflow enqueue and `broker.app` is `None`), Horsies does not re-raise `WorkflowValidationError` to the caller.
-Instead, it marks the `SubWorkflowNode` as `FAILED` with `TaskError.code = WORKFLOW_ENQUEUE_FAILED` so the
+Instead, it marks the `SubWorkflowNode` as `FAILED` with `TaskError.code = RUN_ENQUEUE_FAILED` so the
 workflow can continue deterministic failure propagation without leaving the node stranded in `ENQUEUED`.
 
 ### Error: `WORKFLOW_CONTEXT_PARAMETER_MISSING`
@@ -1026,7 +1026,7 @@ node_b = TaskNode(
 
 **Cause**: Worker process doesn't have the workflow definition module imported, so `definition_key` is not registered.
 
-Every `WorkflowDefinition` subclass auto-registers its `definition_key` at import time via the metaclass. If the module isn't imported in the worker, the registry is empty and subworkflow resolution fails with `SUBWORKFLOW_LOAD_FAILED`.
+Every `WorkflowDefinition` subclass auto-registers its `definition_key` at import time via the metaclass. If the module isn't imported in the worker, the registry is empty and subworkflow resolution fails with `CHILD_GRAPH_LOAD_FAILED`.
 
 **Fix**: Ensure the workflow definition module is discovered by the app:
 ```python

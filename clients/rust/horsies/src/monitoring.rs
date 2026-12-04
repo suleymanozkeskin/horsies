@@ -325,7 +325,7 @@ mod tests {
 
     /// A resume builds each owed child through the app's registry: a
     /// definition key that the app has not registered fails the node with
-    /// `SUBWORKFLOW_LOAD_FAILED`.
+    /// `CHILD_GRAPH_LOAD_FAILED`.
     #[tokio::test]
     async fn a_resume_builds_children_from_the_app_s_definitions() {
         let app = app();
@@ -344,7 +344,7 @@ mod tests {
         match source.child_spec(request).await {
             Ok(horsies_core::ClientChildSpec::NodeFails { failure_result, .. }) => {
                 assert!(
-                    failure_result.contains("SUBWORKFLOW_LOAD_FAILED"),
+                    failure_result.contains("CHILD_GRAPH_LOAD_FAILED"),
                     "{failure_result}"
                 );
             }

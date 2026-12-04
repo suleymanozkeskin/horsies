@@ -1,6 +1,6 @@
 //! The claim-time settle of a claim pass through the core
 //! (`PostgresBroker::filter_non_runnable_workflow_tasks`):
-//! `horsies_workflow_claimed_tasks_settle`, one statement in autocommit per
+//! `horsies_run_claimed_tasks_settle`, one statement in autocommit per
 //! 1000 claims. Under the lock of each workflow row the function abandons
 //! this worker's claims of PAUSED workflows (the node is READY again) and
 //! cancels its claims of CANCELLED workflows (the node is skipped).

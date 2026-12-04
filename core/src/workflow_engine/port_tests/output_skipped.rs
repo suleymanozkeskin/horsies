@@ -21,7 +21,7 @@ use super::support::{
     workflow_error_code, workflow_status, IsolatedDatabase, NodeSeed, ParentLink, WorkflowSeed,
 };
 use crate::core::workflow::node::JoinType;
-use crate::core::{OnError, SubWorkflowSummary, TaskResult, WorkflowSpec, WorkflowStatus};
+use crate::core::{OnError, RunState, SubWorkflowSummary, TaskResult, WorkflowSpec};
 use crate::test_support::child_specs::TestChildSpecs;
 use crate::test_support::sql::TestPool;
 
@@ -102,7 +102,7 @@ impl Child {
     /// The code that the parent node of this child holds.
     fn expected_code(self) -> &'static str {
         match self {
-            Self::SkippedOutput => "WORKFLOW_OUTPUT_SKIPPED",
+            Self::SkippedOutput => "RUN_OUTPUT_SKIPPED",
             Self::FailedOutput => FAILED_CODE,
         }
     }
@@ -161,13 +161,13 @@ async fn a_skipped_output_gives_the_named_outcome() {
         .await
         .expect("the result read");
     let error = error_of(&got);
-    assert_eq!(code(error).as_deref(), Some("WORKFLOW_OUTPUT_SKIPPED"));
+    assert_eq!(code(error).as_deref(), Some("RUN_OUTPUT_SKIPPED"));
     assert_eq!(
         error.data_value(),
         Some(serde_json::json!({
-            "workflow_id": workflow_id.to_string(),
+            "run_id": workflow_id.to_string(),
             "output_node_id": "node_1",
-            "output_task_index": 1,
+            "output_node_index": 1,
             "output_task_name": "output_skipped_out",
         }))
     );
@@ -224,7 +224,7 @@ async fn an_err_output_fails_the_node_and_skips_a_default_dependent() {
                 .expect("the node stores its child's summary"),
         )
         .expect("the summary decodes");
-        assert_eq!(summary.status, WorkflowStatus::Completed);
+        assert_eq!(summary.status, RunState::Completed);
         assert_eq!(summary.output, None);
         let skipped = node(&pool, workflow_id, 1).await;
         assert_eq!(skipped.status, "SKIPPED");
@@ -314,7 +314,7 @@ async fn the_workflow_context_holds_the_named_outcome() {
     let input = node_task_input(&pool, workflow_id, 1).await;
     assert_eq!(
         code(error_of(&ctx_result(&input, "node_0"))).as_deref(),
-        Some("WORKFLOW_OUTPUT_SKIPPED")
+        Some("RUN_OUTPUT_SKIPPED")
     );
     db.drop().await;
 }
@@ -405,9 +405,9 @@ async fn a_parent_success_case_is_not_met_and_get_names_the_cause() {
         .await
         .expect("the result read");
     let error = error_of(&got);
-    assert_eq!(code(error).as_deref(), Some("WORKFLOW_OUTPUT_SKIPPED"));
+    assert_eq!(code(error).as_deref(), Some("RUN_OUTPUT_SKIPPED"));
     assert_eq!(
-        error.data_value().map(|data| data["workflow_id"].clone()),
+        error.data_value().map(|data| data["run_id"].clone()),
         Some(serde_json::json!(child_id.to_string()))
     );
 }
@@ -432,7 +432,7 @@ async fn a_policy_parent_with_the_node_in_no_case_keeps_its_error() {
     Child::SkippedOutput
         .run(&pool, child_of(&pool, workflow_id, 0).await, &child_specs)
         .await;
-    assert_eq!(workflow_status(&pool, workflow_id).await, "RUNNING");
+    assert_eq!(workflow_status(&pool, workflow_id).await, "ACTIVE");
     let _spare = finish_node(
         &pool,
         workflow_id,
@@ -445,7 +445,7 @@ async fn a_policy_parent_with_the_node_in_no_case_keeps_its_error() {
     assert_eq!(workflow_status(&pool, workflow_id).await, "COMPLETED");
     assert_eq!(
         workflow_error_code(&pool, workflow_id).await.as_deref(),
-        Some("WORKFLOW_OUTPUT_SKIPPED")
+        Some("RUN_OUTPUT_SKIPPED")
     );
     match handle(&pool, workflow_id)
         .get(Some(GET_WAIT))
@@ -489,7 +489,7 @@ async fn a_pause_policy_pauses_the_parent_and_resume_finishes_it() {
     assert_eq!(workflow_status(&pool, workflow_id).await, "FAILED");
     assert_eq!(
         get_code(&pool, workflow_id).await.as_deref(),
-        Some("WORKFLOW_OUTPUT_SKIPPED")
+        Some("RUN_OUTPUT_SKIPPED")
     );
 }
 
@@ -517,7 +517,7 @@ async fn two_levels_with_the_default_policy_give_subworkflow_failed() {
     assert_eq!(workflow_status(&pool, workflow_id).await, "FAILED");
     assert_eq!(
         get_code(&pool, workflow_id).await.as_deref(),
-        Some("SUB_WORKFLOW_FAILED")
+        Some("CHILD_RUN_FAILED")
     );
 }
 
@@ -549,9 +549,9 @@ async fn two_levels_with_a_mid_case_keep_the_named_outcome() {
         .await
         .expect("the result read");
     let error = error_of(&got);
-    assert_eq!(code(error).as_deref(), Some("WORKFLOW_OUTPUT_SKIPPED"));
+    assert_eq!(code(error).as_deref(), Some("RUN_OUTPUT_SKIPPED"));
     assert_eq!(
-        error.data_value().map(|data| data["workflow_id"].clone()),
+        error.data_value().map(|data| data["run_id"].clone()),
         Some(serde_json::json!(child_id.to_string()))
     );
 }
@@ -588,7 +588,7 @@ async fn an_outputless_parent_node_holds_the_named_outcome() {
     assert_no_workflow_output(&pool, workflow_id).await;
     assert_eq!(
         code(error_of(&node_entry(&pool, workflow_id, "node_0").await)).as_deref(),
-        Some("WORKFLOW_OUTPUT_SKIPPED")
+        Some("RUN_OUTPUT_SKIPPED")
     );
     match node_entry(&pool, workflow_id, "node_1").await {
         TaskResult::Ok(value) => assert_eq!(value, serde_json::json!(7)),
@@ -701,7 +701,7 @@ async fn a_required_unreadable_node_reports_the_cause_at_get() {
         let error = error_of(&got);
         assert_eq!(code(error).as_deref(), Some("RESULT_DESERIALIZATION_ERROR"));
         assert_eq!(
-            error.data_value().map(|data| data["workflow_id"].clone()),
+            error.data_value().map(|data| data["run_id"].clone()),
             Some(serde_json::json!(child_id.to_string()))
         );
     }
@@ -709,7 +709,7 @@ async fn a_required_unreadable_node_reports_the_cause_at_get() {
 
 /// `test_outputless_skipped_terminal_holds_the_named_outcome`: a SKIPPED
 /// terminal node of a workflow with no output node produces no
-/// `WORKFLOW_OUTPUT_SKIPPED`: the workflow stores the plain envelope, the
+/// `RUN_OUTPUT_SKIPPED`: the workflow stores the plain envelope, the
 /// node stays SKIPPED with no result, and the other terminal node keeps its
 /// result.
 #[tokio::test]

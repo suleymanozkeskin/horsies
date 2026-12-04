@@ -57,13 +57,13 @@ const LIVE_STATE_SQL: &str = "
 /// The status and start time of the node that links a task. Parameter `$1`
 /// is the task id.
 const NODE_SQL: &str = "
-    SELECT status, started_at FROM horsies_workflow_tasks WHERE task_id = CAST($1 AS uuid)
+    SELECT status, started_at FROM horsies_graph_nodes WHERE task_id = CAST($1 AS uuid)
 ";
 
 /// Puts the node of a task back to ENQUEUED, as before its first start.
 /// Parameter `$1` is the task id.
 const NODE_ENQUEUED_SQL: &str = "
-    UPDATE horsies_workflow_tasks SET status = 'ENQUEUED', started_at = NULL
+    UPDATE horsies_graph_nodes SET status = 'ENQUEUED', started_at = NULL
     WHERE task_id = CAST($1 AS uuid)
 ";
 
@@ -234,7 +234,7 @@ async fn row_text(session: &Session, task_id: Uuid) -> String {
 #[tokio::test]
 async fn a_claimed_row_of_this_claim_is_released_claimed() {
     let session = covered().await;
-    let task_id = seed(&session, &Seed::claimed_by_this_worker("CLAIMED", false)).await;
+    let task_id = seed(&session, &Seed::claimed_by_this_worker("CLAIMED", "PLAIN")).await;
     let _counted = run(
         &session,
         "count the claim",
@@ -253,7 +253,7 @@ async fn a_claimed_row_of_this_claim_is_released_claimed() {
 #[tokio::test]
 async fn a_started_row_of_this_claim_is_released_started() {
     let session = covered().await;
-    let task_id = seed(&session, &Seed::claimed_by_this_worker("CLAIMED", false)).await;
+    let task_id = seed(&session, &Seed::claimed_by_this_worker("CLAIMED", "PLAIN")).await;
     requeued_after_failed_attempt(&session, task_id, ATTEMPT_ONE_REASON).await;
     let _counted = run(
         &session,
@@ -288,7 +288,7 @@ async fn the_release_keeps_the_class_of_the_row() {
         ("SHARED_THREAD", false),
         ("SHARED_THREAD", true),
     ] {
-        let task_id = seed(&session, &Seed::claimed_by_this_worker("CLAIMED", false)).await;
+        let task_id = seed(&session, &Seed::claimed_by_this_worker("CLAIMED", "PLAIN")).await;
         let _moved = run(
             &session,
             "move the row to its class",
@@ -382,7 +382,7 @@ async fn a_started_workflow_task_keeps_its_node_running_for_the_next_start() {
 #[tokio::test]
 async fn a_row_with_the_finalizing_marker_is_not_held() {
     let session = covered().await;
-    let task_id = seed(&session, &Seed::claimed_by_this_worker("CLAIMED", false)).await;
+    let task_id = seed(&session, &Seed::claimed_by_this_worker("CLAIMED", "PLAIN")).await;
     assert_eq!(
         started(&session, task_id, generation()).await,
         ("STARTED".to_owned(), None)
@@ -406,7 +406,7 @@ async fn a_row_with_the_finalizing_marker_is_not_held() {
 async fn a_row_at_another_claim_generation_is_not_held() {
     let session = covered().await;
     for status in ["CLAIMED", "RUNNING"] {
-        let task_id = seed(&session, &Seed::claimed_by_this_worker(status, false)).await;
+        let task_id = seed(&session, &Seed::claimed_by_this_worker(status, "PLAIN")).await;
         let before = row_text(&session, task_id).await;
         let earlier = generation() - chrono::Duration::seconds(1);
 
@@ -425,7 +425,7 @@ async fn a_row_at_another_claim_generation_is_not_held() {
 async fn a_row_of_another_owner_is_not_held() {
     let session = covered().await;
     for status in ["CLAIMED", "RUNNING"] {
-        let task_id = seed(&session, &Seed::claimed_by_this_worker(status, false)).await;
+        let task_id = seed(&session, &Seed::claimed_by_this_worker(status, "PLAIN")).await;
         let before = row_text(&session, task_id).await;
 
         assert_eq!(
@@ -448,7 +448,7 @@ async fn a_pending_row_is_not_held() {
             status: "PENDING",
             worker_id: None,
             claimed_at: None,
-            is_workflow_task: false,
+            task_origin: "PLAIN",
         },
     )
     .await;
@@ -463,7 +463,7 @@ async fn a_pending_row_is_not_held() {
 #[tokio::test]
 async fn the_release_sent_again_after_it_applied_is_not_held() {
     let session = covered().await;
-    let task_id = seed(&session, &Seed::claimed_by_this_worker("CLAIMED", false)).await;
+    let task_id = seed(&session, &Seed::claimed_by_this_worker("CLAIMED", "PLAIN")).await;
     assert_eq!(
         started(&session, task_id, generation()).await,
         ("STARTED".to_owned(), None)
@@ -478,7 +478,7 @@ async fn the_release_sent_again_after_it_applied_is_not_held() {
 #[tokio::test]
 async fn a_moved_row_and_an_absent_row_are_not_held() {
     let session = covered().await;
-    let moved = seed(&session, &Seed::claimed_by_this_worker("RUNNING", false)).await;
+    let moved = seed(&session, &Seed::claimed_by_this_worker("RUNNING", "PLAIN")).await;
     let _cancelled = cancel_admin(&session, moved, true).await;
 
     assert_eq!(released(&session, moved).await, "NOT_HELD");
@@ -500,7 +500,7 @@ type NullArgumentCase = (
 #[tokio::test]
 async fn a_null_argument_is_refused() {
     let session = covered().await;
-    let task_id = seed(&session, &Seed::claimed_by_this_worker("CLAIMED", false)).await;
+    let task_id = seed(&session, &Seed::claimed_by_this_worker("CLAIMED", "PLAIN")).await;
     let delay = Some(RECLAIM_FLOOR.as_secs_f64());
     let cases: [NullArgumentCase; 4] = [
         ("task id", None, Some(generation()), Some(WORKER), delay),
@@ -533,7 +533,7 @@ async fn a_null_argument_is_refused() {
 #[tokio::test]
 async fn a_reclaim_delay_that_is_not_finite_and_non_negative_is_refused() {
     let session = covered().await;
-    let task_id = seed(&session, &Seed::claimed_by_this_worker("CLAIMED", false)).await;
+    let task_id = seed(&session, &Seed::claimed_by_this_worker("CLAIMED", "PLAIN")).await;
     for delay_s in [-1.0, f64::INFINITY, f64::NAN] {
         let refused = release(
             &session,
@@ -604,7 +604,7 @@ async fn claimed_on(session: &Session, queue: &str) -> Vec<Uuid> {
 async fn a_released_row_waits_for_its_reclaim_delay() {
     let session = covered().await;
     let queue = format!("reclaim-{}", &Uuid::new_v4().simple().to_string()[..12]);
-    let held_back = seed(&session, &Seed::claimed_by_this_worker("CLAIMED", false)).await;
+    let held_back = seed(&session, &Seed::claimed_by_this_worker("CLAIMED", "PLAIN")).await;
     let _queued = run(&session, "move the row", QUEUE_SQL, &[&held_back, &queue]).await;
     let before: DateTime<Utc> = session
         .client()
@@ -641,7 +641,7 @@ async fn a_released_row_waits_for_its_reclaim_delay() {
     );
     assert_eq!(claimed_on(&session, &queue).await, Vec::<Uuid>::new());
 
-    let at_once = seed(&session, &Seed::claimed_by_this_worker("CLAIMED", false)).await;
+    let at_once = seed(&session, &Seed::claimed_by_this_worker("CLAIMED", "PLAIN")).await;
     let _queued = run(&session, "move the row", QUEUE_SQL, &[&at_once, &queue]).await;
     let answers = release(
         &session,

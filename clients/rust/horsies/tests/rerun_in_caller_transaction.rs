@@ -140,7 +140,7 @@ async fn seed_failed_source(pool: &PgPool, task_options: &str, retain_rerun_inpu
         "INSERT INTO horsies_tasks (
              id, task_name, queue_name, priority, input, task_options, execution,
              status, sent_at, enqueued_at, started_at, claimed_at,
-             claimed_by_worker_id, claim_expires_at, good_until, is_workflow_task,
+             claimed_by_worker_id, claim_expires_at, good_until, task_origin,
              worker_pid, worker_hostname, worker_process_name,
              retry_count, max_retries,
              command_fingerprint_version, command_fingerprint,
@@ -149,7 +149,7 @@ async fn seed_failed_source(pool: &PgPool, task_options: &str, retain_rerun_inpu
              created_at, updated_at
          ) VALUES (
              $1, $5, 'default', 50, '{\"k\":\"v\"}', $6,
-             'ISOLATED', 'RUNNING', NOW(), NOW(), NOW(), NOW(), $2, NULL, NULL, FALSE,
+             'ISOLATED', 'RUNNING', NOW(), NOW(), NOW(), NOW(), $2, NULL, NULL, 'PLAIN',
              81, 'adapter-host', 'adapter-process', 0, 3, 1, $3, $4, NULL, NULL, $7,
              NOW(), NOW()
          )",
@@ -394,7 +394,7 @@ async fn a_live_source_is_refused_at_the_call_and_recorded_at_the_commit() {
         "SELECT outcome FROM horsies_enqueue_task(
              $1, 'rerun.live', 'default', 50, '{}', NULL, 'ISOLATED', 'forever', TRUE, 3, NULL,
              now(), 'NOW', NULL, NULL, 1::smallint, sha256('live'::bytea),
-             'FIRST_RUN', NULL, NULL, 'UNKEYED', NULL, NULL, NULL, 'FIRST', 'NO_CARRIER', NULL,
+             'ORIGINAL', NULL, NULL, 'UNKEYED', NULL, NULL, NULL, 'FIRST', 'NO_CARRIER', NULL,
              NULL, (SELECT settled_line FROM horsies_release_line WHERE only_row))",
     )
     .bind(live)

@@ -102,7 +102,7 @@ _TASK_COLUMNS: Final = """
         claimed_at, claimed_by_worker_id, claim_expires_at, started_at,
         finalizing_at, finalizing_by_worker_id, worker_pid, worker_hostname,
         worker_process_name, retry_count, max_retries, next_retry_at,
-        good_until, is_workflow_task, updated_at, retain_rerun_input,
+        good_until, task_origin, updated_at, retain_rerun_input,
         rerun_of_task_id, rerun_root_task_id
 """
 
@@ -122,15 +122,15 @@ _INSERT_RUNNING_SQL = text(f"""
     SELECT
         s.id, 'perf.task', 'default', 100, '{{}}', NULL, 'ISOLATED',
         'forever', NOW(), NOW(),
-        CASE WHEN CAST(:is_workflow_task AS boolean) THEN NULL ELSE 1 END,
-        CASE WHEN CAST(:is_workflow_task AS boolean) THEN NULL
+        CASE WHEN CAST(:task_origin AS text) = 'GRAPH_NODE' THEN NULL ELSE 1 END,
+        CASE WHEN CAST(:task_origin AS text) = 'GRAPH_NODE' THEN NULL
              ELSE sha256(uuid_send(s.id)) END,
         NULL, 'RUNNING', NOW(),
         CAST(:claimed_at AS timestamptz), :worker_id, NULL,
         NOW() - INTERVAL '30 seconds',
         NULL, NULL, :worker_pid, :worker_hostname,
         :worker_process_name, 0, 0, NULL,
-        NULL, CAST(:is_workflow_task AS boolean), NOW(), FALSE,
+        NULL, CAST(:task_origin AS text), NOW(), FALSE,
         NULL, NULL
     {_SEEDED_IDS}
 """)
@@ -423,13 +423,13 @@ def seed_running_tasks(
     rows: SeedRows,
     count: int,
     *,
-    is_workflow_task: bool = False,
+    task_origin: str = 'PLAIN',
 ) -> None:
     connection.execute(
         _INSERT_RUNNING_SQL,
         {
             **_seed_parameters(rows.tasks, count),
-            'is_workflow_task': is_workflow_task,
+            'task_origin': task_origin,
             'claimed_at': CLAIMED_AT,
             'worker_id': WORKER_ID,
             'worker_pid': WORKER_PID,

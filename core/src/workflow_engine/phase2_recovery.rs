@@ -3,10 +3,10 @@
 //! One pass reads the phase-2 records past the grace window and under the
 //! attempt bound, oldest first, and recovers each in its own transaction on
 //! the main core pool with the reserve ([`CheckoutClass::Reserved`]):
-//! `horsies_workflow_phase2_recover` with the child starts it owes. A record
+//! `horsies_run_phase2_recover` with the child starts it owes. A record
 //! whose recovery raises persistently is counted by
-//! `horsies_workflow_phase2_record_raise`; at the bound its node fails
-//! closed with `WORKFLOW_RECOVERY_LIMIT_REACHED` (and its RUNNING workflow
+//! `horsies_run_phase2_record_raise`; at the bound its node fails
+//! closed with `RUN_RECOVERY_LIMIT_REACHED` (and its RUNNING workflow
 //! with it) and its evidence is quarantined.
 
 use uuid::Uuid;
@@ -33,11 +33,11 @@ use super::WorkflowError;
 
 /// The phase-2 records older than the grace window (`$1` milliseconds) and
 /// under the attempt bound (`$2`), oldest first, at most `$3`. The record
-/// kind is read by `horsies_workflow_phase2_recover`, not here.
+/// kind is read by `horsies_run_phase2_recover`, not here.
 static DISCOVER_PENDING: TypedStatement = TypedStatement::new(
     "phase2_discover_pending",
     "SELECT task_id
-     FROM horsies_workflow_phase2_pending
+     FROM horsies_run_phase2_pending
      WHERE created_at < now() - $1 * interval '1 millisecond'
        AND attempt_count < $2
      ORDER BY created_at, task_id
@@ -54,7 +54,7 @@ static DISCOVER_PENDING: TypedStatement = TypedStatement::new(
 static COUNT_OVER_ATTEMPT_BOUND: TypedStatement = TypedStatement::new(
     "phase2_count_over_attempt_bound",
     "SELECT count(*) AS over_attempt_bound
-     FROM horsies_workflow_phase2_pending
+     FROM horsies_run_phase2_pending
      WHERE attempt_count >= $1",
     &[ParameterType::Int4],
 );
@@ -63,20 +63,20 @@ static COUNT_OVER_ATTEMPT_BOUND: TypedStatement = TypedStatement::new(
 /// raise.
 static RAISED_RECORD_CONTEXT: TypedStatement = TypedStatement::new(
     "phase2_raised_record_context",
-    "SELECT p.workflow_id, n.task_index
-     FROM horsies_workflow_phase2_pending p
-     JOIN horsies_workflow_tasks n ON n.id = p.workflow_node_row_id
+    "SELECT p.run_id, n.node_index
+     FROM horsies_run_phase2_pending p
+     JOIN horsies_graph_nodes n ON n.id = p.graph_node_row_id
      WHERE p.task_id = $1",
     &[ParameterType::Uuid],
 );
 
-/// `horsies_workflow_phase2_record_raise(task_id, attempt_bound, limit_error,
+/// `horsies_run_phase2_record_raise(task_id, attempt_bound, limit_error,
 /// limit_node_result)`: counts one persistent raise of a record, in one
 /// statement in autocommit.
 static RECORD_RAISE: TypedStatement = TypedStatement::new(
-    "horsies_workflow_phase2_record_raise",
+    "horsies_run_phase2_record_raise",
     "SELECT outcome, attempt_count, limit_outcome, quarantine_verdict
-     FROM horsies_workflow_phase2_record_raise($1, $2, $3, $4)",
+     FROM horsies_run_phase2_record_raise($1, $2, $3, $4)",
     &[
         ParameterType::Uuid,
         ParameterType::Int4,
@@ -107,7 +107,7 @@ pub struct Phase2RecoverySummary {
     pub quarantine_refusals: Vec<String>,
 }
 
-/// What `horsies_workflow_phase2_record_raise` did with one raise.
+/// What `horsies_run_phase2_record_raise` did with one raise.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RaiseRecord {
     /// The record is gone; nothing written.
@@ -193,10 +193,10 @@ pub(crate) fn terminal_status_of_pending_kind(
             | TerminalizationKind::CancelOrphanSweep
             | TerminalizationKind::PauseAbandonClaim
             | TerminalizationKind::PauseAbandonClaimBatch
-            | TerminalizationKind::PauseAbandonWorkflow
-            | TerminalizationKind::WorkflowCancelClaim
-            | TerminalizationKind::WorkflowCancelClaimBatch
-            | TerminalizationKind::WorkflowCancelWorkflow,
+            | TerminalizationKind::PauseAbandonSweep
+            | TerminalizationKind::RunCancelClaim
+            | TerminalizationKind::RunCancelClaimBatch
+            | TerminalizationKind::RunCancelSweep,
         )
         | None => Err(PendingKindWithoutPhase2 {
             kind: kind.to_owned(),
@@ -527,7 +527,7 @@ async fn advance_after_recovery<F: PassFence>(
 
 /// Counts one persistent raise of a record: the context read (the workflow
 /// and the node of the record, for the limit error), then
-/// `horsies_workflow_phase2_record_raise`, each one statement on the main
+/// `horsies_run_phase2_record_raise`, each one statement on the main
 /// core pool with the reserve.
 ///
 /// The limit error names `attempt_bound` passes: the function writes the
@@ -576,9 +576,9 @@ async fn record_raise_under<F: PassFence>(
         return Ok(Fenced::Ran(RaiseRecord::PendingAbsent));
     };
     let workflow_id: Uuid =
-        column(&row, &RAISED_RECORD_CONTEXT, "workflow_id").map_err(StepContractError::from)?;
+        column(&row, &RAISED_RECORD_CONTEXT, "run_id").map_err(StepContractError::from)?;
     let task_index: i32 =
-        column(&row, &RAISED_RECORD_CONTEXT, "task_index").map_err(StepContractError::from)?;
+        column(&row, &RAISED_RECORD_CONTEXT, "node_index").map_err(StepContractError::from)?;
     let payloads = recovery_limit_payloads(&recovery_limit_error(
         workflow_id,
         RecoveryCase::Phase2Progression { task_index },
@@ -603,7 +603,7 @@ async fn record_raise_under<F: PassFence>(
     Ok(Fenced::Ran(raise_record(rows)?))
 }
 
-/// Decodes the one row of `horsies_workflow_phase2_record_raise`. Pure.
+/// Decodes the one row of `horsies_run_phase2_record_raise`. Pure.
 pub(crate) fn raise_record(rows: Vec<Row>) -> Result<RaiseRecord, StepContractError> {
     let row = one_row(rows, &RECORD_RAISE)?;
     let outcome: String = column(&row, &RECORD_RAISE, "outcome")?;
@@ -679,7 +679,7 @@ fn count_raise(
         Ok(RaiseRecord::NotRecorded { attempt_count }) => tracing::warn!(
             task_id = %task_id,
             attempt_count,
-            "phase-2 recovery raise at the bound not recorded: the workflow is PENDING or PAUSED",
+            "phase-2 recovery raise at the bound not recorded: the workflow is PAUSED",
         ),
         Ok(RaiseRecord::PendingAbsent) => {}
         Err(error) => tracing::error!(
@@ -724,12 +724,12 @@ mod tests {
         with_dependent: bool,
     ) {
         sql::query(
-            "INSERT INTO horsies_workflows (
-                id, name, status, on_error, output_task_index,
-                definition_key, depth, root_workflow_id,
-                sent_at, created_at, started_at, updated_at
-             ) VALUES ($1, 'p7_phase2', 'RUNNING', 'fail', NULL,
-                       'test.p7.phase2.v1', 0, $1, NOW(), NOW(), NOW(), NOW())",
+            "INSERT INTO horsies_runs (
+                id, name, status, on_error, output_node_index,
+                definition_key, depth, root_run_id,
+                sent_at, created_at, started_at, updated_at, form, build_stage
+             ) VALUES ($1, 'p7_phase2', 'ACTIVE', 'fail', NULL,
+                       'test.p7.phase2.v1', 0, $1, NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')",
         )
         .bind(workflow_id)
         .execute(pool)
@@ -738,13 +738,13 @@ mod tests {
         sql::query(
             "INSERT INTO horsies_tasks (
                 id, task_name, queue_name, priority, input, status, sent_at, enqueued_at,
-                started_at, claimed_at, claimed_by_worker_id, is_workflow_task, retry_count,
+                started_at, claimed_at, claimed_by_worker_id, task_origin, retry_count,
                 max_retries, command_fingerprint_version, command_fingerprint,
                 retention_class_key, retain_rerun_input, created_at, updated_at, execution,
                 worker_pid, worker_hostname, worker_process_name
             ) VALUES (
                 $1, 'p7_phase2_root', 'default', 100, 'null', 'RUNNING', NOW(), NOW(), NOW(),
-                NOW(), 'p7-worker', TRUE, 0, 0, NULL, NULL, 'forever', FALSE, NOW(), NOW(),
+                NOW(), 'p7-worker', 'GRAPH_NODE', 0, 0, NULL, NULL, 'forever', FALSE, NOW(), NOW(),
                 'ISOLATED', 4242, 'p7-host', 'p7-process'
             )",
         )
@@ -753,13 +753,13 @@ mod tests {
         .await
         .expect("seed task");
         sql::query(
-            "INSERT INTO horsies_workflow_tasks (
-                downstream_subworkflow, id, workflow_id, task_index, node_id, task_name, input, queue_name, priority,
-                dependencies, allow_failed_deps, join_type, status, is_subworkflow, task_id,
+            "INSERT INTO horsies_graph_nodes (
+                downstream_child_graph, id, run_id, node_index, node_id, task_name, input, queue_name, priority,
+                dependencies, allow_failed_dependencies, join_type, status, node_kind, task_id,
                 created_at, max_retries, execution, retention_class_key
             ) VALUES (
-                'NONE', $1, $2, 0, 'root', 'p7_phase2_root', 'null', 'default', 100, '{}', FALSE,
-                'all', 'RUNNING', FALSE, $3, NOW(), 0, 'ISOLATED', 'standard_30d'
+                'NONE', $1, $2, 0, 'root', 'p7_phase2_root', 'null', 'default', 100, '{}', 'NONE',
+                'all', 'RUNNING', 'TASK', $3, NOW(), 0, 'ISOLATED', 'standard_30d'
             )",
         )
         .bind(Uuid::new_v4())
@@ -770,13 +770,13 @@ mod tests {
         .expect("seed workflow task");
         if with_dependent {
             sql::query(
-                "INSERT INTO horsies_workflow_tasks (
-                    downstream_subworkflow, id, workflow_id, task_index, node_id, task_name, input, queue_name,
-                    priority, dependencies, allow_failed_deps, join_type, status,
-                    is_subworkflow, created_at, max_retries, execution, retention_class_key
+                "INSERT INTO horsies_graph_nodes (
+                    downstream_child_graph, id, run_id, node_index, node_id, task_name, input, queue_name,
+                    priority, dependencies, allow_failed_dependencies, join_type, status,
+                    node_kind, created_at, max_retries, execution, retention_class_key
                 ) VALUES (
                     'NONE', $1, $2, 1, 'dependent', 'p7_phase2_dependent', 'null', 'default', 100,
-                    '{0}', FALSE, 'all', 'PENDING', FALSE, NOW(), 0, 'ISOLATED',
+                    '{0}', 'NONE', 'all', 'PENDING', 'TASK', NOW(), 0, 'ISOLATED',
                     'standard_30d'
                 )",
             )
@@ -803,27 +803,27 @@ mod tests {
     }
 
     async fn cleanup_case(pool: &TestPool, workflow_id: Uuid, task_id: Uuid) {
-        sql::query("DELETE FROM horsies_workflow_phase2_pending WHERE task_id = $1")
+        sql::query("DELETE FROM horsies_run_phase2_pending WHERE task_id = $1")
             .bind(task_id)
             .execute(pool)
             .await
             .expect("remove the pending recovery fixture");
         sql::query(
             "DELETE FROM horsies_tasks WHERE id IN (
-                SELECT task_id FROM horsies_workflow_tasks
-                WHERE workflow_id = $1 AND task_id IS NOT NULL
+                SELECT task_id FROM horsies_graph_nodes
+                WHERE run_id = $1 AND task_id IS NOT NULL
              )",
         )
         .bind(workflow_id)
         .execute(pool)
         .await
         .ok();
-        sql::query("DELETE FROM horsies_workflow_tasks WHERE workflow_id = $1")
+        sql::query("DELETE FROM horsies_graph_nodes WHERE run_id = $1")
             .bind(workflow_id)
             .execute(pool)
             .await
             .ok();
-        sql::query("DELETE FROM horsies_workflows WHERE id = $1")
+        sql::query("DELETE FROM horsies_runs WHERE id = $1")
             .bind(workflow_id)
             .execute(pool)
             .await
@@ -916,7 +916,7 @@ mod tests {
     #[tokio::test]
     async fn recovery_contains_retaining_row_advances_healthy_row_and_quarantines_at_bound() {
         let pool = crate::test_support::migrated_pool().await;
-        sql::query("DELETE FROM horsies_workflow_phase2_pending")
+        sql::query("DELETE FROM horsies_run_phase2_pending")
             .execute(&pool)
             .await
             .expect("clear pending rows before global recovery");
@@ -929,7 +929,7 @@ mod tests {
         terminalize_workflow_task(&pool, bad_task).await;
         terminalize_workflow_task(&pool, good_task).await;
         sql::query(
-            "UPDATE horsies_workflow_phase2_pending
+            "UPDATE horsies_run_phase2_pending
              SET result_digest = decode(repeat('ff', 32), 'hex'),
                  created_at = NOW() - INTERVAL '2 hours'
              WHERE task_id = $1",
@@ -939,7 +939,7 @@ mod tests {
         .await
         .unwrap();
         sql::query(
-            "UPDATE horsies_workflow_phase2_pending
+            "UPDATE horsies_run_phase2_pending
              SET created_at = NOW() - INTERVAL '1 hour'
              WHERE task_id = $1",
         )
@@ -974,7 +974,7 @@ mod tests {
         assert_eq!(third.quarantine_refusals.len(), 1, "{third:?}");
         let (source, attempts): (String, i32) = sql::query_as(
             "SELECT recovery_source, attempt_count
-             FROM horsies_workflow_phase2_pending WHERE task_id = $1",
+             FROM horsies_run_phase2_pending WHERE task_id = $1",
         )
         .bind(bad_task)
         .fetch_one(&pool)
@@ -995,7 +995,7 @@ mod tests {
     #[tokio::test]
     async fn recovery_rolls_back_one_failed_row_counts_its_raise_and_advances_the_next_candidate() {
         let pool = crate::test_support::migrated_pool().await;
-        sql::query("DELETE FROM horsies_workflow_phase2_pending")
+        sql::query("DELETE FROM horsies_run_phase2_pending")
             .execute(&pool)
             .await
             .expect("clear pending rows before global recovery");
@@ -1008,7 +1008,7 @@ mod tests {
         terminalize_workflow_task(&pool, bad_task).await;
         terminalize_workflow_task(&pool, good_task).await;
         sql::query(
-            "UPDATE horsies_workflow_phase2_pending
+            "UPDATE horsies_run_phase2_pending
              SET created_at = NOW() - CASE task_id
                  WHEN $1 THEN INTERVAL '2 hours' ELSE INTERVAL '1 hour' END
              WHERE task_id IN ($1, $2)",
@@ -1025,7 +1025,7 @@ mod tests {
             "CREATE OR REPLACE FUNCTION p7_phase2_inject_row_failure() RETURNS trigger
              LANGUAGE plpgsql AS $body$
              BEGIN
-                 IF NEW.workflow_id = '{bad_workflow}'::uuid THEN
+                 IF NEW.run_id = '{bad_workflow}'::uuid THEN
                      RAISE EXCEPTION 'injected phase-2 row failure';
                  END IF;
                  RETURN NEW;
@@ -1037,7 +1037,7 @@ mod tests {
         .unwrap();
         sql::query(
             "CREATE TRIGGER p7_phase2_inject_row_failure
-             BEFORE UPDATE ON horsies_workflow_tasks FOR EACH ROW
+             BEFORE UPDATE ON horsies_graph_nodes FOR EACH ROW
              EXECUTE FUNCTION p7_phase2_inject_row_failure()",
         )
         .execute(&pool)
@@ -1055,14 +1055,14 @@ mod tests {
         assert_eq!(summary.raised_counted, 1, "{summary:?}");
         let states: (String, i32, i64, String, i64) = sql::query_as(
             "SELECT
-                 (SELECT status FROM horsies_workflow_tasks
-                  WHERE workflow_id = $1 AND task_index = 0),
-                 (SELECT attempt_count FROM horsies_workflow_phase2_pending
+                 (SELECT status FROM horsies_graph_nodes
+                  WHERE run_id = $1 AND node_index = 0),
+                 (SELECT attempt_count FROM horsies_run_phase2_pending
                   WHERE task_id = $2),
                  (SELECT count(*) FROM horsies_task_history WHERE task_id = $2),
-                 (SELECT status FROM horsies_workflow_tasks
-                  WHERE workflow_id = $3 AND task_index = 0),
-                 (SELECT count(*) FROM horsies_workflow_phase2_pending WHERE task_id = $4)",
+                 (SELECT status FROM horsies_graph_nodes
+                  WHERE run_id = $3 AND node_index = 0),
+                 (SELECT count(*) FROM horsies_run_phase2_pending WHERE task_id = $4)",
         )
         .bind(bad_workflow)
         .bind(bad_task)
@@ -1076,7 +1076,7 @@ mod tests {
             ("RUNNING".to_owned(), 1, 1, "COMPLETED".to_owned(), 0)
         );
         let failure_class: Option<String> = sql::query_scalar(
-            "SELECT last_failure_class FROM horsies_workflow_phase2_pending WHERE task_id = $1",
+            "SELECT last_failure_class FROM horsies_run_phase2_pending WHERE task_id = $1",
         )
         .bind(bad_task)
         .fetch_one(&pool)
@@ -1084,7 +1084,7 @@ mod tests {
         .unwrap();
         assert_eq!(failure_class.as_deref(), Some("RAISED"));
 
-        sql::query("DROP TRIGGER p7_phase2_inject_row_failure ON horsies_workflow_tasks")
+        sql::query("DROP TRIGGER p7_phase2_inject_row_failure ON horsies_graph_nodes")
             .execute(&pool)
             .await
             .unwrap();
@@ -1098,7 +1098,7 @@ mod tests {
 
     /// The supersede rule of `horsies_phase2_consume`: the record of a node of an ended workflow is
     /// deleted and the node is not written. The core's phase 2 writes the
-    /// node instead (`horsies_workflow_node_finish`;
+    /// node instead (`horsies_run_node_finish`;
     /// `engine/task_complete_tests.rs::a_node_of_an_ended_workflow_completes_and_enqueues_nothing`).
     #[tokio::test]
     async fn terminal_workflow_supersedes_pending_evidence_without_touching_the_node() {
@@ -1109,7 +1109,7 @@ mod tests {
             seed_workflow_task(&pool, workflow_id, task_id, false).await;
             terminalize_workflow_task(&pool, task_id).await;
             sql::query(
-                "UPDATE horsies_workflows
+                "UPDATE horsies_runs
                  SET status = $2, completed_at = NOW(), updated_at = NOW()
                  WHERE id = $1",
             )
@@ -1131,10 +1131,10 @@ mod tests {
             );
             let state: (String, i64) = sql::query_as(
                 "SELECT wt.status,
-                        (SELECT count(*) FROM horsies_workflow_phase2_pending p
+                        (SELECT count(*) FROM horsies_run_phase2_pending p
                          WHERE p.task_id = $2)
-                 FROM horsies_workflow_tasks wt
-                 WHERE wt.workflow_id = $1 AND wt.task_index = 0",
+                 FROM horsies_graph_nodes wt
+                 WHERE wt.run_id = $1 AND wt.node_index = 0",
             )
             .bind(workflow_id)
             .bind(task_id)
@@ -1162,7 +1162,7 @@ mod tests {
         seed_workflow_task(&pool, source_absent_workflow, source_absent_task, false).await;
         terminalize_workflow_task(&pool, source_absent_task).await;
         sql::query(
-            "UPDATE horsies_workflow_phase2_pending
+            "UPDATE horsies_run_phase2_pending
              SET history_anchor = history_anchor + INTERVAL '90 days'
              WHERE task_id = $1",
         )
@@ -1180,7 +1180,7 @@ mod tests {
         );
         transaction.commit().await.unwrap();
         let still_pending: bool = sql::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM horsies_workflow_phase2_pending WHERE task_id = $1)",
+            "SELECT EXISTS (SELECT 1 FROM horsies_run_phase2_pending WHERE task_id = $1)",
         )
         .bind(source_absent_task)
         .fetch_one(&pool)
@@ -1194,7 +1194,7 @@ mod tests {
         seed_workflow_task(&pool, version_workflow, version_task, false).await;
         terminalize_workflow_task(&pool, version_task).await;
         sql::query(
-            "UPDATE horsies_workflow_phase2_pending
+            "UPDATE horsies_run_phase2_pending
              SET history_schema_version = 2 WHERE task_id = $1",
         )
         .bind(version_task)
@@ -1211,7 +1211,7 @@ mod tests {
         );
         transaction.commit().await.unwrap();
         let still_pending: bool = sql::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM horsies_workflow_phase2_pending WHERE task_id = $1)",
+            "SELECT EXISTS (SELECT 1 FROM horsies_run_phase2_pending WHERE task_id = $1)",
         )
         .bind(version_task)
         .fetch_one(&pool)
@@ -1226,15 +1226,15 @@ mod tests {
         terminalize_workflow_task(&pool, state_task).await;
         let mut transaction = pool.begin().await.unwrap();
         sql::query(
-            "ALTER TABLE horsies_workflow_phase2_pending
-             DROP CONSTRAINT horsies_workflow_phase2_pending_node_fkey",
+            "ALTER TABLE horsies_run_phase2_pending
+             DROP CONSTRAINT horsies_run_phase2_pending_node_fkey",
         )
         .execute(&mut *transaction)
         .await
         .unwrap();
         sql::query(
-            "DELETE FROM horsies_workflow_tasks
-             WHERE workflow_id = $1 AND task_index = 0",
+            "DELETE FROM horsies_graph_nodes
+             WHERE run_id = $1 AND node_index = 0",
         )
         .bind(state_workflow)
         .execute(&mut *transaction)
@@ -1248,7 +1248,7 @@ mod tests {
             Phase2DispositionKind::SourceStateConflict
         );
         let still_pending: bool = sql::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM horsies_workflow_phase2_pending WHERE task_id = $1)",
+            "SELECT EXISTS (SELECT 1 FROM horsies_run_phase2_pending WHERE task_id = $1)",
         )
         .bind(state_task)
         .fetch_one(&mut *transaction)
@@ -1265,7 +1265,7 @@ mod tests {
     #[tokio::test]
     async fn recovery_reads_the_kind_of_a_failure_record_and_fails_its_node() {
         let pool = crate::test_support::migrated_pool().await;
-        sql::query("DELETE FROM horsies_workflow_phase2_pending")
+        sql::query("DELETE FROM horsies_run_phase2_pending")
             .execute(&pool)
             .await
             .expect("clear pending rows before global recovery");
@@ -1290,7 +1290,7 @@ mod tests {
             [TerminalizationOutcome::Applied { .. }]
         ));
         let kind: String = sql::query_scalar(
-            "UPDATE horsies_workflow_phase2_pending
+            "UPDATE horsies_run_phase2_pending
              SET created_at = NOW() - INTERVAL '1 hour'
              WHERE task_id = $1
              RETURNING terminalization_kind",
@@ -1312,18 +1312,17 @@ mod tests {
         .expect("recovery pass");
 
         let node_status: String =
-            sql::query_scalar("SELECT status FROM horsies_workflow_tasks WHERE task_id = $1")
+            sql::query_scalar("SELECT status FROM horsies_graph_nodes WHERE task_id = $1")
                 .bind(task_id)
                 .fetch_one(&pool)
                 .await
                 .expect("read the node");
-        let records: i64 = sql::query_scalar(
-            "SELECT count(*) FROM horsies_workflow_phase2_pending WHERE task_id = $1",
-        )
-        .bind(task_id)
-        .fetch_one(&pool)
-        .await
-        .expect("count the phase-2 records");
+        let records: i64 =
+            sql::query_scalar("SELECT count(*) FROM horsies_run_phase2_pending WHERE task_id = $1")
+                .bind(task_id)
+                .fetch_one(&pool)
+                .await
+                .expect("count the phase-2 records");
         cleanup_case(&pool, workflow_id, task_id).await;
         assert_eq!(summary.considered, 1, "{summary:?}");
         assert_eq!(summary.applied, 1, "{summary:?}");
@@ -1342,7 +1341,7 @@ mod tests {
             seed_workflow_task(&pool, workflow_id, task_id, false).await;
             terminalize_workflow_task(&pool, task_id).await;
             sql::query(
-                "UPDATE horsies_workflow_phase2_pending
+                "UPDATE horsies_run_phase2_pending
                  SET result_digest = decode(repeat('ff', 32), 'hex'),
                      created_at = NOW() - $2::interval
                  WHERE task_id = $1",
@@ -1361,7 +1360,7 @@ mod tests {
         assert_eq!(summary.considered, 1);
         assert_eq!(summary.retained, 1);
         let attempts: Vec<i32> = sql::query_scalar(
-            "SELECT attempt_count FROM horsies_workflow_phase2_pending
+            "SELECT attempt_count FROM horsies_run_phase2_pending
              WHERE task_id = ANY($1::uuid[])
              ORDER BY created_at, task_id",
         )
@@ -1387,11 +1386,11 @@ mod tests {
     /// agree on schema version 2: the consumer refuses it
     /// (`SOURCE_VERSION_CONFLICT`), and the copy check accepts it. Two earlier
     /// passes retained the row; this pass reaches the bound of 3, the smallest
-    /// bound that `horsies_workflow_phase2_recover` takes (3..1000).
+    /// bound that `horsies_run_phase2_recover` takes (3..1000).
     #[tokio::test]
     async fn the_recovery_loop_quarantines_a_retaining_row_at_the_attempt_bound() {
         let pool = crate::test_support::migrated_pool().await;
-        sql::query("DELETE FROM horsies_workflow_phase2_pending")
+        sql::query("DELETE FROM horsies_run_phase2_pending")
             .execute(&pool)
             .await
             .expect("clear pending rows before global recovery");
@@ -1405,7 +1404,7 @@ mod tests {
             .await
             .expect("set the history schema version");
         sql::query(
-            "UPDATE horsies_workflow_phase2_pending
+            "UPDATE horsies_run_phase2_pending
              SET history_schema_version = 2
              WHERE task_id = $1",
         )
@@ -1433,9 +1432,9 @@ mod tests {
         let (source, attempts, failure_class, copies): (String, i32, Option<String>, i64) =
             sql::query_as(
                 "SELECT p.recovery_source, p.attempt_count, p.last_failure_class,
-                        (SELECT count(*) FROM horsies_workflow_phase2_quarantine AS q
+                        (SELECT count(*) FROM horsies_run_phase2_quarantine AS q
                          WHERE q.task_id = p.task_id)
-                 FROM horsies_workflow_phase2_pending AS p
+                 FROM horsies_run_phase2_pending AS p
                  WHERE p.task_id = $1",
             )
             .bind(task_id)
@@ -1450,7 +1449,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // horsies_workflow_phase2_recover and horsies_workflow_phase2_record_raise
+    // horsies_run_phase2_recover and horsies_run_phase2_record_raise
     // -----------------------------------------------------------------------
 
     /// A trigger that raises with `sqlstate` when a node of `workflow_id` is
@@ -1461,7 +1460,7 @@ mod tests {
             "CREATE OR REPLACE FUNCTION {name}() RETURNS trigger
              LANGUAGE plpgsql AS $body$
              BEGIN
-                 IF NEW.workflow_id = '{workflow_id}'::uuid AND NEW.status = 'COMPLETED' THEN
+                 IF NEW.run_id = '{workflow_id}'::uuid AND NEW.status = 'COMPLETED' THEN
                      RAISE EXCEPTION 'injected phase-2 recovery raise' USING ERRCODE = '{sqlstate}';
                  END IF;
                  RETURN NEW;
@@ -1472,7 +1471,7 @@ mod tests {
         .await
         .unwrap();
         sql::query(&format!(
-            "CREATE TRIGGER {name} BEFORE UPDATE ON horsies_workflow_tasks
+            "CREATE TRIGGER {name} BEFORE UPDATE ON horsies_graph_nodes
              FOR EACH ROW EXECUTE FUNCTION {name}()",
         ))
         .execute(pool)
@@ -1481,7 +1480,7 @@ mod tests {
     }
 
     async fn drop_trigger(pool: &TestPool, name: &str) {
-        sql::query(&format!("DROP TRIGGER {name} ON horsies_workflow_tasks"))
+        sql::query(&format!("DROP TRIGGER {name} ON horsies_graph_nodes"))
             .execute(pool)
             .await
             .unwrap();
@@ -1494,9 +1493,9 @@ mod tests {
     /// A completed workflow task whose phase-2 record is the only one, past
     /// any grace, with `attempts` stored. Earlier attempts were raises: a
     /// record with attempts holds the time and the class of the last one
-    /// (`horsies_workflow_phase2_pending_attempts`).
+    /// (`horsies_run_phase2_pending_attempts`).
     async fn lone_record(pool: &TestPool, workflow_id: Uuid, task_id: Uuid, attempts: i32) {
-        sql::query("DELETE FROM horsies_workflow_phase2_pending")
+        sql::query("DELETE FROM horsies_run_phase2_pending")
             .execute(pool)
             .await
             .expect("clear pending rows before global recovery");
@@ -1515,7 +1514,7 @@ mod tests {
         failure_class: &str,
     ) {
         sql::query(
-            "UPDATE horsies_workflow_phase2_pending
+            "UPDATE horsies_run_phase2_pending
              SET attempt_count = $2,
                  last_attempt_at = CASE WHEN $2 = 0 THEN NULL ELSE NOW() - INTERVAL '30 minutes' END,
                  last_failure_class = CASE WHEN $2 = 0 THEN NULL ELSE $3 END,
@@ -1533,7 +1532,7 @@ mod tests {
     /// The recovery source of a record.
     async fn recovery_source(pool: &TestPool, task_id: Uuid) -> String {
         sql::query_scalar(
-            "SELECT recovery_source FROM horsies_workflow_phase2_pending WHERE task_id = $1",
+            "SELECT recovery_source FROM horsies_run_phase2_pending WHERE task_id = $1",
         )
         .bind(task_id)
         .fetch_one(pool)
@@ -1545,7 +1544,7 @@ mod tests {
     async fn record_attempts(pool: &TestPool, task_id: Uuid) -> (i32, Option<String>) {
         sql::query_as(
             "SELECT attempt_count, last_failure_class
-             FROM horsies_workflow_phase2_pending WHERE task_id = $1",
+             FROM horsies_run_phase2_pending WHERE task_id = $1",
         )
         .bind(task_id)
         .fetch_one(pool)
@@ -1554,7 +1553,7 @@ mod tests {
     }
 
     /// A persistent raise at the bound fails the RUNNING workflow closed with
-    /// `WORKFLOW_RECOVERY_LIMIT_REACHED`, fails the record's node, adds the
+    /// `RUN_RECOVERY_LIMIT_REACHED`, fails the record's node, adds the
     /// attempt and quarantines the evidence.
     #[tokio::test]
     async fn a_raise_at_the_bound_fails_the_workflow_closed_and_quarantines() {
@@ -1574,8 +1573,8 @@ mod tests {
             "{summary:?}"
         );
         let (status, error_json, node_status): (String, Option<String>, String) = sql::query_as(
-            "SELECT w.status, w.error, n.status FROM horsies_workflows w
-             JOIN horsies_workflow_tasks n ON n.workflow_id = w.id AND n.task_index = 0
+            "SELECT w.status, w.error, n.status FROM horsies_runs w
+             JOIN horsies_graph_nodes n ON n.run_id = w.id AND n.node_index = 0
              WHERE w.id = $1",
         )
         .bind(workflow_id)
@@ -1589,10 +1588,7 @@ mod tests {
         let error: crate::core::TaskError =
             serde_json::from_str(&error_json.expect("the limit stores the workflow error"))
                 .unwrap();
-        assert_eq!(
-            error.error_code.to_string(),
-            "WORKFLOW_RECOVERY_LIMIT_REACHED"
-        );
+        assert_eq!(error.error_code.to_string(), "RUN_RECOVERY_LIMIT_REACHED");
         assert_eq!(
             error
                 .data_value()
@@ -1601,7 +1597,7 @@ mod tests {
         );
         let (source, attempts): (String, i32) = sql::query_as(
             "SELECT recovery_source, attempt_count
-             FROM horsies_workflow_phase2_pending WHERE task_id = $1",
+             FROM horsies_run_phase2_pending WHERE task_id = $1",
         )
         .bind(task_id)
         .fetch_one(&pool)
@@ -1634,60 +1630,59 @@ mod tests {
         cleanup_case(&pool, workflow_id, task_id).await;
     }
 
-    /// A raise that would reach the bound while the workflow is PENDING or
-    /// PAUSED is not recorded: nothing is written, and a pass after a resume
-    /// raises again.
+    /// A raise that would reach the bound while the workflow is PAUSED is
+    /// not recorded: nothing is written, and a pass after a resume raises
+    /// again.
     #[tokio::test]
-    async fn a_raise_at_the_bound_of_a_pending_or_paused_workflow_is_not_recorded() {
+    async fn a_raise_at_the_bound_of_a_paused_workflow_is_not_recorded() {
         let pool = crate::test_support::migrated_pool().await;
         let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
         let failure = CandidateFailure::Error(WorkflowError::Validation("raised".to_owned()));
-        for status in ["PENDING", "PAUSED"] {
-            let workflow_id = Uuid::new_v4();
-            let task_id = Uuid::new_v4();
-            lone_record(&pool, workflow_id, task_id, 2).await;
-            sql::query("UPDATE horsies_workflows SET status = $2 WHERE id = $1")
-                .bind(workflow_id)
-                .bind(status)
-                .execute(&pool)
-                .await
-                .unwrap();
-            let source_before = recovery_source(&pool, task_id).await;
+        let status = "PAUSED";
+        let workflow_id = Uuid::new_v4();
+        let task_id = Uuid::new_v4();
+        lone_record(&pool, workflow_id, task_id, 2).await;
+        sql::query("UPDATE horsies_runs SET status = $2 WHERE id = $1")
+            .bind(workflow_id)
+            .bind(status)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let source_before = recovery_source(&pool, task_id).await;
 
-            let record = record_raise(&broker, task_id, 3, &failure)
-                .await
-                .expect("record the raise");
+        let record = record_raise(&broker, task_id, 3, &failure)
+            .await
+            .expect("record the raise");
 
-            assert_eq!(
-                record,
-                RaiseRecord::NotRecorded { attempt_count: 2 },
-                "{status}"
-            );
-            assert_eq!(
-                record_attempts(&pool, task_id).await,
-                (2, Some("RAISED".to_owned())),
-                "{status}"
-            );
-            assert_eq!(
-                recovery_source(&pool, task_id).await,
-                source_before,
-                "{status}"
-            );
-            assert_eq!(
-                record_node(&pool, workflow_id).await,
-                ("RUNNING".to_owned(), None),
-                "{status}"
-            );
-            assert_eq!(ended_workflow(&pool, workflow_id).await.0, status);
-            cleanup_case(&pool, workflow_id, task_id).await;
-        }
+        assert_eq!(
+            record,
+            RaiseRecord::NotRecorded { attempt_count: 2 },
+            "{status}"
+        );
+        assert_eq!(
+            record_attempts(&pool, task_id).await,
+            (2, Some("RAISED".to_owned())),
+            "{status}"
+        );
+        assert_eq!(
+            recovery_source(&pool, task_id).await,
+            source_before,
+            "{status}"
+        );
+        assert_eq!(
+            record_node(&pool, workflow_id).await,
+            ("RUNNING".to_owned(), None),
+            "{status}"
+        );
+        assert_eq!(ended_workflow(&pool, workflow_id).await.0, status);
+        cleanup_case(&pool, workflow_id, task_id).await;
     }
 
     /// Ends the workflow of a record with `status`, with a stored error and
     /// a completion time an hour ago.
     async fn end_workflow(pool: &TestPool, workflow_id: Uuid, status: &str) {
         sql::query(
-            "UPDATE horsies_workflows
+            "UPDATE horsies_runs
              SET status = $2, error = '{\"error_code\":\"ENDED_BEFORE\"}',
                  completed_at = NOW() - INTERVAL '1 hour', updated_at = NOW()
              WHERE id = $1",
@@ -1708,7 +1703,7 @@ mod tests {
         Option<String>,
         Option<chrono::DateTime<chrono::Utc>>,
     ) {
-        sql::query_as("SELECT status, error, completed_at FROM horsies_workflows WHERE id = $1")
+        sql::query_as("SELECT status, error, completed_at FROM horsies_runs WHERE id = $1")
             .bind(workflow_id)
             .fetch_one(pool)
             .await
@@ -1718,8 +1713,8 @@ mod tests {
     /// The status and result of the node at index 0 of a record's workflow.
     async fn record_node(pool: &TestPool, workflow_id: Uuid) -> (String, Option<String>) {
         sql::query_as(
-            "SELECT status, result FROM horsies_workflow_tasks
-             WHERE workflow_id = $1 AND task_index = 0",
+            "SELECT status, result FROM horsies_graph_nodes
+             WHERE run_id = $1 AND node_index = 0",
         )
         .bind(workflow_id)
         .fetch_one(pool)
@@ -1733,8 +1728,8 @@ mod tests {
         workflow_id: Uuid,
     ) -> Option<chrono::DateTime<chrono::Utc>> {
         sql::query_scalar(
-            "SELECT completed_at FROM horsies_workflow_tasks
-             WHERE workflow_id = $1 AND task_index = 0",
+            "SELECT completed_at FROM horsies_graph_nodes
+             WHERE run_id = $1 AND node_index = 0",
         )
         .bind(workflow_id)
         .fetch_one(pool)
@@ -1795,7 +1790,7 @@ mod tests {
             assert_eq!(node_status, "FAILED", "{status}");
             assert_eq!(
                 limit_code_of(node_result),
-                "WORKFLOW_RECOVERY_LIMIT_REACHED",
+                "RUN_RECOVERY_LIMIT_REACHED",
                 "{status}"
             );
             assert_eq!(record_attempts(&pool, task_id).await.0, 3, "{status}");
@@ -1825,9 +1820,9 @@ mod tests {
         lone_record(&pool, workflow_id, task_id, 2).await;
         end_workflow(&pool, workflow_id, "CANCELLED").await;
         sql::query(
-            "UPDATE horsies_workflow_tasks
+            "UPDATE horsies_graph_nodes
              SET status = 'SKIPPED', completed_at = NOW() - INTERVAL '2 hours'
-             WHERE workflow_id = $1 AND task_index = 0",
+             WHERE run_id = $1 AND node_index = 0",
         )
         .bind(workflow_id)
         .execute(&pool)
@@ -1907,10 +1902,7 @@ mod tests {
         );
         let (node_status, node_result) = record_node(&pool, workflow_id).await;
         assert_eq!(node_status, "FAILED");
-        assert_eq!(
-            limit_code_of(node_result),
-            "WORKFLOW_RECOVERY_LIMIT_REACHED"
-        );
+        assert_eq!(limit_code_of(node_result), "RUN_RECOVERY_LIMIT_REACHED");
         assert_eq!(ended_workflow(&pool, workflow_id).await.0, "CANCELLED");
         assert_eq!(
             (
@@ -1962,14 +1954,14 @@ mod tests {
         let task_id = Uuid::new_v4();
         lone_record(&pool, workflow_id, task_id, 0).await;
         sql::query(
-            "INSERT INTO horsies_workflow_tasks (
-                downstream_subworkflow, id, workflow_id, task_index, node_id, task_name, input,
-                queue_name, priority, dependencies, allow_failed_deps, join_type, status,
-                is_subworkflow, sub_workflow_name, sub_definition_key, sub_workflow_params,
+            "INSERT INTO horsies_graph_nodes (
+                downstream_child_graph, id, run_id, node_index, node_id, task_name, input,
+                queue_name, priority, dependencies, allow_failed_dependencies, join_type, status,
+                node_kind, child_workflow_name, child_builder_name, child_input_given,
                 created_at
             ) VALUES (
-                'NONE', $1, $2, 1, 'child', 'p7_phase2_child', '{}', 'default', 100, '{0}', FALSE,
-                'all', 'PENDING', TRUE, 'p7_phase2_child', 'tests.p7.phase2.child.v1',
+                'NONE', $1, $2, 1, 'child', 'p7_phase2_child', '{}', 'default', 100, '{0}', 'NONE',
+                'all', 'PENDING', 'CHILD_GRAPH', 'p7_phase2_child', 'tests.p7.phase2.child.v1',
                 'NOT_GIVEN', NOW()
             )",
         )
@@ -1983,8 +1975,8 @@ mod tests {
 
         assert_eq!((summary.applied, summary.failed), (1, 0), "{summary:?}");
         let (status, result): (String, Option<String>) = sql::query_as(
-            "SELECT status, result FROM horsies_workflow_tasks
-             WHERE workflow_id = $1 AND task_index = 1",
+            "SELECT status, result FROM horsies_graph_nodes
+             WHERE run_id = $1 AND node_index = 1",
         )
         .bind(workflow_id)
         .fetch_one(&pool)
@@ -1996,7 +1988,7 @@ mod tests {
         let crate::core::TaskResult::Err(error) = stored else {
             panic!("the failed node stores an error");
         };
-        assert_eq!(error.error_code.to_string(), "SUBWORKFLOW_LOAD_FAILED");
+        assert_eq!(error.error_code.to_string(), "CHILD_GRAPH_LOAD_FAILED");
         cleanup_case(&pool, workflow_id, task_id).await;
     }
 
@@ -2257,7 +2249,7 @@ mod tests {
             ("NODE_FAILURE", Some("the real one"), with_message),
             ("RATE_LIMITED", None, without_message),
         ] {
-            sql::query("DELETE FROM horsies_workflow_phase2_pending")
+            sql::query("DELETE FROM horsies_run_phase2_pending")
                 .execute(&pool)
                 .await
                 .expect("clear pending rows before global recovery");
@@ -2283,7 +2275,7 @@ mod tests {
                 "{code}: {outcomes:?}"
             );
             sql::query(
-                "UPDATE horsies_workflow_phase2_pending
+                "UPDATE horsies_run_phase2_pending
                  SET created_at = NOW() - INTERVAL '1 hour'
                  WHERE task_id = $1",
             )
@@ -2302,13 +2294,12 @@ mod tests {
             .await
             .expect("recovery pass");
 
-            let (node_status, node_result): (String, Option<String>) = sql::query_as(
-                "SELECT status, result FROM horsies_workflow_tasks WHERE task_id = $1",
-            )
-            .bind(task_id)
-            .fetch_one(&pool)
-            .await
-            .expect("read the node");
+            let (node_status, node_result): (String, Option<String>) =
+                sql::query_as("SELECT status, result FROM horsies_graph_nodes WHERE task_id = $1")
+                    .bind(task_id)
+                    .fetch_one(&pool)
+                    .await
+                    .expect("read the node");
             cleanup_case(&pool, workflow_id, task_id).await;
             assert_eq!(summary.applied, 1, "{code}: {summary:?}");
             assert_eq!(node_status, "FAILED", "{code}");

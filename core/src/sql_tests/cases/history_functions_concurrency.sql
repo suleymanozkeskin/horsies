@@ -27,11 +27,11 @@ SET TimeZone = 'UTC';
 -- Stand-ins for the published readers, as in history_functions_cases.sql.
 CREATE FUNCTION horsies_task_provenance_staged(p_task_id uuid)
 RETURNS TABLE (
-    task_id uuid, status text, terminal_at timestamptz, terminalization_kind text, is_workflow_task boolean,
+    task_id uuid, status text, terminal_at timestamptz, terminalization_kind text, task_origin text,
     command_fingerprint_version smallint, command_fingerprint bytea, sent_at timestamptz
 )
 LANGUAGE sql STABLE AS $$
-    SELECT h.task_id, h.status::text, h.terminal_at, h.terminalization_kind::text, h.is_workflow_task,
+    SELECT h.task_id, h.status::text, h.terminal_at, h.terminalization_kind::text, h.task_origin,
         h.command_fingerprint_version, h.command_fingerprint, h.sent_at
     FROM horsies_task_history AS h WHERE h.task_id = p_task_id LIMIT 1
 $$;
@@ -108,7 +108,7 @@ LANGUAGE sql AS $$
         created_at, command_fingerprint_version, command_fingerprint, idempotency_key_digest, status, enqueued_at,
         claimed_at, claimed_by_worker_id, claim_expires_at, started_at, finalizing_at, finalizing_by_worker_id,
         worker_pid, worker_hostname, worker_process_name, retry_count, max_retries, next_retry_at, good_until,
-        is_workflow_task, updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
+        task_origin, updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
     ) VALUES (
         p_id, 'fixture.task', 'default', 50, '{"c":1}', NULL, 'ISOLATED', p_class, now(), now(),
         CASE WHEN p_is_workflow THEN NULL ELSE 1::smallint END,
@@ -118,7 +118,7 @@ LANGUAGE sql AS $$
         CASE WHEN p_status = 'PENDING' THEN NULL ELSE 'w1' END,
         CASE WHEN p_status = 'CLAIMED' THEN now() + interval '1 minute' END,
         CASE WHEN p_status = 'RUNNING' THEN now() END,
-        NULL, NULL, NULL, NULL, NULL, 0, 3, NULL, NULL, p_is_workflow, now(), TRUE, NULL, NULL
+        NULL, NULL, NULL, NULL, NULL, 0, 3, NULL, NULL, CASE WHEN p_is_workflow THEN 'GRAPH_NODE' ELSE 'PLAIN' END, now(), TRUE, NULL, NULL
     )
 $$;
 
@@ -158,25 +158,25 @@ INSERT INTO fixture_ids VALUES
     ('notified', horsies_uuidv7()), ('batch_1', horsies_uuidv7()), ('batch_2', horsies_uuidv7()),
     ('source', horsies_uuidv7());
 
-INSERT INTO horsies_workflows (
-    id, name, definition_key, status, on_error, output_task_index, success_policy, result, error,
-    parent_workflow_id, parent_task_index, root_workflow_id, depth, sent_at, created_at, started_at,
-    completed_at, updated_at
+INSERT INTO horsies_runs (
+    id, name, definition_key, status, on_error, output_node_index, success_policy, result, error,
+    parent_run_id, parent_node_index, root_run_id, depth, sent_at, created_at, started_at,
+    completed_at, updated_at, form, build_stage
 ) VALUES (
-    (SELECT id FROM fixture_ids WHERE name = 'workflow'), 'fixture.workflow', NULL, 'RUNNING', 'fail', NULL, NULL,
-    NULL, NULL, NULL, NULL, (SELECT id FROM fixture_ids WHERE name = 'workflow'), 0, now(), now(), now(), NULL, now()
+    (SELECT id FROM fixture_ids WHERE name = 'workflow'), 'fixture.workflow', NULL, 'ACTIVE', 'fail', NULL, NULL,
+    NULL, NULL, NULL, NULL, (SELECT id FROM fixture_ids WHERE name = 'workflow'), 0, now(), now(), now(), NULL, now(), 'GRAPH', 'BUILT'
 );
 SELECT fixture_task((SELECT id FROM fixture_ids WHERE name = 'waiting'), 'RUNNING', 'forever', TRUE);
-INSERT INTO horsies_workflow_tasks (
-    downstream_subworkflow, id, workflow_id, task_index, node_id, task_name, input, queue_name, priority,
+INSERT INTO horsies_graph_nodes (
+    downstream_child_graph, id, run_id, node_index, node_id, task_name, input, queue_name, priority,
     dependencies, args_from,
-    workflow_ctx_from, allow_failed_deps, join_type, min_success, task_options, max_retries, execution,
-    good_until, retention_class_key, status, task_id, is_subworkflow, sub_workflow_id, sub_workflow_name,
-    sub_definition_key, sub_workflow_summary, result, error, created_at, started_at, completed_at
+    context_from, allow_failed_dependencies, join_type, min_success, task_options, max_retries, execution,
+    good_until, retention_class_key, status, task_id, node_kind, child_run_id, child_workflow_name,
+    child_builder_name, child_run_summary, result, error, created_at, started_at, completed_at
 ) VALUES (
     'NONE', (SELECT id FROM fixture_ids WHERE name = 'node'), (SELECT id FROM fixture_ids WHERE name = 'workflow'), 0,
-    'node_0', 'fixture.task', '{"x":1}', 'default', 50, '{}', NULL, NULL, FALSE, 'all', NULL, NULL, 3, 'ISOLATED',
-    NULL, 'forever', 'RUNNING', (SELECT id FROM fixture_ids WHERE name = 'waiting'), FALSE, NULL, NULL, NULL, NULL,
+    'node_0', 'fixture.task', '{"x":1}', 'default', 50, '{}', NULL, NULL, 'NONE', 'all', NULL, NULL, 3, 'ISOLATED',
+    NULL, 'forever', 'RUNNING', (SELECT id FROM fixture_ids WHERE name = 'waiting'), 'TASK', NULL, NULL, NULL, NULL,
     NULL, NULL, now(), now(), NULL
 );
 SELECT fixture_task((SELECT id FROM fixture_ids WHERE name = 'notified'), 'RUNNING', 'forever', FALSE);
@@ -207,20 +207,20 @@ SELECT fixture_task((SELECT id FROM fixture_ids WHERE name = 'leaf_row'), 'RUNNI
 SELECT fixture_task((SELECT id FROM fixture_ids WHERE name = 'leaf_batch'), 'PENDING', 'standard_1d', TRUE);
 SELECT fixture_task((SELECT id FROM fixture_ids WHERE name = 'leaf_neighbour'), 'RUNNING', 'standard_1d', FALSE);
 SELECT fixture_task((SELECT id FROM fixture_ids WHERE name = 'during_row'), 'RUNNING', 'standard_1d', FALSE);
-INSERT INTO horsies_workflow_tasks (
-    downstream_subworkflow, id, workflow_id, task_index, node_id, task_name, input, queue_name, priority,
+INSERT INTO horsies_graph_nodes (
+    downstream_child_graph, id, run_id, node_index, node_id, task_name, input, queue_name, priority,
     dependencies, args_from,
-    workflow_ctx_from, allow_failed_deps, join_type, min_success, task_options, max_retries, execution,
-    good_until, retention_class_key, status, task_id, is_subworkflow, sub_workflow_id, sub_workflow_name,
-    sub_definition_key, sub_workflow_summary, result, error, created_at, started_at, completed_at
+    context_from, allow_failed_dependencies, join_type, min_success, task_options, max_retries, execution,
+    good_until, retention_class_key, status, task_id, node_kind, child_run_id, child_workflow_name,
+    child_builder_name, child_run_summary, result, error, created_at, started_at, completed_at
 )
 SELECT
     'NONE', (SELECT id FROM fixture_ids WHERE name = n.task || '_node'), (SELECT id FROM fixture_ids WHERE name = 'workflow'),
-    n.task_index, 'node_' || n.task_index, 'fixture.task', '{"x":1}', 'default', 50, '{}', NULL, NULL, FALSE, 'all',
-    NULL, NULL, 3, 'ISOLATED', NULL, 'standard_1d', n.status, (SELECT id FROM fixture_ids WHERE name = n.task), FALSE,
+    n.node_index, 'node_' || n.node_index, 'fixture.task', '{"x":1}', 'default', 50, '{}', NULL, NULL, 'NONE', 'all',
+    NULL, NULL, 3, 'ISOLATED', NULL, 'standard_1d', n.status, (SELECT id FROM fixture_ids WHERE name = n.task), 'TASK',
     NULL, NULL, NULL, NULL, NULL, NULL, now(), now(), NULL
 FROM (VALUES ('leaf_row', 1, 'RUNNING'), ('leaf_batch', 3, 'ENQUEUED'))
-    AS n(task, task_index, status);
+    AS n(task, node_index, status);
 
 -- The caller side of a single move at a given terminal time (the horsies_tasks overload).
 CREATE FUNCTION fixture_move_at(p_id uuid, p_terminal_at timestamptz) RETURNS void LANGUAGE plpgsql AS $$
@@ -288,7 +288,7 @@ CREATE FUNCTION fixture_place(p_name text) RETURNS text LANGUAGE sql AS $$
     SELECT concat_ws(',',
         CASE WHEN EXISTS (SELECT 1 FROM horsies_tasks WHERE id = f.id) THEN 'live' END,
         CASE WHEN EXISTS (SELECT 1 FROM horsies_task_history WHERE task_id = f.id) THEN 'history' END,
-        CASE WHEN EXISTS (SELECT 1 FROM horsies_workflow_phase2_pending WHERE task_id = f.id) THEN 'pending' END)
+        CASE WHEN EXISTS (SELECT 1 FROM horsies_run_phase2_pending WHERE task_id = f.id) THEN 'pending' END)
     FROM fixture_ids AS f WHERE f.name = p_name
 $$;
 
@@ -309,7 +309,7 @@ $setup$);
 -- live row, then waits on the node row.
 SELECT dblink_exec('a', 'BEGIN');
 SELECT * FROM dblink('a', format(
-    'SELECT 1 FROM horsies_workflow_tasks WHERE task_id = (SELECT id FROM fixture_ids WHERE name = %L) FOR UPDATE',
+    'SELECT 1 FROM horsies_graph_nodes WHERE task_id = (SELECT id FROM fixture_ids WHERE name = %L) FOR UPDATE',
     'waiting'
 )) AS t(one integer);
 SELECT set_config('fixture.pid_b', fixture_peer_pid('b')::text, false);
@@ -337,7 +337,7 @@ SELECT fixture_check(
     'move lock order: after the node row is free, the move completes with its pending row',
     (SELECT moved FROM dblink('a', $q$
         SELECT EXISTS (SELECT 1 FROM horsies_task_history WHERE task_id = f.id)
-               AND EXISTS (SELECT 1 FROM horsies_workflow_phase2_pending WHERE task_id = f.id)
+               AND EXISTS (SELECT 1 FROM horsies_run_phase2_pending WHERE task_id = f.id)
                AND NOT EXISTS (SELECT 1 FROM horsies_tasks WHERE id = f.id)
         FROM fixture_ids AS f WHERE f.name = 'waiting'
     $q$) AS t(moved boolean))

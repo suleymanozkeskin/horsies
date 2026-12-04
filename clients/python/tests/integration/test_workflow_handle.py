@@ -25,10 +25,10 @@ from horsies.core.models.schema_mode import SchemaMode
 from horsies.core.models.outcome import (
     Failed,
     ReadDatabaseError,
+    ReadGraphContextMissingId,
     ReadNodeNotFound,
     ReadResultNotReady,
     ReadWaitTimeout,
-    ReadWorkflowContextMissingId,
     ReadWorkflowNotFound,
     Succeeded,
 )
@@ -106,7 +106,7 @@ async def _workflow_completed_at(
     await session.commit()
     return (
         await session.execute(
-            text('SELECT completed_at FROM horsies_workflows WHERE id = :id'),
+            text('SELECT completed_at FROM horsies_runs WHERE id = :id'),
             {'id': workflow_id},
         )
     ).scalar_one()
@@ -144,7 +144,7 @@ class TestWorkflowHandleStatus:
 
         status_r = await handle.status_async()
         assert is_ok(status_r)
-        assert status_r.ok_value == WorkflowStatus.RUNNING
+        assert status_r.ok_value == WorkflowStatus.ACTIVE
 
 
     async def test_status_nonexistent_returns_not_found(
@@ -212,8 +212,8 @@ class TestWorkflowHandleGet:
         row = (
             await session.execute(
                 text("""
-                    SELECT status, completed_at FROM horsies_workflow_tasks
-                    WHERE workflow_id = :wf_id AND task_index = 1
+                    SELECT status, completed_at FROM horsies_graph_nodes
+                    WHERE run_id = :wf_id AND node_index = 1
                 """),
                 {'wf_id': handle.workflow_id},
             )
@@ -259,7 +259,7 @@ class TestWorkflowHandleGet:
         broker: PostgresBroker,
         app: Horsies,
     ) -> None:
-        """get_async() returns WORKFLOW_CANCELLED error after cancellation."""
+        """get_async() returns RUN_CANCELLED error after cancellation."""
         task_a = make_simple_task(app, 'get_cancelled_a')
         task_b = make_simple_task(app, 'get_cancelled_b')
 
@@ -278,7 +278,7 @@ class TestWorkflowHandleGet:
         result = await handle.get_async(wait_ms=1000)
         match result:
             case Ok(Failed(error=error)):
-                assert error.code is OutcomeCode.WORKFLOW_CANCELLED
+                assert error.code is OutcomeCode.RUN_CANCELLED
             case _:
                 pytest.fail(f'expected a failed outcome, got {result!r}')
 
@@ -366,7 +366,7 @@ class TestWorkflowHandleResults:
         broker: PostgresBroker,
         app: Horsies,
     ) -> None:
-        """result_for_async() returns WORKFLOW_CONTEXT_MISSING_ID when node_id is None."""
+        """result_for_async() returns GRAPH_CONTEXT_MISSING_ID when node_id is None."""
         task_a = make_simple_task(app, 'result_for_no_id_a')
 
         node_a = TaskNode(function=task_a, kwargs={'value': 1})
@@ -383,10 +383,10 @@ class TestWorkflowHandleResults:
 
         result = await handle.result_for_async(orphan_node)
         match result:
-            case Err(ReadWorkflowContextMissingId(message=message)):
+            case Err(ReadGraphContextMissingId(message=message)):
                 assert 'node_id is not set' in message
             case _:
-                pytest.fail(f'expected Err(ReadWorkflowContextMissingId), got {result!r}')
+                pytest.fail(f'expected Err(ReadGraphContextMissingId), got {result!r}')
 
     async def test_results_empty_when_no_tasks_completed(
         self,
@@ -549,24 +549,24 @@ class TestWorkflowHandleSubWorkflowFields:
         child_wf_id = str(uuid.uuid4())
         await session.execute(
             text("""
-                INSERT INTO horsies_workflows
-                    (id, name, status, on_error, depth, parent_workflow_id,
-                     parent_task_index, root_workflow_id, sent_at, created_at,
-                     updated_at)
-                VALUES (:child_id, 'child_wf', 'RUNNING', 'fail', 1, :wf_id, 0,
-                        :wf_id, NOW(), NOW(), NOW())
+                INSERT INTO horsies_runs
+                    (id, name, status, on_error, depth, parent_run_id,
+                     parent_node_index, root_run_id, sent_at, created_at,
+                     updated_at, form, build_stage)
+                VALUES (:child_id, 'child_wf', 'ACTIVE', 'fail', 1, :wf_id, 0,
+                        :wf_id, NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')
             """),
             {'child_id': child_wf_id, 'wf_id': handle.workflow_id},
         )
         # Simulate: engine linked a child workflow to this node
         await session.execute(
             text("""
-                UPDATE horsies_workflow_tasks
-                SET is_subworkflow = TRUE, sub_workflow_id = :child_id,
+                UPDATE horsies_graph_nodes
+                SET node_kind = 'CHILD_GRAPH', child_run_id = :child_id,
                     task_id = NULL, max_retries = NULL, execution = NULL,
                     good_until = NULL, retention_class_key = NULL,
-                    sub_workflow_params = 'NOT_GIVEN'
-                WHERE workflow_id = :wf_id AND task_index = 0
+                    child_input_given = 'NOT_GIVEN'
+                WHERE run_id = :wf_id AND node_index = 0
             """),
             {'child_id': child_wf_id, 'wf_id': handle.workflow_id},
         )
@@ -597,12 +597,12 @@ class TestWorkflowHandleSubWorkflowFields:
         child_wf_id = str(uuid.uuid4())
         await session.execute(
             text("""
-                INSERT INTO horsies_workflows
-                    (id, name, status, on_error, depth, parent_workflow_id,
-                     parent_task_index, root_workflow_id, sent_at, created_at,
-                     updated_at)
+                INSERT INTO horsies_runs
+                    (id, name, status, on_error, depth, parent_run_id,
+                     parent_node_index, root_run_id, sent_at, created_at,
+                     updated_at, form, build_stage)
                 VALUES (:child_id, 'child_wf', 'COMPLETED', 'fail', 1, :wf_id, 0,
-                        :wf_id, NOW(), NOW(), NOW())
+                        :wf_id, NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')
             """),
             {'child_id': child_wf_id, 'wf_id': handle.workflow_id},
         )
@@ -616,14 +616,14 @@ class TestWorkflowHandleSubWorkflowFields:
         )
         await session.execute(
             text("""
-                UPDATE horsies_workflow_tasks
-                SET is_subworkflow = TRUE,
-                    sub_workflow_id = :child_id,
-                    sub_workflow_summary = :summary,
+                UPDATE horsies_graph_nodes
+                SET node_kind = 'CHILD_GRAPH',
+                    child_run_id = :child_id,
+                    child_run_summary = :summary,
                     task_id = NULL, max_retries = NULL, execution = NULL,
                     good_until = NULL, retention_class_key = NULL,
-                    sub_workflow_params = 'NOT_GIVEN'
-                WHERE workflow_id = :wf_id AND task_index = 0
+                    child_input_given = 'NOT_GIVEN'
+                WHERE run_id = :wf_id AND node_index = 0
             """),
             {
                 'child_id': child_wf_id,
@@ -666,25 +666,25 @@ class TestWorkflowHandleSubWorkflowFields:
         child_wf_id = str(uuid.uuid4())
         await session.execute(
             text("""
-                INSERT INTO horsies_workflows
-                    (id, name, status, on_error, depth, parent_workflow_id,
-                     parent_task_index, root_workflow_id, sent_at, created_at,
-                     updated_at)
+                INSERT INTO horsies_runs
+                    (id, name, status, on_error, depth, parent_run_id,
+                     parent_node_index, root_run_id, sent_at, created_at,
+                     updated_at, form, build_stage)
                 VALUES (:child_id, 'child_wf', 'FAILED', 'fail', 1, :wf_id, 0,
-                        :wf_id, NOW(), NOW(), NOW())
+                        :wf_id, NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')
             """),
             {'child_id': child_wf_id, 'wf_id': handle.workflow_id},
         )
         await session.execute(
             text("""
-                UPDATE horsies_workflow_tasks
-                SET is_subworkflow = TRUE,
-                    sub_workflow_id = :child_id,
-                    sub_workflow_summary = :summary,
+                UPDATE horsies_graph_nodes
+                SET node_kind = 'CHILD_GRAPH',
+                    child_run_id = :child_id,
+                    child_run_summary = :summary,
                     task_id = NULL, max_retries = NULL, execution = NULL,
                     good_until = NULL, retention_class_key = NULL,
-                    sub_workflow_params = 'NOT_GIVEN'
-                WHERE workflow_id = :wf_id AND task_index = 0
+                    child_input_given = 'NOT_GIVEN'
+                WHERE run_id = :wf_id AND node_index = 0
             """),
             {
                 'child_id': child_wf_id,
@@ -726,25 +726,25 @@ class TestWorkflowHandleSubWorkflowFields:
         child_wf_id = str(uuid.uuid4())
         await session.execute(
             text("""
-                INSERT INTO horsies_workflows
-                    (id, name, status, on_error, depth, parent_workflow_id,
-                     parent_task_index, root_workflow_id, sent_at, created_at,
-                     updated_at)
+                INSERT INTO horsies_runs
+                    (id, name, status, on_error, depth, parent_run_id,
+                     parent_node_index, root_run_id, sent_at, created_at,
+                     updated_at, form, build_stage)
                 VALUES (:child_id, 'child_wf', 'COMPLETED', 'fail', 1, :wf_id, 0,
-                        :wf_id, NOW(), NOW(), NOW())
+                        :wf_id, NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')
             """),
             {'child_id': child_wf_id, 'wf_id': handle.workflow_id},
         )
         await session.execute(
             text("""
-                UPDATE horsies_workflow_tasks
-                SET is_subworkflow = TRUE,
-                    sub_workflow_id = :child_id,
-                    sub_workflow_summary = :summary,
+                UPDATE horsies_graph_nodes
+                SET node_kind = 'CHILD_GRAPH',
+                    child_run_id = :child_id,
+                    child_run_summary = :summary,
                     task_id = NULL, max_retries = NULL, execution = NULL,
                     good_until = NULL, retention_class_key = NULL,
-                    sub_workflow_params = 'NOT_GIVEN'
-                WHERE workflow_id = :wf_id AND task_index = 0
+                    child_input_given = 'NOT_GIVEN'
+                WHERE run_id = :wf_id AND node_index = 0
             """),
             {
                 'child_id': child_wf_id,
@@ -815,13 +815,13 @@ class TestWorkflowHandleCancel:
         child_workflow_id = str(uuid.uuid4())
         await session.execute(
             text("""
-                INSERT INTO horsies_workflows
-                    (id, name, status, on_error, depth, parent_workflow_id,
-                     parent_task_index, root_workflow_id, sent_at, created_at,
-                     started_at, updated_at)
+                INSERT INTO horsies_runs
+                    (id, name, status, on_error, depth, parent_run_id,
+                     parent_node_index, root_run_id, sent_at, created_at,
+                     started_at, updated_at, form, build_stage)
                 VALUES
                     (:child_id, 'cancel_completed_at_child', 'PAUSED', 'fail', 1,
-                     :parent_id, 0, :parent_id, NOW(), NOW(), NOW(), NOW())
+                     :parent_id, 0, :parent_id, NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')
             """),
             {'child_id': child_workflow_id, 'parent_id': handle.workflow_id},
         )
@@ -833,7 +833,7 @@ class TestWorkflowHandleCancel:
         rows = (
             await session.execute(
                 text("""
-                    SELECT id, status, completed_at FROM horsies_workflows
+                    SELECT id, status, completed_at FROM horsies_runs
                     WHERE id IN (:root_id, :child_id)
                 """),
                 {'root_id': handle.workflow_id, 'child_id': child_workflow_id},
@@ -896,13 +896,13 @@ class TestWorkflowHandleCancel:
         rows = (
             await session.execute(
                 text("""
-                    SELECT task_index, status, completed_at FROM horsies_workflow_tasks
-                    WHERE workflow_id = :wf_id ORDER BY task_index
+                    SELECT node_index, status, completed_at FROM horsies_graph_nodes
+                    WHERE run_id = :wf_id ORDER BY node_index
                 """),
                 {'wf_id': handle.workflow_id},
             )
         ).fetchall()
-        assert [(row.task_index, row.status) for row in rows] == [
+        assert [(row.node_index, row.status) for row in rows] == [
             (0, 'SKIPPED'), (1, 'SKIPPED'),
         ]
         assert all(row.completed_at is not None for row in rows), rows
@@ -918,7 +918,7 @@ class TestWorkflowHandleCancel:
     ) -> None:
         """N6 regression: cancel locks the workflow row before workflow_tasks.
 
-        The node finish (horsies_workflow_node_finish) locks the workflow
+        The node finish (horsies_run_node_finish) locks the workflow
         row, then the workflow_task row. A peer transaction holds locks in that order
         while cancel runs concurrently. With the correct cancel order,
         cancel waits on the workflow row holding no workflow_task locks,
@@ -939,7 +939,7 @@ class TestWorkflowHandleCancel:
             # Completion order, step 1: workflow row lock (the found CTE's
             # FOR UPDATE OF w).
             await peer.execute(
-                text('SELECT id FROM horsies_workflows WHERE id = :wf_id FOR UPDATE'),
+                text('SELECT id FROM horsies_runs WHERE id = :wf_id FOR UPDATE'),
                 {'wf_id': handle.workflow_id},
             )
 
@@ -956,8 +956,8 @@ class TestWorkflowHandleCancel:
             await asyncio.wait_for(
                 peer.execute(
                     text("""
-                        SELECT id FROM horsies_workflow_tasks
-                        WHERE workflow_id = :wf_id AND task_index = 0
+                        SELECT id FROM horsies_graph_nodes
+                        WHERE run_id = :wf_id AND node_index = 0
                         FOR UPDATE
                     """),
                     {'wf_id': handle.workflow_id},
@@ -993,14 +993,14 @@ class TestWorkflowHandleCancel:
         child_workflow_id = str(uuid.uuid4())
         await session.execute(
             text("""
-                INSERT INTO horsies_workflows
-                    (id, name, status, on_error, depth, parent_workflow_id,
-                     parent_task_index, root_workflow_id, sent_at, created_at,
-                     started_at, updated_at)
+                INSERT INTO horsies_runs
+                    (id, name, status, on_error, depth, parent_run_id,
+                     parent_node_index, root_run_id, sent_at, created_at,
+                     started_at, updated_at, form, build_stage)
                 VALUES
-                    (:child_id, 'descendant_completed_at_child', 'RUNNING',
+                    (:child_id, 'descendant_completed_at_child', 'ACTIVE',
                      'fail', 1, :parent_id, 0, :parent_id, NOW(), NOW(),
-                     NOW(), NOW())
+                     NOW(), NOW(), 'GRAPH', 'BUILT')
             """),
             {
                 'child_id': child_workflow_id,
@@ -1014,7 +1014,7 @@ class TestWorkflowHandleCancel:
 
         child_status = (
             await session.execute(
-                text('SELECT status FROM horsies_workflows WHERE id = :id'),
+                text('SELECT status FROM horsies_runs WHERE id = :id'),
                 {'id': child_workflow_id},
             )
         ).scalar_one()
@@ -1043,13 +1043,13 @@ class TestWorkflowHandleCancel:
         child_node_id = str(uuid.uuid4())
         await session.execute(
             text("""
-                INSERT INTO horsies_workflows
-                    (id, name, status, on_error, depth, parent_workflow_id,
-                     parent_task_index, root_workflow_id, sent_at, created_at,
-                     started_at, updated_at)
+                INSERT INTO horsies_runs
+                    (id, name, status, on_error, depth, parent_run_id,
+                     parent_node_index, root_run_id, sent_at, created_at,
+                     started_at, updated_at, form, build_stage)
                 VALUES
-                    (:child_id, 'descendant_lock_child', 'RUNNING', 'fail', 1,
-                     :parent_id, 0, :parent_id, NOW(), NOW(), NOW(), NOW())
+                    (:child_id, 'descendant_lock_child', 'ACTIVE', 'fail', 1,
+                     :parent_id, 0, :parent_id, NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')
             """),
             {
                 'child_id': child_workflow_id,
@@ -1058,16 +1058,16 @@ class TestWorkflowHandleCancel:
         )
         await session.execute(
             text("""
-                INSERT INTO horsies_workflow_tasks
-                    (downstream_subworkflow, id, workflow_id, task_index, node_id, task_name,
+                INSERT INTO horsies_graph_nodes
+                    (downstream_child_graph, id, run_id, node_index, node_id, task_name,
                      input, queue_name, priority,
-                     dependencies, allow_failed_deps, join_type,
-                     is_subworkflow, status, created_at,
+                     dependencies, allow_failed_dependencies, join_type,
+                     node_kind, status, created_at,
                      max_retries, execution, retention_class_key)
                 VALUES
                     ('NONE', :node_id, :child_id, 0, 'child_node',
                      'descendant_cancel_lock_order_a', '{}',
-                     'default', 100, '{}', FALSE, 'all', FALSE,
+                     'default', 100, '{}', 'NONE', 'all', 'TASK',
                      'PENDING', NOW(),
                      0, 'ISOLATED', 'standard_30d')
             """),
@@ -1077,7 +1077,7 @@ class TestWorkflowHandleCancel:
 
         async with AsyncSession(engine, expire_on_commit=False) as peer:
             await peer.execute(
-                text('SELECT id FROM horsies_workflows WHERE id = :id FOR UPDATE'),
+                text('SELECT id FROM horsies_runs WHERE id = :id FOR UPDATE'),
                 {'id': child_workflow_id},
             )
 
@@ -1090,7 +1090,7 @@ class TestWorkflowHandleCancel:
             await asyncio.wait_for(
                 peer.execute(
                     text("""
-                        SELECT id FROM horsies_workflow_tasks
+                        SELECT id FROM horsies_graph_nodes
                         WHERE id = :id
                         FOR UPDATE
                     """),
@@ -1104,7 +1104,7 @@ class TestWorkflowHandleCancel:
         assert is_ok(cancel_result)
         child_status = (
             await session.execute(
-                text('SELECT status FROM horsies_workflows WHERE id = :id'),
+                text('SELECT status FROM horsies_runs WHERE id = :id'),
                 {'id': child_workflow_id},
             )
         ).scalar_one()
@@ -1134,8 +1134,8 @@ class TestWorkflowHandleCancel:
         rows = (
             await session.execute(
                 text("""
-                    SELECT status FROM horsies_workflow_tasks
-                    WHERE workflow_id = :wf_id
+                    SELECT status FROM horsies_graph_nodes
+                    WHERE run_id = :wf_id
                 """),
                 {'wf_id': handle.workflow_id},
             )
@@ -1150,9 +1150,9 @@ class TestWorkflowHandleCancel:
             await session.execute(
                 text("""
                     SELECT wt.status, h.status
-                    FROM horsies_workflow_tasks wt
+                    FROM horsies_graph_nodes wt
                     JOIN horsies_task_history h ON h.task_id = CAST(wt.task_id AS uuid)
-                    WHERE wt.workflow_id = :wf_id AND wt.task_index = 0
+                    WHERE wt.run_id = :wf_id AND wt.node_index = 0
                 """),
                 {'wf_id': handle.workflow_id},
             )
@@ -1179,8 +1179,8 @@ class TestWorkflowHandleCancel:
         row = (
             await session.execute(
                 text("""
-                    SELECT task_id FROM horsies_workflow_tasks
-                    WHERE workflow_id = :wf_id AND task_index = 0
+                    SELECT task_id FROM horsies_graph_nodes
+                    WHERE run_id = :wf_id AND node_index = 0
                 """),
                 {'wf_id': handle.workflow_id},
             )
@@ -1231,13 +1231,13 @@ class TestWorkflowHandleCancel:
         ).fetchone()
         assert history_row is not None
         assert history_row[0] == 'CANCELLED'
-        assert history_row[1] == 'WORKFLOW_CANCEL_WORKFLOW'
+        assert history_row[1] == 'RUN_CANCEL_SWEEP'
 
         wf_task_row = (
             await session.execute(
                 text("""
-                    SELECT status FROM horsies_workflow_tasks
-                    WHERE workflow_id = :wf_id AND task_index = 0
+                    SELECT status FROM horsies_graph_nodes
+                    WHERE run_id = :wf_id AND node_index = 0
                 """),
                 {'wf_id': handle.workflow_id},
             )
@@ -1295,7 +1295,7 @@ class TestWorkflowHandlePauseResume:
 
         status_r = await handle.status_async()
         assert is_ok(status_r)
-        assert status_r.ok_value == WorkflowStatus.RUNNING
+        assert status_r.ok_value == WorkflowStatus.ACTIVE
 
         pause_r = await handle.pause_async()
         assert is_ok(pause_r)
@@ -1337,7 +1337,7 @@ class TestWorkflowHandlePauseResume:
 
         status_r = await handle.status_async()
         assert is_ok(status_r)
-        assert status_r.ok_value == WorkflowStatus.RUNNING
+        assert status_r.ok_value == WorkflowStatus.ACTIVE
 
     async def test_resume_non_paused_returns_false(
         self,
@@ -1361,7 +1361,7 @@ class TestWorkflowHandlePauseResume:
 
         status_r = await handle.status_async()
         assert is_ok(status_r)
-        assert status_r.ok_value == WorkflowStatus.RUNNING
+        assert status_r.ok_value == WorkflowStatus.ACTIVE
 
         resume_r = await handle.resume_async()
         assert is_ok(resume_r)
@@ -1370,7 +1370,7 @@ class TestWorkflowHandlePauseResume:
         # Status unchanged
         status_r = await handle.status_async()
         assert is_ok(status_r)
-        assert status_r.ok_value == WorkflowStatus.RUNNING
+        assert status_r.ok_value == WorkflowStatus.ACTIVE
 
     async def test_pause_nonexistent_returns_not_found(
         self,
@@ -1413,9 +1413,9 @@ class TestWorkflowHandlePauseResume:
 @pytest.mark.integration
 @pytest.mark.asyncio(loop_scope='function')
 class TestUnknownStoredWorkflowStatus:
-    """horsies_workflows.status takes only the WorkflowStatus values.
+    """horsies_runs.status takes only the WorkflowStatus values.
 
-    The CHECK horsies_workflows_status_known refuses any other value, so a
+    The CHECK horsies_runs_status_known refuses any other value, so a
     handle never reads one; no path writes the row outside the database.
     """
 
@@ -1436,16 +1436,16 @@ class TestUnknownStoredWorkflowStatus:
 
         with pytest.raises(IntegrityError) as raised:
             await session.execute(
-                text("UPDATE horsies_workflows SET status = 'BOGUS' WHERE id = :wf_id"),
+                text("UPDATE horsies_runs SET status = 'BOGUS' WHERE id = :wf_id"),
                 {'wf_id': handle.workflow_id},
             )
         await session.rollback()
 
         assert isinstance(raised.value.orig, psycopg.errors.CheckViolation)
-        assert raised.value.orig.diag.constraint_name == 'horsies_workflows_status_known'
+        assert raised.value.orig.diag.constraint_name == 'horsies_runs_status_known'
         status_r = await handle.status_async()
         assert is_ok(status_r)
-        assert status_r.ok_value == WorkflowStatus.RUNNING
+        assert status_r.ok_value == WorkflowStatus.ACTIVE
 
 
 def _assert_failed_connect(
@@ -1597,11 +1597,11 @@ class TestWorkflowHandleInfraErrors:
         )
         status = (
             await session.execute(
-                text('SELECT status FROM horsies_workflows WHERE id = :wf_id'),
+                text('SELECT status FROM horsies_runs WHERE id = :wf_id'),
                 {'wf_id': handle.workflow_id},
             )
         ).scalar_one()
-        assert status == 'RUNNING'
+        assert status == 'ACTIVE'
 
     async def test_results_db_error_returns_err_db_operation_failed(
         self,
@@ -1696,7 +1696,7 @@ class TestListenerFallbackContract:
     The wait and its listener run in the core
     (``CoreHandle.wait_workflow_result_async``). On a broker whose listener
     connect is refused (``listener_refused_broker``) the wait cannot
-    subscribe on ``workflow_done``: it reads the workflow row again every
+    subscribe on ``horsies_run_done``: it reads the workflow row again every
     second. A programming error of the wait (a ``TypeError``) propagates
     through ``get_async``; it is never folded into an answer.
     """
@@ -1722,7 +1722,7 @@ class TestListenerFallbackContract:
         )
         status_r = await handle.status_async()
         assert is_ok(status_r), f'Expected Ok, got {status_r}'
-        assert status_r.ok_value == WorkflowStatus.RUNNING
+        assert status_r.ok_value == WorkflowStatus.ACTIVE
         return handle
 
     async def test_get_async_polls_to_the_end_when_the_listener_connect_is_refused(
@@ -1813,7 +1813,7 @@ def _expiry_error_json(older_than: timedelta) -> str:
     match dumps_json(
         encode_task_error(
             TaskError(
-                code=OutcomeCode.WORKFLOW_EXPIRED,
+                code=OutcomeCode.RUN_EXPIRED,
                 message=f'paused_workflow_cancel_after elapsed: {older_than}',
             ),
         ),
@@ -1826,7 +1826,7 @@ def _expiry_error_json(older_than: timedelta) -> str:
 
 _EXPIRE_PAUSED_WORKFLOW_SQL = text("""
     SELECT outcome, observed_status, expired_task_ids
-    FROM horsies_workflow_expire_paused(
+    FROM horsies_run_expire_paused(
         CAST(:wf_id AS uuid), CAST(:age_us AS bigint), CAST(:error AS text)
     )
 """)
@@ -1841,7 +1841,7 @@ async def _expire_each_at_one_now(
     paused_for: dict[str, timedelta],
 ) -> tuple[list[str], dict[str, str]]:
     """Set ``updated_at`` of each workflow, then call
-    ``horsies_workflow_expire_paused`` for it with the age in microseconds,
+    ``horsies_run_expire_paused`` for it with the age in microseconds,
     as the core's paused expiry does, all in one transaction on one
     connection; then roll the transaction back.
 
@@ -1859,7 +1859,7 @@ async def _expire_each_at_one_now(
             for workflow_id, paused in paused_for.items():
                 _ = await connection.execute(
                     text(
-                        'UPDATE horsies_workflows SET updated_at = now()'
+                        'UPDATE horsies_runs SET updated_at = now()'
                         " - CAST(:paused_us AS bigint) * interval '1 microsecond'"
                         ' WHERE id = CAST(:wf_id AS uuid)'
                     ),
@@ -1887,7 +1887,7 @@ async def _expire_each_at_one_now(
                 statuses[workflow_id] = (
                     await connection.execute(
                         text(
-                            'SELECT status FROM horsies_workflows'
+                            'SELECT status FROM horsies_runs'
                             ' WHERE id = CAST(:wf_id AS uuid)'
                         ),
                         {'wf_id': workflow_id},
@@ -1907,7 +1907,7 @@ class TestPausedExpiryAge:
     (``ReaperMixin._expire_paused_workflows``,
     ``CoreHandle.expire_paused_workflows_async``): it sends
     ``older_than // timedelta(microseconds=1)``, reads the candidates and calls
-    ``horsies_workflow_expire_paused`` for each, in autocommit.
+    ``horsies_run_expire_paused`` for each, in autocommit.
     """
 
 
