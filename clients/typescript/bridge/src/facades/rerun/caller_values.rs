@@ -370,12 +370,12 @@ mod tests {
 
     const INSTALLATION: Uuid = Uuid::from_u128(0x0189_0a5d_ac96_774b_bcce_b302_099a_8059);
 
-    /// The cells of a row of the read: its answer columns, then the 19
+    /// The cells of a row of the read: its 9 answer columns, then the 19
     /// source columns.
-    const READ_CELLS: usize = 24;
+    const READ_CELLS: usize = 28;
 
     /// The position of `class_registered`, the first source column.
-    const CLASS_REGISTERED: usize = 5;
+    const CLASS_REGISTERED: usize = 9;
 
     fn text(value: &str) -> SqlTextValue {
         SqlTextValue::Text {
