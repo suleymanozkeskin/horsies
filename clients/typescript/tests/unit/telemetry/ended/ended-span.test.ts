@@ -113,7 +113,7 @@ describe("the worker-ended span", () => {
     make(endedAttempt({ kind: "noCarrier" }, { kind: "workflowNotKnown" }));
 
     assert.deepEqual(
-      sdk.spans().map((span) => [span.attributes["horsies.workflow.id"], span.attributes["horsies.workflow.node"]]),
+      sdk.spans().map((span) => [span.attributes["horsies.run.id"], span.attributes["horsies.run.node"]]),
       [
         ["wf-1", 2],
         [undefined, undefined],

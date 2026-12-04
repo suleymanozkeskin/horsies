@@ -388,7 +388,7 @@ def set_up_child_tracing() -> None:
 - Attempt attributes: `horsies.task.id`, `horsies.task.name`,
   `horsies.task.attempt` (from 1), `horsies.task.execution`,
   `horsies.queue`, `horsies.worker.id`, `messaging.*`; for a workflow task
-  `horsies.workflow.id`, `horsies.workflow.node`, `horsies.workflow.root_id`.
+  `horsies.run.id`, `horsies.run.node`, `horsies.run.root_id`.
   Status: unset for a value; ERROR with `error.type` = the error code;
   ERROR with `TASK_TIMEOUT` when the deadline of a shared run fired in its
   child before the body ended (the end that the child reports); ERROR with

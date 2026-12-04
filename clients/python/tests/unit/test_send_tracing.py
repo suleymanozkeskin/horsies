@@ -428,7 +428,7 @@ class TestWorkflowStartSpan:
                 'messaging.system': 'horsies',
                 'messaging.operation.type': 'send',
                 'messaging.operation.name': 'start',
-                'horsies.workflow.id': WORKFLOW_ID,
+                'horsies.run.id': WORKFLOW_ID,
                 'horsies.workflow.name': 'nightly',
             }
             trace = _trace_of(request_class.call_args.kwargs)

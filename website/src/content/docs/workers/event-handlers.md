@@ -170,7 +170,7 @@ The span stands in for the span of the child:
 | Start | When the task reached its child (wall clock of the worker): earlier than the start of the span of a child by the transit of the run frame and the `RUNNING` write. |
 | End | When the end reached the worker. |
 | Status | ERROR, with `error.type` = the error code of the attempt |
-| Attributes | The attributes of the span of a child: `horsies.task.id`, `horsies.task.name`, `horsies.task.attempt`, `horsies.task.execution` (the kind of the child), `horsies.queue`, `horsies.worker.id`, `messaging.system`, `messaging.operation.type`, `messaging.operation.name`, `messaging.destination.name`, `messaging.message.id`, and for a workflow task `horsies.workflow.id`, `horsies.workflow.node` and `horsies.workflow.root_id`; and `horsies.span.source` = `worker` |
+| Attributes | The attributes of the span of a child: `horsies.task.id`, `horsies.task.name`, `horsies.task.attempt`, `horsies.task.execution` (the kind of the child), `horsies.queue`, `horsies.worker.id`, `messaging.system`, `messaging.operation.type`, `messaging.operation.name`, `messaging.destination.name`, `messaging.message.id`, and for a workflow task `horsies.run.id`, `horsies.run.node` and `horsies.run.root_id`; and `horsies.span.source` = `worker` |
 
 The worker does not know the workflow node of a workflow task: the start of the child reads it. For an attempt of a workflow task that the worker ended, the handler child reads the node by the task id with one read of the core, at most 1 second for a connection and 1 second for the statement. Only these attempts pay for the read.
 

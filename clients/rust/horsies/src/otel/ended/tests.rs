@@ -190,9 +190,9 @@ fn a_workflow_task_killed_at_its_timeout_gets_the_attributes_of_its_node() {
     let workflow_id_text = workflow_id.to_string();
     let root_workflow_id_text = root_workflow_id.to_string();
     for (key, value) in [
-        ("horsies.workflow.id", workflow_id_text.as_str()),
-        ("horsies.workflow.node", "4"),
-        ("horsies.workflow.root_id", root_workflow_id_text.as_str()),
+        ("horsies.run.id", workflow_id_text.as_str()),
+        ("horsies.run.node", "4"),
+        ("horsies.run.root_id", root_workflow_id_text.as_str()),
         ("error.type", "TASK_TIMEOUT"),
         ("horsies.span.source", "worker"),
     ] {
@@ -218,11 +218,7 @@ fn a_workflow_task_whose_node_is_not_known_has_no_workflow_attribute() {
     ));
 
     let span = span_named(&spans, SPAN_NAME);
-    for key in [
-        "horsies.workflow.id",
-        "horsies.workflow.node",
-        "horsies.workflow.root_id",
-    ] {
+    for key in ["horsies.run.id", "horsies.run.node", "horsies.run.root_id"] {
         assert_eq!(attribute(span, key), None, "{key}");
     }
     assert_eq!(span.span_context.trace_id(), TraceId::from(SEND_TRACE_ID));

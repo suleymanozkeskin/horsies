@@ -103,7 +103,7 @@ describe("the attempt span", () => {
     const { attributes } = onlySpan(sdk.spans(), "run resize");
 
     assert.deepEqual(
-      [attributes["horsies.workflow.id"], attributes["horsies.workflow.node"], attributes["horsies.workflow.root_id"]],
+      [attributes["horsies.run.id"], attributes["horsies.run.node"], attributes["horsies.run.root_id"]],
       ["wf-1", 3, "wf-0"],
     );
   });

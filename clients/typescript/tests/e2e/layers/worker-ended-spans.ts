@@ -62,9 +62,9 @@ const TASK_ATTEMPT_KEY = "horsies.task.attempt";
 const TASK_EXECUTION_KEY = "horsies.task.execution";
 const SPAN_SOURCE_KEY = "horsies.span.source";
 const ERROR_TYPE_KEY = "error.type";
-const WORKFLOW_ID_KEY = "horsies.workflow.id";
-const WORKFLOW_NODE_KEY = "horsies.workflow.node";
-const WORKFLOW_ROOT_ID_KEY = "horsies.workflow.root_id";
+const RUN_ID_KEY = "horsies.run.id";
+const RUN_NODE_KEY = "horsies.run.node";
+const RUN_ROOT_ID_KEY = "horsies.run.root_id";
 
 /** The longest wait for a thread body to write its started marker. */
 const STARTED_WAIT_MS = 30_000;
@@ -180,7 +180,7 @@ function sendSpanOf(tracing: TestTracing, taskId: string): ReadableSpan {
 
 /** The start span of workflow `workflowId` among the spans that ended in this process. */
 function startSpanOf(tracing: TestTracing, workflowId: string): ReadableSpan {
-  const starts = tracing.ended().filter((span) => span.attributes[WORKFLOW_ID_KEY] === workflowId);
+  const starts = tracing.ended().filter((span) => span.attributes[RUN_ID_KEY] === workflowId);
   const [start, ...others] = starts;
 
   assert.ok(start !== undefined && others.length === 0, `one start span of workflow ${workflowId}, not ${String(starts.length)}`);
@@ -266,7 +266,7 @@ describe("attempt spans and the spans of the attempts that the worker ended", ()
       assert.ok(started.ok, `start the workflow: ${started.ok ? "" : started.error.code}`);
 
       const workflowId = started.value.workflowId;
-      const span = onlySpan(await waitForSpans(suite, WORKFLOW_ID_KEY, workflowId));
+      const span = onlySpan(await waitForSpans(suite, RUN_ID_KEY, workflowId));
       const start = startSpanOf(tracing, workflowId);
       const run = await suite.app.monitoring.getWorkflowRun(workflowId);
 
@@ -280,8 +280,8 @@ describe("attempt spans and the spans of the attempts that the worker ended", ()
       assert.equal(span.status, "ERROR");
       assert.equal(span.attributes[ERROR_TYPE_KEY], "TASK_TIMEOUT");
       assert.equal(span.attributes[SPAN_SOURCE_KEY], "worker");
-      assert.equal(span.attributes[WORKFLOW_NODE_KEY], 0);
-      assert.equal(span.attributes[WORKFLOW_ROOT_ID_KEY], workflowId);
+      assert.equal(span.attributes[RUN_NODE_KEY], 0);
+      assert.equal(span.attributes[RUN_ROOT_ID_KEY], workflowId);
     });
   });
 

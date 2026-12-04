@@ -827,7 +827,7 @@ class TestServedChild:
 
         made = exporter.get_finished_spans()
         assert len(made) == 2
-        assert all('horsies.workflow.id' not in (span.attributes or {}) for span in made)
+        assert all('horsies.run.id' not in (span.attributes or {}) for span in made)
         last = child.snapshot()[-1]
         assert isinstance(last, HandlerStatsFrame)
         assert last.span_reads == SpanReadCounts(read_failed=0, not_read=1)

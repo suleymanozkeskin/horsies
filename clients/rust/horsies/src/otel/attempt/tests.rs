@@ -130,7 +130,7 @@ fn the_attempt_span_is_a_child_of_the_send_span_with_the_task_attributes() {
     ] {
         assert_eq!(attribute(attempt, key).as_deref(), Some(value), "{key}");
     }
-    for key in ["horsies.workflow.id", "horsies.workflow.node"] {
+    for key in ["horsies.run.id", "horsies.run.node"] {
         assert_eq!(attribute(attempt, key), None, "{key}");
     }
     assert_eq!(attempt.status, Status::Unset);
@@ -163,9 +163,9 @@ fn the_attempt_span_of_a_workflow_task_names_its_workflow_node_and_root() {
         let root_workflow_id_text = root_workflow_id.to_string();
         let node_index_text = node_index.to_string();
         for (key, value) in [
-            ("horsies.workflow.id", workflow_id_text.as_str()),
-            ("horsies.workflow.node", node_index_text.as_str()),
-            ("horsies.workflow.root_id", root_workflow_id_text.as_str()),
+            ("horsies.run.id", workflow_id_text.as_str()),
+            ("horsies.run.node", node_index_text.as_str()),
+            ("horsies.run.root_id", root_workflow_id_text.as_str()),
         ] {
             assert_eq!(attribute(attempt, key).as_deref(), Some(value), "{key}");
         }

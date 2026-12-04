@@ -19,14 +19,14 @@ export const TASK_ATTEMPT_KEY = "horsies.task.attempt";
 /** The execution class of the child that ran an attempt. */
 export const TASK_EXECUTION_KEY = "horsies.task.execution";
 export const WORKER_ID_KEY = "horsies.worker.id";
-export const WORKFLOW_ID_KEY = "horsies.workflow.id";
+export const RUN_ID_KEY = "horsies.run.id";
 export const WORKFLOW_NAME_KEY = "horsies.workflow.name";
 
 /** The index of the workflow node that links a task. */
-export const WORKFLOW_NODE_KEY = "horsies.workflow.node";
+export const RUN_NODE_KEY = "horsies.run.node";
 
 /** The top-level workflow of the tree of the node that links a task. */
-export const WORKFLOW_ROOT_ID_KEY = "horsies.workflow.root_id";
+export const RUN_ROOT_ID_KEY = "horsies.run.root_id";
 
 /** Who made an attempt span: `worker` for the span of an attempt that the worker ended. */
 export const SPAN_SOURCE_KEY = "horsies.span.source";

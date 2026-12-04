@@ -17,8 +17,8 @@ This module imports `opentelemetry`. `attempt_spans_of` imports it only for
   `messaging.destination.name` (the queue), `horsies.task.id`,
   `horsies.task.name`, `horsies.task.attempt` (from 1),
   `horsies.task.execution`, `horsies.queue`, `horsies.worker.id`; for a task
-  that a workflow node links, `horsies.workflow.id`, `horsies.workflow.node`
-  (the index of the node) and `horsies.workflow.root_id` (the top-level
+  that a workflow node links, `horsies.run.id`, `horsies.run.node`
+  (the index of the node) and `horsies.run.root_id` (the top-level
   workflow of its tree), as the start read them.
 - Status: unset when the envelope holds the task's value; ERROR with
   `error.type` = the error code when it holds a task error. The live
@@ -108,9 +108,9 @@ TASK_ATTEMPT_KEY: Final = 'horsies.task.attempt'
 TASK_EXECUTION_KEY: Final = 'horsies.task.execution'
 QUEUE_KEY: Final = 'horsies.queue'
 WORKER_ID_KEY: Final = 'horsies.worker.id'
-WORKFLOW_ID_KEY: Final = 'horsies.workflow.id'
-WORKFLOW_NODE_KEY: Final = 'horsies.workflow.node'
-WORKFLOW_ROOT_ID_KEY: Final = 'horsies.workflow.root_id'
+RUN_ID_KEY: Final = 'horsies.run.id'
+RUN_NODE_KEY: Final = 'horsies.run.node'
+RUN_ROOT_ID_KEY: Final = 'horsies.run.root_id'
 
 TRACE_ID_HEX_DIGITS: Final = 32
 SPAN_ID_HEX_DIGITS: Final = 16
@@ -296,9 +296,9 @@ def workflow_attributes(workflow: RunWorkflow) -> dict[str, AttributeValue]:
             root_workflow_id=root_workflow_id,
         ):
             return {
-                WORKFLOW_ID_KEY: str(workflow_id),
-                WORKFLOW_NODE_KEY: node_index,
-                WORKFLOW_ROOT_ID_KEY: str(root_workflow_id),
+                RUN_ID_KEY: str(workflow_id),
+                RUN_NODE_KEY: node_index,
+                RUN_ROOT_ID_KEY: str(root_workflow_id),
             }
         case NotInWorkflow():
             return {}

@@ -88,7 +88,7 @@ MESSAGING_DESTINATION_NAME_KEY: Final = 'messaging.destination.name'
 MESSAGING_MESSAGE_ID_KEY: Final = 'messaging.message.id'
 ERROR_TYPE_KEY: Final = 'error.type'
 TASK_ID_KEY: Final = 'horsies.task.id'
-WORKFLOW_ID_KEY: Final = 'horsies.workflow.id'
+RUN_ID_KEY: Final = 'horsies.run.id'
 WORKFLOW_NAME_KEY: Final = 'horsies.workflow.name'
 
 TRACE_ID_BYTES: Final = 16
@@ -157,7 +157,7 @@ class OtelSendRecorder:
             MESSAGING_SYSTEM_KEY: MESSAGING_SYSTEM,
             MESSAGING_OPERATION_TYPE_KEY: SEND_OPERATION,
             MESSAGING_OPERATION_NAME_KEY: START_OPERATION,
-            WORKFLOW_ID_KEY: subject.workflow_id,
+            RUN_ID_KEY: subject.workflow_id,
             WORKFLOW_NAME_KEY: subject.workflow_name,
         }
         span = self._tracer.start_span(

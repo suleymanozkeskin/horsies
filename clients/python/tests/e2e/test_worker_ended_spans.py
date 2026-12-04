@@ -159,7 +159,7 @@ async def test_a_workflow_task_killed_at_its_timeout_gets_a_span_with_its_node(
         finally:
             otel_context.detach(token)
         workflow_id = str(handle.workflow_id)
-        spans = await _wait_for_span(out, 'horsies.workflow.id', workflow_id)
+        spans = await _wait_for_span(out, 'horsies.run.id', workflow_id)
     parent.end()
     test_provider.shutdown()
 
@@ -171,8 +171,8 @@ async def test_a_workflow_task_killed_at_its_timeout_gets_a_span_with_its_node(
     attributes = cast('dict[str, Any]', span['attributes'])
     assert attributes['error.type'] == 'TASK_TIMEOUT'
     assert attributes['horsies.span.source'] == 'worker'
-    assert attributes['horsies.workflow.node'] == 0
-    assert attributes['horsies.workflow.root_id'] == workflow_id
+    assert attributes['horsies.run.node'] == 0
+    assert attributes['horsies.run.root_id'] == workflow_id
 
 
 @pytest.mark.e2e
