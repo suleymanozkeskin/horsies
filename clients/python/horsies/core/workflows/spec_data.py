@@ -27,6 +27,7 @@ from horsies._catalog.workflow_spec import (
     SpecJoinAny,
     SpecJoinQuorum,
     SpecNode,
+    SpecNodeActionNone,
     SpecNodeBody,
     SpecNodeBodyChildGraph,
     SpecNodeBodyTask,
@@ -134,10 +135,12 @@ def _params(params: SubWorkflowParams) -> SpecSubWorkflowParams:
 def _body(row: NodeRow) -> SpecNodeBody:
     match row.kind:
         case TaskNodeKind():
+            # The DSL declares no action yet: every task node writes NONE.
             return SpecNodeBodyTask(
                 queue=row.queue_name,
                 priority=row.priority,
                 task_options=_task_options(row),
+                if_run_does_not_complete=SpecNodeActionNone(),
             )
         case SubWorkflowNodeKind(sub_definition_key=definition_key, params=params):
             return SpecNodeBodyChildGraph(

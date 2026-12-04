@@ -30,6 +30,9 @@ from horsies._catalog.workflow_spec import (
     SpecJoinAny,
     SpecJoinQuorum,
     SpecNode,
+    SpecNodeAction,
+    SpecNodeActionAction,
+    SpecNodeActionNone,
     SpecNodeBody,
     SpecNodeBodyChildGraph,
     SpecNodeBodyTask,
@@ -123,6 +126,30 @@ def _task_options(document: Document) -> SpecTaskOptions:
             raise AssertionError(f'task_options {other!r}')
 
 
+def _action(document: Document) -> SpecNodeAction:
+    match document:
+        case {'kind': 'NONE'}:
+            return SpecNodeActionNone()
+        case {
+            'kind': 'ACTION',
+            'task_name': str() as task_name,
+            'output_parameter': str() as output_parameter,
+            'bound_arguments_json': str() as bound_arguments_json,
+            'queue': str() as queue,
+            'priority': int() as priority,
+        }:
+            return SpecNodeActionAction(
+                task_name=task_name,
+                output_parameter=output_parameter,
+                bound_arguments_json=bound_arguments_json,
+                queue=queue,
+                priority=priority,
+                task_options=_task_options(document['task_options']),
+            )
+        case other:
+            raise AssertionError(f'if_run_does_not_complete {other!r}')
+
+
 def _body(document: Document) -> SpecNodeBody:
     match document:
         case {'kind': 'TASK', 'queue': str() as queue, 'priority': int() as priority}:
@@ -130,6 +157,7 @@ def _body(document: Document) -> SpecNodeBody:
                 queue=queue,
                 priority=priority,
                 task_options=_task_options(document['task_options']),
+                if_run_does_not_complete=_action(document['if_run_does_not_complete']),
             )
         case {'kind': 'CHILD_GRAPH', 'definition_key': str() as key, 'params': 'GIVEN' | 'NOT_GIVEN'}:
             return SpecNodeBodyChildGraph(definition_key=key, params=document['params'])
