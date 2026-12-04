@@ -1,17 +1,17 @@
-// The id types of tasks and workflows: a UUID text in the lower-case 8-4-4-4-12 form, which only `parse` (or the
+// The id types of tasks and runs: a UUID text in the lower-case 8-4-4-4-12 form, which only `parse` (or the
 // library) makes. A plain string is not an id, so a read from a stored id refuses a bad text before any call.
 
 import { isUuidText } from "../codec/values.ts";
 import { err, ok, type Result } from "../wire/result.ts";
 
 declare const taskIdBrand: unique symbol;
-declare const workflowIdBrand: unique symbol;
+declare const runIdBrand: unique symbol;
 
 /** The id of a task: a UUID text in the lower-case 8-4-4-4-12 form. */
 export type TaskId = string & { readonly [taskIdBrand]: "TaskId" };
 
-/** The id of a workflow: a UUID text in the lower-case 8-4-4-4-12 form. */
-export type WorkflowId = string & { readonly [workflowIdBrand]: "WorkflowId" };
+/** The id of a run: a UUID text in the lower-case 8-4-4-4-12 form. */
+export type RunId = string & { readonly [runIdBrand]: "RunId" };
 
 /** Why a text is not an id. `detail` names the rule; it never holds the text. */
 export type IdRefused = { readonly kind: "notCanonicalUuid"; readonly detail: string };
@@ -27,10 +27,10 @@ function parseTaskId(text: string): Result<TaskId, IdRefused> {
   return isUuidText(text) ? ok(text as TaskId) : err(NOT_CANONICAL);
 }
 
-/** Parse a workflow id. Pure. */
-function parseWorkflowId(text: string): Result<WorkflowId, IdRefused> {
+/** Parse a run id. Pure. */
+function parseRunId(text: string): Result<RunId, IdRefused> {
   // SAFETY: the brand is the fact that the text has the canonical UUID form, checked on this line.
-  return isUuidText(text) ? ok(text as WorkflowId) : err(NOT_CANONICAL);
+  return isUuidText(text) ? ok(text as RunId) : err(NOT_CANONICAL);
 }
 
 /** The parser of task ids. */
@@ -38,9 +38,9 @@ export const TaskId: { readonly parse: (text: string) => Result<TaskId, IdRefuse
   parse: parseTaskId,
 });
 
-/** The parser of workflow ids. */
-export const WorkflowId: { readonly parse: (text: string) => Result<WorkflowId, IdRefused> } = Object.freeze({
-  parse: parseWorkflowId,
+/** The parser of run ids. */
+export const RunId: { readonly parse: (text: string) => Result<RunId, IdRefused> } = Object.freeze({
+  parse: parseRunId,
 });
 
 /**

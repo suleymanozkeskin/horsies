@@ -143,7 +143,7 @@ async function demo(): Promise<Result<void, string>> {
     return demoFailed(`start order_summary: ${sendErrorText(started.error)}`);
   }
 
-  printLine(`started workflow ${started.value.workflowId}`);
+  printLine(`started workflow ${started.value.runId}`);
 
   const read = await started.value.get({ waitMs: LONG_RESULT_WAIT_MS });
 

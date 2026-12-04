@@ -60,13 +60,13 @@ describe("the custom code of an upstream error", () => {
 
     const handle = await startedHandle("upstream_code_declared", suite.app.start(upstreamCodeDeclared, {}));
 
-    await changeUpstreamCode(suite, handle.workflowId, "OLD_CODE");
+    await changeUpstreamCode(suite, handle.runId, "OLD_CODE");
 
-    const nodes = await endedNodes(suite.rows, handle.workflowId, "FAILED", WORKFLOW_WAIT_MS);
+    const nodes = await endedNodes(suite.rows, handle.runId, "FAILED", WORKFLOW_WAIT_MS);
 
     assert.deepEqual(statusesOf(nodes), ["FAILED", "COMPLETED", "FAILED"]);
 
-    const taskId = await taskOfNode(suite.rows, handle.workflowId, "reader", WORKFLOW_WAIT_MS);
+    const taskId = await taskOfNode(suite.rows, handle.runId, "reader", WORKFLOW_WAIT_MS);
     const info = await infoOf(suite.app.taskHandle(readFailWith, taskId));
     const [attempt, ...rest] = info.attempts;
 
@@ -89,7 +89,7 @@ describe("the custom code of an upstream error", () => {
 
     const handle = await startedHandle("upstream_code_declared", suite.app.start(upstreamCodeDeclared, {}));
 
-    await changeUpstreamCode(suite, handle.workflowId, "OPTIONAL_FAIL");
+    await changeUpstreamCode(suite, handle.runId, "OPTIONAL_FAIL");
 
     assert.equal(await workflowValue(handle), "custom_OPTIONAL_FAIL");
     assert.deepEqual(suite.markers.read(READER_RAN_MARKER), { kind: "found", text: "readFailWith\n" });
@@ -100,7 +100,7 @@ describe("the custom code of an upstream error", () => {
 
     const handle = await startedHandle("upstream_code_open", suite.app.start(upstreamCodeOpen, {}));
 
-    await changeUpstreamCode(suite, handle.workflowId, "ANY_CODE");
+    await changeUpstreamCode(suite, handle.runId, "ANY_CODE");
 
     assert.equal(await workflowValue(handle), "custom_ANY_CODE");
     assert.deepEqual(suite.markers.read(READER_RAN_MARKER), { kind: "found", text: "readOpenFail\n" });

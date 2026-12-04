@@ -18,7 +18,7 @@ import {
   type TaskError,
   type TaskOutcome,
   type WorkerProfileInput,
-  type WorkflowReadError,
+  type GraphWorkflowReadError,
 } from "horsies";
 
 /** The database of every example: the URL in `DATABASE_URL`, read at `Horsies.create`. */
@@ -131,11 +131,11 @@ export function readErrorText(error: ReadError): string {
 }
 
 /** The text of a workflow read that gave no outcome. Pure. */
-export function workflowReadErrorText(error: WorkflowReadError): string {
+export function workflowReadErrorText(error: GraphWorkflowReadError): string {
   switch (error.kind) {
     case "waitTimeout":
       return "the workflow has not ended; is a worker running?";
-    case "workflowNotFound":
+    case "runNotFound":
       return "no workflow has this id";
     case "nodeNotFound":
       return "the workflow has no node with this id";

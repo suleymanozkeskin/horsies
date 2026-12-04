@@ -265,7 +265,7 @@ describe("attempt spans and the spans of the attempts that the worker ended", ()
 
       assert.ok(started.ok, `start the workflow: ${started.ok ? "" : started.error.code}`);
 
-      const workflowId = started.value.workflowId;
+      const workflowId = started.value.runId;
       const span = onlySpan(await waitForSpans(suite, WORKFLOW_ID_KEY, workflowId));
       const start = startSpanOf(tracing, workflowId);
       const run = await suite.app.monitoring.getWorkflowRun(workflowId);

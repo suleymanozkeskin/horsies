@@ -25,7 +25,7 @@ async function startCampaigns(context: ScenarioContext): Promise<Result<void, st
       return err(`start flash_sale: ${sendErrorText(started.error)}`);
     }
 
-    bullet(`${campaign}: ${started.value.workflowId}`);
+    bullet(`${campaign}: ${started.value.runId}`);
   }
 
   return ok(undefined);

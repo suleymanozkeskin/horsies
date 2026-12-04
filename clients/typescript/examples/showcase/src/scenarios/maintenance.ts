@@ -19,7 +19,7 @@ async function startWorkflow(context: ScenarioContext, workflow: AnyGraphWorkflo
     return err(`start ${workflow.name}: ${sendErrorText(started.error)}`);
   }
 
-  bullet(`${workflow.name}: ${started.value.workflowId}`);
+  bullet(`${workflow.name}: ${started.value.runId}`);
 
   return ok(undefined);
 }

@@ -11,7 +11,7 @@ import * as otel from "@opentelemetry/api";
 
 import { PACKAGE_VERSION } from "../../../../horsies/src/_catalog/package_version.ts";
 import { createHorsies, type Horsies } from "../../../../horsies/src/app.ts";
-import { WorkflowId } from "../../../../horsies/src/contract/ids.ts";
+import { RunId } from "../../../../horsies/src/contract/ids.ts";
 import { defineTask } from "../../../../horsies/src/contract/public.ts";
 import type { TraceArgument } from "../../../../horsies/src/native/values/records.ts";
 import type { OtelApi } from "../../../../horsies/src/telemetry/otel-api.ts";
@@ -241,7 +241,7 @@ describe("Horsies.create and the start span", () => {
   test("with otel tracing, a start and its retry each have one span, and the core stores the carrier of each", async () => {
     const core = fakeCore({ started: [{ kind: "failed", error: rawStartEnqueueFailed("hello", true) }, { kind: "started" }] });
     const app = workflowApp(core, { kind: "otelTracing" });
-    const workflowId = WorkflowId.parse(WORKFLOW_ID);
+    const workflowId = RunId.parse(WORKFLOW_ID);
 
     assert(workflowId.ok);
 

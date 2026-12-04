@@ -97,7 +97,7 @@ describe("app.rerunTask on sent tasks", () => {
   test("notEligible with NOT_A_PLAIN_TASK: the task of a cancelled workflow", async () => {
     const workflowId = await startWorkflow(keeping, "rerun");
     const source = await nodeTaskId(keeping, workflowId);
-    const cancelled = await keeping.workflowHandle(sentWorkflow, workflowId).cancel();
+    const cancelled = await keeping.graphWorkflowHandle(sentWorkflow, workflowId).cancel();
 
     assert.ok(cancelled.ok, "the workflow cancels");
     assert.deepEqual(await outcomeOf(keeping, commandFor(source)), { kind: "notEligible", sourceTaskId: source, reason: "NOT_A_PLAIN_TASK" });

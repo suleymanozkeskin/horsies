@@ -93,12 +93,12 @@ describe("stored options that a worker refuses", () => {
 
   e2eTest("a refused timeout of a root node fails the node in one claim; the nodes after it are skipped", "default", async (suite) => {
     const handle = await startedHandle("linear", suite.app.start(linear, {}));
-    const taskId = await taskOfNode(suite.rows, handle.workflowId, "a", RESULT_WAIT_MS);
+    const taskId = await taskOfNode(suite.rows, handle.runId, "a", RESULT_WAIT_MS);
 
     await suite.rows.changeStoredOptions(taskId, { kind: "set", key: "timeout_ms", value: TIMEOUT_BOUND_MS + 1 });
     await suite.worker("isolated-1");
 
-    const nodes = await endedNodes(suite.rows, handle.workflowId, "FAILED", RESULT_WAIT_MS);
+    const nodes = await endedNodes(suite.rows, handle.runId, "FAILED", RESULT_WAIT_MS);
     const root = nodeById(nodes, "a");
 
     assert.deepEqual(statusesOf(nodes), ["FAILED", "SKIPPED", "SKIPPED"]);
@@ -109,7 +109,7 @@ describe("stored options that a worker refuses", () => {
 
     assert.equal(ended.taskOrigin, "GRAPH_NODE");
     await notClaimedAgain(suite, taskId, ended);
-    assert.deepEqual(await workflowNodes(suite.rows, handle.workflowId), nodes, "the nodes did not change after the end");
+    assert.deepEqual(await workflowNodes(suite.rows, handle.runId), nodes, "the nodes did not change after the end");
   });
 
   for (const profile of ["split-isolated-1-shared-1x4", "shared-only-1x4"] as const satisfies readonly Profile[]) {

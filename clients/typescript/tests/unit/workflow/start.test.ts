@@ -6,11 +6,11 @@ import { describe, test } from "node:test";
 
 import { checkContractList, contractLookup } from "../../../horsies/src/app/contract-list.ts";
 import { defineTask } from "../../../horsies/src/contract/public.ts";
-import { WorkflowId } from "../../../horsies/src/contract/ids.ts";
+import { RunId } from "../../../horsies/src/contract/ids.ts";
 import type { TraceArgument } from "../../../horsies/src/native/values/records.ts";
 import { h } from "../../../horsies/src/wire/public.ts";
 import type { Result } from "../../../horsies/src/wire/result.ts";
-import { createWorkflowArea } from "../../../horsies/src/workflow/app-area.ts";
+import { createGraphWorkflowArea } from "../../../horsies/src/workflow/app-area.ts";
 import { defineGraphWorkflowBuilder } from "../../../horsies/src/workflow/public.ts";
 import { listedBuilderOf, type WorkflowRegistry, workflowRegistry } from "../../../horsies/src/workflow/registry.ts";
 import { NO_OP_START_OBSERVER, type StartContext, type StartObserver } from "../../../horsies/src/workflow/start.ts";
@@ -95,10 +95,10 @@ function contextOf(core: FakeCore, observer: StartObserver = NO_OP_START_OBSERVE
 describe("app.start", () => {
   test("a started tree gives a handle; the core prepares the checked spec, then starts its text with the id, the sent instant and no carrier", async () => {
     const core = fakeCore();
-    const started = await createWorkflowArea(contextOf(core)).start(hello, { who: "eu" });
+    const started = await createGraphWorkflowArea(contextOf(core)).start(hello, { who: "eu" });
 
     assert(started.ok);
-    assert.equal(started.value.workflowId, WORKFLOW_ID);
+    assert.equal(started.value.runId, WORKFLOW_ID);
     assert.equal(core.prepares.length, 1);
     assert.equal(core.prepares[0]?.nodes[0]?.staticInput, '{"who":"eu"}');
     assert.deepEqual(core.starts, [{ specData: SPEC_DATA, workflowId: WORKFLOW_ID, sentAtMicros: 1_795_687_200_123_456n, trace: { kind: "noCarrier" } }]);
@@ -106,22 +106,22 @@ describe("app.start", () => {
 
   test("the same id with the same command gives the existing run as a handle", async () => {
     const core = fakeCore({ started: [{ kind: "exists", existing: "SAME_COMMAND" }] });
-    const id = WorkflowId.parse(WORKFLOW_ID);
+    const id = RunId.parse(WORKFLOW_ID);
 
     assert(id.ok);
 
-    const started = await createWorkflowArea(contextOf(core)).start(hello, { who: "eu" }, { workflowId: id.value });
+    const started = await createGraphWorkflowArea(contextOf(core)).start(hello, { who: "eu" }, { workflowId: id.value });
 
     assert(started.ok);
-    assert.equal(started.value.workflowId, WORKFLOW_ID);
+    assert.equal(started.value.runId, WORKFLOW_ID);
   });
 
   test("another command under the id: WORKFLOW_COMMAND_CONFLICT; another workflow: WORKFLOW_ID_CONFLICT", async () => {
-    const command = await createWorkflowArea(
+    const command = await createGraphWorkflowArea(
       contextOf(fakeCore({ started: [{ kind: "failed", error: rawCommandConflict("hello") }] })),
     ).start(hello, { who: "eu" });
 
-    const id = await createWorkflowArea(
+    const id = await createGraphWorkflowArea(
       contextOf(fakeCore({ started: [{ kind: "failed", error: rawIdConflict("hello", "other") }] })),
     ).start(hello, { who: "eu" });
 
@@ -130,12 +130,12 @@ describe("app.start", () => {
     assert.equal(id.error.existingWorkflowName, "other");
   });
 
-  const refusals: readonly (readonly [string, (area: ReturnType<typeof createWorkflowArea>) => Promise<string>])[] = [
+  const refusals: readonly (readonly [string, (area: ReturnType<typeof createGraphWorkflowArea>) => Promise<string>])[] = [
     ["a workflow that the app does not list", async (area) => codeOf(await area.start(unlisted, {}))],
     // SAFETY: the test gives a workflow id that the type refuses.
     [
       "a workflow id that is not a UUID",
-      async (area) => codeOf(await area.start(hello, { who: "a" }, { workflowId: "7" as WorkflowId })),
+      async (area) => codeOf(await area.start(hello, { who: "a" }, { workflowId: "7" as RunId })),
     ],
     // SAFETY: the test gives params of another type than the params declare.
     ["params that do not encode", async (area) => codeOf(await area.start(hello, { who: 7 } as never))],
@@ -147,7 +147,7 @@ describe("app.start", () => {
   for (const [name, start] of refusals) {
     test(`${name}: VALIDATION_FAILED, and the core is not called`, async () => {
       const core = fakeCore();
-      const code = await start(createWorkflowArea(contextOf(core)));
+      const code = await start(createGraphWorkflowArea(contextOf(core)));
 
       assert.deepEqual([core.prepares, core.starts], [[], []]);
       assert.equal(code, "VALIDATION_FAILED");
@@ -162,7 +162,7 @@ describe("app.start", () => {
       },
     });
 
-    const started = await createWorkflowArea(contextOf(core)).start(hello, { who: "eu" });
+    const started = await createGraphWorkflowArea(contextOf(core)).start(hello, { who: "eu" });
 
     assert(!started.ok && started.error.code === "VALIDATION_FAILED");
     assert.match(started.error.message, /no stored text at \$\.name: a string holds a lone surrogate/u);
@@ -171,7 +171,7 @@ describe("app.start", () => {
 
   test("spec data that the core's parse refuses: VALIDATION_FAILED with the field path, and no start", async () => {
     const core = fakeCore({ refusedPrepare: { kind: "specRefused", fieldPath: "nodes[0].queue", cause: "no class" } });
-    const started = await createWorkflowArea(contextOf(core)).start(hello, { who: "eu" });
+    const started = await createGraphWorkflowArea(contextOf(core)).start(hello, { who: "eu" });
 
     assert(!started.ok && started.error.code === "VALIDATION_FAILED");
     assert.match(started.error.message, /the core refuses the spec data at nodes\[0\]\.queue: no class/u);
@@ -180,7 +180,7 @@ describe("app.start", () => {
 
   test("a VALIDATION_FAILED of the core's start is the start error, with no retry", async () => {
     const core = fakeCore({ started: [{ kind: "failed", error: rawValidationFailed("hello") }] });
-    const started = await createWorkflowArea(contextOf(core)).start(hello, { who: "eu" });
+    const started = await createGraphWorkflowArea(contextOf(core)).start(hello, { who: "eu" });
 
     assert(!started.ok && started.error.code === "VALIDATION_FAILED");
     assert.equal(started.error.workflowName, "hello");
@@ -195,7 +195,7 @@ describe("app.start", () => {
 
     for (const [className, kind, code, retryable] of expected) {
       const core = fakeCore({ started: [{ kind: "failed", error: rawStartReleaseLineRefused("hello", className) }] });
-      const started = await createWorkflowArea(contextOf(core)).start(hello, { who: "eu" });
+      const started = await createGraphWorkflowArea(contextOf(core)).start(hello, { who: "eu" });
 
       assert(!started.ok && (started.error.kind === "releaseLineNewer" || started.error.kind === "releaseLineNotYetAdvanced"));
       assert.deepEqual(
@@ -209,7 +209,7 @@ describe("app.start", () => {
 
   test("a RELEASE_LINE_SUPERSEDED start error has the own line and the target line, and no stored line", async () => {
     const core = fakeCore({ started: [{ kind: "failed", error: rawStartReleaseLineRefused("hello", "WorkflowStartReleaseLineSuperseded") }] });
-    const started = await createWorkflowArea(contextOf(core)).start(hello, { who: "eu" });
+    const started = await createGraphWorkflowArea(contextOf(core)).start(hello, { who: "eu" });
 
     assert(!started.ok && started.error.kind === "releaseLineSuperseded");
     assert.deepEqual(
@@ -233,7 +233,7 @@ describe("app.start", () => {
 
     const core = fakeCore();
 
-    const started = await createWorkflowArea(contextOf(core, observer)).start(hello, { who: "a" });
+    const started = await createGraphWorkflowArea(contextOf(core, observer)).start(hello, { who: "a" });
 
     assert(started.ok);
     assert.deepEqual(seen, [`hello ${WORKFLOW_ID}`]);
@@ -256,10 +256,10 @@ describe("app.start", () => {
     const refused = fakeCore({ refusedPrepare: { kind: "specRefused", fieldPath: "nodes[0].queue", cause: "no class" } });
     const conflict = fakeCore({ started: [{ kind: "failed", error: rawIdConflict("hello", "other") }] });
 
-    assert.equal(codeOf(await createWorkflowArea(contextOf(fakeCore(), observer)).start(hello, { who: "a" })), "started");
-    assert.equal(codeOf(await createWorkflowArea(contextOf(conflict, observer)).start(hello, { who: "a" })), "WORKFLOW_ID_CONFLICT");
-    assert.equal(codeOf(await createWorkflowArea(contextOf(refused, observer)).start(hello, { who: "a" })), "VALIDATION_FAILED");
-    assert.equal(codeOf(await createWorkflowArea(contextOf(fakeCore(), observer)).start(thrower, {})), "VALIDATION_FAILED");
+    assert.equal(codeOf(await createGraphWorkflowArea(contextOf(fakeCore(), observer)).start(hello, { who: "a" })), "started");
+    assert.equal(codeOf(await createGraphWorkflowArea(contextOf(conflict, observer)).start(hello, { who: "a" })), "WORKFLOW_ID_CONFLICT");
+    assert.equal(codeOf(await createGraphWorkflowArea(contextOf(refused, observer)).start(hello, { who: "a" })), "VALIDATION_FAILED");
+    assert.equal(codeOf(await createGraphWorkflowArea(contextOf(fakeCore(), observer)).start(thrower, {})), "VALIDATION_FAILED");
     assert.deepEqual(outcomes, ["started", "WORKFLOW_ID_CONFLICT"]);
   });
 });
@@ -270,7 +270,7 @@ describe("app.resendStart", () => {
       started: [{ kind: "failed", error: rawStartEnqueueFailed("hello", true) }, { kind: "started" }],
     });
 
-    const area = createWorkflowArea(contextOf(core));
+    const area = createGraphWorkflowArea(contextOf(core));
     const started = await area.start(hello, { who: "secret-value" });
 
     assert(!started.ok && started.error.code === "ENQUEUE_FAILED");
@@ -299,7 +299,7 @@ describe("app.resendStart", () => {
       ],
     });
 
-    const area = createWorkflowArea(contextOf(core));
+    const area = createGraphWorkflowArea(contextOf(core));
     const started = await area.start(hello, { who: "secret-value" });
 
     assert(!started.ok && started.error.code === "RELEASE_LINE_NOT_YET_ADVANCED");
@@ -328,7 +328,7 @@ describe("app.resendStart", () => {
         started: [{ kind: "failed", error: rawStartReleaseLineRefused("hello", className) }],
       });
 
-      const area = createWorkflowArea(contextOf(core));
+      const area = createGraphWorkflowArea(contextOf(core));
       const started = await area.start(hello, { who: "eu" });
 
       assert(!started.ok && started.error.code === code);
@@ -343,7 +343,7 @@ describe("app.resendStart", () => {
 
   test("an ENQUEUE_FAILED that no start of this process gave: VALIDATION_FAILED, and the core is not called", async () => {
     const core = fakeCore();
-    const area = createWorkflowArea(contextOf(core));
+    const area = createGraphWorkflowArea(contextOf(core));
 
     const forged = {
       kind: "enqueueFailed",

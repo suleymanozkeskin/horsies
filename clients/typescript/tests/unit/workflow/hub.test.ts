@@ -7,7 +7,7 @@ import { describe, test } from "node:test";
 import { createHorsies, type Horsies } from "../../../horsies/src/app.ts";
 import type { HorsiesConfig } from "../../../horsies/src/app/create.ts";
 import { defineTask } from "../../../horsies/src/contract/public.ts";
-import { WorkflowId } from "../../../horsies/src/contract/ids.ts";
+import { RunId } from "../../../horsies/src/contract/ids.ts";
 import { h } from "../../../horsies/src/wire/public.ts";
 import { type AnyGraphWorkflowBuilder, defineGraphWorkflowBuilder } from "../../../horsies/src/workflow/public.ts";
 import { DATABASE_URL, fakeEnvironment, fakeProducer } from "../app/support.ts";
@@ -98,13 +98,13 @@ describe("app.start, app.resendStart and app.workflowHandle", () => {
 
   test("a handle by id reads through the same core, with no I/O before a call", async () => {
     const core = fakeCore();
-    const id = WorkflowId.parse(WORKFLOW_ID);
+    const id = RunId.parse(WORKFLOW_ID);
 
     assert(id.ok);
 
-    const handle = appWith(core).workflowHandle(hello, id.value);
+    const handle = appWith(core).graphWorkflowHandle(hello, id.value);
 
     assert.deepEqual(core.calls, []);
-    assert.deepEqual(await handle.status(), { ok: true, value: "ACTIVE" });
+    assert.deepEqual(await handle.state(), { ok: true, value: "ACTIVE" });
   });
 });

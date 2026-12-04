@@ -6,16 +6,16 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
 import { checkContractList, contractLookup } from "../../../horsies/src/app/contract-list.ts";
-import { WorkflowId } from "../../../horsies/src/contract/ids.ts";
+import { RunId } from "../../../horsies/src/contract/ids.ts";
 import { defineTask } from "../../../horsies/src/contract/public.ts";
 import { IsolateRelay } from "../../../horsies/src/seats/relay.ts";
 import { SeatRelayCode } from "../../../horsies/src/_catalog/task_send.ts";
 import type { SeatRelayFull } from "../../../horsies/src/seats/relay-full.ts";
 import { h } from "../../../horsies/src/wire/public.ts";
 import type { Result } from "../../../horsies/src/wire/result.ts";
-import { createWorkflowArea, type WorkflowArea } from "../../../horsies/src/workflow/app-area.ts";
+import { createGraphWorkflowArea, type GraphWorkflowArea } from "../../../horsies/src/workflow/app-area.ts";
 import { relayedWorkflowCore, type WorkflowCore } from "../../../horsies/src/workflow/core.ts";
-import { type WorkflowHandle, workflowHandleOf } from "../../../horsies/src/workflow/handle.ts";
+import { type GraphWorkflowHandle, graphWorkflowHandleOf } from "../../../horsies/src/workflow/handle.ts";
 import type { BuildReturn } from "../../../horsies/src/workflow/node.ts";
 import { defineGraphWorkflowBuilder } from "../../../horsies/src/workflow/public.ts";
 import { listedBuilderOf, type WorkflowRegistry, workflowRegistry } from "../../../horsies/src/workflow/registry.ts";
@@ -61,8 +61,8 @@ function fullCore(): { readonly core: WorkflowCore; readonly sent: string[] } {
   return { core: relayedWorkflowCore(relay), sent };
 }
 
-function areaOn(core: WorkflowCore): WorkflowArea {
-  return createWorkflowArea({
+function areaOn(core: WorkflowCore): GraphWorkflowArea {
+  return createGraphWorkflowArea({
     core,
     registry: registry(),
     observer: NO_OP_START_OBSERVER,
@@ -71,16 +71,16 @@ function areaOn(core: WorkflowCore): WorkflowArea {
   });
 }
 
-function handleOn(core: WorkflowCore): WorkflowHandle<BuildReturn> {
-  const workflowId = WorkflowId.parse(WORKFLOW_ID);
+function handleOn(core: WorkflowCore): GraphWorkflowHandle<BuildReturn> {
+  const workflowId = RunId.parse(WORKFLOW_ID);
 
   assert(workflowId.ok);
 
-  return workflowHandleOf<BuildReturn>({
+  return graphWorkflowHandleOf<BuildReturn>({
     core,
     registry: registry(),
     workflow: hello,
-    workflowId: workflowId.value,
+    runId: workflowId.value,
     targets: new Map([["greet", { kind: "task", contract: greet } as const]]),
   });
 }
@@ -130,7 +130,7 @@ describe("each workflow call kind past the bound of the relay gives SEAT_RELAY_F
 
   test("a status read", async () => {
     const { core, sent } = fullCore();
-    const error = errorOf(await handleOn(core).status());
+    const error = errorOf(await handleOn(core).state());
 
     assert.ok(error.code === SeatRelayCode.SEAT_RELAY_FULL, error.code);
     assertRelayFull(error);

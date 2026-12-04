@@ -48,9 +48,9 @@ export {
 
 export type { ContextReadError, RuntimeWorkflowContext, WorkflowContext } from "./context.ts";
 
-export type { NodeResult, WorkflowHandle, WorkflowHandleBase, WorkflowHandleById, WorkflowNodeInfo } from "./handle.ts";
+export type { NodeResult, GraphWorkflowHandle, GraphWorkflowHandleBase, GraphWorkflowHandleById, GraphNodeInfo } from "./handle.ts";
 
-export type { WorkflowHandleError, WorkflowReadError } from "./handle-error.ts";
+export type { WorkflowHandleError, GraphWorkflowReadError } from "./handle-error.ts";
 
 export type { StartOptions } from "./start.ts";
 

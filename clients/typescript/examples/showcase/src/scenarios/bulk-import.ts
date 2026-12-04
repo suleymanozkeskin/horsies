@@ -18,7 +18,7 @@ export async function runBulkImport(): Promise<Result<void, string>> {
       return err(`start catalog_import: ${sendErrorText(started.error)}`);
     }
 
-    bullet(`catalog import workflow: ${started.value.workflowId}`);
+    bullet(`catalog import workflow: ${started.value.runId}`);
 
     const catalog = await readCatalog(context.store);
 

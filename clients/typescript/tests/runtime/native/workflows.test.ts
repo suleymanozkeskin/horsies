@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { describe, test } from "node:test";
 
-import { defineTask, defineGraphWorkflowBuilder, h, Horsies, OutageTolerance, WorkflowId } from "../../../horsies/src/index.ts";
+import { defineTask, defineGraphWorkflowBuilder, h, Horsies, OutageTolerance, RunId } from "../../../horsies/src/index.ts";
 import { appCoreHandle } from "../../../horsies/src/app/core-access.ts";
 import { appInternals } from "../../../horsies/src/app/internals.ts";
 import { envelopeValue } from "../../../horsies/src/native/call/envelope.ts";
@@ -56,8 +56,8 @@ function testApp(): Horsies {
   return created.value;
 }
 
-function newWorkflowId(): WorkflowId {
-  const parsed = WorkflowId.parse(randomUUID());
+function newWorkflowId(): RunId {
+  const parsed = RunId.parse(randomUUID());
 
   assert(parsed.ok);
 
@@ -82,7 +82,7 @@ describe("the workflow start with a database", () => {
       assert.fail(`the start failed: ${started.error.code}: ${started.error.message}`);
     }
 
-    assert.deepEqual(await started.value.status(), { ok: true, value: "ACTIVE" });
+    assert.deepEqual(await started.value.state(), { ok: true, value: "ACTIVE" });
     assert.deepEqual(await started.value.get({ waitMs: 200 }), { ok: false, error: { kind: "waitTimeout", code: "WAIT_TIMEOUT" } });
   });
 
@@ -97,7 +97,7 @@ describe("the workflow start with a database", () => {
     const nodes = await started.value.nodes();
 
     assert(nodes.ok);
-    assert.equal(nodes.value[0]?.subWorkflowId.kind, "recorded");
+    assert.equal(nodes.value[0]?.childRunId.kind, "recorded");
     assert.deepEqual(await started.value.get({ waitMs: 200 }), { ok: false, error: { kind: "waitTimeout", code: "WAIT_TIMEOUT" } });
   });
 
@@ -110,7 +110,7 @@ describe("the workflow start with a database", () => {
     const otherWorkflow = await app.start(parent, {}, { workflowId });
 
     assert(first.ok && again.ok);
-    assert.equal(again.value.workflowId, workflowId);
+    assert.equal(again.value.runId, workflowId);
     assert(!other.ok && other.error.code === "WORKFLOW_COMMAND_CONFLICT");
     assert(!otherWorkflow.ok && otherWorkflow.error.code === "WORKFLOW_ID_CONFLICT");
   });

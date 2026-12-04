@@ -24,7 +24,7 @@ export type FinishedStatus = "COMPLETED" | "FAILED" | "EXPIRED";
 export interface ReadErrorCodes {
   readonly waitTimeout: "WAIT_TIMEOUT";
   readonly taskNotFound: "TASK_NOT_FOUND";
-  readonly workflowNotFound: "RUN_NOT_FOUND";
+  readonly runNotFound: "RUN_NOT_FOUND";
   readonly nodeNotFound: "NODE_NOT_FOUND";
   readonly resultNotAvailable: "RESULT_NOT_AVAILABLE";
   readonly resultNotReady: "RESULT_NOT_READY";

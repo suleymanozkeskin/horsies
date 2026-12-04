@@ -12,7 +12,7 @@ import { refusalText, ROOT_PATH } from "../codec/refusal.ts";
 import { isNumber, isString, isUuidText } from "../codec/values.ts";
 import type { Execution } from "../_catalog/monitoring_models.ts";
 import type { ContextUse, TaskContract } from "../contract/define-task.ts";
-import type { WorkflowId } from "../contract/ids.ts";
+import type { RunId } from "../contract/ids.ts";
 import type { OutputSchema, ParameterSchemas, SchemaValue } from "../contract/schema.ts";
 import { RetrievalCode } from "../_catalog/task_codes.ts";
 import type { ReadErrorTag } from "../read/errors.ts";
@@ -41,7 +41,7 @@ export type ContextReadError =
 
 /** The workflow context of one task run. */
 export interface WorkflowContext {
-  readonly workflowId: WorkflowId;
+  readonly workflowId: RunId;
   /** The index of the task's node in its workflow (stored key `task_index`). */
   readonly nodeIndex: number;
   /** The task name of the node. */
@@ -132,8 +132,8 @@ export function workflowContextOfTree(tree: TreeValue): Result<WorkflowContext, 
     return stored;
   }
 
-  // SAFETY: `workflowId` passed `isUuidText`, the rule of `WorkflowId.parse`.
-  return ok(contextValue(workflowId as WorkflowId, nodeIndex, taskName, results, stored.value));
+  // SAFETY: `workflowId` passed `isUuidText`, the rule of `RunId.parse`.
+  return ok(contextValue(workflowId as RunId, nodeIndex, taskName, results, stored.value));
 }
 
 /** The summaries of `summaries_by_id`, by node id, or the refusal of the first one that does not read. Pure. */
@@ -165,7 +165,7 @@ function refused(member: string, detail: string): Result<never, ContextRefused> 
 }
 
 function contextValue(
-  workflowId: WorkflowId,
+  workflowId: RunId,
   nodeIndex: number,
   taskName: string,
   results: TreeObject,

@@ -11,10 +11,10 @@ import { decodeParameters } from "../../../horsies/src/codec/reader.ts";
 import { encodeValue } from "../../../horsies/src/codec/writer.ts";
 import { compileContract } from "../../../horsies/src/contract/compile.ts";
 import { defineTask } from "../../../horsies/src/contract/public.ts";
-import { WorkflowId } from "../../../horsies/src/contract/ids.ts";
+import { RunId } from "../../../horsies/src/contract/ids.ts";
 import { h } from "../../../horsies/src/wire/public.ts";
 import { kindOf } from "../../../horsies/src/wire/wire-type.ts";
-import { workflowHandleByIdOf, workflowHandleOf } from "../../../horsies/src/workflow/handle.ts";
+import { graphWorkflowHandleByIdOf, graphWorkflowHandleOf } from "../../../horsies/src/workflow/handle.ts";
 import type { BuildReturn, BuildReturnWithoutOutput } from "../../../horsies/src/workflow/node.ts";
 import { NO_GRAPH_OUTPUT_WIRE } from "../../../horsies/src/workflow/no-output.ts";
 import { defineGraphWorkflowBuilder, type GraphWorkflowSpecBuilder, noGraphOutput } from "../../../horsies/src/workflow/public.ts";
@@ -64,8 +64,8 @@ function registry(): WorkflowRegistry {
   });
 }
 
-function workflowId(): WorkflowId {
-  const parsed = WorkflowId.parse(WORKFLOW_ID);
+function workflowId(): RunId {
+  const parsed = RunId.parse(WORKFLOW_ID);
 
   assert(parsed.ok);
 
@@ -84,11 +84,11 @@ const OLD_TERMINAL_MAP_ENVELOPE =
 async function getOf<R extends BuildReturn = BuildReturnWithoutOutput>(workflow: object, text: string) {
   const core = fakeCore({ wait: { kind: "completed", result: { kind: "checked", text } } });
 
-  return workflowHandleOf<R>({
+  return graphWorkflowHandleOf<R>({
     core,
     registry: registry(),
     workflow,
-    workflowId: workflowId(),
+    runId: workflowId(),
     targets: new Map(),
   }).get();
 }
@@ -214,14 +214,14 @@ describe("the success value of a sub-workflow node of a child with no output", (
 
   test("resultFor of the node, by the started handle and by the handle of the id, gives NoGraphOutput", async () => {
     const core = fakeCore({ nodeResult: { kind: "stored", result: { kind: "checked", text: okEnvelope("null") } } });
-    const facts = { core, registry: registry(), workflow: parent, workflowId: workflowId() };
+    const facts = { core, registry: registry(), workflow: parent, runId: workflowId() };
 
-    const started = workflowHandleOf<BuildReturn>({
+    const started = graphWorkflowHandleOf<BuildReturn>({
       ...facts,
       targets: new Map([["child", { kind: "graphWorkflow", builder: fanout } as const]]),
     });
 
-    const byId = workflowHandleByIdOf<BuildReturn>({ ...facts, targets: new Map() });
+    const byId = graphWorkflowHandleByIdOf<BuildReturn>({ ...facts, targets: new Map() });
     const expected = { ok: true, value: { kind: "succeeded", value: noGraphOutput } };
 
     assert.deepEqual(await started.resultFor("child"), expected);

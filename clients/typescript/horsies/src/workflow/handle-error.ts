@@ -1,4 +1,4 @@
-// The errors of a workflow handle: the handle catalog of the core, generated (`src/_catalog/workflow_handle_errors.ts`),
+// The errors of a graph workflow handle: the handle catalog of the core, generated (`src/_catalog/workflow_handle_errors.ts`),
 // and the errors of a read of an outcome (`get`, `resultFor`). Both are told apart by `kind`.
 
 import { OperationalCode, RetrievalCode } from "../_catalog/task_codes.ts";
@@ -20,21 +20,22 @@ import { err, ok, type Result } from "../wire/result.ts";
 import { unreachable } from "../wire/unreachable.ts";
 
 /**
- * The error of a handle call (`status`, `results`, `nodes`, `pause`, `resume`, `cancel`): the handle catalog of the
+ * The error of a handle call (`state`, `results`, `nodes`, `pause`, `resume`, `cancel`): the handle catalog of the
  * core, or, in a `SHARED_THREAD` body, the seat relay at its bound (nothing was sent).
  */
 export type WorkflowHandleError = HandleCoreError | SeatRelayFull;
 
 /**
- * Why a read of a workflow outcome failed, told apart by `kind`; `code` is the catalog code of the kind
- * (`ReadErrorCodes`). A read error is not the workflow's outcome. `databaseError` holds the code of the failed handle
+ * Why a read of a graph workflow outcome failed, told apart by `kind`; `code` is the catalog code of the kind
+ * (`ReadErrorCodes`). A read error is not the run's outcome. `databaseError` holds the code of the failed handle
  * operation in `databaseCode`, and `unknownCustomCode` holds the stored custom code in `storedCode`.
  */
-export type WorkflowReadError =
+export type GraphWorkflowReadError =
   /** The workflow had not ended when the wait ended; it may still run. */
   | ReadErrorTag<"waitTimeout">
-  | ReadErrorTag<"workflowNotFound">
-  /** The workflow has no node of the id. */
+  /** No run has the id. */
+  | ReadErrorTag<"runNotFound">
+  /** The run has no node of the id. */
   | ReadErrorTag<"nodeNotFound">
   /** The node exists and stores no result yet. */
   | ReadErrorTag<"resultNotReady">
@@ -89,10 +90,10 @@ export function storedDataInvalid(workflowId: string, message: string): Workflow
 }
 
 /** The read error of a handle error: not found, unreadable, or the database. Pure. */
-export function readErrorOfHandle(error: HandleCoreError): WorkflowReadError {
+export function readErrorOfHandle(error: HandleCoreError): GraphWorkflowReadError {
   switch (error.kind) {
     case "notFound":
-      return Object.freeze({ kind: "workflowNotFound", code: RetrievalCode.RUN_NOT_FOUND });
+      return Object.freeze({ kind: "runNotFound", code: RetrievalCode.RUN_NOT_FOUND });
     case "storedDataInvalid":
       return Object.freeze({
         kind: "resultDeserializationError",
@@ -114,7 +115,7 @@ export function readErrorOfHandle(error: HandleCoreError): WorkflowReadError {
 }
 
 /** The wait of a `waitMs`, or `invalidInput`. Left out: no bound. Pure. */
-export function workflowWait(waitMs: number | undefined): Result<WaitBound, WorkflowReadError> {
+export function workflowWait(waitMs: number | undefined): Result<WaitBound, GraphWorkflowReadError> {
   if (waitMs === undefined) {
     return ok({ kind: "untilEnd" });
   }

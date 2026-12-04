@@ -27,7 +27,7 @@ import {
   type WorkflowRunSummary,
   type WorkflowNodeDetail,
 } from "../_catalog/monitoring_models.ts";
-import type { TaskId, WorkflowId } from "../contract/ids.ts";
+import type { TaskId, RunId } from "../contract/ids.ts";
 import type { NativeEnvelope } from "../native/call/envelope.ts";
 import { nativeValueAsync } from "../native/call/envelope.ts";
 import { unreachable } from "../native/call/never.ts";
@@ -81,12 +81,12 @@ export type TaskDetailRead =
 /** A workflow run by id, or no run. */
 export type WorkflowRunRead =
   | { readonly kind: "found"; readonly run: WorkflowRunDetail }
-  | { readonly kind: "notFound"; readonly workflowId: WorkflowId };
+  | { readonly kind: "notFound"; readonly workflowId: RunId };
 
 /** A node of a workflow run by its node index, or no node. */
 export type WorkflowNodeRead =
   | { readonly kind: "found"; readonly node: WorkflowNodeDetail }
-  | { readonly kind: "notFound"; readonly workflowId: WorkflowId; readonly nodeIndex: number };
+  | { readonly kind: "notFound"; readonly workflowId: RunId; readonly nodeIndex: number };
 
 /** The addon and the handle that the reads call. */
 export interface ReadTarget {
@@ -191,7 +191,7 @@ export async function schedules(
 /** One workflow run with its nodes and edges, or `notFound`. */
 export async function workflowRun(
   target: ReadTarget,
-  workflowId: WorkflowId,
+  workflowId: RunId,
 ): Promise<Result<WorkflowRunRead, MonitoringQueryError>> {
   return readCoreModel("workflowRun", () => target.addon.readWorkflowRun(target.handle, workflowId), (text) => {
     const value = wireJsonOfCoreText("workflowRun", text);
@@ -205,7 +205,7 @@ export async function workflowRun(
 /** One node of a workflow run by its node index, or `notFound`. */
 export async function workflowNode(
   target: ReadTarget,
-  workflowId: WorkflowId,
+  workflowId: RunId,
   nodeIndex: number,
 ): Promise<Result<WorkflowNodeRead, MonitoringReadError>> {
   const index = nodeIndexOf(nodeIndex);

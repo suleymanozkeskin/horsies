@@ -9,7 +9,7 @@ import {
   type Horsies,
   type TaskOutcome,
   type WorkflowContext,
-  WorkflowId,
+  RunId,
 } from "../../../horsies/src/index.ts";
 
 declare const app: Horsies;
@@ -49,7 +49,7 @@ const fulfil = defineGraphWorkflowBuilder(
   },
 );
 
-export async function startAndRead(workflowId: WorkflowId): Promise<void> {
+export async function startAndRead(workflowId: RunId): Promise<void> {
   const started = await app.start(fulfil, { orderId: workflowId }, { workflowId });
 
   if (!started.ok) {
@@ -107,7 +107,7 @@ export async function startAndRead(workflowId: WorkflowId): Promise<void> {
   void (await wf.resume());
   void (await wf.cancel());
 
-  const again = app.workflowHandle(fulfil, wf.workflowId);
+  const again = app.graphWorkflowHandle(fulfil, wf.runId);
   const byId = await again.resultFor("charge", charge);
 
   if (byId.ok) {

@@ -13,7 +13,7 @@ import {
   type ParameterSchemas,
   type GraphWorkflowOutput,
   type GraphWorkflowBuilder,
-  WorkflowId,
+  RunId,
 } from "../../../horsies/src/index.ts";
 
 declare const app: Horsies;
@@ -61,7 +61,7 @@ export const parent = defineGraphWorkflowBuilder(
   },
 );
 
-export async function readResults(workflowId: WorkflowId): Promise<void> {
+export async function readResults(workflowId: RunId): Promise<void> {
   const started = await app.start(fanout, {});
 
   if (started.ok) {
@@ -74,7 +74,7 @@ export async function readResults(workflowId: WorkflowId): Promise<void> {
     }
   }
 
-  const byId = app.workflowHandle(parent, workflowId);
+  const byId = app.graphWorkflowHandle(parent, workflowId);
   const child = await byId.resultFor("child", fanout);
 
   if (child.ok && child.value.kind === "succeeded") {

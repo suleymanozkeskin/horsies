@@ -13,7 +13,7 @@ import {
   OutageTolerance,
   type RerunInputDefault,
   TaskId,
-  WorkflowId,
+  RunId,
 } from "../../../horsies/src/index.ts";
 import { AppDatabase } from "../../../horsies/src/send-in/app-databases.ts";
 import type { RerunEnqueuePolicy } from "../../../horsies/src/rerun/types.ts";
@@ -102,18 +102,18 @@ export async function sendCancelled(app: Horsies, n: number): Promise<TaskId> {
 }
 
 /** Starts `sentWorkflow`; its id. The root node task is PENDING. */
-export async function startWorkflow(app: Horsies, who: string): Promise<WorkflowId> {
+export async function startWorkflow(app: Horsies, who: string): Promise<RunId> {
   const started = await app.start(sentWorkflow, { who });
 
   if (!started.ok) {
     assert.fail(`the start failed: ${started.error.code}: ${started.error.message}`);
   }
 
-  return started.value.workflowId;
+  return started.value.runId;
 }
 
 /** The id of the task that node 0 of the workflow `workflowId` runs. */
-export async function nodeTaskId(app: Horsies, workflowId: WorkflowId): Promise<TaskId> {
+export async function nodeTaskId(app: Horsies, workflowId: RunId): Promise<TaskId> {
   const read = await app.monitoring.getWorkflowNode(workflowId, 0);
 
   assert.ok(read.ok && read.value.kind === "found", `read node 0: ${read.ok ? read.value.kind : read.error.code}`);

@@ -65,7 +65,7 @@ export async function prepareScenario(): Promise<Result<ScenarioContext, string>
 export async function startOrder(context: ScenarioContext, order: Order): Promise<Result<string, string>> {
   const started = await context.showcase.app.start(orderFulfillment, { order });
 
-  return started.ok ? ok(started.value.workflowId) : err(`start order_fulfillment ${order.orderId}: ${sendErrorText(started.error)}`);
+  return started.ok ? ok(started.value.runId) : err(`start order_fulfillment ${order.orderId}: ${sendErrorText(started.error)}`);
 }
 
 /** Send the promotion and the loyalty tasks of `order`, outside its workflow. */
