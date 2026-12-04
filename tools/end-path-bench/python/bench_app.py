@@ -24,7 +24,8 @@ A slice is one call of ``advance_one_pass_walk``: the bench wraps that call;
 the product keeps no record of it.
 
 ``python -m bench_app send <plan.json>`` sends the tasks of a plan and writes
-their ids to ``$BENCH_OUT/sent.json``. The handler child writes the
+their ids to ``$BENCH_OUT/sent.json``. An ``in_str_*`` item builds its text
+input of ``size`` bytes in the sender (the input arm of the size sweep). The handler child writes the
 ``AttemptEnded`` and ``ChildReplaced`` events to ``$BENCH_OUT/events.jsonl``.
 """
 
@@ -447,6 +448,25 @@ for _kind in OK_TYPES:
     )(isolated_big(_kind))
 
 
+@app.task(name='in_str_async', execution=Execution.SHARED_ASYNC, timeout_ms=BIG_TIMEOUT_MS)
+async def in_str_async(runtime: TaskRuntime, *, text: str) -> Result[int, TaskError]:
+    """The input arm: a large text input; returns its length."""
+    note_return(runtime, 'in_str')
+    return Ok(len(text))
+
+
+@app.task(name='in_str_thread', execution=Execution.SHARED_THREAD, timeout_ms=BIG_TIMEOUT_MS)
+def in_str_thread(runtime: TaskRuntime, *, text: str) -> Result[int, TaskError]:
+    note_return(runtime, 'in_str')
+    return Ok(len(text))
+
+
+@app.task(name='in_str_isolated', execution=Execution.ISOLATED, timeout_ms=BIG_TIMEOUT_MS)
+def in_str_isolated(runtime: TaskRuntime, *, text: str) -> Result[int, TaskError]:
+    note_return(runtime, 'in_str')
+    return Ok(len(text))
+
+
 def note_short(runtime: TaskRuntime) -> None:
     probe = child_probe
     assert probe is not None, 'on_child_start runs first'
@@ -516,7 +536,10 @@ def send_plan(plan_path: str) -> int:
     sent: list[dict[str, Any]] = []
     for item in plan:
         time.sleep(max(0.0, item['at'] - time.time()))
-        result: Result[Any, Any] = TASKS[item['task']].send(**item['args'])
+        args: dict[str, Any] = item['args']
+        if item['task'].startswith('in_str_'):
+            args = {'text': build_value('str', args['size'])}
+        result: Result[Any, Any] = TASKS[item['task']].send(**args)
         match result:
             case Ok(ok_value=handle):
                 sent.append({'task_id': str(handle.task_id), 'role': item['role'], 'task': item['task'], 'sent_at': time.time()})
@@ -531,6 +554,9 @@ def send_plan(plan_path: str) -> int:
 TASKS['short_async'] = short_async
 TASKS['short_thread'] = short_thread
 TASKS['keeper_thread'] = keeper_thread
+TASKS['in_str_async'] = in_str_async
+TASKS['in_str_thread'] = in_str_thread
+TASKS['in_str_isolated'] = in_str_isolated
 
 if __name__ == '__main__':
     match sys.argv[1:]:
