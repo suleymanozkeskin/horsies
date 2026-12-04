@@ -33,7 +33,7 @@ from horsies.core.models.tasks import (
     TaskError,
 )
 from horsies.core.models.workflow.context import SubWorkflowSummary
-from horsies.core.models.workflow.enums import WorkflowStatus
+from horsies.core.models.workflow.enums import RunState
 from horsies.core.models.workflow.no_output import NoWorkflowOutput
 from horsies.core.models.workflow.handle import (
     _decode_workflow_envelope,  # pyright: ignore[reportPrivateUsage]
@@ -170,7 +170,7 @@ class TestWorkflowEnvelopeErrSlot:
             message='nested failure',
             sub_workflow_id='wf-child',
             sub_workflow_summary=SubWorkflowSummary(
-                status=WorkflowStatus.FAILED,
+                status=RunState.FAILED,
                 output=None,
                 total_nodes=3,
                 completed_nodes=1,

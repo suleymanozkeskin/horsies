@@ -365,7 +365,7 @@ def from_node(upstream: 'TaskNode[Any, Any] | SubWorkflowNode[Any]') -> Any:
     if not isinstance(upstream, (TaskNode, SubWorkflowNode)):
         raise WorkflowValidationError(
             message='from_node() expects a TaskNode or SubWorkflowNode',
-            code=HorsiesErrorCode.WORKFLOW_INVALID_ARGS_FROM,
+            code=HorsiesErrorCode.GRAPH_INVALID_ARGS_FROM,
             notes=[f'got {type(upstream).__name__}'],
             help_text='pass a node instance created by TaskNode(...) / SubWorkflowNode(...) or .node()()',
         )
@@ -798,7 +798,7 @@ class NodeFactory(Generic[P, T, C]):
         if args:
             raise WorkflowValidationError(
                 message='positional arguments not allowed in .node()() calls',
-                code=HorsiesErrorCode.WORKFLOW_POSITIONAL_ARGS_NOT_SUPPORTED,
+                code=HorsiesErrorCode.GRAPH_POSITIONAL_INPUT_NOT_SUPPORTED,
                 notes=[
                     f"task '{self._function.task_name}' received {len(args)} positional arg(s)",
                     'workflow nodes use kwargs-only; pass all arguments by keyword',
@@ -824,7 +824,7 @@ class NodeFactory(Generic[P, T, C]):
         if marker_explicit_overlap:
             raise WorkflowValidationError(
                 message='from_node() marker conflicts with explicit args_from',
-                code=HorsiesErrorCode.WORKFLOW_KWARGS_ARGS_FROM_OVERLAP,
+                code=HorsiesErrorCode.GRAPH_INPUT_ARGS_FROM_OVERLAP,
                 notes=[
                     f"task '{self._function.task_name}' has key(s) in both from_node() "
                     f"and args_from: {sorted(marker_explicit_overlap)}",

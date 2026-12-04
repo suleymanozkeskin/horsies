@@ -72,7 +72,7 @@ fn dispatched(task_id: Uuid, generation: DateTime<Utc>) -> ClaimedTask {
             max_retries: 0,
         },
         options: read_stored_options(None),
-        trace: crate::events::RunTrace::NoCarrier,
+        trace: crate::events::TaskTrace::NoCarrier,
         trace_id: crate::telemetry::trace_carrier::StoredTraceId::NoTraceId,
     }
 }

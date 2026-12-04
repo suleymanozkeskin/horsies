@@ -442,7 +442,7 @@ describe("the other handle methods", () => {
     assert(!(await failed.cancel()).ok);
   });
 
-  test("results: one entry per node with an id, an unreadable text as unreadable; no workflow: WORKFLOW_NOT_FOUND", async () => {
+  test("results: one entry per node with an id, an unreadable text as unreadable; no workflow: RUN_NOT_FOUND", async () => {
     const results = await handle({
       nodeResults: {
         kind: "nodes",
@@ -461,7 +461,7 @@ describe("the other handle methods", () => {
 
     const absent = await handle({ nodeResults: { kind: "workflowAbsent" } }).handle.results();
 
-    assert(!absent.ok && absent.error.code === "WORKFLOW_NOT_FOUND");
+    assert(!absent.ok && absent.error.code === "RUN_NOT_FOUND");
   });
 
   test("tasks: the nodes; a stored status that is not a node status: STORED_DATA_INVALID", async () => {

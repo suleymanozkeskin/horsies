@@ -19,7 +19,7 @@ use crate::SqlStateCode;
 ///
 #[derive(Debug, Clone, PartialEq, Eq, Hash, horsies_core_derive::CodeCatalog)]
 #[code_catalog(module = "workflow_start", values = "equal_text")]
-pub enum WorkflowStartErrorCode {
+pub enum RunStartErrorCode {
     /// Config error: no database attached.
     DatabaseNotConfigured,
     /// Programmer error: bad DAG, bad args, serialization failure.
@@ -50,7 +50,7 @@ pub enum WorkflowStartErrorCode {
     ReleaseLineMigrationFailed,
 }
 
-impl std::fmt::Display for WorkflowStartErrorCode {
+impl std::fmt::Display for RunStartErrorCode {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::DatabaseNotConfigured => write!(f, "DATABASE_NOT_CONFIGURED"),
@@ -75,17 +75,17 @@ impl std::fmt::Display for WorkflowStartErrorCode {
 /// `horsies._catalog.workflow_start_errors`).
 ///
 /// The class that only the Python client produces is not a variant:
-/// `WorkflowStartDatabaseNotConfigured`. A variant with an `exception` carries
+/// `RunStartDatabaseNotConfigured`. A variant with an `exception` carries
 /// its typed cause, which the client builds that exception from
 /// (`ErrorClassValues`).
 #[derive(Debug, horsies_core_derive::ErrorCatalog, horsies_core_derive::ErrorClassValues)]
 #[error_catalog(
     module = "workflow_start_errors",
-    code = "WorkflowStartErrorCode",
-    union = "WorkflowStartCoreError",
+    code = "RunStartErrorCode",
+    union = "RunStartCoreError",
     union_doc = "Every failure of a workflow start that the core gives: one class per state."
 )]
-pub enum WorkflowStartError {
+pub enum RunStartError {
     /// The spec, its args or the retry input was refused. Nothing was written.
     ///
     /// The same start is refused again. ``cause`` is ``NoCause`` when a
@@ -94,7 +94,7 @@ pub enum WorkflowStartError {
     // `workflow_id` is the id of the start: the caller's id, or the id
     // minted for it, as in Python.
     #[error_class(
-        class = "WorkflowStartValidationFailed",
+        class = "RunStartValidationFailed",
         code = "ValidationFailed",
         never_retryable,
         cause = "optional"
@@ -116,7 +116,7 @@ pub enum WorkflowStartError {
     /// with the same id is refused again; use another id. The resend methods
     /// refuse this error.
     #[error_class(
-        class = "WorkflowStartIdConflict",
+        class = "RunStartIdConflict",
         code = "WorkflowIdConflict",
         never_retryable
     )]
@@ -140,7 +140,7 @@ pub enum WorkflowStartError {
     /// so send the same command or use another id. The resend methods refuse
     /// this error.
     #[error_class(
-        class = "WorkflowStartCommandConflict",
+        class = "RunStartCommandConflict",
         code = "WorkflowCommandConflict",
         never_retryable
     )]
@@ -160,7 +160,7 @@ pub enum WorkflowStartError {
     /// starts again with the same id; a workflow that the failed attempt
     /// committed comes back as the existing handle.
     #[error_class(
-        class = "WorkflowStartEnqueueFailed",
+        class = "RunStartEnqueueFailed",
         code = "EnqueueFailed",
         cause = "required"
     )]
@@ -185,11 +185,7 @@ pub enum WorkflowStartError {
     /// this error again.
     // The Rust client's blocking starts give it on a thread that runs a
     // tokio runtime; `resend_start` completes the start with `workflow_id`.
-    #[error_class(
-        class = "WorkflowStartAsyncContext",
-        code = "AsyncContext",
-        never_retryable
-    )]
+    #[error_class(class = "RunStartAsyncContext", code = "AsyncContext", never_retryable)]
     AsyncContext {
         #[error_slot(slot_type = "Str", hidden)]
         message: String,
@@ -205,7 +201,7 @@ pub enum WorkflowStartError {
     /// same start is refused again until a build of the database's line
     /// replaces this one. The resend methods refuse this error.
     #[error_class(
-        class = "WorkflowStartReleaseLineNewer",
+        class = "RunStartReleaseLineNewer",
         code = "ReleaseLineNewer",
         never_retryable
     )]
@@ -228,7 +224,7 @@ pub enum WorkflowStartError {
     /// advance settles, the database is at ``to_line``. Run a build of
     /// ``to_line``. The resend methods refuse this error.
     #[error_class(
-        class = "WorkflowStartReleaseLineSuperseded",
+        class = "RunStartReleaseLineSuperseded",
         code = "ReleaseLineSuperseded",
         never_retryable
     )]
@@ -252,7 +248,7 @@ pub enum WorkflowStartError {
     /// ``resend_start(err)`` starts again with the same id; it succeeds after
     /// the advance settles.
     #[error_class(
-        class = "WorkflowStartReleaseLineNotYetAdvanced",
+        class = "RunStartReleaseLineNotYetAdvanced",
         code = "ReleaseLineNotYetAdvanced",
         always_retryable
     )]
@@ -278,7 +274,7 @@ pub enum WorkflowStartError {
     /// runs ``horsies upgrade`` with a build of ``to_line``. The resend
     /// methods refuse this error.
     #[error_class(
-        class = "WorkflowStartReleaseLineMigrationFailed",
+        class = "RunStartReleaseLineMigrationFailed",
         code = "ReleaseLineMigrationFailed",
         never_retryable
     )]
@@ -307,7 +303,7 @@ pub enum WorkflowStartError {
 }
 
 /// The cause of a refused start (`exception` of
-/// `WorkflowStartValidationFailed`): the workflow error that refused the
+/// `RunStartValidationFailed`): the workflow error that refused the
 /// spec or its arguments, or a check of the client or the core that found
 /// the refusal with no error. Python builds `NoCause()` for a check.
 #[derive(Debug, thiserror::Error)]
@@ -336,7 +332,7 @@ impl StartRefusalCause {
     }
 }
 
-impl WorkflowStartError {
+impl RunStartError {
     /// The id `workflow_id` of the start of `workflow_name` belongs to the
     /// workflow `existing_workflow_name`, with Python's message. Nothing was
     /// written. Pure.
@@ -510,7 +506,7 @@ impl WorkflowStartError {
 
     /// The catalog code of the variant (the derive's one mapping,
     /// [`ErrorEnum::error_code`]). Pure.
-    pub fn code(&self) -> WorkflowStartErrorCode {
+    pub fn code(&self) -> RunStartErrorCode {
         ErrorEnum::error_code(self)
     }
 
@@ -593,7 +589,7 @@ impl WorkflowStartError {
     }
 }
 
-impl std::fmt::Display for WorkflowStartError {
+impl std::fmt::Display for RunStartError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
@@ -607,15 +603,15 @@ impl std::fmt::Display for WorkflowStartError {
     }
 }
 
-impl std::error::Error for WorkflowStartError {}
+impl std::error::Error for RunStartError {}
 
 /// Result type for workflow start operations.
 ///
 /// `Ok(T)` on success (typically `WorkflowHandle<T>`),
-/// `Err(WorkflowStartError)` on failure.
-pub type WorkflowStartResult<T> = Result<T, WorkflowStartError>;
+/// `Err(RunStartError)` on failure.
+pub type WorkflowStartResult<T> = Result<T, RunStartError>;
 
-/// Validate whether a `WorkflowStartError` is eligible for resend_start.
+/// Validate whether a `RunStartError` is eligible for resend_start.
 ///
 /// `EnqueueFailed`, `AsyncContext` and `ReleaseLineNotYetAdvanced` errors can
 /// be retried: each carries the id of a start that wrote nothing or may have
@@ -623,37 +619,34 @@ pub type WorkflowStartResult<T> = Result<T, WorkflowStartError>;
 /// workflow_name must match the spec being retried (prevents cross-workflow
 /// retry).
 ///
-/// Returns `Ok(workflow_id)` if retry is valid, `Err(WorkflowStartError)`
+/// Returns `Ok(workflow_id)` if retry is valid, `Err(RunStartError)`
 /// with `ValidationFailed` code otherwise.
 ///
 /// Mirrors Python's `WorkflowSpec._validate_start_retry(error)`.
-pub fn validate_start_retry(
-    error: &WorkflowStartError,
-    spec_name: &str,
-) -> Result<Uuid, WorkflowStartError> {
+pub fn validate_start_retry(error: &RunStartError, spec_name: &str) -> Result<Uuid, RunStartError> {
     let (workflow_name, workflow_id) = match error {
-        WorkflowStartError::EnqueueFailed {
+        RunStartError::EnqueueFailed {
             workflow_name,
             workflow_id,
             ..
         }
-        | WorkflowStartError::AsyncContext {
+        | RunStartError::AsyncContext {
             workflow_name,
             workflow_id,
             ..
         }
-        | WorkflowStartError::ReleaseLineNotYetAdvanced {
+        | RunStartError::ReleaseLineNotYetAdvanced {
             workflow_name,
             workflow_id,
             ..
         } => (workflow_name, *workflow_id),
-        WorkflowStartError::ValidationFailed { .. }
-        | WorkflowStartError::IdConflict { .. }
-        | WorkflowStartError::CommandConflict { .. }
-        | WorkflowStartError::ReleaseLineNewer { .. }
-        | WorkflowStartError::ReleaseLineSuperseded { .. }
-        | WorkflowStartError::ReleaseLineMigrationFailed { .. } => {
-            return Err(WorkflowStartError::ValidationFailed {
+        RunStartError::ValidationFailed { .. }
+        | RunStartError::IdConflict { .. }
+        | RunStartError::CommandConflict { .. }
+        | RunStartError::ReleaseLineNewer { .. }
+        | RunStartError::ReleaseLineSuperseded { .. }
+        | RunStartError::ReleaseLineMigrationFailed { .. } => {
+            return Err(RunStartError::ValidationFailed {
                 message: format!(
                     "resend_start only accepts ENQUEUE_FAILED, ASYNC_CONTEXT and \
                      RELEASE_LINE_NOT_YET_ADVANCED errors, got {}",
@@ -666,7 +659,7 @@ pub fn validate_start_retry(
         }
     };
     if workflow_name != spec_name {
-        return Err(WorkflowStartError::ValidationFailed {
+        return Err(RunStartError::ValidationFailed {
             message: format!(
                 "cross-workflow retry rejected: error from '{workflow_name}', spec is \
                  '{spec_name}'",
@@ -697,19 +690,19 @@ mod tests {
     #[test]
     fn error_code_display() {
         assert_eq!(
-            WorkflowStartErrorCode::DatabaseNotConfigured.to_string(),
+            RunStartErrorCode::DatabaseNotConfigured.to_string(),
             "DATABASE_NOT_CONFIGURED",
         );
         assert_eq!(
-            WorkflowStartErrorCode::EnqueueFailed.to_string(),
+            RunStartErrorCode::EnqueueFailed.to_string(),
             "ENQUEUE_FAILED",
         );
         assert_eq!(
-            WorkflowStartErrorCode::WorkflowIdConflict.to_string(),
+            RunStartErrorCode::WorkflowIdConflict.to_string(),
             "WORKFLOW_ID_CONFLICT",
         );
         assert_eq!(
-            WorkflowStartErrorCode::WorkflowCommandConflict.to_string(),
+            RunStartErrorCode::WorkflowCommandConflict.to_string(),
             "WORKFLOW_COMMAND_CONFLICT",
         );
     }
@@ -717,7 +710,7 @@ mod tests {
     #[test]
     fn workflow_start_error_display() {
         let workflow_id = Uuid::new_v4();
-        let err = WorkflowStartError::EnqueueFailed {
+        let err = RunStartError::EnqueueFailed {
             message: "connection refused".to_owned(),
             retryable: true,
             workflow_name: "my_pipeline".to_owned(),
@@ -739,7 +732,7 @@ mod tests {
         let name = || "wf".to_owned();
         let cases = [
             (
-                WorkflowStartError::ValidationFailed {
+                RunStartError::ValidationFailed {
                     message: "m".to_owned(),
                     workflow_name: name(),
                     workflow_id,
@@ -747,46 +740,46 @@ mod tests {
                         "BOGUS".to_owned(),
                     ))),
                 },
-                WorkflowStartErrorCode::ValidationFailed,
+                RunStartErrorCode::ValidationFailed,
                 FailureCause::ContractViolation,
             ),
             (
-                WorkflowStartError::IdConflict {
+                RunStartError::IdConflict {
                     message: "m".to_owned(),
                     workflow_name: name(),
                     workflow_id,
                     existing_workflow_name: "other".to_owned(),
                 },
-                WorkflowStartErrorCode::WorkflowIdConflict,
+                RunStartErrorCode::WorkflowIdConflict,
                 FailureCause::PreconditionFailed,
             ),
             (
-                WorkflowStartError::CommandConflict {
+                RunStartError::CommandConflict {
                     message: "m".to_owned(),
                     workflow_name: name(),
                     workflow_id,
                 },
-                WorkflowStartErrorCode::WorkflowCommandConflict,
+                RunStartErrorCode::WorkflowCommandConflict,
                 FailureCause::PreconditionFailed,
             ),
             (
-                WorkflowStartError::EnqueueFailed {
+                RunStartError::EnqueueFailed {
                     message: "m".to_owned(),
                     retryable: false,
                     workflow_name: name(),
                     workflow_id,
                     cause: Box::new(connection_lost()),
                 },
-                WorkflowStartErrorCode::EnqueueFailed,
+                RunStartErrorCode::EnqueueFailed,
                 FailureCause::Connection,
             ),
             (
-                WorkflowStartError::AsyncContext {
+                RunStartError::AsyncContext {
                     message: "m".to_owned(),
                     workflow_name: name(),
                     workflow_id,
                 },
-                WorkflowStartErrorCode::AsyncContext,
+                RunStartErrorCode::AsyncContext,
                 FailureCause::PreconditionFailed,
             ),
         ];
@@ -805,7 +798,7 @@ mod tests {
     #[test]
     fn validate_retry_accepts_enqueue_failed() {
         let workflow_id = Uuid::new_v4();
-        let error = WorkflowStartError::EnqueueFailed {
+        let error = RunStartError::EnqueueFailed {
             message: "DB connection lost".to_owned(),
             retryable: true,
             workflow_name: "test-wf".to_owned(),
@@ -820,7 +813,7 @@ mod tests {
     #[test]
     fn validate_retry_accepts_async_context() {
         let workflow_id = Uuid::new_v4();
-        let error = WorkflowStartError::AsyncContext {
+        let error = RunStartError::AsyncContext {
             message: "a blocking start on a runtime thread".to_owned(),
             workflow_name: "test-wf".to_owned(),
             workflow_id,
@@ -831,20 +824,20 @@ mod tests {
 
     #[test]
     fn validate_retry_rejects_async_context_of_another_workflow() {
-        let error = WorkflowStartError::AsyncContext {
+        let error = RunStartError::AsyncContext {
             message: "a blocking start on a runtime thread".to_owned(),
             workflow_name: "other-workflow".to_owned(),
             workflow_id: Uuid::new_v4(),
         };
         let result = validate_start_retry(&error, "my-workflow");
         let err = result.unwrap_err();
-        assert_eq!(err.code(), WorkflowStartErrorCode::ValidationFailed);
+        assert_eq!(err.code(), RunStartErrorCode::ValidationFailed);
         assert!(err.message().contains("cross-workflow"));
     }
 
     #[test]
     fn validate_retry_rejects_validation_failed() {
-        let error = WorkflowStartError::ValidationFailed {
+        let error = RunStartError::ValidationFailed {
             message: "Bad DAG".to_owned(),
             workflow_name: "test-wf".to_owned(),
             workflow_id: Uuid::new_v4(),
@@ -853,7 +846,7 @@ mod tests {
         let result = validate_start_retry(&error, "test-wf");
         assert!(result.is_err());
         let err = result.unwrap_err();
-        assert_eq!(err.code(), WorkflowStartErrorCode::ValidationFailed);
+        assert_eq!(err.code(), RunStartErrorCode::ValidationFailed);
         assert!(err.message().contains("ENQUEUE_FAILED"));
         assert_eq!(err.workflow_id(), error.workflow_id());
         assert_eq!(err.failure_cause(), FailureCause::PreconditionFailed);
@@ -861,7 +854,7 @@ mod tests {
 
     #[test]
     fn validate_retry_rejects_workflow_id_conflict() {
-        let error = WorkflowStartError::IdConflict {
+        let error = RunStartError::IdConflict {
             message: "id belongs to another workflow".to_owned(),
             workflow_name: "test-wf".to_owned(),
             workflow_id: Uuid::new_v4(),
@@ -871,7 +864,7 @@ mod tests {
         assert!(result.is_err());
         assert_eq!(
             result.unwrap_err().code(),
-            WorkflowStartErrorCode::ValidationFailed,
+            RunStartErrorCode::ValidationFailed,
         );
     }
 
@@ -879,9 +872,9 @@ mod tests {
     /// again with the same id, so the retry refuses it.
     #[test]
     fn validate_retry_rejects_a_command_conflict() {
-        let error = WorkflowStartError::id_held("test-wf", Uuid::new_v4(), IdHolder::OtherCommand);
+        let error = RunStartError::id_held("test-wf", Uuid::new_v4(), IdHolder::OtherCommand);
         let refused = validate_start_retry(&error, "test-wf").unwrap_err();
-        assert_eq!(refused.code(), WorkflowStartErrorCode::ValidationFailed);
+        assert_eq!(refused.code(), RunStartErrorCode::ValidationFailed);
         assert_eq!(
             refused.message(),
             "resend_start only accepts ENQUEUE_FAILED, ASYNC_CONTEXT and \
@@ -892,7 +885,7 @@ mod tests {
 
     #[test]
     fn validate_retry_rejects_cross_workflow_name() {
-        let error = WorkflowStartError::EnqueueFailed {
+        let error = RunStartError::EnqueueFailed {
             message: "DB connection lost".to_owned(),
             retryable: true,
             workflow_name: "other-workflow".to_owned(),
@@ -902,7 +895,7 @@ mod tests {
         let result = validate_start_retry(&error, "my-workflow");
         assert!(result.is_err());
         let err = result.unwrap_err();
-        assert_eq!(err.code(), WorkflowStartErrorCode::ValidationFailed);
+        assert_eq!(err.code(), RunStartErrorCode::ValidationFailed);
         assert!(err.message().contains("cross-workflow"));
     }
 
@@ -910,9 +903,9 @@ mod tests {
     /// order (`clients/python/horsies/core/workflows/start_types.py`).
     #[test]
     fn the_start_classes_have_python_s_slots_in_python_s_order() {
-        let catalog = <WorkflowStartError as ErrorEnum>::ERROR_CATALOG;
+        let catalog = <RunStartError as ErrorEnum>::ERROR_CATALOG;
         assert_eq!(catalog.module, "workflow_start_errors");
-        assert_eq!(catalog.union, "WorkflowStartCoreError");
+        assert_eq!(catalog.union, "RunStartCoreError");
         let names: Vec<&str> = catalog
             .classes
             .iter()
@@ -921,15 +914,15 @@ mod tests {
         assert_eq!(
             names,
             [
-                "WorkflowStartValidationFailed",
-                "WorkflowStartIdConflict",
-                "WorkflowStartCommandConflict",
-                "WorkflowStartEnqueueFailed",
-                "WorkflowStartAsyncContext",
-                "WorkflowStartReleaseLineNewer",
-                "WorkflowStartReleaseLineSuperseded",
-                "WorkflowStartReleaseLineNotYetAdvanced",
-                "WorkflowStartReleaseLineMigrationFailed",
+                "RunStartValidationFailed",
+                "RunStartIdConflict",
+                "RunStartCommandConflict",
+                "RunStartEnqueueFailed",
+                "RunStartAsyncContext",
+                "RunStartReleaseLineNewer",
+                "RunStartReleaseLineSuperseded",
+                "RunStartReleaseLineNotYetAdvanced",
+                "RunStartReleaseLineMigrationFailed",
             ]
         );
         let field = |name: &'static str, repr: SlotRepr| ErrorSlot::Field {
@@ -1075,8 +1068,8 @@ mod tests {
     #[test]
     fn an_id_conflict_has_python_s_message_and_its_values() {
         let workflow_id = Uuid::from_u128(0x0193_0000_0000_7000_8000_0000_0000_0001);
-        let error = WorkflowStartError::id_conflict("nightly", workflow_id, "weekly".to_owned());
-        assert_eq!(error.code(), WorkflowStartErrorCode::WorkflowIdConflict);
+        let error = RunStartError::id_conflict("nightly", workflow_id, "weekly".to_owned());
+        assert_eq!(error.code(), RunStartErrorCode::WorkflowIdConflict);
         assert_eq!(
             error.message(),
             format!(
@@ -1113,7 +1106,7 @@ mod tests {
                 IdHolder::OtherWorkflowName {
                     existing_name: "weekly".to_owned(),
                 },
-                WorkflowStartErrorCode::WorkflowIdConflict,
+                RunStartErrorCode::WorkflowIdConflict,
                 format!(
                     "workflow_id '{workflow_id}' already exists for workflow name 'weekly', \
                      cannot start workflow name 'nightly' with the same id"
@@ -1121,7 +1114,7 @@ mod tests {
             ),
             (
                 IdHolder::OtherCommand,
-                WorkflowStartErrorCode::WorkflowCommandConflict,
+                RunStartErrorCode::WorkflowCommandConflict,
                 format!(
                     "workflow_id '{workflow_id}' already exists for workflow name 'nightly' with \
                      another start command; a start with this id must send the same command"
@@ -1129,7 +1122,7 @@ mod tests {
             ),
             (
                 IdHolder::SubWorkflow,
-                WorkflowStartErrorCode::WorkflowCommandConflict,
+                RunStartErrorCode::WorkflowCommandConflict,
                 format!(
                     "workflow_id '{workflow_id}' belongs to a sub-workflow that another workflow \
                      started; it has no start command"
@@ -1137,7 +1130,7 @@ mod tests {
             ),
         ];
         for (holder, code, message) in cases {
-            let error = WorkflowStartError::id_held("nightly", workflow_id, holder);
+            let error = RunStartError::id_held("nightly", workflow_id, holder);
             assert_eq!(error.code(), code);
             assert_eq!(error.message(), message);
             assert_eq!(error.workflow_name(), "nightly");
@@ -1145,7 +1138,7 @@ mod tests {
             assert!(!error.retryable());
             assert_eq!(error.failure_cause(), FailureCause::PreconditionFailed);
         }
-        let conflict = WorkflowStartError::id_held("nightly", workflow_id, IdHolder::OtherCommand);
+        let conflict = RunStartError::id_held("nightly", workflow_id, IdHolder::OtherCommand);
         let named: Vec<(&str, SlotData<'_>)> = conflict
             .slot_values()
             .into_iter()
@@ -1168,12 +1161,12 @@ mod tests {
     fn a_failed_install_is_enqueue_failed_with_the_broker_error_as_its_exception() {
         let workflow_id = Uuid::from_u128(7);
         let broker_error = || BrokerError::ConnectionFailed("connection refused".to_owned());
-        let error = WorkflowStartError::start_failed(
+        let error = RunStartError::start_failed(
             "nightly",
             workflow_id,
             ClientStartError::SchemaInstall(broker_error()),
         );
-        assert_eq!(error.code(), WorkflowStartErrorCode::EnqueueFailed);
+        assert_eq!(error.code(), RunStartErrorCode::EnqueueFailed);
         assert_eq!(
             error.message(),
             format!("Schema initialization failed: {}", broker_error())
@@ -1200,13 +1193,13 @@ mod tests {
     /// refusal by a workflow error has that error's exception.
     #[test]
     fn a_refusal_by_a_check_has_no_cause_and_one_by_an_error_has_its_exception() {
-        let refused = |cause: StartRefusalCause| WorkflowStartError::ValidationFailed {
+        let refused = |cause: StartRefusalCause| RunStartError::ValidationFailed {
             message: "refused".to_owned(),
             workflow_name: "nightly".to_owned(),
             workflow_id: Uuid::from_u128(8),
             cause,
         };
-        fn exception_of(error: &WorkflowStartError) -> Option<SlotData<'_>> {
+        fn exception_of(error: &RunStartError) -> Option<SlotData<'_>> {
             error
                 .slot_values()
                 .into_iter()
@@ -1253,20 +1246,20 @@ mod tests {
             })
         };
         for error in [
-            WorkflowStartError::start_failed(
+            RunStartError::start_failed(
                 "wf",
                 id,
                 ClientStartError::Start(WorkflowError::Broker(newer())),
             ),
-            WorkflowStartError::start_failed("wf", id, ClientStartError::SchemaInstall(newer())),
-            WorkflowStartError::handle_failed("wf", id, newer()),
+            RunStartError::start_failed("wf", id, ClientStartError::SchemaInstall(newer())),
+            RunStartError::handle_failed("wf", id, newer()),
         ] {
-            assert_eq!(error.code(), WorkflowStartErrorCode::ReleaseLineNewer);
+            assert_eq!(error.code(), RunStartErrorCode::ReleaseLineNewer);
             assert!(!error.retryable());
             assert_eq!(error.workflow_id(), id);
             assert_eq!(error.failure_cause(), FailureCause::PreconditionFailed);
             match &error {
-                WorkflowStartError::ReleaseLineNewer {
+                RunStartError::ReleaseLineNewer {
                     stored, own_line, ..
                 } => {
                     assert_eq!(
@@ -1278,7 +1271,7 @@ mod tests {
                 other => panic!("expected ReleaseLineNewer, got {other:?}"),
             }
             let refused = validate_start_retry(&error, "wf").expect_err("not resendable");
-            assert_eq!(refused.code(), WorkflowStartErrorCode::ValidationFailed);
+            assert_eq!(refused.code(), RunStartErrorCode::ValidationFailed);
         }
         let superseded = || {
             BrokerError::ReleaseLine(ReleaseLineRefusal::Superseded {
@@ -1287,24 +1280,20 @@ mod tests {
             })
         };
         for error in [
-            WorkflowStartError::start_failed(
+            RunStartError::start_failed(
                 "wf",
                 id,
                 ClientStartError::Start(WorkflowError::Broker(superseded())),
             ),
-            WorkflowStartError::start_failed(
-                "wf",
-                id,
-                ClientStartError::SchemaInstall(superseded()),
-            ),
-            WorkflowStartError::handle_failed("wf", id, superseded()),
+            RunStartError::start_failed("wf", id, ClientStartError::SchemaInstall(superseded())),
+            RunStartError::handle_failed("wf", id, superseded()),
         ] {
-            assert_eq!(error.code(), WorkflowStartErrorCode::ReleaseLineSuperseded);
+            assert_eq!(error.code(), RunStartErrorCode::ReleaseLineSuperseded);
             assert!(!error.retryable());
             assert_eq!(error.workflow_id(), id);
             assert_eq!(error.failure_cause(), FailureCause::PreconditionFailed);
             match &error {
-                WorkflowStartError::ReleaseLineSuperseded {
+                RunStartError::ReleaseLineSuperseded {
                     own_line, to_line, ..
                 } => {
                     assert_eq!(*own_line, line(3));
@@ -1313,7 +1302,7 @@ mod tests {
                 other => panic!("expected ReleaseLineSuperseded, got {other:?}"),
             }
             let refused = validate_start_retry(&error, "wf").expect_err("not resendable");
-            assert_eq!(refused.code(), WorkflowStartErrorCode::ValidationFailed);
+            assert_eq!(refused.code(), RunStartErrorCode::ValidationFailed);
         }
     }
 
@@ -1324,7 +1313,7 @@ mod tests {
     fn a_start_of_a_line_not_admitted_yet_is_release_line_not_yet_advanced() {
         use crate::broker::release_line::LineStage;
         let id = Uuid::from_u128(12);
-        let error = WorkflowStartError::start_failed(
+        let error = RunStartError::start_failed(
             "wf",
             id,
             ClientStartError::Start(WorkflowError::Broker(
@@ -1340,13 +1329,10 @@ mod tests {
                 },
             )),
         );
-        assert_eq!(
-            error.code(),
-            WorkflowStartErrorCode::ReleaseLineNotYetAdvanced
-        );
+        assert_eq!(error.code(), RunStartErrorCode::ReleaseLineNotYetAdvanced);
         assert!(error.retryable());
         match &error {
-            WorkflowStartError::ReleaseLineNotYetAdvanced {
+            RunStartError::ReleaseLineNotYetAdvanced {
                 stored, own_line, ..
             } => {
                 assert_eq!(
@@ -1359,7 +1345,7 @@ mod tests {
         }
         assert_eq!(validate_start_retry(&error, "wf").expect("resendable"), id);
         assert_eq!(
-            WorkflowStartErrorCode::ReleaseLineNotYetAdvanced.to_string(),
+            RunStartErrorCode::ReleaseLineNotYetAdvanced.to_string(),
             "RELEASE_LINE_NOT_YET_ADVANCED"
         );
     }
@@ -1387,25 +1373,22 @@ mod tests {
             }))
         };
         for error in [
-            WorkflowStartError::start_failed(
+            RunStartError::start_failed(
                 "wf",
                 id,
                 ClientStartError::Start(WorkflowError::Broker(failed())),
             ),
-            WorkflowStartError::start_failed("wf", id, ClientStartError::SchemaInstall(failed())),
-            WorkflowStartError::handle_failed("wf", id, failed()),
+            RunStartError::start_failed("wf", id, ClientStartError::SchemaInstall(failed())),
+            RunStartError::handle_failed("wf", id, failed()),
         ] {
-            assert_eq!(
-                error.code(),
-                WorkflowStartErrorCode::ReleaseLineMigrationFailed
-            );
+            assert_eq!(error.code(), RunStartErrorCode::ReleaseLineMigrationFailed);
             assert!(!error.retryable());
             assert_eq!(error.workflow_id(), id);
             assert_eq!(error.failure_cause(), FailureCause::PreconditionFailed);
             assert!(
                 matches!(
                     &error,
-                    WorkflowStartError::ReleaseLineMigrationFailed {
+                    RunStartError::ReleaseLineMigrationFailed {
                         from_line,
                         to_line,
                         own_line,
@@ -1424,10 +1407,10 @@ mod tests {
                 "{error:?}"
             );
             let refused = validate_start_retry(&error, "wf").expect_err("not resendable");
-            assert_eq!(refused.code(), WorkflowStartErrorCode::ValidationFailed);
+            assert_eq!(refused.code(), RunStartErrorCode::ValidationFailed);
         }
         assert_eq!(
-            WorkflowStartErrorCode::ReleaseLineMigrationFailed.to_string(),
+            RunStartErrorCode::ReleaseLineMigrationFailed.to_string(),
             "RELEASE_LINE_MIGRATION_FAILED"
         );
     }
@@ -1436,12 +1419,12 @@ mod tests {
     /// retry rule.
     #[test]
     fn another_handle_failure_is_enqueue_failed() {
-        let error = WorkflowStartError::handle_failed(
+        let error = RunStartError::handle_failed(
             "wf",
             Uuid::from_u128(13),
             BrokerError::ConnectionFailed("refused".to_owned()),
         );
-        assert_eq!(error.code(), WorkflowStartErrorCode::EnqueueFailed);
+        assert_eq!(error.code(), RunStartErrorCode::EnqueueFailed);
         assert!(error.retryable());
     }
 }

@@ -52,7 +52,7 @@ from horsies.core.utils.loop_runner import (
 )
 
 from .enums import OutT, OnError
-from .limits import MAX_WORKFLOW_NODES
+from .limits import MAX_GRAPH_NODES
 from .nodes import (
     TaskNode,
     SubWorkflowNode,
@@ -103,7 +103,7 @@ def _task_node_option_errors(node: TaskNode[Any, Any]) -> list[WorkflowValidatio
         errors.append(
             WorkflowValidationError(
                 message='task node priority is outside 1..100',
-                code=HorsiesErrorCode.WORKFLOW_INVALID_PRIORITY,
+                code=HorsiesErrorCode.GRAPH_INVALID_PRIORITY,
                 notes=[f"node '{node.task_name}' sets priority={priority}"],
                 help_text=(
                     'set a priority from 1 (highest) to 100 (lowest), '
@@ -116,7 +116,7 @@ def _task_node_option_errors(node: TaskNode[Any, Any]) -> list[WorkflowValidatio
         errors.append(
             WorkflowValidationError(
                 message='task node good_until is a naive datetime',
-                code=HorsiesErrorCode.WORKFLOW_NAIVE_GOOD_UNTIL,
+                code=HorsiesErrorCode.GRAPH_NAIVE_GOOD_UNTIL,
                 notes=[
                     f"node '{node.task_name}' sets good_until="
                     f'{good_until.isoformat()} with no tzinfo',
@@ -151,7 +151,7 @@ if TYPE_CHECKING:
     from horsies.core.workflows.start_types import (
         WorkflowStartResult,
         WorkflowStartResendable,
-        WorkflowStartValidationFailed,
+        RunStartValidationFailed,
     )
 
 
@@ -333,13 +333,13 @@ class WorkflowSpec(Generic[OutT]):
         if not self.nodes:
             raise WorkflowValidationError(
                 'WorkflowSpec has no nodes',
-                code=HorsiesErrorCode.WORKFLOW_NO_NODES,
+                code=HorsiesErrorCode.GRAPH_NO_NODES,
                 help_text='add at least one TaskNode or SubWorkflowNode to nodes',
             )
-        if len(self.nodes) > MAX_WORKFLOW_NODES:
+        if len(self.nodes) > MAX_GRAPH_NODES:
             raise WorkflowValidationError(
-                f'WorkflowSpec has {len(self.nodes)} nodes, more than the limit of {MAX_WORKFLOW_NODES}',
-                code=HorsiesErrorCode.WORKFLOW_TOO_MANY_NODES,
+                f'WorkflowSpec has {len(self.nodes)} nodes, more than the limit of {MAX_GRAPH_NODES}',
+                code=HorsiesErrorCode.GRAPH_TOO_MANY_NODES,
                 help_text='split the nodes into SubWorkflowNodes; each child workflow has its own limit',
             )
 
@@ -552,7 +552,7 @@ class WorkflowSpec(Generic[OutT]):
             if resolved is None:
                 report.add(WorkflowValidationError(
                     message='TaskNode/SubWorkflowNode target has no readable hints',
-                    code=HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE,
+                    code=HorsiesErrorCode.GRAPH_INPUT_NOT_SERIALIZABLE,
                     notes=[f"node '{node_target_name(node)}' has kwargs"],
                     help_text='declare the types of the parameters of its callable',
                 ))
@@ -570,7 +570,7 @@ class WorkflowSpec(Generic[OutT]):
                             'TaskNode/SubWorkflowNode kwarg failed strict '
                             'binding'
                         ),
-                        code=HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE,
+                        code=HorsiesErrorCode.GRAPH_INPUT_NOT_SERIALIZABLE,
                         notes=[
                             f"node '{node_target_name(node)}' kwargs[{key!r}]",
                             binding.error_message or '',
@@ -593,7 +593,7 @@ class WorkflowSpec(Generic[OutT]):
                                 'TaskNode/SubWorkflowNode kwarg value failed '
                                 'strict encode'
                             ),
-                            code=HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE,
+                            code=HorsiesErrorCode.GRAPH_INPUT_NOT_SERIALIZABLE,
                             notes=[
                                 f"node '{node_target_name(node)}' kwargs[{key!r}]",
                                 f'codec error: {cause}',
@@ -610,7 +610,7 @@ class WorkflowSpec(Generic[OutT]):
                                 'TaskNode/SubWorkflowNode kwarg value failed '
                                 'strict decode after encode'
                             ),
-                            code=HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE,
+                            code=HorsiesErrorCode.GRAPH_INPUT_NOT_SERIALIZABLE,
                             notes=[
                                 f"node '{node_target_name(node)}' kwargs[{key!r}]",
                                 f'codec error: {cause}',
@@ -627,7 +627,7 @@ class WorkflowSpec(Generic[OutT]):
                                 'TaskNode/SubWorkflowNode kwarg value loses data '
                                 'on the wire'
                             ),
-                            code=HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE,
+                            code=HorsiesErrorCode.GRAPH_INPUT_NOT_SERIALIZABLE,
                             notes=[
                                 f"node '{node_target_name(node)}' kwargs[{key!r}]",
                                 detail,
@@ -737,7 +737,7 @@ class WorkflowSpec(Generic[OutT]):
                     errors.append(
                         WorkflowValidationError(
                             message='TaskNode index is not set before assigning node_id',
-                            code=HorsiesErrorCode.WORKFLOW_INVALID_NODE_ID,
+                            code=HorsiesErrorCode.GRAPH_INVALID_NODE_ID,
                             help_text='please report this bug',
                         )
                     )
@@ -750,7 +750,7 @@ class WorkflowSpec(Generic[OutT]):
                 errors.append(
                     WorkflowValidationError(
                         message='TaskNode node_id must be a non-empty string',
-                        code=HorsiesErrorCode.WORKFLOW_INVALID_NODE_ID,
+                        code=HorsiesErrorCode.GRAPH_INVALID_NODE_ID,
                         help_text='set node_id to a non-empty string, or omit it to use a generated id',
                     )
                 )
@@ -760,7 +760,7 @@ class WorkflowSpec(Generic[OutT]):
                     errors.append(
                         WorkflowValidationError(
                             message='workflow name too long',
-                            code=HorsiesErrorCode.WORKFLOW_INVALID_NODE_ID,
+                            code=HorsiesErrorCode.GRAPH_INVALID_NODE_ID,
                             notes=[
                                 f"workflow name: '{self.name}'",
                                 f'derived node_id would be {len(node_id)} characters (max 128)',
@@ -772,7 +772,7 @@ class WorkflowSpec(Generic[OutT]):
                     errors.append(
                         WorkflowValidationError(
                             message='TaskNode node_id exceeds 128 characters',
-                            code=HorsiesErrorCode.WORKFLOW_INVALID_NODE_ID,
+                            code=HorsiesErrorCode.GRAPH_INVALID_NODE_ID,
                             notes=[
                                 f"node_id '{node_id}' has {len(node_id)} characters"
                             ],
@@ -786,7 +786,7 @@ class WorkflowSpec(Generic[OutT]):
                     errors.append(
                         WorkflowValidationError(
                             message='workflow name produced invalid characters (internal error)',
-                            code=HorsiesErrorCode.WORKFLOW_INVALID_NODE_ID,
+                            code=HorsiesErrorCode.GRAPH_INVALID_NODE_ID,
                             notes=[
                                 f"workflow name: '{self.name}'",
                                 f"derived node_id: '{node_id}'",
@@ -799,7 +799,7 @@ class WorkflowSpec(Generic[OutT]):
                     errors.append(
                         WorkflowValidationError(
                             message='TaskNode node_id contains invalid characters',
-                            code=HorsiesErrorCode.WORKFLOW_INVALID_NODE_ID,
+                            code=HorsiesErrorCode.GRAPH_INVALID_NODE_ID,
                             notes=[f"node_id '{node_id}'"],
                             help_text='node_id must match pattern: [A-Za-z0-9_\\-:.]+',
                         )
@@ -809,7 +809,7 @@ class WorkflowSpec(Generic[OutT]):
                 errors.append(
                     WorkflowValidationError(
                         message=f"duplicate node_id '{node_id}'",
-                        code=HorsiesErrorCode.WORKFLOW_DUPLICATE_NODE_ID,
+                        code=HorsiesErrorCode.GRAPH_DUPLICATE_NODE_ID,
                         help_text='each TaskNode must have a unique node_id within the workflow',
                     )
                 )
@@ -826,7 +826,7 @@ class WorkflowSpec(Generic[OutT]):
             errors.append(
                 WorkflowValidationError(
                     message='no root tasks found',
-                    code=HorsiesErrorCode.WORKFLOW_NO_ROOT_TASKS,
+                    code=HorsiesErrorCode.GRAPH_NO_ROOT_NODES,
                     notes=[
                         'all tasks have dependencies, creating an impossible start condition',
                     ],
@@ -842,7 +842,7 @@ class WorkflowSpec(Generic[OutT]):
                     errors.append(
                         WorkflowValidationError(
                             message='dependency references task not in workflow',
-                            code=HorsiesErrorCode.WORKFLOW_INVALID_DEPENDENCY,
+                            code=HorsiesErrorCode.GRAPH_INVALID_DEPENDENCY,
                             notes=[
                                 f"task '{node_target_name(task)}' waits for a TaskNode not in this workflow",
                             ],
@@ -906,7 +906,7 @@ class WorkflowSpec(Generic[OutT]):
             errors.append(
                 WorkflowValidationError(
                     message='cycle detected in workflow DAG',
-                    code=HorsiesErrorCode.WORKFLOW_CYCLE_DETECTED,
+                    code=HorsiesErrorCode.GRAPH_CYCLE_DETECTED,
                     notes=[
                         f'nodes involved: {cycle_nodes}',
                         'workflows must be acyclic directed graphs (DAG)',
@@ -927,7 +927,7 @@ class WorkflowSpec(Generic[OutT]):
                     errors.append(
                         WorkflowValidationError(
                             message='args_from references task not in waits_for',
-                            code=HorsiesErrorCode.WORKFLOW_INVALID_ARGS_FROM,
+                            code=HorsiesErrorCode.GRAPH_INVALID_ARGS_FROM,
                             notes=[
                                 f"task '{node_target_name(task)}' args_from['{kwarg_name}'] references '{node_target_name(source_node)}'",
                                 f"'{node_target_name(source_node)}' must be in waits_for to inject its result",
@@ -949,7 +949,7 @@ class WorkflowSpec(Generic[OutT]):
                     errors.append(
                         WorkflowValidationError(
                             message='workflow_context_from references task not in waits_for',
-                            code=HorsiesErrorCode.WORKFLOW_INVALID_CONTEXT_FROM,
+                            code=HorsiesErrorCode.GRAPH_INVALID_CONTEXT_FROM,
                             notes=[
                                 f"node '{node_target_name(node)}' references '{node_target_name(ctx_node)}'",
                                 f"'{node_target_name(ctx_node)}' must be in waits_for to use in workflow_context_from",
@@ -971,7 +971,7 @@ class WorkflowSpec(Generic[OutT]):
                 errors.append(
                     WorkflowValidationError(
                         message='workflow_context_from declared but function missing workflow_context param',
-                        code=HorsiesErrorCode.WORKFLOW_CONTEXT_PARAMETER_MISSING,
+                        code=HorsiesErrorCode.GRAPH_CONTEXT_PARAMETER_MISSING,
                         location=function_location,  # May be None for non-function callables
                         notes=[
                             f"workflow '{self.name}'\n"
@@ -998,7 +998,7 @@ class WorkflowSpec(Generic[OutT]):
             errors.append(
                 WorkflowValidationError(
                     message='positional args are not supported for workflow nodes',
-                    code=HorsiesErrorCode.WORKFLOW_POSITIONAL_ARGS_NOT_SUPPORTED,
+                    code=HorsiesErrorCode.GRAPH_POSITIONAL_INPUT_NOT_SUPPORTED,
                     notes=[
                         f"node '{node_target_name(node)}' sets args=(...)",
                         'workflow node inputs must be provided via kwargs and/or args_from',
@@ -1049,7 +1049,7 @@ class WorkflowSpec(Generic[OutT]):
             errors.append(
                 WorkflowValidationError(
                     message='from_node() markers are not allowed in kwargs',
-                    code=HorsiesErrorCode.WORKFLOW_INVALID_ARGS_FROM,
+                    code=HorsiesErrorCode.GRAPH_INVALID_ARGS_FROM,
                     notes=[
                         f"node '{node_target_name(node)}' has from_node() marker value(s) in kwargs: {sorted(marker_keys)}",
                         'from_node() markers must be translated to args_from mappings',
@@ -1073,7 +1073,7 @@ class WorkflowSpec(Generic[OutT]):
             errors.append(
                 WorkflowValidationError(
                     message='kwargs and args_from keys must be disjoint',
-                    code=HorsiesErrorCode.WORKFLOW_KWARGS_ARGS_FROM_OVERLAP,
+                    code=HorsiesErrorCode.GRAPH_INPUT_ARGS_FROM_OVERLAP,
                     notes=[
                         f"node '{node_target_name(node)}' has overlapping key(s): {sorted(overlap)}",
                         'args_from would silently overwrite the static kwarg value at runtime',
@@ -1210,7 +1210,7 @@ class WorkflowSpec(Generic[OutT]):
             errors.append(
                 WorkflowValidationError(
                     message='invalid kwarg key(s) for callable signature',
-                    code=HorsiesErrorCode.WORKFLOW_INVALID_KWARG_KEY,
+                    code=HorsiesErrorCode.GRAPH_UNKNOWN_INPUT,
                     notes=notes,
                     help_text='each key must name a declared parameter',
                 )
@@ -1240,7 +1240,7 @@ class WorkflowSpec(Generic[OutT]):
                 errors.append(
                     WorkflowValidationError(
                         message='subworkflow build_with cannot cross the wire',
-                        code=HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE,
+                        code=HorsiesErrorCode.GRAPH_INPUT_NOT_SERIALIZABLE,
                         notes=[
                             f"node '{node_target_name(node)}'",
                             refusal.detail.headline,
@@ -1299,13 +1299,13 @@ class WorkflowSpec(Generic[OutT]):
                 if kwarg_name in exclude_names:
                     continue
                 if kwarg_name in overlap_keys:
-                    continue  # Covered by WORKFLOW_KWARGS_ARGS_FROM_OVERLAP.
+                    continue  # Covered by GRAPH_INPUT_ARGS_FROM_OVERLAP.
                 if id(source_node) not in deps_ids:
-                    continue  # Covered by WORKFLOW_INVALID_ARGS_FROM.
+                    continue  # Covered by GRAPH_INVALID_ARGS_FROM.
 
                 param = sig.parameters.get(kwarg_name)
                 if param is None:
-                    continue  # Covered by WORKFLOW_INVALID_KWARG_KEY.
+                    continue  # Covered by GRAPH_UNKNOWN_INPUT.
 
                 annotation = hints.get(kwarg_name)
                 if annotation is None and param.annotation is not inspect.Parameter.empty:
@@ -1315,7 +1315,7 @@ class WorkflowSpec(Generic[OutT]):
                     errors.append(
                         WorkflowValidationError(
                             message='args_from target parameter must be annotated as TaskOutcome[OkT, TaskError]',
-                            code=HorsiesErrorCode.WORKFLOW_ARGS_FROM_TYPE_MISMATCH,
+                            code=HorsiesErrorCode.GRAPH_ARGS_FROM_TYPE_MISMATCH,
                             notes=[
                                 f"node '{node_target_name(node)}' args_from['{kwarg_name}'] targets parameter '{kwarg_name}'",
                                 f"parameter annotation is {_format_type_name(annotation)}",
@@ -1333,7 +1333,7 @@ class WorkflowSpec(Generic[OutT]):
                     errors.append(
                         WorkflowValidationError(
                             message='unable to resolve args_from source output type',
-                            code=HorsiesErrorCode.WORKFLOW_ARGS_FROM_TYPE_MISMATCH,
+                            code=HorsiesErrorCode.GRAPH_ARGS_FROM_TYPE_MISMATCH,
                             notes=[
                                 f"node '{node_target_name(node)}' args_from['{kwarg_name}'] references source '{node_target_name(source_node)}'",
                                 "source output type could not be inferred from task return annotation or workflow generic",
@@ -1353,7 +1353,7 @@ class WorkflowSpec(Generic[OutT]):
                     errors.append(
                         WorkflowValidationError(
                             message='args_from source declares no output type',
-                            code=HorsiesErrorCode.WORKFLOW_ARGS_FROM_TYPE_MISMATCH,
+                            code=HorsiesErrorCode.GRAPH_ARGS_FROM_TYPE_MISMATCH,
                             notes=[
                                 f"node '{node_target_name(node)}' args_from['{kwarg_name}'] references source '{node_target_name(source_node)}'",
                                 'source subworkflow subclasses WorkflowDefinition[Any]',
@@ -1367,7 +1367,7 @@ class WorkflowSpec(Generic[OutT]):
                     errors.append(
                         WorkflowValidationError(
                             message='args_from source type does not match target parameter type',
-                            code=HorsiesErrorCode.WORKFLOW_ARGS_FROM_TYPE_MISMATCH,
+                            code=HorsiesErrorCode.GRAPH_ARGS_FROM_TYPE_MISMATCH,
                             notes=[
                                 f"node '{node_target_name(node)}' args_from['{kwarg_name}'] receives from '{node_target_name(source_node)}'",
                                 f'source ok type: {_format_type_name(source_ok)}',
@@ -1466,7 +1466,7 @@ class WorkflowSpec(Generic[OutT]):
             errors.append(
                 WorkflowValidationError(
                     message=f'missing required parameters for {target}',
-                    code=HorsiesErrorCode.WORKFLOW_MISSING_REQUIRED_PARAMS,
+                    code=HorsiesErrorCode.GRAPH_MISSING_REQUIRED_INPUT,
                     notes=[
                         f"node '{node_target_name(node)}' missing required parameter(s): {sorted(missing)}",
                     ],
@@ -1485,7 +1485,7 @@ class WorkflowSpec(Generic[OutT]):
             errors.append(
                 WorkflowValidationError(
                     f"Output task '{node_target_name(self.output)}' is not in workflow",
-                    code=HorsiesErrorCode.WORKFLOW_INVALID_OUTPUT,
+                    code=HorsiesErrorCode.GRAPH_INVALID_OUTPUT,
                     notes=[
                         f"output task: '{node_target_name(self.output)}'",
                         f"workflow nodes: {[node_target_name(t) for t in self.nodes]}",
@@ -1500,7 +1500,7 @@ class WorkflowSpec(Generic[OutT]):
             errors.append(
                 WorkflowValidationError(
                     f"Output node '{node_target_name(self.output)}' declares no output type",
-                    code=HorsiesErrorCode.WORKFLOW_OUTPUT_TYPE_MISMATCH,
+                    code=HorsiesErrorCode.GRAPH_OUTPUT_TYPE_MISMATCH,
                     notes=[
                         f"output node: '{node_target_name(self.output)}'",
                         'its child subclasses WorkflowDefinition[Any]',
@@ -1521,7 +1521,7 @@ class WorkflowSpec(Generic[OutT]):
             errors.append(
                 WorkflowValidationError(
                     'SuccessPolicy must have at least one SuccessCase',
-                    code=HorsiesErrorCode.WORKFLOW_INVALID_SUCCESS_POLICY,
+                    code=HorsiesErrorCode.GRAPH_INVALID_SUCCESS_POLICY,
                     help_text='add at least one SuccessCase to the cases list',
                 )
             )
@@ -1535,7 +1535,7 @@ class WorkflowSpec(Generic[OutT]):
                 errors.append(
                     WorkflowValidationError(
                         f'SuccessCase[{i}] has no required tasks',
-                        code=HorsiesErrorCode.WORKFLOW_INVALID_SUCCESS_POLICY,
+                        code=HorsiesErrorCode.GRAPH_INVALID_SUCCESS_POLICY,
                         notes=[f'case index: {i}'],
                         help_text='add at least one task to the required list',
                     )
@@ -1545,7 +1545,7 @@ class WorkflowSpec(Generic[OutT]):
                     errors.append(
                         WorkflowValidationError(
                             f"SuccessCase[{i}] required task '{node_target_name(task)}' is not in workflow",
-                            code=HorsiesErrorCode.WORKFLOW_INVALID_SUCCESS_POLICY,
+                            code=HorsiesErrorCode.GRAPH_INVALID_SUCCESS_POLICY,
                             notes=[
                                 f'case index: {i}',
                                 f"task: '{node_target_name(task)}'",
@@ -1561,7 +1561,7 @@ class WorkflowSpec(Generic[OutT]):
                     errors.append(
                         WorkflowValidationError(
                             f"SuccessPolicy optional task '{node_target_name(task)}' is not in workflow",
-                            code=HorsiesErrorCode.WORKFLOW_INVALID_SUCCESS_POLICY,
+                            code=HorsiesErrorCode.GRAPH_INVALID_SUCCESS_POLICY,
                             notes=[f"task: '{node_target_name(task)}'"],
                             help_text='add the task to the workflow nodes list',
                         )
@@ -1578,7 +1578,7 @@ class WorkflowSpec(Generic[OutT]):
                     errors.append(
                         WorkflowValidationError(
                             f"Task '{node_target_name(task)}' has join='quorum' but min_success is not set",
-                            code=HorsiesErrorCode.WORKFLOW_INVALID_JOIN,
+                            code=HorsiesErrorCode.GRAPH_INVALID_JOIN,
                             help_text='set min_success to the number of dependencies that must succeed',
                         )
                     )
@@ -1586,7 +1586,7 @@ class WorkflowSpec(Generic[OutT]):
                     errors.append(
                         WorkflowValidationError(
                             f"Task '{node_target_name(task)}' min_success must be >= 1, got {task.min_success}",
-                            code=HorsiesErrorCode.WORKFLOW_INVALID_JOIN,
+                            code=HorsiesErrorCode.GRAPH_INVALID_JOIN,
                             help_text='set min_success to 1 or more',
                         )
                     )
@@ -1597,7 +1597,7 @@ class WorkflowSpec(Generic[OutT]):
                             WorkflowValidationError(
                                 f"Task '{node_target_name(task)}' min_success ({task.min_success}) exceeds "
                                 f'dependency count ({dep_count})',
-                                code=HorsiesErrorCode.WORKFLOW_INVALID_JOIN,
+                                code=HorsiesErrorCode.GRAPH_INVALID_JOIN,
                                 help_text='add nodes to waits_for, or set min_success to at most their number',
                             )
                         )
@@ -1607,7 +1607,7 @@ class WorkflowSpec(Generic[OutT]):
                         WorkflowValidationError(
                             f"Task '{node_target_name(task)}' has min_success set but join='{task.join}' "
                             "(min_success is only used with join='quorum')",
-                            code=HorsiesErrorCode.WORKFLOW_INVALID_JOIN,
+                            code=HorsiesErrorCode.GRAPH_INVALID_JOIN,
                             help_text="remove min_success, or use join='quorum'",
                         )
                     )
@@ -1653,7 +1653,7 @@ class WorkflowSpec(Generic[OutT]):
                         f"join='{task.join}' the source may not be terminal "
                         f'when the node becomes ready, so the kwarg may not '
                         f'be injected.',
-                        code=HorsiesErrorCode.WORKFLOW_INVALID_JOIN,
+                        code=HorsiesErrorCode.GRAPH_INVALID_JOIN,
                         help_text=(
                             f"give '{kwarg_name}' a default (e.g. "
                             f"TaskOutcome[..., TaskError] | None = None) or "
@@ -1698,7 +1698,7 @@ class WorkflowSpec(Generic[OutT]):
                 errors.append(
                     WorkflowValidationError(
                         message='cycle detected in nested workflows',
-                        code=HorsiesErrorCode.WORKFLOW_CYCLE_DETECTED,
+                        code=HorsiesErrorCode.GRAPH_CYCLE_DETECTED,
                         notes=[
                             f"workflow '{workflow_label(workflow_class)}' "
                             'creates a circular reference',
@@ -1759,7 +1759,7 @@ class WorkflowSpec(Generic[OutT]):
 
         Returns:
             ``Ok(WorkflowHandle)`` on success,
-            ``Err(WorkflowStartError)`` on failure. On a thread that runs an
+            ``Err(RunStartError)`` on failure. On a thread that runs an
             event loop: ``Err(ASYNC_CONTEXT)``, nothing written; use
             ``start_async()`` there.
         """
@@ -1767,11 +1767,11 @@ class WorkflowSpec(Generic[OutT]):
             import uuid as _uuid
 
             from horsies.core.workflows.start_types import (
-                WorkflowStartDatabaseNotConfigured,
+                RunStartDatabaseNotConfigured,
             )
             from horsies.core.types.result import Err as _Err
 
-            return _Err(WorkflowStartDatabaseNotConfigured(
+            return _Err(RunStartDatabaseNotConfigured(
                 message='WorkflowSpec requires a broker. Use app.workflow() or set broker.',
                 workflow_name=self.name,
                 workflow_id=workflow_id or str(_uuid.uuid4()),
@@ -1801,17 +1801,17 @@ class WorkflowSpec(Generic[OutT]):
 
         Returns:
             ``Ok(WorkflowHandle)`` on success,
-            ``Err(WorkflowStartError)`` on failure.
+            ``Err(RunStartError)`` on failure.
         """
         if self.broker is None:
             import uuid as _uuid
 
             from horsies.core.workflows.start_types import (
-                WorkflowStartDatabaseNotConfigured,
+                RunStartDatabaseNotConfigured,
             )
             from horsies.core.types.result import Err as _Err
 
-            return _Err(WorkflowStartDatabaseNotConfigured(
+            return _Err(RunStartDatabaseNotConfigured(
                 message='WorkflowSpec requires a broker. Use app.workflow() or set broker.',
                 workflow_name=self.name,
                 workflow_id=workflow_id or str(_uuid.uuid4()),
@@ -1838,10 +1838,10 @@ class WorkflowSpec(Generic[OutT]):
         """
         import uuid as _uuid
 
-        from horsies.core.workflows.start_types import WorkflowStartAsyncContext
+        from horsies.core.workflows.start_types import RunStartAsyncContext
         from horsies.core.types.result import Err as _Err
 
-        return _Err(WorkflowStartAsyncContext(
+        return _Err(RunStartAsyncContext(
             message=async_context_message(
                 f'WorkflowSpec.{operation}() of workflow {self.name!r}',
                 f'spec.{operation}_async(...)',
@@ -1852,35 +1852,35 @@ class WorkflowSpec(Generic[OutT]):
 
     def _validate_start_retry(
         self, error: 'WorkflowStartResendable',
-    ) -> 'Result[str, WorkflowStartValidationFailed]':
+    ) -> 'Result[str, RunStartValidationFailed]':
         """Check that a retryable start error belongs to this workflow.
 
-        The parameter type admits ``WorkflowStartEnqueueFailed``,
-        ``WorkflowStartAsyncContext`` and
-        ``WorkflowStartReleaseLineNotYetAdvanced``; each carries the id of its start. Another variant, passed by a caller
+        The parameter type admits ``RunStartEnqueueFailed``,
+        ``RunStartAsyncContext`` and
+        ``RunStartReleaseLineNotYetAdvanced``; each carries the id of its start. Another variant, passed by a caller
         without a type checker, fails an assertion that names it. Refused: an
         error of another workflow. Returns ``Ok(workflow_id)``.
         """
         from horsies.core.types.error_detail import NoCause
         from horsies.core.workflows.start_types import (
-            WorkflowStartAsyncContext,
-            WorkflowStartEnqueueFailed,
-            WorkflowStartReleaseLineNotYetAdvanced,
-            WorkflowStartValidationFailed,
+            RunStartAsyncContext,
+            RunStartEnqueueFailed,
+            RunStartReleaseLineNotYetAdvanced,
+            RunStartValidationFailed,
         )
         from horsies.core.types.result import Ok as _Ok, Err as _Err
 
         match error:
             case (
-                WorkflowStartEnqueueFailed()
-                | WorkflowStartAsyncContext()
-                | WorkflowStartReleaseLineNotYetAdvanced()
+                RunStartEnqueueFailed()
+                | RunStartAsyncContext()
+                | RunStartReleaseLineNotYetAdvanced()
             ):
                 pass
             case _ as refused:
                 assert_never(refused)
         if error.workflow_name != self.name:
-            return _Err(WorkflowStartValidationFailed(
+            return _Err(RunStartValidationFailed(
                 message=(
                     f'cross-workflow retry: error is for {error.workflow_name!r} '
                     f'but this workflow is {self.name!r}'
@@ -1901,7 +1901,7 @@ class WorkflowSpec(Generic[OutT]):
         same start command comes back as the existing handle. A spec that
         changed since the failed start (another deploy, a value computed
         from the clock) is another start command and returns
-        ``WorkflowStartCommandConflict``.
+        ``RunStartCommandConflict``.
 
         Accepts ``ENQUEUE_FAILED``, ``ASYNC_CONTEXT`` and
         ``RELEASE_LINE_NOT_YET_ADVANCED`` errors
@@ -1912,7 +1912,7 @@ class WorkflowSpec(Generic[OutT]):
 
         Returns:
             ``Ok(WorkflowHandle)`` on success,
-            ``Err(WorkflowStartError)`` on failure. On a thread that runs an
+            ``Err(RunStartError)`` on failure. On a thread that runs an
             event loop, a valid retry returns ``Err(ASYNC_CONTEXT)`` and
             writes nothing; use ``resend_start_async()`` there.
         """
@@ -1937,7 +1937,7 @@ class WorkflowSpec(Generic[OutT]):
 
         Returns:
             ``Ok(WorkflowHandle)`` on success,
-            ``Err(WorkflowStartError)`` on failure.
+            ``Err(RunStartError)`` on failure.
         """
         v = self._validate_start_retry(error)
         if is_err(v):
@@ -1975,7 +1975,7 @@ def _args_from_code_type_error(
         return None
     return WorkflowValidationError(
         message='args_from source custom codes do not match target parameter type',
-        code=HorsiesErrorCode.WORKFLOW_ARGS_FROM_TYPE_MISMATCH,
+        code=HorsiesErrorCode.GRAPH_ARGS_FROM_TYPE_MISMATCH,
         notes=[
             f"node '{node_name}' args_from['{kwarg_name}'] receives from '{node_target_name(source_node)}'",
             f'target expects TaskOutcome[..., TaskError[{target_codes.__name__}]]',

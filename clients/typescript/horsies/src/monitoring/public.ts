@@ -65,7 +65,7 @@ export {
   MAX_BREAKDOWN_LIMIT,
   MAX_TASK_PAGE_LIMIT,
   MAX_TASK_PAGE_REACH,
-  MAX_WORKFLOW_RUNS_LIMIT,
+  MAX_RUNS_LIMIT,
 } from "../_catalog/monitoring_bounds.ts";
 
 export { MONITORING_WINDOW_DEFAULT } from "./bounds.ts";

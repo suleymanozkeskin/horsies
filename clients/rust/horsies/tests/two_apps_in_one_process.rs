@@ -337,7 +337,7 @@ async fn a_send_and_a_node_of_a_task_that_the_app_does_not_register_write_nothin
     };
     assert_eq!(
         refused.code,
-        Some(HorsiesErrorCode::WorkflowUnregisteredTask),
+        Some(HorsiesErrorCode::GraphUnregisteredTask),
         "{refused}"
     );
     assert_lookup_not_registered(app.graph_workflow_builder::<(), u32>(NIGHTLY), NIGHTLY);

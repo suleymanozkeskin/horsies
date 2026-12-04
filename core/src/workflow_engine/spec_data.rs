@@ -32,7 +32,7 @@ use serde::Deserialize;
 use crate::core::config::bounded::BoundedU32;
 use crate::core::workflow::node::{AnyNode, JoinType, SubWorkflowParameters};
 use crate::core::workflow::policy::{SuccessCase, SuccessPolicy};
-use crate::core::workflow::spec::MAX_WORKFLOW_NODES;
+use crate::core::workflow::spec::MAX_GRAPH_NODES;
 use crate::core::{OnError, WorkflowSpec};
 use crate::manifest::parse_manifest;
 use crate::manifest_schema::{IntBound, ManifestValue, ValueType};
@@ -44,7 +44,7 @@ use crate::workflow_engine::child_spec::ClientSpec;
 pub const WORKFLOW_SPEC_DATA_VERSION: u32 = 1;
 
 /// The largest node index of a spec.
-const MAX_NODE_INDEX: u32 = MAX_WORKFLOW_NODES as u32 - 1;
+const MAX_NODE_INDEX: u32 = MAX_GRAPH_NODES as u32 - 1;
 
 /// A spec that the parse refused. Nothing was written.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -80,7 +80,7 @@ impl ManifestValue for SpecDataVersion {
     });
 }
 
-/// The index of a node in its spec: 0 to `MAX_WORKFLOW_NODES - 1`.
+/// The index of a node in its spec: 0 to `MAX_GRAPH_NODES - 1`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(transparent)]
 pub struct NodeIndex(BoundedU32<0, MAX_NODE_INDEX>);
@@ -102,7 +102,7 @@ impl ManifestValue for NodeIndex {
     });
 }
 
-/// The successes that a quorum join needs: 1 to `MAX_WORKFLOW_NODES - 1`
+/// The successes that a quorum join needs: 1 to `MAX_GRAPH_NODES - 1`
 /// (at most the dependencies of the node).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(transparent)]
@@ -120,7 +120,7 @@ impl ManifestValue for MinSuccess {
 /// store.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, horsies_core_derive::ManifestSchema)]
 #[serde(deny_unknown_fields)]
-pub struct WorkflowSpecData {
+pub struct GraphWorkflowSpecData {
     /// Always `SPEC_DATA_VERSION`, the one version this core reads.
     pub data_version: SpecDataVersion,
     /// The workflow name.
@@ -272,7 +272,7 @@ pub enum SpecSubWorkflowParams {
     NotGiven,
 }
 
-/// Parse the JSON text of a [`WorkflowSpecData`] into the spec the core
+/// Parse the JSON text of a [`GraphWorkflowSpecData`] into the spec the core
 /// builds rows from.
 ///
 /// Pure: no I/O. Errors: [`SpecDataRefused`] with the field path for a text
@@ -280,14 +280,14 @@ pub enum SpecSubWorkflowParams {
 /// bounds, a node away from its index, an index that names no node, and a
 /// task queue without a class or a class of no task queue.
 pub fn parse_workflow_spec_data(text: &str) -> Result<ClientSpec, SpecDataRefused> {
-    let data: WorkflowSpecData = parse_manifest(text).map_err(|refused| SpecDataRefused {
+    let data: GraphWorkflowSpecData = parse_manifest(text).map_err(|refused| SpecDataRefused {
         field_path: refused.field_path,
         cause: refused.cause,
     })?;
     data.into_client_spec()
 }
 
-impl WorkflowSpecData {
+impl GraphWorkflowSpecData {
     /// The spec and its queue classes, after the checks that the field types
     /// cannot hold. Errors: as [`parse_workflow_spec_data`].
     fn into_client_spec(self) -> Result<ClientSpec, SpecDataRefused> {

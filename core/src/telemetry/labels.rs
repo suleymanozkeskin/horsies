@@ -613,7 +613,7 @@ pub enum RecoveryStep {
     /// The delete of the liveness rows of ended workers.
     EndedWorkerRows,
     /// The cancel of paused workflows past their age policy.
-    PausedWorkflowExpiry,
+    PausedRunExpiry,
     /// The creation of the history and heartbeat partitions ahead.
     PartitionCoverage,
     /// The delete of expired idempotency key reservations.
@@ -633,7 +633,7 @@ impl RecoveryStep {
         Self::Phase2Recovery,
         Self::RetentionCleanup,
         Self::EndedWorkerRows,
-        Self::PausedWorkflowExpiry,
+        Self::PausedRunExpiry,
         Self::PartitionCoverage,
         Self::KeyReservationCleanup,
         Self::PartitionPruning,
@@ -651,7 +651,7 @@ impl RecoveryStep {
             Self::Phase2Recovery => "phase2_recovery",
             Self::RetentionCleanup => "retention_cleanup",
             Self::EndedWorkerRows => "ended_worker_rows",
-            Self::PausedWorkflowExpiry => "paused_workflow_expiry",
+            Self::PausedRunExpiry => "paused_workflow_expiry",
             Self::PartitionCoverage => "partition_coverage",
             Self::KeyReservationCleanup => "key_reservation_cleanup",
             Self::PartitionPruning => "partition_pruning",
@@ -687,7 +687,7 @@ impl LabelValue for RecoveryStep {
             Self::Phase2Recovery => 6,
             Self::RetentionCleanup => 7,
             Self::EndedWorkerRows => 8,
-            Self::PausedWorkflowExpiry => 9,
+            Self::PausedRunExpiry => 9,
             Self::PartitionCoverage => 10,
             Self::KeyReservationCleanup => 11,
             Self::PartitionPruning => 12,

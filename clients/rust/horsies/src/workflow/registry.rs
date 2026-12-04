@@ -27,7 +27,7 @@ use horsies_core::{
     build_failed_error, merged_child_input, node_failure_result, params_decode_failed_error,
     params_refused_error, subworkflow_load_failed_error, ChildSpecError, ChildSpecFuture,
     ChildSpecRequest, ChildSpecSource, ChildSpecUnavailable, ClientChildSpec, ClientSpec,
-    NodeInput, RefusedMember, TaskError, MAX_CHECK_SUBWORKFLOW_BUILDS, MAX_SUBWORKFLOW_DEPTH,
+    NodeInput, RefusedMember, TaskError, MAX_CHECK_CHILD_GRAPH_BUILDS, MAX_CHILD_GRAPH_DEPTH,
 };
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -121,7 +121,7 @@ impl RegisteredBuilder {
     ///
     /// Errors, for `I = ()` only: the refusal of the build (`HRS-302` for a
     /// node of a task that the app does not register, for one), and
-    /// `WORKFLOW_CHECK_BUILDER_EXCEPTION` (HRS-029) for a build that
+    /// `GRAPH_BUILDER_EXCEPTION` (HRS-029) for a build that
     /// panicked.
     pub(crate) fn of<I, T>(
         name: &str,
@@ -241,7 +241,7 @@ impl WorkflowRegistry {
     /// Register `builder` with its check cases `cases`.
     ///
     /// Errors, and nothing is registered: an empty name (`HRS-001`); a name
-    /// that another builder has (`HRS-017`); for a builder without input, a
+    /// that another builder has (`HRS-303`); for a builder without input, a
     /// task node on a queue that the app does not admit (`HRS-014`).
     pub(crate) fn register(
         &self,
@@ -251,7 +251,7 @@ impl WorkflowRegistry {
         if builder.name.trim().is_empty() {
             return Err(
                 HorsiesError::new("graph workflow builder name must not be empty")
-                    .with_code(HorsiesErrorCode::WorkflowNoName),
+                    .with_code(HorsiesErrorCode::GraphBuilderNoName),
             );
         }
         // A spec without input converts now, so a task queue that the app
@@ -320,12 +320,12 @@ impl WorkflowRegistry {
     /// graphs down to the depth limit. A nesting is reported only when it
     /// fails for certain.
     pub(crate) fn check_findings(&self) -> Vec<HorsiesError> {
-        self.check_findings_within(MAX_CHECK_SUBWORKFLOW_BUILDS)
+        self.check_findings_within(MAX_CHECK_CHILD_GRAPH_BUILDS)
     }
 
     /// [`Self::check_findings`] with a walk of at most `build_bound` child
     /// builds for each root. `check_findings` gives
-    /// [`MAX_CHECK_SUBWORKFLOW_BUILDS`].
+    /// [`MAX_CHECK_CHILD_GRAPH_BUILDS`].
     fn check_findings_within(&self, build_bound: usize) -> Vec<HorsiesError> {
         let registered = self.read();
         let mut findings = Vec::new();
@@ -376,7 +376,7 @@ impl WorkflowRegistry {
 
     /// The refusals of the child graph nodes of `spec`: a child builder that
     /// is not registered, or that is registered with other input or output
-    /// types (`HRS-020`).
+    /// types (`HRS-304`).
     fn spec_findings(&self, registered: &Registered, spec: &BuiltSpec) -> Vec<HorsiesError> {
         spec.nodes
             .iter()
@@ -410,9 +410,9 @@ impl WorkflowRegistry {
 
     /// Walk the child graph nodes of `spec`, reached by `path`, into the
     /// children that the check can build (Python `_check_subworkflow_node`).
-    /// The walk is at most [`MAX_SUBWORKFLOW_DEPTH`] levels deep: the
+    /// The walk is at most [`MAX_CHILD_GRAPH_DEPTH`] levels deep: the
     /// decision stops it at the limit. It builds at most
-    /// [`MAX_CHECK_SUBWORKFLOW_BUILDS`] children for one root: `budget`
+    /// [`MAX_CHECK_CHILD_GRAPH_BUILDS`] children for one root: `budget`
     /// counts them, and the first build past the bound is the finding
     /// `HRS-039`.
     fn walk(
@@ -578,31 +578,31 @@ fn registration_refusal(name: &str, refused: InputBuildRefused) -> HorsiesError 
         InputBuildRefused::Panicked(text) => HorsiesError::new(format!(
             "graph workflow builder '{name}' panicked when it was registered"
         ))
-        .with_code(HorsiesErrorCode::WorkflowCheckBuilderException)
+        .with_code(HorsiesErrorCode::GraphBuilderException)
         .with_note(text)
         .with_help("graph workflow builders must return a spec or a HorsiesError"),
         InputBuildRefused::Member { key, cause } => HorsiesError::new(format!(
             "graph workflow builder '{name}' refused its empty input"
         ))
-        .with_code(HorsiesErrorCode::WorkflowKwargsNotSerializable)
+        .with_code(HorsiesErrorCode::GraphInputNotSerializable)
         .with_note(format!("input member '{key}': {cause}")),
         InputBuildRefused::Undecodable { text } => HorsiesError::new(format!(
             "graph workflow builder '{name}' refused its empty input"
         ))
-        .with_code(HorsiesErrorCode::WorkflowKwargsNotSerializable)
+        .with_code(HorsiesErrorCode::GraphInputNotSerializable)
         .with_note(text),
     }
 }
 
 /// The finding of a check case of the builder `builder_name` whose build
-/// refused with `refused`: `WORKFLOW_CHECK_CASE_INVALID` (HRS-028), or
-/// `WORKFLOW_CHECK_BUILDER_EXCEPTION` (HRS-029) for a panic. Pure.
+/// refused with `refused`: `GRAPH_CHECK_CASE_INVALID` (HRS-028), or
+/// `GRAPH_BUILDER_EXCEPTION` (HRS-029) for a panic. Pure.
 fn case_finding(builder_name: &str, refused: InputBuildRefused) -> HorsiesError {
     let invalid = |note: String| {
         HorsiesError::new(format!(
             "graph workflow builder '{builder_name}' refused a check case"
         ))
-        .with_code(HorsiesErrorCode::WorkflowCheckCaseInvalid)
+        .with_code(HorsiesErrorCode::GraphCheckCaseInvalid)
         .with_note(note)
     };
     match refused {
@@ -614,7 +614,7 @@ fn case_finding(builder_name: &str, refused: InputBuildRefused) -> HorsiesError 
         InputBuildRefused::Panicked(text) => HorsiesError::new(format!(
             "graph workflow builder '{builder_name}' panicked on a check case"
         ))
-        .with_code(HorsiesErrorCode::WorkflowCheckBuilderException)
+        .with_code(HorsiesErrorCode::GraphBuilderException)
         .with_note(text)
         .with_help("graph workflow builders must return a spec or a HorsiesError"),
     }
@@ -818,7 +818,7 @@ fn child_for_check(
         Err(InputBuildRefused::Member { key, cause }) => {
             findings.push(
                 HorsiesError::new("the input of a child graph node does not fit its builder")
-                    .with_code(HorsiesErrorCode::WorkflowKwargsNotSerializable)
+                    .with_code(HorsiesErrorCode::GraphInputNotSerializable)
                     .with_note(format!("node '{}': input '{key}': {cause}", node.node_id))
                     .with_help("fix the input, or the input type of the builder"),
             );
@@ -826,7 +826,7 @@ fn child_for_check(
         }
         Err(InputBuildRefused::Undecodable { text }) => {
             findings.push(
-                HorsiesError::new(text).with_code(HorsiesErrorCode::WorkflowKwargsNotSerializable),
+                HorsiesError::new(text).with_code(HorsiesErrorCode::GraphInputNotSerializable),
             );
             None
         }
@@ -840,7 +840,7 @@ fn child_for_check(
                     "graph workflow builder '{}' panicked on the input of node '{}'",
                     builder.name, node.node_id
                 ))
-                .with_code(HorsiesErrorCode::WorkflowCheckBuilderException)
+                .with_code(HorsiesErrorCode::GraphBuilderException)
                 .with_note(text)
                 .with_help("graph workflow builders must return a spec or a HorsiesError"),
             );
@@ -854,7 +854,7 @@ fn duplicate(name: &str) -> HorsiesError {
     HorsiesError::new(format!(
         "graph workflow builder '{name}' is registered twice"
     ))
-    .with_code(HorsiesErrorCode::WorkflowDuplicateDefinitionKey)
+    .with_code(HorsiesErrorCode::GraphBuilderDuplicateName)
     .with_help("give each graph workflow builder its own name")
 }
 
@@ -865,7 +865,7 @@ fn unregistered_child(spec: &BuiltSpec, node: &SpecNode, cause: &str) -> Horsies
         "graph '{}' node '{}' references child graph workflow builder '{}', which {cause}",
         spec.name, node.node_id, node.name
     ))
-    .with_code(HorsiesErrorCode::WorkflowMissingRequiredParams)
+    .with_code(HorsiesErrorCode::GraphBuilderNotRegistered)
     .with_help(
         "register the child builder on the app with the node's input and output types: \
          #[horsies::graph_workflow_builder] or register_graph_workflow_builder",
@@ -930,7 +930,7 @@ fn decide_nesting(path: &[NestingStep], node_id: &str, step: NestingStep) -> Nes
         return match starts_for_certain(&walked[index + 1..]) {
             true => NestingDecision::StopWithFinding(
                 HorsiesError::new("a graph includes itself with the same input")
-                    .with_code(HorsiesErrorCode::WorkflowSubworkflowSelfNesting)
+                    .with_code(HorsiesErrorCode::GraphChildGraphSelfNesting)
                     .with_note(format!(
                         "node '{node_id}': builder '{}' with this input is already on the \
                          path from the root, and no node between the two waits for other nodes",
@@ -941,14 +941,14 @@ fn decide_nesting(path: &[NestingStep], node_id: &str, step: NestingStep) -> Nes
             false => NestingDecision::StopWithoutFinding,
         };
     }
-    if path.len() >= MAX_SUBWORKFLOW_DEPTH as usize {
+    if path.len() >= MAX_CHILD_GRAPH_DEPTH as usize {
         return match starts_for_certain(&walked) {
             true => NestingDecision::StopWithFinding(
                 HorsiesError::new("child graph nesting passes the depth limit")
-                    .with_code(HorsiesErrorCode::WorkflowSubworkflowDepthLimit)
+                    .with_code(HorsiesErrorCode::GraphChildGraphDepthLimit)
                     .with_note(format!(
                         "node '{node_id}': its child workflow would have depth {}; the limit is \
-                         {MAX_SUBWORKFLOW_DEPTH}, and no node on the path waits for other nodes",
+                         {MAX_CHILD_GRAPH_DEPTH}, and no node on the path waits for other nodes",
                         walked.len()
                     ))
                     .with_help(
@@ -975,7 +975,7 @@ enum BuildDecision {
 
 /// The builds of child specs in the nesting walk of one root spec, at most
 /// `bound` (Python `ChildBuildBudget`). The check gives
-/// [`MAX_CHECK_SUBWORKFLOW_BUILDS`].
+/// [`MAX_CHECK_CHILD_GRAPH_BUILDS`].
 #[derive(Debug)]
 struct ChildBuildBudget {
     bound: usize,
@@ -1005,7 +1005,7 @@ impl ChildBuildBudget {
                 self.reported = true;
                 BuildDecision::RefusedFirst(
                     HorsiesError::new("the child graph nesting walk reached its bound of builds")
-                        .with_code(HorsiesErrorCode::WorkflowCheckBuildLimit)
+                        .with_code(HorsiesErrorCode::GraphCheckBuildLimit)
                         .with_note(format!(
                             "node '{node_id}': the walk of this workflow built \
                              {} child workflows and stopped; the \

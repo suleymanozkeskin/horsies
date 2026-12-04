@@ -279,7 +279,7 @@ fn each_read_failure_has_python_s_code() {
         ),
         (
             GraphWorkflowReadError::DatabaseError {
-                database_code: WorkflowHandleErrorCode::DatabaseOperationFailed,
+                database_code: RunHandleErrorCode::DatabaseOperationFailed,
                 message: "m".to_owned(),
                 retryable: true,
             },
@@ -335,41 +335,41 @@ fn a_handle_error_maps_to_its_read_failure() {
     let message = || "m".to_owned();
     let cause = || horsies_core::WorkflowError::InvalidStatus("BOGUS".to_owned());
     assert!(matches!(
-        GraphWorkflowReadError::of_handle_error(WorkflowHandleError::NotFound {
+        GraphWorkflowReadError::of_handle_error(RunHandleError::NotFound {
             message: message(),
-            workflow_id: workflow(),
+            run_id: workflow(),
         }),
         GraphWorkflowReadError::RunNotFound { .. }
     ));
     assert!(matches!(
-        GraphWorkflowReadError::of_handle_error(WorkflowHandleError::StoredDataInvalid {
+        GraphWorkflowReadError::of_handle_error(RunHandleError::StoredDataInvalid {
             message: message(),
-            workflow_id: workflow(),
+            run_id: workflow(),
             cause: cause(),
         }),
         GraphWorkflowReadError::ResultDeserializationError { .. }
     ));
     assert!(matches!(
-        GraphWorkflowReadError::of_handle_error(WorkflowHandleError::DatabaseOperationFailed {
+        GraphWorkflowReadError::of_handle_error(RunHandleError::DatabaseOperationFailed {
             message: message(),
             retryable: false,
-            workflow_id: workflow(),
+            run_id: workflow(),
             cause: cause(),
         }),
         GraphWorkflowReadError::DatabaseError { .. }
     ));
     assert!(matches!(
-        GraphWorkflowReadError::of_handle_error(WorkflowHandleError::ResumeRecoveryFailed {
+        GraphWorkflowReadError::of_handle_error(RunHandleError::ResumeRecoveryFailed {
             message: message(),
-            workflow_id: workflow(),
+            run_id: workflow(),
             cause: cause(),
         }),
         GraphWorkflowReadError::DatabaseError { .. }
     ));
     assert!(matches!(
-        GraphWorkflowReadError::of_handle_error(WorkflowHandleError::AsyncContext {
+        GraphWorkflowReadError::of_handle_error(RunHandleError::AsyncContext {
             message: message(),
-            workflow_id: workflow(),
+            run_id: workflow(),
         }),
         GraphWorkflowReadError::AsyncContext { .. }
     ));
@@ -445,7 +445,7 @@ fn a_stored_node_reads_its_status_result_and_summary() {
     );
     node.result = Some(json!({"__h_task_result__": true, "ok": 42, "err": null}).to_string());
     let info = node_info(workflow(), node).unwrap();
-    assert_eq!(info.status, WorkflowNodeStatus::Completed);
+    assert_eq!(info.status, GraphNodeStatus::Completed);
     assert_eq!(
         info.result,
         Some(NodeResult::Outcome(TaskOutcome::Succeeded(
@@ -453,7 +453,7 @@ fn a_stored_node_reads_its_status_result_and_summary() {
         )))
     );
     let summary = info.child_run_summary.expect("the node gives its summary");
-    assert_eq!(summary.status, WorkflowStatus::Completed);
+    assert_eq!(summary.status, RunState::Completed);
     assert_eq!(
         (
             summary.total_nodes,
@@ -498,16 +498,16 @@ fn a_stored_summary_output_keeps_its_stored_text() {
 #[test]
 fn a_node_status_outside_the_enum_is_stored_data_invalid() {
     let refused = node_info(workflow(), stored_node("BOGUS", None)).unwrap_err();
-    assert_eq!(refused.code(), WorkflowHandleErrorCode::StoredDataInvalid);
+    assert_eq!(refused.code(), RunHandleErrorCode::StoredDataInvalid);
     assert!(!refused.retryable());
-    assert_eq!(refused.workflow_id(), workflow());
+    assert_eq!(refused.run_id(), workflow());
     assert_eq!(
         refused.failure_cause(),
         horsies_core::FailureCause::ContractViolation
     );
     assert!(matches!(
         refused,
-        WorkflowHandleError::StoredDataInvalid {
+        RunHandleError::StoredDataInvalid {
             cause: horsies_core::WorkflowError::InvalidStatus(ref status),
             ..
         } if status == "BOGUS"
@@ -539,9 +539,9 @@ fn a_stored_null_is_no_summary() {
 fn an_empty_stored_summary_is_stored_data_invalid() {
     let refused = node_info(workflow(), stored_node("COMPLETED", Some("")))
         .expect_err("an empty summary does not read");
-    assert_eq!(refused.code(), WorkflowHandleErrorCode::StoredDataInvalid);
+    assert_eq!(refused.code(), RunHandleErrorCode::StoredDataInvalid);
     assert!(!refused.retryable());
-    assert_eq!(refused.workflow_id(), workflow());
+    assert_eq!(refused.run_id(), workflow());
     assert!(
         refused
             .message()
@@ -563,7 +563,7 @@ fn a_summary_that_does_not_read_is_stored_data_invalid() {
         deep.as_str(),
     ] {
         let refused = node_info(workflow(), stored_node("COMPLETED", Some(summary))).unwrap_err();
-        assert_eq!(refused.code(), WorkflowHandleErrorCode::StoredDataInvalid);
+        assert_eq!(refused.code(), RunHandleErrorCode::StoredDataInvalid);
         assert!(!refused.retryable());
         // The cause is the refused deserialize of the stored value: a
         // contract violation.
@@ -573,7 +573,7 @@ fn a_summary_that_does_not_read_is_stored_data_invalid() {
         );
         assert!(matches!(
             refused,
-            WorkflowHandleError::StoredDataInvalid {
+            RunHandleError::StoredDataInvalid {
                 cause: horsies_core::WorkflowError::Serialization(_),
                 ..
             }

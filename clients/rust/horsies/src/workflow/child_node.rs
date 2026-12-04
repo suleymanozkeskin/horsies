@@ -85,9 +85,9 @@ where
     /// before. For a builder without input (`I = ()`), the node gives no
     /// input and this changes nothing.
     ///
-    /// Errors: `WORKFLOW_KWARGS_NOT_SERIALIZABLE` (HRS-031) for an input
+    /// Errors: `GRAPH_INPUT_NOT_SERIALIZABLE` (HRS-031) for an input
     /// that does not encode or read back as `I`;
-    /// `WORKFLOW_POSITIONAL_ARGS_NOT_SUPPORTED` (HRS-026) for an input that
+    /// `GRAPH_POSITIONAL_INPUT_NOT_SUPPORTED` (HRS-026) for an input that
     /// does not encode as a JSON object.
     #[expect(
         clippy::needless_pass_by_value,
@@ -107,7 +107,7 @@ where
     /// Give the child one input member, encoded and read back as a send
     /// does.
     ///
-    /// Errors: `WORKFLOW_KWARGS_NOT_SERIALIZABLE` (HRS-031) for a value that
+    /// Errors: `GRAPH_INPUT_NOT_SERIALIZABLE` (HRS-031) for a value that
     /// does not encode or read back as `F`.
     #[expect(
         clippy::needless_pass_by_value,
@@ -280,7 +280,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             refused.code,
-            Some(HorsiesErrorCode::WorkflowPositionalArgsNotSupported)
+            Some(HorsiesErrorCode::GraphPositionalInputNotSupported)
         );
     }
 }

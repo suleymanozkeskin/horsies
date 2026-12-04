@@ -78,7 +78,7 @@ mod tests {
     #[test]
     fn diagnostic_from_error() {
         let err = HorsiesError::new("test error")
-            .with_code(HorsiesErrorCode::WorkflowCycleDetected)
+            .with_code(HorsiesErrorCode::GraphCycleDetected)
             .with_help("fix the cycle");
 
         let diag = HorsiesDiagnostic::from_horsies_error(&err);

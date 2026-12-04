@@ -140,7 +140,7 @@ class RetentionConfig(BaseModel):
         default=None,
         description=(
             'Age past which a PAUSED workflow is expired by policy '
-            '(WorkflowStatus.EXPIRED); a positive duration of at most '
+            '(RunState.EXPIRED); a positive duration of at most '
             '365,000 days; None disables the sweep — no '
             'deployment changes behavior without declaring the rule'
         ),

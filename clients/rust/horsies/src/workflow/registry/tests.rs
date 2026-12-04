@@ -169,7 +169,7 @@ fn root_spec(child: &'static str) -> BuiltSpec {
     }
 }
 
-/// A builder name registers once (`HRS-017`); the registry finds it by its
+/// A builder name registers once (`HRS-303`); the registry finds it by its
 /// name.
 #[test]
 fn a_builder_registers_once_by_name() {
@@ -178,7 +178,7 @@ fn a_builder_registers_once_by_name() {
     let again = registry.register(plain("plain"), Vec::new()).unwrap_err();
     assert_eq!(
         again.code,
-        Some(HorsiesErrorCode::WorkflowDuplicateDefinitionKey)
+        Some(HorsiesErrorCode::GraphBuilderDuplicateName)
     );
     assert!(registry.read().builders.contains_key("plain"));
 }
@@ -194,7 +194,7 @@ fn an_empty_name_is_refused() {
             )
             .unwrap_err()
             .code,
-        Some(HorsiesErrorCode::WorkflowNoName)
+        Some(HorsiesErrorCode::GraphBuilderNoName)
     );
 }
 
@@ -248,18 +248,18 @@ fn the_typed_lookup_compares_the_input_and_output_types() {
 #[test]
 fn a_builder_without_input_that_refuses_is_refused_at_registration() {
     let refused = unit_builder("refusing", |_g, ()| {
-        Err(HorsiesError::new("no spec").with_code(HorsiesErrorCode::WorkflowUnregisteredTask))
+        Err(HorsiesError::new("no spec").with_code(HorsiesErrorCode::GraphUnregisteredTask))
     })
     .expect_err("the build refuses");
     assert_eq!(
         refused.code,
-        Some(HorsiesErrorCode::WorkflowUnregisteredTask)
+        Some(HorsiesErrorCode::GraphUnregisteredTask)
     );
     let panicked = unit_builder("panicking", |_g, ()| panic!("no spec at all"))
         .expect_err("the build panics");
     assert_eq!(
         panicked.code,
-        Some(HorsiesErrorCode::WorkflowCheckBuilderException)
+        Some(HorsiesErrorCode::GraphBuilderException)
     );
     assert!(
         panicked.to_string().contains("no spec at all"),
@@ -274,7 +274,7 @@ fn a_spec_with_an_unregistered_child_is_refused() {
     let refused = registry.prepare(&spec).unwrap_err();
     assert_eq!(
         refused.code,
-        Some(HorsiesErrorCode::WorkflowMissingRequiredParams)
+        Some(HorsiesErrorCode::GraphBuilderNotRegistered)
     );
     assert!(
         refused.to_string().contains("is not registered"),
@@ -297,7 +297,7 @@ fn a_child_registered_with_other_types_is_refused() {
     let refused = registry.prepare(&root_spec("countdown")).unwrap_err();
     assert_eq!(
         refused.code,
-        Some(HorsiesErrorCode::WorkflowMissingRequiredParams)
+        Some(HorsiesErrorCode::GraphBuilderNotRegistered)
     );
     let text = refused.to_string();
     assert!(text.contains("is registered as"), "{text}");
@@ -561,7 +561,7 @@ fn a_repeat_with_the_same_input_at_once_is_reported() {
     registry.register(root("mirror"), Vec::new()).unwrap();
     assert_eq!(
         codes(&registry.check_findings()),
-        vec![Some(HorsiesErrorCode::WorkflowSubworkflowSelfNesting)]
+        vec![Some(HorsiesErrorCode::GraphChildGraphSelfNesting)]
     );
 }
 
@@ -572,7 +572,7 @@ fn a_nesting_past_the_depth_limit_at_once_is_reported() {
     registry.register(root("countup"), Vec::new()).unwrap();
     assert_eq!(
         codes(&registry.check_findings()),
-        vec![Some(HorsiesErrorCode::WorkflowSubworkflowDepthLimit)]
+        vec![Some(HorsiesErrorCode::GraphChildGraphDepthLimit)]
     );
 }
 
@@ -586,15 +586,15 @@ fn a_walk_past_the_bound_of_builds_stops_with_one_finding() {
     registry.register(root("fanout"), Vec::new()).unwrap();
     assert_eq!(
         codes(&registry.check_findings_within(SMALL_BUILD_BOUND)),
-        vec![Some(HorsiesErrorCode::WorkflowCheckBuildLimit)]
+        vec![Some(HorsiesErrorCode::GraphCheckBuildLimit)]
     );
 }
 
 #[test]
 fn the_check_bound_is_the_nodes_of_a_spec_times_the_depth_limit() {
     assert_eq!(
-        MAX_CHECK_SUBWORKFLOW_BUILDS,
-        horsies_core::core::workflow::spec::MAX_WORKFLOW_NODES * MAX_SUBWORKFLOW_DEPTH as usize
+        MAX_CHECK_CHILD_GRAPH_BUILDS,
+        horsies_core::core::workflow::spec::MAX_GRAPH_NODES * MAX_CHILD_GRAPH_DEPTH as usize
     );
 }
 
@@ -606,10 +606,7 @@ fn the_budget_grants_the_bound_then_refuses_once_then_again() {
     }
     match budget.take("node") {
         BuildDecision::RefusedFirst(finding) => {
-            assert_eq!(
-                finding.code,
-                Some(HorsiesErrorCode::WorkflowCheckBuildLimit)
-            );
+            assert_eq!(finding.code, Some(HorsiesErrorCode::GraphCheckBuildLimit));
         }
         other => panic!("expected the first refusal, got {other:?}"),
     }
@@ -637,7 +634,7 @@ fn a_check_case_that_its_builder_refuses_is_reported() {
     );
     assert_eq!(
         codes(&registry.check_findings()),
-        vec![Some(HorsiesErrorCode::WorkflowCheckCaseInvalid)]
+        vec![Some(HorsiesErrorCode::GraphCheckCaseInvalid)]
     );
 }
 
@@ -654,7 +651,7 @@ fn a_refused_check_case_keeps_the_code_and_the_text_of_its_error() {
     let findings = registry.check_findings();
     assert_eq!(
         codes(&findings),
-        vec![Some(HorsiesErrorCode::WorkflowCheckCaseInvalid)]
+        vec![Some(HorsiesErrorCode::GraphCheckCaseInvalid)]
     );
     let text = findings[0].to_string();
     assert!(text.contains("config_err"), "{text}");
@@ -683,8 +680,8 @@ fn the_check_builds_each_check_case() {
     assert_eq!(
         codes(&registry.check_findings()),
         vec![
-            Some(HorsiesErrorCode::WorkflowMissingRequiredParams),
-            Some(HorsiesErrorCode::WorkflowCheckCaseInvalid),
+            Some(HorsiesErrorCode::GraphBuilderNotRegistered),
+            Some(HorsiesErrorCode::GraphCheckCaseInvalid),
         ]
     );
 }
@@ -696,7 +693,7 @@ fn the_decision_stops_at_the_depth_limit() {
         input_text: "{}".to_owned(),
         start,
     };
-    let path: Vec<NestingStep> = (0..MAX_SUBWORKFLOW_DEPTH as usize)
+    let path: Vec<NestingStep> = (0..MAX_CHILD_GRAPH_DEPTH as usize)
         .map(|level| step(&format!("level{level}"), ChildStart::AfterDependencies))
         .collect();
     assert!(matches!(
@@ -743,6 +740,6 @@ fn a_check_case_that_panics_is_reported() {
     registry.register(panicking(), vec![case]).unwrap();
     assert_eq!(
         codes(&registry.check_findings()),
-        vec![Some(HorsiesErrorCode::WorkflowCheckBuilderException)]
+        vec![Some(HorsiesErrorCode::GraphBuilderException)]
     );
 }

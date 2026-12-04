@@ -190,8 +190,8 @@ describe("app.start", () => {
 
   test("each refusal of the release line with a stored line is its start error, with the stored line and the own line", async () => {
     const expected = [
-      ["WorkflowStartReleaseLineNewer", "releaseLineNewer", "RELEASE_LINE_NEWER", false],
-      ["WorkflowStartReleaseLineNotYetAdvanced", "releaseLineNotYetAdvanced", "RELEASE_LINE_NOT_YET_ADVANCED", true],
+      ["RunStartReleaseLineNewer", "releaseLineNewer", "RELEASE_LINE_NEWER", false],
+      ["RunStartReleaseLineNotYetAdvanced", "releaseLineNotYetAdvanced", "RELEASE_LINE_NOT_YET_ADVANCED", true],
     ] as const;
 
     for (const [className, kind, code, retryable] of expected) {
@@ -209,7 +209,7 @@ describe("app.start", () => {
   });
 
   test("a RELEASE_LINE_SUPERSEDED start error has the own line and the target line, and no stored line", async () => {
-    const core = fakeCore({ started: [{ kind: "failed", error: rawStartReleaseLineRefused("hello", "WorkflowStartReleaseLineSuperseded") }] });
+    const core = fakeCore({ started: [{ kind: "failed", error: rawStartReleaseLineRefused("hello", "RunStartReleaseLineSuperseded") }] });
     const started = await createWorkflowArea(contextOf(core)).start(hello, { who: "eu" });
 
     assert(!started.ok && started.error.kind === "releaseLineSuperseded");
@@ -295,7 +295,7 @@ describe("app.resendStart", () => {
   test("RELEASE_LINE_NOT_YET_ADVANCED: the retry sends the same text, id and sent instant again, and gives a handle", async () => {
     const core = fakeCore({
       started: [
-        { kind: "failed", error: rawStartReleaseLineRefused("hello", "WorkflowStartReleaseLineNotYetAdvanced") },
+        { kind: "failed", error: rawStartReleaseLineRefused("hello", "RunStartReleaseLineNotYetAdvanced") },
         { kind: "started" },
       ],
     });
@@ -321,8 +321,8 @@ describe("app.resendStart", () => {
   });
 
   for (const [code, className] of [
-    ["RELEASE_LINE_NEWER", "WorkflowStartReleaseLineNewer"],
-    ["RELEASE_LINE_SUPERSEDED", "WorkflowStartReleaseLineSuperseded"],
+    ["RELEASE_LINE_NEWER", "RunStartReleaseLineNewer"],
+    ["RELEASE_LINE_SUPERSEDED", "RunStartReleaseLineSuperseded"],
   ] as const) {
     test(`${code} keeps no retry: resendStart gives VALIDATION_FAILED, and the core is not called again`, async () => {
       const core = fakeCore({

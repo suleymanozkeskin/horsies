@@ -28,7 +28,7 @@ export const TaskAttemptOutcome = {
 
 export type TaskAttemptOutcome = (typeof TaskAttemptOutcome)[keyof typeof TaskAttemptOutcome];
 
-export const WorkflowStatus = {
+export const RunState = {
   ACTIVE: "ACTIVE",
   COMPLETED: "COMPLETED",
   FAILED: "FAILED",
@@ -37,16 +37,16 @@ export const WorkflowStatus = {
   EXPIRED: "EXPIRED",
 } as const;
 
-export type WorkflowStatus = (typeof WorkflowStatus)[keyof typeof WorkflowStatus];
+export type RunState = (typeof RunState)[keyof typeof RunState];
 
-export const WORKFLOW_TERMINAL_STATES: ReadonlySet<WorkflowStatus> = new Set<WorkflowStatus>([
-  WorkflowStatus.COMPLETED,
-  WorkflowStatus.FAILED,
-  WorkflowStatus.CANCELLED,
-  WorkflowStatus.EXPIRED,
+export const RUN_TERMINAL_STATES: ReadonlySet<RunState> = new Set<RunState>([
+  RunState.COMPLETED,
+  RunState.FAILED,
+  RunState.CANCELLED,
+  RunState.EXPIRED,
 ]);
 
-export const WorkflowNodeStatus = {
+export const GraphNodeStatus = {
   PENDING: "PENDING",
   READY: "READY",
   ENQUEUED: "ENQUEUED",
@@ -56,10 +56,10 @@ export const WorkflowNodeStatus = {
   SKIPPED: "SKIPPED",
 } as const;
 
-export type WorkflowNodeStatus = (typeof WorkflowNodeStatus)[keyof typeof WorkflowNodeStatus];
+export type GraphNodeStatus = (typeof GraphNodeStatus)[keyof typeof GraphNodeStatus];
 
-export const WORKFLOW_NODE_TERMINAL_STATES: ReadonlySet<WorkflowNodeStatus> = new Set<WorkflowNodeStatus>([
-  WorkflowNodeStatus.COMPLETED,
-  WorkflowNodeStatus.FAILED,
-  WorkflowNodeStatus.SKIPPED,
+export const WORKFLOW_NODE_TERMINAL_STATES: ReadonlySet<GraphNodeStatus> = new Set<GraphNodeStatus>([
+  GraphNodeStatus.COMPLETED,
+  GraphNodeStatus.FAILED,
+  GraphNodeStatus.SKIPPED,
 ]);

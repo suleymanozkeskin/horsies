@@ -66,7 +66,7 @@ from horsies.core.models.tasks import (
     SubWorkflowFailure,
     TaskError,
 )
-from horsies.core.models.workflow import SubWorkflowSummary, WorkflowStatus
+from horsies.core.models.workflow import SubWorkflowSummary, RunState
 from horsies.core.types.json_value import JsonValue
 
 VECTORS_DIR: Final = (
@@ -288,7 +288,7 @@ def _count(fields: dict[str, object], key: str) -> int:
 def _summary(notation: object) -> SubWorkflowSummary[object]:
     fields = _members(notation, 'summary')
     return SubWorkflowSummary(
-        status=WorkflowStatus(text_of(fields, 'status')),
+        status=RunState(text_of(fields, 'status')),
         output=fields['output'],
         total_nodes=_count(fields, 'total_nodes'),
         completed_nodes=_count(fields, 'completed_nodes'),

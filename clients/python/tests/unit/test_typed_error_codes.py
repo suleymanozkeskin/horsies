@@ -381,7 +381,7 @@ def test_args_from_source_with_other_codes_is_refused() -> None:
     )
 
     assert refusal is not None
-    assert refusal.code == HorsiesErrorCode.WORKFLOW_ARGS_FROM_TYPE_MISMATCH
+    assert refusal.code == HorsiesErrorCode.GRAPH_ARGS_FROM_TYPE_MISMATCH
 
 
 def test_args_from_source_with_the_same_codes_is_accepted() -> None:

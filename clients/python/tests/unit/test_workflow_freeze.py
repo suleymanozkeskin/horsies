@@ -143,7 +143,7 @@ def _jsonvalue_payload_task(payload: JsonValue) -> Result[None, TaskError]:
     The annotated parameter routes through the JsonValue producer fence
     inside ``_snapshot_kwargs_values`` so bad values (non-JSON natives,
     non-finite floats, mapping-key collisions) surface as
-    ``WORKFLOW_KWARGS_NOT_SERIALIZABLE`` at workflow-spec construction.
+    ``GRAPH_INPUT_NOT_SERIALIZABLE`` at workflow-spec construction.
     """
     _ = payload
     return Ok(None)
@@ -470,7 +470,7 @@ class TestKwargsSnapshotAndFreeze:
         )
         with pytest.raises(WorkflowValidationError) as exc:
             WorkflowSpec(name='wf_bad', nodes=[a])
-        assert exc.value.code == HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE
+        assert exc.value.code == HorsiesErrorCode.GRAPH_INPUT_NOT_SERIALIZABLE
 
     def test_nan_kwargs_value_fails_construction(self) -> None:
         """NaN is not RFC 8259; JsonValue's wire scan rejects it."""
@@ -480,7 +480,7 @@ class TestKwargsSnapshotAndFreeze:
         )
         with pytest.raises(WorkflowValidationError) as exc:
             WorkflowSpec(name='wf_nan', nodes=[a])
-        assert exc.value.code == HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE
+        assert exc.value.code == HorsiesErrorCode.GRAPH_INPUT_NOT_SERIALIZABLE
 
     def test_colliding_mapping_keys_fail_construction(self) -> None:
         """Non-string mapping keys violate the JsonValue dict[str, ...] shape."""
@@ -490,7 +490,7 @@ class TestKwargsSnapshotAndFreeze:
         )
         with pytest.raises(WorkflowValidationError) as exc:
             WorkflowSpec(name='wf_key_collision', nodes=[a])
-        assert exc.value.code == HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE
+        assert exc.value.code == HorsiesErrorCode.GRAPH_INPUT_NOT_SERIALIZABLE
 
 
 # ===========================================================================

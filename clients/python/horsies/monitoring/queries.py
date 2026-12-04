@@ -60,7 +60,7 @@ from horsies._core import (
     WorkflowRunsQuery as CoreWorkflowRunsQuery,
 )
 from horsies.core.app import Horsies
-from horsies._catalog.status import WorkflowStatus
+from horsies._catalog.status import RunState
 from horsies.core.codec.json_io import validate_core_model_json
 from horsies.core.models.tasks import (
     ContractCode,
@@ -527,14 +527,14 @@ async def list_workflow_runs(
     app: Horsies,
     *,
     workflow_name: str | None,
-    status: WorkflowStatus | None,
+    status: RunState | None,
     limit: WorkflowRunsLimit,
 ) -> MonitoringResult[list[WorkflowRunSummary]]:
     """Recent root workflow runs, newest first.
 
     Runs created at one time come by id, highest first, so a page does not
     reorder between polls. ``workflow_name`` and ``status`` are independent
-    exact-match filters combined with AND; ``status`` is a ``WorkflowStatus``
+    exact-match filters combined with AND; ``status`` is a ``RunState``
     (``None`` keeps every state), so a state that no run has yields an empty
     list. One statement (``horsies_monitoring_runs``).
 

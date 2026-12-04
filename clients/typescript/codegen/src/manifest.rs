@@ -1543,7 +1543,7 @@ mod tests {
         let text = render_manifest_module(&WORKFLOW_SPEC_DATA);
         assert_module_text(&WORKFLOW_SPEC_DATA, &text);
         for part in [
-            "\nexport function workflowSpecDataToWire(value: WorkflowSpecData): \
+            "\nexport function graphWorkflowSpecDataToWire(value: GraphWorkflowSpecData): \
              ReadonlyMap<string, WireJson> {\n",
             "\n  readonly args_from: ReadonlyMap<string, number>;\n",
             "\n    [\"args_from\", new Map(Array.from(value.args_from, ([key, item]) => \

@@ -16,20 +16,20 @@ Each status has `is_terminal`. The frozenset constants hold the terminal statuse
 
 ```python
 from horsies import (
-    WorkflowStatus,
-    WorkflowNodeStatus,
-    WORKFLOW_TERMINAL_STATES,
+    RunState,
+    GraphNodeStatus,
+    RUN_TERMINAL_STATES,
     WORKFLOW_NODE_TERMINAL_STATES,
 )
 
-WorkflowStatus.COMPLETED.is_terminal  # True
-WorkflowStatus.PAUSED.is_terminal     # False
+RunState.COMPLETED.is_terminal  # True
+RunState.PAUSED.is_terminal     # False
 
-WorkflowNodeStatus.SKIPPED.is_terminal  # True
-WorkflowNodeStatus.ENQUEUED.is_terminal # False
+GraphNodeStatus.SKIPPED.is_terminal  # True
+GraphNodeStatus.ENQUEUED.is_terminal # False
 
 # Frozensets for use in queries or filters
-WORKFLOW_TERMINAL_STATES       # frozenset({COMPLETED, FAILED, CANCELLED, EXPIRED})
+RUN_TERMINAL_STATES       # frozenset({COMPLETED, FAILED, CANCELLED, EXPIRED})
 WORKFLOW_NODE_TERMINAL_STATES  # frozenset({COMPLETED, FAILED, SKIPPED})
 ```
 
@@ -111,7 +111,7 @@ match await spec.start_async():
 # ... workflow pauses due to task failure ...
 
 # Resume the workflow
-resumed = await handle.resume_async()  # Ok(bool) or Err(WorkflowHandleError): match on it
+resumed = await handle.resume_async()  # Ok(bool) or Err(RunHandleError): match on it
 ```
 
 See [Resume](/horsies/concepts/workflows/workflow-semantics/#resume) for what a resume does and how it can fail.
@@ -387,7 +387,7 @@ spec = WorkflowSpec(
     definition_key="myapp.parallel_fetch.v1",
 )
 
-# start_async() returns Ok(handle) or Err(WorkflowStartError)
+# start_async() returns Ok(handle) or Err(RunStartError)
 match await spec.start_async():
     case Err(start_error):
         raise RuntimeError(start_error.message)
@@ -398,7 +398,7 @@ match await spec.start_async():
 await handle.get_async(wait_ms=30000)
 
 # Now safe to access individual results (node_id keys)
-# results() returns Ok(dict) or Err(WorkflowHandleError)
+# results() returns Ok(dict) or Err(RunHandleError)
 match handle.results():
     case Err(results_error):
         raise RuntimeError(results_error.message)

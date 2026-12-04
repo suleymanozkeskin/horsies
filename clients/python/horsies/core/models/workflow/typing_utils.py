@@ -350,7 +350,7 @@ def validate_workflow_generic_output_match(
             else f'WorkflowDefinition[{_format_type_name(declared_ok)}]'
         )
         raise WorkflowValidationError(
-            code=HorsiesErrorCode.WORKFLOW_OUTPUT_TYPE_MISMATCH,
+            code=HorsiesErrorCode.GRAPH_OUTPUT_TYPE_MISMATCH,
             message=(
                 f"workflow '{spec.name}' declares {declared_text} but has no "
                 'config.output'
@@ -377,7 +377,7 @@ def validate_workflow_generic_output_match(
 
     if not _is_ok_type_compatible(actual_ok, declared_ok):
         raise WorkflowValidationError(
-            code=HorsiesErrorCode.WORKFLOW_OUTPUT_TYPE_MISMATCH,
+            code=HorsiesErrorCode.GRAPH_OUTPUT_TYPE_MISMATCH,
             message=(
                 f"workflow '{spec.name}' declares WorkflowDefinition"
                 f'[{_format_type_name(declared_ok)}] but config.output produces '

@@ -199,7 +199,7 @@ async fn send_receipt(
 ```rust
 use horsies::{
     graph_workflow_builder, GraphWorkflowBuilder, GraphWorkflowHandle, GraphWorkflowSpec,
-    GraphWorkflowSpecBuilder, Horsies, HorsiesError, WorkflowStartError,
+    GraphWorkflowSpecBuilder, Horsies, HorsiesError, RunStartError,
 };
 
 #[graph_workflow_builder("checkout_steps")]
@@ -245,7 +245,7 @@ fn register_checkout(
 async fn start_checkout(
     builder: &GraphWorkflowBuilder<checkout_steps::Input, String>,
     input: checkout_steps::Input,
-) -> Result<GraphWorkflowHandle<String>, WorkflowStartError> {
+) -> Result<GraphWorkflowHandle<String>, RunStartError> {
     builder.start(input).await
 }
 ```
@@ -253,7 +253,7 @@ async fn start_checkout(
 - `.arg_from(write_invoice::fields::charge(), charge)` gives the result of the `charge_card` node to the `charge` parameter, and the node waits for `charge_card`.
 - The `node_id` of a node is the name of the step in the web UI, and the key of its result in `handle.results()`.
 - Call `register_checkout` when `main` builds the app. Register the tasks before the builder. See [Workflow API](/horsies/rust/concepts/workflows/workflow-api/#register-and-start).
-- `builder.start(input)` returns the `GraphWorkflowHandle<String>` or a `WorkflowStartError`. To start one checkout per order, call `builder.start_with_id(input, run_id)` with an id derived from the order id. A start with that id and the same start command starts nothing and returns the handle of the first workflow. A start with that id and another start command, for example another amount, returns `WORKFLOW_COMMAND_CONFLICT`. See [Register and Start](/horsies/rust/concepts/workflows/workflow-api/#register-and-start).
+- `builder.start(input)` returns the `GraphWorkflowHandle<String>` or a `RunStartError`. To start one checkout per order, call `builder.start_with_id(input, run_id)` with an id derived from the order id. A start with that id and the same start command starts nothing and returns the handle of the first workflow. A start with that id and another start command, for example another amount, returns `WORKFLOW_COMMAND_CONFLICT`. See [Register and Start](/horsies/rust/concepts/workflows/workflow-api/#register-and-start).
 
 ## What Runs Again
 

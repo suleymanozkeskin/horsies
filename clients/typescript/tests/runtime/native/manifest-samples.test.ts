@@ -4,7 +4,7 @@
 //
 // - `ProducerManifest`: `buildCoreHandle` parses it with the core's producer manifest parser.
 // - `SchedulerManifest`: `prepareScheduler`, with one pattern of each kind.
-// - `WorkflowSpecData`: `prepareClientSpec`.
+// - `GraphWorkflowSpecData`: `prepareClientSpec`.
 // - `WorkerManifest`: no export takes a whole manifest text (a worker start builds it from the config and the start
 //   members), so the test export `probeParseWorkerManifest` calls the core's parser on the whole sample; and
 //   `prepareWorker` takes the start members that the package writes.
@@ -25,7 +25,7 @@ import {
   type SchedulerManifest,
 } from "../../../horsies/src/_catalog/scheduler_manifest.ts";
 import type { WireJson } from "../../../horsies/src/_catalog/wire_json.ts";
-import { workflowSpecDataToWire, type WorkflowSpecData } from "../../../horsies/src/_catalog/workflow_spec.ts";
+import { graphWorkflowSpecDataToWire, type GraphWorkflowSpecData } from "../../../horsies/src/_catalog/workflow_spec.ts";
 import { requireDevAddon } from "../../../horsies/src/native/dev-addon.ts";
 import { buildCoreHandle } from "../../../horsies/src/native/handle/core-handle.ts";
 import { coreState } from "../../../horsies/src/native/process-core/process-core.ts";
@@ -119,7 +119,7 @@ function schedulerSample(): SchedulerManifest {
   };
 }
 
-const WORKFLOW_SAMPLE: WorkflowSpecData = {
+const WORKFLOW_SAMPLE: GraphWorkflowSpecData = {
   data_version: 1,
   name: "checkout",
   definition_key: { kind: "KEYED", key: "tests.checkout.v1" },
@@ -199,7 +199,7 @@ describe("the core parses the generated manifest samples", () => {
   });
 
   test("the workflow spec data", () => {
-    const prepared = prepareClientSpec(textOf(workflowSpecDataToWire(WORKFLOW_SAMPLE)));
+    const prepared = prepareClientSpec(textOf(graphWorkflowSpecDataToWire(WORKFLOW_SAMPLE)));
 
     assert.equal(prepared.kind === "refused" ? `refused at ${prepared.fieldPath}: ${prepared.cause}` : prepared.kind, "prepared");
   });

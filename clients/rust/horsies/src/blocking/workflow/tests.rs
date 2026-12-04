@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::*;
 use crate::workflow::tests_support::{add, unit_task_node};
 use crate::{AppConfig, GraphWorkflowSpec, GraphWorkflowSpecBuilder, Horsies, HorsiesError};
-use horsies_core::WorkflowStartErrorCode;
+use horsies_core::RunStartErrorCode;
 
 fn app() -> Horsies {
     Horsies::new(AppConfig::from_database_url(
@@ -62,14 +62,10 @@ fn region() -> Region {
     }
 }
 
-/// Python `WorkflowStartAsyncContext`: nothing written, not retryable, with
+/// Python `RunStartAsyncContext`: nothing written, not retryable, with
 /// the workflow name and the id of the start.
-fn assert_async_context(refused: &WorkflowStartError, workflow_name: &str) {
-    assert_eq!(
-        refused.code(),
-        WorkflowStartErrorCode::AsyncContext,
-        "{refused}"
-    );
+fn assert_async_context(refused: &RunStartError, workflow_name: &str) {
+    assert_eq!(refused.code(), RunStartErrorCode::AsyncContext, "{refused}");
     assert!(!refused.retryable(), "{refused}");
     assert_eq!(refused.workflow_name(), workflow_name);
 }
@@ -101,7 +97,7 @@ async fn a_blocking_retry_checks_its_error_before_the_thread() {
     let mut app = app();
     let nightly = register_one_task(&mut app, "blocking_nightly");
     let workflow_id = Uuid::from_u128(11);
-    let failed = |workflow_name: &str| WorkflowStartError::EnqueueFailed {
+    let failed = |workflow_name: &str| RunStartError::EnqueueFailed {
         message: "the commit reply was lost".to_owned(),
         retryable: true,
         workflow_name: workflow_name.to_owned(),
@@ -114,7 +110,7 @@ async fn a_blocking_retry_checks_its_error_before_the_thread() {
         .blocking()
         .resend_start((), &failed("another"))
         .unwrap_err();
-    assert_eq!(other.code(), WorkflowStartErrorCode::ValidationFailed);
+    assert_eq!(other.code(), RunStartErrorCode::ValidationFailed);
     let retried = nightly
         .blocking()
         .resend_start((), &failed("blocking_nightly"))
@@ -178,7 +174,7 @@ async fn a_blocking_start_of_a_looked_up_builder_on_a_runtime_thread_writes_noth
     );
 }
 
-/// Python `WorkflowHandleAsyncContext`: each handle method answers
+/// Python `RunHandleAsyncContext`: each handle method answers
 /// `ASYNC_CONTEXT`, not retryable, with the workflow id, and names its
 /// async form.
 #[tokio::test]
@@ -197,11 +193,11 @@ async fn a_blocking_handle_method_on_a_runtime_thread_is_async_context() {
     for refused in &refusals {
         assert_eq!(
             refused.code(),
-            WorkflowHandleErrorCode::AsyncContext,
+            RunHandleErrorCode::AsyncContext,
             "{refused}"
         );
         assert!(!refused.retryable(), "{refused}");
-        assert_eq!(refused.workflow_id(), workflow_id);
+        assert_eq!(refused.run_id(), workflow_id);
     }
     assert!(
         refusals[0].message().contains("`handle.status().await`"),

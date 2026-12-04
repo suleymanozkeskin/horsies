@@ -296,8 +296,8 @@ export const allRegions = defineWorkflow(
   `CHILD_GRAPH_DEPTH_LIMIT_REACHED`. `check` reports a nesting that reaches
   it for certain (`HRS-036`) and a child that includes itself with the same
   parameters and no wait between (`HRS-037`). The walk of one root builds at
-  most `MAX_CHECK_SUBWORKFLOW_BUILDS` children (`MAX_WORKFLOW_NODES` times
-  `MAX_SUBWORKFLOW_DEPTH`, 320,000); at the bound it stops and reports
+  most `MAX_CHECK_CHILD_GRAPH_BUILDS` children (`MAX_GRAPH_NODES` times
+  `MAX_CHILD_GRAPH_DEPTH`, 320,000); at the bound it stops and reports
   `HRS-039`.
 - A failed child fails its node with `CHILD_RUN_FAILED`. The node's
   `error.subWorkflow` holds the child's `workflowId` and its `summary`
@@ -442,7 +442,7 @@ the first refusal. Every refusal before the core's write writes nothing.
 - A workflow with a required `h.taskOutcome` param cannot be started with
   `app.start` (typecheck); only a sub-workflow node runs it.
 
-`WorkflowStartError<R>`, told apart by `kind`, named after its `code`. Every
+`RunStartError<R>`, told apart by `kind`, named after its `code`. Every
 variant has `message`, `workflowName`, `workflowId` (the id of the start:
 the caller's, or the one minted for it) and `retryable`.
 
@@ -469,7 +469,7 @@ instant again. It takes an `ENQUEUE_FAILED` or a
 | `workflowId` | The `WorkflowId` |
 | `get({ waitMs })` | `Result<TaskOutcome<O, string>, WorkflowReadError>`: waits while the workflow runs, at most `waitMs` (0 to 4,294,967,295; left out: no bound). `O` is `NoWorkflowOutput` for a workflow with no `outputType` |
 | `resultFor(nodeId)` | `Result<TaskOutcome<O, E>, WorkflowReadError>`: one node of the returned object (the output and the success policy nodes), typed by its contract. Not a wait |
-| `status()` | `Result<WorkflowStatus, HandleCoreError>` |
+| `status()` | `Result<RunState, HandleCoreError>` |
 | `results()` | `Result<ReadonlyMap<string, NodeResult>, HandleCoreError>`: the stored result of each node that has one, by node id |
 | `nodes()` | `Result<readonly WorkflowNodeInfo[], HandleCoreError>`: every node in index order |
 | `pause()` | `Result<boolean, HandleCoreError>`: `true` when an ACTIVE workflow paused |
@@ -484,7 +484,7 @@ instant again. It takes an `ENQUEUE_FAILED` or a
 - `NodeResult` is `{ kind: "outcome", outcome }` (a
   `TaskOutcome<JsonValue, string>`) or `{ kind: "unreadable", cause }`.
 - `WorkflowNodeInfo` has `nodeId`, `index`, `name`, `status`
-  (`WorkflowNodeStatus`), `result`, `startedAt`, `completedAt`,
+  (`GraphNodeStatus`), `result`, `startedAt`, `completedAt`,
   `subWorkflowId` and `subWorkflowSummary`; a fact that the row may not hold
   is a `Recorded<T>`.
 
@@ -551,14 +551,14 @@ export async function checkoutState(app: Horsies, text: string): Promise<void> {
 
 | `kind` | `code` | When |
 |---|---|---|
-| `notFound` | `WORKFLOW_NOT_FOUND` | No workflow has the id |
+| `notFound` | `RUN_NOT_FOUND` | No workflow has the id |
 | `databaseOperationFailed` | `DATABASE_OPERATION_FAILED` | The database or the connection failed; `retryable` is the classification of the cause |
 | `storedDataInvalid` | `STORED_DATA_INVALID` | A stored value does not read |
 | `resumeRecoveryFailed` | `RESUME_RECOVERY_FAILED` | `resume` committed and the work after it failed: the workflow is ACTIVE |
 
 ## Statuses
 
-| `WorkflowStatus` (`WORKFLOW_STATUSES`) | `WorkflowNodeStatus` |
+| `RunState` (`WORKFLOW_STATUSES`) | `GraphNodeStatus` |
 |---|---|
 | `ACTIVE`, `COMPLETED`, `FAILED`, `PAUSED`, `CANCELLED`, `EXPIRED` | `PENDING`, `READY`, `ENQUEUED`, `RUNNING`, `COMPLETED`, `FAILED`, `SKIPPED` |
 
@@ -584,8 +584,8 @@ its `HRS-nnn` code; the check fails.
   node is not walked) and reports a nesting only when no node on the path
   waits: past depth 32 (`HRS-036`), or a sub-workflow that includes itself
   with the same parameters (`HRS-037`). The walk of one root builds at most
-  `MAX_CHECK_SUBWORKFLOW_BUILDS` children (`MAX_WORKFLOW_NODES` times
-  `MAX_SUBWORKFLOW_DEPTH`, 320,000); past it, one `HRS-039` for that root and
+  `MAX_CHECK_CHILD_GRAPH_BUILDS` children (`MAX_GRAPH_NODES` times
+  `MAX_CHILD_GRAPH_DEPTH`, 320,000); past it, one `HRS-039` for that root and
   the walk of that root stops. Other roots go on.
 
 ## Validation Codes
@@ -611,7 +611,7 @@ its `HRS-nnn` code; the check fails.
 | `HRS-033` | An `onError` that is not `"fail"` or `"pause"` |
 | `HRS-036`, `HRS-037` | A sub-workflow nesting that reaches the depth limit, or includes itself with the same parameters |
 | `HRS-038` | More than 10,000 nodes |
-| `HRS-039` | The nesting walk of one root reached `MAX_CHECK_SUBWORKFLOW_BUILDS` child builds (`MAX_WORKFLOW_NODES` times `MAX_SUBWORKFLOW_DEPTH`, 320,000) |
+| `HRS-039` | The nesting walk of one root reached `MAX_CHECK_CHILD_GRAPH_BUILDS` child builds (`MAX_GRAPH_NODES` times `MAX_CHILD_GRAPH_DEPTH`, 320,000) |
 | `HRS-302` | A node of a task that the app does not list |
 
 ## Common Pitfalls
@@ -651,10 +651,10 @@ import {
   type SuccessPolicy, type SuccessCase, type WorkflowOutput, type SubWorkflowOutput,
   type BuildReturnWithoutOutput, type NoWorkflowOutput,
   // Starts
-  WorkflowId, type StartOptions, type WorkflowStartError, type StartEnqueueFailed,
+  WorkflowId, type StartOptions, type RunStartError, type StartEnqueueFailed,
   // Handles
   type WorkflowHandle, type WorkflowHandleById, type WorkflowReadError, type HandleCoreError,
-  type NodeResult, type WorkflowNodeInfo, type WorkflowStatus, WorkflowNodeStatus,
+  type NodeResult, type WorkflowNodeInfo, type RunState, GraphNodeStatus,
   WORKFLOW_STATUSES, type SubWorkflowSummary, type SubWorkflowFailure, type TaskOutcome,
   // The workflow context of a task
   type RuntimeWorkflowContext, type WorkflowContext, type ContextReadError,

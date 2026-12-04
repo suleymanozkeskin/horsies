@@ -157,7 +157,7 @@ fn builder_module(
                 #params
             ) -> ::std::result::Result<
                 ::horsies::GraphWorkflowHandle<#output>,
-                ::horsies::WorkflowStartError,
+                ::horsies::RunStartError,
             > {
                 let input: #input_type = #build_input;
                 ::horsies::__private::graph_builder_for_start::<#input_type, #output>(#app, NAME)?

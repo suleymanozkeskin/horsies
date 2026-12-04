@@ -2,7 +2,7 @@
 title: Workflow API
 summary: Define a workflow with a graph workflow builder, register it, start it, and read and control it through GraphWorkflowHandle.
 related: [typed-node-builder, subworkflows, ../../tasks/retrieving-results, ../../../concepts/workflows/workflow-semantics]
-tags: [rust, workflow, graph_workflow_builder, GraphWorkflowSpecBuilder, GraphWorkflowHandle, WorkflowStartError]
+tags: [rust, workflow, graph_workflow_builder, GraphWorkflowSpecBuilder, GraphWorkflowHandle, RunStartError]
 ---
 
 # Workflow API
@@ -107,7 +107,7 @@ Put the function at module level: the generated module calls it as `super::name`
 | `.finish(node)` | Sets the node whose result is the workflow's result, and checks the spec. `Result<GraphWorkflowSpec<T>, HorsiesError>` |
 | `.finish_without_output()` | The same, with no output node. `Result<GraphWorkflowSpec<NoGraphOutput>, HorsiesError>` |
 
-- `.task(node)` refuses with `HRS-302` (`WORKFLOW_UNREGISTERED_TASK`) when the builder's app does not register the task, or registers it with another input or output type. The node is not added.
+- `.task(node)` refuses with `HRS-302` (`GRAPH_UNREGISTERED_TASK`) when the builder's app does not register the task, or registers it with another input or output type. The node is not added.
 - A node is added after the nodes it references, so a spec has no cycle.
 - A reference that another builder returned is refused: `HRS-006` in a node, `HRS-011` as the output, `HRS-012` in the success policy.
 - A node with no given node id gets `<workflow name slug>:<index>`.
@@ -133,7 +133,7 @@ Put the function at module level: the generated module calls it as `super::name`
 | `app.graph_workflow_builder::<I, T>(name)`, `rt.graph_workflow_builder::<I, T>(name)` | The registered builder with its input and output types. `GraphWorkflowBuilderNotFound` for a name or types that the app does not register |
 | `x::handle(&app, run_id)`, `builder.handle(run_id)` | The `GraphWorkflowHandle<T>` of a started workflow. No I/O |
 
-The registration refuses an empty name (`HRS-001`), a name that another registered builder has (`HRS-017`), and, for a builder without input, a task node on a queue that the app does not admit (`HRS-014`). After a refusal nothing is registered.
+The registration refuses an empty name (`HRS-001`), a name that another registered builder has (`HRS-303`), and, for a builder without input, a task node on a queue that the app does not admit (`HRS-014`). After a refusal nothing is registered.
 
 | `GraphWorkflowBuilder<I, T>` | Does |
 |------------------------------|------|
@@ -223,9 +223,9 @@ async fn start_report(rt: TaskRuntime, region: String) -> Result<Uuid, TaskError
 
 `builder.start_with_id(input, run_id)` with an id that the task derives from its input starts the workflow once: after a retry of the task, the start finds the workflow and starts nothing. The retry builds the spec again, so the spec must be the same on each attempt. A spec that changes between two attempts (a value from the clock, for example) is another start command, and the start is `WORKFLOW_COMMAND_CONFLICT`.
 
-### WorkflowStartError
+### RunStartError
 
-`WorkflowStartError` is an enum with one variant per state. Every variant has `message`, `workflow_name` and `workflow_id`, the id of the start: the caller's, or the id minted for it before the checks. The methods `code()`, `message()`, `retryable()`, `workflow_name()`, `workflow_id()` and `failure_cause()` read them.
+`RunStartError` is an enum with one variant per state. Every variant has `message`, `workflow_name` and `workflow_id`, the id of the start: the caller's, or the id minted for it before the checks. The methods `code()`, `message()`, `retryable()`, `workflow_name()`, `workflow_id()` and `failure_cause()` read them.
 
 | Variant | `code()` | Other fields |
 |---------|----------|--------------|
@@ -241,9 +241,9 @@ async fn start_report(rt: TaskRuntime, region: String) -> Result<Uuid, TaskError
 
 `retryable()` is `false` for every variant but `EnqueueFailed` (the classification of its cause) and `ReleaseLineNotYetAdvanced` (always `true`).
 
-| `WorkflowStartErrorCode` | When |
+| `RunStartErrorCode` | When |
 |--------------------------|------|
-| `ValidationFailed` | Before any I/O: a child graph node of a builder that is not registered on the app with the node's input and output types (`HRS-020`), a build that refused, a start of a builder that the app does not register. At the start: a spec or a sub-workflow child spec that the core refuses |
+| `ValidationFailed` | Before any I/O: a child graph node of a builder that is not registered on the app with the node's input and output types (`HRS-304`), a build that refused, a start of a builder that the app does not register. At the start: a spec or a sub-workflow child spec that the core refuses |
 | `WorkflowIdConflict` | The id belongs to another workflow name. Nothing was written |
 | `WorkflowCommandConflict` | The id holds a workflow of the same name that another start command started, or a sub-workflow. Nothing was written. Not retryable |
 | `EnqueueFailed` | The connect, the schema install, the client family check, the database, or the build of a sub-workflow child failed. `retryable` is the classification of the cause. When the commit reply was lost, a start again with the same id finds the workflow |
@@ -262,14 +262,14 @@ async fn start_report(rt: TaskRuntime, region: String) -> Result<Uuid, TaskError
 | `run_id()` | `Uuid` |
 | `get(wait)` | `Result<TaskOutcome<T, CustomCode>, GraphWorkflowReadError>`: waits while the workflow runs, up to `wait: WaitLimit` |
 | `result_for::<V, E>(&key)` | `Result<TaskOutcome<V, E>, GraphWorkflowReadError>`: the outcome of one node, read with its types. Not a wait |
-| `status()` | `HandleResult<WorkflowStatus>` |
+| `status()` | `HandleResult<RunState>` |
 | `results()` | `HandleResult<BTreeMap<String, NodeResult>>`: the stored result of each node that has one, by node id. A node stored without a node id is left out |
 | `nodes()` | `HandleResult<Vec<GraphNodeInfo>>`: every node in index order |
 | `cancel()` | `HandleResult<()>`: cancels the workflow and its descendants. A workflow that ended is left as it is |
 | `pause()` | `HandleResult<bool>`: `true` when an ACTIVE workflow paused, `false` when it is not ACTIVE |
 | `resume()` | `HandleResult<bool>`: `true` when a PAUSED workflow resumed, `false` when it is not PAUSED. The children that the resume owes build from the app's registered builders |
 
-`HandleResult<T>` is `Result<T, WorkflowHandleError>`. Clones of a handle share one workflow.
+`HandleResult<T>` is `Result<T, RunHandleError>`. Clones of a handle share one workflow.
 
 `get`:
 
@@ -290,7 +290,7 @@ A workflow with no output node returns `GraphWorkflowSpec<NoGraphOutput>` (`g.fi
 | `node_id` | `Option<String>` |
 | `index` | `i32` |
 | `name` | `String`: the task name, or the child's workflow name |
-| `status` | `WorkflowNodeStatus` |
+| `status` | `GraphNodeStatus` |
 | `result` | `Option<NodeResult>` |
 | `started_at`, `completed_at` | `Option<DateTime<Utc>>` |
 | `child_run_id` | `Option<Uuid>`: the child of a sub-workflow node |
@@ -309,15 +309,15 @@ A workflow with no output node returns `GraphWorkflowSpec<NoGraphOutput>` (`g.fi
 | `InvalidInput { run_id, cause }` | `INVALID_INPUT` | `get`: the `Within` limit is above `MAX_WAIT_LIMIT_MS`; `cause` is `WaitLimitRefused`. Nothing was read |
 | `WaitInsideTask { message }` | `WAIT_INSIDE_TASK` | A wait in a worker child. Nothing was read |
 | `AsyncContext { message }` | `ASYNC_CONTEXT` | A blocking `get` or `result_for` (`handle.blocking()`) on a thread that runs a tokio runtime. Nothing was read |
-| `DatabaseError { database_code, message, retryable }` | `DATABASE_ERROR` | The database or the connection failed; `database_code` is the `WorkflowHandleErrorCode` of the failed operation. From `result_for`, the message names the node: `DB query failed for result_for node <node_id> in workflow <id>: <cause>` |
+| `DatabaseError { database_code, message, retryable }` | `DATABASE_ERROR` | The database or the connection failed; `database_code` is the `RunHandleErrorCode` of the failed operation. From `result_for`, the message names the node: `DB query failed for result_for node <node_id> in workflow <id>: <cause>` |
 
 `GraphWorkflowReadError::code()` returns the built-in code of the failure.
 
-### WorkflowHandleError
+### RunHandleError
 
-`status`, `results`, `nodes`, `cancel`, `pause` and `resume` return `WorkflowHandleError`, an enum with one variant per state: `NotFound`, `DatabaseOperationFailed` (with `retryable` and `cause`), `StoredDataInvalid` and `ResumeRecoveryFailed` (with `cause`), and `AsyncContext`. Every variant has `message` and `workflow_id`; the methods `code()`, `message()`, `retryable()`, `workflow_id()` and `failure_cause()` read them. The `cause` is the `WorkflowError` that failed the operation; a failed connect is `WorkflowError::Broker`. The message of a failure starts with the operation's label, as Python's handle: `Status failed for workflow <id>: <cause>`; `NotFound` has `Workflow <id> not found`. `retryable()` is `false` for every variant but `DatabaseOperationFailed`:
+`status`, `results`, `nodes`, `cancel`, `pause` and `resume` return `RunHandleError`, an enum with one variant per state: `NotFound`, `DatabaseOperationFailed` (with `retryable` and `cause`), `StoredDataInvalid` and `ResumeRecoveryFailed` (with `cause`), and `AsyncContext`. Every variant has `message` and `workflow_id`; the methods `code()`, `message()`, `retryable()`, `workflow_id()` and `failure_cause()` read them. The `cause` is the `WorkflowError` that failed the operation; a failed connect is `WorkflowError::Broker`. The message of a failure starts with the operation's label, as Python's handle: `Status failed for workflow <id>: <cause>`; `NotFound` has `Workflow <id> not found`. `retryable()` is `false` for every variant but `DatabaseOperationFailed`:
 
-| `WorkflowHandleErrorCode` | Returned by |
+| `RunHandleErrorCode` | Returned by |
 |-------------------|-------------|
 | `WorkflowNotFound` | Each operation |
 | `DatabaseOperationFailed` | Each operation: the connect, a statement or the commit failed |
@@ -358,7 +358,7 @@ The rules are on [Workflow Semantics](/horsies/concepts/workflows/workflow-seman
 
 ## Statuses
 
-| `WorkflowStatus` | `WorkflowNodeStatus` |
+| `RunState` | `GraphNodeStatus` |
 |------------------|----------------------|
 | `Pending`, `Running`, `Completed`, `Failed`, `Paused`, `Cancelled`, `Expired` | `Pending`, `Ready`, `Enqueued`, `Running`, `Completed`, `Failed`, `Skipped` |
 

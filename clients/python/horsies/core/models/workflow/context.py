@@ -20,7 +20,7 @@ from pydantic import BaseModel
 
 from horsies._catalog.task_codes import ContractCode
 
-from .enums import CodeT, OkT, OkT_co, WorkflowStatus
+from .enums import CodeT, OkT, OkT_co, RunState
 from .nodes import NodeKey
 
 if TYPE_CHECKING:
@@ -55,7 +55,7 @@ class SubWorkflowSummary(Generic[OkT_co]):
             return Ok(f"Full: {summary.output}")
     """
 
-    status: WorkflowStatus
+    status: RunState
     """Child workflow's final status (COMPLETED, FAILED, etc.)"""
 
     output: OkT_co | None
@@ -125,11 +125,11 @@ class SubWorkflowSummary(Generic[OkT_co]):
             return value
 
         status_val = payload.get('status')
-        if isinstance(status_val, WorkflowStatus):
+        if isinstance(status_val, RunState):
             status = status_val
         elif isinstance(status_val, str):
             try:
-                status = WorkflowStatus(status_val)
+                status = RunState(status_val)
             except ValueError:
                 raise ValueError(
                     f'SubWorkflowSummary has unrecognized status {status_val!r}'

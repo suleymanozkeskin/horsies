@@ -28,7 +28,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use horsies_core::core::workflow::spec::MAX_WORKFLOW_NODES;
+use horsies_core::core::workflow::spec::MAX_GRAPH_NODES;
 use horsies_core::OnError;
 
 use super::child_node::{GraphWorkflowNode, NodeParams};
@@ -352,7 +352,7 @@ impl GraphWorkflowSpecBuilder {
     /// takes the queue (unless it names one), the options and the graph
     /// context flag of its task's registration on the builder's app.
     ///
-    /// Errors, and the node is not added: `WORKFLOW_UNREGISTERED_TASK`
+    /// Errors, and the node is not added: `GRAPH_UNREGISTERED_TASK`
     /// (HRS-302) when the builder's app does not register the task, or
     /// registers a task of this name with another input or output type.
     pub fn task<T: 'static, I: 'static>(
@@ -436,7 +436,7 @@ impl GraphWorkflowSpecBuilder {
     /// is the graph's result.
     ///
     /// Errors: the refusals of the two gates (module docs), with Python's
-    /// codes; `WORKFLOW_INVALID_OUTPUT` (HRS-011) for an `output` of another
+    /// codes; `GRAPH_INVALID_OUTPUT` (HRS-011) for an `output` of another
     /// spec builder. One refusal keeps its code; several are one error with
     /// a note each.
     pub fn finish<T: 'static>(
@@ -479,23 +479,23 @@ impl GraphWorkflowSpecBuilder {
         if self.name.trim().is_empty() {
             report.add(
                 HorsiesError::new("workflow name must not be empty")
-                    .with_code(HorsiesErrorCode::WorkflowNoName),
+                    .with_code(HorsiesErrorCode::GraphBuilderNoName),
             );
         }
         if self.nodes.is_empty() {
             report.add(
                 HorsiesError::new(format!("workflow '{}' has no node", self.name))
-                    .with_code(HorsiesErrorCode::WorkflowNoNodes),
+                    .with_code(HorsiesErrorCode::GraphNoNodes),
             );
             return Vec::new();
         }
-        if self.nodes.len() > MAX_WORKFLOW_NODES {
+        if self.nodes.len() > MAX_GRAPH_NODES {
             report.add(
                 HorsiesError::new(format!(
-                    "GraphWorkflowSpec has {} nodes, more than the limit of {MAX_WORKFLOW_NODES}",
+                    "GraphWorkflowSpec has {} nodes, more than the limit of {MAX_GRAPH_NODES}",
                     self.nodes.len()
                 ))
-                .with_code(HorsiesErrorCode::WorkflowTooManyNodes)
+                .with_code(HorsiesErrorCode::GraphTooManyNodes)
                 .with_help(
                     "split the nodes into sub-workflow nodes; each child workflow has its own \
                      limit",
@@ -518,7 +518,7 @@ impl GraphWorkflowSpecBuilder {
             if !is_valid_node_id(id) {
                 report.add(
                     HorsiesError::new(format!("invalid node_id {id:?} at index {index}"))
-                        .with_code(HorsiesErrorCode::WorkflowInvalidNodeId)
+                        .with_code(HorsiesErrorCode::GraphInvalidNodeId)
                         .with_help(format!(
                             "a node_id matches [A-Za-z0-9_\\-:.]+ and has at most \
                              {MAX_NODE_ID_LENGTH} characters"
@@ -531,7 +531,7 @@ impl GraphWorkflowSpecBuilder {
                     HorsiesError::new(format!(
                         "duplicate node_id '{id}' at indices {earlier} and {index}"
                     ))
-                    .with_code(HorsiesErrorCode::WorkflowDuplicateNodeId),
+                    .with_code(HorsiesErrorCode::GraphDuplicateNodeId),
                 ),
             }
         }
@@ -555,7 +555,7 @@ impl GraphWorkflowSpecBuilder {
                         "node '{}' at index {index} references a node of another spec builder",
                         node.name
                     ))
-                    .with_code(HorsiesErrorCode::WorkflowInvalidDependency)
+                    .with_code(HorsiesErrorCode::GraphInvalidDependency)
                     .with_help("use the references that this builder returned"),
                 );
             }
@@ -564,7 +564,7 @@ impl GraphWorkflowSpecBuilder {
             if output.builder() != self.id {
                 report.add(
                     HorsiesError::new("the output references a node of another spec builder")
-                        .with_code(HorsiesErrorCode::WorkflowInvalidOutput),
+                        .with_code(HorsiesErrorCode::GraphInvalidOutput),
                 );
             }
         }
@@ -577,7 +577,7 @@ impl GraphWorkflowSpecBuilder {
                     HorsiesError::new(
                         "the success policy references a node of another spec builder",
                     )
-                    .with_code(HorsiesErrorCode::WorkflowInvalidSuccessPolicy),
+                    .with_code(HorsiesErrorCode::GraphInvalidSuccessPolicy),
                 );
             }
         }
@@ -598,7 +598,7 @@ impl GraphWorkflowSpecBuilder {
             if !node.links.dependencies.contains(source) {
                 report.add(
                     HorsiesError::new("graph_context_from references a node not in waits_for")
-                        .with_code(HorsiesErrorCode::WorkflowInvalidContextFrom)
+                        .with_code(HorsiesErrorCode::GraphInvalidContextFrom)
                         .with_note(format!(
                             "node {owner} references '{}'",
                             node_ids[source.index()]
@@ -620,7 +620,7 @@ impl GraphWorkflowSpecBuilder {
                         HorsiesError::new(
                             "graph_context_from declared but the task takes no graph context",
                         )
-                        .with_code(HorsiesErrorCode::WorkflowContextParameterMissing)
+                        .with_code(HorsiesErrorCode::GraphContextParameterMissing)
                         .with_note(format!("node {owner} declares graph_context_from"))
                         .with_help(
                             "add `workflow_context` to the task attribute and a `workflow_context: \
@@ -634,7 +634,7 @@ impl GraphWorkflowSpecBuilder {
                             HorsiesError::new(format!(
                                 "node {owner} has priority {given}; a priority is 1 to 100"
                             ))
-                            .with_code(HorsiesErrorCode::WorkflowInvalidPriority),
+                            .with_code(HorsiesErrorCode::GraphInvalidPriority),
                         );
                     }
                 }
@@ -669,7 +669,7 @@ impl GraphWorkflowSpecBuilder {
         if policy.cases.is_empty() {
             report.add(
                 HorsiesError::new("SuccessPolicy must have at least one SuccessCase")
-                    .with_code(HorsiesErrorCode::WorkflowInvalidSuccessPolicy)
+                    .with_code(HorsiesErrorCode::GraphInvalidSuccessPolicy)
                     .with_help("add at least one SuccessCase"),
             );
         }
@@ -677,7 +677,7 @@ impl GraphWorkflowSpecBuilder {
             if case.required.is_empty() {
                 report.add(
                     HorsiesError::new(format!("SuccessCase[{position}] has no required node"))
-                        .with_code(HorsiesErrorCode::WorkflowInvalidSuccessPolicy)
+                        .with_code(HorsiesErrorCode::GraphInvalidSuccessPolicy)
                         .with_help("add at least one node to the required list"),
                 );
             }
@@ -775,7 +775,7 @@ fn unregistered_task(builder_name: &str, not_found: &TaskFunctionNotFound) -> Ho
     HorsiesError::new(format!(
         "a node of graph workflow builder '{builder_name}' was not added: {not_found}"
     ))
-    .with_code(HorsiesErrorCode::WorkflowUnregisteredTask)
+    .with_code(HorsiesErrorCode::GraphUnregisteredTask)
     .with_help(
         "register the task on the app of this graph workflow builder before the node is added, \
          with the types of the node",
@@ -794,14 +794,14 @@ fn check_join(owner: &str, links: &NodeLinks, report: &mut ValidationReport) {
             HorsiesError::new(format!(
                 "node {owner} has min_success {min_success}; it must be 1 or more"
             ))
-            .with_code(HorsiesErrorCode::WorkflowInvalidJoin),
+            .with_code(HorsiesErrorCode::GraphInvalidJoin),
         );
     } else if usize::try_from(min_success).map_or(true, |needed| needed > dependencies) {
         report.add(
             HorsiesError::new(format!(
                 "node {owner} has min_success {min_success} and {dependencies} dependencies"
             ))
-            .with_code(HorsiesErrorCode::WorkflowInvalidJoin)
+            .with_code(HorsiesErrorCode::GraphInvalidJoin)
             .with_help("add nodes to waits_for, or set min_success to at most their number"),
         );
     }
@@ -832,7 +832,7 @@ fn check_input(
     if !overlap.is_empty() {
         report.add(
             HorsiesError::new("kwargs and args_from keys must be disjoint")
-                .with_code(HorsiesErrorCode::WorkflowKwargsArgsFromOverlap)
+                .with_code(HorsiesErrorCode::GraphInputArgsFromOverlap)
                 .with_note(format!("node {owner} has overlapping key(s): {overlap:?}"))
                 .with_help("remove the overlapping key from either the input or args_from"),
         );
@@ -874,7 +874,7 @@ fn check_input(
                         "node {owner} joins on any or a quorum and takes args_from['{member}'], \
                          but its field '{member}' has no default"
                     ))
-                    .with_code(HorsiesErrorCode::WorkflowInvalidJoin)
+                    .with_code(HorsiesErrorCode::GraphInvalidJoin)
                     .with_help(format!(
                         "give '{member}' a default (an Option field), or join on all"
                     )),
@@ -888,37 +888,37 @@ fn check_input(
 /// that binds to no field, with Python's code for each kind:
 ///
 /// - A key of the input itself that binds to no field:
-///   `WORKFLOW_INVALID_KWARG_KEY`, as Python's check of the parameter
+///   `GRAPH_UNKNOWN_INPUT`, as Python's check of the parameter
 ///   names. Its failure has depth 1, the path of the key, or depth 0 from
 ///   the check of a task with no parameters, which names the key at the
 ///   input itself.
 /// - A key below a member that binds to no field (depth 2 or more):
-///   `WORKFLOW_KWARGS_NOT_SERIALIZABLE`, as Python's strict encode of the
+///   `GRAPH_INPUT_NOT_SERIALIZABLE`, as Python's strict encode of the
 ///   member's value.
 /// - A field of the input itself that has no value (depth 0, the path
-///   `.`): `WORKFLOW_MISSING_REQUIRED_PARAMS`, as Python's check of the
+///   `.`): `GRAPH_MISSING_REQUIRED_INPUT`, as Python's check of the
 ///   parameters.
 /// - A missing field inside a member's value (depth 1 or more: serde gives
 ///   it the path of the value that misses it, `options` or `parcels[0]`):
-///   `WORKFLOW_KWARGS_NOT_SERIALIZABLE`, as Python's strict encode of the
+///   `GRAPH_INPUT_NOT_SERIALIZABLE`, as Python's strict encode of the
 ///   member's value.
-/// - A value of another type: `WORKFLOW_KWARGS_NOT_SERIALIZABLE`.
+/// - A value of another type: `GRAPH_INPUT_NOT_SERIALIZABLE`.
 ///
 /// serde gives a key inside a value that it buffers (an internally tagged
 /// or untagged enum, a flattened struct) the path of that value. A key that
 /// binds to no field inside such a value of a member has depth 1 and gets
-/// `WORKFLOW_INVALID_KWARG_KEY`.
+/// `GRAPH_UNKNOWN_INPUT`.
 fn decode_refusal(owner: &str, failure: &DecodeFailure) -> HorsiesError {
     let code = match (
         failure.text.starts_with("unknown field "),
         failure.depth,
         missing_field(failure),
     ) {
-        (true, 0 | 1, _) => HorsiesErrorCode::WorkflowInvalidKwargKey,
-        (true, _, _) => HorsiesErrorCode::WorkflowKwargsNotSerializable,
-        (false, 0, Some(_)) => HorsiesErrorCode::WorkflowMissingRequiredParams,
-        (false, _, Some(_)) => HorsiesErrorCode::WorkflowKwargsNotSerializable,
-        (false, _, None) => HorsiesErrorCode::WorkflowKwargsNotSerializable,
+        (true, 0 | 1, _) => HorsiesErrorCode::GraphUnknownInput,
+        (true, _, _) => HorsiesErrorCode::GraphInputNotSerializable,
+        (false, 0, Some(_)) => HorsiesErrorCode::GraphMissingRequiredInput,
+        (false, _, Some(_)) => HorsiesErrorCode::GraphInputNotSerializable,
+        (false, _, None) => HorsiesErrorCode::GraphInputNotSerializable,
     };
     HorsiesError::new(format!(
         "the input of node {owner} does not decode as its input type: {failure}"

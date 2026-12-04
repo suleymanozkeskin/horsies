@@ -292,11 +292,11 @@ fn register_region_fetch(
   with the closure form, for an input struct that exists already.
 - A child graph node is checked at start and at `check()`: the child builder
   must be registered on the app with the node's input and output types
-  (`HRS-020`).
+  (`HRS-304`).
 - The depth limit of nested children is 32. `check()` reports a nesting
   that reaches it for certain (`HRS-036`) or repeats a builder with the
   same input at once (`HRS-037`). The walk of one root builds at most
-  320,000 children (`MAX_CHECK_SUBWORKFLOW_BUILDS`); at the bound it stops
+  320,000 children (`MAX_CHECK_CHILD_GRAPH_BUILDS`); at the bound it stops
   and reports `HRS-039`.
 - A failed child gives its node a `TaskError` whose `sub_workflow()` is the
   `SubWorkflowFailure`.
@@ -388,7 +388,7 @@ async fn run_checkout(
 - Register every builder in `main`, so that each process (the worker
   children included) has it.
 
-### `WorkflowStartError`
+### `RunStartError`
 
 An enum with one variant per state: `ValidationFailed { message,
 workflow_name, workflow_id, cause }`, `IdConflict { message,
@@ -404,9 +404,9 @@ id minted for it before the checks. The `cause` of `ValidationFailed` is a
 the `WorkflowError` that the start met; a failed connect or schema install
 is `WorkflowError::Broker`.
 
-| `WorkflowStartErrorCode` | When |
+| `RunStartErrorCode` | When |
 |---|---|
-| `ValidationFailed` | Before any I/O: a child graph node of a builder that is not registered on the app with the node's input and output types (`HRS-020`), a build that refused, or a start of a builder that the app does not register |
+| `ValidationFailed` | Before any I/O: a child graph node of a builder that is not registered on the app with the node's input and output types (`HRS-304`), a build that refused, or a start of a builder that the app does not register |
 | `WorkflowIdConflict` | The id belongs to another workflow name. Nothing was written |
 | `WorkflowCommandConflict` | The id holds a workflow of the same name that another start command started, or a sub-workflow. Nothing was written. Not retryable |
 | `EnqueueFailed` | The connect, the schema install or the start failed. `retryable` is the classification of the cause. A start again with the same id finds the workflow when the commit reply was lost |
@@ -425,7 +425,7 @@ error's id does the same.
 | `run_id()` | `Uuid` |
 | `get(wait)` | `Result<TaskOutcome<T, CustomCode>, GraphWorkflowReadError>`: waits while the workflow runs, up to `wait`. A `WaitLimit::Within` limit above `MAX_WAIT_LIMIT_MS` is `InvalidInput`, as the first check |
 | `result_for::<V, E>(&key)` | `Result<TaskOutcome<V, E>, GraphWorkflowReadError>`: one node, read with its types. Not a wait |
-| `status()` | `HandleResult<WorkflowStatus>` |
+| `status()` | `HandleResult<RunState>` |
 | `results()` | `HandleResult<BTreeMap<String, NodeResult>>`: the stored result of each node with a node id |
 | `nodes()` | `HandleResult<Vec<GraphNodeInfo>>`: every node in index order |
 | `cancel()` | `HandleResult<()>`: cancels the workflow and its descendants. An ended workflow stays as it is |
@@ -446,7 +446,7 @@ error's id does the same.
 - `NodeResult` is `Outcome(TaskOutcome<JsonText, CustomCode>)` or
   `Unreadable { cause }`.
 - `GraphNodeInfo` has `node_id`, `index`, `name`, `status`
-  (`WorkflowNodeStatus`), `result`, `started_at`, `completed_at`,
+  (`GraphNodeStatus`), `result`, `started_at`, `completed_at`,
   `child_run_id`, `child_run_summary`.
 
 | `GraphWorkflowReadError` | Code | When |
@@ -462,7 +462,7 @@ error's id does the same.
 | `AsyncContext { message }` | `ASYNC_CONTEXT` | A blocking `get` or `result_for` on a thread that runs a tokio runtime. Nothing was read |
 | `DatabaseError { database_code, message, retryable }` | `DATABASE_ERROR` | The database or the connection failed; `database_code` is the handle code of the failed operation. From `result_for`, the message names the node: `DB query failed for result_for node <node_id> in workflow <id>: <cause>` |
 
-`WorkflowHandleError` (from `status`, `results`, `nodes`, `cancel`,
+`RunHandleError` (from `status`, `results`, `nodes`, `cancel`,
 `pause`, `resume`) is an enum with one variant per state; every variant
 has `message` and `workflow_id`, and `DatabaseOperationFailed` has `retryable`.
 `DatabaseOperationFailed`, `StoredDataInvalid` and `ResumeRecoveryFailed` carry
@@ -504,7 +504,7 @@ fn set_checkout_policy(
 
 ## Statuses
 
-| `WorkflowStatus` | `WorkflowNodeStatus` |
+| `RunState` | `GraphNodeStatus` |
 |---|---|
 | `Pending`, `Running`, `Completed`, `Failed`, `Paused`, `Cancelled`, `Expired` | `Pending`, `Ready`, `Enqueued`, `Running`, `Completed`, `Failed`, `Skipped` |
 
@@ -554,9 +554,8 @@ A task body that builds the same spec at run time gets its builder from
 | `HRS-006`, `HRS-011`, `HRS-012` | A reference of another builder (dependency, output, success policy) |
 | `HRS-010` | `graph_context_from` on a task without `workflow_context` |
 | `HRS-013` | A quorum outside 1 to the node's dependencies, or `arg_from` on an `any` or quorum join |
-| `HRS-017` | A builder name that another registered builder has |
 | `HRS-019` | A key of the input that binds to no parameter, or a member name of the engine (`__h_...`, `__horsies_...`) |
-| `HRS-020` | A missing parameter; at start and at check, a child graph node of a builder that the app does not register with the node's input and output types |
+| `HRS-020` | A missing parameter |
 | `HRS-021` | A parameter that both `set` and `arg_from` give |
 | `HRS-026` | An input that is not a JSON object |
 | `HRS-031` | A value that does not encode, does not read back, or has another type; a key that binds to no field, or a field with no value, inside the value of a parameter |
@@ -564,6 +563,8 @@ A task body that builds the same spec at run time gets its builder from
 | `HRS-036`, `HRS-037` | A child graph nesting that reaches the depth limit, or repeats at once |
 | `HRS-039` | The nesting walk of one root reached its bound of 320,000 child builds |
 | `HRS-302` | `g.task(node)`: the builder's app does not register the task, or registers it with another input or output type. The node is not added |
+| `HRS-303` | A builder name that another registered builder has |
+| `HRS-304` | At start and at check: a child graph node of a builder that the app does not register with the node's input and output types |
 
 ## Common Pitfalls
 
@@ -602,10 +603,10 @@ use horsies::{
     // Context
     GraphContext, GraphContextError, SubWorkflowSummary, WorkflowMetadata,
     // Starts
-    WorkflowStartError, WorkflowStartErrorCode,
+    RunStartError, RunStartErrorCode,
     // Handle
-    GraphWorkflowHandle, GraphWorkflowReadError, NodeResult, GraphNodeInfo, WorkflowStatus,
-    WorkflowNodeStatus, WorkflowHandleError, WorkflowHandleErrorCode, HandleResult,
+    GraphWorkflowHandle, GraphWorkflowReadError, NodeResult, GraphNodeInfo, RunState,
+    GraphNodeStatus, RunHandleError, RunHandleErrorCode, HandleResult,
     TaskOutcome, CustomCode, WaitLimit,
 };
 ```

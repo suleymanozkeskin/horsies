@@ -757,14 +757,11 @@ mod tests {
         let without = Horsies::new(config()).unwrap();
         let mut builder = crate::workflow::tests_support::app_spec_builder(&without, "invoices");
         let refused = builder.task(node_of()).unwrap_err();
-        assert_eq!(
-            refused.code,
-            Some(HorsiesErrorCode::WorkflowUnregisteredTask)
-        );
+        assert_eq!(refused.code, Some(HorsiesErrorCode::GraphUnregisteredTask));
         assert!(refused.message.contains("task 'send_invoice'"), "{refused}");
         assert_eq!(
             builder.finish_without_output().unwrap_err().code,
-            Some(HorsiesErrorCode::WorkflowNoNodes)
+            Some(HorsiesErrorCode::GraphNoNodes)
         );
     }
 
@@ -778,10 +775,7 @@ mod tests {
         let refused = builder
             .task(crate::__private::task_node::<u32, String>("send_invoice"))
             .unwrap_err();
-        assert_eq!(
-            refused.code,
-            Some(HorsiesErrorCode::WorkflowUnregisteredTask)
-        );
+        assert_eq!(refused.code, Some(HorsiesErrorCode::GraphUnregisteredTask));
         assert!(refused.message.contains("Invoice"), "{refused}");
         assert!(refused.message.contains("String"), "{refused}");
     }

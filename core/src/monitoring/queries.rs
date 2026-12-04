@@ -41,7 +41,7 @@ pub const MAX_TASK_PAGE_LIMIT: i64 = 200;
 /// The most groups of one task breakdown.
 pub const MAX_BREAKDOWN_LIMIT: i64 = 500;
 /// The most runs of one workflow runs list.
-pub const MAX_WORKFLOW_RUNS_LIMIT: i64 = 200;
+pub const MAX_RUNS_LIMIT: i64 = 200;
 /// The most rows of the workflow names list and of the schedules list: the
 /// row bound (`c_row_bound`) of `horsies_monitoring_workflow_names` and
 /// `horsies_monitoring_schedules`. A longer list is cut at the bound.
@@ -370,11 +370,9 @@ impl WorkflowRunsQuery {
     }
 
     pub fn with_limit(mut self, limit: i64) -> Result<Self, PageRefused> {
-        if !(1..=MAX_WORKFLOW_RUNS_LIMIT).contains(&limit) {
+        if !(1..=MAX_RUNS_LIMIT).contains(&limit) {
             return Err(PageRefused {
-                reason: format!(
-                    "limit must be between 1 and {MAX_WORKFLOW_RUNS_LIMIT}; got {limit}"
-                ),
+                reason: format!("limit must be between 1 and {MAX_RUNS_LIMIT}; got {limit}"),
             });
         }
         self.limit = limit;
@@ -862,9 +860,8 @@ pub async fn list_workflow_runs(
 ) -> MonitoringResult<Vec<WorkflowRunSummary>> {
     let operation = "workflow runs query";
     let statement = &MONITORING_WORKFLOW_RUNS;
-    // `with_limit` bounds the limit to 1..=MAX_WORKFLOW_RUNS_LIMIT.
-    let limit =
-        i32::try_from(query.limit).expect("the run limit is at most MAX_WORKFLOW_RUNS_LIMIT");
+    // `with_limit` bounds the limit to 1..=MAX_RUNS_LIMIT.
+    let limit = i32::try_from(query.limit).expect("the run limit is at most MAX_RUNS_LIMIT");
     let status = query.status.as_ref().map(CodeEnum::wire_value);
     let rows = broker
         .query_main(

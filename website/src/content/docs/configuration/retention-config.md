@@ -372,7 +372,7 @@ record that no longer exists.
 
 | Setting | Default | Controls |
 |---|---|---|
-| `paused_workflow_cancel_after` | `None` | age past which a PAUSED workflow is expired by policy (`WorkflowStatus.EXPIRED`); a positive duration of at most 365,000 days |
+| `paused_workflow_cancel_after` | `None` | age past which a PAUSED workflow is expired by policy (`RunState.EXPIRED`); a positive duration of at most 365,000 days |
 
 `None` disables the sweep, so no deployment changes behaviour without
 declaring the rule.

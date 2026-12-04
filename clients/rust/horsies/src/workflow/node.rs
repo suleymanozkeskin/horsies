@@ -365,8 +365,8 @@ pub(crate) fn unread_node_member<A: Serialize>(
 /// encode that a send makes, with its read-back (encode, decode, encode
 /// again, compare). Pure.
 ///
-/// Errors: `WORKFLOW_KWARGS_NOT_SERIALIZABLE` (HRS-031) for a value that
-/// does not encode or read back; `WORKFLOW_POSITIONAL_ARGS_NOT_SUPPORTED`
+/// Errors: `GRAPH_INPUT_NOT_SERIALIZABLE` (HRS-031) for a value that
+/// does not encode or read back; `GRAPH_POSITIONAL_INPUT_NOT_SUPPORTED`
 /// (HRS-026) for a value that is not a JSON object.
 pub(crate) fn whole_input<V>(owner: &str, value: &V) -> Result<NodeInput, HorsiesError>
 where
@@ -386,9 +386,9 @@ where
 /// `input` with member `field` set to `value`, encoded with the read-back of
 /// a send. Pure.
 ///
-/// Errors: `WORKFLOW_KWARGS_NOT_SERIALIZABLE` (HRS-031) for a value that
+/// Errors: `GRAPH_INPUT_NOT_SERIALIZABLE` (HRS-031) for a value that
 /// does not encode or read back, or breaks a rule of a user value;
-/// `WORKFLOW_INVALID_KWARG_KEY` (HRS-019) for a member name of the engine.
+/// `GRAPH_UNKNOWN_INPUT` (HRS-019) for a member name of the engine.
 pub(crate) fn input_with_member<F>(
     owner: &str,
     mut input: NodeInput,
@@ -416,7 +416,7 @@ where
 
 /// The input of a node from the text of one JSON object. Pure.
 ///
-/// Errors: as [`whole_input`], with `WORKFLOW_INVALID_KWARG_KEY` (HRS-019)
+/// Errors: as [`whole_input`], with `GRAPH_UNKNOWN_INPUT` (HRS-019)
 /// for a member name of the engine.
 pub(crate) fn text_input(owner: &str, text: &str) -> Result<NodeInput, HorsiesError> {
     NodeInput::from_object_text(text).map_err(|refused| input_refused(owner, &refused))
@@ -428,7 +428,7 @@ pub(crate) fn input_refused(owner: &str, refused: &InputRefused) -> HorsiesError
         InputRefused::NotAnObject => HorsiesError::new(format!(
             "the input of node {owner} is not a JSON object"
         ))
-        .with_code(HorsiesErrorCode::WorkflowPositionalArgsNotSupported)
+        .with_code(HorsiesErrorCode::GraphPositionalInputNotSupported)
         .with_help(
             "a workflow node takes its input as named members: give the task a struct input or \
              several parameters",
@@ -438,7 +438,7 @@ pub(crate) fn input_refused(owner: &str, refused: &InputRefused) -> HorsiesError
             "the input of node {owner} has the member '{name}', a name that only the engine \
              writes"
         ))
-        .with_code(HorsiesErrorCode::WorkflowInvalidKwargKey)
+        .with_code(HorsiesErrorCode::GraphUnknownInput)
         .with_help("keys that start with __h_ or __horsies_, and __builtin_task_code__, belong to the engine"),
     }
 }
@@ -447,7 +447,7 @@ fn not_serializable(owner: &str, cause: &str) -> HorsiesError {
     HorsiesError::new(format!(
         "the input of node {owner} does not serialize: {cause}"
     ))
-    .with_code(HorsiesErrorCode::WorkflowKwargsNotSerializable)
+    .with_code(HorsiesErrorCode::GraphInputNotSerializable)
 }
 
 /// A serde_json error kind as text, with no value and no position.
@@ -568,9 +568,9 @@ impl<T, I> TaskNode<T, I> {
     /// Set the whole input of the task: the value is encoded and read back
     /// as a send does, and replaces every member set before.
     ///
-    /// Errors: `WORKFLOW_KWARGS_NOT_SERIALIZABLE` (HRS-031) for a value that
+    /// Errors: `GRAPH_INPUT_NOT_SERIALIZABLE` (HRS-031) for a value that
     /// does not encode or read back as `I` (a non-finite float, a key that
-    /// only the engine writes); `WORKFLOW_POSITIONAL_ARGS_NOT_SUPPORTED`
+    /// only the engine writes); `GRAPH_POSITIONAL_INPUT_NOT_SUPPORTED`
     /// (HRS-026) for an input type that does not encode as a JSON object.
     #[expect(
         clippy::needless_pass_by_value,
@@ -587,7 +587,7 @@ impl<T, I> TaskNode<T, I> {
 
     /// Set one field of the input, encoded and read back as a send does.
     ///
-    /// Errors: `WORKFLOW_KWARGS_NOT_SERIALIZABLE` (HRS-031) for a value that
+    /// Errors: `GRAPH_INPUT_NOT_SERIALIZABLE` (HRS-031) for a value that
     /// does not encode or read back as `F`, a non-finite float included.
     #[expect(
         clippy::needless_pass_by_value,
@@ -605,10 +605,10 @@ impl<T, I> TaskNode<T, I> {
     /// Set the whole input from the text of one JSON object, as written.
     /// The spec build decodes it with `I`.
     ///
-    /// Errors: `WORKFLOW_POSITIONAL_ARGS_NOT_SUPPORTED` (HRS-026) for a text
-    /// that is not an object; `WORKFLOW_KWARGS_NOT_SERIALIZABLE` (HRS-031)
+    /// Errors: `GRAPH_POSITIONAL_INPUT_NOT_SUPPORTED` (HRS-026) for a text
+    /// that is not an object; `GRAPH_INPUT_NOT_SERIALIZABLE` (HRS-031)
     /// for a text that breaks the strict read rule or the rules of a user
-    /// value; `WORKFLOW_INVALID_KWARG_KEY` (HRS-019) for a member name of
+    /// value; `GRAPH_UNKNOWN_INPUT` (HRS-019) for a member name of
     /// the engine.
     pub fn input_json(mut self, text: &str) -> Result<Self, HorsiesError> {
         self.input = text_input(&self.owner(), text)?;
@@ -851,7 +851,7 @@ pub(crate) mod tests {
             .unwrap_err();
         assert_eq!(
             refused.code,
-            Some(HorsiesErrorCode::WorkflowKwargsNotSerializable)
+            Some(HorsiesErrorCode::GraphInputNotSerializable)
         );
         assert!(refused.message.contains("'charge'"), "{refused}");
     }
@@ -869,14 +869,14 @@ pub(crate) mod tests {
         let refused = task_node::<u32, u64>("double").set_input(5).unwrap_err();
         assert_eq!(
             refused.code,
-            Some(HorsiesErrorCode::WorkflowPositionalArgsNotSupported)
+            Some(HorsiesErrorCode::GraphPositionalInputNotSupported)
         );
         let refused = task_node::<u32, u64>("double")
             .input_json("[1, 2]")
             .unwrap_err();
         assert_eq!(
             refused.code,
-            Some(HorsiesErrorCode::WorkflowPositionalArgsNotSupported)
+            Some(HorsiesErrorCode::GraphPositionalInputNotSupported)
         );
     }
 
@@ -885,10 +885,7 @@ pub(crate) mod tests {
         let refused = task_node::<u32, ChargeInput>("charge")
             .input_json(r#"{"__h_graph_meta__": {}}"#)
             .unwrap_err();
-        assert_eq!(
-            refused.code,
-            Some(HorsiesErrorCode::WorkflowInvalidKwargKey)
-        );
+        assert_eq!(refused.code, Some(HorsiesErrorCode::GraphUnknownInput));
     }
 
     #[test]

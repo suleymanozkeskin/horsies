@@ -45,7 +45,7 @@ fn row(name: &str, task_name: &str, execution: Execution) -> ClaimedRow {
         claimed_at: claim_time(name),
         retry_count: 0,
         max_retries: 0,
-        trace: crate::events::RunTrace::NoCarrier,
+        trace: crate::events::TaskTrace::NoCarrier,
         trace_id: crate::telemetry::trace_carrier::StoredTraceId::NoTraceId,
         priority: crate::events::Priority::try_from(100).unwrap(),
         enqueued_at: claim_time(name),

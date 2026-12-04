@@ -2391,3 +2391,19 @@ replace = '        for case in registered.check_cases.iter().take(0) {'
 command = 'cargo test -p horsies --lib -- workflow::builder::tests::the_check_builds_each_check_case --exact'
 expect = "fail"
 timeout_minutes = 30
+# ---- Graph check codes: the numbers and categories of the codes that the graph names add ----
+# The mutation gives HRS-042 another number, so the number test refuses it.
+[[check]]
+id = "graph-check-code-number"
+file = "core/src/core/error/mod.rs"
+find = '''
+    #[code_catalog(value = "HRS-042")]
+    GraphAllowFailedOnlyEmpty,
+'''
+replace = '''
+    #[code_catalog(value = "HRS-043")]
+    GraphAllowFailedOnlyEmpty,
+'''
+command = 'cargo test -p horsies-core --lib -- core::error::tests::graph_check_codes_have_their_numbers_and_categories --exact'
+expect = "fail"
+timeout_minutes = 45

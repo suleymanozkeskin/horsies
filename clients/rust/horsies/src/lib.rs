@@ -241,7 +241,7 @@ pub mod __private {
     /// The builder `name` of `app` for the generated `build` of a builder
     /// attribute.
     ///
-    /// Errors: `WORKFLOW_MISSING_REQUIRED_PARAMS` (HRS-020) when `app` does not
+    /// Errors: `GRAPH_BUILDER_NOT_REGISTERED` (HRS-304) when `app` does not
     /// register the builder with the types `I` and `T`.
     pub fn graph_builder_for_build<I, T>(
         app: &crate::Horsies,
@@ -254,7 +254,7 @@ pub mod __private {
         app.graph_workflow_builder::<I, T>(name)
             .map_err(|not_found| {
                 crate::HorsiesError::new(not_found.to_string())
-                    .with_code(crate::HorsiesErrorCode::WorkflowMissingRequiredParams)
+                    .with_code(crate::HorsiesErrorCode::GraphBuilderNotRegistered)
             })
     }
 
@@ -267,7 +267,7 @@ pub mod __private {
     pub fn graph_builder_for_start<I, T>(
         app: &crate::Horsies,
         name: &str,
-    ) -> Result<crate::GraphWorkflowBuilder<I, T>, crate::WorkflowStartError>
+    ) -> Result<crate::GraphWorkflowBuilder<I, T>, crate::RunStartError>
     where
         I: serde::Serialize + serde::de::DeserializeOwned + 'static,
         T: serde::de::DeserializeOwned + 'static,

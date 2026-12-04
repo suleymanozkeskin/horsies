@@ -72,7 +72,7 @@ use crate::broker::TaskWorkflowNode;
 use crate::core::task::Execution;
 use crate::core::BuiltInTaskCode;
 use crate::events::{
-    AnyEvent, AttemptEnd, AttemptEnded, AttemptNumber, RunTrace, WorkerDecision, WorkerIdText,
+    AnyEvent, AttemptEnd, AttemptEnded, AttemptNumber, TaskTrace, WorkerDecision, WorkerIdText,
     WorkflowPlace,
 };
 use crate::handle::CoreConnection;
@@ -599,7 +599,7 @@ fn make_span(
 struct DecidedFacts<'a> {
     reason: WorkerDecision,
     error_code: &'a BuiltInTaskCode,
-    trace: &'a RunTrace,
+    trace: &'a TaskTrace,
     placed_at: DateTime<Utc>,
     child_execution: Execution,
     worker_id: &'a WorkerIdText,

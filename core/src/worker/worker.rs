@@ -4057,7 +4057,7 @@ mod tests {
             task_origin: TaskOrigin::Plain,
             retry,
             options: crate::worker::retry::read_stored_options(task_options),
-            trace: crate::events::RunTrace::NoCarrier,
+            trace: crate::events::TaskTrace::NoCarrier,
             trace_id: crate::telemetry::trace_carrier::StoredTraceId::NoTraceId,
         }
     }
@@ -4870,7 +4870,7 @@ mod tests {
             claimed_at,
             retry_count: 1,
             max_retries: 3,
-            trace: crate::events::RunTrace::NoCarrier,
+            trace: crate::events::TaskTrace::NoCarrier,
             trace_id: crate::telemetry::trace_carrier::StoredTraceId::NoTraceId,
             priority: crate::events::Priority::try_from(100).unwrap(),
             enqueued_at: claimed_at,
@@ -4893,7 +4893,7 @@ mod tests {
                     max_retries: 3,
                 },
                 options: read_stored_options(Some(r#"{"timeout_ms": 2000}"#)),
-                trace: crate::events::RunTrace::NoCarrier,
+                trace: crate::events::TaskTrace::NoCarrier,
                 trace_id: crate::telemetry::trace_carrier::StoredTraceId::NoTraceId,
             }
         );
@@ -5828,7 +5828,7 @@ mod tests {
             claimed_at,
             retry_count,
             max_retries,
-            trace: crate::events::RunTrace::NoCarrier,
+            trace: crate::events::TaskTrace::NoCarrier,
             trace_id: crate::telemetry::trace_carrier::StoredTraceId::NoTraceId,
             priority: crate::events::Priority::try_from(100).unwrap(),
             enqueued_at: claimed_at,

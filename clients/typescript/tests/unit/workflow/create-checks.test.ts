@@ -36,7 +36,7 @@ function keyedWorkflow(definitionKey: string): object {
   }));
 }
 
-// The build bound of the walks in these tests. The walk of the command uses `MAX_CHECK_SUBWORKFLOW_BUILDS`
+// The build bound of the walks in these tests. The walk of the command uses `MAX_CHECK_CHILD_GRAPH_BUILDS`
 // (320,000), which these tests do not build; `checkWorkflows` takes the bound as an internal parameter.
 const TEST_BUILD_BOUND = 50;
 

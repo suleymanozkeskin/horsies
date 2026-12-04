@@ -57,9 +57,9 @@ from horsies.core.models.tasks import (
 from horsies.core.models.workflow import NodeKey
 from horsies.core.models.workflow.handle import WorkflowHandle
 from horsies.core.models.workflow.handle_types import (
-    WorkflowHandleAsyncContext,
-    WorkflowHandleDatabaseOperationFailed,
-    WorkflowHandleErrorCode,
+    RunHandleAsyncContext,
+    RunHandleDatabaseOperationFailed,
+    RunHandleErrorCode,
 )
 from horsies.core.task_decorator import TaskHandle, create_task_wrapper
 from horsies.core.models.tasks import TextCodes
@@ -72,9 +72,9 @@ from horsies.core.workflows.lifecycle import (
     start_workflow,
 )
 from horsies.core.workflows.start_types import (
-    WorkflowStartAsyncContext,
-    WorkflowStartEnqueueFailed,
-    WorkflowStartErrorCode,
+    RunStartAsyncContext,
+    RunStartEnqueueFailed,
+    RunStartErrorCode,
 )
 
 pytestmark = [pytest.mark.unit]
@@ -293,7 +293,7 @@ def test_send_maps_broker_async_context_to_send_async_context() -> None:
 
 
 # =============================================================================
-# WorkflowHandleErrorCode.ASYNC_CONTEXT and the read failure ReadAsyncContext
+# RunHandleErrorCode.ASYNC_CONTEXT and the read failure ReadAsyncContext
 # =============================================================================
 
 
@@ -311,9 +311,9 @@ def test_workflow_handle_wrap_method_returns_async_context(
     result = _inside_loop(getattr(handle, name))
 
     assert is_err(result)
-    assert result.err_value.code is WorkflowHandleErrorCode.ASYNC_CONTEXT
+    assert result.err_value.code is RunHandleErrorCode.ASYNC_CONTEXT
     assert result.err_value.retryable is False
-    assert result.err_value.workflow_id == WORKFLOW_ID
+    assert result.err_value.run_id == WORKFLOW_ID
     assert f'{name}_async' in result.err_value.message
     _assert_nothing_ran(broker)
 
@@ -354,14 +354,14 @@ def test_lifecycle_sync_wrapper_returns_async_context(
     result = _inside_loop(lambda: operation(broker, WORKFLOW_ID))
 
     assert is_err(result)
-    assert result.err_value.code is WorkflowHandleErrorCode.ASYNC_CONTEXT
+    assert result.err_value.code is RunHandleErrorCode.ASYNC_CONTEXT
     assert result.err_value.retryable is False
-    assert result.err_value.workflow_id == WORKFLOW_ID
+    assert result.err_value.run_id == WORKFLOW_ID
     _assert_nothing_ran(broker)
 
 
 # =============================================================================
-# WorkflowStartErrorCode.ASYNC_CONTEXT
+# RunStartErrorCode.ASYNC_CONTEXT
 # =============================================================================
 
 
@@ -383,7 +383,7 @@ def test_spec_start_returns_async_context(app: Horsies) -> None:
     result = _inside_loop(lambda: spec.start(WORKFLOW_ID))
 
     assert is_err(result)
-    assert result.err_value.code is WorkflowStartErrorCode.ASYNC_CONTEXT
+    assert result.err_value.code is RunStartErrorCode.ASYNC_CONTEXT
     assert result.err_value.retryable is False
     assert result.err_value.workflow_name == 'async_context_wf'
     assert result.err_value.workflow_id == WORKFLOW_ID
@@ -397,7 +397,7 @@ def test_spec_resend_start_returns_async_context(app: Horsies) -> None:
     result = _inside_loop(lambda: spec.resend_start(_failed_start()))
 
     assert is_err(result)
-    assert result.err_value.code is WorkflowStartErrorCode.ASYNC_CONTEXT
+    assert result.err_value.code is RunStartErrorCode.ASYNC_CONTEXT
     assert result.err_value.workflow_id == WORKFLOW_ID
     _assert_nothing_ran(app.get_broker())
 
@@ -405,7 +405,7 @@ def test_spec_resend_start_returns_async_context(app: Horsies) -> None:
 def test_spec_resend_start_accepts_an_async_context_error(app: Horsies) -> None:
     """Outside a loop, resend_start of an ASYNC_CONTEXT error starts with its id."""
     spec = _spec(app)
-    refused = WorkflowStartAsyncContext(
+    refused = RunStartAsyncContext(
         message='refused',
         workflow_name='async_context_wf',
         workflow_id=WORKFLOW_ID,
@@ -428,7 +428,7 @@ def test_start_workflow_returns_async_context(app: Horsies) -> None:
     result = _inside_loop(lambda: start_workflow(spec, app.get_broker(), WORKFLOW_ID))
 
     assert is_err(result)
-    assert result.err_value.code is WorkflowStartErrorCode.ASYNC_CONTEXT
+    assert result.err_value.code is RunStartErrorCode.ASYNC_CONTEXT
     assert 'await start_workflow_async(' in result.err_value.message
     _assert_nothing_ran(app.get_broker())
 
@@ -547,32 +547,32 @@ BLOCKING_SITES: dict[str, BlockingSite] = {
     'WorkflowHandle.status': BlockingSite(
         lambda app, broker: _workflow_handle(broker).status(),
         'workflow_status',
-        WorkflowHandleErrorCode.DATABASE_OPERATION_FAILED,
+        RunHandleErrorCode.DATABASE_OPERATION_FAILED,
     ),
     'WorkflowHandle.results': BlockingSite(
         lambda app, broker: _workflow_handle(broker).results(),
         'workflow_node_results',
-        WorkflowHandleErrorCode.DATABASE_OPERATION_FAILED,
+        RunHandleErrorCode.DATABASE_OPERATION_FAILED,
     ),
     'WorkflowHandle.nodes': BlockingSite(
         lambda app, broker: _workflow_handle(broker).nodes(),
         'workflow_nodes',
-        WorkflowHandleErrorCode.DATABASE_OPERATION_FAILED,
+        RunHandleErrorCode.DATABASE_OPERATION_FAILED,
     ),
     'WorkflowHandle.cancel': BlockingSite(
         lambda app, broker: _workflow_handle(broker).cancel(),
         'cancel_workflow',
-        WorkflowHandleErrorCode.DATABASE_OPERATION_FAILED,
+        RunHandleErrorCode.DATABASE_OPERATION_FAILED,
     ),
     'WorkflowHandle.pause': BlockingSite(
         lambda app, broker: _workflow_handle(broker).pause(),
         'pause_workflow',
-        WorkflowHandleErrorCode.DATABASE_OPERATION_FAILED,
+        RunHandleErrorCode.DATABASE_OPERATION_FAILED,
     ),
     'WorkflowHandle.resume': BlockingSite(
         lambda app, broker: _workflow_handle(broker).resume(),
         'resume_workflow',
-        WorkflowHandleErrorCode.DATABASE_OPERATION_FAILED,
+        RunHandleErrorCode.DATABASE_OPERATION_FAILED,
     ),
     'WorkflowHandle.get': BlockingSite(
         lambda app, broker: _workflow_handle(broker).get(wait_ms=0),
@@ -587,17 +587,17 @@ BLOCKING_SITES: dict[str, BlockingSite] = {
     'start_workflow': BlockingSite(
         lambda app, broker: _spec(app).start(WORKFLOW_ID),
         'start_workflow',
-        WorkflowStartErrorCode.ENQUEUE_FAILED,
+        RunStartErrorCode.ENQUEUE_FAILED,
     ),
     'pause_workflow': BlockingSite(
         lambda app, broker: pause_workflow(broker, uuid.UUID(WORKFLOW_ID)),
         'pause_workflow',
-        WorkflowHandleErrorCode.DATABASE_OPERATION_FAILED,
+        RunHandleErrorCode.DATABASE_OPERATION_FAILED,
     ),
     'resume_workflow': BlockingSite(
         lambda app, broker: resume_workflow(broker, uuid.UUID(WORKFLOW_ID)),
         'resume_workflow',
-        WorkflowHandleErrorCode.DATABASE_OPERATION_FAILED,
+        RunHandleErrorCode.DATABASE_OPERATION_FAILED,
     ),
 }
 
@@ -614,8 +614,8 @@ def _core_error_failure(result: object) -> tuple[object, BaseException | NoCause
     match result:
         case Err(err_value=(
             DatabaseOperationFailed(code=code, cause=exception)
-            | WorkflowHandleDatabaseOperationFailed(code=code, cause=exception)
-            | WorkflowStartEnqueueFailed(code=code, cause=exception)
+            | RunHandleDatabaseOperationFailed(code=code, cause=exception)
+            | RunStartEnqueueFailed(code=code, cause=exception)
             | ReadDatabaseError(code=code, cause=exception)
         )):
             return code, exception
@@ -669,8 +669,8 @@ def test_blocking_call_site_returns_its_code_for_a_core_error(
 # =============================================================================
 
 
-def _failed_start() -> WorkflowStartEnqueueFailed:
-    return WorkflowStartEnqueueFailed(
+def _failed_start() -> RunStartEnqueueFailed:
+    return RunStartEnqueueFailed(
         message='connection lost',
         retryable=True,
         workflow_name='async_context_wf',
@@ -752,8 +752,8 @@ def _refusal_message(result: object) -> str:
     match result:
         case Err(
             DatabaseAsyncContext()
-            | WorkflowHandleAsyncContext()
-            | WorkflowStartAsyncContext()
+            | RunHandleAsyncContext()
+            | RunStartAsyncContext()
             | ReadAsyncContext() as error
         ):
             assert error.code.value == 'ASYNC_CONTEXT'

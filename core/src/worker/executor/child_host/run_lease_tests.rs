@@ -38,7 +38,7 @@ use super::start_tests::{remove_task, seed_claimed};
 use crate::broker::OrphanSelfHeal;
 use crate::core::registry::task::TaskRegistry;
 use crate::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, RawTaskResult};
-use crate::events::{AttemptNumber, MaxRetries, QueueName, RunTrace};
+use crate::events::{AttemptNumber, MaxRetries, QueueName, TaskTrace};
 use crate::process_exit::{ExitDrain, ProcessExit};
 use crate::test_support::migrated_pool;
 use crate::test_support::sql::TestPool;
@@ -221,7 +221,7 @@ fn run_frame(run_lease: RunLease) -> ParentFrame {
             claimed_at: Utc.with_ymd_and_hms(2026, 12, 1, 9, 30, 0).unwrap(),
             orphan_self_heal: OrphanSelfHeal::Off,
             work: IsolatedWork::Run,
-            trace: RunTrace::NoCarrier,
+            trace: TaskTrace::NoCarrier,
             input: TaskInputText::new("{}".to_owned()),
         },
         run_lease,

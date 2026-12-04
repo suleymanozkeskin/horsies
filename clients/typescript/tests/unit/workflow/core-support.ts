@@ -103,10 +103,10 @@ function startSlots(workflowName: string): RawCatalogError["slots"] {
   ];
 }
 
-/** A raw `WorkflowStartEnqueueFailed`. */
+/** A raw `RunStartEnqueueFailed`. */
 export function rawStartEnqueueFailed(workflowName: string, retryable: boolean): RawCatalogError {
   return {
-    class: "WorkflowStartEnqueueFailed",
+    class: "RunStartEnqueueFailed",
     slots: [
       ...startSlots(workflowName),
       { name: "retryable", value: { kind: "flag", value: retryable } },
@@ -126,9 +126,9 @@ export function rawStartEnqueueFailed(workflowName: string, retryable: boolean):
 
 /** The class of a start that the release line refused. */
 export type ReleaseLineStartClass =
-  | "WorkflowStartReleaseLineNewer"
-  | "WorkflowStartReleaseLineSuperseded"
-  | "WorkflowStartReleaseLineNotYetAdvanced";
+  | "RunStartReleaseLineNewer"
+  | "RunStartReleaseLineSuperseded"
+  | "RunStartReleaseLineNotYetAdvanced";
 
 /** A raw start error of `className`: the stored line `Settled(3)` (not for `Superseded`), the line of this build 2, and `to_line` 3 (`Superseded` only). */
 export function rawStartReleaseLineRefused(workflowName: string, className: ReleaseLineStartClass): RawCatalogError {
@@ -143,13 +143,13 @@ export function rawStartReleaseLineRefused(workflowName: string, className: Rele
 
 function releaseLineSlots(className: ReleaseLineStartClass): RawCatalogError["slots"] {
   switch (className) {
-    case "WorkflowStartReleaseLineSuperseded":
+    case "RunStartReleaseLineSuperseded":
       return [
         { name: "own_line", value: { kind: "integer", value: 2n } },
         { name: "to_line", value: { kind: "integer", value: 3n } },
       ];
-    case "WorkflowStartReleaseLineNewer":
-    case "WorkflowStartReleaseLineNotYetAdvanced":
+    case "RunStartReleaseLineNewer":
+    case "RunStartReleaseLineNotYetAdvanced":
       return [
         { name: "stored", value: { kind: "text", text: "Settled(3)" } },
         { name: "own_line", value: { kind: "integer", value: 2n } },
@@ -157,18 +157,18 @@ function releaseLineSlots(className: ReleaseLineStartClass): RawCatalogError["sl
   }
 }
 
-/** A raw `WorkflowStartIdConflict`. */
+/** A raw `RunStartIdConflict`. */
 export function rawIdConflict(workflowName: string, existing: string): RawCatalogError {
   return {
-    class: "WorkflowStartIdConflict",
+    class: "RunStartIdConflict",
     slots: [...startSlots(workflowName), { name: "existing_workflow_name", value: { kind: "text", text: existing } }],
   };
 }
 
-/** A raw `WorkflowStartValidationFailed` of the core, with no cause. */
+/** A raw `RunStartValidationFailed` of the core, with no cause. */
 export function rawValidationFailed(workflowName: string): RawCatalogError {
   return {
-    class: "WorkflowStartValidationFailed",
+    class: "RunStartValidationFailed",
     slots: [
       ...startSlots(workflowName),
       { name: "cause", value: { kind: "exception", exception: { kind: "noCause" } } },
@@ -176,15 +176,15 @@ export function rawValidationFailed(workflowName: string): RawCatalogError {
   };
 }
 
-/** A raw `WorkflowStartCommandConflict`. */
+/** A raw `RunStartCommandConflict`. */
 export function rawCommandConflict(workflowName: string): RawCatalogError {
-  return { class: "WorkflowStartCommandConflict", slots: startSlots(workflowName) };
+  return { class: "RunStartCommandConflict", slots: startSlots(workflowName) };
 }
 
-/** A raw `WorkflowHandleDatabaseOperationFailed`. */
+/** A raw `RunHandleDatabaseOperationFailed`. */
 export function rawDbFailed(): RawCatalogError {
   return {
-    class: "WorkflowHandleDatabaseOperationFailed",
+    class: "RunHandleDatabaseOperationFailed",
     slots: [
       { name: "message", value: { kind: "text", text: "connection refused" } },
       { name: "retryable", value: { kind: "flag", value: true } },

@@ -17,7 +17,7 @@ use std::any::TypeId;
 use std::sync::Arc;
 
 use horsies_core::core::workflow::validate_start_retry;
-use horsies_core::{StartRefusalCause, WorkflowStartError};
+use horsies_core::{StartRefusalCause, RunStartError};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use uuid::Uuid;
@@ -144,8 +144,8 @@ where
     /// Build the spec with `input` and start it with a new run id.
     ///
     /// Errors: `VALIDATION_FAILED` for a build that refused; else the start
-    /// errors of `WorkflowStartErrorCode`.
-    pub async fn start(&self, input: I) -> Result<GraphWorkflowHandle<T>, WorkflowStartError> {
+    /// errors of `RunStartErrorCode`.
+    pub async fn start(&self, input: I) -> Result<GraphWorkflowHandle<T>, RunStartError> {
         self.start_with_id(input, new_workflow_id()).await
     }
 
@@ -162,7 +162,7 @@ where
         &self,
         input: I,
         run_id: Uuid,
-    ) -> Result<GraphWorkflowHandle<T>, WorkflowStartError> {
+    ) -> Result<GraphWorkflowHandle<T>, RunStartError> {
         let spec = self.start_build(input, run_id)?;
         self.starter.start(spec.built(), run_id).await
     }
@@ -179,8 +179,8 @@ where
     pub async fn resend_start(
         &self,
         input: I,
-        error: &WorkflowStartError,
-    ) -> Result<GraphWorkflowHandle<T>, WorkflowStartError> {
+        error: &RunStartError,
+    ) -> Result<GraphWorkflowHandle<T>, RunStartError> {
         let run_id = validate_start_retry(error, &self.name)?;
         let spec = self.start_build(input, run_id)?;
         self.starter.start(spec.built(), run_id).await
@@ -194,9 +194,9 @@ where
         &self,
         input: I,
         run_id: Uuid,
-    ) -> Result<GraphWorkflowSpec<T>, WorkflowStartError> {
+    ) -> Result<GraphWorkflowSpec<T>, RunStartError> {
         self.build(input)
-            .map_err(|error| WorkflowStartError::ValidationFailed {
+            .map_err(|error| RunStartError::ValidationFailed {
                 message: error.to_string(),
                 workflow_name: self.name.clone(),
                 workflow_id: run_id,
@@ -263,7 +263,7 @@ where
     /// builder. A builder without input (`I = ()`) builds its one spec now,
     /// so the tasks of its nodes register first.
     ///
-    /// Errors, and nothing is registered: `WORKFLOW_CHECK_CASE_INVALID`
+    /// Errors, and nothing is registered: `GRAPH_CHECK_CASE_INVALID`
     /// (HRS-028) for a check case that does not encode as a JSON object;
     /// the refusals of the registry (an empty name, a name that another
     /// builder has); for a builder without input, the refusals of its build
@@ -290,7 +290,7 @@ where
 /// The check case `input` of the builder `builder_name`, encoded as the
 /// input text of a child graph node: `{}` for `()`.
 ///
-/// Errors: `WORKFLOW_CHECK_CASE_INVALID` (HRS-028) for an input that does
+/// Errors: `GRAPH_CHECK_CASE_INVALID` (HRS-028) for an input that does
 /// not encode as a JSON object. Pure.
 fn encode_case<I>(builder_name: &str, input: &I) -> Result<CheckCase, HorsiesError>
 where
@@ -313,7 +313,7 @@ where
         Err(refused) => Err(HorsiesError::new(format!(
             "graph workflow builder '{builder_name}' has a check case that does not encode"
         ))
-        .with_code(HorsiesErrorCode::WorkflowCheckCaseInvalid)
+        .with_code(HorsiesErrorCode::GraphCheckCaseInvalid)
         .with_note(refused.to_string())),
     }
 }
@@ -388,8 +388,8 @@ pub(crate) fn start_not_found(
     not_found: &GraphWorkflowBuilderNotFound,
     name: &str,
     run_id: Uuid,
-) -> WorkflowStartError {
-    WorkflowStartError::ValidationFailed {
+) -> RunStartError {
+    RunStartError::ValidationFailed {
         message: not_found.to_string(),
         workflow_name: name.to_owned(),
         workflow_id: run_id,

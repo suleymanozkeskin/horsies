@@ -85,7 +85,7 @@ from horsies.core.types.result import Err, Ok, Result
 from horsies.core.worker import child_main, child_runner, shared_runner, thread_runner
 from horsies.core.worker.child_frames import (
     NoTraceCarrier,
-    RunTrace,
+    TaskTrace,
     StoredTraceCarrier,
     ThreadSeatWork,
 )
@@ -666,7 +666,7 @@ class TestTheStatusOfTheSpan:
 
 
 def _subject(
-    trace_value: RunTrace = NoTraceCarrier(),
+    trace_value: TaskTrace = NoTraceCarrier(),
     workflow: RunWorkflow = NotInWorkflow(),
 ) -> AttemptSubject:
     return AttemptSubject(

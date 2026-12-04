@@ -8,10 +8,10 @@
 //!
 //! - On a thread that runs a tokio runtime the call runs nothing and
 //!   answers the `ASYNC_CONTEXT` member of its catalog: a start answers
-//!   `WorkflowStartError::AsyncContext` with the workflow id of the
-//!   start, nothing written (Python `WorkflowStartAsyncContext`); `status`,
+//!   `RunStartError::AsyncContext` with the workflow id of the
+//!   start, nothing written (Python `RunStartAsyncContext`); `status`,
 //!   `results`, `nodes`, `cancel`, `pause` and `resume` answer
-//!   `WorkflowHandleError::AsyncContext` (Python `WorkflowHandleAsyncContext`); `get`
+//!   `RunHandleError::AsyncContext` (Python `RunHandleAsyncContext`); `get`
 //!   and `result_for` answer `GraphWorkflowReadError::AsyncContext` (Python's
 //!   `RetrievalCode.ASYNC_CONTEXT`).
 //! - The thread check comes first, as in Python's `builder.start`: a
@@ -34,8 +34,7 @@ use horsies_core::core::workflow::validate_start_retry;
 use horsies_core::process_runtime::ProcessRuntimeRefusal;
 use horsies_core::{
     process_role, wait_inside_task_message, BrokerError, CustomCode, HandleOperation, HandleResult,
-    ProcessRole, RunState as WorkflowStatus, WorkflowError, WorkflowHandleError,
-    WorkflowHandleErrorCode, WorkflowStartError,
+    ProcessRole, RunHandleError, RunHandleErrorCode, RunStartError, RunState, WorkflowError,
 };
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -64,18 +63,18 @@ struct StartNames<'a> {
 ///
 /// In a fork ([`place`]).
 fn block_start<H>(
-    start: impl Future<Output = Result<H, WorkflowStartError>>,
+    start: impl Future<Output = Result<H, RunStartError>>,
     workflow_id: Uuid,
     names: &StartNames<'_>,
-) -> Result<H, WorkflowStartError> {
+) -> Result<H, RunStartError> {
     match place(format_args!("blocking {}", names.blocking_call)) {
         Place::Runs(runtime) => runtime.block_on(start),
-        Place::AsyncContext => Err(WorkflowStartError::AsyncContext {
+        Place::AsyncContext => Err(RunStartError::AsyncContext {
             message: async_context_message(&names.blocking_call, names.async_call),
             workflow_name: names.workflow_name.to_owned(),
             workflow_id,
         }),
-        Place::RuntimeStartFailed(failed) => Err(WorkflowStartError::EnqueueFailed {
+        Place::RuntimeStartFailed(failed) => Err(RunStartError::EnqueueFailed {
             message: format!("the start did not run: {failed}"),
             retryable: true,
             workflow_name: names.workflow_name.to_owned(),
@@ -109,7 +108,7 @@ where
 {
     /// `GraphWorkflowBuilder::start`, blocking. On a runtime thread the
     /// build does not run.
-    pub fn start(&self, input: I) -> Result<GraphWorkflowHandle<T>, WorkflowStartError> {
+    pub fn start(&self, input: I) -> Result<GraphWorkflowHandle<T>, RunStartError> {
         let run_id = new_workflow_id();
         block_start(
             self.builder.start_with_id(input, run_id),
@@ -124,7 +123,7 @@ where
         &self,
         input: I,
         run_id: Uuid,
-    ) -> Result<GraphWorkflowHandle<T>, WorkflowStartError> {
+    ) -> Result<GraphWorkflowHandle<T>, RunStartError> {
         block_start(
             self.builder.start_with_id(input, run_id),
             run_id,
@@ -140,8 +139,8 @@ where
     pub fn resend_start(
         &self,
         input: I,
-        error: &WorkflowStartError,
-    ) -> Result<GraphWorkflowHandle<T>, WorkflowStartError> {
+        error: &RunStartError,
+    ) -> Result<GraphWorkflowHandle<T>, RunStartError> {
         let run_id = validate_start_retry(error, self.builder.name())?;
         block_start(
             self.builder.resend_start(input, error),
@@ -176,7 +175,7 @@ impl<T> GraphWorkflowHandle<T> {
 
 impl<T> GraphWorkflowHandleView<'_, T> {
     /// `GraphWorkflowHandle::status`, blocking.
-    pub fn status(&self) -> HandleResult<WorkflowStatus> {
+    pub fn status(&self) -> HandleResult<RunState> {
         self.block_handle(self.handle.status(), "status()", &HandleOperation::Status)
     }
 
@@ -244,20 +243,20 @@ impl<T> GraphWorkflowHandleView<'_, T> {
             "blocking GraphWorkflowHandle::{method} for run {workflow_id}"
         )) {
             Place::Runs(runtime) => runtime.block_on(call),
-            Place::AsyncContext => Err(WorkflowHandleError::AsyncContext {
+            Place::AsyncContext => Err(RunHandleError::AsyncContext {
                 message: async_context_message(
                     &format!("GraphWorkflowHandle::{method} for run {workflow_id}"),
                     &format!("handle.{method}"),
                 ),
-                workflow_id,
+                run_id: workflow_id,
             }),
             Place::RuntimeStartFailed(failed) => {
                 let message = operation
                     .failure_message(workflow_id, &format!("the call did not run: {failed}"));
-                Err(WorkflowHandleError::DatabaseOperationFailed {
+                Err(RunHandleError::DatabaseOperationFailed {
                     message,
                     retryable: true,
-                    workflow_id,
+                    run_id: workflow_id,
                     cause: WorkflowError::Broker(BrokerError::ProcessRuntime(
                         ProcessRuntimeRefusal::StartFailed {
                             cause: failed.cause,
@@ -293,7 +292,7 @@ impl<T> GraphWorkflowHandleView<'_, T> {
                 ),
             }),
             Place::RuntimeStartFailed(failed) => Err(GraphWorkflowReadError::DatabaseError {
-                database_code: WorkflowHandleErrorCode::DatabaseOperationFailed,
+                database_code: RunHandleErrorCode::DatabaseOperationFailed,
                 message: format!("the read did not run: {failed}"),
                 retryable: true,
             }),

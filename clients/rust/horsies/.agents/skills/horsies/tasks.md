@@ -99,7 +99,7 @@ app. Two apps in one process share no registration.
   `BrokerRefusalCause::Check`. The message names the task. Nothing is written.
 - `builder.task(node)` on a builder of an app that does not register the
   task returns a `HorsiesError` with `HRS-302`
-  (`HorsiesErrorCode::WorkflowUnregisteredTask`). The node is not added.
+  (`HorsiesErrorCode::GraphUnregisteredTask`). The node is not added.
 - `register` checks the codes of the code type (`CustomErrorCode::CODES`):
   a built-in or reserved name is `HRS-212`; a code that is empty, not
   `UPPER_SNAKE_CASE` or an exception class name is `HRS-112`; a code given
@@ -678,9 +678,9 @@ The starts of a graph workflow builder are methods of its view:
   `resend(&error).await` completes the same send),
   `ReadError::AsyncContext`, `DatabaseOperationError::AsyncContext`, a
   `ValidationReport` with `HRS-217`,
-  `WorkflowStartError::AsyncContext` (with the `workflow_id` of the
+  `RunStartError::AsyncContext` (with the `workflow_id` of the
   start; `resend_start(&error).await` completes the same start from async
-  code), `WorkflowHandleError::AsyncContext`, or
+  code), `RunHandleError::AsyncContext`, or
   `GraphWorkflowReadError::AsyncContext`.
 - The thread of a `#[blocking_task]` body in a worker child drives no async
   task, so a blocking send or workflow start works there. A result wait in

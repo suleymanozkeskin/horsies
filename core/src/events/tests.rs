@@ -911,7 +911,7 @@ fn vector_events() -> Vec<(&'static str, AnyEvent)> {
                 AttemptEnd::DecidedByWorker {
                     reason: WorkerDecision::TimedOut,
                     error_code: OutcomeCode::TaskTimeout.into(),
-                    trace: RunTrace::Carrier {
+                    trace: TaskTrace::Carrier {
                         text: text(VECTOR_CARRIER),
                     },
                     placed_at: time(1_700_000_000_000_000_000),
@@ -931,7 +931,7 @@ fn vector_events() -> Vec<(&'static str, AnyEvent)> {
                 AttemptEnd::DecidedByWorker {
                     reason: WorkerDecision::NeighbourBlockedLoop,
                     error_code: OperationalCode::NeighbourBlockedLoop.into(),
-                    trace: RunTrace::NoCarrier,
+                    trace: TaskTrace::NoCarrier,
                     placed_at: time(1_700_000_000_000_000_000),
                     child_execution: Execution::SharedAsync,
                     worker_id: text(VECTOR_WORKER_ID),
@@ -949,7 +949,7 @@ fn vector_events() -> Vec<(&'static str, AnyEvent)> {
                 AttemptEnd::DecidedByWorker {
                     reason: WorkerDecision::ChildLost,
                     error_code: OperationalCode::WorkerCrashed.into(),
-                    trace: RunTrace::Carrier {
+                    trace: TaskTrace::Carrier {
                         text: text(VECTOR_CARRIER),
                     },
                     placed_at: time(1_700_000_000_000_000_000),

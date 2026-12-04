@@ -11,10 +11,10 @@ import type {
   TaskError,
   TaskOutcome,
   WorkflowHandle,
-  WorkflowHandleError,
+  RunHandleError,
   WorkflowId,
   WorkflowReadError,
-  WorkflowStartError,
+  RunStartError,
 } from "#horsies";
 import type { Result } from "../../../horsies/src/wire/result.ts";
 import { FAST_RECOVERY, RECOVERY_MARGIN_MS } from "../src/instances.ts";
@@ -71,7 +71,7 @@ export function workflowReadErrorText(error: WorkflowReadError): string {
 /** The handle of a start of `subject`. Fails the test when the start fails. */
 export async function startedHandle<R extends BuildReturn>(
   subject: string,
-  start: Promise<Result<WorkflowHandle<R>, WorkflowStartError<R>>>,
+  start: Promise<Result<WorkflowHandle<R>, RunStartError<R>>>,
 ): Promise<WorkflowHandle<R>> {
   const result = await start;
 
@@ -160,7 +160,7 @@ export async function nodeError<O, E extends string>(
 }
 
 /** The value of a handle call of `subject` (`status`, `tasks`, `results`, `pause`, `resume`, `cancel`). */
-export async function handleCall<T>(subject: string, call: Promise<Result<T, WorkflowHandleError>>): Promise<T> {
+export async function handleCall<T>(subject: string, call: Promise<Result<T, RunHandleError>>): Promise<T> {
   const result = await call;
 
   if (!result.ok) {

@@ -35,8 +35,8 @@ from horsies.core.models.tasks import (
     OutcomeCode,
     RetrievalCode,
 )
-from horsies.core.models.workflow.handle_types import WorkflowHandleErrorCode
-from horsies.core.workflows.start_types import WorkflowStartErrorCode
+from horsies.core.models.workflow.handle_types import RunHandleErrorCode
+from horsies.core.workflows.start_types import RunStartErrorCode
 from horsies.monitoring.errors import MonitoringQueryErrorCode
 from horsies.monitoring.task_actions import TaskActionErrorCode
 
@@ -56,8 +56,8 @@ REQUIRED_CODE_ENUMS: Final[frozenset[type[enum.Enum]]] = frozenset(
         OutcomeCode,
         DatabaseErrorCode,
         TaskSendErrorCode,
-        WorkflowStartErrorCode,
-        WorkflowHandleErrorCode,
+        RunStartErrorCode,
+        RunHandleErrorCode,
         MonitoringQueryErrorCode,
         TaskActionErrorCode,
     },

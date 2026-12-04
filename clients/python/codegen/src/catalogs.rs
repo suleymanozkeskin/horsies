@@ -224,7 +224,7 @@ mod tests {
     fn a_member_whose_value_is_not_its_name_renders_name_equals_value() {
         let codes = CodeCatalog {
             members: &[CatalogMember {
-                name: "WORKFLOW_NO_NAME",
+                name: "GRAPH_BUILDER_NO_NAME",
                 value: "HRS-001",
                 doc: "The workflow has no name.",
                 forms: CallForms::AnyForm,
@@ -233,7 +233,7 @@ mod tests {
         };
         assert_eq!(
             render_class(&codes),
-            "class HorsiesErrorCode(StrEnum):\n    \"\"\"Task status.\"\"\"\n\n    WORKFLOW_NO_NAME = 'HRS-001'\n    \"\"\"The workflow has no name.\"\"\"\n"
+            "class HorsiesErrorCode(StrEnum):\n    \"\"\"Task status.\"\"\"\n\n    GRAPH_BUILDER_NO_NAME = 'HRS-001'\n    \"\"\"The workflow has no name.\"\"\"\n"
         );
     }
 
@@ -298,7 +298,7 @@ mod tests {
         let catalogs = [
             catalog("status", "TaskStatus", EnumValues::Opaque),
             catalog("broker", "DatabaseErrorCode", EnumValues::EqualText),
-            catalog("status", "WorkflowStatus", EnumValues::EqualText),
+            catalog("status", "RunState", EnumValues::EqualText),
         ];
         let modules = group_by_module(&catalogs);
         let names: Vec<&str> = modules.keys().copied().collect();
@@ -307,7 +307,7 @@ mod tests {
             .iter()
             .map(|catalog| catalog.type_name)
             .collect();
-        assert_eq!(status, ["TaskStatus", "WorkflowStatus"]);
+        assert_eq!(status, ["TaskStatus", "RunState"]);
     }
 
     #[test]

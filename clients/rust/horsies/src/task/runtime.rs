@@ -560,7 +560,7 @@ mod tests {
         let refused = parent.start(()).await.unwrap_err();
         assert_eq!(
             refused.code(),
-            crate::WorkflowStartErrorCode::ValidationFailed
+            crate::RunStartErrorCode::ValidationFailed
         );
         let refused = parent
             .start_with_id((), uuid::Uuid::nil())

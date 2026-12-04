@@ -7,7 +7,7 @@ use super::*;
 use crate::workflow::node::tests::{add, task_node};
 use crate::workflow::NoGraphOutput;
 use crate::AppConfig;
-use horsies_core::WorkflowStartErrorCode;
+use horsies_core::RunStartErrorCode;
 
 fn app() -> Horsies {
     Horsies::new(AppConfig::from_database_url(
@@ -106,7 +106,7 @@ fn a_duplicate_builder_name_is_refused() {
         .unwrap_err();
     assert_eq!(
         again.code,
-        Some(HorsiesErrorCode::WorkflowDuplicateDefinitionKey)
+        Some(HorsiesErrorCode::GraphBuilderDuplicateName)
     );
     assert!(app.graph_workflow_builder::<(), u32>("daily").is_ok());
 }
@@ -117,7 +117,7 @@ fn an_empty_builder_name_is_refused() {
     let refused = app
         .register_graph_workflow_builder("", one_task)
         .unwrap_err();
-    assert_eq!(refused.code, Some(HorsiesErrorCode::WorkflowNoName));
+    assert_eq!(refused.code, Some(HorsiesErrorCode::GraphBuilderNoName));
 }
 
 /// A builder without input builds its spec at its registration: a node of
@@ -136,7 +136,7 @@ fn a_builder_without_input_with_an_unregistered_task_is_refused_at_registration(
         .unwrap_err();
     assert_eq!(
         refused.code,
-        Some(HorsiesErrorCode::WorkflowUnregisteredTask)
+        Some(HorsiesErrorCode::GraphUnregisteredTask)
     );
     assert!(app
         .graph_workflow_builder::<(), u32>("unknown_task")
@@ -157,7 +157,7 @@ fn a_check_case_that_is_not_an_object_is_refused_at_registration() {
     .unwrap_err();
     assert_eq!(
         refused.code,
-        Some(HorsiesErrorCode::WorkflowCheckCaseInvalid)
+        Some(HorsiesErrorCode::GraphCheckCaseInvalid)
     );
     assert!(app
         .graph_workflow_builder::<u64, NoGraphOutput>("count")
@@ -270,7 +270,7 @@ fn the_check_builds_each_check_case() {
     assert_eq!(findings.len(), 1, "{findings:?}");
     assert_eq!(
         findings[0].code,
-        Some(HorsiesErrorCode::WorkflowCheckCaseInvalid)
+        Some(HorsiesErrorCode::GraphCheckCaseInvalid)
     );
 }
 
@@ -316,21 +316,21 @@ async fn a_spec_with_an_unregistered_child_is_refused_before_any_io() {
         )
         .unwrap();
     let refused = parent.start(region("eu")).await.unwrap_err();
-    assert_eq!(refused.code(), WorkflowStartErrorCode::ValidationFailed);
+    assert_eq!(refused.code(), RunStartErrorCode::ValidationFailed);
 }
 
 #[tokio::test]
 async fn a_retry_of_an_error_that_is_not_enqueue_failed_is_refused() {
     let mut app = app();
     let daily = register_daily(&mut app);
-    let error = WorkflowStartError::ValidationFailed {
+    let error = RunStartError::ValidationFailed {
         message: "earlier".to_owned(),
         workflow_name: "daily".to_owned(),
         workflow_id: Uuid::nil(),
         cause: StartRefusalCause::Check,
     };
     let refused = daily.resend_start((), &error).await.unwrap_err();
-    assert_eq!(refused.code(), WorkflowStartErrorCode::ValidationFailed);
+    assert_eq!(refused.code(), RunStartErrorCode::ValidationFailed);
 }
 
 /// The start of a builder that the app does not register, as the generated
@@ -344,7 +344,7 @@ fn a_start_of_a_builder_that_the_app_does_not_register_is_refused() {
     let _daily = register_daily(&mut registered);
     let refused =
         crate::__private::graph_builder_for_start::<(), u32>(&without, "daily").unwrap_err();
-    assert_eq!(refused.code(), WorkflowStartErrorCode::ValidationFailed);
+    assert_eq!(refused.code(), RunStartErrorCode::ValidationFailed);
     assert!(
         refused.message().contains("is not registered on this app"),
         "{refused}"
@@ -369,7 +369,7 @@ async fn a_refused_start_names_the_id_of_its_start() {
         .start_with_id(region("eu"), run_id)
         .await
         .unwrap_err();
-    assert_eq!(refused.code(), WorkflowStartErrorCode::ValidationFailed);
+    assert_eq!(refused.code(), RunStartErrorCode::ValidationFailed);
     assert_eq!(refused.workflow_id(), run_id);
 }
 
@@ -388,7 +388,7 @@ async fn a_start_of_a_registered_builder_runs_the_checks_of_its_spec() {
         .start(())
         .await
         .unwrap_err();
-    assert_eq!(refused.code(), WorkflowStartErrorCode::ValidationFailed);
+    assert_eq!(refused.code(), RunStartErrorCode::ValidationFailed);
     assert!(
         refused
             .message()
@@ -415,7 +415,7 @@ async fn a_start_through_the_app_lookup_runs_its_build() {
         .start(region("antarctica"))
         .await
         .unwrap_err();
-    assert_eq!(refused.code(), WorkflowStartErrorCode::ValidationFailed);
+    assert_eq!(refused.code(), RunStartErrorCode::ValidationFailed);
     assert!(
         refused.message().contains("bad region: antarctica"),
         "{refused}"
@@ -431,7 +431,7 @@ async fn a_start_whose_build_refuses_is_validation_failed_before_any_io() {
         .register_graph_workflow_builder("refusing_regional", refusing_regional)
         .unwrap();
     let refused = builder.start(region("antarctica")).await.unwrap_err();
-    assert_eq!(refused.code(), WorkflowStartErrorCode::ValidationFailed);
+    assert_eq!(refused.code(), RunStartErrorCode::ValidationFailed);
     assert_eq!(refused.workflow_name(), "refusing_regional");
     assert!(!refused.retryable());
     assert!(

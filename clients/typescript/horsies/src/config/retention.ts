@@ -40,7 +40,7 @@ import {
 export type HoursRetention = { readonly kind: "hours"; readonly hours: number } | { readonly kind: "noPruning" };
 
 /** The age past which a paused workflow is cancelled, or never. */
-export type PausedWorkflowExpiry = { readonly kind: "never" } | { readonly kind: "after"; readonly age: Temporal.Duration };
+export type PausedRunExpiry = { readonly kind: "never" } | { readonly kind: "after"; readonly age: Temporal.Duration };
 
 /** A retention period of whole days. */
 export type RetentionPeriod = { readonly days: number };
@@ -54,7 +54,7 @@ export interface RetentionConfigInput {
   readonly workerStateRetention?: HoursRetention;
   /** Terminal workflow records. */
   readonly terminalRecordRetention?: HoursRetention;
-  readonly pausedWorkflowCancelAfter?: PausedWorkflowExpiry;
+  readonly pausedWorkflowCancelAfter?: PausedRunExpiry;
   readonly historyLeafHorizonDays?: number;
   readonly heartbeatLeafHorizonHours?: number;
   /** The periods that a send may choose besides the 30-day default and the periods of `queueRetention`. */
@@ -197,7 +197,7 @@ function queueRetentionValue(retention: QueueRetention, path: string): Checked<C
   }
 }
 
-function pausedExpiryJson(expiry: PausedWorkflowExpiry, path: string): Checked<ConfigJson> {
+function pausedExpiryJson(expiry: PausedRunExpiry, path: string): Checked<ConfigJson> {
   switch (expiry.kind) {
     case "never":
       return accepted(null);

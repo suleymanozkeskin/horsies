@@ -8,9 +8,9 @@ from horsies.core.models.workflow.enums import (
     OkT as OkT,
     OkT_co as OkT_co,
     OutT as OutT,
-    WorkflowStatus,
-    WORKFLOW_TERMINAL_STATES,
-    WorkflowNodeStatus,
+    RunState,
+    RUN_TERMINAL_STATES,
+    GraphNodeStatus,
     WORKFLOW_NODE_TERMINAL_STATES,
     OnError,
 )
@@ -40,15 +40,15 @@ from horsies.core.models.workflow.handle import (
     WorkflowHandle,
 )
 from horsies.core.models.workflow.handle_types import (
-    WorkflowHandleAsyncContext,
-    WorkflowHandleDatabaseOperationFailed,
-    WorkflowHandleErrorCode,
+    RunHandleAsyncContext,
+    RunHandleDatabaseOperationFailed,
+    RunHandleErrorCode,
     WorkflowHandleInvalidWorkflowId,
-    WorkflowHandleError,
+    RunHandleError,
     HandleResult,
-    WorkflowHandleResumeRecoveryFailed,
-    WorkflowHandleStoredDataInvalid,
-    WorkflowHandleNotFound,
+    RunHandleResumeRecoveryFailed,
+    RunHandleStoredDataInvalid,
+    RunHandleNotFound,
 )
 from horsies.core.models.workflow.spec import WorkflowSpec
 from horsies.core.models.workflow.definition import (
@@ -65,9 +65,9 @@ __all__ = [
     'OkT',
     'OkT_co',
     'OutT',
-    'WorkflowStatus',
-    'WORKFLOW_TERMINAL_STATES',
-    'WorkflowNodeStatus',
+    'RunState',
+    'RUN_TERMINAL_STATES',
+    'GraphNodeStatus',
     'WORKFLOW_NODE_TERMINAL_STATES',
     'OnError',
     # nodes
@@ -92,15 +92,15 @@ __all__ = [
     'WorkflowNodeInfo',
     'WorkflowHandle',
     # handle types
-    'WorkflowHandleAsyncContext',
-    'WorkflowHandleDatabaseOperationFailed',
-    'WorkflowHandleErrorCode',
+    'RunHandleAsyncContext',
+    'RunHandleDatabaseOperationFailed',
+    'RunHandleErrorCode',
     'WorkflowHandleInvalidWorkflowId',
-    'WorkflowHandleError',
+    'RunHandleError',
     'HandleResult',
-    'WorkflowHandleResumeRecoveryFailed',
-    'WorkflowHandleStoredDataInvalid',
-    'WorkflowHandleNotFound',
+    'RunHandleResumeRecoveryFailed',
+    'RunHandleStoredDataInvalid',
+    'RunHandleNotFound',
     # spec
     'WorkflowSpec',
     # definition

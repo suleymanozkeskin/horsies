@@ -19,7 +19,7 @@ import { unreachable } from "../wire/unreachable.ts";
 import type { ListedLookup } from "../send/send.ts";
 import type { QueueSetup } from "../config/queues.ts";
 import type { BuildRun, BuildSession, RecordedNode } from "./builder.ts";
-import { MAX_WORKFLOW_NODES } from "../_catalog/workflow_bounds.ts";
+import { MAX_GRAPH_NODES } from "../_catalog/workflow_bounds.ts";
 import { nodeSlot } from "./builder.ts";
 import type { OutputDeclaration, WorkflowRecord } from "./define.ts";
 import { type CheckedOutput, type CheckedPolicy, type CheckedSpec, finding, type SpecFinding } from "./findings.ts";
@@ -136,20 +136,20 @@ function gateOne(record: WorkflowRecord, session: BuildSession, nodes: readonly 
   const findings: SpecFinding[] = [];
 
   if (record.name.trim() === "") {
-    findings.push(finding(HorsiesErrorCode.WORKFLOW_NO_NAME, "name", "a workflow name must not be empty", []));
+    findings.push(finding(HorsiesErrorCode.GRAPH_BUILDER_NO_NAME, "name", "a workflow name must not be empty", []));
   }
 
   if (nodes.length === 0) {
-    findings.push(finding(HorsiesErrorCode.WORKFLOW_NO_NODES, "nodes", "the build made no node", ["add at least one node"]));
+    findings.push(finding(HorsiesErrorCode.GRAPH_NO_NODES, "nodes", "the build made no node", ["add at least one node"]));
 
     return findings;
   }
 
-  if (session.madeCount() > MAX_WORKFLOW_NODES) {
-    const detail = `the build made ${session.madeCount()} nodes, more than the limit of ${MAX_WORKFLOW_NODES}`;
+  if (session.madeCount() > MAX_GRAPH_NODES) {
+    const detail = `the build made ${session.madeCount()} nodes, more than the limit of ${MAX_GRAPH_NODES}`;
 
     findings.push(
-      finding(HorsiesErrorCode.WORKFLOW_TOO_MANY_NODES, "nodes", detail, [
+      finding(HorsiesErrorCode.GRAPH_TOO_MANY_NODES, "nodes", detail, [
         "split the nodes into sub-workflow nodes; each child workflow has its own limit",
       ]),
     );
@@ -189,7 +189,7 @@ function idFindings(nodes: readonly RecordedNode[]): readonly SpecFinding[] {
       const detail = isString(id) ? `invalid node id ${JSON.stringify(id)}` : "invalid node id that is not a string";
 
       findings.push(
-        finding(HorsiesErrorCode.WORKFLOW_INVALID_NODE_ID, `nodes[${index}]`, detail, [
+        finding(HorsiesErrorCode.GRAPH_INVALID_NODE_ID, `nodes[${index}]`, detail, [
           `a node id is a string that matches [A-Za-z0-9_\\-:.]+ and has at most ${MAX_NODE_ID_LENGTH} characters`,
         ]),
       );
@@ -204,7 +204,7 @@ function idFindings(nodes: readonly RecordedNode[]): readonly SpecFinding[] {
     } else {
       findings.push(
         finding(
-          HorsiesErrorCode.WORKFLOW_DUPLICATE_NODE_ID,
+          HorsiesErrorCode.GRAPH_DUPLICATE_NODE_ID,
           `nodes[${index}]`,
           `the node id "${id}" is also the id of nodes[${earlier}]`,
           [],
@@ -227,7 +227,7 @@ function referenceFindings(session: BuildSession, node: RecordedNode, index: num
   return named.some((value) => !isNodeOf(session, value))
     ? [
         finding(
-          HorsiesErrorCode.WORKFLOW_INVALID_DEPENDENCY,
+          HorsiesErrorCode.GRAPH_INVALID_DEPENDENCY,
           nodePlace(index, node),
           "the node names a node of another build",
           ["use the nodes that this build's w.task and w.subWorkflow returned"],
@@ -252,14 +252,14 @@ function isNodeOf(session: BuildSession, value: object): boolean {
 
 /** `HRS-011`: the build returned an output that is no node of its own. Pure. */
 function foreignOutput(): SpecFinding {
-  return finding(HorsiesErrorCode.WORKFLOW_INVALID_OUTPUT, "output", "the build returns an output that is no node of this build", [
+  return finding(HorsiesErrorCode.GRAPH_INVALID_OUTPUT, "output", "the build returns an output that is no node of this build", [
     "return { output: node } with a node that this build made",
   ]);
 }
 
 /** `HRS-011`: the build returned a value that is not an object. Pure. */
 function noReturnedObject(): SpecFinding {
-  return finding(HorsiesErrorCode.WORKFLOW_INVALID_OUTPUT, "output", "the build returns a value that is not an object", [
+  return finding(HorsiesErrorCode.GRAPH_INVALID_OUTPUT, "output", "the build returns a value that is not an object", [
     "return { output: node } for a workflow with outputType, or {} for a workflow with none",
   ]);
 }
@@ -295,7 +295,7 @@ function returnedOf(session: BuildSession, returned: object): Result<Returned, r
   return read === "foreign"
     ? err([
         finding(
-          HorsiesErrorCode.WORKFLOW_INVALID_SUCCESS_POLICY,
+          HorsiesErrorCode.GRAPH_INVALID_SUCCESS_POLICY,
           "successPolicy",
           "the policy names a node of another build",
           ["name only nodes that this build made"],
@@ -384,7 +384,7 @@ function declaredOutputFindings(
     case "noOutput":
       return [
         finding(
-          HorsiesErrorCode.WORKFLOW_OUTPUT_TYPE_MISMATCH,
+          HorsiesErrorCode.GRAPH_OUTPUT_TYPE_MISMATCH,
           "output",
           "the workflow declares outputType, but the build returns no output node",
           ["return { output: node } with a node of the declared type, or leave out outputType"],
@@ -401,7 +401,7 @@ function undeclaredOutputFindings(output: CheckedOutput): readonly SpecFinding[]
     case "node":
       return [
         finding(
-          HorsiesErrorCode.WORKFLOW_OUTPUT_TYPE_MISMATCH,
+          HorsiesErrorCode.GRAPH_OUTPUT_TYPE_MISMATCH,
           "output",
           "the build returns an output node, but the workflow declares no outputType",
           ["declare the output node's type as outputType, or return no output node"],
@@ -427,13 +427,13 @@ function outputTypeFindings(
   const output = node === undefined ? { kind: "notKnown" as const } : sourceOutputOf(node, view);
 
   if (!declared.ok) {
-    return [finding(HorsiesErrorCode.WORKFLOW_OUTPUT_TYPE_MISMATCH, "output", "the declared output does not compile", [])];
+    return [finding(HorsiesErrorCode.GRAPH_OUTPUT_TYPE_MISMATCH, "output", "the declared output does not compile", [])];
   }
 
   return output.kind === "known" && !storedFormFits(output.output, declared.value.output)
     ? [
         finding(
-          HorsiesErrorCode.WORKFLOW_OUTPUT_TYPE_MISMATCH,
+          HorsiesErrorCode.GRAPH_OUTPUT_TYPE_MISMATCH,
           "output",
           "the output node's type is not the declared output",
           ["return an output node whose output is the workflow's declared output"],
@@ -450,7 +450,7 @@ function policyFindings(policy: CheckedPolicy): readonly SpecFinding[] {
     case "cases":
       if (policy.cases.length === 0) {
         return [
-          finding(HorsiesErrorCode.WORKFLOW_INVALID_SUCCESS_POLICY, "successPolicy.cases", "a policy has no case", [
+          finding(HorsiesErrorCode.GRAPH_INVALID_SUCCESS_POLICY, "successPolicy.cases", "a policy has no case", [
             "add at least one case",
           ]),
         ];
@@ -460,7 +460,7 @@ function policyFindings(policy: CheckedPolicy): readonly SpecFinding[] {
         required.length === 0
           ? [
               finding(
-                HorsiesErrorCode.WORKFLOW_INVALID_SUCCESS_POLICY,
+                HorsiesErrorCode.GRAPH_INVALID_SUCCESS_POLICY,
                 `successPolicy.cases[${position}]`,
                 "a case has no required node",
                 ["add at least one node to required"],

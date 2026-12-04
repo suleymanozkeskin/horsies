@@ -51,7 +51,7 @@ pub use schema::{
 pub use values::{
     AttemptEnd, AttemptErrorCode, AttemptNumber, AttemptRecord, AttemptStart, ChildResult,
     CustomCodeText, LostClaimEnd, MaxRetries, OperatorCancelEnd, Priority, QueueName, RetriesLeft,
-    RetryCount, RunTrace, SlotDownCause, SlotIndex, SpanEndState, TaskName, TraceCarrierText,
+    RetryCount, SlotDownCause, SlotIndex, SpanEndState, TaskName, TaskTrace, TraceCarrierText,
     WorkerDecision, WorkerIdText, WorkflowPlace, BUILT_IN_TASK_CODES, MAX_ATTEMPT,
     MAX_EVENT_CUSTOM_CODE_CHARS, MAX_EVENT_QUEUE_NAME_CHARS, MAX_EVENT_TASK_NAME_CHARS,
     MAX_EVENT_TRACE_CARRIER_CHARS, MAX_EVENT_WORKER_ID_CHARS, MAX_RETRY_COUNT, MAX_SLOT_INDEX,
@@ -98,7 +98,7 @@ pub const EVENT_VALUE_TYPES: &[NamedType] = &[
     <ChildResult as EventNamedValue>::NAMED,
     <AttemptStart as EventNamedValue>::NAMED,
     <WorkerDecision as EventNamedValue>::NAMED,
-    <RunTrace as EventNamedValue>::NAMED,
+    <TaskTrace as EventNamedValue>::NAMED,
     <WorkflowPlace as EventNamedValue>::NAMED,
     <LostClaimEnd as EventNamedValue>::NAMED,
     <AttemptEnd as EventNamedValue>::NAMED,

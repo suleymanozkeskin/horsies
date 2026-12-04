@@ -191,20 +191,20 @@ Use this to start a workflow and return at once. The workflow runs in the worker
 
 <!-- rust-check: skip partial -- uses the shipping builder above and its registration -->
 ```rust
-use horsies::{Horsies, WorkflowStartError};
+use horsies::{Horsies, RunStartError};
 
 pub async fn ship_order(
     app: &Horsies,
     order_id: String,
     courier: String,
     express: bool,
-) -> Result<String, WorkflowStartError> {
+) -> Result<String, RunStartError> {
     let handle = shipping::start(app, order_id, courier, express).await?;
     Ok(handle.run_id().to_string())
 }
 ```
 
-- `shipping::start` returns `Err(WorkflowStartError)` when the start failed. `Ok` means the workflow is stored.
+- `shipping::start` returns `Err(RunStartError)` when the start failed. `Ok` means the workflow is stored.
 - `run_id()` is the id of the workflow. Another process reads the workflow later with `shipping::handle(&app, run_id)`. That call does no I/O.
 - A start with the same workflow id and the same parameters starts nothing new. See [Start a Workflow Once per Entity](/horsies/guides/start-workflow-once/).
 

@@ -2,7 +2,7 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::core::history::enqueue::{prepare_workflow_task_facts, WorkflowTaskFacts};
-use crate::core::workflow::spec::MAX_WORKFLOW_NODES;
+use crate::core::workflow::spec::MAX_GRAPH_NODES;
 use crate::core::{
     AnyNode, HorsiesError, HorsiesErrorCategory, OperationalCode, TaskError, WorkflowSpec,
 };
@@ -56,20 +56,20 @@ pub(crate) fn node_task_facts(
 /// The greatest depth of a child workflow. A top-level workflow has depth 0; a child has the depth of its
 /// parent plus 1. The baseline CHECK `horsies_runs_depth_range` holds the same bound. Every client reads
 /// this one value (Python through the generated `_catalog.workflow_bounds`).
-pub const MAX_SUBWORKFLOW_DEPTH: i32 = 32;
+pub const MAX_CHILD_GRAPH_DEPTH: i32 = 32;
 
 /// The most builds of child workflows in the nesting walk of `check` for one root workflow. The walk builds each
-/// child of each build down to [`MAX_SUBWORKFLOW_DEPTH`], so the builds grow as the children per build to the
-/// power of the depth. The bound is derived from two core bounds: [`MAX_WORKFLOW_NODES`] (the most nodes of one
-/// spec, so the most children of one build) times [`MAX_SUBWORKFLOW_DEPTH`] (the levels of the walk). At the bound
+/// child of each build down to [`MAX_CHILD_GRAPH_DEPTH`], so the builds grow as the children per build to the
+/// power of the depth. The bound is derived from two core bounds: [`MAX_GRAPH_NODES`] (the most nodes of one
+/// spec, so the most children of one build) times [`MAX_CHILD_GRAPH_DEPTH`] (the levels of the walk). At the bound
 /// the walk stops and `check` reports `HRS-039`. Every client uses this one value.
-pub const MAX_CHECK_SUBWORKFLOW_BUILDS: usize = MAX_WORKFLOW_NODES * MAX_SUBWORKFLOW_DEPTH as usize;
+pub const MAX_CHECK_CHILD_GRAPH_BUILDS: usize = MAX_GRAPH_NODES * MAX_CHILD_GRAPH_DEPTH as usize;
 
 /// The depth of a new child of the workflow `parent_workflow_id` (named `parent_workflow_name`) at
 /// `parent_depth`.
 ///
 /// `Err` is the error that the sub-workflow node at `task_index` stores when the child would pass
-/// [`MAX_SUBWORKFLOW_DEPTH`]: the child is not started, the node fails, and the parent's `on_error` applies
+/// [`MAX_CHILD_GRAPH_DEPTH`]: the child is not started, the node fails, and the parent's `on_error` applies
 /// (Python `core/workflows/engine.py:1017-1033`). The message names the workflow by its name; `data` names
 /// it by its id, with the node, as Python's `_fail_enqueued_task` does (`core/workflows/engine.py:507-512`).
 pub(crate) fn child_workflow_depth(
@@ -79,7 +79,7 @@ pub(crate) fn child_workflow_depth(
     task_index: i32,
 ) -> Result<i32, TaskError> {
     let child_depth = parent_depth + 1;
-    match child_depth > MAX_SUBWORKFLOW_DEPTH {
+    match child_depth > MAX_CHILD_GRAPH_DEPTH {
         false => Ok(child_depth),
         true => Err(TaskError {
             data: Some(crate::core::codec::JsonText::of_engine_value(&serde_json::json!({
@@ -90,7 +90,7 @@ pub(crate) fn child_workflow_depth(
                 OperationalCode::ChildGraphDepthLimitReached,
                 format!(
                     "Subworkflow not started: the child workflow would have depth {child_depth}, \
-                     and the limit is {MAX_SUBWORKFLOW_DEPTH} (workflow {parent_workflow_name}:{task_index})"
+                     and the limit is {MAX_CHILD_GRAPH_DEPTH} (workflow {parent_workflow_name}:{task_index})"
                 ),
             )
         }),
@@ -168,7 +168,7 @@ pub(crate) fn stored_workflow_context_from(node: &AnyNode) -> Option<&[String]> 
 /// it from its queue config before it sends the spec. A `None` here means
 /// that a resolution step was skipped, so it is refused (fail-closed) rather
 /// than stored as a wrong literal, as the queue check in
-/// `stored_queue_and_priority` and Python's `WORKFLOW_UNRESOLVED_PRIORITY`.
+/// `stored_queue_and_priority` and Python's `GRAPH_UNRESOLVED_PRIORITY`.
 fn resolve_insert_priority(node: &AnyNode) -> Result<i32, WorkflowError> {
     node.priority.ok_or_else(|| {
         WorkflowError::Validation(format!(
@@ -189,7 +189,7 @@ fn resolve_insert_priority(node: &AnyNode) -> Result<i32, WorkflowError> {
 pub(crate) enum ChildSpecErrorType {
     /// A [`HorsiesError`] with no error code.
     HorsiesError,
-    /// A [`HorsiesError`] whose code is of [`HorsiesErrorCategory::Workflow`].
+    /// A [`HorsiesError`] whose code is of [`HorsiesErrorCategory::GraphWorkflow`].
     WorkflowValidationError,
     /// A [`HorsiesError`] whose code is of [`HorsiesErrorCategory::Task`].
     TaskDefinitionError,
@@ -209,7 +209,7 @@ impl ChildSpecErrorType {
     pub(crate) fn of(error: &HorsiesError) -> Self {
         match error.category() {
             None => Self::HorsiesError,
-            Some(HorsiesErrorCategory::Workflow) => Self::WorkflowValidationError,
+            Some(HorsiesErrorCategory::GraphWorkflow) => Self::WorkflowValidationError,
             Some(HorsiesErrorCategory::Task) => Self::TaskDefinitionError,
             Some(HorsiesErrorCategory::Config) => Self::ConfigurationError,
             Some(HorsiesErrorCategory::Registry) => Self::RegistryError,
@@ -587,7 +587,7 @@ mod tests {
         for (error, class) in [
             (HorsiesError::new("no code"), "HorsiesError"),
             (
-                HorsiesError::new("cycle").with_code(HorsiesErrorCode::WorkflowCycleDetected),
+                HorsiesError::new("cycle").with_code(HorsiesErrorCode::GraphCycleDetected),
                 "WorkflowValidationError",
             ),
             (

@@ -26,7 +26,7 @@ export type { ResilienceConfigInput, RetryAttempts } from "./resilience.ts";
 
 export type {
   HoursRetention,
-  PausedWorkflowExpiry,
+  PausedRunExpiry,
   QueueRetention,
   RetentionConfigInput,
   RetentionPeriod,

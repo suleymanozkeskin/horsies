@@ -286,9 +286,9 @@ fn daily_report(mut g: GraphWorkflowSpecBuilder) -> Result<GraphWorkflowSpec<usi
 | `send`, `send_with_options`, `resend` | `Result<TaskHandle<T, E>, TaskSendError>` |
 | `TaskHandle::get`, `Horsies::get_result` | `Result<TaskOutcome<T, E>, ReadError>` |
 | `TaskHandle::info`, `Horsies::get_task_info` | `Result<TaskInfo, ReadError>` |
-| Workflow start | `Result<GraphWorkflowHandle<T>, WorkflowStartError>` |
+| Workflow start | `Result<GraphWorkflowHandle<T>, RunStartError>` |
 | `GraphWorkflowHandle::get` | `Result<TaskOutcome<T, CustomCode>, GraphWorkflowReadError>` |
-| `GraphWorkflowHandle::status`, `cancel`, `pause`, `resume` | `HandleResult<_>` (`Result<_, WorkflowHandleError>`) |
+| `GraphWorkflowHandle::status`, `cancel`, `pause`, `resume` | `HandleResult<_>` (`Result<_, RunHandleError>`) |
 | Health reads on the app | `Result<_, DatabaseOperationError>` |
 | Config, registration, `provide` | `Result<_, HorsiesError>` (`HRS-xxx` codes) |
 | `check`, `check_live` | `Result<CheckPassed, ValidationReport>` |

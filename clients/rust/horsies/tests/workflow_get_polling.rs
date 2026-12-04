@@ -19,7 +19,7 @@ use chrono::{DateTime, Utc};
 use horsies::{
     task, AppConfig, GraphWorkflowBuilder, GraphWorkflowHandle, GraphWorkflowReadError,
     GraphWorkflowSpecBuilder, Horsies, SchemaMode, TaskError, TaskOutcome, WaitLimit,
-    WorkflowStatus,
+    RunState,
 };
 use horsies_core::core::lifecycle::{OwnedClaim, WorkflowSuccessOutcome};
 use horsies_core::{
@@ -164,7 +164,7 @@ async fn listener_refused_handle(
     let handle = register_one_node_builder(&mut reader, name).handle(workflow_id);
     let status = handle.status().await;
     assert!(
-        matches!(status, Ok(WorkflowStatus::Active)),
+        matches!(status, Ok(RunState::Active)),
         "the status of workflow {workflow_id}: {status:?}"
     );
     handle

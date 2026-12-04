@@ -11,7 +11,7 @@ use std::time::Duration;
 use horsies::{
     CustomCode, CustomErrorCode, GraphWorkflowHandle, GraphWorkflowSpec, GraphWorkflowSpecBuilder,
     HorsiesError, NoGraphOutput, NodeKey, NodeResult, OnError, SubWorkflowFailure, SuccessCase,
-    SuccessPolicy, TaskNode, TaskOutcome, TypedNodeRef, WorkflowNodeStatus, WorkflowStatus,
+    SuccessPolicy, TaskNode, TaskOutcome, TypedNodeRef, GraphNodeStatus, RunState,
 };
 use horsies_test_support::rows::{self, NodeRow};
 use horsies_test_support::tokio_postgres::Client;
@@ -116,7 +116,7 @@ fn subworkflow_failure<T: Debug, E: CustomErrorCode + Debug>(
         .sub_workflow()
         .unwrap_or_else(|| panic!("the error {error:?} is not a sub-workflow failure"));
     assert_eq!(failure.sub_workflow_id, child_id);
-    assert_eq!(failure.sub_workflow_summary.status, WorkflowStatus::Failed);
+    assert_eq!(failure.sub_workflow_summary.status, RunState::Failed);
     assert!(
         failure.sub_workflow_summary.failed_nodes >= 1,
         "the child has a failed task: {failure:?}"
@@ -195,7 +195,7 @@ async fn test_subworkflow_success_full_surface_matrix() {
     let infos = handle.nodes().await.expect("the node infos");
     assert_eq!(infos.len(), 1);
     let info = &infos[0];
-    assert_eq!(info.status, WorkflowNodeStatus::Completed);
+    assert_eq!(info.status, GraphNodeStatus::Completed);
     assert_eq!(info.child_run_id, Some(child_id));
     let Some(NodeResult::Outcome(TaskOutcome::Succeeded(value))) = &info.result else {
         panic!("the node info has no ok result: {:?}", info.result);
@@ -208,7 +208,7 @@ async fn test_subworkflow_success_full_surface_matrix() {
         .child_run_summary
         .as_ref()
         .expect("the summary of the ended child");
-    assert_eq!(summary.status, WorkflowStatus::Completed);
+    assert_eq!(summary.status, RunState::Completed);
     let output = summary
         .output
         .as_ref()
@@ -272,13 +272,13 @@ async fn test_subworkflow_failure_fail_policy_preserves_error_everywhere() {
     let infos = handle.nodes().await.expect("the node infos");
     assert_eq!(infos.len(), 1);
     let info = &infos[0];
-    assert_eq!(info.status, WorkflowNodeStatus::Failed);
+    assert_eq!(info.status, GraphNodeStatus::Failed);
     assert_eq!(info.child_run_id, Some(child_id));
     let summary = info
         .child_run_summary
         .as_ref()
         .expect("the summary of the ended child");
-    assert_eq!(summary.status, WorkflowStatus::Failed);
+    assert_eq!(summary.status, RunState::Failed);
     match &info.result {
         Some(NodeResult::Outcome(stored)) => {
             let _failure = subworkflow_failure(stored, child_id);
@@ -488,7 +488,7 @@ async fn test_parallel_subworkflows_preserve_independent_success_and_failure() {
     let _failure = subworkflow_failure(&failed_read, failed_child);
 
     let infos = handle.nodes().await.expect("the node infos");
-    let summaries: Vec<Option<WorkflowStatus>> = infos
+    let summaries: Vec<Option<RunState>> = infos
         .iter()
         .map(|info| {
             info.child_run_summary
@@ -498,10 +498,7 @@ async fn test_parallel_subworkflows_preserve_independent_success_and_failure() {
         .collect();
     assert_eq!(
         summaries,
-        vec![
-            Some(WorkflowStatus::Completed),
-            Some(WorkflowStatus::Failed)
-        ]
+        vec![Some(RunState::Completed), Some(RunState::Failed)]
     );
 }
 

@@ -12,7 +12,7 @@
 //! the client resolved.
 //!
 //! The core checks the depth limit before it asks: a child past
-//! [`crate::workflow_engine::start::MAX_SUBWORKFLOW_DEPTH`] fails its node,
+//! [`crate::workflow_engine::start::MAX_CHILD_GRAPH_DEPTH`] fails its node,
 //! and no source runs.
 
 use std::collections::BTreeMap;
