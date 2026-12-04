@@ -313,7 +313,10 @@ core stores its workflow row and node rows from it. A vector's `document` is
 the spec data; its `text` is Python's. Each object's members are in the order
 of the generated dataclasses (`kind` first in a tagged union). The vector
 `non_ascii_text` holds text outside ASCII in the name, the definition key,
-the task name and the node input.
+the task name and the node input. The vectors `allow_failed_all` and
+`allow_failed_only` hold the failure tolerance `ALL` and the tolerance `ONLY`
+with its list (`{"kind":"ONLY","dependencies":[0]}`); every other node holds
+`{"kind":"NONE"}`.
 
 - Python: `workflow_spec_data` and `workflow_spec_json`
   (`clients/python/horsies/core/workflows/spec_data.py`), which call
@@ -329,7 +332,8 @@ the task name and the node input.
 The Python test builds the dataclasses from each document; the core test
 reads each text into its spec and each refused text at its field path
 (`core_field_path`); the Rust client test builds every vector but
-`members_of_every_kind` with its DSL. That one (`args_from`, workflow context,
+`members_of_every_kind`, `allow_failed_all` and `allow_failed_only` with its
+DSL. The first of these (`args_from`, workflow context,
 encoded options, a sub-workflow node) is read by the core test; the Rust DSL
 writes those members with the same keys, in the same order.
 

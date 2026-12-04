@@ -20,7 +20,7 @@ use super::support::{
     seed_workflow, shared_pool, spec, start, sub_workflow_node, task_node, workflow,
     workflow_error_code, workflow_status, IsolatedDatabase, NodeSeed, ParentLink, WorkflowSeed,
 };
-use crate::core::workflow::node::JoinType;
+use crate::core::workflow::node::{FailedDependencyTolerance, JoinType};
 use crate::core::{OnError, RunState, SubWorkflowSummary, TaskResult, WorkflowSpec};
 use crate::test_support::child_specs::TestChildSpecs;
 use crate::test_support::sql::TestPool;
@@ -267,7 +267,7 @@ async fn an_allow_failed_dependencies_dependent_receives_the_err() {
         let mut dependent = task_node(1, "output_skipped_recover");
         dependent.dependencies = vec![0];
         dependent.args_from.insert("upstream".to_owned(), 0);
-        dependent.allow_failed_dependencies = true;
+        dependent.allow_failed_dependencies = FailedDependencyTolerance::All;
         let mut parent = spec(
             "output_skipped_recover_parent",
             vec![sub_workflow_node(0, &child.spec()), dependent],
@@ -299,7 +299,7 @@ async fn the_workflow_context_holds_the_named_outcome() {
     let mut dependent = task_node(1, "output_skipped_ctx_consume");
     dependent.dependencies = vec![0];
     dependent.workflow_context_from = Some(vec!["node_0".to_owned()]);
-    dependent.allow_failed_dependencies = true;
+    dependent.allow_failed_dependencies = FailedDependencyTolerance::All;
     let mut parent = spec(
         "output_skipped_ctx_parent",
         vec![sub_workflow_node(0, &skipped_output_child()), dependent],

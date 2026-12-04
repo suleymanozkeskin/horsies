@@ -62,6 +62,13 @@ export interface WorkflowRunSummary {
   wall_seconds: number | null;
 }
 
+/** The failed-dependency tolerance of a node: none, every dependency, or only
+ * the dependencies whose `node_index` is listed. */
+export type NodeAllowFailed =
+  | { kind: 'none' }
+  | { kind: 'all' }
+  | { kind: 'only'; dependency_indices: number[] };
+
 /** A single DAG node. `node_index` is the stable key; `node_id` is a label. */
 export interface WorkflowNode {
   node_index: number;
@@ -70,7 +77,7 @@ export interface WorkflowNode {
   node_status: WorkflowStatus;
   is_sub_workflow: boolean;
   sub_workflow_id: string | null;
-  allow_failed_dependencies: boolean;
+  allow_failed_dependencies: NodeAllowFailed;
   started_at: string | null;
   completed_at: string | null;
   /** Execution time only, in seconds, exact to the microsecond; null until

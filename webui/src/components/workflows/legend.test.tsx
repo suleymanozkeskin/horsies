@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 
 import { markText, TimingLegend, type LegendMark } from '@/components/workflows/legend';
 
-const MARKS: LegendMark[] = ['chain_edge', 'tolerant_join'];
+const MARKS: LegendMark[] = ['chain_edge', 'tolerant_join', 'partial_tolerant_join'];
 
 describe('TimingLegend', () => {
   it('lists the marks of the graph: the longest chain, then the tolerant join', () => {
@@ -12,6 +12,7 @@ describe('TimingLegend', () => {
     expect(screen.getAllByRole('listitem').map(item => item.textContent)).toEqual([
       'longest chain',
       'tolerant join',
+      'partial tolerant join',
     ]);
   });
 
@@ -22,6 +23,7 @@ describe('TimingLegend', () => {
       screen.getByText(text).closest('[aria-description]')?.getAttribute('aria-description');
     expect(described('longest chain')).toContain('decided the end of the run');
     expect(described('tolerant join')).toContain('runs even when a dependency failed');
+    expect(described('partial tolerant join')).toContain('dotted border');
   });
 
   it('never says critical path', () => {

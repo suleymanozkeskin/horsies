@@ -322,7 +322,7 @@ mod tests {
             workflow_context_from: None,
             queue: Some("default".to_owned()),
             priority,
-            allow_failed_dependencies: false,
+            allow_failed_dependencies: crate::core::workflow::node::FailedDependencyTolerance::None,
             join: crate::core::workflow::node::JoinType::All,
             min_success: None,
             good_until: None,

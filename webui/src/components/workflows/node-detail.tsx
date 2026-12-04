@@ -9,11 +9,12 @@ import { useTask } from '@/hooks/use-task';
 import { useWorkflowRun } from '@/hooks/use-workflow-run';
 import { useWorkflowTask } from '@/hooks/use-workflow-task';
 import { assertNever } from '@/lib/exhaustive';
-import type { TaskRow, WorkflowNode, WorkflowNodeDetail, WorkflowRunState } from '@/types/workflows';
+import type { NodeAllowFailed, TaskRow, WorkflowNode, WorkflowNodeDetail, WorkflowRunState } from '@/types/workflows';
 
 import { ChainBadge, NodeTimingSection } from './node-timing';
 import { residualState } from './residual';
 import { chainMembership, longestChain, type ChainMembership } from './run-timing';
+import { toleranceFact } from './tolerance';
 
 interface NodeDetailContentProps {
   workflowId: string;
@@ -56,6 +57,32 @@ function useChainMembership(workflowId: string, taskIndex: number): ChainRead {
       };
 }
 
+/** The mark of a node that tolerates a failed dependency: dashed for all, dotted
+ * for only, with the tolerated dependencies in its hint. A node that tolerates
+ * nothing has no mark. */
+function ToleranceBadge({
+  allow,
+  nodes,
+}: {
+  allow: NodeAllowFailed;
+  nodes: readonly WorkflowNode[];
+}) {
+  const fact = toleranceFact(allow, nodes);
+  if (fact === null) {
+    return null;
+  }
+  const border = allow.kind === 'only' ? 'border-dotted' : 'border-dashed';
+  return (
+    <Hint text={fact}>
+      <span
+        className={`rounded-full border ${border} border-hairline-strong px-2 py-0.5 text-10 text-muted-foreground`}
+      >
+        {allow.kind === 'only' ? 'partial tolerant join' : 'tolerant join'}
+      </span>
+    </Hint>
+  );
+}
+
 /** The state of a task read that holds no task. */
 function taskReadText(isError: boolean, isLoading: boolean): string {
   if (isError) {
@@ -89,6 +116,7 @@ export function NodeDetailContent({
   const drillId = node.is_sub_workflow ? node.sub_workflow_id : null;
   const { detail } = useWorkflowTask(workflowId, node.node_index);
   const chainRead = useChainMembership(workflowId, node.node_index);
+  const runNodes = useWorkflowRun(workflowId).detail?.nodes ?? [];
 
   const leaf = detail?.task_row ?? null;
   const nodeError = detail?.node_error;
@@ -110,13 +138,7 @@ export function NodeDetailContent({
               {RESIDUAL_COPY[residual].badge}
             </span>
           )}
-          {node.allow_failed_dependencies && (
-            <Hint text="Tolerant join: the node runs even when a dependency failed. The graph draws it with a dashed border.">
-              <span className="rounded-full border border-dashed border-hairline-strong px-2 py-0.5 text-10 text-muted-foreground">
-                tolerant join
-              </span>
-            </Hint>
-          )}
+          <ToleranceBadge allow={node.allow_failed_dependencies} nodes={runNodes} />
           {task.kind !== 'task' && (
             <Hint text={`The task of the node: ${node.task_name}.`} className="min-w-0">
               <span className="block min-w-0 break-all font-mono text-xs text-muted-foreground">

@@ -1,9 +1,9 @@
 import { Hint } from '@/components/ui/hint';
 import { assertNever } from '@/lib/exhaustive';
 
-/** A mark of the graph: the bold edges of the longest chain, and the dashed
- * border of a tolerant join. */
-export type LegendMark = 'chain_edge' | 'tolerant_join';
+/** A mark of the graph: the bold edges of the longest chain, the dashed
+ * border of a tolerant join, and the dotted border of a partial one. */
+export type LegendMark = 'chain_edge' | 'tolerant_join' | 'partial_tolerant_join';
 
 function MarkSwatch({ mark }: { mark: LegendMark }) {
   switch (mark) {
@@ -17,6 +17,8 @@ function MarkSwatch({ mark }: { mark: LegendMark }) {
       );
     case 'tolerant_join':
       return <span className="inline-block h-2.5 w-3 rounded-sm border border-dashed border-foreground" aria-hidden />;
+    case 'partial_tolerant_join':
+      return <span className="inline-block h-2.5 w-3 rounded-sm border border-dotted border-foreground" aria-hidden />;
     default:
       return assertNever(mark, 'legend mark');
   }
@@ -34,6 +36,12 @@ export function markText(mark: LegendMark): { label: string; meaning: string } {
       return {
         label: 'tolerant join',
         meaning: 'A node with a dashed border runs even when a dependency failed.',
+      };
+    case 'partial_tolerant_join':
+      return {
+        label: 'partial tolerant join',
+        meaning:
+          'A node with a dotted border runs when the listed dependencies failed. Another failed dependency skips it.',
       };
     default:
       return assertNever(mark, 'legend mark');

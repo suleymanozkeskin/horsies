@@ -290,6 +290,21 @@ pub struct WorkflowRunSummary {
     pub wall_seconds: Option<TimeDelta>,
 }
 
+/// Which dependencies that ended `FAILED` or `SKIPPED` a node runs after,
+/// tagged by `kind`: `none`, a failed or skipped dependency skips the node;
+/// `all`, the node runs after every dependency ended; `only`, the
+/// dependencies at `dependency_indices` (strictly ascending, at least one)
+/// are tolerated and every other dependency is strict. Only join `all`
+/// reads it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum NodeAllowFailed {
+    None,
+    All,
+    Only { dependency_indices: Vec<i32> },
+}
+
 /// One node of a run (Python `WorkflowNodeSummary`). `timing` is the phase
 /// timing of the node. `execution_seconds` is the run time of the node: to
 /// now while it runs, to `completed_at` once it finished, else `None`; it
@@ -303,7 +318,7 @@ pub struct WorkflowNodeSummary {
     pub node_status: String,
     pub is_sub_workflow: bool,
     pub sub_workflow_id: Option<Uuid>,
-    pub allow_failed_dependencies: bool,
+    pub allow_failed_dependencies: NodeAllowFailed,
     #[serde(serialize_with = "time_text::optional_utc")]
     pub started_at: Option<DateTime<Utc>>,
     #[serde(serialize_with = "time_text::optional_utc")]

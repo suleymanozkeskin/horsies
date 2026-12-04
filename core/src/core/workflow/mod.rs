@@ -13,7 +13,10 @@ pub use handle_types::{
     HandleOperation, HandleResult, WorkflowHandleError, WorkflowHandleErrorCode,
 };
 pub use meta::WorkflowMetadata;
-pub use node::{AnyNode, JoinType, NodeKey, SubWorkflowParameters};
+pub use node::{
+    AnyNode, FailedDependencyTolerance, JoinType, NodeKey, StoredToleranceRefused,
+    SubWorkflowParameters, ToleratedDependencies,
+};
 pub use policy::{SuccessCase, SuccessPolicy};
 pub use spec::WorkflowSpec;
 pub use start_types::{

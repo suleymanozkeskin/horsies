@@ -98,7 +98,8 @@ impl std::fmt::Display for RunState {
 /// State machine:
 ///   PENDING → READY → ENQUEUED → RUNNING → COMPLETED
 ///                                         → FAILED
-///                   → SKIPPED (deps failed and allow_failed_dependencies=False)
+///                   → SKIPPED (a dependency that the node does not tolerate
+///                     ended FAILED or SKIPPED)
 #[derive(
     Debug,
     Clone,

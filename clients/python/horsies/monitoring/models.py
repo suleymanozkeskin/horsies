@@ -1001,6 +1001,38 @@ class WorkflowRunSummary(BaseModel):
     wall_seconds: float | None
 
 
+class NodeAllowFailedNone(BaseModel):
+    """The node tolerates no failed or skipped dependency."""
+
+    model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True)
+
+    kind: Literal['none'] = 'none'
+
+
+class NodeAllowFailedAll(BaseModel):
+    """The node tolerates every failed or skipped dependency."""
+
+    model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True)
+
+    kind: Literal['all'] = 'all'
+
+
+class NodeAllowFailedOnly(BaseModel):
+    """The node tolerates a failed or skipped dependency only when its ``node_index`` is in ``dependency_indices``."""
+
+    model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True)
+
+    kind: Literal['only'] = 'only'
+    dependency_indices: list[int]
+
+
+NodeAllowFailed = Annotated[
+    NodeAllowFailedNone | NodeAllowFailedAll | NodeAllowFailedOnly,
+    Field(discriminator='kind'),
+]
+"""The failed-dependency tolerance of a node."""
+
+
 class WorkflowNodeSummary(BaseModel):
     """A single node in a run's DAG. ``node_index`` is the stable key.
 
@@ -1018,7 +1050,7 @@ class WorkflowNodeSummary(BaseModel):
     node_status: str
     is_sub_workflow: bool
     sub_workflow_id: str | None
-    allow_failed_dependencies: bool
+    allow_failed_dependencies: NodeAllowFailed
     started_at: datetime | None
     completed_at: datetime | None
     execution_seconds: float | None

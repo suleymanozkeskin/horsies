@@ -13,7 +13,7 @@ use super::support::{
     worker_phase_one, worker_phase_two, workflow_status, IsolatedDatabase, NodeReport,
     RunningNodeTask, PORT_QUEUE,
 };
-use crate::core::workflow::node::JoinType;
+use crate::core::workflow::node::{FailedDependencyTolerance, JoinType};
 use crate::core::{AnyNode, OnError, TaskResult, WorkflowSpec};
 use crate::test_support::child_specs::TestChildSpecs;
 use crate::test_support::sql::{self, TestPool};
@@ -432,7 +432,7 @@ async fn an_allow_failed_dependencies_sink_gets_both_results_one_failed() {
     let mut sink = after(3, &[1, 2]);
     sink.args_from.insert("b_result".to_owned(), 1);
     sink.args_from.insert("c_result".to_owned(), 2);
-    sink.allow_failed_dependencies = true;
+    sink.allow_failed_dependencies = FailedDependencyTolerance::All;
     let workflow_id = run(&pool, &diamond("diamond_afd_args", sink)).await;
 
     succeed(&pool, workflow_id, 0).await;
@@ -518,7 +518,7 @@ async fn a_quorum_sink_is_enqueued_while_other_dependencies_still_run() {
 fn recovery(index: usize, source: usize) -> AnyNode {
     let mut node = after(index, &[source]);
     node.args_from.insert("input_result".to_owned(), source);
-    node.allow_failed_dependencies = true;
+    node.allow_failed_dependencies = FailedDependencyTolerance::All;
     node
 }
 

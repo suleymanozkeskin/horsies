@@ -9,20 +9,21 @@ import { assertNever } from '@/lib/exhaustive';
 import { formatDuration, formatMilliseconds } from '@/lib/format-duration';
 import { statusColorVar } from '@/lib/status-utils';
 import type { NodeTiming } from '@/types/timing';
-import type { WorkflowStatus } from '@/types/workflows';
+import type { NodeAllowFailed, WorkflowStatus } from '@/types/workflows';
 
 import { NODE_H, NODE_W } from './layout';
 import type { ResidualState } from './residual';
 import { nodeFacts, nodeTime, type NodeFact } from './run-timing';
 import { nodeTimingIsOpen } from './timeline-geometry';
+import { toleranceBorderStyle } from './tolerance';
 
 export interface WorkflowNodeData extends Record<string, unknown> {
   label: string;
   taskName: string;
   status: WorkflowStatus;
   isSubworkflow: boolean;
-  /** Tolerant join — runs even if dependencies failed. Rendered dashed. */
-  allowFailedDependencies: boolean;
+  /** Tolerant join: runs even if dependencies failed. Dashed for all, dotted for only. */
+  allowFailedDependencies: NodeAllowFailed;
   /** Execution time only; null while queued. */
   execS: number | null;
   /** True when this node has a drillable subworkflow run. */
@@ -211,8 +212,8 @@ function WorkflowNodeCardImpl({ data, selected }: NodeProps<WorkflowFlowNode>) {
         width: NODE_W,
         height: NODE_H,
         borderColor: selected ? 'var(--ring)' : 'var(--border)',
-        borderWidth: selected ? 2 : data.allowFailedDependencies ? 1 : 0,
-        borderStyle: data.allowFailedDependencies ? 'dashed' : 'solid',
+        borderWidth: selected ? 2 : data.allowFailedDependencies.kind === 'none' ? 0 : 1,
+        borderStyle: toleranceBorderStyle(data.allowFailedDependencies),
         background: `color-mix(in oklab, ${color} 8%, var(--card))`,
         cursor: data.drillable ? 'pointer' : 'default',
         opacity: data.dimmed ? 0.35 : 1,
