@@ -1,8 +1,8 @@
-// The workflow context of a posted run input. For a task with `workflowContext: true`, the core's child host writes the
+// The graph context of a posted run input. For a task with `graphContext: true`, the core's child host writes the
 // context of the run's node into the input member `workflow_context` (`build_task_input`, `core/src/worker/execution.rs`)
-// when the node names `workflowContextFrom`; for any other run of the task the input has no such member. The child
+// when the node names `graphContextFrom`; for any other run of the task the input has no such member. The child
 // takes the member out before the decode with the contract's parameters, which refuse an undeclared key, and gives its
-// value as `runtime.workflowContext`. For a task that takes no context the core writes no member, and the input decodes
+// value as `runtime.graphContext`. For a task that takes no context the core writes no member, and the input decodes
 // as it is.
 
 import { isTreeObject, treeObjectWithout, type TreeValue } from "../codec/number-text.ts";
@@ -11,25 +11,25 @@ import { ok, type Result } from "../wire/result.ts";
 import { unreachable } from "../wire/unreachable.ts";
 import {
   type ContextRefused,
-  NO_WORKFLOW_CONTEXT,
-  type RuntimeWorkflowContext,
-  workflowContextOfTree,
+  NO_GRAPH_CONTEXT,
+  type RuntimeGraphContext,
+  graphContextOfTree,
 } from "../workflow/context.ts";
 
-/** The input member that holds the workflow context (the core's `WORKFLOW_CONTEXT_FIELD`). */
+/** The input member that holds the graph context (the core's `WORKFLOW_CONTEXT_FIELD`). */
 export const WORKFLOW_CONTEXT_MEMBER = "workflow_context";
 
-/** A run input split into the parameters that the contract decodes and the workflow context of the runtime. */
-export type WorkflowInput = { readonly parameters: TreeValue; readonly context: RuntimeWorkflowContext };
+/** A run input split into the parameters that the contract decodes and the graph context of the runtime. */
+export type WorkflowInput = { readonly parameters: TreeValue; readonly context: RuntimeGraphContext };
 
 /**
- * The parameters and the workflow context of the input tree `tree` of a task with the context use `use`. A context
+ * The parameters and the graph context of the input tree `tree` of a task with the context use `use`. A context
  * member that does not read is `ContextRefused`; the input then has no parameters to decode. Pure.
  */
 export function workflowInputOf(tree: TreeValue, use: ContextUse): Result<WorkflowInput, ContextRefused> {
   switch (use) {
     case "noContext":
-      return ok({ parameters: tree, context: NO_WORKFLOW_CONTEXT });
+      return ok({ parameters: tree, context: NO_GRAPH_CONTEXT });
     case "takesContext":
       return contextInput(tree);
     default:
@@ -43,10 +43,10 @@ function contextInput(tree: TreeValue): Result<WorkflowInput, ContextRefused> {
   const member = isTreeObject(tree) ? tree[WORKFLOW_CONTEXT_MEMBER] : undefined;
 
   if (member === undefined || !isTreeObject(tree)) {
-    return ok({ parameters: tree, context: NO_WORKFLOW_CONTEXT });
+    return ok({ parameters: tree, context: NO_GRAPH_CONTEXT });
   }
 
-  const read = workflowContextOfTree(member);
+  const read = graphContextOfTree(member);
 
   if (!read.ok) {
     return read;

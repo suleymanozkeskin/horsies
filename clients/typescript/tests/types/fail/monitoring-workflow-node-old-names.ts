@@ -3,15 +3,15 @@
 // status of a node is `WorkflowNodeStatus`; one attempt row is `TaskAttemptDetail`; the node of a handle is
 // `GraphNodeInfo`; the child counts of a summary are `totalNodes`, ...; the node of a context is `nodeIndex`.
 
-import type { Horsies, SubWorkflowSummary, TaskSortField } from "../../../horsies/src/index.ts";
-import type { RuntimeWorkflowContext } from "../../../horsies/src/index.ts";
+import type { Horsies, ChildRunSummary, TaskSortField } from "../../../horsies/src/index.ts";
+import type { RuntimeGraphContext } from "../../../horsies/src/index.ts";
 
 import type { TaskStatsQuery } from "../../../horsies/src/index.ts";
 import type { WorkflowTaskStatus } from "../../../horsies/src/index.ts";
 import type { TaskAttemptInfo } from "../../../horsies/src/index.ts";
 import type { WorkflowTaskInfo } from "../../../horsies/src/index.ts";
 
-export async function reads(app: Horsies, summary: SubWorkflowSummary, context: RuntimeWorkflowContext): Promise<number> {
+export async function reads(app: Horsies, summary: ChildRunSummary, context: RuntimeGraphContext): Promise<number> {
   await app.monitoring.taskStats();
 
   const field: TaskSortField = "queueName";

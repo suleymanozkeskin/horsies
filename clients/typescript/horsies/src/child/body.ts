@@ -3,8 +3,8 @@
 //
 // 1. The input decodes with the contract's parameters, in the worker form (defaults filled). A refusal is
 //    `WORKER_SERIALIZATION_ERROR`: its text names the input, the field path and the kind of the failure, never a
-//    value. In a child, the `workflow_context` member of the input of a task with `workflowContext: true` is taken out
-//    first and given as the runtime's `workflowContext` (`workflow-input.ts`); a member that does not read is
+//    value. In a child, the `workflow_context` member of the input of a task with `graphContext: true` is taken out
+//    first and given as the runtime's `graphContext` (`workflow-input.ts`); a member that does not read is
 //    `WORKER_SERIALIZATION_ERROR` too, as the Rust client's input decode gives it.
 // 2. The body runs inside the run store, with the run held in the loop marks for its synchronous part, through the
 //    body observer. Its second argument is one frozen object: the own members of the run's runtime and the
@@ -643,11 +643,11 @@ function serializationMessageOutcome(taskName: string, side: "input" | "output",
 }
 
 /**
- * `WORKER_SERIALIZATION_ERROR` for an input whose `workflow_context` member does not read as a workflow context: the text
+ * `WORKER_SERIALIZATION_ERROR` for an input whose `workflow_context` member does not read as a graph context: the text
  * names the member and the rule, never a value. Pure.
  */
 function contextRefusedOutcome(taskName: string, refused: ContextRefused): StoredBodyOutcome {
-  const message = `task input does not decode as ${taskName}.input: the workflow context ${refused.member}: ${refused.detail}`;
+  const message = `task input does not decode as ${taskName}.input: the graph context ${refused.member}: ${refused.detail}`;
 
   return errorOutcome(
     {

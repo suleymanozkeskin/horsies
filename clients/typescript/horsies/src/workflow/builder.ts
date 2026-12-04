@@ -63,7 +63,7 @@ export type RecordedOptions = {
   readonly queue?: string;
   readonly priority?: number;
   readonly goodUntil?: Temporal.Instant;
-  readonly workflowContextFrom?: readonly AnyNode[];
+  readonly graphContextFrom?: readonly AnyNode[];
 };
 
 /** One node as the build gave it. The input and the options are the given values, not checked. */

@@ -46,7 +46,7 @@ export {
   type UpstreamValue,
 } from "./node.ts";
 
-export type { ContextReadError, RuntimeWorkflowContext, WorkflowContext } from "./context.ts";
+export type { ContextReadError, RuntimeGraphContext, GraphContext } from "./context.ts";
 
 export type { NodeResult, GraphWorkflowHandle, GraphWorkflowHandleBase, GraphWorkflowHandleById, GraphNodeInfo } from "./handle.ts";
 

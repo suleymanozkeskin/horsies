@@ -247,7 +247,7 @@ function checkedNode(
     staticInput: input.staticInput,
     dependencies: dependenciesOf(context.session, node, input.argsFrom),
     argsFrom: input.argsFrom,
-    workflowContextFrom: (node.options.workflowContextFrom ?? []).map((source) => source.nodeId),
+    graphContextFrom: (node.options.graphContextFrom ?? []).map((source) => source.nodeId),
     allowFailedDependencies: node.options.allowFailedDependencies === true,
     join: joinOf(node.options),
     body,
@@ -334,7 +334,7 @@ function contextFindings(
   use: ContextUse,
   dependencies: ReadonlySet<number>,
 ): readonly SpecFinding[] {
-  const sources = node.options.workflowContextFrom ?? [];
+  const sources = node.options.graphContextFrom ?? [];
 
   if (sources.length === 0) {
     return [];
@@ -344,9 +344,9 @@ function contextFindings(
     return [
       finding(
         HorsiesErrorCode.WORKFLOW_CONTEXT_PARAMETER_MISSING,
-        `${context.place} workflowContextFrom`,
-        "workflowContextFrom is given, but the task takes no workflow context",
-        ["define the task with workflowContext: true, or remove workflowContextFrom"],
+        `${context.place} graphContextFrom`,
+        "graphContextFrom is given, but the task takes no graph context",
+        ["define the task with graphContext: true, or remove graphContextFrom"],
       ),
     ];
   }
@@ -356,7 +356,7 @@ function contextFindings(
     .map((source) =>
       finding(
         HorsiesErrorCode.WORKFLOW_INVALID_CONTEXT_FROM,
-        `${context.place} workflowContextFrom`,
+        `${context.place} graphContextFrom`,
         `the context source "${source.nodeId}" is not a dependency`,
         ["add the node to waitsFor"],
       ),

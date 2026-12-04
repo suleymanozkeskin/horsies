@@ -48,9 +48,9 @@ const charge = defineTask({
 const produce = defineTask({ name: "produce", input: {}, output: h.int() });
 
 /** A task that takes the workflow context. */
-const audit = defineTask({ name: "audit", input: {}, output: h.int(), workflowContext: true });
+const audit = defineTask({ name: "audit", input: {}, output: h.int(), graphContext: true });
 
-/** The stored form of the context of a node whose `workflowContextFrom` names the node `produce`, which returned 10. */
+/** The stored form of the context of a node whose `graphContextFrom` names the node `produce`, which returned 10. */
 const STORED_CONTEXT: StoredWorkflowContext = {
   workflow_id: "0190a5b2-7c3d-7e4f-8a9b-0c1d2e3f4a5d",
   task_index: 1,
@@ -142,21 +142,21 @@ describe("TaskRuntime.forTest", () => {
   });
 
   test("a stored workflow context is the runtime's context", () => {
-    const forTest = TaskRuntime.forTest({ taskId: TASK_ID, attempt: attempt(1), workflowContext: STORED_CONTEXT });
-    const context = forTest.workflowContext.kind === "context" ? forTest.workflowContext.context : assert.fail("no context");
+    const forTest = TaskRuntime.forTest({ taskId: TASK_ID, attempt: attempt(1), graphContext: STORED_CONTEXT });
+    const context = forTest.graphContext.kind === "context" ? forTest.graphContext.context : assert.fail("no context");
 
     assert.deepEqual([context.nodeIndex, context.taskName], [1, "audit"]);
     assert.deepEqual(context.resultFor("produce", produce), { ok: true, value: { kind: "succeeded", value: 10 } });
   });
 
   test("no workflow context is noContext, as a run outside a workflow", () => {
-    assert.deepEqual(runtime().workflowContext, { kind: "noContext" });
+    assert.deepEqual(runtime().graphContext, { kind: "noContext" });
   });
 
   test("a stored form that the context reader refuses throws TypeError with the member and the rule", () => {
     assert.throws(
-      () => TaskRuntime.forTest({ taskId: TASK_ID, attempt: attempt(1), workflowContext: { ...STORED_CONTEXT, task_index: -1 } }),
-      { name: "TypeError", message: "horsies: TaskRuntime.forTest: workflowContext.task_index: not an integer of 0 or more" },
+      () => TaskRuntime.forTest({ taskId: TASK_ID, attempt: attempt(1), graphContext: { ...STORED_CONTEXT, task_index: -1 } }),
+      { name: "TypeError", message: "horsies: TaskRuntime.forTest: graphContext.task_index: not an integer of 0 or more" },
     );
   });
 
@@ -167,11 +167,11 @@ describe("TaskRuntime.forTest", () => {
 
     for (const value of values) {
       // SAFETY: the test gives a stored result outside `JsonValue` on purpose: the writer refuses it.
-      const workflowContext = { ...STORED_CONTEXT, results_by_id: { produce: value as never } };
+      const graphContext = { ...STORED_CONTEXT, results_by_id: { produce: value as never } };
 
-      assert.throws(() => TaskRuntime.forTest({ taskId: TASK_ID, attempt: attempt(1), workflowContext }), {
+      assert.throws(() => TaskRuntime.forTest({ taskId: TASK_ID, attempt: attempt(1), graphContext }), {
         name: "TypeError",
-        message: /^horsies: TaskRuntime\.forTest: the workflowContext is not storable: /u,
+        message: /^horsies: TaskRuntime\.forTest: the graphContext is not storable: /u,
       });
     }
   });
@@ -197,7 +197,7 @@ describe("implementation.run", () => {
         message: "retry later",
         data: { wait: 30 },
         exception: null,
-        subWorkflow: null,
+        childRun: null,
       },
     });
   });
@@ -247,7 +247,7 @@ describe("implementation.run", () => {
     const implementation = implementationOf(
       audit,
       (_input, runtime) => {
-        const context = runtime.workflowContext;
+        const context = runtime.graphContext;
         const produced = context.kind === "context" ? context.context.resultFor("produce", produce) : undefined;
 
         return runtime.ok(produced?.ok === true && produced.value.kind === "succeeded" ? produced.value.value + 1 : 0);
@@ -255,7 +255,7 @@ describe("implementation.run", () => {
       [],
     );
 
-    const withContext = TaskRuntime.forTest({ taskId: TASK_ID, attempt: attempt(1), workflowContext: STORED_CONTEXT });
+    const withContext = TaskRuntime.forTest({ taskId: TASK_ID, attempt: attempt(1), graphContext: STORED_CONTEXT });
 
     assert.deepEqual(await implementation.run({}, withContext), { kind: "succeeded", value: 11 });
     assert.deepEqual(await implementation.run({}, runtime()), { kind: "succeeded", value: 0 });
@@ -288,7 +288,7 @@ describe("the result blocks of a test run", () => {
         message: RESULT_OVER_BOUND_MESSAGE,
         data: { [RESULT_OVER_BOUND_TASK_NAME_KEY]: "text_out", [RESULT_OVER_BOUND_BYTES_KEY]: MAX_RESULT_VALUE_BYTES },
         exception: null,
-        subWorkflow: null,
+        childRun: null,
       },
     });
     assert.equal(RESULT_OVER_BOUND_MESSAGE, `the result is above the ${String(MAX_RESULT_VALUE_BYTES)} byte bound`);

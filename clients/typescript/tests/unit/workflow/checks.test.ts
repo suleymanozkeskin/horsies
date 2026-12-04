@@ -17,7 +17,7 @@ const ping = defineTask({ name: "ping", input: {}, output: h.int() });
 const add = defineTask({ name: "add", input: { a: h.int(), b: h.taskOutcome(ping) }, output: h.int() });
 const pair = defineTask({ name: "pair", input: { x: h.taskOutcome(ping), y: h.taskOutcome(ping) }, output: h.int() });
 const say = defineTask({ name: "say", input: { text: h.string() }, output: h.string() });
-const audit = defineTask({ name: "audit", input: {}, output: h.null(), workflowContext: true });
+const audit = defineTask({ name: "audit", input: {}, output: h.null(), graphContext: true });
 const maybe = defineTask({ name: "maybe", input: { first: h.taskOutcome(ping).optional() }, output: h.int() });
 const tasks = [ping, add, pair, say, audit, maybe];
 
@@ -117,7 +117,7 @@ describe("the builder", () => {
     assert.equal(spec.nodes[1]?.staticInput, "{}");
   });
 
-  test("valid node options: join, allowFailedDependencies, workflowContextFrom, queue, priority and goodUntil", () => {
+  test("valid node options: join, allowFailedDependencies, graphContextFrom, queue, priority and goodUntil", () => {
     const urgentPing = defineTask({ name: "urgent_ping", queue: "urgent", input: {}, output: h.int() });
 
     const urgentAudit = defineTask({
@@ -125,7 +125,7 @@ describe("the builder", () => {
       queue: "urgent",
       input: {},
       output: h.null(),
-      workflowContext: true,
+      graphContext: true,
     });
 
     const custom = viewOf([urgentPing, urgentAudit], [], {
@@ -151,7 +151,7 @@ describe("the builder", () => {
               {
                 nodeId: "audit",
                 waitsFor: [one, two],
-                workflowContextFrom: [two],
+                graphContextFrom: [two],
                 allowFailedDependencies: true,
                 join: { kind: "quorum", minSuccess: 2 },
               },
@@ -178,7 +178,7 @@ describe("the builder", () => {
       deadline: { kind: "until", epochMicros: 1_786_525_812_654_321n },
     });
     assert.deepEqual(spec.nodes[2]?.join, { kind: "quorum", minSuccess: 2 });
-    assert.deepEqual(spec.nodes[2]?.workflowContextFrom, ["two"]);
+    assert.deepEqual(spec.nodes[2]?.graphContextFrom, ["two"]);
     assert.equal(spec.nodes[2]?.allowFailedDependencies, true);
   });
 });
@@ -252,7 +252,7 @@ describe("refused node options", () => {
         (w) => {
           const source = w.task(ping, {}, { nodeId: "source" });
 
-          return { output: w.task(audit, {}, { nodeId: "audit", workflowContextFrom: [source] }) };
+          return { output: w.task(audit, {}, { nodeId: "audit", graphContextFrom: [source] }) };
         },
         "flow",
         h.null(),
@@ -264,13 +264,13 @@ describe("refused node options", () => {
     assert.deepEqual(codes, ["HRS-009"]);
   });
 
-  test("workflowContextFrom on a task that takes no workflow context: HRS-010", () => {
+  test("graphContextFrom on a task that takes no workflow context: HRS-010", () => {
     const codes = findingCodes(
       flow((w) => {
         const source = w.task(ping, {}, { nodeId: "source" });
 
-        // SAFETY: the types refuse workflowContextFrom here; the check refuses it at run time too.
-        return { output: w.task(ping, {}, { nodeId: "ping", waitsFor: [source], workflowContextFrom: [source] } as never) };
+        // SAFETY: the types refuse graphContextFrom here; the check refuses it at run time too.
+        return { output: w.task(ping, {}, { nodeId: "ping", waitsFor: [source], graphContextFrom: [source] } as never) };
       }),
       {},
       view,

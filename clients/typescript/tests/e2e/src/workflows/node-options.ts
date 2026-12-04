@@ -27,9 +27,9 @@ export type PlannedOptions<Id extends string, J extends JoinType> = {
   readonly queue?: string;
 };
 
-/** The options of a node with context sources: a task with `workflowContext: true`. */
+/** The options of a node with context sources: a task with `graphContext: true`. */
 export type ContextOptions<Id extends string, J extends JoinType> = PlannedOptions<Id, J> & {
-  readonly workflowContextFrom: readonly AnyNode[];
+  readonly graphContextFrom: readonly AnyNode[];
 };
 
 /**
@@ -56,5 +56,5 @@ export function contextNode<const Id extends string, const J extends JoinType = 
   sources: readonly AnyNode[],
   plan: NodePlan<J> = {},
 ): ContextOptions<Id, NoInfer<J>> {
-  return { ...node(nodeId, plan), workflowContextFrom: sources };
+  return { ...node(nodeId, plan), graphContextFrom: sources };
 }

@@ -107,7 +107,7 @@ function specNode(node: CheckedNode, facts: ConversionFacts): SpecNode {
     input_json: node.staticInput,
     dependencies: node.dependencies,
     args_from: node.argsFrom,
-    workflow_context_from: node.workflowContextFrom,
+    workflow_context_from: node.graphContextFrom,
     allow_failed_dependencies: node.allowFailedDependencies,
     join: join(node.join),
     body: body(node.name, node.body, facts),

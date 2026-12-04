@@ -1,5 +1,5 @@
 // expect: TS2322 at 13
-// workflowContextFrom on a task that does not take the workflow context.
+// graphContextFrom on a task that does not take the workflow context.
 
 import { defineTask, h } from "../../../horsies/src/index.ts";
 import { defineGraphWorkflowBuilder } from "../../../horsies/src/workflow/public.ts";
@@ -10,5 +10,5 @@ const audit = defineTask({ name: "audit", input: {}, output: h.null() });
 export const flow = defineGraphWorkflowBuilder({ name: "flow", outputType: h.null(), parameters: {} }, (w) => {
   const pinged = w.task(ping, {}, { nodeId: "ping" });
 
-  return { output: w.task(audit, {}, { nodeId: "audit", waitsFor: [pinged], workflowContextFrom: [pinged] }) };
+  return { output: w.task(audit, {}, { nodeId: "audit", waitsFor: [pinged], graphContextFrom: [pinged] }) };
 });

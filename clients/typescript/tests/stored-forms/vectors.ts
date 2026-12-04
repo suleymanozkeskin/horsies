@@ -585,12 +585,12 @@ export function taskErrorOf(error: ErrorNotation, storedData?: Notation): TaskEr
     message: error.message,
     data: storedData ?? error.data,
     exception: error.exception === null ? null : exceptionOf(error.exception),
-    subWorkflow:
+    childRun:
       subWorkflow === undefined
         ? null
         : {
-            workflowId: subWorkflow.id,
-            summary: {
+            childRunId: subWorkflow.id,
+            childRunSummary: {
               status: workflowStatus(subWorkflow.summary["status"]),
               output: subWorkflow.summary["output"] ?? null,
               errorSummary: textOrNull(subWorkflow.summary["error_summary"]),

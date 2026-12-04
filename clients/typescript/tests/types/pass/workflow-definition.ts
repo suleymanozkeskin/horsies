@@ -1,6 +1,6 @@
 // Compile-pass cases of the sketch's workflow definitions (sections 5.1 and 5.2): a parameter takes a value or, when
 // declared h.taskOutcome(contract), an upstream node; joins; a success policy; sub-workflows with and without params; a
-// task that takes the workflow context names workflowContextFrom.
+// task that takes the workflow context names graphContextFrom.
 
 import { defineTask, h, type ParameterSchemas } from "../../../horsies/src/index.ts";
 import {
@@ -45,7 +45,7 @@ const quoteShipping = defineTask({
 });
 
 const pickCarrier = defineTask({ name: "pick_carrier", input: {}, output: h.string() });
-const audit = defineTask({ name: "audit", input: {}, output: h.null(), workflowContext: true });
+const audit = defineTask({ name: "audit", input: {}, output: h.null(), graphContext: true });
 
 const sampleOrder = { orderId: "0190a5b2-7c3d-7e4f-8a9b-0c1d2e3f4a5b", lines: ["a"] };
 
@@ -62,7 +62,7 @@ export const fulfilOrder = defineGraphWorkflowBuilder(
     const charged = w.task(chargePayment, { order: validated }, { nodeId: "charge", waitsFor: [reserved] });
 
     w.task(sendReceipt, { receipt: charged }, { nodeId: "notify", allowFailedDependencies: true });
-    w.task(audit, {}, { nodeId: "audit", waitsFor: [charged], workflowContextFrom: [charged] });
+    w.task(audit, {}, { nodeId: "audit", waitsFor: [charged], graphContextFrom: [charged] });
 
     return { output: charged, onError: "fail" };
   },

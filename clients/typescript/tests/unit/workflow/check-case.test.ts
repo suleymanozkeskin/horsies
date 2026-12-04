@@ -29,7 +29,7 @@ const FAILURE: TaskError<"NO_PRICE"> = Object.freeze({
   message: "no price",
   data: null,
   exception: null,
-  subWorkflow: null,
+  childRun: null,
 });
 
 /** The compiled params of a params contract with a plain `region` and the outcome params of `outcomes`. */

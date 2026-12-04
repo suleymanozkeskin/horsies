@@ -74,7 +74,7 @@ describe("stored task error rules", () => {
       message: null,
       data: null,
       exception: null,
-      subWorkflow: null,
+      childRun: null,
     });
   });
 
@@ -97,7 +97,7 @@ describe("stored task error rules", () => {
     const head = `{"error_code":{"__builtin_task_code__":"CHILD_RUN_FAILED"},"child_run_id":"${id}"`;
     const outcome = outcomeOf(JSON_KIND, `${ERROR_HEAD}${head},"child_run_summary":${summary}}}`);
 
-    assert(outcome.kind === "failed" && outcome.error.subWorkflow?.summary.output === null);
+    assert(outcome.kind === "failed" && outcome.error.childRun?.childRunSummary.output === null);
     assert.equal(errorRule(`${head}}`), "ErrorMissingField");
     assert.equal(errorRule(`${head},"child_run_summary":{"status":"DONE"}}`), "ErrorFieldInvalid");
     assert.equal(errorRule(`${head},"child_run_summary":${floatCount}}`), "ErrorFieldInvalid");
@@ -122,7 +122,7 @@ describe("stored task error rules", () => {
       const outcome = outcomeOf(JSON_KIND, `${ERROR_HEAD}${error}}`);
 
       assert(outcome.kind === "failed", id);
-      assert.equal(outcome.error.subWorkflow?.workflowId, canonical, id);
+      assert.equal(outcome.error.childRun?.childRunId, canonical, id);
     }
 
     for (const id of [`{${canonical}`, `${canonical}0`, canonical.replace("-", ""), `urn:${canonical}`]) {
@@ -156,7 +156,7 @@ describe("h.taskOutcome parameters", () => {
       "worker",
     );
 
-    const error = { kind: "custom", code: "X", message: null, data: null, exception: null, subWorkflow: null };
+    const error = { kind: "custom", code: "X", message: null, data: null, exception: null, childRun: null };
 
     assert.deepEqual(failed, { ok: true, value: { order: { kind: "failed", error }, note: "x" } });
   });

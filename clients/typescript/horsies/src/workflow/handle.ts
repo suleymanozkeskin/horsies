@@ -27,7 +27,7 @@ import type { GetOptions, ReadForm } from "../read/handle.ts";
 import { instantOfMicros, type Recorded } from "../read/info.ts";
 import { JSON_KIND } from "../wire/kinds.ts";
 import { err, ok, type Result } from "../wire/result.ts";
-import type { SubWorkflowSummary, TaskOutcome, WorkflowStatus } from "../wire/task-error.ts";
+import type { ChildRunSummary, TaskOutcome, WorkflowStatus } from "../wire/task-error.ts";
 import { unreachable } from "../wire/unreachable.ts";
 import type { WorkflowCore } from "./core.ts";
 import {
@@ -63,7 +63,7 @@ export interface GraphNodeInfo {
   /** The run id of the child run of a child graph node. */
   readonly childRunId: Recorded<string>;
   /** The summary of the ended child run of a child graph node. */
-  readonly childRunSummary: Recorded<SubWorkflowSummary>;
+  readonly childRunSummary: Recorded<ChildRunSummary>;
 }
 
 /** The handle operations that every handle has. */
@@ -391,7 +391,7 @@ function builtInFailure(
       message,
       data: null,
       exception: null,
-      subWorkflow: null,
+      childRun: null,
     }),
   });
 }
@@ -590,7 +590,7 @@ function nodeInfoOf(workflowId: string, node: StoredNodeRecord): Result<GraphNod
 }
 
 /** The summary of a sub-workflow node, read with its child id; none when the node stores none. Pure. */
-function summaryOf(node: StoredNodeRecord): Result<Recorded<SubWorkflowSummary>, string> {
+function summaryOf(node: StoredNodeRecord): Result<Recorded<ChildRunSummary>, string> {
   switch (node.subWorkflowSummary.kind) {
     case "none":
       return ok(NOT_RECORDED);
@@ -600,7 +600,7 @@ function summaryOf(node: StoredNodeRecord): Result<Recorded<SubWorkflowSummary>,
       const idNode = node.subWorkflowId.kind === "recorded" ? node.subWorkflowId.text : undefined;
       const read = readSubWorkflow(idNode, readTree(jsonTextCheckedByCore(node.subWorkflowSummary.text)), "$");
 
-      return read.ok ? ok(recorded(read.value.summary)) : err(refusalText(read.error));
+      return read.ok ? ok(recorded(read.value.childRunSummary)) : err(refusalText(read.error));
     }
 
     default:

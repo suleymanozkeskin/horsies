@@ -287,12 +287,12 @@ describe("layer 7: sub-workflows", () => {
 
     const middleId = childIdOf(node);
 
-    assert.equal(subWorkflowFailure(await workflowError(handle), middleId).summary.failedNodes, 1);
+    assert.equal(subWorkflowFailure(await workflowError(handle), middleId).childRunSummary.failedNodes, 1);
 
     const leafId = childIdOf(nodeById(await workflowNodes(suite.rows, middleId), CHILD_NODE));
     const middle = suite.app.graphWorkflowHandle(subNestedFailMiddle, middleId);
 
-    assert.equal(subWorkflowFailure(await workflowError(middle), leafId).summary.failedNodes, 1);
+    assert.equal(subWorkflowFailure(await workflowError(middle), leafId).childRunSummary.failedNodes, 1);
     failedChildOf(await nodeOutcome("the node of the middle child", middle.resultFor(CHILD_NODE, subFail)), leafId);
   });
 
@@ -783,7 +783,7 @@ describe("layer 7: sub-workflows", () => {
 
     const error = await workflowError(handle);
 
-    assert.ok(error.subWorkflow !== null, `the workflow error is a sub-workflow failure: ${errorText(error)}`);
+    assert.ok(error.childRun !== null, `the workflow error is a sub-workflow failure: ${errorText(error)}`);
   });
 
   e2eTest("a completed child, a child after a failed task and an optional failed nested child each keep their result", "default", async (suite) => {
@@ -873,7 +873,7 @@ describe("layer 7: sub-workflows", () => {
 
     const error = await workflowError(handle);
 
-    assert.ok(error.subWorkflow !== null, `the workflow error is a sub-workflow failure: ${errorText(error)}`);
+    assert.ok(error.childRun !== null, `the workflow error is a sub-workflow failure: ${errorText(error)}`);
   });
 
   e2eTest("with no output node, a completed child, a child after a failed task and an optional failed nested child each keep their result", "default", async (suite) => {

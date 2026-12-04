@@ -1,10 +1,10 @@
 // expect: TS2353 at 13
-// The context sources of a node are `workflowContextFrom`; `ctxFrom` is no node option.
+// The context sources of a node are `graphContextFrom`; `ctxFrom` is no node option.
 
 import { defineTask, defineGraphWorkflowBuilder, h } from "../../../horsies/src/index.ts";
 
 const ping = defineTask({ name: "ping", input: {}, output: h.null() });
-const audit = defineTask({ name: "audit", input: {}, output: h.null(), workflowContext: true });
+const audit = defineTask({ name: "audit", input: {}, output: h.null(), graphContext: true });
 
 export const flow = defineGraphWorkflowBuilder(
   { name: "flow", outputType: h.null(), parameters: {} },

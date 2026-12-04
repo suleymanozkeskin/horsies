@@ -90,7 +90,7 @@ export type ContractRecord = {
    * horizon holds none and has the refusal: it never compiles.
    */
   readonly keyHorizon: KeyHorizonSetting;
-  /** Whether the task takes the workflow context (`workflowContext: true`). */
+  /** Whether the task takes the graph context (`graphContext: true`). */
   readonly context: ContextUse;
   readonly refusals: readonly DefinitionRefused[];
 };
@@ -107,7 +107,7 @@ export type DefinitionFields = {
   readonly timeoutMs?: number;
   readonly cancelGraceMs?: number;
   readonly idempotencyKeyHorizon?: Temporal.Duration;
-  readonly workflowContext?: boolean;
+  readonly graphContext?: boolean;
 };
 
 /** The retry policy fields as `defineTask` reads them. */
@@ -181,7 +181,7 @@ function recordOf(fields: DefinitionFields): ContractRecord {
     cancelGrace: millisecondsSetting(fields.cancelGraceMs),
     retry: retrySetting(fields.retryPolicy),
     keyHorizon: keyHorizon.ok ? keyHorizon.value : NO_KEY_HORIZON,
-    context: fields.workflowContext === true ? "takesContext" : "noContext",
+    context: fields.graphContext === true ? "takesContext" : "noContext",
     refusals: Object.freeze(refusals),
   };
 

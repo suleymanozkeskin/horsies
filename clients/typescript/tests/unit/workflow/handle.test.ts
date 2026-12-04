@@ -12,7 +12,7 @@ import { defineTask } from "../../../horsies/src/contract/public.ts";
 import { RunId } from "../../../horsies/src/contract/ids.ts";
 import { h } from "../../../horsies/src/wire/public.ts";
 import { childSpecAnswer } from "../../../horsies/src/workflow/child-spec.ts";
-import { workflowContextOf } from "../../../horsies/src/workflow/context.ts";
+import { graphContextOf } from "../../../horsies/src/workflow/context.ts";
 import { relayedWorkflowCore, serveWorkflowsSeatOperation } from "../../../horsies/src/workflow/core.ts";
 import { graphWorkflowHandleByIdOf, graphWorkflowHandleOf } from "../../../horsies/src/workflow/handle.ts";
 import type { BuildReturn } from "../../../horsies/src/workflow/node.ts";
@@ -617,7 +617,7 @@ describe("the workflow context", () => {
   );
 
   function context() {
-    const read = workflowContextOf(text);
+    const read = graphContextOf(text);
 
     assert(read.ok);
 
@@ -675,19 +675,19 @@ describe("the workflow context", () => {
   test("a context text whose summaries do not read is refused with the member", () => {
     const head = `{"workflow_id":"${WORKFLOW_ID}","task_index":0,"task_name":"a","summaries_by_id":`;
 
-    assert.deepEqual(workflowContextOf(writtenJsonText(`${head}[]}`)), {
+    assert.deepEqual(graphContextOf(writtenJsonText(`${head}[]}`)), {
       ok: false,
       error: { kind: "ContextRefused", member: "summaries_by_id", detail: "not an object" },
     });
 
-    const badStatus = workflowContextOf(writtenJsonText(`${head}{"child":${summary("DONE", "1", "null")}}}`));
+    const badStatus = graphContextOf(writtenJsonText(`${head}{"child":${summary("DONE", "1", "null")}}}`));
 
     assert(!badStatus.ok);
     assert.equal(badStatus.error.member, "summaries_by_id.child");
   });
 
   test("resultFor reads a context node with the contract; each error has its kind", () => {
-    const context = workflowContextOf(text);
+    const context = graphContextOf(text);
 
     assert(context.ok);
     assert.equal(context.value.nodeIndex, 2);
@@ -704,7 +704,7 @@ describe("the workflow context", () => {
   });
 
   test("a context text with a member of another type is refused with the member", () => {
-    const refused = workflowContextOf(writtenJsonText(`{"workflow_id":"7","task_index":0,"task_name":"a"}`));
+    const refused = graphContextOf(writtenJsonText(`{"workflow_id":"7","task_index":0,"task_name":"a"}`));
 
     assert.deepEqual(refused, {
       ok: false,

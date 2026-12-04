@@ -125,7 +125,7 @@ describe("the decode of an h.taskOutcome parameter", () => {
   test("a stored custom code that the contract declares decodes as a custom code", () => {
     const failed = {
       kind: "failed",
-      error: { kind: "custom", code: "NO_PRICE", message: null, data: null, exception: null, subWorkflow: null },
+      error: { kind: "custom", code: "NO_PRICE", message: null, data: null, exception: null, childRun: null },
     };
 
     assert.deepEqual(failedWith("NO_PRICE"), { ok: true, value: { price: failed } });

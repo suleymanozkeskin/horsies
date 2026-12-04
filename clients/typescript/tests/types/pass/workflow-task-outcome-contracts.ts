@@ -99,7 +99,7 @@ export const child = defineGraphWorkflowBuilder(
             message: null,
             data: null,
             exception: null,
-            subWorkflow: null,
+            childRun: null,
           },
         },
         note: "empty",

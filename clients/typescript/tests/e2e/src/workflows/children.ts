@@ -58,7 +58,7 @@ const CHECK_UPSTREAM_FAILURE: TaskError<never> = {
   message: null,
   data: null,
   exception: null,
-  subWorkflow: null,
+  childRun: null,
 };
 
 /** A param whose variant the stored form keeps (Python `E2ESubPet`). */
@@ -118,7 +118,7 @@ export const subProbeCompletedChild = defineTask({
   input: { childNode: h.string() },
   output: CompletedChildProbe,
   errorCodes: WF_CODES,
-  workflowContext: true,
+  graphContext: true,
 });
 
 /** Python `e2e_fanout_list_shards`: one shard name per suffix. */
@@ -138,7 +138,7 @@ export const sumShardRows = defineTask({
   input: { shardCount: h.int() },
   output: h.int(),
   errorCodes: WF_CODES,
-  workflowContext: true,
+  graphContext: true,
 });
 
 /** Python `E2ESubOkWorkflow`: one node that returns `SUB_OK_VALUE`. */
@@ -159,7 +159,7 @@ export const subProbeFailedChild = defineTask({
   input: { childResult: h.taskOutcome(subFail), childNode: h.string() },
   output: FailedChildProbe,
   errorCodes: WF_CODES,
-  workflowContext: true,
+  graphContext: true,
 });
 
 /** Python `E2ESubNestedOkMiddleWorkflow`: one sub-workflow node of `e2e_sub_ok_workflow`. */
@@ -390,9 +390,9 @@ function failedChildId(
     case "succeeded":
       return err({ code: "UNEXPECTED_OUTCOME", message: `${surface}: the child succeeded with ${String(outcome.value)}` });
     case "failed":
-      return outcome.error.subWorkflow === null
+      return outcome.error.childRun === null
         ? err({ code: "UNEXPECTED_OUTCOME", message: `${surface}: the error is not a sub-workflow failure` })
-        : ok({ code: errorCode(outcome.error).code, childId: outcome.error.subWorkflow.workflowId });
+        : ok({ code: errorCode(outcome.error).code, childId: outcome.error.childRun.childRunId });
   }
 }
 
@@ -412,11 +412,11 @@ export function implementChildNodes(app: Horsies): void {
   app.implement(subPetReport, ({ seen }, { ok }) => ok(seen));
   app.implement(listShards, ({ tenantId }, { ok }) => ok(FANOUT_SHARD_SUFFIXES.map((suffix) => `${tenantId}-${suffix}`)));
   app.implement(countShardRows, ({ shard }, { ok }) => ok(shard.length));
-  app.implement(sumShardRows, ({ shardCount }, { ok, err, workflowContext }) => {
+  app.implement(sumShardRows, ({ shardCount }, { ok, err, graphContext }) => {
     let total = 0;
 
     for (let position = 0; position < shardCount; position += 1) {
-      const shard = contextInt(workflowContext, `shard_${String(position)}`);
+      const shard = contextInt(graphContext, `shard_${String(position)}`);
 
       if (!shard.ok) {
         return err(shard.error);
@@ -431,8 +431,8 @@ export function implementChildNodes(app: Horsies): void {
 }
 
 function implementProbes(app: Horsies): void {
-  app.implement(subProbeFailedChild, ({ childResult, childNode }, { ok, err, workflowContext }) => {
-    const seen = workflowContext;
+  app.implement(subProbeFailedChild, ({ childResult, childNode }, { ok, err, graphContext }) => {
+    const seen = graphContext;
 
     if (seen.kind === "noContext") {
       return err({ code: "NO_CONTEXT", message: "the run has no workflow context" });
@@ -465,8 +465,8 @@ function implementProbes(app: Horsies): void {
       summaryFailedNodes: summary.value.failedNodes,
     });
   });
-  app.implement(subProbeCompletedChild, ({ childNode }, { ok, err, workflowContext }) => {
-    const seen = workflowContext;
+  app.implement(subProbeCompletedChild, ({ childNode }, { ok, err, graphContext }) => {
+    const seen = graphContext;
 
     if (seen.kind === "noContext") {
       return err({ code: "NO_CONTEXT", message: "the run has no workflow context" });

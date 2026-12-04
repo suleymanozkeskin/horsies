@@ -8,7 +8,7 @@ import {
   h,
   type Horsies,
   type TaskOutcome,
-  type WorkflowContext,
+  type GraphContext,
   RunId,
 } from "../../../horsies/src/index.ts";
 
@@ -122,7 +122,7 @@ export async function startAndRead(workflowId: RunId): Promise<void> {
 }
 
 /** The reads of the workflow context: a task node's outcome, and a sub-workflow node's summary and output. */
-export function readContext(context: WorkflowContext): void {
+export function readContext(context: GraphContext): void {
   const output = context.outputFor("child", fulfil);
   const summary = context.summaryFor("child");
 

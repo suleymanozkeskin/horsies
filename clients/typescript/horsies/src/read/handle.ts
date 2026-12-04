@@ -234,7 +234,7 @@ function cancelledOutcome(taskId: string): TaskOutcome<unknown, string> {
     message: `Task ${taskId} was cancelled before completion`,
     data: Object.freeze({ task_id: taskId }),
     exception: null,
-    subWorkflow: null,
+    childRun: null,
   };
 
   return Object.freeze({ kind: "failed", error: Object.freeze(error) });

@@ -29,7 +29,7 @@ const winbackBlastResults = resultsOf(winbackBlast);
 function failedOutcome<O>(code: string): TaskOutcome<O> {
   return {
     kind: "failed",
-    error: { kind: "custom", code, message: `${code} in the test`, data: null, exception: null, subWorkflow: null },
+    error: { kind: "custom", code, message: `${code} in the test`, data: null, exception: null, childRun: null },
   };
 }
 

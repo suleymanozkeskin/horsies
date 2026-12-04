@@ -142,8 +142,8 @@ export type BodyForm = "ASYNC" | "BLOCKING";
 export type BodyFactsMode = "NO_SCOPE" | "SPANS";
 
 /**
- * Whether the child host writes the workflow context into the input of a task: `TAKES_CONTEXT` for a task with
- * `workflowContext: true` (the core then writes the `workflow_context` member for a node with `workflowContextFrom`),
+ * Whether the child host writes the graph context into the input of a task: `TAKES_CONTEXT` for a task with
+ * `graphContext: true` (the core then writes the `workflow_context` member for a node with `graphContextFrom`),
  * `NO_CONTEXT` for any other task (the core removes the member).
  */
 export type TaskContextUse = "TAKES_CONTEXT" | "NO_CONTEXT";

@@ -95,7 +95,7 @@ export interface NodeOptionsBase<Id extends string, J extends JoinType> {
   readonly allowFailedDependencies?: boolean;
 }
 
-/** The options of a task node. `workflowContextFrom` exists only for a task that takes the workflow context. */
+/** The options of a task node. `graphContextFrom` exists only for a task that takes the graph context. */
 export type TaskNodeOptions<Id extends string, J extends JoinType, C extends ContextUse> = NodeOptionsBase<Id, J> & {
   /** A queue that the app admits. Left out: the task's queue. */
   readonly queue?: string;
@@ -105,10 +105,10 @@ export type TaskNodeOptions<Id extends string, J extends JoinType, C extends Con
   readonly goodUntil?: Temporal.Instant;
 } & ([C] extends ["takesContext"]
     ? {
-        /** Nodes of `waitsFor` whose results the task's workflow context holds. */
-        readonly workflowContextFrom?: readonly AnyNode[];
+        /** Nodes of `waitsFor` whose results the task's graph context holds. */
+        readonly graphContextFrom?: readonly AnyNode[];
       }
-    : { readonly workflowContextFrom?: never });
+    : { readonly graphContextFrom?: never });
 
 /** The options of a child graph node. */
 export type GraphWorkflowNodeOptions<Id extends string, J extends JoinType> = NodeOptionsBase<Id, J>;

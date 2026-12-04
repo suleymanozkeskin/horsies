@@ -1,5 +1,5 @@
-// Compile-pass cases of the workflow context in the runtime: only a task with `workflowContext: true` has
-// `runtime.workflowContext`, a closed union of `context` and `noContext`; `TaskRuntime.forTest` gives a runtime that
+// Compile-pass cases of the workflow context in the runtime: only a task with `graphContext: true` has
+// `runtime.graphContext`, a closed union of `context` and `noContext`; `TaskRuntime.forTest` gives a runtime that
 // fits the body of a task with or without the context.
 
 import {
@@ -11,7 +11,7 @@ import {
 } from "../../../horsies/src/child/public.ts";
 import type { TaskId } from "../../../horsies/src/contract/ids.ts";
 import type { ResultConstructors, RuntimeOf } from "../../../horsies/src/contract/public.ts";
-import { defineTask, h, type Horsies, type RuntimeWorkflowContext } from "../../../horsies/src/index.ts";
+import { defineTask, h, type Horsies, type RuntimeGraphContext } from "../../../horsies/src/index.ts";
 
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
 
@@ -25,7 +25,7 @@ declare const attempt: AttemptNumber;
 
 const produce = defineTask({ name: "produce", input: {}, output: h.int() });
 
-const audit = defineTask({ name: "audit", input: {}, output: h.int(), workflowContext: true });
+const audit = defineTask({ name: "audit", input: {}, output: h.int(), graphContext: true });
 
 const plain = defineTask({ name: "plain", input: {}, output: h.int() });
 
@@ -39,11 +39,11 @@ export const noContext = expectType<Equal<RuntimeOf<"ISOLATED", "noContext">, Ta
 
 export const threadNoContext = expectType<Equal<RuntimeOf<"SHARED_THREAD", "noContext">, ThreadTaskRuntime>>();
 
-export const member = expectType<Equal<WorkflowTaskRuntime["workflowContext"], RuntimeWorkflowContext>>();
+export const member = expectType<Equal<WorkflowTaskRuntime["graphContext"], RuntimeGraphContext>>();
 
 /** The body reads the context with a switch over its kinds. */
 export const audited = app.implement(audit, (_input, runtime) => {
-  const context = runtime.workflowContext;
+  const context = runtime.graphContext;
 
   switch (context.kind) {
     case "context": {
@@ -65,7 +65,7 @@ export const plainImplementation = app.implement(
 const forTest: WorkflowTaskRuntime = TaskRuntime.forTest({
   taskId,
   attempt,
-  workflowContext: {
+  graphContext: {
     workflow_id: "0190a5b2-7c3d-7e4f-8a9b-0c1d2e3f4a5d",
     task_index: 1,
     task_name: "audit",

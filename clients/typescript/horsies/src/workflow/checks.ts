@@ -204,7 +204,7 @@ function referenceFindings(session: BuildSession, node: RecordedNode, index: num
   const named = [
     ...inputNodes(node.input),
     ...(node.options.waitsFor ?? []),
-    ...(node.options.workflowContextFrom ?? []),
+    ...(node.options.graphContextFrom ?? []),
   ];
 
   return named.some((value) => !isNodeOf(session, value))

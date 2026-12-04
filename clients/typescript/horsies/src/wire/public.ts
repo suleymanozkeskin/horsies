@@ -49,8 +49,8 @@ export type { TaskOutcomeWire } from "./task-outcome.ts";
 export type {
   BuiltInTaskCode,
   ExceptionRecord,
-  SubWorkflowFailure,
-  SubWorkflowSummary,
+  ChildRunFailure,
+  ChildRunSummary,
   TaskError,
   TaskOutcome,
 } from "./task-error.ts";

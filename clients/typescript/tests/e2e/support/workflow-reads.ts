@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 
 import type {
   BuildReturn,
-  SubWorkflowFailure,
+  ChildRunFailure,
   TaskError,
   TaskOutcome,
   GraphWorkflowHandle,
@@ -174,21 +174,21 @@ export async function handleCall<T>(subject: string, call: Promise<Result<T, Wor
  * The sub-workflow failure of `error` (Rust `subworkflow_failure`, Python `_assert_subworkflow_error`): the code
  * `CHILD_RUN_FAILED`, the child `childId`, which FAILED with at least one failed task. Fails the test otherwise.
  */
-export function subWorkflowFailure(error: TaskError, childId: string): SubWorkflowFailure {
+export function subWorkflowFailure(error: TaskError, childId: string): ChildRunFailure {
   assert.deepEqual(errorCode(error), { source: "builtIn", code: "CHILD_RUN_FAILED" }, errorText(error));
 
-  const failure = error.subWorkflow;
+  const failure = error.childRun;
 
   assert.ok(failure !== null, `the error is not a sub-workflow failure: ${errorText(error)}`);
-  assert.equal(failure.workflowId, childId);
-  assert.equal(failure.summary.status, "FAILED");
-  assert.ok(failure.summary.failedNodes >= 1, `the child has a failed task: ${JSON.stringify(failure.summary)}`);
+  assert.equal(failure.childRunId, childId);
+  assert.equal(failure.childRunSummary.status, "FAILED");
+  assert.ok(failure.childRunSummary.failedNodes >= 1, `the child has a failed task: ${JSON.stringify(failure.childRunSummary)}`);
 
   return failure;
 }
 
 /** The sub-workflow failure of a failed outcome. Fails the test for an outcome that succeeded. */
-export function failedChildOf<O>(outcome: TaskOutcome<O>, childId: string): SubWorkflowFailure {
+export function failedChildOf<O>(outcome: TaskOutcome<O>, childId: string): ChildRunFailure {
   if (outcome.kind === "succeeded") {
     assert.fail(`expected the failure of child ${childId}, got ${JSON.stringify(outcome.value)}`);
   }
