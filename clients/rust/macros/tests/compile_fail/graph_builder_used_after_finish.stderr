@@ -1,0 +1,15 @@
+error[E0382]: borrow of moved value: `g`
+  --> tests/compile_fail/graph_builder_used_after_finish.rs:17:17
+   |
+15 | fn late_node(mut g: GraphWorkflowSpecBuilder) -> Result<GraphWorkflowSpec<NoGraphOutput>, HorsiesError> {
+   |              ----- move occurs because `g` has type `GraphWorkflowSpecBuilder`, which does not implement the `Copy` trait
+16 |     let spec = g.finish_without_output();
+   |                  ----------------------- `g` moved due to this method call
+17 |     let _late = g.task(count::node())?;
+   |                 ^ value borrowed here after move
+   |
+note: `GraphWorkflowSpecBuilder::finish_without_output` takes ownership of the receiver `self`, which moves `g`
+  --> $WORKSPACE/clients/rust/horsies/src/workflow/spec.rs
+   |
+   |     pub fn finish_without_output(self) -> Result<GraphWorkflowSpec<NoGraphOutput>, HorsiesError> {
+   |                                  ^^^^

@@ -4,7 +4,7 @@ use std::convert::Infallible;
 
 use serde_json::json;
 
-use super::super::dependency::NoWorkflowOutput;
+use super::super::dependency::NoGraphOutput;
 use super::*;
 use crate::{AppConfig, Horsies, TaskErrorCode, WaitLimitRefused, MAX_WAIT_LIMIT_MS};
 
@@ -73,7 +73,7 @@ fn a_completed_workflow_without_a_result_is_unreadable() {
     ] {
         assert!(matches!(
             end_outcome::<u32>(workflow(), end),
-            Err(WorkflowReadError::ResultDeserializationError { .. })
+            Err(GraphWorkflowReadError::ResultDeserializationError { .. })
         ));
     }
 }
@@ -126,7 +126,7 @@ fn a_stored_error_that_does_not_read_is_unreadable() {
         assert!(
             matches!(
                 end_outcome::<u32>(workflow(), end),
-                Err(WorkflowReadError::ResultDeserializationError { .. })
+                Err(GraphWorkflowReadError::ResultDeserializationError { .. })
             ),
             "{error:?}"
         );
@@ -176,7 +176,7 @@ fn an_untyped_value_keeps_its_stored_text() {
 fn an_old_outputless_result_read_as_an_output_node_type_is_unreadable() {
     assert!(matches!(
         end_outcome::<u32>(workflow(), completed(Some(old_outputless()))),
-        Err(WorkflowReadError::ResultDeserializationError { .. })
+        Err(GraphWorkflowReadError::ResultDeserializationError { .. })
     ));
 }
 
@@ -195,7 +195,7 @@ fn a_node_result_reads_with_the_node_types() {
     .to_string();
     assert!(matches!(
         envelope_outcome::<u32, Infallible>(workflow(), &declined),
-        Err(WorkflowReadError::UnknownCustomCode { .. })
+        Err(GraphWorkflowReadError::UnknownCustomCode { .. })
     ));
     let TaskOutcome::Failed(error) =
         envelope_outcome::<u32, CustomCode>(workflow(), &declined).unwrap()
@@ -218,41 +218,37 @@ fn an_untyped_node_result_keeps_what_does_not_read() {
 fn each_read_failure_has_python_s_code() {
     let cases = [
         (
-            WorkflowReadError::WaitTimeout {
-                workflow_id: workflow(),
-            },
+            GraphWorkflowReadError::WaitTimeout { run_id: workflow() },
             BuiltInTaskCode::from(RetrievalCode::WaitTimeout),
         ),
         (
-            WorkflowReadError::WorkflowNotFound {
-                workflow_id: workflow(),
-            },
+            GraphWorkflowReadError::RunNotFound { run_id: workflow() },
             RetrievalCode::RunNotFound.into(),
         ),
         (
-            WorkflowReadError::NodeNotFound {
-                workflow_id: workflow(),
+            GraphWorkflowReadError::NodeNotFound {
+                run_id: workflow(),
                 node_id: "n".to_owned(),
             },
             RetrievalCode::NodeNotFound.into(),
         ),
         (
-            WorkflowReadError::ResultNotReady {
-                workflow_id: workflow(),
+            GraphWorkflowReadError::ResultNotReady {
+                run_id: workflow(),
                 node_id: "n".to_owned(),
             },
             RetrievalCode::ResultNotReady.into(),
         ),
         (
-            WorkflowReadError::ResultDeserializationError {
-                workflow_id: workflow(),
+            GraphWorkflowReadError::ResultDeserializationError {
+                run_id: workflow(),
                 cause: "x".to_owned(),
             },
             OperationalCode::ResultDeserializationError.into(),
         ),
         (
-            WorkflowReadError::UnknownCustomCode {
-                workflow_id: workflow(),
+            GraphWorkflowReadError::UnknownCustomCode {
+                run_id: workflow(),
                 cause: UnknownCustomCode {
                     stored_code: "X".to_owned(),
                     code_type: "T",
@@ -261,8 +257,8 @@ fn each_read_failure_has_python_s_code() {
             RetrievalCode::UnknownCustomCode.into(),
         ),
         (
-            WorkflowReadError::InvalidInput {
-                workflow_id: workflow(),
+            GraphWorkflowReadError::InvalidInput {
+                run_id: workflow(),
                 cause: WaitLimitRefused::above_the_bound(std::time::Duration::from_millis(
                     MAX_WAIT_LIMIT_MS + 1,
                 )),
@@ -270,19 +266,19 @@ fn each_read_failure_has_python_s_code() {
             RetrievalCode::InvalidInput.into(),
         ),
         (
-            WorkflowReadError::WaitInsideTask {
+            GraphWorkflowReadError::WaitInsideTask {
                 message: "m".to_owned(),
             },
             RetrievalCode::WaitInsideTask.into(),
         ),
         (
-            WorkflowReadError::AsyncContext {
+            GraphWorkflowReadError::AsyncContext {
                 message: "m".to_owned(),
             },
             RetrievalCode::AsyncContext.into(),
         ),
         (
-            WorkflowReadError::DatabaseError {
+            GraphWorkflowReadError::DatabaseError {
                 database_code: WorkflowHandleErrorCode::DatabaseOperationFailed,
                 message: "m".to_owned(),
                 retryable: true,
@@ -306,13 +302,13 @@ async fn a_get_above_the_bound_is_invalid_input_before_any_statement() {
         crate::TEST_KEY_HORIZON,
     ))
     .unwrap();
-    let handle = app.workflow_handle::<u32>(workflow());
+    let handle = crate::__private::graph_workflow_handle::<u32>(&app, workflow());
     let above = WaitLimit::Within(std::time::Duration::from_millis(MAX_WAIT_LIMIT_MS + 1));
     let refused = handle.get(above).await.unwrap_err();
     assert_eq!(
         refused,
-        WorkflowReadError::InvalidInput {
-            workflow_id: workflow(),
+        GraphWorkflowReadError::InvalidInput {
+            run_id: workflow(),
             cause: WaitLimitRefused::above_the_bound(std::time::Duration::from_millis(
                 MAX_WAIT_LIMIT_MS + 1,
             )),
@@ -322,7 +318,7 @@ async fn a_get_above_the_bound_is_invalid_input_before_any_statement() {
     assert_eq!(
         refused.to_string(),
         format!(
-            "invalid input for the read of workflow {}: the wait limit is above 4294967295 ms \
+            "invalid input for the read of graph run {}: the wait limit is above 4294967295 ms \
              (about 49.7 days)",
             workflow()
         ),
@@ -339,43 +335,43 @@ fn a_handle_error_maps_to_its_read_failure() {
     let message = || "m".to_owned();
     let cause = || horsies_core::WorkflowError::InvalidStatus("BOGUS".to_owned());
     assert!(matches!(
-        WorkflowReadError::of_handle_error(WorkflowHandleError::NotFound {
+        GraphWorkflowReadError::of_handle_error(WorkflowHandleError::NotFound {
             message: message(),
             workflow_id: workflow(),
         }),
-        WorkflowReadError::WorkflowNotFound { .. }
+        GraphWorkflowReadError::RunNotFound { .. }
     ));
     assert!(matches!(
-        WorkflowReadError::of_handle_error(WorkflowHandleError::StoredDataInvalid {
+        GraphWorkflowReadError::of_handle_error(WorkflowHandleError::StoredDataInvalid {
             message: message(),
             workflow_id: workflow(),
             cause: cause(),
         }),
-        WorkflowReadError::ResultDeserializationError { .. }
+        GraphWorkflowReadError::ResultDeserializationError { .. }
     ));
     assert!(matches!(
-        WorkflowReadError::of_handle_error(WorkflowHandleError::DatabaseOperationFailed {
+        GraphWorkflowReadError::of_handle_error(WorkflowHandleError::DatabaseOperationFailed {
             message: message(),
             retryable: false,
             workflow_id: workflow(),
             cause: cause(),
         }),
-        WorkflowReadError::DatabaseError { .. }
+        GraphWorkflowReadError::DatabaseError { .. }
     ));
     assert!(matches!(
-        WorkflowReadError::of_handle_error(WorkflowHandleError::ResumeRecoveryFailed {
+        GraphWorkflowReadError::of_handle_error(WorkflowHandleError::ResumeRecoveryFailed {
             message: message(),
             workflow_id: workflow(),
             cause: cause(),
         }),
-        WorkflowReadError::DatabaseError { .. }
+        GraphWorkflowReadError::DatabaseError { .. }
     ));
     assert!(matches!(
-        WorkflowReadError::of_handle_error(WorkflowHandleError::AsyncContext {
+        GraphWorkflowReadError::of_handle_error(WorkflowHandleError::AsyncContext {
             message: message(),
             workflow_id: workflow(),
         }),
-        WorkflowReadError::AsyncContext { .. }
+        GraphWorkflowReadError::AsyncContext { .. }
     ));
 }
 
@@ -387,7 +383,7 @@ fn a_completed_result_that_is_not_json_is_unreadable() {
     };
     assert!(matches!(
         end_outcome::<u32>(workflow(), end),
-        Err(WorkflowReadError::ResultDeserializationError { .. })
+        Err(GraphWorkflowReadError::ResultDeserializationError { .. })
     ));
 }
 
@@ -414,7 +410,7 @@ fn every_ended_status_reads_its_stored_error_and_refuses_an_empty_one() {
         assert!(
             matches!(
                 end_outcome::<u32>(workflow(), empty),
-                Err(WorkflowReadError::ResultDeserializationError { .. })
+                Err(GraphWorkflowReadError::ResultDeserializationError { .. })
             ),
             "{status:?}"
         );
@@ -456,9 +452,7 @@ fn a_stored_node_reads_its_status_result_and_summary() {
             JsonText::parse("42").unwrap()
         )))
     );
-    let summary = info
-        .sub_workflow_summary
-        .expect("the node gives its summary");
+    let summary = info.child_run_summary.expect("the node gives its summary");
     assert_eq!(summary.status, WorkflowStatus::Completed);
     assert_eq!(
         (
@@ -484,7 +478,7 @@ fn a_stored_summary_output_keeps_its_stored_text() {
         );
         let info = node_info(workflow(), stored_node("COMPLETED", Some(&text))).unwrap();
         let summary_output = info
-            .sub_workflow_summary
+            .child_run_summary
             .expect("the node gives its summary")
             .output
             .expect("the summary holds the output");
@@ -535,7 +529,7 @@ fn a_node_status_outside_the_enum_is_stored_data_invalid() {
 fn a_stored_null_is_no_summary() {
     let info = node_info(workflow(), stored_node("COMPLETED", None))
         .expect("a node without a summary reads");
-    assert!(info.sub_workflow_summary.is_none());
+    assert!(info.child_run_summary.is_none());
 }
 
 /// An empty stored summary is `STORED_DATA_INVALID`, not retryable, and
@@ -597,22 +591,22 @@ fn a_summary_that_does_not_read_is_stored_data_invalid() {
 #[test]
 fn a_workflow_handle_is_debug_send_and_sync() {
     fn assert_debug_send_sync<V: std::fmt::Debug + Send + Sync>() {}
-    assert_debug_send_sync::<WorkflowHandle<u32>>();
-    assert_debug_send_sync::<WorkflowHandle<serde_json::Value>>();
-    assert_debug_send_sync::<WorkflowHandle<std::rc::Rc<u8>>>();
+    assert_debug_send_sync::<GraphWorkflowHandle<u32>>();
+    assert_debug_send_sync::<GraphWorkflowHandle<serde_json::Value>>();
+    assert_debug_send_sync::<GraphWorkflowHandle<std::rc::Rc<u8>>>();
 }
 
 /// The core stores `Ok(null)` for the node of a sub-workflow that has no
-/// output. The node reads as the one value `NoWorkflowOutput`: the read of a
-/// downstream node's input (`arg_from`) and of `WorkflowContext::result_for`
+/// output. The node reads as the one value `NoGraphOutput`: the read of a
+/// downstream node's input (`arg_from`) and of `GraphContext::result_for`
 /// decode with `read_stored_result`.
 #[test]
 fn an_outputless_child_node_result_reads_as_no_workflow_output() {
     let text = json!({"__h_task_result__": true, "ok": null, "err": null}).to_string();
-    let input = serde_json::from_str::<TaskOutcome<NoWorkflowOutput, Infallible>>(&text).unwrap();
-    assert_eq!(input, TaskOutcome::Succeeded(NoWorkflowOutput));
-    let context_read = read_stored_result::<NoWorkflowOutput>(&text).unwrap();
-    assert!(matches!(context_read, TaskResult::Ok(NoWorkflowOutput)));
+    let input = serde_json::from_str::<TaskOutcome<NoGraphOutput, Infallible>>(&text).unwrap();
+    assert_eq!(input, TaskOutcome::Succeeded(NoGraphOutput));
+    let context_read = read_stored_result::<NoGraphOutput>(&text).unwrap();
+    assert!(matches!(context_read, TaskResult::Ok(NoGraphOutput)));
     // A read as `serde_json::Value` holds the null: the stored form is unchanged.
     assert_eq!(
         envelope_outcome::<serde_json::Value, Infallible>(workflow(), &text).unwrap(),
@@ -625,15 +619,15 @@ fn an_outputless_child_node_result_reads_as_no_workflow_output() {
 #[test]
 fn a_stored_value_is_not_no_workflow_output() {
     let text = json!({"__h_task_result__": true, "ok": 5, "err": null}).to_string();
-    assert!(read_stored_result::<NoWorkflowOutput>(&text).is_err());
+    assert!(read_stored_result::<NoGraphOutput>(&text).is_err());
     assert!(matches!(
-        envelope_outcome::<NoWorkflowOutput, Infallible>(workflow(), &text),
-        Err(WorkflowReadError::ResultDeserializationError { .. })
+        envelope_outcome::<NoGraphOutput, Infallible>(workflow(), &text),
+        Err(GraphWorkflowReadError::ResultDeserializationError { .. })
     ));
 }
 
 /// A parent workflow whose output node is the outputless sub-workflow node
-/// stores `Ok(null)` as its own result. A handle typed `NoWorkflowOutput`
+/// stores `Ok(null)` as its own result. A handle typed `NoGraphOutput`
 /// reads it.
 #[test]
 fn a_handle_read_of_an_outputless_child_node_gives_no_workflow_output() {
@@ -641,37 +635,37 @@ fn a_handle_read_of_an_outputless_child_node_gives_no_workflow_output() {
         json!({"__h_task_result__": true, "ok": null, "err": null}),
     ));
     assert_eq!(
-        end_outcome::<NoWorkflowOutput>(workflow(), end).unwrap(),
-        TaskOutcome::Succeeded(NoWorkflowOutput)
+        end_outcome::<NoGraphOutput>(workflow(), end).unwrap(),
+        TaskOutcome::Succeeded(NoGraphOutput)
     );
 }
 
 /// A workflow with no output node stores the plain envelope. A handle typed
-/// `NoWorkflowOutput` reads the value, or the stored error.
+/// `NoGraphOutput` reads the value, or the stored error.
 #[test]
 fn an_outputless_workflow_read_as_no_workflow_output_gives_the_value_or_its_error() {
     let plain = completed(Some(
         json!({"__h_task_result__": true, "ok": null, "err": null}),
     ));
     assert_eq!(
-        end_outcome::<NoWorkflowOutput>(workflow(), plain).unwrap(),
-        TaskOutcome::Succeeded(NoWorkflowOutput)
+        end_outcome::<NoGraphOutput>(workflow(), plain).unwrap(),
+        TaskOutcome::Succeeded(NoGraphOutput)
     );
     let failed = completed(Some(json!({
         "__h_task_result__": true,
         "ok": null,
         "err": {"error_code": "DECLINED", "message": "no"},
     })));
-    let outcome = end_outcome::<NoWorkflowOutput>(workflow(), failed).unwrap();
+    let outcome = end_outcome::<NoGraphOutput>(workflow(), failed).unwrap();
     assert_eq!(code_text(&outcome), "DECLINED");
 }
 
 /// A row written before migration 1009 holds the old outputless form. A
-/// handle typed `NoWorkflowOutput` does not read it: the read fails closed.
+/// handle typed `NoGraphOutput` does not read it: the read fails closed.
 #[test]
 fn an_old_outputless_row_read_as_no_workflow_output_is_unreadable() {
     assert!(matches!(
-        end_outcome::<NoWorkflowOutput>(workflow(), completed(Some(old_outputless()))),
-        Err(WorkflowReadError::ResultDeserializationError { .. })
+        end_outcome::<NoGraphOutput>(workflow(), completed(Some(old_outputless()))),
+        Err(GraphWorkflowReadError::ResultDeserializationError { .. })
     ));
 }

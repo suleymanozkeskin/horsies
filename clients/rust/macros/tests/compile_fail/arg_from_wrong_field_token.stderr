@@ -1,21 +1,21 @@
 error[E0308]: mismatched types
-  --> tests/compile_fail/arg_from_wrong_field_token.rs:28:19
+  --> tests/compile_fail/arg_from_wrong_field_token.rs:31:19
    |
-28 |         .arg_from(other_number::fields::value(), produced);
+31 |         .arg_from(other_number::fields::value(), produced);
    |          -------- ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected `InputField<Input, TaskOutcome<i64, _>>`, found `InputField<Input, TaskOutcome<i64, ...>>`
    |          |
    |          arguments to this method are incorrect
    |
    = note: `other_number::Input` and `consume_number::Input` have similar names, but are actually distinct types
 note: `other_number::Input` is defined in module `crate::other_number` of the current crate
-  --> tests/compile_fail/arg_from_wrong_field_token.rs:17:1
+  --> tests/compile_fail/arg_from_wrong_field_token.rs:20:1
    |
-17 | #[task("other_number")]
+20 | #[task("other_number")]
    | ^^^^^^^^^^^^^^^^^^^^^^^
 note: `consume_number::Input` is defined in module `crate::consume_number` of the current crate
-  --> tests/compile_fail/arg_from_wrong_field_token.rs:11:1
+  --> tests/compile_fail/arg_from_wrong_field_token.rs:14:1
    |
-11 | #[task("consume_number")]
+14 | #[task("consume_number")]
    | ^^^^^^^^^^^^^^^^^^^^^^^^^
 note: method defined here
   --> $WORKSPACE/clients/rust/horsies/src/workflow/node.rs

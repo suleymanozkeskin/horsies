@@ -695,22 +695,22 @@ mod tests {
     /// The queue and the stored options text of the one task node of a
     /// spec that a builder of `app` built.
     fn built_node_body(app: &Horsies) -> (String, Option<String>) {
-        let mut builder = app.workflow_builder("invoices");
+        let mut builder = crate::workflow::tests_support::app_spec_builder(app, "invoices");
         let _node = builder
             .task(function(app).node().set_input(invoice()).unwrap())
             .unwrap();
-        let spec = builder.build().unwrap();
+        let spec = builder.finish_without_output().unwrap().into_built();
         match &spec.nodes[0].body {
             crate::workflow::SpecBody::Task {
                 queue,
                 task_options,
                 ..
             } => (queue.clone(), task_options.clone()),
-            crate::workflow::SpecBody::SubWorkflow { .. } => panic!("a task node was built"),
+            crate::workflow::SpecBody::Graph { .. } => panic!("a task node was built"),
         }
     }
 
-    /// A workflow builder of an app gives a task node the queue and the
+    /// A graph spec builder of an app gives a task node the queue and the
     /// stored options text of the task's registration on that app (Python
     /// `TaskNode(fn=task)`); a task registered without options gives its
     /// node none.
@@ -750,11 +750,12 @@ mod tests {
     fn a_node_of_a_task_that_the_builder_app_does_not_register_is_hrs_302() {
         let registered = app_with(config());
         let node_of = || function(&registered).node().set_input(invoice()).unwrap();
-        let mut accepted = registered.workflow_builder("invoices");
+        let mut accepted =
+            crate::workflow::tests_support::app_spec_builder(&registered, "invoices");
         assert!(accepted.task(node_of()).is_ok());
 
         let without = Horsies::new(config()).unwrap();
-        let mut builder = without.workflow_builder("invoices");
+        let mut builder = crate::workflow::tests_support::app_spec_builder(&without, "invoices");
         let refused = builder.task(node_of()).unwrap_err();
         assert_eq!(
             refused.code,
@@ -762,7 +763,7 @@ mod tests {
         );
         assert!(refused.message.contains("task 'send_invoice'"), "{refused}");
         assert_eq!(
-            builder.build().unwrap_err().code,
+            builder.finish_without_output().unwrap_err().code,
             Some(HorsiesErrorCode::WorkflowNoNodes)
         );
     }
@@ -773,7 +774,7 @@ mod tests {
     fn a_node_with_other_types_than_the_registration_is_hrs_302() {
         let app = app_with(config());
         let _function = function(&app);
-        let mut builder = app.workflow_builder("invoices");
+        let mut builder = crate::workflow::tests_support::app_spec_builder(&app, "invoices");
         let refused = builder
             .task(crate::__private::task_node::<u32, String>("send_invoice"))
             .unwrap_err();

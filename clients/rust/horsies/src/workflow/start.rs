@@ -1,10 +1,10 @@
-//! Starting a workflow (Python `WorkflowSpec.start`, `start_workflow`).
+//! Starting a graph run (Python `builder.start(...)`).
 //!
-//! A start, in order: the definition key of the spec (`VALIDATION_FAILED`
-//! without one), the output type against the handle's type, the spec
-//! checked against the app's registered definitions and converted to the
-//! core's spec data, the connect of the handle, then the core's start of
-//! the tree, whose sub-workflow roots build from the app's registry. With
+//! A start, in order: the spec checked against the app's registered
+//! builders and converted to the core's spec data, the connect of the
+//! handle, then the core's start of the tree, whose child graph roots build
+//! from the app's registry. The output type of the handle is the output
+//! type of the spec: the compiler checks it. With
 //! `AppConfig.resend_on_transient_error` the core runs a retryable failure of
 //! the start again, with the same workflow id and start time, up to 3
 //! times. In a worker child the start goes through the child's producer
@@ -15,7 +15,6 @@
 use std::sync::Arc;
 
 use chrono::Utc;
-use horsies_core::core::workflow::validate_start_retry;
 use horsies_core::handle::CoreConnection;
 use horsies_core::telemetry::trace_carrier::SendTrace;
 use horsies_core::{
@@ -24,9 +23,9 @@ use horsies_core::{
 };
 use uuid::Uuid;
 
-use super::handle::WorkflowHandle;
+use super::handle::GraphWorkflowHandle;
 use super::registry::WorkflowRegistry;
-use super::spec::WorkflowSpec;
+use super::spec::BuiltSpec;
 use crate::process_state::refuse_in_a_fork;
 use crate::telemetry::{CallEnd, WorkflowStartSpan, WorkflowStartSubject};
 use crate::{Horsies, HorsiesError};
@@ -65,9 +64,14 @@ impl WorkflowStarter {
         }
     }
 
+    /// The registry of the app.
+    pub(crate) fn registry(&self) -> &Arc<WorkflowRegistry> {
+        &self.workflows
+    }
+
     /// The handle of `workflow_id` with the result type `T`. No I/O.
-    pub(crate) fn handle_of<T>(&self, workflow_id: Uuid) -> WorkflowHandle<T> {
-        WorkflowHandle::new(
+    pub(crate) fn handle_of<T>(&self, workflow_id: Uuid) -> GraphWorkflowHandle<T> {
+        GraphWorkflowHandle::new(
             workflow_id,
             self.operation_handle(),
             Arc::clone(&self.workflows),
@@ -81,8 +85,7 @@ impl WorkflowStarter {
     /// that an earlier horsies version started has no stored start command:
     /// its handle comes back with no compare.
     ///
-    /// Errors: `VALIDATION_FAILED` for a spec without a definition key, an
-    /// output type that is not `T`, and a spec that the registry or the
+    /// Errors: `VALIDATION_FAILED` for a spec that the registry or the
     /// conversion refuses, before any I/O; `WORKFLOW_ID_CONFLICT` when the
     /// id belongs to another workflow name, and `WORKFLOW_COMMAND_CONFLICT`
     /// when it belongs to a run of this name with another start command or to
@@ -98,37 +101,23 @@ impl WorkflowStarter {
     /// was written.
     pub(crate) async fn start<T: 'static>(
         &self,
-        spec: &WorkflowSpec,
+        spec: &BuiltSpec,
         workflow_id: Uuid,
-    ) -> Result<WorkflowHandle<T>, WorkflowStartError> {
-        let validation_failed = |message: String| WorkflowStartError::ValidationFailed {
-            message,
-            workflow_name: spec.name().to_owned(),
+    ) -> Result<GraphWorkflowHandle<T>, WorkflowStartError> {
+        let validation = |error: HorsiesError| WorkflowStartError::ValidationFailed {
+            message: error.to_string(),
+            workflow_name: spec.name.clone(),
             workflow_id,
             cause: StartRefusalCause::Check,
         };
-        let validation = |error: HorsiesError| validation_failed(error.to_string());
-        if spec
-            .definition_key()
-            .map(str::trim)
-            .unwrap_or_default()
-            .is_empty()
-        {
-            return Err(validation_failed(format!(
-                "WorkflowSpec is missing definition_key: workflow '{}' has no stable \
-                 definition_key; set a definition key such as 'your.workflow.v1'",
-                spec.name()
-            )));
-        }
-        spec.check_output_type::<T>().map_err(validation)?;
         let client = self.workflows.prepare(spec).map_err(validation)?;
-        refuse_in_a_fork(format_args!("start of workflow '{}'", spec.name()));
+        refuse_in_a_fork(format_args!("start of graph '{}'", spec.name));
         let span = WorkflowStartSpan::open(&WorkflowStartSubject {
             workflow_id,
-            workflow_name: spec.name(),
+            workflow_name: &spec.name,
         });
         let started = self
-            .start_prepared(spec.name(), &client, workflow_id, span.trace())
+            .start_prepared(&spec.name, &client, workflow_id, span.trace())
             .await;
         span.end(match &started {
             Ok(_) => CallEnd::Succeeded,
@@ -147,7 +136,7 @@ impl WorkflowStarter {
         client: &ClientSpec,
         workflow_id: Uuid,
         trace: SendTrace,
-    ) -> Result<WorkflowHandle<T>, WorkflowStartError> {
+    ) -> Result<GraphWorkflowHandle<T>, WorkflowStartError> {
         let handle = self.operation_handle();
         let broker = handle.initialized_broker().await.map_err(|error| {
             WorkflowStartError::start_failed(
@@ -168,7 +157,7 @@ impl WorkflowStarter {
             .await;
         match started {
             Ok(ClientStartOutcome::Started | ClientStartOutcome::Exists(_)) => Ok(
-                WorkflowHandle::new(workflow_id, handle, Arc::clone(&self.workflows)),
+                GraphWorkflowHandle::new(workflow_id, handle, Arc::clone(&self.workflows)),
             ),
             Ok(ClientStartOutcome::IdHeld(holder)) => Err(WorkflowStartError::id_held(
                 workflow_name,
@@ -177,27 +166,6 @@ impl WorkflowStarter {
             )),
             Err(error) => Err(start_error(error, workflow_name, workflow_id)),
         }
-    }
-
-    /// Start `spec` again after `error`, with its workflow id (Python
-    /// `resend_start`).
-    ///
-    /// Errors: `VALIDATION_FAILED` for an error that is not
-    /// `ENQUEUE_FAILED`, `ASYNC_CONTEXT` or `RELEASE_LINE_NOT_YET_ADVANCED`
-    /// (`WORKFLOW_ID_CONFLICT`, `RELEASE_LINE_NEWER`, `RELEASE_LINE_SUPERSEDED`,
-    /// `RELEASE_LINE_MIGRATION_FAILED` and `WORKFLOW_COMMAND_CONFLICT`
-    /// included), an error of another workflow
-    /// name, and an error without a workflow id; else the errors of
-    /// [`Self::start`]. The retry builds the spec again, so a spec that
-    /// changed since the failed start meets the stored command as another
-    /// command.
-    pub(crate) async fn resend_start<T: 'static>(
-        &self,
-        spec: &WorkflowSpec,
-        error: &WorkflowStartError,
-    ) -> Result<WorkflowHandle<T>, WorkflowStartError> {
-        let workflow_id = validate_start_retry(error, spec.name())?;
-        self.start(spec, workflow_id).await
     }
 }
 
@@ -249,32 +217,16 @@ mod tests {
 
     use super::*;
     use crate::workflow::node::tests::{add, task_node, test_builder};
-    use crate::workflow::{
-        SubWorkflowParameters, WorkflowDefinition, WorkflowDefinitionConfig, WorkflowSpecBuilder,
-    };
+    use crate::workflow::{GraphWorkflowNode, GraphWorkflowSpecBuilder};
     use crate::{AppConfig, HorsiesError};
 
     /// The child of the starter test, registered after the starter is made.
-    struct LateChild;
-
-    impl WorkflowDefinition for LateChild {
-        type Output = u32;
-        type Parameters = ();
-
-        fn name() -> &'static str {
-            "late_child"
-        }
-
-        fn definition_key() -> &'static str {
-            "tests.start.late_child.v1"
-        }
-
-        fn define(
-            builder: &mut WorkflowSpecBuilder,
-        ) -> Result<WorkflowDefinitionConfig, HorsiesError> {
-            let tick = add(builder, task_node::<u32, ()>("tick"));
-            Ok(WorkflowDefinitionConfig::new().output(tick))
-        }
+    fn late_child(
+        mut g: GraphWorkflowSpecBuilder,
+        (): (),
+    ) -> Result<crate::GraphWorkflowSpec<u32>, HorsiesError> {
+        let tick = add(&mut g, task_node::<u32, ()>("tick"));
+        g.finish(tick)
     }
 
     /// A starter, and each clone of it, reads the registry of its app as the
@@ -291,16 +243,18 @@ mod tests {
         let starter = WorkflowStarter::of(&app);
         let clone = starter.clone();
         let mut builder = test_builder("late_parent");
-        builder.definition_key("tests.start.late_parent.v1");
-        builder.sub_workflow(LateChild::node(SubWorkflowParameters::NotGiven).unwrap());
-        let spec = builder.build().unwrap();
+        builder.graph_workflow(GraphWorkflowNode::<(), u32>::of_builder("late_child"));
+        let spec = builder.finish_without_output().unwrap();
+        let spec: &crate::workflow::spec::BuiltSpec = spec.built();
         assert!(
-            starter.workflows.prepare(&spec).is_err(),
+            starter.workflows.prepare(spec).is_err(),
             "the child is not registered yet"
         );
-        let _child = app.register_workflow_definition::<LateChild>().unwrap();
-        assert!(starter.workflows.prepare(&spec).is_ok());
-        assert!(clone.workflows.prepare(&spec).is_ok());
+        let _child = app
+            .register_graph_workflow_builder("late_child", late_child)
+            .unwrap();
+        assert!(starter.workflows.prepare(spec).is_ok());
+        assert!(clone.workflows.prepare(spec).is_ok());
     }
 
     /// A failed start takes the code of its class: a spec that the core

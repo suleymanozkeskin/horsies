@@ -1,0 +1,39 @@
+error[E0308]: mismatched types
+  --> tests/compile_fail/graph_child_wrong_input_type.rs:27:53
+   |
+27 |       g.graph_workflow(daily_report::node().set_input(weekly_report::Input {
+   |  ___________________________________________---------_^
+   | |                                           |
+   | |                                           arguments to this method are incorrect
+28 | |         region: "eu".to_owned(),
+29 | |     })?);
+   | |_____^ expected `daily_report::Input`, found `weekly_report::Input`
+   |
+   = note: `weekly_report::Input` and `daily_report::Input` have similar names, but are actually distinct types
+note: `weekly_report::Input` is defined in module `crate::weekly_report` of the current crate
+  --> tests/compile_fail/graph_child_wrong_input_type.rs:16:1
+   |
+16 | #[graph_workflow_builder("weekly_report")]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: `daily_report::Input` is defined in module `crate::daily_report` of the current crate
+  --> tests/compile_fail/graph_child_wrong_input_type.rs:7:1
+   |
+ 7 | #[graph_workflow_builder("daily_report")]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+help: the return type of this call is `weekly_report::Input` due to the type of the argument passed
+  --> tests/compile_fail/graph_child_wrong_input_type.rs:27:22
+   |
+27 |        g.graph_workflow(daily_report::node().set_input(weekly_report::Input {
+   |   ______________________^                              -
+   |  |_____________________________________________________|
+28 | ||         region: "eu".to_owned(),
+29 | ||     })?);
+   | ||_____-^
+   | |______|
+   |        this argument influences the return type of `set_input`
+note: method defined here
+  --> $WORKSPACE/clients/rust/horsies/src/workflow/child_node.rs
+   |
+   |     pub fn set_input(mut self, input: I) -> Result<Self, HorsiesError> {
+   |            ^^^^^^^^^
+   = note: this error originates in the attribute macro `graph_workflow_builder` (in Nightly builds, run with -Z macro-backtrace for more info)

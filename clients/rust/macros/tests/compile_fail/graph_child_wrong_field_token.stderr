@@ -1,0 +1,25 @@
+error[E0308]: mismatched types
+  --> tests/compile_fail/graph_child_wrong_field_token.rs:27:47
+   |
+27 |     g.graph_workflow(daily_report::node().set(weekly_report::fields::region(), "eu".to_owned())?);
+   |                                           --- ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected `daily_report::Input`, found `weekly_report::Input`
+   |                                           |
+   |                                           arguments to this method are incorrect
+   |
+   = note: `weekly_report::Input` and `daily_report::Input` have similar names, but are actually distinct types
+note: `weekly_report::Input` is defined in module `crate::weekly_report` of the current crate
+  --> tests/compile_fail/graph_child_wrong_field_token.rs:16:1
+   |
+16 | #[graph_workflow_builder("weekly_report")]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: `daily_report::Input` is defined in module `crate::daily_report` of the current crate
+  --> tests/compile_fail/graph_child_wrong_field_token.rs:7:1
+   |
+ 7 | #[graph_workflow_builder("daily_report")]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: method defined here
+  --> $WORKSPACE/clients/rust/horsies/src/workflow/child_node.rs
+   |
+   |     pub fn set<F>(mut self, field: InputField<I, F>, value: F) -> Result<Self, HorsiesError>
+   |            ^^^
+   = note: this error originates in the attribute macro `graph_workflow_builder` (in Nightly builds, run with -Z macro-backtrace for more info)

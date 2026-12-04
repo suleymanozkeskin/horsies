@@ -1,18 +1,20 @@
-//! Workflows: the typed DSL, workflow definitions, the conversion to the
-//! core's spec data, the start forms and the workflow handle.
+//! Graph workflows: the typed DSL, graph workflow builders, the
+//! conversion to the core's spec data, the start and the handle of a run.
 //!
-//! The DSL builds a spec as data, in the client: the nodes of registered
-//! tasks ([`TaskNode`], from the generated `name::node()`), sub-workflow
-//! nodes ([`SubWorkflowNode`], from a definition), their links, and the
-//! output. A builder comes from an app (`Horsies::workflow_builder`) and
-//! resolves each task node against the tasks of that app when the node is
-//! added. `WorkflowSpecBuilder::build` checks the spec with Python's rules
-//! and codes before anything is written.
+//! A graph workflow builder is a registered function that builds a spec as
+//! data, in the client: the nodes of registered tasks ([`TaskNode`], from
+//! the generated `name::node()`), child graph nodes ([`GraphWorkflowNode`],
+//! of another builder), their links, and the output. The builder name
+//! identifies the graph. Each build gets a new [`GraphWorkflowSpecBuilder`]
+//! of the registering app, which resolves each task node against the tasks
+//! of that app when the node is added. `GraphWorkflowSpecBuilder::finish`
+//! checks the spec with Python's rules and codes before anything is
+//! written.
 
+mod builder;
+mod child_node;
 mod context;
-mod definition;
 mod dependency;
-mod function;
 mod handle;
 mod input;
 mod node;
@@ -20,16 +22,16 @@ mod registry;
 mod spec;
 mod spec_data;
 mod start;
-mod sub_workflow;
 
-pub use context::{WorkflowContext, WorkflowContextError};
-pub use definition::{WorkflowDefinition, WorkflowDefinitionConfig};
-pub use dependency::NoWorkflowOutput;
-pub use function::{WorkflowCheckBuilderRegistration, WorkflowFunction, WorkflowTemplate};
-pub use handle::{NodeResult, WorkflowHandle, WorkflowNodeInfo, WorkflowReadError};
+pub use builder::{
+    GraphWorkflowBuilder, GraphWorkflowBuilderNotFound, GraphWorkflowBuilderRegistration,
+};
+pub use child_node::GraphWorkflowNode;
+pub use context::{GraphContext, GraphContextError};
+pub use dependency::NoGraphOutput;
+pub use handle::{GraphNodeInfo, GraphWorkflowHandle, GraphWorkflowReadError, NodeResult};
 pub use node::{InputField, JoinType, NodeKey, NodeRef, TaskNode, TypedNodeRef};
-pub use spec::{SuccessCase, SuccessPolicy, WorkflowSpec, WorkflowSpecBuilder};
-pub use sub_workflow::{SubWorkflowNode, SubWorkflowParameters};
+pub use spec::{GraphWorkflowSpec, GraphWorkflowSpecBuilder, SuccessCase, SuccessPolicy};
 
 pub(crate) use node::NodeRegistration;
 pub(crate) use registry::WorkflowRegistry;
@@ -37,13 +39,23 @@ pub(crate) use registry::WorkflowRegistry;
 /// Nodes and builders for the tests of other modules of the crate.
 #[cfg(test)]
 pub(crate) mod tests_support {
-    pub(crate) use super::node::tests::{add, test_builder};
+    pub(crate) use super::node::tests::add;
+
+    /// A spec builder named `name` whose task nodes resolve against the
+    /// tasks of `app`, as a build of a builder registered on `app` gets.
+    pub(crate) fn app_spec_builder(
+        app: &crate::Horsies,
+        name: &str,
+    ) -> crate::GraphWorkflowSpecBuilder {
+        crate::GraphWorkflowSpecBuilder::new(name, std::sync::Arc::clone(app.functions()))
+    }
 
     /// A task node of `task_name` with no parameters and the output `u32`.
     pub(crate) fn unit_task_node(task_name: &str) -> crate::TaskNode<u32, ()> {
         super::node::tests::task_node::<u32, ()>(task_name)
     }
 }
+pub(crate) use builder::{handle_on, start_not_found};
 pub(crate) use start::{new_workflow_id, WorkflowStarter};
 // The workflow spec data vectors of the stored forms, through the DSL.
 #[cfg(test)]
@@ -66,7 +78,7 @@ pub use horsies_core::{
 };
 
 /// The workflow types of the core: the error policy, the statuses, the
-/// summary of a child workflow and the workflow meta of a task. The run
+/// summary of a child graph run and the graph meta of a task. The run
 /// state of the core (`RunState`) keeps its client name, `WorkflowStatus`.
 pub use horsies_core::{
     OnError, RunState as WorkflowStatus, SubWorkflowSummary, WorkflowMetadata, WorkflowNodeStatus,

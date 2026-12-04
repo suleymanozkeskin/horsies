@@ -1,8 +1,9 @@
 use proc_macro::TokenStream;
-use syn::{parse_macro_input, DeriveInput, ItemFn};
+use syn::{parse_macro_input, DeriveInput, ItemFn, LitStr};
 
 mod codegen;
 mod custom_error_code;
+mod graph_builder;
 mod parse;
 mod workflow_input;
 
@@ -49,10 +50,10 @@ mod workflow_input;
 ///   takes `AppConfig::idempotency_key_horizon`; a key can replace either
 ///   (`IdempotencyKey::with_horizon`). Registration refuses a horizon above
 ///   the retention period of the task's queue.
-/// - `workflow_context`: the input gets the workflow context.
+/// - `workflow_context`: the input gets the graph context (`GraphContext`).
 ///
 /// The attribute generates a module of the same name. It holds no state:
-/// each send names the app that it goes through, and a workflow builder
+/// each send names the app that it goes through, and a graph spec builder
 /// resolves a node against its own app.
 ///
 /// ```ignore
@@ -104,10 +105,67 @@ pub fn blocking_task(attr: TokenStream, item: TokenStream) -> TokenStream {
     }
 }
 
-/// Derive typed workflow field tokens for a named-field struct: the
-/// parameters type of a workflow definition, which a sub-workflow node fills field by
-/// field. A task's input fields have their tokens in the task's own module
-/// (`task_name::fields::<name>()`).
+/// Define a graph workflow builder: a function that builds the spec of a
+/// graph from its input (Python `@app.graph_workflow_builder("name")`).
+///
+/// ```ignore
+/// #[horsies::graph_workflow_builder("provision_workspace")]
+/// fn provision_workspace(
+///     mut g: GraphWorkflowSpecBuilder,
+///     account_id: String,
+/// ) -> Result<GraphWorkflowSpec<Workspace>, HorsiesError> {
+///     let create = g.task(
+///         create_workspace::node()
+///             .node_id("create")
+///             .set(create_workspace::fields::account_id(), account_id)?,
+///     )?;
+///     g.finish(create)
+/// }
+/// ```
+///
+/// The first parameter is the spec builder, taken by value: `finish(output)`
+/// and `finish_without_output()` consume it, so it cannot be used after the
+/// spec is made. The parameters after it form the input: none is `()`;
+/// one or more are a generated `Input` struct with one field per parameter,
+/// keyed by the parameter's name. The function returns
+/// `Result<GraphWorkflowSpec<T>, HorsiesError>`; `T` is the output type.
+/// The builder name identifies the graph: the registry, the child graph
+/// nodes and the stored runs name the builder by it.
+///
+/// The attribute generates a module of the same name. It holds no state:
+/// each helper that takes an app finds the builder in that app.
+///
+/// ```ignore
+/// let builder = provision_workspace::register(&mut app)?;      // GraphWorkflowBuilder<provision_workspace::Input, Workspace>
+/// provision_workspace::registration()
+///     .add_check_case(provision_workspace::Input { account_id: "acc_1".to_owned() })
+///     .register(&mut app)?;                                    // with a check case
+/// let handle = provision_workspace::start(&app, account_id).await?;
+/// let spec = provision_workspace::build(&app, account_id)?;    // GraphWorkflowSpec<Workspace>
+/// let node = provision_workspace::node();                      // GraphWorkflowNode<provision_workspace::Input, Workspace>
+/// let field = provision_workspace::fields::account_id();       // InputField<provision_workspace::Input, String>
+/// let handle = provision_workspace::handle(&app, run_id);      // no I/O
+/// let builder = provision_workspace::builder(&runtime)?;       // from a TaskRuntime
+/// ```
+///
+/// A start through an app that does not register the builder is
+/// `VALIDATION_FAILED` and writes nothing. For builders whose names are
+/// computed, use `Horsies::register_graph_workflow_builder` with a closure.
+#[proc_macro_attribute]
+pub fn graph_workflow_builder(attr: TokenStream, item: TokenStream) -> TokenStream {
+    let name = parse_macro_input!(attr as LitStr);
+    let func = parse_macro_input!(item as ItemFn);
+    match graph_builder::generate_graph_builder(name, func) {
+        Ok(tokens) => tokens.into(),
+        Err(err) => err.to_compile_error().into(),
+    }
+}
+
+/// Derive typed field tokens for a named-field struct: the input type of a
+/// graph workflow builder registered with a closure, which a child graph
+/// node fills field by field. The input fields of a task or of a builder
+/// attribute have their tokens in the generated module
+/// (`name::fields::<name>()`).
 ///
 /// Generates one associated function `field_<name>()` per field that serde
 /// reads, with the key that serde reads: `rename`, `rename_all` and raw
@@ -117,18 +175,17 @@ pub fn blocking_task(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// own type.
 ///
 /// ```ignore
-/// #[derive(Serialize, Deserialize, horsies::WorkflowInput)]
-/// struct RegionParams {
+/// #[derive(Serialize, Deserialize, horsies::GraphWorkflowInput)]
+/// struct RegionInput {
 ///     region: String,
 /// }
 ///
-/// RegionReport::node(SubWorkflowParameters::NotGiven)?
-///     .set(RegionParams::field_region(), "eu".to_owned())?;
+/// regional.node().set(RegionInput::field_region(), "eu".to_owned())?;
 /// ```
-#[proc_macro_derive(WorkflowInput)]
-pub fn derive_workflow_input(item: TokenStream) -> TokenStream {
+#[proc_macro_derive(GraphWorkflowInput)]
+pub fn derive_graph_workflow_input(item: TokenStream) -> TokenStream {
     let input = parse_macro_input!(item as DeriveInput);
-    match workflow_input::derive_workflow_input(input) {
+    match workflow_input::derive_graph_workflow_input(input) {
         Ok(tokens) => tokens.into(),
         Err(err) => err.to_compile_error().into(),
     }

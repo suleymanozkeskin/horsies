@@ -1,7 +1,7 @@
-// WorkflowInput: a token per field that serde reads, with its key.
-use horsies::WorkflowInput;
+// GraphWorkflowInput: a token per field that serde reads, with its key.
+use horsies::GraphWorkflowInput;
 
-#[derive(serde::Serialize, serde::Deserialize, WorkflowInput)]
+#[derive(serde::Serialize, serde::Deserialize, GraphWorkflowInput)]
 struct Job {
     name: String,
     r#type: String,

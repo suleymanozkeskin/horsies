@@ -1,7 +1,7 @@
 //! `TaskRuntime`: what a task body reads while it runs.
 //!
 //! A body that takes `TaskRuntime` as its first parameter gets the app's
-//! state, the typed functions and the workflow builders of the app, the
+//! state, the typed functions and the graph workflow builders of the app, the
 //! cancel signal and the cancel state of its run, the fencing token and the
 //! attempt facts of its run (task id, attempt number, retry budget), and a
 //! way to start work that belongs to its run. The app builds the
@@ -25,10 +25,7 @@ use tokio::task::JoinHandle;
 use crate::app::{AppState, StateNotProvided};
 use crate::send::TaskFunctions;
 use crate::workflow::WorkflowStarter;
-use crate::{
-    CustomErrorCode, TaskFunction, TaskFunctionNotFound, WorkflowHandle, WorkflowSpec,
-    WorkflowSpecBuilder, WorkflowStartError,
-};
+use crate::{CustomErrorCode, TaskFunction, TaskFunctionNotFound};
 
 /// What a task body reads while it runs.
 ///
@@ -64,47 +61,14 @@ impl TaskRuntime {
         }
     }
 
-    /// A workflow builder of the workflow `name` on the app of this runtime,
-    /// as `Horsies::workflow_builder` gives it: each task node resolves
-    /// against the tasks of that app when it is added.
-    pub fn workflow_builder(&self, name: impl Into<String>) -> WorkflowSpecBuilder {
-        WorkflowSpecBuilder::new(name, Arc::clone(&self.functions))
+    /// The typed functions of the app of this runtime.
+    pub(crate) fn functions(&self) -> &Arc<TaskFunctions> {
+        &self.functions
     }
 
-    /// Start `spec`, a workflow that the task built, with a new id and the
-    /// result type `T`: the start of `Horsies::start`, through the child's
-    /// producer handle in a worker child. The task does not wait for the
-    /// workflow: a wait in a task body is refused (`WAIT_INSIDE_TASK`).
-    ///
-    /// Errors: the start errors of `WorkflowStartErrorCode`.
-    pub async fn start<T>(
-        &self,
-        spec: &WorkflowSpec,
-    ) -> Result<WorkflowHandle<T>, WorkflowStartError>
-    where
-        T: DeserializeOwned + 'static,
-    {
-        self.workflows
-            .start(spec, crate::workflow::new_workflow_id())
-            .await
-    }
-
-    /// Start `spec` with the id `workflow_id`, as [`Self::start`]. A start
-    /// again with the same id and the same start command, after a retry of
-    /// the task, finds the workflow and starts nothing.
-    ///
-    /// Errors: as [`Self::start`]; `WORKFLOW_ID_CONFLICT` for an id of
-    /// another workflow name; `WORKFLOW_COMMAND_CONFLICT` for an id of a run
-    /// of this name with another start command, or of a sub-workflow.
-    pub async fn start_with_id<T>(
-        &self,
-        spec: &WorkflowSpec,
-        workflow_id: uuid::Uuid,
-    ) -> Result<WorkflowHandle<T>, WorkflowStartError>
-    where
-        T: DeserializeOwned + 'static,
-    {
-        self.workflows.start(spec, workflow_id).await
+    /// The graph starter of the app of this runtime.
+    pub(crate) fn workflow_starter(&self) -> &WorkflowStarter {
+        &self.workflows
     }
 
     /// The typed function of task `task_name` in this app, as its
@@ -571,25 +535,35 @@ mod tests {
         assert_eq!(refused, RunSpawnRefused::NotInARun);
     }
 
-    /// A start from a task body takes the start path of the app: a spec
-    /// without a definition key is refused before any I/O.
+    /// A start from a task body, through the builder that the runtime's
+    /// lookup gives, takes the start path of the app: a spec with a child
+    /// that the app does not register is refused before any I/O, also with
+    /// a given run id.
     #[tokio::test]
     async fn a_start_from_the_runtime_checks_the_spec_first() {
-        let runtime = app().task_runtime();
-        let mut builder = crate::workflow::tests_support::test_builder("keyless");
-        let tick = crate::workflow::tests_support::add(
-            &mut builder,
-            crate::workflow::tests_support::unit_task_node("tick"),
-        );
-        builder.output(tick);
-        let spec = builder.build().unwrap();
-        let refused = runtime.start::<u32>(&spec).await.unwrap_err();
+        let mut app = app();
+        let _parent = app
+            .register_graph_workflow_builder(
+                "parent",
+                |mut g: crate::GraphWorkflowSpecBuilder, (): ()| {
+                    g.graph_workflow(crate::__private::graph_workflow_node::<(), u32>(
+                        "unregistered",
+                    ));
+                    g.finish_without_output()
+                },
+            )
+            .unwrap();
+        let parent = app
+            .task_runtime()
+            .graph_workflow_builder::<(), crate::NoGraphOutput>("parent")
+            .unwrap();
+        let refused = parent.start(()).await.unwrap_err();
         assert_eq!(
             refused.code(),
             crate::WorkflowStartErrorCode::ValidationFailed
         );
-        let refused = runtime
-            .start_with_id::<u32>(&spec, uuid::Uuid::nil())
+        let refused = parent
+            .start_with_id((), uuid::Uuid::nil())
             .await
             .unwrap_err();
         assert_eq!(refused.workflow_id(), uuid::Uuid::nil());

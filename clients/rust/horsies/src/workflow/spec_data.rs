@@ -16,10 +16,10 @@ use horsies_core::{
 };
 use serde_json::{json, Map, Value};
 
+use super::child_node::NodeParams;
 use super::input::NodeInput;
 use super::node::{JoinType, NodeDeadline, NodePriority};
-use super::spec::{SpecBody, SpecNode, SpecOutput, WorkflowSpec};
-use super::sub_workflow::NodeParams;
+use super::spec::{BuiltSpec, SpecBody, SpecNode, SpecOutput};
 use crate::registry::{check_queue, queue_priority};
 use crate::{AppConfig, HorsiesError, HorsiesErrorCode};
 
@@ -33,7 +33,7 @@ const GOOD_UNTIL_MEMBER: &str = "good_until";
 /// its field path, for a fact outside the bounds of the spec data (a
 /// configured queue priority outside 1 to 100).
 pub(crate) fn client_spec(
-    spec: &WorkflowSpec,
+    spec: &BuiltSpec,
     config: &AppConfig,
 ) -> Result<ClientSpec, HorsiesError> {
     let text = spec_data_text(spec, config)?;
@@ -45,10 +45,7 @@ pub(crate) fn client_spec(
 /// of the core pins it). Pure. Errors: `WORKFLOW_UNRESOLVED_QUEUE` (HRS-014)
 /// for a task node on a queue that the app does not admit; a task options
 /// text that does not take the node's deadline.
-pub(crate) fn spec_data_text(
-    spec: &WorkflowSpec,
-    config: &AppConfig,
-) -> Result<String, HorsiesError> {
+pub(crate) fn spec_data_text(spec: &BuiltSpec, config: &AppConfig) -> Result<String, HorsiesError> {
     // The class of each task queue, in the order of the nodes that first
     // name it (a Python dict): a later node on a queue keeps its place.
     let mut queue_classes: Map<String, Value> = Map::new();
@@ -66,10 +63,9 @@ pub(crate) fn spec_data_text(
     let document = json!({
         "data_version": WORKFLOW_SPEC_DATA_VERSION,
         "name": spec.name,
-        "definition_key": match &spec.definition_key {
-            Some(key) => json!({"kind": "KEYED", "key": key}),
-            None => json!({"kind": "UNKEYED"}),
-        },
+        // The builder name identifies the graph: it goes in the core's
+        // definition key slot.
+        "definition_key": json!({"kind": "KEYED", "key": spec.name}),
         "on_error": match spec.on_error {
             OnError::Fail => "FAIL",
             OnError::Pause => "PAUSE",
@@ -98,7 +94,7 @@ pub(crate) fn spec_data_text(
 
 /// The document of one node.
 fn node_document(
-    spec: &WorkflowSpec,
+    spec: &BuiltSpec,
     node: &SpecNode,
     config: &AppConfig,
 ) -> Result<Value, HorsiesError> {
@@ -119,7 +115,7 @@ fn node_document(
                 Ok(None) => json!({"kind": "NO_OPTIONS"}),
                 Err(cause) => {
                     return Err(HorsiesError::new(format!(
-                        "workflow '{}' node '{}': the task options do not take the deadline: \
+                        "graph '{}' node '{}': the task options do not take the deadline: \
                          {cause}",
                         spec.name, node.node_id
                     )))
@@ -135,9 +131,10 @@ fn node_document(
                 }),
             )
         }
-        SpecBody::SubWorkflow {
-            definition_key,
+        SpecBody::Graph {
+            builder_name,
             params,
+            ..
         } => {
             let (input_json, given) = match params {
                 NodeParams::NotGiven => (NodeInput::empty().to_text(), "NOT_GIVEN"),
@@ -147,7 +144,7 @@ fn node_document(
                 input_json,
                 json!({
                     "kind": "SUB_WORKFLOW",
-                    "definition_key": definition_key,
+                    "definition_key": builder_name,
                     "params": given,
                 }),
             )
@@ -202,9 +199,9 @@ pub(crate) fn task_options_text(
     Ok(Some(members.to_text()))
 }
 
-fn unresolved_queue(spec: &WorkflowSpec, node: &SpecNode, refused: &HorsiesError) -> HorsiesError {
+fn unresolved_queue(spec: &BuiltSpec, node: &SpecNode, refused: &HorsiesError) -> HorsiesError {
     HorsiesError::new(format!(
-        "workflow '{}' node '{}' (task '{}') has a queue that the app does not admit",
+        "graph '{}' node '{}' (task '{}') has a queue that the app does not admit",
         spec.name, node.node_id, node.name
     ))
     .with_code(HorsiesErrorCode::WorkflowUnresolvedQueue)
@@ -212,9 +209,9 @@ fn unresolved_queue(spec: &WorkflowSpec, node: &SpecNode, refused: &HorsiesError
     .with_help("name a queue of the app, or leave the node on the task's queue")
 }
 
-fn data_refused(spec: &WorkflowSpec, refused: &SpecDataRefused) -> HorsiesError {
+fn data_refused(spec: &BuiltSpec, refused: &SpecDataRefused) -> HorsiesError {
     HorsiesError::new(format!(
-        "the core refused the spec data of workflow '{}': {refused}",
+        "the core refused the spec data of graph '{}': {refused}",
         spec.name
     ))
 }
@@ -248,21 +245,20 @@ mod tests {
     #[test]
     fn a_spec_reads_back_as_core_spec_data() {
         let mut builder = test_builder("checkout");
-        builder.definition_key("tests.checkout.v1");
         builder.on_error(OnError::Pause);
         let first = add(&mut builder, charge().node_id("first"));
         let second = add(
             &mut builder,
             charge().waits_for(first).join_quorum(1).priority(3),
         );
-        builder.output(second);
         builder
             .success_policy(SuccessPolicy::new(vec![SuccessCase::new([second])]).optional([first]));
-        let spec = builder.build().unwrap();
-        let client = client_spec(&spec, &config()).unwrap();
+        let spec = builder.finish(second).unwrap();
+        let client = client_spec(spec.built(), &config()).unwrap();
         let core = client.spec();
         assert_eq!(core.name, "checkout");
-        assert_eq!(core.definition_key.as_deref(), Some("tests.checkout.v1"));
+        // The stored definition key is the builder name.
+        assert_eq!(core.definition_key.as_deref(), Some("checkout"));
         assert_eq!(core.on_error, OnError::Pause);
         assert_eq!(core.output_index, Some(1));
         assert_eq!(core.tasks.len(), 2);
@@ -307,8 +303,8 @@ mod tests {
     fn a_queue_that_the_app_does_not_admit_is_refused() {
         let mut builder = test_builder("queues");
         add(&mut builder, charge().queue("bulk"));
-        let spec = builder.build().unwrap();
-        let refused = client_spec(&spec, &config()).unwrap_err();
+        let spec = builder.finish_without_output().unwrap();
+        let refused = client_spec(spec.built(), &config()).unwrap_err();
         assert_eq!(
             refused.code,
             Some(HorsiesErrorCode::WorkflowUnresolvedQueue)
@@ -336,8 +332,8 @@ mod tests {
         let mut builder = test_builder("queues");
         add(&mut builder, charge().queue("bulk"));
         add(&mut builder, charge().queue("bulk").priority(1));
-        let spec = builder.build().unwrap();
-        let client = client_spec(&spec, &custom).unwrap();
+        let spec = builder.finish_without_output().unwrap();
+        let client = client_spec(spec.built(), &custom).unwrap();
         assert_eq!(client.spec().tasks[0].queue.as_deref(), Some("bulk"));
         assert_eq!(client.spec().tasks[0].priority, Some(90));
         // A node's own priority is kept on another queue.

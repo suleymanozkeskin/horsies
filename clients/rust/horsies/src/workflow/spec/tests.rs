@@ -1,5 +1,5 @@
-//! One test per refusal of `WorkflowSpecBuilder::build`, and the shape of a
-//! built spec.
+//! One test per refusal of `GraphWorkflowSpecBuilder::finish` and
+//! `finish_without_output`, and the shape of a built spec.
 
 use std::convert::Infallible;
 
@@ -10,7 +10,7 @@ use crate::workflow::node::tests::{
     add, default_registration, task_node, test_builder, ChargeInput,
 };
 use crate::workflow::node::InputField;
-use crate::{TaskOutcome, WorkflowContext};
+use crate::{GraphContext, TaskOutcome};
 
 /// The input of a task that takes the result of a dependency.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -32,7 +32,7 @@ struct OptionalReportInput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ContextInput {
-    workflow_context: WorkflowContext,
+    workflow_context: GraphContext,
 }
 
 fn total<I>() -> InputField<I, TaskOutcome<f64, Infallible>> {
@@ -66,34 +66,35 @@ fn context_registration() -> NodeRegistration {
     }
 }
 
-fn refusal(builder: WorkflowSpecBuilder) -> HorsiesError {
-    builder.build().unwrap_err()
+fn refusal(builder: GraphWorkflowSpecBuilder) -> HorsiesError {
+    builder.finish_without_output().unwrap_err()
 }
 
-fn code_of(builder: WorkflowSpecBuilder) -> Option<HorsiesErrorCode> {
+/// The spec of `builder`, with no output node, in its untyped form.
+fn built(builder: GraphWorkflowSpecBuilder) -> BuiltSpec {
+    builder.finish_without_output().unwrap().into_built()
+}
+
+fn code_of(builder: GraphWorkflowSpecBuilder) -> Option<HorsiesErrorCode> {
     refusal(builder).code
 }
 
 #[test]
 fn a_chain_builds_with_auto_node_ids() {
     let mut builder = test_builder("daily report");
-    builder.definition_key("tests.daily_report.v1");
     let charged = add(&mut builder, charge());
     let reported = add(&mut builder, report().arg_from(total(), charged));
-    builder.output(reported);
-    let spec = builder.build().unwrap();
+    let spec: GraphWorkflowSpec<String> = builder.finish(reported).unwrap();
     assert_eq!(spec.name(), "daily report");
-    assert_eq!(spec.definition_key(), Some("tests.daily_report.v1"));
     assert_eq!(
         spec.node_ids().collect::<Vec<_>>(),
         vec!["daily_report:0", "daily_report:1"]
     );
     assert_eq!(spec.key(reported).unwrap().node_id(), "daily_report:1");
-    assert_eq!(spec.nodes[1].dependencies, vec![0]);
-    assert_eq!(spec.nodes[1].args_from.get("total"), Some(&0));
-    assert!(matches!(spec.output, SpecOutput::Node { index: 1, .. }));
+    assert_eq!(spec.built().nodes[1].dependencies, vec![0]);
+    assert_eq!(spec.built().nodes[1].args_from.get("total"), Some(&0));
+    assert!(matches!(spec.built().output, SpecOutput::Node { index: 1 }));
     assert_eq!(spec.on_error(), OnError::Fail);
-    spec.check_output_type::<String>().unwrap();
 }
 
 #[test]
@@ -145,7 +146,7 @@ fn an_invalid_node_id_is_refused() {
     );
     let mut builder = test_builder("ids");
     add(&mut builder, charge().node_id("step-1:sub_task.v2"));
-    let spec = builder.build().unwrap();
+    let spec = builder.finish_without_output().unwrap();
     assert_eq!(
         spec.node_ids().collect::<Vec<_>>(),
         vec!["step-1:sub_task.v2"]
@@ -188,9 +189,8 @@ fn a_reference_of_another_builder_is_refused() {
 
     let mut builder = test_builder("main");
     add(&mut builder, charge());
-    builder.output(foreign);
     assert_eq!(
-        code_of(builder),
+        builder.finish(foreign).unwrap_err().code,
         Some(HorsiesErrorCode::WorkflowInvalidOutput)
     );
 
@@ -207,7 +207,7 @@ fn a_reference_of_another_builder_is_refused() {
 fn a_context_source_outside_the_dependencies_is_refused() {
     let mut builder = test_builder("ctx");
     let charged = add(&mut builder, charge());
-    let node = task_node::<u32, ContextInput>("summarize").workflow_context_from([charged]);
+    let node = task_node::<u32, ContextInput>("summarize").graph_context_from([charged]);
     builder.add_task(node, context_registration());
     assert_eq!(
         code_of(builder),
@@ -223,7 +223,7 @@ fn a_context_for_a_task_that_takes_none_is_refused() {
         &mut builder,
         task_node::<u32, ContextInput>("summarize")
             .waits_for(charged)
-            .workflow_context_from([charged]),
+            .graph_context_from([charged]),
     );
     let refused = refusal(builder);
     assert!(
@@ -240,9 +240,9 @@ fn a_task_that_takes_the_context_gets_it_in_the_check() {
     let charged = add(&mut builder, charge());
     let node = task_node::<u32, ContextInput>("summarize")
         .waits_for(charged)
-        .workflow_context_from([charged]);
+        .graph_context_from([charged]);
     builder.add_task(node, context_registration());
-    let spec = builder.build().unwrap();
+    let spec = built(builder);
     assert_eq!(
         spec.nodes[1].workflow_context_from,
         vec!["ctx:0".to_owned()]
@@ -295,7 +295,7 @@ fn an_any_join_needs_a_default_for_each_result_member() {
             .arg_from(total(), charged)
             .join_any(),
     );
-    builder.build().unwrap();
+    let _spec = builder.finish_without_output().unwrap();
 }
 
 #[test]
@@ -311,7 +311,7 @@ fn a_priority_outside_1_to_100_is_refused() {
     }
     let mut builder = test_builder("priority");
     add(&mut builder, charge().priority(1));
-    builder.build().unwrap();
+    let _spec = builder.finish_without_output().unwrap();
 }
 
 #[test]
@@ -347,7 +347,7 @@ fn a_success_policy_lowers_to_indexes() {
     let first = add(&mut builder, charge());
     let second = add(&mut builder, charge());
     builder.success_policy(SuccessPolicy::new(vec![SuccessCase::new([first])]).optional([second]));
-    let spec = builder.build().unwrap();
+    let spec = built(builder);
     assert_eq!(
         spec.success_policy,
         Some(SpecSuccessPolicy {
@@ -618,7 +618,7 @@ fn a_member_of_another_type_is_refused() {
 fn a_task_with_no_parameters_takes_an_empty_input() {
     let mut builder = test_builder("unit");
     add(&mut builder, task_node::<u32, ()>("tick"));
-    let spec = builder.build().unwrap();
+    let spec = built(builder);
     let SpecBody::Task { input, .. } = &spec.nodes[0].body else {
         panic!("a task node");
     };
@@ -635,36 +635,23 @@ fn every_refusal_of_the_second_gate_is_reported() {
     assert_eq!(refused.notes.len(), 2, "{refused}");
 }
 
-/// #575: the output type of a spec is the type of its output node, or
-/// `NoWorkflowOutput` for a spec with no output node.
+/// #575: the output of a spec is the node that `finish` names, and a spec
+/// of `finish_without_output` has none. The output type is the type
+/// parameter of `GraphWorkflowSpec`: a mismatch is a compile error (the
+/// compile-fail cases of the macros crate).
 #[test]
-fn the_output_type_is_checked() {
+fn the_output_is_the_node_that_finish_names() {
     let mut builder = test_builder("out");
+    add(&mut builder, charge());
     let charged = add(&mut builder, charge());
-    builder.output(charged);
-    let spec = builder.build().unwrap();
-    spec.check_output_type::<f64>().unwrap();
-    assert_eq!(
-        spec.check_output_type::<String>().unwrap_err().code,
-        Some(HorsiesErrorCode::WorkflowOutputTypeMismatch)
-    );
-    assert_eq!(
-        spec.check_output_type::<NoWorkflowOutput>()
-            .unwrap_err()
-            .code,
-        Some(HorsiesErrorCode::WorkflowOutputTypeMismatch)
-    );
+    let spec: GraphWorkflowSpec<f64> = builder.finish(charged).unwrap();
+    assert!(matches!(spec.built().output, SpecOutput::Node { index: 1 }));
 
     let mut builder = test_builder("no output");
     add(&mut builder, charge());
-    let spec = builder.build().unwrap();
-    assert!(matches!(spec.output, SpecOutput::NoOutput));
-    assert_eq!(spec.success_policy, None);
-    spec.check_output_type::<NoWorkflowOutput>().unwrap();
-    assert_eq!(
-        spec.check_output_type::<f64>().unwrap_err().code,
-        Some(HorsiesErrorCode::WorkflowOutputTypeMismatch)
-    );
+    let spec: GraphWorkflowSpec<NoGraphOutput> = builder.finish_without_output().unwrap();
+    assert!(matches!(spec.built().output, SpecOutput::NoOutput));
+    assert_eq!(spec.built().success_policy, None);
 }
 
 #[test]
@@ -673,7 +660,7 @@ fn a_key_of_another_builder_is_none() {
     let foreign = add(&mut other, charge());
     let mut builder = test_builder("main");
     add(&mut builder, charge());
-    let spec = builder.build().unwrap();
+    let spec = builder.finish_without_output().unwrap();
     assert!(spec.key(foreign).is_none());
 }
 

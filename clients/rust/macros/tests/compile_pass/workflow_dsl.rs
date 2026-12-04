@@ -1,12 +1,14 @@
-// The workflow DSL over the generated helpers: a node per task, a result
-// passed with `arg_from` (the receiving type `TaskOutcome`), the workflow
-// context, a builder of the app, and a definition with its sub-workflow
-// node.
+// The graph workflow DSL over the generated helpers: a node per task, a
+// result passed with `arg_from` (the receiving type `TaskOutcome`), the
+// graph context, a builder attribute with and without input, a child graph
+// node with `set` and `arg_from`, a builder without output, and the closure
+// form with a derived input.
 use std::convert::Infallible;
 
 use horsies::{
-    task, AppConfig, Horsies, HorsiesError, SubWorkflowParameters, TaskError, TaskOutcome,
-    WorkflowContext, WorkflowDefinition, WorkflowDefinitionConfig, WorkflowSpecBuilder,
+    graph_workflow_builder, task, AppConfig, GraphContext, GraphWorkflowBuilder,
+    GraphWorkflowInput, GraphWorkflowSpec, GraphWorkflowSpecBuilder, Horsies, HorsiesError,
+    NoGraphOutput, OnError, TaskError, TaskOutcome,
 };
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -28,49 +30,91 @@ async fn consume(total: TaskOutcome<f64, Infallible>) -> Result<String, TaskErro
 }
 
 #[task("summarize", workflow_context)]
-async fn summarize(workflow_context: WorkflowContext) -> Result<u32, TaskError<Infallible>> {
+async fn summarize(workflow_context: GraphContext) -> Result<u32, TaskError<Infallible>> {
     Ok(u32::try_from(workflow_context.node_index()).unwrap_or(0))
 }
 
-struct Pipeline;
+#[graph_workflow_builder("pipeline")]
+fn pipeline(mut g: GraphWorkflowSpecBuilder) -> Result<GraphWorkflowSpec<String>, HorsiesError> {
+    let produced = g.task(produce::node().set(produce::fields::order(), Order { order_id: 7 })?)?;
+    let consumed = g.task(consume::node().arg_from(consume::fields::total(), produced))?;
+    let _summary = g.task(
+        summarize::node()
+            .waits_for(consumed)
+            .graph_context_from([consumed]),
+    )?;
+    g.on_error(OnError::Pause);
+    g.finish(consumed)
+}
 
-impl WorkflowDefinition for Pipeline {
-    type Output = String;
-    type Parameters = ();
+#[graph_workflow_builder("report")]
+fn report(
+    mut g: GraphWorkflowSpecBuilder,
+    total: TaskOutcome<f64, Infallible>,
+    region: String,
+) -> Result<GraphWorkflowSpec<String>, HorsiesError> {
+    let _ = region;
+    let consumed = g.task(consume::node().set(consume::fields::total(), total)?)?;
+    g.finish(consumed)
+}
 
-    fn name() -> &'static str {
-        "pipeline"
-    }
+#[graph_workflow_builder("parent")]
+fn parent(mut g: GraphWorkflowSpecBuilder) -> Result<GraphWorkflowSpec<NoGraphOutput>, HorsiesError> {
+    let produced = g.task(produce::node().set(produce::fields::order(), Order { order_id: 1 })?)?;
+    let reported = g.graph_workflow(
+        report::node()
+            .node_id("report")
+            .set(report::fields::region(), "eu".to_owned())?
+            .arg_from(report::fields::total(), produced),
+    );
+    g.graph_workflow(pipeline::node().waits_for(reported));
+    g.finish_without_output()
+}
 
-    fn definition_key() -> &'static str {
-        "tests.pipeline.v1"
-    }
+#[derive(serde::Serialize, serde::Deserialize, GraphWorkflowInput)]
+struct ChainInput {
+    order_id: u32,
+}
 
-    fn define(builder: &mut WorkflowSpecBuilder) -> Result<WorkflowDefinitionConfig, HorsiesError> {
-        let produced =
-            builder.task(produce::node().set(produce::fields::order(), Order { order_id: 7 })?)?;
-        let consumed =
-            builder.task(consume::node().arg_from(consume::fields::total(), produced))?;
-        let _summary = builder.task(
-            summarize::node()
-                .waits_for(consumed)
-                .workflow_context_from([consumed]),
-        )?;
-        Ok(WorkflowDefinitionConfig::new().output(consumed))
-    }
+fn register_chain(app: &mut Horsies) -> Result<GraphWorkflowBuilder<ChainInput, f64>, HorsiesError> {
+    app.register_graph_workflow_builder(
+        "chain",
+        |mut g: GraphWorkflowSpecBuilder, input: ChainInput| {
+            let produced = g.task(
+                produce::node().set(produce::fields::order(), Order { order_id: input.order_id })?,
+            )?;
+            g.finish(produced)
+        },
+    )
 }
 
 fn main() {
     let Ok(mut app) = Horsies::new(AppConfig::from_database_url(
         "postgresql://localhost/horsies",
-     horsies::OutageTolerance::none(),
-     horsies::KeyHorizon::from_days(1).expect("one day is a key horizon"),)) else {
+        horsies::OutageTolerance::none(),
+        horsies::KeyHorizon::from_days(1).expect("one day is a key horizon"),
+    )) else {
         return;
     };
     let _produce = produce::register(&mut app);
     let _consume = consume::register(&mut app);
     let _summarize = summarize::register(&mut app);
-    let _spec = Pipeline::build(app.workflow_builder(Pipeline::name()));
-    let _function = app.register_workflow_definition::<Pipeline>();
-    let _node = Pipeline::node(SubWorkflowParameters::NotGiven);
+    let _pipeline: Result<GraphWorkflowBuilder<(), String>, HorsiesError> =
+        pipeline::register(&mut app);
+    let _report = report::registration()
+        .add_check_case(report::Input {
+            total: TaskOutcome::Succeeded(1.0),
+            region: "eu".to_owned(),
+        })
+        .register(&mut app);
+    let _parent = parent::register(&mut app);
+    let Ok(chain) = register_chain(&mut app) else {
+        return;
+    };
+    let _spec: Result<GraphWorkflowSpec<String>, HorsiesError> = pipeline::build(&app);
+    let _start = pipeline::start(&app);
+    let _handle = pipeline::handle(&app, horsies::__private::Uuid::nil());
+    let _token = ChainInput::field_order_id();
+    let _node: horsies::GraphWorkflowNode<ChainInput, f64> = chain.node();
+    let _chain_start = chain.start(ChainInput { order_id: 3 });
 }

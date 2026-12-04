@@ -64,16 +64,16 @@ where
     }
 }
 
-/// The value of a sub-workflow node whose child workflow has no output node.
+/// The value of a child graph node whose child graph has no output node.
 /// The core stores the node's result as `Ok(null)`; the read gives this one
 /// value, so a reader never takes `null` for a value that the child returned.
-/// A stored value other than `null` does not read as `NoWorkflowOutput`.
+/// A stored value other than `null` does not read as `NoGraphOutput`.
 ///
-/// A definition with no output node declares `type Output = NoWorkflowOutput`.
-/// The read of its sub-workflow node and `get()` of its handle give this
-/// value, or the stored error.
+/// A builder with no output node ends with `finish_without_output()`, whose
+/// spec is a `GraphWorkflowSpec<NoGraphOutput>`. The read of its child graph
+/// node and `get()` of its handle give this value, or the stored error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-pub struct NoWorkflowOutput;
+pub struct NoGraphOutput;
 
 /// The text of the result member that the check of a node's input puts in
 /// place of each `args_from` member: a failed dependency

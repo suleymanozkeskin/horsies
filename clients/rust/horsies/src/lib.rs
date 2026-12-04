@@ -80,7 +80,7 @@ pub use crate::telemetry::ATTEMPT_SPAN_TARGET;
 pub use crate::worker::*;
 pub use crate::workflow::*;
 
-pub use horsies_macros::{blocking_task, task, WorkflowInput};
+pub use horsies_macros::{blocking_task, graph_workflow_builder, task, GraphWorkflowInput};
 
 /// The app key horizon of the unit tests' app configs: one day.
 #[cfg(test)]
@@ -106,7 +106,11 @@ pub mod __private {
     /// path, so the user's crate needs no serde name of its own for it.
     pub use serde;
 
-    /// The field token of one field of a workflow node's input type.
+    /// The run id type of the generated `handle` of a graph workflow
+    /// builder, so the user's crate needs no `uuid` name of its own.
+    pub use uuid::Uuid;
+
+    /// The field token of one field of a graph node's input type.
     pub const fn input_field<I, F>(name: &'static str) -> crate::InputField<I, F> {
         crate::InputField::raw(name)
     }
@@ -212,14 +216,78 @@ pub mod __private {
             })
     }
 
-    /// A workflow node of the task `task_name` with the output `T`, the
+    /// A graph node of the task `task_name` with the output `T`, the
     /// input `I` and an empty input `{}`, for the generated `name::node()`.
-    /// The workflow builder resolves the rest from its app when the node is
-    /// added.
+    /// The graph spec builder resolves the rest from its app when the node
+    /// is added.
     pub fn task_node<T, I>(task_name: &str) -> crate::TaskNode<T, I>
     where
         I: serde::Serialize + serde::de::DeserializeOwned + 'static,
     {
         crate::TaskNode::of_task(task_name)
+    }
+
+    /// A child graph node of the builder `builder_name` with the input `I`
+    /// and the output `T`, for the generated `name::node()` of a builder
+    /// attribute.
+    pub fn graph_workflow_node<I, T>(builder_name: &str) -> crate::GraphWorkflowNode<I, T>
+    where
+        I: serde::Serialize + serde::de::DeserializeOwned + 'static,
+        T: 'static,
+    {
+        crate::GraphWorkflowNode::of_builder(builder_name)
+    }
+
+    /// The builder `name` of `app` for the generated `build` of a builder
+    /// attribute.
+    ///
+    /// Errors: `WORKFLOW_MISSING_REQUIRED_PARAMS` (HRS-020) when `app` does not
+    /// register the builder with the types `I` and `T`.
+    pub fn graph_builder_for_build<I, T>(
+        app: &crate::Horsies,
+        name: &str,
+    ) -> Result<crate::GraphWorkflowBuilder<I, T>, crate::HorsiesError>
+    where
+        I: serde::Serialize + serde::de::DeserializeOwned + 'static,
+        T: serde::de::DeserializeOwned + 'static,
+    {
+        app.graph_workflow_builder::<I, T>(name)
+            .map_err(|not_found| {
+                crate::HorsiesError::new(not_found.to_string())
+                    .with_code(crate::HorsiesErrorCode::WorkflowMissingRequiredParams)
+            })
+    }
+
+    /// The builder `name` of `app` for the generated `start` of a builder
+    /// attribute.
+    ///
+    /// Errors: `VALIDATION_FAILED` with the cause `Check`, with a new run
+    /// id, when `app` does not register the builder with the types `I` and
+    /// `T`; nothing is written.
+    pub fn graph_builder_for_start<I, T>(
+        app: &crate::Horsies,
+        name: &str,
+    ) -> Result<crate::GraphWorkflowBuilder<I, T>, crate::WorkflowStartError>
+    where
+        I: serde::Serialize + serde::de::DeserializeOwned + 'static,
+        T: serde::de::DeserializeOwned + 'static,
+    {
+        app.graph_workflow_builder::<I, T>(name)
+            .map_err(|not_found| {
+                crate::workflow::start_not_found(
+                    &not_found,
+                    name,
+                    crate::workflow::new_workflow_id(),
+                )
+            })
+    }
+
+    /// The handle of the run `run_id` with the output `T` on `app`, for the
+    /// generated `handle` of a builder attribute. No I/O.
+    pub fn graph_workflow_handle<T>(
+        app: &crate::Horsies,
+        run_id: Uuid,
+    ) -> crate::GraphWorkflowHandle<T> {
+        crate::workflow::handle_on(app, run_id)
     }
 }

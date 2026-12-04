@@ -1,0 +1,5 @@
+error: a graph workflow builder is a `fn`, not an `async fn`: the build only adds nodes
+ --> tests/compile_fail/graph_builder_async.rs:5:1
+  |
+5 | async fn waiting(
+  | ^^^^^

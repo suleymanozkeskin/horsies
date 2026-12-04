@@ -4,7 +4,7 @@ use syn::ext::IdentExt;
 use syn::punctuated::Punctuated;
 use syn::{Attribute, Data, DeriveInput, Expr, ExprLit, Fields, Lit, Meta, Token};
 
-pub fn derive_workflow_input(input: DeriveInput) -> syn::Result<TokenStream> {
+pub fn derive_graph_workflow_input(input: DeriveInput) -> syn::Result<TokenStream> {
     let ident = input.ident;
     let generics = input.generics;
     let struct_attrs = input.attrs;
@@ -16,20 +16,20 @@ pub fn derive_workflow_input(input: DeriveInput) -> syn::Result<TokenStream> {
             Fields::Unnamed(fields) => {
                 return Err(syn::Error::new_spanned(
                     fields,
-                    "WorkflowInput can only be derived for named-field structs",
+                    "GraphWorkflowInput can only be derived for named-field structs",
                 ))
             }
             Fields::Unit => {
                 return Err(syn::Error::new_spanned(
                     ident,
-                    "WorkflowInput can only be derived for named-field structs",
+                    "GraphWorkflowInput can only be derived for named-field structs",
                 ))
             }
         },
         _other => {
             return Err(syn::Error::new_spanned(
                 ident,
-                "WorkflowInput can only be derived for named-field structs",
+                "GraphWorkflowInput can only be derived for named-field structs",
             ))
         }
     };
@@ -47,8 +47,8 @@ pub fn derive_workflow_input(input: DeriveInput) -> syn::Result<TokenStream> {
         if serde_flag(&field.attrs, "flatten") {
             return Err(syn::Error::new_spanned(
                 field,
-                "WorkflowInput has no field token for a #[serde(flatten)] field: its keys are \
-                 those of its own type; derive WorkflowInput on that type, or list its fields \
+                "GraphWorkflowInput has no field token for a #[serde(flatten)] field: its keys are \
+                 those of its own type; derive GraphWorkflowInput on that type, or list its fields \
                  here",
             ));
         }

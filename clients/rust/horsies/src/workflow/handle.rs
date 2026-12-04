@@ -1,10 +1,11 @@
-//! The handle of a started workflow (Python `WorkflowHandle`): its status,
+//! The handle of a started workflow (Python `GraphWorkflowHandle`): its status,
 //! its result, the results of its nodes, and pause, resume and cancel.
 //!
 //! The core reads the stored values as text; the handle decodes them with
 //! its types. Two error forms, as Python's:
 //!
-//! - `get` and `result_for` return `Result<TaskOutcome<..>, WorkflowReadError>`:
+//! - `get` and `result_for` return
+//!   `Result<TaskOutcome<..>, GraphWorkflowReadError>`:
 //!   the outer error is the read failing (the wait limit passed, the
 //!   workflow is not found, the stored value does not read, the database
 //!   failed); the inner value is the outcome. A workflow holds the codes of
@@ -38,41 +39,41 @@ use crate::handle::{checked_wait, read_stored_result};
 use crate::process_state::refuse_in_a_fork;
 use crate::{CustomErrorCode, TaskError, TaskOutcome, UnknownCustomCode, WaitLimitRefused};
 
-/// Why a workflow read gave no outcome.
+/// Why a read of a graph run gave no outcome.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum WorkflowReadError {
-    /// `WAIT_TIMEOUT`: the workflow had not ended when the wait limit
+pub enum GraphWorkflowReadError {
+    /// `WAIT_TIMEOUT`: the graph run had not ended when the wait limit
     /// passed. A later read may find it ended.
-    #[error("timed out waiting for workflow {workflow_id}; it may still run")]
-    WaitTimeout { workflow_id: Uuid },
-    /// `RUN_NOT_FOUND`: no workflow has the id.
-    #[error("workflow {workflow_id} not found")]
-    WorkflowNotFound { workflow_id: Uuid },
-    /// `NODE_NOT_FOUND`: the workflow exists and has no node of this id.
+    #[error("timed out waiting for graph run {run_id}; it may still run")]
+    WaitTimeout { run_id: Uuid },
+    /// `RUN_NOT_FOUND`: no graph run has the id.
+    #[error("graph run {run_id} not found")]
+    RunNotFound { run_id: Uuid },
+    /// `NODE_NOT_FOUND`: the graph run exists and has no node of this id.
     /// The same id gives the same error on every read.
-    #[error("workflow {workflow_id} has no node '{node_id}'")]
-    NodeNotFound { workflow_id: Uuid, node_id: String },
+    #[error("graph run {run_id} has no node '{node_id}'")]
+    NodeNotFound { run_id: Uuid, node_id: String },
     /// `RESULT_NOT_READY`: the node exists and stores no result yet. A later
     /// read may find one.
-    #[error("node '{node_id}' of workflow {workflow_id} stores no result")]
-    ResultNotReady { workflow_id: Uuid, node_id: String },
+    #[error("node '{node_id}' of graph run {run_id} stores no result")]
+    ResultNotReady { run_id: Uuid, node_id: String },
     /// `RESULT_DESERIALIZATION_ERROR`: the stored value does not read with
     /// the handle's types. `cause` names no value.
-    #[error("the stored value of workflow {workflow_id} does not read: {cause}")]
-    ResultDeserializationError { workflow_id: Uuid, cause: String },
+    #[error("the stored value of graph run {run_id} does not read: {cause}")]
+    ResultDeserializationError { run_id: Uuid, cause: String },
     /// `UNKNOWN_CUSTOM_CODE`: the stored error has a custom code that the
     /// asked code type does not name.
-    #[error("the stored error of workflow {workflow_id}: {cause}")]
+    #[error("the stored error of graph run {run_id}: {cause}")]
     UnknownCustomCode {
-        workflow_id: Uuid,
+        run_id: Uuid,
         cause: UnknownCustomCode,
     },
     /// `INVALID_INPUT`: the `WaitLimit::Within` limit is above
     /// `MAX_WAIT_LIMIT_MS`. It is the first check of `get`: nothing was
     /// read. The same limit is refused again.
-    #[error("invalid input for the read of workflow {workflow_id}: {cause}")]
+    #[error("invalid input for the read of graph run {run_id}: {cause}")]
     InvalidInput {
-        workflow_id: Uuid,
+        run_id: Uuid,
         cause: WaitLimitRefused,
     },
     /// `WAIT_INSIDE_TASK`: a result wait in a process that runs task bodies.
@@ -95,12 +96,12 @@ pub enum WorkflowReadError {
     },
 }
 
-impl WorkflowReadError {
+impl GraphWorkflowReadError {
     /// The built-in code of this failure, as Python's handle stores it.
     pub fn code(&self) -> BuiltInTaskCode {
         match self {
             Self::WaitTimeout { .. } => RetrievalCode::WaitTimeout.into(),
-            Self::WorkflowNotFound { .. } => RetrievalCode::RunNotFound.into(),
+            Self::RunNotFound { .. } => RetrievalCode::RunNotFound.into(),
             Self::NodeNotFound { .. } => RetrievalCode::NodeNotFound.into(),
             Self::ResultNotReady { .. } => RetrievalCode::ResultNotReady.into(),
             Self::ResultDeserializationError { .. } => {
@@ -116,15 +117,16 @@ impl WorkflowReadError {
 
     fn of_handle_error(error: WorkflowHandleError) -> Self {
         match error {
-            WorkflowHandleError::NotFound { workflow_id, .. } => {
-                Self::WorkflowNotFound { workflow_id }
-            }
+            WorkflowHandleError::NotFound {
+                workflow_id: run_id,
+                ..
+            } => Self::RunNotFound { run_id },
             WorkflowHandleError::StoredDataInvalid {
-                workflow_id,
+                workflow_id: run_id,
                 message,
                 ..
             } => Self::ResultDeserializationError {
-                workflow_id,
+                run_id,
                 cause: message,
             },
             WorkflowHandleError::AsyncContext { message, .. } => Self::AsyncContext { message },
@@ -150,9 +152,9 @@ pub enum NodeResult {
     },
 }
 
-/// One node of a workflow: the same type as the Python `WorkflowNodeInfo`.
+/// One node of a workflow: the same type as the Python `GraphNodeInfo`.
 #[derive(Debug, Clone, PartialEq)]
-pub struct WorkflowNodeInfo {
+pub struct GraphNodeInfo {
     /// The node id; `None` for a node stored without one.
     pub node_id: Option<String>,
     pub index: i32,
@@ -163,14 +165,14 @@ pub struct WorkflowNodeInfo {
     pub result: Option<NodeResult>,
     pub started_at: Option<DateTime<Utc>>,
     pub completed_at: Option<DateTime<Utc>>,
-    /// The child workflow of a sub-workflow node.
-    pub sub_workflow_id: Option<Uuid>,
-    /// The summary of the ended child of a sub-workflow node.
-    pub sub_workflow_summary: Option<SubWorkflowSummary>,
+    /// The child graph run of a child graph node.
+    pub child_run_id: Option<Uuid>,
+    /// The summary of the ended child run of a child graph node.
+    pub child_run_summary: Option<SubWorkflowSummary>,
 }
 
-/// The handle of one started workflow whose result type is `T`. Clones
-/// share one workflow.
+/// The handle of one graph run whose result type is `T` (Python
+/// `GraphWorkflowHandle[T]`). Clones share one run.
 ///
 /// # Panics
 ///
@@ -178,17 +180,17 @@ pub struct WorkflowNodeInfo {
 /// process that was forked without `exec` after the core's process runtime
 /// started in its parent: a fork is a state of the process, never an error
 /// value of a call. Nothing ran.
-pub struct WorkflowHandle<T> {
-    workflow_id: Uuid,
+pub struct GraphWorkflowHandle<T> {
+    run_id: Uuid,
     reads: Arc<CoreConnection>,
     workflows: Arc<WorkflowRegistry>,
     types: PhantomData<fn() -> T>,
 }
 
-impl<T> Clone for WorkflowHandle<T> {
+impl<T> Clone for GraphWorkflowHandle<T> {
     fn clone(&self) -> Self {
         Self {
-            workflow_id: self.workflow_id,
+            run_id: self.run_id,
             reads: Arc::clone(&self.reads),
             workflows: Arc::clone(&self.workflows),
             types: PhantomData,
@@ -196,34 +198,34 @@ impl<T> Clone for WorkflowHandle<T> {
     }
 }
 
-impl<T> std::fmt::Debug for WorkflowHandle<T> {
+impl<T> std::fmt::Debug for GraphWorkflowHandle<T> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
-            .debug_struct("WorkflowHandle")
-            .field("workflow_id", &self.workflow_id)
+            .debug_struct("GraphWorkflowHandle")
+            .field("run_id", &self.run_id)
             .finish_non_exhaustive()
     }
 }
 
-impl<T> WorkflowHandle<T> {
-    /// The handle of `workflow_id`, read through `reads`; a resume builds
+impl<T> GraphWorkflowHandle<T> {
+    /// The handle of `run_id`, read through `reads`; a resume builds
     /// the owed children from `workflows`.
     pub(crate) fn new(
-        workflow_id: Uuid,
+        run_id: Uuid,
         reads: Arc<CoreConnection>,
         workflows: Arc<WorkflowRegistry>,
     ) -> Self {
         Self {
-            workflow_id,
+            run_id,
             reads,
             workflows,
             types: PhantomData,
         }
     }
 
-    /// The workflow id.
-    pub fn workflow_id(&self) -> Uuid {
-        self.workflow_id
+    /// The run id.
+    pub fn run_id(&self) -> Uuid {
+        self.run_id
     }
 
     /// The connected broker of the handle for its method `method`, which
@@ -240,12 +242,13 @@ impl<T> WorkflowHandle<T> {
         operation: HandleOperation,
     ) -> HandleResult<Arc<PostgresBroker>> {
         refuse_in_a_fork(format_args!(
-            "WorkflowHandle::{method} of workflow {}",
-            self.workflow_id
+            "GraphWorkflowHandle::{method} of workflow {}",
+            self.run_id
         ));
-        self.reads.initialized_broker().await.map_err(|error| {
-            WorkflowHandleError::connect_failed(&operation, self.workflow_id, error)
-        })
+        self.reads
+            .initialized_broker()
+            .await
+            .map_err(|error| WorkflowHandleError::connect_failed(&operation, self.run_id, error))
     }
 
     /// The status of the workflow (Python `status`).
@@ -255,7 +258,7 @@ impl<T> WorkflowHandle<T> {
     pub async fn status(&self) -> HandleResult<WorkflowStatus> {
         self.broker("status", HandleOperation::Status)
             .await?
-            .workflow_status(self.workflow_id)
+            .workflow_status(self.run_id)
             .await
     }
 
@@ -267,7 +270,7 @@ impl<T> WorkflowHandle<T> {
         match self
             .broker("results", HandleOperation::Results)
             .await?
-            .workflow_node_results(self.workflow_id)
+            .workflow_node_results(self.run_id)
             .await?
         {
             NodeResultsRead::WorkflowAbsent => Err(self.not_found()),
@@ -285,17 +288,17 @@ impl<T> WorkflowHandle<T> {
     ///
     /// Errors: `WORKFLOW_NOT_FOUND`; `STORED_DATA_INVALID` for a stored
     /// node status or summary that does not read; `DATABASE_OPERATION_FAILED`.
-    pub async fn nodes(&self) -> HandleResult<Vec<WorkflowNodeInfo>> {
+    pub async fn nodes(&self) -> HandleResult<Vec<GraphNodeInfo>> {
         match self
             .broker("nodes", HandleOperation::Tasks)
             .await?
-            .workflow_nodes(self.workflow_id)
+            .workflow_nodes(self.run_id)
             .await?
         {
             NodesRead::WorkflowAbsent => Err(self.not_found()),
             NodesRead::Nodes(nodes) => nodes
                 .into_iter()
-                .map(|node| node_info(self.workflow_id, node))
+                .map(|node| node_info(self.run_id, node))
                 .collect(),
         }
     }
@@ -307,7 +310,7 @@ impl<T> WorkflowHandle<T> {
     pub async fn cancel(&self) -> HandleResult<()> {
         self.broker("cancel", HandleOperation::Cancel)
             .await?
-            .cancel_workflow(self.workflow_id)
+            .cancel_workflow(self.run_id)
             .await
             .map(|_cancelled_now| ())
     }
@@ -319,7 +322,7 @@ impl<T> WorkflowHandle<T> {
     pub async fn pause(&self) -> HandleResult<bool> {
         self.broker("pause", HandleOperation::Pause)
             .await?
-            .pause_workflow(self.workflow_id)
+            .pause_workflow(self.run_id)
             .await
     }
 
@@ -333,21 +336,21 @@ impl<T> WorkflowHandle<T> {
     pub async fn resume(&self) -> HandleResult<bool> {
         self.broker("resume", HandleOperation::Resume)
             .await?
-            .resume_client_workflow(self.workflow_id, &*self.workflows)
+            .resume_client_workflow(self.run_id, &*self.workflows)
             .await
     }
 
     /// The outcome of the node `key`, read with its output type `V` and the
     /// code type `E` (Python `result_for`). Not a wait.
     ///
-    /// Errors: `WorkflowNotFound` when no workflow has the id;
+    /// Errors: `RunNotFound` when no workflow has the id;
     /// `NodeNotFound` when the workflow has no node of the key's id;
     /// `ResultNotReady` while the node stores no result;
     /// `ResultDeserializationError`; `UnknownCustomCode`; `DatabaseError`.
     pub async fn result_for<V, E>(
         &self,
         key: &NodeKey<V>,
-    ) -> Result<TaskOutcome<V, E>, WorkflowReadError>
+    ) -> Result<TaskOutcome<V, E>, GraphWorkflowReadError>
     where
         V: DeserializeOwned,
         E: CustomErrorCode,
@@ -358,58 +361,54 @@ impl<T> WorkflowHandle<T> {
         let broker = self
             .broker("result_for", operation)
             .await
-            .map_err(WorkflowReadError::of_handle_error)?;
+            .map_err(GraphWorkflowReadError::of_handle_error)?;
         let read = broker
-            .workflow_node_result_read(self.workflow_id, key.node_id())
+            .workflow_node_result_read(self.run_id, key.node_id())
             .await
-            .map_err(WorkflowReadError::of_handle_error)?;
+            .map_err(GraphWorkflowReadError::of_handle_error)?;
         match read {
-            NodeResultRead::Stored(stored) => envelope_outcome(self.workflow_id, &stored.result),
-            NodeResultRead::NotStored => Err(WorkflowReadError::ResultNotReady {
-                workflow_id: self.workflow_id,
+            NodeResultRead::Stored(stored) => envelope_outcome(self.run_id, &stored.result),
+            NodeResultRead::NotStored => Err(GraphWorkflowReadError::ResultNotReady {
+                run_id: self.run_id,
                 node_id: key.node_id().to_owned(),
             }),
-            NodeResultRead::NodeAbsent => Err(WorkflowReadError::NodeNotFound {
-                workflow_id: self.workflow_id,
+            NodeResultRead::NodeAbsent => Err(GraphWorkflowReadError::NodeNotFound {
+                run_id: self.run_id,
                 node_id: key.node_id().to_owned(),
             }),
-            NodeResultRead::WorkflowAbsent => Err(WorkflowReadError::WorkflowNotFound {
-                workflow_id: self.workflow_id,
+            NodeResultRead::WorkflowAbsent => Err(GraphWorkflowReadError::RunNotFound {
+                run_id: self.run_id,
             }),
         }
     }
 
     fn not_found(&self) -> WorkflowHandleError {
-        WorkflowHandleError::not_found(self.workflow_id)
+        WorkflowHandleError::not_found(self.run_id)
     }
 }
 
-/// `STORED_DATA_INVALID` of `workflow_id` with `message`, not retryable:
+/// `STORED_DATA_INVALID` of `run_id` with `message`, not retryable:
 /// the handle's own decode refused a stored value, `cause`.
-fn stored_data_invalid(
-    workflow_id: Uuid,
-    message: String,
-    cause: WorkflowError,
-) -> WorkflowHandleError {
+fn stored_data_invalid(run_id: Uuid, message: String, cause: WorkflowError) -> WorkflowHandleError {
     WorkflowHandleError::StoredDataInvalid {
         message,
-        workflow_id,
+        workflow_id: run_id,
         cause,
     }
 }
 
-/// One stored node of `workflow_id`, read (Python `nodes`). Pure.
+/// One stored node of `run_id`, read (Python `nodes`). Pure.
 ///
 /// Errors: `STORED_DATA_INVALID` for a stored status outside the node
 /// statuses, and for a stored sub-workflow summary that does not read. An
 /// empty summary text does not read: a node without a summary stores NULL.
-fn node_info(workflow_id: Uuid, node: StoredNode) -> HandleResult<WorkflowNodeInfo> {
+fn node_info(run_id: Uuid, node: StoredNode) -> HandleResult<GraphNodeInfo> {
     let status = serde_json::from_value::<WorkflowNodeStatus>(serde_json::Value::String(
         node.status.clone(),
     ))
     .map_err(|_| {
         stored_data_invalid(
-            workflow_id,
+            run_id,
             format!(
                 "node {} has the stored status {:?}, which is not a node status",
                 node.task_index, node.status
@@ -417,11 +416,11 @@ fn node_info(workflow_id: Uuid, node: StoredNode) -> HandleResult<WorkflowNodeIn
             WorkflowError::InvalidStatus(node.status.clone()),
         )
     })?;
-    let sub_workflow_summary = match node.sub_workflow_summary.as_deref() {
+    let child_run_summary = match node.sub_workflow_summary.as_deref() {
         None => None,
         Some(text) => Some(stored_summary(text).map_err(|cause| {
             stored_data_invalid(
-                workflow_id,
+                run_id,
                 format!(
                     "node {} has a stored sub-workflow summary that does not read: {cause}",
                     node.task_index
@@ -434,7 +433,7 @@ fn node_info(workflow_id: Uuid, node: StoredNode) -> HandleResult<WorkflowNodeIn
             )
         })?),
     };
-    Ok(WorkflowNodeInfo {
+    Ok(GraphNodeInfo {
         node_id: node.node_id,
         index: node.task_index,
         name: node.task_name,
@@ -442,12 +441,12 @@ fn node_info(workflow_id: Uuid, node: StoredNode) -> HandleResult<WorkflowNodeIn
         result: node.result.as_deref().map(node_result),
         started_at: node.started_at,
         completed_at: node.completed_at,
-        sub_workflow_id: node.sub_workflow_id,
-        sub_workflow_summary,
+        child_run_id: node.sub_workflow_id,
+        child_run_summary,
     })
 }
 
-impl<T> WorkflowHandle<T>
+impl<T> GraphWorkflowHandle<T>
 where
     T: DeserializeOwned + 'static,
 {
@@ -455,7 +454,7 @@ where
     /// (`WaitLimit::NoLimit` waits until it ends) (Python `get`).
     ///
     /// The inner value is the workflow's outcome: its output read as `T`
-    /// (`NoWorkflowOutput` for a workflow with no output node), or its
+    /// (`NoGraphOutput` for a workflow with no output node), or its
     /// error: the stored error of a FAILED, CANCELLED or EXPIRED workflow,
     /// the code of its status when it stored none, and `RUN_PAUSED` for
     /// a PAUSED workflow, which a resume can continue.
@@ -465,36 +464,36 @@ where
     /// bodies the wait is refused with `WaitInsideTask`. Both come before
     /// any statement.
     ///
-    /// Errors: [`WorkflowReadError`].
+    /// Errors: [`GraphWorkflowReadError`].
     pub async fn get(
         &self,
         wait: WaitLimit,
-    ) -> Result<TaskOutcome<T, CustomCode>, WorkflowReadError> {
+    ) -> Result<TaskOutcome<T, CustomCode>, GraphWorkflowReadError> {
         let checked = self.checked_wait(wait)?;
         if process_role() == ProcessRole::RunsTaskBodies {
-            return Err(WorkflowReadError::WaitInsideTask {
+            return Err(GraphWorkflowReadError::WaitInsideTask {
                 message: wait_inside_task_message(&format!(
-                    "WorkflowHandle.get() for workflow {}",
-                    self.workflow_id
+                    "GraphWorkflowHandle.get() for workflow {}",
+                    self.run_id
                 )),
             });
         }
         let broker = self
             .broker("get", HandleOperation::Get)
             .await
-            .map_err(WorkflowReadError::of_handle_error)?;
+            .map_err(GraphWorkflowReadError::of_handle_error)?;
         let waited = broker
-            .wait_workflow_end(self.workflow_id, checked)
+            .wait_workflow_end(self.run_id, checked)
             .await
-            .map_err(WorkflowReadError::of_handle_error)?;
+            .map_err(GraphWorkflowReadError::of_handle_error)?;
         match waited {
-            WorkflowWait::TimedOut => Err(WorkflowReadError::WaitTimeout {
-                workflow_id: self.workflow_id,
+            WorkflowWait::TimedOut => Err(GraphWorkflowReadError::WaitTimeout {
+                run_id: self.run_id,
             }),
-            WorkflowWait::NotFound => Err(WorkflowReadError::WorkflowNotFound {
-                workflow_id: self.workflow_id,
+            WorkflowWait::NotFound => Err(GraphWorkflowReadError::RunNotFound {
+                run_id: self.run_id,
             }),
-            WorkflowWait::Ended(end) => end_outcome(self.workflow_id, end),
+            WorkflowWait::Ended(end) => end_outcome(self.run_id, end),
         }
     }
 
@@ -505,9 +504,9 @@ where
     pub(crate) fn checked_wait(
         &self,
         wait: WaitLimit,
-    ) -> Result<Option<std::time::Duration>, WorkflowReadError> {
-        checked_wait(wait).map_err(|cause| WorkflowReadError::InvalidInput {
-            workflow_id: self.workflow_id,
+    ) -> Result<Option<std::time::Duration>, GraphWorkflowReadError> {
+        checked_wait(wait).map_err(|cause| GraphWorkflowReadError::InvalidInput {
+            run_id: self.run_id,
             cause,
         })
     }
@@ -515,14 +514,14 @@ where
 
 /// The outcome of an ended workflow (Python `get` after its wait). Pure.
 fn end_outcome<T>(
-    workflow_id: Uuid,
+    run_id: Uuid,
     end: WorkflowEnd,
-) -> Result<TaskOutcome<T, CustomCode>, WorkflowReadError>
+) -> Result<TaskOutcome<T, CustomCode>, GraphWorkflowReadError>
 where
     T: DeserializeOwned + 'static,
 {
     let unreadable =
-        |cause: String| WorkflowReadError::ResultDeserializationError { workflow_id, cause };
+        |cause: String| GraphWorkflowReadError::ResultDeserializationError { run_id, cause };
     match end {
         WorkflowEnd::Paused => Ok(TaskOutcome::Failed(TaskError::built_in(
             OutcomeCode::RunPaused,
@@ -534,53 +533,53 @@ where
                 status_message(status),
             ))),
             Some("") => Err(unreadable("Workflow error payload is empty".to_owned())),
-            Some(text) => stored_error(workflow_id, text).map(TaskOutcome::Failed),
+            Some(text) => stored_error(run_id, text).map(TaskOutcome::Failed),
         },
         WorkflowEnd::Completed { result } => match result.as_deref() {
             None => Err(unreadable(format!(
-                "Workflow {workflow_id} is COMPLETED and its stored result is NULL"
+                "Workflow {run_id} is COMPLETED and its stored result is NULL"
             ))),
             Some("") => Err(unreadable(format!(
-                "Workflow {workflow_id} is COMPLETED and its stored result is empty"
+                "Workflow {run_id} is COMPLETED and its stored result is empty"
             ))),
-            Some(text) => completed_outcome(workflow_id, text),
+            Some(text) => completed_outcome(run_id, text),
         },
     }
 }
 
 /// The outcome of a COMPLETED workflow's stored result, read with the
 /// handle's type `T`. A workflow with no output node stores the plain
-/// envelope with `ok` null, which reads as `NoWorkflowOutput`. A result of
+/// envelope with `ok` null, which reads as `NoGraphOutput`. A result of
 /// the form that migrations before 1009 stored for such a workflow (the key
 /// `__h_outputless_terminals__`) is not an envelope of the strict form: it is
 /// unreadable for every `T`. Pure.
 fn completed_outcome<T>(
-    workflow_id: Uuid,
+    run_id: Uuid,
     text: &str,
-) -> Result<TaskOutcome<T, CustomCode>, WorkflowReadError>
+) -> Result<TaskOutcome<T, CustomCode>, GraphWorkflowReadError>
 where
     T: DeserializeOwned,
 {
-    check_json_text(text).map_err(|error| WorkflowReadError::ResultDeserializationError {
-        workflow_id,
+    check_json_text(text).map_err(|error| GraphWorkflowReadError::ResultDeserializationError {
+        run_id,
         cause: format!("the result is not JSON: {error}"),
     })?;
-    envelope_outcome(workflow_id, text)
+    envelope_outcome(run_id, text)
 }
 
 /// The outcome of one stored result envelope, read with `V` and `E`
 /// ([`read_stored_result`]: the value decodes from its own text). Pure.
 fn envelope_outcome<V, E>(
-    workflow_id: Uuid,
+    run_id: Uuid,
     text: &str,
-) -> Result<TaskOutcome<V, E>, WorkflowReadError>
+) -> Result<TaskOutcome<V, E>, GraphWorkflowReadError>
 where
     V: DeserializeOwned,
     E: CustomErrorCode,
 {
     let stored = read_stored_result::<V>(text).map_err(|refused| {
-        WorkflowReadError::ResultDeserializationError {
-            workflow_id,
+        GraphWorkflowReadError::ResultDeserializationError {
+            run_id,
             cause: refused.cause,
         }
     })?;
@@ -588,15 +587,15 @@ where
         TaskResult::Ok(value) => Ok(TaskOutcome::Succeeded(value)),
         TaskResult::Err(error) => TaskError::<E>::from_stored(error)
             .map(TaskOutcome::Failed)
-            .map_err(|cause| WorkflowReadError::UnknownCustomCode { workflow_id, cause }),
+            .map_err(|cause| GraphWorkflowReadError::UnknownCustomCode { run_id, cause }),
     }
 }
 
 /// The stored error of a workflow, read with custom codes as text (Python
 /// `_decode_stored_workflow_error`). Its `data` keeps the stored text. Pure.
-fn stored_error(workflow_id: Uuid, text: &str) -> Result<TaskError<CustomCode>, WorkflowReadError> {
+fn stored_error(run_id: Uuid, text: &str) -> Result<TaskError<CustomCode>, GraphWorkflowReadError> {
     let unreadable =
-        |cause: String| WorkflowReadError::ResultDeserializationError { workflow_id, cause };
+        |cause: String| GraphWorkflowReadError::ResultDeserializationError { run_id, cause };
     let stored =
         horsies_core::TaskError::from_stored_text(text).map_err(|refused| match refused {
             StoredErrorRefused::NotJson(error) => {
@@ -613,7 +612,7 @@ fn stored_error(workflow_id: Uuid, text: &str) -> Result<TaskError<CustomCode>, 
             )),
         })?;
     TaskError::<CustomCode>::from_stored(stored)
-        .map_err(|cause| WorkflowReadError::UnknownCustomCode { workflow_id, cause })
+        .map_err(|cause| GraphWorkflowReadError::UnknownCustomCode { run_id, cause })
 }
 
 /// The stored result of a node, read with no type: the value keeps its

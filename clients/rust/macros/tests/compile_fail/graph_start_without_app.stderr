@@ -1,0 +1,16 @@
+error[E0061]: this function takes 1 argument but 0 arguments were supplied
+  --> tests/compile_fail/graph_start_without_app.rs:14:19
+   |
+14 |     let _future = nightly::start();
+   |                   ^^^^^^^^^^^^^^-- argument #1 of type `&Horsies` is missing
+   |
+note: function defined here
+  --> tests/compile_fail/graph_start_without_app.rs:8:1
+   |
+ 8 | #[graph_workflow_builder("nightly")]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `graph_workflow_builder` (in Nightly builds, run with -Z macro-backtrace for more info)
+help: provide the argument
+   |
+14 |     let _future = nightly::start(/* &Horsies */);
+   |                                  ++++++++++++++

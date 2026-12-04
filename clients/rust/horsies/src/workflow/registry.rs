@@ -1,25 +1,24 @@
-//! The workflow registry of an app: the definitions that sub-workflow nodes
-//! and starts name, by definition key, and the child builds that the core's
-//! workflow steps ask of it.
+//! The graph workflow builder registry of an app: the builders that child
+//! graph nodes and starts name, by builder name, and the child builds that
+//! the core's workflow steps ask of it.
 //!
-//! A definition has params or has none. One without params has one spec,
-//! built and checked when it registers. One with params has a build: decode
-//! the params text with the params type, run `build_with` on a builder of
-//! the app that registered it, check the output type. The core calls the
-//! build for each sub-workflow node of the definition (with the node's
-//! params, its `args_from` members merged), and a start with params calls
-//! it.
+//! A builder has an input or has none. One without input (`I = ()`) has
+//! one spec, built and checked when it registers. One with input has a
+//! build: decode the input text with the input type, run the user's build
+//! on a new spec builder of the app that registered it. The core calls the
+//! build for each child graph node of the builder (with the node's input,
+//! its `args_from` members merged), and a start with input calls it.
 //!
 //! The registry is the child spec source of the core's workflow steps
-//! ([`ChildSpecSource`]): for a sub-workflow node, it loads the definition
-//! by its key, takes the builder input that the core merges
+//! ([`ChildSpecSource`]): for a child graph node, it loads the builder by
+//! its name, takes the builder input that the core merges
 //! ([`merged_child_input`]), runs the build, and answers the child's spec
 //! data, or the node's failure with Python's error envelope. The core
-//! refuses no recursive definition: the depth limit of 32 stops a nesting at
+//! refuses no recursive builder: the depth limit of 32 stops a nesting at
 //! run time, and [`WorkflowRegistry::check_findings`] reports a nesting that
 //! reaches it for certain (Python's nesting check).
 
-use std::any::TypeId;
+use std::any::{Any, TypeId};
 use std::collections::BTreeMap;
 use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
@@ -33,135 +32,181 @@ use horsies_core::{
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
-use super::definition::WorkflowDefinition;
-use super::node::unread_node_member;
-use super::spec::{SpecBody, SpecNode, WorkflowSpec, WorkflowSpecBuilder};
+use super::builder::{GraphWorkflowBuilderNotFound, UserBuild};
+use super::child_node::NodeParams;
+use super::node::{unread_node_member, TypeTag};
+use super::spec::{BuiltSpec, GraphWorkflowSpecBuilder, SpecBody, SpecNode};
 use super::spec_data::client_spec;
-use super::sub_workflow::NodeParams;
 use crate::send::TaskFunctions;
 use crate::task::body::{decode_checked, raw_value_of, value_parts, DecodeFailure, ValueParts};
 use crate::{AppConfig, HorsiesError, HorsiesErrorCode, ValidationReport};
 
-/// The hook that builds a child from params, as the error texts of a child
-/// start name it: the definition's `build_with`.
-const BUILD_WITH: &str = "build_with";
+/// The function that builds a child from its input, as the error texts of
+/// a child build name it.
+const BUILD_FUNCTION: &str = "build";
 
-/// The params text of a sub-workflow node that gives no params.
-const NO_PARAMS_TEXT: &str = "{}";
+/// The input text of a child graph node that gives no input, of the build
+/// of a builder without input, and of its check case.
+pub(crate) const NO_INPUT_TEXT: &str = "{}";
 
-/// The text from which `()` params decode: a params text with no member.
-const UNIT_PARAMS_TEXT: &str = "null";
+/// The text from which `()` input decodes: an input text with no member.
+const UNIT_INPUT_TEXT: &str = "null";
 
-/// The build of a definition with params: its spec from the params text
-/// (first argument) and the names of the members of that text that hold
-/// `args_from` results (second argument).
-pub(crate) type ParamsBuild = Arc<
-    dyn Fn(&str, &[String]) -> Result<WorkflowSpec, ParamsBuildRefused> + Send + Sync + 'static,
->;
+/// The build of a registered builder from an input text: its spec from the
+/// input text (first argument) and the names of the members of that text
+/// that hold `args_from` results (second argument).
+pub(crate) type InputBuild =
+    Arc<dyn Fn(&str, &[String]) -> Result<BuiltSpec, InputBuildRefused> + Send + Sync + 'static>;
 
-/// A check case of a workflow builder: one spec.
-pub(crate) type CaseBuild =
-    Arc<dyn Fn() -> Result<WorkflowSpec, HorsiesError> + Send + Sync + 'static>;
-
-/// Why the build of a definition with params gave no spec.
+/// Why the build of a builder from an input text gave no spec.
 #[derive(Debug, Clone)]
-pub(crate) enum ParamsBuildRefused {
-    /// The params member `key` does not decode to the field of that name, or
-    /// no field takes it; `build_with` did not run. The node stores
+pub(crate) enum InputBuildRefused {
+    /// The input member `key` does not decode to the field of that name,
+    /// or no field takes it; the build did not run. The node stores
     /// `WORKER_SERIALIZATION_ERROR`.
     Member { key: String, cause: String },
-    /// The params do not decode as a whole (a field with no member, for
-    /// one); `build_with` did not run. `text` is the decode's text. The node
+    /// The input does not decode as a whole (a field with no member, for
+    /// one); the build did not run. `text` is the decode's text. The node
     /// stores `RUN_ENQUEUE_FAILED` with the text after Python's prefix
     /// `Subworkflow build failed: `.
     Undecodable { text: String },
-    /// `build_with` refused, or the spec it built has another output type.
-    /// The node stores `RUN_ENQUEUE_FAILED`.
+    /// The build returned this refusal. The node stores
+    /// `RUN_ENQUEUE_FAILED`.
     Failed(HorsiesError),
+    /// The build panicked with this text. The node stores
+    /// `RUN_ENQUEUE_FAILED`.
+    Panicked(String),
 }
 
-/// What a definition builds.
+/// What a registered builder builds.
 #[derive(Clone)]
-pub(crate) enum DefinitionKind {
-    /// No params: the one spec.
-    WithoutParams(Arc<WorkflowSpec>),
-    /// Parameters: the build.
-    WithParams(ParamsBuild),
+pub(crate) enum BuilderKind {
+    /// No input (`I = ()`): the one spec, built at the registration.
+    WithoutInput(Arc<BuiltSpec>),
+    /// An input: the build from the input text.
+    WithInput(InputBuild),
 }
 
-/// A registered definition.
+/// A registered graph workflow builder.
 #[derive(Clone)]
-pub(crate) struct Definition {
+pub(crate) struct RegisteredBuilder {
     pub(crate) name: String,
-    pub(crate) definition_key: String,
-    /// The type that implements the definition: a start by type finds the
-    /// definition only when its type is the asked one.
-    pub(crate) definition_type: TypeId,
-    pub(crate) kind: DefinitionKind,
+    /// The input type `I`: a typed lookup and a child node find the builder
+    /// only with this type.
+    pub(crate) input_type: TypeTag,
+    /// The output type `T`, compared as `input_type` is.
+    pub(crate) output_type: TypeTag,
+    pub(crate) kind: BuilderKind,
+    /// The user's build as a `UserBuild<I, T>`, for the typed lookup.
+    pub(crate) typed_build: Arc<dyn Any + Send + Sync>,
 }
 
-impl Definition {
-    /// The definition `D` without params: its spec, built and checked now
-    /// on a builder whose task nodes resolve against `tasks`, the typed
-    /// functions of the registering app.
+impl std::fmt::Debug for RegisteredBuilder {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("RegisteredBuilder")
+            .field("name", &self.name)
+            .field("input_type", &self.input_type)
+            .field("output_type", &self.output_type)
+            .finish_non_exhaustive()
+    }
+}
+
+impl RegisteredBuilder {
+    /// The builder `name` with the user's build `build`: for `I = ()`, its
+    /// one spec, built now on a spec builder whose task nodes resolve
+    /// against `tasks`, the typed functions of the registering app; for
+    /// another `I`, the build over the input text, on a new spec builder of
+    /// `tasks` for each build.
     ///
-    /// Errors: the refusals of `D::build`.
-    pub(crate) fn without_params<D: WorkflowDefinition>(
+    /// Errors, for `I = ()` only: the refusal of the build (`HRS-302` for a
+    /// node of a task that the app does not register, for one), and
+    /// `WORKFLOW_CHECK_BUILDER_EXCEPTION` (HRS-029) for a build that
+    /// panicked.
+    pub(crate) fn of<I, T>(
+        name: &str,
         tasks: &Arc<TaskFunctions>,
-    ) -> Result<Self, HorsiesError> {
-        let builder = WorkflowSpecBuilder::new(D::name(), Arc::clone(tasks));
+        build: UserBuild<I, T>,
+    ) -> Result<Self, HorsiesError>
+    where
+        I: Serialize + DeserializeOwned + 'static,
+        T: 'static,
+    {
+        let typed_build: Arc<dyn Any + Send + Sync> = Arc::new(Arc::clone(&build));
+        let input_build = input_build(name, tasks, build);
+        let kind = match TypeId::of::<I>() == TypeId::of::<()>() {
+            true => BuilderKind::WithoutInput(Arc::new(
+                input_build(NO_INPUT_TEXT, &[])
+                    .map_err(|refused| registration_refusal(name, refused))?,
+            )),
+            false => BuilderKind::WithInput(input_build),
+        };
         Ok(Self {
-            name: D::name().to_owned(),
-            definition_key: D::definition_key().to_owned(),
-            definition_type: TypeId::of::<D>(),
-            kind: DefinitionKind::WithoutParams(Arc::new(D::build(builder)?)),
+            name: name.to_owned(),
+            input_type: TypeTag::of::<I>(),
+            output_type: TypeTag::of::<T>(),
+            kind,
+            typed_build,
         })
     }
 
-    /// The definition `D` with params: `D::build_with` over the params
-    /// text, on a new builder of `tasks` (the typed functions of the
-    /// registering app) for each build, with the output type checked.
-    pub(crate) fn with_params<D: WorkflowDefinition>(tasks: &Arc<TaskFunctions>) -> Self {
-        let tasks = Arc::clone(tasks);
-        let build: ParamsBuild = Arc::new(
-            move |text: &str,
-                  result_members: &[String]|
-                  -> Result<WorkflowSpec, ParamsBuildRefused> {
-                let params = decode_params::<D::Parameters>(text, result_members)?;
-                let builder = WorkflowSpecBuilder::new(D::name(), Arc::clone(&tasks));
-                let spec = run_user_build(|| D::build_with(builder, params))
-                    .map_err(ParamsBuildRefused::Failed)?;
-                spec.check_output_type::<D::Output>()
-                    .map_err(ParamsBuildRefused::Failed)?;
-                Ok(spec)
-            },
-        );
-        Self {
-            name: D::name().to_owned(),
-            definition_key: D::definition_key().to_owned(),
-            definition_type: TypeId::of::<D>(),
-            kind: DefinitionKind::WithParams(build),
+    /// The spec of this builder from the input text `text`, whose members
+    /// `result_members` hold `args_from` results. A builder without input
+    /// gives its one spec, after the text decodes as `()` (no member).
+    ///
+    /// Errors: the refusals of [`decode_input`], and of the build.
+    fn spec_from(
+        &self,
+        text: &str,
+        result_members: &[String],
+    ) -> Result<BuiltSpec, InputBuildRefused> {
+        match &self.kind {
+            BuilderKind::WithoutInput(spec) => {
+                decode_input::<()>(text, result_members)?;
+                Ok((**spec).clone())
+            }
+            BuilderKind::WithInput(build) => build(text, result_members),
         }
     }
 }
 
-/// A check case: the builder name, and the build of its spec.
-#[derive(Clone)]
-pub(crate) struct CheckCase {
-    pub(crate) builder_name: String,
-    pub(crate) build: CaseBuild,
+/// The build of the builder `name` from an input text: decode the text as
+/// `I` ([`decode_input`]), then run `build` on a new spec builder of
+/// `tasks`, with a panic caught ([`run_user_build`]).
+fn input_build<I, T>(name: &str, tasks: &Arc<TaskFunctions>, build: UserBuild<I, T>) -> InputBuild
+where
+    I: Serialize + DeserializeOwned + 'static,
+    T: 'static,
+{
+    let name = name.to_owned();
+    let tasks = Arc::clone(tasks);
+    Arc::new(
+        move |text: &str, result_members: &[String]| -> Result<BuiltSpec, InputBuildRefused> {
+            let input = decode_input::<I>(text, result_members)?;
+            let spec_builder = GraphWorkflowSpecBuilder::new(name.clone(), Arc::clone(&tasks));
+            run_user_build(|| build(spec_builder, input).map(|spec| spec.into_built()))
+        },
+    )
 }
 
-/// The registered definitions and check cases.
+/// A check case of a registered builder: the builder name, and the encoded
+/// input that the check builds the spec from.
+#[derive(Debug, Clone)]
+pub(crate) struct CheckCase {
+    pub(crate) builder_name: String,
+    pub(crate) input_text: String,
+}
+
+/// The registered builders and check cases.
 struct Registered {
-    /// The definitions by definition key.
-    definitions: BTreeMap<String, Definition>,
+    /// The builders by builder name.
+    builders: BTreeMap<String, RegisteredBuilder>,
     check_cases: Vec<CheckCase>,
 }
 
-/// The workflow registry of one app. Shared by the app, its workflow
-/// functions and its task runtime, so a function registered early sees a
-/// definition registered later.
+/// The graph workflow builder registry of one app. Shared by the app, its
+/// builders and its task runtime, so a builder registered early sees a
+/// builder registered later.
 pub(crate) struct WorkflowRegistry {
     config: AppConfig,
     registered: RwLock<Registered>,
@@ -171,7 +216,7 @@ impl std::fmt::Debug for WorkflowRegistry {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("WorkflowRegistry")
-            .field("definitions", &self.read().definitions.len())
+            .field("builders", &self.read().builders.len())
             .finish_non_exhaustive()
     }
 }
@@ -182,7 +227,7 @@ impl WorkflowRegistry {
         Self {
             config,
             registered: RwLock::new(Registered {
-                definitions: BTreeMap::new(),
+                builders: BTreeMap::new(),
                 check_cases: Vec::new(),
             }),
         }
@@ -193,88 +238,74 @@ impl WorkflowRegistry {
         &self.config
     }
 
-    /// Register `definition`.
+    /// Register `builder` with its check cases `cases`.
     ///
-    /// Errors, and nothing is registered: an empty name (`HRS-001`) or
-    /// definition key (`HRS-016`); a name or a definition key that another
-    /// definition has (`HRS-017`); for a definition without params, a task
-    /// node on a queue that the app does not admit (`HRS-014`).
-    pub(crate) fn register(&self, definition: Definition) -> Result<(), HorsiesError> {
-        if definition.name.trim().is_empty() {
+    /// Errors, and nothing is registered: an empty name (`HRS-001`); a name
+    /// that another builder has (`HRS-017`); for a builder without input, a
+    /// task node on a queue that the app does not admit (`HRS-014`).
+    pub(crate) fn register(
+        &self,
+        builder: RegisteredBuilder,
+        cases: Vec<CheckCase>,
+    ) -> Result<(), HorsiesError> {
+        if builder.name.trim().is_empty() {
             return Err(
-                HorsiesError::new("workflow definition name must not be empty")
+                HorsiesError::new("graph workflow builder name must not be empty")
                     .with_code(HorsiesErrorCode::WorkflowNoName),
             );
         }
-        if definition.definition_key.trim().is_empty() {
-            return Err(HorsiesError::new(format!(
-                "workflow definition '{}' has an empty definition key",
-                definition.name
-            ))
-            .with_code(HorsiesErrorCode::WorkflowNoDefinitionKey));
-        }
-        // A spec without params converts now, so a task queue that the app
+        // A spec without input converts now, so a task queue that the app
         // does not admit is refused at its registration.
-        match &definition.kind {
-            DefinitionKind::WithoutParams(spec) => {
+        match &builder.kind {
+            BuilderKind::WithoutInput(spec) => {
                 let _converted = client_spec(spec, &self.config)?;
             }
-            DefinitionKind::WithParams(_) => {}
+            BuilderKind::WithInput(_) => {}
         }
         let mut registered = self.write();
-        if let Some(existing) = registered.definitions.get(&definition.definition_key) {
-            return Err(duplicate(
-                &definition,
-                &format!(
-                    "definition key '{}' is registered for workflow '{}'",
-                    definition.definition_key, existing.name
-                ),
-            ));
+        if registered.builders.contains_key(&builder.name) {
+            return Err(duplicate(&builder.name));
         }
-        if registered
-            .definitions
-            .values()
-            .any(|existing| existing.name == definition.name)
-        {
-            return Err(duplicate(
-                &definition,
-                &format!("workflow name '{}' is registered", definition.name),
-            ));
-        }
-        let _previous = registered
-            .definitions
-            .insert(definition.definition_key.clone(), definition);
+        registered.check_cases.extend(cases);
+        let _previous = registered.builders.insert(builder.name.clone(), builder);
         Ok(())
     }
 
-    /// Add the check cases `cases` of a workflow builder, which
-    /// [`Self::check_findings`] builds and walks.
-    pub(crate) fn add_check_cases(&self, cases: Vec<CheckCase>) {
-        self.write().check_cases.extend(cases);
+    /// The builder `name` with the input type `input_type` and the output
+    /// type `output_type`.
+    ///
+    /// Errors: [`GraphWorkflowBuilderNotFound::NotRegistered`] when no
+    /// builder has this name; [`GraphWorkflowBuilderNotFound::OtherTypes`]
+    /// when the builder of this name has another input or output type. No
+    /// I/O.
+    pub(crate) fn typed_builder(
+        &self,
+        name: &str,
+        input_type: TypeTag,
+        output_type: TypeTag,
+    ) -> Result<RegisteredBuilder, GraphWorkflowBuilderNotFound> {
+        let registered = self.read();
+        let Some(builder) = registered.builders.get(name) else {
+            return Err(GraphWorkflowBuilderNotFound::NotRegistered {
+                builder_name: name.to_owned(),
+            });
+        };
+        match builder.input_type == input_type && builder.output_type == output_type {
+            true => Ok(builder.clone()),
+            false => Err(GraphWorkflowBuilderNotFound::OtherTypes {
+                builder_name: name.to_owned(),
+                registered: types_text(builder.input_type, builder.output_type),
+                asked: types_text(input_type, output_type),
+            }),
+        }
     }
 
-    /// The definition of type `D` that this registry holds: the definition
-    /// under the key of `D` when its type is `D`. `None` when no definition
-    /// of type `D` is registered here, also when another type holds the key.
-    pub(crate) fn definition_of<D: WorkflowDefinition>(&self) -> Option<Definition> {
-        self.read()
-            .definitions
-            .get(D::definition_key())
-            .filter(|definition| definition.definition_type == TypeId::of::<D>())
-            .cloned()
-    }
-
-    /// The definition registered under `definition_key`.
-    pub(crate) fn definition(&self, definition_key: &str) -> Option<Definition> {
-        self.read().definitions.get(definition_key).cloned()
-    }
-
-    /// `spec` checked against the registered definitions and converted to
-    /// the core's spec data.
+    /// `spec` checked against the registered builders and converted to the
+    /// core's spec data.
     ///
     /// Errors: every refusal of [`Self::spec_findings`] in one error; then
     /// the refusals of the conversion.
-    pub(crate) fn prepare(&self, spec: &WorkflowSpec) -> Result<ClientSpec, HorsiesError> {
+    pub(crate) fn prepare(&self, spec: &BuiltSpec) -> Result<ClientSpec, HorsiesError> {
         let mut report = ValidationReport::new("workflow_start");
         for finding in self.spec_findings(&self.read(), spec) {
             report.add(finding);
@@ -283,12 +314,11 @@ impl WorkflowRegistry {
         client_spec(spec, &self.config)
     }
 
-    /// Python's check of the registered workflows: each definition without
-    /// params and each check case is built, checked against the registry and
-    /// the app's queues, and walked into its sub-workflows down to the depth
-    /// limit. A nesting is reported only when it fails for certain. The spec
-    /// of a check case without a definition key is reported (`HRS-016`) and
-    /// not checked further.
+    /// Python's check of the registered builders: the spec of each builder
+    /// without input and the spec of each check case is built, checked
+    /// against the registry and the app's queues, and walked into its child
+    /// graphs down to the depth limit. A nesting is reported only when it
+    /// fails for certain.
     pub(crate) fn check_findings(&self) -> Vec<HorsiesError> {
         self.check_findings_within(MAX_CHECK_SUBWORKFLOW_BUILDS)
     }
@@ -300,36 +330,22 @@ impl WorkflowRegistry {
         let registered = self.read();
         let mut findings = Vec::new();
         let roots = registered
-            .definitions
+            .builders
             .values()
-            .filter_map(|definition| match &definition.kind {
-                DefinitionKind::WithoutParams(spec) => Some((**spec).clone()),
-                DefinitionKind::WithParams(_) => None,
+            .filter_map(|builder| match &builder.kind {
+                BuilderKind::WithoutInput(spec) => Some((**spec).clone()),
+                BuilderKind::WithInput(_) => None,
             })
-            .collect::<Vec<WorkflowSpec>>();
+            .collect::<Vec<BuiltSpec>>();
         for case in &registered.check_cases {
-            match std::panic::catch_unwind(AssertUnwindSafe(|| (case.build)())) {
-                Ok(Ok(spec)) => match keyless_spec(&spec) {
-                    Some(refused) => findings.push(refused),
-                    None => self.check_root(&registered, &spec, build_bound, &mut findings),
-                },
-                Ok(Err(refused)) => findings.push(
-                    HorsiesError::new(format!(
-                        "workflow builder '{}' refused a check case",
-                        case.builder_name
-                    ))
-                    .with_code(HorsiesErrorCode::WorkflowCheckCaseInvalid)
-                    .with_note(refused.to_string()),
-                ),
-                Err(panic) => findings.push(
-                    HorsiesError::new(format!(
-                        "workflow builder '{}' panicked on a check case",
-                        case.builder_name
-                    ))
-                    .with_code(HorsiesErrorCode::WorkflowCheckBuilderException)
-                    .with_note(panic_text(panic.as_ref()))
-                    .with_help("workflow builders must return a spec or a HorsiesError"),
-                ),
+            let built = registered
+                .builders
+                .get(&case.builder_name)
+                .map(|builder| builder.spec_from(&case.input_text, &[]));
+            match built {
+                Some(Ok(spec)) => self.check_root(&registered, &spec, build_bound, &mut findings),
+                Some(Err(refused)) => findings.push(case_finding(&case.builder_name, refused)),
+                None => unreachable!("a check case is registered with its builder"),
             }
         }
         for spec in &roots {
@@ -341,7 +357,7 @@ impl WorkflowRegistry {
     fn check_root(
         &self,
         registered: &Registered,
-        spec: &WorkflowSpec,
+        spec: &BuiltSpec,
         build_bound: usize,
         findings: &mut Vec<HorsiesError>,
     ) {
@@ -358,29 +374,41 @@ impl WorkflowRegistry {
         );
     }
 
-    /// The refusals of the sub-workflow nodes of `spec`: a child definition
-    /// that is not registered (`HRS-020`), and params given to a child
-    /// definition without params (`HRS-022`, Python
-    /// `_collect_subworkflow_default_build_with_param_errors`).
-    fn spec_findings(&self, registered: &Registered, spec: &WorkflowSpec) -> Vec<HorsiesError> {
+    /// The refusals of the child graph nodes of `spec`: a child builder that
+    /// is not registered, or that is registered with other input or output
+    /// types (`HRS-020`).
+    fn spec_findings(&self, registered: &Registered, spec: &BuiltSpec) -> Vec<HorsiesError> {
         spec.nodes
             .iter()
             .filter_map(|node| match &node.body {
-                SpecBody::SubWorkflow {
-                    definition_key,
-                    params,
-                } => match registered.definitions.get(definition_key) {
-                    None => Some(unregistered_child(spec, node, definition_key)),
-                    Some(definition) => {
-                        params_without_build_with(spec, node, &definition.kind, params)
+                SpecBody::Graph {
+                    builder_name,
+                    input_type,
+                    ..
+                } => match registered.builders.get(builder_name) {
+                    None => Some(unregistered_child(spec, node, "is not registered")),
+                    Some(builder)
+                        if builder.input_type == *input_type
+                            && builder.output_type == node.output =>
+                    {
+                        None
                     }
+                    Some(builder) => Some(unregistered_child(
+                        spec,
+                        node,
+                        &format!(
+                            "is registered as {}, not {}",
+                            types_text(builder.input_type, builder.output_type),
+                            types_text(*input_type, node.output)
+                        ),
+                    )),
                 },
                 SpecBody::Task { .. } => None,
             })
             .collect()
     }
 
-    /// Walk the sub-workflow nodes of `spec`, reached by `path`, into the
+    /// Walk the child graph nodes of `spec`, reached by `path`, into the
     /// children that the check can build (Python `_check_subworkflow_node`).
     /// The walk is at most [`MAX_SUBWORKFLOW_DEPTH`] levels deep: the
     /// decision stops it at the limit. It builds at most
@@ -390,34 +418,35 @@ impl WorkflowRegistry {
     fn walk(
         &self,
         registered: &Registered,
-        spec: &WorkflowSpec,
+        spec: &BuiltSpec,
         path: &[NestingStep],
         budget: &mut ChildBuildBudget,
         findings: &mut Vec<HorsiesError>,
     ) {
         for node in &spec.nodes {
-            let SpecBody::SubWorkflow {
-                definition_key,
+            let SpecBody::Graph {
+                builder_name,
                 params,
+                ..
             } = &node.body
             else {
                 continue;
             };
-            // A node with args_from takes params from results at run time:
+            // A node with args_from takes input from results at run time:
             // its child is not built.
             if !node.args_from.is_empty() {
                 continue;
             }
-            let Some(definition) = registered.definitions.get(definition_key) else {
+            let Some(builder) = registered.builders.get(builder_name) else {
                 continue;
             };
-            let params_text = match params {
-                NodeParams::NotGiven => NO_PARAMS_TEXT.to_owned(),
+            let input_text = match params {
+                NodeParams::NotGiven => NO_INPUT_TEXT.to_owned(),
                 NodeParams::Given(input) => input.to_text(),
             };
             let step = NestingStep {
-                definition_key: definition_key.clone(),
-                params_text: params_text.clone(),
+                builder_name: builder_name.clone(),
+                input_text: input_text.clone(),
                 start: match node.dependencies.is_empty() {
                     true => ChildStart::WithItsWorkflow,
                     false => ChildStart::AfterDependencies,
@@ -428,9 +457,7 @@ impl WorkflowRegistry {
                 NestingDecision::StopWithFinding(finding) => findings.push(finding),
                 NestingDecision::WalkChild(child_path) => match budget.take(&node.node_id) {
                     BuildDecision::Granted => {
-                        if let Some(child) =
-                            child_for_check(node, definition, &params_text, findings)
-                        {
+                        if let Some(child) = child_for_check(node, builder, &input_text, findings) {
                             findings.extend(self.spec_findings(registered, &child));
                             if let Err(refused) = client_spec(&child, &self.config) {
                                 findings.push(refused);
@@ -445,36 +472,36 @@ impl WorkflowRegistry {
         }
     }
 
-    /// The answer of the child spec source for the sub-workflow node of
+    /// The answer of the child spec source for the child graph node of
     /// `request` (Python `build_child_workflow`), in this order:
     ///
-    /// 1. The definition under the node's definition key; none fails the
-    ///    node with `CHILD_GRAPH_LOAD_FAILED`.
+    /// 1. The builder whose name the node stores (in the core's definition
+    ///    key slot); none fails the node with `CHILD_GRAPH_LOAD_FAILED`.
     /// 2. The builder input that the core merges ([`merged_child_input`]):
     ///    its node failures fail the node.
-    /// 3. A definition without params gives its spec; one with params
-    ///    decodes the input with its params type ([`decode_params`]) and runs
-    ///    `build_with`. A member that does not decode, or that no params field
-    ///    takes, fails the node with `WORKER_SERIALIZATION_ERROR`; params
-    ///    that do not decode as a whole with `RUN_ENQUEUE_FAILED` and
-    ///    the decode's text ([`params_decode_failed_error`]); a failed build,
-    ///    or a spec that the conversion refuses, with
-    ///    `RUN_ENQUEUE_FAILED` and the class of the error.
+    /// 3. A builder without input gives its spec; one with input decodes the
+    ///    input with its input type ([`decode_input`]) and runs the build. A
+    ///    member that does not decode, or that no input field takes, fails
+    ///    the node with `WORKER_SERIALIZATION_ERROR`; an input that does not
+    ///    decode as a whole with `RUN_ENQUEUE_FAILED` and the decode's text
+    ///    ([`params_decode_failed_error`]); a failed or panicked build, or a
+    ///    spec that the conversion refuses, with `RUN_ENQUEUE_FAILED` and
+    ///    the class of the error.
     /// 4. The spec, converted to the core's spec data with the classes of
     ///    the app's queues.
     ///
     /// Errors: [`ChildSpecUnavailable::Raised`], not retryable, for a stored
     /// node input that the core's merge refuses, and for a node error that
-    /// does not encode. Runs the user's `build_with`; no I/O.
+    /// does not encode. Runs the user's build; no I/O.
     pub(crate) fn child_spec_answer(
         &self,
         request: &ChildSpecRequest,
     ) -> Result<ClientChildSpec, ChildSpecUnavailable> {
-        let Some(definition) = request
+        let builder = request
             .definition_key
             .as_deref()
-            .and_then(|key| self.definition(key))
-        else {
+            .and_then(|name| self.read().builders.get(name).cloned());
+        let Some(builder) = builder else {
             return node_fails(
                 request,
                 subworkflow_load_failed_error(
@@ -489,16 +516,12 @@ impl WorkflowRegistry {
             Ok(NodeInput::NodeFails(error)) => return node_fails(request, error),
             Err(refused) => return Err(build_raised(request, refused.to_string())),
         };
-        let built = match &definition.kind {
-            DefinitionKind::WithoutParams(spec) => Ok((**spec).clone()),
-            DefinitionKind::WithParams(build) => build(input.text(), input.args_from_keys()),
-        };
-        let failure = match built {
+        let failure = match builder.spec_from(input.text(), input.args_from_keys()) {
             Ok(spec) => match client_spec(&spec, &self.config) {
                 Ok(client) => return Ok(ClientChildSpec::Built(client)),
                 Err(refused) => built_failed(request, &refused),
             },
-            Err(ParamsBuildRefused::Member { key, cause }) => params_refused_error(
+            Err(InputBuildRefused::Member { key, cause }) => params_refused_error(
                 request.parent_workflow_id,
                 request.task_index,
                 RefusedMember {
@@ -506,15 +529,19 @@ impl WorkflowRegistry {
                     cause: &cause,
                 },
                 &input,
-                BUILD_WITH,
+                BUILD_FUNCTION,
             ),
-            Err(ParamsBuildRefused::Undecodable { text }) => params_decode_failed_error(
+            Err(InputBuildRefused::Undecodable { text }) => params_decode_failed_error(
                 request.parent_workflow_id,
                 &request.parent_workflow_name,
                 request.task_index,
                 &text,
             ),
-            Err(ParamsBuildRefused::Failed(error)) => built_failed(request, &error),
+            Err(InputBuildRefused::Failed(error)) => built_failed(request, &error),
+            Err(InputBuildRefused::Panicked(text)) => built_failed(
+                request,
+                &HorsiesError::new(format!("the build panicked: {text}")),
+            ),
         };
         node_fails(request, failure)
     }
@@ -531,6 +558,65 @@ impl WorkflowRegistry {
         self.registered
             .write()
             .expect("the workflow registry lock is never held across a panic")
+    }
+}
+
+/// The input and output type names, for messages. Pure.
+fn types_text(input_type: TypeTag, output_type: TypeTag) -> String {
+    format!(
+        "GraphWorkflowBuilder<{}, {}>",
+        input_type.name(),
+        output_type.name()
+    )
+}
+
+/// The refusal of the registration of the builder `name` without input,
+/// whose one build refused with `refused`. Pure.
+fn registration_refusal(name: &str, refused: InputBuildRefused) -> HorsiesError {
+    match refused {
+        InputBuildRefused::Failed(error) => error,
+        InputBuildRefused::Panicked(text) => HorsiesError::new(format!(
+            "graph workflow builder '{name}' panicked when it was registered"
+        ))
+        .with_code(HorsiesErrorCode::WorkflowCheckBuilderException)
+        .with_note(text)
+        .with_help("graph workflow builders must return a spec or a HorsiesError"),
+        InputBuildRefused::Member { key, cause } => HorsiesError::new(format!(
+            "graph workflow builder '{name}' refused its empty input"
+        ))
+        .with_code(HorsiesErrorCode::WorkflowKwargsNotSerializable)
+        .with_note(format!("input member '{key}': {cause}")),
+        InputBuildRefused::Undecodable { text } => HorsiesError::new(format!(
+            "graph workflow builder '{name}' refused its empty input"
+        ))
+        .with_code(HorsiesErrorCode::WorkflowKwargsNotSerializable)
+        .with_note(text),
+    }
+}
+
+/// The finding of a check case of the builder `builder_name` whose build
+/// refused with `refused`: `WORKFLOW_CHECK_CASE_INVALID` (HRS-028), or
+/// `WORKFLOW_CHECK_BUILDER_EXCEPTION` (HRS-029) for a panic. Pure.
+fn case_finding(builder_name: &str, refused: InputBuildRefused) -> HorsiesError {
+    let invalid = |note: String| {
+        HorsiesError::new(format!(
+            "graph workflow builder '{builder_name}' refused a check case"
+        ))
+        .with_code(HorsiesErrorCode::WorkflowCheckCaseInvalid)
+        .with_note(note)
+    };
+    match refused {
+        InputBuildRefused::Member { key, cause } => {
+            invalid(format!("input member '{key}': {cause}"))
+        }
+        InputBuildRefused::Undecodable { text } => invalid(text),
+        InputBuildRefused::Failed(error) => invalid(error.to_string()),
+        InputBuildRefused::Panicked(text) => HorsiesError::new(format!(
+            "graph workflow builder '{builder_name}' panicked on a check case"
+        ))
+        .with_code(HorsiesErrorCode::WorkflowCheckBuilderException)
+        .with_note(text)
+        .with_help("graph workflow builders must return a spec or a HorsiesError"),
     }
 }
 
@@ -585,18 +671,16 @@ fn build_raised(request: &ChildSpecRequest, cause: String) -> ChildSpecUnavailab
 }
 
 /// Run `build`, user code that builds a spec, with a panic caught at this
-/// boundary: a panic is a refusal of the build with the panic text, as
-/// Python records a raised exception of `build_with`. The core then stores
-/// `RUN_ENQUEUE_FAILED` on the node, and the step goes on.
+/// boundary: a panic is [`InputBuildRefused::Panicked`] with the panic
+/// text, as Python records a raised exception of a builder. The core then
+/// stores `RUN_ENQUEUE_FAILED` on the node, and the step goes on; the check
+/// reports `HRS-029`.
 fn run_user_build(
-    build: impl FnOnce() -> Result<WorkflowSpec, HorsiesError>,
-) -> Result<WorkflowSpec, HorsiesError> {
+    build: impl FnOnce() -> Result<BuiltSpec, HorsiesError>,
+) -> Result<BuiltSpec, InputBuildRefused> {
     match std::panic::catch_unwind(AssertUnwindSafe(build)) {
-        Ok(built) => built,
-        Err(panic) => Err(HorsiesError::new(format!(
-            "build_with panicked: {}",
-            panic_text(panic.as_ref())
-        ))),
+        Ok(built) => built.map_err(InputBuildRefused::Failed),
+        Err(panic) => Err(InputBuildRefused::Panicked(panic_text(panic.as_ref()))),
     }
 }
 
@@ -613,31 +697,31 @@ fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
     }
 }
 
-/// The params of a definition, decoded from the params text `text` with the
-/// params type `P`, with the rule of the static check of a node's params
+/// The input of a builder, decoded from the input text `text` with the
+/// input type `P`, with the rule of the static check of a node's input
 /// ([`decode_check`](super::node::decode_check)):
 ///
 /// - `()` reads `null` and `{}`, as a task with no parameters does, and
-///   takes no member ([`decode_unit_params`]).
+///   takes no member ([`decode_unit_input`]).
 /// - Another type decodes `text`. Then each member that is not an
 ///   `args_from` member (named in `result_members`) must bind to a field of
-///   `P` at every depth: the encoding of the decoded params holds it
+///   `P` at every depth: the encoding of the decoded input holds it
 ///   ([`unread_node_member`]). This is Python's refusal of a key that no
-///   parameter of `build_with` takes, also for a params type that does not
-///   deny unknown fields. The `args_from` members hold results: they are
+///   input of the builder takes, also for an input type that does not deny
+///   unknown fields. The `args_from` members hold results: they are
 ///   decoded and not compared.
 ///
-/// Errors: [`ParamsBuildRefused::Member`] for a member whose value does not
+/// Errors: [`InputBuildRefused::Member`] for a member whose value does not
 /// decode or that binds to no field, named by the first key of its path;
-/// [`ParamsBuildRefused::Undecodable`] for a failure of the params as a
+/// [`InputBuildRefused::Undecodable`] for a failure of the params as a
 /// whole (a field with no member, for one). Pure.
-fn decode_params<P: Serialize + DeserializeOwned + 'static>(
+fn decode_input<P: Serialize + DeserializeOwned + 'static>(
     text: &str,
     result_members: &[String],
-) -> Result<P, ParamsBuildRefused> {
+) -> Result<P, InputBuildRefused> {
     let refused = |failure: DecodeFailure| params_refusal::<P>(&failure);
     match TypeId::of::<P>() == TypeId::of::<()>() {
-        true => decode_unit_params::<P>(text),
+        true => decode_unit_input::<P>(text),
         false => {
             let params = decode_checked::<P>(text.as_bytes()).map_err(refused)?;
             let compared = static_members(text, result_members).map_err(refused)?;
@@ -656,21 +740,21 @@ fn decode_params<P: Serialize + DeserializeOwned + 'static>(
 /// no number parse ([`value_parts`]); the callers pass a text that passed
 /// the strict read rule.
 ///
-/// Errors: [`ParamsBuildRefused::Member`] for a member;
-/// [`ParamsBuildRefused::Undecodable`] for a text that does not decode as
+/// Errors: [`InputBuildRefused::Member`] for a member;
+/// [`InputBuildRefused::Undecodable`] for a text that does not decode as
 /// `()`. Pure.
-fn decode_unit_params<P: DeserializeOwned>(text: &str) -> Result<P, ParamsBuildRefused> {
+fn decode_unit_input<P: DeserializeOwned>(text: &str) -> Result<P, InputBuildRefused> {
     let refused = |failure: DecodeFailure| params_refusal::<P>(&failure);
     let params = raw_value_of(text.as_bytes()).map_err(refused)?;
     let unit_text = match value_parts(params) {
         ValueParts::Object(members) => match members.into_iter().next() {
             Some((key, _value)) => {
-                return Err(ParamsBuildRefused::Member {
+                return Err(InputBuildRefused::Member {
                     cause: format!("{key}: unknown field `{key}`, there are no fields"),
                     key,
                 });
             }
-            None => UNIT_PARAMS_TEXT,
+            None => UNIT_INPUT_TEXT,
         },
         ValueParts::List(_) | ValueParts::Null | ValueParts::Scalar => text,
     };
@@ -696,9 +780,9 @@ fn static_members(text: &str, result_members: &[String]) -> Result<Vec<String>, 
 }
 
 /// The refusal of the params type `P` for `failure`: at a member, named by
-/// the first key of its path ([`ParamsBuildRefused::Member`]); at the params
-/// as a whole ([`ParamsBuildRefused::Undecodable`]). Pure.
-fn params_refusal<P>(failure: &DecodeFailure) -> ParamsBuildRefused {
+/// the first key of its path ([`InputBuildRefused::Member`]); at the params
+/// as a whole ([`InputBuildRefused::Undecodable`]). Pure.
+fn params_refusal<P>(failure: &DecodeFailure) -> InputBuildRefused {
     let key = failure
         .path
         .split(['.', '['])
@@ -706,11 +790,11 @@ fn params_refusal<P>(failure: &DecodeFailure) -> ParamsBuildRefused {
         .filter(|key| !key.is_empty())
         .map(str::to_owned);
     match key {
-        Some(key) => ParamsBuildRefused::Member {
+        Some(key) => InputBuildRefused::Member {
             key,
             cause: failure.to_string(),
         },
-        None => ParamsBuildRefused::Undecodable {
+        None => InputBuildRefused::Undecodable {
             text: format!(
                 "the params do not decode as {}: {failure}",
                 std::any::type_name::<P>()
@@ -719,125 +803,80 @@ fn params_refusal<P>(failure: &DecodeFailure) -> ParamsBuildRefused {
     }
 }
 
-/// The child spec of a sub-workflow node for the check, or `None` when the
+/// The child spec of a child graph node for the check, or `None` when the
 /// check cannot build it; a refusal of the build is a finding (Python
-/// `_build_child_spec_for_check`).
+/// `_build_child_spec_for_check`). The walk builds no child of a node with
+/// `args_from` members: every member of the input text is a static member.
 fn child_for_check(
     node: &SpecNode,
-    definition: &Definition,
-    params_text: &str,
+    builder: &RegisteredBuilder,
+    input_text: &str,
     findings: &mut Vec<HorsiesError>,
-) -> Option<WorkflowSpec> {
-    match &definition.kind {
-        DefinitionKind::WithoutParams(spec) => Some((**spec).clone()),
-        // The walk builds no child of a node with `args_from` members: every
-        // member of the params text is a static member.
-        DefinitionKind::WithParams(build) => match build(params_text, &[]) {
-            Ok(spec) => Some(spec),
-            Err(ParamsBuildRefused::Member { key, cause }) => {
-                findings.push(
-                    HorsiesError::new("subworkflow params do not fit build_with")
-                        .with_code(HorsiesErrorCode::WorkflowKwargsNotSerializable)
-                        .with_note(format!("node '{}': param '{key}': {cause}", node.node_id))
-                        .with_help("fix the param, or the params type of the definition"),
-                );
-                None
-            }
-            Err(ParamsBuildRefused::Undecodable { text }) => {
-                findings.push(
-                    HorsiesError::new(text)
-                        .with_code(HorsiesErrorCode::WorkflowKwargsNotSerializable),
-                );
-                None
-            }
-            Err(ParamsBuildRefused::Failed(error)) => {
-                findings.push(error);
-                None
-            }
-        },
+) -> Option<BuiltSpec> {
+    match builder.spec_from(input_text, &[]) {
+        Ok(spec) => Some(spec),
+        Err(InputBuildRefused::Member { key, cause }) => {
+            findings.push(
+                HorsiesError::new("the input of a child graph node does not fit its builder")
+                    .with_code(HorsiesErrorCode::WorkflowKwargsNotSerializable)
+                    .with_note(format!("node '{}': input '{key}': {cause}", node.node_id))
+                    .with_help("fix the input, or the input type of the builder"),
+            );
+            None
+        }
+        Err(InputBuildRefused::Undecodable { text }) => {
+            findings.push(
+                HorsiesError::new(text).with_code(HorsiesErrorCode::WorkflowKwargsNotSerializable),
+            );
+            None
+        }
+        Err(InputBuildRefused::Failed(error)) => {
+            findings.push(error);
+            None
+        }
+        Err(InputBuildRefused::Panicked(text)) => {
+            findings.push(
+                HorsiesError::new(format!(
+                    "graph workflow builder '{}' panicked on the input of node '{}'",
+                    builder.name, node.node_id
+                ))
+                .with_code(HorsiesErrorCode::WorkflowCheckBuilderException)
+                .with_note(text)
+                .with_help("graph workflow builders must return a spec or a HorsiesError"),
+            );
+            None
+        }
     }
 }
 
-fn duplicate(definition: &Definition, cause: &str) -> HorsiesError {
+/// The refusal of a second builder named `name`. Pure.
+fn duplicate(name: &str) -> HorsiesError {
     HorsiesError::new(format!(
-        "workflow definition '{}' ({}) is registered twice: {cause}",
-        definition.name, definition.definition_key
+        "graph workflow builder '{name}' is registered twice"
     ))
     .with_code(HorsiesErrorCode::WorkflowDuplicateDefinitionKey)
-    .with_help("give each workflow definition its own name and definition key")
+    .with_help("give each graph workflow builder its own name")
 }
 
-/// The refusal of the spec of a check case that has no definition key, or
-/// a blank one (Python `WorkflowSpec._require_definition_key`, which the
-/// check of a workflow builder runs); `None` for a keyed spec. Pure.
-fn keyless_spec(spec: &WorkflowSpec) -> Option<HorsiesError> {
-    match spec.definition_key().map(str::trim) {
-        Some(key) if !key.is_empty() => None,
-        Some(_) | None => Some(
-            HorsiesError::new("WorkflowSpec is missing definition_key")
-                .with_code(HorsiesErrorCode::WorkflowNoDefinitionKey)
-                .with_note(format!(
-                    "workflow '{}' has no stable definition_key",
-                    spec.name()
-                ))
-                .with_help("set a definition key such as 'your.workflow.v1' on the builder"),
-        ),
-    }
-}
-
-fn unregistered_child(spec: &WorkflowSpec, node: &SpecNode, definition_key: &str) -> HorsiesError {
+/// The refusal of the child graph node `node` of `spec`, whose builder
+/// `cause` names: not registered, or registered with other types. Pure.
+fn unregistered_child(spec: &BuiltSpec, node: &SpecNode, cause: &str) -> HorsiesError {
     HorsiesError::new(format!(
-        "workflow '{}' node '{}' references child workflow '{}' ({definition_key}), which is not \
-         registered",
+        "graph '{}' node '{}' references child graph workflow builder '{}', which {cause}",
         spec.name, node.node_id, node.name
     ))
     .with_code(HorsiesErrorCode::WorkflowMissingRequiredParams)
     .with_help(
-        "register the child definition on the app: register_workflow_definition or \
-         register_workflow_definition_with",
+        "register the child builder on the app with the node's input and output types: \
+         #[horsies::graph_workflow_builder] or register_graph_workflow_builder",
     )
-}
-
-/// `HRS-022` for a node that gives params (a member or an `args_from`
-/// member) to a definition without params.
-fn params_without_build_with(
-    spec: &WorkflowSpec,
-    node: &SpecNode,
-    kind: &DefinitionKind,
-    params: &NodeParams,
-) -> Option<HorsiesError> {
-    let given_members: Vec<String> = match params {
-        NodeParams::NotGiven => Vec::new(),
-        NodeParams::Given(input) => input.names().map(str::to_owned).collect(),
-    };
-    let gives_params = !given_members.is_empty() || !node.args_from.is_empty();
-    match (kind, gives_params) {
-        (DefinitionKind::WithoutParams(_), true) => Some(
-            HorsiesError::new("subworkflow params require overriding build_with")
-                .with_code(HorsiesErrorCode::WorkflowSubworkflowParamsRequireBuildWith)
-                .with_note(format!(
-                    "workflow '{}' node '{}': subworkflow '{}' gets params but its definition \
-                     takes none",
-                    spec.name, node.node_id, node.name
-                ))
-                .with_note(format!(
-                    "params: {given_members:?}, args_from: {:?}",
-                    node.args_from.keys().collect::<Vec<_>>()
-                ))
-                .with_help(
-                    "give the definition a Parameters type and implement build_with, and register \
-                     it with register_workflow_definition_with",
-                ),
-        ),
-        (DefinitionKind::WithoutParams(_), false) | (DefinitionKind::WithParams(_), _) => None,
-    }
 }
 
 // ---------------------------------------------------------------------------
 // The nesting decision (Python `nesting_check.py`)
 // ---------------------------------------------------------------------------
 
-/// When the engine starts the child workflow of a sub-workflow node.
+/// When the engine starts the child graph run of a child graph node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ChildStart {
     /// The node waits for no node: its child starts with its workflow.
@@ -847,12 +886,12 @@ enum ChildStart {
     AfterDependencies,
 }
 
-/// One sub-workflow node on the path from a root spec.
+/// One child graph node on the path from a root spec.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct NestingStep {
-    definition_key: String,
-    /// The stored params text of the node.
-    params_text: String,
+    builder_name: String,
+    /// The stored input text of the node.
+    input_text: String,
     start: ChildStart,
 }
 
@@ -885,19 +924,19 @@ fn decide_nesting(path: &[NestingStep], node_id: &str, step: NestingStep) -> Nes
     walked.push(step);
     let step = &walked[walked.len() - 1];
     let earlier = path.iter().position(|earlier| {
-        earlier.definition_key == step.definition_key && earlier.params_text == step.params_text
+        earlier.builder_name == step.builder_name && earlier.input_text == step.input_text
     });
     if let Some(index) = earlier {
         return match starts_for_certain(&walked[index + 1..]) {
             true => NestingDecision::StopWithFinding(
-                HorsiesError::new("a subworkflow includes itself with the same params")
+                HorsiesError::new("a graph includes itself with the same input")
                     .with_code(HorsiesErrorCode::WorkflowSubworkflowSelfNesting)
                     .with_note(format!(
-                        "node '{node_id}': definition '{}' with these params is already on the \
+                        "node '{node_id}': builder '{}' with this input is already on the \
                          path from the root, and no node between the two waits for other nodes",
-                        step.definition_key
+                        step.builder_name
                     ))
-                    .with_help("change the params at each level, so that the nesting ends"),
+                    .with_help("change the input at each level, so that the nesting ends"),
             ),
             false => NestingDecision::StopWithoutFinding,
         };
@@ -905,7 +944,7 @@ fn decide_nesting(path: &[NestingStep], node_id: &str, step: NestingStep) -> Nes
     if path.len() >= MAX_SUBWORKFLOW_DEPTH as usize {
         return match starts_for_certain(&walked) {
             true => NestingDecision::StopWithFinding(
-                HorsiesError::new("subworkflow nesting passes the depth limit")
+                HorsiesError::new("child graph nesting passes the depth limit")
                     .with_code(HorsiesErrorCode::WorkflowSubworkflowDepthLimit)
                     .with_note(format!(
                         "node '{node_id}': its child workflow would have depth {}; the limit is \
@@ -965,7 +1004,7 @@ impl ChildBuildBudget {
             (false, false) => {
                 self.reported = true;
                 BuildDecision::RefusedFirst(
-                    HorsiesError::new("the subworkflow nesting walk reached its bound of builds")
+                    HorsiesError::new("the child graph nesting walk reached its bound of builds")
                         .with_code(HorsiesErrorCode::WorkflowCheckBuildLimit)
                         .with_note(format!(
                             "node '{node_id}': the walk of this workflow built \

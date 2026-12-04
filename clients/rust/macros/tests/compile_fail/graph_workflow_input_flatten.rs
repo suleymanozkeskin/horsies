@@ -1,12 +1,12 @@
 // A flattened field has no key of its own.
-use horsies::WorkflowInput;
+use horsies::GraphWorkflowInput;
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Inner {
     count: u32,
 }
 
-#[derive(serde::Serialize, serde::Deserialize, WorkflowInput)]
+#[derive(serde::Serialize, serde::Deserialize, GraphWorkflowInput)]
 struct Outer {
     name: String,
     #[serde(flatten)]

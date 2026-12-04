@@ -1,7 +1,7 @@
-//! The workflow context: the results of chosen dependencies, given to a
-//! task that takes it (Python `WorkflowContext`).
+//! The graph context: the results of chosen dependencies, given to a
+//! task that takes it (Python `GraphContext`).
 //!
-//! A node names the dependencies with `workflow_context_from`, and its task
+//! A node names the dependencies with `graph_context_from`, and its task
 //! takes the context as the input field `workflow_context` (the task attribute's
 //! `workflow_context`). The child of the worker writes the context into that
 //! field; its form is the core's `WorkflowContext`.
@@ -21,9 +21,9 @@ use crate::{CustomErrorCode, TaskError, TaskOutcome, UnknownCustomCode};
 
 /// The context of one workflow task: its place in the workflow, and the
 /// results and sub-workflow summaries of the dependencies that its node
-/// names in `workflow_context_from`, by node id.
+/// names in `graph_context_from`, by node id.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct WorkflowContext {
+pub struct GraphContext {
     workflow_id: Uuid,
     /// The index of the node. The `workflow_context` field that the worker
     /// writes for the task names it `task_index`.
@@ -39,7 +39,7 @@ pub struct WorkflowContext {
 }
 
 /// The stored result envelope of one context node, as the text it was
-/// written with. [`WorkflowContext::result_for`] decodes the value from its
+/// written with. [`GraphContext::result_for`] decodes the value from its
 /// own text, so an integer outside the `i64` and `u64` range reads as the
 /// asked type (`u128`, `i128`), as Python reads any integer. Two texts are
 /// equal when they are the same text.
@@ -55,13 +55,13 @@ impl PartialEq for StoredResultText {
 
 /// Why a context read gave no value.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum WorkflowContextError {
+pub enum GraphContextError {
     /// The context holds no entry for the node: the node is not in the
-    /// task node's `workflow_context_from`, or the dependency did not end
+    /// task node's `graph_context_from`, or the dependency did not end
     /// (Python `NodeNotInContext`; the core's `NODE_NOT_IN_CONTEXT`). A
     /// `NodeKey` always has a node id, so this client has no read of a node
     /// without an id (`GRAPH_CONTEXT_MISSING_ID`).
-    #[error("node '{node_id}' is not in the workflow context; name it in workflow_context_from")]
+    #[error("node '{node_id}' is not in the graph context; name it in graph_context_from")]
     NodeNotInContext { node_id: String },
     /// The stored value does not read as the asked type
     /// (`RESULT_DESERIALIZATION_ERROR`). `cause` names no value.
@@ -76,7 +76,7 @@ pub enum WorkflowContextError {
     },
 }
 
-impl WorkflowContext {
+impl GraphContext {
     /// The workflow of the task.
     pub fn workflow_id(&self) -> Uuid {
         self.workflow_id
@@ -95,23 +95,21 @@ impl WorkflowContext {
     /// The outcome of the context node `key`, read with its output type `T`
     /// and the code type `E` (Python `result_for`).
     ///
-    /// Errors: [`WorkflowContextError`].
-    pub fn result_for<T, E>(
-        &self,
-        key: &NodeKey<T>,
-    ) -> Result<TaskOutcome<T, E>, WorkflowContextError>
+    /// Errors: [`GraphContextError`].
+    pub fn result_for<T, E>(&self, key: &NodeKey<T>) -> Result<TaskOutcome<T, E>, GraphContextError>
     where
         T: DeserializeOwned,
         E: CustomErrorCode,
     {
         let node_id = key.node_id();
-        let stored = self.results_by_id.get(node_id).ok_or_else(|| {
-            WorkflowContextError::NodeNotInContext {
-                node_id: node_id.to_owned(),
-            }
-        })?;
+        let stored =
+            self.results_by_id
+                .get(node_id)
+                .ok_or_else(|| GraphContextError::NodeNotInContext {
+                    node_id: node_id.to_owned(),
+                })?;
         let read = read_stored_result::<T>(stored.0.get()).map_err(|refused| {
-            WorkflowContextError::ResultDeserializationError {
+            GraphContextError::ResultDeserializationError {
                 node_id: node_id.to_owned(),
                 cause: refused.cause,
             }
@@ -120,7 +118,7 @@ impl WorkflowContext {
             TaskResult::Ok(value) => Ok(TaskOutcome::Succeeded(value)),
             TaskResult::Err(stored) => TaskError::<E>::from_stored(stored)
                 .map(TaskOutcome::Failed)
-                .map_err(|cause| WorkflowContextError::UnknownCustomCode {
+                .map_err(|cause| GraphContextError::UnknownCustomCode {
                     node_id: node_id.to_owned(),
                     cause,
                 }),
@@ -135,16 +133,16 @@ impl WorkflowContext {
     /// The summary of the context sub-workflow node `key`, its output as
     /// stored (Python `summary_for`).
     ///
-    /// Errors: [`WorkflowContextError::NodeNotInContext`].
+    /// Errors: [`GraphContextError::NodeNotInContext`].
     pub fn summary_for<T>(
         &self,
         key: &NodeKey<T>,
-    ) -> Result<&SubWorkflowSummary, WorkflowContextError> {
-        self.summaries_by_id.get(key.node_id()).ok_or_else(|| {
-            WorkflowContextError::NodeNotInContext {
+    ) -> Result<&SubWorkflowSummary, GraphContextError> {
+        self.summaries_by_id
+            .get(key.node_id())
+            .ok_or_else(|| GraphContextError::NodeNotInContext {
                 node_id: key.node_id().to_owned(),
-            }
-        })
+            })
     }
 
     /// The output of the context sub-workflow node `key`, read with the
@@ -152,18 +150,18 @@ impl WorkflowContext {
     /// output decodes from its stored text, so an integer outside the `i64`
     /// and `u64` range reads as `u128` or `i128`, as Python reads any integer.
     ///
-    /// Errors: [`WorkflowContextError::NodeNotInContext`];
-    /// [`WorkflowContextError::ResultDeserializationError`] for an output that does not read
+    /// Errors: [`GraphContextError::NodeNotInContext`];
+    /// [`GraphContextError::ResultDeserializationError`] for an output that does not read
     /// as `T`.
     pub fn output_for<T: DeserializeOwned>(
         &self,
         key: &NodeKey<T>,
-    ) -> Result<Option<T>, WorkflowContextError> {
+    ) -> Result<Option<T>, GraphContextError> {
         let summary = self.summary_for(key)?;
         match &summary.output {
             None => Ok(None),
             Some(output) => output.decode::<T>().map(Some).map_err(|error| {
-                WorkflowContextError::ResultDeserializationError {
+                GraphContextError::ResultDeserializationError {
                     node_id: key.node_id().to_owned(),
                     cause: value_free_decode_text(&error),
                 }
@@ -186,7 +184,7 @@ mod tests {
     use super::*;
     use crate::task::body::decode_input;
 
-    fn context() -> WorkflowContext {
+    fn context() -> GraphContext {
         serde_json::from_value(json!({
             "workflow_id": "00000000-0000-0000-0000-000000000007",
             "task_index": 2,
@@ -224,7 +222,7 @@ mod tests {
     fn a_stored_integer_outside_i64_and_u64_reads_as_its_type() {
         #[derive(Deserialize)]
         struct Input {
-            workflow_context: WorkflowContext,
+            workflow_context: GraphContext,
         }
         let text = concat!(
             r#"{"workflow_context":{"workflow_id":"00000000-0000-0000-0000-000000000007","#,
@@ -253,7 +251,7 @@ mod tests {
     fn a_summary_output_outside_i64_and_u64_reads_as_its_type() {
         #[derive(Deserialize)]
         struct Input {
-            workflow_context: WorkflowContext,
+            workflow_context: GraphContext,
         }
         let summary = |output: &str| {
             format!(
@@ -287,7 +285,7 @@ mod tests {
         );
         assert!(matches!(
             context.output_for(&NodeKey::<u64>::new("max")),
-            Err(WorkflowContextError::ResultDeserializationError { .. })
+            Err(GraphContextError::ResultDeserializationError { .. })
         ));
     }
 
@@ -296,21 +294,21 @@ mod tests {
         let context = context();
         assert_eq!(
             context.result_for::<u32, Infallible>(&NodeKey::new("absent")),
-            Err(WorkflowContextError::NodeNotInContext {
+            Err(GraphContextError::NodeNotInContext {
                 node_id: "absent".to_owned()
             })
         );
         assert!(matches!(
             context.result_for::<String, Infallible>(&NodeKey::new("fetch")),
-            Err(WorkflowContextError::ResultDeserializationError { .. })
+            Err(GraphContextError::ResultDeserializationError { .. })
         ));
         assert!(matches!(
             context.result_for::<u32, Infallible>(&NodeKey::new("check")),
-            Err(WorkflowContextError::UnknownCustomCode { .. })
+            Err(GraphContextError::UnknownCustomCode { .. })
         ));
         assert!(matches!(
             context.summary_for(&NodeKey::<u32>::new("fetch")),
-            Err(WorkflowContextError::NodeNotInContext { .. })
+            Err(GraphContextError::NodeNotInContext { .. })
         ));
     }
 }

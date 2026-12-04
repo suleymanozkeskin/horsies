@@ -6,7 +6,7 @@
 //! written by the child host's `error_envelope` through
 //! `task_result_to_json_string`. A read of a stored envelope is
 //! `outcome_of_record`; an ok value is also read as a dependency result
-//! (`TaskOutcome` in a task input) and by `WorkflowContext::result_for`. The
+//! (`TaskOutcome` in a task input) and by `GraphContext::result_for`. The
 //! client builds an error from a code, a message and `data`; the exception
 //! record and the sub-workflow failure are written by the library, so those
 //! vectors are read only.
@@ -30,7 +30,7 @@ use super::{
 use crate::handle::outcome_of_record;
 use crate::task::body::{body_result, decode_input, encode_output};
 use crate::task::end_path::{encode_plain, plain_result, NoRunSteps, PlainOutput};
-use crate::{NodeKey, TaskError, TaskOutcome, WorkflowContext};
+use crate::{GraphContext, NodeKey, TaskError, TaskOutcome};
 
 #[derive(Deserialize)]
 struct ResultEnvelopeForm {
@@ -128,7 +128,7 @@ impl TypedCheck for OkValue<'_> {
             Ok(TaskOutcome::Failed(error)) => panic!("{name}: dependency read an error: {error}"),
             Err(error) => panic!("{name}: the dependency read refused Python's text: {error}"),
         }
-        let context = decode_input::<WorkflowContext>(context_text(self.python).as_bytes())
+        let context = decode_input::<GraphContext>(context_text(self.python).as_bytes())
             .unwrap_or_else(|error| panic!("{name}: the context refused Python's text: {error}"));
         match context.result_for::<T, CustomCode>(&NodeKey::new(CONTEXT_NODE_ID)) {
             Ok(TaskOutcome::Succeeded(read)) => assert_eq!(read, value, "{name}: context"),

@@ -1,17 +1,15 @@
-//! The registry: registration refusals, the check of a spec against the
-//! registered definitions, the child builds it answers, and the nesting
-//! check.
+//! The registry: registration refusals, the typed lookup, the check of a
+//! spec against the registered builders, the child builds it answers, and
+//! the nesting check.
 
 use serde::{Deserialize, Serialize};
 
 use super::*;
-use crate::workflow::node::tests::{add, task_node, test_builder};
-use crate::workflow::{
-    NoWorkflowOutput, SubWorkflowParameters, WorkflowDefinitionConfig, WorkflowSpecBuilder,
-};
+use crate::workflow::node::tests::{add, task_node};
+use crate::workflow::{GraphWorkflowNode, GraphWorkflowSpec, NoGraphOutput};
 
-/// The typed functions of an app with no task: the definitions here add
-/// their task nodes with `add`, which needs no registration.
+/// The typed functions of an app with no task: the builders here add their
+/// task nodes with `add`, which needs no registration.
 fn tasks() -> Arc<TaskFunctions> {
     Arc::new(TaskFunctions::new())
 }
@@ -28,15 +26,15 @@ fn codes(findings: &[HorsiesError]) -> Vec<Option<HorsiesErrorCode>> {
     findings.iter().map(|finding| finding.code).collect()
 }
 
-/// The request of the root sub-workflow node 0 of `definition_key`, with
-/// the node input `node_input`.
-fn child_request(definition_key: &str, node_input: &str) -> ChildSpecRequest {
+/// The request of the root child graph node 0 of the builder
+/// `builder_name`, with the node input `node_input`.
+fn child_request(builder_name: &str, node_input: &str) -> ChildSpecRequest {
     ChildSpecRequest {
         parent_workflow_id: uuid::Uuid::nil(),
         parent_workflow_name: "parent".to_owned(),
         task_index: 0,
         child_depth: 1,
-        definition_key: Some(definition_key.to_owned()),
+        definition_key: Some(builder_name.to_owned()),
         params: horsies_core::SubWorkflowParameters::Given,
         node_input: node_input.to_owned(),
         args_from: None,
@@ -61,313 +59,272 @@ struct Level {
     n: u32,
 }
 
+/// The result of a build of the builders here.
+type Built = Result<GraphWorkflowSpec<NoGraphOutput>, HorsiesError>;
+
 /// A spec of one task node on `builder` and, when `child` is given, one
-/// sub-workflow node of `D` after it (`waits` true) or as a root.
-fn spec_with<D>(
-    mut builder: WorkflowSpecBuilder,
-    key: &str,
-    child: Option<(SubWorkflowParameters<D::Parameters>, bool)>,
-) -> Result<WorkflowSpec, HorsiesError>
-where
-    D: WorkflowDefinition,
-{
-    builder.definition_key(key);
+/// child graph node of the builder named in it, with its level, after the
+/// task (`waits` true) or as a root.
+fn spec_with(mut builder: GraphWorkflowSpecBuilder, child: Option<(&str, Level, bool)>) -> Built {
     let tick = add(&mut builder, task_node::<u32, ()>("tick"));
-    if let Some((params, waits)) = child {
-        let node = D::node(params)?;
+    if let Some((name, level, waits)) = child {
+        let node = GraphWorkflowNode::<Level, NoGraphOutput>::of_builder(name).set_input(level)?;
         let node = match waits {
             true => node.waits_for(tick),
             false => node,
         };
-        builder.sub_workflow(node);
+        builder.graph_workflow(node);
     }
-    builder.build()
+    builder.finish_without_output()
 }
 
-/// A definition with params that includes itself with `n - 1` until 0.
-struct Countdown;
+/// The builder `name` with the input `Level` and the build `build`.
+fn level_builder(
+    name: &str,
+    build: impl Fn(GraphWorkflowSpecBuilder, Level) -> Built + Send + Sync + 'static,
+) -> RegisteredBuilder {
+    RegisteredBuilder::of::<Level, NoGraphOutput>(name, &tasks(), Arc::new(build))
+        .expect("a builder with input builds nothing at its registration")
+}
 
-impl WorkflowDefinition for Countdown {
-    type Output = NoWorkflowOutput;
-    type Parameters = Level;
+/// The builder `name` without input and the build `build`.
+fn unit_builder(
+    name: &str,
+    build: impl Fn(GraphWorkflowSpecBuilder, ()) -> Built + Send + Sync + 'static,
+) -> Result<RegisteredBuilder, HorsiesError> {
+    RegisteredBuilder::of::<(), NoGraphOutput>(name, &tasks(), Arc::new(build))
+}
 
-    fn name() -> &'static str {
-        "countdown"
-    }
-
-    fn definition_key() -> &'static str {
-        "tests.countdown.v1"
-    }
-
-    fn build_with(
-        builder: WorkflowSpecBuilder,
-        params: Level,
-    ) -> Result<WorkflowSpec, HorsiesError> {
-        let child = match params.n {
+/// A builder that includes itself with `n - 1` until 0.
+fn countdown() -> RegisteredBuilder {
+    level_builder("countdown", |g, level| {
+        let child = match level.n {
             0 => None,
-            n => Some((SubWorkflowParameters::Given(Level { n: n - 1 }), false)),
+            n => Some(("countdown", Level { n: n - 1 }, false)),
         };
-        spec_with::<Countdown>(builder, "tests.countdown.v1", child)
-    }
+        spec_with(g, child)
+    })
 }
 
-/// A definition with params that includes itself with `n + 1`, at once.
-struct Countup;
-
-impl WorkflowDefinition for Countup {
-    type Output = NoWorkflowOutput;
-    type Parameters = Level;
-
-    fn name() -> &'static str {
-        "countup"
-    }
-
-    fn definition_key() -> &'static str {
-        "tests.countup.v1"
-    }
-
-    fn build_with(
-        builder: WorkflowSpecBuilder,
-        params: Level,
-    ) -> Result<WorkflowSpec, HorsiesError> {
-        let next = SubWorkflowParameters::Given(Level { n: params.n + 1 });
-        spec_with::<Countup>(builder, "tests.countup.v1", Some((next, false)))
-    }
+/// A builder that includes itself with `n + 1`, at once.
+fn countup() -> RegisteredBuilder {
+    level_builder("countup", |g, level| {
+        spec_with(g, Some(("countup", Level { n: level.n + 1 }, false)))
+    })
 }
 
-/// A definition with params that includes itself with the same params:
-/// at once (`Mirror`), or after its task (`Waiting`).
-struct Mirror;
-
-impl WorkflowDefinition for Mirror {
-    type Output = NoWorkflowOutput;
-    type Parameters = Level;
-
-    fn name() -> &'static str {
-        "mirror"
-    }
-
-    fn definition_key() -> &'static str {
-        "tests.mirror.v1"
-    }
-
-    fn build_with(
-        builder: WorkflowSpecBuilder,
-        params: Level,
-    ) -> Result<WorkflowSpec, HorsiesError> {
-        let same = SubWorkflowParameters::Given(params);
-        spec_with::<Mirror>(builder, "tests.mirror.v1", Some((same, false)))
-    }
+/// A builder that includes itself with the same input at once.
+fn mirror() -> RegisteredBuilder {
+    level_builder("mirror", |g, level| {
+        spec_with(g, Some(("mirror", level, false)))
+    })
 }
 
-struct Waiting;
-
-impl WorkflowDefinition for Waiting {
-    type Output = NoWorkflowOutput;
-    type Parameters = Level;
-
-    fn name() -> &'static str {
-        "waiting"
-    }
-
-    fn definition_key() -> &'static str {
-        "tests.waiting.v1"
-    }
-
-    fn build_with(
-        builder: WorkflowSpecBuilder,
-        params: Level,
-    ) -> Result<WorkflowSpec, HorsiesError> {
-        let same = SubWorkflowParameters::Given(params);
-        spec_with::<Waiting>(builder, "tests.waiting.v1", Some((same, true)))
-    }
+/// A builder that includes itself with the same input after its task.
+fn waiting() -> RegisteredBuilder {
+    level_builder("waiting", |g, level| {
+        spec_with(g, Some(("waiting", level, true)))
+    })
 }
 
-/// A definition with params that includes itself twice, with `n + 1`, after
-/// its task: no wait is skipped, so the depth limit gives no finding and the
-/// builds double at each level.
-struct Fanout;
-
-impl WorkflowDefinition for Fanout {
-    type Output = NoWorkflowOutput;
-    type Parameters = Level;
-
-    fn name() -> &'static str {
-        "fanout"
-    }
-
-    fn definition_key() -> &'static str {
-        "tests.fanout.v1"
-    }
-
-    fn build_with(
-        mut builder: WorkflowSpecBuilder,
-        params: Level,
-    ) -> Result<WorkflowSpec, HorsiesError> {
-        builder.definition_key("tests.fanout.v1");
-        let tick = add(&mut builder, task_node::<u32, ()>("tick"));
+/// A builder that includes itself twice, with `n + 1`, after its task: no
+/// wait is skipped, so the depth limit gives no finding and the builds
+/// double at each level.
+fn fanout() -> RegisteredBuilder {
+    level_builder("fanout", |mut g, level| {
+        let tick = add(&mut g, task_node::<u32, ()>("tick"));
         for _ in 0..2 {
-            let next = SubWorkflowParameters::Given(Level { n: params.n + 1 });
-            builder.sub_workflow(Fanout::node(next)?.waits_for(tick));
+            let node = GraphWorkflowNode::<Level, NoGraphOutput>::of_builder("fanout")
+                .set_input(Level { n: level.n + 1 })?
+                .waits_for(tick);
+            g.graph_workflow(node);
         }
-        builder.build()
+        g.finish_without_output()
+    })
+}
+
+/// A builder without input whose one node is the builder `child` with
+/// `Level { n: 3 }`.
+fn root(child: &'static str) -> RegisteredBuilder {
+    unit_builder("root", move |mut g, ()| {
+        g.graph_workflow(
+            GraphWorkflowNode::<Level, NoGraphOutput>::of_builder(child)
+                .set_input(Level { n: 3 })?,
+        );
+        g.finish_without_output()
+    })
+    .unwrap()
+}
+
+/// A builder without input of one task node.
+fn plain(name: &str) -> RegisteredBuilder {
+    unit_builder(name, |g, ()| spec_with(g, None)).unwrap()
+}
+
+/// The spec of [`root`] with the child `child`, built on its own.
+fn root_spec(child: &'static str) -> BuiltSpec {
+    match root(child).kind {
+        BuilderKind::WithoutInput(spec) => (*spec).clone(),
+        BuilderKind::WithInput(_) => unreachable!("root takes no input"),
     }
 }
 
-/// A definition without params whose one node is `D` with `Level { n: 3 }`.
-struct Root<D>(std::marker::PhantomData<D>);
-
-impl<D> WorkflowDefinition for Root<D>
-where
-    D: WorkflowDefinition<Parameters = Level>,
-{
-    type Output = NoWorkflowOutput;
-    type Parameters = ();
-
-    fn name() -> &'static str {
-        "root"
-    }
-
-    fn definition_key() -> &'static str {
-        "tests.root.v1"
-    }
-
-    fn define(builder: &mut WorkflowSpecBuilder) -> Result<WorkflowDefinitionConfig, HorsiesError> {
-        builder.sub_workflow(D::node(SubWorkflowParameters::Given(Level { n: 3 }))?);
-        Ok(WorkflowDefinitionConfig::new())
-    }
-}
-
-/// A definition without params of one task node.
-struct Plain;
-
-impl WorkflowDefinition for Plain {
-    type Output = NoWorkflowOutput;
-    type Parameters = ();
-
-    fn name() -> &'static str {
-        "plain"
-    }
-
-    fn definition_key() -> &'static str {
-        "tests.plain.v1"
-    }
-
-    fn define(builder: &mut WorkflowSpecBuilder) -> Result<WorkflowDefinitionConfig, HorsiesError> {
-        add(builder, task_node::<u32, ()>("tick"));
-        Ok(WorkflowDefinitionConfig::new())
-    }
-}
-
+/// A builder name registers once (`HRS-017`); the registry finds it by its
+/// name.
 #[test]
-fn a_definition_registers_once_by_key_and_by_name() {
+fn a_builder_registers_once_by_name() {
     let registry = registry();
-    registry
-        .register(Definition::without_params::<Plain>(&tasks()).unwrap())
-        .unwrap();
-    let again = registry
-        .register(Definition::without_params::<Plain>(&tasks()).unwrap())
-        .unwrap_err();
+    registry.register(plain("plain"), Vec::new()).unwrap();
+    let again = registry.register(plain("plain"), Vec::new()).unwrap_err();
     assert_eq!(
         again.code,
         Some(HorsiesErrorCode::WorkflowDuplicateDefinitionKey)
     );
-    let same_name = Definition {
-        definition_key: "tests.plain.v2".to_owned(),
-        ..Definition::without_params::<Plain>(&tasks()).unwrap()
-    };
-    assert_eq!(
-        registry.register(same_name).unwrap_err().code,
-        Some(HorsiesErrorCode::WorkflowDuplicateDefinitionKey)
-    );
-    assert!(registry.definition("tests.plain.v1").is_some());
+    assert!(registry.read().builders.contains_key("plain"));
 }
 
 #[test]
-fn an_empty_name_or_key_is_refused() {
+fn an_empty_name_is_refused() {
     let registry = registry();
-    let no_key = Definition {
-        definition_key: " ".to_owned(),
-        ..Definition::with_params::<Countdown>(&tasks())
-    };
     assert_eq!(
-        registry.register(no_key).unwrap_err().code,
-        Some(HorsiesErrorCode::WorkflowNoDefinitionKey)
-    );
-    let no_name = Definition {
-        name: String::new(),
-        ..Definition::with_params::<Countdown>(&tasks())
-    };
-    assert_eq!(
-        registry.register(no_name).unwrap_err().code,
+        registry
+            .register(
+                level_builder(" ", |g, _level| spec_with(g, None)),
+                Vec::new()
+            )
+            .unwrap_err()
+            .code,
         Some(HorsiesErrorCode::WorkflowNoName)
+    );
+}
+
+/// The typed lookup finds a builder by its name with its input and output
+/// types, and names both type pairs when they differ.
+#[test]
+fn the_typed_lookup_compares_the_input_and_output_types() {
+    let registry = registry();
+    registry.register(countdown(), Vec::new()).unwrap();
+    let found = registry
+        .typed_builder(
+            "countdown",
+            TypeTag::of::<Level>(),
+            TypeTag::of::<NoGraphOutput>(),
+        )
+        .unwrap();
+    assert_eq!(found.name, "countdown");
+    assert_eq!(
+        registry
+            .typed_builder(
+                "absent",
+                TypeTag::of::<Level>(),
+                TypeTag::of::<NoGraphOutput>()
+            )
+            .unwrap_err(),
+        GraphWorkflowBuilderNotFound::NotRegistered {
+            builder_name: "absent".to_owned(),
+        }
+    );
+    match registry.typed_builder(
+        "countdown",
+        TypeTag::of::<()>(),
+        TypeTag::of::<NoGraphOutput>(),
+    ) {
+        Err(GraphWorkflowBuilderNotFound::OtherTypes {
+            builder_name,
+            registered,
+            asked,
+        }) => {
+            assert_eq!(builder_name, "countdown");
+            assert!(registered.contains("Level"), "{registered}");
+            assert!(asked.contains("()"), "{asked}");
+        }
+        other => panic!("expected other types, got {other:?}"),
+    }
+}
+
+/// A builder without input builds its spec at its registration: a refusal
+/// of the build is the refusal of the registration, and a panic is
+/// `HRS-029`.
+#[test]
+fn a_builder_without_input_that_refuses_is_refused_at_registration() {
+    let refused = unit_builder("refusing", |_g, ()| {
+        Err(HorsiesError::new("no spec").with_code(HorsiesErrorCode::WorkflowUnregisteredTask))
+    })
+    .expect_err("the build refuses");
+    assert_eq!(
+        refused.code,
+        Some(HorsiesErrorCode::WorkflowUnregisteredTask)
+    );
+    let panicked = unit_builder("panicking", |_g, ()| panic!("no spec at all"))
+        .expect_err("the build panics");
+    assert_eq!(
+        panicked.code,
+        Some(HorsiesErrorCode::WorkflowCheckBuilderException)
+    );
+    assert!(
+        panicked.to_string().contains("no spec at all"),
+        "{panicked}"
     );
 }
 
 #[test]
 fn a_spec_with_an_unregistered_child_is_refused() {
     let registry = registry();
-    let spec = Root::<Countdown>::build(test_builder(Root::<Countdown>::name())).unwrap();
+    let spec = root_spec("countdown");
     let refused = registry.prepare(&spec).unwrap_err();
     assert_eq!(
         refused.code,
         Some(HorsiesErrorCode::WorkflowMissingRequiredParams)
     );
-    registry
-        .register(Definition::with_params::<Countdown>(&tasks()))
-        .unwrap();
+    assert!(
+        refused.to_string().contains("is not registered"),
+        "{refused}"
+    );
+    registry.register(countdown(), Vec::new()).unwrap();
     let client = registry.prepare(&spec).unwrap();
     assert_eq!(client.name(), "root");
 }
 
-/// Python `_collect_subworkflow_default_build_with_param_errors`.
+/// The child builder of a node must have the node's input and output
+/// types: a builder of that name with other types is refused as an
+/// unregistered child, with both type pairs named.
 #[test]
-fn params_for_a_definition_without_params_are_refused() {
+fn a_child_registered_with_other_types_is_refused() {
     let registry = registry();
-    // The node gives `Level { n: 3 }` to the key of Countdown, which is
-    // registered here as a definition without params.
-    registry
-        .register(Definition {
-            name: "countdown".to_owned(),
-            definition_key: "tests.countdown.v1".to_owned(),
-            definition_type: TypeId::of::<Plain>(),
-            kind: DefinitionKind::WithoutParams(Arc::new(
-                Plain::build(test_builder(Plain::name())).unwrap(),
-            )),
-        })
-        .unwrap();
-    let spec = Root::<Countdown>::build(test_builder(Root::<Countdown>::name())).unwrap();
+    // The node gives `Level` to `countdown`, which is registered here
+    // without input.
+    registry.register(plain("countdown"), Vec::new()).unwrap();
+    let refused = registry.prepare(&root_spec("countdown")).unwrap_err();
     assert_eq!(
-        registry.prepare(&spec).unwrap_err().code,
-        Some(HorsiesErrorCode::WorkflowSubworkflowParamsRequireBuildWith)
+        refused.code,
+        Some(HorsiesErrorCode::WorkflowMissingRequiredParams)
     );
+    let text = refused.to_string();
+    assert!(text.contains("is registered as"), "{text}");
+    assert!(text.contains("Level"), "{text}");
 }
 
-/// The child build of each definition: one with params builds from the
-/// node input; a member that does not decode fails the node with
-/// `WORKER_SERIALIZATION_ERROR`, and params that do not decode as a whole
-/// with `RUN_ENQUEUE_FAILED`; one without params gives its spec; an
-/// unregistered key fails the node with `CHILD_GRAPH_LOAD_FAILED`.
+/// The child build of each builder, found by the builder name that the
+/// node stores: one with input builds from the node input; a member that
+/// does not decode fails the node with `WORKER_SERIALIZATION_ERROR`, and an
+/// input that does not decode as a whole with `RUN_ENQUEUE_FAILED`; one
+/// without input gives its spec; an unregistered name fails the node with
+/// `CHILD_GRAPH_LOAD_FAILED`.
 #[test]
-fn the_child_build_answers_each_definition_from_the_node_input() {
+fn the_child_build_answers_each_builder_from_the_node_input() {
     let registry = registry();
-    registry
-        .register(Definition::with_params::<Countdown>(&tasks()))
-        .unwrap();
-    registry
-        .register(Definition::without_params::<Plain>(&tasks()).unwrap())
-        .unwrap();
+    registry.register(countdown(), Vec::new()).unwrap();
+    registry.register(plain("plain"), Vec::new()).unwrap();
 
-    match registry.child_spec_answer(&child_request("tests.countdown.v1", r#"{"n": 0}"#)) {
+    match registry.child_spec_answer(&child_request("countdown", r#"{"n": 0}"#)) {
         Ok(ClientChildSpec::Built(client)) => {
             assert_eq!(client.name(), "countdown");
             assert_eq!(client.spec().tasks.len(), 1);
         }
         other => panic!("expected the countdown child, got {other:?}"),
     }
-    let member = node_error(
-        registry.child_spec_answer(&child_request("tests.countdown.v1", r#"{"n": "zero"}"#)),
-    );
+    let member =
+        node_error(registry.child_spec_answer(&child_request("countdown", r#"{"n": "zero"}"#)));
     assert_eq!(member.error_code.to_string(), "WORKER_SERIALIZATION_ERROR");
     assert!(
         member.message.as_deref().is_some_and(
@@ -375,30 +332,30 @@ fn the_child_build_answers_each_definition_from_the_node_input() {
         ),
         "{member}"
     );
-    let whole = node_error(registry.child_spec_answer(&child_request("tests.countdown.v1", "{}")));
+    let whole = node_error(registry.child_spec_answer(&child_request("countdown", "{}")));
     assert_eq!(whole.error_code.to_string(), "RUN_ENQUEUE_FAILED");
-    match registry.child_spec_answer(&child_request("tests.plain.v1", "{}")) {
+    match registry.child_spec_answer(&child_request("plain", "{}")) {
         Ok(ClientChildSpec::Built(client)) => assert_eq!(client.spec().tasks.len(), 1),
         other => panic!("expected the plain child, got {other:?}"),
     }
-    let absent = node_error(registry.child_spec_answer(&child_request("tests.absent.v1", "{}")));
+    let absent = node_error(registry.child_spec_answer(&child_request("absent", "{}")));
     assert_eq!(absent.error_code.to_string(), "CHILD_GRAPH_LOAD_FAILED");
     assert_eq!(
         absent
             .data
             .as_ref()
             .map(|data| data.decode::<serde_json::Value>().unwrap()),
-        Some(serde_json::json!({"definition_key": "tests.absent.v1"}))
+        Some(serde_json::json!({"definition_key": "absent"}))
     );
 }
 
 #[test]
-fn unit_params_read_an_empty_object() {
-    assert!(decode_params::<()>("{}", &[]).is_ok());
-    assert!(decode_params::<()>("null", &[]).is_ok());
+fn unit_input_reads_an_empty_object() {
+    assert!(decode_input::<()>("{}", &[]).is_ok());
+    assert!(decode_input::<()>("null", &[]).is_ok());
     assert!(matches!(
-        decode_params::<Level>("{}", &[]),
-        Err(ParamsBuildRefused::Undecodable { .. })
+        decode_input::<Level>("{}", &[]),
+        Err(InputBuildRefused::Undecodable { .. })
     ));
 }
 
@@ -410,20 +367,17 @@ fn request_data() -> serde_json::Value {
     })
 }
 
-/// A member that no params field takes fails the node with
+/// A member that no input field takes fails the node with
 /// `WORKER_SERIALIZATION_ERROR` and Python's prefix (Python
 /// `decode_subworkflow_kwargs`), although `Level` does not deny unknown
-/// fields; `build_with` does not run.
+/// fields; the build does not run.
 #[test]
-fn a_member_that_no_params_field_takes_fails_the_node() {
+fn a_member_that_no_input_field_takes_fails_the_node() {
     let registry = registry();
-    registry
-        .register(Definition::with_params::<Countdown>(&tasks()))
-        .unwrap();
-    let error = node_error(registry.child_spec_answer(&child_request(
-        "tests.countdown.v1",
-        r#"{"n": 0, "colour": "red"}"#,
-    )));
+    registry.register(countdown(), Vec::new()).unwrap();
+    let error = node_error(
+        registry.child_spec_answer(&child_request("countdown", r#"{"n": 0, "colour": "red"}"#)),
+    );
     assert_eq!(error.error_code.to_string(), "WORKER_SERIALIZATION_ERROR");
     assert_eq!(
         error.message.as_deref(),
@@ -440,38 +394,15 @@ fn a_member_that_no_params_field_takes_fails_the_node() {
     );
 }
 
-/// A definition with params whose params are `()`.
-struct NoParams;
-
-impl WorkflowDefinition for NoParams {
-    type Output = NoWorkflowOutput;
-    type Parameters = ();
-
-    fn name() -> &'static str {
-        "no_params"
-    }
-
-    fn definition_key() -> &'static str {
-        "tests.no_params.v1"
-    }
-
-    fn build_with(builder: WorkflowSpecBuilder, _params: ()) -> Result<WorkflowSpec, HorsiesError> {
-        spec_with::<NoParams>(builder, "tests.no_params.v1", None)
-    }
-}
-
-/// `()` params take no member: a member fails the node with
-/// `WORKER_SERIALIZATION_ERROR`, Python's prefix, and the text of the static
-/// check for a type with no fields.
+/// A builder without input takes no member: a member fails the node with
+/// `WORKER_SERIALIZATION_ERROR`, Python's prefix, and the text of the
+/// static check for a type with no fields.
 #[test]
-fn a_member_for_unit_params_fails_the_node() {
+fn a_member_for_a_builder_without_input_fails_the_node() {
     let registry = registry();
-    registry
-        .register(Definition::with_params::<NoParams>(&tasks()))
-        .unwrap();
-    let error = node_error(
-        registry.child_spec_answer(&child_request("tests.no_params.v1", r#"{"colour": "red"}"#)),
-    );
+    registry.register(plain("no_params"), Vec::new()).unwrap();
+    let error =
+        node_error(registry.child_spec_answer(&child_request("no_params", r#"{"colour": "red"}"#)));
     assert_eq!(error.error_code.to_string(), "WORKER_SERIALIZATION_ERROR");
     assert_eq!(
         error.message.as_deref(),
@@ -487,7 +418,7 @@ fn a_member_for_unit_params_fails_the_node() {
             .map(|data| data.decode::<serde_json::Value>().unwrap()),
         Some(request_data())
     );
-    match registry.child_spec_answer(&child_request("tests.no_params.v1", "{}")) {
+    match registry.child_spec_answer(&child_request("no_params", "{}")) {
         Ok(ClientChildSpec::Built(client)) => assert_eq!(client.name(), "no_params"),
         other => panic!("expected the no_params child, got {other:?}"),
     }
@@ -499,12 +430,12 @@ fn a_member_for_unit_params_fails_the_node() {
 fn the_compare_skips_the_args_from_members() {
     let text = r#"{"n": 1, "source": {"ok": 5}}"#;
     assert_eq!(
-        decode_params::<Level>(text, &["source".to_owned()]).ok(),
+        decode_input::<Level>(text, &["source".to_owned()]).ok(),
         Some(Level { n: 1 })
     );
     assert!(matches!(
-        decode_params::<Level>(text, &[]),
-        Err(ParamsBuildRefused::Member { key, .. }) if key == "source"
+        decode_input::<Level>(text, &[]),
+        Err(InputBuildRefused::Member { key, .. }) if key == "source"
     ));
 }
 
@@ -516,12 +447,12 @@ struct CountAndLabel {
 }
 
 /// A member whose value does not fit its field is refused by its key, with
-/// its key path and the decode's text, never the value; `build_with` does
+/// its key path and the decode's text, never the value; the build does
 /// not run.
 #[test]
 fn a_params_member_that_does_not_decode_is_refused_by_its_key() {
-    match decode_params::<CountAndLabel>(r#"{"count":"seven","label":"a"}"#, &[]) {
-        Err(ParamsBuildRefused::Member { key, cause }) => {
+    match decode_input::<CountAndLabel>(r#"{"count":"seven","label":"a"}"#, &[]) {
+        Err(InputBuildRefused::Member { key, cause }) => {
             assert_eq!(key, "count");
             assert_eq!(cause, "count: invalid type: <input>, expected i64");
         }
@@ -533,8 +464,8 @@ fn a_params_member_that_does_not_decode_is_refused_by_its_key() {
 /// members, the first in the text is named, not the first in key order.
 #[test]
 fn the_first_refused_member_in_the_text_is_named() {
-    match decode_params::<CountAndLabel>(r#"{"label":5,"count":"seven"}"#, &[]) {
-        Err(ParamsBuildRefused::Member { key, .. }) => assert_eq!(key, "label"),
+    match decode_input::<CountAndLabel>(r#"{"label":5,"count":"seven"}"#, &[]) {
+        Err(InputBuildRefused::Member { key, .. }) => assert_eq!(key, "label"),
         other => panic!("expected a member refusal, got {other:?}"),
     }
 }
@@ -553,14 +484,14 @@ struct WideParams {
 fn a_params_member_of_400_digits_passes_the_key_check() {
     let wide = "9".repeat(400);
     let text = format!(r#"{{"amount": {wide}}}"#);
-    let params = decode_params::<WideParams>(&text, &[]).unwrap();
+    let params = decode_input::<WideParams>(&text, &[]).unwrap();
     assert_eq!(params.amount.get(), wide);
     assert_eq!(
         static_members(&text, &[]).unwrap(),
         vec!["amount".to_owned()]
     );
-    match decode_params::<()>(&text, &[]) {
-        Err(ParamsBuildRefused::Member { key, .. }) => assert_eq!(key, "amount"),
+    match decode_input::<()>(&text, &[]) {
+        Err(InputBuildRefused::Member { key, .. }) => assert_eq!(key, "amount"),
         other => panic!("expected a member refusal, got {other:?}"),
     }
 }
@@ -568,7 +499,7 @@ fn a_params_member_of_400_digits_passes_the_key_check() {
 #[test]
 fn params_that_fit_decode() {
     assert_eq!(
-        decode_params::<CountAndLabel>(r#"{"count":7,"label":"a"}"#, &[]).ok(),
+        decode_input::<CountAndLabel>(r#"{"count":7,"label":"a"}"#, &[]).ok(),
         Some(CountAndLabel {
             count: 7,
             label: "a".to_owned(),
@@ -576,17 +507,15 @@ fn params_that_fit_decode() {
     );
 }
 
-/// A params field with no member: `build_with` does not run, and the node
+/// An input field with no member: the build does not run, and the node
 /// stores `RUN_ENQUEUE_FAILED` with Python's prefix, the decode's text
 /// (no exception class) and Python's suffix, and the workflow id and the
 /// node in `data`.
 #[test]
-fn a_params_field_with_no_member_fails_the_build_with_the_decode_text() {
+fn an_input_field_with_no_member_fails_the_build_with_the_decode_text() {
     let registry = registry();
-    registry
-        .register(Definition::with_params::<Countdown>(&tasks()))
-        .unwrap();
-    let error = node_error(registry.child_spec_answer(&child_request("tests.countdown.v1", "{}")));
+    registry.register(countdown(), Vec::new()).unwrap();
+    let error = node_error(registry.child_spec_answer(&child_request("countdown", "{}")));
     let expected = format!(
         "Subworkflow build failed: the params do not decode as {}: .: missing field `n` \
          (workflow parent:0)",
@@ -606,42 +535,30 @@ fn a_params_field_with_no_member_fails_the_build_with_the_decode_text() {
     );
 }
 
-/// A recursive definition whose nesting ends stays valid.
+/// A recursive builder whose nesting ends stays valid.
 #[test]
 fn a_nesting_that_ends_has_no_finding() {
     let registry = registry();
-    registry
-        .register(Definition::with_params::<Countdown>(&tasks()))
-        .unwrap();
-    registry
-        .register(Definition::without_params::<Root<Countdown>>(&tasks()).unwrap())
-        .unwrap();
+    registry.register(countdown(), Vec::new()).unwrap();
+    registry.register(root("countdown"), Vec::new()).unwrap();
     assert_eq!(codes(&registry.check_findings()), Vec::new());
 }
 
-/// A recursive definition whose child waits for a node stays valid: results
+/// A recursive builder whose child waits for a node stays valid: results
 /// at run time decide, and the depth limit stops it there.
 #[test]
 fn a_repeat_after_a_dependency_has_no_finding() {
     let registry = registry();
-    registry
-        .register(Definition::with_params::<Waiting>(&tasks()))
-        .unwrap();
-    registry
-        .register(Definition::without_params::<Root<Waiting>>(&tasks()).unwrap())
-        .unwrap();
+    registry.register(waiting(), Vec::new()).unwrap();
+    registry.register(root("waiting"), Vec::new()).unwrap();
     assert_eq!(codes(&registry.check_findings()), Vec::new());
 }
 
 #[test]
-fn a_repeat_with_the_same_params_at_once_is_reported() {
+fn a_repeat_with_the_same_input_at_once_is_reported() {
     let registry = registry();
-    registry
-        .register(Definition::with_params::<Mirror>(&tasks()))
-        .unwrap();
-    registry
-        .register(Definition::without_params::<Root<Mirror>>(&tasks()).unwrap())
-        .unwrap();
+    registry.register(mirror(), Vec::new()).unwrap();
+    registry.register(root("mirror"), Vec::new()).unwrap();
     assert_eq!(
         codes(&registry.check_findings()),
         vec![Some(HorsiesErrorCode::WorkflowSubworkflowSelfNesting)]
@@ -651,12 +568,8 @@ fn a_repeat_with_the_same_params_at_once_is_reported() {
 #[test]
 fn a_nesting_past_the_depth_limit_at_once_is_reported() {
     let registry = registry();
-    registry
-        .register(Definition::with_params::<Countup>(&tasks()))
-        .unwrap();
-    registry
-        .register(Definition::without_params::<Root<Countup>>(&tasks()).unwrap())
-        .unwrap();
+    registry.register(countup(), Vec::new()).unwrap();
+    registry.register(root("countup"), Vec::new()).unwrap();
     assert_eq!(
         codes(&registry.check_findings()),
         vec![Some(HorsiesErrorCode::WorkflowSubworkflowDepthLimit)]
@@ -669,12 +582,8 @@ const SMALL_BUILD_BOUND: usize = 5;
 #[test]
 fn a_walk_past_the_bound_of_builds_stops_with_one_finding() {
     let registry = registry();
-    registry
-        .register(Definition::with_params::<Fanout>(&tasks()))
-        .unwrap();
-    registry
-        .register(Definition::without_params::<Root<Fanout>>(&tasks()).unwrap())
-        .unwrap();
+    registry.register(fanout(), Vec::new()).unwrap();
+    registry.register(root("fanout"), Vec::new()).unwrap();
     assert_eq!(
         codes(&registry.check_findings_within(SMALL_BUILD_BOUND)),
         vec![Some(HorsiesErrorCode::WorkflowCheckBuildLimit)]
@@ -707,15 +616,25 @@ fn the_budget_grants_the_bound_then_refuses_once_then_again() {
     assert!(matches!(budget.take("node"), BuildDecision::RefusedAgain));
 }
 
+/// The builder `name` with the input `Level` whose build refuses with
+/// `error`, with one check case.
+fn refused_case(registry: &WorkflowRegistry, name: &str, error: HorsiesError) {
+    let builder = level_builder(name, move |_g, _level| Err(error.clone()));
+    let case = CheckCase {
+        builder_name: name.to_owned(),
+        input_text: r#"{"n":1}"#.to_owned(),
+    };
+    registry.register(builder, vec![case]).unwrap();
+}
+
 #[test]
 fn a_check_case_that_its_builder_refuses_is_reported() {
     let registry = registry();
-    registry.add_check_cases(vec![CheckCase {
-        builder_name: "broken".to_owned(),
-        build: Arc::new(|| -> Result<WorkflowSpec, HorsiesError> {
-            Err(HorsiesError::new("no spec for this case"))
-        }),
-    }]);
+    refused_case(
+        &registry,
+        "broken",
+        HorsiesError::new("no spec for this case"),
+    );
     assert_eq!(
         codes(&registry.check_findings()),
         vec![Some(HorsiesErrorCode::WorkflowCheckCaseInvalid)]
@@ -727,12 +646,11 @@ fn a_check_case_that_its_builder_refuses_is_reported() {
 #[test]
 fn a_refused_check_case_keeps_the_code_and_the_text_of_its_error() {
     let registry = registry();
-    registry.add_check_cases(vec![CheckCase {
-        builder_name: "config_err".to_owned(),
-        build: Arc::new(|| -> Result<WorkflowSpec, HorsiesError> {
-            Err(HorsiesError::new("bad config").with_code(HorsiesErrorCode::DatabaseInvalidUrl))
-        }),
-    }]);
+    refused_case(
+        &registry,
+        "config_err",
+        HorsiesError::new("bad config").with_code(HorsiesErrorCode::DatabaseInvalidUrl),
+    );
     let findings = registry.check_findings();
     assert_eq!(
         codes(&findings),
@@ -744,52 +662,38 @@ fn a_refused_check_case_keeps_the_code_and_the_text_of_its_error() {
     assert!(text.contains("bad config"), "{text}");
 }
 
-/// Python's builder check requires a definition key
-/// (`WorkflowSpec._require_definition_key`): the spec of a check case with
-/// no key or a blank one is reported with `HRS-016`, naming the workflow,
-/// and is not checked further.
+/// The check builds each check case of a builder with input: a case whose
+/// spec has an unregistered child is a finding; a case that does not decode
+/// as the input type is `HRS-028`, and the build does not run.
 #[test]
-fn a_check_case_without_a_definition_key_is_reported() {
+fn the_check_builds_each_check_case() {
     let registry = registry();
-    registry.add_check_cases(vec![
-        CheckCase {
-            builder_name: "keyless".to_owned(),
-            build: Arc::new(|| -> Result<WorkflowSpec, HorsiesError> {
-                let mut builder = test_builder("keyless");
-                add(&mut builder, task_node::<u32, ()>("tick"));
-                builder.build()
+    let case = |input: &str| CheckCase {
+        builder_name: "countdown".to_owned(),
+        input_text: input.to_owned(),
+    };
+    registry
+        .register(
+            level_builder("countdown", |g, level| {
+                spec_with(g, Some(("absent", level, false)))
             }),
-        },
-        CheckCase {
-            builder_name: "blank".to_owned(),
-            build: Arc::new(|| spec_with::<Plain>(test_builder("blank_key"), " ", None)),
-        },
-    ]);
-    let findings = registry.check_findings();
+            vec![case(r#"{"n":2}"#), case(r#"{"n":"two"}"#)],
+        )
+        .unwrap();
     assert_eq!(
-        codes(&findings),
+        codes(&registry.check_findings()),
         vec![
-            Some(HorsiesErrorCode::WorkflowNoDefinitionKey),
-            Some(HorsiesErrorCode::WorkflowNoDefinitionKey),
+            Some(HorsiesErrorCode::WorkflowMissingRequiredParams),
+            Some(HorsiesErrorCode::WorkflowCheckCaseInvalid),
         ]
-    );
-    assert!(
-        findings[0].to_string().contains("'keyless'"),
-        "{}",
-        findings[0]
-    );
-    assert!(
-        findings[1].to_string().contains("'blank_key'"),
-        "{}",
-        findings[1]
     );
 }
 
 #[test]
 fn the_decision_stops_at_the_depth_limit() {
-    let step = |key: &str, start: ChildStart| NestingStep {
-        definition_key: key.to_owned(),
-        params_text: "{}".to_owned(),
+    let step = |name: &str, start: ChildStart| NestingStep {
+        builder_name: name.to_owned(),
+        input_text: "{}".to_owned(),
         start,
     };
     let path: Vec<NestingStep> = (0..MAX_SUBWORKFLOW_DEPTH as usize)
@@ -805,39 +709,20 @@ fn the_decision_stops_at_the_depth_limit() {
     ));
 }
 
-/// A definition with params whose build_with panics.
-struct Panicking;
-
-impl WorkflowDefinition for Panicking {
-    type Output = NoWorkflowOutput;
-    type Parameters = Level;
-
-    fn name() -> &'static str {
-        "panicking"
-    }
-
-    fn definition_key() -> &'static str {
-        "tests.panicking.v1"
-    }
-
-    fn build_with(
-        _builder: WorkflowSpecBuilder,
-        params: Level,
-    ) -> Result<WorkflowSpec, HorsiesError> {
-        panic!("no spec for level {}", params.n)
-    }
+/// A builder with input whose build panics.
+fn panicking() -> RegisteredBuilder {
+    level_builder("panicking", |_g, level| {
+        panic!("no spec for level {}", level.n)
+    })
 }
 
-/// A panic of build_with is a refusal of the build: the node stores
+/// A panic of a build is a refusal of the build: the node stores
 /// RUN_ENQUEUE_FAILED, as for a raised Python exception.
 #[test]
 fn a_builder_panic_is_a_failed_build() {
     let registry = registry();
-    registry
-        .register(Definition::with_params::<Panicking>(&tasks()))
-        .unwrap();
-    let error =
-        node_error(registry.child_spec_answer(&child_request("tests.panicking.v1", r#"{"n": 4}"#)));
+    registry.register(panicking(), Vec::new()).unwrap();
+    let error = node_error(registry.child_spec_answer(&child_request("panicking", r#"{"n": 4}"#)));
     assert_eq!(error.error_code.to_string(), "RUN_ENQUEUE_FAILED");
     assert!(
         error
@@ -851,12 +736,11 @@ fn a_builder_panic_is_a_failed_build() {
 #[test]
 fn a_check_case_that_panics_is_reported() {
     let registry = registry();
-    registry.add_check_cases(vec![CheckCase {
+    let case = CheckCase {
         builder_name: "panicking".to_owned(),
-        build: Arc::new(|| -> Result<WorkflowSpec, HorsiesError> {
-            panic!("the case cannot be built")
-        }),
-    }]);
+        input_text: r#"{"n": 4}"#.to_owned(),
+    };
+    registry.register(panicking(), vec![case]).unwrap();
     assert_eq!(
         codes(&registry.check_findings()),
         vec![Some(HorsiesErrorCode::WorkflowCheckBuilderException)]

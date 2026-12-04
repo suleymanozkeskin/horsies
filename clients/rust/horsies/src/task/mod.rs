@@ -28,7 +28,7 @@ pub(crate) use custom_code::{is_free_custom_code, is_retry_code, stored_retry_co
 pub use horsies_macros::CustomErrorCode;
 
 /// Any custom code as checked text: the code type of a read that takes the
-/// codes of several tasks (`WorkflowHandle::get`, a dependency result of
+/// codes of several tasks (`GraphWorkflowHandle::get`, a dependency result of
 /// another code type). `CustomCode::parse` refuses a built-in or reserved
 /// name with `CustomCodeRefused`.
 pub use horsies_core::{CustomCode, CustomCodeRefused};

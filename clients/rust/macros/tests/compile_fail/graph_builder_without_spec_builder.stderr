@@ -1,0 +1,5 @@
+error: the first parameter of a graph workflow builder is `g: GraphWorkflowSpecBuilder`, taken by value
+ --> tests/compile_fail/graph_builder_without_spec_builder.rs:7:8
+  |
+7 |     g: &mut horsies::GraphWorkflowSpecBuilder,
+  |        ^

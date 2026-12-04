@@ -1,17 +1,19 @@
-//! The workflow spec builder and the built spec (Python `WorkflowSpec`).
+//! The graph spec builder and the built graph spec (Python
+//! `app.graph_workflow(...)` and `GraphWorkflowSpec`).
 //!
-//! A builder comes from an app (`Horsies::workflow_builder`) or from the
-//! runtime of a task body (`TaskRuntime::workflow_builder`), and holds the
-//! typed functions of that app. It resolves each task node against them
-//! when the node is added: the queue, the options and the workflow context
+//! A registered graph workflow builder gets a [`GraphWorkflowSpecBuilder`]
+//! for each build. The spec builder holds the typed functions of the app
+//! that registered the builder. It resolves each task node against them
+//! when the node is added: the queue, the options and the graph context
 //! flag of the task's registration, or the refusal `HRS-302` for a task
 //! that the app does not register with the node's types.
 //!
-//! The builder takes nodes, each after the nodes it references: a node's
-//! dependencies, `args_from` sources and context sources are nodes added
-//! before it. So a spec has no cycle, and its first node is a root.
-//! `build` checks the rest, in Python's two gates
-//! (`WorkflowSpec.__post_init__`):
+//! The spec builder takes nodes, each after the nodes it references: a
+//! node's dependencies, `args_from` sources and context sources are nodes
+//! added before it. So a spec has no cycle, and its first node is a root.
+//! [`GraphWorkflowSpecBuilder::finish`] and
+//! [`GraphWorkflowSpecBuilder::finish_without_output`] take the builder by
+//! value and check the rest, in Python's two gates:
 //!
 //! 1. The name, the node count, the node ids, and the references: every
 //!    reference names a node of this builder. An error here stops the
@@ -19,22 +21,23 @@
 //! 2. Every other check; their errors are reported together: the context
 //!    sources, the join rules, the priorities, the success policy, the
 //!    static input against the `args_from` members, and the input of each
-//!    node decoded with the input type of its task or child workflow (keys
+//!    node decoded with the input type of its task or child graph (keys
 //!    that bind to no field, missing fields, values of another type).
 
 use std::collections::{BTreeMap, HashMap};
+use std::marker::PhantomData;
 use std::sync::Arc;
 
 use horsies_core::core::workflow::spec::MAX_WORKFLOW_NODES;
 use horsies_core::OnError;
 
-use super::dependency::{placeholder_context_text, placeholder_result_text, NoWorkflowOutput};
+use super::child_node::{GraphWorkflowNode, NodeParams};
+use super::dependency::{placeholder_context_text, placeholder_result_text, NoGraphOutput};
 use super::input::NodeInput;
 use super::node::{
     BuilderId, InputCheck, JoinType, NodeDeadline, NodeIdChoice, NodeKey, NodeLinks, NodePriority,
-    NodeQueue, NodeRef, NodeRegistration, OutputType, TaskNode, TypedNodeRef,
+    NodeQueue, NodeRef, NodeRegistration, TaskNode, TypeTag, TypedNodeRef,
 };
-use super::sub_workflow::{NodeParams, SubWorkflowNode};
 use crate::send::TaskFunctions;
 use crate::task::body::DecodeFailure;
 use crate::{HorsiesError, HorsiesErrorCode, TaskFunctionNotFound, ValidationReport};
@@ -45,9 +48,9 @@ const MAX_NODE_ID_LENGTH: usize = 128;
 /// The lowest and the highest priority of a task node.
 const PRIORITY_RANGE: std::ops::RangeInclusive<u32> = 1..=100;
 
-/// The input member that takes the workflow context (the task attribute's
-/// `workflow_context`).
-const WORKFLOW_CONTEXT_FIELD: &str = "workflow_context";
+/// The input member that takes the graph context (the task attribute's
+/// `workflow_context` flag; the worker writes this member).
+const GRAPH_CONTEXT_FIELD: &str = "workflow_context";
 
 // ---------------------------------------------------------------------------
 // Success policy
@@ -78,7 +81,7 @@ impl SuccessCase {
 /// The optional nodes are declarative: they record which nodes may fail,
 /// and they have no runtime effect. A node that no case requires does not
 /// change the result, with or without [`Self::optional`]. The spec build
-/// refuses an optional node of another workflow builder.
+/// refuses an optional node of another spec builder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SuccessPolicy {
     cases: Vec<SuccessCase>,
@@ -128,8 +131,12 @@ pub(crate) enum SpecBody {
         task_options: Option<String>,
         deadline: NodeDeadline,
     },
-    SubWorkflow {
-        definition_key: String,
+    /// A child graph run of the registered builder `builder_name`.
+    Graph {
+        builder_name: String,
+        /// The input type of the node, compared with the input type of the
+        /// registered builder.
+        input_type: TypeTag,
         params: NodeParams,
     },
 }
@@ -139,7 +146,7 @@ pub(crate) enum SpecBody {
 pub(crate) struct SpecNode {
     pub(crate) index: usize,
     pub(crate) node_id: String,
-    /// The task name, or the child's workflow name.
+    /// The task name, or the builder name of the child graph.
     pub(crate) name: String,
     pub(crate) dependencies: Vec<usize>,
     pub(crate) args_from: BTreeMap<String, usize>,
@@ -148,17 +155,16 @@ pub(crate) struct SpecNode {
     pub(crate) allow_failed_dependencies: bool,
     pub(crate) join: JoinType,
     pub(crate) body: SpecBody,
-    pub(crate) output: OutputType,
+    pub(crate) output: TypeTag,
 }
 
-/// The node whose result is the workflow's result.
+/// The node whose result is the graph's result.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum SpecOutput {
     Node {
         index: usize,
-        output: OutputType,
     },
-    /// The workflow has no output node: its result is [`NoWorkflowOutput`].
+    /// The graph has no output node: its result is [`NoGraphOutput`].
     NoOutput,
 }
 
@@ -169,51 +175,77 @@ pub(crate) struct SpecSuccessPolicy {
     pub(crate) optional: Vec<usize>,
 }
 
-/// A built and checked workflow spec (Python `WorkflowSpec`). Immutable.
+/// A built and checked graph spec, without its output type: the form that
+/// the registry and the start read. Immutable.
 #[derive(Debug, Clone)]
-pub struct WorkflowSpec {
+pub(crate) struct BuiltSpec {
     builder: BuilderId,
+    /// The builder name: the graph's name and its stored identity.
     pub(crate) name: String,
-    pub(crate) definition_key: Option<String>,
     pub(crate) on_error: OnError,
     pub(crate) nodes: Vec<SpecNode>,
     pub(crate) output: SpecOutput,
     pub(crate) success_policy: Option<SpecSuccessPolicy>,
 }
 
-impl WorkflowSpec {
-    /// The workflow name.
+/// A built and checked graph spec with the output type `T` (Python
+/// `GraphWorkflowSpec[T]`). [`GraphWorkflowSpecBuilder::finish`] makes one
+/// whose output is a node of type `T`;
+/// [`GraphWorkflowSpecBuilder::finish_without_output`] makes one of
+/// [`NoGraphOutput`]. Immutable.
+pub struct GraphWorkflowSpec<T> {
+    built: BuiltSpec,
+    output: PhantomData<fn() -> T>,
+}
+
+impl<T> Clone for GraphWorkflowSpec<T> {
+    fn clone(&self) -> Self {
+        Self {
+            built: self.built.clone(),
+            output: PhantomData,
+        }
+    }
+}
+
+impl<T> std::fmt::Debug for GraphWorkflowSpec<T> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("GraphWorkflowSpec")
+            .field("name", &self.built.name)
+            .field("output", &std::any::type_name::<T>())
+            .field("nodes", &self.built.nodes.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl<T> GraphWorkflowSpec<T> {
+    /// The builder name of the graph.
     pub fn name(&self) -> &str {
-        &self.name
+        &self.built.name
     }
 
-    /// The definition key, when the spec has one. A start refuses a spec
-    /// without one.
-    pub fn definition_key(&self) -> Option<&str> {
-        self.definition_key.as_deref()
-    }
-
-    /// What a failed node does to the workflow.
+    /// What a failed node does to the graph run.
     pub fn on_error(&self) -> OnError {
-        self.on_error
+        self.built.on_error
     }
 
     /// The number of nodes.
     pub fn node_count(&self) -> usize {
-        self.nodes.len()
+        self.built.nodes.len()
     }
 
     /// The node ids, in node order.
     pub fn node_ids(&self) -> impl Iterator<Item = &str> {
-        self.nodes.iter().map(|node| node.node_id.as_str())
+        self.built.nodes.iter().map(|node| node.node_id.as_str())
     }
 
     /// The key of the result of `node`, with its node id as built; `None`
-    /// for a reference of another builder.
-    pub fn key<T>(&self, node: TypedNodeRef<T>) -> Option<NodeKey<T>> {
+    /// for a reference of another spec builder.
+    pub fn key<U>(&self, node: TypedNodeRef<U>) -> Option<NodeKey<U>> {
         let node = node.untyped();
-        match node.builder() == self.builder {
+        match node.builder() == self.built.builder {
             true => self
+                .built
                 .nodes
                 .get(node.index())
                 .map(|built| NodeKey::new(built.node_id.clone())),
@@ -221,32 +253,14 @@ impl WorkflowSpec {
         }
     }
 
-    /// Refuse a spec whose output type is not `T`: the type of its output
-    /// node, or [`NoWorkflowOutput`] for a spec with no output node (Python `validate_workflow_generic_output_match`).
-    ///
-    /// Errors: `WORKFLOW_OUTPUT_TYPE_MISMATCH` (HRS-025).
-    pub(crate) fn check_output_type<T: 'static>(&self) -> Result<(), HorsiesError> {
-        let declared = OutputType::of::<T>();
-        let (actual, matches) = match self.output {
-            SpecOutput::Node { output, .. } => (output.name(), output == declared),
-            SpecOutput::NoOutput => (
-                "no output node",
-                declared == OutputType::of::<NoWorkflowOutput>(),
-            ),
-        };
-        match matches {
-            true => Ok(()),
-            false => Err(HorsiesError::new(format!(
-                "workflow '{}' is declared with output type {} but its output is {actual}",
-                self.name,
-                declared.name()
-            ))
-            .with_code(HorsiesErrorCode::WorkflowOutputTypeMismatch)
-            .with_help(
-                "declare the output node's type, or NoWorkflowOutput for a workflow with no \
-                 output node",
-            )),
-        }
+    /// The untyped form, for the registry and the start.
+    pub(crate) fn built(&self) -> &BuiltSpec {
+        &self.built
+    }
+
+    /// The untyped form, for the registry and the start.
+    pub(crate) fn into_built(self) -> BuiltSpec {
+        self.built
     }
 }
 
@@ -265,8 +279,9 @@ enum BuilderBody {
         deadline: NodeDeadline,
         input_check: InputCheck,
     },
-    SubWorkflow {
-        definition_key: String,
+    Graph {
+        builder_name: String,
+        input_type: TypeTag,
         params: NodeParams,
         params_check: InputCheck,
     },
@@ -276,65 +291,65 @@ struct BuilderNode {
     name: String,
     links: NodeLinks,
     body: BuilderBody,
-    output: OutputType,
+    output: TypeTag,
 }
 
-/// The builder of a workflow spec (Python `app.workflow(...)`), made from
-/// an app with `Horsies::workflow_builder` or from the runtime of a task
-/// body with `TaskRuntime::workflow_builder`.
+/// The builder of one graph spec (Python `app.graph_workflow(...)`). A
+/// registered graph workflow builder gets a new one for each build, named
+/// after the builder, and returns [`Self::finish`] or
+/// [`Self::finish_without_output`]. Both take the spec builder by value,
+/// so it cannot be used after the spec is made.
 ///
 /// ```ignore
-/// let mut builder = app.workflow_builder("checkout");
-/// builder.definition_key("shop.checkout.v1");
-/// let charge = builder.task(charge::node().set_input(order)?)?;
-/// let notify = builder.task(notify::node().arg_from(notify::fields::charged(), charge))?;
-/// builder.output(notify);
-/// let spec = builder.build()?;
+/// #[horsies::graph_workflow_builder("checkout")]
+/// fn checkout(
+///     mut g: GraphWorkflowSpecBuilder,
+///     order: Order,
+/// ) -> Result<GraphWorkflowSpec<String>, HorsiesError> {
+///     let charged = g.task(charge::node().set(charge::fields::order(), order)?)?;
+///     let notified = g.task(notify::node().arg_from(notify::fields::charged(), charged))?;
+///     g.finish(notified)
+/// }
 /// ```
-pub struct WorkflowSpecBuilder {
+pub struct GraphWorkflowSpecBuilder {
     id: BuilderId,
     name: String,
-    definition_key: Option<String>,
     on_error: OnError,
     nodes: Vec<BuilderNode>,
-    output: Option<NodeRef>,
     success_policy: Option<SuccessPolicy>,
     /// The typed functions of the builder's app: the task nodes resolve
     /// against them.
     tasks: Arc<TaskFunctions>,
 }
 
-impl std::fmt::Debug for WorkflowSpecBuilder {
+impl std::fmt::Debug for GraphWorkflowSpecBuilder {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
-            .debug_struct("WorkflowSpecBuilder")
+            .debug_struct("GraphWorkflowSpecBuilder")
             .field("name", &self.name)
-            .field("definition_key", &self.definition_key)
             .field("nodes", &self.nodes.len())
             .finish_non_exhaustive()
     }
 }
 
-impl WorkflowSpecBuilder {
-    /// A builder of the workflow `name` whose task nodes resolve against
-    /// `tasks`, with `on_error` FAIL and no node. `Horsies::workflow_builder`
-    /// and `TaskRuntime::workflow_builder` call it with the typed functions
-    /// of their app.
+impl GraphWorkflowSpecBuilder {
+    /// A spec builder of the graph builder `name` whose task nodes resolve
+    /// against `tasks`, with `on_error` FAIL and no node. The registry
+    /// calls it with the typed functions of the registering app, once for
+    /// each build.
     pub(crate) fn new(name: impl Into<String>, tasks: Arc<TaskFunctions>) -> Self {
         Self {
             id: BuilderId::next(),
             name: name.into(),
-            definition_key: None,
             on_error: OnError::Fail,
             nodes: Vec::new(),
-            output: None,
             success_policy: None,
             tasks,
         }
     }
 
     /// Add a task node; its reference has the task's output type. The node
-    /// takes the queue (unless it names one), the options and the workflow
+    /// takes the queue (unless it names one), the options and the graph
     /// context flag of its task's registration on the builder's app.
     ///
     /// Errors, and the node is not added: `WORKFLOW_UNREGISTERED_TASK`
@@ -374,21 +389,28 @@ impl WorkflowSpecBuilder {
                 deadline: node.deadline,
                 input_check: node.input_check,
             },
-            output: OutputType::of::<T>(),
+            output: TypeTag::of::<T>(),
         })
     }
 
-    /// Add a sub-workflow node; its reference has the child's output type.
-    pub fn sub_workflow<P, T: 'static>(&mut self, node: SubWorkflowNode<P, T>) -> TypedNodeRef<T> {
+    /// Add a child graph node; its reference has the child's output type.
+    /// The start and the check find the child's builder by its name, with
+    /// the node's input and output types; a child that is not registered
+    /// with them is refused there, not here.
+    pub fn graph_workflow<I: 'static, T: 'static>(
+        &mut self,
+        node: GraphWorkflowNode<I, T>,
+    ) -> TypedNodeRef<T> {
         self.push(BuilderNode {
-            name: node.workflow_name,
+            name: node.builder_name.clone(),
             links: node.links,
-            body: BuilderBody::SubWorkflow {
-                definition_key: node.definition_key,
+            body: BuilderBody::Graph {
+                builder_name: node.builder_name,
+                input_type: TypeTag::of::<I>(),
                 params: node.params,
                 params_check: node.params_check,
             },
-            output: OutputType::of::<T>(),
+            output: TypeTag::of::<T>(),
         })
     }
 
@@ -398,39 +420,44 @@ impl WorkflowSpecBuilder {
         TypedNodeRef::new(reference)
     }
 
-    /// Set the stable definition key, the identity under which a start and
-    /// the engine find the workflow.
-    pub fn definition_key(&mut self, key: impl Into<String>) -> &mut Self {
-        self.definition_key = Some(key.into());
-        self
-    }
-
-    /// Set what a failed node does to the workflow.
+    /// Set what a failed node does to the graph run.
     pub fn on_error(&mut self, on_error: OnError) -> &mut Self {
         self.on_error = on_error;
         self
     }
 
-    /// Set the node whose result is the workflow's result.
-    pub fn output<R: Into<NodeRef>>(&mut self, node: R) -> &mut Self {
-        self.output = Some(node.into());
-        self
-    }
-
-    /// Set when the workflow succeeds.
+    /// Set when the graph run succeeds.
     pub fn success_policy(&mut self, policy: SuccessPolicy) -> &mut Self {
         self.success_policy = Some(policy);
         self
     }
 
-    /// Check the spec and build it.
+    /// Check the spec and make it, with `output` as the node whose result
+    /// is the graph's result.
     ///
     /// Errors: the refusals of the two gates (module docs), with Python's
-    /// codes. One refusal keeps its code; several are one error with a note
-    /// each.
-    pub fn build(self) -> Result<WorkflowSpec, HorsiesError> {
+    /// codes; `WORKFLOW_INVALID_OUTPUT` (HRS-011) for an `output` of another
+    /// spec builder. One refusal keeps its code; several are one error with
+    /// a note each.
+    pub fn finish<T: 'static>(
+        self,
+        output: TypedNodeRef<T>,
+    ) -> Result<GraphWorkflowSpec<T>, HorsiesError> {
+        self.checked(Some(output.untyped()))
+    }
+
+    /// Check the spec and make it, with no output node: the graph's result
+    /// is [`NoGraphOutput`].
+    ///
+    /// Errors: the refusals of the two gates (module docs).
+    pub fn finish_without_output(self) -> Result<GraphWorkflowSpec<NoGraphOutput>, HorsiesError> {
+        self.checked(None)
+    }
+
+    /// The two gates, then the spec with `output`.
+    fn checked<T>(self, output: Option<NodeRef>) -> Result<GraphWorkflowSpec<T>, HorsiesError> {
         let mut first = ValidationReport::new("node_id_validation");
-        let node_ids = self.node_ids(&mut first);
+        let node_ids = self.node_ids(output, &mut first);
         first.into_result()?;
         let mut second = ValidationReport::new("workflow_validation");
         for (index, node) in self.nodes.iter().enumerate() {
@@ -438,14 +465,17 @@ impl WorkflowSpecBuilder {
         }
         self.check_success_policy(&mut second);
         second.into_result()?;
-        Ok(self.into_spec(&node_ids))
+        Ok(GraphWorkflowSpec {
+            built: self.into_spec(output, &node_ids),
+            output: PhantomData,
+        })
     }
 
     // -- gate 1 ------------------------------------------------------------
 
     /// The node id of each node, with the refusals of the first gate added
-    /// to `report`.
-    fn node_ids(&self, report: &mut ValidationReport) -> Vec<String> {
+    /// to `report`. `output` is the output node, when the spec has one.
+    fn node_ids(&self, output: Option<NodeRef>, report: &mut ValidationReport) -> Vec<String> {
         if self.name.trim().is_empty() {
             report.add(
                 HorsiesError::new("workflow name must not be empty")
@@ -462,7 +492,7 @@ impl WorkflowSpecBuilder {
         if self.nodes.len() > MAX_WORKFLOW_NODES {
             report.add(
                 HorsiesError::new(format!(
-                    "WorkflowSpec has {} nodes, more than the limit of {MAX_WORKFLOW_NODES}",
+                    "GraphWorkflowSpec has {} nodes, more than the limit of {MAX_WORKFLOW_NODES}",
                     self.nodes.len()
                 ))
                 .with_code(HorsiesErrorCode::WorkflowTooManyNodes)
@@ -505,12 +535,12 @@ impl WorkflowSpecBuilder {
                 ),
             }
         }
-        self.check_references(report);
+        self.check_references(output, report);
         node_ids
     }
 
     /// Refuse a reference of another builder.
-    fn check_references(&self, report: &mut ValidationReport) {
+    fn check_references(&self, output: Option<NodeRef>, report: &mut ValidationReport) {
         for (index, node) in self.nodes.iter().enumerate() {
             let links = &node.links;
             let foreign = links
@@ -522,7 +552,7 @@ impl WorkflowSpecBuilder {
             if foreign {
                 report.add(
                     HorsiesError::new(format!(
-                        "node '{}' at index {index} references a node of another workflow builder",
+                        "node '{}' at index {index} references a node of another spec builder",
                         node.name
                     ))
                     .with_code(HorsiesErrorCode::WorkflowInvalidDependency)
@@ -530,10 +560,10 @@ impl WorkflowSpecBuilder {
                 );
             }
         }
-        if let Some(output) = &self.output {
+        if let Some(output) = output {
             if output.builder() != self.id {
                 report.add(
-                    HorsiesError::new("the output references a node of another workflow builder")
+                    HorsiesError::new("the output references a node of another spec builder")
                         .with_code(HorsiesErrorCode::WorkflowInvalidOutput),
                 );
             }
@@ -545,7 +575,7 @@ impl WorkflowSpecBuilder {
             {
                 report.add(
                     HorsiesError::new(
-                        "the success policy references a node of another workflow builder",
+                        "the success policy references a node of another spec builder",
                     )
                     .with_code(HorsiesErrorCode::WorkflowInvalidSuccessPolicy),
                 );
@@ -567,7 +597,7 @@ impl WorkflowSpecBuilder {
         for source in &node.links.workflow_context_from {
             if !node.links.dependencies.contains(source) {
                 report.add(
-                    HorsiesError::new("workflow_context_from references a node not in waits_for")
+                    HorsiesError::new("graph_context_from references a node not in waits_for")
                         .with_code(HorsiesErrorCode::WorkflowInvalidContextFrom)
                         .with_note(format!(
                             "node {owner} references '{}'",
@@ -588,13 +618,13 @@ impl WorkflowSpecBuilder {
                 if !node.links.workflow_context_from.is_empty() && !accepts_workflow_context {
                     report.add(
                         HorsiesError::new(
-                            "workflow_context_from declared but the task takes no workflow context",
+                            "graph_context_from declared but the task takes no graph context",
                         )
                         .with_code(HorsiesErrorCode::WorkflowContextParameterMissing)
-                        .with_note(format!("node {owner} declares workflow_context_from"))
+                        .with_note(format!("node {owner} declares graph_context_from"))
                         .with_help(
                             "add `workflow_context` to the task attribute and a `workflow_context: \
-                             WorkflowContext` parameter, or remove workflow_context_from",
+                             GraphContext` parameter, or remove graph_context_from",
                         ),
                     );
                 }
@@ -619,7 +649,7 @@ impl WorkflowSpecBuilder {
                     report,
                 );
             }
-            BuilderBody::SubWorkflow {
+            BuilderBody::Graph {
                 params,
                 params_check,
                 ..
@@ -656,17 +686,16 @@ impl WorkflowSpecBuilder {
 
     // -- the spec ----------------------------------------------------------
 
-    fn into_spec(self, node_ids: &[String]) -> WorkflowSpec {
+    fn into_spec(self, output: Option<NodeRef>, node_ids: &[String]) -> BuiltSpec {
         let nodes = self
             .nodes
             .into_iter()
             .enumerate()
             .map(|(index, node)| spec_node(index, node, node_ids))
             .collect::<Vec<SpecNode>>();
-        let output = match self.output {
+        let output = match output {
             Some(reference) => SpecOutput::Node {
                 index: reference.index(),
-                output: nodes[reference.index()].output,
             },
             None => SpecOutput::NoOutput,
         };
@@ -678,10 +707,9 @@ impl WorkflowSpecBuilder {
                 .collect(),
             optional: policy.optional.iter().map(NodeRef::index).collect(),
         });
-        WorkflowSpec {
+        BuiltSpec {
             builder: self.id,
             name: self.name,
-            definition_key: self.definition_key,
             on_error: self.on_error,
             nodes,
             output,
@@ -726,12 +754,14 @@ fn spec_node(index: usize, node: BuilderNode, node_ids: &[String]) -> SpecNode {
                 task_options,
                 deadline,
             },
-            BuilderBody::SubWorkflow {
-                definition_key,
+            BuilderBody::Graph {
+                builder_name,
+                input_type,
                 params,
                 ..
-            } => SpecBody::SubWorkflow {
-                definition_key,
+            } => SpecBody::Graph {
+                builder_name,
+                input_type,
                 params,
             },
         },
@@ -741,14 +771,14 @@ fn spec_node(index: usize, node: BuilderNode, node_ids: &[String]) -> SpecNode {
 
 /// The refusal of a task node whose task the builder's app does not
 /// register with the node's types (`HRS-302`). Pure.
-fn unregistered_task(workflow_name: &str, not_found: &TaskFunctionNotFound) -> HorsiesError {
+fn unregistered_task(builder_name: &str, not_found: &TaskFunctionNotFound) -> HorsiesError {
     HorsiesError::new(format!(
-        "a node of workflow '{workflow_name}' was not added: {not_found}"
+        "a node of graph workflow builder '{builder_name}' was not added: {not_found}"
     ))
     .with_code(HorsiesErrorCode::WorkflowUnregisteredTask)
     .with_help(
-        "register the task on the app of this workflow builder before the node is added, with \
-         the types of the node",
+        "register the task on the app of this graph workflow builder before the node is added, \
+         with the types of the node",
     )
 }
 
@@ -816,7 +846,7 @@ fn check_input(
         .map(|member| (member.as_str(), result.as_str()))
         .collect();
     if takes_context {
-        members.push((WORKFLOW_CONTEXT_FIELD, context.as_str()));
+        members.push((GRAPH_CONTEXT_FIELD, context.as_str()));
     }
     let static_members: Vec<&str> = input.names().collect();
     if let Err(failure) = input_check(input.text_with(&members).as_bytes(), &static_members) {

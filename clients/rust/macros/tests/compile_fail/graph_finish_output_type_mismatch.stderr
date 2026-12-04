@@ -1,0 +1,15 @@
+error[E0308]: mismatched types
+  --> tests/compile_fail/graph_finish_output_type_mismatch.rs:24:14
+   |
+24 |     g.finish(child)
+   |       ------ ^^^^^ expected `TypedNodeRef<String>`, found `TypedNodeRef<u32>`
+   |       |
+   |       arguments to this method are incorrect
+   |
+   = note: expected struct `TypedNodeRef<String>`
+              found struct `TypedNodeRef<u32>`
+note: method defined here
+  --> $WORKSPACE/clients/rust/horsies/src/workflow/spec.rs
+   |
+   |     pub fn finish<T: 'static>(
+   |            ^^^^^^

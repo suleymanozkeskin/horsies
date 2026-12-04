@@ -3,9 +3,9 @@
 //!
 //! A [`TaskNode`] comes from the generated `name::node()` or from
 //! [`TaskFunction::node`]. It names its task and holds no fact of a
-//! registration: the workflow builder of an app resolves the queue, the
+//! registration: the graph spec builder of an app resolves the queue, the
 //! options and the workflow context flag of the task against that app when
-//! the node is added (`WorkflowSpecBuilder::task`). Its input type `I` and
+//! the node is added (`GraphWorkflowSpecBuilder::task`). Its input type `I` and
 //! output type `T` are the task's: `set` and `arg_from` take field tokens of
 //! `I` only, and `arg_from` takes a source whose output type is the
 //! field's, checked at compile time.
@@ -32,15 +32,16 @@ use crate::{CustomErrorCode, HorsiesError, HorsiesErrorCode, TaskFunction, TaskO
 // Types and references
 // ---------------------------------------------------------------------------
 
-/// The output type of a node, compared when a spec names its output and
-/// when a workflow is registered with an output type.
+/// A Rust type of a node: the output type of a node, or the input and
+/// output types of a child graph node, compared with the types of the
+/// registered builder.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct OutputType {
+pub(crate) struct TypeTag {
     id: TypeId,
     name: &'static str,
 }
 
-impl OutputType {
+impl TypeTag {
     pub(crate) fn of<T: 'static>() -> Self {
         Self {
             id: TypeId::of::<T>(),
@@ -54,15 +55,15 @@ impl OutputType {
     }
 }
 
-impl PartialEq for OutputType {
+impl PartialEq for TypeTag {
     fn eq(&self, other: &Self) -> bool {
         self.id == other.id
     }
 }
 
-impl Eq for OutputType {}
+impl Eq for TypeTag {}
 
-/// The identity of one [`WorkflowSpecBuilder`](super::WorkflowSpecBuilder):
+/// The identity of one [`GraphWorkflowSpecBuilder`](super::GraphWorkflowSpecBuilder):
 /// a reference that one builder returns names a node of that builder only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct BuilderId(u64);
@@ -75,7 +76,7 @@ impl BuilderId {
     }
 }
 
-/// A reference to a node of one workflow builder, with no output type.
+/// A reference to a node of one graph spec builder, with no output type.
 ///
 /// Only a builder makes one, when a node is added.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -99,7 +100,7 @@ impl NodeRef {
     }
 }
 
-/// A reference to a node of one workflow builder whose output type is `T`.
+/// A reference to a node of one graph spec builder whose output type is `T`.
 ///
 /// Only a builder makes one, when a node is added. `arg_from` takes it with
 /// a field token of the same output type.
@@ -499,7 +500,7 @@ pub(crate) enum NodeQueue {
 /// What a task node takes from the registration of its task on one app:
 /// the queue, the stored options text (the retry options and the class) and
 /// whether the task's input takes the workflow context. The app's catalog
-/// of typed functions keeps one per task; the workflow builder reads it
+/// of typed functions keeps one per task; the graph spec builder reads it
 /// when a node is added.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct NodeRegistration {
@@ -513,7 +514,7 @@ pub(crate) struct NodeRegistration {
 ///
 /// The generated `name::node()` and [`TaskFunction::node`] make one with an
 /// empty input `{}`; set the input with [`Self::set_input`], [`Self::set`]
-/// and [`Self::arg_from`], then add it with `WorkflowSpecBuilder::task`,
+/// and [`Self::arg_from`], then add it with `GraphWorkflowSpecBuilder::task`,
 /// which resolves the task against the builder's app.
 pub struct TaskNode<T, I> {
     pub(crate) task_name: String,
@@ -648,10 +649,10 @@ impl<T, I> TaskNode<T, I> {
         self
     }
 
-    /// Give the task the results of `sources` in its workflow context. Each
+    /// Give the task the results of `sources` in its graph context. Each
     /// source must be a dependency of the node, and the task must take the
     /// context (`workflow_context` on the task attribute).
-    pub fn workflow_context_from<D, R>(mut self, sources: D) -> Self
+    pub fn graph_context_from<D, R>(mut self, sources: D) -> Self
     where
         D: IntoIterator<Item = R>,
         R: Into<NodeRef>,
@@ -667,7 +668,7 @@ impl<T, I> TaskNode<T, I> {
 
     /// Set the node id: unique in the spec, `[A-Za-z0-9_\-:.]`, at most 128
     /// characters. Without one the spec build gives the node
-    /// `<workflow name>:<index>`.
+    /// `<builder name>:<index>`.
     pub fn node_id(mut self, id: impl Into<String>) -> Self {
         self.links.node_id = NodeIdChoice::Given(id.into());
         self
@@ -718,7 +719,7 @@ impl<T, I> TaskNode<T, I> {
     }
 
     /// The key of the node's result, when the node has a given node id.
-    /// A spec gives the key of every node: `WorkflowSpec::key`.
+    /// A spec gives the key of every node: `GraphWorkflowSpec::key`.
     pub fn key(&self) -> Option<NodeKey<T>> {
         match &self.links.node_id {
             NodeIdChoice::Given(id) => Some(NodeKey::new(id.clone())),
@@ -740,7 +741,7 @@ where
 {
     /// A workflow node of the task with an empty input `{}` (Python
     /// `TaskNode(fn=task)`), as the generated `name::node()` makes it. The
-    /// workflow builder that takes the node resolves the queue and the
+    /// graph spec builder that takes the node resolves the queue and the
     /// options of the task against its own app.
     pub fn node(&self) -> TaskNode<T, A> {
         TaskNode::of_task(self.task_name())
@@ -790,8 +791,8 @@ pub(crate) mod tests {
 
     /// A builder of `name` on an app with no task. The spec tests add their
     /// nodes with [`add`], which gives each node a registration.
-    pub(crate) fn test_builder(name: &str) -> crate::WorkflowSpecBuilder {
-        crate::WorkflowSpecBuilder::new(
+    pub(crate) fn test_builder(name: &str) -> crate::GraphWorkflowSpecBuilder {
+        crate::GraphWorkflowSpecBuilder::new(
             name,
             std::sync::Arc::new(crate::send::TaskFunctions::new()),
         )
@@ -799,9 +800,9 @@ pub(crate) mod tests {
 
     /// Add `node` to `builder` as the node of a task registered on queue
     /// `default`, with no options and no workflow context. The lookup of
-    /// `WorkflowSpecBuilder::task` has tests of its own.
+    /// `GraphWorkflowSpecBuilder::task` has tests of its own.
     pub(crate) fn add<T: 'static, I>(
-        builder: &mut crate::WorkflowSpecBuilder,
+        builder: &mut crate::GraphWorkflowSpecBuilder,
         node: TaskNode<T, I>,
     ) -> TypedNodeRef<T> {
         builder.add_task(node, default_registration())

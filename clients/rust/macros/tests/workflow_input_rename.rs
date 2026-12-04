@@ -1,19 +1,19 @@
-//! C13: the `WorkflowInput` derive must emit the serde wire name for each field
+//! C13: the `GraphWorkflowInput` derive must emit the serde wire name for each field
 //! (honoring `#[serde(rename)]` and `#[serde(rename_all)]`), not the Rust field
 //! identifier. Otherwise `set`/`arg_from` write kwargs under the Rust name while
 //! the input struct deserializes from the renamed key.
 
-use horsies::WorkflowInput;
+use horsies::GraphWorkflowInput;
 use serde::{Deserialize, Serialize};
 
-#[derive(WorkflowInput, Serialize, Deserialize)]
+#[derive(GraphWorkflowInput, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct CamelInput {
     user_id: i32,
     first_name: String,
 }
 
-#[derive(WorkflowInput, Serialize, Deserialize)]
+#[derive(GraphWorkflowInput, Serialize, Deserialize)]
 struct RenamedInput {
     #[serde(rename = "id")]
     identifier: i32,

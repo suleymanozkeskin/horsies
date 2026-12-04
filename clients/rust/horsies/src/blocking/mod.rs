@@ -1,14 +1,12 @@
 //! Blocking forms of the async API, for a program that does not run a
 //! tokio runtime (Python's sync calls: `send`, `resend`,
 //! `TaskHandle.get` and `info`, the app's schema install, its reads by task
-//! id and health reads, `check(live=True)`, the workflow starts and the sync
-//! methods of `WorkflowHandle`).
+//! id and health reads, `check(live=True)`, the graph starts and the sync
+//! methods of `GraphWorkflowHandle`).
 //!
 //! Each async type gives a view with `blocking()`: [`TaskFunctionView`],
-//! [`TaskHandleView`], [`HorsiesView`], [`WorkflowFunctionView`],
-//! [`WorkflowTemplateView`] and [`WorkflowHandleView`]. The starts of a
-//! definition by its type are [`HorsiesView::start_workflow`] and
-//! [`HorsiesView::start_workflow_with`]. A view method has the name, the
+//! [`TaskHandleView`], [`HorsiesView`], [`GraphWorkflowBuilderView`] and
+//! [`GraphWorkflowHandleView`]. A view method has the name, the
 //! arguments and the result type of the async method. It runs the async
 //! method on the core's process runtime, which drives the app's
 //! connections, and blocks the calling thread until the method ends.
@@ -28,10 +26,10 @@
 //!   `ValidationReport` with `HRS-217`,
 //!   `WorkflowStartErrorCode::AsyncContext` with the workflow id of the
 //!   start, `WorkflowHandleErrorCode::AsyncContext`, or
-//!   `WorkflowReadError::AsyncContext`.
+//!   `GraphWorkflowReadError::AsyncContext`.
 //! - A read that takes a `WaitLimit` checks it first, on any thread: a
 //!   `Within` limit above `MAX_WAIT_LIMIT_MS` is `ReadError::InvalidInput`
-//!   or `WorkflowReadError::InvalidInput`, and nothing runs.
+//!   or `GraphWorkflowReadError::InvalidInput`, and nothing runs.
 //! - The thread of a blocking task body in a worker child (a `fn` task)
 //!   drives no async task: a blocking call works there, also where the
 //!   child runtime's handle is set.
@@ -45,7 +43,7 @@
 
 mod workflow;
 
-pub use workflow::{WorkflowFunctionView, WorkflowHandleView, WorkflowTemplateView};
+pub use workflow::{GraphWorkflowBuilderView, GraphWorkflowHandleView};
 
 use std::fmt;
 use std::future::Future;

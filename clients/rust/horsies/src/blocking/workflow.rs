@@ -1,6 +1,6 @@
-//! The blocking forms of the workflow starts and of the workflow handle
-//! (Python's sync `WorkflowSpec.start` and `resend_start`, and the sync
-//! methods of `WorkflowHandle`).
+//! The blocking forms of the graph starts and of the graph run handle
+//! (Python's sync `builder.start` and `resend_start`, and the sync methods
+//! of `GraphWorkflowHandle`).
 //!
 //! As for the other views, a view method has the name, the arguments and
 //! the result type of the async method, and runs that method on the core's
@@ -12,10 +12,10 @@
 //!   start, nothing written (Python `WorkflowStartAsyncContext`); `status`,
 //!   `results`, `nodes`, `cancel`, `pause` and `resume` answer
 //!   `WorkflowHandleError::AsyncContext` (Python `WorkflowHandleAsyncContext`); `get`
-//!   and `result_for` answer `WorkflowReadError::AsyncContext` (Python's
+//!   and `result_for` answer `GraphWorkflowReadError::AsyncContext` (Python's
 //!   `RetrievalCode.ASYNC_CONTEXT`).
-//! - The thread check comes first, as in Python's `WorkflowSpec.start`: a
-//!   template's build runs inside its start, so on a runtime thread the
+//! - The thread check comes first, as in Python's `builder.start`: a
+//!   builder's build runs inside its start, so on a runtime thread the
 //!   build does not run either. Two checks come before it: `resend_start`
 //!   checks its error (`VALIDATION_FAILED` for an error that the start
 //!   cannot retry), and `get` checks its limit (`InvalidInput`) and then
@@ -41,12 +41,11 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use uuid::Uuid;
 
-use super::{async_context_message, place, HorsiesView, Place};
+use super::{async_context_message, place, Place};
 use crate::workflow::new_workflow_id;
 use crate::{
-    CustomErrorCode, NodeKey, NodeResult, TaskOutcome, WaitLimit, WorkflowDefinition,
-    WorkflowFunction, WorkflowHandle, WorkflowNodeInfo, WorkflowReadError, WorkflowSpec,
-    WorkflowTemplate,
+    CustomErrorCode, GraphNodeInfo, GraphWorkflowBuilder, GraphWorkflowHandle,
+    GraphWorkflowReadError, NodeKey, NodeResult, TaskOutcome, WaitLimit,
 };
 
 /// The names of a blocking start: the workflow, and the call with its
@@ -91,246 +90,97 @@ fn block_start<H>(
     }
 }
 
-/// The blocking starts of a workflow function.
-pub struct WorkflowFunctionView<'a, T> {
-    function: &'a WorkflowFunction<T>,
+/// The blocking starts of a graph workflow builder.
+pub struct GraphWorkflowBuilderView<'a, I, T> {
+    builder: &'a GraphWorkflowBuilder<I, T>,
 }
 
-impl<T> WorkflowFunction<T> {
-    /// The blocking forms of this function's starts.
-    pub fn blocking(&self) -> WorkflowFunctionView<'_, T> {
-        WorkflowFunctionView { function: self }
+impl<I, T> GraphWorkflowBuilder<I, T> {
+    /// The blocking forms of this builder's starts.
+    pub fn blocking(&self) -> GraphWorkflowBuilderView<'_, I, T> {
+        GraphWorkflowBuilderView { builder: self }
     }
 }
 
-impl<T> WorkflowFunctionView<'_, T>
+impl<I, T> GraphWorkflowBuilderView<'_, I, T>
 where
+    I: Serialize + DeserializeOwned + 'static,
     T: DeserializeOwned + 'static,
 {
-    /// `WorkflowFunction::start`, blocking.
-    pub fn start(&self) -> Result<WorkflowHandle<T>, WorkflowStartError> {
-        let workflow_id = new_workflow_id();
+    /// `GraphWorkflowBuilder::start`, blocking. On a runtime thread the
+    /// build does not run.
+    pub fn start(&self, input: I) -> Result<GraphWorkflowHandle<T>, WorkflowStartError> {
+        let run_id = new_workflow_id();
         block_start(
-            self.function.start_with_id(workflow_id),
-            workflow_id,
-            &self.names("start()", "function.start()"),
+            self.builder.start_with_id(input, run_id),
+            run_id,
+            &self.names("start()", "builder.start(input)"),
         )
     }
 
-    /// `WorkflowFunction::start_with_id`, blocking.
+    /// `GraphWorkflowBuilder::start_with_id`, blocking. On a runtime thread
+    /// the build does not run.
     pub fn start_with_id(
         &self,
-        workflow_id: Uuid,
-    ) -> Result<WorkflowHandle<T>, WorkflowStartError> {
+        input: I,
+        run_id: Uuid,
+    ) -> Result<GraphWorkflowHandle<T>, WorkflowStartError> {
         block_start(
-            self.function.start_with_id(workflow_id),
-            workflow_id,
-            &self.names("start_with_id()", "function.start_with_id(workflow_id)"),
+            self.builder.start_with_id(input, run_id),
+            run_id,
+            &self.names("start_with_id()", "builder.start_with_id(input, run_id)"),
         )
     }
 
-    /// `WorkflowFunction::resend_start`, blocking. The error is checked
+    /// `GraphWorkflowBuilder::resend_start`, blocking. The error is checked
     /// first, on any thread, as in Python: `VALIDATION_FAILED` for an error
     /// that the start cannot retry. On a runtime thread the answer is
-    /// `ASYNC_CONTEXT` with the workflow id of the error.
+    /// `ASYNC_CONTEXT` with the run id of the error, and the build does not
+    /// run.
     pub fn resend_start(
         &self,
+        input: I,
         error: &WorkflowStartError,
-    ) -> Result<WorkflowHandle<T>, WorkflowStartError> {
-        let workflow_id = validate_start_retry(error, self.function.name())?;
+    ) -> Result<GraphWorkflowHandle<T>, WorkflowStartError> {
+        let run_id = validate_start_retry(error, self.builder.name())?;
         block_start(
-            self.function.resend_start(error),
-            workflow_id,
-            &self.names("resend_start()", "function.resend_start(&error)"),
+            self.builder.resend_start(input, error),
+            run_id,
+            &self.names("resend_start()", "builder.resend_start(input, &error)"),
         )
     }
 
     fn names<'s>(&'s self, method: &str, async_call: &'s str) -> StartNames<'s> {
         StartNames {
-            workflow_name: self.function.name(),
+            workflow_name: self.builder.name(),
             blocking_call: format!(
-                "WorkflowFunction::{method} of workflow '{}'",
-                self.function.name()
+                "GraphWorkflowBuilder::{method} of builder '{}'",
+                self.builder.name()
             ),
             async_call,
         }
     }
 }
 
-/// The blocking starts of a workflow template.
-pub struct WorkflowTemplateView<'a, P, T> {
-    template: &'a WorkflowTemplate<P, T>,
+/// The blocking reads and changes of a graph run handle.
+pub struct GraphWorkflowHandleView<'a, T> {
+    handle: &'a GraphWorkflowHandle<T>,
 }
 
-impl<P, T> WorkflowTemplate<P, T> {
-    /// The blocking forms of this template's starts.
-    pub fn blocking(&self) -> WorkflowTemplateView<'_, P, T> {
-        WorkflowTemplateView { template: self }
-    }
-}
-
-impl<P, T> WorkflowTemplateView<'_, P, T>
-where
-    P: Serialize + DeserializeOwned + 'static,
-    T: DeserializeOwned + 'static,
-{
-    /// `WorkflowTemplate::start`, blocking. On a runtime thread the build
-    /// does not run.
-    pub fn start(&self, parameters: P) -> Result<WorkflowHandle<T>, WorkflowStartError> {
-        let workflow_id = new_workflow_id();
-        block_start(
-            self.template.start_with_id(parameters, workflow_id),
-            workflow_id,
-            &self.names("start()", "template.start(parameters)"),
-        )
-    }
-
-    /// `WorkflowTemplate::start_with_id`, blocking. On a runtime thread the
-    /// build does not run.
-    pub fn start_with_id(
-        &self,
-        parameters: P,
-        workflow_id: Uuid,
-    ) -> Result<WorkflowHandle<T>, WorkflowStartError> {
-        block_start(
-            self.template.start_with_id(parameters, workflow_id),
-            workflow_id,
-            &self.names(
-                "start_with_id()",
-                "template.start_with_id(parameters, workflow_id)",
-            ),
-        )
-    }
-
-    fn names<'s>(&'s self, method: &str, async_call: &'s str) -> StartNames<'s> {
-        StartNames {
-            workflow_name: self.template.name(),
-            blocking_call: format!(
-                "WorkflowTemplate::{method} of workflow '{}'",
-                self.template.name()
-            ),
-            async_call,
-        }
-    }
-}
-
-impl HorsiesView<'_> {
-    /// `Horsies::start`, blocking.
-    pub fn start<T>(&self, spec: &WorkflowSpec) -> Result<WorkflowHandle<T>, WorkflowStartError>
-    where
-        T: DeserializeOwned + 'static,
-    {
-        let workflow_id = new_workflow_id();
-        block_start(
-            self.app.start_with_id::<T>(spec, workflow_id),
-            workflow_id,
-            &spec_names(spec, "start()", "app.start(&spec)"),
-        )
-    }
-
-    /// `Horsies::start_workflow`, blocking: start the workflow definition
-    /// `D`, which takes no parameters, through its registration on the app.
-    ///
-    /// Errors: as the async method. On a runtime thread `ASYNC_CONTEXT`,
-    /// also when the app does not register `D`.
-    pub fn start_workflow<D>(&self) -> Result<WorkflowHandle<D::Output>, WorkflowStartError>
-    where
-        D: WorkflowDefinition<Parameters = ()>,
-        D::Output: DeserializeOwned + Send + Sync,
-    {
-        let workflow_id = new_workflow_id();
-        block_start(
-            self.app.start_workflow_as::<D>(workflow_id),
-            workflow_id,
-            &definition_names::<D>("start_workflow()", "app.start_workflow::<D>()"),
-        )
-    }
-
-    /// `Horsies::start_workflow_with`, blocking: start the workflow
-    /// definition `D` with `parameters`, through its registration on the app.
-    ///
-    /// Errors: as the async method. On a runtime thread `ASYNC_CONTEXT`,
-    /// also when the app does not register `D`; the build does not run.
-    pub fn start_workflow_with<D>(
-        &self,
-        parameters: D::Parameters,
-    ) -> Result<WorkflowHandle<D::Output>, WorkflowStartError>
-    where
-        D: WorkflowDefinition,
-        D::Parameters: Send + Sync,
-        D::Output: DeserializeOwned + Send + Sync,
-    {
-        let workflow_id = new_workflow_id();
-        block_start(
-            self.app
-                .start_workflow_with_as::<D>(parameters, workflow_id),
-            workflow_id,
-            &definition_names::<D>(
-                "start_workflow_with()",
-                "app.start_workflow_with::<D>(parameters)",
-            ),
-        )
-    }
-
-    /// `Horsies::start_with_id`, blocking.
-    pub fn start_with_id<T>(
-        &self,
-        spec: &WorkflowSpec,
-        workflow_id: Uuid,
-    ) -> Result<WorkflowHandle<T>, WorkflowStartError>
-    where
-        T: DeserializeOwned + 'static,
-    {
-        block_start(
-            self.app.start_with_id::<T>(spec, workflow_id),
-            workflow_id,
-            &spec_names(
-                spec,
-                "start_with_id()",
-                "app.start_with_id(&spec, workflow_id)",
-            ),
-        )
-    }
-}
-
-fn spec_names<'s>(spec: &'s WorkflowSpec, method: &str, async_call: &'s str) -> StartNames<'s> {
-    StartNames {
-        workflow_name: spec.name(),
-        blocking_call: format!("Horsies::{method} of workflow '{}'", spec.name()),
-        async_call,
-    }
-}
-
-fn definition_names<D: WorkflowDefinition>(
-    function: &str,
-    async_call: &'static str,
-) -> StartNames<'static> {
-    StartNames {
-        workflow_name: D::name(),
-        blocking_call: format!("{function} of workflow '{}'", D::name()),
-        async_call,
-    }
-}
-
-/// The blocking reads and changes of a workflow handle.
-pub struct WorkflowHandleView<'a, T> {
-    handle: &'a WorkflowHandle<T>,
-}
-
-impl<T> WorkflowHandle<T> {
+impl<T> GraphWorkflowHandle<T> {
     /// The blocking forms of this handle's reads and changes.
-    pub fn blocking(&self) -> WorkflowHandleView<'_, T> {
-        WorkflowHandleView { handle: self }
+    pub fn blocking(&self) -> GraphWorkflowHandleView<'_, T> {
+        GraphWorkflowHandleView { handle: self }
     }
 }
 
-impl<T> WorkflowHandleView<'_, T> {
-    /// `WorkflowHandle::status`, blocking.
+impl<T> GraphWorkflowHandleView<'_, T> {
+    /// `GraphWorkflowHandle::status`, blocking.
     pub fn status(&self) -> HandleResult<WorkflowStatus> {
         self.block_handle(self.handle.status(), "status()", &HandleOperation::Status)
     }
 
-    /// `WorkflowHandle::results`, blocking.
+    /// `GraphWorkflowHandle::results`, blocking.
     pub fn results(&self) -> HandleResult<BTreeMap<String, NodeResult>> {
         self.block_handle(
             self.handle.results(),
@@ -339,29 +189,32 @@ impl<T> WorkflowHandleView<'_, T> {
         )
     }
 
-    /// `WorkflowHandle::nodes`, blocking.
-    pub fn nodes(&self) -> HandleResult<Vec<WorkflowNodeInfo>> {
+    /// `GraphWorkflowHandle::nodes`, blocking.
+    pub fn nodes(&self) -> HandleResult<Vec<GraphNodeInfo>> {
         self.block_handle(self.handle.nodes(), "nodes()", &HandleOperation::Tasks)
     }
 
-    /// `WorkflowHandle::cancel`, blocking.
+    /// `GraphWorkflowHandle::cancel`, blocking.
     pub fn cancel(&self) -> HandleResult<()> {
         self.block_handle(self.handle.cancel(), "cancel()", &HandleOperation::Cancel)
     }
 
-    /// `WorkflowHandle::pause`, blocking.
+    /// `GraphWorkflowHandle::pause`, blocking.
     pub fn pause(&self) -> HandleResult<bool> {
         self.block_handle(self.handle.pause(), "pause()", &HandleOperation::Pause)
     }
 
-    /// `WorkflowHandle::resume`, blocking.
+    /// `GraphWorkflowHandle::resume`, blocking.
     pub fn resume(&self) -> HandleResult<bool> {
         self.block_handle(self.handle.resume(), "resume()", &HandleOperation::Resume)
     }
 
-    /// `WorkflowHandle::result_for`, blocking. Not a wait: it runs in a
+    /// `GraphWorkflowHandle::result_for`, blocking. Not a wait: it runs in a
     /// process that runs task bodies too.
-    pub fn result_for<V, E>(&self, key: &NodeKey<V>) -> Result<TaskOutcome<V, E>, WorkflowReadError>
+    pub fn result_for<V, E>(
+        &self,
+        key: &NodeKey<V>,
+    ) -> Result<TaskOutcome<V, E>, GraphWorkflowReadError>
     where
         V: DeserializeOwned,
         E: CustomErrorCode,
@@ -386,14 +239,14 @@ impl<T> WorkflowHandleView<'_, T> {
         method: &str,
         operation: &HandleOperation,
     ) -> HandleResult<V> {
-        let workflow_id = self.handle.workflow_id();
+        let workflow_id = self.handle.run_id();
         match place(format_args!(
-            "blocking WorkflowHandle::{method} for workflow {workflow_id}"
+            "blocking GraphWorkflowHandle::{method} for run {workflow_id}"
         )) {
             Place::Runs(runtime) => runtime.block_on(call),
             Place::AsyncContext => Err(WorkflowHandleError::AsyncContext {
                 message: async_context_message(
-                    &format!("WorkflowHandle::{method} for workflow {workflow_id}"),
+                    &format!("GraphWorkflowHandle::{method} for run {workflow_id}"),
                     &format!("handle.{method}"),
                 ),
                 workflow_id,
@@ -424,22 +277,22 @@ impl<T> WorkflowHandleView<'_, T> {
     /// In a fork ([`place`]).
     fn block_read<V>(
         &self,
-        read: impl Future<Output = Result<V, WorkflowReadError>>,
+        read: impl Future<Output = Result<V, GraphWorkflowReadError>>,
         method: &str,
         async_method: &str,
-    ) -> Result<V, WorkflowReadError> {
-        let workflow_id = self.handle.workflow_id();
+    ) -> Result<V, GraphWorkflowReadError> {
+        let workflow_id = self.handle.run_id();
         match place(format_args!(
-            "blocking WorkflowHandle::{method} for workflow {workflow_id}"
+            "blocking GraphWorkflowHandle::{method} for run {workflow_id}"
         )) {
             Place::Runs(runtime) => runtime.block_on(read),
-            Place::AsyncContext => Err(WorkflowReadError::AsyncContext {
+            Place::AsyncContext => Err(GraphWorkflowReadError::AsyncContext {
                 message: async_context_message(
-                    &format!("WorkflowHandle::{method} for workflow {workflow_id}"),
+                    &format!("GraphWorkflowHandle::{method} for run {workflow_id}"),
                     &format!("handle.{async_method}"),
                 ),
             }),
-            Place::RuntimeStartFailed(failed) => Err(WorkflowReadError::DatabaseError {
+            Place::RuntimeStartFailed(failed) => Err(GraphWorkflowReadError::DatabaseError {
                 database_code: WorkflowHandleErrorCode::DatabaseOperationFailed,
                 message: format!("the read did not run: {failed}"),
                 retryable: true,
@@ -448,22 +301,25 @@ impl<T> WorkflowHandleView<'_, T> {
     }
 }
 
-impl<T> WorkflowHandleView<'_, T>
+impl<T> GraphWorkflowHandleView<'_, T>
 where
     T: DeserializeOwned + 'static,
 {
-    /// `WorkflowHandle::get`, blocking. The limit is the first check, as in
+    /// `GraphWorkflowHandle::get`, blocking. The limit is the first check, as in
     /// the async form: a `Within` limit above `MAX_WAIT_LIMIT_MS` is
     /// `InvalidInput`. Then, in Python's order: a process that runs task
     /// bodies refuses the wait (`WaitInsideTask`), then a runtime thread
     /// answers `AsyncContext`.
-    pub fn get(&self, wait: WaitLimit) -> Result<TaskOutcome<T, CustomCode>, WorkflowReadError> {
+    pub fn get(
+        &self,
+        wait: WaitLimit,
+    ) -> Result<TaskOutcome<T, CustomCode>, GraphWorkflowReadError> {
         let _checked = self.handle.checked_wait(wait)?;
         if process_role() == ProcessRole::RunsTaskBodies {
-            return Err(WorkflowReadError::WaitInsideTask {
+            return Err(GraphWorkflowReadError::WaitInsideTask {
                 message: wait_inside_task_message(&format!(
-                    "WorkflowHandle.get() for workflow {}",
-                    self.handle.workflow_id()
+                    "GraphWorkflowHandle.get() for run {}",
+                    self.handle.run_id()
                 )),
             });
         }

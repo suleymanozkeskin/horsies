@@ -7,8 +7,8 @@ use std::convert::Infallible;
 use serde::{Deserialize, Serialize};
 
 use super::*;
-use crate::workflow::tests_support::{add, test_builder, unit_task_node};
-use crate::{AppConfig, Horsies, HorsiesError, WorkflowDefinitionConfig, WorkflowSpecBuilder};
+use crate::workflow::tests_support::{add, unit_task_node};
+use crate::{AppConfig, GraphWorkflowSpec, GraphWorkflowSpecBuilder, Horsies, HorsiesError};
 use horsies_core::WorkflowStartErrorCode;
 
 fn app() -> Horsies {
@@ -21,49 +21,17 @@ fn app() -> Horsies {
 }
 
 /// One task node as the output.
-fn one_task(builder: &mut WorkflowSpecBuilder) -> Result<WorkflowDefinitionConfig, HorsiesError> {
-    let tick = add(builder, unit_task_node("tick"));
-    Ok(WorkflowDefinitionConfig::new().output(tick))
+fn one_task(
+    mut g: GraphWorkflowSpecBuilder,
+    (): (),
+) -> Result<GraphWorkflowSpec<u32>, HorsiesError> {
+    let tick = add(&mut g, unit_task_node("tick"));
+    g.finish(tick)
 }
 
-/// A definition without params, for the views of a workflow function.
-struct Nightly;
-
-impl WorkflowDefinition for Nightly {
-    type Output = u32;
-    type Parameters = ();
-
-    fn name() -> &'static str {
-        "blocking_nightly"
-    }
-
-    fn definition_key() -> &'static str {
-        "tests.blocking.nightly.v1"
-    }
-
-    fn define(builder: &mut WorkflowSpecBuilder) -> Result<WorkflowDefinitionConfig, HorsiesError> {
-        one_task(builder)
-    }
-}
-
-/// A definition without params, for the start by type on the app.
-struct Weekly;
-
-impl WorkflowDefinition for Weekly {
-    type Output = u32;
-    type Parameters = ();
-
-    fn name() -> &'static str {
-        "blocking_weekly"
-    }
-
-    fn definition_key() -> &'static str {
-        "tests.blocking.weekly.v1"
-    }
-
-    fn define(builder: &mut WorkflowSpecBuilder) -> Result<WorkflowDefinitionConfig, HorsiesError> {
-        one_task(builder)
-    }
+/// Register the builder `name` without input: one task node.
+fn register_one_task(app: &mut Horsies, name: &str) -> GraphWorkflowBuilder<(), u32> {
+    app.register_graph_workflow_builder(name, one_task).unwrap()
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -71,31 +39,21 @@ struct Region {
     region: String,
 }
 
-/// A definition with params whose build always refuses: on a runtime
-/// thread the build does not run, so the answer is `ASYNC_CONTEXT`.
-struct Regional;
-
-impl WorkflowDefinition for Regional {
-    type Output = u32;
-    type Parameters = Region;
-
-    fn name() -> &'static str {
-        "blocking_regional"
-    }
-
-    fn definition_key() -> &'static str {
-        "tests.blocking.regional.v1"
-    }
-
-    fn build_with(
-        _builder: WorkflowSpecBuilder,
-        params: Region,
-    ) -> Result<WorkflowSpec, HorsiesError> {
-        Err(HorsiesError::new(format!(
-            "region {} has no build",
-            params.region
-        )))
-    }
+/// A builder with input whose build always refuses: on a runtime thread
+/// the build does not run, so the answer is `ASYNC_CONTEXT`.
+fn register_regional(app: &mut Horsies) -> GraphWorkflowBuilder<Region, u32> {
+    app.register_graph_workflow_builder(
+        "blocking_regional",
+        |_g: GraphWorkflowSpecBuilder,
+         input: Region|
+         -> Result<GraphWorkflowSpec<u32>, HorsiesError> {
+            Err(HorsiesError::new(format!(
+                "region {} has no build",
+                input.region
+            )))
+        },
+    )
+    .unwrap()
 }
 
 fn region() -> Region {
@@ -119,16 +77,19 @@ fn assert_async_context(refused: &WorkflowStartError, workflow_name: &str) {
 #[tokio::test]
 async fn a_blocking_start_on_a_runtime_thread_writes_nothing_and_keeps_its_id() {
     let mut app = app();
-    let function = app.register_workflow_definition::<Nightly>().unwrap();
-    let refused = function.blocking().start().unwrap_err();
+    let nightly = register_one_task(&mut app, "blocking_nightly");
+    let refused = nightly.blocking().start(()).unwrap_err();
     assert_async_context(&refused, "blocking_nightly");
     assert!(
-        refused.message().contains("`function.start().await`"),
+        refused.message().contains("`builder.start(input).await`"),
         "{}",
         refused.message()
     );
     let workflow_id = Uuid::from_u128(7);
-    let with_id = function.blocking().start_with_id(workflow_id).unwrap_err();
+    let with_id = nightly
+        .blocking()
+        .start_with_id((), workflow_id)
+        .unwrap_err();
     assert_async_context(&with_id, "blocking_nightly");
     assert_eq!(with_id.workflow_id(), workflow_id);
 }
@@ -138,7 +99,7 @@ async fn a_blocking_start_on_a_runtime_thread_writes_nothing_and_keeps_its_id() 
 #[tokio::test]
 async fn a_blocking_retry_checks_its_error_before_the_thread() {
     let mut app = app();
-    let function = app.register_workflow_definition::<Nightly>().unwrap();
+    let nightly = register_one_task(&mut app, "blocking_nightly");
     let workflow_id = Uuid::from_u128(11);
     let failed = |workflow_name: &str| WorkflowStartError::EnqueueFailed {
         message: "the commit reply was lost".to_owned(),
@@ -149,14 +110,14 @@ async fn a_blocking_retry_checks_its_error_before_the_thread() {
             horsies_core::BrokerError::ConnectionFailed("the commit reply was lost".to_owned()),
         )),
     };
-    let other = function
+    let other = nightly
         .blocking()
-        .resend_start(&failed("another"))
+        .resend_start((), &failed("another"))
         .unwrap_err();
     assert_eq!(other.code(), WorkflowStartErrorCode::ValidationFailed);
-    let retried = function
+    let retried = nightly
         .blocking()
-        .resend_start(&failed("blocking_nightly"))
+        .resend_start((), &failed("blocking_nightly"))
         .unwrap_err();
     assert_async_context(&retried, "blocking_nightly");
     assert_eq!(retried.workflow_id(), workflow_id);
@@ -168,25 +129,28 @@ async fn a_blocking_retry_checks_its_error_before_the_thread() {
 #[tokio::test]
 async fn a_blocking_retry_takes_an_async_context_error_of_its_workflow() {
     let mut app = app();
-    let function = app.register_workflow_definition::<Nightly>().unwrap();
+    let nightly = register_one_task(&mut app, "blocking_nightly");
     let workflow_id = Uuid::from_u128(12);
-    let earlier = function.blocking().start_with_id(workflow_id).unwrap_err();
+    let earlier = nightly
+        .blocking()
+        .start_with_id((), workflow_id)
+        .unwrap_err();
     assert_async_context(&earlier, "blocking_nightly");
-    let retried = function.blocking().resend_start(&earlier).unwrap_err();
+    let retried = nightly.blocking().resend_start((), &earlier).unwrap_err();
     assert_async_context(&retried, "blocking_nightly");
     assert_eq!(retried.workflow_id(), workflow_id);
 }
 
 #[tokio::test]
-async fn a_blocking_template_start_on_a_runtime_thread_runs_no_build() {
+async fn a_blocking_start_with_input_on_a_runtime_thread_runs_no_build() {
     let mut app = app();
-    let template = app.register_workflow_definition_with::<Regional>().unwrap();
+    let regional = register_regional(&mut app);
     assert_async_context(
-        &template.blocking().start(region()).unwrap_err(),
+        &regional.blocking().start(region()).unwrap_err(),
         "blocking_regional",
     );
     let workflow_id = Uuid::from_u128(13);
-    let with_id = template
+    let with_id = regional
         .blocking()
         .start_with_id(region(), workflow_id)
         .unwrap_err();
@@ -194,48 +158,24 @@ async fn a_blocking_template_start_on_a_runtime_thread_runs_no_build() {
     assert_eq!(with_id.workflow_id(), workflow_id);
 }
 
-/// The blocking starts of a definition by its type on the app answer
-/// `ASYNC_CONTEXT` on a runtime thread, also for a definition that the app
-/// does not register: the thread check comes first.
+/// The blocking starts of the builders that the app's lookup gives answer
+/// `ASYNC_CONTEXT` on a runtime thread, with and without input.
 #[tokio::test]
-async fn a_blocking_start_by_type_on_a_runtime_thread_writes_nothing() {
+async fn a_blocking_start_of_a_looked_up_builder_on_a_runtime_thread_writes_nothing() {
     let mut app = app();
+    let _weekly = register_one_task(&mut app, "blocking_weekly");
+    let _regional = register_regional(&mut app);
+    let weekly = app
+        .graph_workflow_builder::<(), u32>("blocking_weekly")
+        .unwrap();
+    assert_async_context(&weekly.blocking().start(()).unwrap_err(), "blocking_weekly");
+    let regional = app
+        .graph_workflow_builder::<Region, u32>("blocking_regional")
+        .unwrap();
     assert_async_context(
-        &app.blocking().start_workflow::<Weekly>().unwrap_err(),
-        "blocking_weekly",
-    );
-    let _function = app.register_workflow_definition::<Weekly>().unwrap();
-    assert_async_context(
-        &app.blocking().start_workflow::<Weekly>().unwrap_err(),
-        "blocking_weekly",
-    );
-    let _template = app.register_workflow_definition_with::<Regional>().unwrap();
-    assert_async_context(
-        &app.blocking()
-            .start_workflow_with::<Regional>(region())
-            .unwrap_err(),
+        &regional.blocking().start(region()).unwrap_err(),
         "blocking_regional",
     );
-}
-
-#[tokio::test]
-async fn a_blocking_spec_start_on_a_runtime_thread_writes_nothing() {
-    let mut builder = test_builder("blocking_adhoc");
-    builder.definition_key("tests.blocking.adhoc.v1");
-    let tick = add(&mut builder, unit_task_node("tick"));
-    builder.output(tick);
-    let spec = builder.build().unwrap();
-    let app = app();
-    assert_async_context(
-        &app.blocking().start::<u32>(&spec).unwrap_err(),
-        "blocking_adhoc",
-    );
-    let workflow_id = Uuid::from_u128(17);
-    let with_id = app
-        .blocking()
-        .start_with_id::<u32>(&spec, workflow_id)
-        .unwrap_err();
-    assert_eq!(with_id.workflow_id(), workflow_id);
 }
 
 /// Python `WorkflowHandleAsyncContext`: each handle method answers
@@ -244,7 +184,7 @@ async fn a_blocking_spec_start_on_a_runtime_thread_writes_nothing() {
 #[tokio::test]
 async fn a_blocking_handle_method_on_a_runtime_thread_is_async_context() {
     let workflow_id = Uuid::from_u128(19);
-    let handle = app().workflow_handle::<u32>(workflow_id);
+    let handle = crate::__private::graph_workflow_handle::<u32>(&app(), workflow_id);
     let view = handle.blocking();
     let refusals = [
         view.status().map(|_status| ()).unwrap_err(),
@@ -276,15 +216,15 @@ async fn a_blocking_handle_method_on_a_runtime_thread_is_async_context() {
 #[tokio::test]
 async fn a_blocking_outcome_read_above_the_bound_is_invalid_input_on_any_thread() {
     let workflow_id = Uuid::from_u128(29);
-    let handle = app().workflow_handle::<u32>(workflow_id);
+    let handle = crate::__private::graph_workflow_handle::<u32>(&app(), workflow_id);
     let above = WaitLimit::Within(std::time::Duration::from_millis(
         crate::MAX_WAIT_LIMIT_MS + 1,
     ));
     let read = handle.blocking().get(above).unwrap_err();
     assert_eq!(
         read,
-        WorkflowReadError::InvalidInput {
-            workflow_id,
+        GraphWorkflowReadError::InvalidInput {
+            run_id: workflow_id,
             cause: crate::WaitLimitRefused::above_the_bound(std::time::Duration::from_millis(
                 crate::MAX_WAIT_LIMIT_MS + 1,
             )),
@@ -295,10 +235,10 @@ async fn a_blocking_outcome_read_above_the_bound_is_invalid_input_on_any_thread(
 /// Python's sync `get` and `result_for` answer `RetrievalCode.ASYNC_CONTEXT`.
 #[tokio::test]
 async fn a_blocking_outcome_read_on_a_runtime_thread_is_async_context() {
-    let handle = app().workflow_handle::<u32>(Uuid::from_u128(23));
+    let handle = crate::__private::graph_workflow_handle::<u32>(&app(), Uuid::from_u128(23));
     let read = handle.blocking().get(WaitLimit::NoLimit).unwrap_err();
     assert!(
-        matches!(read, WorkflowReadError::AsyncContext { .. }),
+        matches!(read, GraphWorkflowReadError::AsyncContext { .. }),
         "{read}"
     );
     assert_eq!(read.code().as_str(), "ASYNC_CONTEXT");
@@ -311,7 +251,7 @@ async fn a_blocking_outcome_read_on_a_runtime_thread_is_async_context() {
         .result_for::<u32, Infallible>(&NodeKey::new("tick"))
         .unwrap_err();
     assert!(
-        matches!(node, WorkflowReadError::AsyncContext { .. }),
+        matches!(node, GraphWorkflowReadError::AsyncContext { .. }),
         "{node}"
     );
 }
