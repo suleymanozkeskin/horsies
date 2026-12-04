@@ -37,6 +37,7 @@ import {
   type LongestNodeTime,
 } from './run-timing';
 import { nodeTimingText } from './timing-text';
+import { nodeLabel, toleranceFact } from './tolerance';
 import {
   childRollupBadge,
   WorkflowNodeCard,
@@ -86,9 +87,6 @@ function chainEdgeIds(taskIndices: readonly number[]): Set<string> {
   return ids;
 }
 
-const nodeLabel = (node: WorkflowNode): string =>
-  node.node_id ?? node.task_name ?? `#${node.node_index}`;
-
 const drillableId = (node: WorkflowNode): string | null =>
   node.is_sub_workflow && node.sub_workflow_id ? node.sub_workflow_id : null;
 
@@ -96,13 +94,18 @@ const drillableId = (node: WorkflowNode): string | null =>
  * of a tolerant join, the layers icon and the count of a sub-workflow, and
  * the badge of a node that runs on under a cancelled run. One line each, for
  * the tooltip of the card. */
-export function graphNodeFacts(node: WorkflowNode, runState: WorkflowRunState): string[] {
+export function graphNodeFacts(
+  node: WorkflowNode,
+  runState: WorkflowRunState,
+  nodes: readonly WorkflowNode[]
+): string[] {
   const facts: string[] = [];
   if (node.node_id !== null && node.node_id !== node.task_name) {
     facts.push(`Task: ${node.task_name}.`);
   }
-  if (node.allow_failed_dependencies) {
-    facts.push('Tolerant join (dashed border): the node runs even when a dependency failed.');
+  const tolerance = toleranceFact(node.allow_failed_dependencies, nodes);
+  if (tolerance !== null) {
+    facts.push(tolerance);
   }
   const rollup = childRollupBadge(node.child_total, node.child_failed);
   if (node.is_sub_workflow) {
@@ -275,7 +278,12 @@ export function WorkflowGraph({
         longest: longestNodeTime(detail.nodes, readClock.asOfMs),
         marks: [
           ...(chainEdges.size > 0 ? (['chain_edge'] as const) : []),
-          ...(detail.nodes.some(node => node.allow_failed_dependencies) ? (['tolerant_join'] as const) : []),
+          ...(detail.nodes.some(node => node.allow_failed_dependencies.kind === 'all')
+            ? (['tolerant_join'] as const)
+            : []),
+          ...(detail.nodes.some(node => node.allow_failed_dependencies.kind === 'only')
+            ? (['partial_tolerant_join'] as const)
+            : []),
         ],
       } satisfies RunMetrics,
       matchIndices: matches,
@@ -558,7 +566,7 @@ function GraphTooltip({
             )}
             focus={{ kind: 'node' }}
             pause={{ kind: 'not_in_pause' }}
-            facts={graphNodeFacts(node, detail.run.status)}
+            facts={graphNodeFacts(node, detail.run.status, detail.nodes)}
           />
         </FloatingTooltip>
       );

@@ -2549,3 +2549,41 @@ command = 'cargo test -p horsies-core --lib -- workflow_engine::start_statement:
 expect = "fail"
 timeout_minutes = 45
 env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_affp1_" }
+# The mutation drops the list-text guard of the start statement, so a list that is not strictly ascending starts a run.
+[[check]]
+id = "allow-failed-only-sql-list-guard"
+file = "core/migrations/1038_allow_failed_only.sql"
+find = '''
+            WHERE l.list_text IS NOT NULL AND NOT horsies_run_is_ascending_index_list(l.list_text)
+'''
+replace = '''
+            WHERE l.list_text IS NOT NULL AND FALSE
+'''
+command = 'cargo test -p horsies-core --lib -- sql_tests::allow_failed_only_sql::allow_failed_only_cases_pass --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_afonly3_" }
+# The mutation widens the version bound to 1 and 2, so a version 1 spec data document parses.
+[[check]]
+id = "spec-data-version-bound"
+file = "core/src/workflow_engine/spec_data.rs"
+find = '''
+pub struct SpecDataVersion(BoundedU32<WORKFLOW_SPEC_DATA_VERSION, WORKFLOW_SPEC_DATA_VERSION>);
+'''
+replace = '''
+pub struct SpecDataVersion(BoundedU32<1, WORKFLOW_SPEC_DATA_VERSION>);
+'''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::spec_data::tests::another_data_version_is_refused --exact'
+expect = "fail"
+# The mutation never refuses an ONLY item that names no node, so rule 6 (NamesNoNode) is not applied.
+[[check]]
+id = "spec-data-only-names-no-node"
+file = "core/src/workflow_engine/spec_data.rs"
+find = '''
+    if position >= node_count {
+'''
+replace = '''
+    if false && position >= node_count {
+'''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::spec_data::tests::an_only_list_item_that_names_no_node_is_refused --exact'
+expect = "fail"

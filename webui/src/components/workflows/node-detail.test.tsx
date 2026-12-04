@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { NodeDetailContent } from '@/components/workflows/node-detail';
@@ -114,6 +114,37 @@ describe('NodeDetailContent', () => {
 
     expect(await screen.findByText('upstream dependency failed')).not.toBeNull();
     expect(screen.getByText('Node error')).not.toBeNull();
+  });
+
+  it('marks a tolerant join and says which dependencies a partial one tolerates', async () => {
+    const all = { ...nth(CASCADE_NODES, 4), allow_failed_dependencies: { kind: 'all' } as const };
+    stubApi(nodeDetail(all, {}));
+    const first = renderPanel(all);
+    expect(await screen.findByText('tolerant join')).not.toBeNull();
+    expect(screen.queryByText('partial tolerant join')).toBeNull();
+    first.unmount();
+
+    const only = {
+      ...nth(CASCADE_NODES, 4),
+      allow_failed_dependencies: { kind: 'only' as const, dependency_indices: [1] },
+    };
+    stubApi(nodeDetail(only, {}));
+    renderPanel(only);
+    const badge = await screen.findByText('partial tolerant join');
+    // The run read names the dependency; before it loads the hint shows the index.
+    await waitFor(() =>
+      expect(badge.closest('[aria-description]')?.getAttribute('aria-description')).toContain('only b failed')
+    );
+  });
+
+  it('has no tolerance mark for a node that tolerates nothing', async () => {
+    const node = nth(CASCADE_NODES, 0);
+    stubApi(nodeDetail(node, {}));
+    renderPanel(node);
+
+    await screen.findByRole('region', { name: 'Node timing' });
+    expect(screen.queryByText('tolerant join')).toBeNull();
+    expect(screen.queryByText('partial tolerant join')).toBeNull();
   });
 
   it('has no attempt panel for a skipped node: it never has an attempt', async () => {

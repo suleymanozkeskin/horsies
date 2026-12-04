@@ -46,7 +46,7 @@ const node = (taskIndex: number, nodeStatus: string): WorkflowNode => ({
   node_status: nodeStatus,
   is_sub_workflow: false,
   sub_workflow_id: null,
-  allow_failed_dependencies: false,
+  allow_failed_dependencies: { kind: 'none' },
   started_at: null,
   completed_at: null,
   execution_seconds: null,
