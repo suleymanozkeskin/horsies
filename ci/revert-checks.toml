@@ -1981,8 +1981,8 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
 [[check]]
 id = "task-origin-python-worker-reads-the-upgraded-graph-context"
 file = "clients/python/horsies/core/worker/child_runner.py"
-find = '''_ENGINE_KEY_WORKFLOW_CTX = '__h_graph_context__''''
-replace = '''_ENGINE_KEY_WORKFLOW_CTX = '__h_workflow_ctx__''''
+find = '''_ENGINE_KEY_GRAPH_CONTEXT = '__h_graph_context__''''
+replace = '''_ENGINE_KEY_GRAPH_CONTEXT = '__h_workflow_ctx__''''
 command = "cd clients/python && uv run pytest tests/unit/test_upgraded_graph_task_input.py -q"
 expect = "fail"
 timeout_minutes = 45

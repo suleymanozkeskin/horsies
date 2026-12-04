@@ -27,6 +27,7 @@ from horsies.core.models.tasks import TaskError
 from horsies.core.models.workflow import TaskNode
 from horsies.core.models.workflow.handle import GraphWorkflowHandle
 from horsies.core.types.result import Err, Ok, Result, is_ok
+from tests.graph_builders import build_graph
 from horsies.core.workflows.lifecycle import (
     pause_workflow,
     resume_workflow,
@@ -73,7 +74,7 @@ class TestSyncWorkflowFacadesCallTheBlockingForms:
             return Ok(value)
 
         node: TaskNode[int] = TaskNode(function=value_task, kwargs={'value': 1})
-        spec = app.workflow('routing.flow', [node], output=node, definition_key='routing.flow.v1')
+        spec = build_graph(app, 'routing.flow', nodes=[node], output=node)
         broker = app.get_broker()
         threads: list[threading.Thread] = []
         handle = MagicMock()

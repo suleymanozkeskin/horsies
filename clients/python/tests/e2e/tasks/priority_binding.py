@@ -1,28 +1,24 @@
-"""Tasks + workflow for the subworkflow priority-binding claim-order e2e.
+"""Tasks + workflow for the child graph priority-binding claim-order e2e.
 
-The child workflow's ``build_with`` returns a direct ``GraphWorkflowSpec(...)`` (the
-documented parameterized-subworkflow pattern) so its scrape node reaches the
+The child builder returns a direct ``GraphWorkflowSpec(...)`` (built inside the
+builder, not through ``app.graph_workflow``) so its scrape node reaches the
 engine unbound — the exact path the priority-binding fix corrects. The scrape
 node and a direct-send task both target the 'serial' queue (priority 30); under
 a single-slot worker their claim order proves the bound priority drives intra-
 queue ordering, not a hardcoded 100.
 
-Module-scope spec/nodes are required so the worker subprocess resolves indices.
+The builders are module-level so the worker subprocess registers them.
 """
 
 from __future__ import annotations
 
 import time
-from typing import Any
 
-from horsies.core.app import Horsies
 from horsies.core.models.tasks import TaskError
 from horsies.core.types.result import Ok, Result
 from horsies.core.models.workflow import (
     OnError,
-    SubWorkflowNode,
     TaskNode,
-    WorkflowDefinition,
     GraphWorkflowSpec,
 )
 
@@ -56,35 +52,27 @@ def direct_task() -> Result[int, TaskError]:
     return Ok(2)
 
 
-class PriorityChildWorkflow(WorkflowDefinition[int]):
-    """Child workflow built via a DIRECT GraphWorkflowSpec — the unbound path."""
-
-    name = 'pb_priority_child'
-    definition_key = 'tests.e2e.pb.priority_child.v1'
-
-    @classmethod
-    def build_with(cls, app: Horsies, **params: Any) -> GraphWorkflowSpec[int]:
-        # Direct GraphWorkflowSpec(...) — bypasses app.workflow() binding, exactly
-        # like the documented parameterized-subworkflow pattern. The scrape node
-        # carries queue=None, priority=None until the engine binds it.
-        scrape = TaskNode(function=scrape_task, node_id='scrape')
-        return GraphWorkflowSpec(
-            name=cls.name,
-            nodes=[scrape],
-            output=scrape,
-            on_error=OnError.FAIL,
-        )
+@app.graph_workflow_builder('pb_priority_child')
+def priority_child_builder() -> GraphWorkflowSpec[int]:
+    """Child graph built via a DIRECT GraphWorkflowSpec: the unbound path."""
+    # Direct GraphWorkflowSpec(...) bypasses the binding of
+    # app.graph_workflow(). The scrape node carries queue=None, priority=None
+    # until the engine binds it.
+    scrape = TaskNode(function=scrape_task, node_id='scrape')
+    return GraphWorkflowSpec(
+        name='pb_priority_child',
+        nodes=[scrape],
+        output=scrape,
+        on_error=OnError.FAIL,
+    )
 
 
-# Module-scope parent spec: a single SubWorkflowNode expanding the child above.
-_parent_child_node = SubWorkflowNode(
-    workflow_definition=PriorityChildWorkflow,
-    node_id='pb_parent_child',
-)
-spec_priority_parent = app.workflow(
-    name='pb_priority_parent',
-    nodes=[_parent_child_node],
-    output=_parent_child_node,
-    on_error=OnError.FAIL,
-    definition_key='tests.e2e.pb.priority_parent.v1',
-)
+@app.graph_workflow_builder('pb_priority_parent')
+def priority_parent_builder() -> GraphWorkflowSpec[int]:
+    """Parent graph: a single child graph node that expands the child above."""
+    parent_child_node = priority_child_builder.node(node_id='pb_parent_child')()
+    return app.graph_workflow(
+        nodes=[parent_child_node],
+        output=parent_child_node,
+        on_error=OnError.FAIL,
+    )

@@ -33,7 +33,7 @@ from horsies.core.models.queues import QueueMode
 from horsies.core.models.tasks import Execution, TaskError
 from horsies.core.types.result import Ok, Result
 from horsies.core.models.tracing import OtelTracing
-from horsies.core.models.workflow import TaskNode
+from horsies.core.models.workflow import GraphWorkflowSpec, NoGraphOutput, TaskNode
 
 from tests.e2e.helpers.env import e2e_database_url
 from tests.e2e.tasks.profiles import E2E_WORKER_PROFILES
@@ -123,15 +123,12 @@ async def shared_sleeper() -> Result[str, TaskError]:
     return Ok('woke')
 
 
-# One node of the sleeper: the worker kills it at its timeout, and the
-# handler child reads its node for the span.
-node_sleeper = TaskNode(function=sleeper)
-
-spec_sleeper = app.workflow(
-    name='e2e_worker_ended_spans_flow',
-    nodes=[node_sleeper],
-    definition_key='tests.e2e.tasks.instance_worker_ended_spans.flow.v1',
-)
+@app.graph_workflow_builder('e2e_worker_ended_spans_flow')
+def sleeper_builder() -> GraphWorkflowSpec[NoGraphOutput]:
+    """One node of the sleeper: the worker kills it at its timeout, and the
+    handler child reads its node for the span."""
+    node_sleeper = TaskNode(function=sleeper)
+    return app.graph_workflow(nodes=[node_sleeper])
 
 
 app.discover_tasks(['tests.e2e.tasks.instance_worker_ended_spans'])

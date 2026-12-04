@@ -42,6 +42,7 @@ from tests.e2e.helpers.workflow import (
 from tests.e2e.tasks import workflows as wf_tasks
 from tests.e2e.tasks.basic import healthcheck
 from tests.broker_resources_support import current_resources
+from tests.graph_builders import build_graph
 from tests.workflow_recovery_support import workflow_recovery_pass
 
 
@@ -92,10 +93,10 @@ async def test_quorum_ctx_gating(broker: PostgresBroker) -> None:
         profile='isolated-3',
         ready_check=_make_ready_check(),
     ):
-        # spec_quorum_ctx_gating: A(100ms), B(150ms), C(300ms) -> D
+        # builder_quorum_ctx_gating: A(100ms), B(150ms), C(300ms) -> D
         # D has join=quorum, min_success=2, graph_context_from=[C]
         # A and B complete first (satisfying quorum), but D must wait for C
-        handle = await start_ok_in_thread(wf_tasks.spec_quorum_ctx_gating)
+        handle = await start_ok_in_thread(wf_tasks.builder_quorum_ctx_gating.build())
 
         status = await wait_for_workflow_completion(
             current_resources(broker).session_factory, str(handle.workflow_id), timeout_s=15.0
@@ -128,7 +129,7 @@ async def test_quorum_impossible_skips(broker: PostgresBroker) -> None:
         profile='isolated-1',
         ready_check=_make_ready_check(),
     ):
-        handle = await start_ok_in_thread(wf_tasks.spec_quorum_impossible)
+        handle = await start_ok_in_thread(wf_tasks.builder_quorum_impossible.build())
 
         status = await wait_for_workflow_completion(
             current_resources(broker).session_factory, str(handle.workflow_id), timeout_s=15.0
@@ -153,7 +154,7 @@ async def test_join_any_all_deps_fail_skips(broker: PostgresBroker) -> None:
         profile='isolated-1',
         ready_check=_make_ready_check(),
     ):
-        handle = await start_ok_in_thread(wf_tasks.spec_join_any_all_fail)
+        handle = await start_ok_in_thread(wf_tasks.builder_join_any_all_fail.build())
 
         status = await wait_for_workflow_completion(
             current_resources(broker).session_factory, str(handle.workflow_id), timeout_s=15.0
@@ -182,8 +183,8 @@ async def test_pause_blocks_ready_transitions(broker: PostgresBroker) -> None:
         profile='isolated-1',
         ready_check=_make_ready_check(),
     ):
-        # spec_pausable: A(100ms) -> B(200ms) -> C(200ms) -> D(100ms)
-        handle = await start_ok_in_thread(wf_tasks.spec_pausable)
+        # builder_pausable: A(100ms) -> B(200ms) -> C(200ms) -> D(100ms)
+        handle = await start_ok_in_thread(wf_tasks.builder_pausable.build())
 
         async def _ready_to_pause() -> bool:
             db_tasks = await get_workflow_tasks(current_resources(broker).session_factory, str(handle.workflow_id))
@@ -226,8 +227,8 @@ async def test_resume_continues_workflow(broker: PostgresBroker) -> None:
         profile='isolated-1',
         ready_check=_make_ready_check(),
     ):
-        # spec_pausable: A -> B -> C -> D
-        handle = await start_ok_in_thread(wf_tasks.spec_pausable)
+        # builder_pausable: A -> B -> C -> D
+        handle = await start_ok_in_thread(wf_tasks.builder_pausable.build())
 
         async def _ready_to_pause() -> bool:
             db_tasks = await get_workflow_tasks(current_resources(broker).session_factory, str(handle.workflow_id))
@@ -283,7 +284,7 @@ async def test_pause_then_cancel(broker: PostgresBroker) -> None:
         profile='isolated-1',
         ready_check=_make_ready_check(),
     ):
-        handle = await start_ok_in_thread(wf_tasks.spec_pausable)
+        handle = await start_ok_in_thread(wf_tasks.builder_pausable.build())
 
         async def _ready_to_pause() -> bool:
             db_tasks = await get_workflow_tasks(current_resources(broker).session_factory, str(handle.workflow_id))
@@ -325,7 +326,7 @@ async def test_pause_idempotent(broker: PostgresBroker) -> None:
         profile='isolated-1',
         ready_check=_make_ready_check(),
     ):
-        handle = await start_ok_in_thread(wf_tasks.spec_pausable)
+        handle = await start_ok_in_thread(wf_tasks.builder_pausable.build())
 
         async def _ready_to_pause() -> bool:
             db_tasks = await get_workflow_tasks(current_resources(broker).session_factory, str(handle.workflow_id))
@@ -356,7 +357,7 @@ async def test_resume_on_running_noop(broker: PostgresBroker) -> None:
         profile='isolated-1',
         ready_check=_make_ready_check(),
     ):
-        handle = await start_ok_in_thread(wf_tasks.spec_pausable)
+        handle = await start_ok_in_thread(wf_tasks.builder_pausable.build())
 
         # Wait briefly to ensure workflow is ACTIVE
         async def _is_running() -> bool:
@@ -388,9 +389,9 @@ async def test_success_policy_satisfied(broker: PostgresBroker) -> None:
         profile='isolated-1',
         ready_check=_make_ready_check(),
     ):
-        # spec_success_policy_satisfied: A required, B optional (B fails)
+        # builder_success_policy_satisfied: A required, B optional (B fails)
         # Workflow should COMPLETE because A succeeds
-        handle = await start_ok_in_thread(wf_tasks.spec_success_policy_satisfied)
+        handle = await start_ok_in_thread(wf_tasks.builder_success_policy_satisfied.build())
 
         status = await wait_for_workflow_completion(
             current_resources(broker).session_factory, str(handle.workflow_id), timeout_s=15.0
@@ -423,9 +424,9 @@ async def test_success_policy_not_met(broker: PostgresBroker) -> None:
         profile='isolated-1',
         ready_check=_make_ready_check(),
     ):
-        # spec_success_policy_not_met: A and B required, B fails
+        # builder_success_policy_not_met: A and B required, B fails
         # Workflow should FAIL because B is required and fails
-        handle = await start_ok_in_thread(wf_tasks.spec_success_policy_not_met)
+        handle = await start_ok_in_thread(wf_tasks.builder_success_policy_not_met.build())
 
         status = await wait_for_workflow_completion(
             current_resources(broker).session_factory, str(handle.workflow_id), timeout_s=15.0
@@ -453,7 +454,7 @@ async def test_success_policy_not_met_error_content(broker: PostgresBroker) -> N
         profile='isolated-1',
         ready_check=_make_ready_check(),
     ):
-        handle = await start_ok_in_thread(wf_tasks.spec_success_policy_not_met)
+        handle = await start_ok_in_thread(wf_tasks.builder_success_policy_not_met.build())
 
         status = await wait_for_workflow_completion(
             current_resources(broker).session_factory, str(handle.workflow_id), timeout_s=15.0
@@ -478,9 +479,9 @@ async def test_success_policy_multiple_cases(broker: PostgresBroker) -> None:
         profile='isolated-1',
         ready_check=_make_ready_check(),
     ):
-        # spec_success_policy_multi: case1 requires A (fails), case2 requires B (succeeds)
+        # builder_success_policy_multi: case1 requires A (fails), case2 requires B (succeeds)
         # Workflow should COMPLETE because case2 is satisfied
-        handle = await start_ok_in_thread(wf_tasks.spec_success_policy_multi)
+        handle = await start_ok_in_thread(wf_tasks.builder_success_policy_multi.build())
 
         status = await wait_for_workflow_completion(
             current_resources(broker).session_factory, str(handle.workflow_id), timeout_s=15.0
@@ -516,7 +517,7 @@ async def test_recovery_preserves_results(broker: PostgresBroker) -> None:
         ready_check=_make_ready_check(),
     ):
         # Start a workflow and let it complete normally
-        handle = await start_ok_in_thread(wf_tasks.spec_linear)
+        handle = await start_ok_in_thread(wf_tasks.builder_linear.build())
 
         status = await wait_for_workflow_completion(
             current_resources(broker).session_factory, str(handle.workflow_id), timeout_s=15.0
@@ -565,7 +566,7 @@ async def test_recovery_preserves_failed_state(broker: PostgresBroker) -> None:
         ready_check=_make_ready_check(),
     ):
         # Start a workflow that fails (A ok → B fail → C skipped)
-        handle = await start_ok_in_thread(wf_tasks.spec_linear_fail_mid)
+        handle = await start_ok_in_thread(wf_tasks.builder_linear_fail_mid.build())
 
         status = await wait_for_workflow_completion(
             current_resources(broker).session_factory, str(handle.workflow_id), timeout_s=15.0
@@ -624,11 +625,7 @@ async def test_workflow_task_retries(broker: PostgresBroker, tmp_path: Path) -> 
 
     from tests.e2e.tasks.instance import app
 
-    spec_retry = app.workflow(
-        name='e2e_retry_test',
-        nodes=[node_retry],
-        definition_key='tests.e2e.retry_test.v1',
-    )
+    spec_retry = build_graph(app, 'e2e_retry_test', nodes=[node_retry])
 
     with run_worker(
         DEFAULT_INSTANCE,
@@ -676,11 +673,7 @@ async def test_workflow_task_retries_exhausted(
         kwargs={'counter_file': str(counter_file), 'succeed_on_attempt': 10},
     )
 
-    spec_retry_fail = app.workflow(
-        name='e2e_retry_exhausted',
-        nodes=[node_retry],
-        definition_key='tests.e2e.retry_exhausted.v1',
-    )
+    spec_retry_fail = build_graph(app, 'e2e_retry_exhausted', nodes=[node_retry])
 
     with run_worker(
         DEFAULT_INSTANCE,
@@ -719,7 +712,7 @@ async def test_on_error_pause_stops_workflow(broker: PostgresBroker) -> None:
         profile='isolated-1',
         ready_check=_make_ready_check(),
     ):
-        handle = await start_ok_in_thread(wf_tasks.spec_on_error_pause)
+        handle = await start_ok_in_thread(wf_tasks.builder_on_error_pause.build())
 
         # Wait for workflow to reach PAUSED state (not terminal)
         async def _is_paused() -> bool:
@@ -752,7 +745,7 @@ async def test_on_error_pause_resume_completes(broker: PostgresBroker) -> None:
         profile='isolated-1',
         ready_check=_make_ready_check(),
     ):
-        handle = await start_ok_in_thread(wf_tasks.spec_on_error_pause)
+        handle = await start_ok_in_thread(wf_tasks.builder_on_error_pause.build())
 
         # Wait for auto-pause
         async def _is_paused() -> bool:
@@ -839,7 +832,7 @@ async def test_workflow_recovers_after_worker_crash(
         profile='isolated-2',
         ready_check=_make_recovery_ready_check(),
     ) as worker_proc:
-        handle = await start_ok_in_thread(instance_recovery.spec_recovery_crash)
+        handle = await start_ok_in_thread(instance_recovery.recovery_crash_builder.build())
 
         # Wait until A (idx 0) and B (idx 1) are COMPLETED in workflow_tasks
         async def _ab_completed() -> bool:
@@ -1095,8 +1088,8 @@ async def test_draining_node_of_a_cancelled_workflow_ends_after_a_worker_crash(
         profile='isolated-2',
         ready_check=_make_recovery_ready_check(),
     ) as worker_proc:
-        retried = await start_ok_in_thread(instance_recovery.spec_drain_retried)
-        default = await start_ok_in_thread(instance_recovery.spec_drain_default)
+        retried = await start_ok_in_thread(instance_recovery.drain_retried_builder.build())
+        default = await start_ok_in_thread(instance_recovery.drain_default_builder.build())
         retried_id = str(retried.workflow_id)
         default_id = str(default.workflow_id)
         retried_task = await _node_task_id(recovery_broker, retried_id)

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime, timedelta
-from typing import Any, Final, assert_never
+from typing import Final, assert_never
 
 from pydantic import SecretStr
 
@@ -28,10 +28,11 @@ from horsies.core.models.app import AppConfig
 from horsies.core.models.broker import PostgresConfig
 from horsies.core.models.queues import QueueMode
 from horsies.core.models.tasks import TaskError
-from horsies.core.models.workflow import SubWorkflowNode, TaskNode, WorkflowDefinition, GraphWorkflowSpec
+from horsies.core.models.workflow import GraphWorkflowSpec, TaskNode
 from horsies.core.types.result import Err, Ok, Result
 from horsies.core.workflows.spec_data import workflow_spec_json
 from horsies.core.workflows.start_tree import top_node_rows
+from tests.graph_builders import build_graph
 
 PARENT_NAME: Final = 'tests.extension.parent'
 
@@ -52,33 +53,22 @@ def value_task(*, value: int) -> Result[int, TaskError]:
     return Ok(value)
 
 
-class ExtensionChild(WorkflowDefinition[int]):
-    """The child definition of the sub-workflow node."""
-
-    name = 'tests.extension.child'
-    definition_key = 'tests.extension.child.v1'
-
-    @classmethod
-    def build_with(cls, app: Horsies, *args: Any, **params: Any) -> GraphWorkflowSpec[int]:
-        _ = (args, params)
-        node = TaskNode(function=value_task, kwargs={'value': 1})
-        return app.workflow(cls.name, [node], output=node, definition_key=cls.definition_key)
+@APP.graph_workflow_builder('tests.extension.child')
+def extension_child() -> GraphWorkflowSpec[int]:
+    """The child builder of the sub-workflow node."""
+    node = TaskNode(function=value_task, kwargs={'value': 1})
+    return APP.graph_workflow(nodes=[node], output=node)
 
 
 def subworkflow_start_request(workflow_id: uuid.UUID) -> WorkflowStartRequest:
     """The start of ``PARENT_NAME`` under ``workflow_id``: one sub-workflow
-    node of ``ExtensionChild``, which is also the output.
+    node of ``extension_child``, which is also the output.
 
     Raises:
         RuntimeError: the spec data does not encode (a defect of the builder).
     """
-    child: SubWorkflowNode[int] = SubWorkflowNode(workflow_definition=ExtensionChild)
-    spec = APP.workflow(
-        PARENT_NAME,
-        [child],
-        output=child,
-        definition_key='tests.extension.parent.v1',
-    )
+    child = extension_child.node()()
+    spec = build_graph(APP, PARENT_NAME, nodes=[child], output=child)
     match workflow_spec_json(spec, top_node_rows(APP.get_broker(), spec)):
         case Ok(ok_value=spec_json):
             pass

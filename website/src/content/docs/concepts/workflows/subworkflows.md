@@ -29,7 +29,7 @@ Workflows provide:
 ```python
 from datetime import timedelta
 from pydantic import SecretStr
-from horsies import Horsies, AppConfig, OutageTolerance, PostgresConfig, WorkflowDefinition, WorkflowDefinitionConfig, TaskNode, Err, Failed, Ok, Result, Succeeded, TaskError, TaskOutcome, JsonValue
+from horsies import Horsies, AppConfig, OutageTolerance, PostgresConfig, GraphWorkflowSpec, TaskNode, Err, Failed, Ok, Result, Succeeded, TaskError, TaskOutcome, JsonValue
 
 app = Horsies(AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
@@ -59,29 +59,27 @@ def store(*, transformed: str) -> Result[bool, TaskError]:
     return Ok(True)
 
 
-class DataPipeline(WorkflowDefinition[bool]):
+@app.graph_workflow_builder("data_pipeline")
+def data_pipeline(*, url: str) -> GraphWorkflowSpec[bool]:
     """
     A simple ETL pipeline: fetch -> transform -> store.
 
-    The generic parameter [bool] indicates the workflow output type.
+    The type argument [bool] is the workflow output type.
     """
-    name = "data_pipeline"
-    definition_key = "myapp.data_pipeline.v1"
-
-    fetch = TaskNode(function=fetch_data, kwargs={'url': "https://api.example.com"})
-    transform = TaskNode(
+    fetch = TaskNode(function=fetch_data, kwargs={'url': url})
+    transform_node = TaskNode(
         function=transform,
         waits_for=[fetch],
         args_from={"raw": fetch},
     )
-    store = TaskNode(
+    store_node = TaskNode(
         function=store,
-        waits_for=[transform],
-        args_from={"transformed": transform},
+        waits_for=[transform_node],
+        args_from={"transformed": transform_node},
     )
-
-    config = WorkflowDefinitionConfig(
-        output=store,  # Workflow result comes from this node
+    return app.graph_workflow(
+        nodes=[fetch, transform_node, store_node],
+        output=store_node,  # Workflow result comes from this node
     )
 ```
 
@@ -101,7 +99,7 @@ For type-safe node construction with static arguments, see [Typed Node Builder](
 from horsies import Err, Failed, Ok, Succeeded
 
 # Build and start
-spec = DataPipeline.build(app)
+spec = data_pipeline.build(url="https://api.example.com")
 
 # start_async() returns Ok(handle) or Err(WorkflowStartError)
 match await spec.start_async():
@@ -124,17 +122,19 @@ For simple DAGs without conditions or subworkflows:
 
 <!-- check: skip partial -- uses names that the page does not define -->
 ```python
-from horsies import Err, Ok
+from horsies import Err, GraphWorkflowSpec, Ok
 
-node_a = TaskNode(function=task_a, kwargs={'value': 1})
-node_b = TaskNode(function=task_b, waits_for=[node_a])
+@app.graph_workflow_builder("simple_workflow")
+def simple_workflow() -> GraphWorkflowSpec[int]:
+    node_a = TaskNode(function=task_a, kwargs={'value': 1})
+    node_b = TaskNode(function=task_b, waits_for=[node_a])
+    return app.graph_workflow(
+        nodes=[node_a, node_b],
+        output=node_b,
+    )
 
-spec = app.workflow(
-    name="simple_workflow",
-    nodes=[node_a, node_b],
-    definition_key="myapp.simple_workflow.v1",
-    output=node_b,
-)
+
+spec = simple_workflow.build()
 match await spec.start_async():
     case Err(start_error):
         raise RuntimeError(start_error.message)
@@ -153,10 +153,8 @@ Use class-based `WorkflowDefinition` for anything beyond trivial DAGs.
 
 <!-- check: skip partial -- uses names that the page does not define -->
 ```python
-class DiamondDAG(WorkflowDefinition[str]):
-    name = "diamond"
-    definition_key = "myapp.diamond.v1"
-
+@app.graph_workflow_builder("diamond")
+def diamond() -> GraphWorkflowSpec[str]:
     #     ┌→ B ─┐
     # A ──┤     ├→ D
     #     └→ C ─┘
@@ -166,7 +164,7 @@ class DiamondDAG(WorkflowDefinition[str]):
     c = TaskNode(function=task_c, waits_for=[a])
     d = TaskNode(function=task_d, waits_for=[b, c])  # Waits for BOTH b and c
 
-    config = WorkflowDefinitionConfig(output=d)
+    return app.graph_workflow(nodes=[a, b, c, d], output=d)
 ```
 
 **Important**: `waits_for` means "wait for completion", not "require success".
@@ -198,10 +196,8 @@ def multiply(
             return Ok(total * factor)
 
 
-class MathWorkflow(WorkflowDefinition[int]):
-    name = "math"
-    definition_key = "myapp.math.v1"
-
+@app.graph_workflow_builder("math")
+def math_workflow() -> GraphWorkflowSpec[int]:
     add_node = TaskNode(function=add, kwargs={'a': 5, 'b': 3})
     multiply_node = TaskNode(
         function=multiply,
@@ -209,8 +205,7 @@ class MathWorkflow(WorkflowDefinition[int]):
         args_from={"sum_result": add_node},  # Receives TaskOutcome[int, TaskError]
         kwargs={"factor": 10},
     )
-
-    config = WorkflowDefinitionConfig(output=multiply_node)
+    return app.graph_workflow(nodes=[add_node, multiply_node], output=multiply_node)
 ```
 
 **The injected value is always `TaskOutcome[T, TaskError]`** (`Succeeded(value)` or `Failed(task_error)`), not the raw value.
@@ -218,26 +213,26 @@ This lets you handle upstream failures explicitly.
 
 ---
 
-## 5. Workflow Context: `workflow_context_from`
+## 5. Workflow Context: `graph_context_from`
 
 When a task needs access to multiple upstream results or subworkflow summaries,
-use `workflow_context_from` instead of multiple `args_from` entries.
+use `graph_context_from` instead of multiple `args_from` entries.
 
 <!-- check: skip partial -- uses names that the page does not define -->
 ```python
-from horsies import WorkflowContext
+from horsies import GraphContext
 
 @app.task(name="aggregate")
 def aggregate(
     *,
-    workflow_context: WorkflowContext | None = None,
+    graph_context: GraphContext | None = None,
 ) -> Result[Summary, TaskError]:
-    if workflow_context is None:
+    if graph_context is None:
         return Err(TaskError(code="NO_CTX", message="Missing context"))
 
     # Access individual outcomes
-    result_a = workflow_context.result_for(node_a)  # TaskOutcome[int, TaskError]
-    result_b = workflow_context.result_for(node_b)  # TaskOutcome[str, TaskError]
+    result_a = graph_context.result_for(node_a)  # TaskOutcome[int, TaskError]
+    result_b = graph_context.result_for(node_b)  # TaskOutcome[str, TaskError]
 
     # Build summary from both
     return Ok(Summary(
@@ -246,35 +241,32 @@ def aggregate(
     ))
 
 
-class AggregationWorkflow(WorkflowDefinition[Summary]):
-    name = "aggregation"
-    definition_key = "myapp.aggregation.v1"
-
+@app.graph_workflow_builder("aggregation")
+def aggregation() -> GraphWorkflowSpec[Summary]:
     node_a = TaskNode(function=produce_int)
     node_b = TaskNode(function=produce_str)
     agg = TaskNode(
         function=aggregate,
         waits_for=[node_a, node_b],
-        workflow_context_from=[node_a, node_b],  # Both results available in context
+        graph_context_from=[node_a, node_b],  # Both results available in context
     )
-
-    config = WorkflowDefinitionConfig(output=agg)
+    return app.graph_workflow(nodes=[node_a, node_b, agg], output=agg)
 ```
 
 **Rules:**
-- Every node in `workflow_context_from` must also be in `waits_for`
-- The task function must have `workflow_context: WorkflowContext | None` parameter
+- Every node in `graph_context_from` must also be in `waits_for`
+- The task function must have `graph_context: GraphContext | None` parameter
 - Context is built fresh per task; it does not propagate downstream
-- `result_for()` and `summary_for()` raise `WorkflowContextMissingId` if the node has no `node_id`. Always assign `node_id` to nodes used with context
+- `result_for()` and `summary_for()` raise `GraphContextMissingId` if the node has no `node_id`. Always assign `node_id` to nodes used with context
 
 ---
 
 
 ## `build_with` Parameters
 
-The kwargs of a `SubWorkflowNode` are stored and read back, so each `build_with` that a node targets follows the rules of a task signature: `Any` and bare `dict` parameters are refused, and so is each shape in [Shapes Refused at Definition](/horsies/tasks/task-types/#shapes-refused-at-definition). The first two parameters are the class and the app, and their names are free. `*args` and `**params` are not checked by type, and `**params` holds JSON-native values only.
+The kwargs of a `GraphWorkflowNode` are stored and read back, so each `build_with` that a node targets follows the rules of a task signature: `Any` and bare `dict` parameters are refused, and so is each shape in [Shapes Refused at Definition](/horsies/tasks/task-types/#shapes-refused-at-definition). The first two parameters are the class and the app, and their names are free. `*args` and `**params` are not checked by type, and `**params` holds JSON-native values only.
 
-The hints must resolve. `Horsies` and `WorkflowSpec` may stay under `TYPE_CHECKING`. A return annotation is not read. Any other name that a parameter uses must import at run time.
+The hints must resolve. `Horsies` and `GraphWorkflowSpec` may stay under `TYPE_CHECKING`. A return annotation is not read. Any other name that a parameter uses must import at run time.
 
 Each key of `kwargs` and `args_from` on a node binds to one named, typed parameter. `*args` and `**params` take nothing from a node, in any form, because a catch-all has no declared type. A `build_with` may still declare them if nothing binds to them. For an open set of values, declare one parameter: `params: dict[str, JsonValue]`. A key that does not bind, and a named parameter with no annotation, are refused when the spec is built.
 
@@ -298,24 +290,19 @@ A **SubWorkflowNode** runs an entire workflow as a single node in the parent DAG
 <!-- check: skip partial -- uses names that the page does not define -->
 ```python
 # Child workflow
-class ChildPipeline(WorkflowDefinition[int]):
-    name = "child_pipeline"
-    definition_key = "myapp.child_pipeline.v1"
-
+@app.graph_workflow_builder("child_pipeline")
+def child_pipeline() -> GraphWorkflowSpec[int]:
     step1 = TaskNode(function=produce_int, kwargs={'value': 5})
     step2 = TaskNode(function=double, waits_for=[step1], args_from={"value": step1})
-
-    config = WorkflowDefinitionConfig(output=step2)
+    return app.graph_workflow(nodes=[step1, step2], output=step2)
 
 
 # Parent workflow
-class ParentWorkflow(WorkflowDefinition[int]):
-    name = "parent_workflow"
-    definition_key = "myapp.parent_workflow.v1"
-
-    child = SubWorkflowNode(workflow_definition=ChildPipeline)
-
-    config = WorkflowDefinitionConfig(
+@app.graph_workflow_builder("parent_workflow")
+def parent_workflow() -> GraphWorkflowSpec[int]:
+    child = child_pipeline.node(node_id="child")()
+    return app.graph_workflow(
+        nodes=[child],
         output=child,  # Parent result = child workflow result
     )
 ```
@@ -328,7 +315,7 @@ class ParentWorkflow(WorkflowDefinition[int]):
 
 ### 6.3 Parameterized Subworkflows with `build_with()`
 
-**Important:** Passing `kwargs` or `args_from` to a `SubWorkflowNode` requires overriding `build_with()`.
+**Important:** Passing `kwargs` or `args_from` to a `GraphWorkflowNode` requires overriding `build_with()`.
 The default implementation ignores all parameters. If you pass params without overriding, validation
 fails with `HRS-022` (`WORKFLOW_SUBWORKFLOW_PARAMS_REQUIRE_BUILD_WITH`).
 
@@ -336,43 +323,27 @@ When the child workflow needs runtime parameters:
 
 <!-- check: skip partial -- uses names that the page does not define -->
 ```python
-class DataProcessor(WorkflowDefinition[ProcessedData]):
-    name = "data_processor"
-    definition_key = "myapp.data_processor.v1"
+@app.graph_workflow_builder("data_processor")
+def data_processor(*, source_url: str) -> GraphWorkflowSpec[ProcessedData]:
+    """Build the workflow with runtime parameters."""
+    fetch = TaskNode(function=fetch_raw_data, kwargs={'source_url': source_url})
+    clean = TaskNode(function=clean_data, waits_for=[fetch], args_from={"raw": fetch})
+    process = TaskNode(function=process_data, waits_for=[clean], args_from={"clean": clean})
 
-    # These will be set by build_with()
-    fetch: TaskNode[RawData]
-    clean: TaskNode[CleanedData]
-    process: TaskNode[ProcessedData]
-
-    @classmethod
-    def build_with(
-        cls,
-        app: Horsies,
-        source_url: str,
-        *_args: Any,
-        **_kwargs: Any,
-    ) -> WorkflowSpec:
-        """Build workflow with runtime parameters."""
-        fetch = TaskNode(function=fetch_raw_data, kwargs={'source_url': source_url})
-        clean = TaskNode(function=clean_data, waits_for=[fetch], args_from={"raw": fetch})
-        process = TaskNode(function=process_data, waits_for=[clean], args_from={"clean": clean})
-
-        return WorkflowSpec(
-            name=cls.name,
-            nodes=[fetch, clean, process],
-            output=process,
-        )
+    return app.graph_workflow(
+        nodes=[fetch, clean, process],
+        output=process,
+    )
 ```
 
-`build_with()` must build the `WorkflowSpec` from its arguments only. Do not call the network, a database or the file system in `build_with()`, and do not sleep in it. Put that work in an upstream `TaskNode`, and pass its result to `build_with()` through `args_from`.
+`build_with()` must build the `GraphWorkflowSpec` from its arguments only. Do not call the network, a database or the file system in `build_with()`, and do not sleep in it. Put that work in an upstream `TaskNode`, and pass its result to `build_with()` through `args_from`.
 
-The `build_with()` of a `SubWorkflowNode` with no `waits_for` runs when its parent starts, before the start writes anything. It also runs when the start finds that a workflow with the given `workflow_id` exists already, and then the start writes nothing.
+The `build_with()` of a `GraphWorkflowNode` with no `waits_for` runs when its parent starts, before the start writes anything. It also runs when the start finds that a workflow with the given `workflow_id` exists already, and then the start writes nothing.
 
-If the parent has `on_error=OnError.PAUSE`, the start takes the `SubWorkflowNode`s with no `waits_for` in node order. When one of them cannot build its child, or its child fails at the start, the start pauses the parent and does not write the children that `build_with()` built for the later ones. Their nodes stay `READY`, and `handle.resume()` runs `build_with()` again and starts the children.
+If the parent has `on_error=OnError.PAUSE`, the start takes the `GraphWorkflowNode`s with no `waits_for` in node order. When one of them cannot build its child, or its child fails at the start, the start pauses the parent and does not write the children that `build_with()` built for the later ones. Their nodes stay `READY`, and `handle.resume()` runs `build_with()` again and starts the children.
 
 :::note[Queue and priority binding]
-A `build_with()` that returns a `WorkflowSpec(...)` directly does not run the
+A `build_with()` that returns a `GraphWorkflowSpec(...)` directly does not run the
 queue/priority binding that `app.workflow()` applies. A `TaskNode` left without
 an explicit `priority` inherits its queue's configured priority, and one
 without an explicit `queue` inherits `function.queue` — but that resolution
@@ -380,7 +351,7 @@ happens when the subworkflow is enqueued, not at construction time. So a node
 built this way carries `queue=None, priority=None` until enqueue.
 
 `horsies check` validates the queues of nodes in any spec a registered builder
-returns, and **recursively expands statically-parameterized `SubWorkflowNode`s**
+returns, and **recursively expands statically-parameterized `GraphWorkflowNode`s**
 to validate their nodes too. A subworkflow is static when it has no `args_from`
 mapping — its `build_with` kwargs are fully literal — so the child spec is
 deterministic at check time. An invalid queue (unknown in CUSTOM mode,
@@ -395,31 +366,22 @@ workflow builder (`@app.check_workflow_builder`, with `cases` for required param
 
 <!-- check: skip partial -- uses names that the page does not define -->
 ```python
-# Use in parent with kwargs
-class MultiSourceAggregation(WorkflowDefinition[Report]):
-    name = "multi_source"
-    definition_key = "myapp.multi_source_aggregation.v1"
-
-    source1 = SubWorkflowNode(
-        workflow_definition=DataProcessor,
-        kwargs={"source_url": "https://api1.example.com"},
-    )
-    source2 = SubWorkflowNode(
-        workflow_definition=DataProcessor,
-        kwargs={"source_url": "https://api2.example.com"},
-    )
+# Use in parent with inputs
+@app.graph_workflow_builder("multi_source")
+def multi_source() -> GraphWorkflowSpec[Report]:
+    source1 = data_processor.node(node_id="source1")(source_url="https://api1.example.com")
+    source2 = data_processor.node(node_id="source2")(source_url="https://api2.example.com")
     aggregate = TaskNode(
         function=aggregate_results,
         waits_for=[source1, source2],
         args_from={"result1": source1, "result2": source2},
     )
-
-    config = WorkflowDefinitionConfig(output=aggregate)
+    return app.graph_workflow(nodes=[source1, source2, aggregate], output=aggregate)
 ```
 
 #### Dynamic Fan-Out with `args_from`
 
-`build_with()` runs when the `SubWorkflowNode` becomes ready, not when the parent starts.
+`build_with()` runs when the `GraphWorkflowNode` becomes ready, not when the parent starts.
 A node becomes ready when its `waits_for` dependencies are terminal (see [Join Semantics](#8-join-semantics)).
 The child graph can therefore depend on the result of an upstream node, for example one child node per element of a list.
 
@@ -431,24 +393,19 @@ The example builds one `count_shard_rows` node for each shard that `list_shards`
 A fan-in task reads the shard results by `NodeKey`, because the child nodes do not exist at import time.
 
 ```python
-from typing import Any
-
 from horsies import (
     Err,
     Failed,
-    Horsies,
     NodeKey,
     Ok,
     Result,
-    SubWorkflowNode,
     Succeeded,
     TaskError,
     TaskNode,
     TaskOutcome,
-    WorkflowContext,
-    WorkflowDefinition,
-    WorkflowDefinitionConfig,
-    WorkflowSpec,
+    GraphContext,
+    GraphWorkflowSpec,
+    from_node,
 )
 from instance import app
 
@@ -467,15 +424,15 @@ def count_shard_rows(*, shard: str) -> Result[int, TaskError]:
 def sum_shard_rows(
     *,
     shard_count: int,
-    workflow_context: WorkflowContext | None = None,
+    graph_context: GraphContext | None = None,
 ) -> Result[int, TaskError]:
-    if workflow_context is None:
+    if graph_context is None:
         return Err(
-            TaskError(code="NO_CONTEXT", message="workflow_context is missing"),
+            TaskError(code="NO_CONTEXT", message="graph_context is missing"),
         )
     total = 0
     for position in range(shard_count):
-        match workflow_context.result_for(NodeKey[int](f"shard_{position}")):
+        match graph_context.result_for(NodeKey[int](f"shard_{position}")):
             case Failed(error):
                 return Err(error)
             case Succeeded(rows):
@@ -483,68 +440,51 @@ def sum_shard_rows(
     return Ok(total)
 
 
-class ShardReport(WorkflowDefinition[int]):
+@app.graph_workflow_builder("shard_report")
+def shard_report(
+    *,
+    shards: TaskOutcome[list[str], TaskError],
+) -> GraphWorkflowSpec[int]:
     """Child workflow. Its shape depends on the result of list_shards."""
+    match shards:
+        case Failed():
+            raise ValueError("shard_report needs the shard list")
+        case Succeeded(shard_names):
+            pass
 
-    name = "shard_report"
-    definition_key = "myapp.shard_report.v1"
-
-    @classmethod
-    def build_with(
-        cls,
-        app: Horsies,
-        shards: TaskOutcome[list[str], TaskError],
-        *_args: Any,
-        **_kwargs: Any,
-    ) -> WorkflowSpec[int]:
-        match shards:
-            case Failed():
-                raise ValueError("shard_report needs the shard list")
-            case Succeeded(shard_names):
-                pass
-
-        count_nodes: list[TaskNode[int]] = [
-            count_shard_rows.node(node_id=f"shard_{position}")(shard=shard_name)
-            for position, shard_name in enumerate(shard_names)
-        ]
-        total = sum_shard_rows.node(
-            waits_for=list(count_nodes),
-            workflow_context_from=list(count_nodes),
-            node_id="total",
-        )(shard_count=len(count_nodes))
-        return app.workflow(
-            name=cls.name,
-            nodes=[*count_nodes, total],
-            output=total,
-        )
-
-
-class TenantReport(WorkflowDefinition[int]):
-    name = "tenant_report"
-    definition_key = "myapp.tenant_report.v1"
-
-    shards = list_shards.node(node_id="shards")(tenant_id="tenant-1")
-    report = SubWorkflowNode(
-        workflow_definition=ShardReport,
-        waits_for=[shards],
-        args_from={"shards": shards},
-        node_id="report",
+    count_nodes: list[TaskNode[int]] = [
+        count_shard_rows.node(node_id=f"shard_{position}")(shard=shard_name)
+        for position, shard_name in enumerate(shard_names)
+    ]
+    total = sum_shard_rows.node(
+        waits_for=list(count_nodes),
+        graph_context_from=list(count_nodes),
+        node_id="total",
+    )(shard_count=len(count_nodes))
+    return app.graph_workflow(
+        nodes=[*count_nodes, total],
+        output=total,
     )
 
-    config = WorkflowDefinitionConfig(output=report)
+
+@app.graph_workflow_builder("tenant_report")
+def tenant_report() -> GraphWorkflowSpec[int]:
+    shards = list_shards.node(node_id="shards")(tenant_id="tenant-1")
+    report = shard_report.node(node_id="report")(shards=from_node(shards))
+    return app.graph_workflow(nodes=[shards, report], output=report)
 ```
 
 Rules for this pattern:
 
 - Define the tasks at module level. A worker resolves a task by name from the modules it imported.
 - Import the child module in the worker (`app.discover_tasks`). See [Subworkflow Not Found in Worker](#subworkflow-not-found-in-worker).
-- With the default `allow_failed_dependencies=False`, a failed upstream node SKIPS the `SubWorkflowNode` and `build_with()` does not run.
+- With the default `allow_failed_dependencies=False`, a failed upstream node SKIPS the `GraphWorkflowNode` and `build_with()` does not run.
   With `allow_failed_dependencies=True`, `build_with()` receives `Failed(task_error)` and must handle it.
-- An exception in `build_with()` fails the `SubWorkflowNode` with `RUN_ENQUEUE_FAILED`. The message starts with `Subworkflow build failed`.
+- An exception in `build_with()` fails the `GraphWorkflowNode` with `RUN_ENQUEUE_FAILED`. The message starts with `Subworkflow build failed`.
 - The child start parses the task options of each child root and of each child task with `good_until`. Options that do not parse are a defect, not a node failure. They occur only when the `task_options_json` of a task function changed after registration. The child start raises `SerializationError`, and its transaction rolls back, as in the workflow start transaction.
 - The child start also encodes and serializes the kwargs of each child node. Spec construction in `build_with()` already encoded and decoded them, and refuses a value that does not fit with `WORKFLOW_KWARGS_NOT_SERIALIZABLE` (the node fails with `RUN_ENQUEUE_FAILED`). So a refusal at the child start is a defect: the child start raises `SerializationError` and its transaction rolls back.
-- `horsies check` does not expand a `SubWorkflowNode` that has `args_from`. See the note above on `@app.check_workflow_builder`.
-- A raise in the child start stops in the reaper's recovery, and the [recovery limit](/horsies/concepts/workflows/workflow-semantics/#recovery-limit) bounds it. At the limit, the `SubWorkflowNode` goes `FAILED` with `RUN_RECOVERY_LIMIT_REACHED`.
+- `horsies check` does not expand a `GraphWorkflowNode` that has `args_from`. See the note above on `@app.check_workflow_builder`.
+- A raise in the child start stops in the reaper's recovery, and the [recovery limit](/horsies/concepts/workflows/workflow-semantics/#recovery-limit) bounds it. At the limit, the `GraphWorkflowNode` goes `FAILED` with `RUN_RECOVERY_LIMIT_REACHED`.
 - A child workflow that reaches the recovery limit goes `FAILED`. Its parent node then goes `FAILED` with `CHILD_RUN_FAILED`, and `sub_workflow_summary.error_summary` holds the message of the child.
 
 ### 6.4 Accessing Subworkflow Health: SubWorkflowSummary
@@ -553,18 +493,18 @@ When you need visibility into child workflow internals:
 
 <!-- check: skip partial -- uses names that the page does not define -->
 ```python
-from horsies import WorkflowContext, SubWorkflowSummary
+from horsies import GraphContext, ChildRunSummary
 
 @app.task(name="report_health")
 def report_health(
     *,
-    workflow_context: WorkflowContext | None = None,
+    graph_context: GraphContext | None = None,
 ) -> Result[HealthReport, TaskError]:
-    if workflow_context is None:
+    if graph_context is None:
         return Err(TaskError(code="NO_CTX", message="Missing context"))
 
     # Get summary for the child subworkflow node
-    summary: SubWorkflowSummary = workflow_context.summary_for(child_node)
+    summary: ChildRunSummary = graph_context.summary_for(child_node)
 
     return Ok(HealthReport(
         status=summary.status,           # WorkflowStatus (COMPLETED, FAILED, etc.)
@@ -577,19 +517,16 @@ def report_health(
     ))
 
 
-class MonitoredPipeline(WorkflowDefinition[HealthReport]):
-    name = "monitored"
-    definition_key = "myapp.monitored_pipeline.v1"
-
-    child = SubWorkflowNode(workflow_definition=ChildPipeline)
+@app.graph_workflow_builder("monitored")
+def monitored_pipeline() -> GraphWorkflowSpec[HealthReport]:
+    child = child_pipeline.node(node_id="child")()
     reporter = TaskNode(
         function=report_health,
         waits_for=[child],
-        workflow_context_from=[child],   # Required for summary_for()
+        graph_context_from=[child],   # Required for summary_for()
         allow_failed_dependencies=True,  # Run even if child fails
     )
-
-    config = WorkflowDefinitionConfig(output=reporter)
+    return app.graph_workflow(nodes=[child, reporter], output=reporter)
 ```
 
 **SubWorkflowSummary fields:**
@@ -617,47 +554,44 @@ def process_child_result(
 ) -> Result[ParentOutput, TaskError]:
     match child_result:
         case Failed(error):
-            # Child workflow failed - error is SubWorkflowFailure
+            # Child workflow failed - error is ChildRunFailure
             return Err(error)
         case Succeeded(child_output):
             # Child succeeded - access the output value
             return Ok(ParentOutput(derived_from=child_output))
 
 
-class ParentWithDataFlow(WorkflowDefinition[ParentOutput]):
-    name = "parent_data_flow"
-    definition_key = "myapp.parent_data_flow.v1"
-
-    child = SubWorkflowNode(workflow_definition=ChildPipeline)
+@app.graph_workflow_builder("parent_data_flow")
+def parent_with_data_flow() -> GraphWorkflowSpec[ParentOutput]:
+    child = child_pipeline.node(node_id="child")()
     processor = TaskNode(
         function=process_child_result,
         waits_for=[child],
         args_from={"child_result": child},  # Receives TaskOutcome[ChildOutput, TaskError]
     )
-
-    config = WorkflowDefinitionConfig(output=processor)
+    return app.graph_workflow(nodes=[child, processor], output=processor)
 ```
 
 Outputless child workflows are orchestration-only when used through
-`SubWorkflowNode`. If a `WorkflowDefinition` has no `config.output`, declare it
-as `WorkflowDefinition[NoWorkflowOutput]`; the parent node receives
-`Succeeded(NoWorkflowOutput())`, a `TaskOutcome[NoWorkflowOutput, TaskError]`,
-when the child completes. `NoWorkflowOutput` is not `None`: a child whose output
+`GraphWorkflowNode`. If a `WorkflowDefinition` has no `config.output`, declare it
+as `WorkflowDefinition[NoGraphOutput]`; the parent node receives
+`Succeeded(NoGraphOutput())`, a `TaskOutcome[NoGraphOutput, TaskError]`,
+when the child completes. `NoGraphOutput` is not `None`: a child whose output
 node returns `None` gives `Succeeded(None)`. A top-level outputless
-`app.workflow(...).get()` gives the same `Succeeded(NoWorkflowOutput())`; read
+`app.workflow(...).get()` gives the same `Succeeded(NoGraphOutput())`; read
 the values of its nodes with `results()`, `nodes()` or `result_for()`.
 
 ### 6.6 Limits
 
 - A child workflow has at most depth 32. A top-level workflow has depth 0, and a child workflow has the depth of its parent plus 1.
-  - A `SubWorkflowNode` whose child would have depth 33 does not start its child. The node goes `FAILED` with `CHILD_GRAPH_DEPTH_LIMIT_REACHED`, and the `on_error` policy of its workflow applies.
-  - `horsies check` reports `HRS-036` for such a nesting only when no `SubWorkflowNode` on its path has `waits_for`. The engine then starts the whole chain when the top-level workflow starts, so the failure is certain. A node with `waits_for` starts after results that check does not know, so check does not report a nesting through it. The engine applies the limit at run time.
+  - A `GraphWorkflowNode` whose child would have depth 33 does not start its child. The node goes `FAILED` with `CHILD_GRAPH_DEPTH_LIMIT_REACHED`, and the `on_error` policy of its workflow applies.
+  - `horsies check` reports `HRS-036` for such a nesting only when no `GraphWorkflowNode` on its path has `waits_for`. The engine then starts the whole chain when the top-level workflow starts, so the failure is certain. A node with `waits_for` starts after results that check does not know, so check does not report a nesting through it. The engine applies the limit at run time.
 - `horsies check` builds each child workflow of the nesting of a workflow, at most 320,000 builds for one root workflow (`MAX_WORKFLOW_NODES` times `MAX_SUBWORKFLOW_DEPTH`). At the bound the walk stops and `check` reports `HRS-039`; the rest of that nesting is not checked.
-- One step can start many child workflows: for example, the end of a node that has many `SubWorkflowNode` dependents. The engine starts them in units of work. A unit takes at most 32 child starts, and a child start after its first only while more than half of its deadline is left (`runner_heartbeat_interval_ms` on a worker, `pool_timeout_seconds` on a producer). The `SubWorkflowNode`s that a unit does not start stay `READY` and start in the next units of the same call. After a crash, workflow recovery starts them; a paused workflow starts them at its resume. The count of child starts of one step does not depend on the deadline. Two limits apply:
+- One step can start many child workflows: for example, the end of a node that has many `GraphWorkflowNode` dependents. The engine starts them in units of work. A unit takes at most 32 child starts, and a child start after its first only while more than half of its deadline is left (`runner_heartbeat_interval_ms` on a worker, `pool_timeout_seconds` on a producer). The `GraphWorkflowNode`s that a unit does not start stay `READY` and start in the next units of the same call. After a crash, workflow recovery starts them; a paused workflow starts them at its resume. The count of child starts of one step does not depend on the deadline. Two limits apply:
   - One child start must fit in one deadline: the build of the child (`build_with()`) and the insert of its child tree. A child start that takes longer is cut and rolls back, and workflow recovery tries it again at each pass.
   - The call that runs the step returns after its last unit. For a large fan-out, a `start`, a `resume` or the phase 2 of a finished task on a worker takes longer than one deadline. Workflow recovery and phase-2 recovery start units after the commit for at most one deadline, and leave the nodes that are left `READY` for the next pass of workflow recovery.
-- A `WorkflowSpec` holds at most 10,000 nodes. A spec with more nodes raises `HRS-038` when it is built. In `build_with()`, that raise fails the `SubWorkflowNode` with `RUN_ENQUEUE_FAILED`. To run more nodes, split them into `SubWorkflowNode`s: each child workflow has its own limit.
-- A definition that includes itself with the same kwargs builds the same spec at each level, because `build_with()` builds from its arguments only. When no `SubWorkflowNode` from one level to the next has `waits_for`, the nesting never ends once it starts, and `horsies check` reports `HRS-037`. Change the kwargs at each level, and end the nesting with a condition on them. When a node between the levels has `waits_for`, check does not report the nesting, and the engine applies the depth limit at run time.
+- A `GraphWorkflowSpec` holds at most 10,000 nodes. A spec with more nodes raises `HRS-038` when it is built. In `build_with()`, that raise fails the `GraphWorkflowNode` with `RUN_ENQUEUE_FAILED`. To run more nodes, split them into `GraphWorkflowNode`s: each child workflow has its own limit.
+- A definition that includes itself with the same kwargs builds the same spec at each level, because `build_with()` builds from its arguments only. When no `GraphWorkflowNode` from one level to the next has `waits_for`, the nesting never ends once it starts, and `horsies check` reports `HRS-037`. Change the kwargs at each level, and end the nesting with a condition on them. When a node between the levels has `waits_for`, check does not report the nesting, and the engine applies the depth limit at run time.
 
 ---
 
@@ -692,10 +626,8 @@ def recovery_handler(
             return Ok(Data(fallback=True, original_error=str(error)))
 
 
-class RecoveryWorkflow(WorkflowDefinition[Data]):
-    name = "recovery"
-    definition_key = "myapp.recovery.v1"
-
+@app.graph_workflow_builder("recovery")
+def recovery_workflow() -> GraphWorkflowSpec[Data]:
     primary = TaskNode(function=fetch_data)
     recovery = TaskNode(
         function=recovery_handler,
@@ -703,8 +635,7 @@ class RecoveryWorkflow(WorkflowDefinition[Data]):
         args_from={"primary_result": primary},
         allow_failed_dependencies=True,  # Run even if primary fails
     )
-
-    config = WorkflowDefinitionConfig(output=recovery)
+    return app.graph_workflow(nodes=[primary, recovery], output=recovery)
 ```
 
 ### 7.3 Workflow-Level Error Policy: `on_error`
@@ -713,15 +644,14 @@ Control what happens when any task fails:
 
 <!-- check: skip partial -- uses names that the page does not define -->
 ```python
-from horsies import OnError, WorkflowDefinitionConfig
+from horsies import GraphWorkflowSpec, OnError
 
-# Set on_error in the WorkflowDefinition's config
-class MyWorkflow(WorkflowDefinition[OutputType]):
-    name = "my_workflow"
-    definition_key = "myapp.my_workflow.v1"
+# Set on_error in app.graph_workflow()
+@app.graph_workflow_builder("my_workflow")
+def my_workflow() -> GraphWorkflowSpec[OutputType]:
     # ... nodes ...
-
-    config = WorkflowDefinitionConfig(
+    return app.graph_workflow(
+        nodes=[...],
         output=some_node,
         on_error=OnError.PAUSE,  # default is OnError.FAIL
     )
@@ -827,16 +757,15 @@ Define what "workflow success" means beyond the default output node.
 ```python
 from horsies import SuccessPolicy, SuccessCase
 
-class DeliveryWorkflow(WorkflowDefinition[str]):
-    name = "delivery"
-    definition_key = "myapp.delivery.v1"
-
+@app.graph_workflow_builder("delivery")
+def delivery() -> GraphWorkflowSpec[str]:
     pickup = TaskNode(function=pickup_package)
     deliver_door = TaskNode(function=deliver_to_door, waits_for=[pickup])
     deliver_neighbor = TaskNode(function=deliver_to_neighbor, waits_for=[pickup])
     deliver_locker = TaskNode(function=deliver_to_locker, waits_for=[pickup])
 
-    config = WorkflowDefinitionConfig(
+    return app.graph_workflow(
+        nodes=[pickup, deliver_door, deliver_neighbor, deliver_locker],
         output=deliver_door,
         # Workflow succeeds if ANY delivery method works
         success_policy=SuccessPolicy(cases=[
@@ -899,15 +828,15 @@ When parent resumes:
 
 ## 11. Validation
 
-At `WorkflowSpec` creation, these are validated:
+At `GraphWorkflowSpec` creation, these are validated:
 
 | Validation | Error Code |
 |------------|------------|
 | No root tasks (all have dependencies) | `WORKFLOW_NO_ROOT_TASKS` |
 | Cycle detected | `WORKFLOW_CYCLE_DETECTED` |
 | `args_from` references task not in `waits_for` | `WORKFLOW_INVALID_ARGS_FROM` |
-| `workflow_context_from` references task not in `waits_for` | `WORKFLOW_INVALID_CONTEXT_FROM` |
-| `workflow_context_from` set but function lacks param | `WORKFLOW_CONTEXT_PARAMETER_MISSING` |
+| `graph_context_from` references task not in `waits_for` | `WORKFLOW_INVALID_CONTEXT_FROM` |
+| `graph_context_from` set but function lacks param | `WORKFLOW_CONTEXT_PARAMETER_MISSING` |
 | Workflow spec or definition missing `definition_key` | `WORKFLOW_NO_DEFINITION_KEY` |
 | Two workflow definitions share the same `definition_key` | `WORKFLOW_DUPLICATE_DEFINITION_KEY` |
 
@@ -919,27 +848,26 @@ At `WorkflowSpec` creation, these are validated:
 
 <!-- check: skip partial -- uses names that the page does not define -->
 ```python
-# Use class-based definitions for reusability
-class MyWorkflow(WorkflowDefinition[Output]):
-    name = "my_workflow"
-    definition_key = "myapp.my_workflow.v1"
+# Use a registered builder for reusability
+@app.graph_workflow_builder("my_workflow")
+def my_workflow(*, source_url: str) -> GraphWorkflowSpec[Output]:
     ...
 
 # Use args_from for direct data flow
 node_b = TaskNode(function=task_b, waits_for=[node_a], args_from={"data": node_a})
 
-# Use workflow_context_from when accessing multiple results
-node_c = TaskNode(function=aggregate, waits_for=[a, b], workflow_context_from=[a, b])
+# Use graph_context_from when accessing multiple results
+node_c = TaskNode(function=aggregate, waits_for=[a, b], graph_context_from=[a, b])
 
 # Use allow_failed_dependencies for recovery tasks
 recovery = TaskNode(function=recover, waits_for=[primary], allow_failed_dependencies=True)
 
-# Use SubWorkflowNode for reusable workflow modules
-child = SubWorkflowNode(workflow_definition=ReusablePipeline)
+# Use a builder node for reusable workflow modules
+child = reusable_pipeline.node(node_id="child")()
 
-# Keep build_with() deterministic
-@classmethod
-def build_with(cls, app, param, *_args, **_kwargs):
+# Keep the builder deterministic
+@app.graph_workflow_builder("stable_builder")
+def stable_builder(*, param: str) -> GraphWorkflowSpec[Output]:
     # Always produces same structure for same inputs
     ...
 ```
@@ -948,20 +876,20 @@ def build_with(cls, app, param, *_args, **_kwargs):
 
 <!-- check: skip elided -- shows a wrong form next to the right one -->
 ```python
-# Don't access results not in workflow_context_from
+# Don't access results not in graph_context_from
 node = TaskNode(
     function=task,
     waits_for=[a, b, c],
-    workflow_context_from=[a],  # Only 'a' is available
+    graph_context_from=[a],  # Only 'a' is available
 )
 # Inside task: ctx.result_for(b)  # Error! 'b' not in context
 
-# Don't use SubWorkflowNode for trivial single-task logic
+# Don't use a child graph node for trivial single-task logic
 # Just use a TaskNode instead
 
-# Don't make build_with() non-deterministic
-@classmethod
-def build_with(cls, app, *_args, **_kwargs):
+# Don't make the builder non-deterministic
+@app.graph_workflow_builder("flaky_builder")
+def flaky_builder() -> GraphWorkflowSpec[Output]:
     if random.random() > 0.5:  # Non-deterministic! Workers will rebuild differently
         ...
 ```
@@ -984,12 +912,12 @@ broker.app = app  # Attach before start_workflow
 **Runtime note (post-ENQUEUED path)**:
 If this condition is hit while a workflow is already running (for example, dependency completion triggers
 subworkflow enqueue and `broker.app` is `None`), Horsies does not re-raise `WorkflowValidationError` to the caller.
-Instead, it marks the `SubWorkflowNode` as `FAILED` with `TaskError.code = RUN_ENQUEUE_FAILED` so the
+Instead, it marks the `GraphWorkflowNode` as `FAILED` with `TaskError.code = RUN_ENQUEUE_FAILED` so the
 workflow can continue deterministic failure propagation without leaving the node stranded in `ENQUEUED`.
 
 ### Error: `WORKFLOW_CONTEXT_PARAMETER_MISSING`
 
-**Cause**: `workflow_context_from` is set but task function lacks the parameter.
+**Cause**: `graph_context_from` is set but task function lacks the parameter.
 
 **Fix**: Add the parameter:
 <!-- check: skip partial -- uses names that the page does not define -->
@@ -997,7 +925,7 @@ workflow can continue deterministic failure propagation without leaving the node
 @app.task(name="my_task")
 def my_task(
     *,
-    workflow_context: WorkflowContext | None = None,  # Add this
+    graph_context: GraphContext | None = None,  # Add this
 ) -> Result[Output, TaskError]:
     ...
 ```
@@ -1055,7 +983,6 @@ Putting it all together:
 
 ```python
 from datetime import timedelta
-from typing import Any
 
 from pydantic import BaseModel
 
@@ -1063,17 +990,15 @@ from horsies import (
     Horsies,
     AppConfig, OutageTolerance,
     PostgresConfig,
-    WorkflowDefinition,
-    WorkflowDefinitionConfig,
     TaskNode,
-    SubWorkflowNode,
+    GraphWorkflowNode,
     Result,
     TaskError,
     TaskOutcome,
     Succeeded,
     Failed,
-    WorkflowContext,
-    WorkflowSpec,
+    GraphContext,
+    GraphWorkflowSpec,
     SuccessPolicy,
     SuccessCase,
     Err,
@@ -1125,9 +1050,9 @@ def parse_and_validate(
 @app.task(name="aggregate_sources")
 def aggregate_sources(
     *,
-    workflow_context: WorkflowContext | None = None,
+    graph_context: GraphContext | None = None,
 ) -> Result[AggregatedReport, TaskError]:
-    if workflow_context is None:
+    if graph_context is None:
         return Err(TaskError(code="NO_CTX", message="Missing context"))
 
     total = 0
@@ -1135,14 +1060,15 @@ def aggregate_sources(
     errors = []
 
     # Access subworkflow summaries
-    for node in [source1_node, source2_node]:
-        summary = workflow_context.summary_for(node)
+    for node_id in SOURCE_URLS:
+        node = source_node(node_id)
+        summary = graph_context.summary_for(node)
         if summary.status.value == "COMPLETED":
-            sources.append(f"{node.workflow_name}: {summary.completed_nodes}/{summary.total_nodes} nodes")
+            sources.append(f"{node.builder_name}: {summary.completed_nodes}/{summary.total_nodes} nodes")
             if summary.output:
                 total += len(summary.output.records)
         else:
-            errors.append(f"{node.workflow_name}: {summary.error_summary or 'unknown error'}")
+            errors.append(f"{node.builder_name}: {summary.error_summary or 'unknown error'}")
 
     return Ok(AggregatedReport(
         total_records=total,
@@ -1153,70 +1079,52 @@ def aggregate_sources(
 
 # --- Child Workflow: Reusable Data Processor ---
 
-class DataSourcePipeline(WorkflowDefinition[ProcessedData]):
+@app.graph_workflow_builder("data_source_pipeline")
+def data_source_pipeline(*, source_url: str) -> GraphWorkflowSpec[ProcessedData]:
     """Reusable pipeline for fetching and processing a single data source."""
-    name = "data_source_pipeline"
-    definition_key = "myapp.data_source_pipeline.v1"
-
-    fetch: TaskNode[RawData]
-    process: TaskNode[ProcessedData]
-
-    @classmethod
-    def build_with(
-        cls,
-        app: Horsies,
-        source_url: str,
-        *_args: Any,
-        **_kwargs: Any,
-    ) -> WorkflowSpec:
-        fetch = TaskNode(function=fetch_from_api, kwargs={'url': source_url})
-        process = TaskNode(
-            function=parse_and_validate,
-            waits_for=[fetch],
-            args_from={"raw": fetch},
-        )
-        return WorkflowSpec(
-            name=cls.name,
-            nodes=[fetch, process],
-            output=process,
-        )
+    fetch = TaskNode(function=fetch_from_api, kwargs={'url': source_url})
+    process = TaskNode(
+        function=parse_and_validate,
+        waits_for=[fetch],
+        args_from={"raw": fetch},
+    )
+    return app.graph_workflow(
+        nodes=[fetch, process],
+        output=process,
+    )
 
 
 # --- Parent Workflow: Multi-Source Aggregation ---
 
-# Define nodes at module level for workflow_context_from reference
-source1_node = SubWorkflowNode(
-    workflow_definition=DataSourcePipeline,
-    kwargs={"source_url": "https://api1.example.com/data"},
-)
-source2_node = SubWorkflowNode(
-    workflow_definition=DataSourcePipeline,
-    kwargs={"source_url": "https://api2.example.com/data"},
-)
-aggregate_node = TaskNode(
-    function=aggregate_sources,
-    waits_for=[source1_node, source2_node],
-    workflow_context_from=[source1_node, source2_node],
-    allow_failed_dependencies=True,  # Aggregate even if some sources fail
-)
+SOURCE_URLS = {
+    "source1": "https://api1.example.com/data",
+    "source2": "https://api2.example.com/data",
+}
 
 
-class MultiSourcePipeline(WorkflowDefinition[AggregatedReport]):
+def source_node(node_id: str) -> GraphWorkflowNode[ProcessedData]:
+    """The child node of one source. The task above rebuilds it to read its summary."""
+    return data_source_pipeline.node(node_id=node_id)(source_url=SOURCE_URLS[node_id])
+
+
+@app.graph_workflow_builder("multi_source_pipeline")
+def multi_source_pipeline() -> GraphWorkflowSpec[AggregatedReport]:
     """
     Orchestrates multiple data source pipelines and aggregates results.
 
     - Runs source pipelines in parallel (no waits_for between them)
     - Aggregates results even if some sources fail (allow_failed_dependencies)
-    - Uses SubWorkflowSummary for partial success visibility
+    - Uses ChildRunSummary for partial success visibility
     """
-    name = "multi_source_pipeline"
-    definition_key = "myapp.multi_source_pipeline.v1"
-
-    source1 = source1_node
-    source2 = source2_node
-    aggregate = aggregate_node
-
-    config = WorkflowDefinitionConfig(
+    sources = [source_node(node_id) for node_id in SOURCE_URLS]
+    aggregate = TaskNode(
+        function=aggregate_sources,
+        waits_for=sources,
+        graph_context_from=sources,
+        allow_failed_dependencies=True,  # Aggregate even if some sources fail
+    )
+    return app.graph_workflow(
+        nodes=[*sources, aggregate],
         output=aggregate,
         # Success if aggregation completes (even with partial data)
         success_policy=SuccessPolicy(cases=[
@@ -1228,7 +1136,7 @@ class MultiSourcePipeline(WorkflowDefinition[AggregatedReport]):
 # --- Usage ---
 
 async def run_pipeline():
-    spec = MultiSourcePipeline.build(app)
+    spec = multi_source_pipeline.build()
     match await spec.start_async():
         case Err(start_error):
             print(f"Start failed: {start_error.code} - {start_error.message}")
@@ -1248,9 +1156,9 @@ async def run_pipeline():
 ```
 
 This example demonstrates:
-- Parameterized subworkflows with `build_with()`
+- Parameterized subworkflows with builder inputs
 - Parallel subworkflow execution
-- `SubWorkflowSummary` for partial success visibility
+- `ChildRunSummary` for partial success visibility
 - `allow_failed_dependencies` for graceful degradation
 - `SuccessPolicy` for custom success criteria
 - Proper typing throughout

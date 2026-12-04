@@ -120,7 +120,7 @@ async def test_an_async_task_runs_as_a_workflow_node(broker: PostgresBroker) -> 
         profile='isolated-1',
         ready_check=_make_ready_check(),
     ):
-        handle = await start_ok_in_thread(async_tasks.spec_mixed_chain)
+        handle = await start_ok_in_thread(async_tasks.mixed_chain_builder.build())
 
         status = await wait_for_workflow_completion(
             current_resources(broker).session_factory,
@@ -242,7 +242,7 @@ async def test_a_workflow_successor_starts_after_the_work_its_upstream_left(
         profile='isolated-2',
         ready_check=_make_ready_check(),
     ):
-        handle = await start_ok_in_thread(async_tasks.spec_left_work)
+        handle = await start_ok_in_thread(async_tasks.left_work_builder.build())
         status = await wait_for_workflow_completion(
             current_resources(broker).session_factory,
             str(handle.workflow_id),

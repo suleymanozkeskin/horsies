@@ -18,11 +18,9 @@ from __future__ import annotations
 from typing import Any, Final
 
 from horsies import (
-    Horsies,
+    GraphWorkflowNode,
     OnError,
-    SubWorkflowNode,
     TaskNode,
-    WorkflowDefinition,
     GraphWorkflowSpec,
 )
 
@@ -32,54 +30,35 @@ from ..tasks.analytics import sales_rollup
 from ..tasks.promotions import update_price
 
 
-class SeasonalMarkdown(WorkflowDefinition[SalesRollup]):
-    """Reprice a range in parallel, then roll up the result."""
-
-    name = 'seasonal_markdown'
-    definition_key = 'acme.seasonal_markdown.v1'
-
-    @classmethod
-    def build_with(
-        cls,
-        app: Horsies,
-        campaign_id: str,
-        skus: list[str],
-        *_args: Any,
-        **_kwargs: Any,
-    ) -> GraphWorkflowSpec[SalesRollup]:
-        """Build a fresh spec with one repricing node per SKU."""
-        repricings: list[TaskNode[Any] | SubWorkflowNode[Any]] = [
-            TaskNode(
-                function=update_price,
-                kwargs={'sku': sku, 'campaign_id': campaign_id},
-                node_id=f'update_price_{index:02d}',
-            )
-            for index, sku in enumerate(skus)
-        ]
-        rollup = TaskNode(
-            function=sales_rollup,
-            kwargs={'window': f'markdown-{campaign_id}'},
-            waits_for=repricings,
-            node_id='sales_rollup',
-        )
-        return app.workflow(
-            name=cls.name,
-            nodes=[*repricings, rollup],
-            on_error=OnError.FAIL,
-            output=rollup,
-        )
-
-
 _CHECK_SKUS: Final[list[str]] = [f'ACME-SKU-{index:04d}' for index in range(1, 7)]
 
 
-@app.check_workflow_builder(
-    cases=[{'campaign_id': 'MARKDOWN-CHECK', 'skus': _CHECK_SKUS}],
-)
+@app.graph_workflow_builder('seasonal_markdown')
 def build_seasonal_markdown(
     *,
     campaign_id: str,
     skus: list[str],
 ) -> GraphWorkflowSpec[SalesRollup]:
-    """Build the markdown DAG."""
-    return SeasonalMarkdown.build_with(app, campaign_id=campaign_id, skus=skus)
+    """Reprice a range in parallel, then roll up the result."""
+    repricings: list[TaskNode[Any] | GraphWorkflowNode[Any]] = [
+        TaskNode(
+            function=update_price,
+            kwargs={'sku': sku, 'campaign_id': campaign_id},
+            node_id=f'update_price_{index:02d}',
+        )
+        for index, sku in enumerate(skus)
+    ]
+    rollup = TaskNode(
+        function=sales_rollup,
+        kwargs={'window': f'markdown-{campaign_id}'},
+        waits_for=repricings,
+        node_id='sales_rollup',
+    )
+    return app.graph_workflow(
+        nodes=[*repricings, rollup],
+        on_error=OnError.FAIL,
+        output=rollup,
+    )
+
+
+build_seasonal_markdown.add_check_case(campaign_id='MARKDOWN-CHECK', skus=_CHECK_SKUS)

@@ -234,7 +234,7 @@ See [Success Cases](/horsies/concepts/workflows/workflow-semantics/#success-case
 
 <!-- check: skip partial -- uses names that the page does not define -->
 ```python
-from horsies import SuccessPolicy, SuccessCase
+from horsies import GraphWorkflowSpec, NoGraphOutput, SuccessPolicy, SuccessCase
 
 # Define success cases
 policy = SuccessPolicy(
@@ -245,12 +245,12 @@ policy = SuccessPolicy(
     optional=[cleanup_task],  # Declarative: no runtime effect
 )
 
-workflow = app.workflow(
-    "my_workflow",
-    nodes=[task_a, task_b, cleanup_task],
-    success_policy=policy,
-    definition_key="myapp.my_workflow.v1",
-)
+@app.graph_workflow_builder("my_workflow")
+def my_workflow() -> GraphWorkflowSpec[NoGraphOutput]:
+    return app.graph_workflow(
+        nodes=[task_a, task_b, cleanup_task],
+        success_policy=policy,
+    )
 ```
 
 ### Example: Shipping Workflow
@@ -276,12 +276,12 @@ policy = SuccessPolicy(
     optional=[notify],  # Declarative: no case requires notify
 )
 
-spec = app.workflow(
-    name="ship_package",
-    nodes=[pickup, deliver_recipient, deliver_neighbor, deliver_locker, notify],
-    success_policy=policy,
-    definition_key="myapp.ship_package.v1",
-)
+@app.graph_workflow_builder("ship_package")
+def ship_package() -> GraphWorkflowSpec[NoGraphOutput]:
+    return app.graph_workflow(
+        nodes=[pickup, deliver_recipient, deliver_neighbor, deliver_locker, notify],
+        success_policy=policy,
+    )
 ```
 
 **Behavior:**
@@ -296,10 +296,10 @@ A COMPLETED workflow whose output node is SKIPPED returns `RUN_OUTPUT_SKIPPED`. 
 
 <!-- check: alone -->
 ```python
-from horsies import Err, Failed, Ok, OutcomeCode, Succeeded, WorkflowHandle
+from horsies import Err, Failed, Ok, OutcomeCode, Succeeded, GraphWorkflowHandle
 
 
-def read_label(handle: WorkflowHandle[str]) -> str | None:
+def read_label(handle: GraphWorkflowHandle[str]) -> str | None:
     match handle.get(wait_ms=30000):
         case Ok(Succeeded(label)):
             return label
@@ -346,18 +346,18 @@ final = TaskNode(
 ### 3. Use OnError.PAUSE for Critical Workflows
 
 ```python
-from horsies import OnError, Ok, Result, TaskError, TaskNode
+from horsies import GraphWorkflowSpec, NoGraphOutput, OnError, Ok, Result, TaskError, TaskNode
 
 @app.task("review_step")
 def review_step() -> Result[str, TaskError]:
     return Ok("done")
 
-workflow = app.workflow(
-    "critical_pipeline",
-    nodes=[TaskNode(function=review_step, node_id="review")],
-    on_error=OnError.PAUSE,  # Stop for manual review on failure
-    definition_key="myapp.critical_pipeline.v1",
-)
+@app.graph_workflow_builder("critical_pipeline")
+def critical_pipeline() -> GraphWorkflowSpec[NoGraphOutput]:
+    return app.graph_workflow(
+        nodes=[TaskNode(function=review_step, node_id="review")],
+        on_error=OnError.PAUSE,  # Stop for manual review on failure
+    )
 ```
 
 ### 4. Explicit Output Task
@@ -365,27 +365,28 @@ workflow = app.workflow(
 <!-- check: skip partial -- uses names that the page does not define -->
 ```python
 # Designate which task's result is the workflow output
-workflow = app.workflow(
-    "pipeline",
-    nodes=[a, b, c, final],
-    output=final,  # workflow.get() returns final's result
-    definition_key="myapp.pipeline.v1",
-)
+@app.graph_workflow_builder("pipeline")
+def pipeline() -> GraphWorkflowSpec[Any]:
+    return app.graph_workflow(
+        nodes=[a, b, c, final],
+        output=final,  # workflow.get() returns final's result
+    )
 ```
 
 ## Result Keying
 
 ```python
-# Same task used twice
-fetch_a = TaskNode(function=fetch_data, kwargs={'url': "url_a"})  # index 0
-fetch_b = TaskNode(function=fetch_data, kwargs={'url': "url_b"})  # index 1
+from horsies import NodeKey
 
-spec = WorkflowSpec(
-    name="parallel_fetch",
-    nodes=[fetch_a, fetch_b],
-    broker=broker,
-    definition_key="myapp.parallel_fetch.v1",
-)
+# Same task used twice
+@app.graph_workflow_builder("parallel_fetch")
+def parallel_fetch() -> GraphWorkflowSpec[NoGraphOutput]:
+    fetch_a = TaskNode(function=fetch_data, kwargs={'url': "url_a"})  # index 0
+    fetch_b = TaskNode(function=fetch_data, kwargs={'url': "url_b"})  # index 1
+    return app.graph_workflow(nodes=[fetch_a, fetch_b])
+
+
+spec = parallel_fetch.build()
 
 # start_async() returns Ok(handle) or Err(WorkflowStartError)
 match await spec.start_async():
@@ -410,34 +411,34 @@ result_b = results["parallel_fetch:1"]  # Second fetch: a TaskOutcome
 # Typed access using handle.result_for(): a ReadResult
 # NOTE: result_for() / result_for_async() are non-blocking single queries.
 # Always wait for completion first.
-typed_a = handle.result_for(fetch_a)
-typed_b = handle.result_for(fetch_b)
+typed_a = handle.result_for(NodeKey("parallel_fetch:0"))
+typed_b = handle.result_for(NodeKey("parallel_fetch:1"))
 ```
 
 ## WorkflowContext
 
-Set `workflow_context_from` on the node, and declare `workflow_context: WorkflowContext | None` in the task. See [WorkflowContext](/horsies/concepts/workflows/workflow-semantics/#workflowcontext-type-safe-result-access) for its scope.
+Set `graph_context_from` on the node, and declare `graph_context: GraphContext | None` in the task. See [WorkflowContext](/horsies/concepts/workflows/workflow-semantics/#workflowcontext-type-safe-result-access) for its scope.
 
 <!-- check: skip partial -- uses names that the page does not define -->
 ```python
-from horsies import Err, Failed, Ok, Result, Succeeded, TaskError, TaskNode, TaskOutcome, WorkflowContext
+from horsies import Err, Failed, Ok, Result, Succeeded, TaskError, TaskNode, TaskOutcome, GraphContext
 
 node_a: TaskNode[int] = TaskNode(function=fetch_data, kwargs={'url': "url"})
 node_b: TaskNode[str] = TaskNode(function=transform, waits_for=[node_a], args_from={"data": node_a})
 node_c: TaskNode[Summary] = TaskNode(
     function=aggregate,
     waits_for=[node_a, node_b],
-    workflow_context_from=[node_a, node_b],  # Include both in context
+    graph_context_from=[node_a, node_b],  # Include both in context
 )
 
 @app.task(name="aggregate")
-def aggregate(*, workflow_context: WorkflowContext | None = None) -> Result[Summary, TaskError]:
-    if workflow_context is None:
+def aggregate(*, graph_context: GraphContext | None = None) -> Result[Summary, TaskError]:
+    if graph_context is None:
         return Err(TaskError(code="NO_CTX", message="Missing context"))
 
     # Type-safe access: result_for returns TaskOutcome[T, TaskError] matching the node's type
-    a_result: TaskOutcome[int, TaskError] = workflow_context.result_for(node_a)
-    b_result: TaskOutcome[str, TaskError] = workflow_context.result_for(node_b)
+    a_result: TaskOutcome[int, TaskError] = graph_context.result_for(node_a)
+    b_result: TaskOutcome[str, TaskError] = graph_context.result_for(node_b)
 
     match (a_result, b_result):
         case (Failed(error), _):
@@ -472,7 +473,7 @@ match a_result:
 <!-- check: skip partial -- uses names that the page does not define -->
 ```python
 key_a = node_a.key()  # NodeKey[int]
-result = workflow_context.result_for(key_a)
+result = graph_context.result_for(key_a)
 ```
 
 For dynamic workflows where node references are not available inside the task function, construct a `NodeKey` from the string ID:
@@ -483,7 +484,7 @@ from horsies import (
     Horsies,
     AppConfig, OutageTolerance,
     PostgresConfig,
-    WorkflowContext,
+    GraphContext,
     NodeKey,
     Err,
     Failed,
@@ -503,12 +504,12 @@ config = AppConfig(
 app = Horsies(config)
 
 @app.task("fan_in")
-def fan_in(*, workflow_context: WorkflowContext | None = None) -> Result[str, TaskError]:
-    if workflow_context is None:
+def fan_in(*, graph_context: GraphContext | None = None) -> Result[str, TaskError]:
+    if graph_context is None:
         return Err(TaskError(code="NO_CTX", message="Missing context"))
 
     i: int = 0
-    match workflow_context.result_for(NodeKey(f"save_{i}")):
+    match graph_context.result_for(NodeKey(f"save_{i}")):
         case Failed(error):
             return Err(error)
         case Succeeded():
@@ -530,11 +531,10 @@ or provide an explicit node_id.
 from horsies import node_id_from_text
 
 # Workflow name with spaces
-spec = app.workflow(
-    name="My Data Pipeline",
-    nodes=[a, b],
-    definition_key="myapp.my_data_pipeline.v1",
-)
+@app.graph_workflow_builder("My Data Pipeline")
+def my_data_pipeline() -> GraphWorkflowSpec[NoGraphOutput]:
+    return app.graph_workflow(nodes=[a, b])
+
 # Auto-generated node_ids: "My_Data_Pipeline:0", "My_Data_Pipeline:1"
 
 # node_id_from_text for your own use
@@ -543,13 +543,13 @@ safe_name = node_id_from_text("Hello World!")  # "Hello_World"
 
 ## WorkflowMetadata
 
-A task that needs only the workflow metadata declares a `WorkflowMetadata` parameter:
+A task that needs only the workflow metadata declares a `GraphMetadata` parameter:
 
 ```python
-from horsies import WorkflowMetadata
+from horsies import GraphMetadata
 
 @app.task(name="my_task")
-def my_task(*, workflow_meta: WorkflowMetadata | None = None) -> Result[str, TaskError]:
+def my_task(*, workflow_meta: GraphMetadata | None = None) -> Result[str, TaskError]:
     if workflow_meta:
         print(f"Running in workflow {workflow_meta.workflow_id}")
         print(f"Node index: {workflow_meta.node_index}")
@@ -557,7 +557,7 @@ def my_task(*, workflow_meta: WorkflowMetadata | None = None) -> Result[str, Tas
     return Ok("done")
 ```
 
-`WorkflowMetadata` is auto-injected if the task declares the parameter. Unlike `WorkflowContext`, it doesn't require `workflow_context_from`.
+`GraphMetadata` is auto-injected if the task declares the parameter. Unlike `GraphContext`, it doesn't require `graph_context_from`.
 
 ## What the Receiving Function Gets
 

@@ -80,8 +80,8 @@ async def test_args_from_single_dependency(broker: PostgresBroker) -> None:
         profile='isolated-1',
         ready_check=_make_ready_check(),
     ):
-        # spec_args_from_single: A produces 5, B doubles it to 10
-        handle = await start_ok_in_thread(wf_tasks.spec_args_from_single)
+        # builder_args_from_single: A produces 5, B doubles it to 10
+        handle = await start_ok_in_thread(wf_tasks.builder_args_from_single.build())
 
         status = await wait_for_workflow_completion(
             current_resources(broker).session_factory, str(handle.workflow_id), timeout_s=15.0
@@ -118,8 +118,8 @@ async def test_args_from_multiple_dependencies(broker: PostgresBroker) -> None:
         profile='isolated-1',
         ready_check=_make_ready_check(),
     ):
-        # spec_args_from_multi: A produces 10, B produces 20, C sums to 30
-        handle = await start_ok_in_thread(wf_tasks.spec_args_from_multi)
+        # builder_args_from_multi: A produces 10, B produces 20, C sums to 30
+        handle = await start_ok_in_thread(wf_tasks.builder_args_from_multi.build())
 
         status = await wait_for_workflow_completion(
             current_resources(broker).session_factory, str(handle.workflow_id), timeout_s=15.0
@@ -154,8 +154,8 @@ async def test_workflow_ctx_single_dependency(broker: PostgresBroker) -> None:
         profile='isolated-1',
         ready_check=_make_ready_check(),
     ):
-        # spec_ctx_single: A produces 42, B reads it via graph_context
-        handle = await start_ok_in_thread(wf_tasks.spec_ctx_single)
+        # builder_ctx_single: A produces 42, B reads it via graph_context
+        handle = await start_ok_in_thread(wf_tasks.builder_ctx_single.build())
 
         status = await wait_for_workflow_completion(
             current_resources(broker).session_factory, str(handle.workflow_id), timeout_s=15.0
@@ -190,8 +190,8 @@ async def test_workflow_ctx_multiple_dependencies(broker: PostgresBroker) -> Non
         profile='isolated-1',
         ready_check=_make_ready_check(),
     ):
-        # spec_ctx_multi: A produces 100, B produces 200, C sums via ctx to 300
-        handle = await start_ok_in_thread(wf_tasks.spec_ctx_multi)
+        # builder_ctx_multi: A produces 100, B produces 200, C sums via ctx to 300
+        handle = await start_ok_in_thread(wf_tasks.builder_ctx_multi.build())
 
         status = await wait_for_workflow_completion(
             current_resources(broker).session_factory, str(handle.workflow_id), timeout_s=15.0
@@ -226,8 +226,8 @@ async def test_failed_propagation(broker: PostgresBroker) -> None:
         profile='isolated-1',
         ready_check=_make_ready_check(),
     ):
-        # spec_failed_propagation: A fails with DELIBERATE_FAIL, B has allow_failed_dependencies=True
-        handle = await start_ok_in_thread(wf_tasks.spec_failed_propagation)
+        # builder_failed_propagation: A fails with DELIBERATE_FAIL, B has allow_failed_dependencies=True
+        handle = await start_ok_in_thread(wf_tasks.builder_failed_propagation.build())
 
         status = await wait_for_workflow_completion(
             current_resources(broker).session_factory, str(handle.workflow_id), timeout_s=15.0
@@ -277,9 +277,9 @@ async def test_skipped_propagation(broker: PostgresBroker) -> None:
         profile='isolated-1',
         ready_check=_make_ready_check(),
     ):
-        # spec_skipped_propagation: A fails, B is SKIPPED (no allow_failed_dependencies),
+        # builder_skipped_propagation: A fails, B is SKIPPED (no allow_failed_dependencies),
         # C has allow_failed_dependencies=True and should see UPSTREAM_SKIPPED for B
-        handle = await start_ok_in_thread(wf_tasks.spec_skipped_propagation)
+        handle = await start_ok_in_thread(wf_tasks.builder_skipped_propagation.build())
 
         status = await wait_for_workflow_completion(
             current_resources(broker).session_factory, str(handle.workflow_id), timeout_s=15.0
@@ -334,9 +334,9 @@ async def test_join_ctx_gating(broker: PostgresBroker) -> None:
         profile='isolated-2',
         ready_check=_make_ready_check(),
     ):
-        # spec_join_ctx_gating: A (100ms), B (300ms), C waits for both with join=any
+        # builder_join_ctx_gating: A (100ms), B (300ms), C waits for both with join=any
         # but graph_context_from=[B], so C must wait for B
-        handle = await start_ok_in_thread(wf_tasks.spec_join_ctx_gating)
+        handle = await start_ok_in_thread(wf_tasks.builder_join_ctx_gating.build())
 
         status = await wait_for_workflow_completion(
             current_resources(broker).session_factory, str(handle.workflow_id), timeout_s=15.0
@@ -390,9 +390,9 @@ async def test_mixed_args_from_and_ctx(broker: PostgresBroker) -> None:
         profile='isolated-2',
         ready_check=_make_ready_check(),
     ):
-        # spec_mixed_dataflow: A produces 7, B doubles (14), C produces 3
+        # builder_mixed_dataflow: A produces 7, B doubles (14), C produces 3
         # D receives B via args_from and C via graph_context
-        handle = await start_ok_in_thread(wf_tasks.spec_mixed_dataflow)
+        handle = await start_ok_in_thread(wf_tasks.builder_mixed_dataflow.build())
 
         status = await wait_for_workflow_completion(
             current_resources(broker).session_factory, str(handle.workflow_id), timeout_s=15.0
@@ -437,7 +437,7 @@ async def test_args_from_transitive_chain(broker: PostgresBroker) -> None:
         ready_check=_make_ready_check(),
     ):
         # A produces 3, B doubles to 6, C doubles to 12
-        handle = await start_ok_in_thread(wf_tasks.spec_args_from_chain)
+        handle = await start_ok_in_thread(wf_tasks.builder_args_from_chain.build())
 
         status = await wait_for_workflow_completion(
             current_resources(broker).session_factory, str(handle.workflow_id), timeout_s=15.0,
@@ -474,7 +474,7 @@ async def test_args_from_failed_dep_skips_and_fails_workflow(
         profile='isolated-1',
         ready_check=_make_ready_check(),
     ):
-        handle = await start_ok_in_thread(wf_tasks.spec_args_from_fail_workflow)
+        handle = await start_ok_in_thread(wf_tasks.builder_args_from_fail_workflow.build())
 
         status = await wait_for_workflow_completion(
             current_resources(broker).session_factory, str(handle.workflow_id), timeout_s=15.0,
@@ -511,7 +511,7 @@ async def test_args_from_dict_serialization(broker: PostgresBroker) -> None:
         profile='isolated-1',
         ready_check=_make_ready_check(),
     ):
-        handle = await start_ok_in_thread(wf_tasks.spec_args_from_dict)
+        handle = await start_ok_in_thread(wf_tasks.builder_args_from_dict.build())
 
         status = await wait_for_workflow_completion(
             current_resources(broker).session_factory, str(handle.workflow_id), timeout_s=15.0,
@@ -558,7 +558,7 @@ async def test_dual_injection_same_node(broker: PostgresBroker) -> None:
         profile='isolated-1',
         ready_check=_make_ready_check(),
     ):
-        handle = await start_ok_in_thread(wf_tasks.spec_dual_injection)
+        handle = await start_ok_in_thread(wf_tasks.builder_dual_injection.build())
 
         status = await wait_for_workflow_completion(
             current_resources(broker).session_factory, str(handle.workflow_id), timeout_s=15.0,

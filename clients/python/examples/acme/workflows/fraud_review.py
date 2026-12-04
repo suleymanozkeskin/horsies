@@ -16,13 +16,11 @@ intact and one instruction away from continuing.
 
 from __future__ import annotations
 
-from typing import Any, Final
+from typing import Final
 
 from horsies import (
-    Horsies,
     OnError,
     TaskNode,
-    WorkflowDefinition,
     GraphWorkflowSpec,
 )
 
@@ -31,49 +29,32 @@ from ..domain import PaymentRefund
 from ..tasks.payments import reconcile_payments, refund_payment
 
 
-class FraudReview(WorkflowDefinition[PaymentRefund]):
-    """Check the books, then refund a disputed order — with a human gate."""
-
-    name = 'fraud_review'
-    definition_key = 'acme.fraud_review.v1'
-
-    @classmethod
-    def build_with(
-        cls,
-        app: Horsies,
-        order_id: str,
-        amount_cents: int,
-        *_args: Any,
-        **_kwargs: Any,
-    ) -> GraphWorkflowSpec[PaymentRefund]:
-        """Build a fresh spec for one disputed order."""
-        reconcile = TaskNode(
-            function=reconcile_payments,
-            kwargs={'window': f'dispute-{order_id}'},
-            node_id='reconcile_payments',
-        )
-        refund = TaskNode(
-            function=refund_payment,
-            kwargs={'order_id': order_id, 'amount_cents': amount_cents},
-            waits_for=[reconcile],
-            node_id='refund_payment',
-        )
-        return app.workflow(
-            name=cls.name,
-            nodes=[reconcile, refund],
-            on_error=OnError.PAUSE,
-            output=refund,
-        )
-
-
 _CHECK_ORDER: Final[str] = 'ACME-CHECK-0001'
 
 
-@app.check_workflow_builder(cases=[{'order_id': _CHECK_ORDER, 'amount_cents': 4_900}])
+@app.graph_workflow_builder('fraud_review')
 def build_fraud_review(
     *,
     order_id: str,
     amount_cents: int,
 ) -> GraphWorkflowSpec[PaymentRefund]:
-    """Build the fraud-review DAG."""
-    return FraudReview.build_with(app, order_id=order_id, amount_cents=amount_cents)
+    """Check the books, then refund a disputed order — with a human gate."""
+    reconcile = TaskNode(
+        function=reconcile_payments,
+        kwargs={'window': f'dispute-{order_id}'},
+        node_id='reconcile_payments',
+    )
+    refund = TaskNode(
+        function=refund_payment,
+        kwargs={'order_id': order_id, 'amount_cents': amount_cents},
+        waits_for=[reconcile],
+        node_id='refund_payment',
+    )
+    return app.graph_workflow(
+        nodes=[reconcile, refund],
+        on_error=OnError.PAUSE,
+        output=refund,
+    )
+
+
+build_fraud_review.add_check_case(order_id=_CHECK_ORDER, amount_cents=4_900)

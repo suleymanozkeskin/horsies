@@ -28,7 +28,7 @@ if TYPE_CHECKING:
         RuntimeTaskFunction,
         TaskFunction,
     )
-    from .definition import WorkflowDefinition
+    from .builder import GraphWorkflowBuilder
 
 
 # =============================================================================
@@ -164,15 +164,15 @@ class TaskNode(Generic[OkT_co, CodeT_co]):
       tuple and a dict is a mappingproxy. It does not fit the declared types, so code
       that uses the values reads `wire_kwargs`
     """
-    waits_for: Sequence[TaskNode[Any, Any] | SubWorkflowNode[Any]] = field(
+    waits_for: Sequence[TaskNode[Any, Any] | GraphWorkflowNode[Any]] = field(
         default_factory=lambda: [],
     )
     """
-    - List of TaskNodes or SubWorkflowNodes that this task waits for
+    - List of TaskNodes or GraphWorkflowNodes that this task waits for
     - The node with the dependencies will wait for all dependencies to be terminal (COMPLETED/FAILED/SKIPPED)
     """
 
-    args_from: Mapping[str, TaskNode[Any, Any] | SubWorkflowNode[Any]] = field(
+    args_from: Mapping[str, TaskNode[Any, Any] | GraphWorkflowNode[Any]] = field(
         default_factory=lambda: {},
     )
     """
@@ -181,7 +181,7 @@ class TaskNode(Generic[OkT_co, CodeT_co]):
     - Task receives: def my_task(validated: TaskOutcome[A, E], transformed: TaskOutcome[B, E])
     """
 
-    graph_context_from: Sequence[TaskNode[Any, Any] | SubWorkflowNode[Any]] | None = None
+    graph_context_from: Sequence[TaskNode[Any, Any] | GraphWorkflowNode[Any]] | None = None
     """
     - Optional context: subset of dependencies to include in GraphContext
     - Only injected if task declares `graph_context: GraphContext | None` parameter
@@ -303,37 +303,31 @@ class TaskNode(Generic[OkT_co, CodeT_co]):
 
 
 # =============================================================================
-# SubWorkflowNode
+# GraphWorkflowNode
 # =============================================================================
 
 
 @dataclass(eq=False, repr=False)
-class SubWorkflowNode(Generic[OkT_co]):
+class GraphWorkflowNode(Generic[OkT_co]):
     """
-    A node that runs a child workflow as a composite task.
+    A node that runs the graph workflow of a registered builder as a child run.
 
-    The generic parameter OkT represents the child workflow's output type,
-    derived from WorkflowDefinition[OkT].
+    The generic parameter OkT is the output type of the child: the ``T`` of
+    the builder's ``GraphWorkflowSpec[T]``.
 
-    When the child workflow completes:
-    - COMPLETED: parent node receives Succeeded(output), a TaskOutcome[OkT, TaskError]
-    - FAILED: parent node receives Failed(ChildRunFailure) with its ChildRunSummary
+    When the child run ends:
+    - COMPLETED: the node gets Succeeded(output), a TaskOutcome[OkT, TaskError]
+    - FAILED: the node gets Failed(ChildRunFailure) with its ChildRunSummary
 
     Example:
-        class DataPipeline(WorkflowDefinition[ProcessedData]):
-            ...
-
-        pipeline: SubWorkflowNode[ProcessedData] = SubWorkflowNode(
-            workflow_definition=DataPipeline,
-            kwargs={"source_url": "https://..."},  # passed to build_with()
-        )
-        # Downstream: args_from={"data": pipeline} → TaskOutcome[ProcessedData, TaskError]
+        pipeline = data_pipeline.node(node_id="pipeline")(source_url="https://...")
+        # Downstream: args_from={"data": pipeline} -> TaskOutcome[ProcessedData, TaskError]
     """
 
-    workflow_definition: type[WorkflowDefinition[OkT_co]]
+    builder: GraphWorkflowBuilder[..., OkT_co]
     """
-    - The WorkflowDefinition subclass to run as a child workflow
-    - Must implement build_with() for parameterization
+    - The registered builder whose graph the child run executes
+    - The child is built when the node becomes ready, from the node inputs
     """
 
     args: tuple[Any, ...] = field(default_factory=tuple, init=False)
@@ -344,14 +338,14 @@ class SubWorkflowNode(Generic[OkT_co]):
 
     kwargs: Mapping[str, Any] = field(default_factory=lambda: {})
     """
-    - Keyword arguments passed to workflow_definition.build_with(app, **kwargs)
+    - The inputs of the builder: keyword arguments of its function
     - Use with args_from to inject upstream results as parameters
     - A spec replaces them with a frozen snapshot for inspection, where a list is a
       tuple and a dict is a mappingproxy. It does not fit the declared types, so code
       that uses the values reads `wire_kwargs`
     """
 
-    waits_for: Sequence[TaskNode[Any, Any] | SubWorkflowNode[Any]] = field(
+    waits_for: Sequence[TaskNode[Any, Any] | GraphWorkflowNode[Any]] = field(
         default_factory=lambda: [],
     )
     """
@@ -360,19 +354,19 @@ class SubWorkflowNode(Generic[OkT_co]):
     - Same semantics as TaskNode.waits_for
     """
 
-    args_from: Mapping[str, TaskNode[Any, Any] | SubWorkflowNode[Any]] = field(
+    args_from: Mapping[str, TaskNode[Any, Any] | GraphWorkflowNode[Any]] = field(
         default_factory=lambda: {},
     )
     """
     - Maps kwarg names to upstream nodes for data injection
-    - Injected as TaskOutcome into build_with() kwargs
+    - Injected as TaskOutcome into the inputs of the builder
     - Example: args_from={"input_data": fetch_node} → kwargs["input_data"] = TaskOutcome[T, E]
     """
 
-    graph_context_from: Sequence[TaskNode[Any, Any] | SubWorkflowNode[Any]] | None = None
+    graph_context_from: Sequence[TaskNode[Any, Any] | GraphWorkflowNode[Any]] | None = None
     """
     - Optional context: subset of dependencies to include in GraphContext
-    - For SubWorkflowNodes: access via ctx.summary_for(node) → ChildRunSummary
+    - For GraphWorkflowNodes: access via ctx.summary_for(node) → ChildRunSummary
     """
 
     join: Literal['all', 'any', 'quorum'] = 'all'
@@ -432,7 +426,7 @@ class SubWorkflowNode(Generic[OkT_co]):
     def __eq__(self, other: object) -> bool:
         if other.__class__ is not self.__class__:
             return NotImplemented
-        return _nodes_equal(self, cast('SubWorkflowNode[Any]', other))
+        return _nodes_equal(self, cast('GraphWorkflowNode[Any]', other))
 
     def __repr__(self) -> str:
         return _node_repr(self)
@@ -456,15 +450,15 @@ class SubWorkflowNode(Generic[OkT_co]):
         object.__delattr__(self, name)
 
     @property
-    def workflow_name(self) -> str:
-        """The workflow name of the child workflow definition."""
-        return self.workflow_definition.name
+    def builder_name(self) -> str:
+        """The registered name of the child builder."""
+        return self.builder.name
 
     def key(self) -> NodeKey[OkT_co]:
         """Return a typed NodeKey for this subworkflow node."""
         if self.node_id is None:
             raise WorkflowValidationError(
-                'SubWorkflowNode node_id is not set. Ensure GraphWorkflowSpec assigns node_id '
+                'GraphWorkflowNode node_id is not set. Ensure GraphWorkflowSpec assigns node_id '
                 'or provide an explicit node_id.',
                 code=HorsiesErrorCode.WORKFLOW_INVALID_NODE_ID,
                 help_text='set node_id on the node, or read its key after a GraphWorkflowSpec holds it',
@@ -472,7 +466,7 @@ class SubWorkflowNode(Generic[OkT_co]):
         return NodeKey(self.node_id)
 
 
-AnyNode = TaskNode[Any, Any] | SubWorkflowNode[Any]
+AnyNode = TaskNode[Any, Any] | GraphWorkflowNode[Any]
 """
 Type alias for any node type
 """
@@ -483,8 +477,8 @@ def node_target_name(node: AnyNode) -> str:
     match node:
         case TaskNode():
             return node.task_name
-        case SubWorkflowNode():
-            return node.workflow_name
+        case GraphWorkflowNode():
+            return node.builder_name
         case _ as unreachable:
             assert_never(unreachable)
 
@@ -524,7 +518,7 @@ class SuccessCase:
     required: Sequence[AnyNode]
     """
     - All nodes in this list must be COMPLETED for the case to be satisfied
-    - A node is a TaskNode or a SubWorkflowNode
+    - A node is a TaskNode or a GraphWorkflowNode
     """
 
     _frozen: bool = field(default=False, init=False, repr=False, compare=False)
@@ -571,7 +565,7 @@ class SuccessPolicy:
 
     optional: Sequence[AnyNode] | None = None
     """
-    - Declarative: records which nodes (TaskNode or SubWorkflowNode) may fail.
+    - Declarative: records which nodes (TaskNode or GraphWorkflowNode) may fail.
     - It has no runtime effect. A node that no case requires does not change the
       result, with or without this field. Spec validation checks that each node
       is in the workflow.

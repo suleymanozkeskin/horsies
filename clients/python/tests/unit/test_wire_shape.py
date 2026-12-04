@@ -1,4 +1,4 @@
-"""The definition check: what `@app.task` and a `SubWorkflowNode` refuse.
+"""The definition check: what `@app.task`, a graph workflow builder and a `GraphWorkflowNode` refuse.
 
 A shape can be spelled in many ways. Each rule is tested on each spelling, and on
 the valid shapes beside it, so that a rule does not refuse too much.
@@ -65,7 +65,7 @@ from horsies import (
 )
 from horsies.core.codec import wire_shape
 from horsies.core.codec.kwargs import (
-    decode_subworkflow_kwargs,
+    decode_builder_inputs,
     fill_omitted_defaults,
     resolve_producer_kwarg_binding,
     resolve_hints_and_sig,
@@ -86,12 +86,12 @@ from horsies.core.errors import HorsiesErrorCode, WorkflowValidationError
 from horsies.core.models.payload import PayloadPolicy
 from horsies.core.models.task_send_types import TaskSendValidationFailed
 from horsies.core.models.workflow import (
-    SubWorkflowNode,
+    GraphWorkflowNode,
     TaskNode,
     GraphContext,
-    WorkflowDefinition,
     GraphWorkflowSpec,
 )
+from horsies.core.models.workflow.builder import GraphWorkflowBuilder
 from horsies.core.models.schedule import IntervalSchedule, TaskSchedule
 from horsies.core.scheduler.validation import _encode_schedule_kwargs
 from horsies.core.task_decorator import create_task_wrapper
@@ -1309,21 +1309,29 @@ def _real_app() -> Horsies:
     )
 
 
-def _child(annotation: object, *, key: str) -> Any:
-    class Child(WorkflowDefinition[int]):
-        name = key
-        definition_key = f'tests.wire_shape.{key}'
+def _child_function(annotation: object, *, key: str) -> Any:
+    """A builder function with one input `value` of the given annotation."""
 
-        @classmethod
-        def build_with(cls, app: Any, *, value: Any = None) -> Any:
-            raise AssertionError('not built')
+    def child_graph(*, value: Any = None) -> Any:
+        raise AssertionError('not built')
 
-    Child._original_build_with.__annotations__ = {'value': annotation}
-    return Child
+    child_graph.__name__ = key
+    child_graph.__annotations__ = {'value': annotation}
+    return child_graph
+
+
+def _register(app: Horsies, name: str, function: Any) -> None:
+    """Register ``function`` as the builder ``name`` on ``app``."""
+    _ = app.graph_workflow_builder(name)(function)
+
+
+def _unregistered(name: str, function: Any) -> GraphWorkflowBuilder[..., Any]:
+    """A builder with no app: registration checks are not run."""
+    return GraphWorkflowBuilder(name=name, function=function)
 
 
 @pytest.mark.unit
-class TestBuildWithBoundary:
+class TestBuilderInputBoundary:
     @pytest.mark.parametrize(
         ('annotation', 'key'),
         [
@@ -1335,115 +1343,109 @@ class TestBuildWithBoundary:
             (Open, 'extra_allow'),
         ],
     )
-    def test_a_banned_type_is_refused_at_the_node(
+    def test_a_banned_type_is_refused_at_registration(
         self,
         annotation: object,
         key: str,
     ) -> None:
+        app = _real_app()
+
         with pytest.raises(WorkflowValidationError) as refused:
-            GraphWorkflowSpec(
-                name='parent',
-                nodes=[SubWorkflowNode(workflow_definition=_child(annotation, key=key))],
-            )
+            app.graph_workflow_builder(key)(_child_function(annotation, key=key))
 
         assert refused.value.code is HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE
 
     def test_a_valid_type_passes(self) -> None:
-        GraphWorkflowSpec(
-            name='parent',
-            nodes=[SubWorkflowNode(workflow_definition=_child(Optional[int], key='valid'))],
+        app = _real_app()
+        builder = app.graph_workflow_builder('valid')(
+            _child_function(Optional[int], key='valid'),
         )
 
-    def test_a_bad_default_is_refused_at_the_node(self) -> None:
-        class Child(WorkflowDefinition[int]):
-            name = 'bad_default_child'
-            definition_key = 'tests.wire_shape.bad_default'
+        GraphWorkflowSpec(name='parent', nodes=[GraphWorkflowNode(builder=builder)])
 
-            @classmethod
-            def build_with(cls, app: Any, *, value: int = 'x') -> Any:  # type: ignore[assignment]
-                raise AssertionError('not built')
+    def test_a_bad_default_is_refused_at_registration(self) -> None:
+        app = _real_app()
+
+        def bad_default_child(*, value: int = 'x') -> Any:  # type: ignore[assignment]
+            raise AssertionError('not built')
 
         with pytest.raises(WorkflowValidationError):
-            GraphWorkflowSpec(name='parent', nodes=[SubWorkflowNode(workflow_definition=Child)])
+            app.graph_workflow_builder('bad_default_child')(bad_default_child)
 
-    def test_variadics_and_positional_parameters_pass(self) -> None:
-        class Child(WorkflowDefinition[int]):
-            name = 'variadic_child'
-            definition_key = 'tests.wire_shape.variadic'
+    def test_a_positional_parameter_is_refused(self) -> None:
+        app = _real_app()
 
-            @classmethod
-            def build_with(cls, app: Any, value: int = 1, *args: Any, **params: Any) -> Any:
-                raise AssertionError('not built')
+        def positional_child(value: int = 1) -> Any:
+            raise AssertionError('not built')
 
-        GraphWorkflowSpec(name='parent', nodes=[SubWorkflowNode(workflow_definition=Child)])
+        with pytest.raises(WorkflowValidationError) as refused:
+            app.graph_workflow_builder('positional_child')(positional_child)
 
-    def test_a_top_level_build_with_is_not_checked(self) -> None:
-        class Client:
-            pass
+        assert refused.value.code is HorsiesErrorCode.WORKFLOW_POSITIONAL_ARGS_NOT_SUPPORTED
 
-        class Child(WorkflowDefinition[int]):
-            name = 'top_level_child'
-            definition_key = 'tests.wire_shape.top_level'
+    def test_variadic_parameters_are_refused(self) -> None:
+        app = _real_app()
 
-            @classmethod
-            def build_with(cls, app: Any, client: Client | None = None) -> Any:
-                raise AssertionError('not built')
+        def variadic_child(*args: int, **params: int) -> Any:
+            raise AssertionError('not built')
 
-        assert issubclass(Child, WorkflowDefinition)
+        with pytest.raises(WorkflowValidationError) as refused:
+            app.graph_workflow_builder('variadic_child')(variadic_child)
 
-    def test_hints_that_do_not_resolve_are_refused_at_the_node(self) -> None:
-        class Child(WorkflowDefinition[int]):
-            name = 'unresolved_child'
-            definition_key = 'tests.wire_shape.unresolved'
+        assert refused.value.code is HorsiesErrorCode.WORKFLOW_POSITIONAL_ARGS_NOT_SUPPORTED
 
-            @classmethod
-            def build_with(cls, app: 'Horsies', *, when: 'NotDefinedHere') -> Any:  # type: ignore[name-defined]  # noqa: F821
-                raise AssertionError('not built')
+    def test_hints_that_do_not_resolve_are_refused_at_registration(self) -> None:
+        app = _real_app()
+
+        def unresolved_child(*, when: 'NotDefinedHere') -> Any:  # type: ignore[name-defined]  # noqa: F821
+            raise AssertionError('not built')
+
+        with pytest.raises(WorkflowValidationError) as refused:
+            _register(app, 'unresolved_child', unresolved_child)
+
+        assert 'NotDefinedHere' in str(refused.value)
+
+    def test_a_node_of_a_builder_whose_hints_do_not_resolve_is_refused(self) -> None:
+        def unresolved_node_child(*, when: 'NotDefinedHere') -> Any:  # type: ignore[name-defined]  # noqa: F821
+            raise AssertionError('not built')
+
+        builder = _unregistered('unresolved_node_child', unresolved_node_child)
 
         with pytest.raises(WorkflowValidationError) as refused:
             GraphWorkflowSpec(
                 name='parent',
-                nodes=[SubWorkflowNode(workflow_definition=Child, kwargs={'when': 'x'})],
+                nodes=[GraphWorkflowNode(builder=builder, kwargs={'when': 'x'})],
             )
 
-        assert 'NotDefinedHere' in ' '.join(refused.value.notes)
+        assert refused.value.code is HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE
 
     def test_hints_that_do_not_resolve_do_not_fall_to_json(self) -> None:
-        class Child(WorkflowDefinition[int]):
-            name = 'unresolved_wire_child'
-            definition_key = 'tests.wire_shape.unresolved_wire'
+        def unresolved_wire_child(*, when: 'NotDefinedHere') -> Any:  # type: ignore[name-defined]  # noqa: F821
+            raise AssertionError('not built')
 
-            @classmethod
-            def build_with(cls, app: Any, *, when: 'NotDefinedHere') -> Any:  # type: ignore[name-defined]  # noqa: F821
-                raise AssertionError('not built')
+        builder = _unregistered('unresolved_wire_child', unresolved_wire_child)
 
         with pytest.raises(Exception, match='do not resolve'):
-            decode_subworkflow_kwargs(Child, {'when': 'not a date'})
+            decode_builder_inputs(builder, {'when': 'not a date'})
 
-    def test_the_app_type_resolves_under_type_checking(self) -> None:
-        class Child(WorkflowDefinition[int]):
-            name = 'type_checking_child'
-            definition_key = 'tests.wire_shape.type_checking'
+    def test_the_return_type_resolves_under_type_checking(self) -> None:
+        def type_checking_child(*, when: datetime.datetime) -> 'GraphWorkflowSpec[int]':
+            raise AssertionError('not built')
 
-            @classmethod
-            def build_with(cls, app: 'GraphWorkflowSpec', *, when: datetime.datetime) -> Any:
-                raise AssertionError('not built')
+        builder = _unregistered('type_checking_child', type_checking_child)
 
         with patch.dict(globals()):
             del globals()['GraphWorkflowSpec']
             with pytest.raises(Exception, match='when'):
-                decode_subworkflow_kwargs(Child, {'when': 'not a date'})
+                decode_builder_inputs(builder, {'when': 'not a date'})
 
     def test_a_return_annotation_under_type_checking_passes(self) -> None:
-        class Child(WorkflowDefinition[int]):
-            name = 'return_only_child'
-            definition_key = 'tests.wire_shape.return_only'
+        def return_only_child(*, value: int = 1) -> 'NotDefinedHere':  # type: ignore[name-defined]  # noqa: F821
+            raise AssertionError('not built')
 
-            @classmethod
-            def build_with(cls, app: Any, *, value: int = 1) -> 'NotDefinedHere':  # type: ignore[name-defined]  # noqa: F821
-                raise AssertionError('not built')
+        builder = _unregistered('return_only_child', return_only_child)
 
-        GraphWorkflowSpec(name='parent', nodes=[SubWorkflowNode(workflow_definition=Child)])
+        GraphWorkflowSpec(name='parent', nodes=[GraphWorkflowNode(builder=builder)])
 
     def test_a_decorator_from_another_module_is_followed(self) -> None:
         decorators = types.ModuleType('wire_shape_decorators')
@@ -1462,81 +1464,24 @@ class TestBuildWithBoundary:
             'from __future__ import annotations\n'
             'from typing import Any\n'
             '@keep\n'
-            'def build_with(cls, app: Any, *, value: int = 1) -> Any:\n'
+            'def decorated_child(*, value: int = 1) -> Any:\n'
             '    raise AssertionError\n',
             source.__dict__,
         )
+        builder: GraphWorkflowBuilder[..., Any] = GraphWorkflowBuilder(
+            name='decorated_child', function=source.decorated_child,
+        )
 
-        class Child(WorkflowDefinition[int]):
-            name = 'decorated_child'
-            definition_key = 'tests.wire_shape.decorated'
-            build_with = classmethod(source.build_with)
-
-        GraphWorkflowSpec(name='parent', nodes=[SubWorkflowNode(workflow_definition=Child)])
-
-    def test_the_app_parameter_can_have_any_name(self) -> None:
-        class Child(WorkflowDefinition[int]):
-            name = 'renamed_app_child'
-            definition_key = 'tests.wire_shape.renamed_app'
-
-            @classmethod
-            def build_with(cls, horsies_app: Any, *, value: int = 1) -> Any:
-                raise AssertionError('not built')
-
-        GraphWorkflowSpec(name='parent', nodes=[SubWorkflowNode(workflow_definition=Child)])
-
-    def test_the_first_parameter_can_have_any_name(self) -> None:
-        class Child(WorkflowDefinition[int]):
-            name = 'renamed_cls_child'
-            definition_key = 'tests.wire_shape.renamed_cls'
-
-            @classmethod
-            def build_with(klass, app: Any, *, value: int = 1) -> Any:
-                raise AssertionError('not built')
-
-        GraphWorkflowSpec(name='parent', nodes=[SubWorkflowNode(workflow_definition=Child)])
-
-    def test_the_boot_check_finds_a_class_level_node(self) -> None:
-        class Child(WorkflowDefinition[int]):
-            name = 'boot_child'
-            definition_key = 'tests.wire_shape.boot_child'
-
-            @classmethod
-            def build_with(cls, app: Any, *, value: Any = None) -> Any:
-                raise AssertionError('not built')
-
-        class Parent:
-            child = SubWorkflowNode(workflow_definition=Child)
-
-        app = _real_app()
-        with patch.object(app, '_discovered_task_modules', ['boot_module']), patch.object(
-            app,
-            '_resolve_imported_module',
-            return_value=types.ModuleType('boot_module'),
-        ), patch.object(
-            app,
-            '_collect_module_workflow_definitions',
-            return_value=[Parent],
-        ), patch.object(Parent, '_require_definition_key', create=True):
-            errors = app._check_workflow_definitions()
-
-        assert [error.code for error in errors] == [
-            HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE,
-        ]
+        GraphWorkflowSpec(name='parent', nodes=[GraphWorkflowNode(builder=builder)])
 
 
 @pytest.mark.unit
 class TestDefinitionOfAny:
-    def _child(self, key: str) -> Any:
-        class Child(WorkflowDefinition[Any]):
-            name = key
-            definition_key = f'tests.wire_shape.{key}'
+    def _child(self, key: str) -> GraphWorkflowBuilder[..., Any]:
+        def child_graph() -> GraphWorkflowSpec[Any]:
+            raise AssertionError('not built')
 
-            @classmethod
-            def build_with(cls, app: Any, *args: Any, **params: Any) -> Any:
-                raise AssertionError('not built')
-
-        return Child
+        return GraphWorkflowBuilder(name=key, function=child_graph)
 
     def test_it_cannot_feed_args_from(self) -> None:
         app = _real_app()
@@ -1549,7 +1494,7 @@ class TestDefinitionOfAny:
                 case Failed(error=error):
                     return Err(error)
 
-        source = SubWorkflowNode(workflow_definition=self._child('any_source'))
+        source = GraphWorkflowNode(builder=self._child('any_source'))
         node = TaskNode(function=target, waits_for=[source], args_from={'value': source})
 
         with pytest.raises(WorkflowValidationError) as refused:
@@ -1558,7 +1503,7 @@ class TestDefinitionOfAny:
         assert refused.value.code is HorsiesErrorCode.WORKFLOW_ARGS_FROM_TYPE_MISMATCH
 
     def test_it_cannot_be_an_output(self) -> None:
-        node = SubWorkflowNode(workflow_definition=self._child('any_output'))
+        node = GraphWorkflowNode(builder=self._child('any_output'))
 
         with pytest.raises(WorkflowValidationError) as refused:
             GraphWorkflowSpec(name='parent', nodes=[node], output=node)
@@ -1566,14 +1511,12 @@ class TestDefinitionOfAny:
         assert refused.value.code is HorsiesErrorCode.WORKFLOW_OUTPUT_TYPE_MISMATCH
 
     def test_annotated_any_cannot_feed_args_from_or_be_an_output(self) -> None:
-        class Child(WorkflowDefinition[Annotated[Any, 'note']]):
-            name = 'annotated_any'
-            definition_key = 'tests.wire_shape.annotated_any'
+        def annotated_any() -> GraphWorkflowSpec[Annotated[Any, 'note']]:
+            raise AssertionError('not built')
 
-            @classmethod
-            def build_with(cls, app: Any, *args: Any, **params: Any) -> Any:
-                raise AssertionError('not built')
-
+        child: GraphWorkflowBuilder[..., Any] = GraphWorkflowBuilder(
+            name='annotated_any', function=annotated_any,
+        )
         app = _real_app()
 
         @app.task('annotated_any_target')
@@ -1584,14 +1527,14 @@ class TestDefinitionOfAny:
                 case Failed(error=error):
                     return Err(error)
 
-        source = SubWorkflowNode(workflow_definition=Child)
+        source = GraphWorkflowNode(builder=child)
         node = TaskNode(function=target, waits_for=[source], args_from={'value': source})
 
         with pytest.raises(WorkflowValidationError) as refused:
             GraphWorkflowSpec(name='parent', nodes=[source, node])
         assert refused.value.code is HorsiesErrorCode.WORKFLOW_ARGS_FROM_TYPE_MISMATCH
 
-        output = SubWorkflowNode(workflow_definition=Child)
+        output = GraphWorkflowNode(builder=child)
         with pytest.raises(WorkflowValidationError) as refused:
             GraphWorkflowSpec(name='parent', nodes=[output], output=output)
         assert refused.value.code is HorsiesErrorCode.WORKFLOW_OUTPUT_TYPE_MISMATCH
@@ -1599,7 +1542,7 @@ class TestDefinitionOfAny:
     def test_it_can_run_with_no_consumer(self) -> None:
         GraphWorkflowSpec(
             name='parent',
-            nodes=[SubWorkflowNode(workflow_definition=self._child('any_alone'))],
+            nodes=[GraphWorkflowNode(builder=self._child('any_alone'))],
         )
 
 

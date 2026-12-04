@@ -66,6 +66,7 @@ from horsies.monitoring import (
     task_status_counts,
 )
 from horsies.web.schema import SchemaProbe
+from tests.graph_builders import build_graph
 
 pytestmark = [pytest.mark.unit]
 
@@ -373,7 +374,7 @@ class TestAppLiveCheck:
 
 def _spec() -> GraphWorkflowSpec[int]:
     node = TaskNode(function=value_task, kwargs={'value': 1})
-    return _APP.workflow('refusals.flow', [node], output=node, definition_key='refusals.flow.v1')
+    return build_graph(_APP, 'refusals.flow', nodes=[node], output=node)
 
 
 class TestWorkflowStart:

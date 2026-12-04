@@ -17,19 +17,19 @@ Use this page for the exact method signatures and return types used by workflows
 | Attribute / Method | Type / Signature | Description |
 |---|---|---|
 | `.name` | `str` | Workflow name |
-| `.nodes` | `Sequence[TaskNode[Any] \| SubWorkflowNode[Any]]` | All nodes in the DAG |
+| `.nodes` | `Sequence[TaskNode[Any] \| GraphWorkflowNode[Any]]` | All nodes in the DAG |
 | `.on_error` | `OnError` | Error policy (`FAIL` or `PAUSE`) |
-| `.output` | `TaskNode[Any] \| SubWorkflowNode[Any] \| None` | Output node for `handle.get()` |
+| `.output` | `TaskNode[Any] \| GraphWorkflowNode[Any] \| None` | Output node for `handle.get()` |
 | `.success_policy` | `SuccessPolicy \| None` | Custom success criteria |
 | `.resend_on_transient_error` | `bool` | Auto-retry transient start errors (default `False`) |
-| `.start(workflow_id=None)` | `(str \| None) -> WorkflowStartResult[WorkflowHandle[T]]` | Start workflow (sync) |
-| `.start_async(workflow_id=None)` | `(str \| None) -> WorkflowStartResult[WorkflowHandle[T]]` | Start workflow (async) |
-| `.resend_start(error)` | `(WorkflowStartResendable) -> WorkflowStartResult[WorkflowHandle[T]]` | Start again after a failed start (sync) |
-| `.resend_start_async(error)` | `(WorkflowStartResendable) -> WorkflowStartResult[WorkflowHandle[T]]` | Start again after a failed start (async) |
+| `.start(workflow_id=None)` | `(str \| None) -> WorkflowStartResult[GraphWorkflowHandle[T]]` | Start workflow (sync) |
+| `.start_async(workflow_id=None)` | `(str \| None) -> WorkflowStartResult[GraphWorkflowHandle[T]]` | Start workflow (async) |
+| `.resend_start(error)` | `(WorkflowStartResendable) -> WorkflowStartResult[GraphWorkflowHandle[T]]` | Start again after a failed start (sync) |
+| `.resend_start_async(error)` | `(WorkflowStartResendable) -> WorkflowStartResult[GraphWorkflowHandle[T]]` | Start again after a failed start (async) |
 
 ### Module-Level Start Functions
 
-For cases where you have a `WorkflowSpec` and a `PostgresBroker` separately (e.g., in tests or custom orchestration), use the module-level functions:
+For cases where you have a `GraphWorkflowSpec` and a `PostgresBroker` separately (e.g., in tests or custom orchestration), use the module-level functions:
 
 ```python
 import uuid
@@ -45,8 +45,8 @@ result = await start_workflow_async(spec, broker)
 
 | Function | Signature |
 |---|---|
-| `start_workflow(spec, broker, workflow_id=None, sent_at=None, *, resend_on_transient_error=False)` | `-> WorkflowStartResult[WorkflowHandle[T]]` |
-| `start_workflow_async(spec, broker, workflow_id=None, sent_at=None, *, resend_on_transient_error=False)` | `-> WorkflowStartResult[WorkflowHandle[T]]` |
+| `start_workflow(spec, broker, workflow_id=None, sent_at=None, *, resend_on_transient_error=False)` | `-> WorkflowStartResult[GraphWorkflowHandle[T]]` |
+| `start_workflow_async(spec, broker, workflow_id=None, sent_at=None, *, resend_on_transient_error=False)` | `-> WorkflowStartResult[GraphWorkflowHandle[T]]` |
 
 These are equivalent to `spec.start()` / `spec.start_async()` but allow passing a broker explicitly instead of relying on the one attached to the spec.
 
@@ -58,7 +58,7 @@ Returned by `.start()`, `.start_async()`, `start_workflow()`, and `start_workflo
 
 | Outcome | Type | Description |
 |---|---|---|
-| Success | `Ok(WorkflowHandle[T])` | Workflow created and root tasks enqueued |
+| Success | `Ok(GraphWorkflowHandle[T])` | Workflow created and root tasks enqueued |
 | Failure | `Err(WorkflowStartError)` | Start failed; match on the variant |
 
 **WorkflowStartError variants:**
@@ -142,24 +142,24 @@ match spec.start():
 
 | Attribute / Method | Type / Signature | Description |
 |---|---|---|
-| `app.workflow_handle(workflow_id)` | `(str) -> Result[WorkflowHandle[Any], WorkflowHandleInvalidWorkflowId]` | The handle of a workflow id text on the broker of the app, or `WorkflowHandleInvalidWorkflowId` when the text is not a UUID. Reads nothing |
+| `app.workflow_handle(workflow_id)` | `(str) -> Result[GraphWorkflowHandle[Any], WorkflowHandleInvalidWorkflowId]` | The handle of a workflow id text on the broker of the app, or `WorkflowHandleInvalidWorkflowId` when the text is not a UUID. Reads nothing |
 | `.workflow_id` | `uuid.UUID` | Workflow id; `str(handle.workflow_id)` is its canonical text |
 | `.status()` / `.status_async()` | `-> HandleResult[WorkflowStatus]` | Current workflow status |
 | `.get()` / `.get_async()` | `(wait_ms: int \| None) -> ReadResult[OutT, TaskError]` | Block until completion or timeout. The outcome is in `Ok(...)`. A read failure is in `Err(ReadError)`, for example `Err(ReadWaitTimeout(...))`. A COMPLETED workflow whose output node is SKIPPED returns `Ok(Failed(task_error))` with `RUN_OUTPUT_SKIPPED`: see [Output Node Under a Success Policy](/horsies/concepts/workflows/workflow-semantics/#output-node-under-a-success-policy) |
 | `.results()` / `.results_async()` | `-> HandleResult[dict[str, TaskOutcome[Any, TaskError]]]` | All results keyed by node_id; `Ok({})` before any node has a result, `WorkflowHandleNotFound` when no workflow has the id |
 | `.result_for()` / `.result_for_async()` | `(TaskNode[T] \| NodeKey[T]) -> ReadResult[T, TaskError]` | Single node result (non-blocking). An id that no workflow has is `Err(ReadWorkflowNotFound(...))`, a node id that the workflow does not have is `Err(ReadNodeNotFound(...))`, and a node with no stored result yet is `Err(ReadResultNotReady(...))`. A node of a source that this process does not register reads its stored error as `Ok(Failed(task_error))`; its stored value needs the registered type, so it is `Err(ReadResultDeserializationError(...))` |
-| `.nodes()` / `.nodes_async()` | `-> HandleResult[list[WorkflowNodeInfo]]` | State of every node of the workflow; `WorkflowHandleNotFound` when no workflow has the id |
+| `.nodes()` / `.nodes_async()` | `-> HandleResult[list[GraphNodeInfo]]` | State of every node of the workflow; `WorkflowHandleNotFound` when no workflow has the id |
 | `.cancel()` / `.cancel_async()` | `-> HandleResult[None]` | Cancel workflow |
 | `.pause()` / `.pause_async()` | `-> HandleResult[bool]` | Pause running workflow |
 | `.resume()` / `.resume_async()` | `-> HandleResult[bool]` | Resume paused workflow |
 
-`WorkflowHandle(workflow_id=..., broker=...)` takes a `uuid.UUID`. `app.workflow_handle()` parses a text once: every spelling that `uuid.UUID` accepts (upper case, braces, `urn:uuid:`, no hyphens) gives the same UUID. Text that is not a UUID is `WorkflowHandleInvalidWorkflowId` with `message`, `workflow_id_text` (the text as given) and `exception` (the `ValueError` of `uuid.UUID`); the same text gives the same error. It is not a `WorkflowHandleError` variant.
+`GraphWorkflowHandle(workflow_id=..., broker=...)` takes a `uuid.UUID`. `app.workflow_handle()` parses a text once: every spelling that `uuid.UUID` accepts (upper case, braces, `urn:uuid:`, no hyphens) gives the same UUID. Text that is not a UUID is `WorkflowHandleInvalidWorkflowId` with `message`, `workflow_id_text` (the text as given) and `exception` (the `ValueError` of `uuid.UUID`); the same text gives the same error. It is not a `WorkflowHandleError` variant.
 
 ### HandleResult
 
 `HandleResult[T] = Result[T, WorkflowHandleError]`
 
-Returned by the `WorkflowHandle` methods `.status()`, `.results()`, `.nodes()`, `.cancel()`, `.pause()`, `.resume()` and their `*_async` forms, and by `pause_workflow_async()`, `resume_workflow_async()`, `pause_workflow()` and `resume_workflow()`. These four functions take the workflow id as a `uuid.UUID`. `.get()` and `.result_for()` do not return a `HandleResult`: they return a `ReadResult`.
+Returned by the `GraphWorkflowHandle` methods `.status()`, `.results()`, `.nodes()`, `.cancel()`, `.pause()`, `.resume()` and their `*_async` forms, and by `pause_workflow_async()`, `resume_workflow_async()`, `pause_workflow()` and `resume_workflow()`. These four functions take the workflow id as a `uuid.UUID`. `.get()` and `.result_for()` do not return a `HandleResult`: they return a `ReadResult`.
 
 **WorkflowHandleError variants:**
 
@@ -205,7 +205,7 @@ match handle.resume():
 | `.started_at` | `datetime \| None` | When execution started |
 | `.completed_at` | `datetime \| None` | When execution completed |
 | `.sub_workflow_id` | `str \| None` | Child workflow id when the node is a subworkflow node; `None` otherwise |
-| `.sub_workflow_summary` | `SubWorkflowSummary[Any] \| None` | Summary of the child workflow when the node is a subworkflow node; `None` otherwise |
+| `.sub_workflow_summary` | `ChildRunSummary[Any] \| None` | Summary of the child workflow when the node is a subworkflow node; `None` otherwise |
 
 ### TaskFunction.node()
 
@@ -220,9 +220,9 @@ The `.node()` method on task functions returns a `NodeFactory` for type-safe `Ta
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
-| `waits_for` | `Sequence[TaskNode \| SubWorkflowNode]` | `None` | Dependencies |
-| `args_from` | `dict[str, TaskNode \| SubWorkflowNode]` | `None` | Result injection mapping |
-| `workflow_context_from` | `Sequence[TaskNode \| SubWorkflowNode]` | `None` | Context sources |
+| `waits_for` | `Sequence[TaskNode \| GraphWorkflowNode]` | `None` | Dependencies |
+| `args_from` | `dict[str, TaskNode \| GraphWorkflowNode]` | `None` | Result injection mapping |
+| `graph_context_from` | `Sequence[TaskNode \| GraphWorkflowNode]` | `None` | Context sources |
 | `node_id` | `str` | `None` | Stable identifier |
 | `queue` | `str` | `None` | Queue override |
 | `priority` | `int` | `None` | Priority override, from 1 (highest) to 100 (lowest). A value outside 1–100 raises `HRS-034` when the spec is built |
@@ -235,34 +235,26 @@ See [Typed Node Builder](/horsies/concepts/workflows/typed-node-builder/) for us
 
 ### `@app.check_workflow_builder`
 
-Register a function that builds a `WorkflowSpec` for validation during `horsies check`. Registered builders are executed under send suppression (no tasks are enqueued) so the returned `WorkflowSpec` can be fully validated — DAG structure, kwargs against function signatures, `args_from` type compatibility, etc.
+Register a function that builds a `GraphWorkflowSpec` for validation during `horsies check`. Registered builders are executed under send suppression (no tasks are enqueued) so the returned `GraphWorkflowSpec` can be fully validated — DAG structure, kwargs against function signatures, `args_from` type compatibility, etc.
 
 <!-- check: skip partial -- uses names that the page does not define -->
 ```python
-from horsies import Horsies, WorkflowSpec
+from horsies import Horsies, GraphWorkflowSpec
 
 app = Horsies(config)
 
-# Zero-parameter builder — called automatically during check
-@app.check_workflow_builder()
-def build_etl_pipeline() -> WorkflowSpec:
-    return app.workflow(
-        name="etl",
-        nodes=[...],
-        definition_key="myapp.etl.v1",
-    )
+# Builder with no required parameter: check builds it with no inputs
+@app.graph_workflow_builder("etl")
+def etl_pipeline() -> GraphWorkflowSpec[Any]:
+    return app.graph_workflow(nodes=[...])
 
-# Parameterized builder — provide cases= for check to exercise
-@app.check_workflow_builder(cases=[
-    {"region": "us-east"},
-    {"region": "eu-west"},
-])
-def build_regional_pipeline(region: str) -> WorkflowSpec:
-    return app.workflow(
-        name=f"pipeline-{region}",
-        nodes=[...],
-        definition_key=f"myapp.pipeline.{region}.v1",
-    )
+# Builder with a required parameter: add check cases for check to exercise
+@app.graph_workflow_builder("regional_pipeline")
+def regional_pipeline(*, region: str) -> GraphWorkflowSpec[Any]:
+    return app.graph_workflow(nodes=[...])
+
+regional_pipeline.add_check_case(region="us-east")
+regional_pipeline.add_check_case(region="eu-west")
 ```
 
 | Parameter | Type | Required | Description |
@@ -275,7 +267,7 @@ def build_regional_pipeline(region: str) -> WorkflowSpec:
 | Code | When |
 |------|------|
 | HRS-027 | Parameterized builder missing `cases=` |
-| HRS-029 | Builder raises an exception, returns non-`WorkflowSpec`, or returns a spec missing required validation like `definition_key`, or `build_with()` returned a spec that this call did not build |
-| HRS-030 | Function returns `WorkflowSpec` but lacks `@app.check_workflow_builder` |
+| HRS-029 | Builder raises an exception, returns non-`GraphWorkflowSpec`, or returns a spec missing required validation like `definition_key`, or `build_with()` returned a spec that this call did not build |
+| HRS-030 | Function returns `GraphWorkflowSpec` but lacks `@app.check_workflow_builder` |
 
 For the guarantee model and CI usage, see [Startup Validation](/horsies/configuration/app-config/#startup-validation-appcheck).

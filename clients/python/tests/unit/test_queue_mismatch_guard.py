@@ -25,6 +25,7 @@ from horsies.core.models.tasks import TaskError
 from horsies.core.types.result import Ok, Result
 from horsies.core.models.workflow import TaskNode, GraphWorkflowSpec
 from horsies.core.errors import MultipleValidationErrors
+from tests.graph_builders import build_graph
 
 BROKER = PostgresConfig(
     database_url='postgresql://user:pass@localhost/db',
@@ -277,13 +278,13 @@ class TestErrorMessageQuality:
 
 
 # ---------------------------------------------------------------------------
-# 8. app.workflow() validates frozen (reused) nodes' queues, not just new ones
+# 8. app.graph_workflow() validates frozen (reused) nodes' queues, not just new ones
 # ---------------------------------------------------------------------------
 @pytest.mark.unit
 class TestWorkflowValidatesFrozenNodes:
     """A frozen node carrying a concrete invalid queue must still be rejected.
 
-    Frozen nodes (reused from a prior spec) are immutable, so app.workflow()
+    Frozen nodes (reused from a prior spec) are immutable, so app.graph_workflow()
     does not re-bind them — but it must still validate their concrete queue
     against this app's config. Skipping validation would let an explicit
     invalid queue reach persistence (start_workflow_async only guards
@@ -291,7 +292,7 @@ class TestWorkflowValidatesFrozenNodes:
     """
 
     def test_frozen_node_with_invalid_queue_is_rejected(self) -> None:
-        """A frozen node with queue='ghost' fails app.workflow() in CUSTOM mode."""
+        """A frozen node with queue='ghost' fails app.graph_workflow() in CUSTOM mode."""
         app = _custom_app('scraping')
 
         @app.task('scrape', queue='scraping')
@@ -304,13 +305,13 @@ class TestWorkflowValidatesFrozenNodes:
         )
         frozen = list(
             GraphWorkflowSpec(
-                name='d', nodes=[node], output=node, definition_key='d.v1',
+                name='d', nodes=[node], output=node,
             ).nodes
         )
         assert getattr(frozen[0], '_frozen', False) is True
 
         with pytest.raises((ConfigurationError, MultipleValidationErrors)) as exc_info:
-            app.workflow(name='w', nodes=frozen, definition_key='w.v1')
+            build_graph(app, 'w', nodes=frozen)
 
         err = exc_info.value
         codes = (
@@ -333,10 +334,10 @@ class TestWorkflowValidatesFrozenNodes:
         )
         frozen = list(
             GraphWorkflowSpec(
-                name='d2', nodes=[node], output=node, definition_key='d2.v1',
+                name='d2', nodes=[node], output=node,
             ).nodes
         )
 
-        spec = app.workflow(name='w2', nodes=frozen, definition_key='w2.v1')
+        spec = build_graph(app, 'w2', nodes=frozen)
         bound = [t for t in spec.nodes if isinstance(t, TaskNode)]
         assert [(t.queue, t.priority) for t in bound] == [('scraping', 30)]

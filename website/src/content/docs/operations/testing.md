@@ -3,7 +3,7 @@ title: Testing
 section: python
 summary: How to test tasks and workflow tasks without a database, and how HORSIES_SUPPRESS_SENDS stops sends in code that calls .send().
 related: [../tasks/defining-tasks, ../tasks/sending-tasks, ../tasks/retrieving-results, ../concepts/workflows/workflow-semantics, ../configuration/broker-config]
-tags: [testing, pytest, HORSIES_SUPPRESS_SENDS, WorkflowContext, from_serialized, TaskRuntime, for_test, AttemptNumber, TaskSendSuppressed, TaskOutcome, direct call]
+tags: [testing, pytest, HORSIES_SUPPRESS_SENDS, GraphContext, from_serialized, TaskRuntime, for_test, AttemptNumber, TaskSendSuppressed, TaskOutcome, direct call]
 ---
 
 # Testing
@@ -36,7 +36,7 @@ from horsies import (
     Succeeded,
     TaskError,
     TaskOutcome,
-    WorkflowContext,
+    GraphContext,
 )
 
 from myapp.instance import app
@@ -61,11 +61,11 @@ def describe(*, data: TaskOutcome[int, TaskError]) -> Result[str, TaskError]:
 @app.task('summarize')
 def summarize(
     *,
-    workflow_context: WorkflowContext | None = None,
+    graph_context: GraphContext | None = None,
 ) -> Result[int, TaskError]:
-    if workflow_context is None:
+    if graph_context is None:
         return Err(TaskError(code='NO_CTX', message='Missing context'))
-    match workflow_context.result_for(FIRST_KEY):
+    match graph_context.result_for(FIRST_KEY):
         case Succeeded(first):
             return Ok(first)
         case Failed(error):
@@ -104,22 +104,22 @@ To test the failure path, pass `Failed(TaskError(...))`.
 
 ### Build a Workflow Context
 
-`WorkflowContext.from_serialized(...)` builds the context that a worker gives to a task with a `workflow_context` parameter.
+`GraphContext.from_serialized(...)` builds the context that a worker gives to a task with a `graph_context` parameter.
 
 ```python
-from horsies import Succeeded, WorkflowContext
+from horsies import Succeeded, GraphContext
 
 from myapp.tasks import FIRST_KEY, summarize
 
 
-def test_workflow_context() -> None:
-    ctx = WorkflowContext.from_serialized(
+def test_graph_context() -> None:
+    ctx = GraphContext.from_serialized(
         workflow_id='wf-1',
         node_index=1,
         task_name='summarize',
         results_by_node_id={FIRST_KEY.node_id: Succeeded(7)},
     )
-    assert summarize(workflow_context=ctx) == Ok(7)
+    assert summarize(graph_context=ctx) == Ok(7)
 ```
 
 | Parameter | Type | Description |
@@ -128,9 +128,9 @@ def test_workflow_context() -> None:
 | `node_index` | `int` | Index of the node |
 | `task_name` | `str` | Name of the task |
 | `results_by_node_id` | `dict[str, TaskOutcome[Any, TaskError]]` | Upstream outcomes (`Succeeded(value)` or `Failed(task_error)`), keyed by `node_id` |
-| `summaries_by_node_id` | `dict[str, SubWorkflowSummary[Any]] \| None` | Subworkflow summaries, keyed by `node_id`. Default `None` |
+| `summaries_by_node_id` | `dict[str, ChildRunSummary[Any]] \| None` | Subworkflow summaries, keyed by `node_id`. Default `None` |
 
-`result_for(node)` raises `NodeNotInContext` (code `ContractCode.NODE_NOT_IN_CONTEXT`) for a node whose id is not in `results_by_node_id`, and `WorkflowContextMissingId` (code `ContractCode.GRAPH_CONTEXT_MISSING_ID`) for a node with no `node_id`.
+`result_for(node)` raises `NodeNotInContext` (code `ContractCode.NODE_NOT_IN_CONTEXT`) for a node whose id is not in `results_by_node_id`, and `GraphContextMissingId` (code `ContractCode.GRAPH_CONTEXT_MISSING_ID`) for a node with no `node_id`.
 
 ### Pass a Task Runtime
 
@@ -191,7 +191,7 @@ def test_send_refuses_task_outcome() -> None:
     assert isinstance(sent.err_value, TaskSendValidationFailed)
 ```
 
-The same check applies to `workflow_context` and `workflow_meta`, and to the parameter that takes the `TaskRuntime`. The engine fills `workflow_context` and `workflow_meta`, and the worker passes the `TaskRuntime`. A producer must not send them.
+The same check applies to `graph_context` and `graph_metadata`, and to the parameter that takes the `TaskRuntime`. The engine fills `graph_context` and `graph_metadata`, and the worker passes the `TaskRuntime`. A producer must not send them.
 
 ## Suppress Sends
 

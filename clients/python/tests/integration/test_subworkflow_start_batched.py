@@ -1,4 +1,4 @@
-"""Integration tests: bulk subworkflow child start.
+"""Integration tests: bulk child graph start.
 
 Pins the flat-statement child-start shape (one bulk node insert + one bulk
 root-task insert instead of 1 INSERT per child node + 3 statements per
@@ -23,41 +23,42 @@ from horsies._core import PanicException
 from horsies.core.app import Horsies
 from horsies.core.brokers.postgres import PostgresBroker
 from horsies.core.models.tasks import TaskError
-from horsies.core.models.workflow import SubWorkflowNode, TaskNode, WorkflowDefinition
+from horsies.core.models.workflow import (
+    GraphWorkflowBuilder,
+    GraphWorkflowNode,
+    GraphWorkflowSpec,
+    TaskNode,
+)
 from horsies.core.types.result import Ok, Result, is_err
 from horsies.core.workflows.lifecycle import start_workflow_async
 from tests.broker_resources_support import current_resources
+from tests.graph_builders import build_graph
 
 pytestmark = [pytest.mark.integration]
 
 
-def _broken_build_def(suffix: str) -> type[WorkflowDefinition[int]]:
-    """A child definition whose build_with raises: a SubWorkflowNode for it
-    fails in the child start with RUN_ENQUEUE_FAILED."""
+def _broken_build_builder(app: Horsies, suffix: str) -> GraphWorkflowBuilder[..., int]:
+    """A child builder that raises: a GraphWorkflowNode for it fails in the
+    child start with RUN_ENQUEUE_FAILED."""
 
-    class BrokenBuild(WorkflowDefinition[int]):
-        name = f'broken_build_wf_{suffix}'
-        definition_key = f'broken-build-{suffix}'
+    @app.graph_workflow_builder(f'broken_build_wf_{suffix}')
+    def broken_build() -> GraphWorkflowSpec[int]:
+        raise RuntimeError('the builder refused')
 
-        @classmethod
-        def build_with(cls, app: Horsies, *args: Any, **params: Any) -> Any:
-            _ = app, args, params
-            raise RuntimeError('build_with refused')
-
-    return BrokenBuild
+    return broken_build
 
 
-def _child_def(
+def _child_builder(
     app: Horsies, n_children: int, *, shape: str, corrupt_root: bool = False,
     failing_sub_root: bool = False, on_error: Any = None,
-) -> type[WorkflowDefinition[int]]:
+) -> GraphWorkflowBuilder[..., int]:
     """shape='flat': all roots. shape='chain': single root chain.
 
     corrupt_root: node 0 is a TaskNode whose task options do not parse.
-    failing_sub_root: node 0 is a SubWorkflowNode whose build_with raises.
+    failing_sub_root: node 0 is a GraphWorkflowNode whose builder raises.
     """
     suffix = uuid.uuid4().hex[:8]
-    broken_def = _broken_build_def(suffix) if failing_sub_root else None
+    broken_builder = _broken_build_builder(app, suffix) if failing_sub_root else None
 
     @app.task(name=f'bulk_child_{suffix}')
     def child_task(*, value: int) -> Result[int, TaskError]:
@@ -72,40 +73,31 @@ def _child_def(
         corrupt_task.task_options_json = '{not-json'  # type: ignore[attr-defined]
         corrupt_fn = corrupt_task
 
-    class BulkChild(WorkflowDefinition[int]):
-        name = f'bulk_child_wf_{suffix}'
-        definition_key = f'bulk-child-{suffix}'
+    @app.graph_workflow_builder(f'bulk_child_wf_{suffix}')
+    def bulk_child() -> GraphWorkflowSpec[int]:
+        nodes: list[TaskNode[int] | GraphWorkflowNode[int]] = []
+        for i in range(n_children):
+            waits = [nodes[-1]] if (shape == 'chain' and nodes) else []
+            if broken_builder is not None and i == 0:
+                nodes.append(broken_builder.node(waits_for=waits)())
+                continue
+            fn = corrupt_fn if (corrupt_root and i == 0) else child_task
+            nodes.append(TaskNode(function=fn, kwargs={'value': i}, waits_for=waits))
+        kwargs: dict[str, Any] = {}
+        if on_error is not None:
+            kwargs['on_error'] = on_error
+        return app.graph_workflow(
+            nodes=list(nodes), output=nodes[0], **kwargs,
+        )
 
-        @classmethod
-        def build_with(cls, app: Horsies, *args: Any, **params: Any) -> Any:
-            nodes: list[TaskNode[int] | SubWorkflowNode[int]] = []
-            for i in range(n_children):
-                waits = [nodes[-1]] if (shape == 'chain' and nodes) else []
-                if broken_def is not None and i == 0:
-                    nodes.append(
-                        SubWorkflowNode(workflow_definition=broken_def, waits_for=waits),
-                    )
-                    continue
-                fn = corrupt_fn if (corrupt_root and i == 0) else child_task
-                nodes.append(TaskNode(function=fn, kwargs={'value': i}, waits_for=waits))
-            kwargs: dict[str, Any] = {}
-            if on_error is not None:
-                kwargs['on_error'] = on_error
-            return app.workflow(
-                name=cls.name, nodes=list(nodes), output=nodes[0], **kwargs,
-            )
-
-    return BulkChild
+    return bulk_child
 
 
 async def _start_parent(
-    app: Horsies, broker: PostgresBroker, child_def: type[WorkflowDefinition[int]],
+    app: Horsies, broker: PostgresBroker, child_builder: GraphWorkflowBuilder[..., int],
 ) -> str:
-    sub = SubWorkflowNode(workflow_definition=child_def)
-    spec = app.workflow(
-        f'bulk_parent_{uuid.uuid4().hex[:6]}', [sub],
-        definition_key=f'bulk-parent-{uuid.uuid4().hex[:6]}',
-    )
+    sub = child_builder.node()()
+    spec = build_graph(app, f'bulk_parent_{uuid.uuid4().hex[:6]}', nodes=[sub])
     r = await start_workflow_async(spec, broker)
     assert not is_err(r), r
     return str(r.ok_value.workflow_id)
@@ -141,7 +133,7 @@ class TestBulkChildStart:
             def _count(conn: Any, cursor: Any, stmt: Any, params: Any, ctx: Any, many: Any) -> None:
                 counter['n'] += 1
 
-            child_def = _child_def(app, 20, shape=shape)
+            child_def = _child_builder(app, 20, shape=shape)
             event.listen(current_resources(broker).engine.sync_engine, 'before_cursor_execute', _count)
             try:
                 await _start_parent(app, broker, child_def)
@@ -162,7 +154,7 @@ class TestBulkChildStart:
     ) -> None:
         """Fast child roots: ENQUEUED + linked + claimable task rows with
         CHILD-scoped meta; chain dependents stay PENDING."""
-        child_def = _child_def(app, 3, shape='chain')
+        child_def = _child_builder(app, 3, shape='chain')
         parent_id = await _start_parent(app, broker, child_def)
         child_id = await _child_id(session, parent_id)
 
@@ -207,12 +199,9 @@ class TestBulkChildStart:
         row is left. The promotion path, which reads stored rows, fails only
         the node (see
         core/src/workflow_engine/port_tests/promotion_branches.rs)."""
-        child_def = _child_def(app, 2, shape='flat', corrupt_root=True)
+        child_def = _child_builder(app, 2, shape='flat', corrupt_root=True)
         parent_name = f'bulk_parent_corrupt_{uuid.uuid4().hex[:6]}'
-        spec = app.workflow(
-            parent_name, [SubWorkflowNode(workflow_definition=child_def)],
-            definition_key=f'bulk-parent-corrupt-{uuid.uuid4().hex[:6]}',
-        )
+        spec = build_graph(app, parent_name, nodes=[child_def.node()()])
 
         with pytest.raises(
             PanicException,
@@ -238,14 +227,14 @@ class TestBulkChildStart:
         broker: PostgresBroker,
         session: AsyncSession,
     ) -> None:
-        """Child on_error=PAUSE + failing slow root (a SubWorkflowNode whose
-        build_with raises) + good fast root: the slow root's failure pauses
+        """Child on_error=PAUSE + failing slow root (a GraphWorkflowNode whose
+        builder raises) + good fast root: the slow root's failure pauses
         the child BEFORE the fast roots' task rows land, so the fast sibling
         reverts to READY with no task row — a paused child gains no runnable
         rows. Resume re-enqueues."""
         from horsies.core.models.workflow import OnError
 
-        child_def = _child_def(
+        child_def = _child_builder(
             app, 2, shape='flat', failing_sub_root=True, on_error=OnError.PAUSE,
         )
         parent_id = await _start_parent(app, broker, child_def)
@@ -261,7 +250,7 @@ class TestBulkChildStart:
             )
         ).fetchall()
         statuses = {r.node_index: r.status for r in rows}
-        assert statuses[0] == 'FAILED'  # the failing subworkflow root
+        assert statuses[0] == 'FAILED'  # the failing child graph root
         assert statuses[1] == 'READY'  # reverted, not ENQUEUED
         assert rows[1].task_id is None  # no runnable task row
 
@@ -311,7 +300,7 @@ class TestBulkChildStart:
         can synchronously fail/finalize its own child and queue propagation
         back into the child. Drain that propagation before the child's fast
         root task rows land. The grandchild fails during its start because
-        its only root is a SubWorkflowNode whose build_with raises."""
+        its only root is a GraphWorkflowNode whose builder raises."""
         from horsies.core.models.workflow import OnError
 
         suffix = uuid.uuid4().hex[:8]
@@ -320,33 +309,24 @@ class TestBulkChildStart:
         def fast_task(*, value: int) -> Result[int, TaskError]:
             return Ok(value)
 
-        broken_def = _broken_build_def(suffix)
+        broken_builder = _broken_build_builder(app, suffix)
 
-        class BadGrandchild(WorkflowDefinition[int]):
-            name = f'nested_pause_grandchild_{suffix}'
-            definition_key = f'nested-pause-grandchild-{suffix}'
+        @app.graph_workflow_builder(f'nested_pause_grandchild_{suffix}')
+        def bad_grandchild() -> GraphWorkflowSpec[int]:
+            node = broken_builder.node()()
+            return app.graph_workflow(nodes=[node], output=node)
 
-            @classmethod
-            def build_with(cls, app: Horsies, *args: Any, **params: Any) -> Any:
-                node = SubWorkflowNode(workflow_definition=broken_def)
-                return app.workflow(name=cls.name, nodes=[node], output=node)
+        @app.graph_workflow_builder(f'nested_pause_child_{suffix}')
+        def pausing_child() -> GraphWorkflowSpec[int]:
+            fast = TaskNode(function=fast_task, kwargs={'value': 1})
+            nested = bad_grandchild.node()()
+            return app.graph_workflow(
+                nodes=[fast, nested],
+                output=fast,
+                on_error=OnError.PAUSE,
+            )
 
-        class PausingChild(WorkflowDefinition[int]):
-            name = f'nested_pause_child_{suffix}'
-            definition_key = f'nested-pause-child-{suffix}'
-
-            @classmethod
-            def build_with(cls, app: Horsies, *args: Any, **params: Any) -> Any:
-                fast = TaskNode(function=fast_task, kwargs={'value': 1})
-                nested = SubWorkflowNode(workflow_definition=BadGrandchild)
-                return app.workflow(
-                    name=cls.name,
-                    nodes=[fast, nested],
-                    output=fast,
-                    on_error=OnError.PAUSE,
-                )
-
-        parent_id = await _start_parent(app, broker, PausingChild)
+        parent_id = await _start_parent(app, broker, pausing_child)
         child_id = await _child_id(session, parent_id)
 
         rows = (

@@ -1,6 +1,6 @@
 ---
 name: horsies
-description: Guidance for the horsies Python task queue and workflow engine (PostgreSQL broker). Use when code has `import horsies`, `from horsies import ...`, `@app.task`, `TaskError`, `TaskOutcome`, `ReadResult`, `GraphWorkflowSpec` or `WorkflowDefinition`, or when the user works on horsies tasks, workflows, configuration, scheduling, or monitoring.
+description: Guidance for the horsies Python task queue and workflow engine (PostgreSQL broker). Use when code has `import horsies`, `from horsies import ...`, `@app.task`, `TaskError`, `TaskOutcome`, `ReadResult`, `GraphWorkflowSpec` or `graph_workflow_builder`, or when the user works on horsies tasks, workflows, configuration, scheduling, or monitoring.
 ---
 
 # horsies — Quick Reference
@@ -121,60 +121,47 @@ match my_task.send(**kwargs):
 
 ## Define a Workflow
 
-Workflows are DAGs of tasks. Two approaches:
+Workflows are DAGs of tasks. Every graph comes from a registered builder.
 
-### Functional — `app.workflow()` with `.node()`
+### Builder — `@app.graph_workflow_builder("name")` with `.node()`
 
 `.node()` returns a `NodeFactory`; the second `()` call passes task kwargs.
-First call sets workflow options, second call sets task arguments:
+First call sets workflow options, second call sets task arguments.
+The builder takes keyword-only typed parameters and returns `app.graph_workflow(...)`:
 
 <!-- check: skip partial -- uses names that the page does not define -->
 ```python
-from horsies import OnError, from_node
+from horsies import GraphWorkflowSpec, OnError, from_node
 
-fetch = fetch_data.node()()
-process = process_data.node()(data=from_node(fetch))
-save = save_result.node()(result=from_node(process))
-
-spec = app.workflow(
-    name="etl_pipeline",
-    nodes=[fetch, process, save],
-    definition_key="myapp.etl_pipeline.v1",
-    on_error=OnError.FAIL,
-    output=save,
-)
-```
-
-Best for dynamic workflows where node kwargs depend on runtime inputs.
-`definition_key` is required for top-level workflows built with `app.workflow()` and is used for persistence/runtime identity.
-
-### Class-based — `WorkflowDefinition`
-
-Nodes are class attributes; `node_id` is auto-assigned from the attribute name:
-
-<!-- check: skip partial -- uses names that the page does not define -->
-```python
-from horsies import TaskNode, WorkflowDefinition, WorkflowDefinitionConfig, OnError
-
-class ETLPipeline(WorkflowDefinition[SaveResult]):
-    name = "etl_pipeline"
-    definition_key = "myapp.etl_pipeline.v1"
-
-    fetch = TaskNode(function=fetch_data)
-    process = TaskNode(function=process_data, waits_for=[fetch], args_from={"data": fetch})
-    save = TaskNode(function=save_result, waits_for=[process], args_from={"result": process})
-
-    config = WorkflowDefinitionConfig(
-        output=save,
+@app.graph_workflow_builder("etl_pipeline")
+def etl_pipeline(*, source: str) -> GraphWorkflowSpec[SaveResult]:
+    fetch = fetch_data.node(node_id="fetch")(source=source)
+    process = process_data.node(node_id="process")(data=from_node(fetch))
+    save = save_result.node(node_id="save")(result=from_node(process))
+    return app.graph_workflow(
+        nodes=[fetch, process, save],
         on_error=OnError.FAIL,
+        output=save,
     )
 
-spec = ETLPipeline.build(app)
+spec = etl_pipeline.build(source="warehouse")
 ```
 
-`config = WorkflowDefinitionConfig(...)` sets `output`, `on_error` and `success_policy`, and can name the nodes of the same class body. A `Meta` attribute raises HRS-033 when the class is created.
+The registered name identifies the graph for persistence and runtime lookup. `app.graph_workflow(...)` has no `name` parameter.
+`app.graph_workflow(...)` outside a running builder raises HRS-030.
 
-Best for static, reusable DAGs. Use `build_with(app, **parameters)` for parameterized builds.
+### Child graph node and check cases
+
+A builder is also a child graph. `builder.node(node_id=...)(**inputs)` makes the child node:
+
+<!-- check: skip partial -- uses names that the page does not define -->
+```python
+child = etl_pipeline.node(node_id="child")(source="warehouse")
+
+etl_pipeline.add_check_case(source="warehouse")  # `horsies check` builds the graph with these inputs
+```
+
+A builder with a required parameter needs at least one check case (HRS-027). A factory function may register builders; each name registers once.
 
 ### Node options
 

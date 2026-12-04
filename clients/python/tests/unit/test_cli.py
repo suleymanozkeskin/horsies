@@ -290,7 +290,7 @@ class TestDiscoverAppErrors:
         _mock_sys: MagicMock,
     ) -> None:
         mock_import.side_effect = WorkflowValidationError(
-            message='duplicate definition_key',
+            message='duplicate graph workflow builder name',
             code=HorsiesErrorCode.WORKFLOW_DUPLICATE_DEFINITION_KEY,
         )
 

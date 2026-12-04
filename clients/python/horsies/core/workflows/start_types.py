@@ -47,7 +47,7 @@ from horsies.core.types.result import Result
 class WorkflowStartDatabaseNotConfigured:
     """The spec has no broker, so the start cannot run. Nothing ran.
 
-    Build the spec with ``app.workflow()`` or set its broker. The retry
+    Build the spec with ``app.graph_workflow()`` or set its broker. The retry
     methods refuse this error.
     """
 

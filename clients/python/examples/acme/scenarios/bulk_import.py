@@ -29,7 +29,7 @@ def run() -> int:
     say(f'database: {DATABASE.database_name}  (resolved from {DATABASE.source})')
 
     import_id = 'IMP-0001'
-    spec = build_catalog_import(
+    spec = build_catalog_import.build(
         import_id=import_id,
         chunks=tuning.CATALOG_IMPORT_CHUNKS,
     )

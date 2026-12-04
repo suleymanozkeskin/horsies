@@ -494,11 +494,11 @@ def register(app: Horsies) -> None:
 
 - The body passes members of `E` (`ChargeCode.CARD_DECLINED`). A `str` code is a `RETURN_TYPE_MISMATCH`.
 - The stored text is the value of the member. It does not change.
-- These reads give members of `E` back: `TaskHandle.get()`; `WorkflowHandle.result_for(node)` and `WorkflowContext.result_for(node)` for a node of the task (`task.node()(...)` gives a `TaskNode[T, E]`); an `args_from` parameter annotated `TaskOutcome[T, TaskError[E]]`; the entries of `results()` and `tasks()`; and `app.get_result()`, typed `TaskError[Any]`.
+- These reads give members of `E` back: `TaskHandle.get()`; `GraphWorkflowHandle.result_for(node)` and `GraphContext.result_for(node)` for a node of the task (`task.node()(...)` gives a `TaskNode[T, E]`); an `args_from` parameter annotated `TaskOutcome[T, TaskError[E]]`; the entries of `results()` and `tasks()`; and `app.get_result()`, typed `TaskError[Any]`.
 - A stored code that `E` does not name (a row of another version of the task) is the read failure `ReadUnknownCustomCode` (`UNKNOWN_CUSTOM_CODE`). In a map of node outcomes and in a workflow context, it is a failed entry with `RESULT_DESERIALIZATION_ERROR`; for an `args_from` input, the node fails with `WORKER_SERIALIZATION_ERROR`.
 - An `args_from` parameter fails the node with `WORKER_SERIALIZATION_ERROR` also when its upstream task declares codes and the stored error holds a custom code that the upstream task does not declare, whatever the code type of the parameter. An upstream task that declares no code reads any code.
-- The error of a workflow that `WorkflowHandle.get()` gives keeps its custom code as text. That error is the error of the failed node, which can be any node of the workflow, with the codes of its own task, so no one `Enum` names it.
-- A `SubWorkflowNode` gives custom codes as text: a child workflow holds the codes of many tasks.
+- The error of a workflow that `GraphWorkflowHandle.get()` gives keeps its custom code as text. That error is the error of the failed node, which can be any node of the workflow, with the codes of its own task, so no one `Enum` names it.
+- A `GraphWorkflowNode` gives custom codes as text: a child workflow holds the codes of many tasks.
 - A `match` on `task_error.code` that leaves out a member of `E` fails pyright's exhaustiveness check.
 
 A task that returns `TaskError` keeps `str` codes with any declaration. Declaring is optional, and the default is `()`. A custom code that the task does not declare still works everywhere; its metric label is `undeclared`. An `retry_for` entry of a code of the task's own is a member of the declared `Enum` class, so a task that retries on its own code declares an `Enum` class ([Configure Retries](#configure-retries)).

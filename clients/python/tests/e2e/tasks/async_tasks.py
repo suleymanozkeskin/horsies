@@ -1,7 +1,7 @@
 """`async def` task definitions for e2e tests.
 
-IMPORTANT: TaskNode and GraphWorkflowSpec instances MUST be at module scope
-for the worker process to resolve TaskNode.index correctly.
+Graphs come from module-level graph workflow builders, so that the worker
+process registers the same builders as the test process.
 """
 
 from __future__ import annotations
@@ -22,13 +22,17 @@ from horsies.core.models.outcome import (
     TaskOutcome,
 )
 from horsies.core.models.tasks import TaskError
-from horsies.core.models.workflow import TaskNode
+from horsies.core.models.workflow import GraphWorkflowSpec, TaskNode
 from horsies.core.types.result import Err, Ok, Result, is_err, is_ok
 from horsies.core.utils.loop_runner import in_running_event_loop
 
 from tests.e2e.tasks.basic import simple_task
 from tests.e2e.tasks.instance import app
-from tests.e2e.tasks.workflows import double_task, produce_int_task, spec_single_node
+from tests.e2e.tasks.workflows import (
+    builder_single_node,
+    double_task,
+    produce_int_task,
+)
 
 # Strong references, so that a freed loop cannot pass its id to a new one.
 _SEEN_LOOPS: list[asyncio.AbstractEventLoop] = []
@@ -116,7 +120,7 @@ async def async_wait_inside_task() -> Result[AsyncWaitProbe, TaskError]:
             )
     read = await app.get_result_async(handle.task_id, WAIT_PROBE_TIMEOUT_MS)
     raw = await app.get_raw_result_async(handle.task_id, WAIT_PROBE_TIMEOUT_MS)
-    started = await spec_single_node.start_async()
+    started = await builder_single_node.build().start_async()
     return Ok(
         AsyncWaitProbe(
             sent_task_id=str(handle.task_id),
@@ -146,24 +150,21 @@ async def async_timeout_sleeper(*, duration_ms: int) -> Result[str, TaskError]:
 # A def node feeds an async def node, which feeds a def node: 5 -> 6 -> 12.
 # =============================================================================
 
-node_mixed_source = TaskNode(function=produce_int_task, kwargs={'value': 5})
-node_mixed_async = TaskNode(
-    function=async_add_one,
-    waits_for=[node_mixed_source],
-    args_from={'upstream': node_mixed_source},
-)
-node_mixed_sink = TaskNode(
-    function=double_task,
-    waits_for=[node_mixed_async],
-    args_from={'input_result': node_mixed_async},
-)
-
-spec_mixed_chain = app.workflow(
-    name='e2e_async_mixed_chain',
-    nodes=[node_mixed_source, node_mixed_async, node_mixed_sink],
-    output=node_mixed_sink,
-    definition_key='tests.e2e.tasks.async_tasks.e2e_async_mixed_chain.v1',
-)
+@app.graph_workflow_builder('e2e_async_mixed_chain')
+def mixed_chain_builder() -> GraphWorkflowSpec[int]:
+    """Sync source, async middle, sync sink."""
+    source = TaskNode(function=produce_int_task, kwargs={'value': 5})
+    middle = TaskNode(
+        function=async_add_one,
+        waits_for=[source],
+        args_from={'upstream': source},
+    )
+    sink = TaskNode(
+        function=double_task,
+        waits_for=[middle],
+        args_from={'input_result': middle},
+    )
+    return app.graph_workflow(nodes=[source, middle, sink], output=sink)
 
 
 # =============================================================================
@@ -219,20 +220,20 @@ def read_marker(
         return Ok('absent')
 
 
-node_left_work = TaskNode(
-    function=async_leaves_work,
-    kwargs={'marker_path': LEFT_WORK_MARKER},
-)
-node_after_left_work = TaskNode(
-    function=read_marker,
-    waits_for=[node_left_work],
-    args_from={'upstream': node_left_work},
-    kwargs={'marker_path': LEFT_WORK_MARKER},
-)
-
-spec_left_work = app.workflow(
-    name='e2e_async_left_work',
-    nodes=[node_left_work, node_after_left_work],
-    output=node_after_left_work,
-    definition_key='tests.e2e.tasks.async_tasks.e2e_async_left_work.v1',
-)
+@app.graph_workflow_builder('e2e_async_left_work')
+def left_work_builder() -> GraphWorkflowSpec[str]:
+    """The task that leaves work, then a task that reads the marker."""
+    left_work = TaskNode(
+        function=async_leaves_work,
+        kwargs={'marker_path': LEFT_WORK_MARKER},
+    )
+    after_left_work = TaskNode(
+        function=read_marker,
+        waits_for=[left_work],
+        args_from={'upstream': left_work},
+        kwargs={'marker_path': LEFT_WORK_MARKER},
+    )
+    return app.graph_workflow(
+        nodes=[left_work, after_left_work],
+        output=after_left_work,
+    )

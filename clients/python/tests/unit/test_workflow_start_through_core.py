@@ -31,19 +31,17 @@ from horsies.core.models.queues import QueueMode
 from horsies.core.models.tasks import TaskError
 from horsies.core.models.workflow import (
     OnError,
-    SubWorkflowNode,
     SuccessCase,
     SuccessPolicy,
     TaskNode,
-    WorkflowDefinition,
     GraphWorkflowSpec,
 )
 from horsies.core.codec.json_io import SerializationError
 from horsies.core.types.result import Err, Ok, Result, is_err, is_ok
 from horsies.core.workflows.lifecycle import start_workflow_async
-from horsies.core.workflows.registry import register_workflow_definition
 from horsies.core.workflows.spec_data import workflow_spec_data, workflow_spec_json
 from horsies.core.workflows.start_tree import top_node_rows
+from tests.graph_builders import build_graph
 from horsies.core.workflows.start_types import (
     WorkflowStartCommandConflict,
     WorkflowStartEnqueueFailed,
@@ -72,29 +70,17 @@ def value_task(*, value: int) -> Result[int, TaskError]:
     return Ok(value)
 
 
-class StartCoreChild(WorkflowDefinition[int]):
+@APP.graph_workflow_builder('start_core.child')
+def start_core_child() -> GraphWorkflowSpec[int]:
     """A child with one task node."""
-
-    name = 'start_core.child'
-    definition_key = 'start_core.child.v1'
-
-    @classmethod
-    def build_with(cls, app: Horsies, *args: Any, **params: Any) -> GraphWorkflowSpec[int]:
-        _ = (args, params)
-        node = TaskNode(function=value_task, kwargs={'value': 1})
-        return app.workflow(cls.name, [node], output=node, definition_key=cls.definition_key)
-
-
-@pytest.fixture(autouse=True)
-def registered_child() -> None:
-    """The child definition, registered again: other tests clear the registry."""
-    register_workflow_definition(StartCoreChild)
+    node = TaskNode(function=value_task, kwargs={'value': 1})
+    return APP.graph_workflow(nodes=[node], output=node)
 
 
 def _spec() -> GraphWorkflowSpec[Any]:
     first = TaskNode(function=value_task, kwargs={'value': 1})
     second = TaskNode(function=value_task, kwargs={'value': 2})
-    child = SubWorkflowNode(workflow_definition=StartCoreChild, waits_for=[first])
+    child = start_core_child.node(waits_for=[first])()
     joined = TaskNode(
         function=value_task,
         kwargs={'value': 3},
@@ -103,13 +89,13 @@ def _spec() -> GraphWorkflowSpec[Any]:
         min_success=1,
         allow_failed_dependencies=True,
     )
-    return APP.workflow(
+    return build_graph(
+        APP,
         'start_core.flow',
-        [first, second, child, joined],
+        nodes=[first, second, child, joined],
         output=joined,
         on_error=OnError.PAUSE,
         success_policy=SuccessPolicy(cases=[SuccessCase(required=[joined])], optional=[child]),
-        definition_key='start_core.flow.v1',
     )
 
 
@@ -317,9 +303,7 @@ class TestStartAnswers:
     async def test_spec_data_that_does_not_encode_is_refused_with_no_core_call(self) -> None:
         broker = _broker(_record(core.WorkflowStarted))
         node = TaskNode(function=value_task, kwargs={'value': 1})
-        spec = APP.workflow(
-            'start_core.\ud800', [node], output=node, definition_key='start_core.surrogate.v1',
-        )
+        spec = build_graph(APP, 'start_core.\ud800', nodes=[node], output=node)
         result = await start_workflow_async(spec, broker, WORKFLOW_ID, SENT_AT)
 
         assert is_err(result)
@@ -348,10 +332,7 @@ class TestNodeRowAsserts:
     ) -> None:
         broker = _broker(_record(core.WorkflowStarted))
         node = TaskNode(function=value_task, kwargs={'value': 1})
-        spec = APP.workflow(
-            'start_core.task_args', [node], output=node,
-            definition_key='start_core.task_args.v1',
-        )
+        spec = build_graph(APP, 'start_core.task_args', nodes=[node], output=node)
         object.__setattr__(spec.nodes[0], 'args', (1,))
 
         with pytest.raises(AssertionError) as exc_info:
@@ -367,10 +348,8 @@ class TestNodeRowAsserts:
         self,
     ) -> None:
         broker = _broker(_record(core.WorkflowStarted))
-        spec = APP.workflow(
-            'start_core.subworkflow_args',
-            [SubWorkflowNode(workflow_definition=StartCoreChild)],
-            definition_key='start_core.subworkflow_args.v1',
+        spec = build_graph(
+            APP, 'start_core.subworkflow_args', nodes=[start_core_child.node()()],
         )
         object.__setattr__(spec.nodes[0], 'args', (1, 2))
 
@@ -378,6 +357,6 @@ class TestNodeRowAsserts:
             await start_workflow_async(spec, broker, WORKFLOW_ID, SENT_AT)
 
         message = str(exc_info.value)
-        assert "SubWorkflowNode 'start_core.child'" in message
+        assert "GraphWorkflowNode 'start_core.child'" in message
         assert '2 positional args' in message
         broker._core_handle.start_workflow_async.assert_not_awaited()  # pyright: ignore[reportPrivateUsage]

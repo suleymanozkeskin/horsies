@@ -52,6 +52,7 @@ from tests.e2e.tasks import workflows as wf_tasks
 from tests.e2e.tasks.basic import healthcheck
 from tests.e2e.tasks.instance import app
 from tests.broker_resources_support import current_resources
+from tests.graph_builders import build_graph
 
 
 DEFAULT_INSTANCE = 'tests.e2e.tasks.instance:app'
@@ -101,7 +102,7 @@ async def test_linear_workflow(broker: PostgresBroker) -> None:
         profile='isolated-1',
         ready_check=_make_ready_check(),
     ):
-        handle = await start_ok_in_thread(wf_tasks.spec_linear)
+        handle = await start_ok_in_thread(wf_tasks.builder_linear.build())
 
         # Use DB polling to wait for completion
         status = await wait_for_workflow_completion(
@@ -148,7 +149,7 @@ async def test_linear_status_transitions(broker: PostgresBroker) -> None:
         profile='isolated-1',
         ready_check=_make_ready_check(),
     ):
-        handle = await start_ok_in_thread(wf_tasks.spec_linear)
+        handle = await start_ok_in_thread(wf_tasks.builder_linear.build())
 
         # Use DB polling to wait for completion
         status = await wait_for_workflow_completion(
@@ -180,7 +181,7 @@ async def test_fanout_parallel_execution(broker: PostgresBroker) -> None:
         profile='isolated-4',
         ready_check=_make_ready_check(),
     ):
-        handle = await start_ok_in_thread(wf_tasks.spec_fanout)
+        handle = await start_ok_in_thread(wf_tasks.builder_fanout.build())
 
         # Poll for concurrent RUNNING tasks while workflow executes
         # Fan-out tasks take 500ms each, so poll for ~2 seconds
@@ -231,7 +232,7 @@ async def test_fanout_sequential_with_single_process(broker: PostgresBroker) -> 
         profile='isolated-1',
         ready_check=_make_ready_check(),
     ):
-        handle = await start_ok_in_thread(wf_tasks.spec_fanout)
+        handle = await start_ok_in_thread(wf_tasks.builder_fanout.build())
 
         # Wait for workflow completion via DB polling
         status = await wait_for_workflow_completion(
@@ -258,7 +259,7 @@ async def test_fanin_waits_for_all(broker: PostgresBroker) -> None:
         profile='isolated-4',
         ready_check=_make_ready_check(),
     ):
-        handle = await start_ok_in_thread(wf_tasks.spec_fanin)
+        handle = await start_ok_in_thread(wf_tasks.builder_fanin.build())
 
         # Wait for workflow completion via DB polling
         status = await wait_for_workflow_completion(
@@ -302,7 +303,7 @@ async def test_fanin_aggregator_pending_during_execution(
         profile='isolated-4',
         ready_check=_make_ready_check(),
     ):
-        handle = await start_ok_in_thread(wf_tasks.spec_fanin)
+        handle = await start_ok_in_thread(wf_tasks.builder_fanin.build())
 
         async def _agg_pending_while_roots_running() -> bool:
             db_tasks = await get_workflow_tasks(
@@ -344,7 +345,7 @@ async def test_diamond_structure(broker: PostgresBroker) -> None:
         profile='isolated-4',
         ready_check=_make_ready_check(),
     ):
-        handle = await start_ok_in_thread(wf_tasks.spec_diamond)
+        handle = await start_ok_in_thread(wf_tasks.builder_diamond.build())
 
         # Wait for workflow completion via DB polling
         status = await wait_for_workflow_completion(
@@ -389,7 +390,7 @@ async def test_diamond_waits_for_slow_branch(broker: PostgresBroker) -> None:
         profile='isolated-4',
         ready_check=_make_ready_check(),
     ):
-        handle = await start_ok_in_thread(wf_tasks.spec_diamond)
+        handle = await start_ok_in_thread(wf_tasks.builder_diamond.build())
 
         # Wait for workflow completion via DB polling
         status = await wait_for_workflow_completion(
@@ -432,7 +433,7 @@ async def test_complex_dag(broker: PostgresBroker) -> None:
         profile='isolated-4',
         ready_check=_make_ready_check(),
     ):
-        handle = await start_ok_in_thread(wf_tasks.spec_complex)
+        handle = await start_ok_in_thread(wf_tasks.builder_complex.build())
 
         # Wait for workflow completion via DB polling
         status = await wait_for_workflow_completion(
@@ -496,7 +497,7 @@ async def test_explicit_output_task(broker: PostgresBroker) -> None:
         profile='isolated-1',
         ready_check=_make_ready_check(),
     ):
-        handle = await start_ok_in_thread(wf_tasks.spec_output)
+        handle = await start_ok_in_thread(wf_tasks.builder_output.build())
 
         # Wait for workflow completion via DB polling
         status = await wait_for_workflow_completion(
@@ -521,8 +522,8 @@ async def test_default_terminal_results(broker: PostgresBroker) -> None:
         profile='isolated-1',
         ready_check=_make_ready_check(),
     ):
-        # spec_fanout has no output= set, so get() returns NoGraphOutput
-        handle = await start_ok_in_thread(wf_tasks.spec_fanout)
+        # builder_fanout sets no output, so get() returns NoGraphOutput
+        handle = await start_ok_in_thread(wf_tasks.builder_fanout.build())
 
         # Wait for workflow completion via DB polling
         status = await wait_for_workflow_completion(
@@ -608,11 +609,7 @@ async def test_workflow_task_expires_before_claim(broker: PostgresBroker) -> Non
         good_until=expiry,
     )
 
-    spec_expiring = app.workflow(
-        name='e2e_expiring_task',
-        nodes=[node_expiring],
-        definition_key='tests.e2e.expiring_task.v1',
-    )
+    spec_expiring = build_graph(app, 'e2e_expiring_task', nodes=[node_expiring])
 
     # Start workflow (this enqueues the root task immediately)
     handle = await start_ok_in_thread(spec_expiring)
@@ -664,11 +661,7 @@ async def test_workflow_task_completes_before_expiry(broker: PostgresBroker) -> 
         good_until=expiry,
     )
 
-    spec_valid = app.workflow(
-        name='e2e_valid_expiry',
-        nodes=[node_valid],
-        definition_key='tests.e2e.valid_expiry.v1',
-    )
+    spec_valid = build_graph(app, 'e2e_valid_expiry', nodes=[node_valid])
 
     with run_worker(
         DEFAULT_INSTANCE,
@@ -703,7 +696,7 @@ async def test_single_node_workflow(broker: PostgresBroker) -> None:
         profile='isolated-1',
         ready_check=_make_ready_check(),
     ):
-        handle = await start_ok_in_thread(wf_tasks.spec_single_node)
+        handle = await start_ok_in_thread(wf_tasks.builder_single_node.build())
 
         status = await wait_for_workflow_completion(
             current_resources(broker).session_factory, str(handle.workflow_id), timeout_s=15.0,
@@ -741,7 +734,7 @@ async def test_linear_failure_cascades_to_skip(broker: PostgresBroker) -> None:
         profile='isolated-1',
         ready_check=_make_ready_check(),
     ):
-        handle = await start_ok_in_thread(wf_tasks.spec_linear_fail_mid)
+        handle = await start_ok_in_thread(wf_tasks.builder_linear_fail_mid.build())
 
         status = await wait_for_workflow_completion(
             current_resources(broker).session_factory, str(handle.workflow_id), timeout_s=15.0,
@@ -776,7 +769,7 @@ async def test_handle_get_returns_error_on_failed_workflow(
         profile='isolated-1',
         ready_check=_make_ready_check(),
     ):
-        handle = await start_ok_in_thread(wf_tasks.spec_linear_fail_mid)
+        handle = await start_ok_in_thread(wf_tasks.builder_linear_fail_mid.build())
 
         status = await wait_for_workflow_completion(
             current_resources(broker).session_factory, str(handle.workflow_id), timeout_s=15.0,
@@ -801,7 +794,7 @@ async def test_fanout_one_branch_fails(broker: PostgresBroker) -> None:
         profile='isolated-4',
         ready_check=_make_ready_check(),
     ):
-        handle = await start_ok_in_thread(wf_tasks.spec_fanout_one_fail)
+        handle = await start_ok_in_thread(wf_tasks.builder_fanout_one_fail.build())
 
         status = await wait_for_workflow_completion(
             current_resources(broker).session_factory, str(handle.workflow_id), timeout_s=15.0,
@@ -838,7 +831,7 @@ async def test_fanin_one_dep_fails_skips_aggregator(broker: PostgresBroker) -> N
         profile='isolated-4',
         ready_check=_make_ready_check(),
     ):
-        handle = await start_ok_in_thread(wf_tasks.spec_fanin_one_fail)
+        handle = await start_ok_in_thread(wf_tasks.builder_fanin_one_fail.build())
 
         status = await wait_for_workflow_completion(
             current_resources(broker).session_factory, str(handle.workflow_id), timeout_s=15.0,
@@ -878,7 +871,7 @@ async def test_workflow_cancellation(broker: PostgresBroker) -> None:
         profile='isolated-1',
         ready_check=_make_ready_check(),
     ):
-        handle = await start_ok_in_thread(wf_tasks.spec_slow_linear)
+        handle = await start_ok_in_thread(wf_tasks.builder_slow_linear.build())
 
         # Poll until first task (A, 200ms) completes
         async def _a_completed() -> bool:
@@ -923,7 +916,7 @@ async def test_handle_get_timeout(broker: PostgresBroker) -> None:
     """handle.get() returns ReadWaitTimeout when workflow does not complete."""
     _ = broker  # Fixture ensures DB schema is initialized
     # Start workflow WITHOUT a worker — tasks stay non-terminal
-    handle = await start_ok_in_thread(wf_tasks.spec_slow_linear)
+    handle = await start_ok_in_thread(wf_tasks.builder_slow_linear.build())
 
     result = await asyncio.to_thread(handle.get, wait_ms=200)
     assert isinstance(read_error(result), ReadWaitTimeout), result

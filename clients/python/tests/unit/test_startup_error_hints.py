@@ -11,7 +11,6 @@ from datetime import timedelta
 
 import ast
 import dataclasses
-import types
 import uuid
 from collections.abc import Callable
 from pathlib import Path
@@ -29,11 +28,10 @@ from horsies import (
     Ok,
     PostgresConfig,
     Result,
-    SubWorkflowNode,
     TaskError,
     TaskNode,
-    WorkflowDefinition,
     GraphWorkflowSpec,
+    NoGraphOutput,
 )
 from horsies.core.errors import (
     HorsiesErrorCode,
@@ -282,50 +280,25 @@ def _task_key() -> None:
 
 
 def _subworkflow_key() -> None:
-    class Child(WorkflowDefinition[int]):
-        name = 'hints_key_child'
-        definition_key = _key('key_child')
-        only = TaskNode(function=_one)
+    @_app.graph_workflow_builder(_key('key_child'))
+    def child() -> GraphWorkflowSpec[NoGraphOutput]:
+        return _app.graph_workflow(nodes=[TaskNode(function=_one)])
 
-    SubWorkflowNode(workflow_definition=Child).key()
+    child.node()().key()
 
 
 def _no_name() -> None:
-    class NoName(WorkflowDefinition[int]):
-        definition_key = _key('no_name')
-        only = TaskNode(function=_one)
-
-    NoName.build(_app)
+    @_app.graph_workflow_builder('')
+    def unnamed() -> GraphWorkflowSpec[NoGraphOutput]:
+        return _app.graph_workflow(nodes=[TaskNode(function=_one)])
 
 
 def _no_nodes() -> None:
-    class NoNodes(WorkflowDefinition[int]):
-        name = 'hints_no_nodes'
-        definition_key = _key('no_nodes')
+    @_app.graph_workflow_builder(_key('no_nodes'))
+    def no_nodes() -> GraphWorkflowSpec[NoGraphOutput]:
+        return _app.graph_workflow(nodes=[])
 
-    NoNodes.build(_app)
-
-
-def _no_definition_key() -> None:
-    class NoKey(WorkflowDefinition[int]):
-        name = 'hints_no_key'
-        only = TaskNode(function=_one)
-
-    NoKey.build(_app)
-
-
-def _duplicate_definition_key() -> None:
-    shared = _key('duplicate')
-
-    class First(WorkflowDefinition[int]):
-        name = 'hints_first'
-        definition_key = shared
-        only = TaskNode(function=_one)
-
-    class Second(WorkflowDefinition[int]):
-        name = 'hints_second'
-        definition_key = shared
-        only = TaskNode(function=_one)
+    no_nodes.build()
 
 
 def _cached_spec() -> None:
@@ -334,17 +307,11 @@ def _cached_spec() -> None:
         nodes=[TaskNode(function=_one)],
     )
 
-    class Cached(WorkflowDefinition[Any]):
-        name = 'hints_cached'
-        definition_key = _key('cached')
-        only = TaskNode(function=_one)
+    @_app.graph_workflow_builder(_key('cached'))
+    def cached() -> GraphWorkflowSpec[Any]:
+        return prebuilt
 
-        @classmethod
-        def build_with(cls, app: Any, **params: Any) -> GraphWorkflowSpec[Any]:
-            _ = params
-            return prebuilt
-
-    Cached.build_with(_app)
+    cached.build()
 
 
 def _value_built_past_validation() -> None:
@@ -408,18 +375,12 @@ def _broker_that_fails() -> None:
             HorsiesErrorCode.WORKFLOW_INVALID_NODE_ID,
             'set node_id on the node',
         ),
-        (_no_name, HorsiesErrorCode.WORKFLOW_NO_NAME, "name = 'my_workflow'"),
-        (_no_nodes, HorsiesErrorCode.WORKFLOW_NO_NODES, 'in place of build()'),
-        (_no_definition_key, HorsiesErrorCode.WORKFLOW_NO_DEFINITION_KEY, 'definition_key ='),
-        (
-            _duplicate_definition_key,
-            HorsiesErrorCode.WORKFLOW_DUPLICATE_DEFINITION_KEY,
-            'its own definition_key',
-        ),
+        (_no_name, HorsiesErrorCode.WORKFLOW_NO_NAME, 'pass a name that is not empty'),
+        (_no_nodes, HorsiesErrorCode.WORKFLOW_NO_NODES, 'add at least one TaskNode'),
         (
             _cached_spec,
             HorsiesErrorCode.WORKFLOW_CHECK_BUILDER_EXCEPTION,
-            'new GraphWorkflowSpec inside build_with()',
+            'call app.graph_workflow(...) inside the builder on each call',
         ),
         (
             _value_built_past_validation,
@@ -444,11 +405,9 @@ def _broker_that_fails() -> None:
         'min_success_without_quorum',
         'task_node_key',
         'subworkflow_node_key',
-        'definition_no_name',
-        'definition_no_nodes',
-        'definition_no_key',
-        'definition_duplicate_key',
-        'build_with_cached_spec',
+        'builder_no_name',
+        'builder_no_nodes',
+        'builder_cached_spec',
         'kwarg_read_back',
         'kwarg_fields_lost',
         'broker_init',
@@ -466,15 +425,6 @@ def test_the_report_names_the_fix(
     assert refused.value.help_text is not None
     assert hint in refused.value.help_text
     assert 'help' in str(refused.value)
-
-
-class _RefusedChild(WorkflowDefinition[int]):
-    name = 'hints_refused_child'
-    definition_key = _key('refused_child')
-
-    @classmethod
-    def build_with(cls, app: Any, *, value: Any = None) -> Any:
-        raise AssertionError('not built')
 
 
 @pytest.mark.unit
@@ -499,37 +449,12 @@ class TestARefusedSignatureSplitsItsReport:
         assert "parameter 'value'" in refused.value.message
         self._assert_parts(refused.value)
 
-    def test_at_the_spec(self) -> None:
+    def test_at_the_builder_registration(self) -> None:
         with pytest.raises(WorkflowValidationError) as refused:
-            GraphWorkflowSpec(
-                name='hints_parent',
-                nodes=[SubWorkflowNode(workflow_definition=_RefusedChild)],
-            )
+
+            @_app.graph_workflow_builder(_key('refused_child'))
+            def refused_child(*, value: Any = None) -> GraphWorkflowSpec[NoGraphOutput]:
+                return _app.graph_workflow(nodes=[TaskNode(function=_one)])
 
         assert refused.value.code is HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE
         self._assert_parts(refused.value)
-
-    def test_at_the_boot_check(self) -> None:
-        class Parent:
-            child = SubWorkflowNode(workflow_definition=_RefusedChild)
-
-        with (
-            patch.object(_app, '_discovered_task_modules', ['boot_module']),
-            patch.object(
-                _app,
-                '_resolve_imported_module',
-                return_value=types.ModuleType('boot_module'),
-            ),
-            patch.object(
-                _app,
-                '_collect_module_workflow_definitions',
-                return_value=[Parent],
-            ),
-            patch.object(Parent, '_require_definition_key', create=True),
-        ):
-            errors = _app._check_workflow_definitions()
-
-        assert [error.code for error in errors] == [
-            HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE,
-        ]
-        self._assert_parts(errors[0])

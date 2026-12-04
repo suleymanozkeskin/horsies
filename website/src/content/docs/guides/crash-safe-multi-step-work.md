@@ -241,15 +241,11 @@ def send_receipt(
 ### Connect the Steps in a Workflow
 
 ```python
-from typing import Any
-
 from pydantic import BaseModel
 
 from horsies import (
-    Horsies,
-    WorkflowDefinition,
-    WorkflowHandle,
-    WorkflowSpec,
+    GraphWorkflowHandle,
+    GraphWorkflowSpec,
     WorkflowStartResult,
     from_node,
 )
@@ -262,42 +258,32 @@ class Order(BaseModel):
     amount_cents: int
 
 
-class CheckoutWorkflow(WorkflowDefinition[str]):
-    name = "checkout"
-    definition_key = "shop.checkout.v1"
-
-    @classmethod
-    def build_with(
-        cls,
-        app: Horsies,
-        order: Order,
-        *_args: Any,
-        **_kwargs: Any,
-    ) -> WorkflowSpec[str]:
-        charge = charge_card.node(node_id="charge_card")(
-            order_id=order.order_id,
-            customer_id=order.customer_id,
-            amount_cents=order.amount_cents,
-        )
-        invoice = write_invoice.node(node_id="write_invoice")(
-            order_id=order.order_id,
-            charge=from_node(charge),
-        )
-        receipt = send_receipt.node(node_id="send_receipt")(
-            order_id=order.order_id,
-            to_address=order.customer_email,
-            invoice=from_node(invoice),
-        )
-        return app.workflow(name=cls.name, nodes=[charge, invoice, receipt], output=receipt)
+@app.graph_workflow_builder("checkout")
+def checkout_workflow(*, order: Order) -> GraphWorkflowSpec[str]:
+    charge = charge_card.node(node_id="charge_card")(
+        order_id=order.order_id,
+        customer_id=order.customer_id,
+        amount_cents=order.amount_cents,
+    )
+    invoice = write_invoice.node(node_id="write_invoice")(
+        order_id=order.order_id,
+        charge=from_node(charge),
+    )
+    receipt = send_receipt.node(node_id="send_receipt")(
+        order_id=order.order_id,
+        to_address=order.customer_email,
+        invoice=from_node(invoice),
+    )
+    return app.graph_workflow(nodes=[charge, invoice, receipt], output=receipt)
 
 
-def start_checkout(order: Order) -> WorkflowStartResult[WorkflowHandle[str]]:
-    return CheckoutWorkflow.build_with(app, order=order).start()
+def start_checkout(order: Order) -> WorkflowStartResult[GraphWorkflowHandle[str]]:
+    return checkout_workflow.build(order=order).start()
 ```
 
 - `from_node(charge)` gives the result of the `charge_card` node to the `charge` parameter. It adds the `args_from` entry and the `waits_for` entry. See [Typed Node Builder](/horsies/concepts/workflows/typed-node-builder/).
 - The `node_id` of a node is the name of the step in the web UI, and the key of its result in `handle.results()`.
-- `start()` returns `Ok(WorkflowHandle)` or `Err(WorkflowStartError)`. See [Workflow API](/horsies/concepts/workflows/workflow-api/).
+- `start()` returns `Ok(GraphWorkflowHandle)` or `Err(WorkflowStartError)`. See [Workflow API](/horsies/concepts/workflows/workflow-api/).
 - To start one checkout per order, derive the `workflow_id` from the order id. A repeat start with that id and the same start command returns the handle of the first workflow and starts nothing. A repeat start with another start command, for example another amount, is refused with `WORKFLOW_COMMAND_CONFLICT`. See [Start a Workflow Once per Entity](/horsies/guides/start-workflow-once/).
 
 ## What Runs Again
@@ -333,7 +319,7 @@ A node per step adds queue work. Use one task in these cases:
 
 - **Short steps.** Each node is one task: a task row, a claim by a worker, a stored result, and the update that makes the next node ready. The next node starts only after a worker claims it. When the work of a step is smaller than this queue work, put the steps in one task.
 - **Shared live state.** A node gets its input from stored results only. Each result is encoded as JSON, stored, and decoded for the next node, which can run in another process. An open database transaction, a connection, a session or a lock cannot pass from one node to the next. Steps that must commit in one database transaction belong in one task.
-- **Decisions on intermediate results.** The DAG of a workflow is fixed when the workflow starts. A node cannot select the next node from a value. A `SubWorkflowNode` builds a child DAG from the results of its `args_from` nodes when it becomes ready. See [Dynamic Fan-Out with `args_from`](/horsies/concepts/workflows/subworkflows/#dynamic-fan-out-with-args_from). When the next step depends on intermediate values at many points, keep that logic in one task.
+- **Decisions on intermediate results.** The DAG of a workflow is fixed when the workflow starts. A node cannot select the next node from a value. A `GraphWorkflowNode` builds a child DAG from the results of its `args_from` nodes when it becomes ready. See [Dynamic Fan-Out with `args_from`](/horsies/concepts/workflows/subworkflows/#dynamic-fan-out-with-args_from). When the next step depends on intermediate values at many points, keep that logic in one task.
 
 Group the steps by effect: one node for each external effect, with the short steps and the decisions of that effect in the same node.
 

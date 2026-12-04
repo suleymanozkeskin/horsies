@@ -1367,7 +1367,7 @@ class PostgresBroker:
             pool_profile=self._CORE_POOL_PROFILE,
         ).with_install_coverage(install_coverage_of(install_retention))
         # The workflow operations of the core build each sub-workflow child
-        # through this source, which runs the child's build_with.
+        # through this source, which runs the child builder.
         from horsies.core.workflows.child_spec_source import child_spec_source_of
 
         self._core_handle.register_child_spec_source(child_spec_source_of(self))

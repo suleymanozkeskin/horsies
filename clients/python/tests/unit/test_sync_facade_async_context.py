@@ -66,6 +66,7 @@ from horsies.core.models.tasks import TextCodes
 from horsies.core.task_read import read_of_record
 from horsies.core.types.error_detail import NoCause
 from horsies.core.types.result import Err, Ok, Result, is_err, is_ok
+from tests.graph_builders import build_graph
 from horsies.core.workflows.lifecycle import (
     pause_workflow,
     resume_workflow,
@@ -370,11 +371,7 @@ def _spec(app: Horsies) -> Any:
     def echo(*, value: int) -> Result[int, TaskError]:
         return Ok(value)
 
-    return app.workflow(
-        'async_context_wf',
-        [echo.node()(value=1)],
-        definition_key='tests.async_context_wf.v1',
-    )
+    return build_graph(app, 'async_context_wf', nodes=[echo.node()(value=1)])
 
 
 def test_spec_start_returns_async_context(app: Horsies) -> None:

@@ -21,6 +21,7 @@ from horsies.core.models.workflow import TaskNode, GraphContext
 from horsies.core.models.workflow.nodes import stored_kwargs
 from horsies.core.task_decorator import from_node
 from horsies.core.types.result import Err, Ok, Result
+from tests.graph_builders import build_graph
 
 pytestmark = [pytest.mark.unit]
 
@@ -47,10 +48,10 @@ class TestAsyncTaskNodes:
         async def double(*, value: int) -> Result[int, TaskError]:
             return Ok(value * 2)
 
-        spec = app.workflow(
-            name='async_node',
+        spec = build_graph(
+            app,
+            'async_node',
             nodes=[double.node()(value=3)],
-            definition_key='async_node.v1',
         )
 
         node = spec.nodes[0]
@@ -86,11 +87,11 @@ class TestAsyncTaskNodes:
         first = source.node()()
         second = middle.node()(upstream=from_node(first))
         third = sink.node()(upstream=from_node(second))
-        spec = app.workflow(
-            name='mixed_chain',
+        spec = build_graph(
+            app,
+            'mixed_chain',
             nodes=[first, second, third],
             output=third,
-            definition_key='mixed_chain.v1',
         )
 
         assert [node.index for node in spec.nodes] == [0, 1, 2]
@@ -116,10 +117,10 @@ class TestAsyncTaskNodes:
         second = needs_int.node()(upstream=from_node(first))
 
         with pytest.raises(WorkflowValidationError) as exc_info:
-            app.workflow(
-                name='mismatch',
+            build_graph(
+                app,
+                'mismatch',
                 nodes=[first, second],
-                definition_key='mismatch.v1',
             )
 
         assert exc_info.value.code == HorsiesErrorCode.WORKFLOW_ARGS_FROM_TYPE_MISMATCH
@@ -139,10 +140,10 @@ class TestAsyncTaskNodes:
         second = without_ctx.node(waits_for=[first], graph_context_from=[first])()
 
         with pytest.raises(WorkflowValidationError) as exc_info:
-            app.workflow(
-                name='ctx_missing',
+            build_graph(
+                app,
+                'ctx_missing',
                 nodes=[first, second],
-                definition_key='ctx_missing.v1',
             )
 
         assert exc_info.value.code == HorsiesErrorCode.WORKFLOW_CONTEXT_PARAMETER_MISSING
@@ -165,10 +166,10 @@ class TestAsyncTaskNodes:
 
         first = first_task.node()()
         second = with_ctx.node(waits_for=[first], graph_context_from=[first])()
-        spec = app.workflow(
-            name='ctx_present',
+        spec = build_graph(
+            app,
+            'ctx_present',
             nodes=[first, second],
-            definition_key='ctx_present.v1',
         )
 
         node = spec.nodes[1]

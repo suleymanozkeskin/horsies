@@ -17,16 +17,14 @@ from horsies.core.brokers.postgres import PostgresBroker
 from horsies.core.codec.json_io import loads_json
 from horsies.core.models.tasks import TaskError
 from horsies.core.models.workflow import (
+    GraphWorkflowBuilder,
+    GraphWorkflowNode,
+    GraphWorkflowSpec,
     OnError,
-    SubWorkflowNode,
     TaskNode,
-    WorkflowDefinition,
 )
 from horsies.core.types.result import Ok, Result
-from horsies.core.workflows.registry import (
-    register_workflow_definition,
-    unregister_workflow_definition,
-)
+from tests.graph_builders import build_graph
 
 from .conftest import start_ok
 
@@ -107,48 +105,37 @@ async def _enqueued_kwargs(
     }
 
 
-class _GrandchildWorkflow(WorkflowDefinition[int]):
-    name = 'container_kwargs_grandchild'
-    definition_key = 'tests.container_kwargs_grandchild.v1'
+def _register_child_workflow(app: Horsies) -> GraphWorkflowBuilder[..., int]:
+    """Register the child graph and the grandchild graph it nests."""
 
-    @classmethod
-    def build_with(cls, app: Horsies, values: list[int]) -> Any:
-        @app.task(name='container_kwargs_grandchild_task')
-        def grandchild_task(*, values: list[int]) -> Result[int, TaskError]:
-            return Ok(len(values))
+    @app.task(name='container_kwargs_grandchild_task')
+    def grandchild_task(*, values: list[int]) -> Result[int, TaskError]:
+        return Ok(len(values))
 
+    @app.task(name='container_kwargs_child_task')
+    def child_task(*, values: list[int]) -> Result[int, TaskError]:
+        return Ok(len(values))
+
+    @app.graph_workflow_builder('container_kwargs_grandchild')
+    def grandchild_workflow(*, values: list[int]) -> GraphWorkflowSpec[int]:
         node = TaskNode(function=grandchild_task, kwargs={'values': values})
-        return app.workflow(
-            name=cls.name,
+        return app.graph_workflow(
             nodes=[node],
             output=node,
             on_error=OnError.FAIL,
-            definition_key=cls.definition_key,
         )
 
-
-class _ChildWorkflow(WorkflowDefinition[int]):
-    name = 'container_kwargs_child'
-    definition_key = 'tests.container_kwargs_child.v1'
-
-    @classmethod
-    def build_with(cls, app: Horsies, values: list[int]) -> Any:
-        @app.task(name='container_kwargs_child_task')
-        def child_task(*, values: list[int]) -> Result[int, TaskError]:
-            return Ok(len(values))
-
+    @app.graph_workflow_builder('container_kwargs_child')
+    def child_workflow(*, values: list[int]) -> GraphWorkflowSpec[int]:
         node = TaskNode(function=child_task, kwargs={'values': values})
-        nested: SubWorkflowNode[int] = SubWorkflowNode(
-            workflow_definition=_GrandchildWorkflow,
-            kwargs={'values': values},
-        )
-        return app.workflow(
-            name=cls.name,
+        nested: GraphWorkflowNode[int] = grandchild_workflow.node()(values=values)
+        return app.graph_workflow(
             nodes=[node, nested],
             output=node,
             on_error=OnError.FAIL,
-            definition_key=cls.definition_key,
         )
+
+    return child_workflow
 
 
 @pytest.mark.integration
@@ -185,11 +172,11 @@ class TestContainerKwargsAtStart:
             function=_task(app, f'container_{label}', annotation),
             kwargs={'value': value},
         )
-        spec = app.workflow(
-            name=f'container_{label}',
+        spec = build_graph(
+            app,
+            f'container_{label}',
             nodes=[node],
             output=node,
-            definition_key=f'tests.container.{label}.v1',
         )
 
         handle = await start_ok(spec, broker)
@@ -204,38 +191,30 @@ class TestContainerKwargsAtStart:
         """The three start paths: a root sub node, a child task node and a child
         sub node."""
         session, broker, app = setup
-        register_workflow_definition(_GrandchildWorkflow)
-        register_workflow_definition(_ChildWorkflow)
-        try:
-            node: SubWorkflowNode[int] = SubWorkflowNode(
-                workflow_definition=_ChildWorkflow,
-                kwargs={'values': [1, 2]},
+        child_workflow = _register_child_workflow(app)
+        node: GraphWorkflowNode[int] = child_workflow.node()(values=[1, 2])
+        spec = build_graph(
+            app,
+            'container_parent',
+            nodes=[node],
+            output=node,
+        )
+
+        handle = await start_ok(spec, broker)
+
+        assert await _node_kwargs(session, str(handle.workflow_id), 0) == {'values': [1, 2]}
+        child_row = (
+            await session.execute(
+                text("""
+                    SELECT child_run_id FROM horsies_graph_nodes
+                    WHERE run_id = :wf_id AND node_index = 0
+                """),
+                {'wf_id': handle.workflow_id},
             )
-            spec = app.workflow(
-                name='container_parent',
-                nodes=[node],
-                output=node,
-                definition_key='tests.container.parent.v1',
-            )
+        ).fetchone()
+        assert child_row is not None and child_row[0] is not None
+        child_id = child_row[0]
 
-            handle = await start_ok(spec, broker)
-
-            assert await _node_kwargs(session, str(handle.workflow_id), 0) == {'values': [1, 2]}
-            child_row = (
-                await session.execute(
-                    text("""
-                        SELECT child_run_id FROM horsies_graph_nodes
-                        WHERE run_id = :wf_id AND node_index = 0
-                    """),
-                    {'wf_id': handle.workflow_id},
-                )
-            ).fetchone()
-            assert child_row is not None and child_row[0] is not None
-            child_id = child_row[0]
-
-            assert await _node_kwargs(session, child_id, 0) == {'values': [1, 2]}
-            assert await _enqueued_kwargs(session, child_id, 0) == {'values': [1, 2]}
-            assert await _node_kwargs(session, child_id, 1) == {'values': [1, 2]}
-        finally:
-            unregister_workflow_definition(_ChildWorkflow.definition_key)
-            unregister_workflow_definition(_GrandchildWorkflow.definition_key)
+        assert await _node_kwargs(session, child_id, 0) == {'values': [1, 2]}
+        assert await _enqueued_kwargs(session, child_id, 0) == {'values': [1, 2]}
+        assert await _node_kwargs(session, child_id, 1) == {'values': [1, 2]}

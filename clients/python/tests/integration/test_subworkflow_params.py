@@ -1,7 +1,7 @@
 """The params choice that a workflow start stores on a sub-workflow node.
 
 ``horsies_graph_nodes.child_input_given`` is ``GIVEN`` when the node
-definition was given params for the child's ``build_with`` (its ``kwargs``),
+definition was given inputs for the child builder (its ``kwargs``),
 ``NOT_GIVEN`` when it was given none, and NULL on a task node. ``args_from``
 does not count: the engine injects those values. The workflow start and the
 child workflow start write it from the node definition.
@@ -21,9 +21,10 @@ from horsies.core.app import Horsies
 from horsies.core.brokers.postgres import PostgresBroker
 from horsies.core.models.outcome import Failed, Succeeded, TaskOutcome
 from horsies.core.models.tasks import TaskError
-from horsies.core.models.workflow import SubWorkflowNode, TaskNode, WorkflowDefinition
+from horsies.core.models.workflow import GraphWorkflowBuilder, GraphWorkflowNode, GraphWorkflowSpec, TaskNode
 from horsies.core.types.result import Ok, Result
 
+from tests.graph_builders import build_graph
 from tests.integration.conftest import start_ok
 
 pytestmark = [pytest.mark.integration]
@@ -37,71 +38,54 @@ def _task(app: Horsies, prefix: str) -> Any:
     return fn
 
 
-def _child_with_param(app: Horsies) -> type[WorkflowDefinition[int]]:
+def _child_with_param(app: Horsies) -> GraphWorkflowBuilder[..., int]:
     child_fn = _task(app, 'params_child_value')
     suffix = uuid.uuid4().hex[:8]
 
-    class ChildWithParam(WorkflowDefinition[int]):
-        name = f'params_child_value_{suffix}'
-        definition_key = f'params-child-value-{suffix}'
+    @app.graph_workflow_builder(f'params_child_value_{suffix}')
+    def child_with_param(*, value: int) -> GraphWorkflowSpec[int]:
+        node = TaskNode(function=child_fn, kwargs={'value': value})
+        return app.graph_workflow(nodes=[node], output=node)
 
-        @classmethod
-        def build_with(  # pyright: ignore[reportIncompatibleMethodOverride]
-            cls, app: Horsies, value: int,
-        ) -> Any:
-            node = TaskNode(function=child_fn, kwargs={'value': value})
-            return app.workflow(cls.name, [node], output=node)
-
-    return ChildWithParam
+    return child_with_param
 
 
-def _child_with_result(app: Horsies) -> type[WorkflowDefinition[int]]:
+def _child_with_result(app: Horsies) -> GraphWorkflowBuilder[..., int]:
     child_fn = _task(app, 'params_child_result')
     suffix = uuid.uuid4().hex[:8]
 
-    class ChildWithResult(WorkflowDefinition[int]):
-        name = f'params_child_result_{suffix}'
-        definition_key = f'params-child-result-{suffix}'
+    @app.graph_workflow_builder(f'params_child_result_{suffix}')
+    def child_with_result(*, value: TaskOutcome[int, TaskError]) -> GraphWorkflowSpec[int]:
+        match value:
+            case Succeeded(value=succeeded_value):
+                node = TaskNode(function=child_fn, kwargs={'value': succeeded_value})
+                return app.graph_workflow(nodes=[node], output=node)
+            case Failed(error=error):
+                raise AssertionError(f'the builder got a failed upstream: {error!r}')
 
-        @classmethod
-        def build_with(  # pyright: ignore[reportIncompatibleMethodOverride]
-            cls, app: Horsies, value: TaskOutcome[int, TaskError],
-        ) -> Any:
-            match value:
-                case Succeeded(value=succeeded_value):
-                    node = TaskNode(function=child_fn, kwargs={'value': succeeded_value})
-                    return app.workflow(cls.name, [node], output=node)
-                case Failed(error=error):
-                    raise AssertionError(f'build_with got a failed upstream: {error!r}')
-
-    return ChildWithResult
+    return child_with_result
 
 
-type _ChildNodes = Callable[[Any], list[TaskNode[Any] | SubWorkflowNode[Any]]]
+type _ChildNodes = Callable[[Any], list[TaskNode[Any] | GraphWorkflowNode[Any]]]
 
 
 def _static_child(
     app: Horsies, nodes: _ChildNodes | None = None,
-) -> type[WorkflowDefinition[int]]:
+) -> GraphWorkflowBuilder[..., int]:
     child_fn = _task(app, 'params_child_static')
     suffix = uuid.uuid4().hex[:8]
 
-    class StaticChild(WorkflowDefinition[int]):
-        name = f'params_child_static_{suffix}'
-        definition_key = f'params-child-static-{suffix}'
+    @app.graph_workflow_builder(f'params_child_static_{suffix}')
+    def static_child() -> GraphWorkflowSpec[int]:
+        match nodes:
+            case None:
+                node = TaskNode(function=child_fn, kwargs={'value': 1})
+                return app.graph_workflow(nodes=[node], output=node)
+            case build_nodes:
+                spec_nodes = build_nodes(child_fn)
+                return app.graph_workflow(nodes=spec_nodes, output=spec_nodes[-1])
 
-        @classmethod
-        def build_with(cls, app: Horsies, *args: Any, **params: Any) -> Any:
-            _ = (args, params)
-            match nodes:
-                case None:
-                    node = TaskNode(function=child_fn, kwargs={'value': 1})
-                    return app.workflow(cls.name, [node], output=node)
-                case build_nodes:
-                    spec_nodes = build_nodes(child_fn)
-                    return app.workflow(cls.name, spec_nodes, output=spec_nodes[-1])
-
-    return StaticChild
+    return static_child
 
 
 async def _params(session: AsyncSession, workflow_id: str) -> dict[int, str | None]:
@@ -127,16 +111,16 @@ class TestSubWorkflowParams:
         session: AsyncSession,
     ) -> None:
         producer = TaskNode(function=_task(app, 'params_producer'), kwargs={'value': 1})
-        given = SubWorkflowNode(workflow_definition=_child_with_param(app), kwargs={'value': 2})
-        not_given = SubWorkflowNode(workflow_definition=_static_child(app))
-        injected = SubWorkflowNode(
-            workflow_definition=_child_with_result(app),
+        given = _child_with_param(app).node()(value=2)
+        not_given = _static_child(app).node()()
+        injected = _child_with_result(app).node(
             waits_for=[producer],
             args_from={'value': producer},
-        )
-        spec = app.workflow(
-            f'params_{uuid.uuid4().hex[:6]}', [producer, given, not_given, injected],
-            definition_key=f'params-{uuid.uuid4().hex[:6]}',
+        )()
+        spec = build_graph(
+            app,
+            f'params_{uuid.uuid4().hex[:6]}',
+            nodes=[producer, given, not_given, injected],
         )
         handle = await start_ok(spec, broker)
 
@@ -156,17 +140,16 @@ class TestSubWorkflowParams:
     ) -> None:
         grandchild = _child_with_param(app)
 
-        def child_nodes(child_fn: Any) -> list[TaskNode[Any] | SubWorkflowNode[Any]]:
+        def child_nodes(child_fn: Any) -> list[TaskNode[Any] | GraphWorkflowNode[Any]]:
             root = TaskNode(function=child_fn, kwargs={'value': 1})
-            nested = SubWorkflowNode(
-                workflow_definition=grandchild, kwargs={'value': 3}, waits_for=[root],
-            )
+            nested = grandchild.node(waits_for=[root])(value=3)
             return [root, nested]
 
-        parent = SubWorkflowNode(workflow_definition=_static_child(app, child_nodes))
-        spec = app.workflow(
-            f'params_parent_{uuid.uuid4().hex[:6]}', [parent],
-            definition_key=f'params-parent-{uuid.uuid4().hex[:6]}',
+        parent = _static_child(app, child_nodes).node()()
+        spec = build_graph(
+            app,
+            f'params_parent_{uuid.uuid4().hex[:6]}',
+            nodes=[parent],
         )
         handle = await start_ok(spec, broker)
         child_id = (

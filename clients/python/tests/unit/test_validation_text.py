@@ -34,7 +34,7 @@ from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.app import Horsies
 from horsies.core.codec.error_payload import MAX_EXCEPTION_CHAIN_LINKS, flatten_exception
 from horsies.core.codec.json_io import SerializationError
-from horsies.core.codec.kwargs import decode_subworkflow_kwargs
+from horsies.core.codec.kwargs import decode_builder_inputs
 from horsies.core.codec.typed import decode_value, encode_task_result, encode_value
 from horsies.core.codec.validation_errors import (
     INPUT_PLACEHOLDER,
@@ -52,7 +52,8 @@ from horsies.core.models.broker import PostgresConfig
 from horsies.core.models.payload import PayloadPolicy
 from horsies.core.models.task_send_types import TaskSendValidationFailed
 from horsies.core.models.tasks import ContractCode, TaskError
-from horsies.core.models.workflow import WorkflowDefinition, GraphWorkflowSpec
+from horsies.core.models.workflow import GraphWorkflowSpec
+from horsies.core.models.workflow.builder import GraphWorkflowBuilder
 from horsies.core.task_decorator import create_task_wrapper
 from horsies.core.types.result import Err, Ok, Result, is_err
 
@@ -472,23 +473,21 @@ class TestSendOptions:
         assert 'good_until must be timezone-aware' in err.message
 
 
-class _TypedSubworkflow(WorkflowDefinition[int]):
-    """build_with(cls, app, *, count: int) — typed kwarg-only."""
+def _typed_child(*, count: int) -> GraphWorkflowSpec[int]:  # pyright: ignore[reportUnusedParameter]
+    """A child builder function with one typed keyword-only input."""
+    raise NotImplementedError
 
-    name = 'validation_text_typed_subworkflow'
-    definition_key = 'tests.unit.validation_text.typed_subworkflow.v1'
 
-    @classmethod
-    def build_with(  # pyright: ignore[reportIncompatibleMethodOverride]
-        cls, app: Horsies, *, count: int,  # pyright: ignore[reportUnusedParameter]
-    ) -> GraphWorkflowSpec[int]:
-        raise NotImplementedError
+_TYPED_CHILD_BUILDER = GraphWorkflowBuilder(
+    name='validation_text_typed_subworkflow',
+    function=_typed_child,
+)
 
 
 class TestSubworkflowKwargs:
     def test_a_refused_subworkflow_kwarg_holds_no_input(self) -> None:
         with pytest.raises(ValueValidationError) as caught:
-            decode_subworkflow_kwargs(_TypedSubworkflow, {'count': MARKER})
+            decode_builder_inputs(_TYPED_CHILD_BUILDER, {'count': MARKER})
 
         assert MARKER not in str(caught.value)
 

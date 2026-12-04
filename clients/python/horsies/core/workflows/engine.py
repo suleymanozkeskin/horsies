@@ -64,7 +64,7 @@ def _decode_stored_task_result(
     app: 'Horsies | None',
     task_name: str,
     context: dict[str, Any],
-    sub_definition_key: str | None = None,
+    child_builder_name: str | None = None,
 ) -> 'TaskOutcome[Any, TaskError]':
     """Decode a stored task result JSON payload using the local task's OkT.
 
@@ -118,7 +118,7 @@ def _decode_stored_task_result(
     )
 
     ok_type = resolve_source_ok_type(
-        app, task_name, sub_definition_key=sub_definition_key,
+        app, task_name, child_builder_name=child_builder_name,
     )
     if ok_type is None:
         return Failed(
@@ -168,7 +168,7 @@ def terminal_dependency_result(
     status: str,
     stored_result: str | None,
     task_name: str,
-    sub_definition_key: str | None,
+    child_builder_name: str | None,
 ) -> 'TaskOutcome[Any, TaskError]':
     """The outcome that a terminal dependency gives a node that it promotes.
 
@@ -207,7 +207,7 @@ def terminal_dependency_result(
             'task_index': task_index,
             'status': status,
         },
-        sub_definition_key=sub_definition_key,
+        child_builder_name=child_builder_name,
     )
 
 

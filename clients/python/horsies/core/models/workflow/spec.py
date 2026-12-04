@@ -25,8 +25,7 @@ from typing import (
 from horsies.core.codec.kwargs import (
     NoRuntimeParameter,
     TakesRuntime,
-    build_with_engine_parameters,
-    resolve_build_with_hints,
+    resolve_builder_hints,
     resolve_hints_and_sig,
     resolve_producer_kwarg_binding,
     task_runtime_parameter,
@@ -51,11 +50,12 @@ from horsies.core.utils.loop_runner import (
     in_running_event_loop,
 )
 
+from .build_scope import BuildScope, InBuilder, OutsideBuilder, current_build_scope
 from .enums import OutT, OnError
 from .limits import MAX_WORKFLOW_NODES
 from .nodes import (
     TaskNode,
-    SubWorkflowNode,
+    GraphWorkflowNode,
     AnyNode,
     SuccessCase,
     SuccessPolicy,
@@ -131,11 +131,11 @@ def _task_node_option_errors(node: TaskNode[Any, Any]) -> list[WorkflowValidatio
 
 
 def unique_node_refs(
-    refs: Sequence[TaskNode[Any, Any] | SubWorkflowNode[Any]],
-) -> list[TaskNode[Any, Any] | SubWorkflowNode[Any]]:
+    refs: Sequence[TaskNode[Any, Any] | GraphWorkflowNode[Any]],
+) -> list[TaskNode[Any, Any] | GraphWorkflowNode[Any]]:
     """Return node refs de-duplicated by identity, preserving first-seen order."""
     seen: set[int] = set()
-    unique: list[TaskNode[Any, Any] | SubWorkflowNode[Any]] = []
+    unique: list[TaskNode[Any, Any] | GraphWorkflowNode[Any]] = []
     for ref in refs:
         ref_id = id(ref)
         if ref_id in seen:
@@ -156,40 +156,33 @@ if TYPE_CHECKING:
 
 
 def _kwargs_target_hints(
-    node: TaskNode[Any, Any] | SubWorkflowNode[Any],
+    node: TaskNode[Any, Any] | GraphWorkflowNode[Any],
     task_fn: Callable[..., Any],
 ) -> tuple[dict[str, Any], inspect.Signature] | None:
     """The hints that `node.kwargs` bind against.
 
-    A `build_with` resolves with the names the library passes to it. Hints that
-    do not resolve were refused by `_collect_subworkflow_target_errors`.
+    A builder whose hints do not resolve is refused at registration, so None
+    for a `GraphWorkflowNode` means a name went missing after it.
     """
-    if not isinstance(node, SubWorkflowNode):
-        return resolve_hints_and_sig(task_fn)
-    match resolve_build_with_hints(node.workflow_definition):
-        case Ok(ok_value=resolved):
-            return resolved
-        case Err():
-            return None
+    match node:
+        case TaskNode():
+            return resolve_hints_and_sig(task_fn)
+        case GraphWorkflowNode():
+            match resolve_builder_hints(node.builder):
+                case Ok(ok_value=resolved):
+                    return resolved
+                case Err():
+                    return None
+                case _ as unreachable:
+                    assert_never(unreachable)
         case _ as unreachable:
             assert_never(unreachable)
 
 
-def _default_build_with() -> Callable[..., Any]:
-    """The `build_with` of `WorkflowDefinition`, which takes no runtime params."""
-    from .definition import WorkflowDefinition
-
-    return getattr(
-        WorkflowDefinition.build_with,
-        '__func__',
-        WorkflowDefinition.build_with,
-    )
-
-
-def _build_with_type_hints(node: SubWorkflowNode[Any]) -> dict[str, Any]:
-    """The hints of a `build_with`, with `Annotated` removed: the wiring check
-    compares types only."""
-    match resolve_build_with_hints(node.workflow_definition):
+def _builder_type_hints(node: GraphWorkflowNode[Any]) -> dict[str, Any]:
+    """The hints of the inputs of a child builder, with `Annotated` removed:
+    the wiring check compares types only."""
+    match resolve_builder_hints(node.builder):
         case Ok(ok_value=(hints, _)):
             return {name: _without_annotated(hint) for name, hint in hints.items()}
         case Err():
@@ -199,7 +192,7 @@ def _build_with_type_hints(node: SubWorkflowNode[Any]) -> dict[str, Any]:
 
 
 def _kwargs_target_callable(
-    node: TaskNode[Any, Any] | SubWorkflowNode[Any],
+    node: TaskNode[Any, Any] | GraphWorkflowNode[Any],
 ) -> Callable[..., Any]:
     """Return the callable whose signature ``node.kwargs`` bind against.
 
@@ -207,19 +200,47 @@ def _kwargs_target_callable(
     bound callable matches the one ``@app.task`` strict-serde validation
     ran against at registration.
 
-    ``SubWorkflowNode``: prefers ``workflow_definition._original_build_with``
-    (the unwrapped user method captured at WorkflowDefinition class
-    construction) and falls back to ``build_with`` if the unwrapped
-    form is missing. ``cls`` / ``app`` are engine-supplied and don't
-    appear in user-supplied kwargs.
+    ``GraphWorkflowNode``: the function of its builder.
     """
-    if isinstance(node, SubWorkflowNode):
-        wf_def = node.workflow_definition
-        original = getattr(wf_def, '_original_build_with', None)
-        if original is not None:
-            return cast('Callable[..., Any]', original)
-        return cast('Callable[..., Any]', wf_def.build_with)
-    return underlying_task_fn(node.function)
+    match node:
+        case TaskNode():
+            return underlying_task_fn(node.function)
+        case GraphWorkflowNode():
+            return cast('Callable[..., Any]', node.builder.function)
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
+def spec_build_scope(spec: GraphWorkflowSpec[Any]) -> BuildScope:
+    """The builder call that built ``spec``, or ``OutsideBuilder``. Pure read."""
+    return spec._build_scope
+
+
+def require_built_by_builder(spec: GraphWorkflowSpec[Any]) -> InBuilder:
+    """The builder call that built ``spec``. Pure.
+
+    Raises:
+        WorkflowValidationError: HRS-030, ``spec`` was constructed outside a
+            registered builder; no start takes it.
+    """
+    match spec._build_scope:
+        case InBuilder() as scope:
+            return scope
+        case OutsideBuilder():
+            raise WorkflowValidationError(
+                message=f"workflow spec '{spec.name}' was not built by a registered builder",
+                code=HorsiesErrorCode.WORKFLOW_CHECK_UNDECORATED_BUILDER,
+                notes=[
+                    'every graph comes from a registered builder; '
+                    'a spec constructed outside one cannot start',
+                ],
+                help_text=(
+                    'register the function with @app.graph_workflow_builder("name") '
+                    'and build the spec with builder.build(**inputs)'
+                ),
+            )
+        case _ as unreachable:
+            assert_never(unreachable)
 
 
 # =============================================================================
@@ -230,30 +251,31 @@ def _kwargs_target_callable(
 @dataclass
 class GraphWorkflowSpec(Generic[OutT]):
     """
-    Specification for a workflow DAG. Created via app.workflow() or WorkflowDefinition.build().
+    Specification for a workflow DAG. Built by a registered builder through
+    ``app.graph_workflow(...)``; ``builder.build(**inputs)`` gives it.
 
     Validates the DAG on construction (cycles, dependency refs, args_from, etc.)
     to catch configuration errors early, before execution.
 
     Example:
-        spec = app.workflow(
-            name="my_pipeline",
-            nodes=[fetch, process, persist],
-            output=persist,
-            on_error=OnError.PAUSE,
-        )
+        @app.graph_workflow_builder("my_pipeline")
+        def my_pipeline(*, url: str) -> GraphWorkflowSpec[Report]:
+            ...
+            return app.graph_workflow(nodes=[fetch, process, persist], output=persist)
+
+        spec = my_pipeline.build(url="https://example.com")
         result = await spec.start_async()  # WorkflowStartResult
         handle = result.ok_value              # GraphWorkflowHandle
     """
 
     name: str
     """
-    Human-readable workflow name (used in logs, DB, registry).
+    The registered name of the builder (used in logs, DB, registry).
     Can contain any characters including spaces. When auto-generating
     node_ids, the name is passed through node_id_from_text() to ensure validity.
     """
 
-    nodes: Sequence[TaskNode[Any, Any] | SubWorkflowNode[Any]]
+    nodes: Sequence[TaskNode[Any, Any] | GraphWorkflowNode[Any]]
     """
     - All nodes in the DAG (order determines index assignment)
     - Root nodes (empty waits_for) start immediately
@@ -265,7 +287,7 @@ class GraphWorkflowSpec(Generic[OutT]):
     - PAUSE: on task failure, pause workflow for manual intervention (resume/cancel)
     """
 
-    output: TaskNode[OutT, Any] | SubWorkflowNode[OutT] | None = None
+    output: TaskNode[OutT, Any] | GraphWorkflowNode[OutT] | None = None
     """
     - Explicit output node: GraphWorkflowHandle.get() returns this node's result
     - If None: get() returns NoGraphOutput; results() gives the node values
@@ -277,22 +299,10 @@ class GraphWorkflowSpec(Generic[OutT]):
     - If None (default): any task failure → workflow FAILED
     """
 
-    definition_key: str | None = None
-    """
-    - Stable workflow definition key for runtime lookup and persistence
-    """
-
-    workflow_definition: type[Any] | None = field(default=None, repr=False)
-    """
-    - Reference to the WorkflowDefinition subclass that built this spec.
-    - Used by start APIs for output type mismatch validation (HRS-025).
-    - None when spec is built directly via app.workflow() without a definition class.
-    """
-
     broker: PostgresBroker | None = field(default=None, repr=False)
     """
     - Database broker for start()/start_async()
-    - Set automatically by app.workflow()
+    - Set automatically by app.graph_workflow()
     """
 
     resend_on_transient_error: bool = False
@@ -300,14 +310,17 @@ class GraphWorkflowSpec(Generic[OutT]):
     - When True, start()/start_async() automatically retry transient
       infra failures (ENQUEUE_FAILED with retryable=True) up to 3 times
       with exponential backoff.
-    - Set automatically by app.workflow() from AppConfig.resend_on_transient_error.
+    - Set automatically by app.graph_workflow() from AppConfig.resend_on_transient_error.
     """
 
     _frozen: bool = field(default=False, init=False, repr=False, compare=False)
     """Set after successful construction to make the spec immutable."""
 
-    _build_call_token: str | None = field(default=None, init=False, repr=False, compare=False)
-    """Unique token set during build_with() to enforce fresh-spec-per-call."""
+    _build_scope: BuildScope = field(
+        default_factory=current_build_scope, init=False, repr=False, compare=False,
+    )
+    """The builder call that ran when the spec was constructed: the builder
+    name and the token of the call, or ``OutsideBuilder``."""
 
     def __setattr__(self, name: str, value: Any) -> None:
         if getattr(self, '_frozen', False):
@@ -334,13 +347,13 @@ class GraphWorkflowSpec(Generic[OutT]):
             raise WorkflowValidationError(
                 'GraphWorkflowSpec has no nodes',
                 code=HorsiesErrorCode.WORKFLOW_NO_NODES,
-                help_text='add at least one TaskNode or SubWorkflowNode to nodes',
+                help_text='add at least one TaskNode or GraphWorkflowNode to nodes',
             )
         if len(self.nodes) > MAX_WORKFLOW_NODES:
             raise WorkflowValidationError(
                 f'GraphWorkflowSpec has {len(self.nodes)} nodes, more than the limit of {MAX_WORKFLOW_NODES}',
                 code=HorsiesErrorCode.WORKFLOW_TOO_MANY_NODES,
-                help_text='split the nodes into SubWorkflowNodes; each child workflow has its own limit',
+                help_text='split the nodes into GraphWorkflowNodes; each child workflow has its own limit',
             )
 
         originals = self._isolate_inputs()
@@ -362,7 +375,7 @@ class GraphWorkflowSpec(Generic[OutT]):
             report.add(error)
         for error in self._collect_args_from_errors():
             report.add(error)
-        for error in self._collect_workflow_context_from_errors():
+        for error in self._collect_graph_context_from_errors():
             report.add(error)
         for error in self._collect_positional_args_not_supported_errors():
             report.add(error)
@@ -372,13 +385,7 @@ class GraphWorkflowSpec(Generic[OutT]):
             report.add(error)
         for error in self._collect_kwargs_args_from_overlap_errors():
             report.add(error)
-        for error in self._collect_subworkflow_definition_key_errors():
-            report.add(error)
-        for error in self._collect_subworkflow_default_build_with_param_errors():
-            report.add(error)
         for error in self._collect_invalid_kwargs_errors():
-            report.add(error)
-        for error in self._collect_subworkflow_target_errors():
             report.add(error)
         for error in self._collect_args_from_type_errors():
             report.add(error)
@@ -389,8 +396,6 @@ class GraphWorkflowSpec(Generic[OutT]):
         for error in self._collect_success_policy_errors():
             report.add(error)
         for error in self._collect_join_semantics_errors():
-            report.add(error)
-        for error in self._collect_subworkflow_cycle_errors():
             report.add(error)
 
         raise_collected(report)
@@ -414,11 +419,11 @@ class GraphWorkflowSpec(Generic[OutT]):
         # Phase B: freeze copies in-place (after back-propagation).
         self._freeze_graph()
 
-    def _isolate_inputs(self) -> list[TaskNode[Any, Any] | SubWorkflowNode[Any]]:
+    def _isolate_inputs(self) -> list[TaskNode[Any, Any] | GraphWorkflowNode[Any]]:
         """Copy input node graph so each spec has independent nodes.
 
-        Uses copy.copy() for shallow copies — callables (function) and class
-        refs (workflow_definition) are shared, not copied.
+        Uses copy.copy() for shallow copies — callables (function) and
+        builders are shared, not copied.
         index is always reset. node_id is only reset when _node_id_auto_derived
         is True (stale auto-derived value from a previous spec). User-provided
         and attribute-name-derived node_ids are preserved.
@@ -430,8 +435,8 @@ class GraphWorkflowSpec(Generic[OutT]):
         originals — needed for task-body GraphContext injection).
         """
         originals = list(self.nodes)
-        old_to_new: dict[int, TaskNode[Any, Any] | SubWorkflowNode[Any]] = {}
-        copied_tasks: list[TaskNode[Any, Any] | SubWorkflowNode[Any]] = []
+        old_to_new: dict[int, TaskNode[Any, Any] | GraphWorkflowNode[Any]] = {}
+        copied_tasks: list[TaskNode[Any, Any] | GraphWorkflowNode[Any]] = []
 
         for node in self.nodes:
             node_copy = copy_module.copy(node)
@@ -494,22 +499,6 @@ class GraphWorkflowSpec(Generic[OutT]):
                 optional=new_optional,
             )
 
-        # Read ContextVar for definition_key if not explicitly provided.
-        # Covers build_with() returning GraphWorkflowSpec(...) directly.
-        if self.definition_key is None:
-            from .definition import _workflow_def_context  # noqa: F811
-            ctx = _workflow_def_context.get()
-            if ctx is not None:
-                definition_key, wf_cls = ctx
-                object.__setattr__(self, 'definition_key', definition_key)
-                object.__setattr__(self, 'workflow_definition', wf_cls)
-
-        # Read construction token for fresh-spec-per-call enforcement.
-        from .definition import _build_call_token  # noqa: F811
-        token_val = _build_call_token.get()
-        if token_val is not None:
-            object.__setattr__(self, '_build_call_token', token_val)
-
         return originals
 
     def _snapshot_kwargs_values(self) -> None:
@@ -521,11 +510,8 @@ class GraphWorkflowSpec(Generic[OutT]):
         kwarg-target signature:
 
         - ``TaskNode``: binds against ``node.function`` (the user task).
-        - ``SubWorkflowNode``: binds against
-          ``workflow_definition._original_build_with`` (or ``build_with``) —
-          the user's typed subworkflow entry. ``cls`` and ``app`` are
-          engine-supplied; user kwargs bind only against the remaining
-          declared parameters.
+        - ``GraphWorkflowNode``: binds against the function of its builder,
+          whose parameters are all keyword-only builder inputs.
 
         Producer-side rules apply (see
         ``codec.kwargs.resolve_producer_kwarg_binding``): engine-injected
@@ -551,7 +537,7 @@ class GraphWorkflowSpec(Generic[OutT]):
             resolved = _kwargs_target_hints(node, task_fn)
             if resolved is None:
                 report.add(WorkflowValidationError(
-                    message='TaskNode/SubWorkflowNode target has no readable hints',
+                    message='TaskNode/GraphWorkflowNode target has no readable hints',
                     code=HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE,
                     notes=[f"node '{node_target_name(node)}' has kwargs"],
                     help_text='declare the types of the parameters of its callable',
@@ -567,7 +553,7 @@ class GraphWorkflowSpec(Generic[OutT]):
                 if binding.kind == 'error':
                     report.add(WorkflowValidationError(
                         message=(
-                            'TaskNode/SubWorkflowNode kwarg failed strict '
+                            'TaskNode/GraphWorkflowNode kwarg failed strict '
                             'binding'
                         ),
                         code=HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE,
@@ -590,7 +576,7 @@ class GraphWorkflowSpec(Generic[OutT]):
                     case Err(err_value=EncodeRefused(cause=cause)):
                         report.add(WorkflowValidationError(
                             message=(
-                                'TaskNode/SubWorkflowNode kwarg value failed '
+                                'TaskNode/GraphWorkflowNode kwarg value failed '
                                 'strict encode'
                             ),
                             code=HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE,
@@ -607,7 +593,7 @@ class GraphWorkflowSpec(Generic[OutT]):
                     case Err(err_value=ReadBackRefused(cause=cause)):
                         report.add(WorkflowValidationError(
                             message=(
-                                'TaskNode/SubWorkflowNode kwarg value failed '
+                                'TaskNode/GraphWorkflowNode kwarg value failed '
                                 'strict decode after encode'
                             ),
                             code=HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE,
@@ -624,7 +610,7 @@ class GraphWorkflowSpec(Generic[OutT]):
                     case Err(err_value=FieldsLost(detail=detail)):
                         report.add(WorkflowValidationError(
                             message=(
-                                'TaskNode/SubWorkflowNode kwarg value loses data '
+                                'TaskNode/GraphWorkflowNode kwarg value loses data '
                                 'on the wire'
                             ),
                             code=HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE,
@@ -937,7 +923,7 @@ class GraphWorkflowSpec(Generic[OutT]):
                     )
         return errors
 
-    def _collect_workflow_context_from_errors(self) -> list[WorkflowValidationError]:
+    def _collect_graph_context_from_errors(self) -> list[WorkflowValidationError]:
         """Validate graph_context_from references are valid dependencies. Returns all errors."""
         errors: list[WorkflowValidationError] = []
         for node in self.nodes:
@@ -958,8 +944,8 @@ class GraphWorkflowSpec(Generic[OutT]):
                         )
                     )
 
-            # Only check function parameter for TaskNode (SubWorkflowNode has no function)
-            if isinstance(node, SubWorkflowNode):
+            # Only check function parameter for TaskNode (GraphWorkflowNode has no function)
+            if isinstance(node, GraphWorkflowNode):
                 continue
 
             task = node
@@ -1011,13 +997,13 @@ class GraphWorkflowSpec(Generic[OutT]):
     def _collect_task_node_option_errors(self) -> list[WorkflowValidationError]:
         """Reject a task node priority outside 1..100 and a naive good_until.
 
-        Checks every ``TaskNode``, root or not. A ``SubWorkflowNode`` has
+        Checks every ``TaskNode``, root or not. A ``GraphWorkflowNode`` has
         neither field.
         """
         errors: list[WorkflowValidationError] = []
         for node in self.nodes:
             match node:
-                case SubWorkflowNode():
+                case GraphWorkflowNode():
                     pass
                 case TaskNode():
                     errors.extend(_task_node_option_errors(node))
@@ -1032,7 +1018,7 @@ class GraphWorkflowSpec(Generic[OutT]):
 
         from_node() markers are intended for `.node()()` calls where they are
         translated into args_from mappings. If users place markers directly in
-        TaskNode/SubWorkflowNode kwargs, that conversion never runs.
+        TaskNode/GraphWorkflowNode kwargs, that conversion never runs.
         """
         from horsies.core.task_decorator import FromNodeMarker
 
@@ -1083,78 +1069,6 @@ class GraphWorkflowSpec(Generic[OutT]):
             )
         return errors
 
-    def _collect_subworkflow_default_build_with_param_errors(
-        self,
-    ) -> list[WorkflowValidationError]:
-        """
-        Reject parameterized SubWorkflowNode when build_with is not overridden.
-
-        Default WorkflowDefinition.build_with(app, **parameters) ignores all
-        runtime parameters and just forwards to build(app), which is a silent
-        data-loss foot-gun when users pass kwargs/args_from.
-        """
-        errors: list[WorkflowValidationError] = []
-
-        default_build_with = _default_build_with()
-        for node in self.nodes:
-            if not isinstance(node, SubWorkflowNode):
-                continue
-            has_runtime_params = bool(node.kwargs) or bool(node.args_from)
-            if not has_runtime_params:
-                continue
-
-            build_with_fn = getattr(
-                node.workflow_definition,
-                '_original_build_with',
-                node.workflow_definition.build_with,
-            )
-            if build_with_fn is not default_build_with:
-                continue
-
-            notes: list[str] = [
-                f"subworkflow '{node_target_name(node)}' provides runtime params but uses default build_with()",
-            ]
-            if node.kwargs:
-                notes.append(f'kwargs keys: {sorted(node.kwargs.keys())}')
-            if node.args_from:
-                notes.append(f'args_from keys: {sorted(node.args_from.keys())}')
-
-            errors.append(
-                WorkflowValidationError(
-                    message='subworkflow params require overriding build_with',
-                    code=HorsiesErrorCode.WORKFLOW_SUBWORKFLOW_PARAMS_REQUIRE_BUILD_WITH,
-                    notes=notes,
-                    help_text=(
-                        f"override {node.workflow_definition.__name__}.build_with(app, ...) "
-                        'to explicitly accept and apply runtime parameters'
-                    ),
-                )
-            )
-
-        return errors
-
-    def _collect_subworkflow_definition_key_errors(self) -> list[WorkflowValidationError]:
-        """Reject SubWorkflowNodes whose WorkflowDefinition has no definition_key."""
-        errors: list[WorkflowValidationError] = []
-        for node in self.nodes:
-            if not isinstance(node, SubWorkflowNode):
-                continue
-            definition_key = node.workflow_definition.__dict__.get('definition_key')
-            if isinstance(definition_key, str) and definition_key.strip():
-                continue
-            errors.append(
-                WorkflowValidationError(
-                    message='Subworkflow definition is missing definition_key',
-                    code=HorsiesErrorCode.WORKFLOW_NO_DEFINITION_KEY,
-                    notes=[
-                        f"subworkflow '{node_target_name(node)}' uses definition '{node.workflow_definition.__qualname__}'",
-                        "WorkflowDefinition subclasses must declare a stable 'definition_key'",
-                    ],
-                    help_text="add definition_key = 'your.workflow.v1' to the child workflow definition",
-                )
-            )
-        return errors
-
     def _collect_invalid_kwargs_errors(self) -> list[WorkflowValidationError]:
         """Validate kwargs/args_from keys match function parameter names."""
         errors: list[WorkflowValidationError] = []
@@ -1162,29 +1076,11 @@ class GraphWorkflowSpec(Generic[OutT]):
             if not node.kwargs and not node.args_from:
                 continue
 
-            # Get the function to inspect (TaskNode vs SubWorkflowNode)
-            if isinstance(node, TaskNode):
-                function = node.function
-            else:
-                # SubWorkflowNode - validate against build_with signature
-                function = getattr(
-                    node.workflow_definition,
-                    '_original_build_with',
-                    node.workflow_definition.build_with,
-                )
-                if function is _default_build_with():
-                    continue  # Covered by WORKFLOW_SUBWORKFLOW_PARAMS_REQUIRE_BUILD_WITH.
-
-            sig = _get_signature(function)
+            sig = _get_signature(_kwargs_target_callable(node))
             if sig is None:
                 continue  # Can't validate (uninspectable)
 
-            exclude_names = (
-                build_with_engine_parameters(sig)
-                if isinstance(node, SubWorkflowNode)
-                else set[str]()
-            )
-            valid_names = _valid_kwarg_names(sig, exclude=exclude_names)
+            valid_names = _valid_kwarg_names(sig, exclude=set[str]())
 
             invalid_kwargs = set(node.kwargs.keys()) - valid_names
             invalid_args_from = set(node.args_from.keys()) - valid_names
@@ -1217,40 +1113,6 @@ class GraphWorkflowSpec(Generic[OutT]):
             )
         return errors
 
-    def _collect_subworkflow_target_errors(self) -> list[WorkflowValidationError]:
-        """Hold each `SubWorkflowNode` target to the rules of a task signature.
-
-        Its kwargs are stored and read back, so they cross the wire.
-        """
-        from horsies.core.codec.signature_check import (
-            SignatureValidationError,
-            check_build_with_signature,
-        )
-
-        errors: list[WorkflowValidationError] = []
-        for node in self.nodes:
-            if not isinstance(node, SubWorkflowNode):
-                continue
-            try:
-                check_build_with_signature(
-                    node.workflow_definition,
-                    workflow_name=node_target_name(node),
-                )
-            except SignatureValidationError as refusal:
-                errors.append(
-                    WorkflowValidationError(
-                        message='subworkflow build_with cannot cross the wire',
-                        code=HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE,
-                        notes=[
-                            f"node '{node_target_name(node)}'",
-                            refusal.detail.headline,
-                            refusal.detail.reason,
-                        ],
-                        help_text=refusal.detail.help_text,
-                    )
-                )
-        return errors
-
     def _collect_args_from_type_errors(self) -> list[WorkflowValidationError]:
         """
         Validate args_from source result types against callable parameter annotations.
@@ -1270,34 +1132,20 @@ class GraphWorkflowSpec(Generic[OutT]):
             # so one bad source does not mask type errors on the other keys.
             deps_ids = {id(dep) for dep in node.waits_for}
 
-            # Get the function to inspect (TaskNode vs SubWorkflowNode)
-            if isinstance(node, TaskNode):
-                function = node.function
-            else:
-                function = getattr(
-                    node.workflow_definition,
-                    '_original_build_with',
-                    node.workflow_definition.build_with,
-                )
-
+            function = _kwargs_target_callable(node)
             sig = _get_signature(function)
             if sig is None:
                 continue
 
-            exclude_names = (
-                build_with_engine_parameters(sig)
-                if isinstance(node, SubWorkflowNode)
-                else set[str]()
-            )
-            hints = (
-                _build_with_type_hints(node)
-                if isinstance(node, SubWorkflowNode)
-                else _resolved_type_hints(function)
-            )
+            match node:
+                case TaskNode():
+                    hints = _resolved_type_hints(node.function)
+                case GraphWorkflowNode():
+                    hints = _builder_type_hints(node)
+                case _ as unreachable:
+                    assert_never(unreachable)
 
             for kwarg_name, source_node in node.args_from.items():
-                if kwarg_name in exclude_names:
-                    continue
                 if kwarg_name in overlap_keys:
                     continue  # Covered by WORKFLOW_KWARGS_ARGS_FROM_OVERLAP.
                 if id(source_node) not in deps_ids:
@@ -1336,18 +1184,19 @@ class GraphWorkflowSpec(Generic[OutT]):
                             code=HorsiesErrorCode.WORKFLOW_ARGS_FROM_TYPE_MISMATCH,
                             notes=[
                                 f"node '{node_target_name(node)}' args_from['{kwarg_name}'] references source '{node_target_name(source_node)}'",
-                                "source output type could not be inferred from task return annotation or workflow generic",
+                                'source output type could not be inferred from the task return annotation '
+                                'or the builder return annotation',
                             ],
                             help_text=(
                                 "ensure source task returns Result[ConcreteType, TaskError] "
-                                'or source subworkflow subclasses WorkflowDefinition[ConcreteType]'
+                                'or the source builder returns GraphWorkflowSpec[ConcreteType]'
                             ),
                         )
                     )
                     continue
 
                 if (
-                    isinstance(source_node, SubWorkflowNode)
+                    isinstance(source_node, GraphWorkflowNode)
                     and _without_annotated(source_ok) is Any
                 ):
                     errors.append(
@@ -1356,9 +1205,9 @@ class GraphWorkflowSpec(Generic[OutT]):
                             code=HorsiesErrorCode.WORKFLOW_ARGS_FROM_TYPE_MISMATCH,
                             notes=[
                                 f"node '{node_target_name(node)}' args_from['{kwarg_name}'] references source '{node_target_name(source_node)}'",
-                                'source subworkflow subclasses WorkflowDefinition[Any]',
+                                'the source builder returns GraphWorkflowSpec[Any]',
                             ],
-                            help_text='subclass WorkflowDefinition[ConcreteType], so the value can be decoded and checked',
+                            help_text='return GraphWorkflowSpec[ConcreteType] from the builder, so the value can be decoded and checked',
                         )
                     )
                     continue
@@ -1390,7 +1239,7 @@ class GraphWorkflowSpec(Generic[OutT]):
         """Validate required parameters are provided via kwargs/args_from."""
         errors: list[WorkflowValidationError] = []
         for node in self.nodes:
-            # Get the function to inspect (TaskNode vs SubWorkflowNode)
+            # Get the function to inspect (TaskNode vs GraphWorkflowNode)
             if isinstance(node, TaskNode):
                 function = node.function
                 # The worker passes the TaskRuntime to the first parameter of
@@ -1404,14 +1253,8 @@ class GraphWorkflowSpec(Generic[OutT]):
                         assert_never(unreachable)
                 injected_kwargs: set[str] = set()
             else:
-                function = getattr(
-                    node.workflow_definition,
-                    '_original_build_with',
-                    node.workflow_definition.build_with,
-                )
-                # _original_build_with is a raw function: (cls, app, **kwargs).
-                # Two sentinels account for cls and app being provided automatically.
-                args_provided = [object(), object()]
+                function = _kwargs_target_callable(node)
+                args_provided = []
                 injected_kwargs = set()
 
             sig = _get_signature(function)
@@ -1462,7 +1305,7 @@ class GraphWorkflowSpec(Generic[OutT]):
             if not missing:
                 continue
 
-            target = 'task function' if isinstance(node, TaskNode) else 'build_with'
+            target = 'task function' if isinstance(node, TaskNode) else 'graph workflow builder'
             errors.append(
                 WorkflowValidationError(
                     message=f'missing required parameters for {target}',
@@ -1494,7 +1337,7 @@ class GraphWorkflowSpec(Generic[OutT]):
                 )
             )
         elif (
-            isinstance(self.output, SubWorkflowNode)
+            isinstance(self.output, GraphWorkflowNode)
             and _without_annotated(_resolve_source_node_ok_type(self.output)) is Any
         ):
             errors.append(
@@ -1503,9 +1346,9 @@ class GraphWorkflowSpec(Generic[OutT]):
                     code=HorsiesErrorCode.WORKFLOW_OUTPUT_TYPE_MISMATCH,
                     notes=[
                         f"output node: '{node_target_name(self.output)}'",
-                        'its child subclasses WorkflowDefinition[Any]',
+                        'its child builder returns GraphWorkflowSpec[Any]',
                     ],
-                    help_text='subclass WorkflowDefinition[ConcreteType], so the output can be decoded',
+                    help_text='return GraphWorkflowSpec[ConcreteType] from the child builder, so the output can be decoded',
                 )
             )
         return errors
@@ -1624,19 +1467,11 @@ class GraphWorkflowSpec(Generic[OutT]):
 
     def _collect_args_from_default_errors(
         self,
-        task: 'TaskNode[Any, Any] | SubWorkflowNode[Any]',
+        task: 'TaskNode[Any, Any] | GraphWorkflowNode[Any]',
     ) -> list[WorkflowValidationError]:
         """Require defaults on args_from targets of non-'all' join nodes."""
         errors: list[WorkflowValidationError] = []
-        if isinstance(task, TaskNode):
-            function = task.function
-        else:
-            function = getattr(
-                task.workflow_definition,
-                '_original_build_with',
-                task.workflow_definition.build_with,
-            )
-        sig = _get_signature(function)
+        sig = _get_signature(_kwargs_target_callable(task))
         if sig is None:
             return errors
 
@@ -1663,93 +1498,6 @@ class GraphWorkflowSpec(Generic[OutT]):
                 )
         return errors
 
-    def _collect_subworkflow_cycle_errors(self) -> list[WorkflowValidationError]:
-        """Detect cycles in nested workflow definitions. Returns all errors.
-
-        Prevents circular references like:
-        - WorkflowA contains SubWorkflowNode(WorkflowB)
-          and WorkflowB contains SubWorkflowNode(WorkflowA)
-
-        Uses DFS with a recursion stack to detect back-edges.
-        """
-        errors: list[WorkflowValidationError] = []
-        visited: set[str] = set()
-        stack: set[str] = set()
-
-        def workflow_key(workflow_class: type[Any]) -> str:
-            """Return the identity used for nested workflow cycle detection."""
-            definition_key = workflow_class.__dict__.get('definition_key')
-            if isinstance(definition_key, str) and definition_key.strip():
-                return definition_key
-            return (
-                f'{workflow_class.__module__}.'
-                f'{workflow_class.__qualname__}:{id(workflow_class)}'
-            )
-
-        def workflow_label(workflow_class: type[Any]) -> str:
-            workflow_name = getattr(workflow_class, 'name', workflow_class.__qualname__)
-            return str(workflow_name)
-
-        def visit(workflow_class: type[Any]) -> None:
-            """DFS visit with cycle detection via recursion stack."""
-            key = workflow_key(workflow_class)
-            if key in stack:
-                # Found a back-edge - this is a cycle
-                errors.append(
-                    WorkflowValidationError(
-                        message='cycle detected in nested workflows',
-                        code=HorsiesErrorCode.WORKFLOW_CYCLE_DETECTED,
-                        notes=[
-                            f"workflow '{workflow_label(workflow_class)}' "
-                            'creates a circular reference',
-                            f"definition key: '{key}'",
-                            'cycles in nested workflows are not allowed',
-                        ],
-                        help_text='remove the circular SubWorkflowNode reference',
-                    )
-                )
-                return
-
-            if key in visited:
-                # Already fully explored this workflow, no cycle through here
-                return
-
-            visited.add(key)
-            stack.add(key)
-
-            # Check all SubWorkflowNodes in this workflow's definition
-            nodes = workflow_class.get_workflow_nodes()
-            if nodes:
-                for _, wf_node in nodes:
-                    if isinstance(wf_node, SubWorkflowNode):
-                        wf_node_any = cast(SubWorkflowNode[Any], wf_node)
-                        workflow_def = wf_node_any.workflow_definition
-                        visit(workflow_def)
-
-            # Done exploring this workflow
-            stack.remove(key)
-
-        # Start DFS from each SubWorkflowNode in this workflow's tasks
-        for node in self.nodes:
-            if isinstance(node, SubWorkflowNode):
-                visit(node.workflow_definition)
-
-        return errors
-
-    def _require_definition_key(self) -> str:
-        """Require a stable non-empty definition key for top-level workflows."""
-        definition_key = self.definition_key
-        if not isinstance(definition_key, str) or not definition_key.strip():
-            raise WorkflowValidationError(
-                message='GraphWorkflowSpec is missing definition_key',
-                code=HorsiesErrorCode.WORKFLOW_NO_DEFINITION_KEY,
-                notes=[
-                    f"workflow '{self.name}' has no stable definition_key",
-                ],
-                help_text="set definition_key='your.workflow.v1' when creating the workflow",
-            )
-        return definition_key
-
     def start(self, workflow_id: str | None = None) -> WorkflowStartResult[GraphWorkflowHandle[OutT]]:
         """Start workflow execution: ``start_workflow``, a blocking call of the
         core on the calling thread with the GIL released.
@@ -1772,7 +1520,7 @@ class GraphWorkflowSpec(Generic[OutT]):
             from horsies.core.types.result import Err as _Err
 
             return _Err(WorkflowStartDatabaseNotConfigured(
-                message='GraphWorkflowSpec requires a broker. Use app.workflow() or set broker.',
+                message='GraphWorkflowSpec requires a broker. Use app.graph_workflow() or set broker.',
                 workflow_name=self.name,
                 workflow_id=workflow_id or str(_uuid.uuid4()),
             ))
@@ -1812,7 +1560,7 @@ class GraphWorkflowSpec(Generic[OutT]):
             from horsies.core.types.result import Err as _Err
 
             return _Err(WorkflowStartDatabaseNotConfigured(
-                message='GraphWorkflowSpec requires a broker. Use app.workflow() or set broker.',
+                message='GraphWorkflowSpec requires a broker. Use app.graph_workflow() or set broker.',
                 workflow_name=self.name,
                 workflow_id=workflow_id or str(_uuid.uuid4()),
             ))
@@ -1948,7 +1696,7 @@ class GraphWorkflowSpec(Generic[OutT]):
 def _args_from_code_type_error(
     node_name: str,
     kwarg_name: str,
-    source_node: TaskNode[Any, Any] | SubWorkflowNode[Any],
+    source_node: TaskNode[Any, Any] | GraphWorkflowNode[Any],
     annotation: object,
 ) -> WorkflowValidationError | None:
     """The refusal of an ``args_from`` target that declares custom codes

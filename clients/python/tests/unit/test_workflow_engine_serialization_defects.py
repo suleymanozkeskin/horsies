@@ -8,7 +8,7 @@ with the subject in the message, before the statement that would store the
 value: no ``'null'`` text and no NULL goes into a result or error column.
 
 The child workflow start also encodes the kwargs of each child node. Spec
-construction in ``build_with()`` encoded and decoded every one of them, so
+construction in a builder encoded and decoded every one of them, so
 an encode refusal there is a defect too, and raises in the same way.
 """
 
@@ -17,8 +17,6 @@ from datetime import timedelta
 
 # pyright: reportPrivateUsage=false
 
-import uuid
-from enum import Enum
 from typing import Any
 
 import pytest
@@ -34,12 +32,14 @@ from horsies.core.models.tasks import (
     TaskError,
 )
 from horsies.core.models.workflow import (
-    SubWorkflowNode,
+    GraphWorkflowNode,
+    GraphWorkflowSpec,
     TaskNode,
-    WorkflowDefinition,
 )
+from horsies.core.models.workflow.builder import GraphWorkflowBuilder
 from horsies.core.task_decorator import TaskFunction
 from horsies.core.types.result import Ok, Result
+from tests.graph_builders import build_graph
 
 
 pytestmark = [pytest.mark.unit]
@@ -61,10 +61,6 @@ def _register_note_task(app: Horsies) -> TaskFunction[..., int]:
     def note(*, text: str, labels: dict[str, int]) -> Result[int, TaskError]:
         return Ok(len(text) + len(labels))
     return note
-
-
-def _key(label: str) -> str:
-    return f'tests.unit.surrogate.{label}.{uuid.uuid4().hex}'
 
 
 class TestSpecConstructionRefusesALoneSurrogate:
@@ -91,10 +87,10 @@ class TestSpecConstructionRefusesALoneSurrogate:
         note = _register_note_task(app)
 
         with pytest.raises(WorkflowValidationError) as raised:
-            _ = app.workflow(
-                name='surrogate-task-node',
+            _ = build_graph(
+                app,
+                'surrogate-task-node',
                 nodes=[TaskNode(function=note, kwargs=kwargs)],
-                definition_key=_key('task_node'),
             )
 
         assert raised.value.code is HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE
@@ -103,77 +99,43 @@ class TestSpecConstructionRefusesALoneSurrogate:
             f'{subject} holds a lone surrogate' in ' '.join(raised.value.notes)
         )
 
-    def test_an_any_or_bytes_build_with_parameter_is_hrs_031(self) -> None:
+    def test_a_child_node_kwarg_is_hrs_031(self) -> None:
         app = _real_app()
 
-        class ChildWorkflow(WorkflowDefinition[int]):
-            name = 'surrogate-child'
-            definition_key = _key('child')
+        def child_graph(*, text: str = '') -> Any:
+            raise AssertionError('spec construction refuses before this')
 
-            @classmethod
-            def build_with(
-                cls, app: Horsies, *args: Any, text: str = '', **params: Any,
-            ) -> Any:
-                raise AssertionError('spec construction refuses before this')
+        child_builder: GraphWorkflowBuilder[..., Any] = GraphWorkflowBuilder(
+            name='surrogate-child', function=child_graph,
+        )
 
         with pytest.raises(WorkflowValidationError) as raised:
-            _ = app.workflow(
-                name='surrogate-sub-node',
-                nodes=[SubWorkflowNode(
-                    workflow_definition=ChildWorkflow,
+            _ = build_graph(
+                app,
+                'surrogate-sub-node',
+                nodes=[GraphWorkflowNode(
+                    builder=child_builder,
                     kwargs={'text': LONE_SURROGATE_TEXT},
                 )],
-                definition_key=_key('sub_node'),
             )
 
         assert raised.value.code is HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE
 
 
-class _ListValued(Enum):
-    MEMBER = [1]
-
-
 class TestDictKeyWithoutAJsonForm:
     """Registration refuses these types in a task signature, so `.send()` and
-    a schedule cannot reach this. It does not check a `build_with()` parameter."""
+    a schedule cannot reach this. Registration of a builder refuses `Any` too,
+    so a value with a key without a JSON form cannot reach a child node."""
 
-    @pytest.mark.parametrize(
-        ('value', 'type_name'),
-        [
-            ({_ListValued.MEMBER: 1}, 'list'),
-            ({frozenset({1}): 1}, 'frozenset'),
-        ],
-        ids=['enum-list-value', 'frozenset'],
-    )
-    def test_an_any_or_bytes_build_with_parameter_is_hrs_031(
-        self,
-        value: dict[Any, int],
-        type_name: str,
-    ) -> None:
-        """Before, the raw `TypeError` left `app.workflow()`."""
+    def test_an_any_builder_input_is_hrs_031(self) -> None:
         app = _real_app()
 
-        class ChildWorkflow(WorkflowDefinition[int]):
-            name = 'no-json-key-child'
-            definition_key = _key('no_json_key_child')
-
-            @classmethod
-            def build_with(
-                cls, app: Horsies, *args: Any, labels: Any = None, **params: Any,
-            ) -> Any:
-                raise AssertionError('spec construction refuses before this')
-
         with pytest.raises(WorkflowValidationError) as raised:
-            _ = app.workflow(
-                name='no-json-key',
-                nodes=[SubWorkflowNode(
-                    workflow_definition=ChildWorkflow, kwargs={'labels': value},
-                )],
-                definition_key=_key('no_json_key'),
-            )
 
-        # A `build_with` parameter cannot be `Any` any more, so the allow-list
-        # refuses this before the dump can.
+            @app.graph_workflow_builder('no-json-key-child')
+            def child_graph(*, labels: Any = None) -> GraphWorkflowSpec[int]:
+                raise AssertionError('registration refuses before this')
+
         assert raised.value.code is HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE
         assert 'banned type `Any`' in ' '.join(raised.value.notes)
 
@@ -185,7 +147,7 @@ class _Linked(BaseModel):
 
 
 class TestValueThatHoldsItself:
-    """Before, the raw `ValueError` left `app.workflow()`."""
+    """Before, the raw `ValueError` left `app.graph_workflow()`."""
 
     def test_a_task_node_kwarg_is_hrs_031(self) -> None:
         app = _real_app()
@@ -198,10 +160,10 @@ class TestValueThatHoldsItself:
         node.next = node
 
         with pytest.raises(WorkflowValidationError) as raised:
-            _ = app.workflow(
-                name='circular-task-node',
+            _ = build_graph(
+                app,
+                'circular-task-node',
                 nodes=[TaskNode(function=linked, kwargs={'x': node})],
-                definition_key=_key('circular_task_node'),
             )
 
         assert raised.value.code is HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE
@@ -209,32 +171,16 @@ class TestValueThatHoldsItself:
             raised.value.notes,
         )
 
-    def test_an_any_or_bytes_build_with_parameter_is_hrs_031(self) -> None:
-        """Registration does not check a `build_with()` parameter, so `Any`
-        is possible there."""
+    def test_an_any_builder_input_is_hrs_031(self) -> None:
+        """Registration of a builder refuses `Any`, so a value that holds
+        itself cannot reach a child node through it."""
         app = _real_app()
 
-        class ChildWorkflow(WorkflowDefinition[int]):
-            name = 'circular-child'
-            definition_key = _key('circular_child')
-
-            @classmethod
-            def build_with(
-                cls, app: Horsies, *args: Any, labels: Any = None, **params: Any,
-            ) -> Any:
-                raise AssertionError('spec construction refuses before this')
-
-        value: list[Any] = []
-        value.append(value)
-
         with pytest.raises(WorkflowValidationError) as raised:
-            _ = app.workflow(
-                name='circular-sub-node',
-                nodes=[SubWorkflowNode(
-                    workflow_definition=ChildWorkflow, kwargs={'labels': value},
-                )],
-                definition_key=_key('circular_sub_node'),
-            )
+
+            @app.graph_workflow_builder('circular-child')
+            def child_graph(*, labels: Any = None) -> GraphWorkflowSpec[int]:
+                raise AssertionError('registration refuses before this')
 
         assert raised.value.code is HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE
         assert 'banned type `Any`' in ' '.join(raised.value.notes)
@@ -242,7 +188,7 @@ class TestValueThatHoldsItself:
 
 class TestValueThatIsTooDeep:
     def test_a_task_node_kwarg_is_hrs_031(self) -> None:
-        """Before, the raw `ValueError` left `app.workflow()`."""
+        """Before, the raw `ValueError` left `app.graph_workflow()`."""
         app = _real_app()
 
         @app.task('deep.linked')
@@ -254,10 +200,10 @@ class TestValueThatIsTooDeep:
             node = _Linked(next=node)
 
         with pytest.raises(WorkflowValidationError) as raised:
-            _ = app.workflow(
-                name='deep-task-node',
+            _ = build_graph(
+                app,
+                'deep-task-node',
                 nodes=[TaskNode(function=linked, kwargs={'x': node})],
-                definition_key=_key('deep_task_node'),
             )
 
         assert raised.value.code is HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE
@@ -268,7 +214,7 @@ class TestValueThatIsTooDeep:
 
 class TestValuePastTheDepthBound:
     def test_a_task_node_kwarg_is_hrs_031(self) -> None:
-        """Before, `RecursionError` left `app.workflow()`."""
+        """Before, `RecursionError` left `app.graph_workflow()`."""
         app = _real_app()
 
         @app.task('cycle.json_value')
@@ -279,10 +225,10 @@ class TestValuePastTheDepthBound:
         value.append(value)
 
         with pytest.raises(WorkflowValidationError) as raised:
-            _ = app.workflow(
-                name='cycle-task-node',
+            _ = build_graph(
+                app,
+                'cycle-task-node',
                 nodes=[TaskNode(function=holds_json, kwargs={'x': value})],
-                definition_key=_key('cycle_task_node'),
             )
 
         assert raised.value.code is HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE
@@ -291,32 +237,16 @@ class TestValuePastTheDepthBound:
 
 class TestBytesThatAreNotUtf8:
     """Registration refuses `bytes` in a task signature, so `.send()` and a
-    schedule cannot reach this. It does not check a `build_with()` parameter."""
+    schedule cannot reach this. Registration of a builder refuses `bytes` too."""
 
-    def test_an_any_or_bytes_build_with_parameter_is_hrs_031(self) -> None:
-        """Before, the raw `UnicodeDecodeError` left `app.workflow()`."""
+    def test_a_bytes_builder_input_is_hrs_031(self) -> None:
         app = _real_app()
 
-        class ChildWorkflow(WorkflowDefinition[int]):
-            name = 'not-utf8-child'
-            definition_key = _key('not_utf8_child')
-
-            @classmethod
-            def build_with(
-                cls, app: Horsies, *args: Any, payload: bytes = b'', **params: Any,
-            ) -> Any:
-                raise AssertionError('spec construction refuses before this')
-
         with pytest.raises(WorkflowValidationError) as raised:
-            _ = app.workflow(
-                name='not-utf8-sub-node',
-                nodes=[SubWorkflowNode(
-                    workflow_definition=ChildWorkflow, kwargs={'payload': b'\xff'},
-                )],
-                definition_key=_key('not_utf8_sub_node'),
-            )
+
+            @app.graph_workflow_builder('not-utf8-child')
+            def child_graph(*, payload: bytes = b'') -> GraphWorkflowSpec[int]:
+                raise AssertionError('registration refuses before this')
 
         assert raised.value.code is HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE
         assert 'banned type `bytes`' in ' '.join(raised.value.notes)
-
-

@@ -1,6 +1,6 @@
-"""The child build of a sub-workflow node.
+"""The child build of a child graph node.
 
-``build_child_within_depth`` builds the child spec of a sub-workflow node at
+``build_child_within_depth`` builds the child spec of a child graph node at
 the depth that the core checked; each failure is a ``ChildBuildFailed`` with
 the error that the node stores. The child spec source answers the core's
 ``ChildSpecRequest`` with it.
@@ -28,9 +28,8 @@ from horsies.core.models.queues import QueueMode
 from horsies.core.models.outcome import Succeeded, TaskOutcome
 from horsies.core.models.tasks import OperationalCode, TaskError
 from horsies.core.models.workflow import (
-    TaskNode,
-    WorkflowDefinition,
     GraphWorkflowSpec,
+    TaskNode,
 )
 from horsies.core.workflows.child_build import (
     ChildBuildFailed,
@@ -40,7 +39,6 @@ from horsies.core.workflows.child_build import (
     build_child_within_depth,
 )
 from horsies.core.workflows.child_spec_source import build_child_spec
-from horsies.core.workflows.registry import register_workflow_definition
 from horsies.core.types.result import Ok, Result
 
 pytestmark = [pytest.mark.unit]
@@ -60,71 +58,39 @@ def value_task(*, value: int) -> Result[int, TaskError]:
     return Ok(value)
 
 
-class ValueChild(WorkflowDefinition[int]):
+VALUE_CHILD = 'child_build.value_child'
+RESULT_CHILD = 'child_build.result_child'
+SURROGATE_NAME_CHILD = 'child_build.surrogate_name_child\ud800'
+BROKEN_CHILD = 'child_build.broken_child'
+
+
+@APP.graph_workflow_builder(VALUE_CHILD)
+def value_child(*, value: int = 7) -> GraphWorkflowSpec[int]:
     """A child whose build takes one int and gives a root and its dependent."""
-
-    name = 'child_build.value_child'
-    definition_key = 'child_build.value_child.v1'
-
-    @classmethod
-    def build_with(  # pyright: ignore[reportIncompatibleMethodOverride]
-        cls, app: Horsies, value: int = 7,
-    ) -> GraphWorkflowSpec[int]:
-        root = TaskNode(function=value_task, kwargs={'value': value})
-        dependent = TaskNode(function=value_task, kwargs={'value': value + 1}, waits_for=[root])
-        return app.workflow(
-            cls.name, [root, dependent], output=dependent, definition_key=cls.definition_key,
-        )
+    root = TaskNode(function=value_task, kwargs={'value': value})
+    dependent = TaskNode(function=value_task, kwargs={'value': value + 1}, waits_for=[root])
+    return APP.graph_workflow(nodes=[root, dependent], output=dependent)
 
 
-class ResultChild(WorkflowDefinition[int]):
+@APP.graph_workflow_builder(RESULT_CHILD)
+def result_child(*, source: TaskOutcome[int, TaskError]) -> GraphWorkflowSpec[int]:
     """A child whose build takes the result of a dependency."""
-
-    name = 'child_build.result_child'
-    definition_key = 'child_build.result_child.v1'
-
-    @classmethod
-    def build_with(  # pyright: ignore[reportIncompatibleMethodOverride]
-        cls, app: Horsies, source: TaskOutcome[int, TaskError],
-    ) -> GraphWorkflowSpec[int]:
-        assert isinstance(source, Succeeded), f'the tests give a succeeded source, got {source!r}'
-        node = TaskNode(function=value_task, kwargs={'value': source.value})
-        return app.workflow(cls.name, [node], output=node, definition_key=cls.definition_key)
+    assert isinstance(source, Succeeded), f'the tests give a succeeded source, got {source!r}'
+    node = TaskNode(function=value_task, kwargs={'value': source.value})
+    return APP.graph_workflow(nodes=[node], output=node)
 
 
-class SurrogateNameChild(WorkflowDefinition[int]):
+@APP.graph_workflow_builder(SURROGATE_NAME_CHILD)
+def surrogate_name_child() -> GraphWorkflowSpec[int]:
     """A child whose built spec has a name with a lone surrogate."""
-
-    name = 'child_build.surrogate_name_child'
-    definition_key = 'child_build.surrogate_name_child.v1'
-
-    @classmethod
-    def build_with(cls, app: Horsies, *args: Any, **params: Any) -> GraphWorkflowSpec[int]:
-        _ = (args, params)
-        node = TaskNode(function=value_task, kwargs={'value': 1})
-        return app.workflow(
-            'child_build.\ud800', [node], output=node, definition_key=cls.definition_key,
-        )
+    node = TaskNode(function=value_task, kwargs={'value': 1})
+    return APP.graph_workflow(nodes=[node], output=node)
 
 
-class BrokenChild(WorkflowDefinition[int]):
+@APP.graph_workflow_builder(BROKEN_CHILD)
+def broken_child() -> GraphWorkflowSpec[int]:
     """A child whose build raises."""
-
-    name = 'child_build.broken_child'
-    definition_key = 'child_build.broken_child.v1'
-
-    @classmethod
-    def build_with(cls, app: Horsies, *args: Any, **params: Any) -> GraphWorkflowSpec[int]:
-        _ = (app, args, params)
-        raise RuntimeError('cannot build')
-
-
-@pytest.fixture(autouse=True)
-def registered_definitions() -> None:
-    """The definitions of this module, registered again: other tests clear
-    the definition registry."""
-    for definition in (ValueChild, ResultChild, BrokenChild, SurrogateNameChild):
-        register_workflow_definition(definition)
+    raise RuntimeError('cannot build')
 
 
 def _broker() -> MagicMock:
@@ -139,7 +105,7 @@ def _node(**values: Any) -> ChildOfNode:
         'workflow_name': 'parent',
         'task_index': 3,
         'parent_depth': 0,
-        'sub_definition_key': ValueChild.definition_key,
+        'child_builder_name': VALUE_CHILD,
         'node_input': '{}',
         'args_from': None,
     }
@@ -174,11 +140,24 @@ class TestBuildChild:
         assert all(isinstance(row.kind, TaskNodeKind) for row in built.nodes)
 
     def test_a_definition_that_does_not_load_fails_the_node(self) -> None:
-        error = _failure(_build(_broker(), _node(sub_definition_key='unknown.v1'), {}))
+        error = _failure(_build(_broker(), _node(child_builder_name='unknown.v1'), {}))
 
         assert error.code is OperationalCode.CHILD_GRAPH_LOAD_FAILED
         assert error.message == 'Failed to load subworkflow definition for parent:3'
         assert error.data == {'definition_key': 'unknown.v1'}
+
+    def test_a_broker_without_an_app_fails_the_node_first(self) -> None:
+        broker = _broker()
+        broker.app = None
+
+        error = _failure(_build(broker, _node(), {}))
+
+        assert error.code is OperationalCode.RUN_ENQUEUE_FAILED
+        assert (error.message or '').startswith(
+            'Subworkflow build failed: WorkflowValidationError: ',
+        )
+        assert 'Broker missing app reference for subworkflow' in (error.message or '')
+        assert 'HRS-018' in (error.message or '')
 
     def test_a_stored_input_that_is_not_json_fails_the_node(self) -> None:
         error = _failure(_build(_broker(), _node(node_input='{not json'), {}))
@@ -194,7 +173,7 @@ class TestBuildChild:
         assert error.message == 'Corrupt kwargs JSON for subworkflow task 3'
         assert error.data == {'run_id': 'parent-wf', 'node_index': 3}
 
-    def test_an_input_that_does_not_decode_to_build_with_fails_the_node(self) -> None:
+    def test_an_input_that_does_not_decode_to_the_builder_inputs_fails_the_node(self) -> None:
         error = _failure(_build(_broker(), _node(node_input='{"value": "x"}'), {}))
 
         assert error.code is OperationalCode.WORKER_SERIALIZATION_ERROR
@@ -245,34 +224,34 @@ class TestBuildChild:
             "args_from key 'value' conflicts with static kwarg (subworkflow task 3)"
         )
 
-    def test_a_dependency_result_reaches_build_with(self) -> None:
+    def test_a_dependency_result_reaches_the_builder(self) -> None:
         built = _build(
             _broker(),
-            _node(sub_definition_key=ResultChild.definition_key, args_from='{"source": 0}'),
+            _node(child_builder_name=RESULT_CHILD, args_from='{"source": 0}'),
             {0: Succeeded(9)},
         )
 
         assert isinstance(built, ChildBuilt)
         assert json.loads(built.nodes[0].input_json) == {'value': 9}
 
-    def test_a_dependency_result_that_does_not_fit_build_with_fails_the_node(self) -> None:
+    def test_a_dependency_result_that_does_not_fit_the_builder_input_fails_the_node(self) -> None:
         error = _failure(
             _build(
                 _broker(),
-                _node(sub_definition_key=ResultChild.definition_key, args_from='{"source": 0}'),
+                _node(child_builder_name=RESULT_CHILD, args_from='{"source": 0}'),
                 {0: Succeeded('not an int')},
             ),
         )
 
         assert error.code is OperationalCode.WORKER_SERIALIZATION_ERROR
         assert (error.message or '').startswith(
-            "args_from value for 'source' does not fit the type that build_with declares "
+            "args_from value for 'source' does not fit the type that the builder declares "
             '(subworkflow task 3): ',
         )
 
     def test_a_build_that_raises_fails_the_node(self) -> None:
         error = _failure(
-            _build(_broker(), _node(sub_definition_key=BrokenChild.definition_key), {}),
+            _build(_broker(), _node(child_builder_name=BROKEN_CHILD), {}),
         )
 
         assert error.code is OperationalCode.RUN_ENQUEUE_FAILED
@@ -296,7 +275,7 @@ class TestBuildChild:
         custom.app.config.queue_mode.name = 'CUSTOM'
         custom.app.get_valid_queue_names.return_value = ['other']
         with patch('horsies.core.workflows.child_build._built_spec') as built_spec:
-            built_spec.return_value = ValueChild.build_with(APP)
+            built_spec.return_value = value_child.build()
             error = _failure(_build(custom, _node(), {}))
 
         assert error.code is OperationalCode.RUN_ENQUEUE_FAILED
@@ -310,7 +289,7 @@ def _request(**values: Any) -> ChildSpecRequest:
         'parent_workflow_name': 'parent',
         'task_index': 3,
         'child_depth': 1,
-        'definition_key': ValueChild.definition_key,
+        'definition_key': VALUE_CHILD,
         'params': 'GIVEN',
         'node_input': '{"value": 4}',
         'args_from': None,
@@ -328,8 +307,8 @@ class TestBuildChildSpec:
 
         assert isinstance(answer, ChildSpecBuilt)
         data = json.loads(answer.spec_json)
-        assert data['name'] == ValueChild.name
-        assert data['definition_key'] == {'kind': 'KEYED', 'key': ValueChild.definition_key}
+        assert data['name'] == VALUE_CHILD
+        assert data['definition_key'] == {'kind': 'KEYED', 'key': VALUE_CHILD}
         assert [node['dependencies'] for node in data['nodes']] == [[], [0]]
         assert [json.loads(node['input_json']) for node in data['nodes']] == [
             {'value': 4}, {'value': 5},
@@ -374,12 +353,12 @@ class TestBuildChildSpec:
         }
 
     def test_a_build_that_raises_answers_the_node_failure(self) -> None:
-        """The node gives the child no params: ``BrokenChild.build_with``
+        """The node gives the child no params: ``broken_child``
         declares none, so a node input with a member would be refused by
         the typed decode before the build runs."""
         answer = build_child_spec(
             cast(Any, _broker()),
-            _request(definition_key=BrokenChild.definition_key, node_input='{}'),
+            _request(definition_key=BROKEN_CHILD, node_input='{}'),
         )
 
         assert isinstance(answer, ChildSpecRefused)
@@ -388,7 +367,7 @@ class TestBuildChildSpec:
     def test_a_child_whose_spec_data_does_not_encode_answers_the_node_failure(self) -> None:
         answer = build_child_spec(
             cast(Any, _broker()),
-            _request(definition_key=SurrogateNameChild.definition_key, node_input='{}'),
+            _request(definition_key=SURROGATE_NAME_CHILD, node_input='{}'),
         )
 
         assert isinstance(answer, ChildSpecRefused)
@@ -402,7 +381,7 @@ class TestBuildChildSpec:
             'node_index': 3,
         }
 
-    def test_a_source_row_reaches_build_with_as_the_dependency_result(self) -> None:
+    def test_a_source_row_reaches_the_builder_as_the_dependency_result(self) -> None:
         source = SimpleNamespace(
             task_index=0,
             node_id='source',
@@ -414,7 +393,7 @@ class TestBuildChildSpec:
         answer = build_child_spec(
             cast(Any, _broker()),
             _request(
-                definition_key=ResultChild.definition_key,
+                definition_key=RESULT_CHILD,
                 node_input='{}',
                 args_from='{"source": 0}',
                 sources=[source],

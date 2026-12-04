@@ -1,8 +1,8 @@
 """Integration regression: subworkflow tasks bind to their queue priority.
 
 Pins the fix for the priority-binding bug: a parameterized subworkflow whose
-``build_with`` returns a direct ``GraphWorkflowSpec(...)`` (the documented pattern)
-never passes through ``app.workflow()``, so its TaskNodes arrive at the engine
+builder returns a direct ``GraphWorkflowSpec(...)``
+that never passes through ``app.graph_workflow()``, so its TaskNodes arrive at the engine
 unresolved. Before the fix the engine persisted them at a hardcoded priority
 100 regardless of the queue's configured priority; the queue routed correctly
 but intra-queue claim order (``ORDER BY priority ASC``) was wrong. The engine
@@ -16,8 +16,6 @@ from datetime import timedelta
 # pyright: reportPrivateUsage=false
 
 import uuid
-from typing import Any
-
 import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -29,13 +27,12 @@ from horsies.core.models.app import AppConfig
 from horsies.core.models.queues import CustomQueueConfig, QueueMode
 from horsies.core.models.tasks import TaskError
 from horsies.core.models.workflow import (
-    SubWorkflowNode,
     TaskNode,
-    WorkflowDefinition,
     GraphWorkflowSpec,
 )
 from horsies.core.types.result import Ok, Result, is_err
 from horsies.core.workflows.lifecycle import start_workflow_async
+from tests.graph_builders import build_graph
 
 pytestmark = [pytest.mark.integration]
 
@@ -64,7 +61,7 @@ def _custom_app(broker: PostgresBroker) -> Horsies:
 
 @pytest.mark.asyncio(loop_scope='function')
 class TestSubworkflowPriorityBinding:
-    async def test_direct_build_with_binds_queue_priority(
+    async def test_direct_graph_spec_binds_queue_priority(
         self,
         clean_workflow_tables: None,
         broker: PostgresBroker,
@@ -78,23 +75,21 @@ class TestSubworkflowPriorityBinding:
         def scrape_task(*, run_postproc: bool = False) -> Result[int, TaskError]:
             return Ok(1)  # pragma: no cover - never executed in this test
 
-        class ClientSync(WorkflowDefinition[int]):
-            name = f'client_sync_{suffix}'
-            definition_key = f'client-sync-{suffix}'
+        client_sync_name = f'client_sync_{suffix}'
 
-            @classmethod
-            def build_with(cls, app: Horsies, **params: Any) -> GraphWorkflowSpec[int]:
-                # Direct GraphWorkflowSpec — bypasses app.workflow() binding, exactly
-                # like the documented parameterized-subworkflow pattern.
-                scrape = TaskNode(
-                    function=scrape_task, kwargs={'run_postproc': False}, node_id='scrape',
-                )
-                return GraphWorkflowSpec(name=cls.name, nodes=[scrape], output=scrape)
+        @app.graph_workflow_builder(client_sync_name)
+        def client_sync() -> GraphWorkflowSpec[int]:
+            # Direct GraphWorkflowSpec: bypasses the queue binding of
+            # app.graph_workflow().
+            scrape = TaskNode(
+                function=scrape_task, kwargs={'run_postproc': False}, node_id='scrape',
+            )
+            return GraphWorkflowSpec(name=client_sync_name, nodes=[scrape], output=scrape)
 
-        parent = app.workflow(
+        parent = build_graph(
+            app,
             f'parent_{suffix}',
-            [SubWorkflowNode(workflow_definition=ClientSync)],
-            definition_key=f'parent-{suffix}',
+            nodes=[client_sync.node()()],
         )
         r = await start_workflow_async(parent, broker)
         assert not is_err(r), r

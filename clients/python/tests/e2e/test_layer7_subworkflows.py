@@ -25,7 +25,8 @@ from horsies.core.models.tasks import (
 from horsies.core.models.workflow import (
     NoGraphOutput,
     OnError,
-    SubWorkflowNode,
+    GraphWorkflowNode,
+    NodeKey,
     ChildRunSummary,
     SuccessCase,
     SuccessPolicy,
@@ -34,6 +35,7 @@ from horsies.core.models.workflow import (
     WorkflowStatus,
     WorkflowNodeStatus,
 )
+from horsies.core.task_decorator import from_node
 from horsies.core.types.result import Ok, Result, is_err, is_ok
 from tests.e2e.helpers.assertions import (
     assert_failed,
@@ -56,6 +58,7 @@ from tests.e2e.tasks.basic import healthcheck
 from tests.e2e.tasks.instance import app
 from tests.integration.history_seeding import force_terminal
 from tests.broker_resources_support import current_resources
+from tests.graph_builders import build_graph
 from tests.workflow_recovery_support import (
     phase2_recovery_pass,
     workflow_recovery_pass,
@@ -144,19 +147,19 @@ def _assert_subworkflow_error(
 
 def _workflow_spec(
     name: str,
-    tasks: list[TaskNode[Any] | SubWorkflowNode[Any]],
+    tasks: list[TaskNode[Any] | GraphWorkflowNode[Any]],
     *,
-    output: TaskNode[Any] | SubWorkflowNode[Any] | None = None,
+    output: TaskNode[Any] | GraphWorkflowNode[Any] | None = None,
     success_policy: SuccessPolicy | None = None,
     on_error: OnError = OnError.FAIL,
 ) -> Any:
-    return app.workflow(
-        name=f'e2e_layer7_{name}',
+    return build_graph(
+        app,
+        f'e2e_layer7_{name}',
         nodes=tasks,
         output=output,
         success_policy=success_policy,
         on_error=on_error,
-        definition_key=f'tests.e2e.layer7.{name}.v1',
     )
 
 
@@ -356,7 +359,7 @@ async def test_subworkflow_success_full_surface_matrix(
         profile='isolated-1',
         ready_check=_make_ready_check(),
     ):
-        handle = await start_ok_in_thread(wf_tasks.spec_subworkflow_success_full_surface)
+        handle = await start_ok_in_thread(wf_tasks.builder_subworkflow_success_full_surface.build())
 
         status = await wait_for_workflow_completion(
             current_resources(broker).session_factory,
@@ -401,7 +404,7 @@ async def test_subworkflow_success_full_surface_matrix(
         assert task_info.child_run_summary.status == WorkflowStatus.COMPLETED
         assert task_info.result == Succeeded(11)
 
-        by_node = await asyncio.to_thread(handle.result_for, wf_tasks.node_e2e_sub_success_child)
+        by_node = await asyncio.to_thread(handle.result_for, NodeKey[int](wf_tasks.SUB_SUCCESS_CHILD_ID))
         assert_succeeded(by_node, expected_value=11)
 
 
@@ -413,7 +416,7 @@ async def test_subworkflow_failure_fail_policy_preserves_error_everywhere(
         profile='isolated-1',
         ready_check=_make_ready_check(),
     ):
-        handle = await start_ok_in_thread(wf_tasks.spec_subworkflow_failure_fail_policy)
+        handle = await start_ok_in_thread(wf_tasks.builder_subworkflow_failure_fail_policy.build())
 
         status = await wait_for_workflow_completion(
             current_resources(broker).session_factory,
@@ -450,7 +453,7 @@ async def test_subworkflow_failure_fail_policy_preserves_error_everywhere(
         assert task_info.result is not None
         _assert_subworkflow_error(task_info.result, child_id=child_id)
 
-        by_node = await asyncio.to_thread(handle.result_for, wf_tasks.node_e2e_sub_failure_child)
+        by_node = await asyncio.to_thread(handle.result_for, NodeKey[int](wf_tasks.SUB_FAILURE_CHILD_ID))
         _assert_subworkflow_error(outcome_of(by_node), child_id=child_id)
 
 
@@ -462,7 +465,7 @@ async def test_subworkflow_failure_pause_policy_preserves_error_after_resume(
         profile='isolated-1',
         ready_check=_make_ready_check(),
     ):
-        handle = await start_ok_in_thread(wf_tasks.spec_subworkflow_failure_pause_policy)
+        handle = await start_ok_in_thread(wf_tasks.builder_subworkflow_failure_pause_policy.build())
 
         async def _is_paused() -> bool:
             status = await get_workflow_status(
@@ -514,7 +517,7 @@ async def test_successful_subworkflow_is_available_through_workflow_ctx(
         profile='isolated-1',
         ready_check=_make_ready_check(),
     ):
-        handle = await start_ok_in_thread(wf_tasks.spec_subworkflow_success_ctx_probe)
+        handle = await start_ok_in_thread(wf_tasks.builder_subworkflow_success_ctx_probe.build())
 
         status = await wait_for_workflow_completion(
             current_resources(broker).session_factory,
@@ -542,7 +545,7 @@ async def test_failed_subworkflow_flows_through_args_from_and_workflow_ctx(
         profile='isolated-1',
         ready_check=_make_ready_check(),
     ):
-        handle = await start_ok_in_thread(wf_tasks.spec_subworkflow_failure_args_ctx_probe)
+        handle = await start_ok_in_thread(wf_tasks.builder_subworkflow_failure_args_ctx_probe.build())
 
         status = await wait_for_workflow_completion(
             current_resources(broker).session_factory,
@@ -571,7 +574,7 @@ async def test_outputless_success_policy_keeps_failed_subworkflow_result(
         profile='isolated-1',
         ready_check=_make_ready_check(),
     ):
-        handle = await start_ok_in_thread(wf_tasks.spec_subworkflow_outputless_success_policy)
+        handle = await start_ok_in_thread(wf_tasks.builder_subworkflow_outputless_success_policy.build())
 
         status = await wait_for_workflow_completion(
             current_resources(broker).session_factory,
@@ -584,11 +587,11 @@ async def test_outputless_success_policy_keeps_failed_subworkflow_result(
         assert succeeded_value(result) == NoGraphOutput()
         terminal_results = await node_outcomes_of(handle)
 
-        ok_result = terminal_results[wf_tasks.node_e2e_sub_outputless_ok.node_id]
+        ok_result = terminal_results[wf_tasks.SUB_OUTPUTLESS_OK_ID]
         assert ok_result == Succeeded('required_ok')
 
         failed_result = terminal_results[
-            wf_tasks.node_e2e_sub_outputless_fail_child.node_id
+            wf_tasks.SUB_OUTPUTLESS_FAIL_CHILD_ID
         ]
         child_id = (await _workflow_task_rows(broker, str(handle.workflow_id)))[1][
             'sub_workflow_id'
@@ -605,7 +608,7 @@ async def test_parallel_subworkflows_preserve_independent_success_and_failure(
         profile='isolated-3',
         ready_check=_make_ready_check(),
     ):
-        handle = await start_ok_in_thread(wf_tasks.spec_subworkflow_parallel_success_failure)
+        handle = await start_ok_in_thread(wf_tasks.builder_subworkflow_parallel_success_failure.build())
 
         status = await wait_for_workflow_completion(
             current_resources(broker).session_factory,
@@ -618,8 +621,8 @@ async def test_parallel_subworkflows_preserve_independent_success_and_failure(
         assert len(task_rows) == 2
         by_node = {row['node_id']: row for row in task_rows}
 
-        ok_row = by_node[wf_tasks.node_e2e_sub_parallel_ok_child.node_id]
-        fail_row = by_node[wf_tasks.node_e2e_sub_parallel_fail_child.node_id]
+        ok_row = by_node[wf_tasks.SUB_PARALLEL_OK_CHILD_ID]
+        fail_row = by_node[wf_tasks.SUB_PARALLEL_FAIL_CHILD_ID]
         assert ok_row['status'] == 'COMPLETED'
         assert fail_row['status'] == 'FAILED'
         assert ok_row['child_run_id'] != fail_row['child_run_id']
@@ -644,7 +647,7 @@ async def test_nested_subworkflow_success_records_depth_root_and_result(
         profile='isolated-1',
         ready_check=_make_ready_check(),
     ):
-        handle = await start_ok_in_thread(wf_tasks.spec_subworkflow_nested_success)
+        handle = await start_ok_in_thread(wf_tasks.builder_subworkflow_nested_success.build())
 
         status = await wait_for_workflow_completion(
             current_resources(broker).session_factory,
@@ -677,7 +680,7 @@ async def test_nested_subworkflow_failure_surfaces_each_child_error(
         profile='isolated-1',
         ready_check=_make_ready_check(),
     ):
-        handle = await start_ok_in_thread(wf_tasks.spec_subworkflow_nested_failure)
+        handle = await start_ok_in_thread(wf_tasks.builder_subworkflow_nested_failure.build())
 
         status = await wait_for_workflow_completion(
             current_resources(broker).session_factory,
@@ -706,7 +709,7 @@ async def test_nested_subworkflow_failure_surfaces_each_child_error(
         _assert_subworkflow_error(middle_task_result, child_id=leaf_id)
 
 
-async def test_subworkflow_build_with_args_from_receives_typed_task_result(
+async def test_subworkflow_builder_args_from_receives_typed_task_result(
     broker: PostgresBroker,
 ) -> None:
     with run_worker(
@@ -714,7 +717,7 @@ async def test_subworkflow_build_with_args_from_receives_typed_task_result(
         profile='isolated-1',
         ready_check=_make_ready_check(),
     ):
-        handle = await start_ok_in_thread(wf_tasks.spec_subworkflow_build_with_args_from)
+        handle = await start_ok_in_thread(wf_tasks.builder_subworkflow_build_with_args_from.build())
 
         status = await wait_for_workflow_completion(
             current_resources(broker).session_factory,
@@ -748,11 +751,11 @@ async def test_runtime_built_child_reads_its_shard_nodes_through_workflow_ctx(
 ) -> None:
     """The fan-out example of the subworkflows docs runs end to end.
 
-    ``build_with`` builds one count node per shard from the upstream list, and
+    the ``shard_report`` builder builds one count node per shard from the upstream list, and
     the child's fan-in node reads each count node by ``NodeKey`` through
     ``graph_context``. Three shards of ten characters give a total of 30.
     """
-    spec = fanout_tasks.TenantReport.build(fanout_tasks.app)
+    spec = fanout_tasks.tenant_report.build()
     with run_worker(
         FANOUT_INSTANCE,
         profile='isolated-1',
@@ -799,7 +802,7 @@ async def test_runtime_built_child_reads_its_shard_nodes_through_workflow_ctx(
         ]
 
 
-async def test_subworkflow_allow_failed_dependencies_passes_failed_task_result_to_build_with(
+async def test_subworkflow_allow_failed_dependencies_passes_failed_task_result_to_builder(
     broker: PostgresBroker,
 ) -> None:
     with run_worker(
@@ -808,7 +811,7 @@ async def test_subworkflow_allow_failed_dependencies_passes_failed_task_result_t
         ready_check=_make_ready_check(),
     ):
         handle = await start_ok_in_thread(
-            wf_tasks.spec_subworkflow_allow_failed_dependencies_to_build_with,
+            wf_tasks.builder_subworkflow_allow_failed_dependencies_to_build_with.build(),
         )
 
         status = await wait_for_workflow_completion(
@@ -825,7 +828,7 @@ async def test_subworkflow_allow_failed_dependencies_passes_failed_task_result_t
         assert payload['input_value'] is None
 
 
-async def test_subworkflow_static_kwargs_preserve_build_with_types(
+async def test_subworkflow_static_kwargs_preserve_builder_types(
     broker: PostgresBroker,
 ) -> None:
     with run_worker(
@@ -833,7 +836,7 @@ async def test_subworkflow_static_kwargs_preserve_build_with_types(
         profile='isolated-1',
         ready_check=_make_ready_check(),
     ):
-        handle = await start_ok_in_thread(wf_tasks.spec_subworkflow_static_kwargs_preserve_types)
+        handle = await start_ok_in_thread(wf_tasks.builder_subworkflow_static_kwargs_preserve_types.build())
 
         status = await wait_for_workflow_completion(
             current_resources(broker).session_factory,
@@ -863,12 +866,11 @@ async def test_subworkflow_join_any_first_success(
         node_id='l7_any_slow_success',
         kwargs={'value': 'slow', 'delay_ms': 1_000},
     )
-    child = SubWorkflowNode(
-        workflow_definition=wf_tasks.E2ESubOkWorkflow,
+    child = wf_tasks.e2e_sub_ok_workflow.node(
         node_id='l7_any_child',
         waits_for=[fast, slow],
         join='any',
-    )
+    )()
     spec = _workflow_spec(
         'join_any_first_success',
         [fast, slow, child],
@@ -910,12 +912,11 @@ async def test_subworkflow_join_any_all_fail(
         node_id='l7_any_fail_b',
         kwargs={'error_code': 'L7_ANY_FAIL_B'},
     )
-    child = SubWorkflowNode(
-        workflow_definition=wf_tasks.E2ESubOkWorkflow,
+    child = wf_tasks.e2e_sub_ok_workflow.node(
         node_id='l7_any_all_fail_child',
         waits_for=[fail_a, fail_b],
         join='any',
-    )
+    )()
     spec = _workflow_spec(
         'join_any_all_fail',
         [fail_a, fail_b, child],
@@ -957,13 +958,12 @@ async def test_subworkflow_join_quorum_met(
         node_id='l7_quorum_met_c_fail',
         kwargs={'error_code': 'L7_QUORUM_OPTIONAL_FAIL'},
     )
-    child = SubWorkflowNode(
-        workflow_definition=wf_tasks.E2ESubOkWorkflow,
+    child = wf_tasks.e2e_sub_ok_workflow.node(
         node_id='l7_quorum_met_child',
         waits_for=[ok_a, ok_b, fail_c],
         join='quorum',
         min_success=2,
-    )
+    )()
     spec = _workflow_spec(
         'join_quorum_met',
         [ok_a, ok_b, fail_c, child],
@@ -1010,13 +1010,12 @@ async def test_subworkflow_join_quorum_unmet(
         node_id='l7_quorum_unmet_c',
         kwargs={'error_code': 'L7_QUORUM_FAIL_C'},
     )
-    child = SubWorkflowNode(
-        workflow_definition=wf_tasks.E2ESubOkWorkflow,
+    child = wf_tasks.e2e_sub_ok_workflow.node(
         node_id='l7_quorum_unmet_child',
         waits_for=[ok_a, fail_b, fail_c],
         join='quorum',
         min_success=2,
-    )
+    )()
     spec = _workflow_spec(
         'join_quorum_unmet',
         [ok_a, fail_b, fail_c, child],
@@ -1058,13 +1057,12 @@ async def test_subworkflow_join_quorum_impossible(
         node_id='l7_quorum_impossible_slow_c',
         kwargs={'value': 'slow_c', 'delay_ms': 1_000},
     )
-    child = SubWorkflowNode(
-        workflow_definition=wf_tasks.E2ESubOkWorkflow,
+    child = wf_tasks.e2e_sub_ok_workflow.node(
         node_id='l7_quorum_impossible_child',
         waits_for=[fail_a, fail_b, slow_c],
         join='quorum',
         min_success=2,
-    )
+    )()
     spec = _workflow_spec(
         'join_quorum_impossible',
         [fail_a, fail_b, slow_c, child],
@@ -1101,11 +1099,10 @@ async def test_subworkflow_skip_task_fail_to_sub_skip(
         node_id='l7_skip_source_task',
         kwargs={'error_code': 'L7_TASK_FAILS_BEFORE_SUB'},
     )
-    child = SubWorkflowNode(
-        workflow_definition=wf_tasks.E2ESubOkWorkflow,
+    child = wf_tasks.e2e_sub_ok_workflow.node(
         node_id='l7_skip_sub_after_task_fail',
         waits_for=[source],
-    )
+    )()
     spec = _workflow_spec(
         'skip_task_fail_to_sub_skip',
         [source, child],
@@ -1130,10 +1127,9 @@ async def test_subworkflow_skip_task_fail_to_sub_skip(
 async def test_subworkflow_skip_sub_fail_to_task_skip(
     broker: PostgresBroker,
 ) -> None:
-    child = SubWorkflowNode(
-        workflow_definition=wf_tasks.E2ESubFailWorkflow,
+    child = wf_tasks.e2e_sub_fail_workflow.node(
         node_id='l7_skip_failed_sub',
-    )
+    )()
     downstream = TaskNode(
         function=wf_tasks.mark_task,
         node_id='l7_skip_task_after_failed_sub',
@@ -1170,7 +1166,7 @@ async def test_subworkflow_skip_allow_failed_dependencies(
         ready_check=_make_ready_check(),
     ):
         handle = await start_ok_in_thread(
-            wf_tasks.spec_subworkflow_allow_failed_dependencies_to_build_with,
+            wf_tasks.builder_subworkflow_allow_failed_dependencies_to_build_with.build(),
         )
 
         status = await wait_for_workflow_completion(
@@ -1180,10 +1176,10 @@ async def test_subworkflow_skip_allow_failed_dependencies(
         )
         assert status == 'COMPLETED'
         rows = _rows_by_node(await _workflow_task_rows(broker, str(handle.workflow_id)))
-        assert rows[wf_tasks.node_e2e_sub_failed_input_source.node_id]['status'] == (
+        assert rows[wf_tasks.SUB_FAILED_INPUT_SOURCE_ID]['status'] == (
             'FAILED'
         )
-        assert rows[wf_tasks.node_e2e_sub_failed_input_child.node_id]['status'] == (
+        assert rows[wf_tasks.SUB_FAILED_INPUT_CHILD_ID]['status'] == (
             'COMPLETED'
         )
         result = await asyncio.to_thread(handle.get, wait_ms=2000)
@@ -1200,22 +1196,20 @@ async def test_subworkflow_skip_chain_skip(
         node_id='l7_chain_source_fail',
         kwargs={'error_code': 'L7_CHAIN_SOURCE_FAIL'},
     )
-    first_sub = SubWorkflowNode(
-        workflow_definition=wf_tasks.E2ESubOkWorkflow,
+    first_sub = wf_tasks.e2e_sub_ok_workflow.node(
         node_id='l7_chain_first_sub_skipped',
         waits_for=[source],
-    )
+    )()
     middle = TaskNode(
         function=wf_tasks.mark_task,
         node_id='l7_chain_middle_task_skipped',
         kwargs={'value': 'middle'},
         waits_for=[first_sub],
     )
-    second_sub = SubWorkflowNode(
-        workflow_definition=wf_tasks.E2ESubOkWorkflow,
+    second_sub = wf_tasks.e2e_sub_ok_workflow.node(
         node_id='l7_chain_second_sub_skipped',
         waits_for=[middle],
-    )
+    )()
     spec = _workflow_spec(
         'skip_chain_skip',
         [source, first_sub, middle, second_sub],
@@ -1242,10 +1236,11 @@ async def test_subworkflow_skip_chain_skip(
 async def test_subworkflow_cancel_running_child_cascade(
     broker: PostgresBroker,
 ) -> None:
-    child = SubWorkflowNode(
-        workflow_definition=wf_tasks.E2ESubSlowWorkflow,
+    child = wf_tasks.e2e_sub_slow_workflow.node(
         node_id='l7_cancel_running_child',
-        kwargs={'value': 'cancel_me', 'delay_ms': 2_000},
+    )(
+        value='cancel_me',
+        delay_ms=2_000,
     )
     spec = _workflow_spec(
         'cancel_running_child_cascade',
@@ -1283,11 +1278,10 @@ async def test_subworkflow_cancel_before_start(
         node_id='l7_cancel_before_start_gate',
         kwargs={'value': 'gate', 'delay_ms': 2_000},
     )
-    child = SubWorkflowNode(
-        workflow_definition=wf_tasks.E2ESubOkWorkflow,
+    child = wf_tasks.e2e_sub_ok_workflow.node(
         node_id='l7_cancel_before_start_child',
         waits_for=[gate],
-    )
+    )()
     spec = _workflow_spec(
         'cancel_before_start',
         [gate, child],
@@ -1323,7 +1317,7 @@ async def test_subworkflow_cancel_after_complete_noop(
         profile='isolated-1',
         ready_check=_make_ready_check(),
     ):
-        handle = await start_ok_in_thread(wf_tasks.spec_subworkflow_success_full_surface)
+        handle = await start_ok_in_thread(wf_tasks.builder_subworkflow_success_full_surface.build())
         status = await wait_for_workflow_completion(
             current_resources(broker).session_factory, str(handle.workflow_id), timeout_s=15.0,
         )
@@ -1341,10 +1335,9 @@ async def test_subworkflow_cancel_after_complete_noop(
 async def test_subworkflow_cancel_nested_cascade(
     broker: PostgresBroker,
 ) -> None:
-    child = SubWorkflowNode(
-        workflow_definition=wf_tasks.E2ESubNestedSlowMiddleWorkflow,
+    child = wf_tasks.e2e_sub_nested_slow_middle_workflow.node(
         node_id='l7_cancel_nested_middle',
-    )
+    )()
     spec = _workflow_spec(
         'cancel_nested_cascade',
         [child],
@@ -1386,10 +1379,11 @@ async def test_subworkflow_cancel_nested_cascade(
 async def test_subworkflow_pause_running_child(
     broker: PostgresBroker,
 ) -> None:
-    child = SubWorkflowNode(
-        workflow_definition=wf_tasks.E2ESubSlowWorkflow,
+    child = wf_tasks.e2e_sub_slow_workflow.node(
         node_id='l7_pause_running_child',
-        kwargs={'value': 'pause_me', 'delay_ms': 1_000},
+    )(
+        value='pause_me',
+        delay_ms=1_000,
     )
     spec = _workflow_spec(
         'pause_running_child',
@@ -1419,10 +1413,11 @@ async def test_subworkflow_pause_running_child(
 async def test_subworkflow_pause_resume_completes(
     broker: PostgresBroker,
 ) -> None:
-    child = SubWorkflowNode(
-        workflow_definition=wf_tasks.E2ESubSlowWorkflow,
+    child = wf_tasks.e2e_sub_slow_workflow.node(
         node_id='l7_pause_resume_child',
-        kwargs={'value': 'resume_me', 'delay_ms': 500},
+    )(
+        value='resume_me',
+        delay_ms=500,
     )
     spec = _workflow_spec(
         'pause_resume_completes',
@@ -1460,10 +1455,11 @@ async def test_subworkflow_pause_resume_completes(
 async def test_subworkflow_pause_then_cancel(
     broker: PostgresBroker,
 ) -> None:
-    child = SubWorkflowNode(
-        workflow_definition=wf_tasks.E2ESubSlowWorkflow,
+    child = wf_tasks.e2e_sub_slow_workflow.node(
         node_id='l7_pause_then_cancel_child',
-        kwargs={'value': 'pause_cancel_me', 'delay_ms': 2_000},
+    )(
+        value='pause_cancel_me',
+        delay_ms=2_000,
     )
     spec = _workflow_spec(
         'pause_then_cancel',
@@ -1503,11 +1499,10 @@ async def test_subworkflow_recovery_ready_unstarted(
         node_id='l7_recovery_ready_gate',
         kwargs={'value': 'gate'},
     )
-    child = SubWorkflowNode(
-        workflow_definition=wf_tasks.E2ESubOkWorkflow,
+    child = wf_tasks.e2e_sub_ok_workflow.node(
         node_id='l7_recovery_ready_child',
         waits_for=[gate],
-    )
+    )()
     spec = _workflow_spec(
         'recovery_ready_unstarted',
         [gate, child],
@@ -1558,7 +1553,7 @@ async def test_subworkflow_recovery_child_complete_parent_not_updated(
         profile='isolated-1',
         ready_check=_make_ready_check(),
     ):
-        handle = await start_ok_in_thread(wf_tasks.spec_subworkflow_success_full_surface)
+        handle = await start_ok_in_thread(wf_tasks.builder_subworkflow_success_full_surface.build())
         status = await wait_for_workflow_completion(
             current_resources(broker).session_factory, str(handle.workflow_id), timeout_s=15.0,
         )
@@ -1604,7 +1599,7 @@ async def test_subworkflow_recovery_failed_child_parent_not_updated(
         profile='isolated-1',
         ready_check=_make_ready_check(),
     ):
-        handle = await start_ok_in_thread(wf_tasks.spec_subworkflow_failure_fail_policy)
+        handle = await start_ok_in_thread(wf_tasks.builder_subworkflow_failure_fail_policy.build())
         status = await wait_for_workflow_completion(
             current_resources(broker).session_factory, str(handle.workflow_id), timeout_s=15.0,
         )
@@ -1648,10 +1643,11 @@ async def test_subworkflow_recovery_failed_child_parent_not_updated(
 async def test_subworkflow_recovery_parent_crashed_mid_child(
     broker: PostgresBroker,
 ) -> None:
-    child = SubWorkflowNode(
-        workflow_definition=wf_tasks.E2ESubSlowWorkflow,
+    child = wf_tasks.e2e_sub_slow_workflow.node(
         node_id='l7_recovery_mid_child',
-        kwargs={'value': 'recovered_child', 'delay_ms': 1_000},
+    )(
+        value='recovered_child',
+        delay_ms=1_000,
     )
     spec = _workflow_spec(
         'recovery_parent_crashed_mid_child',
@@ -1688,7 +1684,7 @@ async def test_subworkflow_recovery_outputless_recovery(
         profile='isolated-1',
         ready_check=_make_ready_check(),
     ):
-        handle = await start_ok_in_thread(wf_tasks.spec_subworkflow_outputless_success_policy)
+        handle = await start_ok_in_thread(wf_tasks.builder_subworkflow_outputless_success_policy.build())
         status = await wait_for_workflow_completion(
             current_resources(broker).session_factory, str(handle.workflow_id), timeout_s=15.0,
         )
@@ -1715,11 +1711,11 @@ async def test_subworkflow_recovery_outputless_recovery(
     result = await asyncio.to_thread(handle.get, wait_ms=2000)
     assert succeeded_value(result) == NoGraphOutput()
     terminal_results = await node_outcomes_of(handle)
-    assert terminal_results[wf_tasks.node_e2e_sub_outputless_ok.node_id] == Succeeded(
+    assert terminal_results[wf_tasks.SUB_OUTPUTLESS_OK_ID] == Succeeded(
         'required_ok',
     )
     failed_result = terminal_results[
-        wf_tasks.node_e2e_sub_outputless_fail_child.node_id
+        wf_tasks.SUB_OUTPUTLESS_FAIL_CHILD_ID
     ]
     _assert_subworkflow_error(failed_result)
 
@@ -1729,13 +1725,11 @@ async def test_subworkflow_child_retries_succeed_eventually(
     tmp_path: Path,
 ) -> None:
     counter_file = tmp_path / 'sub_retry_success.txt'
-    child = SubWorkflowNode(
-        workflow_definition=wf_tasks.E2ESubRetryWorkflow,
+    child = wf_tasks.e2e_sub_retry_workflow.node(
         node_id='l7_retry_success_child',
-        kwargs={
-            'counter_file': str(counter_file),
-            'succeed_on_attempt': 2,
-        },
+    )(
+        counter_file=str(counter_file),
+        succeed_on_attempt=2,
     )
     spec = _workflow_spec(
         'child_retries_succeed_eventually',
@@ -1763,13 +1757,11 @@ async def test_subworkflow_child_retries_exhaust(
     tmp_path: Path,
 ) -> None:
     counter_file = tmp_path / 'sub_retry_exhaust.txt'
-    child = SubWorkflowNode(
-        workflow_definition=wf_tasks.E2ESubRetryWorkflow,
+    child = wf_tasks.e2e_sub_retry_workflow.node(
         node_id='l7_retry_exhaust_child',
-        kwargs={
-            'counter_file': str(counter_file),
-            'succeed_on_attempt': 10,
-        },
+    )(
+        counter_file=str(counter_file),
+        succeed_on_attempt=10,
     )
     spec = _workflow_spec(
         'child_retries_exhaust',
@@ -1801,11 +1793,9 @@ async def test_subworkflow_child_retries_exhaust(
 async def test_subworkflow_child_good_until_expired(
     broker: PostgresBroker,
 ) -> None:
-    child = SubWorkflowNode(
-        workflow_definition=wf_tasks.E2ESubExpiredWorkflow,
+    child = wf_tasks.e2e_sub_expired_workflow.node(
         node_id='l7_good_until_expired_child',
-        kwargs={'expires_in_ms': -100},
-    )
+    )(expires_in_ms=-100)
     spec = _workflow_spec(
         'child_good_until_expired',
         [child],
@@ -1839,10 +1829,9 @@ async def test_subworkflow_child_good_until_expired(
 async def test_subworkflow_success_policy_required_fail_workflow_fail(
     broker: PostgresBroker,
 ) -> None:
-    child = SubWorkflowNode(
-        workflow_definition=wf_tasks.E2ESubFailWorkflow,
+    child = wf_tasks.e2e_sub_fail_workflow.node(
         node_id='l7_policy_required_fail_child',
-    )
+    )()
     spec = _workflow_spec(
         'success_policy_required_fail_workflow_fail',
         [child],
@@ -1877,10 +1866,9 @@ async def test_subworkflow_success_policy_optional_fail_workflow_complete(
         node_id='l7_policy_optional_required',
         kwargs={'value': 'required_ok'},
     )
-    optional = SubWorkflowNode(
-        workflow_definition=wf_tasks.E2ESubFailWorkflow,
+    optional = wf_tasks.e2e_sub_fail_workflow.node(
         node_id='l7_policy_optional_failed_sub',
-    )
+    )()
     spec = _workflow_spec(
         'success_policy_optional_fail_workflow_complete',
         [required, optional],
@@ -1909,14 +1897,12 @@ async def test_subworkflow_success_policy_optional_fail_workflow_complete(
 async def test_subworkflow_success_policy_multi_case_any(
     broker: PostgresBroker,
 ) -> None:
-    case_fail = SubWorkflowNode(
-        workflow_definition=wf_tasks.E2ESubFailWorkflow,
+    case_fail = wf_tasks.e2e_sub_fail_workflow.node(
         node_id='l7_policy_case_fail_sub',
-    )
-    case_ok = SubWorkflowNode(
-        workflow_definition=wf_tasks.E2ESubOkWorkflow,
+    )()
+    case_ok = wf_tasks.e2e_sub_ok_workflow.node(
         node_id='l7_policy_case_ok_sub',
-    )
+    )()
     spec = _workflow_spec(
         'success_policy_multi_case_any',
         [case_fail, case_ok],
@@ -1948,19 +1934,17 @@ async def test_subworkflow_success_policy_multi_case_any(
 async def test_subworkflow_success_policy_mixed_required_optional(
     broker: PostgresBroker,
 ) -> None:
-    required_sub = SubWorkflowNode(
-        workflow_definition=wf_tasks.E2ESubOkWorkflow,
+    required_sub = wf_tasks.e2e_sub_ok_workflow.node(
         node_id='l7_policy_mixed_required_sub',
-    )
+    )()
     required_task = TaskNode(
         function=wf_tasks.mark_task,
         node_id='l7_policy_mixed_required_task',
         kwargs={'value': 'task_ok'},
     )
-    optional_sub = SubWorkflowNode(
-        workflow_definition=wf_tasks.E2ESubFailWorkflow,
+    optional_sub = wf_tasks.e2e_sub_fail_workflow.node(
         node_id='l7_policy_mixed_optional_sub',
-    )
+    )()
     spec = _workflow_spec(
         'success_policy_mixed_required_optional',
         [required_sub, required_task, optional_sub],
@@ -2002,7 +1986,7 @@ async def test_subworkflow_reconstructed_handle_status(
         profile='isolated-1',
         ready_check=_make_ready_check(),
     ):
-        handle = await start_ok_in_thread(wf_tasks.spec_subworkflow_success_full_surface)
+        handle = await start_ok_in_thread(wf_tasks.builder_subworkflow_success_full_surface.build())
         status = await wait_for_workflow_completion(
             current_resources(broker).session_factory, str(handle.workflow_id), timeout_s=15.0,
         )
@@ -2026,7 +2010,7 @@ async def test_subworkflow_reconstructed_handle_nodes(
         profile='isolated-1',
         ready_check=_make_ready_check(),
     ):
-        handle = await start_ok_in_thread(wf_tasks.spec_subworkflow_success_full_surface)
+        handle = await start_ok_in_thread(wf_tasks.builder_subworkflow_success_full_surface.build())
         status = await wait_for_workflow_completion(
             current_resources(broker).session_factory, str(handle.workflow_id), timeout_s=15.0,
         )
@@ -2055,7 +2039,7 @@ async def test_subworkflow_reconstructed_handle_results(
         profile='isolated-1',
         ready_check=_make_ready_check(),
     ):
-        handle = await start_ok_in_thread(wf_tasks.spec_subworkflow_success_full_surface)
+        handle = await start_ok_in_thread(wf_tasks.builder_subworkflow_success_full_surface.build())
         status = await wait_for_workflow_completion(
             current_resources(broker).session_factory, str(handle.workflow_id), timeout_s=15.0,
         )
@@ -2067,8 +2051,8 @@ async def test_subworkflow_reconstructed_handle_results(
         output_type=int,
     )
     results = _unwrap_handle_result(await asyncio.to_thread(reconstructed.results))
-    assert set(results) == {wf_tasks.node_e2e_sub_success_child.node_id}
-    assert results[wf_tasks.node_e2e_sub_success_child.node_id] == Succeeded(11)
+    assert set(results) == {wf_tasks.SUB_SUCCESS_CHILD_ID}
+    assert results[wf_tasks.SUB_SUCCESS_CHILD_ID] == Succeeded(11)
 
 
 async def test_subworkflow_deep_outputless_nested_failed_optional(
@@ -2079,10 +2063,9 @@ async def test_subworkflow_deep_outputless_nested_failed_optional(
         node_id='l7_deep_outputless_required',
         kwargs={'value': 'required_ok'},
     )
-    nested_fail = SubWorkflowNode(
-        workflow_definition=wf_tasks.E2ESubNestedFailMiddleWorkflow,
+    nested_fail = wf_tasks.e2e_sub_nested_fail_middle_workflow.node(
         node_id='l7_deep_outputless_nested_fail',
-    )
+    )()
     spec = _workflow_spec(
         'deep_outputless_nested_failed_optional',
         [required, nested_fail],
@@ -2121,14 +2104,12 @@ async def test_subworkflow_deep_outputless_nested_failed_optional(
 async def test_subworkflow_deep_outputless_all_failed_required(
     broker: PostgresBroker,
 ) -> None:
-    fail_a = SubWorkflowNode(
-        workflow_definition=wf_tasks.E2ESubFailWorkflow,
+    fail_a = wf_tasks.e2e_sub_fail_workflow.node(
         node_id='l7_deep_all_failed_a',
-    )
-    fail_b = SubWorkflowNode(
-        workflow_definition=wf_tasks.E2ESubNestedFailMiddleWorkflow,
+    )()
+    fail_b = wf_tasks.e2e_sub_nested_fail_middle_workflow.node(
         node_id='l7_deep_all_failed_b',
-    )
+    )()
     spec = _workflow_spec(
         'deep_outputless_all_failed_required',
         [fail_a, fail_b],
@@ -2166,26 +2147,24 @@ async def test_subworkflow_deep_outputless_all_failed_required(
 async def test_subworkflow_deep_mixed_paths(
     broker: PostgresBroker,
 ) -> None:
-    ok_sub = SubWorkflowNode(
-        workflow_definition=wf_tasks.E2ESubOkWorkflow,
+    ok_sub = wf_tasks.e2e_sub_ok_workflow.node(
         node_id='l7_deep_mixed_ok_sub',
-    )
+    )()
     failed_source = TaskNode(
         function=wf_tasks.fail_task,
         node_id='l7_deep_mixed_failed_source',
         kwargs={'error_code': 'L7_DEEP_MIXED_SOURCE_FAIL'},
     )
-    allow_failed_sub = SubWorkflowNode(
-        workflow_definition=wf_tasks.E2ESubFailedInputWorkflow,
+    allow_failed_sub = wf_tasks.e2e_sub_failed_input_workflow.node(
         node_id='l7_deep_mixed_allow_failed_sub',
         waits_for=[failed_source],
-        args_from={'value': failed_source},
         allow_failed_dependencies=True,
+    )(
+        value=from_node(failed_source),
     )
-    nested_optional_fail = SubWorkflowNode(
-        workflow_definition=wf_tasks.E2ESubNestedFailMiddleWorkflow,
+    nested_optional_fail = wf_tasks.e2e_sub_nested_fail_middle_workflow.node(
         node_id='l7_deep_mixed_nested_optional_fail',
-    )
+    )()
     spec = _workflow_spec(
         'deep_mixed_paths',
         [ok_sub, failed_source, allow_failed_sub, nested_optional_fail],

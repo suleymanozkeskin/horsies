@@ -7,13 +7,13 @@ in the order of ``enqueue_subworkflow_task`` (``core/workflows/engine.py``):
 
 1. the depth limit (``MAX_SUBWORKFLOW_DEPTH``), which the core checks before
    it asks for the child;
-2. the load of the child definition by its ``definition_key``;
-3. the node input: the stored kwargs, decoded against the child's
-   ``build_with`` signature;
+2. the lookup of the child builder by its registered name, on the app;
+3. the node input: the stored kwargs, decoded against the signature of the
+   builder function;
 4. the ``args_from`` members: each key must not name a static kwarg, and the
-   result of the named dependency must fit the type that ``build_with``
+   result of the named dependency must fit the type that the builder
    declares;
-5. ``build_with``, then the check of the declared output type;
+5. ``builder.build``, which checks the declared output type;
 6. the node rows of the child: no positional args, and each task node's
    queue bound against the app's queue config.
 
@@ -34,10 +34,10 @@ from horsies.core.codec.error_payload import serialize_error_payload
 from horsies.core.codec.json_io import SerializationError, dumps_json, loads_json
 from horsies.core.codec.json_value import StrictJsonError, escape_lone_surrogates
 from horsies.core.codec.kwargs import (
-    decode_subworkflow_kwargs,
-    fill_build_with_defaults,
-    subworkflow_target_code_type,
-    subworkflow_target_ok_type,
+    builder_input_code_type,
+    builder_input_ok_type,
+    decode_builder_inputs,
+    fill_builder_defaults,
 )
 from horsies.core.codec.typed import conform_to_target
 from horsies.core.task_read import typed_outcome
@@ -50,14 +50,14 @@ from horsies.core.models.tasks import (
     TaskError,
 )
 from horsies.core.models.workflow import (
-    SubWorkflowNode,
+    GraphWorkflowBuilder,
+    GraphWorkflowNode,
     TaskNode,
-    WorkflowDefinition,
-    validate_workflow_generic_output_match,
 )
 from horsies.core.models.workflow.limits import MAX_SUBWORKFLOW_DEPTH
 from horsies.core.models.workflow.nodes import node_target_name, stored_kwargs
 from horsies.core.types.result import Err, Ok
+from horsies.core.workflows.registry import BuilderFound, BuilderNotRegistered, find_builder
 from horsies.core.workflows.retention import queue_retention_class
 from horsies.core.workflows.sql import (
     SubWorkflowParams,
@@ -88,10 +88,10 @@ class NodeOwner(Enum):
     a defect."""
 
     START = 'START'
-    """The spec of a workflow start, which ``app.workflow()`` built."""
+    """The spec of a workflow start, which a builder built."""
 
     CHILD = 'CHILD'
-    """The spec that a child's ``build_with`` returned."""
+    """The spec that the child builder built."""
 
     def options_label(self) -> str:
         match self:
@@ -116,15 +116,14 @@ class TaskNodeKind:
 
 
 @dataclass(frozen=True, slots=True)
-class SubWorkflowNodeKind:
-    """A sub-workflow node: the child it starts and the params choice."""
+class ChildGraphNodeKind:
+    """A child graph node: the builder of the child and the params choice."""
 
-    sub_workflow_name: str
-    sub_definition_key: str
+    builder_name: str
     params: SubWorkflowParams
 
 
-type NodeKind = TaskNodeKind | SubWorkflowNodeKind
+type NodeKind = TaskNodeKind | ChildGraphNodeKind
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,7 +161,8 @@ class ChildOfNode:
     workflow_name: str
     task_index: int
     parent_depth: int
-    sub_definition_key: str | None
+    child_builder_name: str | None
+    """The registered name of the child builder, as the node row stores it."""
     node_input: str
     args_from: str | Mapping[str, object] | None
 
@@ -225,21 +225,28 @@ def _load_failed(node: ChildOfNode) -> ChildBuildFailed:
                 f'Failed to load subworkflow definition for '
                 f'{node.workflow_name}:{node.task_index}'
             ),
-            data={'definition_key': node.sub_definition_key},
+            data={'definition_key': node.child_builder_name},
         ),
     )
 
 
-def _load_definition(
-    sub_definition_key: str | None,
-) -> type[WorkflowDefinition[Any]] | None:
-    from horsies.core.workflows.registry import get_workflow_definition
-
-    match sub_definition_key:
-        case None | '':
+def _load_builder(
+    app: Horsies,
+    child_builder_name: str | None,
+) -> GraphWorkflowBuilder[..., Any] | None:
+    """The builder that ``app`` registers under the stored name; None when
+    the row names none or the app registers no builder under it. Pure read."""
+    match child_builder_name:
+        case None:
             return None
-        case key:
-            return get_workflow_definition(key)
+        case name:
+            match find_builder(app, name):
+                case BuilderFound(builder=builder):
+                    return builder
+                case BuilderNotRegistered():
+                    return None
+                case _ as unreachable:
+                    assert_never(unreachable)
 
 
 def _args_from_map(
@@ -300,10 +307,10 @@ def _args_from_map(
 
 def _input_kwargs(
     node: ChildOfNode,
-    workflow_def: type[WorkflowDefinition[Any]],
+    builder: GraphWorkflowBuilder[..., Any],
     dependency_results: Mapping[int, TaskOutcome[Any, TaskError]],
 ) -> dict[str, Any] | ChildBuildFailed:
-    """The kwargs of ``build_with``: the decoded node input and the args_from members.
+    """The inputs of the child builder: the decoded node input and the args_from members.
 
     A node input that is empty, does not read, or reads as ``null`` fails the
     node with ``Corrupt kwargs JSON``. A node without params stores ``{}``;
@@ -327,7 +334,7 @@ def _input_kwargs(
         cast(dict[str, Any], raw_kwargs) if isinstance(raw_kwargs, dict) else {}
     )
     try:
-        kwargs = decode_subworkflow_kwargs(workflow_def, raw_kwargs_dict)
+        kwargs = decode_builder_inputs(builder, raw_kwargs_dict)
     except (StrictJsonError, ValueValidationError) as exc:
         return _failed(
             node,
@@ -352,7 +359,7 @@ def _input_kwargs(
         dependency_result = dependency_results.get(dependency_index)
         if dependency_result is None:
             continue
-        match _dependency_input(node, workflow_def, kwarg_name, dependency_result):
+        match _dependency_input(node, builder, kwarg_name, dependency_result):
             case ChildBuildFailed() as failed:
                 return failed
             case dependency_input:
@@ -362,11 +369,11 @@ def _input_kwargs(
 
 def _dependency_input(
     node: ChildOfNode,
-    workflow_def: type[WorkflowDefinition[Any]],
+    builder: GraphWorkflowBuilder[..., Any],
     kwarg_name: str,
     dependency_result: TaskOutcome[Any, TaskError],
 ) -> TaskOutcome[Any, TaskError[Any]] | ChildBuildFailed:
-    """The value of one ``args_from`` parameter of ``build_with``: the
+    """The value of one ``args_from`` input of the child builder: the
     dependency's outcome, validated with the value type and read with the
     custom code type that the parameter declares. Pure apart from the
     validators of the declared type.
@@ -375,7 +382,7 @@ def _dependency_input(
     does not name, fails the node with ``WORKER_SERIALIZATION_ERROR``.
     """
     outcome = dependency_result
-    target_ok_type = subworkflow_target_ok_type(workflow_def, kwarg_name)
+    target_ok_type = builder_input_ok_type(builder, kwarg_name)
     refusal_text: str | None = None
     if target_ok_type is not None:
         match conform_to_target(dependency_result, target_ok_type):
@@ -386,7 +393,7 @@ def _dependency_input(
             case _ as unreachable:
                 assert_never(unreachable)
     if refusal_text is None:
-        match typed_outcome(outcome, subworkflow_target_code_type(workflow_def, kwarg_name)):
+        match typed_outcome(outcome, builder_input_code_type(builder, kwarg_name)):
             case Ok(ok_value=typed):
                 return typed
             case Err(err_value=unknown):
@@ -397,7 +404,7 @@ def _dependency_input(
         node,
         (
             f"args_from value for '{kwarg_name}' does not fit the type "
-            f'that build_with declares (subworkflow task {node.task_index}): '
+            f'that the builder declares (subworkflow task {node.task_index}): '
             f'{escape_lone_surrogates(refusal_text)[:BUILD_FAILURE_TEXT_CHARS]}'
         ),
         OperationalCode.WORKER_SERIALIZATION_ERROR,
@@ -406,55 +413,53 @@ def _dependency_input(
 
 def _built_spec(
     node: ChildOfNode,
-    workflow_def: type[WorkflowDefinition[Any]],
+    builder: GraphWorkflowBuilder[..., Any],
     kwargs: dict[str, Any],
-    app: Horsies | None,
 ) -> GraphWorkflowSpec[Any] | ChildBuildFailed:
-    """``build_with`` of the child and the check of its output type.
+    """``builder.build`` of the child with its validated defaults, which also
+    checks the declared output type.
 
     An exception from user code fails the node; ``asyncio.CancelledError``
     is not an ``Exception`` and propagates.
     """
     try:
-        if app is None:
-            raise WorkflowValidationError(
-                message='Broker missing app reference for subworkflow',
-                code=HorsiesErrorCode.WORKFLOW_SUBWORKFLOW_APP_MISSING,
-                notes=[
-                    'Subworkflows require a Horsies app instance to build the child spec',
-                    'Ensure broker.app is set (Horsies.get_broker() does this automatically)',
-                ],
-                help_text='use app.get_broker() or attach app to broker before starting workflows',
-            )
-        default_build_with = getattr(
-            WorkflowDefinition.build_with, '__func__', WorkflowDefinition.build_with,
-        )
-        build_with_fn = getattr(
-            workflow_def, '_original_build_with', workflow_def.build_with,
-        )
-        if kwargs and build_with_fn is default_build_with:
-            raise RuntimeError(
-                f"subworkflow '{workflow_def.name}' received runtime parameters "
-                'but uses default build_with(); override build_with(app, ...) to accept them'
-            )
-        filled = fill_build_with_defaults(workflow_def, kwargs)
-        child_spec = workflow_def.build_with(app, **filled)
-        validate_workflow_generic_output_match(workflow_def, child_spec)
+        child_spec = builder.build(**fill_builder_defaults(builder, kwargs))
     except Exception as exc:
-        logger.error(
-            f'Subworkflow enqueue build failed for {node.workflow_name}:{node.task_index}: '
-            f'{type(exc).__name__}: {exc}'
-        )
-        return _failed(
-            node,
-            (
-                f'Subworkflow build failed: {type(exc).__name__}: '
-                f'{str(exc)[:BUILD_FAILURE_TEXT_CHARS]} '
-                f'(workflow {node.workflow_name}:{node.task_index})'
-            ),
-            OperationalCode.RUN_ENQUEUE_FAILED,
-        )
+        return _build_exception_failed(node, exc)
     return child_spec
+
+
+def _build_exception_failed(node: ChildOfNode, exc: Exception) -> ChildBuildFailed:
+    """The node failure for an exception of the child build. Logs it."""
+    logger.error(
+        f'Subworkflow enqueue build failed for {node.workflow_name}:{node.task_index}: '
+        f'{type(exc).__name__}: {exc}'
+    )
+    return _failed(
+        node,
+        (
+            f'Subworkflow build failed: {type(exc).__name__}: '
+            f'{str(exc)[:BUILD_FAILURE_TEXT_CHARS]} '
+            f'(workflow {node.workflow_name}:{node.task_index})'
+        ),
+        OperationalCode.RUN_ENQUEUE_FAILED,
+    )
+
+
+def _app_missing_failed(node: ChildOfNode) -> ChildBuildFailed:
+    """The node failure when the broker has no app: no builder can be found."""
+    return _build_exception_failed(
+        node,
+        WorkflowValidationError(
+            message='Broker missing app reference for subworkflow',
+            code=HorsiesErrorCode.WORKFLOW_SUBWORKFLOW_APP_MISSING,
+            notes=[
+                'Child graphs require a Horsies app instance to find the child builder',
+                'Ensure broker.app is set (Horsies.get_broker() does this automatically)',
+            ],
+            help_text='use app.get_broker() or attach app to broker before starting workflows',
+        ),
+    )
 
 
 def build_child_within_depth(
@@ -464,9 +469,9 @@ def build_child_within_depth(
     child_depth: int,
 ) -> ChildBuild:
     """The child of ``node`` at ``child_depth``, which the core checked against
-    ``MAX_SUBWORKFLOW_DEPTH`` before it asks: the load of the definition, the
-    input, ``build_with``, then the node rows. Does no I/O; it runs the child's
-    ``build_with``.
+    ``MAX_SUBWORKFLOW_DEPTH`` before it asks: the lookup of the builder, the
+    input, ``builder.build``, then the node rows. Does no I/O; it runs the
+    child builder.
 
     ``dependency_results`` holds the result of each terminal dependency of
     the node, by index; an ``args_from`` key whose dependency has no entry
@@ -475,25 +480,28 @@ def build_child_within_depth(
     Raises:
         SerializationError: the task options of a child task do not parse, or
             a value of a child node row does not serialize. These come from
-            the task function and from a spec that ``build_with`` proved, so
+            the task function and from a spec that the builder proved, so
             this is a defect.
     """
     assert child_depth <= MAX_SUBWORKFLOW_DEPTH, (
         f'the child of {node.workflow_name}:{node.task_index} is at depth {child_depth}, '
         f'past the limit {MAX_SUBWORKFLOW_DEPTH}; the depth check comes first'
     )
-    workflow_def = _load_definition(node.sub_definition_key)
-    if workflow_def is None:
+    app = broker.app
+    if app is None:
+        return _app_missing_failed(node)
+    builder = _load_builder(app, node.child_builder_name)
+    if builder is None:
         logger.error(
-            f'SubWorkflowNode load failed for {node.workflow_name}:{node.task_index}',
+            f'GraphWorkflowNode load failed for {node.workflow_name}:{node.task_index}',
         )
         return _load_failed(node)
-    match _input_kwargs(node, workflow_def, dependency_results):
+    match _input_kwargs(node, builder, dependency_results):
         case ChildBuildFailed() as failed:
             return failed
         case kwargs:
             pass
-    match _built_spec(node, workflow_def, kwargs, broker.app):
+    match _built_spec(node, builder, kwargs):
         case ChildBuildFailed() as failed:
             return failed
         case child_spec:
@@ -515,7 +523,7 @@ def _serialized(value: object, context: str) -> str:
             assert_never(unreachable)
 
 
-def _index_of(node: TaskNode[Any, Any] | SubWorkflowNode[Any]) -> int:
+def _index_of(node: TaskNode[Any, Any] | GraphWorkflowNode[Any]) -> int:
     assert node.index is not None, (
         f'node {node_target_name(node)!r} has no index; a GraphWorkflowSpec assigns one to every node'
     )
@@ -523,7 +531,7 @@ def _index_of(node: TaskNode[Any, Any] | SubWorkflowNode[Any]) -> int:
 
 
 def _graph_columns(
-    node: TaskNode[Any, Any] | SubWorkflowNode[Any],
+    node: TaskNode[Any, Any] | GraphWorkflowNode[Any],
 ) -> tuple[tuple[int, ...], tuple[tuple[str, int], ...], tuple[str, ...] | None]:
     """Dependencies, args_from pairs and context node ids of a spec node. Pure."""
     dependencies = tuple(_index_of(dependency) for dependency in node.waits_for)
@@ -538,8 +546,8 @@ def _graph_columns(
     return dependencies, args_from, context
 
 
-def subworkflow_node_row(node: SubWorkflowNode[Any], owner: NodeOwner) -> NodeRow:
-    """The row of a sub-workflow node of a spec. Pure apart from serialization.
+def graph_workflow_node_row(node: GraphWorkflowNode[Any], owner: NodeOwner) -> NodeRow:
+    """The row of a child graph node of a spec. Pure apart from serialization.
 
     Raises:
         SerializationError: the node kwargs do not serialize (a defect).
@@ -550,9 +558,9 @@ def subworkflow_node_row(node: SubWorkflowNode[Any], owner: NodeOwner) -> NodeRo
     return NodeRow(
         task_index=_index_of(node),
         node_id=node.node_id,
-        task_name=node.workflow_name,
+        task_name=node.builder_name,
         input_json=_serialized(
-            stored_kwargs(node), f"kwargs for {owner.kwargs_label('sub')} {node.workflow_name}",
+            stored_kwargs(node), f"kwargs for {owner.kwargs_label('sub')} {node.builder_name}",
         ),
         queue_name=SUBWORKFLOW_NODE_QUEUE,
         priority=SUBWORKFLOW_NODE_PRIORITY,
@@ -563,9 +571,8 @@ def subworkflow_node_row(node: SubWorkflowNode[Any], owner: NodeOwner) -> NodeRo
         join_type=node.join,
         min_success=node.min_success,
         task_options=None,
-        kind=SubWorkflowNodeKind(
-            sub_workflow_name=node.workflow_definition.name,
-            sub_definition_key=node.workflow_definition._require_definition_key(),  # pyright: ignore[reportPrivateUsage]
+        kind=ChildGraphNodeKind(
+            builder_name=node.builder_name,
             params=subworkflow_params_of(node),
         ),
     )
@@ -659,9 +666,8 @@ def child_node_rows(
     """The rows of the nodes of a built child, in spec order.
 
     A node with positional args, and a task node whose queue the app's
-    queue config refuses, fail the parent node. The child spec was built
-    by ``build_with``, which may not pass through ``app.workflow()``, so
-    each task node's queue and priority are bound here.
+    queue config refuses, fail the parent node. Each task node's queue and
+    priority are bound here against the app of this process.
 
     Raises:
         SerializationError: as ``task_node_row``.
@@ -674,7 +680,7 @@ def child_node_rows(
         try:
             guard_no_positional_args(node_target_name(child_node), child_node.args)
         except ValueError as exc:
-            kind_text = 'subworkflow' if isinstance(child_node, SubWorkflowNode) else 'task'
+            kind_text = 'subworkflow' if isinstance(child_node, GraphWorkflowNode) else 'task'
             return _failed(
                 node,
                 (
@@ -684,15 +690,15 @@ def child_node_rows(
                 OperationalCode.RUN_ENQUEUE_FAILED,
             )
         match child_node:
-            case SubWorkflowNode():
-                rows.append(subworkflow_node_row(child_node, NodeOwner.CHILD))
+            case GraphWorkflowNode():
+                rows.append(graph_workflow_node_row(child_node, NodeOwner.CHILD))
             case TaskNode():
                 _ = task_options_with_good_until(child_node, NodeOwner.CHILD)
                 _ = _serialized(
                     stored_kwargs(child_node), f'kwargs for child task {child_node.task_name}',
                 )
                 assert broker.app is not None, (
-                    'a built child spec implies an app: build_with refuses a broker without one'
+                    'a built child spec implies an app: the child build refuses a broker without one'
                 )
                 try:
                     bound = bind_task_node(broker.app, child_node)

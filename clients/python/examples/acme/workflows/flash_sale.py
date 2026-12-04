@@ -24,15 +24,13 @@ cache warm-up for a target that may never answer.
 
 from __future__ import annotations
 
-from typing import Any, Final
+from typing import Final
 
 from horsies import (
-    Horsies,
     OnError,
     SuccessCase,
     SuccessPolicy,
     TaskNode,
-    WorkflowDefinition,
     GraphWorkflowSpec,
 )
 
@@ -41,65 +39,46 @@ from ..domain import CacheWarm
 from ..tasks.promotions import prewarm_search, publish_cdn, publish_origin, warm_cache_edge
 
 
-class FlashSale(WorkflowDefinition[CacheWarm]):
-    """Publish a flash sale to two targets and warm the edge behind it."""
-
-    name = 'flash_sale'
-    definition_key = 'acme.flash_sale.v1'
-
-    @classmethod
-    def build_with(
-        cls,
-        app: Horsies,
-        campaign_id: str,
-        sku: str,
-        *_args: Any,
-        **_kwargs: Any,
-    ) -> GraphWorkflowSpec[CacheWarm]:
-        """Build a fresh spec for one campaign."""
-        cdn = TaskNode(
-            function=publish_cdn,
-            kwargs={'campaign_id': campaign_id, 'sku': sku},
-            node_id='publish_cdn',
-        )
-        origin = TaskNode(
-            function=publish_origin,
-            kwargs={'campaign_id': campaign_id, 'sku': sku},
-            node_id='publish_origin',
-        )
-        search = TaskNode(
-            function=prewarm_search,
-            kwargs={'campaign_id': campaign_id},
-            node_id='prewarm_search',
-        )
-        warm = TaskNode(
-            function=warm_cache_edge,
-            kwargs={'campaign_id': campaign_id},
-            waits_for=[cdn, origin],
-            join='any',
-            node_id='warm_cache_edge',
-        )
-        return app.workflow(
-            name=cls.name,
-            nodes=[cdn, origin, search, warm],
-            on_error=OnError.FAIL,
-            output=warm,
-            success_policy=SuccessPolicy(
-                cases=[
-                    SuccessCase(required=[cdn]),
-                    SuccessCase(required=[origin]),
-                ],
-                optional=[search],
-            ),
-        )
-
-
 _CHECK_CAMPAIGN: Final[str] = 'FLASH-CHECK'
 
 
-@app.check_workflow_builder(
-    cases=[{'campaign_id': _CHECK_CAMPAIGN, 'sku': 'ACME-SKU-0001'}],
-)
+@app.graph_workflow_builder('flash_sale')
 def build_flash_sale(*, campaign_id: str, sku: str) -> GraphWorkflowSpec[CacheWarm]:
-    """Build the flash-sale DAG for one campaign."""
-    return FlashSale.build_with(app, campaign_id=campaign_id, sku=sku)
+    """Publish a flash sale to two targets and warm the edge behind it."""
+    cdn = TaskNode(
+        function=publish_cdn,
+        kwargs={'campaign_id': campaign_id, 'sku': sku},
+        node_id='publish_cdn',
+    )
+    origin = TaskNode(
+        function=publish_origin,
+        kwargs={'campaign_id': campaign_id, 'sku': sku},
+        node_id='publish_origin',
+    )
+    search = TaskNode(
+        function=prewarm_search,
+        kwargs={'campaign_id': campaign_id},
+        node_id='prewarm_search',
+    )
+    warm = TaskNode(
+        function=warm_cache_edge,
+        kwargs={'campaign_id': campaign_id},
+        waits_for=[cdn, origin],
+        join='any',
+        node_id='warm_cache_edge',
+    )
+    return app.graph_workflow(
+        nodes=[cdn, origin, search, warm],
+        on_error=OnError.FAIL,
+        output=warm,
+        success_policy=SuccessPolicy(
+            cases=[
+                SuccessCase(required=[cdn]),
+                SuccessCase(required=[origin]),
+            ],
+            optional=[search],
+        ),
+    )
+
+
+build_flash_sale.add_check_case(campaign_id=_CHECK_CAMPAIGN, sku='ACME-SKU-0001')

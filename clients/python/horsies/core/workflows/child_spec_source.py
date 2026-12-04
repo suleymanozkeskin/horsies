@@ -3,10 +3,10 @@
 When a workflow step of the core needs the child of a sub-workflow node, the
 core calls the registered source on its callback thread with a
 ``ChildSpecRequest``. The source takes the steps of ``child_build`` after
-the depth check, which the core made: the load of the child definition, the
-node input decoded against ``build_with``, the ``args_from`` members from
-the dependency results, ``build_with``, the check of its output type, and the
-node rows of the child. It answers:
+the depth check, which the core made: the lookup of the child builder by
+its registered name, the node input decoded against the builder function, the
+``args_from`` members from the dependency results, ``builder.build`` with the
+check of its output type, and the node rows of the child. It answers:
 
 - ``ChildSpecBuilt``: the child's spec as workflow spec data;
 - ``ChildSpecRefused``: the node fails with the stored error, as the Python
@@ -65,7 +65,7 @@ def _dependency_results(
             status=source.status,
             stored_result=source.result,
             task_name=source.task_name,
-            sub_definition_key=source.definition_key,
+            child_builder_name=source.definition_key,
         )
         for source in request.sources
     }
@@ -84,7 +84,7 @@ def build_child_spec(
 ) -> ChildSpecBuilt | ChildSpecRefused:
     """The child of the node of ``request``, built with ``broker``'s app.
 
-    Does no I/O; it runs the child's ``build_with``.
+    Does no I/O; it runs the child builder.
 
     Raises:
         SerializationError: a value of a child node row does not serialize,
@@ -97,7 +97,7 @@ def build_child_spec(
         workflow_name=request.parent_workflow_name,
         task_index=request.task_index,
         parent_depth=request.child_depth - 1,
-        sub_definition_key=request.definition_key,
+        child_builder_name=request.definition_key,
         node_input=request.node_input,
         args_from=request.args_from,
     )

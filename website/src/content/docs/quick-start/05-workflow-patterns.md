@@ -21,7 +21,7 @@ Build workflows conditionally based on runtime flags. Useful when workflow struc
 <!-- check: skip partial -- imports a placeholder module -->
 ```python
 from typing import Any
-from horsies import Err, Ok, TaskNode, SubWorkflowNode, OnError
+from horsies import Err, Ok, TaskNode, GraphWorkflowNode, GraphWorkflowSpec, OnError
 from .config import app
 from .tasks import (
     validate_order,
@@ -29,12 +29,14 @@ from .tasks import (
     check_address,
 )
 
-def start_order_workflow(
+@app.graph_workflow_builder("order_workflow")
+def order_workflow(
+    *,
     order: Order,
     include_inventory_check: bool = True,
     include_address_validation: bool = True,
-) -> None:
-    nodes: list[TaskNode[Any] | SubWorkflowNode[Any]] = []
+) -> GraphWorkflowSpec[Any]:
+    nodes: list[TaskNode[Any] | GraphWorkflowNode[Any]] = []
     prev_node: TaskNode[Any] | None = None
     output_node: TaskNode[Any] | None = None
 
@@ -70,27 +72,26 @@ def start_order_workflow(
         nodes.append(node_address)
         output_node = node_address
 
-    workflow = app.workflow(
-        name=f"order_{order.order_id}",
+    return app.graph_workflow(
         nodes=nodes,
         output=output_node,
         on_error=OnError.FAIL,
-        definition_key="myapp.order_workflow.v1",
     )
-    reveal_type(workflow)  # WorkflowSpec
+
+
+def start_order_workflow(order: Order) -> None:
+    workflow = order_workflow.build(order=order)
+    reveal_type(workflow)  # GraphWorkflowSpec[Any]
 
     match workflow.start():
         case Err(start_error):
             raise RuntimeError(start_error.message)
         case Ok(handle):
             pass
-    reveal_type(handle)  # WorkflowHandle
+    reveal_type(handle)  # GraphWorkflowHandle
 
     # Wait for workflow completion
-    handle.get(wait_ms=30000)
-
-    # result_for() is non-blocking - returns Err(ReadResultNotReady(...)) if task hasn't completed
-    result = handle.result_for(output_node)
+    result = handle.get(wait_ms=30000)
     reveal_type(result)  # ReadResult[Any, TaskError]
 ```
 
@@ -101,7 +102,7 @@ Run many independent tasks in parallel. Queue `max_concurrency` controls paralle
 <!-- check: skip partial -- uses names that the page does not define -->
 ```python
 from horsies import Err, Ok, Result, TaskError
-from horsies import TaskNode, AnyNode
+from horsies import TaskNode, AnyNode, GraphWorkflowSpec
 
 # List of warehouse sync tasks
 ALL_WAREHOUSE_TASKS = [
@@ -112,15 +113,15 @@ ALL_WAREHOUSE_TASKS = [
     sync_warehouse_cologne,
 ]
 
-@app.task('sync_all_warehouses', queue='low')
-def sync_all_warehouses_task() -> Result[dict[str, int], TaskError]:
+@app.graph_workflow_builder('warehouse_sync')
+def warehouse_sync() -> GraphWorkflowSpec[WarehouseSyncResult]:
     # Create nodes with node_id from task name
     nodes: list[AnyNode] = [
         TaskNode(function=task, node_id=task.task_name)
         for task in ALL_WAREHOUSE_TASKS[:-1]
     ]
 
-    # Keep typed reference to last node for result_for()
+    # Keep a typed reference to the last node, the output of the workflow
     last_node: TaskNode[WarehouseSyncResult] = TaskNode(
         function=ALL_WAREHOUSE_TASKS[-1],
         node_id=ALL_WAREHOUSE_TASKS[-1].task_name,
@@ -130,25 +131,26 @@ def sync_all_warehouses_task() -> Result[dict[str, int], TaskError]:
 
     # No waits_for = all run in parallel
     # Queue max_concurrency limits simultaneous execution
-    workflow = app.workflow(
-        name='sync_all_warehouses',
+    return app.graph_workflow(
         nodes=nodes,
         output=last_node,
-        definition_key='myapp.sync_all_warehouses.v1',
     )
-    reveal_type(workflow)  # WorkflowSpec
+
+
+@app.task('sync_all_warehouses', queue='low')
+def sync_all_warehouses_task() -> Result[dict[str, int], TaskError]:
+    workflow = warehouse_sync.build()
+    reveal_type(workflow)  # GraphWorkflowSpec[WarehouseSyncResult]
 
     match workflow.start():
         case Err(start_error):
             raise RuntimeError(start_error.message)
         case Ok(handle):
             pass
-    reveal_type(handle)  # WorkflowHandle
+    reveal_type(handle)  # GraphWorkflowHandle
 
-    # Wait for workflow completion before accessing result_for()
-    handle.get(wait_ms=60000)
-
-    result = handle.result_for(last_node)
+    # Wait for workflow completion
+    result = handle.get(wait_ms=60000)
     reveal_type(result)  # ReadResult[WarehouseSyncResult, TaskError]
 
     return Ok({'warehouses_synced': len(ALL_WAREHOUSE_TASKS)})
@@ -162,6 +164,7 @@ Key is to use `waits_for` with one of the target previous nodes.
 
 <!-- check: skip partial -- imports a placeholder module -->
 ```python
+from horsies import GraphWorkflowSpec
 from .tasks import (
     validate_order,
     check_inventory,
@@ -171,7 +174,8 @@ from .tasks import (
     update_tracking,
 )
 
-def fulfillment_workflow(order: Order) -> None:
+@app.graph_workflow_builder("fulfillment")
+def fulfillment_workflow(*, order: Order) -> GraphWorkflowSpec[TrackingResult]:
     node_validate: TaskNode[ValidatedOrder] = TaskNode(
         function=validate_order,
         kwargs={'order': order},
@@ -211,8 +215,7 @@ def fulfillment_workflow(order: Order) -> None:
     )
     reveal_type(node_tracking)  # TaskNode[TrackingResult]
 
-    workflow = app.workflow(
-        name=f"fulfillment_{order.order_id}",
+    return app.graph_workflow(
         nodes=[
             node_validate,
             node_inventory,
@@ -223,9 +226,12 @@ def fulfillment_workflow(order: Order) -> None:
         ],
         output=node_tracking,
         on_error=OnError.FAIL,
-        definition_key="myapp.fulfillment.v1",
     )
-    reveal_type(workflow)  # WorkflowSpec
+
+
+def start_fulfillment(order: Order) -> None:
+    workflow = fulfillment_workflow.build(order=order)
+    reveal_type(workflow)  # GraphWorkflowSpec[TrackingResult]
 
     workflow.start()  # Fire-and-forget (Result discarded)
 ```
@@ -236,9 +242,10 @@ Start a workflow without waiting for completion. Useful for background processin
 
 <!-- check: skip partial -- uses names that the page does not define -->
 ```python
-from horsies import Err, Ok
+from horsies import Err, GraphWorkflowSpec, Ok
 
-def trigger_shipment_tracking(shipment_id: str) -> bool:
+@app.graph_workflow_builder("shipment_tracking")
+def shipment_tracking(*, shipment_id: str) -> GraphWorkflowSpec[NotificationResult]:
     node_fetch: TaskNode[CarrierStatus] = TaskNode(
         function=fetch_carrier_status,
         kwargs={'shipment_id': shipment_id},
@@ -260,13 +267,15 @@ def trigger_shipment_tracking(shipment_id: str) -> bool:
     )
     reveal_type(node_notify)  # TaskNode[NotificationResult]
 
-    workflow = app.workflow(
-        name=f"tracking_{shipment_id}",
+    return app.graph_workflow(
         nodes=[node_fetch, node_update, node_notify],
         output=node_notify,
-        definition_key="myapp.shipment_tracking.v1",
     )
-    reveal_type(workflow)  # WorkflowSpec
+
+
+def trigger_shipment_tracking(shipment_id: str) -> bool:
+    workflow = shipment_tracking.build(shipment_id=shipment_id)
+    reveal_type(workflow)  # GraphWorkflowSpec[NotificationResult]
 
     # Start and return immediately
     match workflow.start():
@@ -274,7 +283,7 @@ def trigger_shipment_tracking(shipment_id: str) -> bool:
             raise RuntimeError(start_error.message)
         case Ok(handle):
             pass
-    reveal_type(handle)  # WorkflowHandle
+    reveal_type(handle)  # GraphWorkflowHandle
 
     return True  # Workflow runs in background
 ```
@@ -285,10 +294,10 @@ A task that orchestrates a workflow internally. Useful for composing complex ope
 
 <!-- check: skip partial -- uses names that the page does not define -->
 ```python
-from horsies import Err, Ok, Result, TaskError
+from horsies import Err, GraphWorkflowSpec, Ok, Result, TaskError
 
-@app.task('process_returns', queue='standard')
-def process_returns_task() -> Result[dict[str, str], TaskError]:
+@app.graph_workflow_builder('returns_processing')
+def returns_processing() -> GraphWorkflowSpec[AggregatedStats]:
     # Define parallel nodes - process returns from multiple channels
     node_web: TaskNode[ReturnStats] = TaskNode(
         function=process_web_returns,
@@ -316,26 +325,27 @@ def process_returns_task() -> Result[dict[str, str], TaskError]:
     )
     reveal_type(node_aggregate)  # TaskNode[AggregatedStats]
 
-    workflow = app.workflow(
-        name='returns_processing',
+    return app.graph_workflow(
         nodes=[node_web, node_store, node_phone, node_aggregate],
         output=node_aggregate,
         on_error=OnError.FAIL,
-        definition_key='myapp.returns_processing.v1',
     )
-    reveal_type(workflow)  # WorkflowSpec
+
+
+@app.task('process_returns', queue='standard')
+def process_returns_task() -> Result[dict[str, str], TaskError]:
+    workflow = returns_processing.build()
+    reveal_type(workflow)  # GraphWorkflowSpec[AggregatedStats]
 
     match workflow.start():
         case Err(start_error):
             raise RuntimeError(start_error.message)
         case Ok(handle):
             pass
-    reveal_type(handle)  # WorkflowHandle
+    reveal_type(handle)  # GraphWorkflowHandle
 
-    # Wait for workflow completion before accessing result_for()
-    handle.get(wait_ms=60000)
-
-    result = handle.result_for(node_aggregate)
+    # Wait for workflow completion
+    result = handle.get(wait_ms=60000)
     reveal_type(result)  # ReadResult[AggregatedStats, TaskError]
 
     return Ok({'message': 'Returns processed'})

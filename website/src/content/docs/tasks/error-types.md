@@ -19,7 +19,7 @@ The Python types that carry the error codes of the [Errors Reference](/horsies/t
 | `data` | `JsonInput` on write, `JsonValue` on read | Additional context (task_id, etc.) |
 | `exception` | `BaseException \| ExceptionRecord \| None` | Live exception in-process; flattened to a `ExceptionRecord` TypedDict (`type`, `module`, `message`, `repr`, `traceback`) when serialized to the wire |
 
-`code` must not be null: `retry_for` and outcome routing read it. `TaskError` refuses a key that it does not declare, at construction and at decode. `SubWorkflowFailure` adds `sub_workflow_id` and `sub_workflow_summary`, and it refuses any other key. A stored error with an unknown key, or without the key `error_code` (the stored key of `code`), is stored data that does not parse: see [Decode Errors](/horsies/tasks/task-types/#decode-errors).
+`code` must not be null: `retry_for` and outcome routing read it. `TaskError` refuses a key that it does not declare, at construction and at decode. `ChildRunFailure` adds `sub_workflow_id` and `sub_workflow_summary`, and it refuses any other key. A stored error with an unknown key, or without the key `error_code` (the stored key of `code`), is stored data that does not parse: see [Decode Errors](/horsies/tasks/task-types/#decode-errors).
 
 ## Validation Failure Text
 
@@ -35,7 +35,7 @@ The cause object follows the same rule. Where the library catches a pydantic `Va
 
 ## Read Errors (ReadResult)
 
-`TaskHandle.get()`, `WorkflowHandle.get()`, `WorkflowHandle.result_for()`, `app.get_result()` and their `*_async` forms return `ReadResult[T, TaskError]` = `Ok[Succeeded[T]] | Ok[Failed[TaskError]] | Err[ReadError]`:
+`TaskHandle.get()`, `GraphWorkflowHandle.get()`, `GraphWorkflowHandle.result_for()`, `app.get_result()` and their `*_async` forms return `ReadResult[T, TaskError]` = `Ok[Succeeded[T]] | Ok[Failed[TaskError]] | Err[ReadError]`:
 
 - `Ok(Succeeded(value))`: the task returned `value`.
 - `Ok(Failed(task_error))`: the task returned `task_error`, or the library recorded it (`TASK_CANCELLED`, `TASK_TIMEOUT`, `WORKER_CRASHED`, ...).
@@ -137,7 +137,7 @@ Two more core errors are never a result: see [Process-State Refusals](#process-s
 `ForkedAfterCoreStart` and `CoreStopped` are states of the process, not of one call. The core refuses every later call in the process, so a retry in the same process gets the same refusal. Import both from `horsies`.
 
 - Every call that runs on the core raises them. No call returns them as a result, and no result type has a variant for them.
-- This covers the task sends and the two resend methods, `enqueue()`, the task, result and health reads of the app and the broker, the broker's task lists and recovery passes, `install_schema()` and `install_schema_async()`, `check(live=True)`, the workflow start and its retry, every `WorkflowHandle` method that reads or changes the workflow, `pause_workflow_async()` and `resume_workflow_async()`, the reads and `cancel_task()` of `horsies.monitoring`, and the schema probe of `horsies web`. Each sync form and each `*_async` form raises them.
+- This covers the task sends and the two resend methods, `enqueue()`, the task, result and health reads of the app and the broker, the broker's task lists and recovery passes, `install_schema()` and `install_schema_async()`, `check(live=True)`, the workflow start and its retry, every `GraphWorkflowHandle` method that reads or changes the workflow, `pause_workflow_async()` and `resume_workflow_async()`, the reads and `cancel_task()` of `horsies.monitoring`, and the schema probe of `horsies web`. Each sync form and each `*_async` form raises them.
 - Nothing ran. `close()` and `close_async()` raise them from the close of the core handle.
 - In a worker child, the child ends itself at its next core call and the worker replaces it. The child exits with code 80; its last log line names the cause.
   - At the start of a task, before task code ran: the worker releases the claim with no attempt charged, and a new child runs the task.
@@ -318,13 +318,13 @@ For a validation failure, the cause names the field, the message and the type, n
 
 ## Workflow Start Errors (WorkflowStartResult)
 
-`spec.start()`, `start_async()`, `resend_start()` and `resend_start_async()` return `WorkflowStartResult[WorkflowHandle[T]]` = `Result[WorkflowHandle[T], WorkflowStartError]`. `WorkflowStartError` is a union with one frozen variant per code; the variants and their fields are on the [Workflow API](/horsies/concepts/workflows/workflow-api/) page.
+`spec.start()`, `start_async()`, `resend_start()` and `resend_start_async()` return `WorkflowStartResult[GraphWorkflowHandle[T]]` = `Result[GraphWorkflowHandle[T], WorkflowStartError]`. `WorkflowStartError` is a union with one frozen variant per code; the variants and their fields are on the [Workflow API](/horsies/concepts/workflows/workflow-api/) page.
 
 `resend_start()` and `resend_start_async()` accept `ENQUEUE_FAILED` and `ASYNC_CONTEXT` (`WorkflowStartResendable`).
 
 ## Workflow Handle Errors (HandleResult)
 
-`WorkflowHandle` methods that read or change the workflow row (`status()`, `results()`, `tasks()`, `cancel()`, `pause()`, `resume()` and their `*_async` forms) and `pause_workflow()` / `resume_workflow()` and their `*_async` forms return `HandleResult[T]` = `Result[T, WorkflowHandleError]`. `get()`, `result_for()` and their `*_async` forms return a `ReadResult` instead: see [Read Errors](#read-errors-readresult).
+`GraphWorkflowHandle` methods that read or change the workflow row (`status()`, `results()`, `tasks()`, `cancel()`, `pause()`, `resume()` and their `*_async` forms) and `pause_workflow()` / `resume_workflow()` and their `*_async` forms return `HandleResult[T]` = `Result[T, WorkflowHandleError]`. `get()`, `result_for()` and their `*_async` forms return a `ReadResult` instead: see [Read Errors](#read-errors-readresult).
 
 `WorkflowHandleError` is a union with one frozen variant per `WorkflowHandleErrorCode` member other than `INVALID_WORKFLOW_ID`. Every variant has `code`, `message`, `retryable` and `workflow_id`. `message` and the cause do not show in `repr()`. Match on the variant. Any other exception, for example a defect in `pause_workflow_async()` or `resume_workflow_async()`, propagates.
 
@@ -506,11 +506,7 @@ Access fields programmatically when catching the exception:
 from horsies.core.errors import HorsiesError
 
 try:
-    spec = app.workflow(
-        name="order_flow",
-        nodes=[node_a, node_b],
-        definition_key="myapp.order_flow.v1",
-    )
+    spec = order_flow.build()
 except HorsiesError as e:
     e.code       # HorsiesErrorCode.WORKFLOW_CYCLE_DETECTED
     e.message    # "cycle detected in workflow DAG"
@@ -532,7 +528,7 @@ The return type of a task body: `Ok[T] | Err[TaskError]`.
 
 ### `TaskOutcome[T, TaskError]`
 
-How a task ended: `Succeeded[T] | Failed[TaskError]`. A workflow node input from `args_from` and `WorkflowContext.result_for()` have this type.
+How a task ended: `Succeeded[T] | Failed[TaskError]`. A workflow node input from `args_from` and `GraphContext.result_for()` have this type.
 
 | Class | Field | Description |
 | ----- | ----- | ----------- |

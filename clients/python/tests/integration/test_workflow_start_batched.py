@@ -21,10 +21,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from horsies.core.app import Horsies
 from horsies.core.brokers.postgres import PostgresBroker
 from horsies.core.models.tasks import OperationalCode, RetryPolicy, TaskError
-from horsies.core.models.workflow import TaskNode
+from horsies.core.models.workflow import GraphWorkflowSpec, TaskNode
 from horsies.core.types.result import Ok, Result, is_err
 from horsies.core.workflows.lifecycle import start_workflow_async
 from tests.broker_resources_support import current_resources
+from tests.graph_builders import build_graph
 
 pytestmark = [pytest.mark.integration]
 
@@ -42,10 +43,7 @@ def _fanout_spec(app: Horsies, n_roots: int, *, with_dependent: bool = False) ->
     ]
     if with_dependent:
         nodes.append(TaskNode(function=root_task, kwargs={'value': -1}, waits_for=[nodes[0]]))
-    return app.workflow(
-        f'batched_start_{uuid.uuid4().hex[:8]}', nodes,
-        definition_key=f'batched-start-{uuid.uuid4().hex[:8]}',
-    )
+    return build_graph(app, f'batched_start_{uuid.uuid4().hex[:8]}', nodes=nodes)
 
 
 @pytest.mark.asyncio(loop_scope='function')
@@ -220,10 +218,7 @@ class TestBatchedStartShape:
 
         deadline = datetime.now(timezone.utc) + timedelta(hours=1)
         node = TaskNode(function=retry_task, kwargs={'value': 1}, good_until=deadline)
-        spec = app.workflow(
-            f'batched_retry_wf_{uuid.uuid4().hex[:8]}', [node],
-            definition_key=f'batched-retry-{uuid.uuid4().hex[:8]}',
-        )
+        spec = build_graph(app, f'batched_retry_wf_{uuid.uuid4().hex[:8]}', nodes=[node])
         result = await start_workflow_async(spec, broker)
         assert not is_err(result), result
 
@@ -272,10 +267,10 @@ class TestBatchedStartShape:
         # Force unparseable decorator-attached options.
         corrupt_task.task_options_json = '{not-json'  # type: ignore[attr-defined]
 
-        spec = app.workflow(
+        spec = build_graph(
+            app,
             f'batched_corrupt_wf_{uuid.uuid4().hex[:8]}',
-            [TaskNode(function=corrupt_task, kwargs={'value': 1})],
-            definition_key=f'batched-corrupt-{uuid.uuid4().hex[:8]}',
+            nodes=[TaskNode(function=corrupt_task, kwargs={'value': 1})],
         )
         with pytest.raises(
             PanicException,
@@ -301,15 +296,11 @@ class TestStartPauseGate:
         session: AsyncSession,
     ) -> None:
         """on_error=PAUSE + a failing slow root (subworkflow whose
-        definition cannot be loaded) + fast TaskNode roots: the slow
+        builder cannot be loaded) + fast TaskNode roots: the slow
         root's failure pauses the workflow BEFORE the fast roots' task
         rows land, so they revert to READY with no task rows. Resume
         re-enqueues them through the normal path."""
-        from horsies.core.models.workflow import (
-            OnError,
-            SubWorkflowNode,
-            WorkflowDefinition,
-        )
+        from horsies.core.models.workflow import GraphWorkflowBuilder, OnError
         from horsies.core.workflows import child_build as child_build_mod
 
         @app.task(name=f'pause_gate_root_{uuid.uuid4().hex[:8]}')
@@ -320,34 +311,32 @@ class TestStartPauseGate:
         def child_task() -> Result[int, TaskError]:
             return Ok(0)
 
-        class GateChild(WorkflowDefinition[int]):
-            name = f'pause_gate_child_wf_{uuid.uuid4().hex[:8]}'
-            definition_key = f'pause-gate-child-{uuid.uuid4().hex[:8]}'
-
-            @classmethod
-            def build_with(cls, app: Horsies, *args: Any, **params: Any) -> Any:
-                node = TaskNode(function=child_task)
-                return app.workflow(name=cls.name, nodes=[node], output=node)
+        @app.graph_workflow_builder(f'pause_gate_child_wf_{uuid.uuid4().hex[:8]}')
+        def gate_child() -> GraphWorkflowSpec[int]:
+            node = TaskNode(function=child_task)
+            return app.graph_workflow(nodes=[node], output=node)
 
         fast = TaskNode(function=fast_task, kwargs={'value': 1})
-        sub = SubWorkflowNode(workflow_definition=GateChild)
-        spec = app.workflow(
-            f'pause_gate_{uuid.uuid4().hex[:6]}', [fast, sub],
+        sub = gate_child.node()()
+        spec = build_graph(
+            app,
+            f'pause_gate_{uuid.uuid4().hex[:6]}',
+            nodes=[fast, sub],
             on_error=OnError.PAUSE,
-            definition_key=f'pause-gate-{uuid.uuid4().hex[:6]}',
         )
 
-        # Force the slow root's failure: the child definition cannot load
+        # Force the slow root's failure: the child builder cannot load
         # during the start. The patch has its own scope, so the resume below
-        # loads the definition again.
-        def no_definition(
-            sub_definition_key: str | None,
-        ) -> type[WorkflowDefinition[Any]] | None:
-            _ = sub_definition_key
+        # loads the builder again.
+        def no_builder(
+            app: Horsies,
+            child_builder_name: str | None,
+        ) -> GraphWorkflowBuilder[..., Any] | None:
+            _ = (app, child_builder_name)
             return None
 
         with pytest.MonkeyPatch.context() as unloadable:
-            unloadable.setattr(child_build_mod, '_load_definition', no_definition)
+            unloadable.setattr(child_build_mod, '_load_builder', no_builder)
             result = await start_workflow_async(spec, broker)
         assert not is_err(result), result
         wf_id = result.ok_value.workflow_id
@@ -362,7 +351,7 @@ class TestStartPauseGate:
             )
         ).fetchall()
         statuses = {r.node_index: r.status for r in rows}
-        assert statuses[1] == 'FAILED'  # the unloadable subworkflow root
+        assert statuses[1] == 'FAILED'  # the unloadable child graph root
         assert statuses[0] == 'READY'  # fast root reverted
         assert rows[0].task_id is None
 
@@ -412,43 +401,30 @@ class TestStartPauseGate:
         parent propagation. That propagation must be drained before the
         parent's fast-root task rows land, so on_error=PAUSE still leaves
         zero runnable rows under the paused parent. The child fails during
-        its start because its only root is a SubWorkflowNode whose
-        build_with raises."""
-        from horsies.core.models.workflow import (
-            OnError,
-            SubWorkflowNode,
-            WorkflowDefinition,
-        )
+        its start because its only root is a GraphWorkflowNode whose
+        builder raises."""
+        from horsies.core.models.workflow import OnError
 
         @app.task(name=f'pause_prop_root_{uuid.uuid4().hex[:8]}')
         def fast_task(*, value: int) -> Result[int, TaskError]:
             return Ok(value)
 
-        class BrokenGrandchild(WorkflowDefinition[int]):
-            name = f'pause_prop_grandchild_wf_{uuid.uuid4().hex[:8]}'
-            definition_key = f'pause-prop-grandchild-{uuid.uuid4().hex[:8]}'
+        @app.graph_workflow_builder(f'pause_prop_grandchild_wf_{uuid.uuid4().hex[:8]}')
+        def broken_grandchild() -> GraphWorkflowSpec[int]:
+            raise RuntimeError('the builder refused')
 
-            @classmethod
-            def build_with(cls, app: Horsies, *args: Any, **params: Any) -> Any:
-                _ = app, args, params
-                raise RuntimeError('build_with refused')
-
-        class BadChild(WorkflowDefinition[int]):
-            name = f'pause_prop_child_wf_{uuid.uuid4().hex[:8]}'
-            definition_key = f'pause-prop-child-{uuid.uuid4().hex[:8]}'
-
-            @classmethod
-            def build_with(cls, app: Horsies, *args: Any, **params: Any) -> Any:
-                node = SubWorkflowNode(workflow_definition=BrokenGrandchild)
-                return app.workflow(name=cls.name, nodes=[node], output=node)
+        @app.graph_workflow_builder(f'pause_prop_child_wf_{uuid.uuid4().hex[:8]}')
+        def bad_child() -> GraphWorkflowSpec[int]:
+            node = broken_grandchild.node()()
+            return app.graph_workflow(nodes=[node], output=node)
 
         fast = TaskNode(function=fast_task, kwargs={'value': 1})
-        sub = SubWorkflowNode(workflow_definition=BadChild)
-        spec = app.workflow(
+        sub = bad_child.node()()
+        spec = build_graph(
+            app,
             f'pause_prop_{uuid.uuid4().hex[:6]}',
-            [fast, sub],
+            nodes=[fast, sub],
             on_error=OnError.PAUSE,
-            definition_key=f'pause-prop-{uuid.uuid4().hex[:6]}',
         )
 
         result = await start_workflow_async(spec, broker)

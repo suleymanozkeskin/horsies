@@ -524,7 +524,7 @@ class TestSkillFolderShape:
         assert text.startswith('---\nname: horsies\ndescription: ')
         header = text.split('\n---\n', 1)[0]
         for signal in (
-            'import horsies', '@app.task', 'TaskOutcome', 'ReadResult', 'WorkflowDefinition',
+            'import horsies', '@app.task', 'TaskOutcome', 'ReadResult', 'graph_workflow_builder',
         ):
             assert signal in header
 

@@ -28,6 +28,7 @@ from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies import (
     AppConfig,
     Err,
+    GraphWorkflowSpec,
     Horsies,
     Ok,
     PostgresConfig,
@@ -45,8 +46,6 @@ SEND_TASK_NAME: Final = 'perf.public.send'
 
 WORKFLOW_NAME: Final = 'perf.public.workflow'
 """The workflow of the start scenario. No other code starts it."""
-
-WORKFLOW_DEFINITION_KEY: Final = 'perf.public.workflow.v1'
 
 WORKFLOW_TASK_NAME: Final = 'perf.public.workflow-node'
 """The task of the one node of the started workflow."""
@@ -136,17 +135,16 @@ class WorkflowStartCall:
         def perf_public_workflow_node(*, text: str) -> Result[str, TaskError]:
             return Ok(text)
 
-        node = TaskNode(
-            function=perf_public_workflow_node,
-            kwargs={'text': 'x' * INPUT_TEXT_BYTES},
-        )
+        @app.graph_workflow_builder(WORKFLOW_NAME)
+        def perf_public_workflow() -> GraphWorkflowSpec[str]:
+            node = TaskNode(
+                function=perf_public_workflow_node,
+                kwargs={'text': 'x' * INPUT_TEXT_BYTES},
+            )
+            return app.graph_workflow(nodes=[node], output=node)
+
         self._broker = app.get_broker()
-        self._spec = app.workflow(
-            name=WORKFLOW_NAME,
-            nodes=[node],
-            output=node,
-            definition_key=WORKFLOW_DEFINITION_KEY,
-        )
+        self._spec = perf_public_workflow.build()
 
     def call(self) -> None:
         """Start the workflow once, with a workflow id that the library mints.

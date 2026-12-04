@@ -367,7 +367,7 @@ def _decode_per_task_envelope(
     app: Any | None,
     task_name: str | None,
     node_id: str,
-    sub_definition_key: str | None = None,
+    child_builder_name: str | None = None,
 ) -> Result[TaskOutcome[Any, TaskError[Any]], _NodeUnreadable | ReadUnknownCustomCode]:
     """Decode a single workflow_task row's envelope using the source's OkT
     and the source task's custom code type.
@@ -379,9 +379,10 @@ def _decode_per_task_envelope(
     ``results`` and ``nodes`` fold them into the node's entry
     (``_folded``).
 
-    ``sub_definition_key`` (from the row's ``sub_definition_key`` column)
-    is passed for SubWorkflowNode rows so OkT resolves via the unique
-    workflow ``definition_key`` rather than the ambiguous ``task_name``.
+    ``child_builder_name`` (from the row's ``sub_definition_key`` field,
+    the stored child builder name) is passed for GraphWorkflowNode rows, so
+    OkT resolves through the registered builder of that name rather than the
+    ambiguous ``task_name``.
     """
     if not isinstance(task_name, str):
         return Err(_NodeUnreadable(
@@ -391,10 +392,10 @@ def _decode_per_task_envelope(
     from .typing_utils import resolve_source_code_type, resolve_source_ok_type
 
     source_ok_type = resolve_source_ok_type(
-        app, task_name, sub_definition_key=sub_definition_key,
+        app, task_name, child_builder_name=child_builder_name,
     )
     code_type = resolve_source_code_type(
-        app, task_name, sub_definition_key=sub_definition_key,
+        app, task_name, child_builder_name=child_builder_name,
     )
     if source_ok_type is None:
         return _unregistered_source_outcome(
@@ -458,7 +459,7 @@ def _stored_node_decode(
     app: Any | None,
     task_name: str | None,
     node_id: str,
-    sub_definition_key: str | None,
+    child_builder_name: str | None,
 ) -> Result[TaskOutcome[Any, TaskError[Any]], _NodeUnreadable | ReadUnknownCustomCode]:
     """Decode the stored result text of one node. Pure apart from the type
     lookups of the decode.
@@ -478,7 +479,7 @@ def _stored_node_decode(
         app=app,
         task_name=task_name,
         node_id=node_id,
-        sub_definition_key=sub_definition_key,
+        child_builder_name=child_builder_name,
     )
 
 
@@ -504,7 +505,7 @@ def _stored_node_result(
     app: Any | None,
     task_name: str,
     node_id: str,
-    sub_definition_key: str | None,
+    child_builder_name: str | None,
 ) -> TaskOutcome[Any, TaskError[Any]] | None:
     """The ``result`` of one node of ``nodes()``, from its stored result
     text. Pure apart from the type lookups of the decode.
@@ -522,7 +523,7 @@ def _stored_node_result(
                 app=app,
                 task_name=task_name,
                 node_id=node_id,
-                sub_definition_key=sub_definition_key,
+                child_builder_name=child_builder_name,
             ))
 
 
@@ -1080,7 +1081,7 @@ class GraphWorkflowHandle(Generic[OutT]):
             app=self.broker.app,
             task_name=record.task_name,
             node_id=node_id,
-            sub_definition_key=(
+            child_builder_name=(
                 record.sub_definition_key if record.is_sub_workflow else None
             ),
         )
@@ -1183,7 +1184,7 @@ class GraphWorkflowHandle(Generic[OutT]):
                 app=self.broker.app,
                 task_name=node.task_name,
                 node_id=node_id,
-                sub_definition_key=(
+                child_builder_name=(
                     node.sub_definition_key if node.is_sub_workflow else None
                 ),
             ))
@@ -1284,7 +1285,7 @@ class GraphWorkflowHandle(Generic[OutT]):
                 app=self.broker.app,
                 task_name=row.task_name,
                 node_id=node_id,
-                sub_definition_key=(
+                child_builder_name=(
                     row.sub_definition_key if row.is_sub_workflow else None
                 ),
             )
@@ -1485,7 +1486,7 @@ class GraphWorkflowHandle(Generic[OutT]):
         The resume runs in the core (``CoreHandle.resume_workflow``) on the
         calling thread, with the GIL released; the outcomes and raises of
         ``resume_async``. The child starts it owes build their children by
-        their ``build_with`` on the core's callback thread. A raised signal
+        their builders on the core's callback thread. A raised signal
         handler (Ctrl+C) leaves the call; the resume runs on to its end. On a
         thread that runs an event loop it returns ``Err(WorkflowHandleAsyncContext)``
         and runs nothing.

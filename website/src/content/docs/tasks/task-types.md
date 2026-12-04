@@ -31,7 +31,7 @@ Values flowing through a task signature must classify as **one** of:
 
 Anything outside this surface raises `SignatureValidationError` at `@app.task` time. The error names the banned type and prints the documented fix.
 
-The same rules apply to each parameter of a `build_with` that a `SubWorkflowNode` targets, because its kwargs are stored and read back. See [Subworkflows](/horsies/concepts/workflows/subworkflows/).
+The same rules apply to each parameter of a `build_with` that a `GraphWorkflowNode` targets, because its kwargs are stored and read back. See [Subworkflows](/horsies/concepts/workflows/subworkflows/).
 
 <!-- check: skip partial -- uses names that the page does not define -->
 ```python
@@ -95,7 +95,7 @@ A stored value is read through its JSON text, also in strict mode. A datetime re
 
 ## Shapes Refused at Definition
 
-`@app.task` and each `SubWorkflowNode` refuse a shape that cannot cross the wire, or that cancels the check. Each spelling gets the same answer: `Annotated`, a `Field` default, a decorator, a stdlib or a pydantic dataclass, nested or generic.
+`@app.task` and each `GraphWorkflowNode` refuse a shape that cannot cross the wire, or that cancels the check. Each spelling gets the same answer: `Annotated`, a `Field` default, a decorator, a stdlib or a pydantic dataclass, nested or generic.
 
 | Shape | Why | Instead |
 | ----- | --- | ------- |
@@ -129,7 +129,7 @@ A self-check runs each rule once per process. The rules read core schema keys th
 The rules of an error that crosses the wire are on [The Error Path](/horsies/internals/serialization/#the-error-path). In Python:
 
 - `TaskError.data` takes `JsonInput` and gives `JsonValue`, so pyright flags a value that is not JSON-native at the call, and takes a `list[str]`.
-- A `SubWorkflowFailure` keeps its class, its id, its status and its counts. If its output cannot cross, the output is `None`.
+- A `ChildRunFailure` keeps its class, its id, its status and its counts. If its output cannot cross, the output is `None`.
 - A `TaskError` subclass with extra fields does not cross the wire, and comes back as a plain `TaskError`. Put the values in `data`, and match on `code`.
 - A `str` or `dict` subclass in `data` passes and reads as a plain `str` or `dict`. A `StrEnum` member reads as its value.
 
@@ -233,9 +233,9 @@ The consumer holds the declared `ok_type` (from the task registry) and calls `de
 | Code | Source | When |
 |------|--------|------|
 | `DatabaseErrorCode.INVALID_JSON_PAYLOAD` | raw result read (`app.get_raw_result`, `broker.get_raw_result_record`), task info read (`handle.info(include_result=True)`) | the stored result does not parse as JSON, or is not a JSON object. For the task info read, also a malformed envelope or a failed typed slot decode |
-| `OperationalCode.RESULT_DESERIALIZATION_ERROR` | typed read (`TaskHandle.get`, `app.get_result`, `WorkflowHandle.get`, `WorkflowHandle.result_for`) | the stored result does not parse, has a malformed envelope, or fails the typed slot decode. The read returns `Err(ReadResultDeserializationError(...))` |
+| `OperationalCode.RESULT_DESERIALIZATION_ERROR` | typed read (`TaskHandle.get`, `app.get_result`, `GraphWorkflowHandle.get`, `GraphWorkflowHandle.result_for`) | the stored result does not parse, has a malformed envelope, or fails the typed slot decode. The read returns `Err(ReadResultDeserializationError(...))` |
 | `ContractCode.NO_TYPE_AVAILABLE` | typed read | the task succeeded, and its `task_name` is not in the local task registry, so no `ok_type` is available to decode the ok slot. The read returns `Err(ReadNoTypeAvailable(...))` |
-| `OperationalCode.RESULT_DESERIALIZATION_ERROR` or `ContractCode.NO_TYPE_AVAILABLE` | node map (`WorkflowHandle.results()`) | a node whose stored result does not decode stays in the map as `Failed(TaskError(code=...))` with one of these codes |
+| `OperationalCode.RESULT_DESERIALIZATION_ERROR` or `ContractCode.NO_TYPE_AVAILABLE` | node map (`GraphWorkflowHandle.results()`) | a node whose stored result does not decode stays in the map as `Failed(TaskError(code=...))` with one of these codes |
 
 ## API Reference
 

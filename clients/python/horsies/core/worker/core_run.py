@@ -94,7 +94,7 @@ class CoreWorkerHost:
         self, request: _core.ChildSpecRequest,
     ) -> _core.ChildSpecBuilt | _core.ChildSpecRefused:
         """The child of the node of `request`. Does no I/O; it runs the
-        child's `build_with`.
+        child builder.
 
         Raises:
             SerializationError: a defect of a child node row, as

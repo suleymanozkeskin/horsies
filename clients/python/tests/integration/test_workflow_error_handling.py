@@ -17,17 +17,19 @@ from horsies.core.brokers.postgres import PostgresBroker
 from horsies.core.models.broker import PostgresConfig
 from horsies.core.models.schema_mode import SchemaMode
 from horsies.core.models.workflow import (
+    GraphWorkflowBuilder,
     TaskNode,
     GraphWorkflowSpec,
+    NoGraphOutput,
     OnError,
-    SubWorkflowNode,
-    WorkflowDefinition,
 )
 from horsies.core.types.result import is_err, is_ok
 from horsies.core.workflows.engine import (
     start_workflow_async,
 )
 from horsies.core.workflows.start_types import WorkflowStartErrorCode
+
+from tests.graph_builders import build_graph
 
 from .conftest import (
     make_simple_task,
@@ -74,6 +76,22 @@ async def _get_task_status(
     )
     row = result.fetchone()
     return row[0] if row else 'NOT_FOUND'
+
+
+def _direct_spec(
+    app: Horsies,
+    name: str,
+    nodes: list[TaskNode[Any]],
+    broker: PostgresBroker,
+) -> GraphWorkflowSpec[NoGraphOutput]:
+    """A spec of a registered builder that is constructed directly, so the
+    queue and priority of its nodes stay as the test set them."""
+
+    @app.graph_workflow_builder(name)
+    def direct_graph() -> GraphWorkflowSpec[NoGraphOutput]:
+        return GraphWorkflowSpec(name=name, nodes=nodes, broker=broker)
+
+    return direct_graph.build()
 
 
 @pytest.mark.integration
@@ -211,17 +229,10 @@ class TestValidationGuards:
         session, broker, app = setup
         task_a = make_simple_task(app, 'unresolved_queue')
 
-        # Create TaskNode without resolving queue (bypasses app.workflow())
+        # Create TaskNode without resolving queue (bypasses app.graph_workflow())
         node_a = TaskNode(function=task_a, kwargs={'value': 1})
         # Direct construction - queue is None
-        from horsies.core.models.workflow import GraphWorkflowSpec
-
-        spec = GraphWorkflowSpec(
-            name='unresolved',
-            nodes=[node_a],
-            definition_key='tests.integration.unresolved.v1',
-            broker=broker,
-        )
+        spec = _direct_spec(app, 'unresolved', [node_a], broker)
 
         r = await start_workflow_async(spec, broker)
         assert is_err(r)
@@ -242,14 +253,7 @@ class TestValidationGuards:
         node_a.queue = 'default'  # Set queue manually
         # priority is still None
 
-        from horsies.core.models.workflow import GraphWorkflowSpec
-
-        spec = GraphWorkflowSpec(
-            name='unresolved_prio',
-            nodes=[node_a],
-            definition_key='tests.integration.unresolved_prio.v1',
-            broker=broker,
-        )
+        spec = _direct_spec(app, 'unresolved_prio', [node_a], broker)
 
         r = await start_workflow_async(spec, broker)
         assert is_err(r)
@@ -292,11 +296,11 @@ class TestWorkflowStartErrors:
         node = TaskNode(function=task_fn, kwargs={'value': 1})
         node.queue = 'default'
         node.priority = 100
-        spec = GraphWorkflowSpec(
-            name='no_broker',
-            nodes=[node],
-            definition_key='tests.integration.no_broker.v1',
-        )
+
+        def no_broker_graph() -> GraphWorkflowSpec[NoGraphOutput]:
+            return GraphWorkflowSpec(name='no_broker', nodes=[node])
+
+        spec = GraphWorkflowBuilder(name='no_broker', function=no_broker_graph).build()
 
         r = await spec.start_async()
         assert is_err(r)
@@ -313,12 +317,7 @@ class TestWorkflowStartErrors:
         session, broker, app = setup
         task_a = make_simple_task(app, 'val_q')
         node_a = TaskNode(function=task_a, kwargs={'value': 1})
-        spec = GraphWorkflowSpec(
-            name='val_q_wf',
-            nodes=[node_a],
-            definition_key='tests.integration.val_q_wf.v1',
-            broker=broker,
-        )
+        spec = _direct_spec(app, 'val_q_wf', [node_a], broker)
 
         r = await start_workflow_async(spec, broker)
         assert is_err(r)
@@ -327,24 +326,6 @@ class TestWorkflowStartErrors:
         assert r.err_value.retryable is False
         assert r.err_value.workflow_name == 'val_q_wf'
         assert r.err_value.workflow_id  # always populated
-
-    async def test_start_missing_definition_key(
-        self,
-        setup: _SetupTuple,
-    ) -> None:
-        """Missing definition_key returns Err(VALIDATION_FAILED)."""
-        session, broker, app = setup
-        task_a = make_simple_task(app, 'missing_def_key')
-        node_a = TaskNode(function=task_a, kwargs={'value': 1})
-        node_a.queue = 'default'
-        node_a.priority = 100
-        spec = GraphWorkflowSpec(name='missing_def_key_wf', nodes=[node_a], broker=broker)
-
-        r = await start_workflow_async(spec, broker)
-        assert is_err(r)
-        assert r.err_value.code == WorkflowStartErrorCode.VALIDATION_FAILED
-        assert 'definition_key' in r.err_value.message
-        assert r.err_value.retryable is False
 
     async def test_start_unresolved_priority(
         self,
@@ -355,12 +336,7 @@ class TestWorkflowStartErrors:
         task_a = make_simple_task(app, 'val_p')
         node_a = TaskNode(function=task_a, kwargs={'value': 1})
         node_a.queue = 'default'
-        spec = GraphWorkflowSpec(
-            name='val_p_wf',
-            nodes=[node_a],
-            definition_key='tests.integration.val_p_wf.v1',
-            broker=broker,
-        )
+        spec = _direct_spec(app, 'val_p_wf', [node_a], broker)
 
         r = await start_workflow_async(spec, broker)
         assert is_err(r)
@@ -437,38 +413,29 @@ class TestWorkflowStartErrors:
         task_a = make_simple_task(app, 'rollback_test')
         suffix = uuid.uuid4().hex[:8]
 
-        class RollbackBroken(WorkflowDefinition[int]):
-            name = f'rollback_broken_{suffix}'
-            definition_key = f'rollback-broken-{suffix}'
+        broken_name = f'rollback_broken_{suffix}'
+        child_name = f'rollback_child_{suffix}'
 
-            @classmethod
-            def build_with(cls, app: Horsies, *args: Any, **params: Any) -> Any:
-                _ = (app, args, params)
-                raise RuntimeError('the child cannot be built')
+        @app.graph_workflow_builder(broken_name)
+        def rollback_broken() -> GraphWorkflowSpec[int]:
+            raise RuntimeError('the child cannot be built')
 
-        class RollbackChild(WorkflowDefinition[int]):
-            name = f'rollback_child_{suffix}'
-            definition_key = f'rollback-child-{suffix}'
+        @app.graph_workflow_builder(child_name)
+        def rollback_child() -> GraphWorkflowSpec[int]:
+            node = TaskNode(function=task_a, kwargs={'value': 1})
+            return app.graph_workflow(nodes=[node], output=node)
 
-            @classmethod
-            def build_with(cls, app: Horsies, *args: Any, **params: Any) -> Any:
-                _ = (args, params)
-                node = TaskNode(function=task_a, kwargs={'value': 1})
-                return app.workflow(cls.name, [node], output=node)
-
-        broken = SubWorkflowNode(workflow_definition=RollbackBroken)
-        started_after = SubWorkflowNode(
-            workflow_definition=RollbackChild, waits_for=[broken], allow_failed_dependencies=True,
-        )
-        spec = app.workflow(
-            'rollback_wf', [broken, started_after], definition_key=f'rollback-wf-{suffix}',
-        )
+        broken = rollback_broken.node()()
+        started_after = rollback_child.node(
+            waits_for=[broken], allow_failed_dependencies=True,
+        )()
+        spec = build_graph(app, 'rollback_wf', nodes=[broken, started_after])
         await session.execute(
             text(f"""
                 CREATE FUNCTION it_refuse_child_start() RETURNS trigger
                 LANGUAGE plpgsql AS $body$
                 BEGIN
-                    IF NEW.name = '{RollbackChild.name}' THEN
+                    IF NEW.name = '{child_name}' THEN
                         RAISE EXCEPTION 'child start refused by the test';
                     END IF;
                     RETURN NEW;
@@ -503,7 +470,7 @@ class TestWorkflowStartErrors:
                 'SELECT count(*) FROM horsies_runs '
                 "WHERE name IN ('rollback_wf', :broken, :child)"
             ),
-            {'broken': RollbackBroken.name, 'child': RollbackChild.name},
+            {'broken': broken_name, 'child': child_name},
         )
         assert wf_check.scalar() == 0
 

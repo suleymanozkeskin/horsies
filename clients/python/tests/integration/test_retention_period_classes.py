@@ -35,6 +35,7 @@ from horsies.core.models.workflow import TaskNode
 from horsies.core.types.result import Ok, Result, is_err, is_ok
 from horsies.core.workflows.lifecycle import start_workflow_async
 from tests.broker_resources_support import current_resources
+from tests.graph_builders import build_graph
 
 pytestmark = [
     pytest.mark.integration,
@@ -121,11 +122,11 @@ class TestEveryPathStampsThePeriodClass:
         engine = current_resources(broker).engine
         app, email_task, _alert_task = _mapped_app(broker)
         node = TaskNode(function=email_task, kwargs={'x': 4}, node_id='email')
-        spec = app.workflow(
+        spec = build_graph(
+            app,
             f'period_workflow_{uuid.uuid4().hex[:8]}',
-            [node],
+            nodes=[node],
             output=node,
-            definition_key=f'period-workflow-{uuid.uuid4().hex[:8]}',
         )
 
         started = await start_workflow_async(spec, broker)

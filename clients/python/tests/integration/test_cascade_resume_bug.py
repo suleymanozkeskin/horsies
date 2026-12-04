@@ -1,7 +1,7 @@
 """Reproducer for _cascade_resume_to_children missing completion check.
 
 Scenario:
-  Parent workflow has a regular task (fails) + SubWorkflowNode (both roots).
+  Parent workflow has a regular task (fails) + GraphWorkflowNode (both roots).
   Parent uses on_error=PAUSE. Child also uses on_error=PAUSE with A -> B.
 
   1. Start parent -> parent_task_a enqueued, child starts (C -> D)
@@ -28,12 +28,15 @@ from horsies.core.brokers.postgres import PostgresBroker
 from horsies.core.models.tasks import TaskError
 from horsies.core.models.workflow import (
     TaskNode,
-    SubWorkflowNode,
-    WorkflowDefinition,
+    GraphWorkflowBuilder,
+    GraphWorkflowNode,
+    GraphWorkflowSpec,
     OnError,
 )
 from horsies.core.types.result import Err, Ok, Result
 from horsies.core.workflows.engine import resume_workflow_async
+
+from tests.graph_builders import build_graph
 
 from .conftest import finish_task, make_simple_task, start_ok
 
@@ -49,40 +52,32 @@ def _workflow(
     name: str,
     tasks: list[Any],
     **kwargs: Any,
-) -> Any:
-    return app.workflow(
-        name=name,
-        nodes=tasks,
-        definition_key=f'tests.integration.{name}.v1',
-        **kwargs,
-    )
+) -> GraphWorkflowSpec[Any]:
+    return build_graph(app, name, nodes=tasks, **kwargs)
 
 
-class PausingChildWorkflow(WorkflowDefinition[int]):
-    """Child workflow with a dependency chain and PAUSE error policy."""
+def _register_pausing_child(app: Horsies) -> GraphWorkflowBuilder[[], int]:
+    """Register the child graph: a dependency chain with PAUSE error policy."""
 
-    name = 'pausing_child_workflow'
-    definition_key = 'tests.pausing_child.v1'
+    @app.task(name='pausing_child_c')
+    def child_task_c() -> Result[int, TaskError]:
+        return Ok(1)
 
-    @classmethod
-    def build_with(cls, app: Horsies, *args: Any, **params: Any) -> Any:
-        @app.task(name='pausing_child_c')
-        def child_task_c() -> Result[int, TaskError]:
-            return Ok(1)
+    @app.task(name='pausing_child_d')
+    def child_task_d(*, value: int) -> Result[int, TaskError]:
+        return Ok(value * 2)
 
-        @app.task(name='pausing_child_d')
-        def child_task_d(*, value: int) -> Result[int, TaskError]:
-            return Ok(value * 2)
-
+    @app.graph_workflow_builder('pausing_child_workflow')
+    def pausing_child_workflow() -> GraphWorkflowSpec[int]:
         node_c: TaskNode[int] = TaskNode(function=child_task_c)
         node_d: TaskNode[int] = TaskNode(function=child_task_d, kwargs={'value': 1}, waits_for=[node_c])
-
-        return app.workflow(
-            name=cls.name,
+        return app.graph_workflow(
             nodes=[node_c, node_d],
             output=node_d,
             on_error=OnError.PAUSE,
         )
+
+    return pausing_child_workflow
 
 
 # ---------------------------------------------------------------------------
@@ -114,7 +109,7 @@ class TestCascadeResumeMissingCompletionCheck:
     ) -> None:
         """After cascade resume, child with all terminal tasks should finalize.
 
-        Parent: parent_task_a (fails) + SubWorkflowNode (both roots), on_error=PAUSE.
+        Parent: parent_task_a (fails) + GraphWorkflowNode (both roots), on_error=PAUSE.
         Child: C -> D (on_error=PAUSE).
 
         1. Fail child C -> child PAUSED
@@ -126,9 +121,8 @@ class TestCascadeResumeMissingCompletionCheck:
         parent_task_fn = make_simple_task(app, 'cascade_parent_task_a')
 
         node_a: TaskNode[int] = TaskNode(function=parent_task_fn, kwargs={'value': 1})
-        node_child: SubWorkflowNode[int] = SubWorkflowNode(
-            workflow_definition=PausingChildWorkflow,
-        )
+        pausing_child = _register_pausing_child(app)
+        node_child: GraphWorkflowNode[int] = pausing_child.node()()
 
         parent_spec = _workflow(app, 
             name='cascade_resume_parent',
@@ -139,7 +133,7 @@ class TestCascadeResumeMissingCompletionCheck:
 
         handle = await start_ok(parent_spec, broker)
 
-        # Get child workflow ID from parent's SubWorkflowNode (task_index=1)
+        # Get child workflow ID from parent's GraphWorkflowNode (task_index=1)
         row_res = await session.execute(
             text("""
                 SELECT child_run_id FROM horsies_graph_nodes

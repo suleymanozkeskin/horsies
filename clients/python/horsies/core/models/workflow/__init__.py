@@ -17,7 +17,7 @@ from horsies.core.models.workflow.enums import (
 from horsies.core.models.workflow.nodes import (
     NodeKey,
     TaskNode,
-    SubWorkflowNode,
+    GraphWorkflowNode,
     AnyNode,
     SuccessCase,
     SuccessPolicy,
@@ -26,7 +26,7 @@ from horsies.core.models.workflow.no_output import NoGraphOutput
 from horsies.core.models.workflow.typing_utils import (
     NODE_ID_PATTERN as NODE_ID_PATTERN,
     node_id_from_text,
-    validate_workflow_generic_output_match,
+    validate_builder_output_match,
 )
 from horsies.core.models.workflow.context import (
     ChildRunSummary,
@@ -51,10 +51,10 @@ from horsies.core.models.workflow.handle_types import (
     WorkflowHandleNotFound,
 )
 from horsies.core.models.workflow.spec import GraphWorkflowSpec
-from horsies.core.models.workflow.definition import (
-    WorkflowDefinitionMeta as WorkflowDefinitionMeta,
-    WorkflowDefinition,
-    WorkflowDefinitionConfig,
+from horsies.core.models.workflow.builder import (
+    GraphWorkflowBuilder,
+    GraphWorkflowCall,
+    GraphWorkflowNodeFactory,
 )
 
 # Backward compatibility: re-export WorkflowValidationError
@@ -73,7 +73,7 @@ __all__ = [
     # nodes
     'NodeKey',
     'TaskNode',
-    'SubWorkflowNode',
+    'GraphWorkflowNode',
     'AnyNode',
     'SuccessCase',
     'SuccessPolicy',
@@ -81,7 +81,7 @@ __all__ = [
     # typing utils
     'NODE_ID_PATTERN',
     'node_id_from_text',
-    'validate_workflow_generic_output_match',
+    'validate_builder_output_match',
     # context
     'ChildRunSummary',
     'GraphMetadata',
@@ -103,10 +103,10 @@ __all__ = [
     'WorkflowHandleNotFound',
     # spec
     'GraphWorkflowSpec',
-    # definition
-    'WorkflowDefinition',
-    'WorkflowDefinitionConfig',
-    'WorkflowDefinitionMeta',
+    # builder
+    'GraphWorkflowBuilder',
+    'GraphWorkflowCall',
+    'GraphWorkflowNodeFactory',
     # errors
     'WorkflowValidationError',
 ]

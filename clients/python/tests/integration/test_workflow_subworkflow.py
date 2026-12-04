@@ -1,8 +1,9 @@
-"""Integration tests for SubWorkflowNode behavior."""
+"""Integration tests for GraphWorkflowNode (child graph) behavior."""
 
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
 from typing import Annotated, Any
 
 import pytest
@@ -21,12 +22,15 @@ from horsies.core.errors import WorkflowValidationError
 from horsies.core.models.outcome import Failed, Succeeded, TaskOutcome
 from horsies.core.models.tasks import TaskError
 from horsies.core.models.workflow import (
+    GraphWorkflowBuilder,
+    GraphWorkflowNode,
+    GraphWorkflowSpec,
     TaskNode,
-    SubWorkflowNode,
-    WorkflowDefinition,
     OnError,
 )
 from horsies.core.types.result import Ok, Result
+
+from tests.graph_builders import build_graph
 
 from .conftest import finish_task, make_simple_task, start_ok
 
@@ -43,12 +47,7 @@ def _workflow(
     tasks: list[Any],
     **kwargs: Any,
 ) -> Any:
-    return app.workflow(
-        name=name,
-        nodes=tasks,
-        definition_key=f'tests.integration.{name}.v1',
-        **kwargs,
-    )
+    return build_graph(app, name, nodes=tasks, **kwargs)
 
 
 def _decode_task_result(
@@ -71,11 +70,11 @@ def _extract_outcome_value(
     value: TaskOutcome[int, TaskError],
     default: int = 0,
 ) -> int:
-    """The int of a succeeded outcome for build_with paths, or ``default``
+    """The int of a succeeded outcome for builder paths, or ``default``
     for a failed one.
 
     The engine passes the typed ``TaskOutcome`` straight to
-    ``build_with`` for args_from kwargs.
+    the builder for args_from kwargs.
     """
     match value:
         case Succeeded(value=succeeded_value):
@@ -85,126 +84,109 @@ def _extract_outcome_value(
 
 
 # =============================================================================
-# Child WorkflowDefinitions
+# Child graph builders
 # =============================================================================
 
 
-class ParamChildWorkflow(WorkflowDefinition[int]):
-    """Child workflow that uses build_with parameters."""
+@dataclass(frozen=True)
+class _Children:
+    """The child graph builders that a test registers on its app."""
 
-    name = 'param_child_workflow'
-    definition_key = 'tests.param_child.v1'
+    param: GraphWorkflowBuilder[..., int]
+    constrained: GraphWorkflowBuilder[..., int]
+    start: GraphWorkflowBuilder[..., int]
+    collision: GraphWorkflowBuilder[..., int]
+    middle: GraphWorkflowBuilder[..., int]
 
-    @classmethod
-    def build_with(
-        cls,
-        app: Horsies,
+
+def _register_children(app: Horsies) -> _Children:
+    """Register the child graphs of these tests on ``app``."""
+
+    @app.task(name='param_child_task')
+    def param_child_task(*, value: int) -> Result[int, TaskError]:
+        return Ok(value)
+
+    @app.task(name='constrained_child_task')
+    def constrained_child_task(*, value: int) -> Result[int, TaskError]:
+        return Ok(value)
+
+    @app.task(name='sub_child_task')
+    def start_child_task() -> Result[int, TaskError]:
+        return Ok(1)
+
+    @app.task(name='collision_child_inner_task')
+    def collision_child_task() -> Result[int, TaskError]:
+        return Ok(42)
+
+    @app.graph_workflow_builder('param_child_workflow')
+    def param_child_workflow(
+        *,
         value: TaskOutcome[int, TaskError],
-    ) -> Any:
+    ) -> GraphWorkflowSpec[int]:
+        """Child graph that uses builder parameters."""
         raw_value = _extract_outcome_value(value)
-
-        @app.task(name='param_child_task')
-        def child_task(*, value: int) -> Result[int, TaskError]:
-            return Ok(value)
-
-        node = TaskNode(function=child_task, kwargs={'value': raw_value})
-        return app.workflow(
-            name=cls.name,
+        node = TaskNode(function=param_child_task, kwargs={'value': raw_value})
+        return app.graph_workflow(
             nodes=[node],
             output=node,
             on_error=OnError.FAIL,
         )
 
-
-class ConstrainedChildWorkflow(WorkflowDefinition[int]):
-    """Child workflow whose build_with declares a constraint on its input."""
-
-    name = 'constrained_child_workflow'
-    definition_key = 'tests.constrained_child.v1'
-
-    @classmethod
-    def build_with(
-        cls,
-        app: Horsies,
+    @app.graph_workflow_builder('constrained_child_workflow')
+    def constrained_child_workflow(
+        *,
         value: TaskOutcome[Annotated[int, Field(gt=0)], TaskError],
-    ) -> Any:
+    ) -> GraphWorkflowSpec[int]:
+        """Child graph whose builder declares a constraint on its input."""
         raw_value = _extract_outcome_value(value)
-
-        @app.task(name='constrained_child_task')
-        def child_task(*, value: int) -> Result[int, TaskError]:
-            return Ok(value)
-
-        node = TaskNode(function=child_task, kwargs={'value': raw_value})
-        return app.workflow(
-            name=cls.name,
+        node = TaskNode(function=constrained_child_task, kwargs={'value': raw_value})
+        return app.graph_workflow(
             nodes=[node],
             output=node,
             on_error=OnError.FAIL,
         )
 
-
-class StartChildWorkflow(WorkflowDefinition[int]):
-    name = 'child_workflow_start'
-    definition_key = 'tests.start_child.v1'
-
-    @classmethod
-    def build_with(cls, app: Horsies, *args: Any, **params: Any) -> Any:
-        @app.task(name='sub_child_task')
-        def child_task() -> Result[int, TaskError]:
-            return Ok(1)
-
-        node = TaskNode(function=child_task)
-        return app.workflow(
-            name=cls.name,
+    @app.graph_workflow_builder('child_workflow_start')
+    def start_child_workflow() -> GraphWorkflowSpec[int]:
+        node = TaskNode(function=start_child_task)
+        return app.graph_workflow(
             nodes=[node],
             output=node,
             on_error=OnError.FAIL,
         )
 
+    @app.graph_workflow_builder('collision_shared_name')
+    def collision_child_workflow() -> GraphWorkflowSpec[int]:
+        """Child graph whose name deliberately collides with a task name.
 
-class CollisionChildWorkflow(WorkflowDefinition[int]):
-    """Child workflow whose ``.name`` deliberately collides with a task name.
-
-    Used to prove that SubWorkflowNode OkT resolution goes through the
-    unique ``definition_key`` (→ ``int``), not the ambiguous ``task_name``
-    that also matches a registered task returning ``str``.
-    """
-
-    name = 'collision_shared_name'
-    definition_key = 'tests.collision_child.v1'
-
-    @classmethod
-    def build_with(cls, app: Horsies, *args: Any, **params: Any) -> Any:
-        @app.task(name='collision_child_inner_task')
-        def child_task() -> Result[int, TaskError]:
-            return Ok(42)
-
-        node = TaskNode(function=child_task)
-        return app.workflow(
-            name=cls.name,
+        Used to prove that GraphWorkflowNode OkT resolution goes through the
+        unique builder name (-> ``int``), not the ambiguous ``task_name``
+        that also matches a registered task returning ``str``.
+        """
+        node = TaskNode(function=collision_child_task)
+        return app.graph_workflow(
             nodes=[node],
             output=node,
             on_error=OnError.FAIL,
         )
 
-
-class MiddleWorkflow(WorkflowDefinition[int]):
-    """Intermediate workflow containing a SubWorkflowNode for 3-level nesting."""
-
-    name = 'middle_workflow'
-    definition_key = 'tests.middle_workflow.v1'
-
-    @classmethod
-    def build_with(cls, app: Horsies, *args: Any, **params: Any) -> Any:
-        node_child: SubWorkflowNode[int] = SubWorkflowNode(
-            workflow_definition=StartChildWorkflow,
-        )
-        return app.workflow(
-            name=cls.name,
+    @app.graph_workflow_builder('middle_workflow')
+    def middle_workflow() -> GraphWorkflowSpec[int]:
+        """Intermediate graph containing a GraphWorkflowNode for 3-level nesting."""
+        node_child: GraphWorkflowNode[int] = start_child_workflow.node()()
+        return app.graph_workflow(
             nodes=[node_child],
             output=node_child,
             on_error=OnError.FAIL,
         )
+
+    return _Children(
+        param=param_child_workflow,
+        constrained=constrained_child_workflow,
+        start=start_child_workflow,
+        collision=collision_child_workflow,
+        middle=middle_workflow,
+    )
 
 
 # =============================================================================
@@ -269,19 +251,19 @@ class TestSubworkflowIntegration:
     # -----------------------------------------------------------------
 
 
-    async def test_subworkflow_okt_resolves_by_definition_key_not_colliding_task_name(
+    async def test_child_graph_okt_resolves_by_builder_name_not_colliding_task_name(
         self,
         setup: tuple[AsyncSession, PostgresBroker, Horsies],
     ) -> None:
         """A task whose name collides with the child workflow's ``.name``
-        must NOT hijack the SubWorkflowNode's OkT resolution.
+        must NOT hijack the GraphWorkflowNode's OkT resolution.
 
-        The persisted ``task_name`` for the subworkflow row equals the
-        workflow's ``.name`` (``collision_shared_name``). A task is also
+        The persisted ``task_name`` for the child graph row equals the
+        builder's name (``collision_shared_name``). A task is also
         registered under that exact name returning ``str``. Pre-fix,
         ``result_for`` resolved OkT via the task registry first → wrong
-        ``str`` decode. With ``sub_definition_key`` routing, it resolves
-        via the unique ``definition_key`` → the workflow's ``int`` output.
+        ``str`` decode. With builder-name routing, it resolves
+        via the builder → the graph's ``int`` output.
         """
         session, broker, app = setup
 
@@ -290,9 +272,8 @@ class TestSubworkflowIntegration:
         def colliding_task() -> Result[str, TaskError]:
             return Ok('i-am-a-string-task')
 
-        node_child: SubWorkflowNode[int] = SubWorkflowNode(
-            workflow_definition=CollisionChildWorkflow,
-        )
+        children = _register_children(app)
+        node_child: GraphWorkflowNode[int] = children.collision.node()()
         spec = _workflow(
             app,
             name='parent_collision_workflow',
@@ -302,8 +283,8 @@ class TestSubworkflowIntegration:
 
         handle = await start_ok(spec, broker)
 
-        # Sanity: the persisted subworkflow row's task_name collides with
-        # the registered task name, and child_builder_name is the unique key.
+        # Sanity: the persisted child graph row's task_name collides with
+        # the registered task name, and child_builder_name is the builder name.
         row = await session.execute(
             text(
                 'SELECT task_name, child_builder_name, node_kind '
@@ -315,7 +296,7 @@ class TestSubworkflowIntegration:
         meta = row.fetchone()
         assert meta is not None
         assert meta[0] == 'collision_shared_name'  # collides with the task
-        assert meta[1] == 'tests.collision_child.v1'  # unique key
+        assert meta[1] == 'collision_shared_name'  # builder name
         assert meta[2] == 'CHILD_GRAPH'
 
         # Complete the child workflow's inner task (returns int 42).
@@ -323,27 +304,27 @@ class TestSubworkflowIntegration:
             session, broker, str(handle.workflow_id), 0, Ok(42),
         )
 
-        # result_for must decode via the workflow's definition_key (int),
+        # result_for must decode via the builder's output type (int),
         # not the colliding task's str type.
         decoded = await asyncio.to_thread(handle.result_for, node_child.key())
         assert decoded == Ok(Succeeded(42)), f'expected Ok(Succeeded(42)), got {decoded!r}'
 
-    async def test_build_with_refuses_a_value_outside_its_constraint(
+    async def test_builder_refuses_a_value_outside_its_constraint(
         self,
         setup: tuple[AsyncSession, PostgresBroker, Horsies],
     ) -> None:
-        """The value of `args_from` is held to the type that `build_with`
+        """The value of `args_from` is held to the type that the builder
         declares, so the child never starts."""
         session, broker, app = setup
+        children = _register_children(app)
 
         producer_task = make_simple_task(app, 'sub_constrained_producer')
 
         node_a: TaskNode[int] = TaskNode(function=producer_task, kwargs={'value': 7})
-        node_child: SubWorkflowNode[int] = SubWorkflowNode(
-            workflow_definition=ConstrainedChildWorkflow,
+        node_child: GraphWorkflowNode[int] = children.constrained.node(
             waits_for=[node_a],
             args_from={'value': node_a},
-        )
+        )()
         spec = _workflow(app, 
             name='parent_workflow_constrained',
             tasks=[node_a, node_child],
@@ -374,9 +355,8 @@ class TestSubworkflowIntegration:
         """Child workflows have correct depth values."""
         session, broker, app = setup
 
-        node_child: SubWorkflowNode[int] = SubWorkflowNode(
-            workflow_definition=StartChildWorkflow,
-        )
+        children = _register_children(app)
+        node_child: GraphWorkflowNode[int] = children.start.node()()
 
         spec = _workflow(app, 
             name='parent_depth_test',
@@ -413,9 +393,8 @@ class TestSubworkflowIntegration:
         """Root workflow ID is correctly set for child workflows."""
         session, broker, app = setup
 
-        node_child: SubWorkflowNode[int] = SubWorkflowNode(
-            workflow_definition=StartChildWorkflow,
-        )
+        children = _register_children(app)
+        node_child: GraphWorkflowNode[int] = children.start.node()()
 
         spec = _workflow(app, 
             name='parent_root_id_test',
@@ -451,9 +430,8 @@ class TestSubworkflowIntegration:
         """3-level nesting: parent(0) → middle(1) → child(2), depth and root_workflow_id propagate."""
         session, broker, app = setup
 
-        node_middle: SubWorkflowNode[int] = SubWorkflowNode(
-            workflow_definition=MiddleWorkflow,
-        )
+        children = _register_children(app)
+        node_middle: GraphWorkflowNode[int] = children.middle.node()()
 
         spec = _workflow(app, 
             name='parent_deep_nest',
@@ -515,47 +493,18 @@ class TestSubworkflowIntegration:
 
 @pytest.mark.integration
 class TestSubworkflowValidation:
-    """Tests for subworkflow validation during spec creation."""
-
-    def test_cycle_detection_mutual_reference(self, app: Horsies) -> None:
-        """Mutual cycle: A references B, B references A → WorkflowValidationError."""
-        # CycleB defined first (empty body → metaclass sets _workflow_nodes = [])
-        class CycleB(WorkflowDefinition[int]):
-            name = 'cycle_b'
-            definition_key = 'tests.cycle_b.v1'
-
-        # CycleA references CycleB via class attribute → metaclass picks this up naturally
-        class CycleA(WorkflowDefinition[int]):
-            name = 'cycle_a'
-            definition_key = 'tests.cycle_a.v1'
-            sub_b: SubWorkflowNode[int] = SubWorkflowNode(workflow_definition=CycleB)
-
-        # Back-reference: CycleB → CycleA. Must override _workflow_nodes because
-        # CycleA didn't exist when CycleB's metaclass ran. This is the only way to
-        # create mutual references in Python's top-down class definition order.
-        CycleB._workflow_nodes = [('sub_a', SubWorkflowNode(workflow_definition=CycleA))]
-
-        parent_node: SubWorkflowNode[int] = SubWorkflowNode(workflow_definition=CycleA)
-
-        with pytest.raises(WorkflowValidationError) as exc:
-            _workflow(app, 
-                name='parent_cyclic',
-                tasks=[parent_node],
-                output=parent_node,
-            )
-
-        assert 'cycle' in str(exc.value).lower()
+    """Tests for child graph validation during spec creation."""
 
     def test_args_from_without_waits_for_rejected(self, app: Horsies) -> None:
         """args_from referencing a node not in waits_for raises WORKFLOW_INVALID_ARGS_FROM."""
         task_a_fn = make_simple_task(app, 'args_from_no_dep_a')
 
         node_a: TaskNode[int] = TaskNode(function=task_a_fn, kwargs={'value': 1})
-        node_child: SubWorkflowNode[int] = SubWorkflowNode(
-            workflow_definition=ParamChildWorkflow,
+        children = _register_children(app)
+        node_child: GraphWorkflowNode[int] = children.param.node(
             # waits_for is empty, but args_from references node_a
             args_from={'value': node_a},
-        )
+        )()
 
         with pytest.raises(WorkflowValidationError) as exc:
             _workflow(app, 
@@ -573,7 +522,7 @@ class TestSubworkflowValidation:
 
 
 # =============================================================================
-# SubWorkflowNode.kwargs typed serde — strict-serde phase 6+ integration
+# GraphWorkflowNode.kwargs typed serde — strict-serde phase 6+ integration
 # =============================================================================
 
 
@@ -587,46 +536,41 @@ class _TypedPayload(BaseModel):
     count: int
 
 
-class TypedKwargsChildWorkflow(WorkflowDefinition[int]):
-    """Child workflow whose build_with takes a typed Pydantic kwarg.
+class TypedKwargsCapture:
+    """Holds the payload that the child builder received.
 
-    Captures the received payload on a class attribute so an integration
-    test can assert the kwargs survived the lifecycle.py → DB →
+    Set by the builder each time the engine builds the child, so an
+    integration test can assert the kwargs survived the lifecycle.py -> DB ->
     enqueue_subworkflow_task round-trip as a typed instance.
     """
 
-    name = 'typed_kwargs_child_workflow'
-    definition_key = 'tests.typed_kwargs_child.v1'
-
-    # Set by ``build_with`` each time the engine instantiates the child.
     received_payload: '_TypedPayload | None' = None
 
-    @classmethod
-    def build_with(  # pyright: ignore[reportIncompatibleMethodOverride]
-        cls,
-        app: Horsies,
-        *,
-        payload: _TypedPayload,
-    ) -> Any:
-        cls.received_payload = payload
 
-        @app.task(name='typed_kwargs_child_task')
-        def child_task() -> Result[int, TaskError]:
-            return Ok(payload.count)
+def _register_typed_kwargs_child(app: Horsies) -> GraphWorkflowBuilder[..., int]:
+    """Register the child graph whose builder takes a typed Pydantic kwarg."""
 
-        node = TaskNode(function=child_task)
-        return app.workflow(
-            name=cls.name,
+    @app.task(name='typed_kwargs_child_task')
+    def child_task(*, count: int) -> Result[int, TaskError]:
+        return Ok(count)
+
+    @app.graph_workflow_builder('typed_kwargs_child_workflow')
+    def typed_kwargs_child_workflow(*, payload: _TypedPayload) -> GraphWorkflowSpec[int]:
+        TypedKwargsCapture.received_payload = payload
+        node = TaskNode(function=child_task, kwargs={'count': payload.count})
+        return app.graph_workflow(
             nodes=[node],
             output=node,
             on_error=OnError.FAIL,
         )
 
+    return typed_kwargs_child_workflow
+
 
 @pytest.mark.integration
 @pytest.mark.asyncio(loop_scope='function')
 class TestSubworkflowKwargsTypedSerde:
-    """SubWorkflowNode.kwargs survive DB persistence with typed shape."""
+    """GraphWorkflowNode.kwargs survive DB persistence with typed shape."""
 
     @pytest_asyncio.fixture
     async def setup(
@@ -642,29 +586,27 @@ class TestSubworkflowKwargsTypedSerde:
             ),
         )
         await session.commit()
-        TypedKwargsChildWorkflow.received_payload = None
+        TypedKwargsCapture.received_payload = None
         return session, broker, app
 
-    async def test_typed_pydantic_kwarg_round_trips_to_build_with(
+    async def test_typed_pydantic_kwarg_round_trips_to_the_builder(
         self,
         setup: tuple[AsyncSession, PostgresBroker, Horsies],
     ) -> None:
-        """Typed Pydantic kwarg flows producer → DB → engine decode → child build_with.
+        """Typed Pydantic kwarg flows producer → DB → engine decode → child builder.
 
-        Pre-fix the child's ``build_with`` received a raw ``dict``
+        Pre-fix the child's builder received a raw ``dict``
         because lifecycle.py wrote kwargs via untyped ``dumps_json`` and
         engine.py read them back as raw. Now ``encode_subworkflow_kwargs``
-        / ``decode_subworkflow_kwargs`` route the value through
+        / ``decode_builder_inputs`` route the value through
         ``encode_value(payload, _TypedPayload)`` and back, so the child
         sees the model instance.
         """
         session, broker, app = setup
         original_payload = _TypedPayload(stream_id='stream-abc', count=7)
 
-        node_child: SubWorkflowNode[int] = SubWorkflowNode(
-            workflow_definition=TypedKwargsChildWorkflow,
-            kwargs={'payload': original_payload},
-        )
+        typed_child = _register_typed_kwargs_child(app)
+        node_child: GraphWorkflowNode[int] = typed_child.node()(payload=original_payload)
 
         spec = _workflow(
             app,
@@ -675,13 +617,13 @@ class TestSubworkflowKwargsTypedSerde:
 
         await start_ok(spec, broker)
 
-        # build_with fires at enqueue_subworkflow_task time. The child
-        # workflow's build_with captured the received value.
-        assert TypedKwargsChildWorkflow.received_payload is not None
+        # The builder fires at enqueue_subworkflow_task time and captured
+        # the received value.
+        assert TypedKwargsCapture.received_payload is not None
         assert isinstance(
-            TypedKwargsChildWorkflow.received_payload, _TypedPayload,
+            TypedKwargsCapture.received_payload, _TypedPayload,
         )
-        assert TypedKwargsChildWorkflow.received_payload == original_payload
+        assert TypedKwargsCapture.received_payload == original_payload
 
     async def test_kwargs_persisted_as_pydantic_dump_not_dict_passthrough(
         self,
@@ -692,10 +634,8 @@ class TestSubworkflowKwargsTypedSerde:
         session, broker, app = setup
         original_payload = _TypedPayload(stream_id='stream-xyz', count=42)
 
-        node_child: SubWorkflowNode[int] = SubWorkflowNode(
-            workflow_definition=TypedKwargsChildWorkflow,
-            kwargs={'payload': original_payload},
-        )
+        typed_child = _register_typed_kwargs_child(app)
+        node_child: GraphWorkflowNode[int] = typed_child.node()(payload=original_payload)
 
         spec = _workflow(
             app,

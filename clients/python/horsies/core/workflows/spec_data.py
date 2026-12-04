@@ -18,7 +18,6 @@ from horsies._catalog.workflow_spec import (
     MANIFEST_VERSION,
     SpecDefinitionKey,
     SpecDefinitionKeyKeyed,
-    SpecDefinitionKeyUnkeyed,
     SpecJoin,
     SpecJoinAll,
     SpecJoinAny,
@@ -44,7 +43,7 @@ from horsies._catalog.workflow_spec import (
 )
 from horsies.core.codec.json_io import SerdeResult
 from horsies.core.models.workflow.enums import OnError
-from horsies.core.workflows.child_build import NodeRow, SubWorkflowNodeKind, TaskNodeKind
+from horsies.core.workflows.child_build import NodeRow, ChildGraphNodeKind, TaskNodeKind
 from horsies.core.workflows.sql import SubWorkflowParams
 
 if TYPE_CHECKING:
@@ -52,11 +51,9 @@ if TYPE_CHECKING:
 
 
 def _definition_key(spec: GraphWorkflowSpec[Any]) -> SpecDefinitionKey:
-    match spec.definition_key:
-        case None:
-            return SpecDefinitionKeyUnkeyed()
-        case key:
-            return SpecDefinitionKeyKeyed(key=key)
+    """The key slot of the spec data: the registered name of the builder that
+    built ``spec``, which is the spec name. Pure."""
+    return SpecDefinitionKeyKeyed(key=spec.name)
 
 
 def _on_error(spec: GraphWorkflowSpec[Any]) -> SpecOnError:
@@ -136,9 +133,9 @@ def _body(row: NodeRow) -> SpecNodeBody:
                 priority=row.priority,
                 task_options=_task_options(row),
             )
-        case SubWorkflowNodeKind(sub_definition_key=definition_key, params=params):
+        case ChildGraphNodeKind(builder_name=builder_name, params=params):
             return SpecNodeBodySubWorkflow(
-                definition_key=definition_key,
+                definition_key=builder_name,
                 params=_params(params),
             )
         case _ as unreachable:
@@ -173,7 +170,7 @@ def _queue_classes(rows: Sequence[NodeRow]) -> dict[str, str]:
         match row.kind:
             case TaskNodeKind(facts=facts):
                 classes[row.queue_name] = facts.retention_class_key
-            case SubWorkflowNodeKind():
+            case ChildGraphNodeKind():
                 continue
             case _ as unreachable:
                 assert_never(unreachable)

@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from horsies.core.models.workflow import SubWorkflowNode, TaskNode, GraphWorkflowSpec
+from horsies.core.models.workflow import GraphWorkflowNode, TaskNode, GraphWorkflowSpec
 
 from .test_workflow_spec_isolation import (
     MockFnWithCtx,
@@ -117,7 +117,7 @@ class TestNodeReprAndEquality:
 
     def test_task_node_never_equals_other_type(self) -> None:
         assert TaskNode(function=fn_a) != 'node'
-        assert TaskNode(function=fn_a) != SubWorkflowNode.__name__
+        assert TaskNode(function=fn_a) != GraphWorkflowNode.__name__
 
     def test_nodes_stay_unhashable(self) -> None:
         with pytest.raises(TypeError):

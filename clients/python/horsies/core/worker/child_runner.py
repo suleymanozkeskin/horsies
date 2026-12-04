@@ -1483,7 +1483,7 @@ def _prepare_task_call(
 
         source_ok_type = resolve_source_ok_type(
             app, source_task_name,
-            sub_definition_key=(
+            child_builder_name=(
                 source_definition_key
                 if isinstance(source_definition_key, str)
                 else None
@@ -1494,8 +1494,8 @@ def _prepare_task_call(
                 task_name,
                 SerializationError(
                     f'args_from source {source_task_name!r} is not '
-                    f'registered (no task or workflow definition with '
-                    f'this name); cannot decode kwarg {key!r}'
+                    f'registered (no task or graph workflow builder'
+                    f' with this name); cannot decode kwarg {key!r}'
                 ),
             )
         try:
@@ -1514,7 +1514,7 @@ def _prepare_task_call(
             decoded_result,
             resolve_source_code_type(
                 app, source_task_name,
-                sub_definition_key=(
+                child_builder_name=(
                     source_definition_key
                     if isinstance(source_definition_key, str)
                     else None
@@ -1620,12 +1620,12 @@ def _prepare_task_call(
                     resolve_source_ok_type as _resolve_src_ok,
                 )
 
-                _sub_def_key = definition_key_by_id.get(node_id)
+                child_builder_name_of_node = definition_key_by_id.get(node_id)
                 source_ok_type = _resolve_src_ok(
                     app, source_task_name,
-                    sub_definition_key=(
-                        _sub_def_key
-                        if isinstance(_sub_def_key, str)
+                    child_builder_name=(
+                        child_builder_name_of_node
+                        if isinstance(child_builder_name_of_node, str)
                         else None
                     ),
                 )
@@ -1637,7 +1637,7 @@ def _prepare_task_call(
                                 f'graph_context source '
                                 f'{source_task_name!r} not '
                                 f'registered in this process (no task '
-                                f'or workflow definition with this name)'
+                                f'or graph workflow builder with this name)'
                             ),
                             data={
                                 'node_id': node_id,
@@ -1652,9 +1652,9 @@ def _prepare_task_call(
                         decode_task_result(envelope, source_ok_type),
                         resolve_source_code_type(
                             app, source_task_name,
-                            sub_definition_key=(
-                                _sub_def_key
-                                if isinstance(_sub_def_key, str)
+                            child_builder_name=(
+                                child_builder_name_of_node
+                                if isinstance(child_builder_name_of_node, str)
                                 else None
                             ),
                         ),

@@ -430,7 +430,7 @@ def _node_decode(app: Horsies, task_name: str, code: str) -> Any:
     from horsies.core.models.workflow.handle import _stored_node_decode
 
     return _stored_node_decode(
-        _stored_error_text(code), app=app, task_name=task_name, node_id='n', sub_definition_key=None,
+        _stored_error_text(code), app=app, task_name=task_name, node_id='n', child_builder_name=None,
     )
 
 

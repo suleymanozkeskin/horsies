@@ -169,10 +169,10 @@ Set `allow_failed_dependencies=True` on the downstream task. It will run and rec
 
 **Result access is separate:**
 
-- `WorkflowHandle.get()` returns the workflow-level outcome (output value or error, not a status enum). A read that gives no outcome, for example a wait timeout, returns a read error.
-- A FAILED workflow stores no output. This is also true when its output node ran with `allow_failed_dependencies=True` and succeeded. Read that node's result with `WorkflowHandle.result_for()`.
+- `GraphWorkflowHandle.get()` returns the workflow-level outcome (output value or error, not a status enum). A read that gives no outcome, for example a wait timeout, returns a read error.
+- A FAILED workflow stores no output. This is also true when its output node ran with `allow_failed_dependencies=True` and succeeded. Read that node's result with `GraphWorkflowHandle.result_for()`.
 - A COMPLETED workflow can have a SKIPPED or FAILED output node. See [Output Node Under a Success Policy](#output-node-under-a-success-policy).
-- `WorkflowHandle.result_for()` is non-blocking. It returns the read error `RESULT_NOT_READY` if the node exists and has not completed, `NODE_NOT_FOUND` if the workflow has no node of the id, and `RUN_NOT_FOUND` if no workflow has the id.
+- `GraphWorkflowHandle.result_for()` is non-blocking. It returns the read error `RESULT_NOT_READY` if the node exists and has not completed, `NODE_NOT_FOUND` if the workflow has no node of the id, and `RUN_NOT_FOUND` if no workflow has the id.
 
 ### Upstream Failure and args_from
 
@@ -272,7 +272,7 @@ TaskNode supports three join modes via the `join` parameter:
 
 The Python examples are in [Join Modes](/horsies/concepts/workflows/workflow-examples/#join-modes).
 
-**Note:** `COMPLETED` means the dependency returned `Ok`. A dependency that finished execution but returned `Err` is `FAILED`, not `COMPLETED`. The same rule applies to a `SubWorkflowNode`: see [Output Node Under a Success Policy](#output-node-under-a-success-policy).
+**Note:** `COMPLETED` means the dependency returned `Ok`. A dependency that finished execution but returned `Err` is `FAILED`, not `COMPLETED`. The same rule applies to a `GraphWorkflowNode`: see [Output Node Under a Success Policy](#output-node-under-a-success-policy).
 
 ### AND-join (join="all")
 
@@ -324,11 +324,11 @@ The Python example is in [Recovery Handlers](/horsies/concepts/workflows/workflo
 
 When a dependency is SKIPPED (due to upstream failure), tasks with `allow_failed_dependencies=True` receive a sentinel error result instead of missing kwargs: the code `UPSTREAM_SKIPPED`, the message `Upstream dependency was SKIPPED`, and `data` `{"dependency_index": <index>}`. The Python form is in [Sentinels](/horsies/concepts/workflows/workflow-examples/#sentinels).
 
-This applies to both `args_from` kwargs and `workflow_context_from` context data.
+This applies to both `args_from` kwargs and `graph_context_from` context data.
 
 ### A dependency with no stored result
 
-A COMPLETED or FAILED dependency always stores its result. If its stored result is missing (for example a row changed by hand), the dependent task receives an error result in `args_from` kwargs and in `workflow_context_from` context data, in place of no entry: the code `RESULT_DESERIALIZATION_ERROR`, the message `Dependency node <node_id> (index <index>, task <task_name>) is <status> with no stored result`, and `data` `{"dependency_index": <index>}`. The Python form is in [Sentinels](/horsies/concepts/workflows/workflow-examples/#sentinels).
+A COMPLETED or FAILED dependency always stores its result. If its stored result is missing (for example a row changed by hand), the dependent task receives an error result in `args_from` kwargs and in `graph_context_from` context data, in place of no entry: the code `RESULT_DESERIALIZATION_ERROR`, the message `Dependency node <node_id> (index <index>, task <task_name>) is <status> with no stored result`, and `data` `{"dependency_index": <index>}`. The Python form is in [Sentinels](/horsies/concepts/workflows/workflow-examples/#sentinels).
 
 ### args_from with join='any' / 'quorum'
 
@@ -415,7 +415,7 @@ a ── b ─┤
 
 A running workflow does not add nodes to its own DAG. The DAG of each workflow is fixed when that workflow starts.
 
-To create nodes from runtime data, use a `SubWorkflowNode`. Its `build_with()` runs when the node becomes ready and receives the results of the `args_from` nodes. The child DAG can have one node per element of an upstream result. See [Dynamic Fan-Out with `args_from`](/horsies/concepts/workflows/subworkflows/#dynamic-fan-out-with-args_from).
+To create nodes from runtime data, use a `GraphWorkflowNode`. Its `build_with()` runs when the node becomes ready and receives the results of the `args_from` nodes. The child DAG can have one node per element of an upstream result. See [Dynamic Fan-Out with `args_from`](/horsies/concepts/workflows/subworkflows/#dynamic-fan-out-with-args_from).
 
 ## Support Matrix
 
@@ -430,8 +430,8 @@ To create nodes from runtime data, use a `SubWorkflowNode`. Its `build_with()` r
 | Quorum join (N of M succeed) | Yes | `join="quorum"` with `min_success` |
 | Partial success workflow | Yes | Via `success_policy` with success cases |
 | Dynamic task generation | Yes, through subworkflows | `build_with()` builds the child DAG when the node becomes ready |
-| Nested subworkflows | Yes, to depth 32 | A deeper child fails its `SubWorkflowNode` with `CHILD_GRAPH_DEPTH_LIMIT_REACHED` |
-| Nodes per workflow | Up to 10,000 | Split more nodes into `SubWorkflowNode`s; each child workflow has its own limit |
+| Nested subworkflows | Yes, to depth 32 | A deeper child fails its `GraphWorkflowNode` with `CHILD_GRAPH_DEPTH_LIMIT_REACHED` |
+| Nodes per workflow | Up to 10,000 | Split more nodes into `GraphWorkflowNode`s; each child workflow has its own limit |
 
 ## Retry Policies in Workflows
 
@@ -456,7 +456,7 @@ A success policy holds success cases. Each case lists the nodes that it requires
 
 ### Semantics
 
-1. **Case evaluation**: A `SuccessCase` is **satisfied** if ALL its `required` nodes are COMPLETED. A node is a `TaskNode` or a `SubWorkflowNode`.
+1. **Case evaluation**: A `SuccessCase` is **satisfied** if ALL its `required` nodes are COMPLETED. A node is a `TaskNode` or a `GraphWorkflowNode`.
 2. **Workflow success**: Workflow is **COMPLETED** if **any** SuccessCase is satisfied.
 3. **SKIPPED counts as not satisfied**: A SKIPPED task does not satisfy a required condition.
 4. **`optional` is declarative**: It records which nodes may fail, and it has no runtime effect. A node that no case requires does not change the result, with or without `optional`. Spec validation checks that each node in `optional` is in the workflow.
@@ -475,7 +475,7 @@ When no success case is satisfied:
 A success case does not have to require the output node. The workflow is then COMPLETED, and its output node can be SKIPPED or FAILED. The workflow result follows the status of the output node:
 
 <!-- members: WorkflowNodeStatus subset -->
-| Output node | Workflow result | Outcome of `WorkflowHandle.get()` |
+| Output node | Workflow result | Outcome of `GraphWorkflowHandle.get()` |
 |-------------|-----------------|-----------------------------------|
 | COMPLETED | The node's result | `Succeeded` with the node's value |
 | FAILED | The node's error | `Failed` with the node's error |
@@ -485,30 +485,30 @@ A success case does not have to require the output node. The workflow is then CO
 
 The Python example is in [Output Node Under a Success Policy](/horsies/concepts/workflows/workflow-examples/#output-node-under-a-success-policy).
 
-A node is COMPLETED only when its result is ok, so the status of a `SubWorkflowNode` follows the output of its child, not the status of its child. A `SubWorkflowNode` of such a child workflow is FAILED and holds the child's error:
+A node is COMPLETED only when its result is ok, so the status of a `GraphWorkflowNode` follows the output of its child, not the status of its child. A `GraphWorkflowNode` of such a child workflow is FAILED and holds the child's error:
 
 - `on_error` runs, as for a failed task.
-- A dependent with `allow_failed_dependencies=False` is SKIPPED. A dependent with `allow_failed_dependencies=True` receives the error through `args_from` or `workflow_context_from`.
+- A dependent with `allow_failed_dependencies=False` is SKIPPED. A dependent with `allow_failed_dependencies=True` receives the error through `args_from` or `graph_context_from`.
 - `join="any"` and `join="quorum"` do not count the node.
 - A `SuccessCase` that requires the node is not met.
 - `result_for()`, `results()` and `tasks()` give the error as a `Failed` outcome.
 - Without a success policy, the parent is FAILED, and its `get()` gives the error as a `Failed` outcome.
-- `SubWorkflowSummary.status` is COMPLETED on this FAILED node, because the child is COMPLETED. `SubWorkflowSummary.output` is `None`.
+- `ChildRunSummary.status` is COMPLETED on this FAILED node, because the child is COMPLETED. `ChildRunSummary.output` is `None`.
 
-A child workflow with no output node is not affected: its `SubWorkflowNode` is COMPLETED with the value `NoWorkflowOutput`.
+A child workflow with no output node is not affected: its `GraphWorkflowNode` is COMPLETED with the value `NoGraphOutput`.
 
 **A parent that completes with this node.** The parent's success case can leave the node out: the node is in `optional`, or in no case. The node is still FAILED, and `on_error` still runs:
 
 - With `OnError.FAIL`, the node's error is stored on the workflow, and the workflow stays RUNNING. The success case then decides COMPLETED. A COMPLETED parent keeps the node's error in its error column, as for a failed `TaskNode`.
 - With `OnError.PAUSE`, the parent pauses.
 
-If the node is also the parent's output node, the parent stores the same error, and its `get()` gives it as a `Failed` outcome. A `SubWorkflowNode` of that parent is FAILED in the same way, and `data` still names the workflow that holds the SKIPPED output node.
+If the node is also the parent's output node, the parent stores the same error, and its `get()` gives it as a `Failed` outcome. A `GraphWorkflowNode` of that parent is FAILED in the same way, and `data` still names the workflow that holds the SKIPPED output node.
 
-**Nesting without a success policy.** The parent is FAILED, so the next level sees a failed child: its node holds a `SubWorkflowFailure` with `CHILD_RUN_FAILED`. The message of the first error is in `SubWorkflowSummary.error_summary`.
+**Nesting without a success policy.** The parent is FAILED, so the next level sees a failed child: its node holds a `ChildRunFailure` with `CHILD_RUN_FAILED`. The message of the first error is in `ChildRunSummary.error_summary`.
 
 **A child result that does not parse.** A COMPLETED child whose stored result is not a well-formed result envelope, or that stores no result, also makes a FAILED node. The node holds an error envelope with `RESULT_DESERIALIZATION_ERROR` that names the child and the cause, so each reader of the node, the parent's `get()` and the next level report that code. The stored text stays in the `result` column of the child workflow.
 
-An outputless workflow has no output node. Its `get()` gives `Succeeded(NoWorkflowOutput())`. A SKIPPED node has no stored result: `nodes()` shows its status, and `results()` leaves it out.
+An outputless workflow has no output node. Its `get()` gives `Succeeded(NoGraphOutput())`. A SKIPPED node has no stored result: `nodes()` shows its status, and `results()` leaves it out.
 
 ## Best Practices
 
@@ -521,7 +521,7 @@ The Python examples are in [Best Practices](/horsies/concepts/workflows/workflow
 
 ## Result Keying
 
-Results from `WorkflowHandle.results()` and `WorkflowHandle.get()` (when no output task is specified) use unique keys in the format `node_id`.
+Results from `GraphWorkflowHandle.results()` and `GraphWorkflowHandle.get()` (when no output task is specified) use unique keys in the format `node_id`.
 
 This ensures no result collisions when the same task function is used multiple times in a workflow.
 
@@ -529,18 +529,18 @@ The Python example is in [Result Keying](/horsies/concepts/workflows/workflow-ex
 
 ## WorkflowContext (Type-Safe Result Access)
 
-Tasks can access upstream results via `WorkflowContext` using the type-safe `result_for(...)` method.
+Tasks can access upstream results via `GraphContext` using the type-safe `result_for(...)` method.
 
 ### Enabling WorkflowContext
 
-1. Set `workflow_context_from` on the TaskNode to specify which upstream results to include
-2. Declare `workflow_context: WorkflowContext | None` parameter in the task function
+1. Set `graph_context_from` on the TaskNode to specify which upstream results to include
+2. Declare `graph_context: GraphContext | None` parameter in the task function
 
-**Important:** `workflow_context_from` is **per-task**. The context is built fresh for each task that opts in, and does **not** persist or propagate to downstream tasks.
+**Important:** `graph_context_from` is **per-task**. The context is built fresh for each task that opts in, and does **not** persist or propagate to downstream tasks.
 
-**Scope:** Inside a task function, only results from nodes listed in `workflow_context_from` are accessible via `workflow_context.result_for()`. Accessing a node that has an id but is not in the list (or whose dependency did not finish) raises `NodeNotInContext`, with the code `ContractCode.NODE_NOT_IN_CONTEXT` and the message `"TaskNode id '{id}' not in workflow context"`. A node with no `node_id` raises `WorkflowContextMissingId`, with the code `ContractCode.GRAPH_CONTEXT_MISSING_ID`. Both are `RuntimeError` subclasses that carry `code`.
+**Scope:** Inside a task function, only results from nodes listed in `graph_context_from` are accessible via `graph_context.result_for()`. Accessing a node that has an id but is not in the list (or whose dependency did not finish) raises `NodeNotInContext`, with the code `ContractCode.NODE_NOT_IN_CONTEXT` and the message `"TaskNode id '{id}' not in workflow context"`. A node with no `node_id` raises `GraphContextMissingId`, with the code `ContractCode.GRAPH_CONTEXT_MISSING_ID`. Both are `RuntimeError` subclasses that carry `code`.
 
-This is distinct from `WorkflowHandle.result_for()`, which queries the database for any node in the workflow and returns the read error `RESULT_NOT_READY` if the task hasn't completed.
+This is distinct from `GraphWorkflowHandle.result_for()`, which queries the database for any node in the workflow and returns the read error `RESULT_NOT_READY` if the task hasn't completed.
 
 ### Node IDs
 
@@ -553,22 +553,22 @@ The Python API (typed `result_for`, `NodeKey`, `node_id_from_text`) is in [Workf
 
 ### WorkflowMetadata (Metadata Only)
 
-A task that needs only the workflow metadata (the workflow id, the task index, the task name), and no results, declares a workflow meta parameter. The engine injects it when the task declares it, with no `workflow_context_from`. The Python example is in [WorkflowMetadata](/horsies/concepts/workflows/workflow-examples/#workflowmetadata).
+A task that needs only the workflow metadata (the workflow id, the task index, the task name), and no results, declares a workflow meta parameter. The engine injects it when the task declares it, with no `graph_context_from`. The Python example is in [WorkflowMetadata](/horsies/concepts/workflows/workflow-examples/#workflowmetadata).
 
 ### Comparison: args_from vs workflow_context_from
 
-| Feature | `args_from` | `workflow_context_from` |
+| Feature | `args_from` | `graph_context_from` |
 |---------|-------------|---------------------|
 | Use case | Direct typed parameters | Access multiple upstream results |
 | Type safety | Full (typed parameter) | Full (via `result_for(node)`) |
-| Function signature | Explicit parameters | Single `WorkflowContext` param |
+| Function signature | Explicit parameters | Single `GraphContext` param |
 | Best for | 1-3 dependencies | Many dependencies, aggregators |
 
 **Prefer `args_from`** for simple cases - it's more explicit and keeps data flow obvious.
 
-**Use `workflow_context_from`** when you need to access many upstream results or want workflow metadata.
+**Use `graph_context_from`** when you need to access many upstream results or want workflow metadata.
 
-**Important:** When using `args_from` or `workflow_context_from`, positional `args` are not allowed.
+**Important:** When using `args_from` or `graph_context_from`, positional `args` are not allowed.
 Put static values in `kwargs` instead.
 
 **Important:** `kwargs` and `args_from` keys must be disjoint. If the same key appears in both,

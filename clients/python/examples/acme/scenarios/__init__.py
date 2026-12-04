@@ -188,7 +188,7 @@ def open_return_for(order_id: str, sku: str, quantity: int) -> StoreResult[str]:
         case Ok(number):
             return_id = f'RET-{number:05d}'
 
-    match build_returns_review(
+    match build_returns_review.build(
         return_id=return_id,
         order_id=order_id,
         sku=sku,

@@ -48,7 +48,7 @@ These places give a `TaskOutcome`:
 
 - A read of a task or a workflow, inside `Ok(...)`. See [ReadResult](#readresult).
 - A node parameter that `args_from` fills.
-- `WorkflowContext.result_for(node)`.
+- `GraphContext.result_for(node)`.
 
 ```python
 from horsies import Failed, Succeeded, TaskOutcome
@@ -75,8 +75,8 @@ A read of a task or a workflow returns `ReadResult[T, TaskError]`. It has three 
 These calls return a `ReadResult`:
 
 - `TaskHandle.get()` and `TaskHandle.get_async()`
-- `WorkflowHandle.get()` and `WorkflowHandle.get_async()`
-- `WorkflowHandle.result_for()` and `WorkflowHandle.result_for_async()`
+- `GraphWorkflowHandle.get()` and `GraphWorkflowHandle.get_async()`
+- `GraphWorkflowHandle.result_for()` and `GraphWorkflowHandle.result_for_async()`
 - `app.get_result()` and `app.get_result_async()`
 
 Read the result with one `match`, with one arm for each form:
@@ -106,9 +106,9 @@ match divide.send(a=10, b=2):
 | `ReadWaitTimeout` | `RetrievalCode.WAIT_TIMEOUT` | The wait limit passed before the task or the workflow ended. It can still run, and a later read can find it ended | No |
 | `ReadTaskNotFound` | `RetrievalCode.TASK_NOT_FOUND` | Neither the live table nor the task history holds the task. A handle built by id can race the commit of its send, so a later read can find it | No |
 | `ReadWorkflowNotFound` | `RetrievalCode.RUN_NOT_FOUND` | No workflow has the id of the handle, or retention removed the workflow after `get()` read its terminal status | No |
-| `ReadNodeNotFound` | `RetrievalCode.NODE_NOT_FOUND` | `WorkflowHandle.result_for()`: the workflow has no node of the id. The same id gives the same error on every read | No |
+| `ReadNodeNotFound` | `RetrievalCode.NODE_NOT_FOUND` | `GraphWorkflowHandle.result_for()`: the workflow has no node of the id. The same id gives the same error on every read | No |
 | `ReadResultNotAvailable` | `RetrievalCode.RESULT_NOT_AVAILABLE` | The task reached a terminal status and stored no result, or a handle with no broker holds no result | Yes |
-| `ReadResultNotReady` | `RetrievalCode.RESULT_NOT_READY` | `WorkflowHandle.result_for()`: the node exists and stores no result yet. A later read can find one | No |
+| `ReadResultNotReady` | `RetrievalCode.RESULT_NOT_READY` | `GraphWorkflowHandle.result_for()`: the node exists and stores no result yet. A later read can find one | No |
 | `ReadWaitInsideTask` | `RetrievalCode.WAIT_INSIDE_TASK` | A result wait in a worker child, where task bodies run. Nothing was read. See [Waiting for a Result Inside a Task](#waiting-for-a-result-inside-a-task) | No |
 | `ReadAsyncContext` | `RetrievalCode.ASYNC_CONTEXT` | A sync read on a thread that runs an event loop. Nothing was read. Call the `*_async` form there | No |
 | `ReadInvalidInput` | `RetrievalCode.INVALID_INPUT` | `wait_ms` is negative, not an int, or above `MAX_TASK_TIMEOUT_MS`. Nothing was read | No |
@@ -116,7 +116,7 @@ match divide.send(a=10, b=2):
 | `ReadUnknownCustomCode` | `RetrievalCode.UNKNOWN_CUSTOM_CODE` | The stored error has a custom code that the declared `Enum` of the task does not name: a row of another version of the task. `custom_code` holds the stored text. The fix is a deploy of the `Enum` with the code | Yes |
 | `ReadDatabaseError` | `OperationalCode.DATABASE_ERROR` | The database, the connection or the core call failed, or a workflow handle read found stored workflow data that is not valid. The condition can clear, so a later read can succeed | No |
 | `ReadNoTypeAvailable` | `ContractCode.NO_TYPE_AVAILABLE` | The task succeeded, and this process has no declared type to read the value with: the handle was built by id, or the task or the workflow is not registered here | Yes |
-| `ReadGraphContextMissingId` | `ContractCode.GRAPH_CONTEXT_MISSING_ID` | `WorkflowHandle.result_for()` got a node with no `node_id`. Nothing was read | No |
+| `ReadGraphContextMissingId` | `ContractCode.GRAPH_CONTEXT_MISSING_ID` | `GraphWorkflowHandle.result_for()` got a node with no `node_id`. Nothing was read | No |
 
 A `TaskHandle` keeps an outcome and each class with "Yes": a later `get()` returns it with no read. A class with "No" is not kept, so a later `get()` reads again.
 
@@ -244,7 +244,7 @@ A task does not wait for the result of another task. In a worker child, these ca
 
 - `TaskHandle.get()` and `TaskHandle.get_async()` on a handle from `send()` or `send_async()`
 - `app.get_result()` and `app.get_result_async()`
-- `WorkflowHandle.get()` and `WorkflowHandle.get_async()`
+- `GraphWorkflowHandle.get()` and `GraphWorkflowHandle.get_async()`
 
 The raw result reads wait too. In a worker child they return `Err(DatabaseWaitInsideTask)` (`DatabaseErrorCode.WAIT_INSIDE_TASK`) at once: `app.get_raw_result()`, `app.get_raw_result_async()`, `broker.get_raw_result_record()` and `broker.get_raw_result_record_async()`.
 
@@ -255,7 +255,7 @@ These calls do not wait, so they work in a task:
 - `send()` and `send_async()`
 - starting a workflow
 - `TaskHandle.info()`
-- `workflow_context.result_for()`
+- `graph_context.result_for()`
 
 A task that waits keeps its child while it waits. When enough tasks wait for other tasks, no child is free for the tasks that they wait for, and nothing moves until timeouts end the waits. A loop in a task that polls `info()` and sleeps holds its child the same way; it is outside this contract.
 
@@ -265,7 +265,7 @@ A workflow node that waits for its dependencies is only a row, and the worker st
 | --------- | ------------- |
 | sends a, waits, then sends b with the result of a | `TaskNode`s with `waits_for` and `args_from` |
 | sends several tasks, then combines their results | fan-out, then a fan-in node |
-| gets the number of tasks from a result | a `SubWorkflowNode`: `build_with()` runs when the node is ready, with the upstream results ([Dynamic Fan-Out with `args_from`](/horsies/concepts/workflows/subworkflows/#dynamic-fan-out-with-args_from)) |
+| gets the number of tasks from a result | a `GraphWorkflowNode`: `build_with()` runs when the node is ready, with the upstream results ([Dynamic Fan-Out with `args_from`](/horsies/concepts/workflows/subworkflows/#dynamic-fan-out-with-args_from)) |
 | chooses the next step from a result | `build_with()` chooses the nodes |
 | has steps that can fail | `allow_failed_dependencies`, `join="any"` or `join="quorum"`, `success_policy` |
 

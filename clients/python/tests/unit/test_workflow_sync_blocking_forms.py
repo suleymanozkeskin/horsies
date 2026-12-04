@@ -57,6 +57,7 @@ from horsies.core.workflows.start_types import (
     WorkflowStartEnqueueFailed,
     WorkflowStartIdConflict,
 )
+from tests.graph_builders import build_graph
 from tests.sync_facade_support import SHAPE_DEPTH_BOUND, outcome_shape
 
 pytestmark = [pytest.mark.unit]
@@ -495,12 +496,9 @@ def test_result_for_tells_no_workflow_no_node_and_no_result_apart(
 # =============================================================================
 
 
-def _spec(
-    name: str = 'blocking_forms.flow',
-    definition_key: str = 'blocking_forms.flow.v1',
-) -> GraphWorkflowSpec[int]:
+def _spec(name: str = 'blocking_forms.flow') -> GraphWorkflowSpec[int]:
     node: TaskNode[int] = TaskNode(function=value_task, kwargs={'value': 1})
-    return APP.workflow(name, [node], output=node, definition_key=definition_key)
+    return build_graph(APP, name, nodes=[node], output=node)
 
 
 START_ANSWERS: Final[dict[str, object]] = {
@@ -563,7 +561,7 @@ def test_start_workflow_gives_the_outcome_of_start_workflow_async(answer: str) -
 START_REFUSALS: Final[dict[str, Callable[[], tuple[GraphWorkflowSpec[int], str]]]] = {
     'an_id_that_is_not_a_uuid': lambda: (_spec(), NOT_A_UUID),
     'spec_data_that_does_not_encode': lambda: (
-        _spec('blocking_forms.\ud800', 'blocking_forms.surrogate.v1'),
+        _spec('blocking_forms.\ud800'),
         WORKFLOW_ID,
     ),
 }
@@ -626,7 +624,7 @@ def test_start_workflow_refuses_as_start_workflow_async_refuses(refusal: str) ->
 
 
 def test_an_exception_of_a_child_build_propagates_from_both_start_forms() -> None:
-    """The core raises the exception of a child's build_with again; both
+    """The core raises the exception of a child's builder again; both
     forms let it propagate."""
     raised = SerializationError('task options of a child root do not parse')
     _ = _answering('start_workflow', raised)

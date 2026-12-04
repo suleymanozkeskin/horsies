@@ -17,12 +17,10 @@ from __future__ import annotations
 from typing import Any, Final
 
 from horsies import (
-    Horsies,
+    GraphWorkflowNode,
     NoGraphOutput,
     OnError,
-    SubWorkflowNode,
     TaskNode,
-    WorkflowDefinition,
     GraphWorkflowSpec,
 )
 
@@ -31,52 +29,36 @@ from ..app import app
 from ..tasks.analytics import catalog_import_chunk
 
 
-class CatalogImport(WorkflowDefinition[NoGraphOutput]):
-    """Fan out a catalog import over many slow chunks.
-
-    Declared `WorkflowDefinition[NoGraphOutput]` with no `config.output`: there is no
-    single result worth naming. `handle.get()` returns `NoGraphOutput()`, and
-    `handle.results()` returns the outcome of every chunk keyed by node id.
-    """
-
-    name = 'catalog_import'
-    definition_key = 'acme.catalog_import.v1'
-
-    @classmethod
-    def build_with(
-        cls,
-        app: Horsies,
-        import_id: str,
-        chunks: int,
-        *_args: Any,
-        **_kwargs: Any,
-    ) -> GraphWorkflowSpec[Any]:
-        """Build a fresh spec with `chunks` independent nodes.
-
-        Returns `GraphWorkflowSpec[Any]`: `build_with` of a definition declares no
-        narrower spec type.
-        """
-        nodes: list[TaskNode[Any] | SubWorkflowNode[Any]] = [
-            TaskNode(
-                function=catalog_import_chunk,
-                kwargs={'import_id': import_id, 'chunk_index': index},
-                node_id=f'chunk_{index:02d}',
-            )
-            for index in range(chunks)
-        ]
-        return app.workflow(
-            name=cls.name,
-            nodes=nodes,
-            on_error=OnError.FAIL,
-        )
-
-
 _CHECK_IMPORT: Final[str] = 'IMPORT-CHECK'
 
 
-@app.check_workflow_builder(
-    cases=[{'import_id': _CHECK_IMPORT, 'chunks': tuning.CATALOG_IMPORT_CHUNKS}],
+@app.graph_workflow_builder('catalog_import')
+def build_catalog_import(
+    *,
+    import_id: str,
+    chunks: int,
+) -> GraphWorkflowSpec[NoGraphOutput]:
+    """Fan out a catalog import over many slow chunks.
+
+    Declared `GraphWorkflowSpec[NoGraphOutput]` with no `output`: there is no
+    single result worth naming. `handle.get()` returns `NoGraphOutput()`, and
+    `handle.results()` returns the outcome of every chunk keyed by node id.
+    """
+    nodes: list[TaskNode[Any] | GraphWorkflowNode[Any]] = [
+        TaskNode(
+            function=catalog_import_chunk,
+            kwargs={'import_id': import_id, 'chunk_index': index},
+            node_id=f'chunk_{index:02d}',
+        )
+        for index in range(chunks)
+    ]
+    return app.graph_workflow(
+        nodes=nodes,
+        on_error=OnError.FAIL,
+    )
+
+
+build_catalog_import.add_check_case(
+    import_id=_CHECK_IMPORT,
+    chunks=tuning.CATALOG_IMPORT_CHUNKS,
 )
-def build_catalog_import(*, import_id: str, chunks: int) -> GraphWorkflowSpec[Any]:
-    """Build the catalog-import fan-out."""
-    return CatalogImport.build_with(app, import_id=import_id, chunks=chunks)

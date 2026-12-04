@@ -14,7 +14,7 @@ This page demonstrates workflow composition using an **order processing** exampl
 - **Convergence:** Multiple results feed into a single node
 - **Sequential chain:** Nodes which `waits_for` a terminal state from previous
 
-We cover two approaches: **declarative** (class-based) and **imperative** (function-scoped). Both produce equivalent `WorkflowSpec` objects.
+We cover two approaches: **declarative** (class-based) and **imperative** (function-scoped). Both produce equivalent `GraphWorkflowSpec` objects.
 
 For both approaches, workflows need a stable `definition_key`. In class-based workflows you declare it on the `WorkflowDefinition`; in imperative workflows you pass it to `app.workflow(...)`.
 
@@ -80,84 +80,82 @@ Define nodes at module level with explicit `node_id`, then assign to class attri
 
 <!-- check: skip partial -- uses names that the page does not define -->
 ```python
-from horsies import TaskNode, WorkflowDefinition, WorkflowDefinitionConfig, OnError
-
-# Module-level nodes with explicit node_id
-_validate_node: TaskNode[ValidatedOrder] = TaskNode(
-    function=validate_order,
-    node_id="validate",
-)
-reveal_type(_validate_node)  # TaskNode[ValidatedOrder]
-
-_inventory_node = TaskNode(
-    function=check_inventory,
-    waits_for=[_validate_node],
-    args_from={"order_result": _validate_node},
-    node_id="inventory",
-)
-reveal_type(_inventory_node)  # TaskNode[InventoryStatus]
-
-_cost_node = TaskNode(
-    function=calculate_shipping_cost,
-    waits_for=[_validate_node],
-    args_from={"order_result": _validate_node},
-    node_id="shipping_cost",
-)
-reveal_type(_cost_node)  # TaskNode[ShippingCost]
-
-_address_node = TaskNode(
-    function=check_address,
-    waits_for=[_validate_node],
-    args_from={"order_result": _validate_node},
-    node_id="address",
-)
-reveal_type(_address_node)  # TaskNode[AddressValidation]
-
-_reserve_node: TaskNode[Reservation] = TaskNode(
-    function=reserve_inventory,
-    waits_for=[_inventory_node, _cost_node, _address_node],
-    args_from={
-        "inventory_result": _inventory_node,
-        "cost_result": _cost_node,
-        "address_result": _address_node,
-    },
-    node_id="reserve",
-)
-reveal_type(_reserve_node)  # TaskNode[Reservation]
-
-_shipment_node: TaskNode[Shipment] = TaskNode(
-    function=create_shipment,
-    waits_for=[_reserve_node],
-    args_from={"reservation_result": _reserve_node},
-    node_id="shipment",
-)
-reveal_type(_shipment_node)  # TaskNode[Shipment]
-
-_notify_node: TaskNode[NotificationResult] = TaskNode(
-    function=send_notification,
-    waits_for=[_shipment_node],
-    args_from={"shipment_result": _shipment_node},
-    node_id="notify",
-)
-reveal_type(_notify_node)  # TaskNode[NotificationResult]
+from horsies import GraphWorkflowSpec, OnError, TaskNode
 
 
-class OrderProcessingWorkflow(WorkflowDefinition[NotificationResult]):
+@app.graph_workflow_builder("order_processing")
+def order_processing(*, order: Order) -> GraphWorkflowSpec[NotificationResult]:
     """Process an order from validation to shipment notification."""
+    validate_node: TaskNode[ValidatedOrder] = TaskNode(
+        function=validate_order,
+        kwargs={"order": order},
+        node_id="validate",
+    )
+    reveal_type(validate_node)  # TaskNode[ValidatedOrder]
 
-    name = "order_processing"
-    definition_key = "myapp.order_processing.v1"
+    inventory_node = TaskNode(
+        function=check_inventory,
+        waits_for=[validate_node],
+        args_from={"order_result": validate_node},
+        node_id="inventory",
+    )
+    reveal_type(inventory_node)  # TaskNode[InventoryStatus]
 
-    validate = _validate_node
-    inventory = _inventory_node
-    shipping_cost = _cost_node
-    address = _address_node
-    reserve = _reserve_node
-    shipment = _shipment_node
-    notify = _notify_node
+    cost_node = TaskNode(
+        function=calculate_shipping_cost,
+        waits_for=[validate_node],
+        args_from={"order_result": validate_node},
+        node_id="shipping_cost",
+    )
+    reveal_type(cost_node)  # TaskNode[ShippingCost]
 
-    config = WorkflowDefinitionConfig(
-        output=_notify_node,
+    address_node = TaskNode(
+        function=check_address,
+        waits_for=[validate_node],
+        args_from={"order_result": validate_node},
+        node_id="address",
+    )
+    reveal_type(address_node)  # TaskNode[AddressValidation]
+
+    reserve_node: TaskNode[Reservation] = TaskNode(
+        function=reserve_inventory,
+        waits_for=[inventory_node, cost_node, address_node],
+        args_from={
+            "inventory_result": inventory_node,
+            "cost_result": cost_node,
+            "address_result": address_node,
+        },
+        node_id="reserve",
+    )
+    reveal_type(reserve_node)  # TaskNode[Reservation]
+
+    shipment_node: TaskNode[Shipment] = TaskNode(
+        function=create_shipment,
+        waits_for=[reserve_node],
+        args_from={"reservation_result": reserve_node},
+        node_id="shipment",
+    )
+    reveal_type(shipment_node)  # TaskNode[Shipment]
+
+    notify_node: TaskNode[NotificationResult] = TaskNode(
+        function=send_notification,
+        waits_for=[shipment_node],
+        args_from={"shipment_result": shipment_node},
+        node_id="notify",
+    )
+    reveal_type(notify_node)  # TaskNode[NotificationResult]
+
+    return app.graph_workflow(
+        nodes=[
+            validate_node,
+            inventory_node,
+            cost_node,
+            address_node,
+            reserve_node,
+            shipment_node,
+            notify_node,
+        ],
+        output=notify_node,
         on_error=OnError.FAIL,
     )
 ```
@@ -168,20 +166,18 @@ class OrderProcessingWorkflow(WorkflowDefinition[NotificationResult]):
 ```python
 from horsies import Err, Failed, Ok, Succeeded
 
-spec = OrderProcessingWorkflow.build(app)
-reveal_type(spec)  # WorkflowSpec[NotificationResult]
+spec = order_processing.build(order=order)
+reveal_type(spec)  # GraphWorkflowSpec[NotificationResult]
 
 # start() returns Ok(handle) or Err(WorkflowStartError)
 match spec.start():
     case Err(start_error):
         print(f"Start failed: {start_error.code} - {start_error.message}")
     case Ok(handle):
-        reveal_type(handle)  # WorkflowHandle[NotificationResult]
+        reveal_type(handle)  # GraphWorkflowHandle[NotificationResult]
 
-        handle.get(wait_ms=30000)  # Wait for completion
-
-        # Type-safe result: ReadResult[NotificationResult, TaskError]
-        result = handle.result_for(OrderProcessingWorkflow.notify)
+        # Wait for completion; type-safe result: ReadResult[NotificationResult, TaskError]
+        result = handle.get(wait_ms=30000)
         reveal_type(result)  # ReadResult[NotificationResult, TaskError]
 
         match result:
@@ -197,14 +193,16 @@ match spec.start():
 
 ## Imperative Workflow
 
-Define nodes within a function scope, then pass to `app.workflow()`:
+Define nodes within a function scope, then pass to `app.graph_workflow()`:
 
 <!-- check: skip partial -- uses names that the page does not define -->
 ```python
-from horsies import Err, Failed, Ok, Succeeded
+from horsies import Err, Failed, GraphWorkflowSpec, OnError, Ok, Succeeded
 
-def start_order_processing(order: Order) -> None:
-    """Start the order processing workflow."""
+
+@app.graph_workflow_builder("order_processing_inline")
+def order_processing_inline(*, order: Order) -> GraphWorkflowSpec[NotificationResult]:
+    """Build the order processing workflow."""
     validate_node: TaskNode[ValidatedOrder] = TaskNode(
         function=validate_order,
         kwargs={'order': order},
@@ -259,8 +257,7 @@ def start_order_processing(order: Order) -> None:
     )
     reveal_type(notify_node)  # TaskNode[NotificationResult]
 
-    spec = app.workflow(
-        name="order_processing",
+    return app.graph_workflow(
         nodes=[
             validate_node,
             inventory_node,
@@ -270,23 +267,25 @@ def start_order_processing(order: Order) -> None:
             shipment_node,
             notify_node,
         ],
-        definition_key="myapp.order_processing.v1",
         output=notify_node,
         on_error=OnError.FAIL,
     )
-    reveal_type(spec)  # WorkflowSpec
+
+
+def start_order_processing(order: Order) -> None:
+    """Start the order processing workflow."""
+    spec = order_processing_inline.build(order=order)
+    reveal_type(spec)  # GraphWorkflowSpec[NotificationResult]
 
     match spec.start():
         case Err(start_error):
             raise RuntimeError(start_error.message)
         case Ok(handle):
             pass
-    reveal_type(handle)  # WorkflowHandle[NotificationResult]
-
-    handle.get(wait_ms=30000)
+    reveal_type(handle)  # GraphWorkflowHandle[NotificationResult]
 
     # Type-safe result access
-    result = handle.result_for(notify_node)
+    result = handle.get(wait_ms=30000)
     reveal_type(result)  # ReadResult[NotificationResult, TaskError]
 
     match result:
@@ -304,7 +303,7 @@ def start_order_processing(order: Order) -> None:
 
 `args_from` injects upstream `TaskOutcome` values as keyword arguments into the receiving task function: `Succeeded(value)` or `Failed(task_error)`. Use `match` to get the value or the error:
 
-**Note:** When using `args_from` or `workflow_context_from`, positional `args` are not allowed. Put static inputs in `kwargs` instead.
+**Note:** When using `args_from` or `graph_context_from`, positional `args` are not allowed. Put static inputs in `kwargs` instead.
 
 <!-- check: skip partial -- uses names that the page does not define -->
 ```python

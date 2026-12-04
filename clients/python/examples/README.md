@@ -127,13 +127,13 @@ validate_order
   \-> authorize_payment              (waits for every reservation)
          |- pick_pack
          |- generate_invoice         (timeout_ms = 8 s)
-         \-> SubWorkflow: shipping(courier, express)
+         \-> child graph: shipping(courier, express)
                 \-> capture_payment  (args_from = authorize_payment)
                       \-> send_order_email  (allow_failed_dependencies=True)
 ```
 
 `shipping` is a child workflow in its own right — its own run, its own graph,
-its own node results — parameterized per order through `build_with`.
+its own node results — parameterized per order through the inputs of its builder.
 
 `send_order_email` is the recovery handler. It runs whether the capture
 completed, failed, or was skipped, reads the upstream `TaskOutcome`, and picks
@@ -244,8 +244,8 @@ is a thing to look at in the dashboard, not a claim to take on trust.
 | `timeout_ms` | `generate_invoice`, 8 s | `TASK_TIMEOUT`, one child restarts, other tasks continue |
 | `good_until` / EXPIRED | `flash-sale` sends 80 price updates with a 45 s deadline onto a 2-slot queue | ~48 of them EXPIRED, which is not FAILED |
 | Domain error codes | `CARD_DECLINED`, `INSUFFICIENT_STOCK`, `DAMAGED_ITEM`, and the rest | the error-code facet |
-| Class-based `WorkflowDefinition` + `build_with` | `order_fulfillment`, per order | a DAG whose shape follows the order's lines |
-| `SubWorkflowNode` | `shipping`, parameterized per order | a child run with its own graph |
+| `@app.graph_workflow_builder` with typed inputs | `order_fulfillment`, per order | a DAG whose shape follows the order's lines |
+| Child graph node (`builder.node()()`) | `shipping`, parameterized per order | a child run with its own graph |
 | `args_from` | `capture_payment` takes the authorization | node detail shows what was injected |
 | `from_node` | `daily_report`, functional style | the same wiring, one call shorter |
 | `allow_failed_dependencies` | `send_order_email`, `restock_or_writeoff` | a COMPLETED node under a FAILED one |

@@ -6,14 +6,14 @@
       \\-> authorize_payment              (waits for every reservation)
              |- pick_pack
              |- generate_invoice
-             \\-> SubWorkflow: shipping(courier, express)
+             \\-> child graph: shipping(courier, express)
                     \\-> capture_payment  (args_from = authorize_payment)
                           \\-> send_order_email  (allow_failed_dependencies=True)
 
 The shape changes per order: an order with three lines fans out three
 reservations, and the courier and express flag come from the order id. That is
-why the DAG is built in `build_with` rather than declared as class attributes —
-every call returns a fresh spec.
+why the DAG is built in a builder function rather than declared at module
+level — every call returns a fresh spec.
 
 Failure semantics, all visible in the graph view:
 
@@ -30,14 +30,11 @@ Failure semantics, all visible in the graph view:
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Any, Final
+from typing import Final
 
 from horsies import (
-    Horsies,
     OnError,
-    SubWorkflowNode,
     TaskNode,
-    WorkflowDefinition,
     GraphWorkflowSpec,
 )
 
@@ -48,93 +45,7 @@ from ..tasks.inventory import reserve_stock
 from ..tasks.notify import send_order_email
 from ..tasks.orders import generate_invoice, pick_pack, validate_order
 from ..tasks.payments import authorize_payment, capture_payment
-from .shipping import ShippingWorkflow
-
-
-class OrderFulfillment(WorkflowDefinition[PaymentCapture]):
-    """Fulfillment for one order. Output is the settled capture."""
-
-    name = 'order_fulfillment'
-    definition_key = 'acme.order_fulfillment.v1'
-
-    @classmethod
-    def build_with(
-        cls,
-        app: Horsies,
-        order: Order,
-        *_args: Any,
-        **_kwargs: Any,
-    ) -> GraphWorkflowSpec[PaymentCapture]:
-        """Build a fresh spec shaped by this order's lines."""
-        order_id = order.order_id
-        validate = TaskNode(
-            function=validate_order,
-            kwargs={'order_id': order_id},
-            node_id='validate_order',
-        )
-        reservations = [
-            TaskNode(
-                function=reserve_stock,
-                kwargs={
-                    'order_id': order_id,
-                    'line_no': line.line_no,
-                    'sku': line.sku,
-                    'quantity': line.quantity,
-                },
-                waits_for=[validate],
-                node_id=f'reserve_stock_{line.line_no}',
-            )
-            for line in order.lines
-        ]
-        authorize = TaskNode(
-            function=authorize_payment,
-            kwargs={'order_id': order_id, 'amount_cents': order.total_cents},
-            waits_for=reservations,
-            node_id='authorize_payment',
-        )
-        pick = TaskNode(
-            function=pick_pack,
-            kwargs={'order_id': order_id},
-            waits_for=[authorize],
-            node_id='pick_pack',
-        )
-        invoice = TaskNode(
-            function=generate_invoice,
-            kwargs={'order_id': order_id},
-            waits_for=[authorize],
-            node_id='generate_invoice',
-        )
-        shipping = SubWorkflowNode(
-            workflow_definition=ShippingWorkflow,
-            kwargs={
-                'order_id': order_id,
-                'courier': simulate.choice(tuning.COURIERS, order_id, 'courier'),
-                'express': simulate.draw(tuning.EXPRESS_RATE, order_id, 'express'),
-            },
-            waits_for=[pick, invoice],
-            node_id='shipping',
-        )
-        capture = TaskNode(
-            function=capture_payment,
-            kwargs={'order_id': order_id},
-            waits_for=[shipping, authorize],
-            args_from={'authorization': authorize},
-            node_id='capture_payment',
-        )
-        email = TaskNode(
-            function=send_order_email,
-            kwargs={'order_id': order_id},
-            waits_for=[capture],
-            args_from={'capture': capture},
-            allow_failed_dependencies=True,
-            node_id='send_order_email',
-        )
-        return app.workflow(
-            name=cls.name,
-            nodes=[validate, *reservations, authorize, pick, invoice, shipping, capture, email],
-            on_error=OnError.FAIL,
-            output=capture,
-        )
+from .shipping import shipping_workflow
 
 
 _CHECK_ORDER: Final[Order] = Order(
@@ -157,12 +68,81 @@ _CHECK_ORDER: Final[Order] = Order(
 """Widest shape the builder can produce, used by `horsies check`."""
 
 
-@app.check_workflow_builder(cases=[{'order': _CHECK_ORDER}])
+@app.graph_workflow_builder('order_fulfillment')
 def build_order_fulfillment(*, order: Order) -> GraphWorkflowSpec[PaymentCapture]:
-    """Build the fulfillment DAG for one order.
+    """Fulfillment for one order, shaped by its lines. Output is the settled
+    capture.
 
-    Registered as a workflow builder so `horsies check` executes it and
+    Registered as a graph workflow builder so `horsies check` executes it and
     validates the whole graph — including the shipping child — without a
     database or a worker.
     """
-    return OrderFulfillment.build_with(app, order=order)
+    order_id = order.order_id
+    validate = TaskNode(
+        function=validate_order,
+        kwargs={'order_id': order_id},
+        node_id='validate_order',
+    )
+    reservations = [
+        TaskNode(
+            function=reserve_stock,
+            kwargs={
+                'order_id': order_id,
+                'line_no': line.line_no,
+                'sku': line.sku,
+                'quantity': line.quantity,
+            },
+            waits_for=[validate],
+            node_id=f'reserve_stock_{line.line_no}',
+        )
+        for line in order.lines
+    ]
+    authorize = TaskNode(
+        function=authorize_payment,
+        kwargs={'order_id': order_id, 'amount_cents': order.total_cents},
+        waits_for=reservations,
+        node_id='authorize_payment',
+    )
+    pick = TaskNode(
+        function=pick_pack,
+        kwargs={'order_id': order_id},
+        waits_for=[authorize],
+        node_id='pick_pack',
+    )
+    invoice = TaskNode(
+        function=generate_invoice,
+        kwargs={'order_id': order_id},
+        waits_for=[authorize],
+        node_id='generate_invoice',
+    )
+    shipping = shipping_workflow.node(
+        node_id='shipping',
+        waits_for=[pick, invoice],
+    )(
+        order_id=order_id,
+        courier=simulate.choice(tuning.COURIERS, order_id, 'courier'),
+        express=simulate.draw(tuning.EXPRESS_RATE, order_id, 'express'),
+    )
+    capture = TaskNode(
+        function=capture_payment,
+        kwargs={'order_id': order_id},
+        waits_for=[shipping, authorize],
+        args_from={'authorization': authorize},
+        node_id='capture_payment',
+    )
+    email = TaskNode(
+        function=send_order_email,
+        kwargs={'order_id': order_id},
+        waits_for=[capture],
+        args_from={'capture': capture},
+        allow_failed_dependencies=True,
+        node_id='send_order_email',
+    )
+    return app.graph_workflow(
+        nodes=[validate, *reservations, authorize, pick, invoice, shipping, capture, email],
+        on_error=OnError.FAIL,
+        output=capture,
+    )
+
+
+build_order_fulfillment.add_check_case(order=_CHECK_ORDER)

@@ -1,14 +1,16 @@
 """Workflow task definitions for e2e tests (Layer 4-6).
 
-IMPORTANT: TaskNode and GraphWorkflowSpec instances MUST be at module scope
-for the worker process to resolve TaskNode.index correctly.
+Each graph is a module-level graph workflow builder, so that the worker
+process registers the same builders as the test process. A task that reads a
+node of its own graph by key uses the node id constant that the builder also
+sets on the node.
 """
 
 from __future__ import annotations
 
 import time
 from datetime import datetime, timedelta, timezone
-from typing import Annotated, Any, Literal, TypeAlias
+from typing import Annotated, Literal, TypeAlias
 
 from pydantic import BaseModel, Field
 
@@ -16,18 +18,35 @@ from horsies.core.codec.json_value import JsonValue
 from horsies.core.models.outcome import Failed, Succeeded, TaskOutcome
 from horsies.core.models.tasks import ChildRunFailure, TaskError
 from horsies.core.types.result import Err, Ok, Result
-from horsies.core.models.workflow import TaskNode, SuccessPolicy, SuccessCase
+from horsies.core.models.workflow import (
+    GraphWorkflowSpec,
+    NodeKey,
+    NoGraphOutput,
+    SuccessCase,
+    SuccessPolicy,
+    TaskNode,
+)
 
 from tests.e2e.tasks.instance import app
 
 
-def _workflow(*, name: str, tasks: list[Any], **kwargs: Any) -> Any:
-    return app.workflow(
-        name=name,
-        nodes=tasks,
-        definition_key=f'tests.e2e.tasks.workflows.{name}.v1',
-        **kwargs,
-    )
+CTX_SINGLE_SOURCE_ID = 'e2e_ctx_single_source'
+CTX_MULTI_SOURCE_A_ID = 'e2e_ctx_multi_source_a'
+CTX_MULTI_SOURCE_B_ID = 'e2e_ctx_multi_source_b'
+DUAL_SOURCE_ID = 'e2e_dual_source'
+SUB_SUCCESS_CTX_CHILD_ID = 'e2e_sub_success_ctx_child'
+SUB_FAILURE_PROBE_CHILD_ID = 'e2e_sub_failure_probe_child'
+"""Node ids that a task reads from its graph context."""
+
+SUB_SUCCESS_CHILD_ID = 'e2e_sub_success_child'
+SUB_FAILURE_CHILD_ID = 'e2e_sub_failure_child'
+SUB_OUTPUTLESS_OK_ID = 'e2e_sub_outputless_ok'
+SUB_OUTPUTLESS_FAIL_CHILD_ID = 'e2e_sub_outputless_fail_child'
+SUB_PARALLEL_OK_CHILD_ID = 'e2e_sub_parallel_ok_child'
+SUB_PARALLEL_FAIL_CHILD_ID = 'e2e_sub_parallel_fail_child'
+SUB_FAILED_INPUT_SOURCE_ID = 'e2e_sub_failed_input_source'
+SUB_FAILED_INPUT_CHILD_ID = 'e2e_sub_failed_input_child'
+"""Node ids that a test reads from the results of a run."""
 
 
 # =============================================================================
@@ -70,55 +89,55 @@ def fail_task(*, error_code: str) -> Result[int, TaskError]:
 # L4.1: Linear Chain (A → B → C)
 # =============================================================================
 
-node_linear_a = TaskNode(function=step_task, kwargs={"step": 'A'})
-node_linear_b = TaskNode(function=step_task, kwargs={"step": 'B'}, waits_for=[node_linear_a])
-node_linear_c = TaskNode(function=step_task, kwargs={"step": 'C'}, waits_for=[node_linear_b])
-
-spec_linear = _workflow(
-    name='e2e_linear',
-    tasks=[node_linear_a, node_linear_b, node_linear_c],
-)
+@app.graph_workflow_builder('e2e_linear')
+def builder_linear() -> GraphWorkflowSpec[NoGraphOutput]:
+    node_linear_a = TaskNode(function=step_task, kwargs={"step": 'A'})
+    node_linear_b = TaskNode(function=step_task, kwargs={"step": 'B'}, waits_for=[node_linear_a])
+    node_linear_c = TaskNode(function=step_task, kwargs={"step": 'C'}, waits_for=[node_linear_b])
+    return app.graph_workflow(
+        nodes=[node_linear_a, node_linear_b, node_linear_c],
+    )
 
 
 # =============================================================================
 # L4.2: Fan-Out (root → B, C, D)
 # =============================================================================
 
-node_fanout_root = TaskNode(function=step_task, kwargs={"step": 'root'})
-node_fanout_b = TaskNode(
-    function=slow_step_task, kwargs={"step": 'B', 'delay_ms': 500},
-    waits_for=[node_fanout_root],
-)
-node_fanout_c = TaskNode(
-    function=slow_step_task, kwargs={"step": 'C', 'delay_ms': 500},
-    waits_for=[node_fanout_root],
-)
-node_fanout_d = TaskNode(
-    function=slow_step_task, kwargs={"step": 'D', 'delay_ms': 500},
-    waits_for=[node_fanout_root],
-)
-
-spec_fanout = _workflow(
-    name='e2e_fanout',
-    tasks=[node_fanout_root, node_fanout_b, node_fanout_c, node_fanout_d],
-)
+@app.graph_workflow_builder('e2e_fanout')
+def builder_fanout() -> GraphWorkflowSpec[NoGraphOutput]:
+    node_fanout_root = TaskNode(function=step_task, kwargs={"step": 'root'})
+    node_fanout_b = TaskNode(
+        function=slow_step_task, kwargs={"step": 'B', 'delay_ms': 500},
+        waits_for=[node_fanout_root],
+    )
+    node_fanout_c = TaskNode(
+        function=slow_step_task, kwargs={"step": 'C', 'delay_ms': 500},
+        waits_for=[node_fanout_root],
+    )
+    node_fanout_d = TaskNode(
+        function=slow_step_task, kwargs={"step": 'D', 'delay_ms': 500},
+        waits_for=[node_fanout_root],
+    )
+    return app.graph_workflow(
+        nodes=[node_fanout_root, node_fanout_b, node_fanout_c, node_fanout_d],
+    )
 
 
 # =============================================================================
 # L4.3: Fan-In (A, B, C → AGG)
 # =============================================================================
 
-node_fanin_a = TaskNode(function=slow_step_task, kwargs={"step": 'A', 'delay_ms': 200})
-node_fanin_b = TaskNode(function=slow_step_task, kwargs={"step": 'B', 'delay_ms': 400})
-node_fanin_c = TaskNode(function=slow_step_task, kwargs={"step": 'C', 'delay_ms': 600})
-node_fanin_agg = TaskNode(
-    function=step_task, kwargs={"step": 'AGG'}, waits_for=[node_fanin_a, node_fanin_b, node_fanin_c]
-)
-
-spec_fanin = _workflow(
-    name='e2e_fanin',
-    tasks=[node_fanin_a, node_fanin_b, node_fanin_c, node_fanin_agg],
-)
+@app.graph_workflow_builder('e2e_fanin')
+def builder_fanin() -> GraphWorkflowSpec[NoGraphOutput]:
+    node_fanin_a = TaskNode(function=slow_step_task, kwargs={"step": 'A', 'delay_ms': 200})
+    node_fanin_b = TaskNode(function=slow_step_task, kwargs={"step": 'B', 'delay_ms': 400})
+    node_fanin_c = TaskNode(function=slow_step_task, kwargs={"step": 'C', 'delay_ms': 600})
+    node_fanin_agg = TaskNode(
+        function=step_task, kwargs={"step": 'AGG'}, waits_for=[node_fanin_a, node_fanin_b, node_fanin_c]
+    )
+    return app.graph_workflow(
+        nodes=[node_fanin_a, node_fanin_b, node_fanin_c, node_fanin_agg],
+    )
 
 
 # =============================================================================
@@ -133,48 +152,48 @@ def join_barrier_task() -> Result[None, TaskError]:
     return Ok(None)
 
 
-node_wide_fanin_sources = [
-    TaskNode(
-        function=slow_step_task,
-        kwargs={'step': f'wide_{idx}', 'delay_ms': 250},
-        node_id=f'wide_source_{idx}',
+@app.graph_workflow_builder('e2e_wide_fanin_join')
+def builder_wide_fanin_join() -> GraphWorkflowSpec[None]:
+    node_wide_fanin_sources = [
+        TaskNode(
+            function=slow_step_task,
+            kwargs={'step': f'wide_{idx}', 'delay_ms': 250},
+            node_id=f'wide_source_{idx}',
+        )
+        for idx in range(16)
+    ]
+    node_wide_fanin_join = TaskNode(
+        function=join_barrier_task,
+        waits_for=node_wide_fanin_sources,
+        node_id='wide_join_barrier',
     )
-    for idx in range(16)
-]
-node_wide_fanin_join = TaskNode(
-    function=join_barrier_task,
-    waits_for=node_wide_fanin_sources,
-    node_id='wide_join_barrier',
-)
-
-spec_wide_fanin_join = _workflow(
-    name='e2e_wide_fanin_join',
-    tasks=[*node_wide_fanin_sources, node_wide_fanin_join],
-    output=node_wide_fanin_join,
-)
+    return app.graph_workflow(
+        nodes=[*node_wide_fanin_sources, node_wide_fanin_join],
+        output=node_wide_fanin_join,
+    )
 
 
 # =============================================================================
 # L4.4: Diamond (A → B, C → D)
 # =============================================================================
 
-node_diamond_a = TaskNode(function=step_task, kwargs={"step": 'A'})
-node_diamond_b = TaskNode(
-    function=slow_step_task, kwargs={"step": 'B', 'delay_ms': 200},
-    waits_for=[node_diamond_a],
-)
-node_diamond_c = TaskNode(
-    function=slow_step_task, kwargs={"step": 'C', 'delay_ms': 400},
-    waits_for=[node_diamond_a],
-)
-node_diamond_d = TaskNode(
-    function=step_task, kwargs={"step": 'D'}, waits_for=[node_diamond_b, node_diamond_c]
-)
-
-spec_diamond = _workflow(
-    name='e2e_diamond',
-    tasks=[node_diamond_a, node_diamond_b, node_diamond_c, node_diamond_d],
-)
+@app.graph_workflow_builder('e2e_diamond')
+def builder_diamond() -> GraphWorkflowSpec[NoGraphOutput]:
+    node_diamond_a = TaskNode(function=step_task, kwargs={"step": 'A'})
+    node_diamond_b = TaskNode(
+        function=slow_step_task, kwargs={"step": 'B', 'delay_ms': 200},
+        waits_for=[node_diamond_a],
+    )
+    node_diamond_c = TaskNode(
+        function=slow_step_task, kwargs={"step": 'C', 'delay_ms': 400},
+        waits_for=[node_diamond_a],
+    )
+    node_diamond_d = TaskNode(
+        function=step_task, kwargs={"step": 'D'}, waits_for=[node_diamond_b, node_diamond_c]
+    )
+    return app.graph_workflow(
+        nodes=[node_diamond_a, node_diamond_b, node_diamond_c, node_diamond_d],
+    )
 
 
 # =============================================================================
@@ -189,136 +208,136 @@ spec_diamond = _workflow(
 #     G
 # =============================================================================
 
-node_complex_a = TaskNode(function=step_task, kwargs={"step": 'A'})
-node_complex_b = TaskNode(function=step_task, kwargs={"step": 'B'}, waits_for=[node_complex_a])
-node_complex_c = TaskNode(function=step_task, kwargs={"step": 'C'}, waits_for=[node_complex_a])
-node_complex_d = TaskNode(function=step_task, kwargs={"step": 'D'}, waits_for=[node_complex_a])
-node_complex_e = TaskNode(
-    function=step_task, kwargs={"step": 'E'}, waits_for=[node_complex_b, node_complex_c]
-)
-node_complex_f = TaskNode(
-    function=step_task, kwargs={"step": 'F'}, waits_for=[node_complex_c, node_complex_d]
-)
-node_complex_g = TaskNode(
-    function=step_task, kwargs={"step": 'G'}, waits_for=[node_complex_e, node_complex_f]
-)
-
-spec_complex = _workflow(
-    name='e2e_complex_dag',
-    tasks=[
-        node_complex_a,
-        node_complex_b,
-        node_complex_c,
-        node_complex_d,
-        node_complex_e,
-        node_complex_f,
-        node_complex_g,
-    ],
-)
+@app.graph_workflow_builder('e2e_complex_dag')
+def builder_complex() -> GraphWorkflowSpec[NoGraphOutput]:
+    node_complex_a = TaskNode(function=step_task, kwargs={"step": 'A'})
+    node_complex_b = TaskNode(function=step_task, kwargs={"step": 'B'}, waits_for=[node_complex_a])
+    node_complex_c = TaskNode(function=step_task, kwargs={"step": 'C'}, waits_for=[node_complex_a])
+    node_complex_d = TaskNode(function=step_task, kwargs={"step": 'D'}, waits_for=[node_complex_a])
+    node_complex_e = TaskNode(
+        function=step_task, kwargs={"step": 'E'}, waits_for=[node_complex_b, node_complex_c]
+    )
+    node_complex_f = TaskNode(
+        function=step_task, kwargs={"step": 'F'}, waits_for=[node_complex_c, node_complex_d]
+    )
+    node_complex_g = TaskNode(
+        function=step_task, kwargs={"step": 'G'}, waits_for=[node_complex_e, node_complex_f]
+    )
+    return app.graph_workflow(
+        nodes=[
+            node_complex_a,
+            node_complex_b,
+            node_complex_c,
+            node_complex_d,
+            node_complex_e,
+            node_complex_f,
+            node_complex_g,
+        ],
+    )
 
 
 # =============================================================================
 # L4.6: Output Task (explicit output vs default terminal results)
 # =============================================================================
 
-node_output_step1 = TaskNode(function=step_task, kwargs={"step": 'step1'})
-node_output_step2 = TaskNode(
-    function=step_task, kwargs={"step": 'step2'}, waits_for=[node_output_step1]
-)
-node_output_final = TaskNode(function=final_result_task, waits_for=[node_output_step2])
-
-spec_output = _workflow(
-    name='e2e_output',
-    tasks=[node_output_step1, node_output_step2, node_output_final],
-    output=node_output_final,
-)
+@app.graph_workflow_builder('e2e_output')
+def builder_output() -> GraphWorkflowSpec[dict[str, JsonValue]]:
+    node_output_step1 = TaskNode(function=step_task, kwargs={"step": 'step1'})
+    node_output_step2 = TaskNode(
+        function=step_task, kwargs={"step": 'step2'}, waits_for=[node_output_step1]
+    )
+    node_output_final = TaskNode(function=final_result_task, waits_for=[node_output_step2])
+    return app.graph_workflow(
+        nodes=[node_output_step1, node_output_step2, node_output_final],
+        output=node_output_final,
+    )
 
 
 # =============================================================================
 # L4.8: Single-Node Workflow (boundary)
 # =============================================================================
 
-node_single = TaskNode(function=step_task, kwargs={"step": 'ONLY'})
-
-spec_single_node = _workflow(
-    name='e2e_single_node',
-    tasks=[node_single],
-)
+@app.graph_workflow_builder('e2e_single_node')
+def builder_single_node() -> GraphWorkflowSpec[NoGraphOutput]:
+    node_single = TaskNode(function=step_task, kwargs={"step": 'ONLY'})
+    return app.graph_workflow(
+        nodes=[node_single],
+    )
 
 
 # =============================================================================
 # L4.9: Linear Failure Cascade (A → B(fail) → C(skipped))
 # =============================================================================
 
-node_lfm_a = TaskNode(function=step_task, kwargs={"step": 'A'})
-node_lfm_b = TaskNode(function=fail_task, kwargs={"error_code": 'MID_FAIL'}, waits_for=[node_lfm_a])
-node_lfm_c = TaskNode(function=step_task, kwargs={"step": 'C'}, waits_for=[node_lfm_b])
-
-spec_linear_fail_mid = _workflow(
-    name='e2e_linear_fail_mid',
-    tasks=[node_lfm_a, node_lfm_b, node_lfm_c],
-)
+@app.graph_workflow_builder('e2e_linear_fail_mid')
+def builder_linear_fail_mid() -> GraphWorkflowSpec[NoGraphOutput]:
+    node_lfm_a = TaskNode(function=step_task, kwargs={"step": 'A'})
+    node_lfm_b = TaskNode(function=fail_task, kwargs={"error_code": 'MID_FAIL'}, waits_for=[node_lfm_a])
+    node_lfm_c = TaskNode(function=step_task, kwargs={"step": 'C'}, waits_for=[node_lfm_b])
+    return app.graph_workflow(
+        nodes=[node_lfm_a, node_lfm_b, node_lfm_c],
+    )
 
 
 # =============================================================================
 # L4.10: Fan-Out with One Failing Branch (root → B(fail), C, D)
 # =============================================================================
 
-node_fof_root = TaskNode(function=step_task, kwargs={"step": 'root'})
-node_fof_b = TaskNode(
-    function=fail_task, kwargs={"error_code": 'BRANCH_FAIL'}, waits_for=[node_fof_root],
-)
-node_fof_c = TaskNode(
-    function=slow_step_task, kwargs={"step": 'C', 'delay_ms': 300},
-    waits_for=[node_fof_root],
-)
-node_fof_d = TaskNode(
-    function=slow_step_task, kwargs={"step": 'D', 'delay_ms': 300},
-    waits_for=[node_fof_root],
-)
-
-spec_fanout_one_fail = _workflow(
-    name='e2e_fanout_one_fail',
-    tasks=[node_fof_root, node_fof_b, node_fof_c, node_fof_d],
-)
+@app.graph_workflow_builder('e2e_fanout_one_fail')
+def builder_fanout_one_fail() -> GraphWorkflowSpec[NoGraphOutput]:
+    node_fof_root = TaskNode(function=step_task, kwargs={"step": 'root'})
+    node_fof_b = TaskNode(
+        function=fail_task, kwargs={"error_code": 'BRANCH_FAIL'}, waits_for=[node_fof_root],
+    )
+    node_fof_c = TaskNode(
+        function=slow_step_task, kwargs={"step": 'C', 'delay_ms': 300},
+        waits_for=[node_fof_root],
+    )
+    node_fof_d = TaskNode(
+        function=slow_step_task, kwargs={"step": 'D', 'delay_ms': 300},
+        waits_for=[node_fof_root],
+    )
+    return app.graph_workflow(
+        nodes=[node_fof_root, node_fof_b, node_fof_c, node_fof_d],
+    )
 
 
 # =============================================================================
 # L4.11: Fan-In with Failing Dep (A(fail), B, C → AGG(skipped))
 # =============================================================================
 
-node_fif_a = TaskNode(function=fail_task, kwargs={"error_code": 'FI_FAIL'})
-node_fif_b = TaskNode(function=slow_step_task, kwargs={"step": 'B', 'delay_ms': 200})
-node_fif_c = TaskNode(function=slow_step_task, kwargs={"step": 'C', 'delay_ms': 200})
-node_fif_agg = TaskNode(
-    function=step_task, kwargs={"step": 'AGG'},
-    waits_for=[node_fif_a, node_fif_b, node_fif_c],
-)
-
-spec_fanin_one_fail = _workflow(
-    name='e2e_fanin_one_fail',
-    tasks=[node_fif_a, node_fif_b, node_fif_c, node_fif_agg],
-)
+@app.graph_workflow_builder('e2e_fanin_one_fail')
+def builder_fanin_one_fail() -> GraphWorkflowSpec[NoGraphOutput]:
+    node_fif_a = TaskNode(function=fail_task, kwargs={"error_code": 'FI_FAIL'})
+    node_fif_b = TaskNode(function=slow_step_task, kwargs={"step": 'B', 'delay_ms': 200})
+    node_fif_c = TaskNode(function=slow_step_task, kwargs={"step": 'C', 'delay_ms': 200})
+    node_fif_agg = TaskNode(
+        function=step_task, kwargs={"step": 'AGG'},
+        waits_for=[node_fif_a, node_fif_b, node_fif_c],
+    )
+    return app.graph_workflow(
+        nodes=[node_fif_a, node_fif_b, node_fif_c, node_fif_agg],
+    )
 
 
 # =============================================================================
 # L4.12-13: Slow Linear (cancellation + timeout tests)
 # =============================================================================
 
-node_slow_a = TaskNode(function=slow_step_task, kwargs={"step": 'A', 'delay_ms': 200})
-node_slow_b = TaskNode(
-    function=slow_step_task, kwargs={"step": 'B', 'delay_ms': 1000},
-    waits_for=[node_slow_a],
-)
-node_slow_c = TaskNode(
-    function=slow_step_task, kwargs={"step": 'C', 'delay_ms': 1000},
-    waits_for=[node_slow_b],
-)
-
-spec_slow_linear = _workflow(
-    name='e2e_slow_linear',
-    tasks=[node_slow_a, node_slow_b, node_slow_c],
-)
+@app.graph_workflow_builder('e2e_slow_linear')
+def builder_slow_linear() -> GraphWorkflowSpec[NoGraphOutput]:
+    node_slow_a = TaskNode(function=slow_step_task, kwargs={"step": 'A', 'delay_ms': 200})
+    node_slow_b = TaskNode(
+        function=slow_step_task, kwargs={"step": 'B', 'delay_ms': 1000},
+        waits_for=[node_slow_a],
+    )
+    node_slow_c = TaskNode(
+        function=slow_step_task, kwargs={"step": 'C', 'delay_ms': 1000},
+        waits_for=[node_slow_b],
+    )
+    return app.graph_workflow(
+        nodes=[node_slow_a, node_slow_b, node_slow_c],
+    )
 
 
 # =============================================================================
@@ -392,7 +411,7 @@ def ctx_reader_task(
         return Err(
             TaskError(code='NO_CTX', message='GraphContext not provided')
         )
-    match graph_context.result_for(node_ctx_a.key()):
+    match graph_context.result_for(NodeKey[int](CTX_SINGLE_SOURCE_ID)):
         case Succeeded(value):
             return Ok(value)
         case Failed(error):
@@ -430,8 +449,8 @@ def ctx_sum_task(
         return Err(
             TaskError(code='NO_CTX', message='GraphContext not provided')
         )
-    first = graph_context.result_for(node_ctx_multi_a.key())
-    second = graph_context.result_for(node_ctx_multi_b.key())
+    first = graph_context.result_for(NodeKey[int](CTX_MULTI_SOURCE_A_ID))
+    second = graph_context.result_for(NodeKey[int](CTX_MULTI_SOURCE_B_ID))
     match first:
         case Failed(error):
             return Err(error)
@@ -536,7 +555,7 @@ def dual_reader_task(
         return Err(
             TaskError(code='NO_CTX', message='GraphContext not provided'),
         )
-    match graph_context.result_for(node_dual_a.key()):
+    match graph_context.result_for(NodeKey[int](DUAL_SOURCE_ID)):
         case Failed(error):
             return Err(error)
         case Succeeded(ctx_value):
@@ -547,147 +566,159 @@ def dual_reader_task(
 # L5.1: args_from single dependency (A → B)
 # =============================================================================
 
-node_df_a = TaskNode(function=produce_int_task, kwargs={"value": 5})
-node_df_b = TaskNode(
-    function=double_task,
-    node_id='e2e_wf_double',
-    waits_for=[node_df_a],
-    args_from={'input_result': node_df_a},
-)
-
-spec_args_from_single = _workflow(
-    name='e2e_args_from_single',
-    tasks=[node_df_a, node_df_b],
-)
+@app.graph_workflow_builder('e2e_args_from_single')
+def builder_args_from_single() -> GraphWorkflowSpec[NoGraphOutput]:
+    node_df_a = TaskNode(function=produce_int_task, kwargs={"value": 5})
+    node_df_b = TaskNode(
+        function=double_task,
+        node_id='e2e_wf_double',
+        waits_for=[node_df_a],
+        args_from={'input_result': node_df_a},
+    )
+    return app.graph_workflow(
+        nodes=[node_df_a, node_df_b],
+    )
 
 
 # =============================================================================
 # L5.2: args_from multiple dependencies (A, B → C)
 # =============================================================================
 
-node_df_multi_a = TaskNode(function=produce_int_task, kwargs={"value": 10})
-node_df_multi_b = TaskNode(function=produce_int_task, kwargs={"value": 20})
-node_df_multi_c = TaskNode(
-    function=sum_two_task,
-    node_id='e2e_wf_sum_two',
-    waits_for=[node_df_multi_a, node_df_multi_b],
-    args_from={'first': node_df_multi_a, 'second': node_df_multi_b},
-)
-
-spec_args_from_multi = _workflow(
-    name='e2e_args_from_multi',
-    tasks=[node_df_multi_a, node_df_multi_b, node_df_multi_c],
-)
+@app.graph_workflow_builder('e2e_args_from_multi')
+def builder_args_from_multi() -> GraphWorkflowSpec[NoGraphOutput]:
+    node_df_multi_a = TaskNode(function=produce_int_task, kwargs={"value": 10})
+    node_df_multi_b = TaskNode(function=produce_int_task, kwargs={"value": 20})
+    node_df_multi_c = TaskNode(
+        function=sum_two_task,
+        node_id='e2e_wf_sum_two',
+        waits_for=[node_df_multi_a, node_df_multi_b],
+        args_from={'first': node_df_multi_a, 'second': node_df_multi_b},
+    )
+    return app.graph_workflow(
+        nodes=[node_df_multi_a, node_df_multi_b, node_df_multi_c],
+    )
 
 
 # =============================================================================
 # L5.3: graph_context result_for (A → B)
 # =============================================================================
 
-node_ctx_a = TaskNode(function=produce_int_task, kwargs={"value": 42})
-node_ctx_b = TaskNode(
-    function=ctx_reader_task,
-    node_id='e2e_wf_ctx_reader',
-    waits_for=[node_ctx_a],
-    graph_context_from=[node_ctx_a],
-)
-
-spec_ctx_single = _workflow(
-    name='e2e_ctx_single',
-    tasks=[node_ctx_a, node_ctx_b],
-)
+@app.graph_workflow_builder('e2e_ctx_single')
+def builder_ctx_single() -> GraphWorkflowSpec[NoGraphOutput]:
+    node_ctx_a = TaskNode(
+        function=produce_int_task,
+        node_id=CTX_SINGLE_SOURCE_ID,
+        kwargs={"value": 42},
+    )
+    node_ctx_b = TaskNode(
+        function=ctx_reader_task,
+        node_id='e2e_wf_ctx_reader',
+        waits_for=[node_ctx_a],
+        graph_context_from=[node_ctx_a],
+    )
+    return app.graph_workflow(
+        nodes=[node_ctx_a, node_ctx_b],
+    )
 
 
 # =============================================================================
 # L5.4: graph_context with multiple deps (A, B → C)
 # =============================================================================
 
-node_ctx_multi_a = TaskNode(function=produce_int_task, kwargs={"value": 100})
-node_ctx_multi_b = TaskNode(function=produce_int_task, kwargs={"value": 200})
-node_ctx_multi_c = TaskNode(
-    function=ctx_sum_task,
-    node_id='e2e_wf_ctx_sum',
-    waits_for=[node_ctx_multi_a, node_ctx_multi_b],
-    graph_context_from=[node_ctx_multi_a, node_ctx_multi_b],
-)
-
-spec_ctx_multi = _workflow(
-    name='e2e_ctx_multi',
-    tasks=[node_ctx_multi_a, node_ctx_multi_b, node_ctx_multi_c],
-)
+@app.graph_workflow_builder('e2e_ctx_multi')
+def builder_ctx_multi() -> GraphWorkflowSpec[NoGraphOutput]:
+    node_ctx_multi_a = TaskNode(
+        function=produce_int_task,
+        node_id=CTX_MULTI_SOURCE_A_ID,
+        kwargs={"value": 100},
+    )
+    node_ctx_multi_b = TaskNode(
+        function=produce_int_task,
+        node_id=CTX_MULTI_SOURCE_B_ID,
+        kwargs={"value": 200},
+    )
+    node_ctx_multi_c = TaskNode(
+        function=ctx_sum_task,
+        node_id='e2e_wf_ctx_sum',
+        waits_for=[node_ctx_multi_a, node_ctx_multi_b],
+        graph_context_from=[node_ctx_multi_a, node_ctx_multi_b],
+    )
+    return app.graph_workflow(
+        nodes=[node_ctx_multi_a, node_ctx_multi_b, node_ctx_multi_c],
+    )
 
 
 # =============================================================================
 # L5.5: FAILED propagation (A fails → B with allow_failed_dependencies)
 # =============================================================================
 
-node_failed_a = TaskNode(function=fail_with_task, kwargs={"error_code": 'DELIBERATE_FAIL'})
-node_failed_b = TaskNode(
-    function=check_upstream_skipped_task,  # Use task that returns success even with error input
-    node_id='e2e_wf_check_upstream_skipped',
-    waits_for=[node_failed_a],
-    args_from={'input_result': node_failed_a},
-    allow_failed_dependencies=True,
-)
-
-spec_failed_propagation = _workflow(
-    name='e2e_failed_propagation',
-    tasks=[node_failed_a, node_failed_b],
-    # Use success_policy: workflow succeeds if terminal task B completes
-    success_policy=SuccessPolicy(
-        cases=[SuccessCase(required=[node_failed_b])],
-        optional=[node_failed_a],  # A is expected to fail
-    ),
-)
+@app.graph_workflow_builder('e2e_failed_propagation')
+def builder_failed_propagation() -> GraphWorkflowSpec[NoGraphOutput]:
+    node_failed_a = TaskNode(function=fail_with_task, kwargs={"error_code": 'DELIBERATE_FAIL'})
+    node_failed_b = TaskNode(
+        function=check_upstream_skipped_task,  # Use task that returns success even with error input
+        node_id='e2e_wf_check_upstream_skipped',
+        waits_for=[node_failed_a],
+        args_from={'input_result': node_failed_a},
+        allow_failed_dependencies=True,
+    )
+    return app.graph_workflow(
+        nodes=[node_failed_a, node_failed_b],
+        # Use success_policy: workflow succeeds if terminal task B completes
+        success_policy=SuccessPolicy(
+            cases=[SuccessCase(required=[node_failed_b])],
+            optional=[node_failed_a],  # A is expected to fail
+        ),
+    )
 
 
 # =============================================================================
 # L5.6: SKIPPED propagation (A fails → B skipped → C sees UPSTREAM_SKIPPED)
 # =============================================================================
 
-node_skipped_a = TaskNode(function=fail_with_task, kwargs={"error_code": 'CAUSE_SKIP'})
-node_skipped_b = TaskNode(
-    function=passthrough_task, kwargs={"value": 999},
-    waits_for=[node_skipped_a],
-    # allow_failed_dependencies=False (default) means B will be SKIPPED when A fails
-)
-node_skipped_c = TaskNode(
-    function=check_upstream_skipped_task,
-    node_id='e2e_wf_check_upstream_skipped',
-    waits_for=[node_skipped_b],
-    args_from={'input_result': node_skipped_b},
-    allow_failed_dependencies=True,
-)
-
-spec_skipped_propagation = _workflow(
-    name='e2e_skipped_propagation',
-    tasks=[node_skipped_a, node_skipped_b, node_skipped_c],
-    # Use success_policy: workflow succeeds if terminal task C completes
-    success_policy=SuccessPolicy(
-        cases=[SuccessCase(required=[node_skipped_c])],
-        optional=[node_skipped_a, node_skipped_b],  # A fails, B gets skipped
-    ),
-)
+@app.graph_workflow_builder('e2e_skipped_propagation')
+def builder_skipped_propagation() -> GraphWorkflowSpec[NoGraphOutput]:
+    node_skipped_a = TaskNode(function=fail_with_task, kwargs={"error_code": 'CAUSE_SKIP'})
+    node_skipped_b = TaskNode(
+        function=passthrough_task, kwargs={"value": 999},
+        waits_for=[node_skipped_a],
+        # allow_failed_dependencies=False (default) means B will be SKIPPED when A fails
+    )
+    node_skipped_c = TaskNode(
+        function=check_upstream_skipped_task,
+        node_id='e2e_wf_check_upstream_skipped',
+        waits_for=[node_skipped_b],
+        args_from={'input_result': node_skipped_b},
+        allow_failed_dependencies=True,
+    )
+    return app.graph_workflow(
+        nodes=[node_skipped_a, node_skipped_b, node_skipped_c],
+        # Use success_policy: workflow succeeds if terminal task C completes
+        success_policy=SuccessPolicy(
+            cases=[SuccessCase(required=[node_skipped_c])],
+            optional=[node_skipped_a, node_skipped_b],  # A fails, B gets skipped
+        ),
+    )
 
 
 # =============================================================================
 # L5.7: Join + ctx deps terminal gating (A, B → C with join=any, ctx from B)
 # =============================================================================
 
-node_join_ctx_a = TaskNode(function=slow_step_task, kwargs={"step": 'A', 'delay_ms': 100})
-node_join_ctx_b = TaskNode(function=slow_step_task, kwargs={"step": 'B', 'delay_ms': 300})
-node_join_ctx_c = TaskNode(
-    function=ctx_reader_str_task,  # Use string reader since slow_step_task returns strings
-    node_id='e2e_wf_ctx_reader_str',
-    waits_for=[node_join_ctx_a, node_join_ctx_b],
-    graph_context_from=[node_join_ctx_b],  # C needs B's result
-    join='any',
-)
-
-spec_join_ctx_gating = _workflow(
-    name='e2e_join_ctx_gating',
-    tasks=[node_join_ctx_a, node_join_ctx_b, node_join_ctx_c],
-)
+@app.graph_workflow_builder('e2e_join_ctx_gating')
+def builder_join_ctx_gating() -> GraphWorkflowSpec[NoGraphOutput]:
+    node_join_ctx_a = TaskNode(function=slow_step_task, kwargs={"step": 'A', 'delay_ms': 100})
+    node_join_ctx_b = TaskNode(function=slow_step_task, kwargs={"step": 'B', 'delay_ms': 300})
+    node_join_ctx_c = TaskNode(
+        function=ctx_reader_str_task,  # Use string reader since slow_step_task returns strings
+        node_id='e2e_wf_ctx_reader_str',
+        waits_for=[node_join_ctx_a, node_join_ctx_b],
+        graph_context_from=[node_join_ctx_b],  # C needs B's result
+        join='any',
+    )
+    return app.graph_workflow(
+        nodes=[node_join_ctx_a, node_join_ctx_b, node_join_ctx_c],
+    )
 
 
 # =============================================================================
@@ -695,106 +726,110 @@ spec_join_ctx_gating = _workflow(
 #       A → {B, C} → D (D uses args_from from B and ctx for C)
 # =============================================================================
 
-node_mixed_a = TaskNode(function=produce_int_task, kwargs={"value": 7})
-node_mixed_b = TaskNode(
-    function=double_task,
-    waits_for=[node_mixed_a],
-    args_from={'input_result': node_mixed_a},
-)
-node_mixed_c = TaskNode(
-    function=produce_int_task, kwargs={"value": 3},
-    waits_for=[node_mixed_a],
-)
-node_mixed_d = TaskNode(
-    function=mixed_reader_task,
-    node_id='e2e_wf_mixed_reader',
-    waits_for=[node_mixed_b, node_mixed_c],
-    args_from={'from_args': node_mixed_b},
-    graph_context_from=[node_mixed_c],
-)
-
-spec_mixed_dataflow = _workflow(
-    name='e2e_mixed_dataflow',
-    tasks=[node_mixed_a, node_mixed_b, node_mixed_c, node_mixed_d],
-)
+@app.graph_workflow_builder('e2e_mixed_dataflow')
+def builder_mixed_dataflow() -> GraphWorkflowSpec[NoGraphOutput]:
+    node_mixed_a = TaskNode(function=produce_int_task, kwargs={"value": 7})
+    node_mixed_b = TaskNode(
+        function=double_task,
+        waits_for=[node_mixed_a],
+        args_from={'input_result': node_mixed_a},
+    )
+    node_mixed_c = TaskNode(
+        function=produce_int_task, kwargs={"value": 3},
+        waits_for=[node_mixed_a],
+    )
+    node_mixed_d = TaskNode(
+        function=mixed_reader_task,
+        node_id='e2e_wf_mixed_reader',
+        waits_for=[node_mixed_b, node_mixed_c],
+        args_from={'from_args': node_mixed_b},
+        graph_context_from=[node_mixed_c],
+    )
+    return app.graph_workflow(
+        nodes=[node_mixed_a, node_mixed_b, node_mixed_c, node_mixed_d],
+    )
 
 
 # =============================================================================
 # L5.9: Transitive args_from chain (A → B → C)
 # =============================================================================
 
-node_chain_a = TaskNode(function=produce_int_task, kwargs={"value": 3})
-node_chain_b = TaskNode(
-    function=double_task,
-    waits_for=[node_chain_a],
-    args_from={'input_result': node_chain_a},
-)
-node_chain_c = TaskNode(
-    function=double_task,
-    node_id='e2e_wf_double_chain',
-    waits_for=[node_chain_b],
-    args_from={'input_result': node_chain_b},
-)
-
-spec_args_from_chain = _workflow(
-    name='e2e_args_from_chain',
-    tasks=[node_chain_a, node_chain_b, node_chain_c],
-)
+@app.graph_workflow_builder('e2e_args_from_chain')
+def builder_args_from_chain() -> GraphWorkflowSpec[NoGraphOutput]:
+    node_chain_a = TaskNode(function=produce_int_task, kwargs={"value": 3})
+    node_chain_b = TaskNode(
+        function=double_task,
+        waits_for=[node_chain_a],
+        args_from={'input_result': node_chain_a},
+    )
+    node_chain_c = TaskNode(
+        function=double_task,
+        node_id='e2e_wf_double_chain',
+        waits_for=[node_chain_b],
+        args_from={'input_result': node_chain_b},
+    )
+    return app.graph_workflow(
+        nodes=[node_chain_a, node_chain_b, node_chain_c],
+    )
 
 
 # =============================================================================
 # L5.10: Failed dep with args_from, no success_policy (workflow FAILED)
 # =============================================================================
 
-node_fail_np_a = TaskNode(function=fail_with_task, kwargs={"error_code": 'DATAFLOW_FAIL'})
-node_fail_np_b = TaskNode(
-    function=double_task,
-    waits_for=[node_fail_np_a],
-    args_from={'input_result': node_fail_np_a},
-    # allow_failed_dependencies=False (default): B should be SKIPPED
-)
-
-spec_args_from_fail_workflow = _workflow(
-    name='e2e_args_from_fail_workflow',
-    tasks=[node_fail_np_a, node_fail_np_b],
-)
+@app.graph_workflow_builder('e2e_args_from_fail_workflow')
+def builder_args_from_fail_workflow() -> GraphWorkflowSpec[NoGraphOutput]:
+    node_fail_np_a = TaskNode(function=fail_with_task, kwargs={"error_code": 'DATAFLOW_FAIL'})
+    node_fail_np_b = TaskNode(
+        function=double_task,
+        waits_for=[node_fail_np_a],
+        args_from={'input_result': node_fail_np_a},
+        # allow_failed_dependencies=False (default): B should be SKIPPED
+    )
+    return app.graph_workflow(
+        nodes=[node_fail_np_a, node_fail_np_b],
+    )
 
 
 # =============================================================================
 # L5.11: args_from with dict result (serialization round-trip)
 # =============================================================================
 
-node_dict_a = TaskNode(function=produce_dict_task, kwargs={"value": 'test_value'})
-node_dict_b = TaskNode(
-    function=receive_dict_task,
-    node_id='e2e_wf_receive_dict',
-    waits_for=[node_dict_a],
-    args_from={'input_result': node_dict_a},
-)
-
-spec_args_from_dict = _workflow(
-    name='e2e_args_from_dict',
-    tasks=[node_dict_a, node_dict_b],
-)
+@app.graph_workflow_builder('e2e_args_from_dict')
+def builder_args_from_dict() -> GraphWorkflowSpec[NoGraphOutput]:
+    node_dict_a = TaskNode(function=produce_dict_task, kwargs={"value": 'test_value'})
+    node_dict_b = TaskNode(
+        function=receive_dict_task,
+        node_id='e2e_wf_receive_dict',
+        waits_for=[node_dict_a],
+        args_from={'input_result': node_dict_a},
+    )
+    return app.graph_workflow(
+        nodes=[node_dict_a, node_dict_b],
+    )
 
 
 # =============================================================================
 # L5.12: Same node via both args_from and graph_context (dual injection)
 # =============================================================================
 
-node_dual_a = TaskNode(function=produce_int_task, kwargs={"value": 77})
-node_dual_b = TaskNode(
-    function=dual_reader_task,
-    node_id='e2e_wf_dual_reader',
-    waits_for=[node_dual_a],
-    args_from={'from_args': node_dual_a},
-    graph_context_from=[node_dual_a],
-)
-
-spec_dual_injection = _workflow(
-    name='e2e_dual_injection',
-    tasks=[node_dual_a, node_dual_b],
-)
+@app.graph_workflow_builder('e2e_dual_injection')
+def builder_dual_injection() -> GraphWorkflowSpec[NoGraphOutput]:
+    node_dual_a = TaskNode(
+        function=produce_int_task,
+        node_id=DUAL_SOURCE_ID,
+        kwargs={"value": 77},
+    )
+    node_dual_b = TaskNode(
+        function=dual_reader_task,
+        node_id='e2e_wf_dual_reader',
+        waits_for=[node_dual_a],
+        args_from={'from_args': node_dual_a},
+        graph_context_from=[node_dual_a],
+    )
+    return app.graph_workflow(
+        nodes=[node_dual_a, node_dual_b],
+    )
 
 
 # =============================================================================
@@ -803,7 +838,6 @@ spec_dual_injection = _workflow(
 
 import os
 from enum import Enum
-from horsies.core.models.workflow import SuccessPolicy, SuccessCase
 from horsies.core.models.tasks import RetryPolicy
 
 
@@ -878,21 +912,21 @@ def retry_then_ok_task(
 # L6.2: Join=quorum with ctx gating (A, B, C → D with join=quorum, ctx from C)
 # =============================================================================
 
-node_quorum_a = TaskNode(function=slow_mark_task, kwargs={"value": 'A', 'delay_ms': 100})
-node_quorum_b = TaskNode(function=slow_mark_task, kwargs={"value": 'B', 'delay_ms': 150})
-node_quorum_c = TaskNode(function=slow_mark_task, kwargs={"value": 'C', 'delay_ms': 300})
-node_quorum_d = TaskNode(
-    function=ctx_reader_str_task,  # Use string-aware ctx reader
-    waits_for=[node_quorum_a, node_quorum_b, node_quorum_c],
-    graph_context_from=[node_quorum_c],  # D needs C's result for ctx
-    join='quorum',
-    min_success=2,
-)
-
-spec_quorum_ctx_gating = _workflow(
-    name='e2e_quorum_ctx_gating',
-    tasks=[node_quorum_a, node_quorum_b, node_quorum_c, node_quorum_d],
-)
+@app.graph_workflow_builder('e2e_quorum_ctx_gating')
+def builder_quorum_ctx_gating() -> GraphWorkflowSpec[NoGraphOutput]:
+    node_quorum_a = TaskNode(function=slow_mark_task, kwargs={"value": 'A', 'delay_ms': 100})
+    node_quorum_b = TaskNode(function=slow_mark_task, kwargs={"value": 'B', 'delay_ms': 150})
+    node_quorum_c = TaskNode(function=slow_mark_task, kwargs={"value": 'C', 'delay_ms': 300})
+    node_quorum_d = TaskNode(
+        function=ctx_reader_str_task,  # Use string-aware ctx reader
+        waits_for=[node_quorum_a, node_quorum_b, node_quorum_c],
+        graph_context_from=[node_quorum_c],  # D needs C's result for ctx
+        join='quorum',
+        min_success=2,
+    )
+    return app.graph_workflow(
+        nodes=[node_quorum_a, node_quorum_b, node_quorum_c, node_quorum_d],
+    )
 
 
 # =============================================================================
@@ -900,77 +934,77 @@ spec_quorum_ctx_gating = _workflow(
 # =============================================================================
 
 # A longer pipeline for pause testing
-node_pause_a = TaskNode(function=slow_mark_task, kwargs={"value": 'A', 'delay_ms': 100})
-node_pause_b = TaskNode(
-    function=slow_mark_task, kwargs={"value": 'B', 'delay_ms': 200}, waits_for=[node_pause_a]
-)
-node_pause_c = TaskNode(
-    function=slow_mark_task, kwargs={"value": 'C', 'delay_ms': 200}, waits_for=[node_pause_b]
-)
-node_pause_d = TaskNode(
-    function=slow_mark_task, kwargs={"value": 'D', 'delay_ms': 100}, waits_for=[node_pause_c]
-)
-
-spec_pausable = _workflow(
-    name='e2e_pausable',
-    tasks=[node_pause_a, node_pause_b, node_pause_c, node_pause_d],
-)
+@app.graph_workflow_builder('e2e_pausable')
+def builder_pausable() -> GraphWorkflowSpec[NoGraphOutput]:
+    node_pause_a = TaskNode(function=slow_mark_task, kwargs={"value": 'A', 'delay_ms': 100})
+    node_pause_b = TaskNode(
+        function=slow_mark_task, kwargs={"value": 'B', 'delay_ms': 200}, waits_for=[node_pause_a]
+    )
+    node_pause_c = TaskNode(
+        function=slow_mark_task, kwargs={"value": 'C', 'delay_ms': 200}, waits_for=[node_pause_b]
+    )
+    node_pause_d = TaskNode(
+        function=slow_mark_task, kwargs={"value": 'D', 'delay_ms': 100}, waits_for=[node_pause_c]
+    )
+    return app.graph_workflow(
+        nodes=[node_pause_a, node_pause_b, node_pause_c, node_pause_d],
+    )
 
 
 # =============================================================================
 # L6.6: Success policy satisfied (A required, B optional)
 # =============================================================================
 
-node_sp_a = TaskNode(function=mark_task, kwargs={"value": 'required_A'})
-node_sp_b_fail = TaskNode(function=fail_task, kwargs={"error_code": 'OPTIONAL_FAIL'})
-
-spec_success_policy_satisfied = _workflow(
-    name='e2e_success_policy_satisfied',
-    tasks=[node_sp_a, node_sp_b_fail],
-    success_policy=SuccessPolicy(
-        cases=[SuccessCase(required=[node_sp_a])],
-        optional=[node_sp_b_fail],
-    ),
-)
+@app.graph_workflow_builder('e2e_success_policy_satisfied')
+def builder_success_policy_satisfied() -> GraphWorkflowSpec[NoGraphOutput]:
+    node_sp_a = TaskNode(function=mark_task, kwargs={"value": 'required_A'})
+    node_sp_b_fail = TaskNode(function=fail_task, kwargs={"error_code": 'OPTIONAL_FAIL'})
+    return app.graph_workflow(
+        nodes=[node_sp_a, node_sp_b_fail],
+        success_policy=SuccessPolicy(
+            cases=[SuccessCase(required=[node_sp_a])],
+            optional=[node_sp_b_fail],
+        ),
+    )
 
 
 # =============================================================================
 # L6.7: Success policy not met (A and B required, B fails)
 # =============================================================================
 
-node_sp_req_a = TaskNode(function=mark_task, kwargs={"value": 'required_A'})
-node_sp_req_b_fail = TaskNode(function=fail_task, kwargs={"error_code": 'REQUIRED_FAIL'})
-
-spec_success_policy_not_met = _workflow(
-    name='e2e_success_policy_not_met',
-    tasks=[node_sp_req_a, node_sp_req_b_fail],
-    success_policy=SuccessPolicy(
-        cases=[SuccessCase(required=[node_sp_req_a, node_sp_req_b_fail])],
-    ),
-)
+@app.graph_workflow_builder('e2e_success_policy_not_met')
+def builder_success_policy_not_met() -> GraphWorkflowSpec[NoGraphOutput]:
+    node_sp_req_a = TaskNode(function=mark_task, kwargs={"value": 'required_A'})
+    node_sp_req_b_fail = TaskNode(function=fail_task, kwargs={"error_code": 'REQUIRED_FAIL'})
+    return app.graph_workflow(
+        nodes=[node_sp_req_a, node_sp_req_b_fail],
+        success_policy=SuccessPolicy(
+            cases=[SuccessCase(required=[node_sp_req_a, node_sp_req_b_fail])],
+        ),
+    )
 
 
 # =============================================================================
 # L6.8: Multiple success cases (case1: A required, case2: B required)
 # =============================================================================
 
-node_sp_multi_a_fail = TaskNode(function=fail_task, kwargs={"error_code": 'CASE1_FAIL'})
-node_sp_multi_b = TaskNode(function=mark_task, kwargs={"value": 'case2_ok'})
-
-spec_success_policy_multi = _workflow(
-    name='e2e_success_policy_multi',
-    tasks=[node_sp_multi_a_fail, node_sp_multi_b],
-    success_policy=SuccessPolicy(
-        cases=[
-            SuccessCase(
-                required=[node_sp_multi_a_fail]
-            ),  # Case 1: A must succeed (will fail)
-            SuccessCase(
-                required=[node_sp_multi_b]
-            ),  # Case 2: B must succeed (will pass)
-        ],
-    ),
-)
+@app.graph_workflow_builder('e2e_success_policy_multi')
+def builder_success_policy_multi() -> GraphWorkflowSpec[NoGraphOutput]:
+    node_sp_multi_a_fail = TaskNode(function=fail_task, kwargs={"error_code": 'CASE1_FAIL'})
+    node_sp_multi_b = TaskNode(function=mark_task, kwargs={"value": 'case2_ok'})
+    return app.graph_workflow(
+        nodes=[node_sp_multi_a_fail, node_sp_multi_b],
+        success_policy=SuccessPolicy(
+            cases=[
+                SuccessCase(
+                    required=[node_sp_multi_a_fail]
+                ),  # Case 1: A must succeed (will fail)
+                SuccessCase(
+                    required=[node_sp_multi_b]
+                ),  # Case 2: B must succeed (will pass)
+            ],
+        ),
+    )
 
 
 # =============================================================================
@@ -992,38 +1026,38 @@ spec_success_policy_multi = _workflow(
 # L6.2b: Join=quorum impossible (A fails, B fails, C ok → D with min_success=3)
 # =============================================================================
 
-node_qi_a = TaskNode(function=fail_task, kwargs={"error_code": 'QI_FAIL_A'})
-node_qi_b = TaskNode(function=fail_task, kwargs={"error_code": 'QI_FAIL_B'})
-node_qi_c = TaskNode(function=mark_task, kwargs={"value": 'C_ok'})
-node_qi_d = TaskNode(
-    function=mark_task, kwargs={"value": 'D_should_skip'},
-    waits_for=[node_qi_a, node_qi_b, node_qi_c],
-    join='quorum',
-    min_success=3,
-)
-
-spec_quorum_impossible = _workflow(
-    name='e2e_quorum_impossible',
-    tasks=[node_qi_a, node_qi_b, node_qi_c, node_qi_d],
-)
+@app.graph_workflow_builder('e2e_quorum_impossible')
+def builder_quorum_impossible() -> GraphWorkflowSpec[NoGraphOutput]:
+    node_qi_a = TaskNode(function=fail_task, kwargs={"error_code": 'QI_FAIL_A'})
+    node_qi_b = TaskNode(function=fail_task, kwargs={"error_code": 'QI_FAIL_B'})
+    node_qi_c = TaskNode(function=mark_task, kwargs={"value": 'C_ok'})
+    node_qi_d = TaskNode(
+        function=mark_task, kwargs={"value": 'D_should_skip'},
+        waits_for=[node_qi_a, node_qi_b, node_qi_c],
+        join='quorum',
+        min_success=3,
+    )
+    return app.graph_workflow(
+        nodes=[node_qi_a, node_qi_b, node_qi_c, node_qi_d],
+    )
 
 
 # =============================================================================
 # L6.2c: Join=any with all deps failing (A fails, B fails → C with join=any)
 # =============================================================================
 
-node_jaf_a = TaskNode(function=fail_task, kwargs={"error_code": 'JAF_FAIL_A'})
-node_jaf_b = TaskNode(function=fail_task, kwargs={"error_code": 'JAF_FAIL_B'})
-node_jaf_c = TaskNode(
-    function=mark_task, kwargs={"value": 'C_should_skip'},
-    waits_for=[node_jaf_a, node_jaf_b],
-    join='any',
-)
-
-spec_join_any_all_fail = _workflow(
-    name='e2e_join_any_all_fail',
-    tasks=[node_jaf_a, node_jaf_b, node_jaf_c],
-)
+@app.graph_workflow_builder('e2e_join_any_all_fail')
+def builder_join_any_all_fail() -> GraphWorkflowSpec[NoGraphOutput]:
+    node_jaf_a = TaskNode(function=fail_task, kwargs={"error_code": 'JAF_FAIL_A'})
+    node_jaf_b = TaskNode(function=fail_task, kwargs={"error_code": 'JAF_FAIL_B'})
+    node_jaf_c = TaskNode(
+        function=mark_task, kwargs={"value": 'C_should_skip'},
+        waits_for=[node_jaf_a, node_jaf_b],
+        join='any',
+    )
+    return app.graph_workflow(
+        nodes=[node_jaf_a, node_jaf_b, node_jaf_c],
+    )
 
 
 # =============================================================================
@@ -1032,26 +1066,22 @@ spec_join_any_all_fail = _workflow(
 
 from horsies.core.models.workflow import OnError
 
-node_oep_a = TaskNode(function=step_task, kwargs={"step": 'A'})
-node_oep_b = TaskNode(function=fail_task, kwargs={"error_code": 'PAUSE_FAIL'}, waits_for=[node_oep_a])
-node_oep_c = TaskNode(function=step_task, kwargs={"step": 'C'}, waits_for=[node_oep_b])
-
-spec_on_error_pause = _workflow(
-    name='e2e_on_error_pause',
-    tasks=[node_oep_a, node_oep_b, node_oep_c],
-    on_error=OnError.PAUSE,
-)
+@app.graph_workflow_builder('e2e_on_error_pause')
+def builder_on_error_pause() -> GraphWorkflowSpec[NoGraphOutput]:
+    node_oep_a = TaskNode(function=step_task, kwargs={"step": 'A'})
+    node_oep_b = TaskNode(function=fail_task, kwargs={"error_code": 'PAUSE_FAIL'}, waits_for=[node_oep_a])
+    node_oep_c = TaskNode(function=step_task, kwargs={"step": 'C'}, waits_for=[node_oep_b])
+    return app.graph_workflow(
+        nodes=[node_oep_a, node_oep_b, node_oep_c],
+        on_error=OnError.PAUSE,
+    )
 
 
 # =============================================================================
-# L7: SubWorkflowNode full lifecycle matrix
+# L7: child graph node full lifecycle matrix
 # =============================================================================
 
-from horsies.core.models.workflow import (
-    SubWorkflowNode,
-    WorkflowDefinition,
-    WorkflowDefinitionConfig,
-)
+from horsies import from_node
 
 
 class E2ESubCat(BaseModel):
@@ -1121,7 +1151,7 @@ def e2e_sub_probe_failed_child_task(
 
     if graph_context is not None:
         try:
-            ctx_result = graph_context.result_for(node_e2e_sub_failure_probe_child.key())
+            ctx_result = graph_context.result_for(NodeKey[int](SUB_FAILURE_PROBE_CHILD_ID))
             ctx_lookup_ok = True
             match ctx_result:
                 case Failed(error):
@@ -1135,7 +1165,9 @@ def e2e_sub_probe_failed_child_task(
             )
 
         try:
-            summary = graph_context.summary_for(node_e2e_sub_failure_probe_child)
+            summary = graph_context.summary_for(
+                e2e_sub_fail_workflow.node(node_id=SUB_FAILURE_PROBE_CHILD_ID)(),
+            )
             summary_lookup_ok = True
             summary_status = summary.status.value
             summary_failed_tasks = summary.failed_nodes
@@ -1186,7 +1218,7 @@ def e2e_sub_probe_success_ctx_task(
         )
 
     try:
-        match graph_context.result_for(node_e2e_sub_success_ctx_child.key()):
+        match graph_context.result_for(NodeKey[int](SUB_SUCCESS_CTX_CHILD_ID)):
             case Succeeded(value):
                 result_ok = True
                 result_value = value
@@ -1197,7 +1229,9 @@ def e2e_sub_probe_success_ctx_task(
         result_error_code = f'{type(exc).__name__}: {exc}'
 
     try:
-        summary = graph_context.summary_for(node_e2e_sub_success_ctx_child)
+        summary = graph_context.summary_for(
+            e2e_sub_ok_workflow.node(node_id=SUB_SUCCESS_CTX_CHILD_ID)(),
+        )
         summary_lookup_ok = True
         summary_status = summary.status.value
         summary_output = summary.output
@@ -1232,412 +1266,317 @@ def e2e_sub_pet_report_task(
     })
 
 
-class E2ESubOkWorkflow(WorkflowDefinition[int]):
-    name = 'e2e_sub_ok_workflow'
-    definition_key = 'tests.e2e.sub.ok.v1'
-
+@app.graph_workflow_builder('e2e_sub_ok_workflow')
+def e2e_sub_ok_workflow() -> GraphWorkflowSpec[int]:
     child = TaskNode(function=e2e_sub_int_ok_task, kwargs={'value': 11})
+    return app.graph_workflow(nodes=[child], output=child, on_error=OnError.FAIL)
 
-    config = WorkflowDefinitionConfig(output=child, on_error=OnError.FAIL)
 
-
-class E2ESubFailWorkflow(WorkflowDefinition[int]):
-    name = 'e2e_sub_fail_workflow'
-    definition_key = 'tests.e2e.sub.fail.v1'
-
+@app.graph_workflow_builder('e2e_sub_fail_workflow')
+def e2e_sub_fail_workflow() -> GraphWorkflowSpec[int]:
     child = TaskNode(
         function=e2e_sub_int_fail_task,
         kwargs={'error_code': 'E2E_SUB_CHILD_FAIL'},
     )
-
-    config = WorkflowDefinitionConfig(output=child, on_error=OnError.FAIL)
-
-
-class E2ESubNestedOkMiddleWorkflow(WorkflowDefinition[int]):
-    name = 'e2e_sub_nested_ok_middle_workflow'
-    definition_key = 'tests.e2e.sub.nested.ok.middle.v1'
-
-    child = SubWorkflowNode(workflow_definition=E2ESubOkWorkflow)
-
-    config = WorkflowDefinitionConfig(output=child, on_error=OnError.FAIL)
+    return app.graph_workflow(nodes=[child], output=child, on_error=OnError.FAIL)
 
 
-class E2ESubNestedFailMiddleWorkflow(WorkflowDefinition[int]):
-    name = 'e2e_sub_nested_fail_middle_workflow'
-    definition_key = 'tests.e2e.sub.nested.fail.middle.v1'
-
-    child = SubWorkflowNode(workflow_definition=E2ESubFailWorkflow)
-
-    config = WorkflowDefinitionConfig(output=child, on_error=OnError.FAIL)
+@app.graph_workflow_builder('e2e_sub_nested_ok_middle_workflow')
+def e2e_sub_nested_ok_middle_workflow() -> GraphWorkflowSpec[int]:
+    child = e2e_sub_ok_workflow.node()()
+    return app.graph_workflow(nodes=[child], output=child, on_error=OnError.FAIL)
 
 
-class E2ESubParamWorkflow(WorkflowDefinition[int]):
-    name = 'e2e_sub_param_workflow'
-    definition_key = 'tests.e2e.sub.param.v1'
-
-    @classmethod
-    def build_with(
-        cls,
-        horsies_app: Any,
-        value: TaskOutcome[int, TaskError],
-    ) -> Any:
-        match value:
-            case Succeeded(succeeded_value):
-                raw_value = succeeded_value
-            case Failed():
-                raw_value = -1
-        child = TaskNode(function=e2e_sub_int_ok_task, kwargs={'value': raw_value})
-        return horsies_app.workflow(
-            name=cls.name,
-            nodes=[child],
-            output=child,
-            on_error=OnError.FAIL,
-            definition_key=cls.definition_key,
-            workflow_definition=cls,
-        )
+@app.graph_workflow_builder('e2e_sub_nested_fail_middle_workflow')
+def e2e_sub_nested_fail_middle_workflow() -> GraphWorkflowSpec[int]:
+    child = e2e_sub_fail_workflow.node()()
+    return app.graph_workflow(nodes=[child], output=child, on_error=OnError.FAIL)
 
 
-class E2ESubFailedInputWorkflow(WorkflowDefinition[dict[str, JsonValue]]):
-    name = 'e2e_sub_failed_input_workflow'
-    definition_key = 'tests.e2e.sub.failed.input.v1'
-
-    @classmethod
-    def build_with(
-        cls,
-        horsies_app: Any,
-        value: TaskOutcome[int, TaskError],
-    ) -> Any:
-        input_kwargs: dict[str, JsonValue]
-        match value:
-            case Failed(error):
-                input_kwargs = {
-                    'input_is_err': True,
-                    'input_error_code': str(error.code),
-                    'input_value': None,
-                }
-            case Succeeded(succeeded_value):
-                input_kwargs = {
-                    'input_is_err': False,
-                    'input_error_code': None,
-                    'input_value': succeeded_value,
-                }
-        child = TaskNode(
-            function=e2e_sub_report_input_task,
-            kwargs=input_kwargs,
-        )
-        return horsies_app.workflow(
-            name=cls.name,
-            nodes=[child],
-            output=child,
-            on_error=OnError.FAIL,
-            definition_key=cls.definition_key,
-            workflow_definition=cls,
-        )
+@app.graph_workflow_builder('e2e_sub_param_workflow')
+def e2e_sub_param_workflow(
+    *,
+    value: TaskOutcome[int, TaskError],
+) -> GraphWorkflowSpec[int]:
+    match value:
+        case Succeeded(succeeded_value):
+            raw_value = succeeded_value
+        case Failed():
+            raw_value = -1
+    child = TaskNode(function=e2e_sub_int_ok_task, kwargs={'value': raw_value})
+    return app.graph_workflow(nodes=[child], output=child, on_error=OnError.FAIL)
 
 
-class E2ESubTypedKwargWorkflow(WorkflowDefinition[dict[str, JsonValue]]):
-    name = 'e2e_sub_typed_kwarg_workflow'
-    definition_key = 'tests.e2e.sub.typed.kwarg.v1'
-
-    @classmethod
-    def build_with(
-        cls,
-        horsies_app: Any,
-        pet: E2ESubPet,
-    ) -> Any:
-        child = TaskNode(
-            function=e2e_sub_pet_report_task,
-            kwargs={
-                'saw_dog_at_build': isinstance(pet, E2ESubDog),
-                'type_name_at_build': type(pet).__name__,
-                'kind_at_build': getattr(pet, 'kind', None),
-                'bark_volume_at_build': getattr(pet, 'bark_volume', None),
-            },
-        )
-        return horsies_app.workflow(
-            name=cls.name,
-            nodes=[child],
-            output=child,
-            on_error=OnError.FAIL,
-            definition_key=cls.definition_key,
-            workflow_definition=cls,
-        )
+e2e_sub_param_workflow.add_check_case(value=Succeeded(1))
+e2e_sub_param_workflow.add_check_case(
+    value=Failed(TaskError(code='E2E_CHECK', message='check case')),
+)
 
 
-class E2ESubSlowWorkflow(WorkflowDefinition[str]):
-    name = 'e2e_sub_slow_workflow'
-    definition_key = 'tests.e2e.sub.slow.v1'
+@app.graph_workflow_builder('e2e_sub_failed_input_workflow')
+def e2e_sub_failed_input_workflow(
+    *,
+    value: TaskOutcome[int, TaskError],
+) -> GraphWorkflowSpec[dict[str, JsonValue]]:
+    input_kwargs: dict[str, JsonValue]
+    match value:
+        case Failed(error):
+            input_kwargs = {
+                'input_is_err': True,
+                'input_error_code': str(error.code),
+                'input_value': None,
+            }
+        case Succeeded(succeeded_value):
+            input_kwargs = {
+                'input_is_err': False,
+                'input_error_code': None,
+                'input_value': succeeded_value,
+            }
+    child = TaskNode(
+        function=e2e_sub_report_input_task,
+        kwargs=input_kwargs,
+    )
+    return app.graph_workflow(nodes=[child], output=child, on_error=OnError.FAIL)
 
-    @classmethod
-    def build_with(
-        cls,
-        horsies_app: Any,
-        value: str = 'slow_child',
-        delay_ms: int = 1_000,
-    ) -> Any:
-        child = TaskNode(
-            function=slow_mark_task,
-            kwargs={'value': value, 'delay_ms': delay_ms},
-        )
-        return horsies_app.workflow(
-            name=cls.name,
-            nodes=[child],
-            output=child,
-            on_error=OnError.FAIL,
-            definition_key=cls.definition_key,
-            workflow_definition=cls,
-        )
+
+e2e_sub_failed_input_workflow.add_check_case(value=Succeeded(1))
+e2e_sub_failed_input_workflow.add_check_case(
+    value=Failed(TaskError(code='E2E_CHECK', message='check case')),
+)
 
 
-class E2ESubNestedSlowMiddleWorkflow(WorkflowDefinition[str]):
-    name = 'e2e_sub_nested_slow_middle_workflow'
-    definition_key = 'tests.e2e.sub.nested.slow.middle.v1'
+@app.graph_workflow_builder('e2e_sub_typed_kwarg_workflow')
+def e2e_sub_typed_kwarg_workflow(
+    *,
+    pet: E2ESubPet,
+) -> GraphWorkflowSpec[dict[str, JsonValue]]:
+    child = TaskNode(
+        function=e2e_sub_pet_report_task,
+        kwargs={
+            'saw_dog_at_build': isinstance(pet, E2ESubDog),
+            'type_name_at_build': type(pet).__name__,
+            'kind_at_build': getattr(pet, 'kind', None),
+            'bark_volume_at_build': getattr(pet, 'bark_volume', None),
+        },
+    )
+    return app.graph_workflow(nodes=[child], output=child, on_error=OnError.FAIL)
 
-    child = SubWorkflowNode(
-        workflow_definition=E2ESubSlowWorkflow,
-        kwargs={'value': 'nested_slow_leaf', 'delay_ms': 1_000},
+
+e2e_sub_typed_kwarg_workflow.add_check_case(pet=E2ESubDog(name='Ada', bark_volume=7))
+
+
+@app.graph_workflow_builder('e2e_sub_slow_workflow')
+def e2e_sub_slow_workflow(
+    *,
+    value: str = 'slow_child',
+    delay_ms: int = 1_000,
+) -> GraphWorkflowSpec[str]:
+    child = TaskNode(
+        function=slow_mark_task,
+        kwargs={'value': value, 'delay_ms': delay_ms},
+    )
+    return app.graph_workflow(nodes=[child], output=child, on_error=OnError.FAIL)
+
+
+@app.graph_workflow_builder('e2e_sub_nested_slow_middle_workflow')
+def e2e_sub_nested_slow_middle_workflow() -> GraphWorkflowSpec[str]:
+    child = e2e_sub_slow_workflow.node()(value='nested_slow_leaf', delay_ms=1_000)
+    return app.graph_workflow(nodes=[child], output=child, on_error=OnError.FAIL)
+
+
+@app.graph_workflow_builder('e2e_sub_retry_workflow')
+def e2e_sub_retry_workflow(
+    *,
+    counter_file: str,
+    succeed_on_attempt: int,
+) -> GraphWorkflowSpec[str]:
+    child = TaskNode(
+        function=retry_then_ok_task,
+        kwargs={
+            'counter_file': counter_file,
+            'succeed_on_attempt': succeed_on_attempt,
+        },
+    )
+    return app.graph_workflow(nodes=[child], output=child, on_error=OnError.FAIL)
+
+
+e2e_sub_retry_workflow.add_check_case(
+    counter_file='e2e_sub_retry_check_counter',
+    succeed_on_attempt=1,
+)
+
+
+@app.graph_workflow_builder('e2e_sub_expired_workflow')
+def e2e_sub_expired_workflow(
+    *,
+    expires_in_ms: int = -100,
+) -> GraphWorkflowSpec[str]:
+    child = TaskNode(
+        function=mark_task,
+        kwargs={'value': 'expired_child'},
+        good_until=(
+            datetime.now(timezone.utc) + timedelta(milliseconds=expires_in_ms)
+        ),
+    )
+    return app.graph_workflow(nodes=[child], output=child, on_error=OnError.FAIL)
+
+
+@app.graph_workflow_builder('e2e_subworkflow_success_full_surface')
+def builder_subworkflow_success_full_surface() -> GraphWorkflowSpec[int]:
+    node_e2e_sub_success_child = e2e_sub_ok_workflow.node(node_id=SUB_SUCCESS_CHILD_ID)()
+    return app.graph_workflow(
+        nodes=[node_e2e_sub_success_child],
+        output=node_e2e_sub_success_child,
     )
 
-    config = WorkflowDefinitionConfig(output=child, on_error=OnError.FAIL)
+
+@app.graph_workflow_builder('e2e_subworkflow_failure_fail_policy')
+def builder_subworkflow_failure_fail_policy() -> GraphWorkflowSpec[int]:
+    node_e2e_sub_failure_child = e2e_sub_fail_workflow.node(node_id=SUB_FAILURE_CHILD_ID)()
+    return app.graph_workflow(
+        nodes=[node_e2e_sub_failure_child],
+        output=node_e2e_sub_failure_child,
+        on_error=OnError.FAIL,
+    )
 
 
-class E2ESubRetryWorkflow(WorkflowDefinition[str]):
-    name = 'e2e_sub_retry_workflow'
-    definition_key = 'tests.e2e.sub.retry.v1'
-
-    @classmethod
-    def build_with(
-        cls,
-        horsies_app: Any,
-        counter_file: str,
-        succeed_on_attempt: int,
-    ) -> Any:
-        child = TaskNode(
-            function=retry_then_ok_task,
-            kwargs={
-                'counter_file': counter_file,
-                'succeed_on_attempt': succeed_on_attempt,
-            },
-        )
-        return horsies_app.workflow(
-            name=cls.name,
-            nodes=[child],
-            output=child,
-            on_error=OnError.FAIL,
-            definition_key=cls.definition_key,
-            workflow_definition=cls,
-        )
+@app.graph_workflow_builder('e2e_subworkflow_failure_pause_policy')
+def builder_subworkflow_failure_pause_policy() -> GraphWorkflowSpec[int]:
+    node_e2e_sub_pause_child = e2e_sub_fail_workflow.node(node_id='e2e_sub_pause_child')()
+    return app.graph_workflow(
+        nodes=[node_e2e_sub_pause_child],
+        output=node_e2e_sub_pause_child,
+        on_error=OnError.PAUSE,
+    )
 
 
-class E2ESubExpiredWorkflow(WorkflowDefinition[str]):
-    name = 'e2e_sub_expired_workflow'
-    definition_key = 'tests.e2e.sub.expired.v1'
-
-    @classmethod
-    def build_with(
-        cls,
-        horsies_app: Any,
-        expires_in_ms: int = -100,
-    ) -> Any:
-        child = TaskNode(
-            function=mark_task,
-            kwargs={'value': 'expired_child'},
-            good_until=(
-                datetime.now(timezone.utc) + timedelta(milliseconds=expires_in_ms)
-            ),
-        )
-        return horsies_app.workflow(
-            name=cls.name,
-            nodes=[child],
-            output=child,
-            on_error=OnError.FAIL,
-            definition_key=cls.definition_key,
-            workflow_definition=cls,
-        )
+@app.graph_workflow_builder('e2e_subworkflow_success_ctx_probe')
+def builder_subworkflow_success_ctx_probe() -> GraphWorkflowSpec[dict[str, JsonValue]]:
+    node_e2e_sub_success_ctx_child = e2e_sub_ok_workflow.node(node_id=SUB_SUCCESS_CTX_CHILD_ID)()
+    node_e2e_sub_success_ctx_probe = TaskNode(
+        function=e2e_sub_probe_success_ctx_task,
+        node_id='e2e_sub_success_ctx_probe',
+        waits_for=[node_e2e_sub_success_ctx_child],
+        graph_context_from=[node_e2e_sub_success_ctx_child],
+    )
+    return app.graph_workflow(
+        nodes=[node_e2e_sub_success_ctx_child, node_e2e_sub_success_ctx_probe],
+        output=node_e2e_sub_success_ctx_probe,
+    )
 
 
-node_e2e_sub_success_child = SubWorkflowNode(
-    workflow_definition=E2ESubOkWorkflow,
-    node_id='e2e_sub_success_child',
-)
-spec_subworkflow_success_full_surface = _workflow(
-    name='e2e_subworkflow_success_full_surface',
-    tasks=[node_e2e_sub_success_child],
-    output=node_e2e_sub_success_child,
-)
+@app.graph_workflow_builder('e2e_subworkflow_failure_args_ctx_probe')
+def builder_subworkflow_failure_args_ctx_probe() -> GraphWorkflowSpec[dict[str, JsonValue]]:
+    node_e2e_sub_failure_probe_child = e2e_sub_fail_workflow.node(node_id=SUB_FAILURE_PROBE_CHILD_ID)()
+    node_e2e_sub_failure_probe = TaskNode(
+        function=e2e_sub_probe_failed_child_task,
+        node_id='e2e_sub_failure_probe',
+        waits_for=[node_e2e_sub_failure_probe_child],
+        args_from={'child_result': node_e2e_sub_failure_probe_child},
+        graph_context_from=[node_e2e_sub_failure_probe_child],
+        allow_failed_dependencies=True,
+    )
+    return app.graph_workflow(
+        nodes=[node_e2e_sub_failure_probe_child, node_e2e_sub_failure_probe],
+        output=node_e2e_sub_failure_probe,
+        success_policy=SuccessPolicy(
+            cases=[SuccessCase(required=[node_e2e_sub_failure_probe])],
+            optional=[node_e2e_sub_failure_probe_child],
+        ),
+    )
 
 
-node_e2e_sub_failure_child = SubWorkflowNode(
-    workflow_definition=E2ESubFailWorkflow,
-    node_id='e2e_sub_failure_child',
-)
-spec_subworkflow_failure_fail_policy = _workflow(
-    name='e2e_subworkflow_failure_fail_policy',
-    tasks=[node_e2e_sub_failure_child],
-    output=node_e2e_sub_failure_child,
-    on_error=OnError.FAIL,
-)
+@app.graph_workflow_builder('e2e_subworkflow_outputless_success_policy')
+def builder_subworkflow_outputless_success_policy() -> GraphWorkflowSpec[NoGraphOutput]:
+    node_e2e_sub_outputless_ok = TaskNode(
+        function=mark_task,
+        node_id=SUB_OUTPUTLESS_OK_ID,
+        kwargs={'value': 'required_ok'},
+    )
+    node_e2e_sub_outputless_fail_child = e2e_sub_fail_workflow.node(node_id=SUB_OUTPUTLESS_FAIL_CHILD_ID)()
+    return app.graph_workflow(
+        nodes=[node_e2e_sub_outputless_ok, node_e2e_sub_outputless_fail_child],
+        success_policy=SuccessPolicy(
+            cases=[SuccessCase(required=[node_e2e_sub_outputless_ok])],
+            optional=[node_e2e_sub_outputless_fail_child],
+        ),
+    )
 
 
-node_e2e_sub_pause_child = SubWorkflowNode(
-    workflow_definition=E2ESubFailWorkflow,
-    node_id='e2e_sub_pause_child',
-)
-spec_subworkflow_failure_pause_policy = _workflow(
-    name='e2e_subworkflow_failure_pause_policy',
-    tasks=[node_e2e_sub_pause_child],
-    output=node_e2e_sub_pause_child,
-    on_error=OnError.PAUSE,
-)
+@app.graph_workflow_builder('e2e_subworkflow_parallel_success_failure')
+def builder_subworkflow_parallel_success_failure() -> GraphWorkflowSpec[NoGraphOutput]:
+    node_e2e_sub_parallel_ok_child = e2e_sub_ok_workflow.node(node_id=SUB_PARALLEL_OK_CHILD_ID)()
+    node_e2e_sub_parallel_fail_child = e2e_sub_fail_workflow.node(node_id=SUB_PARALLEL_FAIL_CHILD_ID)()
+    return app.graph_workflow(
+        nodes=[node_e2e_sub_parallel_ok_child, node_e2e_sub_parallel_fail_child],
+        success_policy=SuccessPolicy(
+            cases=[SuccessCase(required=[node_e2e_sub_parallel_ok_child])],
+            optional=[node_e2e_sub_parallel_fail_child],
+        ),
+    )
 
 
-node_e2e_sub_success_ctx_child = SubWorkflowNode(
-    workflow_definition=E2ESubOkWorkflow,
-    node_id='e2e_sub_success_ctx_child',
-)
-node_e2e_sub_success_ctx_probe = TaskNode(
-    function=e2e_sub_probe_success_ctx_task,
-    node_id='e2e_sub_success_ctx_probe',
-    waits_for=[node_e2e_sub_success_ctx_child],
-    graph_context_from=[node_e2e_sub_success_ctx_child],
-)
-spec_subworkflow_success_ctx_probe = _workflow(
-    name='e2e_subworkflow_success_ctx_probe',
-    tasks=[node_e2e_sub_success_ctx_child, node_e2e_sub_success_ctx_probe],
-    output=node_e2e_sub_success_ctx_probe,
-)
+@app.graph_workflow_builder('e2e_subworkflow_nested_success')
+def builder_subworkflow_nested_success() -> GraphWorkflowSpec[int]:
+    node_e2e_sub_nested_success_child = e2e_sub_nested_ok_middle_workflow.node(node_id='e2e_sub_nested_success_child')()
+    return app.graph_workflow(
+        nodes=[node_e2e_sub_nested_success_child],
+        output=node_e2e_sub_nested_success_child,
+    )
 
 
-node_e2e_sub_failure_probe_child = SubWorkflowNode(
-    workflow_definition=E2ESubFailWorkflow,
-    node_id='e2e_sub_failure_probe_child',
-)
-node_e2e_sub_failure_probe = TaskNode(
-    function=e2e_sub_probe_failed_child_task,
-    node_id='e2e_sub_failure_probe',
-    waits_for=[node_e2e_sub_failure_probe_child],
-    args_from={'child_result': node_e2e_sub_failure_probe_child},
-    graph_context_from=[node_e2e_sub_failure_probe_child],
-    allow_failed_dependencies=True,
-)
-spec_subworkflow_failure_args_ctx_probe = _workflow(
-    name='e2e_subworkflow_failure_args_ctx_probe',
-    tasks=[node_e2e_sub_failure_probe_child, node_e2e_sub_failure_probe],
-    output=node_e2e_sub_failure_probe,
-    success_policy=SuccessPolicy(
-        cases=[SuccessCase(required=[node_e2e_sub_failure_probe])],
-        optional=[node_e2e_sub_failure_probe_child],
-    ),
-)
+@app.graph_workflow_builder('e2e_subworkflow_nested_failure')
+def builder_subworkflow_nested_failure() -> GraphWorkflowSpec[int]:
+    node_e2e_sub_nested_failure_child = e2e_sub_nested_fail_middle_workflow.node(node_id='e2e_sub_nested_failure_child')()
+    return app.graph_workflow(
+        nodes=[node_e2e_sub_nested_failure_child],
+        output=node_e2e_sub_nested_failure_child,
+    )
 
 
-node_e2e_sub_outputless_ok = TaskNode(
-    function=mark_task,
-    node_id='e2e_sub_outputless_ok',
-    kwargs={'value': 'required_ok'},
-)
-node_e2e_sub_outputless_fail_child = SubWorkflowNode(
-    workflow_definition=E2ESubFailWorkflow,
-    node_id='e2e_sub_outputless_fail_child',
-)
-spec_subworkflow_outputless_success_policy = _workflow(
-    name='e2e_subworkflow_outputless_success_policy',
-    tasks=[node_e2e_sub_outputless_ok, node_e2e_sub_outputless_fail_child],
-    success_policy=SuccessPolicy(
-        cases=[SuccessCase(required=[node_e2e_sub_outputless_ok])],
-        optional=[node_e2e_sub_outputless_fail_child],
-    ),
-)
+@app.graph_workflow_builder('e2e_subworkflow_build_with_args_from')
+def builder_subworkflow_build_with_args_from() -> GraphWorkflowSpec[int]:
+    node_e2e_sub_param_source = TaskNode(
+        function=produce_int_task,
+        node_id='e2e_sub_param_source',
+        kwargs={'value': 37},
+    )
+    node_e2e_sub_param_child = e2e_sub_param_workflow.node(node_id='e2e_sub_param_child')(
+        value=from_node(node_e2e_sub_param_source),
+    )
+    return app.graph_workflow(
+        nodes=[node_e2e_sub_param_source, node_e2e_sub_param_child],
+        output=node_e2e_sub_param_child,
+    )
 
 
-node_e2e_sub_parallel_ok_child = SubWorkflowNode(
-    workflow_definition=E2ESubOkWorkflow,
-    node_id='e2e_sub_parallel_ok_child',
-)
-node_e2e_sub_parallel_fail_child = SubWorkflowNode(
-    workflow_definition=E2ESubFailWorkflow,
-    node_id='e2e_sub_parallel_fail_child',
-)
-spec_subworkflow_parallel_success_failure = _workflow(
-    name='e2e_subworkflow_parallel_success_failure',
-    tasks=[node_e2e_sub_parallel_ok_child, node_e2e_sub_parallel_fail_child],
-    success_policy=SuccessPolicy(
-        cases=[SuccessCase(required=[node_e2e_sub_parallel_ok_child])],
-        optional=[node_e2e_sub_parallel_fail_child],
-    ),
-)
+@app.graph_workflow_builder('e2e_subworkflow_allow_failed_dependencies_to_build_with')
+def builder_subworkflow_allow_failed_dependencies_to_build_with() -> GraphWorkflowSpec[dict[str, JsonValue]]:
+    node_e2e_sub_failed_input_source = TaskNode(
+        function=fail_task,
+        node_id=SUB_FAILED_INPUT_SOURCE_ID,
+        kwargs={'error_code': 'E2E_UPSTREAM_FAIL'},
+    )
+    node_e2e_sub_failed_input_child = e2e_sub_failed_input_workflow.node(
+        node_id=SUB_FAILED_INPUT_CHILD_ID,
+        allow_failed_dependencies=True,
+    )(value=from_node(node_e2e_sub_failed_input_source))
+    return app.graph_workflow(
+        nodes=[node_e2e_sub_failed_input_source, node_e2e_sub_failed_input_child],
+        output=node_e2e_sub_failed_input_child,
+        success_policy=SuccessPolicy(
+            cases=[SuccessCase(required=[node_e2e_sub_failed_input_child])],
+            optional=[node_e2e_sub_failed_input_source],
+        ),
+    )
 
 
-node_e2e_sub_nested_success_child = SubWorkflowNode(
-    workflow_definition=E2ESubNestedOkMiddleWorkflow,
-    node_id='e2e_sub_nested_success_child',
-)
-spec_subworkflow_nested_success = _workflow(
-    name='e2e_subworkflow_nested_success',
-    tasks=[node_e2e_sub_nested_success_child],
-    output=node_e2e_sub_nested_success_child,
-)
-
-
-node_e2e_sub_nested_failure_child = SubWorkflowNode(
-    workflow_definition=E2ESubNestedFailMiddleWorkflow,
-    node_id='e2e_sub_nested_failure_child',
-)
-spec_subworkflow_nested_failure = _workflow(
-    name='e2e_subworkflow_nested_failure',
-    tasks=[node_e2e_sub_nested_failure_child],
-    output=node_e2e_sub_nested_failure_child,
-)
-
-
-node_e2e_sub_param_source = TaskNode(
-    function=produce_int_task,
-    node_id='e2e_sub_param_source',
-    kwargs={'value': 37},
-)
-node_e2e_sub_param_child = SubWorkflowNode(
-    workflow_definition=E2ESubParamWorkflow,
-    node_id='e2e_sub_param_child',
-    waits_for=[node_e2e_sub_param_source],
-    args_from={'value': node_e2e_sub_param_source},
-)
-spec_subworkflow_build_with_args_from = _workflow(
-    name='e2e_subworkflow_build_with_args_from',
-    tasks=[node_e2e_sub_param_source, node_e2e_sub_param_child],
-    output=node_e2e_sub_param_child,
-)
-
-
-node_e2e_sub_failed_input_source = TaskNode(
-    function=fail_task,
-    node_id='e2e_sub_failed_input_source',
-    kwargs={'error_code': 'E2E_UPSTREAM_FAIL'},
-)
-node_e2e_sub_failed_input_child = SubWorkflowNode(
-    workflow_definition=E2ESubFailedInputWorkflow,
-    node_id='e2e_sub_failed_input_child',
-    waits_for=[node_e2e_sub_failed_input_source],
-    args_from={'value': node_e2e_sub_failed_input_source},
-    allow_failed_dependencies=True,
-)
-spec_subworkflow_allow_failed_dependencies_to_build_with = _workflow(
-    name='e2e_subworkflow_allow_failed_dependencies_to_build_with',
-    tasks=[node_e2e_sub_failed_input_source, node_e2e_sub_failed_input_child],
-    output=node_e2e_sub_failed_input_child,
-    success_policy=SuccessPolicy(
-        cases=[SuccessCase(required=[node_e2e_sub_failed_input_child])],
-        optional=[node_e2e_sub_failed_input_source],
-    ),
-)
-
-
-node_e2e_sub_typed_kwarg_child = SubWorkflowNode(
-    workflow_definition=E2ESubTypedKwargWorkflow,
-    node_id='e2e_sub_typed_kwarg_child',
-    kwargs={'pet': E2ESubDog(name='Ada', bark_volume=7)},
-)
-spec_subworkflow_static_kwargs_preserve_types = _workflow(
-    name='e2e_subworkflow_static_kwargs_preserve_types',
-    tasks=[node_e2e_sub_typed_kwarg_child],
-    output=node_e2e_sub_typed_kwarg_child,
-)
+@app.graph_workflow_builder('e2e_subworkflow_static_kwargs_preserve_types')
+def builder_subworkflow_static_kwargs_preserve_types() -> GraphWorkflowSpec[dict[str, JsonValue]]:
+    node_e2e_sub_typed_kwarg_child = e2e_sub_typed_kwarg_workflow.node(node_id='e2e_sub_typed_kwarg_child')(
+        pet=E2ESubDog(name='Ada', bark_volume=7),
+    )
+    return app.graph_workflow(
+        nodes=[node_e2e_sub_typed_kwarg_child],
+        output=node_e2e_sub_typed_kwarg_child,
+    )

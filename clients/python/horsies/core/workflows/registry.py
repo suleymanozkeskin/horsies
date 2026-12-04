@@ -1,53 +1,50 @@
-"""Registry for WorkflowDefinition classes.
+"""The graph workflow builders of an app, by registered name.
 
-A WorkflowDefinition registers by its ``definition_key``; the child build of a
-sub-workflow node loads the definition by that key.
+``@app.graph_workflow_builder("name")`` registers a builder on its app. The
+child build of a ``GraphWorkflowNode`` and the type reads of a stored child
+result find the builder by that name, on the app of the process. A builder
+of another app is never found.
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from horsies.core.models.workflow import WorkflowDefinition
-
-_workflow_defs_by_key: dict[str, 'type[WorkflowDefinition[Any]]'] = {}
-
-
-def register_workflow_definition(
-    workflow_def: 'type[WorkflowDefinition[Any]]',
-) -> None:
-    """Register a WorkflowDefinition by its explicit definition_key key."""
-    definition_key = getattr(workflow_def, 'definition_key', None)
-    if not isinstance(definition_key, str) or not definition_key.strip():
-        return
-    existing = _workflow_defs_by_key.get(definition_key)
-    if existing is not None and existing is not workflow_def:
-        from horsies.core.errors import HorsiesErrorCode, WorkflowValidationError
-
-        raise WorkflowValidationError(
-            (
-                f"definition_key '{definition_key}' is already registered to "
-                f"'{existing.__qualname__}'"
-            ),
-            code=HorsiesErrorCode.WORKFLOW_DUPLICATE_DEFINITION_KEY,
-            help_text='give each WorkflowDefinition its own definition_key',
-        )
-    _workflow_defs_by_key[definition_key] = workflow_def
+    from horsies.core.app import Horsies
+    from horsies.core.models.workflow.builder import GraphWorkflowBuilder
 
 
-def unregister_workflow_definition(definition_key: str) -> None:
-    """Remove a workflow definition from the definition_key registry."""
-    _workflow_defs_by_key.pop(definition_key, None)
+@dataclass(frozen=True, slots=True)
+class BuilderFound:
+    """The app registers a builder under the name."""
+
+    builder: GraphWorkflowBuilder[..., Any]
 
 
-def get_workflow_definition(
-    definition_key: str,
-) -> 'type[WorkflowDefinition[Any]] | None':
-    """Look up a WorkflowDefinition by its explicit definition_key key."""
-    return _workflow_defs_by_key.get(definition_key)
+@dataclass(frozen=True, slots=True)
+class BuilderNotRegistered:
+    """The app registers no builder under ``name``."""
+
+    name: str
 
 
-def clear_workflow_definition_registry() -> None:
-    """Clear definition_key registrations."""
-    _workflow_defs_by_key.clear()
+type BuilderLookup = BuilderFound | BuilderNotRegistered
+
+
+def find_builder(app: Horsies, name: str) -> BuilderLookup:
+    """The builder that ``app`` registers under ``name``. Pure read of the
+    app's registry; no I/O.
+
+    Outcomes:
+        BuilderFound: a builder with this name is registered on ``app``.
+        BuilderNotRegistered: no builder with this name is registered on
+            ``app`` (also an empty name).
+    """
+    builder = app.graph_workflow_builders.get(name)
+    match builder:
+        case None:
+            return BuilderNotRegistered(name=name)
+        case found:
+            return BuilderFound(builder=found)

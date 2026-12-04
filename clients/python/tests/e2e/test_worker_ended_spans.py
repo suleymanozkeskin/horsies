@@ -155,7 +155,7 @@ async def test_a_workflow_task_killed_at_its_timeout_gets_a_span_with_its_node(
     ):
         token = otel_context.attach(trace.set_span_in_context(parent))
         try:
-            handle = await start_ok_in_thread(instance.spec_sleeper)
+            handle = await start_ok_in_thread(instance.sleeper_builder.build())
         finally:
             otel_context.detach(token)
         workflow_id = str(handle.workflow_id)

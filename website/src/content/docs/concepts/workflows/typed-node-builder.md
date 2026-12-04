@@ -51,7 +51,7 @@ The API separates workflow configuration from task arguments:
 task.node(workflow_options)(task_arguments)
 ```
 
-Stage 1 accepts workflow options (keyword-only): `waits_for`, `args_from`, `workflow_context_from`, `node_id`, `allow_failed_dependencies`, `join`, `min_success`, etc.
+Stage 1 accepts workflow options (keyword-only): `waits_for`, `args_from`, `graph_context_from`, `node_id`, `allow_failed_dependencies`, `join`, `min_success`, etc.
 
 Stage 2 accepts task arguments matching the function signature.
 
@@ -125,7 +125,7 @@ process_node = process_user.node(node_id='process')(
 #          waits_for=[fetch_node], kwargs={'threshold': 70})
 ```
 
-`from_node()` accepts `TaskNode` or `SubWorkflowNode`. Passing anything else raises `WorkflowValidationError` (HRS-008).
+`from_node()` accepts `TaskNode` or `GraphWorkflowNode`. Passing anything else raises `WorkflowValidationError` (HRS-008).
 
 ### Mixed with args_from
 
@@ -151,12 +151,10 @@ process_node = TaskNode(
 `config` can name the nodes of the same class body:
 
 ```python
-from horsies import WorkflowDefinition, WorkflowDefinitionConfig, OnError
+from horsies import GraphWorkflowSpec, OnError
 
-class ScoreWorkflow(WorkflowDefinition[int]):
-    name = 'score_workflow'
-    definition_key = 'myapp.score_workflow.v1'
-
+@app.graph_workflow_builder('score_workflow')
+def score_workflow() -> GraphWorkflowSpec[int]:
     score_a = compute_score.node(node_id='score_a')(
         user_id='user-1',
         base_score=100,
@@ -165,8 +163,8 @@ class ScoreWorkflow(WorkflowDefinition[int]):
         user_id='user-2',
         base_score=80,
     )
-
-    config = WorkflowDefinitionConfig(
+    return app.graph_workflow(
+        nodes=[score_a, score_b],
         output=score_b,
         on_error=OnError.FAIL,
     )
@@ -197,9 +195,9 @@ process_node = process_user.node(
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `waits_for` | `Sequence[TaskNode \| SubWorkflowNode]` | `None` | Dependencies |
-| `args_from` | `dict[str, TaskNode \| SubWorkflowNode]` | `None` | Result injection mapping |
-| `workflow_context_from` | `Sequence[TaskNode \| SubWorkflowNode]` | `None` | Context sources |
+| `waits_for` | `Sequence[TaskNode \| GraphWorkflowNode]` | `None` | Dependencies |
+| `args_from` | `dict[str, TaskNode \| GraphWorkflowNode]` | `None` | Result injection mapping |
+| `graph_context_from` | `Sequence[TaskNode \| GraphWorkflowNode]` | `None` | Context sources |
 | `node_id` | `str` | `None` | Stable identifier |
 | `queue` | `str` | `None` | Queue override |
 | `priority` | `int` | `None` | Priority override, from 1 (highest) to 100 (lowest). A value outside 1–100 raises `HRS-034` when the spec is built |

@@ -17,13 +17,11 @@ Same tasks, same graph shape, different answer to "what does done mean".
 
 from __future__ import annotations
 
-from typing import Any, Final
+from typing import Final
 
 from horsies import (
-    Horsies,
     OnError,
     TaskNode,
-    WorkflowDefinition,
     GraphWorkflowSpec,
 )
 
@@ -32,52 +30,33 @@ from ..domain import CacheWarm
 from ..tasks.promotions import publish_cdn, publish_origin, warm_cache_edge
 
 
-class PriceSync(WorkflowDefinition[CacheWarm]):
-    """Publish one SKU's price to every target, then warm the edge."""
-
-    name = 'price_sync'
-    definition_key = 'acme.price_sync.v1'
-
-    @classmethod
-    def build_with(
-        cls,
-        app: Horsies,
-        campaign_id: str,
-        sku: str,
-        *_args: Any,
-        **_kwargs: Any,
-    ) -> GraphWorkflowSpec[CacheWarm]:
-        """Build a fresh spec for one price sync."""
-        cdn = TaskNode(
-            function=publish_cdn,
-            kwargs={'campaign_id': campaign_id, 'sku': sku},
-            node_id='publish_cdn',
-        )
-        origin = TaskNode(
-            function=publish_origin,
-            kwargs={'campaign_id': campaign_id, 'sku': sku},
-            node_id='publish_origin',
-        )
-        warm = TaskNode(
-            function=warm_cache_edge,
-            kwargs={'campaign_id': campaign_id},
-            waits_for=[cdn, origin],
-            node_id='warm_cache_edge',
-        )
-        return app.workflow(
-            name=cls.name,
-            nodes=[cdn, origin, warm],
-            on_error=OnError.FAIL,
-            output=warm,
-        )
-
-
 _CHECK_CAMPAIGN: Final[str] = 'SYNC-CHECK'
 
 
-@app.check_workflow_builder(
-    cases=[{'campaign_id': _CHECK_CAMPAIGN, 'sku': 'ACME-SKU-0001'}],
-)
+@app.graph_workflow_builder('price_sync')
 def build_price_sync(*, campaign_id: str, sku: str) -> GraphWorkflowSpec[CacheWarm]:
-    """Build the routine price-sync DAG."""
-    return PriceSync.build_with(app, campaign_id=campaign_id, sku=sku)
+    """Publish one SKU's price to every target, then warm the edge."""
+    cdn = TaskNode(
+        function=publish_cdn,
+        kwargs={'campaign_id': campaign_id, 'sku': sku},
+        node_id='publish_cdn',
+    )
+    origin = TaskNode(
+        function=publish_origin,
+        kwargs={'campaign_id': campaign_id, 'sku': sku},
+        node_id='publish_origin',
+    )
+    warm = TaskNode(
+        function=warm_cache_edge,
+        kwargs={'campaign_id': campaign_id},
+        waits_for=[cdn, origin],
+        node_id='warm_cache_edge',
+    )
+    return app.graph_workflow(
+        nodes=[cdn, origin, warm],
+        on_error=OnError.FAIL,
+        output=warm,
+    )
+
+
+build_price_sync.add_check_case(campaign_id=_CHECK_CAMPAIGN, sku='ACME-SKU-0001')

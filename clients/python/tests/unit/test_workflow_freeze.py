@@ -7,14 +7,20 @@ ContextVar plumbing, and preservation of user-facing DX.
 
 from __future__ import annotations
 
+from datetime import timedelta
 from types import MappingProxyType
 from typing import Any
 from dataclasses import dataclass
 
 import pytest
+from pydantic import SecretStr
 
+from horsies.core.app import Horsies
 from horsies.core.codec.json_value import JsonValue
 from horsies.core.errors import HorsiesErrorCode, WorkflowValidationError
+from horsies.core.models.app import AppConfig
+from horsies.core.models.broker import PostgresConfig
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.models.outcome import TaskOutcome
 from horsies.core.models.tasks import TaskError
 from horsies.core.models.task_send_types import TaskSendError, TaskSendResult
@@ -24,10 +30,9 @@ from horsies.core.types.result import Ok, Result
 from horsies.core.models.workflow import (
     NoGraphOutput,
     TaskNode,
-    SubWorkflowNode,
+    GraphWorkflowNode,
     GraphWorkflowSpec,
     GraphContext,
-    WorkflowDefinition,
     SuccessPolicy,
     SuccessCase,
 )
@@ -160,15 +165,6 @@ class SnapshotPayload:
     items: list[int]
 
 
-_definition_key_counter = 0
-
-
-def _definition_key(label: str) -> str:
-    global _definition_key_counter
-    _definition_key_counter += 1
-    return f'tests.unit.test_workflow_freeze.{label}.v{_definition_key_counter}'
-
-
 def _make_spec(
     *,
     with_deps: bool = False,
@@ -179,8 +175,8 @@ def _make_spec(
 ) -> GraphWorkflowSpec[Any]:
     """Build a GraphWorkflowSpec with configurable complexity."""
     a = TaskNode(function=fn_a, kwargs={'url': 'https://example.com'} if with_kwargs else {})
-    deps: list[TaskNode[Any] | SubWorkflowNode[Any]] = [a] if with_deps else []
-    args_from_map: dict[str, TaskNode[Any] | SubWorkflowNode[Any]] = (
+    deps: list[TaskNode[Any] | GraphWorkflowNode[Any]] = [a] if with_deps else []
+    args_from_map: dict[str, TaskNode[Any] | GraphWorkflowNode[Any]] = (
         {'data': a} if with_deps else {}
     )
     ctx_from = [a] if with_workflow_ctx else None
@@ -193,7 +189,7 @@ def _make_spec(
         graph_context_from=ctx_from,
     )
 
-    tasks: list[TaskNode[Any] | SubWorkflowNode[Any]] = [a, b]
+    tasks: list[TaskNode[Any] | GraphWorkflowNode[Any]] = [a, b]
     output = b if with_output else None
     policy = SuccessPolicy(
         cases=[SuccessCase(required=[a])],
@@ -258,11 +254,6 @@ class TestFrozenSpecRejectsAttributeWrite:
         spec = _make_spec()
         with pytest.raises(AttributeError, match='frozen GraphWorkflowSpec'):
             spec.nodes = []  # type: ignore[assignment]
-
-    def test_spec_definition_key(self) -> None:
-        spec = _make_spec()
-        with pytest.raises(AttributeError, match='frozen GraphWorkflowSpec'):
-            spec.definition_key = 'some.workflow.v1'
 
 
 class TestFrozenSpecRejectsAttributeDelete:
@@ -532,88 +523,72 @@ class TestFrozenNodeReuse:
 # ===========================================================================
 
 
+def _builder_app() -> Horsies:
+    return Horsies(
+        AppConfig(
+            database_outage_tolerance=OutageTolerance.none(),
+            idempotency_key_horizon=timedelta(days=1),
+            database=PostgresConfig(
+                database_url=SecretStr('postgresql://user:password@localhost/unused'),
+            ),
+        ),
+    )
+
+
 class TestCachedSpecRejection:
-    """build_with() returning a cached/prebuilt spec must be rejected."""
+    """A builder that returns a cached/prebuilt spec must be rejected."""
 
     def test_cached_spec_rejected(self) -> None:
-        """Prebuilt spec returned from build_with() raises WorkflowValidationError."""
-        prebuilt = GraphWorkflowSpec(name='cached', nodes=[TaskNode(function=fn_a)])
-        assert prebuilt.definition_key is None
+        """A prebuilt spec returned from a builder raises WorkflowValidationError."""
+        app = _builder_app()
+        prebuilt: GraphWorkflowSpec[NoGraphOutput] = GraphWorkflowSpec(
+            name='cached', nodes=[TaskNode(function=fn_a)],
+        )
 
-        class CachedWorkflow(WorkflowDefinition[NoGraphOutput]):
-            name = 'cached'
-            definition_key = _definition_key('cached')
-            fetch = TaskNode(function=fn_a)
+        @app.graph_workflow_builder('cached')
+        def cached_workflow() -> GraphWorkflowSpec[NoGraphOutput]:
+            return prebuilt
 
-            @classmethod
-            def build_with(cls, app: Any, **params: Any) -> GraphWorkflowSpec[Any]:
-                _ = params
-                return prebuilt  # returns cached spec
+        with pytest.raises(WorkflowValidationError, match='did not build'):
+            cached_workflow.build()
 
-        with pytest.raises(WorkflowValidationError, match='not constructed during this call'):
-            CachedWorkflow.build_with(None)  # type: ignore[arg-type]
+    def test_shared_cached_spec_rejected_for_both_builders(self) -> None:
+        """A shared cached spec is rejected regardless of which builder returns it."""
+        app = _builder_app()
+        shared: GraphWorkflowSpec[NoGraphOutput] = GraphWorkflowSpec(
+            name='shared', nodes=[TaskNode(function=fn_a)],
+        )
 
-    def test_shared_cached_spec_rejected_for_both_classes(self) -> None:
-        """Shared cached spec is rejected regardless of which class returns it."""
-        shared = GraphWorkflowSpec(name='shared', nodes=[TaskNode(function=fn_a)])
+        @app.graph_workflow_builder('workflow_a')
+        def workflow_a() -> GraphWorkflowSpec[NoGraphOutput]:
+            return shared
 
-        class WorkflowA(WorkflowDefinition[NoGraphOutput]):
-            name = 'a'
-            definition_key = _definition_key('workflow_a')
-            fetch = TaskNode(function=fn_a)
+        @app.graph_workflow_builder('workflow_b')
+        def workflow_b() -> GraphWorkflowSpec[NoGraphOutput]:
+            return shared
 
-            @classmethod
-            def build_with(cls, app: Any, **params: Any) -> GraphWorkflowSpec[Any]:
-                _ = app, params
-                return shared
+        with pytest.raises(WorkflowValidationError, match='did not build'):
+            workflow_a.build()
 
-        class WorkflowB(WorkflowDefinition[NoGraphOutput]):
-            name = 'b'
-            definition_key = _definition_key('workflow_b')
-            fetch = TaskNode(function=fn_a)
+        with pytest.raises(WorkflowValidationError, match='did not build'):
+            workflow_b.build()
 
-            @classmethod
-            def build_with(cls, app: Any, **params: Any) -> GraphWorkflowSpec[Any]:
-                _ = app, params
-                return shared
+    def test_same_builder_cached_spec_rejected(self) -> None:
+        """A spec cached from an earlier call of the same builder is rejected."""
+        app = _builder_app()
+        cached: list[GraphWorkflowSpec[NoGraphOutput]] = []
 
-        with pytest.raises(WorkflowValidationError, match='not constructed during this call'):
-            WorkflowA.build_with(None)  # type: ignore[arg-type]
-
-        with pytest.raises(WorkflowValidationError, match='not constructed during this call'):
-            WorkflowB.build_with(None)  # type: ignore[arg-type]
-
-    def test_same_class_cached_spec_rejected(self) -> None:
-        """Same-class cached spec is rejected via construction token mismatch."""
-        cached: list[GraphWorkflowSpec[Any]] = []
-
-        class _MockApp:
-            def workflow(self, name: str, nodes: list[Any], **kwargs: Any) -> GraphWorkflowSpec[Any]:
-                return GraphWorkflowSpec(name=name, nodes=nodes, **kwargs)
-            def get_broker(self) -> None:
-                return None
-
-        class SelfCachingWorkflow(WorkflowDefinition[NoGraphOutput]):
-            name = 'self_caching'
-            definition_key = _definition_key('self_caching')
-            fetch = TaskNode(function=fn_a)
-
-            @classmethod
-            def build_with(cls, app: Any, **params: Any) -> GraphWorkflowSpec[Any]:
-                _ = params
-                if cached:
-                    return cached[0]  # return spec from previous call
-                spec = cls.build(app)
-                cached.append(spec)
-                return spec
-
-        mock_app = _MockApp()
+        @app.graph_workflow_builder('self_caching')
+        def self_caching() -> GraphWorkflowSpec[NoGraphOutput]:
+            if cached:
+                return cached[0]  # spec from the previous call
+            spec = app.graph_workflow(nodes=[TaskNode(function=fn_a)])
+            cached.append(spec)
+            return spec
 
         # First call: fresh spec, should succeed
-        SelfCachingWorkflow.build_with(mock_app)  # type: ignore[arg-type]
+        self_caching.build()
 
-        # Second call: returns cached spec from first call — must be rejected
-        with pytest.raises(  # type: ignore[call-overload]
-            WorkflowValidationError, match='not constructed during this call',
-        ):
-            SelfCachingWorkflow.build_with(mock_app)  # type: ignore[arg-type]
+        # Second call: returns the spec of the first call, which must be rejected
+        with pytest.raises(WorkflowValidationError, match='did not build'):
+            self_caching.build()

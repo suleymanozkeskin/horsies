@@ -177,7 +177,7 @@ if TYPE_CHECKING:
     from horsies.core.models.outcome import TaskOutcome
     from horsies.core.models.workflow import (
         TaskNode,
-        SubWorkflowNode,
+        GraphWorkflowNode,
     )
 
 from horsies.core.models.tasks import (
@@ -331,11 +331,11 @@ class FromNodeMarker:
 
     __slots__ = ('_node',)
 
-    def __init__(self, node: 'TaskNode[Any, Any] | SubWorkflowNode[Any]') -> None:
+    def __init__(self, node: 'TaskNode[Any, Any] | GraphWorkflowNode[Any]') -> None:
         self._node = node
 
     @property
-    def node(self) -> 'TaskNode[Any, Any] | SubWorkflowNode[Any]':
+    def node(self) -> 'TaskNode[Any, Any] | GraphWorkflowNode[Any]':
         """The upstream node whose result will be injected."""
         return self._node
 
@@ -343,7 +343,7 @@ class FromNodeMarker:
         return f'FromNodeMarker(node={self._node!r})'
 
 
-def from_node(upstream: 'TaskNode[Any, Any] | SubWorkflowNode[Any]') -> Any:
+def from_node(upstream: 'TaskNode[Any, Any] | GraphWorkflowNode[Any]') -> Any:
     """Mark a `.node()()` kwarg as injected from an upstream node's result.
 
     When used as a kwarg value in the second call of the two-stage
@@ -360,17 +360,79 @@ def from_node(upstream: 'TaskNode[Any, Any] | SubWorkflowNode[Any]') -> Any:
         # Equivalent to:
         # TaskNode(function=consume, args_from={"data": producer_node}, waits_for=[producer_node])
     """
-    from horsies.core.models.workflow import TaskNode, SubWorkflowNode
+    from horsies.core.models.workflow import TaskNode, GraphWorkflowNode
 
-    if not isinstance(upstream, (TaskNode, SubWorkflowNode)):
+    if not isinstance(upstream, (TaskNode, GraphWorkflowNode)):
         raise WorkflowValidationError(
-            message='from_node() expects a TaskNode or SubWorkflowNode',
+            message='from_node() expects a TaskNode or GraphWorkflowNode',
             code=HorsiesErrorCode.WORKFLOW_INVALID_ARGS_FROM,
             notes=[f'got {type(upstream).__name__}'],
-            help_text='pass a node instance created by TaskNode(...) / SubWorkflowNode(...) or .node()()',
+            help_text='pass a node instance created by TaskNode(...) / GraphWorkflowNode(...) or .node()()',
         )
 
     return FromNodeMarker(upstream)
+
+
+@dataclass(frozen=True, slots=True)
+class NodeInputs:
+    """The inputs of a node call, split: the static values, the merged
+    ``args_from`` and the dependencies."""
+
+    static_kwargs: dict[str, Any]
+    args_from: dict[str, 'TaskNode[Any, Any] | GraphWorkflowNode[Any]']
+    waits_for: list['TaskNode[Any, Any] | GraphWorkflowNode[Any]']
+
+
+def split_node_inputs(
+    *,
+    target_label: str,
+    kwargs: Mapping[str, Any],
+    explicit_args_from: Mapping[str, 'TaskNode[Any, Any] | GraphWorkflowNode[Any]'] | None,
+    waits_for: Sequence['TaskNode[Any, Any] | GraphWorkflowNode[Any]'] | None,
+) -> NodeInputs:
+    """Split the inputs of a ``.node()()`` call. Pure.
+
+    A ``from_node(upstream)`` value becomes an ``args_from`` entry under its
+    key, and ``upstream`` joins the dependencies once. Every other value is
+    a static input.
+
+    Raises:
+        WorkflowValidationError: HRS-021, a key is given both as
+            ``from_node(...)`` and in ``explicit_args_from``.
+    """
+    marker_args_from: dict[str, 'TaskNode[Any, Any] | GraphWorkflowNode[Any]'] = {}
+    static_kwargs: dict[str, Any] = {}
+    for key, value in kwargs.items():
+        if isinstance(value, FromNodeMarker):
+            marker_args_from[key] = value.node
+        else:
+            static_kwargs[key] = value
+
+    explicit = dict(explicit_args_from) if explicit_args_from else {}
+    overlap = set(marker_args_from) & set(explicit)
+    if overlap:
+        raise WorkflowValidationError(
+            message='from_node() marker conflicts with explicit args_from',
+            code=HorsiesErrorCode.WORKFLOW_KWARGS_ARGS_FROM_OVERLAP,
+            notes=[
+                f'{target_label} has key(s) in both from_node() '
+                f'and args_from: {sorted(overlap)}',
+                'each injected key must come from exactly one source',
+            ],
+            help_text='remove the key from either from_node() kwargs or the explicit args_from dict',
+        )
+
+    dependencies = list(waits_for) if waits_for else []
+    known = {id(dependency) for dependency in dependencies}
+    for upstream in marker_args_from.values():
+        if id(upstream) not in known:
+            dependencies.append(upstream)
+            known.add(id(upstream))
+    return NodeInputs(
+        static_kwargs=static_kwargs,
+        args_from={**explicit, **marker_args_from},
+        waits_for=dependencies,
+    )
 
 
 def effective_priority(
@@ -382,7 +444,7 @@ def effective_priority(
     Raises:
         ConfigurationError: queue_name not in custom_queues (CUSTOM mode).
             The send path folds this into Err(VALIDATION_FAILED) in
-            ``_prepare_send``; ``app.workflow()`` and the scheduler
+            ``_prepare_send``; ``app.graph_workflow()`` and the scheduler
             pre-validate the queue before calling.
     """
     if app.config.queue_mode.name == 'DEFAULT':
@@ -421,7 +483,7 @@ def resolve_node_queue_and_priority(
 
     Single source of truth for resolving an authored ``TaskNode`` (whose
     ``queue``/``priority`` may be ``None``, meaning "inherit from the queue
-    config") to concrete values before persistence. ``app.workflow()``, the
+    config") to concrete values before persistence. ``app.graph_workflow()``, the
     subworkflow enqueue path, and ``app.check()`` all route through this so the
     three cannot diverge — the divergence that let subworkflow tasks persist at
     a hardcoded ``100`` instead of their queue priority.
@@ -753,9 +815,9 @@ class NodeFactory(Generic[P, T, C]):
     """
 
     _function: 'TaskFunction[P, T, C] | AsyncTaskFunction[P, T, C] | RuntimeTaskFunction[P, T, C] | AsyncRuntimeTaskFunction[P, T, C]'
-    _waits_for: Sequence['TaskNode[Any, Any] | SubWorkflowNode[Any]'] | None
-    _workflow_context_from: Sequence['TaskNode[Any, Any] | SubWorkflowNode[Any]'] | None
-    _args_from: dict[str, 'TaskNode[Any, Any] | SubWorkflowNode[Any]'] | None
+    _waits_for: Sequence['TaskNode[Any, Any] | GraphWorkflowNode[Any]'] | None
+    _graph_context_from: Sequence['TaskNode[Any, Any] | GraphWorkflowNode[Any]'] | None
+    _args_from: dict[str, 'TaskNode[Any, Any] | GraphWorkflowNode[Any]'] | None
     _queue: str | None
     _priority: int | None
     _allow_failed_dependencies: bool
@@ -768,9 +830,9 @@ class NodeFactory(Generic[P, T, C]):
         self,
         function: 'TaskFunction[P, T, C] | AsyncTaskFunction[P, T, C] | RuntimeTaskFunction[P, T, C] | AsyncRuntimeTaskFunction[P, T, C]',
         *,
-        waits_for: Sequence['TaskNode[Any, Any] | SubWorkflowNode[Any]'] | None,
-        graph_context_from: Sequence['TaskNode[Any, Any] | SubWorkflowNode[Any]'] | None,
-        args_from: dict[str, 'TaskNode[Any, Any] | SubWorkflowNode[Any]'] | None,
+        waits_for: Sequence['TaskNode[Any, Any] | GraphWorkflowNode[Any]'] | None,
+        graph_context_from: Sequence['TaskNode[Any, Any] | GraphWorkflowNode[Any]'] | None,
+        args_from: dict[str, 'TaskNode[Any, Any] | GraphWorkflowNode[Any]'] | None,
         queue: str | None,
         priority: int | None,
         allow_failed_dependencies: bool,
@@ -781,7 +843,7 @@ class NodeFactory(Generic[P, T, C]):
     ) -> None:
         self._function = function
         self._waits_for = waits_for
-        self._workflow_context_from = graph_context_from
+        self._graph_context_from = graph_context_from
         self._args_from = args_from
         self._queue = queue
         self._priority = priority
@@ -806,51 +868,21 @@ class NodeFactory(Generic[P, T, C]):
                 help_text='change .node()(val1, val2) to .node()(param1=val1, param2=val2)',
             )
 
-        # C.1: Scan kwargs for FromNodeMarker instances
-        marker_args_from: dict[str, 'TaskNode[Any, Any] | SubWorkflowNode[Any]'] = {}
-        static_kwargs: dict[str, Any] = {}
-
-        for key, value in kwargs.items():
-            if isinstance(value, FromNodeMarker):
-                marker_args_from[key] = value.node
-            else:
-                static_kwargs[key] = value
-
-        # Merge explicit args_from with marker-derived args_from
-        explicit_args_from = dict(self._args_from) if self._args_from else {}
-
-        # Detect overlap: marker key vs explicit args_from key
-        marker_explicit_overlap = set(marker_args_from.keys()) & set(explicit_args_from.keys())
-        if marker_explicit_overlap:
-            raise WorkflowValidationError(
-                message='from_node() marker conflicts with explicit args_from',
-                code=HorsiesErrorCode.WORKFLOW_KWARGS_ARGS_FROM_OVERLAP,
-                notes=[
-                    f"task '{self._function.task_name}' has key(s) in both from_node() "
-                    f"and args_from: {sorted(marker_explicit_overlap)}",
-                    'each injected key must come from exactly one source',
-                ],
-                help_text='remove the key from either from_node() kwargs or the explicit args_from dict',
-            )
-
-        merged_args_from = {**explicit_args_from, **marker_args_from}
-
-        # Auto-wire waits_for from markers
-        waits_for = list(self._waits_for) if self._waits_for else []
-        existing_deps = set(id(dep) for dep in waits_for)
-        for upstream in marker_args_from.values():
-            if id(upstream) not in existing_deps:
-                waits_for.append(upstream)
-                existing_deps.add(id(upstream))
+        inputs = split_node_inputs(
+            target_label=f"task '{self._function.task_name}'",
+            kwargs=kwargs,
+            explicit_args_from=self._args_from,
+            waits_for=self._waits_for,
+        )
 
         return TaskNode(
             function=self._function,
-            kwargs=static_kwargs,
-            waits_for=waits_for,
-            graph_context_from=list(self._workflow_context_from)
-            if self._workflow_context_from
+            kwargs=inputs.static_kwargs,
+            waits_for=inputs.waits_for,
+            graph_context_from=list(self._graph_context_from)
+            if self._graph_context_from
             else None,
-            args_from=merged_args_from,
+            args_from=inputs.args_from,
             queue=self._queue,
             priority=self._priority,
             allow_failed_dependencies=self._allow_failed_dependencies,
@@ -966,9 +998,9 @@ class _TaskFunctionMembers(Protocol[P, T, C]):
     def node(
         self,
         *,
-        waits_for: Sequence['TaskNode[Any, Any] | SubWorkflowNode[Any]'] | None = None,
-        graph_context_from: Sequence['TaskNode[Any, Any] | SubWorkflowNode[Any]'] | None = None,
-        args_from: dict[str, 'TaskNode[Any, Any] | SubWorkflowNode[Any]'] | None = None,
+        waits_for: Sequence['TaskNode[Any, Any] | GraphWorkflowNode[Any]'] | None = None,
+        graph_context_from: Sequence['TaskNode[Any, Any] | GraphWorkflowNode[Any]'] | None = None,
+        args_from: dict[str, 'TaskNode[Any, Any] | GraphWorkflowNode[Any]'] | None = None,
         queue: str | None = None,
         priority: int | None = None,
         allow_failed_dependencies: bool = False,
@@ -3304,9 +3336,9 @@ def create_task_wrapper(
         def node(
             self,
             *,
-            waits_for: Sequence['TaskNode[Any, Any] | SubWorkflowNode[Any]'] | None = None,
-            graph_context_from: Sequence['TaskNode[Any, Any] | SubWorkflowNode[Any]'] | None = None,
-            args_from: dict[str, 'TaskNode[Any, Any] | SubWorkflowNode[Any]'] | None = None,
+            waits_for: Sequence['TaskNode[Any, Any] | GraphWorkflowNode[Any]'] | None = None,
+            graph_context_from: Sequence['TaskNode[Any, Any] | GraphWorkflowNode[Any]'] | None = None,
+            args_from: dict[str, 'TaskNode[Any, Any] | GraphWorkflowNode[Any]'] | None = None,
             queue: str | None = None,
             priority: int | None = None,
             allow_failed_dependencies: bool = False,

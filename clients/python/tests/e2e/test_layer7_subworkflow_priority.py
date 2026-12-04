@@ -2,8 +2,8 @@
 
 The priority-binding fix makes a subworkflow child inherit its queue's
 configured priority instead of a hardcoded 100. This exercises the behavioral
-consequence end-to-end: a subworkflow child (built via a direct GraphWorkflowSpec)
-and a direct-send task share the single-slot 'serial' queue (priority 30). With
+consequence end-to-end: a subworkflow child (a builder that returns a direct
+GraphWorkflowSpec) and a direct-send task share the single-slot 'serial' queue (priority 30). With
 both queued behind a blocker, a real worker claims them in (priority, FIFO)
 order.
 
@@ -110,8 +110,8 @@ async def test_subworkflow_child_binds_queue_priority_and_claim_order(
         )
 
         # 2. Start the parent subworkflow; the worker expands it via the child's
-        #    direct build_with, enqueuing pb_scrape on serial (behind blocker).
-        await start_ok_in_thread(pb.spec_priority_parent)
+        #    direct GraphWorkflowSpec, enqueuing pb_scrape on serial (behind blocker).
+        await start_ok_in_thread(pb.priority_parent_builder.build())
         scrape_id = await _wait_for_task_row(broker, 'pb_scrape')
 
         # 3. Direct-send a task on serial AFTER scrape exists (later enqueued_at).

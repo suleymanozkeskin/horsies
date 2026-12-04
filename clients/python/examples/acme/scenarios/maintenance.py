@@ -51,13 +51,13 @@ def run() -> int:
 
     heading('back-office runs')
 
-    match build_price_sync(campaign_id='SYNC-0001', sku=skus[0]).start():
+    match build_price_sync.build(campaign_id='SYNC-0001', sku=skus[0]).start():
         case Err(error):
             say(f'price_sync failed to start: [{error.code}]')
         case Ok(handle):
             _started('price_sync', handle.workflow_id)
 
-    match build_customer_winback(
+    match build_customer_winback.build(
         segment='winback-manual',
         older_than_minutes=tuning.ABANDONED_CART_AGE_MINUTES,
     ).start():
@@ -66,13 +66,13 @@ def run() -> int:
         case Ok(handle):
             _started('customer_winback', handle.workflow_id)
 
-    match build_warehouse_transfer(sku=skus[1], quantity=5).start():
+    match build_warehouse_transfer.build(sku=skus[1], quantity=5).start():
         case Err(error):
             say(f'warehouse_transfer failed to start: [{error.code}]')
         case Ok(handle):
             _started('warehouse_transfer', handle.workflow_id)
 
-    match build_seasonal_markdown(
+    match build_seasonal_markdown.build(
         campaign_id='MARKDOWN-0001',
         skus=skus[: tuning.FLASH_SALE_SKUS],
     ).start():
@@ -92,7 +92,7 @@ def run() -> int:
                 return 0
             disputed_order_id = orders[0][0]
 
-    match build_fraud_review(
+    match build_fraud_review.build(
         order_id=disputed_order_id,
         amount_cents=4_900,
     ).start():

@@ -61,7 +61,7 @@ def _campaign_that_lands(limit: int = 500) -> str | None:
 
 def _start_sale(campaign_id: str, sku: str, label: str) -> None:
     """Start one flash-sale run and print its link."""
-    match build_flash_sale(campaign_id=campaign_id, sku=sku).start():
+    match build_flash_sale.build(campaign_id=campaign_id, sku=sku).start():
         case Err(error):
             say(f'{campaign_id}: start failed [{error.code}] {error.message}')
         case Ok(handle):

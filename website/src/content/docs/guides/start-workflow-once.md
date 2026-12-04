@@ -22,16 +22,13 @@ Build a UUID from the entity key with `uuid.uuid5`. Use a fixed namespace UUID a
 
 ```python
 import uuid
-from typing import Any
 
 from horsies import (
     Err,
-    Horsies,
     Ok,
     Result,
     TaskError,
-    WorkflowDefinition,
-    WorkflowSpec,
+    GraphWorkflowSpec,
     WorkflowStartCommandConflict,
     WorkflowStartIdConflict,
 )
@@ -46,30 +43,23 @@ def onboard_customer(*, customer_id: str) -> Result[str, TaskError]:
     return Ok(customer_id)
 
 
-class OnboardingWorkflow(WorkflowDefinition[str]):
-    name = "customer_onboarding"
-    definition_key = "myapp.customer_onboarding.v1"
+WORKFLOW_NAME = "customer_onboarding"
 
-    @classmethod
-    def build_with(
-        cls,
-        app: Horsies,
-        customer_id: str,
-        *_args: Any,
-        **_kwargs: Any,
-    ) -> WorkflowSpec[str]:
-        onboard = onboard_customer.node(node_id="onboard")(customer_id=customer_id)
-        return app.workflow(name=cls.name, nodes=[onboard], output=onboard)
+
+@app.graph_workflow_builder(WORKFLOW_NAME)
+def onboarding_workflow(*, customer_id: str) -> GraphWorkflowSpec[str]:
+    onboard = onboard_customer.node(node_id="onboard")(customer_id=customer_id)
+    return app.graph_workflow(nodes=[onboard], output=onboard)
 
 
 def onboarding_workflow_id(customer_id: str) -> str:
     """Return the same id for the same workflow name and the same customer."""
-    key = f"{OnboardingWorkflow.name}:{customer_id}"
+    key = f"{WORKFLOW_NAME}:{customer_id}"
     return str(uuid.uuid5(WORKFLOW_ID_NAMESPACE, key))
 
 
 async def start_onboarding(customer_id: str) -> str:
-    spec = OnboardingWorkflow.build_with(app, customer_id=customer_id)
+    spec = onboarding_workflow.build(customer_id=customer_id)
     match await spec.start_async(workflow_id=onboarding_workflow_id(customer_id)):
         case Ok(handle):
             return f"workflow {handle.workflow_id} is running or finished"
@@ -112,7 +102,7 @@ The core computes the start command from the spec. No client computes it. The ro
 The start command holds:
 
 - The workflow: name, `definition_key`, `on_error`, the output node, the success policy.
-- Each node of the top-level workflow, in index order: index, `node_id`, task name, kwargs (as the client encoded them, byte for byte), queue, priority, dependencies, `args_from`, `workflow_context_from`, `allow_failed_dependencies`, join rule, `min_success`, task options (with `good_until` merged in), retention class, whether the node is a sub-workflow node, its sub-workflow `definition_key`, and whether it gives params.
+- Each node of the top-level workflow, in index order: index, `node_id`, task name, kwargs (as the client encoded them, byte for byte), queue, priority, dependencies, `args_from`, `graph_context_from`, `allow_failed_dependencies`, join rule, `min_success`, task options (with `good_until` merged in), retention class, whether the node is a sub-workflow node, its sub-workflow `definition_key`, and whether it gives params.
 
 The start command does not hold:
 

@@ -70,7 +70,7 @@ async def test_worker_processes_task_and_workflow_through_pgbouncer_split_urls()
                     task_handle = unwrap_send(await pgbouncer_tasks.double.send_async(value=21))
                     assert_succeeded(await task_handle.get_async(wait_ms=15000), 42)
 
-                    workflow_handle = await start_ok_in_thread(pgbouncer_workflows.spec_smoke)
+                    workflow_handle = await start_ok_in_thread(pgbouncer_workflows.smoke_builder.build())
                     assert_succeeded(await workflow_handle.get_async(wait_ms=15000), 42)
             finally:
                 await instance_pgbouncer.broker.close_async()

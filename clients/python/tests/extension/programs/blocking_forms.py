@@ -44,6 +44,7 @@ from horsies.core.workflows.start_types import (
 )
 from horsies.core.workflows.spec_data import workflow_spec_json
 from horsies.core.workflows.start_tree import top_node_rows
+from tests.graph_builders import build_graph
 from tests.extension.programs.report import JsonValue, Report, run_case
 from tests.extension.programs.support import database_url, manifest_json
 
@@ -83,7 +84,7 @@ def _start_request(name: str, workflow_id: uuid.UUID) -> core.WorkflowStartReque
         RuntimeError: the spec data does not encode (a defect of the builder).
     """
     node: TaskNode[int] = TaskNode(function=value_task, kwargs={'value': 1}, node_id=NODE_ID)
-    spec = APP.workflow(name, [node], output=node, definition_key=f'{name}.v1')
+    spec = build_graph(APP, name, nodes=[node], output=node)
     match workflow_spec_json(spec, top_node_rows(APP.get_broker(), spec)):
         case Ok(ok_value=spec_json):
             pass

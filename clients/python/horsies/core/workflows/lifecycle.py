@@ -14,9 +14,9 @@ from horsies.core.logging import get_logger
 from horsies.core.models.workflow import (
     NoGraphOutput,
     GraphWorkflowHandle,
-    SubWorkflowNode,
-    validate_workflow_generic_output_match,
+    GraphWorkflowNode,
 )
+from horsies.core.models.workflow.spec import require_built_by_builder
 from horsies.core.models.workflow.typing_utils import _resolve_source_node_ok_type
 from horsies.core.errors import WorkflowValidationError, HorsiesErrorCode
 from horsies.core.models.workflow.handle_types import (
@@ -92,11 +92,11 @@ def guard_no_positional_args(node_name: str, args: tuple[Any, ...]) -> None:
         )
 
 
-def subworkflow_params_of(node: SubWorkflowNode[Any]) -> SubWorkflowParams:
+def subworkflow_params_of(node: GraphWorkflowNode[Any]) -> SubWorkflowParams:
     """The params choice of a sub-workflow node, from its definition.
 
-    ``GIVEN`` when the node was given params: its ``kwargs`` for the child's
-    ``build_with`` are not empty. ``NOT_GIVEN`` when it was given none. The
+    ``GIVEN`` when the node was given params: its ``kwargs`` for the child
+    builder are not empty. ``NOT_GIVEN`` when it was given none. The
     stored ``input`` text and ``args_from`` play no part: ``args_from``
     values are the engine's injections, not params the node was given.
     Does no I/O.
@@ -123,9 +123,9 @@ async def start_workflow_async(
     ``horsies_run_start``): the workflow row, every node row, a
     pre-built child for every sub-workflow root, and a failed-node record for
     each sub-workflow root whose child cannot be built. The core builds each
-    child through the broker's child spec source, which runs its
-    ``build_with`` once per start, also when the id exists already, so it
-    must have no side effects. The sub-workflow roots of each workflow are
+    child through the broker's child spec source, which runs its builder
+    once per start, also when the id exists already, so the builder must
+    have no side effects. The sub-workflow roots of each workflow are
     taken in index order, each child tree before the next root. A pre-built
     child of a root that comes after a failure that pauses its parent
     workflow is not written: its node stays READY, and the resume builds the
@@ -173,7 +173,7 @@ async def start_workflow_async(
             that the core refuses, such as task options whose retry policy
             or execution class does not validate (a defect). Nothing was
             written.
-        KeyboardInterrupt, SystemExit: raised by a child's ``build_with``;
+        KeyboardInterrupt, SystemExit: raised by a child builder;
             the start rolled back.
         Exception: another exception that the build of a sub-workflow child
             raised; the start rolled back.
@@ -293,31 +293,29 @@ def _start_request(
                     ),
                 ) from exc
 
-        spec._require_definition_key()
+        # Every graph comes from a registered builder (HRS-030). The
+        # builder checked the declared output type (HRS-025) when it built it.
+        _ = require_built_by_builder(spec)
 
-        # Validate output type matches declared generic (HRS-025)
-        if spec.workflow_definition is not None:
-            validate_workflow_generic_output_match(spec.workflow_definition, spec)
-
-        # Validate that GraphWorkflowSpec was created via app.workflow()
-        # TaskNodes must have resolved queue and priority (SubWorkflowNodes don't have these)
+        # Validate that GraphWorkflowSpec was created via app.graph_workflow()
+        # TaskNodes must have resolved queue and priority (GraphWorkflowNodes don't have these)
         for node in spec.nodes:
-            if isinstance(node, SubWorkflowNode):
-                continue  # SubWorkflowNodes don't have queue/priority
+            if isinstance(node, GraphWorkflowNode):
+                continue  # GraphWorkflowNodes don't have queue/priority
             task = node
             if task.queue is None:
                 raise WorkflowValidationError(
                     message='TaskNode has unresolved queue',
                     code=HorsiesErrorCode.WORKFLOW_UNRESOLVED_QUEUE,
                     notes=[f"TaskNode '{task.task_name}' has queue=None"],
-                    help_text='use app.workflow() to create GraphWorkflowSpec with proper validation',
+                    help_text='use app.graph_workflow() to create GraphWorkflowSpec with proper validation',
                 )
             if task.priority is None:
                 raise WorkflowValidationError(
                     message='TaskNode has unresolved priority',
                     code=HorsiesErrorCode.WORKFLOW_UNRESOLVED_PRIORITY,
                     notes=[f"TaskNode '{task.task_name}' has priority=None"],
-                    help_text='use app.workflow() to create GraphWorkflowSpec with proper validation',
+                    help_text='use app.graph_workflow() to create GraphWorkflowSpec with proper validation',
                 )
     except WorkflowValidationError as exc:
         # The checks above raise only WorkflowValidationError on purpose.
@@ -450,7 +448,7 @@ def start_workflow(
     The blocking form of ``start_workflow_async()``: the same checks and the
     same start in the core (``CoreHandle.start_workflow``), on the calling
     thread with the GIL released, and the same outcomes. The children of
-    the sub-workflow roots are built by their ``build_with`` on the core's
+    the sub-workflow roots are built by their builders on the core's
     callback thread while this thread waits. A raised signal handler (Ctrl+C)
     leaves the call: the start runs on to its end, and its outcome is
     unknown to the caller (a resend with the same id then finds the
@@ -714,7 +712,7 @@ async def resume_workflow_async(
     (``CoreHandle.resume_workflow_async``): one transaction, ``BEGIN``,
     ``horsies_run_resume``, one ``horsies_run_child_start`` per
     child start that it owes (each child built through the broker's child
-    spec source, which runs its ``build_with``), ``COMMIT``. The function
+    spec source, which runs its builder), ``COMMIT``. The function
     moves the workflow and its PAUSED descendants to RUNNING, promotes their
     PENDING nodes, enqueues their READY nodes, and runs the completion check
     of each resumed workflow, deepest first. After the commit, the parent
@@ -745,7 +743,7 @@ async def resume_workflow_async(
             every call (``call_refusal_or_raise``). Nothing ran.
         PanicException: a row outside a function's contract, or a child tree
             that the core refuses (a defect); nothing committed.
-        KeyboardInterrupt, SystemExit: raised by a child's ``build_with``;
+        KeyboardInterrupt, SystemExit: raised by a child builder;
             the resume rolled back.
         Exception: an exception that the build of a sub-workflow child raised
             in a resume that failed with it, such as ``SerializationError``
@@ -774,7 +772,7 @@ def resume_workflow_blocking(
     """The blocking form of ``resume_workflow_async()``: ``CoreHandle.resume_workflow``
     on the calling thread, with the GIL released, and the same outcomes and
     raises. The child starts that the resume owes build their children by
-    their ``build_with`` on the core's callback thread while this thread
+    their builders on the core's callback thread while this thread
     waits. A raised signal handler (Ctrl+C) leaves the call; the resume runs
     on to its end. A resume that does not end within the core's bound of a
     blocking call is ``WorkflowHandleDatabaseOperationFailed`` with the

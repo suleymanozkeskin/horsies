@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import inspect
 import re
+from dataclasses import dataclass
 from types import UnionType
 from typing import (
     TYPE_CHECKING,
@@ -25,11 +26,11 @@ from horsies.core.errors import (
 )
 
 from .no_output import NoGraphOutput
-from .nodes import TaskNode, SubWorkflowNode
+from .nodes import TaskNode, GraphWorkflowNode
 
 if TYPE_CHECKING:
     from horsies.core.models.tasks import CustomCodeType
-    from .definition import WorkflowDefinition
+    from .builder import GraphWorkflowBuilder
     from .spec import GraphWorkflowSpec
 
 
@@ -231,58 +232,108 @@ def _resolve_task_fn_ok_type(function: Callable[..., Any]) -> Any | None:
     return _normalize_resolved_ok_type(ok_from_sig)
 
 
-def _resolve_workflow_def_ok_type(
-    workflow_def: type[WorkflowDefinition[Any]],
-) -> Any | None:
-    """Resolve WorkflowDefinition[OkT] generic output type from class bases."""
-    for cls in workflow_def.__mro__:
-        for base in getattr(cls, '__orig_bases__', ()):
-            origin = get_origin(base)
-            if getattr(origin, '__name__', '') != 'WorkflowDefinition':
-                continue
-            args = get_args(base)
-            if len(args) != 1:
-                continue
-            return _normalize_resolved_ok_type(args[0])
-    return None
+@dataclass(frozen=True, slots=True)
+class DeclaredOutput:
+    """The builder function declares ``-> GraphWorkflowSpec[T]``: ``output_type`` is ``T``."""
+
+    output_type: Any
+
+
+@dataclass(frozen=True, slots=True)
+class OutputNotDeclared:
+    """The output type of the builder is not known: ``reason`` says why."""
+
+    reason: str
+
+
+type BuilderOutputDeclaration = DeclaredOutput | OutputNotDeclared
+"""What the return annotation of a builder function declares."""
+
+
+def builder_output_declaration(
+    builder: GraphWorkflowBuilder[..., Any],
+) -> BuilderOutputDeclaration:
+    """The output type that the function of ``builder`` declares in its
+    return annotation ``GraphWorkflowSpec[T]``. Pure apart from the name
+    lookup of the annotation.
+
+    Outcomes:
+        DeclaredOutput: the annotation is ``GraphWorkflowSpec[T]`` and ``T``
+            resolves (``Any`` included).
+        OutputNotDeclared: no return annotation; a name in it does not
+            resolve; it is not ``GraphWorkflowSpec[T]``; or ``T`` is a
+            ``TypeVar``.
+    """
+    from .spec import GraphWorkflowSpec
+
+    function = inspect.unwrap(builder.function)
+    try:
+        hints = get_type_hints(
+            function,
+            localns={'GraphWorkflowSpec': GraphWorkflowSpec},
+            include_extras=False,
+        )
+    except (NameError, TypeError, ValueError) as error:
+        return OutputNotDeclared(reason=f'the return annotation does not resolve: {error}')
+    annotation = hints.get('return')
+    if annotation is None:
+        return OutputNotDeclared(reason='the function has no return annotation')
+    if get_origin(annotation) is not GraphWorkflowSpec:
+        return OutputNotDeclared(
+            reason=f'the return annotation {_format_type_name(annotation)} is not GraphWorkflowSpec[T]',
+        )
+    arguments = get_args(annotation)
+    if len(arguments) != 1 or isinstance(arguments[0], TypeVar):
+        return OutputNotDeclared(
+            reason='the return annotation does not name the output type T of GraphWorkflowSpec[T]',
+        )
+    return DeclaredOutput(output_type=arguments[0])
+
+
+def builder_output_ok_type(builder: GraphWorkflowBuilder[..., Any]) -> Any | None:
+    """The declared output type of ``builder``, or None when it is not
+    declared (``OutputNotDeclared``). Pure apart from the name lookup."""
+    match builder_output_declaration(builder):
+        case DeclaredOutput(output_type=output_type):
+            return _normalize_resolved_ok_type(output_type)
+        case OutputNotDeclared():
+            return None
+        case _ as unreachable:
+            assert_never(unreachable)
 
 
 def resolve_source_ok_type(
     app: Any | None,
     task_name: str,
     *,
-    sub_definition_key: str | None = None,
+    child_builder_name: str | None = None,
 ) -> Any | None:
     """Resolve the source OkT for a persisted node — unambiguously.
 
     The caller supplies the source kind, so resolution never guesses
     across namespaces:
 
-    - ``sub_definition_key`` given → the source is a SubWorkflowNode;
-      resolve via the child workflow's *unique* ``definition_key``
-      (``get_workflow_definition``). ``definition_key`` is registry-
-      enforced unique, so it can never collide with a task name or
-      another workflow. ``task_name`` is ignored on this path.
-    - ``sub_definition_key`` is ``None`` → the source is a TaskNode;
+    - ``child_builder_name`` given: the source is a ``GraphWorkflowNode``;
+      the output type is the one that the builder registered on ``app``
+      under that name declares. ``task_name`` is ignored on this path.
+    - ``child_builder_name`` is ``None``: the source is a ``TaskNode``;
       resolve via the task registry (``app.tasks[task_name].task_ok_type``).
 
-    There is no by-name workflow fallback: every SubWorkflowNode source
-    (DB row and typed wire envelope) carries ``sub_definition_key``, so a
-    name-keyed lookup is never needed. Returns ``None`` when the source
-    isn't registered in the relevant registry.
+    Returns ``None`` when ``app`` is ``None``, the source is not registered
+    in the relevant registry, or it declares no output type.
     """
-    from horsies.core.workflows.registry import get_workflow_definition
+    from horsies.core.workflows.registry import BuilderFound, BuilderNotRegistered, find_builder
 
-    # SubWorkflowNode source: the unique definition_key.
-    if sub_definition_key is not None:
-        workflow_def = get_workflow_definition(sub_definition_key)
-        if workflow_def is None:
-            return None
-        return _resolve_workflow_def_ok_type(workflow_def)
-
-    # TaskNode source: the task registry is authoritative.
     if app is None:
         return None
+    if child_builder_name is not None:
+        match find_builder(app, child_builder_name):
+            case BuilderFound(builder=builder):
+                return builder_output_ok_type(builder)
+            case BuilderNotRegistered():
+                return None
+            case _ as unreachable:
+                assert_never(unreachable)
     source_task = app.tasks.get(task_name)
     if source_task is None:
         return None
@@ -293,21 +344,21 @@ def resolve_source_code_type(
     app: Any | None,
     task_name: str,
     *,
-    sub_definition_key: str | None = None,
+    child_builder_name: str | None = None,
 ) -> CustomCodeType:
     """The custom code type of the source of a persisted node. Pure apart
     from the registry lookup.
 
     A TaskNode source has the code type of its registered task
     (``task_code_type``): ``EnumCodes(E)`` for a task that returns
-    ``TaskError[E]``. A SubWorkflowNode source (``sub_definition_key``
+    ``TaskError[E]``. A GraphWorkflowNode source (``child_builder_name``
     given), a task that this process does not register, and a task that
-    returns ``TaskError`` give ``TextCodes()``: a child workflow holds the
+    returns ``TaskError`` give ``TextCodes()``: a child run holds the
     codes of many tasks, and an unknown task has no declared ``Enum``.
     """
     from horsies.core.models.tasks import EnumCodes, TextCodes
 
-    if sub_definition_key is not None or app is None:
+    if child_builder_name is not None or app is None:
         return TextCodes()
     source_task = app.tasks.get(task_name)
     match getattr(source_task, 'task_code_type', None):
@@ -317,77 +368,93 @@ def resolve_source_code_type(
             return TextCodes()
 
 
-def _resolve_source_node_ok_type(node: TaskNode[Any, Any] | SubWorkflowNode[Any]) -> Any | None:
-    """Resolve output ok-type for TaskNode/SubWorkflowNode source used in args_from."""
-    if isinstance(node, TaskNode):
-        return _resolve_task_fn_ok_type(node.function)
-    return _resolve_workflow_def_ok_type(node.workflow_definition)
+def _resolve_source_node_ok_type(node: TaskNode[Any, Any] | GraphWorkflowNode[Any]) -> Any | None:
+    """Resolve output ok-type for TaskNode/GraphWorkflowNode source used in args_from."""
+    match node:
+        case TaskNode():
+            return _resolve_task_fn_ok_type(node.function)
+        case GraphWorkflowNode():
+            return builder_output_ok_type(node.builder)
+        case _ as unreachable:
+            assert_never(unreachable)
 
 
-def validate_workflow_generic_output_match(
-    workflow_cls: type[WorkflowDefinition[Any]],
+def validate_builder_output_match(
+    builder: GraphWorkflowBuilder[..., Any],
     spec: GraphWorkflowSpec[Any],
 ) -> None:
-    """Validate that the declared WorkflowDefinition[OkT] matches the actual spec output type.
+    """Check that the output of ``spec`` has the type that ``builder`` declares.
 
-    Catches the 'lying generic' bug where a class declares e.g.
-    WorkflowDefinition[AggregatedReport] but config.output points to
-    a TaskNode[str].
+    The declared type is the ``T`` of the return annotation
+    ``GraphWorkflowSpec[T]`` of the builder function. Pure apart from the
+    name lookup of the annotations.
 
-    Raises WorkflowValidationError (HRS-025) on mismatch.
-    With no config.output, only WorkflowDefinition[NoGraphOutput] is
-    accepted: no generic parameter and Any are refused too. With a
-    config.output, validation is skipped when either side is unresolvable or
-    Any.
+    Outcomes:
+        - returns: the output matches; or ``spec`` has an output and either
+          side is unresolvable or ``Any``.
+        - raises ``WorkflowValidationError`` (HRS-025): ``spec`` has no
+          output and the builder does not declare ``GraphWorkflowSpec[NoGraphOutput]``
+          (an undeclared type and ``Any`` are refused too); or both sides
+          resolve and do not match.
     """
-    declared_ok = _resolve_workflow_def_ok_type(workflow_cls)
+    declaration = builder_output_declaration(builder)
     if spec.output is None:
-        if declared_ok is NoGraphOutput:
-            return
-        declared_text = (
-            'no generic parameter'
-            if declared_ok is None
-            else f'WorkflowDefinition[{_format_type_name(declared_ok)}]'
-        )
+        match declaration:
+            case DeclaredOutput(output_type=declared) if declared is NoGraphOutput:
+                return
+            case DeclaredOutput(output_type=declared):
+                declared_text = f'GraphWorkflowSpec[{_format_type_name(declared)}]'
+            case OutputNotDeclared(reason=reason):
+                declared_text = f'no output type ({reason})'
+            case _ as unreachable:
+                assert_never(unreachable)
         raise WorkflowValidationError(
             code=HorsiesErrorCode.WORKFLOW_OUTPUT_TYPE_MISMATCH,
             message=(
-                f"workflow '{spec.name}' declares {declared_text} but has no "
-                'config.output'
+                f"graph workflow builder '{builder.name}' declares {declared_text} "
+                'but its spec has no output'
             ),
             notes=[
-                f'declared generic: {declared_text}',
+                f'declared: {declared_text}',
                 'actual output type: NoGraphOutput',
             ],
             help_text=(
-                'set config.output to a node that produces the declared type, '
-                'or declare WorkflowDefinition[NoGraphOutput] for an '
-                'outputless orchestration workflow'
+                'pass output= a node that produces the declared type, or '
+                'declare -> GraphWorkflowSpec[NoGraphOutput] for a graph with '
+                'no output'
             ),
         )
 
+    match declaration:
+        case DeclaredOutput(output_type=declared):
+            declared_ok = _normalize_resolved_ok_type(declared)
+        case OutputNotDeclared():
+            return
+        case _ as unreachable:
+            assert_never(unreachable)
     if declared_ok is None or declared_ok is Any:
-        # No generic parameter or explicitly Any — nothing to check
         return
 
     actual_ok = _resolve_source_node_ok_type(spec.output)
     if actual_ok is None or actual_ok is Any:
-        # Output type unresolvable — can't validate
         return
 
     if not _is_ok_type_compatible(actual_ok, declared_ok):
         raise WorkflowValidationError(
             code=HorsiesErrorCode.WORKFLOW_OUTPUT_TYPE_MISMATCH,
             message=(
-                f"workflow '{spec.name}' declares WorkflowDefinition"
-                f'[{_format_type_name(declared_ok)}] but config.output produces '
+                f"graph workflow builder '{builder.name}' declares GraphWorkflowSpec"
+                f'[{_format_type_name(declared_ok)}] but its output produces '
                 f'{_format_type_name(actual_ok)}'
             ),
             notes=[
-                f'declared generic: {_format_type_name(declared_ok)}',
+                f'declared output type: {_format_type_name(declared_ok)}',
                 f'actual output type: {_format_type_name(actual_ok)}',
             ],
-            help_text='change the class generic to match the output type, or change config.output to a node that produces the declared type',
+            help_text=(
+                'change the return annotation to the output type, or pass '
+                'output= a node that produces the declared type'
+            ),
         )
 
 

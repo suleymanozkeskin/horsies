@@ -1,7 +1,7 @@
 """E2E tasks for the dynamic fan-out example in the subworkflows docs.
 
-The child workflow ``ShardReport`` is built at run time by
-``SubWorkflowNode.build_with`` from the result of ``list_shards``. It has one
+The child graph ``shard_report`` is built at run time by
+the ``shard_report`` graph workflow builder from the result of ``list_shards``. It has one
 count node per shard and a fan-in node that reads the shard results through
 ``graph_context.result_for(NodeKey(...))``. The shapes follow the example in
 ``website/src/content/docs/concepts/workflows/subworkflows.md``
@@ -10,24 +10,19 @@ count node per shard and a fan-in node that reads the shard results through
 
 from __future__ import annotations
 
-from typing import Any
-
 from horsies import (
     Err,
     Failed,
-    Horsies,
     NodeKey,
     Ok,
     Result,
-    SubWorkflowNode,
     Succeeded,
     TaskError,
     TaskNode,
     TaskOutcome,
     GraphContext,
-    WorkflowDefinition,
-    WorkflowDefinitionConfig,
     GraphWorkflowSpec,
+    from_node,
 )
 
 from tests.e2e.tasks.instance_dynamic_fanout import app
@@ -72,54 +67,39 @@ def sum_shard_rows(
     return Ok(total)
 
 
-class ShardReport(WorkflowDefinition[int]):
-    """Child workflow. Its shape depends on the result of list_shards."""
+@app.graph_workflow_builder('e2e_fanout_shard_report')
+def shard_report(
+    *,
+    shards: TaskOutcome[list[str], TaskError],
+) -> GraphWorkflowSpec[int]:
+    """Child graph. Its shape depends on the result of list_shards."""
+    match shards:
+        case Failed():
+            raise ValueError('shard_report needs the shard list')
+        case Succeeded(shard_names):
+            pass
 
-    name = 'e2e_fanout_shard_report'
-    definition_key = 'tests.e2e.dynamic_fanout.shard_report.v1'
-
-    @classmethod
-    def build_with(
-        cls,
-        app: Horsies,
-        shards: TaskOutcome[list[str], TaskError],
-        *_args: Any,
-        **_kwargs: Any,
-    ) -> GraphWorkflowSpec[int]:
-        match shards:
-            case Failed():
-                raise ValueError('shard_report needs the shard list')
-            case Succeeded(shard_names):
-                pass
-
-        count_nodes: list[TaskNode[int]] = [
-            count_shard_rows.node(node_id=f'shard_{position}')(shard=shard_name)
-            for position, shard_name in enumerate(shard_names)
-        ]
-        total = sum_shard_rows.node(
-            waits_for=list(count_nodes),
-            graph_context_from=list(count_nodes),
-            node_id='total',
-        )(shard_count=len(count_nodes))
-        return app.workflow(
-            name=cls.name,
-            nodes=[*count_nodes, total],
-            output=total,
-        )
-
-
-class TenantReport(WorkflowDefinition[int]):
-    """Parent workflow: list the shards, then build the child from the list."""
-
-    name = 'e2e_fanout_tenant_report'
-    definition_key = 'tests.e2e.dynamic_fanout.tenant_report.v1'
-
-    shards = list_shards.node(node_id='shards')(tenant_id=FANOUT_TENANT_ID)
-    report = SubWorkflowNode(
-        workflow_definition=ShardReport,
-        waits_for=[shards],
-        args_from={'shards': shards},
-        node_id='report',
+    count_nodes: list[TaskNode[int]] = [
+        count_shard_rows.node(node_id=f'shard_{position}')(shard=shard_name)
+        for position, shard_name in enumerate(shard_names)
+    ]
+    total = sum_shard_rows.node(
+        waits_for=list(count_nodes),
+        graph_context_from=list(count_nodes),
+        node_id='total',
+    )(shard_count=len(count_nodes))
+    return app.graph_workflow(
+        nodes=[*count_nodes, total],
+        output=total,
     )
 
-    config = WorkflowDefinitionConfig(output=report)
+
+shard_report.add_check_case(shards=Succeeded(['tenant-1-a', 'tenant-1-b']))
+
+
+@app.graph_workflow_builder('e2e_fanout_tenant_report')
+def tenant_report() -> GraphWorkflowSpec[int]:
+    """Parent graph: list the shards, then build the child from the list."""
+    shards = list_shards.node(node_id='shards')(tenant_id=FANOUT_TENANT_ID)
+    report = shard_report.node(node_id='report')(shards=from_node(shards))
+    return app.graph_workflow(nodes=[shards, report], output=report)

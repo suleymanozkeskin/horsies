@@ -1,8 +1,8 @@
-"""A ``SubWorkflowNode`` is valid in ``SuccessCase.required`` and ``SuccessPolicy.optional``.
+"""A ``GraphWorkflowNode`` is valid in ``SuccessCase.required`` and ``SuccessPolicy.optional``.
 
 Each reader of the success policy accepts the node: spec validation, the copy
 that remaps references to node copies (``GraphWorkflowSpec`` and
-``WorkflowDefinition.build``), the serializer at workflow start, the
+a builder's ``build``), the serializer at workflow start, the
 serializer at child workflow start, and ``evaluate_workflow_success``.
 """
 
@@ -22,28 +22,21 @@ from horsies.core.models.broker import PostgresConfig
 from horsies.core.models.tasks import TaskError
 from horsies.core.models.workflow import (
     NoGraphOutput,
-    SubWorkflowNode,
+    GraphWorkflowNode,
     SuccessCase,
     SuccessPolicy,
     TaskNode,
-    WorkflowDefinition,
-    WorkflowDefinitionConfig,
     GraphWorkflowSpec,
 )
 from horsies.core.task_decorator import TaskFunction
+from horsies.core.models.workflow.builder import GraphWorkflowBuilder
 from horsies.core.types.result import Ok, Result
+from tests.graph_builders import build_graph
 
 
 pytestmark = [pytest.mark.unit]
 
 DATABASE_URL = 'postgresql://u:p@localhost:5432/db'
-_key_counter = 0
-
-
-def _key(label: str) -> str:
-    global _key_counter
-    _key_counter += 1
-    return f'tests.unit.test_success_policy_subworkflow_node.{label}.v{_key_counter}'
 
 
 def _app_with_tasks() -> tuple[Horsies, TaskFunction[..., int]]:
@@ -60,32 +53,35 @@ def _app_with_tasks() -> tuple[Horsies, TaskFunction[..., int]]:
     return app, work
 
 
-def _child_definition(work: TaskFunction[..., int]) -> type[WorkflowDefinition[int]]:
-    class Child(WorkflowDefinition[int]):
-        name = 'success_policy_sub_child'
-        definition_key = _key('child')
+def _child_builder(
+    app: Horsies,
+    work: TaskFunction[..., int],
+    *,
+    name: str,
+) -> GraphWorkflowBuilder[[], int]:
+    @app.graph_workflow_builder(name)
+    def child_workflow() -> GraphWorkflowSpec[int]:
         step = TaskNode(function=work)
+        return app.graph_workflow(nodes=[step], output=step)
 
-        config = WorkflowDefinitionConfig(output=step)
-
-    return Child
+    return child_workflow
 
 
 class TestSpecValidation:
     def test_a_subworkflow_node_in_required_and_optional_is_accepted(self) -> None:
         app, work = _app_with_tasks()
-        child = SubWorkflowNode(workflow_definition=_child_definition(work))
+        child = _child_builder(app, work, name='success_policy_sub_child').node()()
         other = TaskNode(function=work)
         policy = SuccessPolicy(
             cases=[SuccessCase(required=[child])],
             optional=[other],
         )
 
-        spec = app.workflow(
-            name='sp_accept',
+        spec = build_graph(
+            app,
+            'sp_accept',
             nodes=[child, other],
             success_policy=policy,
-            definition_key=_key('accept'),
         )
 
         assert spec.success_policy is not None
@@ -93,15 +89,15 @@ class TestSpecValidation:
     def test_a_subworkflow_node_outside_the_workflow_is_refused(self) -> None:
         app, work = _app_with_tasks()
         inside = TaskNode(function=work)
-        outside = SubWorkflowNode(workflow_definition=_child_definition(work))
+        outside = _child_builder(app, work, name='success_policy_sub_child').node()()
         policy = SuccessPolicy(cases=[SuccessCase(required=[outside])])
 
         with pytest.raises(WorkflowValidationError, match='not in workflow') as raised:
-            app.workflow(
-                name='sp_refuse',
+            build_graph(
+                app,
+                'sp_refuse',
                 nodes=[inside],
                 success_policy=policy,
-                definition_key=_key('refuse'),
             )
 
         assert raised.value.code == HorsiesErrorCode.WORKFLOW_INVALID_SUCCESS_POLICY
@@ -110,8 +106,9 @@ class TestSpecValidation:
 class TestSpecCopy:
     def test_the_policy_points_to_the_copy_of_a_subworkflow_node(self) -> None:
         app, work = _app_with_tasks()
-        child = SubWorkflowNode(workflow_definition=_child_definition(work))
-        optional_child = SubWorkflowNode(workflow_definition=_child_definition(work))
+        child_builder = _child_builder(app, work, name='success_policy_sub_child')
+        child = child_builder.node()()
+        optional_child = child_builder.node()()
         policy = SuccessPolicy(
             cases=[SuccessCase(required=[child])],
             optional=[optional_child],
@@ -129,33 +126,30 @@ class TestSpecCopy:
         _ = app
 
 
-class TestDefinitionCopy:
+class TestBuilderCopy:
     def test_build_remaps_a_subworkflow_node_in_the_policy_to_the_copy(self) -> None:
         app, work = _app_with_tasks()
-        child_definition = _child_definition(work)
+        child_builder = _child_builder(app, work, name='success_policy_sub_child')
+        child = child_builder.node()()
+        extra = TaskNode(function=work)
 
-        class Parent(WorkflowDefinition[NoGraphOutput]):
-            name = 'success_policy_sub_parent'
-            definition_key = _key('parent')
-            child = SubWorkflowNode(workflow_definition=child_definition)
-            extra = TaskNode(function=work)
-
-            config = WorkflowDefinitionConfig(
+        @app.graph_workflow_builder('success_policy_sub_parent')
+        def parent() -> GraphWorkflowSpec[NoGraphOutput]:
+            return app.graph_workflow(
+                nodes=[child, extra],
                 success_policy=SuccessPolicy(
                     cases=[SuccessCase(required=[child])],
                     optional=[child],
                 ),
             )
 
-        spec: GraphWorkflowSpec[Any] = Parent.build(app)
+        spec: GraphWorkflowSpec[Any] = parent.build()
 
         assert spec.success_policy is not None
         copied_child = next(
-            node for node in spec.nodes if isinstance(node, SubWorkflowNode)
+            node for node in spec.nodes if isinstance(node, GraphWorkflowNode)
         )
-        assert copied_child is not Parent.child
+        assert copied_child is not child
         assert spec.success_policy.cases[0].required[0] is copied_child
         assert spec.success_policy.optional is not None
         assert spec.success_policy.optional[0] is copied_child
-
-

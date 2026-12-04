@@ -51,12 +51,11 @@ class TestPrevalidationCatch:
         spec = MagicMock()
         spec.name = 'zone-one-wf'
         spec.nodes = []
-        spec.workflow_definition = object()
         broker = MagicMock()
         broker.app = None
 
         with patch(
-            'horsies.core.workflows.lifecycle.validate_workflow_generic_output_match',
+            'horsies.core.workflows.lifecycle.require_built_by_builder',
             side_effect=defect,
         ):
             with pytest.raises(type(defect)) as exc_info:

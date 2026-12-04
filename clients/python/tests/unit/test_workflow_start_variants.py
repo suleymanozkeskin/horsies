@@ -16,6 +16,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from horsies.core.models.workflow.build_scope import BuildCallToken, InBuilder
 from horsies.core.types.result import is_err
 from horsies.core.workflows.lifecycle import start_workflow_async
 from horsies.core.workflows.start_types import (
@@ -143,11 +144,10 @@ def _make_spec(name: str = 'conflict-wf') -> Any:
     spec = MagicMock()
     spec.name = name
     spec.nodes = []
-    spec.workflow_definition = None
+    spec._build_scope = InBuilder(builder_name=name, call_token=BuildCallToken())
     spec.output = None
     spec.success_policy = None
     spec.on_error.value = 'FAIL_WORKFLOW'
-    spec.definition_key = None
     return spec
 
 

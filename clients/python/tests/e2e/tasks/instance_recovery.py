@@ -6,7 +6,6 @@ instead of the default 2-5 minutes.
 
 from __future__ import annotations
 from datetime import timedelta
-from typing import Any
 
 import os
 
@@ -19,7 +18,7 @@ from horsies.core.models.queues import QueueMode, CustomQueueConfig
 from horsies.core.models.recovery import RecoveryConfig
 from horsies.core.models.tasks import OperationalCode, RetryPolicy, TaskError
 from horsies.core.types.result import Ok, Result
-from horsies.core.models.workflow import TaskNode, GraphWorkflowSpec
+from horsies.core.models.workflow import GraphWorkflowSpec, NoGraphOutput, TaskNode
 
 from tests.e2e.helpers.env import e2e_database_url
 from tests.e2e.tasks.profiles import E2E_WORKER_PROFILES
@@ -74,21 +73,6 @@ app = Horsies(config)
 broker = PostgresBroker(config.database)
 app._broker = broker
 broker.app = app
-
-
-def _workflow(*, name: str, tasks: list[TaskNode], **kwargs: Any) -> GraphWorkflowSpec[Any]:
-    return app.workflow(
-        name=name,
-        nodes=tasks,
-        definition_key=f'tests.e2e.tasks.instance_recovery.{name}.v1',
-        **kwargs,
-    )
-
-
-# A helper that each test calls with its own nodes, not a builder that the
-# worker's check can run: without the opt-out, the check refuses the module
-# (HRS-030) and the worker exits before it is ready.
-setattr(_workflow, '__horsies_no_check__', True)
 
 
 @app.task(name='e2e_recovery_healthcheck', queue='default')
@@ -146,32 +130,32 @@ def drain_retried(*, delay_ms: int) -> Result[str, TaskError]:
 # F depends on E, also on "recovery" queue — runs sequentially after E.
 # ---------------------------------------------------------------------------
 
-_node_a = TaskNode(function=recovery_wf_step, kwargs={'step': 'A', 'delay_ms': 50})
-_node_b = TaskNode(function=recovery_wf_step, kwargs={'step': 'B', 'delay_ms': 50}, waits_for=[_node_a])
-_node_c = TaskNode(function=recovery_wf_step, kwargs={'step': 'C', 'delay_ms': 60_000}, waits_for=[_node_b])
-_node_d = TaskNode(function=recovery_wf_step, kwargs={'step': 'D', 'delay_ms': 60_000}, waits_for=[_node_b])
-_node_e = TaskNode(
-    function=recovery_wf_step,
-    kwargs={'step': 'E', 'delay_ms': 50},
-    waits_for=[_node_c, _node_d],
-    allow_failed_dependencies=True,
-    queue='recovery',
-)
-_node_f = TaskNode(
-    function=recovery_wf_step,
-    kwargs={'step': 'F', 'delay_ms': 50},
-    waits_for=[_node_e],
-    queue='recovery',
-)
+@app.graph_workflow_builder('e2e_recovery_crash')
+def recovery_crash_builder() -> GraphWorkflowSpec[NoGraphOutput]:
+    node_a = TaskNode(function=recovery_wf_step, kwargs={'step': 'A', 'delay_ms': 50})
+    node_b = TaskNode(function=recovery_wf_step, kwargs={'step': 'B', 'delay_ms': 50}, waits_for=[node_a])
+    node_c = TaskNode(function=recovery_wf_step, kwargs={'step': 'C', 'delay_ms': 60_000}, waits_for=[node_b])
+    node_d = TaskNode(function=recovery_wf_step, kwargs={'step': 'D', 'delay_ms': 60_000}, waits_for=[node_b])
+    node_e = TaskNode(
+        function=recovery_wf_step,
+        kwargs={'step': 'E', 'delay_ms': 50},
+        waits_for=[node_c, node_d],
+        allow_failed_dependencies=True,
+        queue='recovery',
+    )
+    node_f = TaskNode(
+        function=recovery_wf_step,
+        kwargs={'step': 'F', 'delay_ms': 50},
+        waits_for=[node_e],
+        queue='recovery',
+    )
+    return app.graph_workflow(
+        nodes=[node_a, node_b, node_c, node_d, node_e, node_f],
+    )
 
 
 # Register tasks for worker subprocess discovery
 app.discover_tasks(['tests.e2e.tasks.instance_recovery'])
-
-spec_recovery_crash = _workflow(
-    name='e2e_recovery_crash',
-    tasks=[_node_a, _node_b, _node_c, _node_d, _node_e, _node_f],
-)
 
 # ---------------------------------------------------------------------------
 # Workflow specs: one draining node each
@@ -183,17 +167,22 @@ spec_recovery_crash = _workflow(
 # FAILED.
 # ---------------------------------------------------------------------------
 
-spec_drain_retried = _workflow(
-    name='e2e_recovery_drain_retried',
-    tasks=[TaskNode(function=drain_retried, kwargs={'delay_ms': DRAINING_TASK_MS})],
-)
+@app.graph_workflow_builder('e2e_recovery_drain_retried')
+def drain_retried_builder() -> GraphWorkflowSpec[NoGraphOutput]:
+    return app.graph_workflow(
+        nodes=[
+            TaskNode(function=drain_retried, kwargs={'delay_ms': DRAINING_TASK_MS}),
+        ],
+    )
 
-spec_drain_default = _workflow(
-    name='e2e_recovery_drain_default',
-    tasks=[
-        TaskNode(
-            function=recovery_wf_step,
-            kwargs={'step': 'drain', 'delay_ms': DRAINING_TASK_MS},
-        ),
-    ],
-)
+
+@app.graph_workflow_builder('e2e_recovery_drain_default')
+def drain_default_builder() -> GraphWorkflowSpec[NoGraphOutput]:
+    return app.graph_workflow(
+        nodes=[
+            TaskNode(
+                function=recovery_wf_step,
+                kwargs={'step': 'drain', 'delay_ms': DRAINING_TASK_MS},
+            ),
+        ],
+    )

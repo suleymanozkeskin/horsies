@@ -21,9 +21,9 @@ class NoGraphOutput:
     ``Succeeded(NoGraphOutput())``, so no reader takes ``None`` for a value
     that the child returned. Every instance is equal to every other.
 
-    A ``WorkflowDefinition`` with no ``config.output`` declares
-    ``WorkflowDefinition[NoGraphOutput]``. Its ``SubWorkflowNode`` is a
-    ``SubWorkflowNode[NoGraphOutput]``, and a task parameter that receives
+    A builder whose graph has no output node declares
+    ``-> GraphWorkflowSpec[NoGraphOutput]``. Its ``GraphWorkflowNode`` is a
+    ``GraphWorkflowNode[NoGraphOutput]``, and a task parameter that receives
     its outcome is ``TaskOutcome[NoGraphOutput, TaskError]``.
 
     The stored form is ``null``. A value other than ``null`` or

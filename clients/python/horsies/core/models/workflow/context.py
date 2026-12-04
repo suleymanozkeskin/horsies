@@ -26,7 +26,7 @@ from .nodes import NodeKey
 if TYPE_CHECKING:
     from horsies.core.models.outcome import TaskOutcome
     from horsies.core.models.tasks import TaskError
-    from .nodes import TaskNode, SubWorkflowNode
+    from .nodes import TaskNode, GraphWorkflowNode
 
 
 # =============================================================================
@@ -232,7 +232,7 @@ class GraphContext(BaseModel):
     2. Task function declares `graph_context: GraphContext | None` parameter
 
     Use result_for(node) to access results in a type-safe manner.
-    Use summary_for(node) to access ChildRunSummary for SubWorkflowNodes.
+    Use summary_for(node) to access ChildRunSummary for GraphWorkflowNodes.
 
     Attributes:
         workflow_id: UUID of the workflow instance
@@ -528,19 +528,19 @@ class GraphContext(BaseModel):
 
     @overload
     def result_for(
-        self, node: SubWorkflowNode[OkT],
+        self, node: GraphWorkflowNode[OkT],
     ) -> TaskOutcome[OkT, TaskError]: ...
 
     def result_for(
         self,
-        node: TaskNode[OkT, Any] | SubWorkflowNode[OkT] | NodeKey[OkT, Any],
+        node: TaskNode[OkT, Any] | GraphWorkflowNode[OkT] | NodeKey[OkT, Any],
     ) -> TaskOutcome[OkT, TaskError[Any]]:
         """
         Get the outcome of a specific node.
 
         The custom codes of a failed outcome are members of the ``Enum`` of
         the node's task when the task returns ``TaskError[E]``, and text for
-        a task that returns ``TaskError`` and for a ``SubWorkflowNode`` (a
+        a task that returns ``TaskError`` and for a ``GraphWorkflowNode`` (a
         child workflow holds the codes of many tasks). A stored code that
         ``E`` does not name is a failed outcome with
         ``RESULT_DESERIALIZATION_ERROR``, as a node whose stored value does
@@ -548,13 +548,13 @@ class GraphContext(BaseModel):
 
         Type-safe: returns TaskOutcome[T, TaskError] where T matches the node's type.
 
-        Accepts SubWorkflowNode as well as TaskNode: a SubWorkflowNode's
+        Accepts GraphWorkflowNode as well as TaskNode: a GraphWorkflowNode's
         terminal outcome is stored alongside task outcomes (see
         ``has_result``, which also accepts both). Use ``summary_for`` when you
         need the richer ChildRunSummary instead.
 
         Args:
-            node: The TaskNode, SubWorkflowNode, or NodeKey whose result to
+            node: The TaskNode, GraphWorkflowNode, or NodeKey whose result to
                   retrieve. Must have been included in graph_context_from and
                   have a node_id assigned.
 
@@ -588,7 +588,7 @@ class GraphContext(BaseModel):
         # Cast is safe because the generic parameter ensures type correctness
         return cast('TaskOutcome[OkT, TaskError[Any]]', self._results_by_id[node_id])
 
-    def has_result(self, node: TaskNode[Any, Any] | SubWorkflowNode[Any]) -> bool:
+    def has_result(self, node: TaskNode[Any, Any] | GraphWorkflowNode[Any]) -> bool:
         """Check if a result exists for the given node."""
         if node.node_id is None:
             return False
@@ -596,24 +596,24 @@ class GraphContext(BaseModel):
 
     def summary_for(
         self,
-        node: SubWorkflowNode[OkT],
+        node: GraphWorkflowNode[OkT],
     ) -> ChildRunSummary[OkT]:
         """
-        Get the ChildRunSummary for a completed SubWorkflowNode.
+        Get the ChildRunSummary for a completed GraphWorkflowNode.
 
         Type-safe: returns ChildRunSummary[T] where T matches the
         node's output type. The summary's ``output`` field is decoded
-        against the child workflow's declared ``WorkflowDefinition[OkT]``
-        generic when resolvable; raw-JSON-decoded values returned by the
+        against the output type that the child builder declares
+        (``-> GraphWorkflowSpec[OkT]``) when resolvable; raw-JSON-decoded values returned by the
         engine are run through ``decode_value(raw, OkT)`` so callers
         observe the typed value, not the raw dict.
 
-        When the child workflow declares ``WorkflowDefinition[Any]`` (or
-        the generic can't be resolved), the raw value is passed through
-        unchanged — matching the previous behavior.
+        When the child builder declares ``GraphWorkflowSpec[Any]`` (or the
+        annotation can't be resolved), the raw value is passed through
+        unchanged.
 
         Args:
-            node: The SubWorkflowNode whose summary to retrieve. Must have been
+            node: The GraphWorkflowNode whose summary to retrieve. Must have been
                   included in graph_context_from and have a node_id assigned.
 
         Returns:
@@ -630,12 +630,12 @@ class GraphContext(BaseModel):
 
         if node_id is None:
             raise GraphContextMissingId(
-                'SubWorkflowNode node_id is not set. Ensure GraphWorkflowSpec assigns node_id.'
+                'GraphWorkflowNode node_id is not set. Ensure GraphWorkflowSpec assigns node_id.'
             )
 
         if node_id not in self._summaries_by_id:
             raise NodeNotInContext(
-                f"SubWorkflowNode id '{node_id}' not in workflow context summaries. "
+                f"GraphWorkflowNode id '{node_id}' not in workflow context summaries. "
                 'Ensure the node is included in graph_context_from.'
             )
 
@@ -645,9 +645,9 @@ class GraphContext(BaseModel):
         # unresolvable (no generic parameter) or explicitly ``Any``, fall
         # through with the raw summary cast — matches legacy behavior.
         from horsies.core.codec.typed import decode_value
-        from .typing_utils import _resolve_workflow_def_ok_type
+        from .typing_utils import builder_output_ok_type
 
-        output_type = _resolve_workflow_def_ok_type(node.workflow_definition)
+        output_type = builder_output_ok_type(node.builder)
         if output_type is None or output_type is Any:
             return cast('ChildRunSummary[OkT]', raw_summary)
 
@@ -668,8 +668,8 @@ class GraphContext(BaseModel):
             error_summary=raw_summary.error_summary,
         )
 
-    def has_summary(self, node: SubWorkflowNode[Any]) -> bool:
-        """Check if a summary exists for the given SubWorkflowNode."""
+    def has_summary(self, node: GraphWorkflowNode[Any]) -> bool:
+        """Check if a summary exists for the given GraphWorkflowNode."""
         if node.node_id is None:
             return False
         return node.node_id in self._summaries_by_id

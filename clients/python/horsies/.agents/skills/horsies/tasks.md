@@ -41,7 +41,7 @@ def my_task(*, ...) -> Result[T, TaskError]: ...
 - Pre-decorated functions (with `__wrapped__` chain) are rejected — `HRS-104`.
 - The function is `def` or `async def`. A function that yields is rejected — `HRS-101`, for a generator and for an async generator.
 - `exception_mapper` keys must be `BaseException` subclasses, values must be `UPPER_SNAKE_CASE`.
-- `error_codes`: a value that is neither an `Enum` class nor a tuple raises `HRS-102`; a code that is empty, not `UPPER_SNAKE_CASE` or an exception class name raises `HRS-112`; a built-in code or `WORKFLOW_STOPPED` raises `HRS-212`; a code given twice raises `HRS-113`. One error per refused code; several come in one `MultipleValidationErrors`. `TaskError[C]` is generic in its custom code type, default `str`. A task with `error_codes=ChargeCode` that returns `Result[T, TaskError[ChargeCode]]` passes members (`ChargeCode.CARD_DECLINED`), and `TaskHandle.get()` and `args_from` parameters annotated `TaskOutcome[T, TaskError[ChargeCode]]` give members back; so do `GraphWorkflowHandle.result_for(node)` and `GraphContext.result_for(node)` for a `TaskNode[T, ChargeCode]` (from `task.node()(...)`), the entries of `results()`, `tasks()` and an outputless `get()` map, and `app.get_result()` (typed `TaskError[Any]`). The error of a workflow from `GraphWorkflowHandle.get()` and a `SubWorkflowNode` keep text: the failed node can be any task. `TaskError[E]` without `error_codes=E` raises `HRS-105`; a mapper or default code that `E` does not name raises `HRS-209`. A task that returns `TaskError` keeps `str` codes (`ChargeCode.CARD_DECLINED.value`).
+- `error_codes`: a value that is neither an `Enum` class nor a tuple raises `HRS-102`; a code that is empty, not `UPPER_SNAKE_CASE` or an exception class name raises `HRS-112`; a built-in code or `WORKFLOW_STOPPED` raises `HRS-212`; a code given twice raises `HRS-113`. One error per refused code; several come in one `MultipleValidationErrors`. `TaskError[C]` is generic in its custom code type, default `str`. A task with `error_codes=ChargeCode` that returns `Result[T, TaskError[ChargeCode]]` passes members (`ChargeCode.CARD_DECLINED`), and `TaskHandle.get()` and `args_from` parameters annotated `TaskOutcome[T, TaskError[ChargeCode]]` give members back; so do `GraphWorkflowHandle.result_for(node)` and `GraphContext.result_for(node)` for a `TaskNode[T, ChargeCode]` (from `task.node()(...)`), the entries of `results()`, `tasks()` and an outputless `get()` map, and `app.get_result()` (typed `TaskError[Any]`). The error of a workflow from `GraphWorkflowHandle.get()` and a `GraphWorkflowNode` keep text: the failed node can be any task. `TaskError[E]` without `error_codes=E` raises `HRS-105`; a mapper or default code that `E` does not name raises `HRS-209`. A task that returns `TaskError` keeps `str` codes (`ChargeCode.CARD_DECLINED.value`).
 - `queue` cross-validated against `AppConfig.queue_mode`.
 - `good_until` rejected — raises `HRS-102` with help text directing to `.with_options()` or `.node()`.
 - Top-level `retry_for` kwarg is rejected — it belongs inside `RetryPolicy`.
@@ -156,7 +156,7 @@ A direct call of the task returns this `Result`. A read of the stored result ret
 
 Every boundary validates in strict mode: `"7"`, `7.0` and `True` are refused for an `int`, and a str is refused for a `datetime`, `Enum`, `UUID` or `Decimal`. `.send()`, schedules, workflow definitions and task results read a value back before it is stored. An unknown key is refused at any depth at send, and ignored on read. A subclass with fields that the declared type lacks is refused.
 
-`@app.task` and each `SubWorkflowNode` refuse `Field(exclude=True)`, `exclude_if`, `extra='allow'`, `PlainValidator`, `WrapValidator`, `SkipValidation`, a schema hook, `Json[T]`, `Literal` with a plain `Enum`, an alias whose written key does not read back, and a default that does not hold its type. Use `AfterValidator` or `BeforeValidator`.
+`@app.task` and each `GraphWorkflowNode` refuse `Field(exclude=True)`, `exclude_if`, `extra='allow'`, `PlainValidator`, `WrapValidator`, `SkipValidation`, a schema hook, `Json[T]`, `Literal` with a plain `Enum`, an alias whose written key does not read back, and a default that does not hold its type. Use `AfterValidator` or `BeforeValidator`.
 
 `TaskError.data` must be JSON-native. It takes `JsonInput`, so a `list[str]` fits, and it gives `JsonValue`, an exact `list` or `dict`. A bad value becomes `{'data_refused': <cause>}`, and the code and message stay. A `TaskError` subclass with extra fields does not cross the wire: use `data`, and match on `code`.
 
@@ -375,9 +375,9 @@ async def resend_async(error: TaskSendResendable) -> TaskSendResult[TaskHandle[T
 # Workflow node builder (returns NodeFactory, call with task kwargs to get TaskNode)
 def node(
     *,
-    waits_for: Sequence[TaskNode | SubWorkflowNode] | None = None,
-    graph_context_from: Sequence[TaskNode | SubWorkflowNode] | None = None,
-    args_from: dict[str, TaskNode | SubWorkflowNode] | None = None,
+    waits_for: Sequence[TaskNode | GraphWorkflowNode] | None = None,
+    graph_context_from: Sequence[TaskNode | GraphWorkflowNode] | None = None,
+    args_from: dict[str, TaskNode | GraphWorkflowNode] | None = None,
     queue: str | None = None,
     priority: int | None = None,
     allow_failed_dependencies: bool = False,
@@ -483,7 +483,7 @@ When `good_until` is set on a send:
 ```python
 from horsies import from_node
 
-def from_node(upstream: TaskNode[Any] | SubWorkflowNode[Any]) -> Any
+def from_node(upstream: TaskNode[Any] | GraphWorkflowNode[Any]) -> Any
 ```
 
 When used as a kwarg value in the second call of `.node()()`, the `NodeFactory` will:
@@ -498,7 +498,7 @@ consumer = consume.node()(data=from_node(producer))
 # TaskNode(function=consume, args_from={"data": producer}, waits_for=[producer])
 ```
 
-Raises `WorkflowValidationError(HRS-008)` if argument is not a `TaskNode` or `SubWorkflowNode`.
+Raises `WorkflowValidationError(HRS-008)` if argument is not a `TaskNode` or `GraphWorkflowNode`.
 
 ## `TaskHandle[T]`
 

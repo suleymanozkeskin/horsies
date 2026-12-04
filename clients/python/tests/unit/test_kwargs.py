@@ -339,24 +339,23 @@ class TestLegacyHorsiesPrefixSmuggleClosed:
             )
 
 
-# ── SubWorkflowNode.kwargs typed serde ───────────────────────────────
+# ── GraphWorkflowNode.kwargs typed serde ─────────────────────────────
 
 
 from typing import Any  # noqa: E402
 
-from horsies.core.app import Horsies  # noqa: E402
 from horsies.core.codec.kwargs import (  # noqa: E402
-    decode_subworkflow_kwargs,
+    decode_builder_inputs,
     resolve_hints_and_sig,
     resolve_producer_kwarg_binding,
 )
 from horsies.core.errors import HorsiesErrorCode, WorkflowValidationError  # noqa: E402
 from horsies.core.models.workflow import (  # noqa: E402
-    SubWorkflowNode,
-    TaskNode,
-    WorkflowDefinition,
+    GraphWorkflowNode,
     GraphWorkflowSpec,
+    TaskNode,
 )
+from horsies.core.models.workflow.builder import GraphWorkflowBuilder  # noqa: E402
 
 
 def _mock_workflow_def_task() -> Any:
@@ -369,147 +368,101 @@ def _mock_workflow_def_task() -> Any:
     return fn
 
 
-class _TypedNamedParamWorkflow(WorkflowDefinition[int]):
-    """build_with(cls, app, *, value: int) — typed kwarg-only."""
-
-    name = 'typed_named_param_workflow'
-    definition_key = 'tests.unit.typed_named_param.v1'
-
-    @classmethod
-    def build_with(cls, app: Horsies, *, value: int) -> GraphWorkflowSpec[int]:  # pyright: ignore[reportUnusedParameter]
-        raise NotImplementedError
+def _typed_named_param(*, value: int) -> GraphWorkflowSpec[int]:  # pyright: ignore[reportUnusedParameter]
+    """Typed keyword-only input."""
+    raise NotImplementedError
 
 
-class _TypedPydanticParamWorkflow(WorkflowDefinition[int]):
-    """build_with(cls, app, *, payload: PydanticModel) — Pydantic kwarg."""
-
-    name = 'typed_pydantic_param_workflow'
-    definition_key = 'tests.unit.typed_pydantic_param.v1'
-
-    @classmethod
-    def build_with(  # pyright: ignore[reportUnusedParameter]
-        cls, app: Horsies, *, payload: '_RoundTripEnvelope',
-    ) -> GraphWorkflowSpec[int]:
-        raise NotImplementedError
+def _typed_pydantic_param(  # pyright: ignore[reportUnusedParameter]
+    *, payload: '_RoundTripEnvelope',
+) -> GraphWorkflowSpec[int]:
+    """Pydantic input."""
+    raise NotImplementedError
 
 
-class _OpaqueParamsWorkflow(WorkflowDefinition[int]):
-    """build_with(cls, app, *args: Any, **params: Any) — opaque catch-all."""
-
-    name = 'opaque_params_workflow'
-    definition_key = 'tests.unit.opaque_params.v1'
-
-    @classmethod
-    def build_with(  # pyright: ignore[reportUnusedParameter]
-        cls, app: Horsies, *args: Any, **params: Any,
-    ) -> GraphWorkflowSpec[int]:
-        raise NotImplementedError
+def _opaque_params(  # pyright: ignore[reportUnusedParameter]
+    *args: Any, **params: Any,
+) -> GraphWorkflowSpec[int]:
+    """Opaque catch-all."""
+    raise NotImplementedError
 
 
-class _PureKwargsWorkflow(WorkflowDefinition[int]):
-    """build_with(cls, app, **kwargs: Any) — pure VAR_KEYWORD."""
-
-    name = 'pure_kwargs_workflow'
-    definition_key = 'tests.unit.pure_kwargs.v1'
-
-    @classmethod
-    def build_with(  # pyright: ignore[reportUnusedParameter]
-        cls, app: Horsies, **kwargs: Any,
-    ) -> GraphWorkflowSpec[int]:
-        raise NotImplementedError
+def _pure_kwargs(  # pyright: ignore[reportUnusedParameter]
+    **kwargs: Any,
+) -> GraphWorkflowSpec[int]:
+    """Pure VAR_KEYWORD."""
+    raise NotImplementedError
 
 
-class _NamedAppWorkflow(WorkflowDefinition[int]):
-    """build_with(cls, horsies_app, *, x) — the name of the app slot is free."""
-
-    name = 'named_app_workflow'
-    definition_key = 'tests.unit.named_app.v1'
-
-    @classmethod
-    def build_with(  # pyright: ignore[reportUnusedParameter]
-        cls, horsies_app: Any, *, x: int,
-    ) -> GraphWorkflowSpec[int]:
-        raise NotImplementedError
+def _bare_params(**params):  # type: ignore[no-untyped-def]  # noqa: ANN003, ANN202
+    """No annotation at all."""
+    raise NotImplementedError
 
 
-class _BareParamsWorkflow(WorkflowDefinition[int]):
-    """build_with(cls, app, **params) — no annotation at all."""
-
-    name = 'bare_params_workflow'
-    definition_key = 'tests.unit.bare_params.v1'
-
-    @classmethod
-    def build_with(cls, app, **params):  # type: ignore[no-untyped-def]  # noqa: ANN001, ANN003, ANN206
-        raise NotImplementedError
-
-
-class _OpenBagWorkflow(WorkflowDefinition[int]):
-    """build_with(cls, app, params: dict[str, JsonValue]) — the named open bag."""
-
-    name = 'open_bag_workflow'
-    definition_key = 'tests.unit.open_bag.v1'
-
-    @classmethod
-    def build_with(  # pyright: ignore[reportUnusedParameter]
-        cls, app: Horsies, params: dict[str, JsonValue],
-    ) -> GraphWorkflowSpec[int]:
-        raise NotImplementedError
+def _open_bag(  # pyright: ignore[reportUnusedParameter]
+    *, params: dict[str, JsonValue],
+) -> GraphWorkflowSpec[int]:
+    """The named open bag."""
+    raise NotImplementedError
 
 
 def _int_source() -> Result[int, TaskError]:
     return Ok(1)
 
 
-class _OutcomeParamWorkflow(WorkflowDefinition[int]):
-    """build_with(cls, app, *, dep_result: TaskOutcome[...]) — args_from-only."""
-
-    name = 'outcome_param_workflow'
-    definition_key = 'tests.unit.outcome_param.v1'
-
-    @classmethod
-    def build_with(  # pyright: ignore[reportUnusedParameter]
-        cls, app: Horsies, *, dep_result: TaskOutcome[int, TaskError],
-    ) -> GraphWorkflowSpec[int]:
-        raise NotImplementedError
+def _outcome_param(  # pyright: ignore[reportUnusedParameter]
+    *, dep_result: TaskOutcome[int, TaskError],
+) -> GraphWorkflowSpec[int]:
+    """args_from-only input."""
+    raise NotImplementedError
 
 
-class _UnannotatedParamWorkflow(WorkflowDefinition[int]):
-    """build_with(cls, app, *, value) — missing annotation on declared param."""
+def _unannotated_param(*, value) -> GraphWorkflowSpec[int]:  # type: ignore[no-untyped-def]  # pyright: ignore[reportUnknownParameterType,reportMissingParameterType,reportUnusedParameter]
+    """Missing annotation on a declared input."""
+    raise NotImplementedError
 
-    name = 'unannotated_param_workflow'
-    definition_key = 'tests.unit.unannotated_param.v1'
 
-    @classmethod
-    def build_with(cls, app, *, value) -> GraphWorkflowSpec[int]:  # type: ignore[no-untyped-def]  # pyright: ignore[reportUnknownParameterType,reportMissingParameterType,reportUnusedParameter]
-        raise NotImplementedError
+def _builder_of(function: Any) -> GraphWorkflowBuilder[..., int]:
+    """A builder of ``function`` with no app: registration checks are not run."""
+    return GraphWorkflowBuilder(name=function.__name__, function=function)
+
+
+_TypedNamedParamBuilder = _builder_of(_typed_named_param)
+_TypedPydanticParamBuilder = _builder_of(_typed_pydantic_param)
+_OpaqueParamsBuilder = _builder_of(_opaque_params)
+_PureKwargsBuilder = _builder_of(_pure_kwargs)
+_BareParamsBuilder = _builder_of(_bare_params)
+_OpenBagBuilder = _builder_of(_open_bag)
+_OutcomeParamBuilder = _builder_of(_outcome_param)
+_UnannotatedParamBuilder = _builder_of(_unannotated_param)
 
 
 def _node_wire(
-    workflow_def: type[WorkflowDefinition[int]],
+    builder: GraphWorkflowBuilder[..., int],
     kwargs: dict[str, Any],
 ) -> dict[str, Any]:
-    """The wire form that a spec keeps for one `SubWorkflowNode`."""
-    node: SubWorkflowNode[int] = SubWorkflowNode(
-        workflow_definition=workflow_def, kwargs=kwargs,
+    """The wire form that a spec keeps for one `GraphWorkflowNode`."""
+    node: GraphWorkflowNode[int] = GraphWorkflowNode(
+        builder=builder, kwargs=kwargs,
     )
     wire = GraphWorkflowSpec(name='wire', nodes=[node]).nodes[0].wire_kwargs
     assert wire is not None
     return dict(wire)
 
 
-class TestSubworkflowNodeKwargs:
-    """A spec binds each kwarg of a `SubWorkflowNode` to a named, typed parameter
-    of the child `build_with`, and keeps the form that it proved."""
+class TestGraphWorkflowNodeKwargs:
+    """A spec binds each kwarg of a `GraphWorkflowNode` to a named, typed parameter
+    of the child builder, and keeps the form that it proved."""
 
     def test_typed_named_param_encodes(self) -> None:
-        assert _node_wire(_TypedNamedParamWorkflow, {'value': 42}) == {'value': 42}
+        assert _node_wire(_TypedNamedParamBuilder, {'value': 42}) == {'value': 42}
 
     def test_typed_pydantic_param_round_trips_via_typeadapter(self) -> None:
         """Pydantic models survive encode via the typed path."""
         payload = _RoundTripEnvelope(
             stream_id='stream-1', metadata={'k': 'v'},
         )
-        result = _node_wire(_TypedPydanticParamWorkflow, {'payload': payload})
+        result = _node_wire(_TypedPydanticParamBuilder, {'payload': payload})
         # Encoded as a dict via the Pydantic annotation.
         assert isinstance(result['payload'], dict)
         payload_dict = cast('dict[str, Json]', result['payload'])
@@ -517,47 +470,47 @@ class TestSubworkflowNodeKwargs:
 
     def test_unknown_kwarg_rejected(self) -> None:
         with pytest.raises(WorkflowValidationError, match='other'):
-            _node_wire(_TypedNamedParamWorkflow, {'value': 1, 'other': 1})
+            _node_wire(_TypedNamedParamBuilder, {'value': 1, 'other': 1})
 
     def test_outcome_typed_kwarg_rejected(self) -> None:
         """TaskOutcome-typed params are args_from-only."""
         with pytest.raises(WorkflowValidationError, match='TaskOutcome'):
-            _node_wire(_OutcomeParamWorkflow, {'dep_result': Succeeded(1)})
+            _node_wire(_OutcomeParamBuilder, {'dep_result': Succeeded(1)})
 
     def test_unannotated_param_rejected(self) -> None:
         with pytest.raises(WorkflowValidationError, match='no type annotation'):
-            _node_wire(_UnannotatedParamWorkflow, {'value': 1})
+            _node_wire(_UnannotatedParamBuilder, {'value': 1})
 
     def test_a_list_goes_in_a_named_open_bag(self) -> None:
-        assert _node_wire(_OpenBagWorkflow, {'params': {'a': [1, 2]}}) == {
+        assert _node_wire(_OpenBagBuilder, {'params': {'a': [1, 2]}}) == {
             'params': {'a': [1, 2]},
         }
 
     @pytest.mark.parametrize(
-        'workflow_def',
-        [_OpaqueParamsWorkflow, _PureKwargsWorkflow, _BareParamsWorkflow],
+        'builder',
+        [_OpaqueParamsBuilder, _PureKwargsBuilder, _BareParamsBuilder],
         ids=['args_and_params', 'pure_kwargs', 'bare_params'],
     )
     def test_a_catch_all_takes_no_kwarg(
-        self, workflow_def: type[WorkflowDefinition[int]],
+        self, builder: GraphWorkflowBuilder[..., int],
     ) -> None:
         with pytest.raises(WorkflowValidationError) as caught:
-            _node_wire(workflow_def, {'a': 1})
+            _node_wire(builder, {'a': 1})
 
         assert caught.value.code == HorsiesErrorCode.WORKFLOW_INVALID_KWARG_KEY
         assert 'takes nothing from a node' in str(caught.value)
 
     @pytest.mark.parametrize(
-        'workflow_def',
-        [_OpaqueParamsWorkflow, _PureKwargsWorkflow, _BareParamsWorkflow],
+        'builder',
+        [_OpaqueParamsBuilder, _PureKwargsBuilder, _BareParamsBuilder],
         ids=['args_and_params', 'pure_kwargs', 'bare_params'],
     )
     def test_a_catch_all_takes_no_args_from(
-        self, workflow_def: type[WorkflowDefinition[int]],
+        self, builder: GraphWorkflowBuilder[..., int],
     ) -> None:
         source: TaskNode[int] = TaskNode(function=_int_source)
-        node: SubWorkflowNode[int] = SubWorkflowNode(
-            workflow_definition=workflow_def,
+        node: GraphWorkflowNode[int] = GraphWorkflowNode(
+            builder=builder,
             waits_for=[source],
             args_from={'a': source},
         )
@@ -568,44 +521,22 @@ class TestSubworkflowNodeKwargs:
         assert caught.value.code == HorsiesErrorCode.WORKFLOW_INVALID_KWARG_KEY
 
     def test_a_declared_catch_all_with_nothing_bound_is_valid(self) -> None:
-        assert _node_wire(_OpaqueParamsWorkflow, {}) == {}
-        assert _node_wire(_BareParamsWorkflow, {}) == {}
-
-    def test_the_app_slot_takes_no_kwarg_whatever_its_name(self) -> None:
-        assert _node_wire(_NamedAppWorkflow, {'x': 1}) == {'x': 1}
-
-        with pytest.raises(WorkflowValidationError) as caught:
-            _node_wire(_NamedAppWorkflow, {'horsies_app': 1, 'x': 1})
-
-        assert caught.value.code == HorsiesErrorCode.WORKFLOW_INVALID_KWARG_KEY
-
-    def test_the_app_slot_takes_no_args_from_whatever_its_name(self) -> None:
-        source: TaskNode[int] = TaskNode(function=_int_source)
-        node: SubWorkflowNode[int] = SubWorkflowNode(
-            workflow_definition=_NamedAppWorkflow,
-            waits_for=[source],
-            args_from={'horsies_app': source},
-            kwargs={'x': 1},
-        )
-
-        with pytest.raises(WorkflowValidationError) as caught:
-            GraphWorkflowSpec(name='wire', nodes=[source, node])
-
-        assert caught.value.code == HorsiesErrorCode.WORKFLOW_INVALID_KWARG_KEY
+        assert _node_wire(_OpaqueParamsBuilder, {}) == {}
+        assert _node_wire(_BareParamsBuilder, {}) == {}
 
     def test_a_key_that_names_the_catch_all_is_refused(self) -> None:
         with pytest.raises(WorkflowValidationError):
-            _node_wire(_OpaqueParamsWorkflow, {'args': [1]})
+            _node_wire(_OpaqueParamsBuilder, {'args': [1]})
         with pytest.raises(WorkflowValidationError):
-            _node_wire(_OpaqueParamsWorkflow, {'params': {'a': 1}})
+            _node_wire(_OpaqueParamsBuilder, {'params': {'a': 1}})
 
 
-class TestDecodeSubworkflowKwargs:
+class TestDecodeBuilderInputs:
     """Symmetric decode path."""
 
     def test_typed_named_param_decodes(self) -> None:
-        result = decode_subworkflow_kwargs(
-            _TypedNamedParamWorkflow, {'value': 42},
+        result = decode_builder_inputs(
+            _TypedNamedParamBuilder, {'value': 42},
         )
         assert result == {'value': 42}
 
@@ -613,58 +544,54 @@ class TestDecodeSubworkflowKwargs:
         payload_dict: dict[str, Json] = {
             'stream_id': 'stream-1', 'metadata': {'k': 'v'},
         }
-        result = decode_subworkflow_kwargs(
-            _TypedPydanticParamWorkflow, {'payload': payload_dict},
+        result = decode_builder_inputs(
+            _TypedPydanticParamBuilder, {'payload': payload_dict},
         )
         assert isinstance(result['payload'], _RoundTripEnvelope)
         assert result['payload'].stream_id == 'stream-1'
 
     def test_unknown_kwarg_on_wire_rejected(self) -> None:
-        with pytest.raises(StrictJsonError, match="unknown kwarg 'other'"):
-            decode_subworkflow_kwargs(
-                _TypedNamedParamWorkflow, {'other': 1},
+        with pytest.raises(StrictJsonError, match="unknown input 'other'"):
+            decode_builder_inputs(
+                _TypedNamedParamBuilder, {'other': 1},
             )
 
     def test_outcome_typed_kwarg_rejected_on_wire(self) -> None:
         """Static kwargs must never carry args_from values on the wire."""
         with pytest.raises(StrictJsonError, match='TaskOutcome-typed'):
-            decode_subworkflow_kwargs(
-                _OutcomeParamWorkflow, {'dep_result': {'ok': 1}},
+            decode_builder_inputs(
+                _OutcomeParamBuilder, {'dep_result': {'ok': 1}},
             )
 
-    def test_a_stored_key_that_names_the_app_slot_is_refused(self) -> None:
-        with pytest.raises(StrictJsonError, match="unknown kwarg 'horsies_app'"):
-            decode_subworkflow_kwargs(_NamedAppWorkflow, {'horsies_app': 1, 'x': 1})
-
     def test_a_stored_key_that_reaches_a_catch_all_is_refused(self) -> None:
-        with pytest.raises(StrictJsonError, match="unknown kwarg 'a'"):
-            decode_subworkflow_kwargs(_OpaqueParamsWorkflow, {'a': 1})
+        with pytest.raises(StrictJsonError, match="unknown input 'a'"):
+            decode_builder_inputs(_OpaqueParamsBuilder, {'a': 1})
 
     def test_empty_kwargs_passes(self) -> None:
-        assert decode_subworkflow_kwargs(_OpaqueParamsWorkflow, {}) == {}
-        assert decode_subworkflow_kwargs(_TypedNamedParamWorkflow, {}) == {}
+        assert decode_builder_inputs(_OpaqueParamsBuilder, {}) == {}
+        assert decode_builder_inputs(_TypedNamedParamBuilder, {}) == {}
 
     def test_round_trip_typed_pydantic(self) -> None:
         """encode(decode(x)) preserves equality for typed Pydantic payloads."""
         original = _RoundTripEnvelope(
             stream_id='abc', metadata={'count': 3, 'tags': ['a', 'b']},
         )
-        encoded = _node_wire(_TypedPydanticParamWorkflow, {'payload': original})
-        decoded = decode_subworkflow_kwargs(
-            _TypedPydanticParamWorkflow, encoded,
+        encoded = _node_wire(_TypedPydanticParamBuilder, {'payload': original})
+        decoded = decode_builder_inputs(
+            _TypedPydanticParamBuilder, encoded,
         )
         assert decoded['payload'] == original
 
 
-class TestSubworkflowKwargsVarParamNameCollision:
+class TestBuilderInputsVarParamNameCollision:
     """A key that happens to name `*args` or `**params` must not pick up the `Any`
     of the catch-all."""
 
     def test_decode_refuses_the_names_of_the_catch_alls(self) -> None:
-        with pytest.raises(StrictJsonError, match="unknown kwarg 'args'"):
-            decode_subworkflow_kwargs(_OpaqueParamsWorkflow, {'args': [1, 2, 3]})
-        with pytest.raises(StrictJsonError, match="unknown kwarg 'params'"):
-            decode_subworkflow_kwargs(_OpaqueParamsWorkflow, {'params': {'a': 1}})
+        with pytest.raises(StrictJsonError, match="unknown input 'args'"):
+            decode_builder_inputs(_OpaqueParamsBuilder, {'args': [1, 2, 3]})
+        with pytest.raises(StrictJsonError, match="unknown input 'params'"):
+            decode_builder_inputs(_OpaqueParamsBuilder, {'params': {'a': 1}})
 
 
 # ── The resolution of a plain function is kept ─────────────────────────

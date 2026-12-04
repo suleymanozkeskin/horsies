@@ -28,6 +28,7 @@ from horsies.core.models.queues import QueueMode
 from horsies.core.models.tasks import TaskError
 from horsies.core.models.workflow import TaskNode
 from horsies.core.types.result import Err, Ok, Result
+from tests.graph_builders import build_graph
 from tests.extension.programs.report import Report, run_case
 from tests.extension.programs.support import database_url
 
@@ -75,9 +76,7 @@ def ctrl_c_ends_a_blocking_get() -> Report:
         return Ok(value)
 
     node: TaskNode[int] = TaskNode(function=value_task, kwargs={'value': 1})
-    spec = app.workflow(
-        WORKFLOW_NAME, [node], output=node, definition_key=f'{WORKFLOW_NAME}.v1',
-    )
+    spec = build_graph(app, WORKFLOW_NAME, nodes=[node], output=node)
     started = spec.start()
     match started:
         case Ok(ok_value=handle):

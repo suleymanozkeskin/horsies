@@ -39,8 +39,7 @@ from horsies.core.types.result import Ok, Result, is_err
 from horsies.core.types.status import TaskStatus
 from horsies.core.models.tasks import TaskError
 from horsies.core.models.workflow import TaskNode as WorkflowTaskNode
-from horsies.core.models.workflow import WorkflowDefinition, GraphWorkflowSpec
-from horsies.core.workflows.registry import register_workflow_definition
+from horsies.core.models.workflow import GraphWorkflowSpec
 from horsies.web import INTENT_HEADER, INTENT_VALUE, Actions, AllowAll, create_monitoring_app
 from horsies.core.utils.url import to_psycopg_url
 from horsies.web import schema as schema_module
@@ -896,10 +895,10 @@ async def _core_messages_holding(
 
 
 def _register_child_with_a_corrupt_root(app: Horsies) -> str:
-    """Register a child definition whose root task has task options that do
+    """Register a child builder whose root task has task options that do
     not parse and a ``good_until``, so its build raises ``SerializationError``
-    when it merges the deadline into the options. Returns its definition
-    key."""
+    when it merges the deadline into the options. Returns its builder
+    name."""
     suffix = uuid.uuid4().hex[:8]
 
     @app.task(name=f'web_corrupt_root_{suffix}')
@@ -908,22 +907,18 @@ def _register_child_with_a_corrupt_root(app: Horsies) -> str:
 
     corrupt_root.task_options_json = '{not-json'  # type: ignore[attr-defined]
 
-    class CorruptRootChild(WorkflowDefinition[int]):
-        name = f'web_corrupt_child_{suffix}'
-        definition_key = f'web.corrupt_child.{suffix}.v1'
+    builder_name = f'web_corrupt_child_{suffix}'
 
-        @classmethod
-        def build_with(cls, app: Horsies, *args: Any, **params: Any) -> GraphWorkflowSpec[int]:
-            _ = (args, params)
-            node = WorkflowTaskNode(
-                function=corrupt_root,
-                kwargs={'value': 1},
-                good_until=datetime.now(timezone.utc) + timedelta(hours=1),
-            )
-            return app.workflow(cls.name, [node], output=node, definition_key=cls.definition_key)
+    @app.graph_workflow_builder(builder_name)
+    def corrupt_root_child() -> GraphWorkflowSpec[int]:
+        node = WorkflowTaskNode(
+            function=corrupt_root,
+            kwargs={'value': 1},
+            good_until=datetime.now(timezone.utc) + timedelta(hours=1),
+        )
+        return app.graph_workflow(nodes=[node], output=node)
 
-    register_workflow_definition(CorruptRootChild)
-    return CorruptRootChild.definition_key
+    return builder_name
 
 
 async def _seed_paused_parent_of_a_ready_child(

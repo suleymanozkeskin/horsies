@@ -108,6 +108,7 @@ from dataclasses import dataclass
 
 from horsies import (
     Horsies,
+    GraphWorkflowSpec,
     AppConfig, OutageTolerance,
     PostgresConfig,
     Result,
@@ -183,33 +184,35 @@ def save_product_record(
             return Ok(None)
 
 
-fetch: TaskNode[str] = TaskNode(
-    function=fetch_product_page,
-    kwargs={'url': "https://example.com/missing"},
-    node_id="fetch_product_page",
-)
-parse: TaskNode[ProductRecord] = TaskNode(
-    function=parse_product_page,
-    waits_for=[fetch],
-    args_from={"page_result": fetch},
-    allow_failed_dependencies=True,
-    node_id="parse_product_page",
-)
-save: TaskNode[None] = TaskNode(
-    function=save_product_record,
-    waits_for=[parse],
-    args_from={"product_result": parse},
-    allow_failed_dependencies=True,
-    node_id="save_product_record",
-)
+@app.graph_workflow_builder("product_ingest")
+def product_ingest(*, url: str) -> GraphWorkflowSpec[None]:
+    fetch: TaskNode[str] = TaskNode(
+        function=fetch_product_page,
+        kwargs={'url': url},
+        node_id="fetch_product_page",
+    )
+    parse: TaskNode[ProductRecord] = TaskNode(
+        function=parse_product_page,
+        waits_for=[fetch],
+        args_from={"page_result": fetch},
+        allow_failed_dependencies=True,
+        node_id="parse_product_page",
+    )
+    save: TaskNode[None] = TaskNode(
+        function=save_product_record,
+        waits_for=[parse],
+        args_from={"product_result": parse},
+        allow_failed_dependencies=True,
+        node_id="save_product_record",
+    )
+    return app.graph_workflow(
+        nodes=[fetch, parse, save],
+        output=save,
+        on_error=OnError.FAIL,
+    )
 
-spec = app.workflow(
-    name="product_ingest",
-    nodes=[fetch, parse, save],
-    output=save,
-    on_error=OnError.FAIL,
-    definition_key="myapp.product_ingest.v1",
-)
+
+spec = product_ingest.build(url="https://example.com/missing")
 match spec.start():
     case Ok(handle):
         handle.get(wait_ms=30000)

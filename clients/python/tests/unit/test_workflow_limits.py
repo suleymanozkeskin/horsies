@@ -18,9 +18,7 @@ from horsies.core.models.broker import PostgresConfig
 from horsies.core.models.queues import CustomQueueConfig, QueueMode
 from horsies.core.models.workflow import (
     NoGraphOutput,
-    SubWorkflowNode,
     TaskNode,
-    WorkflowDefinition,
     GraphWorkflowSpec,
 )
 from horsies.core.models.workflow.limits import (
@@ -90,27 +88,10 @@ class TestNestingFindingsInCheck:
     def test_a_nesting_past_the_depth_limit_is_reported_once(self) -> None:
         app = _app()
 
-        class Deeper(WorkflowDefinition[NoGraphOutput]):
-            name = 'deeper'
-            definition_key = 'tests.limits.deeper.v1'
-
-            @classmethod
-            def build_with(
-                cls, app: Horsies, level: int = 0, *_args: Any, **_kwargs: Any
-            ) -> GraphWorkflowSpec[Any]:
-                child = SubWorkflowNode(
-                    workflow_definition=Deeper, kwargs={'level': level + 1}
-                )
-                return GraphWorkflowSpec(name=cls.name, nodes=[child])
-
-        def root() -> GraphWorkflowSpec[Any]:
-            return app.workflow(
-                'deeper_root',
-                [SubWorkflowNode(workflow_definition=Deeper, kwargs={'level': 0})],
-                definition_key='tests.limits.deeper_root.v1',
-            )
-
-        app.check_workflow_builder()(root)
+        @app.graph_workflow_builder('deeper')
+        def deeper(*, level: int = 0) -> GraphWorkflowSpec[NoGraphOutput]:
+            child = deeper.node()(level=level + 1)
+            return app.graph_workflow(nodes=[child])
 
         errors = app.check(live=False).refusals
 
@@ -123,25 +104,10 @@ class TestNestingFindingsInCheck:
     ) -> None:
         app = _app()
 
-        class Same(WorkflowDefinition[NoGraphOutput]):
-            name = 'same'
-            definition_key = 'tests.limits.same.v1'
-
-            @classmethod
-            def build_with(
-                cls, app: Horsies, level: int = 0, *_args: Any, **_kwargs: Any
-            ) -> GraphWorkflowSpec[Any]:
-                child = SubWorkflowNode(workflow_definition=Same, kwargs={'level': level})
-                return GraphWorkflowSpec(name=cls.name, nodes=[child])
-
-        def root() -> GraphWorkflowSpec[Any]:
-            return app.workflow(
-                'same_root',
-                [SubWorkflowNode(workflow_definition=Same, kwargs={'level': 0})],
-                definition_key='tests.limits.same_root.v1',
-            )
-
-        app.check_workflow_builder()(root)
+        @app.graph_workflow_builder('same')
+        def same(*, level: int = 0) -> GraphWorkflowSpec[NoGraphOutput]:
+            child = same.node()(level=level)
+            return app.graph_workflow(nodes=[child])
 
         errors = app.check(live=False).refusals
 
@@ -152,28 +118,17 @@ class TestNestingFindingsInCheck:
     def test_a_nesting_that_ends_before_the_limit_passes(self) -> None:
         app = _app()
 
-        class Ends(WorkflowDefinition[NoGraphOutput]):
-            name = 'ends'
-            definition_key = 'tests.limits.ends.v1'
+        @app.graph_workflow_builder('ends')
+        def ends(*, level: int = 0) -> GraphWorkflowSpec[NoGraphOutput]:
+            if level >= LEVEL_WHERE_THE_NESTING_ENDS:
+                leaf = TaskNode(function=_task_fn(), node_id='leaf')
+                return app.graph_workflow(nodes=[leaf])
+            child = ends.node()(level=level + 1)
+            return app.graph_workflow(nodes=[child])
 
-            @classmethod
-            def build_with(
-                cls, app: Horsies, level: int = 0, *_args: Any, **_kwargs: Any
-            ) -> GraphWorkflowSpec[Any]:
-                if level >= LEVEL_WHERE_THE_NESTING_ENDS:
-                    leaf = TaskNode(function=_task_fn(), node_id='leaf')
-                    return GraphWorkflowSpec(name=cls.name, nodes=[leaf])
-                child = SubWorkflowNode(workflow_definition=Ends, kwargs={'level': level + 1})
-                return GraphWorkflowSpec(name=cls.name, nodes=[child])
-
-        def root() -> GraphWorkflowSpec[Any]:
-            return app.workflow(
-                'ends_root',
-                [SubWorkflowNode(workflow_definition=Ends, kwargs={'level': 0})],
-                definition_key='tests.limits.ends_root.v1',
-            )
-
-        app.check_workflow_builder()(root)
+        @app.graph_workflow_builder('ends_root')
+        def root() -> GraphWorkflowSpec[NoGraphOutput]:
+            return app.graph_workflow(nodes=[ends.node()(level=0)])
 
         assert app.check(live=False).refusals == []
 
@@ -184,132 +139,85 @@ class TestNestingBehindADependency:
     def test_a_self_nesting_behind_a_dependency_passes(self) -> None:
         app = _app()
 
-        class Gated(WorkflowDefinition[NoGraphOutput]):
-            name = 'gated'
-            definition_key = 'tests.limits.gated.v1'
+        @app.graph_workflow_builder('gated')
+        def gated(*, level: int = 0) -> GraphWorkflowSpec[NoGraphOutput]:
+            gate = TaskNode(function=_task_fn(), node_id='gate')
+            child = gated.node(waits_for=[gate])(level=level)
+            return app.graph_workflow(nodes=[gate, child])
 
-            @classmethod
-            def build_with(
-                cls, app: Horsies, level: int = 0, *_args: Any, **_kwargs: Any
-            ) -> GraphWorkflowSpec[Any]:
-                gate = TaskNode(function=_task_fn(), node_id='gate')
-                child = SubWorkflowNode(
-                    workflow_definition=Gated, kwargs={'level': level}, waits_for=[gate],
-                )
-                return GraphWorkflowSpec(name=cls.name, nodes=[gate, child])
-
-        def root() -> GraphWorkflowSpec[Any]:
-            return app.workflow(
-                'gated_root',
-                [SubWorkflowNode(workflow_definition=Gated, kwargs={'level': 0})],
-                definition_key='tests.limits.gated_root.v1',
-            )
-
-        app.check_workflow_builder()(root)
+        @app.graph_workflow_builder('gated_root')
+        def root() -> GraphWorkflowSpec[NoGraphOutput]:
+            return app.graph_workflow(nodes=[gated.node()(level=0)])
 
         assert app.check(live=False).refusals == []
 
     def test_a_nesting_past_the_limit_behind_dependencies_passes(self) -> None:
         app = _app()
 
-        class GatedDeeper(WorkflowDefinition[NoGraphOutput]):
-            name = 'gated_deeper'
-            definition_key = 'tests.limits.gated_deeper.v1'
+        @app.graph_workflow_builder('gated_deeper')
+        def gated_deeper(*, level: int = 0) -> GraphWorkflowSpec[NoGraphOutput]:
+            gate = TaskNode(function=_task_fn(), node_id='gate')
+            child = gated_deeper.node(waits_for=[gate])(level=level + 1)
+            return app.graph_workflow(nodes=[gate, child])
 
-            @classmethod
-            def build_with(
-                cls, app: Horsies, level: int = 0, *_args: Any, **_kwargs: Any
-            ) -> GraphWorkflowSpec[Any]:
-                gate = TaskNode(function=_task_fn(), node_id='gate')
-                child = SubWorkflowNode(
-                    workflow_definition=GatedDeeper,
-                    kwargs={'level': level + 1},
-                    waits_for=[gate],
-                )
-                return GraphWorkflowSpec(name=cls.name, nodes=[gate, child])
-
-        def root() -> GraphWorkflowSpec[Any]:
-            return app.workflow(
-                'gated_deeper_root',
-                [SubWorkflowNode(workflow_definition=GatedDeeper, kwargs={'level': 0})],
-                definition_key='tests.limits.gated_deeper_root.v1',
-            )
-
-        app.check_workflow_builder()(root)
+        @app.graph_workflow_builder('gated_deeper_root')
+        def root() -> GraphWorkflowSpec[NoGraphOutput]:
+            return app.graph_workflow(nodes=[gated_deeper.node()(level=0)])
 
         assert app.check(live=False).refusals == []
 
     def test_a_dependency_before_a_self_nesting_does_not_hide_it(self) -> None:
-        """Once the definition starts, nothing between its two occurrences waits."""
+        """Once the builder starts, nothing between its two occurrences waits."""
         app = _app()
 
-        class Same(WorkflowDefinition[NoGraphOutput]):
-            name = 'same_after_gate'
-            definition_key = 'tests.limits.same_after_gate.v1'
+        @app.graph_workflow_builder('same_after_gate')
+        def same(*, level: int = 0) -> GraphWorkflowSpec[NoGraphOutput]:
+            child = same.node()(level=level)
+            return app.graph_workflow(nodes=[child])
 
-            @classmethod
-            def build_with(
-                cls, app: Horsies, level: int = 0, *_args: Any, **_kwargs: Any
-            ) -> GraphWorkflowSpec[Any]:
-                child = SubWorkflowNode(workflow_definition=Same, kwargs={'level': level})
-                return GraphWorkflowSpec(name=cls.name, nodes=[child])
-
-        def root() -> GraphWorkflowSpec[Any]:
+        @app.graph_workflow_builder('same_after_gate_root')
+        def root() -> GraphWorkflowSpec[NoGraphOutput]:
             gate = TaskNode(function=_task_fn(), node_id='gate')
-            child = SubWorkflowNode(
-                workflow_definition=Same, kwargs={'level': 0}, waits_for=[gate],
-            )
-            return app.workflow(
-                'same_after_gate_root',
-                [gate, child],
-                definition_key='tests.limits.same_after_gate_root.v1',
-            )
-
-        app.check_workflow_builder()(root)
+            child = same.node(waits_for=[gate])(level=0)
+            return app.graph_workflow(nodes=[gate, child])
 
         errors = app.check(live=False).refusals
 
+        # The check walks each registered builder as a root: `same` reports its
+        # own nesting, and `same_after_gate_root` reports the same nesting.
         assert [error.code for error in errors] == [
-            HorsiesErrorCode.WORKFLOW_SUBWORKFLOW_SELF_NESTING
+            HorsiesErrorCode.WORKFLOW_SUBWORKFLOW_SELF_NESTING,
+            HorsiesErrorCode.WORKFLOW_SUBWORKFLOW_SELF_NESTING,
         ]
 
     def test_a_dependency_before_a_nesting_past_the_limit_hides_it(self) -> None:
         """The depth that the chain reaches depends on the result of the gate."""
         app = _app()
 
-        class Deeper(WorkflowDefinition[NoGraphOutput]):
-            name = 'deeper_after_gate'
-            definition_key = 'tests.limits.deeper_after_gate.v1'
+        @app.graph_workflow_builder('deeper_after_gate')
+        def deeper(*, level: int = 0) -> GraphWorkflowSpec[NoGraphOutput]:
+            child = deeper.node()(level=level + 1)
+            return app.graph_workflow(nodes=[child])
 
-            @classmethod
-            def build_with(
-                cls, app: Horsies, level: int = 0, *_args: Any, **_kwargs: Any
-            ) -> GraphWorkflowSpec[Any]:
-                child = SubWorkflowNode(
-                    workflow_definition=Deeper, kwargs={'level': level + 1}
-                )
-                return GraphWorkflowSpec(name=cls.name, nodes=[child])
-
-        def root() -> GraphWorkflowSpec[Any]:
+        @app.graph_workflow_builder('deeper_after_gate_root')
+        def root() -> GraphWorkflowSpec[NoGraphOutput]:
             gate = TaskNode(function=_task_fn(), node_id='gate')
-            child = SubWorkflowNode(
-                workflow_definition=Deeper, kwargs={'level': 0}, waits_for=[gate],
-            )
-            return app.workflow(
-                'deeper_after_gate_root',
-                [gate, child],
-                definition_key='tests.limits.deeper_after_gate_root.v1',
-            )
+            child = deeper.node(waits_for=[gate])(level=0)
+            return app.graph_workflow(nodes=[gate, child])
 
-        app.check_workflow_builder()(root)
+        errors = app.check(live=False).refusals
 
-        assert app.check(live=False).refusals == []
+        # Only `deeper` reports, as the root of its own walk. The root that
+        # waits on a gate before `deeper` adds no finding.
+        assert [error.code for error in errors] == [
+            HorsiesErrorCode.WORKFLOW_SUBWORKFLOW_DEPTH_LIMIT
+        ]
 
 
 def _chain(length: int) -> NestingPath:
     return tuple(
         NestingStep(
-            definition_key='tests.limits.chain.v1',
+            builder_name='tests.limits.chain.v1',
             kwargs_signature=str(level),
             start=ChildStart.WITH_ITS_WORKFLOW,
         )
@@ -319,7 +227,7 @@ def _chain(length: int) -> NestingPath:
 
 def _next_step(level: int) -> NestingStep:
     return NestingStep(
-        definition_key='tests.limits.chain.v1',
+        builder_name='tests.limits.chain.v1',
         kwargs_signature=str(level),
         start=ChildStart.WITH_ITS_WORKFLOW,
     )

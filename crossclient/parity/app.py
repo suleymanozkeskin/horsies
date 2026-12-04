@@ -42,11 +42,9 @@ from horsies.core.models.queues import QueueMode
 from horsies.core.models.schedule import IntervalSchedule, ScheduleConfig, TaskSchedule
 from horsies.core.models.tasks import Execution, TaskError
 from horsies.core.models.workflow import (
+    GraphWorkflowSpec,
     OnError,
-    SubWorkflowNode,
     TaskNode,
-    WorkflowDefinition,
-    WorkflowDefinitionConfig,
 )
 from horsies.core.types.result import Err, Ok, Result
 from crossclient.parity.spec import (
@@ -265,47 +263,54 @@ def thread_past_deadline() -> Result[str, TaskError]:
 
 # ---- Workflow ----
 
-_chain_add = TaskNode(function=add, kwargs={'a': 2, 'b': 3}, node_id='add')
-_chain_double = TaskNode(
-    function=double,
-    waits_for=[_chain_add],
-    args_from={'upstream': _chain_add},
-    node_id='double',
-)
-parity_chain = app.workflow(
-    name=CHAIN_NAME,
-    nodes=[_chain_add, _chain_double],
-    output=_chain_double,
-    on_error=OnError.FAIL,
-    definition_key=CHAIN_DEFINITION_KEY,
-)
-"""Two nodes: the second takes the result of the first."""
+@app.graph_workflow_builder(CHAIN_DEFINITION_KEY)
+def chain_builder() -> GraphWorkflowSpec[int]:
+    """Two nodes: the second takes the result of the first."""
+    chain_add = TaskNode(function=add, kwargs={'a': 2, 'b': 3}, node_id='add')
+    chain_double = TaskNode(
+        function=double,
+        waits_for=[chain_add],
+        args_from={'upstream': chain_add},
+        node_id='double',
+    )
+    return app.graph_workflow(
+        nodes=[chain_add, chain_double],
+        output=chain_double,
+        on_error=OnError.FAIL,
+    )
 
 
-class ParityChild(WorkflowDefinition[int]):
+@app.graph_workflow_builder(CHILD_DEFINITION_KEY)
+def child_builder() -> GraphWorkflowSpec[int]:
     """The child of `parity_parent`: one node, its output."""
-
-    name = CHILD_NAME
-    definition_key = CHILD_DEFINITION_KEY
-
     child_add = TaskNode(function=add, kwargs={'a': 2, 'b': 3}, node_id='add')
+    return app.graph_workflow(
+        nodes=[child_add],
+        output=child_add,
+        on_error=OnError.FAIL,
+    )
 
-    config = WorkflowDefinitionConfig(output=child_add, on_error=OnError.FAIL)
+
+@app.graph_workflow_builder(PARENT_DEFINITION_KEY)
+def parent_builder() -> GraphWorkflowSpec[int]:
+    """A child graph node of `child_builder`, then a node that takes the
+    child's output."""
+    parent_child = child_builder.node(node_id='child')()
+    parent_double = TaskNode(
+        function=double,
+        waits_for=[parent_child],
+        args_from={'upstream': parent_child},
+        node_id='double',
+    )
+    return app.graph_workflow(
+        nodes=[parent_child, parent_double],
+        output=parent_double,
+        on_error=OnError.FAIL,
+    )
 
 
-_parent_child = SubWorkflowNode(workflow_definition=ParityChild, node_id='child')
-_parent_double = TaskNode(
-    function=double,
-    waits_for=[_parent_child],
-    args_from={'upstream': _parent_child},
-    node_id='double',
-)
-parity_parent = app.workflow(
-    name=PARENT_NAME,
-    nodes=[_parent_child, _parent_double],
-    output=_parent_double,
-    on_error=OnError.FAIL,
-    definition_key=PARENT_DEFINITION_KEY,
-)
-"""A sub-workflow node of `ParityChild`, then a node that takes the child's
-output."""
+parity_chain = chain_builder.build()
+"""The graph of `chain_builder`, for the send process."""
+
+parity_parent = parent_builder.build()
+"""The graph of `parent_builder`, for the send process."""

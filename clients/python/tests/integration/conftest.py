@@ -46,6 +46,7 @@ from tests.fixtures.child_core import (
     install_child_core_handle,
 )
 from horsies.core.workflows.engine import start_workflow_async
+from horsies.core.models.workflow.build_scope import entered_build
 from horsies.core.types.result import Err, Ok, Result, is_err
 from tests.sqlalchemy_url import sqlalchemy_url
 from tests.schema_install_support import app_on
@@ -541,25 +542,27 @@ def make_workflow_spec(
     """
     Create a GraphWorkflowSpec with resolved queue/priority for testing.
 
-    This is a test helper that mimics what app.workflow() does, but without
-    needing a full Horsies app for every test.
+    This is a test helper that mimics what app.graph_workflow() does inside a
+    builder named ``name``, but without needing a full Horsies app for every
+    test: the spec is built in the build scope of that name, so a start
+    takes it.
     """
-    # Resolve queue and priority for each task (mimics app.workflow() behavior)
+    # Resolve queue and priority for each task (mimics app.graph_workflow() behavior)
     for task in tasks:
         if task.queue is None:
             task.queue = getattr(task.function, 'queue', None) or 'default'
         if task.priority is None:
             task.priority = 100  # DEFAULT mode priority
 
-    spec = GraphWorkflowSpec(
-        name=name,
-        nodes=tasks,
-        on_error=on_error,
-        output=output,
-        success_policy=success_policy,
-        definition_key=f'tests.integration.{name}.v1',
-        broker=broker,
-    )
+    with entered_build(name):
+        spec = GraphWorkflowSpec(
+            name=name,
+            nodes=tasks,
+            on_error=on_error,
+            output=output,
+            success_policy=success_policy,
+            broker=broker,
+        )
     return spec
 
 

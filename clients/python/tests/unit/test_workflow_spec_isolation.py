@@ -25,12 +25,12 @@ from horsies.core.task_decorator import TaskHandle, TaskFunction, NodeFactory, T
 from .task_function_fakes import NoSendInFake
 from horsies.core.types.result import Ok, Result
 from horsies.core.errors import MultipleValidationErrors
+from tests.graph_builders import build_graph
 from horsies.core.models.workflow import (
     TaskNode,
     GraphWorkflowSpec,
     GraphContext,
     NoGraphOutput,
-    WorkflowDefinition,
     WorkflowValidationError,
     SuccessPolicy,
     SuccessCase,
@@ -366,150 +366,55 @@ class TestSpecIsolation:
 
 
 # =============================================================================
-# Metaclass stamping (WorkflowDefinitionMeta)
+# Copy-on-build: a builder must not mutate the nodes it captures
 # =============================================================================
-
-
-_meta_node_a: TaskNode[int] = TaskNode(function=fn_a)
-_meta_node_b: TaskNode[int] = TaskNode(function=fn_ctx, waits_for=[_meta_node_a])
-_meta_node_explicit: TaskNode[int] = TaskNode(function=fn_a, node_id='custom-id')
-
-
-class _MetaStampWorkflow(WorkflowDefinition[int]):
-    """Test workflow defined purely for metaclass stamp verification."""
-
-    name = 'meta_stamp_test'
-    definition_key = 'tests.unit.meta_stamp.v1'
-
-    step_a = _meta_node_a
-    step_b = _meta_node_b
-    step_explicit = _meta_node_explicit
-
-
-# Closure captures the module-level node — the fresh-worker scenario
-def _meta_closure_condition(ctx: GraphContext) -> bool:
-    result = ctx.result_for(_meta_node_a)
-    return isinstance(result, Succeeded)
-
-
-@pytest.mark.unit
-class TestMetaclassStamping:
-    """WorkflowDefinitionMeta.__new__ stamps node_id at class-definition time."""
-
-    def test_metaclass_stamps_node_id_at_class_definition(self) -> None:
-        """Class-level nodes get node_id == attr_name from the metaclass.
-
-        No build() call is needed — the stamp happens at class definition time.
-        This is the fix for the fresh-worker closure bug: condition closures
-        always see a valid node_id on the captured original.
-        """
-        assert _meta_node_a.node_id == 'step_a'
-        assert _meta_node_b.node_id == 'step_b'
-
-        # _node_id_auto_derived is False because __setattr__ clears it
-        assert _meta_node_a._node_id_auto_derived is False
-        assert _meta_node_b._node_id_auto_derived is False
-
-    def test_metaclass_does_not_overwrite_explicit_node_id(self) -> None:
-        """User-provided node_id is preserved by the metaclass."""
-        assert _meta_node_explicit.node_id == 'custom-id'
-
-    def test_closure_works_without_build(self) -> None:
-        """Condition closure resolves ctx.result_for(original_node) without build().
-
-        This is the core regression test for the fresh-worker scenario:
-        the metaclass stamps node_id at import time, so closures captured
-        at module level always have a valid node_id for lookup.
-        """
-        # Build a GraphContext keyed by the metaclass-stamped node_id
-        node_id = _meta_node_a.node_id
-        assert node_id is not None
-
-        expected_result = Succeeded(42)
-        ctx = GraphContext(
-            workflow_id='test-wf-id',
-            node_index=1,
-            task_name='task_ctx',
-            results_by_node_id={node_id: expected_result},
-        )
-
-        # The closure captures _meta_node_a (module-level original).
-        # Because the metaclass stamped node_id='step_a', this resolves.
-        assert _meta_closure_condition(ctx) is True
-
-
-# =============================================================================
-# Copy-on-build: build() must not mutate class-level nodes
-# =============================================================================
-
-
-class _MockApp:
-    """Minimal app mock that exercises queue/priority enrichment."""
-
-    def workflow(
-        self,
-        name: str,
-        nodes: list[Any],
-        **kwargs: Any,
-    ) -> GraphWorkflowSpec[Any]:
-        # Simulate the enrichment app.workflow() does (app.py:939,943)
-        for node in nodes:
-            if isinstance(node, TaskNode):
-                if node.queue is None:
-                    node.queue = 'default'
-                if node.priority is None:
-                    node.priority = 5
-        return GraphWorkflowSpec(name=name, nodes=nodes, **kwargs)
-
-    def get_broker(self) -> None:
-        return None
 
 
 @pytest.mark.unit
 class TestCopyOnBuild:
-    """build() must copy class-level nodes before passing to app.workflow()."""
+    """build() must copy captured nodes before app.graph_workflow() enriches them."""
 
-    def test_class_level_nodes_not_enriched_by_build(self) -> None:
-        """Queue/priority enrichment in app.workflow() must not reach class-level nodes."""
+    def test_captured_nodes_not_enriched_by_build(self) -> None:
+        """Queue/priority enrichment in app.graph_workflow() must not reach captured nodes."""
+        app = _real_app()
+        fetch = TaskNode(function=fn_a)
+        process = TaskNode(function=fn_b, waits_for=[fetch])
 
-        class MyWorkflow(WorkflowDefinition[NoGraphOutput]):
-            name = 'copy_on_build_test'
-            definition_key = 'tests.unit.copy_on_build.v1'
-            fetch = TaskNode(function=fn_a)
-            process = TaskNode(function=fn_b, waits_for=[fetch])
+        @app.graph_workflow_builder('copy_on_build_test')
+        def copy_on_build() -> GraphWorkflowSpec[NoGraphOutput]:
+            return app.graph_workflow(nodes=[fetch, process])
 
         # Snapshot pre-build state
-        assert MyWorkflow.fetch.queue is None
-        assert MyWorkflow.fetch.priority is None
-        assert MyWorkflow.process.queue is None
-        assert MyWorkflow.process.priority is None
+        assert fetch.queue is None
+        assert fetch.priority is None
+        assert process.queue is None
+        assert process.priority is None
 
-        mock_app = _MockApp()
-        _spec = MyWorkflow.build_with(mock_app)  # type: ignore[arg-type]
+        _spec = copy_on_build.build()
 
-        # Class-level nodes must be untouched
-        assert MyWorkflow.fetch.queue is None
-        assert MyWorkflow.fetch.priority is None
-        assert MyWorkflow.process.queue is None
-        assert MyWorkflow.process.priority is None
+        # Captured nodes must be untouched
+        assert fetch.queue is None
+        assert fetch.priority is None
+        assert process.queue is None
+        assert process.priority is None
 
     def test_build_twice_produces_independent_specs(self) -> None:
         """Two build() calls must not share node identity."""
+        app = _real_app()
+        step = TaskNode(function=fn_a)
 
-        class MyWorkflow(WorkflowDefinition[NoGraphOutput]):
-            name = 'double_build_test'
-            definition_key = 'tests.unit.double_build.v1'
-            step = TaskNode(function=fn_a)
+        @app.graph_workflow_builder('double_build_test')
+        def double_build() -> GraphWorkflowSpec[NoGraphOutput]:
+            return app.graph_workflow(nodes=[step])
 
-        mock_app = _MockApp()
-        spec_1 = MyWorkflow.build_with(mock_app)  # type: ignore[arg-type]
-        spec_2 = MyWorkflow.build_with(mock_app)  # type: ignore[arg-type]
+        spec_1 = double_build.build()
+        spec_2 = double_build.build()
 
         # Spec nodes are independent copies
         assert spec_1.nodes[0] is not spec_2.nodes[0]
-        # Neither is the class-level original
-        assert spec_1.nodes[0] is not MyWorkflow.step
-        assert spec_2.nodes[0] is not MyWorkflow.step
+        # Neither is the captured original
+        assert spec_1.nodes[0] is not step
+        assert spec_2.nodes[0] is not step
 
 
 _REAL_BROKER = PostgresConfig(
@@ -522,8 +427,8 @@ def _real_app() -> Horsies:
 
 
 @pytest.mark.unit
-class TestAppWorkflowDoesNotMutateCaller:
-    """app.workflow() must resolve queue/priority on its own copies, never on
+class TestAppGraphWorkflowDoesNotMutateCaller:
+    """app.graph_workflow() must resolve queue/priority on its own copies, never on
     the caller's TaskNode — reusing a node across workflows/configs has to be
     order-independent."""
 
@@ -533,7 +438,7 @@ class TestAppWorkflowDoesNotMutateCaller:
         assert node.queue is None
         assert node.priority is None
 
-        spec = app.workflow('wf', [node], definition_key='tests.unit.no_mutation.v1')
+        spec = build_graph(app, 'wf', nodes=[node])
 
         # Caller's node is untouched...
         assert node.queue is None
@@ -549,7 +454,7 @@ class TestAppWorkflowDoesNotMutateCaller:
         app = _real_app()
         node = TaskNode(function=fn_a)
 
-        app.workflow('wf', [node], definition_key='tests.unit.backprop.v1')
+        build_graph(app, 'wf', nodes=[node])
 
         assert node.node_id is not None
         assert node.index is not None
@@ -558,10 +463,10 @@ class TestAppWorkflowDoesNotMutateCaller:
         app = _real_app()
         node = TaskNode(function=fn_a)
 
-        app.workflow('wf1', [node], definition_key='tests.unit.reuse1.v1')
+        build_graph(app, 'wf1', nodes=[node])
         # Second use must see the pristine node, not stale resolved state.
         assert node.queue is None
         assert node.priority is None
-        app.workflow('wf2', [node], definition_key='tests.unit.reuse2.v1')
+        build_graph(app, 'wf2', nodes=[node])
         assert node.queue is None
         assert node.priority is None

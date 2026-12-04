@@ -44,5 +44,5 @@ def wait_inside_task_message(operation: str) -> str:
         "for the result of another task: the wait keeps this task's capacity, "
         'and when enough tasks wait, nothing is left for the tasks that they '
         'wait for. Compose the steps as a workflow: TaskNode waits_for and '
-        'args_from, or a SubWorkflowNode.'
+        'args_from, or a GraphWorkflowNode.'
     )

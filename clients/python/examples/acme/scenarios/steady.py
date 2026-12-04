@@ -66,7 +66,7 @@ def start_fulfillment(order: Order) -> None:
     `resend_on_transient_error` is on, so a transient enqueue failure has
     already been retried by the time an `Err` arrives here.
     """
-    match build_order_fulfillment(order=order).start():
+    match build_order_fulfillment.build(order=order).start():
         case Ok(handle):
             say(
                 f'{order.order_id}  {len(order.lines)} line(s), '
@@ -122,7 +122,7 @@ def spawn_restock() -> None:
     absent from the aggregate's context, and the run completes anyway with a
     failed branch still drawn in the graph.
     """
-    match build_restock(suppliers=list(tuning.SUPPLIERS)).start():
+    match build_restock.build(suppliers=list(tuning.SUPPLIERS)).start():
         case Err(error):
             say(f'restock start failed: [{error.code}] {error.message}')
         case Ok(handle):

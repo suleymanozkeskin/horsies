@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import inspect
-from typing import Any, Generic, TypeVar, Union
+from typing import Any, TypeVar, Union
 from types import UnionType
 from unittest.mock import MagicMock, patch
 
@@ -14,7 +14,9 @@ from horsies.core.models.outcome import TaskOutcome
 from horsies.core.models.tasks import TaskError
 from horsies.core.types.result import Result
 from horsies.core.models.workflow.no_output import NoGraphOutput
-from horsies.core.models.workflow.nodes import TaskNode, SubWorkflowNode
+from horsies.core.models.workflow.builder import GraphWorkflowBuilder
+from horsies.core.models.workflow.nodes import TaskNode, GraphWorkflowNode
+from horsies.core.models.workflow.spec import GraphWorkflowSpec
 from horsies.core.models.workflow.typing_utils import (
     _get_inspect_target,
     _task_accepts_graph_context,
@@ -26,10 +28,13 @@ from horsies.core.models.workflow.typing_utils import (
     _extract_return_ok_type,
     _normalize_resolved_ok_type,
     _resolve_task_fn_ok_type,
-    _resolve_workflow_def_ok_type,
+    DeclaredOutput,
+    OutputNotDeclared,
+    builder_output_declaration,
+    builder_output_ok_type,
     _resolve_source_node_ok_type,
     resolve_source_ok_type,
-    validate_workflow_generic_output_match,
+    validate_builder_output_match,
     _format_type_name,
     _is_ok_type_compatible,
 )
@@ -578,103 +583,77 @@ class TestResolveTaskFnOkType:
 
 
 # =============================================================================
-# TestResolveWorkflowDefOkType
+# TestBuilderOutputOkType
 # =============================================================================
 
 
+def _builder_of(function: Any, name: str = 'test_wf') -> GraphWorkflowBuilder[..., Any]:
+    """A builder with no app: registration checks are not run."""
+    return GraphWorkflowBuilder(name=name, function=function)
+
+
 @pytest.mark.unit
-class TestResolveWorkflowDefOkType:
-    """Tests for _resolve_workflow_def_ok_type()."""
+class TestBuilderOutputOkType:
+    """Tests for builder_output_ok_type() and builder_output_declaration()."""
 
-    def test_generic_subclass_resolves_ok_type(self) -> None:
-        # Arrange: avoid triggering WorkflowDefinitionMeta by using a
-        # simulated class hierarchy with __orig_bases__
-        from horsies.core.models.workflow.definition import WorkflowDefinition
+    def test_declared_output_resolves_ok_type(self) -> None:
+        def graph() -> GraphWorkflowSpec[int]:
+            raise AssertionError('not built')
 
-        class MyWorkflow(WorkflowDefinition[int]):
-            name = "test_wf"
-            definition_key = 'tests.unit.typing_utils.test_wf.v1'
+        assert builder_output_ok_type(_builder_of(graph)) is int
 
-        # Act
-        result = _resolve_workflow_def_ok_type(MyWorkflow)
+    def test_no_return_annotation_returns_none(self) -> None:
+        def graph():  # type: ignore[no-untyped-def]  # noqa: ANN202
+            raise AssertionError('not built')
 
-        # Assert
-        assert result is int
+        builder = _builder_of(graph)
 
-    def test_bare_workflow_definition_returns_none(self) -> None:
-        # Arrange: a class without generic parameter
-        # We simulate this with a mock that has no __orig_bases__ containing
-        # WorkflowDefinition
-        mock_cls = type("BareWorkflow", (), {})
-
-        result = _resolve_workflow_def_ok_type(mock_cls)  # type: ignore[arg-type]
-
-        assert result is None
+        assert builder_output_ok_type(builder) is None
+        assert isinstance(builder_output_declaration(builder), OutputNotDeclared)
 
     def test_typevar_generic_returns_none(self) -> None:
-        # Arrange: WorkflowDefinition[T] where T is a TypeVar
-        from horsies.core.models.workflow.definition import WorkflowDefinition
-
         OkT = TypeVar("OkT")
 
-        # Create a class whose __orig_bases__ contains WorkflowDefinition[TypeVar]
-        mock_cls = type(
-            "GenericWorkflow",
-            (),
-            {"__orig_bases__": (WorkflowDefinition[OkT],)},  # type: ignore[name-defined]
-        )
+        def graph() -> GraphWorkflowSpec[OkT]:  # type: ignore[type-var]
+            raise AssertionError('not built')
 
-        result = _resolve_workflow_def_ok_type(mock_cls)  # type: ignore[arg-type]
-
-        assert result is None
+        assert builder_output_ok_type(_builder_of(graph)) is None
 
     def test_wrong_arg_count_returns_none(self) -> None:
-        # Arrange: simulate __orig_bases__ with wrong arg count
-        mock_base = MagicMock()
-        mock_origin = MagicMock()
-        mock_origin.__name__ = "WorkflowDefinition"
+        def graph() -> GraphWorkflowSpec[int]:
+            raise AssertionError('not built')
 
         with patch(
-            "horsies.core.models.workflow.typing_utils.get_origin",
-            autospec=True,
-            return_value=mock_origin,
-        ), patch(
             "horsies.core.models.workflow.typing_utils.get_args",
             autospec=True,
             return_value=(),  # 0 args, not 1
         ):
-            mock_cls = type(
-                "BadWorkflow",
-                (),
-                {"__orig_bases__": (mock_base,)},
-            )
-
-            result = _resolve_workflow_def_ok_type(mock_cls)  # type: ignore[arg-type]
+            result = builder_output_ok_type(_builder_of(graph))
 
         assert result is None
 
-    def test_non_workflow_definition_bases_skipped(self) -> None:
-        # Arrange: class whose __orig_bases__ has a non-WorkflowDefinition
-        # generic BEFORE the WorkflowDefinition one. This exercises the
-        # `continue` on line 188 where origin.__name__ != 'WorkflowDefinition'.
-        from horsies.core.models.workflow.definition import WorkflowDefinition
+    def test_a_return_that_is_not_a_graph_spec_returns_none(self) -> None:
+        def graph() -> list[int]:
+            raise AssertionError('not built')
 
-        WfBase = WorkflowDefinition[str]
+        builder = _builder_of(graph)
 
-        # Build a class with __orig_bases__ containing Generic[T] first,
-        # then WorkflowDefinition[str]. The function iterates __orig_bases__
-        # and should skip Generic[T] via `continue`, then find WorkflowDefinition[str].
-        mock_cls = type(
-            "MixedBases",
-            (),
-            {"__orig_bases__": (Generic[T], WfBase)},
+        assert builder_output_ok_type(builder) is None
+        assert isinstance(builder_output_declaration(builder), OutputNotDeclared)
+
+    def test_a_return_name_that_does_not_resolve_returns_none(self) -> None:
+        def graph() -> 'NotDefinedHere':  # type: ignore[name-defined]  # noqa: F821
+            raise AssertionError('not built')
+
+        assert builder_output_ok_type(_builder_of(graph)) is None
+
+    def test_declaration_carries_the_output_type(self) -> None:
+        def graph() -> GraphWorkflowSpec[str]:
+            raise AssertionError('not built')
+
+        assert builder_output_declaration(_builder_of(graph)) == DeclaredOutput(
+            output_type=str,
         )
-
-        # Act
-        result = _resolve_workflow_def_ok_type(mock_cls)  # type: ignore[arg-type]
-
-        # Assert
-        assert result is str
 
 
 # =============================================================================
@@ -711,231 +690,243 @@ class TestResolveSourceNodeOkType:
         mock_resolve.assert_called_once_with(mock_fn)
         assert result is int
 
-    def test_sub_workflow_node_delegates_to_resolve_workflow_def(self) -> None:
+    def test_graph_workflow_node_delegates_to_builder_output_ok_type(self) -> None:
         # Arrange
-        mock_def = MagicMock()
-        node = MagicMock(spec=SubWorkflowNode)
-        node.workflow_definition = mock_def
+        mock_builder = MagicMock()
+        node = MagicMock(spec=GraphWorkflowNode)
+        node.builder = mock_builder
 
         # Act
         with patch(
-            "horsies.core.models.workflow.typing_utils._resolve_workflow_def_ok_type",
+            "horsies.core.models.workflow.typing_utils.builder_output_ok_type",
             autospec=True,
             return_value=str,
         ) as mock_resolve:
             result = _resolve_source_node_ok_type(node)
 
         # Assert
-        mock_resolve.assert_called_once_with(mock_def)
+        mock_resolve.assert_called_once_with(mock_builder)
         assert result is str
 
 
 # =============================================================================
-# TestValidateWorkflowGenericOutputMatch
+# TestValidateBuilderOutputMatch
 # =============================================================================
 
 
 @pytest.mark.unit
-class TestValidateWorkflowGenericOutputMatch:
-    """Tests for validate_workflow_generic_output_match()."""
+class TestValidateBuilderOutputMatch:
+    """Tests for validate_builder_output_match()."""
 
     def test_no_output_and_no_generic_is_refused(self) -> None:
         # Arrange: no generic parameter means the declared type is unresolvable.
-        mock_cls = MagicMock()
+        mock_builder = MagicMock()
+        mock_builder.name = "test_wf"
         mock_spec = MagicMock()
         mock_spec.output = None
 
         with patch(
-            "horsies.core.models.workflow.typing_utils._resolve_workflow_def_ok_type",
+            "horsies.core.models.workflow.typing_utils.builder_output_declaration",
             autospec=True,
-            return_value=None,
+            return_value=OutputNotDeclared(reason="no return annotation"),
         ):
             with pytest.raises(WorkflowValidationError) as exc:
-                validate_workflow_generic_output_match(mock_cls, mock_spec)
+                validate_builder_output_match(mock_builder, mock_spec)
 
         assert exc.value.code == HorsiesErrorCode.WORKFLOW_OUTPUT_TYPE_MISMATCH
 
     def test_outputless_no_workflow_output_declared_type_no_error(self) -> None:
-        mock_cls = MagicMock()
+        mock_builder = MagicMock()
+        mock_builder.name = "test_wf"
         mock_spec = MagicMock()
         mock_spec.output = None
 
         with patch(
-            "horsies.core.models.workflow.typing_utils._resolve_workflow_def_ok_type",
+            "horsies.core.models.workflow.typing_utils.builder_output_declaration",
             autospec=True,
-            return_value=NoGraphOutput,
+            return_value=DeclaredOutput(output_type=NoGraphOutput),
         ):
-            validate_workflow_generic_output_match(mock_cls, mock_spec)
+            validate_builder_output_match(mock_builder, mock_spec)
 
     def test_outputless_none_declared_type_is_refused(self) -> None:
-        mock_cls = MagicMock()
+        mock_builder = MagicMock()
+        mock_builder.name = "test_wf"
         mock_spec = MagicMock()
         mock_spec.output = None
 
         with patch(
-            "horsies.core.models.workflow.typing_utils._resolve_workflow_def_ok_type",
+            "horsies.core.models.workflow.typing_utils.builder_output_declaration",
             autospec=True,
-            return_value=type(None),
+            return_value=DeclaredOutput(output_type=type(None)),
         ):
             with pytest.raises(WorkflowValidationError) as exc:
-                validate_workflow_generic_output_match(mock_cls, mock_spec)
+                validate_builder_output_match(mock_builder, mock_spec)
 
         assert exc.value.code == HorsiesErrorCode.WORKFLOW_OUTPUT_TYPE_MISMATCH
 
     def test_outputless_any_declared_type_is_refused(self) -> None:
-        mock_cls = MagicMock()
+        mock_builder = MagicMock()
+        mock_builder.name = "test_wf"
         mock_spec = MagicMock()
         mock_spec.output = None
 
         with patch(
-            "horsies.core.models.workflow.typing_utils._resolve_workflow_def_ok_type",
+            "horsies.core.models.workflow.typing_utils.builder_output_declaration",
             autospec=True,
-            return_value=Any,
+            return_value=DeclaredOutput(output_type=Any),
         ):
             with pytest.raises(WorkflowValidationError) as exc:
-                validate_workflow_generic_output_match(mock_cls, mock_spec)
+                validate_builder_output_match(mock_builder, mock_spec)
 
         assert exc.value.code == HorsiesErrorCode.WORKFLOW_OUTPUT_TYPE_MISMATCH
 
     def test_outputless_concrete_declared_type_raises_e025(self) -> None:
-        mock_cls = MagicMock()
+        mock_builder = MagicMock()
+        mock_builder.name = "test_wf"
         mock_spec = MagicMock()
         mock_spec.output = None
         mock_spec.name = "outputless_bad_contract"
 
         with patch(
-            "horsies.core.models.workflow.typing_utils._resolve_workflow_def_ok_type",
+            "horsies.core.models.workflow.typing_utils.builder_output_declaration",
             autospec=True,
-            return_value=int,
+            return_value=DeclaredOutput(output_type=int),
         ):
             with pytest.raises(WorkflowValidationError) as exc_info:
-                validate_workflow_generic_output_match(mock_cls, mock_spec)
+                validate_builder_output_match(mock_builder, mock_spec)
 
         assert exc_info.value.code == HorsiesErrorCode.WORKFLOW_OUTPUT_TYPE_MISMATCH
-        assert "config.output" in exc_info.value.message
-        assert "WorkflowDefinition[int]" in exc_info.value.message
+        assert "has no output" in exc_info.value.message
+        assert "GraphWorkflowSpec[int]" in exc_info.value.message
 
     def test_unresolvable_declared_type_skips_validation(self) -> None:
         # Arrange
-        mock_cls = MagicMock()
+        mock_builder = MagicMock()
+        mock_builder.name = "test_wf"
         mock_spec = MagicMock()
         mock_spec.output = MagicMock(spec=TaskNode)
 
         with patch(
-            "horsies.core.models.workflow.typing_utils._resolve_workflow_def_ok_type",
+            "horsies.core.models.workflow.typing_utils.builder_output_declaration",
             autospec=True,
-            return_value=None,
+            return_value=OutputNotDeclared(reason="no return annotation"),
         ):
             # Act / Assert — should not raise
-            validate_workflow_generic_output_match(mock_cls, mock_spec)
+            validate_builder_output_match(mock_builder, mock_spec)
 
     def test_declared_any_skips_validation(self) -> None:
         # Arrange
-        mock_cls = MagicMock()
+        mock_builder = MagicMock()
+        mock_builder.name = "test_wf"
         mock_spec = MagicMock()
         mock_spec.output = MagicMock(spec=TaskNode)
 
         with patch(
-            "horsies.core.models.workflow.typing_utils._resolve_workflow_def_ok_type",
+            "horsies.core.models.workflow.typing_utils.builder_output_declaration",
             autospec=True,
-            return_value=Any,
+            return_value=DeclaredOutput(output_type=Any),
         ):
-            validate_workflow_generic_output_match(mock_cls, mock_spec)
+            validate_builder_output_match(mock_builder, mock_spec)
 
     def test_actual_unresolvable_skips_validation(self) -> None:
         # Arrange
-        mock_cls = MagicMock()
+        mock_builder = MagicMock()
+        mock_builder.name = "test_wf"
         mock_spec = MagicMock()
         mock_spec.output = MagicMock(spec=TaskNode)
         mock_spec.name = "test_wf"
 
         with patch(
-            "horsies.core.models.workflow.typing_utils._resolve_workflow_def_ok_type",
+            "horsies.core.models.workflow.typing_utils.builder_output_declaration",
             autospec=True,
-            return_value=int,
+            return_value=DeclaredOutput(output_type=int),
         ), patch(
             "horsies.core.models.workflow.typing_utils._resolve_source_node_ok_type",
             autospec=True,
             return_value=None,
         ):
-            validate_workflow_generic_output_match(mock_cls, mock_spec)
+            validate_builder_output_match(mock_builder, mock_spec)
 
     def test_actual_any_skips_validation(self) -> None:
         # Arrange
-        mock_cls = MagicMock()
+        mock_builder = MagicMock()
+        mock_builder.name = "test_wf"
         mock_spec = MagicMock()
         mock_spec.output = MagicMock(spec=TaskNode)
         mock_spec.name = "test_wf"
 
         with patch(
-            "horsies.core.models.workflow.typing_utils._resolve_workflow_def_ok_type",
+            "horsies.core.models.workflow.typing_utils.builder_output_declaration",
             autospec=True,
-            return_value=int,
+            return_value=DeclaredOutput(output_type=int),
         ), patch(
             "horsies.core.models.workflow.typing_utils._resolve_source_node_ok_type",
             autospec=True,
             return_value=Any,
         ):
-            validate_workflow_generic_output_match(mock_cls, mock_spec)
+            validate_builder_output_match(mock_builder, mock_spec)
 
     def test_mismatch_raises_e025(self) -> None:
         # Arrange
-        mock_cls = MagicMock()
+        mock_builder = MagicMock()
+        mock_builder.name = "test_wf"
         mock_spec = MagicMock()
         mock_spec.output = MagicMock(spec=TaskNode)
         mock_spec.name = "my_workflow"
 
         with patch(
-            "horsies.core.models.workflow.typing_utils._resolve_workflow_def_ok_type",
+            "horsies.core.models.workflow.typing_utils.builder_output_declaration",
             autospec=True,
-            return_value=int,
+            return_value=DeclaredOutput(output_type=int),
         ), patch(
             "horsies.core.models.workflow.typing_utils._resolve_source_node_ok_type",
             autospec=True,
             return_value=str,
         ):
             with pytest.raises(WorkflowValidationError) as exc_info:
-                validate_workflow_generic_output_match(mock_cls, mock_spec)
+                validate_builder_output_match(mock_builder, mock_spec)
 
         assert exc_info.value.code == HorsiesErrorCode.WORKFLOW_OUTPUT_TYPE_MISMATCH
 
     def test_compatible_types_no_error(self) -> None:
         # Arrange
-        mock_cls = MagicMock()
+        mock_builder = MagicMock()
+        mock_builder.name = "test_wf"
         mock_spec = MagicMock()
         mock_spec.output = MagicMock(spec=TaskNode)
         mock_spec.name = "test_wf"
 
         with patch(
-            "horsies.core.models.workflow.typing_utils._resolve_workflow_def_ok_type",
+            "horsies.core.models.workflow.typing_utils.builder_output_declaration",
             autospec=True,
-            return_value=int,
+            return_value=DeclaredOutput(output_type=int),
         ), patch(
             "horsies.core.models.workflow.typing_utils._resolve_source_node_ok_type",
             autospec=True,
             return_value=int,
         ):
             # Act / Assert — should not raise
-            validate_workflow_generic_output_match(mock_cls, mock_spec)
+            validate_builder_output_match(mock_builder, mock_spec)
 
     def test_mismatch_error_contains_type_names(self) -> None:
         # Arrange
-        mock_cls = MagicMock()
+        mock_builder = MagicMock()
+        mock_builder.name = "bad_workflow"
         mock_spec = MagicMock()
         mock_spec.output = MagicMock(spec=TaskNode)
         mock_spec.name = "bad_workflow"
 
         with patch(
-            "horsies.core.models.workflow.typing_utils._resolve_workflow_def_ok_type",
+            "horsies.core.models.workflow.typing_utils.builder_output_declaration",
             autospec=True,
-            return_value=int,
+            return_value=DeclaredOutput(output_type=int),
         ), patch(
             "horsies.core.models.workflow.typing_utils._resolve_source_node_ok_type",
             autospec=True,
             return_value=str,
         ):
             with pytest.raises(WorkflowValidationError) as exc_info:
-                validate_workflow_generic_output_match(mock_cls, mock_spec)
+                validate_builder_output_match(mock_builder, mock_spec)
 
         error = exc_info.value
         assert "int" in error.message
@@ -1069,148 +1060,110 @@ class TestIsOkTypeCompatible:
 
 @pytest.mark.unit
 class TestResolveSourceOkType:
-    """Strict-serde phase 7+: resolve OkT for a persisted source — unambiguously.
+    """Resolve OkT for a persisted source, unambiguously.
 
     The caller supplies the source kind:
-    - ``sub_definition_key`` given → SubWorkflowNode source, resolved via
-      the workflow's *unique* ``definition_key``.
-    - ``sub_definition_key`` is ``None`` → TaskNode source, resolved via
+    - ``child_builder_name`` given: GraphWorkflowNode source, resolved via
+      the builder that the app registers under that name.
+    - ``child_builder_name`` is ``None``: TaskNode source, resolved via
       the task registry.
 
-    There is no by-name workflow fallback: ``.name`` is not unique and a
-    workflow name can collide with a task name, so name-keyed resolution
-    is never used.
+    A builder name is never looked up as a task name, and a task name is never
+    looked up as a builder name.
     """
 
-    def setup_method(self) -> None:
-        from horsies.core.workflows.registry import (
-            clear_workflow_definition_registry,
-        )
+    @staticmethod
+    def _app_with(
+        *,
+        tasks: dict[str, Any],
+        builders: dict[str, GraphWorkflowBuilder[..., Any]],
+    ) -> Any:
+        fake_app = MagicMock()
+        fake_app.tasks = tasks
+        fake_app.graph_workflow_builders = builders
+        return fake_app
 
-        clear_workflow_definition_registry()
+    @staticmethod
+    def _builder_returning(output_type: Any, name: str) -> GraphWorkflowBuilder[..., Any]:
+        def graph() -> Any:
+            raise AssertionError('not built')
 
-    def teardown_method(self) -> None:
-        from horsies.core.workflows.registry import (
-            clear_workflow_definition_registry,
-        )
-
-        clear_workflow_definition_registry()
+        graph.__annotations__ = {'return': GraphWorkflowSpec[output_type]}
+        return GraphWorkflowBuilder(name=name, function=graph)
 
     def test_resolves_via_task_registry(self) -> None:
-        """TaskNode source (no sub_definition_key): name in ``app.tasks``."""
-        from unittest.mock import MagicMock
-
+        """TaskNode source (no child_builder_name): name in ``app.tasks``."""
         fake_task = MagicMock()
         fake_task.task_ok_type = int
-
-        fake_app = MagicMock()
-        fake_app.tasks = MagicMock()
-        fake_app.tasks.get = lambda name: (  # type: ignore[assignment]
-            fake_task if name == 'my_task' else None
-        )
+        fake_app = self._app_with(tasks={'my_task': fake_task}, builders={})
 
         assert resolve_source_ok_type(fake_app, 'my_task') is int
 
-    def test_resolves_subworkflow_via_definition_key(self) -> None:
-        """SubWorkflowNode source: resolve by the unique definition_key."""
-        from horsies.core.models.workflow.definition import WorkflowDefinition
-        from horsies.core.workflows.registry import register_workflow_definition
-
-        class MyChildWorkflow(WorkflowDefinition[str]):
-            name = 'my_child_workflow'
-            definition_key = 'tests.unit.typing_utils.my_child.v1'
-
-        register_workflow_definition(MyChildWorkflow)
-
-        # No app needed; the definition_key is authoritative. task_name is
-        # ignored on the subworkflow path.
-        assert resolve_source_ok_type(
-            None, 'irrelevant',
-            sub_definition_key='tests.unit.typing_utils.my_child.v1',
-        ) is str
-
-    def test_definition_key_wins_over_colliding_task_name(self) -> None:
-        """The whole point: a task named the same as the workflow does NOT
-        hijack a SubWorkflowNode source's OkT resolution.
-
-        Pre-fix, the resolver tried the task registry by name first, so a
-        task sharing the workflow's name would supply the wrong OkT. With
-        ``sub_definition_key`` the subworkflow resolves by its unique key,
-        ignoring the colliding task entirely.
-        """
-        from unittest.mock import MagicMock
-
-        from horsies.core.models.workflow.definition import WorkflowDefinition
-        from horsies.core.workflows.registry import register_workflow_definition
-
-        class CollidingChildWorkflow(WorkflowDefinition[str]):
-            name = 'shared_name'
-            definition_key = 'tests.unit.typing_utils.collide_child.v1'
-
-        register_workflow_definition(CollidingChildWorkflow)
-
-        # A task registered under the SAME string as the workflow's name,
-        # with a DIFFERENT ok_type.
-        colliding_task = MagicMock()
-        colliding_task.task_ok_type = int
-        fake_app = MagicMock()
-        fake_app.tasks = MagicMock()
-        fake_app.tasks.get = lambda name: (  # type: ignore[assignment]
-            colliding_task if name == 'shared_name' else None
+    def test_resolves_child_graph_via_builder_name(self) -> None:
+        """GraphWorkflowNode source: resolve by the registered builder name."""
+        builder = self._builder_returning(str, 'my_child_workflow')
+        fake_app = self._app_with(
+            tasks={}, builders={'my_child_workflow': builder},
         )
 
-        # SubWorkflowNode source: task_name is the workflow name, which
-        # collides with the task. Resolving by definition_key gives the
-        # workflow's str, NOT the colliding task's int.
+        # task_name is ignored on the child graph path.
         assert resolve_source_ok_type(
-            fake_app, 'shared_name',
-            sub_definition_key='tests.unit.typing_utils.collide_child.v1',
+            fake_app, 'irrelevant', child_builder_name='my_child_workflow',
         ) is str
 
-        # And the TaskNode source path (no key) still resolves the task.
+    def test_builder_name_wins_over_colliding_task_name(self) -> None:
+        """A task named the same as the builder does NOT hijack the OkT
+        resolution of a GraphWorkflowNode source.
+
+        With ``child_builder_name`` the child graph resolves by the builder
+        registry, ignoring the colliding task entirely.
+        """
+        builder = self._builder_returning(str, 'shared_name')
+        colliding_task = MagicMock()
+        colliding_task.task_ok_type = int
+        fake_app = self._app_with(
+            tasks={'shared_name': colliding_task},
+            builders={'shared_name': builder},
+        )
+
+        assert resolve_source_ok_type(
+            fake_app, 'shared_name', child_builder_name='shared_name',
+        ) is str
+
+        # And the TaskNode source path (no builder name) still resolves the task.
         assert resolve_source_ok_type(fake_app, 'shared_name') is int
 
     def test_returns_none_when_task_not_registered(self) -> None:
-        from unittest.mock import MagicMock
-
-        fake_app = MagicMock()
-        fake_app.tasks = MagicMock()
-        fake_app.tasks.get = lambda name: None  # type: ignore[assignment]
+        fake_app = self._app_with(tasks={}, builders={})
 
         assert resolve_source_ok_type(fake_app, 'unknown_task') is None
 
-    def test_returns_none_when_definition_key_not_registered(self) -> None:
-        """An unknown definition_key resolves to None (no name fallback)."""
+    def test_returns_none_when_builder_not_registered(self) -> None:
+        """An unknown builder name resolves to None (no task fallback)."""
+        fake_task = MagicMock()
+        fake_task.task_ok_type = int
+        fake_app = self._app_with(tasks={'anything': fake_task}, builders={})
+
         assert resolve_source_ok_type(
-            None, 'anything', sub_definition_key='tests.unit.not.registered.v1',
+            fake_app, 'anything', child_builder_name='anything',
         ) is None
 
     def test_returns_none_when_app_none_and_task_source(self) -> None:
         """TaskNode source needs app; without it, None."""
         assert resolve_source_ok_type(None, 'some_task') is None
 
-    def test_workflow_name_not_used_as_fallback(self) -> None:
-        """A registered workflow is NOT found by its .name without the key.
+    def test_returns_none_when_app_none_and_child_graph_source(self) -> None:
+        """A child graph source needs the app that registers the builder."""
+        assert resolve_source_ok_type(
+            None, 'anything', child_builder_name='some_builder',
+        ) is None
 
-        Confirms the by-name fallback is gone: a SubWorkflowNode source
-        that somehow reaches the resolver without ``sub_definition_key``
-        (e.g. a TaskNode-shaped call) does not silently resolve via the
-        workflow's name.
-        """
-        from horsies.core.models.workflow.definition import WorkflowDefinition
-        from horsies.core.workflows.registry import register_workflow_definition
+    def test_builder_name_not_used_as_fallback(self) -> None:
+        """A registered builder is NOT found by its name without
+        ``child_builder_name``: the task path looks only in the task registry."""
+        builder = self._builder_returning(float, 'name_only_workflow')
+        fake_app = self._app_with(
+            tasks={}, builders={'name_only_workflow': builder},
+        )
 
-        class NameOnlyWorkflow(WorkflowDefinition[float]):
-            name = 'name_only_workflow'
-            definition_key = 'tests.unit.typing_utils.name_only.v1'
-
-        register_workflow_definition(NameOnlyWorkflow)
-
-        from unittest.mock import MagicMock
-
-        fake_app = MagicMock()
-        fake_app.tasks = MagicMock()
-        fake_app.tasks.get = lambda name: None  # type: ignore[assignment]
-
-        # No sub_definition_key → task path only → not a task → None.
         assert resolve_source_ok_type(fake_app, 'name_only_workflow') is None

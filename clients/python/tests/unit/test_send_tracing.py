@@ -50,6 +50,7 @@ from horsies._catalog.producer_metrics import (
 )
 from horsies.core.brokers.result_types import DatabaseEnqueueFailed
 from horsies.core.models.payload import PayloadPolicy
+from horsies.core.models.workflow.build_scope import BuildCallToken, InBuilder
 from horsies.core.models.task_send_types import TaskSendEnqueueFailed
 from horsies.core.models.tasks import TaskError
 from horsies.core.task_decorator import create_task_wrapper
@@ -385,7 +386,7 @@ class TestWorkflowStartSpan:
         spec = MagicMock()
         spec.name = 'nightly'
         spec.nodes = []
-        spec.workflow_definition = None
+        spec._build_scope = InBuilder(builder_name='nightly', call_token=BuildCallToken())
         spec.output = None
         return spec
 

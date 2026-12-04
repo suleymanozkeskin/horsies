@@ -44,7 +44,7 @@ from horsies.core.codec.kwargs import (
     NoRuntimeParameter,
     TakesRuntime,
     is_engine_filled,
-    resolve_build_with_hints,
+    resolve_builder_function_hints,
     runtime_parameter_of,
 )
 from horsies.core.codec.typed import computed_field_types, dataclass_wire_fields
@@ -74,7 +74,7 @@ __all__ = [
     'INTERNAL_CODEC_TYPES',
     'SignatureRefusal',
     'SignatureValidationError',
-    'check_build_with_signature',
+    'check_builder_signature',
     'check_task_signature',
 ]
 
@@ -285,59 +285,60 @@ def check_task_signature(
     _validate_return_annotation(return_hint, task_name=task_name)
 
 
-def check_build_with_signature(workflow_def: Any, *, workflow_name: str) -> None:
-    """Hold the `build_with` of a `SubWorkflowNode` target to the task rules.
+def check_builder_signature(
+    function: Callable[..., Any],
+    *,
+    builder_name: str,
+) -> None:
+    """Hold the parameters of a graph workflow builder to the task type rules.
 
-    The kwargs of a `SubWorkflowNode` are stored and read back, so they cross the
-    wire like task kwargs. A top-level `build_with` crosses no wire, so a
-    non-JSON parameter is valid there and this does not run on it.
-
-    It checks types. `cls` and `app` are supplied by the engine, `*args` and
-    `**params` take nothing from a node, and a parameter may be positional or
-    keyword, because the engine binds it by keyword.
+    The inputs of a builder are stored and read back (a child node stores
+    them, and the core builds the child from them), so they cross the wire as
+    task kwargs do. Each parameter needs an annotation of the allow list. The
+    parameter kinds (keyword-only) are checked by the registration before
+    this runs. The return annotation is not checked here.
 
     Args:
-        workflow_def: The child `WorkflowDefinition` class.
-        workflow_name: The name for the refusal text.
+        function: The function of the builder.
+        builder_name: The registered name, for the refusal text.
 
     Raises:
-        SignatureValidationError: a parameter uses a banned type, or the hints do
-            not resolve.
+        SignatureValidationError: the hints do not resolve, a parameter has no
+            annotation, or a parameter uses a banned type. One error per
+            call: the first refused position.
     """
-    match resolve_build_with_hints(workflow_def):
+    match resolve_builder_function_hints(function):
         case Err(err_value=cause):
             raise SignatureValidationError(_refusal(
-                task_name=workflow_name,
-                position='build_with signature',
+                task_name=builder_name,
+                position='signature',
                 banned='a name that does not resolve',
-                reason=f'its hints do not resolve, so no kwarg can be checked: {cause}',
+                reason=f'its hints do not resolve, so no input can be checked: {cause}',
                 fix='import the name at run time, not under TYPE_CHECKING',
-                subject='subworkflow',
+                subject='graph workflow builder',
             ))
         case Ok(ok_value=(hints, sig)):
-            # `WorkflowDefinition` always calls the function as
-            # `original_fn(klass, app, ...)`, so the first two parameters are
-            # the engine's, and their names are free.
-            for name in list(sig.parameters)[2:]:
-                parameter = sig.parameters[name]
-                if parameter.kind in (
-                    inspect.Parameter.VAR_POSITIONAL,
-                    inspect.Parameter.VAR_KEYWORD,
-                ):
-                    continue
+            for name, parameter in sig.parameters.items():
                 annot = hints.get(name)
                 if annot is None:
-                    continue
+                    raise SignatureValidationError(_refusal(
+                        task_name=builder_name,
+                        position=f"parameter '{name}'",
+                        banned='<no annotation>',
+                        reason='parameter has no type annotation',
+                        fix=f'add an explicit type annotation: `{name}: YourType`',
+                        subject='graph workflow builder',
+                    ))
                 try:
                     _check_parameter(name, annot, parameter.default)
                 except _RejectedError as err:
                     raise SignatureValidationError(_refusal(
-                        task_name=workflow_name,
-                        position=f"build_with parameter '{name}'",
+                        task_name=builder_name,
+                        position=f"parameter '{name}'",
                         banned=err.rejection.banned,
                         reason=err.rejection.reason,
                         fix=err.rejection.fix,
-                        subject='subworkflow',
+                        subject='graph workflow builder',
                     )) from None
         case _ as unreachable:
             assert_never(unreachable)

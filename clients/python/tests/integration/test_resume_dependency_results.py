@@ -23,6 +23,8 @@ from horsies.core.models.workflow import TaskNode
 from horsies.core.types.result import Ok, Result, is_ok
 from horsies.core.workflows.engine import resume_workflow_async
 
+from tests.graph_builders import build_graph
+
 from .conftest import finish_task, start_ok
 
 pytestmark = [pytest.mark.integration]
@@ -83,11 +85,11 @@ async def test_resume_injects_real_dependency_results(
         waits_for=[node_a],
         args_from={'value': node_a},
     )
-    spec: Any = app.workflow(
-        name='resume_dep_results',
+    spec: Any = build_graph(
+        app,
+        'resume_dep_results',
         nodes=[node_a, node_b],
         output=node_b,
-        definition_key='tests.resume_dep_results.v1',
     )
 
     handle = await start_ok(spec, broker)

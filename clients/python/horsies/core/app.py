@@ -44,7 +44,7 @@ from horsies.core.task_decorator import (
 )
 from horsies.core.models.workflow import (
     TaskNode,
-    SubWorkflowNode,
+    GraphWorkflowNode,
     GraphWorkflowSpec,
     NoGraphOutput,
     OnError,
@@ -52,6 +52,12 @@ from horsies.core.models.workflow import (
     GraphWorkflowHandle,
     WorkflowHandleInvalidWorkflowId,
 )
+from horsies.core.models.workflow.build_scope import (
+    InBuilder,
+    OutsideBuilder,
+    current_build_scope,
+)
+from horsies.core.models.workflow.builder import GraphWorkflowBuilder
 from horsies.core.brokers.postgres import MonitoringCommandBroker, PostgresBroker
 from horsies.core.logging import get_logger
 from horsies.core.registry.tasks import TaskRegistry
@@ -102,7 +108,6 @@ import threading
 import types
 import importlib
 import glob
-import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import Enum
@@ -121,8 +126,8 @@ from horsies.core.process_role import (
 from horsies.core.codec.json_io import loads_json
 from horsies.core.codec.json_value import StrictJsonError
 from horsies.core.codec.kwargs import (
-    decode_subworkflow_kwargs,
-    fill_build_with_defaults,
+    decode_builder_inputs,
+    fill_builder_defaults,
 )
 from horsies.core.models.workflow.nesting_check import (
     BuildGranted,
@@ -325,13 +330,6 @@ def _shared_async_hook_kind(fn: object) -> _SharedAsyncHookKind:
     return _HookIsSync()
 
 
-# Sentinel attribute name stamped on functions decorated with @app.check_workflow_builder
-_BUILDER_ATTR = '__horsies_workflow_builder__'
-
-# Attribute name for opt-out of undecorated builder detection
-_NO_CHECK_ATTR = '__horsies_no_check__'
-
-
 @dataclass(frozen=True, slots=True)
 class _ChildBuilt:
     """A child spec that ``horsies check`` built from static kwargs."""
@@ -360,13 +358,159 @@ class _TaskSendBrokerPool:
     connections: int
 
 
-@dataclass
-class _WorkflowBuilderMeta:
-    """Internal metadata for a registered workflow builder."""
+def _function_label(function: Callable[..., Any]) -> str:
+    """The module and qualified name of ``function``, for a message. Pure."""
+    module = getattr(function, '__module__', None)
+    qualname = getattr(function, '__qualname__', type(function).__name__)
+    match module:
+        case str():
+            return f'{module}.{qualname}'
+        case _:
+            return str(qualname)
 
-    function: Callable[..., Any]
-    cases: list[dict[str, Any]]
-    location: SourceLocation | None
+
+def _check_builder_name(name: str, location: SourceLocation | None) -> None:
+    """Refuse an empty builder name. Pure.
+
+    Raises:
+        WorkflowValidationError: HRS-001, ``name`` is empty or only spaces.
+    """
+    if name.strip():
+        return
+    raise WorkflowValidationError(
+        message='graph workflow builder name is empty',
+        code=HorsiesErrorCode.WORKFLOW_NO_NAME,
+        location=location,
+        notes=[f'app.graph_workflow_builder({name!r}) received an empty name'],
+        help_text='pass a name that is not empty; it names the graph and every run of it',
+    )
+
+
+def _check_builder_parameter_kinds(
+    function: Callable[..., Any],
+    builder_name: str,
+    location: SourceLocation | None,
+) -> None:
+    """Refuse a builder function with a parameter that is not keyword-only. Pure.
+
+    Raises:
+        WorkflowValidationError: HRS-029, the signature cannot be read;
+            HRS-026, a positional parameter, ``*args`` or ``**kwargs``.
+    """
+    try:
+        parameters = inspect.signature(function).parameters
+    except (ValueError, TypeError) as exc:
+        raise WorkflowValidationError(
+            message=f"graph workflow builder '{builder_name}' signature cannot be read",
+            code=HorsiesErrorCode.WORKFLOW_CHECK_BUILDER_EXCEPTION,
+            location=location,
+            notes=[f'inspect.signature failed: {exc}'],
+            help_text='decorate a plain function',
+        ) from exc
+    not_keyword_only = [
+        parameter.name
+        for parameter in parameters.values()
+        if parameter.kind is not inspect.Parameter.KEYWORD_ONLY
+    ]
+    if not not_keyword_only:
+        return
+    raise WorkflowValidationError(
+        message=f"graph workflow builder '{builder_name}' has parameters that are not keyword-only",
+        code=HorsiesErrorCode.WORKFLOW_POSITIONAL_ARGS_NOT_SUPPORTED,
+        location=location,
+        notes=[
+            f'parameters: {not_keyword_only}',
+            'builder inputs are stored by name; positional, *args and **kwargs '
+            'parameters have no stored form',
+        ],
+        help_text='put a * before the first parameter: def build(*, a: int, b: str)',
+    )
+
+
+def _check_builder_parameter_types(
+    function: Callable[..., Any],
+    builder_name: str,
+    location: SourceLocation | None,
+) -> None:
+    """Refuse a builder parameter that has no annotation or a type that
+    cannot cross the wire. Pure apart from the name lookup of annotations.
+
+    Raises:
+        WorkflowValidationError: HRS-031 (``check_builder_signature``).
+    """
+    from horsies.core.codec.signature_check import (
+        SignatureValidationError,
+        check_builder_signature,
+    )
+
+    try:
+        check_builder_signature(function, builder_name=builder_name)
+    except SignatureValidationError as refusal:
+        raise WorkflowValidationError(
+            message=f"graph workflow builder '{builder_name}' inputs cannot cross the wire",
+            code=HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE,
+            location=location,
+            notes=[refusal.detail.headline, refusal.detail.reason],
+            help_text=refusal.detail.help_text,
+        ) from refusal
+
+
+def _is_reimport(
+    registered: Callable[..., Any],
+    candidate: Callable[..., Any],
+) -> bool:
+    """Whether ``candidate`` is the function definition of ``registered``
+    from another import of its module: both are plain functions with the same
+    file and first line, in different module namespaces. Pure.
+
+    A factory that registers one name twice runs in one module namespace, so
+    it is not a reimport.
+    """
+    match (inspect.unwrap(registered), inspect.unwrap(candidate)):
+        case (types.FunctionType() as first, types.FunctionType() as second):
+            return (
+                os.path.realpath(first.__code__.co_filename)
+                == os.path.realpath(second.__code__.co_filename)
+                and first.__code__.co_firstlineno == second.__code__.co_firstlineno
+                and first.__globals__ is not second.__globals__
+            )
+        case _:
+            return False
+
+
+def _check_case_key_errors(
+    builder_name: str,
+    index: int,
+    case: Mapping[str, Any],
+    parameter_names: set[str],
+    required_names: set[str],
+    location: SourceLocation | None,
+) -> list[HorsiesError]:
+    """HRS-028 findings for a check case with an unknown or a missing key;
+    an empty list when its keys fit the parameters. Pure."""
+    unknown = sorted(set(case) - parameter_names)
+    if unknown:
+        return [
+            ConfigurationError(
+                message=f"graph workflow builder '{builder_name}' check case[{index}] has unknown keys",
+                code=HorsiesErrorCode.WORKFLOW_CHECK_CASE_INVALID,
+                location=location,
+                notes=[f'unknown: {unknown}', f'valid parameters: {sorted(parameter_names)}'],
+                help_text='case keys must match builder parameter names',
+            ),
+        ]
+    missing = sorted(required_names - set(case))
+    if missing:
+        return [
+            ConfigurationError(
+                message=f"graph workflow builder '{builder_name}' check case[{index}] misses required keys",
+                code=HorsiesErrorCode.WORKFLOW_CHECK_CASE_INVALID,
+                location=location,
+                notes=[f'missing: {missing}'],
+                help_text='each case must provide all required parameters',
+            ),
+        ]
+    return []
 
 
 def _no_location(error: _E) -> _E:
@@ -664,7 +808,7 @@ class Horsies:
         )
         self.logger: logging.Logger = get_logger('app')
         self._discovered_task_modules: list[str] = []
-        self._workflow_builders: list[_WorkflowBuilderMeta] = []
+        self._graph_workflow_builders: dict[str, GraphWorkflowBuilder[..., Any]] = {}
         # When True, task sends/schedules are suppressed (used during import/discovery)
         self._suppress_sends: bool = False
         # What this process does: the CLI sets WORKER or SCHEDULER.
@@ -1411,11 +1555,11 @@ class Horsies:
 
         Phase 1: Config — already validated at construction (implicit pass).
         Phase 2: Task module imports — import each module, collect errors.
-        Phase 3: Workflow validation — happens during imports (GraphWorkflowSpec construction).
-        Phase 3.1: WorkflowDefinition class validation — imported definitions must
-            declare definition_key.
-        Phase 3.2: Workflow builder execution — run registered builders under send suppression.
-        Phase 3.3: Undecorated builder detection — fail-closed on missing decorators.
+        Phase 3: Graph workflow builder registration — happens during imports
+            (``@app.graph_workflow_builder``).
+        Phase 3.2: Graph workflow builds — build each registered builder for
+            each of its check cases under send suppression, and walk the
+            static child graphs.
         Phase 3.5: Policy safety checks — runtime retry/mapping validation.
         Phase 3.6: Schedule validation — skipped for the worker role, which
             never acts on schedules. Validates timezone, task registration,
@@ -1490,23 +1634,13 @@ class Horsies:
         or none."""
         all_errors: list[HorsiesError] = []
 
-        # Phase 2: task module imports (also triggers Phase 3 workflow validation)
+        # Phase 2: task module imports (also triggers Phase 3 builder registration)
         all_errors.extend(self._check_task_imports())
         if all_errors:
             return all_errors
 
-        # Phase 3.1: validate imported WorkflowDefinition subclasses
-        all_errors.extend(self._check_workflow_definitions())
-        if all_errors:
-            return all_errors
-
-        # Phase 3.2: execute registered workflow builders under send suppression
-        all_errors.extend(self._check_workflow_builders())
-        if all_errors:
-            return all_errors
-
-        # Phase 3.3: detect undecorated top-level GraphWorkflowSpec-returning functions
-        all_errors.extend(self._check_undecorated_builders())
+        # Phase 3.2: build each registered graph workflow builder under send suppression
+        all_errors.extend(self._check_graph_workflow_builders())
         if all_errors:
             return all_errors
 
@@ -1602,75 +1736,6 @@ class Horsies:
                     )
         finally:
             self.suppress_sends(prev_suppress)
-        return errors
-
-    def _check_workflow_definitions(self) -> list[HorsiesError]:
-        """Validate imported WorkflowDefinition subclasses.
-
-        The actual class lookup happens inside
-        ``_collect_module_workflow_definitions``; this method only walks
-        the discovered modules and forwards validation calls.
-        """
-        errors: list[HorsiesError] = []
-        seen: set[type[Any]] = set()
-
-        for module_path in self._discovered_task_modules:
-            module = self._resolve_imported_module(module_path)
-            if module is None:
-                continue
-
-            modules_to_check = [module]
-            if hasattr(module, '__path__'):
-                prefix = module.__name__ + '.'
-                for name, mod in sys.modules.items():
-                    if name.startswith(prefix) and mod is not None:
-                        modules_to_check.append(mod)
-
-            for mod in modules_to_check:
-                for workflow_def in self._collect_module_workflow_definitions(mod):
-                    if workflow_def in seen:
-                        continue
-                    seen.add(workflow_def)
-                    try:
-                        workflow_def._require_definition_key()
-                    except HorsiesError as exc:
-                        errors.append(exc)
-                    errors.extend(self._check_subworkflow_targets(workflow_def))
-
-        return errors
-
-    @staticmethod
-    def _check_subworkflow_targets(workflow_def: type[Any]) -> list[HorsiesError]:
-        """Hold each `SubWorkflowNode` of a definition to the task signature rules.
-
-        A definition builds its spec when it starts, so this runs the check at
-        boot, before a run can reach it.
-        """
-        from horsies.core.codec.signature_check import (
-            SignatureValidationError,
-            check_build_with_signature,
-        )
-        from horsies.core.models.workflow.nodes import SubWorkflowNode
-
-        errors: list[HorsiesError] = []
-        for name, value in vars(workflow_def).items():
-            if not isinstance(value, SubWorkflowNode):
-                continue
-            try:
-                check_build_with_signature(value.workflow_definition, workflow_name=name)
-            except SignatureValidationError as refusal:
-                errors.append(
-                    WorkflowValidationError(
-                        message='subworkflow build_with cannot cross the wire',
-                        code=HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE,
-                        notes=[
-                            f"node '{name}'",
-                            refusal.detail.headline,
-                            refusal.detail.reason,
-                        ],
-                        help_text=refusal.detail.help_text,
-                    ),
-                )
         return errors
 
     def _check_runtime_policy_safety(self) -> list[HorsiesError]:
@@ -3241,94 +3306,92 @@ class Horsies:
         env_flag = os.getenv('HORSIES_SUPPRESS_SENDS', '').strip()
         return self._suppress_sends or env_flag == '1'
 
-    # -------- workflow factory --------
+    # -------- graph workflow factory --------
     @overload
-    def workflow(
+    def graph_workflow(
         self,
-        name: str,
-        nodes: list[TaskNode[Any, Any] | SubWorkflowNode[Any]],
-        on_error: OnError,
-        output: TaskNode[OutT, Any] | SubWorkflowNode[OutT],
-        success_policy: SuccessPolicy | None = None,
         *,
-        definition_key: str | None = None,
-        workflow_definition: type[Any] | None = None,
+        nodes: list[TaskNode[Any, Any] | GraphWorkflowNode[Any]],
+        output: TaskNode[OutT, Any] | GraphWorkflowNode[OutT],
+        on_error: OnError = OnError.FAIL,
+        success_policy: SuccessPolicy | None = None,
     ) -> GraphWorkflowSpec[OutT]: ...
 
     @overload
-    def workflow(
+    def graph_workflow(
         self,
-        name: str,
-        nodes: list[TaskNode[Any, Any] | SubWorkflowNode[Any]],
-        on_error: OnError = OnError.FAIL,
         *,
-        output: TaskNode[OutT, Any] | SubWorkflowNode[OutT],
-        success_policy: SuccessPolicy | None = None,
-        definition_key: str | None = None,
-        workflow_definition: type[Any] | None = None,
-    ) -> GraphWorkflowSpec[OutT]: ...
-
-    @overload
-    def workflow(
-        self,
-        name: str,
-        nodes: list[TaskNode[Any, Any] | SubWorkflowNode[Any]],
-        on_error: OnError = OnError.FAIL,
+        nodes: list[TaskNode[Any, Any] | GraphWorkflowNode[Any]],
         output: None = None,
+        on_error: OnError = OnError.FAIL,
         success_policy: SuccessPolicy | None = None,
-        *,
-        definition_key: str | None = None,
-        workflow_definition: type[Any] | None = None,
     ) -> GraphWorkflowSpec[NoGraphOutput]: ...
 
-    def workflow(
+    def graph_workflow(
         self,
-        name: str,
-        nodes: list[TaskNode[Any, Any] | SubWorkflowNode[Any]],
-        on_error: OnError = OnError.FAIL,
-        output: TaskNode[OutT, Any] | SubWorkflowNode[OutT] | None = None,
-        success_policy: SuccessPolicy | None = None,
         *,
-        definition_key: str | None = None,
-        workflow_definition: type[Any] | None = None,
+        nodes: list[TaskNode[Any, Any] | GraphWorkflowNode[Any]],
+        output: TaskNode[OutT, Any] | GraphWorkflowNode[OutT] | None = None,
+        on_error: OnError = OnError.FAIL,
+        success_policy: SuccessPolicy | None = None,
     ) -> GraphWorkflowSpec[OutT] | GraphWorkflowSpec[NoGraphOutput]:
-        """
-        Create a validated GraphWorkflowSpec with proper queue and priority resolution.
+        """The validated spec of the graph that the running builder builds.
 
-        Validates queues against app config and resolves priorities using
-        effective_priority() to match non-workflow task behavior.
+        Call it inside a function that ``@app.graph_workflow_builder("name")``
+        registers, and return its value. The spec takes the registered name
+        of that builder. Each task node gets its queue and priority from the
+        resolver that a send uses (``effective_priority``).
 
         Args:
-            name: Human-readable workflow name
-            nodes: List of TaskNode/SubWorkflowNode instances
-            on_error: Error handling policy (FAIL or PAUSE)
-            output: Explicit output task (optional)
-            success_policy: Custom success policy for workflow completion (optional)
+            nodes: The TaskNode and GraphWorkflowNode instances of the graph.
+            output: The node whose result is the output of the graph. With
+                none, the output type is ``NoGraphOutput``.
+            on_error: The policy when a node fails (FAIL or PAUSE).
+            success_policy: A custom rule for the success of the graph.
 
         Returns:
-            GraphWorkflowSpec ready to start
+            The validated spec. The caller's nodes are not changed.
 
         Raises:
+            WorkflowValidationError: HRS-030, no builder runs in this
+                context (the call is outside a registered builder).
             MultipleValidationErrors: queue/mode violations collected here,
                 or graph violations collected by GraphWorkflowSpec construction.
             HorsiesError: broker initialization failure (``get_broker``),
-                spec validation (WorkflowValidationError), or a missing
-                ``definition_key`` on a definition-backed spec.
-                Definition-time fail-fast by design: a spec that cannot be
-                built must crash where it is declared, not at send time.
+                or spec validation (WorkflowValidationError).
         """
+        match current_build_scope():
+            case InBuilder(builder_name=name):
+                pass
+            case OutsideBuilder():
+                raise WorkflowValidationError(
+                    message='app.graph_workflow() was called outside a graph workflow builder',
+                    code=HorsiesErrorCode.WORKFLOW_CHECK_UNDECORATED_BUILDER,
+                    notes=[
+                        'every graph comes from a registered builder; the spec '
+                        'takes the name of the builder that runs',
+                    ],
+                    help_text=(
+                        'call app.graph_workflow(...) inside a function decorated with '
+                        '@app.graph_workflow_builder("name"), and build it with '
+                        'builder.build(**inputs)'
+                    ),
+                )
+            case _ as unreachable:
+                assert_never(unreachable)
         report = ValidationReport('workflow')
         # GraphWorkflowSpec shallow-copies each node, so the resolved queue/priority
         # is captured from the original at copy time. We set it on the original
         # here and restore it after construction (see the try/finally below) so
-        # app.workflow() never leaves a persistent side effect on the caller's
-        # TaskNode — reusing one node across configs must be order-independent.
+        # app.graph_workflow() never leaves a persistent side effect on the
+        # caller's TaskNode — reusing one node across configs must be
+        # order-independent.
         # Caveat: the save/restore is not thread-safe; do not build specs
         # sharing the same node objects from concurrent threads.
         saved_node_config: list[tuple[TaskNode[Any, Any], str | None, int | None]] = []
         for node in nodes:
-            # SubWorkflowNode doesn't have queue/priority - handled at execution time
-            if isinstance(node, SubWorkflowNode):
+            # GraphWorkflowNode doesn't have queue/priority - handled at execution time
+            if isinstance(node, GraphWorkflowNode):
                 continue
 
             # TaskNode: resolve queue and priority
@@ -3339,7 +3402,7 @@ class Horsies:
             # including frozen nodes reused from a prior spec — so an invalid
             # concrete queue is still rejected (the resolver raises on a queue
             # not in this app's config). Collect rather than raise so
-            # app.workflow() reports every offending node.
+            # app.graph_workflow() reports every offending node.
             try:
                 resolved_queue, resolved_priority = resolve_node_queue_and_priority(
                     self, task,
@@ -3372,11 +3435,8 @@ class Horsies:
                 output=output,
                 success_policy=success_policy,
                 broker=self.get_broker(),
-                definition_key=definition_key,
-                workflow_definition=workflow_definition,
                 resend_on_transient_error=self.config.resend_on_transient_error,
             )
-            spec._require_definition_key()
         finally:
             # Restore the caller's nodes — the spec now owns independent copies.
             for original, saved_queue, saved_priority in saved_node_config:
@@ -3387,217 +3447,164 @@ class Horsies:
             return cast('GraphWorkflowSpec[NoGraphOutput]', spec)
         return spec
 
-    # -------- workflow builder contract --------
-    def check_workflow_builder(
+    # -------- graph workflow builders --------
+    @property
+    def graph_workflow_builders(self) -> Mapping[str, GraphWorkflowBuilder[..., Any]]:
+        """The graph workflow builders of this app by registered name, read-only."""
+        return types.MappingProxyType(self._graph_workflow_builders)
+
+    def graph_workflow_builder(
         self,
-        *,
-        cases: list[dict[str, Any]] | None = None,
-    ) -> Callable[[_F], _F]:
-        """Decorator registering a workflow builder for check-phase validation.
+        name: str,
+    ) -> Callable[
+        [Callable[P, GraphWorkflowSpec[OutT]]],
+        GraphWorkflowBuilder[P, OutT],
+    ]:
+        """Register the decorated function as the graph workflow builder ``name``.
 
-        Builders are functions that return GraphWorkflowSpec. During `horsies check`,
-        registered builders are executed under send suppression to validate the
-        workflows they produce.
+        The function takes keyword-only typed parameters and returns
+        ``app.graph_workflow(...)``. ``name`` names the graph and every run of
+        it. A factory function may apply the decorator, once per name.
 
-        Args:
-            cases: For parameterized builders (with required params), a list of
-                   kwarg dicts to invoke the builder with. Required when the
-                   builder has parameters without defaults.
+        Outcomes of the decorator:
+            - returns the new ``GraphWorkflowBuilder``, registered on this app;
+            - returns the builder registered already, when the same function
+              definition registers again from another import of its module;
+            - raises ``WorkflowValidationError``: HRS-001 the name is empty;
+              HRS-026 a parameter is not keyword-only; HRS-031 a parameter
+              has no annotation or a type that cannot cross the wire;
+              HRS-029 the signature cannot be read; HRS-017 another builder
+              has this name.
+
+        Effect: adds the builder to this app's registry. Builds nothing.
         """
 
-        def decorator(function: _F) -> _F:
+        def decorator(
+            function: Callable[P, GraphWorkflowSpec[OutT]],
+        ) -> GraphWorkflowBuilder[P, OutT]:
             location = SourceLocation.from_function(function)
-            setattr(function, _BUILDER_ATTR, True)
-            self._workflow_builders.append(
-                _WorkflowBuilderMeta(
-                    function=function,
-                    cases=cases or [],
-                    location=location,
-                ),
+            _check_builder_name(name, location)
+            _check_builder_parameter_kinds(function, name, location)
+            _check_builder_parameter_types(function, name, location)
+            existing = self._graph_workflow_builders.get(name)
+            if existing is None:
+                builder = GraphWorkflowBuilder(name=name, function=function)
+                self._graph_workflow_builders[name] = builder
+                return builder
+            if _is_reimport(existing.function, function):
+                return cast('GraphWorkflowBuilder[P, OutT]', existing)
+            raise WorkflowValidationError(
+                message=f"graph workflow builder name '{name}' is already registered",
+                code=HorsiesErrorCode.WORKFLOW_DUPLICATE_DEFINITION_KEY,
+                location=location,
+                notes=[
+                    f"registered by '{_function_label(existing.function)}'",
+                    f"registered again by '{_function_label(function)}'",
+                ],
+                help_text='give each graph workflow builder its own name',
             )
-            return function
 
         return decorator
 
-    def get_check_workflow_builders(self) -> list[_WorkflowBuilderMeta]:
-        """Return registered builders (for tests and introspection)."""
-        return list(self._workflow_builders)
+    def _check_graph_workflow_builders(self) -> list[HorsiesError]:
+        """Build each registered builder for each of its check cases, under
+        send suppression, and collect the findings.
 
-    def _check_workflow_builders(self) -> list[HorsiesError]:
-        """Execute registered builders under send suppression, collect errors."""
+        Returns the findings; an empty list means every build passed.
+        Effect: sends are suppressed during the builds, then restored.
+        """
         errors: list[HorsiesError] = []
         prev_suppress = self._suppress_sends
         self.suppress_sends(True)
         try:
-            for meta in self._workflow_builders:
-                errors.extend(self._run_single_builder(meta))
+            for builder in self._graph_workflow_builders.values():
+                errors.extend(self._check_one_builder(builder))
         finally:
             self.suppress_sends(prev_suppress)
         return errors
 
-    def _run_single_builder(
+    def _check_one_builder(
         self,
-        meta: _WorkflowBuilderMeta,
+        builder: GraphWorkflowBuilder[..., Any],
     ) -> list[HorsiesError]:
-        """Run a single builder (all cases or auto-invoke) and collect errors.
+        """The findings of the builds of ``builder`` for its check cases.
 
-        Total: introspection and invocation failures fold into the returned
-        error list (check-phase containment), never raise.
+        With no case, a builder whose parameters all have defaults builds
+        once with no inputs; a builder with a required parameter is HRS-027.
+        A case with an unknown or a missing key is HRS-028 and is not built.
         """
-        errors: list[HorsiesError] = []
-        function = meta.function
-        function_name = getattr(function, '__qualname__', function.__name__)
-        try:
-            sig = inspect.signature(function)
-        except (ValueError, TypeError) as exc:
-            errors.append(
-                ConfigurationError(
-                    message=f"builder '{function_name}' signature is not introspectable",
-                    code=HorsiesErrorCode.WORKFLOW_CHECK_BUILDER_EXCEPTION,
-                    location=meta.location,
-                    notes=[f'inspect.signature failed: {exc}'],
-                    help_text='register a plain function (or functools.partial with a resolvable signature) as the builder',
-                ),
-            )
-            return errors
-
-        # Determine if builder has required params
-        required_params = [
-            p
-            for p in sig.parameters.values()
-            if p.default is inspect.Parameter.empty
-            and p.kind
-            not in (
-                inspect.Parameter.VAR_POSITIONAL,
-                inspect.Parameter.VAR_KEYWORD,
-            )
-        ]
-        has_required = len(required_params) > 0
-
-        if not has_required:
-            # Zero-arg or all-defaults builder: auto-run once
-            errors.extend(self._invoke_builder(function, function_name, {}, meta.location))
-            return errors
-
-        # Parameterized builder: must have cases
-        if not meta.cases:
-            errors.append(
-                ConfigurationError(
-                    message=f"parameterized builder '{function_name}' missing cases",
-                    code=HorsiesErrorCode.WORKFLOW_CHECK_CASES_REQUIRED,
-                    location=meta.location,
-                    notes=[
-                        f'required params: {[p.name for p in required_params]}',
-                    ],
-                    help_text=(
-                        'add cases= to @app.check_workflow_builder() with at least one '
-                        'dict of kwargs covering each required parameter'
-                    ),
-                ),
-            )
-            return errors
-
-        # Validate and run each case
-        param_names = set(sig.parameters.keys())
-        for idx, case in enumerate(meta.cases):
-            if not isinstance(case, dict):  # type: ignore[reportUnnecessaryIsInstance]
-                errors.append(
+        location = SourceLocation.from_function(builder.function)
+        parameters = inspect.signature(builder.function).parameters
+        required = sorted(
+            parameter.name
+            for parameter in parameters.values()
+            if parameter.default is inspect.Parameter.empty
+        )
+        cases = builder.check_cases
+        if not cases:
+            if required:
+                return [
                     ConfigurationError(
-                        message=f"builder '{function_name}' case[{idx}] is not a dict",
-                        code=HorsiesErrorCode.WORKFLOW_CHECK_CASE_INVALID,
-                        location=meta.location,
-                        notes=[f'got {type(case).__name__}'],
-                        help_text='each case must be a dict of keyword arguments',
-                    ),
-                )
-                continue
-
-            # Check for unknown keys
-            unknown_keys = set(case.keys()) - param_names
-            if unknown_keys:
-                errors.append(
-                    ConfigurationError(
-                        message=f"builder '{function_name}' case[{idx}] has unknown keys",
-                        code=HorsiesErrorCode.WORKFLOW_CHECK_CASE_INVALID,
-                        location=meta.location,
-                        notes=[
-                            f'unknown: {sorted(unknown_keys)}',
-                            f'valid params: {sorted(param_names)}',
-                        ],
-                        help_text='case keys must match builder parameter names',
-                    ),
-                )
-                continue
-
-            # Check for missing required keys
-            missing_keys = {p.name for p in required_params} - set(case.keys())
-            if missing_keys:
-                errors.append(
-                    ConfigurationError(
-                        message=f"builder '{function_name}' case[{idx}] missing required keys",
-                        code=HorsiesErrorCode.WORKFLOW_CHECK_CASE_INVALID,
-                        location=meta.location,
-                        notes=[
-                            f'missing: {sorted(missing_keys)}',
-                        ],
-                        help_text='each case must provide all required parameters',
-                    ),
-                )
-                continue
-
-            errors.extend(self._invoke_builder(function, function_name, case, meta.location))
-
-        return errors
-
-    def _invoke_builder(
-        self,
-        function: Callable[..., Any],
-        function_name: str,
-        kwargs: dict[str, Any],
-        location: SourceLocation | None,
-    ) -> list[HorsiesError]:
-        """Call a builder with kwargs and collect any errors it produces."""
-        errors: list[HorsiesError] = []
-        try:
-            result = function(**kwargs)
-            if not self._is_workflow_spec_like(result):
-                case_summary = f' with {kwargs}' if kwargs else ''
-                errors.append(
-                    _no_location(
-                        ConfigurationError(
-                            message=f"builder '{function_name}' returned non-GraphWorkflowSpec{case_summary}",
-                            code=HorsiesErrorCode.WORKFLOW_CHECK_BUILDER_EXCEPTION,
-                            location=location,
-                            notes=[f'got {type(result).__name__}'],
-                            help_text='workflow builders must return a GraphWorkflowSpec instance',
+                        message=f"graph workflow builder '{builder.name}' has no check case",
+                        code=HorsiesErrorCode.WORKFLOW_CHECK_CASES_REQUIRED,
+                        location=location,
+                        notes=[f'required parameters: {required}'],
+                        help_text=(
+                            f'call {builder.name}.add_check_case(...) with a value for '
+                            'each required parameter'
                         ),
                     ),
-                )
-            else:
-                result._require_definition_key()
-                self._validate_spec_bindings(result, errors, (), ChildBuildBudget())
+                ]
+            return self._build_for_check(builder, {}, location)
+        errors: list[HorsiesError] = []
+        for index, case in enumerate(cases):
+            refusals = _check_case_key_errors(
+                builder.name, index, case, set(parameters), set(required), location,
+            )
+            if refusals:
+                errors.extend(refusals)
+                continue
+            errors.extend(self._build_for_check(builder, case, location))
+        return errors
+
+    def _build_for_check(
+        self,
+        builder: GraphWorkflowBuilder[..., Any],
+        inputs: Mapping[str, Any],
+        location: SourceLocation | None,
+    ) -> list[HorsiesError]:
+        """Build ``builder`` with ``inputs`` and check the spec and its static
+        children. Returns the findings; a non-horsies exception of the builder
+        is HRS-029."""
+        try:
+            spec = builder.build(**inputs)
         except MultipleValidationErrors as exc:
-            errors.extend(exc.report.refusals)
+            return list(exc.report.refusals)
         except HorsiesError as exc:
-            errors.append(exc)
+            return [exc]
         except Exception as exc:
-            case_summary = f' with {kwargs}' if kwargs else ''
-            errors.append(
+            case_summary = f' with {dict(inputs)}' if inputs else ''
+            return [
                 _no_location(
                     ConfigurationError(
-                        message=f"builder '{function_name}' raised an unexpected exception{case_summary}",
+                        message=(
+                            f"graph workflow builder '{builder.name}' raised an "
+                            f'unexpected exception{case_summary}'
+                        ),
                         code=HorsiesErrorCode.WORKFLOW_CHECK_BUILDER_EXCEPTION,
                         location=location,
                         notes=[f'{type(exc).__name__}: {exc}'],
-                        help_text='workflow builders must not raise non-horsies exceptions during check',
+                        help_text='graph workflow builders must not raise non-horsies exceptions during check',
                     ),
                 ),
-            )
+            ]
+        errors: list[HorsiesError] = []
+        self._validate_spec_bindings(spec, errors, (), ChildBuildBudget())
         return errors
 
     def _validate_spec_bindings(
         self,
-        spec: Any,
+        spec: GraphWorkflowSpec[Any],
         errors: list[HorsiesError],
         path: NestingPath,
         budget: ChildBuildBudget,
@@ -3606,64 +3613,62 @@ class Horsies:
 
         A TaskNode is bound through the resolver that the runtime persist
         paths use, so an invalid queue fails check instead of surfacing at
-        enqueue time. A SubWorkflowNode goes to ``_check_subworkflow_node``.
-        ``path`` holds the SubWorkflowNodes from the root spec to ``spec``.
+        enqueue time. A GraphWorkflowNode goes to ``_check_graph_workflow_node``.
+        ``path`` holds the GraphWorkflowNodes from the root spec to ``spec``.
         ``budget`` counts the child builds of the walk of the root spec.
         Raises nothing for a finding.
         """
-        for node in getattr(spec, 'nodes', ()):
-            if isinstance(node, SubWorkflowNode):
-                self._check_subworkflow_node(node, errors, path, budget)
-                continue
-            try:
-                resolve_node_queue_and_priority(self, node)
-            except ConfigurationError as exc:
-                errors.append(exc)
+        for node in spec.nodes:
+            match node:
+                case GraphWorkflowNode():
+                    self._check_graph_workflow_node(node, errors, path, budget)
+                case TaskNode():
+                    try:
+                        resolve_node_queue_and_priority(self, node)
+                    except ConfigurationError as exc:
+                        errors.append(exc)
+                case _ as unreachable:
+                    assert_never(unreachable)
 
-    def _check_subworkflow_node(
+    def _check_graph_workflow_node(
         self,
-        node: SubWorkflowNode[Any],
+        node: GraphWorkflowNode[Any],
         errors: list[HorsiesError],
         path: NestingPath,
         budget: ChildBuildBudget,
     ) -> None:
         """Walk the child spec of ``node`` when check can build it.
 
-        A node with ``args_from`` takes kwargs from results at run time, so
-        its child is not built; register its build_with as a builder for
-        coverage. ``decide_nesting`` stops the walk at a repeated definition
-        and at the depth limit, and gives a finding only for a nesting that
-        fails for certain. ``budget`` bounds the builds: at the bound the walk
-        stops and the first refusal is a finding. Each finding goes to
-        ``errors``.
+        A node with ``args_from`` takes inputs from results at run time, so
+        its child is not built; the child builder's own check cases cover it.
+        ``decide_nesting`` stops the walk at a repeated builder and inputs and
+        at the depth limit, and gives a finding only for a nesting that fails
+        for certain. ``budget`` bounds the builds: at the bound the walk stops
+        and the first refusal is a finding. Each finding goes to ``errors``.
         """
-        # Only expand when build_with's inputs are fully static. args_from
+        # Only expand when the child inputs are fully static. args_from
         # and from_node() markers are runtime injections (dependency
         # results) the engine merges in at enqueue, absent at check.
         if node.args_from:
             return
-        try:
-            def_key = node.workflow_definition._require_definition_key()
-        except HorsiesError:
-            return  # missing definition_key reported elsewhere
-        # Key a repeat on (definition_key, kwargs signature), not
-        # definition_key alone: a definition that includes itself with
-        # DIFFERENT kwargs produces a different child spec whose queue
-        # binding must still be validated. The kwargs signature is a stable
-        # repr (workflow kwargs are serializable).
+        # Key a repeat on (builder name, kwargs signature), not the builder
+        # name alone: a builder that includes itself with DIFFERENT inputs
+        # produces a different child spec whose queue binding must still be
+        # validated. The kwargs signature is a stable repr (builder inputs
+        # are serializable).
         wire = stored_kwargs(node)
         step = NestingStep(
-            definition_key=def_key,
+            builder_name=node.builder_name,
             kwargs_signature=repr(sorted(wire.items())),
             start=child_start(node),
         )
-        match decide_nesting(path, node.workflow_name, step):
+        match decide_nesting(path, node.builder_name, step):
             case StopWithoutFinding():
                 return
             case StopWithFinding(finding=finding):
                 errors.append(finding)
             case WalkChild(path=child_path):
-                match budget.take(node.workflow_name):
+                match budget.take(node.builder_name):
                     case BuildRefusedFirst(finding=finding):
                         errors.append(finding)
                         return
@@ -3681,7 +3686,7 @@ class Horsies:
 
     def _build_child_spec_for_check(
         self,
-        node: SubWorkflowNode[Any],
+        node: GraphWorkflowNode[Any],
         wire: dict[str, Any],
         errors: list[HorsiesError],
     ) -> _ChildBuilt | _ChildNotBuilt:
@@ -3696,198 +3701,41 @@ class Horsies:
         try:
             # The engine's read of the same row: real containers and
             # filled defaults, not the frozen snapshot on the node.
-            child_kwargs = fill_build_with_defaults(
-                node.workflow_definition,
-                decode_subworkflow_kwargs(node.workflow_definition, wire),
+            child_kwargs = fill_builder_defaults(
+                node.builder,
+                decode_builder_inputs(node.builder, wire),
             )
         except (StrictJsonError, ValueValidationError) as exc:
             # At run time this fails the parent node, so it is a finding.
             errors.append(WorkflowValidationError(
-                message='subworkflow kwargs do not fit build_with',
+                message='child graph inputs do not fit the builder parameters',
                 code=HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE,
-                notes=[f"node '{node.workflow_name}': {exc}"],
-                help_text='fix the kwarg, or the default of the parameter',
+                notes=[f"node '{node.builder_name}': {exc}"],
+                help_text='fix the input, or the default of the parameter',
             ))
             return _ChildNotBuilt()
         except Exception as exc:
             # No verdict on the value: a validator can need a service that
             # is down at boot, so this must not stop the process.
             self.logger.warning(
-                f"check could not fill the defaults of node '{node.workflow_name}': "
+                f"check could not fill the defaults of node '{node.builder_name}': "
                 f'{type(exc).__name__}: {exception_text(exc)}',
             )
             return _ChildNotBuilt()
         try:
-            child_spec = node.workflow_definition.build_with(self, **child_kwargs)
+            child_spec = node.builder.build(**child_kwargs)
         except MultipleValidationErrors as exc:
             errors.extend(exc.report.refusals)
             return _ChildNotBuilt()
         except HorsiesError as exc:
             # Any horsies validation error building the child is a real check
-            # finding for this static subworkflow. Surface it so single- and
+            # finding for this static child graph. Surface it so single- and
             # multi-error failures are treated alike.
             errors.append(exc)
             return _ChildNotBuilt()
         except Exception:
-            # A non-horsies exception from build_with is out of scope (a
-            # user-code or environmental failure, not workflow validation);
-            # it surfaces via the registered-builder path or at runtime.
+            # A non-horsies exception from the child builder is out of scope
+            # (a user-code or environmental failure, not workflow validation);
+            # it surfaces through the builder's own check cases or at runtime.
             return _ChildNotBuilt()
         return _ChildBuilt(child_spec)
-
-    def _check_undecorated_builders(self) -> list[HorsiesError]:
-        """Detect top-level functions returning GraphWorkflowSpec without decorator.
-
-        For package modules (those with __path__), also scans already-loaded
-        sub-modules from sys.modules so that builders defined in sub-modules
-        are not silently missed.
-        """
-        errors: list[HorsiesError] = []
-
-        for module_path in self._discovered_task_modules:
-            module = self._resolve_imported_module(module_path)
-            if module is None:
-                continue
-
-            modules_to_check = [module]
-            if hasattr(module, '__path__'):
-                prefix = module.__name__ + '.'
-                for name, mod in sys.modules.items():
-                    if name.startswith(prefix) and mod is not None:
-                        modules_to_check.append(mod)
-
-            for mod in modules_to_check:
-                errors.extend(self._check_module_for_undecorated_builders(mod))
-
-        return errors
-
-    def _check_module_for_undecorated_builders(
-        self,
-        module: Any,
-    ) -> list[HorsiesError]:
-        """Check a single module for undecorated GraphWorkflowSpec-returning functions."""
-        errors: list[HorsiesError] = []
-
-        try:
-            hints_by_name = self._collect_module_function_return_hints(module)
-        except Exception:
-            # If we can't resolve type hints (forward refs, etc.), skip module
-            return errors
-
-        for fn_name, return_hint in hints_by_name.items():
-            fn_obj = getattr(module, fn_name)
-
-            # Skip if already decorated
-            if getattr(fn_obj, _BUILDER_ATTR, False):
-                continue
-
-            # Skip if explicitly opted out
-            if getattr(fn_obj, _NO_CHECK_ATTR, False):
-                continue
-
-            if self._hint_is_workflow_spec(return_hint):
-                location = SourceLocation.from_function(fn_obj)
-                errors.append(
-                    ConfigurationError(
-                        message=f"undecorated workflow builder '{fn_name}'",
-                        code=HorsiesErrorCode.WORKFLOW_CHECK_UNDECORATED_BUILDER,
-                        location=location,
-                        notes=[
-                            f"function '{fn_name}' returns GraphWorkflowSpec but is not decorated with @app.check_workflow_builder",
-                        ],
-                        help_text=(
-                            'add @app.check_workflow_builder() to register this builder for check validation;\n'
-                            f'or set {fn_name}.__horsies_no_check__ = True to suppress this warning'
-                        ),
-                    ),
-                )
-
-        return errors
-
-    @staticmethod
-    def _collect_module_workflow_definitions(
-        module: Any,
-    ) -> list[type[Any]]:
-        """Collect WorkflowDefinition subclasses defined in a module/package."""
-        from horsies.core.models.workflow.definition import WorkflowDefinition
-
-        definitions: list[type[Any]] = []
-        is_package = hasattr(module, '__path__')
-        for _name, obj in inspect.getmembers(module, inspect.isclass):
-            if obj is WorkflowDefinition:
-                continue
-            try:
-                if not issubclass(obj, WorkflowDefinition):
-                    continue
-            except TypeError:
-                continue
-
-            obj_module = getattr(obj, '__module__', None)
-            if obj_module != module.__name__:
-                if not (
-                    is_package
-                    and obj_module is not None
-                    and obj_module.startswith(module.__name__ + '.')
-                ):
-                    continue
-            definitions.append(obj)
-        return definitions
-
-    @staticmethod
-    def _resolve_imported_module(module_path: str) -> Any | None:
-        """Look up an already-imported module by path or dotted name."""
-        if module_path.endswith('.py') or os.path.sep in module_path:
-            abs_path = os.path.realpath(module_path)
-            # Find module in sys.modules by filename
-            for mod in sys.modules.values():
-                mod_file = getattr(mod, '__file__', None)
-                if mod_file is not None and os.path.realpath(mod_file) == abs_path:
-                    return mod
-            return None
-        return sys.modules.get(module_path)
-
-    @staticmethod
-    def _collect_module_function_return_hints(
-        module: Any,
-    ) -> dict[str, Any]:
-        """Get return type hints for top-level functions in a module."""
-        result: dict[str, Any] = {}
-        is_package = hasattr(module, '__path__')
-        for name, obj in inspect.getmembers(module, inspect.isfunction):
-            # Only functions defined in this module (or its sub-modules for packages)
-            obj_module = getattr(obj, '__module__', None)
-            if obj_module != module.__name__:
-                if not (
-                    is_package
-                    and obj_module is not None
-                    and obj_module.startswith(module.__name__ + '.')
-                ):
-                    continue
-            try:
-                hints = inspect.get_annotations(obj, eval_str=True)
-            except Exception:
-                continue
-            return_hint = hints.get('return')
-            if return_hint is not None:
-                result[name] = return_hint
-        return result
-
-    @staticmethod
-    def _hint_is_workflow_spec(hint: Any) -> bool:
-        """Check if a type hint resolves to GraphWorkflowSpec[...] or bare GraphWorkflowSpec."""
-        from typing import get_origin
-
-        if hint is GraphWorkflowSpec:
-            return True
-        origin = get_origin(hint)
-        if origin is GraphWorkflowSpec:
-            return True
-        return False
-
-    @staticmethod
-    def _is_workflow_spec_like(value: Any) -> bool:
-        """Return True for GraphWorkflowSpec instances and test doubles with spec shape."""
-        if isinstance(value, GraphWorkflowSpec):
-            return True
-        required_attrs = ('name', 'nodes', 'on_error', 'broker')
-        return all(hasattr(value, attr) for attr in required_attrs)

@@ -272,7 +272,7 @@ def wait_inside_task() -> Result[dict[str, bool], TaskError]:
     One wait runs on a thread that the task starts: the refusal belongs to the
     process, not to the thread.
     """
-    from tests.e2e.tasks.workflows import spec_single_node
+    from tests.e2e.tasks.workflows import builder_single_node
 
     sent = simple_task.send(x=1)
     if is_err(sent):
@@ -290,7 +290,7 @@ def wait_inside_task() -> Result[dict[str, bool], TaskError]:
     thread.join(timeout=WAIT_PROBE_JOIN_TIMEOUT_S)
     read = app.get_result(handle.task_id, 1000)
     raw = app.get_raw_result(handle.task_id, 1000)
-    started = spec_single_node.start()
+    started = builder_single_node.build().start()
     return Ok(
         {
             'get_refused': _refused(handle.get(wait_ms=1000)),

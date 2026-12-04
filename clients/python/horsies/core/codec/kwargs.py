@@ -32,6 +32,7 @@ from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from types import FunctionType, UnionType
 from typing import (
+    TYPE_CHECKING,
     Annotated,
     Any,
     Callable,
@@ -39,7 +40,6 @@ from typing import (
     Literal,
     Union,
     assert_never,
-    cast,
     get_args,
     get_origin,
     get_type_hints,
@@ -63,6 +63,9 @@ from horsies.core.models.tasks import (
 from horsies.core.task_runtime import TaskRuntime
 from horsies.core.types.result import Err, Ok, Result
 
+if TYPE_CHECKING:
+    from horsies.core.models.workflow.builder import GraphWorkflowBuilder
+
 
 __all__ = [
     'KwargBinding',
@@ -70,22 +73,22 @@ __all__ = [
     'NoRuntimeParameter',
     'RuntimeParameter',
     'TakesRuntime',
-    'build_with_engine_parameters',
+    'builder_input_code_type',
+    'builder_input_ok_type',
+    'decode_builder_inputs',
     'decode_kwargs',
     'declared_outcome_code_type',
     'declared_outcome_ok_type',
-    'decode_subworkflow_kwargs',
     'encode_kwargs_read_back',
-    'fill_build_with_defaults',
+    'fill_builder_defaults',
     'fill_omitted_defaults',
     'is_engine_filled',
     'missing_required_kwargs',
-    'resolve_build_with_hints',
+    'resolve_builder_function_hints',
+    'resolve_builder_hints',
     'resolve_hints_and_sig',
     'resolve_producer_kwarg_binding',
     'runtime_parameter_of',
-    'subworkflow_target_code_type',
-    'subworkflow_target_ok_type',
     'task_runtime_parameter',
     'underlying_task_fn',
     'without_runtime_parameter',
@@ -526,14 +529,13 @@ def fill_omitted_defaults(
 
     Call this after the engine keys are gone, right before the call: a parameter
     that the engine fills is not omitted. Engine-injected names and `args_from`
-    slots are skipped, and so is a parameter with no type hint, such as the `cls`
-    and `app` of a `build_with`.
+    slots are skipped, and so is a parameter with no type hint.
 
     A callable whose hints do not resolve returns unchanged, as in
     `encode_kwargs`.
 
     Args:
-        target_fn: The task function or the `build_with`.
+        target_fn: The task function.
         kwargs: The decoded kwargs.
 
     Returns:
@@ -551,18 +553,18 @@ def fill_omitted_defaults(
     return _with_validated_defaults(hints, sig, kwargs)
 
 
-def fill_build_with_defaults(
-    workflow_def: Any,
+def fill_builder_defaults(
+    builder: GraphWorkflowBuilder[..., Any],
     kwargs: Mapping[str, Any],
 ) -> dict[str, Any]:
-    """`fill_omitted_defaults` for a child `build_with`.
+    """`fill_omitted_defaults` for the inputs of a graph workflow builder.
 
     Raises:
         StrictJsonError: the hints do not resolve, or a validator wrote a lone
             surrogate in its text.
         ValueValidationError: when a default does not hold its declared type.
     """
-    hints, sig = _build_with_hints_or_raise(workflow_def)
+    hints, sig = _builder_hints_or_raise(builder)
     return _with_validated_defaults(hints, sig, kwargs)
 
 
@@ -678,7 +680,7 @@ def declared_outcome_ok_type(
     Reads the hints with `Annotated` kept, so a constraint on `T` stays.
 
     Args:
-        target_fn: The receiver: a task function or a `build_with`.
+        target_fn: The receiver: a task function.
         key: The parameter name.
 
     Returns:
@@ -735,9 +737,11 @@ def _slot_code_type(annot: object) -> CustomCodeType:
             return TextCodes()
 
 
-def subworkflow_target_code_type(workflow_def: Any, key: str) -> CustomCodeType:
-    """`declared_outcome_code_type` for a parameter of a child `build_with`."""
-    match resolve_build_with_hints(workflow_def):
+def builder_input_code_type(
+    builder: GraphWorkflowBuilder[..., Any], key: str,
+) -> CustomCodeType:
+    """`declared_outcome_code_type` for an input of a graph workflow builder."""
+    match resolve_builder_hints(builder):
         case Ok(ok_value=(hints, _)):
             return _slot_code_type(hints.get(key))
         case Err():
@@ -746,9 +750,9 @@ def subworkflow_target_code_type(workflow_def: Any, key: str) -> CustomCodeType:
             assert_never(unreachable)
 
 
-def subworkflow_target_ok_type(workflow_def: Any, key: str) -> Any | None:
-    """`declared_outcome_ok_type` for a parameter of a child `build_with`."""
-    match resolve_build_with_hints(workflow_def):
+def builder_input_ok_type(builder: GraphWorkflowBuilder[..., Any], key: str) -> Any | None:
+    """`declared_outcome_ok_type` for an input of a graph workflow builder."""
+    match resolve_builder_hints(builder):
         case Ok(ok_value=(hints, _)):
             return _slot_ok_type(hints.get(key))
         case Err():
@@ -757,34 +761,23 @@ def subworkflow_target_ok_type(workflow_def: Any, key: str) -> Any | None:
             assert_never(unreachable)
 
 
-def resolve_build_with_hints(
-    workflow_def: Any,
+def resolve_builder_function_hints(
+    function: Callable[..., Any],
 ) -> Result[tuple[dict[str, Any], inspect.Signature], str]:
-    """Resolve the hints and the signature of a child `build_with`.
+    """Resolve the hints of the parameters and the signature of the function
+    of a graph workflow builder. Pure apart from the name lookup.
 
-    A `build_with` often imports `Horsies` under `TYPE_CHECKING`, so both names
-    that the library passes to it are given here. Any other name must resolve in
-    the module of the `build_with`.
-
-    A `SubWorkflowNode` crosses the wire, so a caller must refuse an Err: without
-    hints no kwarg could be checked.
-
-    Args:
-        workflow_def: The child `WorkflowDefinition` class.
+    The return annotation is left out: it crosses no wire, so a name that only
+    it uses, such as a `GraphWorkflowSpec[Report]` under `TYPE_CHECKING`, does
+    not refuse. Every other name must resolve in the module of the function.
 
     Returns:
         Ok with the hints and the signature, or Err with the cause.
     """
-    from horsies.core.app import Horsies
-    from horsies.core.models.workflow.spec import GraphWorkflowSpec
-
-    build_with = _resolve_build_with(workflow_def)
-    source = inspect.unwrap(build_with)
+    source = inspect.unwrap(function)
 
     def parameters() -> None: ...
 
-    # The return annotation crosses no wire, so a name that only it uses, such
-    # as a `GraphWorkflowSpec[Report]` under `TYPE_CHECKING`, must not refuse.
     parameters.__annotations__ = {
         name: annotation
         for name, annotation in getattr(source, '__annotations__', {}).items()
@@ -794,36 +787,30 @@ def resolve_build_with_hints(
         hints = get_type_hints(
             parameters,
             globalns=getattr(source, '__globals__', {}),
-            localns={'Horsies': Horsies, 'GraphWorkflowSpec': GraphWorkflowSpec},
             include_extras=True,
         )
-        return Ok((hints, inspect.signature(build_with)))
+        return Ok((hints, inspect.signature(function)))
     except (TypeError, ValueError, NameError) as error:
         return Err(str(error))
 
 
-def _resolve_build_with(workflow_def: Any) -> Callable[..., Any]:
-    """Return the unwrapped ``build_with`` for type introspection.
+def resolve_builder_hints(
+    builder: GraphWorkflowBuilder[..., Any],
+) -> Result[tuple[dict[str, Any], inspect.Signature], str]:
+    """`resolve_builder_function_hints` for the function of a registered builder.
 
-    Workflow definitions are wrapped by ``WorkflowDefinitionMeta`` which
-    stores the original under ``_original_build_with``. Fall back to
-    ``build_with`` directly when the wrapper isn't present (test stubs).
+    A child node crosses the wire, so a caller must refuse an Err: without
+    hints no input can be checked. Registration refuses a builder whose hints
+    do not resolve, so an Err here means a name went missing after it.
     """
-    original = getattr(workflow_def, '_original_build_with', None)
-    if callable(original):
-        return cast('Callable[..., Any]', original)
-    return cast('Callable[..., Any]', workflow_def.build_with)
-
-
-def _workflow_def_name(workflow_def: Any) -> str:
-    return getattr(workflow_def, 'name', None) or workflow_def.__name__
+    return resolve_builder_function_hints(builder.function)
 
 
 _ADDRESSABLE_PARAM_KINDS: frozenset[int] = frozenset({
     inspect.Parameter.POSITIONAL_OR_KEYWORD.value,
     inspect.Parameter.KEYWORD_ONLY.value,
 })
-"""Parameter kinds that can be addressed by name in ``SubWorkflowNode.kwargs``.
+"""Parameter kinds that can be addressed by name in ``GraphWorkflowNode.kwargs``.
 
 ``VAR_POSITIONAL`` (``*args``) and ``VAR_KEYWORD`` (``**params``) param
 *names* show up in ``sig.parameters`` too, but they are NOT addressable
@@ -837,16 +824,6 @@ def _is_addressable_named_param(param: inspect.Parameter) -> bool:
     return param.kind.value in _ADDRESSABLE_PARAM_KINDS
 
 
-def build_with_engine_parameters(sig: inspect.Signature) -> set[str]:
-    """The parameters of a `build_with` that the engine fills.
-
-    `WorkflowDefinition` always calls the function as `original_fn(klass, app, ...)`,
-    so the first two parameters are the engine's, and their names are free. A key
-    that names one would give the app two values at run time.
-    """
-    return set(list(sig.parameters)[:2])
-
-
 def _named_parameters(sig: inspect.Signature) -> list[str]:
     return [
         name
@@ -855,31 +832,31 @@ def _named_parameters(sig: inspect.Signature) -> list[str]:
     ]
 
 
-def _build_with_hints_or_raise(
-    workflow_def: Any,
+def _builder_hints_or_raise(
+    builder: GraphWorkflowBuilder[..., Any],
 ) -> tuple[dict[str, Any], inspect.Signature]:
-    """`resolve_build_with_hints` for the wire paths, which must not guess.
+    """`resolve_builder_hints` for the wire paths, which must not guess.
 
     Raises:
-        StrictJsonError: the hints do not resolve, so no kwarg can be checked.
+        StrictJsonError: the hints do not resolve, so no input can be checked.
     """
-    match resolve_build_with_hints(workflow_def):
+    match resolve_builder_hints(builder):
         case Ok(ok_value=resolved):
             return resolved
         case Err(err_value=cause):
             raise StrictJsonError(
-                f'build_with hints of {_workflow_def_name(workflow_def)!r} do not '
+                f'the input hints of graph workflow builder {builder.name!r} do not '
                 f'resolve: {cause}',
             )
         case _ as unreachable:
             assert_never(unreachable)
 
 
-def decode_subworkflow_kwargs(
-    workflow_def: Any,
+def decode_builder_inputs(
+    builder: GraphWorkflowBuilder[..., Any],
     raw_kwargs: Mapping[str, Json],
 ) -> dict[str, Any]:
-    """Decode raw wire kwargs against the child ``build_with`` signature.
+    """Decode the stored inputs of a child node against the signature of its builder.
 
     A workflow spec encodes these kwargs, with the same binding rule. A key that
     no named parameter takes is refused, also in a row from an earlier version.
@@ -894,33 +871,26 @@ def decode_subworkflow_kwargs(
         ValueValidationError: when a wire value doesn't satisfy its
             declared annotation.
     """
-    hints, sig = _build_with_hints_or_raise(workflow_def)
-    engine_parameters = build_with_engine_parameters(sig)
+    hints, sig = _builder_hints_or_raise(builder)
     decoded: dict[str, Any] = {}
     for key, raw_value in raw_kwargs.items():
         param = sig.parameters.get(key)
-        if (
-            param is not None
-            and key not in engine_parameters
-            and _is_addressable_named_param(param)
-        ):
+        if param is not None and _is_addressable_named_param(param):
             annot = hints.get(key)
             if annot is None:
                 raise StrictJsonError(
-                    f'kwarg {key!r} has no type annotation on build_with '
-                    f'for workflow {_workflow_def_name(workflow_def)!r}',
+                    f'input {key!r} has no type annotation on graph workflow '
+                    f'builder {builder.name!r}',
                 )
             if get_origin(annot) is TaskOutcome:
                 raise StrictJsonError(
-                    f'kwarg {key!r} is TaskOutcome-typed; static '
-                    f'SubWorkflowNode kwargs must not carry args_from '
-                    f'values',
+                    f'input {key!r} is TaskOutcome-typed; the static inputs of '
+                    f'a GraphWorkflowNode must not carry args_from values',
                 )
             decoded[key] = decode_value(raw_value, annot, location=(key,))
             continue
         raise StrictJsonError(
-            f'unknown kwarg {key!r} on the wire for build_with of '
-            f'{_workflow_def_name(workflow_def)!r}; declared params are '
-            f'{sorted(set(_named_parameters(sig)) - engine_parameters)}',
+            f'unknown input {key!r} on the wire for graph workflow builder '
+            f'{builder.name!r}; declared inputs are {sorted(_named_parameters(sig))}',
         )
     return decoded

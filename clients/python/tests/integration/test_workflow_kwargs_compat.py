@@ -2,7 +2,7 @@
 
 Verifies:
 - A workflow node stores its kwargs as the JSON object in ``input``.
-- Subworkflow build_with receives only kwargs.
+- A child graph builder receives only kwargs.
 - Recovery handles kwargs-only rows.
 """
 
@@ -21,13 +21,16 @@ from horsies.core.codec.json_io import loads_json
 from horsies.core.models.tasks import TaskError
 from horsies.core.models.workflow import (
     TaskNode,
-    SubWorkflowNode,
-    WorkflowDefinition,
+    GraphWorkflowBuilder,
+    GraphWorkflowNode,
+    GraphWorkflowSpec,
     OnError,
     WorkflowValidationError,
 )
 from horsies.core.errors import HorsiesErrorCode
 from horsies.core.types.result import Ok, Result
+
+from tests.graph_builders import build_graph
 
 from .conftest import make_simple_task, start_ok
 
@@ -44,40 +47,32 @@ def _workflow(
     tasks: list[Any],
     **kwargs: Any,
 ) -> Any:
-    return app.workflow(
-        name=name,
-        nodes=tasks,
-        definition_key=f'tests.integration.{name}.v1',
-        **kwargs,
-    )
+    return build_graph(app, name, nodes=tasks, **kwargs)
 
 
-class StaticKwargsChildWorkflow(WorkflowDefinition[int]):
-    """Child workflow for the static-kwargs persistence-shape contract:
-    ``build_with`` takes a plain ``int`` supplied by the producer via
-    ``SubWorkflowNode(kwargs={'value': <int>})``.
+def _register_static_kwargs_child(app: Horsies) -> GraphWorkflowBuilder[..., int]:
+    """Child graph for the static-kwargs persistence-shape contract: the
+    builder takes a plain ``int`` supplied by the producer via
+    ``builder.node()(value=<int>)``.
 
-    The sibling ``KwargsChildWorkflow`` is the args_from variant — those
-    two contracts are deliberately separated under strict-serde so
+    The args_from variant is a separate contract under strict-serde so
     ``TaskOutcome[...]`` only ever means engine-injected.
     """
 
-    name = 'static_kwargs_child_workflow'
-    definition_key = 'tests.static_kwargs_child.v1'
+    @app.task(name='static_kwargs_child_task')
+    def child_task(*, value: int) -> Result[int, TaskError]:
+        return Ok(value)
 
-    @classmethod
-    def build_with(cls, app: Horsies, value: int) -> Any:
-        @app.task(name='static_kwargs_child_task')
-        def child_task(*, value: int) -> Result[int, TaskError]:
-            return Ok(value)
-
+    @app.graph_workflow_builder('static_kwargs_child_workflow')
+    def static_kwargs_child_workflow(*, value: int) -> GraphWorkflowSpec[int]:
         node = TaskNode(function=child_task, kwargs={'value': value})
-        return app.workflow(
-            name=cls.name,
+        return app.graph_workflow(
             nodes=[node],
             output=node,
             on_error=OnError.FAIL,
         )
+
+    return static_kwargs_child_workflow
 
 
 # =============================================================================
@@ -143,13 +138,11 @@ class TestKwargsOnlyWrites:
         self,
         setup: tuple[AsyncSession, PostgresBroker, Horsies],
     ) -> None:
-        """A SubWorkflowNode stores its kwargs as the JSON object in input."""
+        """A GraphWorkflowNode stores its kwargs as the JSON object in input."""
         session, broker, app = setup
 
-        node_child: SubWorkflowNode[int] = SubWorkflowNode(
-            workflow_definition=StaticKwargsChildWorkflow,
-            kwargs={'value': 99},
-        )
+        child_builder = _register_static_kwargs_child(app)
+        node_child: GraphWorkflowNode[int] = child_builder.node()(value=99)
 
         spec = _workflow(app, 
             name='kwargs_subwf_write_test',

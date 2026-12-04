@@ -9,12 +9,12 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from horsies.core.models.workflow import SubWorkflowNode, TaskNode
+from horsies.core.models.workflow import GraphWorkflowNode, TaskNode
 from horsies.core.models.workflow.nodes import node_target_name
 from horsies.core.workflows.child_build import (
     NodeOwner,
     NodeRow,
-    subworkflow_node_row,
+    graph_workflow_node_row,
     task_node_row,
 )
 
@@ -26,7 +26,7 @@ if TYPE_CHECKING:
 def top_node_rows(
     broker: PostgresBroker, spec: GraphWorkflowSpec[Any],
 ) -> tuple[NodeRow, ...]:
-    """The node rows of a spec that ``app.workflow()`` built and the start checked.
+    """The node rows of a spec that a builder built and the start checked.
 
     Each task node has its queue (``resolve_node_queue``) and priority set.
 
@@ -42,8 +42,8 @@ def top_node_rows(
             f'{len(node.args)} positional args; spec construction refuses them'
         )
         match node:
-            case SubWorkflowNode():
-                rows.append(subworkflow_node_row(node, NodeOwner.START))
+            case GraphWorkflowNode():
+                rows.append(graph_workflow_node_row(node, NodeOwner.START))
             case TaskNode():
                 assert node.priority is not None, (
                     f"TaskNode '{node.task_name}' reached the start with priority=None; "

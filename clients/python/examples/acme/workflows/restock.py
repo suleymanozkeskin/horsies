@@ -18,15 +18,13 @@ reports which suppliers were missing.
 
 from __future__ import annotations
 
-from typing import Any, Final
+from typing import Final
 
 from horsies import (
-    Horsies,
     OnError,
     SuccessCase,
     SuccessPolicy,
     TaskNode,
-    WorkflowDefinition,
     GraphWorkflowSpec,
 )
 
@@ -41,61 +39,45 @@ def _feed_node_id(supplier: str) -> str:
     return f'feed_{supplier.replace("-", "_")}'
 
 
-class Restock(WorkflowDefinition[RestockPlan]):
-    """Pull every supplier feed and apply whichever ones answered."""
-
-    name = 'restock'
-    definition_key = 'acme.restock.v1'
-
-    @classmethod
-    def build_with(
-        cls,
-        app: Horsies,
-        suppliers: list[str],
-        *_args: Any,
-        **_kwargs: Any,
-    ) -> GraphWorkflowSpec[RestockPlan]:
-        """Build a fresh spec with one feed node per supplier."""
-        feeds = [
-            TaskNode(
-                function=sync_supplier_feed,
-                kwargs={'supplier': supplier},
-                node_id=_feed_node_id(supplier),
-            )
-            for supplier in suppliers
-        ]
-        aggregate = TaskNode(
-            function=update_stock_levels,
-            kwargs={'feed_node_ids': [_feed_node_id(s) for s in suppliers]},
-            waits_for=feeds,
-            graph_context_from=feeds,
-            join='quorum',
-            min_success=min(tuning.RESTOCK_MIN_SUCCESSFUL_FEEDS, len(feeds)),
-            node_id='update_stock_levels',
-        )
-        return app.workflow(
-            name=cls.name,
-            nodes=[*feeds, aggregate],
-            on_error=OnError.FAIL,
-            output=aggregate,
-            # The quorum join decides when the aggregate *runs*; it does not
-            # change what counts as failure. Without a policy, one timed-out
-            # feed fails the workflow even though the aggregate completed on
-            # the other two — which is the opposite of what "two of three is
-            # enough" means. Success is the aggregate landing: no case requires
-            # the feeds, so a failed feed does not change the result. `optional`
-            # records that intent; it has no runtime effect.
-            success_policy=SuccessPolicy(
-                cases=[SuccessCase(required=[aggregate])],
-                optional=list(feeds),
-            ),
-        )
-
-
 _CHECK_SUPPLIERS: Final[list[str]] = list(tuning.SUPPLIERS)
 
 
-@app.check_workflow_builder(cases=[{'suppliers': _CHECK_SUPPLIERS}])
+@app.graph_workflow_builder('restock')
 def build_restock(*, suppliers: list[str]) -> GraphWorkflowSpec[RestockPlan]:
-    """Build the restock DAG for a set of suppliers."""
-    return Restock.build_with(app, suppliers=suppliers)
+    """Pull every supplier feed and apply whichever ones answered."""
+    feeds = [
+        TaskNode(
+            function=sync_supplier_feed,
+            kwargs={'supplier': supplier},
+            node_id=_feed_node_id(supplier),
+        )
+        for supplier in suppliers
+    ]
+    aggregate = TaskNode(
+        function=update_stock_levels,
+        kwargs={'feed_node_ids': [_feed_node_id(s) for s in suppliers]},
+        waits_for=feeds,
+        graph_context_from=feeds,
+        join='quorum',
+        min_success=min(tuning.RESTOCK_MIN_SUCCESSFUL_FEEDS, len(feeds)),
+        node_id='update_stock_levels',
+    )
+    return app.graph_workflow(
+        nodes=[*feeds, aggregate],
+        on_error=OnError.FAIL,
+        output=aggregate,
+        # The quorum join decides when the aggregate *runs*; it does not
+        # change what counts as failure. Without a policy, one timed-out
+        # feed fails the workflow even though the aggregate completed on
+        # the other two — which is the opposite of what "two of three is
+        # enough" means. Success is the aggregate landing: no case requires
+        # the feeds, so a failed feed does not change the result. `optional`
+        # records that intent; it has no runtime effect.
+        success_policy=SuccessPolicy(
+            cases=[SuccessCase(required=[aggregate])],
+            optional=list(feeds),
+        ),
+    )
+
+
+build_restock.add_check_case(suppliers=_CHECK_SUPPLIERS)

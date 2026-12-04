@@ -29,9 +29,10 @@ from horsies.core.models.tasks import (
     Execution,
     TaskError,
 )
-from horsies.core.models.workflow import SubWorkflowNode, TaskNode, WorkflowDefinition
+from horsies.core.models.workflow import GraphWorkflowSpec, TaskNode
 from horsies.core.types.result import Err, Ok, Result, is_err
 from horsies.core.workflows.lifecycle import start_workflow_async
+from tests.graph_builders import build_graph
 from tests.integration.conftest import finish_task
 
 pytestmark = [pytest.mark.integration]
@@ -232,10 +233,10 @@ class TestWorkflowPaths:
 
         node_root = root.node()(value=1)
         node_next = after.node(waits_for=[node_root])(value=2)
-        spec = app.workflow(
+        spec = build_graph(
+            app,
             f'exec_wf_{uuid.uuid4().hex[:6]}',
-            [node_root, node_next],
-            definition_key=f'exec-wf-{uuid.uuid4().hex[:6]}',
+            nodes=[node_root, node_next],
         )
         started = await start_workflow_async(spec, broker)
         assert isinstance(started, Ok), started
@@ -266,20 +267,15 @@ class TestWorkflowPaths:
         def child_task(*, value: int) -> Result[int, TaskError]:
             return Ok(value)
 
-        class Child(WorkflowDefinition[int]):
-            name = f'exec_child_wf_{suffix}'
-            definition_key = f'exec-child-{suffix}'
+        @app.graph_workflow_builder(f'exec_child_wf_{suffix}')
+        def child_graph() -> GraphWorkflowSpec[int]:
+            node = TaskNode(function=child_task, kwargs={'value': 1})
+            return app.graph_workflow(nodes=[node], output=node)
 
-            @classmethod
-            def build_with(cls, app: Horsies, *args: Any, **params: Any) -> Any:
-                _ = args, params
-                node = TaskNode(function=child_task, kwargs={'value': 1})
-                return app.workflow(name=cls.name, nodes=[node], output=node)
-
-        parent = app.workflow(
+        parent = build_graph(
+            app,
             f'exec_parent_{suffix}',
-            [SubWorkflowNode(workflow_definition=Child)],
-            definition_key=f'exec-parent-{suffix}',
+            nodes=[child_graph.node()()],
         )
         started = await start_workflow_async(parent, broker)
         assert isinstance(started, Ok), started

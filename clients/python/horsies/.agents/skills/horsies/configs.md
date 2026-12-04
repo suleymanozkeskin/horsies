@@ -242,7 +242,7 @@ Old `0` (no limit / auto) is `NoTaskLimit()`; old memory-off is `NoMemoryLimit()
 
 ## Horsies App Methods
 
-Methods on the `Horsies` instance beyond `@app.task(...)` and `app.workflow(...)`:
+Methods on the `Horsies` instance beyond `@app.task(...)` and `@app.graph_workflow_builder(...)`:
 
 ```python
 # Register task modules for worker discovery (records paths, no I/O)
@@ -1196,7 +1196,7 @@ When `True` on `AppConfig`, enables automatic resend of transient `ENQUEUE_FAILE
 
 Only resends `ENQUEUE_FAILED` errors with `retryable=True`. Permanent errors (validation, serialization) and an `IDEMPOTENCY_KEY_CONFLICT` return immediately.
 
-`app.workflow()` copies this setting onto each `GraphWorkflowSpec` automatically.
+`app.graph_workflow()` copies this setting onto each `GraphWorkflowSpec` automatically.
 
 ## `horsies check` — Phased Validation
 
@@ -1211,17 +1211,15 @@ Phases are fail-fast: errors in phase N stop later phases.
 | 1 — Config | `AppConfig` Pydantic validators, every worker profile (implicit — already validated at construction) | HRS-200–HRS-209, HRS-213, HRS-215, HRS-216, HRS-218 |
 | 2 — Imports | Import each discovered module | ImportError, HRS-210 |
 | 3 — Workflows | `GraphWorkflowSpec` DAG validation during imports | HRS-001–HRS-031, HRS-033–HRS-039 |
-| 3.1 — Definitions | Validate imported `WorkflowDefinition` classes (each declares `definition_key`) | HRS-016 |
-| 3.2 — Builders | Execute `@app.check_workflow_builder` functions | HRS-027–HRS-030 |
-| 3.3 — Undecorated | Scan for functions returning GraphWorkflowSpec without decorator | HRS-030 |
+| 3.1 — Builders | Build every registered `@app.graph_workflow_builder` (each check case; with no case and no required parameter, once with no inputs) | HRS-025–HRS-030 |
 | 3.5 — Policies | Re-validate exception_mapper after imports | HRS-209 |
 | 3.6 — Schedules | Validate timezone, task registration, queue and kwargs wire contract of each enabled schedule (not run for workers) | — |
 | 4 — Broker | `SELECT 1` against PostgreSQL (`--live` only) | HRS-211, Connection error |
 | 4.1 — Worker connections | Each worker profile against `max_connections` less reserved slots (`--live` only; skipped with no profiles or with `pgbouncer_transaction_mode=True`) | HRS-219 |
 
 **Guarantee model:**
-- **Strong:** `@app.check_workflow_builder` functions are fully executed and validated.
-- **Best-effort:** Undecorated builder detection (HRS-030) only scans directly discovered modules.
+- **Strong:** Every registered `@app.graph_workflow_builder` is built and validated, with each check case.
+- A builder registers when its module imports. A module that no worker or check run imports registers no builder.
 
 Worker and scheduler also run `app.check(live=False)` at startup.
 

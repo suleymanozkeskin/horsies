@@ -5,7 +5,7 @@ COMPLETED while that node is SKIPPED or FAILED. A SKIPPED output node stores an
 error envelope with ``RUN_OUTPUT_SKIPPED``. A FAILED output node stores its
 own error.
 
-A ``SubWorkflowNode`` is COMPLETED only when the child's output is ok, as a task
+A ``GraphWorkflowNode`` is COMPLETED only when the child's output is ok, as a task
 node is. An err output makes a FAILED node that holds the child's text. A stored
 child result that does not parse, or no result, makes a FAILED node that holds an
 envelope with ``RESULT_DESERIALIZATION_ERROR``, so each reader names the cause.

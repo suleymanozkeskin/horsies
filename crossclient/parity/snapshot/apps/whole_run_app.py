@@ -47,11 +47,10 @@ from horsies.core.models.tasks import (
 )
 from horsies.core.models.workflow import (
     OnError,
-    SubWorkflowNode,
     TaskNode,
-    WorkflowDefinition,
     GraphWorkflowSpec,
 )
+from horsies.core.task_decorator import from_node
 from horsies.core.models.worker_profile import (
     IsolatedChildren,
     IsolatedRecycle,
@@ -376,145 +375,139 @@ def waits_for_release() -> Result[str, TaskError]:
     return Ok('released')
 
 
-class ChildChain(WorkflowDefinition[int]):
-    """The sub-workflow of the chain: one task, built in the worker when its
-    node is ready (`build_with`). A kwarg of a sub-workflow node binds only
-    to a named, typed parameter of `build_with`, so the override names
-    `value`."""
-
-    name = 'whole_run_child_chain'
-    definition_key = 'crossclient.parity.snapshot.whole_run.child_chain.v1'
-
-    @classmethod
-    def build_with(  # pyright: ignore[reportIncompatibleMethodOverride]
-        cls, app: Horsies, value: int,
-    ) -> GraphWorkflowSpec[int]:
-        child = TaskNode(function=double, kwargs={'value': value})
-        return app.workflow(
-            name=cls.name,
-            nodes=[child],
-            output=child,
-            on_error=OnError.FAIL,
-            definition_key=cls.definition_key,
-            workflow_definition=cls,
-        )
+CHILD_CHAIN_NAME: Final = 'crossclient.parity.snapshot.whole_run.child_chain.v1'
+"""The registered name of the child graph of the chain."""
 
 
-_chain_first = TaskNode(function=double, kwargs={'value': 1}, node_id='first')
-_chain_sub = SubWorkflowNode(
-    workflow_definition=ChildChain,
-    kwargs={'value': 2},
-    waits_for=[_chain_first],
-    node_id='sub',
+@app.graph_workflow_builder(CHILD_CHAIN_NAME)
+def child_chain(*, value: int) -> GraphWorkflowSpec[int]:
+    """The child graph of the chain: one task, built in the worker when its
+    node is ready. A kwarg of a child graph node binds only to a named,
+    typed parameter of the builder, so the builder names `value`."""
+    child = TaskNode(function=double, kwargs={'value': value})
+    return app.graph_workflow(nodes=[child], output=child, on_error=OnError.FAIL)
+
+
+child_chain.add_check_case(value=1)
+
+
+@app.graph_workflow_builder('crossclient.parity.snapshot.whole_run.chain.v1')
+def chain_with_subworkflow_builder() -> GraphWorkflowSpec[int]:
+    """A task, a child graph that the worker builds, then a task."""
+    chain_first = TaskNode(function=double, kwargs={'value': 1}, node_id='first')
+    chain_sub = child_chain.node(node_id='sub', waits_for=[chain_first])(value=2)
+    chain_last = TaskNode(
+        function=double,
+        kwargs={'value': 3},
+        waits_for=[chain_sub],
+        node_id='last',
+    )
+    return app.graph_workflow(
+        nodes=[chain_first, chain_sub, chain_last],
+        output=chain_last,
+        on_error=OnError.FAIL,
+    )
+
+
+chain_with_subworkflow = chain_with_subworkflow_builder.build()
+"""The graph of `chain_with_subworkflow_builder`."""
+
+
+@app.graph_workflow_builder(
+    'crossclient.parity.snapshot.whole_run.child_from_result.v1',
 )
-_chain_last = TaskNode(
-    function=double,
-    kwargs={'value': 3},
-    waits_for=[_chain_sub],
-    node_id='last',
-)
-chain_with_subworkflow = app.workflow(
-    name='whole_run_chain',
-    nodes=[_chain_first, _chain_sub, _chain_last],
-    output=_chain_last,
-    on_error=OnError.FAIL,
-    definition_key='crossclient.parity.snapshot.whole_run.chain.v1',
-)
-"""A task, a sub-workflow whose child the worker builds, then a task."""
-
-class ChildFromResult(WorkflowDefinition[int]):
-    """A sub-workflow built from the result of the node before it
-    (`args_from`). Its one node is a sub-workflow root, `ChildChain` with
+def child_from_result(
+    *,
+    doubled: TaskOutcome[int, TaskError],
+) -> GraphWorkflowSpec[int]:
+    """A child graph built from the result of the node before it
+    (`args_from`). Its one node is a child graph root, `child_chain` with
     that value: the start of this child builds the grandchild."""
-
-    name = 'whole_run_child_from_result'
-    definition_key = 'crossclient.parity.snapshot.whole_run.child_from_result.v1'
-
-    @classmethod
-    def build_with(  # pyright: ignore[reportIncompatibleMethodOverride]
-        cls, app: Horsies, doubled: TaskOutcome[int, TaskError],
-    ) -> GraphWorkflowSpec[int]:
-        match doubled:
-            case Succeeded(value):
-                pass
-            case _:
-                raise ValueError(f'{cls.name} takes a completed result, not {doubled!r}')
-        grandchild = SubWorkflowNode(
-            workflow_definition=ChildChain,
-            kwargs={'value': value},
-            node_id='grandchild',
-        )
-        return app.workflow(
-            name=cls.name,
-            nodes=[grandchild],
-            output=grandchild,
-            on_error=OnError.FAIL,
-            definition_key=cls.definition_key,
-            workflow_definition=cls,
-        )
+    match doubled:
+        case Succeeded(value):
+            pass
+        case _:
+            raise ValueError(f'child_from_result takes a completed result, not {doubled!r}')
+    grandchild = child_chain.node(node_id='grandchild')(value=value)
+    return app.graph_workflow(
+        nodes=[grandchild],
+        output=grandchild,
+        on_error=OnError.FAIL,
+    )
 
 
-class RefusedChild(WorkflowDefinition[int]):
-    """A sub-workflow whose `build_with` raises: its node fails with
-    `RUN_ENQUEUE_FAILED`."""
-
-    name = 'whole_run_refused_child'
-    definition_key = 'crossclient.parity.snapshot.whole_run.refused_child.v1'
-
-    @classmethod
-    def build_with(  # pyright: ignore[reportIncompatibleMethodOverride]
-        cls, app: Horsies, value: int,
-    ) -> GraphWorkflowSpec[int]:
-        raise ValueError(f'{cls.name} refuses value {value}')
+child_from_result.add_check_case(doubled=Succeeded(1))
 
 
-_from_first = TaskNode(function=double, kwargs={'value': 5}, node_id='first')
-_from_sub = SubWorkflowNode(
-    workflow_definition=ChildFromResult,
-    waits_for=[_from_first],
-    args_from={'doubled': _from_first},
-    node_id='sub',
+@app.graph_workflow_builder('crossclient.parity.snapshot.whole_run.refused_child.v1')
+def refused_child(*, value: int) -> GraphWorkflowSpec[int]:
+    """A child graph whose build raises for a positive `value`: its node
+    fails with `RUN_ENQUEUE_FAILED`. The check case `value=0` builds a
+    one-node graph, so the check of the app passes."""
+    if value > 0:
+        raise ValueError(f'refused_child refuses value {value}')
+    child = TaskNode(function=double, kwargs={'value': value})
+    return app.graph_workflow(nodes=[child], output=child, on_error=OnError.FAIL)
+
+
+refused_child.add_check_case(value=0)
+
+
+@app.graph_workflow_builder(
+    'crossclient.parity.snapshot.whole_run.chain_from_result.v1',
 )
-chain_from_result = app.workflow(
-    name='whole_run_chain_from_result',
-    nodes=[_from_first, _from_sub],
-    output=_from_sub,
-    on_error=OnError.FAIL,
-    definition_key='crossclient.parity.snapshot.whole_run.chain_from_result.v1',
-)
-"""A task, then a sub-workflow that the worker builds from the task's
-result; the child's start builds a grandchild."""
+def chain_from_result_builder() -> GraphWorkflowSpec[int]:
+    """A task, then a child graph that the worker builds from the task's
+    result; the child's start builds a grandchild."""
+    from_first = TaskNode(function=double, kwargs={'value': 5}, node_id='first')
+    from_sub = child_from_result.node(node_id='sub')(doubled=from_node(from_first))
+    return app.graph_workflow(
+        nodes=[from_first, from_sub],
+        output=from_sub,
+        on_error=OnError.FAIL,
+    )
 
-_refused_first = TaskNode(function=double, kwargs={'value': 6}, node_id='first')
-_refused_sub = SubWorkflowNode(
-    workflow_definition=RefusedChild,
-    kwargs={'value': 7},
-    waits_for=[_refused_first],
-    node_id='sub',
-)
-chain_with_refused_child = app.workflow(
-    name='whole_run_chain_with_refused_child',
-    nodes=[_refused_first, _refused_sub],
-    output=_refused_sub,
-    on_error=OnError.FAIL,
-    definition_key='crossclient.parity.snapshot.whole_run.refused_chain.v1',
-)
-"""A task, then a sub-workflow whose build in the worker raises: the node
-and the workflow fail."""
 
-_pause_first = TaskNode(function=waits_for_release, node_id='first')
-_pause_second = TaskNode(
-    function=double,
-    kwargs={'value': 4},
-    waits_for=[_pause_first],
-    node_id='second',
+chain_from_result = chain_from_result_builder.build()
+"""The graph of `chain_from_result_builder`."""
+
+
+@app.graph_workflow_builder(
+    'crossclient.parity.snapshot.whole_run.refused_chain.v1',
 )
-pause_chain = app.workflow(
-    name='whole_run_pause_chain',
-    nodes=[_pause_first, _pause_second],
-    output=_pause_second,
-    on_error=OnError.FAIL,
-    definition_key='crossclient.parity.snapshot.whole_run.pause_chain.v1',
-)
-"""A node that runs until the runner paused the workflow, then a node that
-the pause holds."""
+def chain_with_refused_child_builder() -> GraphWorkflowSpec[int]:
+    """A task, then a child graph whose build in the worker raises: the
+    node and the workflow fail."""
+    refused_first = TaskNode(function=double, kwargs={'value': 6}, node_id='first')
+    refused_sub = refused_child.node(node_id='sub', waits_for=[refused_first])(value=7)
+    return app.graph_workflow(
+        nodes=[refused_first, refused_sub],
+        output=refused_sub,
+        on_error=OnError.FAIL,
+    )
+
+
+chain_with_refused_child = chain_with_refused_child_builder.build()
+"""The graph of `chain_with_refused_child_builder`."""
+
+
+@app.graph_workflow_builder('crossclient.parity.snapshot.whole_run.pause_chain.v1')
+def pause_chain_builder() -> GraphWorkflowSpec[int]:
+    """A node that runs until the runner paused the workflow, then a node
+    that the pause holds."""
+    pause_first = TaskNode(function=waits_for_release, node_id='first')
+    pause_second = TaskNode(
+        function=double,
+        kwargs={'value': 4},
+        waits_for=[pause_first],
+        node_id='second',
+    )
+    return app.graph_workflow(
+        nodes=[pause_first, pause_second],
+        output=pause_second,
+        on_error=OnError.FAIL,
+    )
+
+
+pause_chain = pause_chain_builder.build()
+"""The graph of `pause_chain_builder`."""

@@ -12,7 +12,7 @@
     "horsies/core/declared_error_codes.py",
     "tests/unit/test_declared_error_codes.py",
     "tests/typing/claim_fence_pin.py",
-    "tests/typing/workflow_definition_config_pin.py",
+    "tests/typing/graph_workflow_output_pin.py",
     "tests/typing/success_case_node_pin.py",
     "horsies/core/models/task_send_types.py",
     "horsies/core/types/error_detail.py",
@@ -130,7 +130,13 @@
     "horsies/core/errors.py",
     "tests/unit/test_error_code_catalog.py",
     "tests/e2e/test_check_live_command.py",
-    "tests/e2e/tasks/instance_check_live.py"
+    "tests/e2e/tasks/instance_check_live.py",
+    "horsies/core/models/workflow/builder.py",
+    "horsies/core/models/workflow/build_scope.py",
+    "horsies/core/workflows/registry.py",
+    "tests/graph_builders.py",
+    "tests/unit/test_graph_workflow_builder.py",
+    "tests/typing/graph_workflow_builder_pin.py"
   ],
   "reportUnnecessaryTypeIgnoreComment": "error",
   "executionEnvironments": [

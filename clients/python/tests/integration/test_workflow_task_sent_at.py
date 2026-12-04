@@ -21,10 +21,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from horsies.core.app import Horsies
 from horsies.core.brokers.postgres import PostgresBroker
 from horsies.core.models.tasks import TaskError
-from horsies.core.models.workflow import SubWorkflowNode, TaskNode, WorkflowDefinition
+from horsies.core.models.workflow import GraphWorkflowSpec, TaskNode
 from horsies.core.types.result import Ok, Result, is_err
 from horsies.core.workflows.lifecycle import start_workflow_async
 
+from tests.graph_builders import build_graph
 from tests.integration.conftest import finish_task
 
 pytestmark = [pytest.mark.integration]
@@ -81,9 +82,8 @@ class TestEngineTaskSentAt:
         fn = _task(app, 'sent_at')
         root = TaskNode(function=fn, kwargs={'value': 0})
         dependent = TaskNode(function=fn, kwargs={'value': 1}, waits_for=[root])
-        spec = app.workflow(
-            f'sent_at_{uuid.uuid4().hex[:6]}', [root, dependent],
-            definition_key=f'sent-at-{uuid.uuid4().hex[:6]}',
+        spec = build_graph(
+            app, f'sent_at_{uuid.uuid4().hex[:6]}', nodes=[root, dependent],
         )
         started = await start_workflow_async(spec, broker, sent_at=START_CALL_TIME)
         assert not is_err(started), started
@@ -109,19 +109,13 @@ class TestEngineTaskSentAt:
         child_fn = _task(app, 'sent_at_child')
         suffix = uuid.uuid4().hex[:8]
 
-        class SentAtChild(WorkflowDefinition[int]):
-            name = f'sent_at_child_{suffix}'
-            definition_key = f'sent-at-child-{suffix}'
+        @app.graph_workflow_builder(f'sent_at_child_{suffix}')
+        def sent_at_child() -> GraphWorkflowSpec[int]:
+            node = TaskNode(function=child_fn, kwargs={'value': 2})
+            return app.graph_workflow(nodes=[node], output=node)
 
-            @classmethod
-            def build_with(cls, app: Horsies, *args: Any, **params: Any) -> Any:
-                _ = (args, params)
-                node = TaskNode(function=child_fn, kwargs={'value': 2})
-                return app.workflow(cls.name, [node], output=node)
-
-        spec = app.workflow(
-            f'sent_at_parent_{suffix}', [SubWorkflowNode(workflow_definition=SentAtChild)],
-            definition_key=f'sent-at-parent-{suffix}',
+        spec = build_graph(
+            app, f'sent_at_parent_{suffix}', nodes=[sent_at_child.node()()],
         )
         started = await start_workflow_async(spec, broker, sent_at=START_CALL_TIME)
         assert not is_err(started), started
@@ -145,29 +139,18 @@ class TestEngineTaskSentAt:
         leaf_fn = _task(app, 'sent_at_leaf')
         suffix = uuid.uuid4().hex[:8]
 
-        class SentAtLeaf(WorkflowDefinition[int]):
-            name = f'sent_at_leaf_{suffix}'
-            definition_key = f'sent-at-leaf-{suffix}'
+        @app.graph_workflow_builder(f'sent_at_leaf_{suffix}')
+        def sent_at_leaf() -> GraphWorkflowSpec[int]:
+            node = TaskNode(function=leaf_fn, kwargs={'value': 3})
+            return app.graph_workflow(nodes=[node], output=node)
 
-            @classmethod
-            def build_with(cls, app: Horsies, *args: Any, **params: Any) -> Any:
-                _ = (args, params)
-                node = TaskNode(function=leaf_fn, kwargs={'value': 3})
-                return app.workflow(cls.name, [node], output=node)
+        @app.graph_workflow_builder(f'sent_at_middle_{suffix}')
+        def sent_at_middle() -> GraphWorkflowSpec[int]:
+            node = sent_at_leaf.node()()
+            return app.graph_workflow(nodes=[node], output=node)
 
-        class SentAtMiddle(WorkflowDefinition[int]):
-            name = f'sent_at_middle_{suffix}'
-            definition_key = f'sent-at-middle-{suffix}'
-
-            @classmethod
-            def build_with(cls, app: Horsies, *args: Any, **params: Any) -> Any:
-                _ = (args, params)
-                node = SubWorkflowNode(workflow_definition=SentAtLeaf)
-                return app.workflow(cls.name, [node], output=node)
-
-        spec = app.workflow(
-            f'sent_at_top_{suffix}', [SubWorkflowNode(workflow_definition=SentAtMiddle)],
-            definition_key=f'sent-at-top-{suffix}',
+        spec = build_graph(
+            app, f'sent_at_top_{suffix}', nodes=[sent_at_middle.node()()],
         )
         started = await start_workflow_async(spec, broker, sent_at=START_CALL_TIME)
         assert not is_err(started), started

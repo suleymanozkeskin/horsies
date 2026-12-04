@@ -1,47 +1,67 @@
-"""Tests for workflow registry lifecycle helpers."""
+"""Tests for the lookup of a registered graph workflow builder."""
 
 from __future__ import annotations
 
-import pytest
+from datetime import timedelta
 
-from horsies.core.errors import HorsiesErrorCode, WorkflowValidationError
+import pytest
+from pydantic import SecretStr
+
+from horsies.core.app import Horsies
+from horsies.core.models.app import AppConfig
+from horsies.core.models.broker import PostgresConfig
+from horsies.core.models.outage_tolerance import OutageTolerance
+from horsies.core.models.queues import QueueMode
+from horsies.core.models.workflow import GraphWorkflowSpec, NoGraphOutput
 from horsies.core.workflows.registry import (
-    clear_workflow_definition_registry,
-    get_workflow_definition,
-    register_workflow_definition,
-    unregister_workflow_definition,
+    BuilderFound,
+    BuilderNotRegistered,
+    find_builder,
 )
+
+
+def _make_app() -> Horsies:
+    return Horsies(
+        AppConfig(
+            database_outage_tolerance=OutageTolerance.none(),
+            idempotency_key_horizon=timedelta(days=1),
+            queue_mode=QueueMode.DEFAULT,
+            database=PostgresConfig(database_url=SecretStr('postgresql://u@127.0.0.1:1/unused')),
+        ),
+    )
 
 
 @pytest.mark.unit
 class TestWorkflowRegistry:
-    """Tests for register/unregister and global cleanup behavior."""
+    """Tests for the lookup of a builder by its registered name."""
 
-    def setup_method(self) -> None:
-        clear_workflow_definition_registry()
+    def test_find_builder_returns_the_registered_builder(self) -> None:
+        app = _make_app()
 
-    def teardown_method(self) -> None:
-        clear_workflow_definition_registry()
+        @app.graph_workflow_builder('tests.workflow_a')
+        def workflow_a() -> GraphWorkflowSpec[NoGraphOutput]:
+            return app.graph_workflow(nodes=[])
 
-    def test_register_workflow_definition_by_type(self) -> None:
-        workflow_def = type('WorkflowA', (), {'definition_key': 'tests.workflow_a.v1'})
-        register_workflow_definition(workflow_def)
+        found = find_builder(app, 'tests.workflow_a')
 
-        assert get_workflow_definition('tests.workflow_a.v1') is workflow_def
+        assert isinstance(found, BuilderFound)
+        assert found.builder is workflow_a
 
-    def test_unregister_workflow_definition_removes_entry(self) -> None:
-        workflow_def = type('WorkflowB', (), {'definition_key': 'tests.workflow_b.v1'})
-        register_workflow_definition(workflow_def)
+    def test_find_builder_reports_a_name_that_is_not_registered(self) -> None:
+        app = _make_app()
 
-        unregister_workflow_definition('tests.workflow_b.v1')
+        found = find_builder(app, 'tests.workflow_b')
 
-        assert get_workflow_definition('tests.workflow_b.v1') is None
+        assert found == BuilderNotRegistered(name='tests.workflow_b')
 
-    def test_duplicate_definition_key_raises(self) -> None:
-        first = type('WorkflowC', (), {'definition_key': 'tests.workflow_c.v1'})
-        second = type('WorkflowD', (), {'definition_key': 'tests.workflow_c.v1'})
-        register_workflow_definition(first)
+    def test_find_builder_does_not_find_a_builder_of_another_app(self) -> None:
+        registering_app = _make_app()
+        other_app = _make_app()
 
-        with pytest.raises(WorkflowValidationError) as exc_info:
-            register_workflow_definition(second)
-        assert exc_info.value.code == HorsiesErrorCode.WORKFLOW_DUPLICATE_DEFINITION_KEY
+        @registering_app.graph_workflow_builder('tests.workflow_c')
+        def workflow_c() -> GraphWorkflowSpec[NoGraphOutput]:
+            return registering_app.graph_workflow(nodes=[])
+
+        found = find_builder(other_app, 'tests.workflow_c')
+
+        assert found == BuilderNotRegistered(name='tests.workflow_c')
