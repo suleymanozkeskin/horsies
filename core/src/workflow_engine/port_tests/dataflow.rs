@@ -16,7 +16,7 @@ use super::support::{
     sub_workflow_node, task_node, workflow_status, IsolatedDatabase, PORT_QUEUE,
 };
 use crate::core::workflow::context::WORKFLOW_CTX_KWARG;
-use crate::core::workflow::node::SubWorkflowParameters;
+use crate::core::workflow::node::{FailedDependencyTolerance, SubWorkflowParameters};
 use crate::core::workflow::policy::{SuccessCase, SuccessPolicy};
 use crate::core::{AnyNode, TaskResult, WorkflowSpec};
 use crate::test_support::child_specs::{TestBuildRefused, TestChildBuild, TestChildSpecs};
@@ -65,7 +65,7 @@ fn ok_value(result: &TaskResult<serde_json::Value>) -> &serde_json::Value {
 fn recovering_pair(name: &str) -> WorkflowSpec {
     let mut recovery = after(1, "recovery_task", &[0]);
     recovery.args_from.insert("input_result".to_owned(), 0);
-    recovery.allow_failed_dependencies = true;
+    recovery.allow_failed_dependencies = FailedDependencyTolerance::All;
     spec(name, vec![after(0, "failing_task", &[]), recovery])
 }
 
@@ -119,7 +119,7 @@ async fn a_skipped_dependency_is_injected_as_upstream_skipped_with_its_index() {
     let pool = shared_pool().await;
     let mut receiver = after(2, "skipped_sentinel_c", &[1]);
     receiver.args_from.insert("input_result".to_owned(), 1);
-    receiver.allow_failed_dependencies = true;
+    receiver.allow_failed_dependencies = FailedDependencyTolerance::All;
     let workflow_id = run(
         &pool,
         &spec(
@@ -266,7 +266,7 @@ async fn a_skipped_context_dependency_reads_as_upstream_skipped_with_its_index()
     let pool = shared_pool().await;
     let mut reader = after(2, "ctx_skipped_c", &[1]);
     reader.workflow_context_from = Some(vec!["node_1".to_owned()]);
-    reader.allow_failed_dependencies = true;
+    reader.allow_failed_dependencies = FailedDependencyTolerance::All;
     let workflow_id = run(
         &pool,
         &spec(
@@ -298,7 +298,7 @@ async fn a_failed_context_dependency_reads_as_its_original_error() {
     let pool = shared_pool().await;
     let mut reader = after(1, "ctx_failed_c", &[0]);
     reader.workflow_context_from = Some(vec!["node_0".to_owned()]);
-    reader.allow_failed_dependencies = true;
+    reader.allow_failed_dependencies = FailedDependencyTolerance::All;
     let workflow_id = run(
         &pool,
         &spec(
@@ -440,7 +440,7 @@ async fn a_node_after_a_skip_receives_upstream_skipped() {
     let pool = shared_pool().await;
     let mut checker = after(2, "check_upstream_skipped", &[1]);
     checker.args_from.insert("input_result".to_owned(), 1);
-    checker.allow_failed_dependencies = true;
+    checker.allow_failed_dependencies = FailedDependencyTolerance::All;
     let mut workflow_spec = spec(
         "e2e_skipped_propagation",
         vec![

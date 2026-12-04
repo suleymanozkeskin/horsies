@@ -137,7 +137,7 @@ def test_catalog_covers_every_column_of_a_fresh_install(
     rows = {table.name: len(table.rows) for table in raw.tables}
     assert tuple(rows) == tuple(table.name for table in BASELINE_CATALOG.tables)
     # The core install with the default retention: one bookkeeping row per
-    # migration of the chain (1000 to 1037); the release line row of
+    # migration of the chain (1000 to 1038); the release line row of
     # migration 1012; the installation row of migration 1013; the classes forever,
     # heartbeats and standard_30d; the forever leaf, 7 hourly heartbeat leaves (this hour
     # and a horizon of 6) and 4 daily standard_30d leaves (today and a horizon

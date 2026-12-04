@@ -1237,7 +1237,30 @@
     }
   },
   "WorkflowNodeSummary": {
-    "allow_failed_dependencies": "boolean",
+    "allow_failed_dependencies": {
+      "union": {
+        "name": "NodeAllowFailed",
+        "tag": "kind",
+        "variants": {
+          "all": {
+            "fields": {},
+            "name": "NodeAllowFailedAll"
+          },
+          "none": {
+            "fields": {},
+            "name": "NodeAllowFailedNone"
+          },
+          "only": {
+            "fields": {
+              "dependency_indices": {
+                "list": "integer"
+              }
+            },
+            "name": "NodeAllowFailedOnly"
+          }
+        }
+      }
+    },
     "child_failed": {
       "nullable": "integer"
     },
@@ -1802,7 +1825,30 @@
       "list": {
         "model": {
           "fields": {
-            "allow_failed_dependencies": "boolean",
+            "allow_failed_dependencies": {
+              "union": {
+                "name": "NodeAllowFailed",
+                "tag": "kind",
+                "variants": {
+                  "all": {
+                    "fields": {},
+                    "name": "NodeAllowFailedAll"
+                  },
+                  "none": {
+                    "fields": {},
+                    "name": "NodeAllowFailedNone"
+                  },
+                  "only": {
+                    "fields": {
+                      "dependency_indices": {
+                        "list": "integer"
+                      }
+                    },
+                    "name": "NodeAllowFailedOnly"
+                  }
+                }
+              }
+            },
             "child_failed": {
               "nullable": "integer"
             },

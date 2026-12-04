@@ -18,6 +18,10 @@ from typing import Any, Final, cast
 import pytest
 
 from horsies._catalog.workflow_spec import (
+    SpecAllowFailed,
+    SpecAllowFailedAll,
+    SpecAllowFailedNone,
+    SpecAllowFailedOnly,
     SpecDefinitionKey,
     SpecDefinitionKeyKeyed,
     SpecDefinitionKeyUnkeyed,
@@ -27,7 +31,7 @@ from horsies._catalog.workflow_spec import (
     SpecJoinQuorum,
     SpecNode,
     SpecNodeBody,
-    SpecNodeBodySubWorkflow,
+    SpecNodeBodyChildGraph,
     SpecNodeBodyTask,
     SpecOutput,
     SpecOutputNode,
@@ -97,6 +101,18 @@ def _join(document: Document) -> SpecJoin:
             raise AssertionError(f'join {other!r}')
 
 
+def _allow_failed(document: Document) -> SpecAllowFailed:
+    match document:
+        case {'kind': 'NONE'}:
+            return SpecAllowFailedNone()
+        case {'kind': 'ALL'}:
+            return SpecAllowFailedAll()
+        case {'kind': 'ONLY', 'dependencies': list() as dependencies}:
+            return SpecAllowFailedOnly(dependencies=tuple(cast('list[int]', dependencies)))
+        case other:
+            raise AssertionError(f'allow_failed_dependencies {other!r}')
+
+
 def _task_options(document: Document) -> SpecTaskOptions:
     match document:
         case {'kind': 'ENCODED', 'json': str() as text}:
@@ -115,8 +131,8 @@ def _body(document: Document) -> SpecNodeBody:
                 priority=priority,
                 task_options=_task_options(document['task_options']),
             )
-        case {'kind': 'SUB_WORKFLOW', 'definition_key': str() as key, 'params': 'GIVEN' | 'NOT_GIVEN'}:
-            return SpecNodeBodySubWorkflow(definition_key=key, params=document['params'])
+        case {'kind': 'CHILD_GRAPH', 'definition_key': str() as key, 'params': 'GIVEN' | 'NOT_GIVEN'}:
+            return SpecNodeBodyChildGraph(definition_key=key, params=document['params'])
         case other:
             raise AssertionError(f'body {other!r}')
 
@@ -129,8 +145,8 @@ def _node(document: Document) -> SpecNode:
         input_json=document['input_json'],
         dependencies=tuple(document['dependencies']),
         args_from=dict(document['args_from']),
-        workflow_context_from=tuple(document['workflow_context_from']),
-        allow_failed_dependencies=document['allow_failed_dependencies'],
+        graph_context_from=tuple(document['graph_context_from']),
+        allow_failed_dependencies=_allow_failed(document['allow_failed_dependencies']),
         join=_join(document['join']),
         body=_body(document['body']),
     )

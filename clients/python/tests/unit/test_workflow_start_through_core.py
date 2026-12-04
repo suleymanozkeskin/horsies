@@ -23,7 +23,7 @@ from pydantic import SecretStr
 
 from horsies.core.models.outage_tolerance import OutageTolerance
 import horsies._core as core
-from horsies._catalog.workflow_spec import SpecOutputNode
+from horsies._catalog.workflow_spec import SpecAllowFailedAll, SpecOutputNode
 from horsies.core.app import Horsies
 from horsies.core.models.app import AppConfig
 from horsies.core.models.broker import PostgresConfig
@@ -155,9 +155,9 @@ class TestSpecData:
         assert data.on_error == 'PAUSE'
         assert data.output == SpecOutputNode(index=3)
         assert [node.index for node in data.nodes] == [0, 1, 2, 3]
-        assert data.nodes[2].body.kind == 'SUB_WORKFLOW'
+        assert data.nodes[2].body.kind == 'CHILD_GRAPH'
         assert data.nodes[3].join.kind == 'QUORUM'
-        assert data.nodes[3].allow_failed_dependencies is True
+        assert data.nodes[3].allow_failed_dependencies == SpecAllowFailedAll()
         assert data.queue_classes == {'default': 'standard_30d'}
         policy = json.loads(_spec_json(spec))['success_policy']
         assert policy == {'kind': 'CASES', 'cases': [{'required': [3]}], 'optional': [2]}
@@ -179,7 +179,7 @@ class TestSpecData:
         a text of the data."""
         with pytest.raises(ValueError) as refused:
             core.WorkflowStartRequest(
-                spec_json='{"data_version": 1}',
+                spec_json='{"data_version": 2}',
                 workflow_id=uuid.UUID(WORKFLOW_ID),
                 sent_at=SENT_AT,
                 resend_on_transient_error=False,
@@ -194,7 +194,7 @@ class TestSpecData:
     def test_a_field_of_the_wrong_type_is_refused_at_its_path(self) -> None:
         with pytest.raises(ValueError) as refused:
             core.WorkflowStartRequest(
-                spec_json='{"data_version": 1, "nodes": "one"}',
+                spec_json='{"data_version": 2, "nodes": "one"}',
                 workflow_id=uuid.UUID(WORKFLOW_ID),
                 sent_at=SENT_AT,
                 resend_on_transient_error=False,

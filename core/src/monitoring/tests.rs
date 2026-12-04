@@ -340,7 +340,7 @@ fn every_w2_model_serializes_the_contract_field_set() {
         node_status: "PENDING".to_owned(),
         is_sub_workflow: false,
         sub_workflow_id: None,
-        allow_failed_dependencies: false,
+        allow_failed_dependencies: NodeAllowFailed::None,
         started_at: None,
         completed_at: None,
         execution_seconds: None,
@@ -1559,9 +1559,9 @@ async fn every_filter_dimension_and_duration_rule_crosses_both_lifecycle_sides()
     clean_w2(&pool, &scope).await;
 }
 
-/// A node row stores the column `allow_failed_deps`. The run read gives it as
-/// `WorkflowNodeInfo::allow_failed_dependencies`, and the response has the key
-/// `allow_failed_dependencies` and not the stored name.
+/// The stored tolerance of a node row reads as
+/// `WorkflowNodeSummary::allow_failed_dependencies`, tagged by `kind`:
+/// `none` and `all` with no other key.
 #[tokio::test]
 async fn the_stored_allow_failed_deps_column_reads_as_allow_failed_dependencies() {
     let pool = migrated_pool().await;
@@ -1572,14 +1572,7 @@ async fn the_stored_allow_failed_deps_column_reads_as_allow_failed_dependencies(
     seed_workflow(&pool, workflow_id, &scope.workflow("tolerant"), "ACTIVE").await;
     seed_node(&pool, &scope, workflow_id, 0, "COMPLETED", &[], None, None).await;
     seed_node(&pool, &scope, workflow_id, 1, "FAILED", &[0], None, None).await;
-    sql::query(
-        "UPDATE horsies_graph_nodes SET allow_failed_dependencies = 'ALL'
-         WHERE run_id = $1 AND node_index = 1",
-    )
-    .bind(workflow_id)
-    .execute(&pool)
-    .await
-    .expect("set the stored allow_failed_dependencies column");
+    set_node_tolerance(&pool, workflow_id, 1, "ALL", None).await;
 
     let detail = get_workflow_run(&broker, workflow_id)
         .await
@@ -1589,15 +1582,129 @@ async fn the_stored_allow_failed_deps_column_reads_as_allow_failed_dependencies(
         detail
             .nodes
             .iter()
-            .map(|node| (node.node_index, node.allow_failed_dependencies))
+            .map(|node| (node.node_index, node.allow_failed_dependencies.clone()))
             .collect::<Vec<_>>(),
-        vec![(0, false), (1, true)]
+        vec![(0, NodeAllowFailed::None), (1, NodeAllowFailed::All)]
     );
     let encoded = serde_json::to_value(&detail.nodes[1]).expect("serialize the node");
-    assert_eq!(encoded["allow_failed_dependencies"], json!(true));
+    assert_eq!(encoded["allow_failed_dependencies"], json!({"kind": "all"}));
+    let encoded = serde_json::to_value(&detail.nodes[0]).expect("serialize the node");
+    assert_eq!(
+        encoded["allow_failed_dependencies"],
+        json!({"kind": "none"})
+    );
     assert!(encoded.get("allow_failed_deps").is_none());
 
     clean_w2(&pool, &scope).await;
+}
+
+/// A node whose stored tolerance is `ONLY` reads with its tolerated
+/// dependencies, and serializes them under `dependency_indices`.
+#[tokio::test]
+async fn an_only_node_reads_with_its_tolerated_dependencies() {
+    let pool = migrated_pool().await;
+    let scope = TestScope::new("only");
+    clean_w2(&pool, &scope).await;
+    let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
+    let workflow_id = Uuid::new_v4();
+    seed_workflow(&pool, workflow_id, &scope.workflow("only"), "ACTIVE").await;
+    seed_node(&pool, &scope, workflow_id, 0, "FAILED", &[], None, None).await;
+    seed_node(&pool, &scope, workflow_id, 1, "COMPLETED", &[], None, None).await;
+    seed_node(
+        &pool,
+        &scope,
+        workflow_id,
+        2,
+        "PENDING",
+        &[0, 1],
+        None,
+        None,
+    )
+    .await;
+    set_node_tolerance(&pool, workflow_id, 2, "ONLY", Some(&[0])).await;
+
+    let detail = get_workflow_run(&broker, workflow_id)
+        .await
+        .expect("the workflow detail")
+        .expect("the seeded workflow");
+    assert_eq!(
+        detail.nodes[2].allow_failed_dependencies,
+        NodeAllowFailed::Only {
+            dependency_indices: vec![0]
+        }
+    );
+    let encoded = serde_json::to_value(&detail.nodes[2]).expect("serialize the node");
+    assert_eq!(
+        encoded["allow_failed_dependencies"],
+        json!({"kind": "only", "dependency_indices": [0]})
+    );
+
+    clean_w2(&pool, &scope).await;
+}
+
+/// A stored `ONLY` list that no writer writes (not strictly ascending; the
+/// table CHECK does not order it) fails the read: a row that does not decode,
+/// not a value that the read guesses.
+#[tokio::test]
+async fn a_stored_only_list_that_is_not_ascending_fails_the_run_read() {
+    let pool = migrated_pool().await;
+    let scope = TestScope::new("unsorted");
+    clean_w2(&pool, &scope).await;
+    let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
+    let workflow_id = Uuid::new_v4();
+    seed_workflow(&pool, workflow_id, &scope.workflow("unsorted"), "ACTIVE").await;
+    seed_node(&pool, &scope, workflow_id, 0, "FAILED", &[], None, None).await;
+    seed_node(&pool, &scope, workflow_id, 1, "COMPLETED", &[], None, None).await;
+    seed_node(
+        &pool,
+        &scope,
+        workflow_id,
+        2,
+        "PENDING",
+        &[0, 1],
+        None,
+        None,
+    )
+    .await;
+    set_node_tolerance(&pool, workflow_id, 2, "ONLY", Some(&[1, 0])).await;
+
+    let error = get_workflow_run(&broker, workflow_id)
+        .await
+        .expect_err("a list that no writer writes fails closed");
+    assert_eq!(
+        error.code(),
+        MonitoringQueryErrorCode::DatabaseOperationFailed
+    );
+    assert!(!error.retryable());
+    assert!(
+        error.message().contains("node tolerance"),
+        "{}",
+        error.message()
+    );
+
+    clean_w2(&pool, &scope).await;
+}
+
+/// Sets the stored tolerance of node `task_index` of `workflow_id`.
+async fn set_node_tolerance(
+    pool: &TestPool,
+    workflow_id: Uuid,
+    task_index: i32,
+    kind: &str,
+    indices: Option<&[i32]>,
+) {
+    sql::query(
+        "UPDATE horsies_graph_nodes
+         SET allow_failed_dependencies = $3, allow_failed_dependency_indices = $4
+         WHERE run_id = $1 AND node_index = $2",
+    )
+    .bind(workflow_id)
+    .bind(task_index)
+    .bind(kind)
+    .bind(indices)
+    .execute(pool)
+    .await
+    .expect("set the stored tolerance of the node");
 }
 
 async fn seed_workflow(pool: &TestPool, workflow_id: Uuid, name: &str, status: &str) {

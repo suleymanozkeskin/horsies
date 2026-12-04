@@ -16,6 +16,9 @@ from typing import TYPE_CHECKING, Any, assert_never
 
 from horsies._catalog.workflow_spec import (
     MANIFEST_VERSION,
+    SpecAllowFailed,
+    SpecAllowFailedAll,
+    SpecAllowFailedNone,
     SpecDefinitionKey,
     SpecDefinitionKeyKeyed,
     SpecDefinitionKeyUnkeyed,
@@ -25,7 +28,7 @@ from horsies._catalog.workflow_spec import (
     SpecJoinQuorum,
     SpecNode,
     SpecNodeBody,
-    SpecNodeBodySubWorkflow,
+    SpecNodeBodyChildGraph,
     SpecNodeBodyTask,
     SpecOnError,
     SpecOutput,
@@ -137,12 +140,22 @@ def _body(row: NodeRow) -> SpecNodeBody:
                 task_options=_task_options(row),
             )
         case SubWorkflowNodeKind(sub_definition_key=definition_key, params=params):
-            return SpecNodeBodySubWorkflow(
+            return SpecNodeBodyChildGraph(
                 definition_key=definition_key,
                 params=_params(params),
             )
         case _ as unreachable:
             assert_never(unreachable)
+
+
+def _allow_failed(allow_failed_dependencies: bool) -> SpecAllowFailed:
+    """The tolerance of a node row: ALL when the node runs after a failed
+    dependency, NONE otherwise."""
+    match allow_failed_dependencies:
+        case True:
+            return SpecAllowFailedAll()
+        case False:
+            return SpecAllowFailedNone()
 
 
 def _node(row: NodeRow) -> SpecNode:
@@ -157,8 +170,8 @@ def _node(row: NodeRow) -> SpecNode:
         input_json=row.input_json,
         dependencies=row.dependencies,
         args_from=dict(row.args_from),
-        workflow_context_from=row.workflow_context_from or (),
-        allow_failed_dependencies=row.allow_failed_dependencies,
+        graph_context_from=row.workflow_context_from or (),
+        allow_failed_dependencies=_allow_failed(row.allow_failed_dependencies),
         join=_join(row),
         body=_body(row),
     )

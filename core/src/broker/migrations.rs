@@ -179,7 +179,11 @@
 //!   `task_origin`, adds the run link, the schedule slot pair and the CHECKs
 //!   by origin, renames four terminalization kinds and the rerun answer
 //!   `WORKFLOW_TASK`, and creates again every function that reads them.
-//!   Versions 1030 to 1037 are the migrations of release line 3
+//!   Version 1038 (`1038_allow_failed_only.sql`) gives readiness the
+//!   tolerance `ONLY` per dependency, and gives the start functions and the
+//!   monitoring run read the tolerance kind and list of each node in place
+//!   of the boolean.
+//!   Versions 1030 to 1038 are the migrations of release line 3
 //!   ([`RELEASE_LINE_START_MIGRATION_VERSION`]): each runs only in the
 //!   advance to line 3.
 //!
@@ -530,11 +534,16 @@ pub(crate) const RUN_FUNCTION_NAMES_MIGRATION_VERSION: i64 = 1036;
 /// Version of the migration that stores the closed task origin in place of
 /// the boolean `is_workflow_task` (`core/migrations/1037_task_origin.sql`).
 pub(crate) const TASK_ORIGIN_MIGRATION_VERSION: i64 = 1037;
+/// Version of the migration that gives readiness the failure tolerance
+/// `ONLY` and gives the start functions and the monitoring run read the
+/// tolerance kind and list of each node
+/// (`core/migrations/1038_allow_failed_only.sql`).
+pub(crate) const ALLOW_FAILED_ONLY_MIGRATION_VERSION: i64 = 1038;
 /// Version of the first migration of this build's release line (line 3):
 /// the first migration after the chain of the deploy point
 /// `durable-execution-checkpoint-1`, whose chain ends at 1029 on line 2. A
 /// database that holds this migration is past the line before this build's,
-/// so every migration from it to [`TASK_ORIGIN_MIGRATION_VERSION`] runs only
+/// so every migration from it to [`ALLOW_FAILED_ONLY_MIGRATION_VERSION`] runs only
 /// inside the advance to line 3. The run-table migration
 /// ([`RUN_TABLES_MIGRATION_VERSION`]) is a later migration of the line.
 pub(crate) const RELEASE_LINE_START_MIGRATION_VERSION: i64 = HISTORY_LEAF_LOSSES_MIGRATION_VERSION;
@@ -544,7 +553,7 @@ pub(crate) const RELEASE_LINE_START_MIGRATION_VERSION: i64 = HISTORY_LEAF_LOSSES
 /// The core includes them by relative path and keeps no copy. A file added to
 /// the folder without a line here fails
 /// `later_migration_list_is_the_whole_folder`.
-pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 37] = [
+pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 38] = [
     (
         LIFECYCLE_RECORD_MIGRATION_VERSION,
         "1001_lifecycle_record.sql",
@@ -729,6 +738,11 @@ pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 37] = [
         TASK_ORIGIN_MIGRATION_VERSION,
         "1037_task_origin.sql",
         include_str!("../../migrations/1037_task_origin.sql"),
+    ),
+    (
+        ALLOW_FAILED_ONLY_MIGRATION_VERSION,
+        "1038_allow_failed_only.sql",
+        include_str!("../../migrations/1038_allow_failed_only.sql"),
     ),
 ];
 
@@ -1142,7 +1156,7 @@ struct MigrationSource {
 /// The embedded chain, in apply order: the baseline, then the migrations of
 /// [`LATER_MIGRATION_FILES`]. The Python client installs through the core,
 /// so both clients apply the same chain.
-const MIGRATION_SOURCES: [MigrationSource; 38] = [
+const MIGRATION_SOURCES: [MigrationSource; 39] = [
     // The baseline creates horsies_client_family with the CHECK
     // horsies_client_family_family_known: family IN ('PYTHON', 'RUST')
     // (baseline `0001_tables.sql`). Online: it runs on an empty database
@@ -1845,6 +1859,25 @@ const MIGRATION_SOURCES: [MigrationSource; 38] = [
         admitted_families: &[],
         readers: ReaderPublication::PublishedWithMigration,
         locking: MigrationLocking::Exclusive,
+        contract: ContractChange::NeedsAdvance,
+        exact_indexes: &[],
+        retired_indexes: &[],
+    },
+    // The migration replaces the readiness function, and drops and creates
+    // the five start functions and the monitoring run read with new
+    // arguments and result columns: catalog changes only. A build before it
+    // calls the old start forms and selects the old monitoring column, so it
+    // runs only inside an advance.
+    MigrationSource {
+        version: LATER_MIGRATION_FILES[37].0,
+        description: "allow failed only",
+        script: SqlScript::new(
+            "migration_1038_allow_failed_only",
+            LATER_MIGRATION_FILES[37].2,
+        ),
+        admitted_families: &[],
+        readers: ReaderPublication::NotPublished,
+        locking: MigrationLocking::Online,
         contract: ContractChange::NeedsAdvance,
         exact_indexes: &[],
         retired_indexes: &[],

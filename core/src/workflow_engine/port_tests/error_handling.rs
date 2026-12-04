@@ -14,6 +14,7 @@ use super::support::{
     POISON_TASK_OPTIONS,
 };
 use crate::broker::workflow_start::ClientStartError;
+use crate::core::workflow::node::FailedDependencyTolerance;
 use crate::core::{AnyNode, HorsiesError, OnError, TaskResult, WorkflowSpec};
 use crate::test_support::child_specs::{TestBuildRefused, TestChildSpecs};
 use crate::test_support::sql::{self, TestPool};
@@ -30,7 +31,7 @@ fn after(index: usize, task_name: &str, dependencies: &[usize]) -> AnyNode {
 fn recovery(index: usize, task_name: &str, source: usize) -> AnyNode {
     let mut node = after(index, task_name, &[source]);
     node.args_from.insert("input_result".to_owned(), source);
-    node.allow_failed_dependencies = true;
+    node.allow_failed_dependencies = FailedDependencyTolerance::All;
     node
 }
 
@@ -105,12 +106,12 @@ async fn a_load_failure_mark_does_not_overwrite_a_terminal_node() {
 }
 
 /// The `FAILURE` child start of node `$2` of workflow `$1` with the node
-/// error envelope `$3`: NULL for the call time and for the 34 tree arrays
+/// error envelope `$3`: NULL for the call time and for the 35 tree arrays
 /// (`child_start::failure_statement` binds the same).
 const LOAD_FAILURE_MARK_SQL: &str = "\
 SELECT disposition FROM horsies_run_child_start($1, $2, 'FAILURE', $3, NULL,
     NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
-    NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+    NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
     NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
     NULL, NULL, NULL)
 WHERE row_kind = 'OUTCOME'";
@@ -526,7 +527,7 @@ async fn a_node_with_one_failed_and_one_ok_dependency_is_enqueued() {
     let mut receiver = after(2, "partial_receiver", &[0, 1]);
     receiver.args_from.insert("failed_input".to_owned(), 0);
     receiver.args_from.insert("success_input".to_owned(), 1);
-    receiver.allow_failed_dependencies = true;
+    receiver.allow_failed_dependencies = FailedDependencyTolerance::All;
     let workflow_id = start(
         &pool,
         &spec(
@@ -878,7 +879,7 @@ async fn two_failed_roots_end_the_workflow_failed_with_the_first_error() {
 async fn a_pause_on_error_leaves_an_allow_failed_dependencies_dependent_pending() {
     let pool = shared_pool().await;
     let mut dependent = after(1, "pause_stop_b", &[0]);
-    dependent.allow_failed_dependencies = true;
+    dependent.allow_failed_dependencies = FailedDependencyTolerance::All;
     let mut workflow_spec = spec(
         "pause_stops",
         vec![after(0, "pause_stop_a", &[]), dependent],

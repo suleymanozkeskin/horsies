@@ -47,9 +47,10 @@ pub use history_window::{
 pub use models::{
     ActionResponse, Breakdown, BreakdownCounts, BreakdownGroup, CancelPolicy, CancelTaskBody,
     DatabaseLiveness, ErrorCategory, ErrorFacet, FacetValue, Facets, GroupRow, LivenessReport,
-    ScheduleStateInfo, StatusCount, TaskAttemptDetail, TaskDetail, TaskDetailNotFound,
-    TaskDetailRead, TaskListPage, TaskRowInfo, TaskSummary, WorkerHistoryPoint, WorkerStateInfo,
-    WorkflowEdge, WorkflowNodeDetail, WorkflowNodeSummary, WorkflowRunDetail, WorkflowRunSummary,
+    NodeAllowFailed, ScheduleStateInfo, StatusCount, TaskAttemptDetail, TaskDetail,
+    TaskDetailNotFound, TaskDetailRead, TaskListPage, TaskRowInfo, TaskSummary, WorkerHistoryPoint,
+    WorkerStateInfo, WorkflowEdge, WorkflowNodeDetail, WorkflowNodeSummary, WorkflowRunDetail,
+    WorkflowRunSummary,
 };
 pub use queries::{
     categorize_error_code, duration, elapsed, get_task_detail, get_workflow_node, get_workflow_run,

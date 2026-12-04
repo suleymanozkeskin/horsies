@@ -143,7 +143,7 @@ fn node_document(
             (
                 input_json,
                 json!({
-                    "kind": "SUB_WORKFLOW",
+                    "kind": "CHILD_GRAPH",
                     "definition_key": builder_name,
                     "params": given,
                 }),
@@ -157,8 +157,8 @@ fn node_document(
         "input_json": input_json,
         "dependencies": node.dependencies,
         "args_from": node.args_from,
-        "workflow_context_from": node.workflow_context_from,
-        "allow_failed_dependencies": stored_tolerance(spec, node)?,
+        "graph_context_from": node.workflow_context_from,
+        "allow_failed_dependencies": stored_tolerance(&node.allow_failed_dependencies),
         "join": match node.join {
             JoinType::All => json!({"kind": "ALL"}),
             JoinType::Any => json!({"kind": "ANY"}),
@@ -170,21 +170,17 @@ fn node_document(
     }))
 }
 
-/// The stored tolerance of `node`: the boolean of this release's spec
-/// data, `false` for `None` and `true` for `All`. Pure.
-///
-/// Errors: `AllowFailed::Only`, which the boolean cannot hold; the spec is
-/// not written.
-fn stored_tolerance(spec: &BuiltSpec, node: &SpecNode) -> Result<bool, HorsiesError> {
-    match &node.allow_failed_dependencies {
-        NodeTolerance::None => Ok(false),
-        NodeTolerance::All => Ok(true),
-        NodeTolerance::Only(_) => Err(HorsiesError::new(format!(
-            "graph '{}' node '{}': the spec data of this release stores no \
-             AllowFailed::Only",
-            spec.name, node.node_id
-        ))
-        .with_help("use AllowFailed::All or AllowFailed::None")),
+/// The stored tolerance of a node: `{"kind":"NONE"}`, `{"kind":"ALL"}`, or
+/// `{"kind":"ONLY","dependencies":[..]}` with the node indexes of the listed
+/// dependencies, which the spec builder keeps ascending and without a
+/// repeat. Pure; cannot fail.
+fn stored_tolerance(tolerance: &NodeTolerance) -> Value {
+    match tolerance {
+        NodeTolerance::None => json!({"kind": "NONE"}),
+        NodeTolerance::All => json!({"kind": "ALL"}),
+        NodeTolerance::Only(dependencies) => {
+            json!({"kind": "ONLY", "dependencies": dependencies})
+        }
     }
 }
 
@@ -237,6 +233,7 @@ fn data_refused(spec: &BuiltSpec, refused: &SpecDataRefused) -> HorsiesError {
 #[cfg(test)]
 mod tests {
     use chrono::{TimeZone, Utc};
+    use horsies_core::FailedDependencyTolerance;
 
     use super::*;
     use crate::workflow::node::tests::{add, task_node, test_builder, ChargeInput};
@@ -291,13 +288,39 @@ mod tests {
         assert_eq!(policy.optional_indices, Some(vec![0]));
     }
 
-    /// `None` is stored as `false`, `All` as `true`; `Only` is refused
-    /// and nothing is written.
+    /// The member `allow_failed_dependencies` of node `index` in the spec
+    /// data text of `spec`.
+    fn stored_tolerance_member(spec: &BuiltSpec, index: usize) -> Value {
+        let text = spec_data_text(spec, &config()).unwrap();
+        let document: Value = serde_json::from_str(&text).unwrap();
+        document["nodes"][index]["allow_failed_dependencies"].clone()
+    }
+
+    /// `AllowFailed::None` is stored as `{"kind":"NONE"}`, with no other
+    /// member, and the core reads it as `None`.
     #[test]
-    fn the_tolerance_is_stored_as_the_boolean_of_this_release() {
+    fn allow_failed_none_is_stored_as_kind_none() {
         let mut builder = test_builder("tolerance");
         let first = add(&mut builder, charge());
         add(&mut builder, charge().waits_for(first));
+        let spec = builder.finish_without_output().unwrap();
+        assert_eq!(
+            stored_tolerance_member(spec.built(), 1),
+            json!({"kind": "NONE"})
+        );
+        let client = client_spec(spec.built(), &config()).unwrap();
+        assert_eq!(
+            client.spec().tasks[1].allow_failed_dependencies,
+            FailedDependencyTolerance::None
+        );
+    }
+
+    /// `AllowFailed::All` is stored as `{"kind":"ALL"}`, with no other
+    /// member, and the core reads it as `All`.
+    #[test]
+    fn allow_failed_all_is_stored_as_kind_all() {
+        let mut builder = test_builder("tolerance");
+        let first = add(&mut builder, charge());
         add(
             &mut builder,
             charge()
@@ -305,24 +328,44 @@ mod tests {
                 .allow_failed_dependencies(AllowFailed::All),
         );
         let spec = builder.finish_without_output().unwrap();
+        assert_eq!(
+            stored_tolerance_member(spec.built(), 1),
+            json!({"kind": "ALL"})
+        );
         let client = client_spec(spec.built(), &config()).unwrap();
-        assert!(!client.spec().tasks[1].allow_failed_dependencies);
-        assert!(client.spec().tasks[2].allow_failed_dependencies);
+        assert_eq!(
+            client.spec().tasks[1].allow_failed_dependencies,
+            FailedDependencyTolerance::All
+        );
+    }
 
+    /// `AllowFailed::Only` is stored as `{"kind":"ONLY","dependencies":[..]}`
+    /// with the node indexes of the listed nodes, ascending, and the core
+    /// reads the same indexes.
+    #[test]
+    fn allow_failed_only_is_stored_as_kind_only_with_the_node_indexes() {
         let mut builder = test_builder("tolerance");
         let first = add(&mut builder, charge());
+        let second = add(&mut builder, charge());
         add(
             &mut builder,
             charge()
                 .waits_for(first)
-                .allow_failed_dependencies(AllowFailed::Only(vec![first.into()])),
+                .waits_for(second)
+                .allow_failed_dependencies(AllowFailed::Only(vec![second.into(), first.into()])),
         );
         let spec = builder.finish_without_output().unwrap();
-        let refused = client_spec(spec.built(), &config()).unwrap_err();
-        assert!(
-            refused.to_string().contains("AllowFailed::Only"),
-            "{refused}"
+        assert_eq!(
+            stored_tolerance_member(spec.built(), 2),
+            json!({"kind": "ONLY", "dependencies": [0, 1]})
         );
+        let client = client_spec(spec.built(), &config()).unwrap();
+        match &client.spec().tasks[2].allow_failed_dependencies {
+            FailedDependencyTolerance::Only(tolerated) => {
+                assert_eq!(tolerated.indices(), &[0, 1]);
+            }
+            other => panic!("expected Only, got {other:?}"),
+        }
     }
 
     #[test]

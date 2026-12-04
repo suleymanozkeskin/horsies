@@ -520,7 +520,7 @@ export interface WorkflowNodeDetail {
 }
 
 export interface WorkflowNodeSummary {
-  readonly allowFailedDependencies: boolean;
+  readonly allowFailedDependencies: NodeAllowFailed;
   readonly childFailed: number | null;
   readonly childTotal: number | null;
   readonly completedAt: Temporal.Instant | null;
@@ -533,6 +533,24 @@ export interface WorkflowNodeSummary {
   readonly subWorkflowId: string | null;
   readonly taskName: string;
   readonly timing: NodeTimingInfo;
+}
+
+export type NodeAllowFailed =
+  | NodeAllowFailedAll
+  | NodeAllowFailedNone
+  | NodeAllowFailedOnly;
+
+export interface NodeAllowFailedAll {
+  readonly kind: "all";
+}
+
+export interface NodeAllowFailedNone {
+  readonly kind: "none";
+}
+
+export interface NodeAllowFailedOnly {
+  readonly kind: "only";
+  readonly dependencyIndices: ReadonlyArray<number>;
 }
 
 export type NodeTimingInfo =
@@ -3188,7 +3206,7 @@ function readWorkflowNodeSummary(
   }
 
   const results = {
-    allowFailedDependencies: fields.value.read("allow_failed_dependencies", decodeBoolean),
+    allowFailedDependencies: fields.value.read("allow_failed_dependencies", readNodeAllowFailed),
     childFailed: fields.value.read("child_failed", nullableOf(decodeInteger)),
     childTotal: fields.value.read("child_total", nullableOf(decodeInteger)),
     completedAt: fields.value.read("completed_at", nullableOf(decodeDateTime)),
@@ -3228,6 +3246,91 @@ function readWorkflowNodeSummary(
       subWorkflowId: results.subWorkflowId.value,
       taskName: results.taskName.value,
       timing: results.timing.value,
+    }),
+  );
+}
+
+function readNodeAllowFailed(
+  value: WireJson,
+  place: DecodePlace,
+): DecodeResult<NodeAllowFailed, MonitoringDecodeError> {
+  const fields = readObject(value, place);
+
+  if (!fields.ok) {
+    return fields;
+  }
+
+  const tag = fields.value.read("kind", decodeString);
+
+  if (!tag.ok) {
+    return tag;
+  }
+
+  switch (tag.value) {
+    case "all":
+      return readNodeAllowFailedAll(fields.value);
+    case "none":
+      return readNodeAllowFailedNone(fields.value);
+    case "only":
+      return readNodeAllowFailedOnly(fields.value);
+    default:
+      return tagUnknown(fields.value, "kind", tag.value);
+  }
+}
+
+function readNodeAllowFailedAll(
+  fields: FieldReader,
+): DecodeResult<NodeAllowFailedAll, MonitoringDecodeError> {
+  const unread = fields.unread();
+
+  if (!unread.ok) {
+    return unread;
+  }
+
+  return ok(
+    Object.freeze({
+      kind: "all",
+    }),
+  );
+}
+
+function readNodeAllowFailedNone(
+  fields: FieldReader,
+): DecodeResult<NodeAllowFailedNone, MonitoringDecodeError> {
+  const unread = fields.unread();
+
+  if (!unread.ok) {
+    return unread;
+  }
+
+  return ok(
+    Object.freeze({
+      kind: "none",
+    }),
+  );
+}
+
+function readNodeAllowFailedOnly(
+  fields: FieldReader,
+): DecodeResult<NodeAllowFailedOnly, MonitoringDecodeError> {
+  const results = {
+    dependencyIndices: fields.read("dependency_indices", listOf(decodeInteger)),
+  };
+
+  if (!allDecoded(results)) {
+    return firstFailure(results);
+  }
+
+  const unread = fields.unread();
+
+  if (!unread.ok) {
+    return unread;
+  }
+
+  return ok(
+    Object.freeze({
+      kind: "only",
+      dependencyIndices: results.dependencyIndices.value,
     }),
   );
 }

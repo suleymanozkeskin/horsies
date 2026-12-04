@@ -26,6 +26,10 @@ __all__ = [
     'SpecSuccessPolicyCases',
     'SpecSuccessPolicyNoPolicy',
     'SpecSuccessPolicy',
+    'SpecAllowFailedNone',
+    'SpecAllowFailedAll',
+    'SpecAllowFailedOnly',
+    'SpecAllowFailed',
     'SpecJoinAll',
     'SpecJoinAny',
     'SpecJoinQuorum',
@@ -35,7 +39,7 @@ __all__ = [
     'SpecTaskOptions',
     'SpecSubWorkflowParams',
     'SpecNodeBodyTask',
-    'SpecNodeBodySubWorkflow',
+    'SpecNodeBodyChildGraph',
     'SpecNodeBody',
     'SpecNode',
     'GraphWorkflowSpecData',
@@ -51,7 +55,7 @@ __all__ = [
     'SPEC_DATA_VERSION_MAX',
 ]
 
-MANIFEST_VERSION: Final = 1
+MANIFEST_VERSION: Final = 2
 """The manifest version this core reads."""
 
 NODE_INDEX_MIN: Final = 0
@@ -63,8 +67,8 @@ MIN_SUCCESS_MAX: Final = 9999
 QUEUE_PRIORITY_MIN: Final = 1
 QUEUE_PRIORITY_MAX: Final = 100
 
-SPEC_DATA_VERSION_MIN: Final = 1
-SPEC_DATA_VERSION_MAX: Final = 1
+SPEC_DATA_VERSION_MIN: Final = 2
+SPEC_DATA_VERSION_MAX: Final = 2
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -151,6 +155,40 @@ type SpecSuccessPolicy = SpecSuccessPolicyCases | SpecSuccessPolicyNoPolicy
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class SpecAllowFailedNone:
+    """A failed or skipped dependency skips the node."""
+
+    kind: Literal['NONE'] = 'NONE'
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SpecAllowFailedAll:
+    """The node runs after every dependency ended, failed or skipped ones
+    included.
+    """
+
+    kind: Literal['ALL'] = 'ALL'
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SpecAllowFailedOnly:
+    """The listed dependencies are tolerated; every other dependency is
+    strict. The list is not empty, strictly ascending, and names
+    dependencies of the node; `ONLY` needs join `ALL`.
+    """
+
+    kind: Literal['ONLY'] = 'ONLY'
+
+    dependencies: tuple[int, ...]
+
+
+type SpecAllowFailed = SpecAllowFailedNone | SpecAllowFailedAll | SpecAllowFailedOnly
+"""Which dependencies that ended FAILED or SKIPPED a node runs after. Only
+join `ALL` reads it.
+"""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class SpecJoinAll:
     """Every dependency is terminal."""
 
@@ -225,10 +263,10 @@ class SpecNodeBodyTask:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SpecNodeBodySubWorkflow:
-    """A child workflow."""
+class SpecNodeBodyChildGraph:
+    """A child graph: the kind equals the stored `node_kind` `CHILD_GRAPH`."""
 
-    kind: Literal['SUB_WORKFLOW'] = 'SUB_WORKFLOW'
+    kind: Literal['CHILD_GRAPH'] = 'CHILD_GRAPH'
 
     definition_key: str
     """The definition key that resolves the child."""
@@ -236,7 +274,7 @@ class SpecNodeBodySubWorkflow:
     params: SpecSubWorkflowParams
 
 
-type SpecNodeBody = SpecNodeBodyTask | SpecNodeBodySubWorkflow
+type SpecNodeBody = SpecNodeBodyTask | SpecNodeBodyChildGraph
 """What a node runs."""
 
 
@@ -268,13 +306,13 @@ class SpecNode:
     name.
     """
 
-    workflow_context_from: tuple[str, ...]
-    """The node ids of the dependencies whose results the node's workflow
+    graph_context_from: tuple[str, ...]
+    """The node ids of the dependencies whose results the node's graph
     context takes; empty when the node takes no context.
     """
 
-    allow_failed_dependencies: bool
-    """The node runs when a dependency failed."""
+    allow_failed_dependencies: SpecAllowFailed
+    """Which dependencies that ended FAILED or SKIPPED the node runs after."""
 
     join: SpecJoin
 

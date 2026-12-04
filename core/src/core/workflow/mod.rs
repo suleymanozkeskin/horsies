@@ -11,7 +11,10 @@ pub mod summary;
 pub use context::{WorkflowContext, WORKFLOW_CTX_KWARG, WORKFLOW_META_KWARG};
 pub use handle_types::{HandleOperation, HandleResult, RunHandleError, RunHandleErrorCode};
 pub use meta::WorkflowMetadata;
-pub use node::{AnyNode, JoinType, NodeKey, SubWorkflowParameters};
+pub use node::{
+    AnyNode, FailedDependencyTolerance, JoinType, NodeKey, StoredToleranceRefused,
+    SubWorkflowParameters, ToleratedDependencies,
+};
 pub use policy::{SuccessCase, SuccessPolicy};
 pub use spec::WorkflowSpec;
 pub use start_types::{

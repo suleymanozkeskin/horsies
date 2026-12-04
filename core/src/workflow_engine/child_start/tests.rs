@@ -22,7 +22,7 @@ use super::*;
 use crate::broker::workflow_start::ClientStartOutcome;
 use crate::broker::PostgresBroker;
 use crate::core::lifecycle::TerminalizationOutcome;
-use crate::core::workflow::node::{JoinType, SubWorkflowParameters};
+use crate::core::workflow::node::{FailedDependencyTolerance, JoinType, SubWorkflowParameters};
 use crate::core::{AnyNode, OnError, TaskResult, WorkflowSpec};
 use crate::db::CheckoutClass;
 use crate::test_support::child_specs::{TestBuildRefused, TestChildBuild, TestChildSpecs};
@@ -95,7 +95,7 @@ fn child_spec() -> WorkflowSpec {
             workflow_context_from: None,
             queue: Some("default".to_owned()),
             priority: Some(100),
-            allow_failed_dependencies: false,
+            allow_failed_dependencies: FailedDependencyTolerance::None,
             join: JoinType::All,
             min_success: None,
             good_until: None,
@@ -123,7 +123,7 @@ fn sub_workflow_node(index: usize, name: &str, definition_key: &str) -> AnyNode 
         workflow_context_from: None,
         queue: None,
         priority: None,
-        allow_failed_dependencies: false,
+        allow_failed_dependencies: FailedDependencyTolerance::None,
         join: JoinType::All,
         min_success: None,
         good_until: None,
@@ -1118,7 +1118,7 @@ async fn a_start_with_a_failed_root_commits_the_child_its_progression_owes() {
     let unloadable = sub_workflow_node(0, "child_start_missing", "tests.child_start.missing.v1");
     let mut dependent = sub_workflow_node(1, CHILD_NAME, CHILD_KEY);
     dependent.dependencies = vec![0];
-    dependent.allow_failed_dependencies = true;
+    dependent.allow_failed_dependencies = FailedDependencyTolerance::All;
     let spec = WorkflowSpec {
         name: "child_start_failed_root".to_owned(),
         definition_key: Some("tests.child_start.failed_root.v1".to_owned()),

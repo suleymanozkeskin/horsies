@@ -6,6 +6,7 @@
 // them; so the conversion runs on a main thread.
 
 import {
+  type SpecAllowFailed,
   type SpecJoin,
   type SpecNode,
   type SpecNodeBody,
@@ -106,11 +107,16 @@ function specNode(node: CheckedNode, facts: ConversionFacts): SpecNode {
     input_json: node.staticInput,
     dependencies: node.dependencies,
     args_from: node.argsFrom,
-    workflow_context_from: node.workflowContextFrom,
-    allow_failed_dependencies: node.allowFailedDependencies,
+    graph_context_from: node.workflowContextFrom,
+    allow_failed_dependencies: allowFailed(node.allowFailedDependencies),
     join: join(node.join),
     body: body(node.name, node.body, facts),
   };
+}
+
+/** The tolerance of a node: `ALL` when it runs after a failed dependency, `NONE` otherwise. Pure. */
+function allowFailed(allowFailedDependencies: boolean): SpecAllowFailed {
+  return allowFailedDependencies ? { kind: "ALL" } : { kind: "NONE" };
 }
 
 function join(value: CheckedJoin): SpecJoin {
@@ -148,7 +154,7 @@ function body(name: string, value: CheckedBody, facts: ConversionFacts): SpecNod
         task_options: { kind: "ENCODED", json: facts.taskOptionsText(name, value.deadline) },
       };
     case "subWorkflow":
-      return { kind: "SUB_WORKFLOW", definition_key: value.definitionKey, params: value.params };
+      return { kind: "CHILD_GRAPH", definition_key: value.definitionKey, params: value.params };
     default:
       return unreachable(value, "body");
   }

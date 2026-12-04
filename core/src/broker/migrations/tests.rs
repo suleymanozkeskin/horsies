@@ -7365,25 +7365,24 @@ fn the_run_function_names_is_the_thirty_seventh_migration() {
     );
 }
 
-/// Migration 1037 is the newest link of the chain: it publishes the history
-/// readers again (the provenance reader returns the origin), declares no
-/// index step, admits no client family, takes the exclusive lock, and its
-/// checksum is SHA-384 of its file. Its text names no schema and holds no
-/// transaction control; at the top level it creates, drops, inserts and
-/// deletes no table. Each function that it drops is created again in its
-/// function section, except the staged provenance reader, which the reader
-/// publication creates, and the functions of the stored-code and stored-key
-/// rewrites (`horsies_stored_*`), which it creates (`CREATE FUNCTION`) and
-/// drops. The file list of the harnesses ends with this file.
+/// Migration 1037 is the thirty-eighth link of the chain: it publishes the
+/// history readers again (the provenance reader returns the origin),
+/// declares no index step, admits no client family, takes the exclusive
+/// lock, and its checksum is SHA-384 of its file. Its text names no schema
+/// and holds no transaction control; at the top level it creates, drops,
+/// inserts and deletes no table. Each function that it drops is created
+/// again in its function section, except the staged provenance reader,
+/// which the reader publication creates, and the functions of the
+/// stored-code and stored-key rewrites (`horsies_stored_*`), which it
+/// creates (`CREATE FUNCTION`) and drops. The file list of the harnesses
+/// holds this file at its place.
 #[test]
-fn the_task_origin_is_the_newest_migration() {
+fn the_task_origin_is_the_thirty_eighth_migration() {
     let chain = embedded_migrations();
-    let (version, name, text) = *LATER_MIGRATION_FILES
-        .last()
-        .expect("the chain has migrations after the baseline");
-    let migration = chain.last().expect("the chain is not empty");
-    assert_eq!(chain.len(), LATER_MIGRATION_FILES.len() + 1);
-    assert_eq!(chain.len() - 1, advance_self_healing_position() + 13);
+    let (version, name, text) = LATER_MIGRATION_FILES[36];
+    let position = advance_self_healing_position() + 13;
+    let migration = &chain[position];
+    assert_eq!(position, 37);
     assert_eq!(version, TASK_ORIGIN_MIGRATION_VERSION);
     assert_eq!(migration.version, 1037);
     assert_eq!(migration.description, "task origin");
@@ -7395,10 +7394,7 @@ fn the_task_origin_is_the_newest_migration() {
         ClientFamily::Rust,
         ClientFamily::TypeScript,
     ] {
-        assert_eq!(
-            family_row_at(chain, chain.len() - 1, own),
-            FamilyRow::NotWritten
-        );
+        assert_eq!(family_row_at(chain, position, own), FamilyRow::NotWritten);
     }
     assert_eq!(migration.readers, ReaderPublication::PublishedWithMigration);
     assert!(migration.exact_indexes.is_empty());
@@ -7408,7 +7404,6 @@ fn the_task_origin_is_the_newest_migration() {
         migration.checksum.as_slice(),
         Sha384::digest(text.as_bytes()).as_slice()
     );
-    assert_eq!(expected_schema_version(), TASK_ORIGIN_MIGRATION_VERSION);
     assert!(
         !text.contains("public."),
         "the migration names the public schema"
@@ -7458,10 +7453,172 @@ fn the_task_origin_is_the_newest_migration() {
     );
     let files = migration_sql_file_texts();
     assert_eq!(
+        files[BASELINE_SQL_FILE_TEXTS.len() + 36],
+        (version, name, text)
+    );
+}
+
+/// The start functions that migration 1038 drops by their argument types
+/// and creates again with the tolerance kind and list of each node.
+const ALLOW_FAILED_ONLY_START_FUNCTIONS: [&str; 5] = [
+    "horsies_run_start",
+    "horsies_run_child_start",
+    "horsies_run_start_tree",
+    "horsies_run_start_nodes",
+    "horsies_run_tree_check",
+];
+
+/// Migration 1038 is the newest link of the chain: it publishes no reader,
+/// declares no index step, admits no client family, locks no table
+/// (`Online`: functions replaced, dropped and created), and its checksum is
+/// SHA-384 of its file. Its text names no schema and holds no transaction
+/// control; at the top level it creates, alters, drops and writes no table
+/// and builds no index. It replaces the readiness function in place, drops
+/// the five start functions and the monitoring run read and creates each
+/// again, and creates the list check of the tree check. The file list of
+/// the harnesses ends with this file.
+#[test]
+fn the_allow_failed_only_is_the_newest_migration() {
+    let chain = embedded_migrations();
+    let (version, name, text) = *LATER_MIGRATION_FILES
+        .last()
+        .expect("the chain has migrations after the baseline");
+    let migration = chain.last().expect("the chain is not empty");
+    assert_eq!(chain.len(), LATER_MIGRATION_FILES.len() + 1);
+    assert_eq!(chain.len() - 1, advance_self_healing_position() + 14);
+    assert_eq!(version, ALLOW_FAILED_ONLY_MIGRATION_VERSION);
+    assert_eq!(migration.version, 1038);
+    assert_eq!(migration.description, "allow failed only");
+    assert_eq!(migration.locking, MigrationLocking::Online);
+    assert_eq!(migration.contract, ContractChange::NeedsAdvance);
+    assert!(migration.admitted_families.is_empty());
+    for own in [
+        ClientFamily::Python,
+        ClientFamily::Rust,
+        ClientFamily::TypeScript,
+    ] {
+        assert_eq!(
+            family_row_at(chain, chain.len() - 1, own),
+            FamilyRow::NotWritten
+        );
+    }
+    assert_eq!(migration.readers, ReaderPublication::NotPublished);
+    assert!(migration.exact_indexes.is_empty());
+    assert!(migration.retired_indexes.is_empty());
+    assert_eq!(migration.script.sql(), text);
+    assert_eq!(
+        migration.checksum.as_slice(),
+        Sha384::digest(text.as_bytes()).as_slice()
+    );
+    assert_eq!(
+        expected_schema_version(),
+        ALLOW_FAILED_ONLY_MIGRATION_VERSION
+    );
+    assert!(
+        !text.contains("public."),
+        "the migration names the public schema"
+    );
+    for statement in top_level_lines(text) {
+        let upper = statement.to_uppercase();
+        assert!(
+            !["BEGIN;", "COMMIT;", "ROLLBACK;", "START TRANSACTION;"].contains(&upper.as_str()),
+            "the migration holds transaction control: {statement}"
+        );
+        for refused in [
+            "CREATE TABLE",
+            "ALTER TABLE",
+            "DROP TABLE",
+            "CREATE INDEX",
+            "CREATE UNIQUE INDEX",
+            "INSERT ",
+            "UPDATE ",
+            "DELETE ",
+        ] {
+            assert!(
+                !upper.starts_with(refused),
+                "the migration changes a table or an index: {statement}"
+            );
+        }
+    }
+    assert_eq!(
+        function_names(text, "CREATE OR REPLACE FUNCTION "),
+        ["horsies_run_promote_level"]
+    );
+    let mut dropped = function_names(text, "DROP FUNCTION ");
+    dropped.sort_unstable();
+    let mut expected_dropped: Vec<&str> = ALLOW_FAILED_ONLY_START_FUNCTIONS.to_vec();
+    expected_dropped.push("horsies_monitoring_run");
+    expected_dropped.sort_unstable();
+    assert_eq!(dropped, expected_dropped);
+    let mut created = function_names(text, "CREATE FUNCTION ");
+    created.sort_unstable();
+    let mut expected_created = expected_dropped.clone();
+    expected_created.push("horsies_run_is_ascending_index_list");
+    expected_created.sort_unstable();
+    assert_eq!(created, expected_created);
+    let files = migration_sql_file_texts();
+    assert_eq!(
         files.len(),
         BASELINE_SQL_FILE_TEXTS.len() + LATER_MIGRATION_FILES.len()
     );
     assert_eq!(files.last(), Some(&(version, name, text)));
+}
+
+/// After the chain, each start function of migration 1038 has one form,
+/// which takes the tolerance kind and list of each node, and no function
+/// takes the boolean slot; the monitoring run read returns the kind and the
+/// list in place of the boolean.
+#[tokio::test]
+async fn the_allow_failed_only_start_forms_replace_the_boolean_forms() {
+    let pool = crate::test_support::migrated_pool().await;
+    let forms: Vec<(String, String)> = crate::test_support::sql::query_as(
+        "SELECT p.proname::text, pg_get_function_identity_arguments(p.oid)
+         FROM pg_proc p
+         WHERE p.pronamespace = current_schema()::regnamespace AND p.proname = ANY($1)
+         ORDER BY p.proname",
+    )
+    .bind(
+        ALLOW_FAILED_ONLY_START_FUNCTIONS
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect::<Vec<String>>(),
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("read the start forms");
+    let mut names: Vec<&str> = forms.iter().map(|(name, _)| name.as_str()).collect();
+    names.dedup();
+    assert_eq!(names.len(), forms.len(), "one form per function: {forms:?}");
+    assert_eq!(forms.len(), ALLOW_FAILED_ONLY_START_FUNCTIONS.len());
+    for (name, arguments) in &forms {
+        assert!(
+            arguments.contains(
+                "p_node_allow_failed_dependencies text[], p_node_allow_failed_dependency_indices text[]"
+            ),
+            "{name}: {arguments}"
+        );
+    }
+    let (boolean_forms,): (i64,) = crate::test_support::sql::query_as(
+        "SELECT count(*) FROM pg_proc p
+         WHERE p.pronamespace = current_schema()::regnamespace
+           AND 'p_node_allow_failed_deps' = ANY(p.proargnames)",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("count the boolean forms");
+    assert_eq!(boolean_forms, 0);
+    let (result,): (String,) = crate::test_support::sql::query_as(
+        "SELECT pg_get_function_result('horsies_monitoring_run(uuid)'::regprocedure)",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("read the monitoring run result");
+    assert!(
+        result
+            .contains("allow_failed_dependencies text, allow_failed_dependency_indices integer[]"),
+        "{result}"
+    );
+    assert!(!result.contains("allow_failed_deps"), "{result}");
 }
 /// The run rows that a database settled at the line before this build's
 /// holds: a top-level workflow in each of the seven stored states; eight
@@ -9285,7 +9442,7 @@ fn upgraded_graph_task_input() -> UpgradedGraphTaskInput {
 /// A graph node task that 0.8.2 enqueued holds the old context keys in its
 /// input, and the input build of a worker of this build (the Rust and the
 /// TypeScript worker) refuses them with `WORKER_SERIALIZATION_ERROR`. After
-/// `horsies upgrade` (migrations 1010 to 1037), the claim of a worker of
+/// `horsies upgrade` (migrations 1010 to 1038), the claim of a worker of
 /// this build reads the input with the new keys, and the input that the task
 /// gets holds the public context: `workflow_id` (the run) and `task_index`
 /// (the node).
@@ -12705,6 +12862,7 @@ fn each_migration_declares_how_it_locks() {
             (1035, exclusive),
             (1036, online),
             (1037, exclusive),
+            (1038, online),
         ]
     );
 }
@@ -12714,7 +12872,7 @@ fn each_migration_declares_how_it_locks() {
 /// upgrades); the release line (1012); a constraint added to an existing
 /// table (1014, 1021, 1024); a function form that an earlier build calls
 /// dropped (1018, 1020, 1026); every migration of release line 3 (1030 to
-/// 1037, from [`RELEASE_LINE_START_MIGRATION_VERSION`]). A new migration adds
+/// 1038, from [`RELEASE_LINE_START_MIGRATION_VERSION`]). A new migration adds
 /// its line.
 #[test]
 fn each_migration_declares_its_contract_change() {
@@ -12730,7 +12888,7 @@ fn each_migration_declares_its_contract_change() {
         needs_advance,
         vec![
             1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008, 1009, 1012, 1014, 1018, 1020, 1021,
-            1024, 1026, 1030, 1031, 1032, 1033, 1034, 1035, 1036, 1037,
+            1024, 1026, 1030, 1031, 1032, 1033, 1034, 1035, 1036, 1037, 1038,
         ]
     );
 }
@@ -12743,7 +12901,7 @@ fn the_migrations_of_an_advance_are_the_exclusive_and_the_needs_advance_ones() {
         advance_migration_versions(),
         vec![
             1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008, 1009, 1012, 1014, 1018, 1020, 1021,
-            1024, 1026, 1030, 1031, 1032, 1033, 1034, 1035, 1036, 1037,
+            1024, 1026, 1030, 1031, 1032, 1033, 1034, 1035, 1036, 1037, 1038,
         ]
     );
 }

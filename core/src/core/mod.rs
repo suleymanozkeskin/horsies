@@ -39,9 +39,10 @@ pub use task::{
 };
 pub use types::{TaskAttemptOutcome, TaskStatus, TASK_TERMINAL_STATES, TASK_TERMINAL_VALUES};
 pub use workflow::{
-    AnyNode, GraphNodeStatus, HandleOperation, HandleResult, JoinType, NodeKey, OnError,
-    RunHandleError, RunHandleErrorCode, RunStartError, RunStartErrorCode, RunState,
-    StartRefusalCause, SubWorkflowParameters, SubWorkflowSummary, SuccessCase, SuccessPolicy,
-    WorkflowContext, WorkflowMetadata, WorkflowSpec, WorkflowStartResult, RUN_TERMINAL_STATES,
+    AnyNode, FailedDependencyTolerance, GraphNodeStatus, HandleOperation, HandleResult, JoinType,
+    NodeKey, OnError, RunHandleError, RunHandleErrorCode, RunStartError, RunStartErrorCode,
+    RunState, StartRefusalCause, StoredToleranceRefused, SubWorkflowParameters,
+    SubWorkflowSummary, SuccessCase, SuccessPolicy, ToleratedDependencies, WorkflowContext,
+    WorkflowMetadata, WorkflowSpec, WorkflowStartResult, RUN_TERMINAL_STATES,
     WF_TASK_TERMINAL_VALUES, WORKFLOW_NODE_TERMINAL_STATES,
 };

@@ -1,6 +1,8 @@
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use crate::core::workflow::node::FailedDependencyTolerance;
+
 /// Row from the `horsies_runs` table.
 #[derive(Debug, Clone)]
 pub struct WorkflowRow {
@@ -38,11 +40,14 @@ pub struct WorkflowTaskRow {
     pub priority: i32,
     pub dependencies: Vec<i32>,
     pub args_from: Option<serde_json::Value>,
-    // The columns are `workflow_ctx_from` and `allow_failed_deps`. The stored
-    // names differ from the public names on purpose: a rename of a column
-    // needs a migration, and the row keeps the stored form.
+    // The column is `workflow_ctx_from`. The stored name differs from the
+    // public name on purpose: a rename of a column needs a migration, and the
+    // row keeps the stored form.
     pub workflow_context_from: Option<Vec<String>>,
-    pub allow_failed_dependencies: bool,
+    /// The columns `allow_failed_dependencies` and
+    /// `allow_failed_dependency_indices`, read through
+    /// [`FailedDependencyTolerance::from_stored`].
+    pub allow_failed_dependencies: FailedDependencyTolerance,
     pub join_type: String,
     pub min_success: Option<i32>,
     pub task_options: Option<String>,

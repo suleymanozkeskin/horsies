@@ -14,6 +14,7 @@ use super::support::{
     task_node, try_start, workflow_status, IsolatedDatabase, NodeSeed, ParentLink, WorkflowSeed,
 };
 use crate::broker::workflow_start::{ClientStartError, ClientStartOutcome, ExistingRun, IdHolder};
+use crate::core::workflow::node::FailedDependencyTolerance;
 use crate::core::{HorsiesError, OnError, WorkflowSpec};
 use crate::test_support::child_specs::{TestBuildRefused, TestChildBuild, TestChildSpecs};
 use crate::test_support::sql::{self, TestPool};
@@ -258,7 +259,7 @@ async fn start_stores_the_edges_and_the_dataflow_of_each_node() {
     join.dependencies = vec![0, 1];
     join.args_from.insert("left".to_owned(), 0);
     join.workflow_context_from = Some(vec!["node_1".to_owned()]);
-    join.allow_failed_dependencies = true;
+    join.allow_failed_dependencies = FailedDependencyTolerance::All;
     let workflow_id = start(
         &pool,
         &spec(

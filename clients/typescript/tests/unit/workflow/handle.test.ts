@@ -576,7 +576,7 @@ describe("the child spec source", () => {
     const answer = childSpecAnswer(registry(), facts, { definitionKey: "tests.child.v1", inputText: '{"n":1}' });
 
     assert.equal(answer.kind, "built");
-    assert(answer.kind === "built" && answer.specData.startsWith('{"data_version":1,"name":"child"'));
+    assert(answer.kind === "built" && answer.specData.startsWith('{"data_version":2,"name":"child"'));
   });
 
   test("each other answer: notListed, memberRefused, paramsUndecodable, buildFailed", () => {
