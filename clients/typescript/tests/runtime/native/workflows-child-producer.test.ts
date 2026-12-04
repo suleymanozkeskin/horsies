@@ -47,8 +47,8 @@ const NO_CARRIER: TraceArgument = { kind: "noCarrier" };
 /** A child spec source that the core never calls: the vector has no sub-workflow node. */
 const neverCalled: ChildSpecSourceFunction = () => undefined;
 
-/** The definition key of the child of the sub-workflow root (`workflow-spec-texts.ts`). */
-const CHILD_KEY = "tests.strict_child.v1";
+/** The builder name of the child of the sub-workflow root (`workflow-spec-texts.ts`). */
+const CHILD_BUILDER_NAME = "tests.strict_child.v1";
 
 /** The workflow spec data vectors of the core. */
 const VECTOR_FILE = fileURLToPath(
@@ -69,13 +69,13 @@ function vectorText(name: string): string {
   return vector.text;
 }
 
-/** The app's handle, with the child spec source `source` that lists `definitionKeys`: its database cannot be reached. */
+/** The app's handle, with the child spec source `source` that lists `builderNames`: its database cannot be reached. */
 function unreachableAppHandle(
   source: ChildSpecSourceFunction = neverCalled,
-  definitionKeys: readonly string[] = [],
+  builderNames: readonly string[] = [],
 ): CoreHandle {
   const handle = buildCoreHandle(manifestJson(UNREACHABLE_DATABASE_URL, false), "PRODUCER");
-  const registered = workflowsAddon().registerChildSpecSource(handle.native, source, [...definitionKeys]);
+  const registered = workflowsAddon().registerChildSpecSource(handle.native, source, [...builderNames]);
 
   assert.equal(envelopeValue(registered), "registered");
 
@@ -130,12 +130,12 @@ describe("the workflow operations of a task child", () => {
 
     const notListed = settlingCallback((call: ChildSpecCall): ChildSpecAnswer => {
       calls += 1;
-      assert.equal(call.definitionKey, CHILD_KEY);
+      assert.equal(call.builderName, CHILD_BUILDER_NAME);
 
       return { kind: "notListed" };
     }, addonSettlement);
 
-    const app = unreachableAppHandle(notListed, [CHILD_KEY]);
+    const app = unreachableAppHandle(notListed, [CHILD_BUILDER_NAME]);
     const child = newStandIn();
     const prepared = envelopeValue(workflowsAddon().prepareClientSpec(subWorkflowRootText('{"n":1}')));
 

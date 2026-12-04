@@ -45,16 +45,16 @@ export function prepareClientSpec(specDataText: string): ClientSpecPrepare {
 }
 
 /**
- * Set the child spec source of `handle`, once, with the definition keys of the workflows that the app lists. On the
- * JavaScript thread; starts nothing.
+ * Set the child spec source of `handle`, once, with the names of the graph workflow builders that the app lists. On
+ * the JavaScript thread; starts nothing.
  */
 export function registerChildSpecSource(
   handle: CoreHandle,
   source: ChildSpecSourceFunction,
-  definitionKeys: readonly string[],
+  builderNames: readonly string[],
 ): SourceRegistration {
   return nativeValue("registerChildSpecSource", () =>
-    workflowsAddon().registerChildSpecSource(handle.native, source, [...definitionKeys]),
+    workflowsAddon().registerChildSpecSource(handle.native, source, [...builderNames]),
   );
 }
 

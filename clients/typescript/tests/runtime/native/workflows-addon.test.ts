@@ -197,10 +197,10 @@ describe("the workflow reads of a workflow that does not exist, with a database"
   });
 });
 
-/** Start the sub-workflow root of `input` on a handle whose source lists `definitionKeys`; the child node's result. */
+/** Start the sub-workflow root of `input` on a handle whose source lists `builderNames`; the child node's result. */
 async function startedChildResult(
   input: string,
-  definitionKeys: readonly string[],
+  builderNames: readonly string[],
 ): Promise<{ text: string; calls: number }> {
   const handle = testHandle();
   let calls = 0;
@@ -210,7 +210,7 @@ async function startedChildResult(
   };
 
   assert.equal(
-    envelopeValue(workflowsAddon().registerChildSpecSource(handle.native, counting, [...definitionKeys])),
+    envelopeValue(workflowsAddon().registerChildSpecSource(handle.native, counting, [...builderNames])),
     "registered",
   );
 
@@ -309,7 +309,7 @@ describe("the child spec source and the core's strict check, with a database", (
     assert.equal(calls, 0);
   });
 
-  test("a child whose definition key the app does not list fails to load and never calls the build", async () => {
+  test("a child whose builder name the app does not list fails to load and never calls the build", async () => {
     const { text, calls } = await startedChildResult('{"n":1}', []);
 
     assert.match(text, /"error_code":\{"__builtin_task_code__":"CHILD_GRAPH_LOAD_FAILED"\}/u);

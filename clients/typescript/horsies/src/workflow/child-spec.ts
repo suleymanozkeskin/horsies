@@ -25,7 +25,7 @@ export function childSpecAnswer(
   conversion: ConversionFacts,
   call: ChildSpecCall,
 ): ChildSpecAnswer {
-  const listed = registry.byName(call.definitionKey);
+  const listed = registry.byName(call.builderName);
 
   if (listed.kind === "notListed") {
     return { kind: "notListed" };

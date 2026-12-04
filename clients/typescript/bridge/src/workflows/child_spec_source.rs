@@ -1,13 +1,14 @@
 //! The child spec source of a core handle: the core asks it for the spec of
-//! a sub-workflow child inside a workflow step, and it runs the package's
-//! build function on the JavaScript thread through the callback primitive
-//! (`crate::call::callback`).
+//! the child run of a child graph node inside a workflow step, and it runs
+//! the build function of the child's graph workflow builder on the
+//! JavaScript thread through the callback primitive (`crate::call::callback`).
 //!
-//! One build, in order (the Rust client's `child_spec_answer`):
-//! 1. A node with no definition key, or with a key that the app does not
-//!    list (the keys are given at the registration), fails with
+//! The stored `definition_key` of a child graph node is the name of its
+//! builder. One build, in order (the Rust client's `child_spec_answer`):
+//! 1. A node with no builder name, or with a name that the app does not
+//!    list (the names are given at the registration), fails with
 //!    `CHILD_GRAPH_LOAD_FAILED`; no input is read and no call goes into
-//!    JavaScript. Both clients look the definition up before the input.
+//!    JavaScript. Both clients look the builder up before the input.
 //! 2. The core merges the node input with its `args_from` envelopes
 //!    (`merged_child_input`). A node failure of the merge fails the node; a
 //!    refusal of the merge is `Raised`.
@@ -66,8 +67,8 @@ pub const CHILD_SPEC_QUEUE_BOUND: usize = 1_024;
 /// `loop_blocked`).
 pub const CHILD_SPEC_WAIT_BOUND: Duration = LOOP_BLOCK_LIMIT;
 
-/// The name of the build function of a TypeScript workflow, as the node
-/// error of a refused `args_from` member names it.
+/// The name of the build function of a TypeScript graph workflow builder,
+/// as the node error of a refused `args_from` member names it.
 const BUILD_HOOK: &str = "build";
 
 /// The facts of one child build that the core asks for. `inputText` passed
@@ -75,8 +76,8 @@ const BUILD_HOOK: &str = "build";
 #[napi(object, object_from_js = false)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChildSpecCall {
-    /// The definition key of the sub-workflow node.
-    pub definition_key: String,
+    /// The name of the builder of the child graph node.
+    pub builder_name: String,
     /// The node's params with its `args_from` envelopes merged.
     pub input_text: String,
 }
@@ -103,7 +104,7 @@ pub enum BuildRefusalCode {
 pub enum ChildSpecAnswer {
     /// The spec data text of the child.
     Built { spec_data: String },
-    /// The app lists no workflow with the definition key.
+    /// The app lists no graph workflow builder with the name.
     NotListed,
     /// A member of the input does not decode, or no param takes it.
     MemberRefused { key: String, cause: String },
@@ -128,20 +129,20 @@ pub enum SourceRegistration {
 /// The callback of the package's build function.
 type ChildSpecCallback = JsCallback<ChildSpecCall, ChildSpecAnswer, CHILD_SPEC_QUEUE_BOUND>;
 
-/// The definition keys of the workflows that the app lists, fixed at the
+/// The names of the graph workflow builders that the app lists, fixed at the
 /// registration of the source.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ListedKeys(HashSet<String>);
+pub struct ListedBuilderNames(HashSet<String>);
 
-impl ListedKeys {
-    /// The set of `keys`. Pure.
-    pub fn of(keys: Vec<String>) -> Self {
-        Self(keys.into_iter().collect())
+impl ListedBuilderNames {
+    /// The set of `names`. Pure.
+    pub fn of(names: Vec<String>) -> Self {
+        Self(names.into_iter().collect())
     }
 
-    /// Whether the app lists a workflow with `key`. Pure.
-    fn holds(&self, key: &str) -> bool {
-        self.0.contains(key)
+    /// Whether the app lists a builder with `name`. Pure.
+    fn holds(&self, name: &str) -> bool {
+        self.0.contains(name)
     }
 }
 
@@ -149,11 +150,11 @@ impl ListedKeys {
 /// of one core handle.
 pub struct JavaScriptChildSpecSource {
     callback: ChildSpecCallback,
-    listed: ListedKeys,
+    listed: ListedBuilderNames,
 }
 
-/// Set `source` as the child spec source of `handle`, once, with the
-/// definition keys of the workflows that the app lists. On the JavaScript
+/// Set `source` as the child spec source of `handle`, once, with the names
+/// of the graph workflow builders that the app lists. On the JavaScript
 /// thread; starts nothing. The registration is weak: it does not keep the
 /// event loop alive.
 #[napi(ts_return_type = "NativeEnvelope<SourceRegistration>")]
@@ -164,7 +165,7 @@ pub struct JavaScriptChildSpecSource {
 pub fn register_child_spec_source(
     handle: &CoreHandle,
     source: Function<FnArgs<(BigInt, ChildSpecCall)>, ()>,
-    definition_keys: Vec<String>,
+    builder_names: Vec<String>,
 ) -> Envelope<SourceRegistration> {
     sync_call("register_child_spec_source", || {
         let callback = match ChildSpecCallback::register(&source) {
@@ -181,7 +182,7 @@ pub fn register_child_spec_source(
         };
         let registered = Arc::new(JavaScriptChildSpecSource {
             callback,
-            listed: ListedKeys::of(definition_keys),
+            listed: ListedBuilderNames::of(builder_names),
         });
         Envelope::Value(match handle.set_child_spec_source(registered) {
             Ok(()) => SourceRegistration::Registered,
@@ -255,22 +256,22 @@ enum CallEnd {
     NotTaken,
 }
 
-/// Steps 1 to 3 of a build: the definition key and its listing in
-/// `listed`, the merge, and the strict check of the merged text. Pure.
-fn build_step(request: &ChildSpecRequest, listed: &ListedKeys) -> BuildStep {
-    let Some(definition_key) = request.definition_key.as_deref() else {
+/// Steps 1 to 3 of a build: the builder name and its listing in `listed`,
+/// the merge, and the strict check of the merged text. Pure.
+fn build_step(request: &ChildSpecRequest, listed: &ListedBuilderNames) -> BuildStep {
+    let Some(builder_name) = request.definition_key.as_deref() else {
         return BuildStep::Answered(node_fails(
             request,
             subworkflow_load_failed_error(&request.parent_workflow_name, request.task_index, None),
         ));
     };
-    if !listed.holds(definition_key) {
+    if !listed.holds(builder_name) {
         return BuildStep::Answered(node_fails(
             request,
             subworkflow_load_failed_error(
                 &request.parent_workflow_name,
                 request.task_index,
-                Some(definition_key),
+                Some(builder_name),
             ),
         ));
     }
@@ -286,7 +287,7 @@ fn build_step(request: &ChildSpecRequest, listed: &ListedKeys) -> BuildStep {
     }
     BuildStep::Call {
         call: ChildSpecCall {
-            definition_key: definition_key.to_owned(),
+            builder_name: builder_name.to_owned(),
             input_text: input.text().to_owned(),
         },
         input,
@@ -508,20 +509,20 @@ mod tests {
 
     use super::*;
 
-    /// The keys of an app that lists only `tests.report.v1`.
-    fn listed() -> ListedKeys {
-        ListedKeys::of(vec!["tests.report.v1".to_owned()])
+    /// The builder names of an app that lists only the builder `daily_report`.
+    fn listed() -> ListedBuilderNames {
+        ListedBuilderNames::of(vec!["daily_report".to_owned()])
     }
 
-    /// The request of the node 2 of `nightly` with the key `definition_key`
-    /// and the stored input `node_input`, with no `args_from`.
-    fn request(definition_key: Option<&str>, node_input: &str) -> ChildSpecRequest {
+    /// The request of the node 2 of `nightly` with the stored builder name
+    /// `builder_name` and the stored input `node_input`, with no `args_from`.
+    fn request(builder_name: Option<&str>, node_input: &str) -> ChildSpecRequest {
         ChildSpecRequest {
             parent_workflow_id: Uuid::from_u128(9),
             parent_workflow_name: "nightly".to_owned(),
             task_index: 2,
             child_depth: 1,
-            definition_key: definition_key.map(str::to_owned),
+            definition_key: builder_name.map(str::to_owned),
             params: SubWorkflowParameters::Given,
             node_input: node_input.to_owned(),
             args_from: None,
@@ -529,16 +530,16 @@ mod tests {
         }
     }
 
-    /// A request with a key and the input `{"day":"2026-11-25"}`, and its
-    /// merged input.
+    /// A request with a listed builder name and the input
+    /// `{"day":"2026-11-25"}`, and its merged input.
     fn called() -> (ChildSpecRequest, ChildBuildInput) {
-        let request = request(Some("tests.report.v1"), r#"{"day":"2026-11-25"}"#);
+        let request = request(Some("daily_report"), r#"{"day":"2026-11-25"}"#);
         match build_step(&request, &listed()) {
             BuildStep::Call { call, input } => {
                 assert_eq!(
                     call,
                     ChildSpecCall {
-                        definition_key: "tests.report.v1".to_owned(),
+                        builder_name: "daily_report".to_owned(),
                         input_text: r#"{"day":"2026-11-25"}"#.to_owned(),
                     }
                 );
@@ -596,9 +597,9 @@ mod tests {
     }
 
     #[test]
-    fn a_node_with_no_definition_key_fails_to_load_with_no_call() {
+    fn a_node_with_no_builder_name_fails_to_load_with_no_call() {
         let BuildStep::Answered(answer) = build_step(&request(None, "{}"), &listed()) else {
-            panic!("a node with no key calls no JavaScript");
+            panic!("a node with no builder name calls no JavaScript");
         };
         let (message, failure_result) = failed_node(answer);
         assert_eq!(
@@ -612,23 +613,20 @@ mod tests {
     }
 
     #[test]
-    fn a_key_that_the_app_does_not_list_fails_to_load_before_the_input_is_read() {
+    fn a_builder_name_that_the_app_does_not_list_fails_to_load_before_the_input_is_read() {
         // A stored input that the merge refuses, and an `args_from` entry
         // that does not encode: the lookup comes first, as in both clients.
-        let mut unlisted = request(Some("tests.other.v1"), "");
+        let mut unlisted = request(Some("unlisted_report"), "");
         unlisted.args_from = Some("not json".to_owned());
         let BuildStep::Answered(answer) = build_step(&unlisted, &listed()) else {
-            panic!("a key that the app does not list calls no JavaScript");
+            panic!("a builder name that the app does not list calls no JavaScript");
         };
         let (message, failure_result) = failed_node(answer);
         assert!(
             message.starts_with("[CHILD_GRAPH_LOAD_FAILED]"),
             "{message}"
         );
-        assert!(
-            failure_result.contains("tests.other.v1"),
-            "{failure_result}"
-        );
+        assert!(failure_result.contains("unlisted_report"), "{failure_result}");
     }
 
     #[test]
@@ -637,7 +635,7 @@ mod tests {
         // read of a result envelope: a repeated key gives the member an error
         // envelope, `RESULT_DESERIALIZATION_ERROR`, which the strict read of
         // the merged input passes.
-        let mut merged = request(Some("tests.report.v1"), "{}");
+        let mut merged = request(Some("daily_report"), "{}");
         merged.args_from = Some(r#"{"rows": 0}"#.to_owned());
         merged.sources = vec![ChildStartSource {
             task_index: 0,
@@ -704,7 +702,7 @@ mod tests {
     #[test]
     fn a_stored_input_that_the_merge_refuses_fails_the_node() {
         let BuildStep::Answered(answer) =
-            build_step(&request(Some("tests.report.v1"), ""), &listed())
+            build_step(&request(Some("daily_report"), ""), &listed())
         else {
             panic!("an empty stored input calls no JavaScript");
         };
@@ -717,7 +715,7 @@ mod tests {
 
     #[test]
     fn a_merged_input_that_the_strict_read_refuses_fails_the_node() {
-        let request = request(Some("tests.report.v1"), "{}");
+        let request = request(Some("daily_report"), "{}");
         let error =
             strict_input(&request, r#"{"day":1,"day":2}"#).expect_err("a repeated key is refused");
         let (message, _envelope) = failed_node(node_fails(&request, error));
@@ -751,16 +749,13 @@ mod tests {
     }
 
     #[test]
-    fn a_workflow_that_the_app_does_not_list_fails_to_load() {
+    fn a_builder_that_the_app_does_not_list_fails_to_load() {
         let (message, failure_result) = failed_node(answered(ChildSpecAnswer::NotListed));
         assert!(
             message.starts_with("[CHILD_GRAPH_LOAD_FAILED]"),
             "{message}"
         );
-        assert!(
-            failure_result.contains("tests.report.v1"),
-            "{failure_result}"
-        );
+        assert!(failure_result.contains("daily_report"), "{failure_result}");
     }
 
     #[test]

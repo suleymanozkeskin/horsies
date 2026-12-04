@@ -572,15 +572,15 @@ describe("the child spec source", () => {
   const facts = { taskOptionsText: () => "{}", queueClass: () => "standard_30d", queuePriority: () => 100 };
 
   test("a listed child with params that decode: its spec data", () => {
-    const answer = childSpecAnswer(registry(), facts, { definitionKey: "child", inputText: '{"n":1}' });
+    const answer = childSpecAnswer(registry(), facts, { builderName: "child", inputText: '{"n":1}' });
 
     assert.equal(answer.kind, "built");
     assert(answer.kind === "built" && answer.specData.startsWith('{"data_version":1,"name":"child"'));
   });
 
   test("each other answer: notListed, memberRefused, paramsUndecodable, buildFailed", () => {
-    const answer = (definitionKey: string, inputText: string) =>
-      childSpecAnswer(registry(), facts, { definitionKey, inputText });
+    const answer = (builderName: string, inputText: string) =>
+      childSpecAnswer(registry(), facts, { builderName, inputText });
 
     assert.deepEqual(answer("none", "{}"), { kind: "notListed" });
     assert.deepEqual(answer("child", '{"n":1,"x":2}'), {
