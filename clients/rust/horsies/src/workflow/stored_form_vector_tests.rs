@@ -2,8 +2,8 @@
 //! (`core/tests/fixtures/stored_forms/workflow_spec_data.json`)
 //! through the client's DSL and `spec_data_text`: a spec built with the DSL
 //! gives Python's text, or the vector's recorded `rust_drift`. The vector
-//! `members_of_every_kind` (args_from, workflow context, encoded options, a
-//! sub-workflow node) is read by the core's test; the DSL writes those
+//! `members_of_every_kind` (args_from, graph context, encoded options, a
+//! child graph node) is read by the core's test; the DSL writes those
 //! members with the same keys in the same order (`spec_data.rs`).
 //!
 //! The vectors hold Python's definition keys. The client writes the
@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use super::node::tests::{add, task_node, test_builder, ChargeInput};
 use super::spec::BuiltSpec;
 use super::spec_data::spec_data_text;
-use super::{SuccessCase, SuccessPolicy};
+use super::{AllowFailed, SuccessCase, SuccessPolicy};
 use crate::stored_form_vectors::{vector_file, RustCase, RustDrift};
 use crate::{AppConfig, CustomQueueConfig, OnError, QueueMode};
 
@@ -175,6 +175,52 @@ fn non_ascii_text() {
     assert_vector(
         "non_ascii_text",
         "tests.ünïcode.v1",
+        spec.built(),
+        &config(),
+    );
+}
+
+/// A node that runs after its dependency ended, failed or skipped
+/// (`AllowFailed::All`): Python's text.
+#[test]
+fn allow_failed_all() {
+    let mut builder = test_builder("tolerant");
+    let charged = add(&mut builder, charge().node_id("charge"));
+    let notify = add(
+        &mut builder,
+        charge()
+            .node_id("notify")
+            .waits_for(charged)
+            .allow_failed_dependencies(AllowFailed::All),
+    );
+    let spec = builder.finish(notify).unwrap();
+    assert_vector(
+        "allow_failed_all",
+        "tests.tolerant.v1",
+        spec.built(),
+        &config(),
+    );
+}
+
+/// A node that tolerates the failure of one of its two dependencies
+/// (`AllowFailed::Only`): Python's text, with the list of node indexes.
+#[test]
+fn allow_failed_only() {
+    let mut builder = test_builder("tolerant");
+    let charged = add(&mut builder, charge().node_id("charge"));
+    let reserved = add(&mut builder, charge().node_id("reserve"));
+    let notify = add(
+        &mut builder,
+        charge()
+            .node_id("notify")
+            .waits_for(charged)
+            .waits_for(reserved)
+            .allow_failed_dependencies(AllowFailed::Only(vec![charged.into()])),
+    );
+    let spec = builder.finish(notify).unwrap();
+    assert_vector(
+        "allow_failed_only",
+        "tests.tolerant.v1",
         spec.built(),
         &config(),
     );

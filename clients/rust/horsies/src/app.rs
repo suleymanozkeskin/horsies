@@ -368,11 +368,11 @@ impl Horsies {
     }
 
     /// The findings of the workflow check (Python's check of the registered
-    /// workflows): each definition without params and each check case of a
-    /// workflow builder, built, checked against the registered definitions
-    /// and the app's queues, and walked into its sub-workflows; a nesting
-    /// is reported only when it reaches the depth limit for certain. Empty
-    /// when every workflow passes.
+    /// graph workflow builders): each builder without input and each check
+    /// case, built, checked against the registered builders and the app's
+    /// queues, and walked into its child graphs; a nesting is reported only
+    /// when it reaches the depth limit for certain. A builder with input and
+    /// no check case is `HRS-027`. Empty when every builder passes.
     ///
     /// The sends of this process are suppressed while the check runs, so a
     /// check case that sends writes nothing (Python

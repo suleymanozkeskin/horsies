@@ -16,6 +16,7 @@
 use std::any::TypeId;
 use std::sync::Arc;
 
+use horsies_core::core::codec::to_json_bytes_strict;
 use horsies_core::core::workflow::validate_start_retry;
 use horsies_core::{RunStartError, StartRefusalCause};
 use serde::de::DeserializeOwned;
@@ -24,7 +25,8 @@ use uuid::Uuid;
 
 use super::child_node::GraphWorkflowNode;
 use super::handle::GraphWorkflowHandle;
-use super::node::{whole_input, TypeTag};
+use super::input::case_input;
+use super::node::TypeTag;
 use super::registry::{CheckCase, RegisteredBuilder, NO_INPUT_TEXT};
 use super::spec::{GraphWorkflowSpec, GraphWorkflowSpecBuilder};
 use super::start::{new_workflow_id, WorkflowStarter};
@@ -210,7 +212,8 @@ where
 /// A graph workflow builder with its check cases, before it registers
 /// (Python `@app.graph_workflow_builder` with `add_check_case`). The
 /// attribute `#[horsies::graph_workflow_builder]` makes one with its
-/// generated `registration()`.
+/// generated `registration()`. A builder with input needs at least one
+/// check case: `app.check()` reports one without (`HRS-027`).
 pub struct GraphWorkflowBuilderRegistration<I, T> {
     name: String,
     build: UserBuild<I, T>,
@@ -284,10 +287,14 @@ where
 }
 
 /// The check case `input` of the builder `builder_name`, encoded as the
-/// input text of a child graph node: `{}` for `()`.
+/// input text of a child graph node: `{}` for `()`. A member that holds a
+/// dependency result (a `TaskOutcome` field) is kept as its result envelope
+/// and named in the case's result members, so the build reads it as it
+/// reads an `args_from` member (Python passes the outcome to the builder).
 ///
 /// Errors: `GRAPH_CHECK_CASE_INVALID` (HRS-028) for an input that does
-/// not encode as a JSON object. Pure.
+/// not encode as a JSON object, or a member, other than a result, that
+/// breaks a rule of a user value. Pure.
 fn encode_case<I>(builder_name: &str, input: &I) -> Result<CheckCase, HorsiesError>
 where
     I: Serialize + DeserializeOwned + 'static,
@@ -298,20 +305,26 @@ where
         return Ok(CheckCase {
             builder_name: builder_name.to_owned(),
             input_text: NO_INPUT_TEXT.to_owned(),
+            result_members: Vec::new(),
         });
     }
-    let owner = format!("check case of graph workflow builder '{builder_name}'");
-    match whole_input(&owner, input) {
-        Ok(encoded) => Ok(CheckCase {
-            builder_name: builder_name.to_owned(),
-            input_text: encoded.to_text(),
-        }),
-        Err(refused) => Err(HorsiesError::new(format!(
+    let refused = |note: String| {
+        HorsiesError::new(format!(
             "graph workflow builder '{builder_name}' has a check case that does not encode"
         ))
         .with_code(HorsiesErrorCode::GraphCheckCaseInvalid)
-        .with_note(refused.to_string())),
-    }
+        .with_note(note)
+    };
+    let bytes = to_json_bytes_strict(input)
+        .map_err(|error| refused(format!("input {}: {error}", std::any::type_name::<I>())))?;
+    let text = String::from_utf8(bytes)
+        .map_err(|_| refused("the encoded input is not UTF-8".to_owned()))?;
+    let case = case_input(&text).map_err(|refusal| refused(refusal.to_string()))?;
+    Ok(CheckCase {
+        builder_name: builder_name.to_owned(),
+        input_text: case.text,
+        result_members: case.result_members,
+    })
 }
 
 impl Horsies {
@@ -319,8 +332,9 @@ impl Horsies {
     /// with no check case, and return the builder (Python
     /// `@app.graph_workflow_builder("name")`). The closure form of the
     /// attribute `#[horsies::graph_workflow_builder]`, for builders whose
-    /// names are computed. For check cases, use
-    /// [`GraphWorkflowBuilderRegistration`].
+    /// names are computed. For a builder with input, `app.check()` reports
+    /// `HRS-027`: register it with [`GraphWorkflowBuilderRegistration`] and
+    /// a check case.
     ///
     /// Errors: the refusals of [`GraphWorkflowBuilderRegistration::register`].
     pub fn register_graph_workflow_builder<I, T, F>(

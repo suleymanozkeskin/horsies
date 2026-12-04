@@ -357,9 +357,16 @@ pub fn sub_slow(
     g.finish(child)
 }
 
+/// A failed upstream result for the check cases of the builders that take
+/// one (Python `Failed(TaskError(code='E2E_CHECK', ...))`).
+fn failed_check_value() -> TaskOutcome<i64, WfCode> {
+    TaskOutcome::Failed(TaskError::custom(WfCode::E2eUpstreamFail, "check case"))
+}
+
 /// Register the child graph tasks, then the builders: a builder without
 /// input builds its spec when it registers, from the nodes of registered
-/// tasks.
+/// tasks. A builder with input registers with check cases (Python
+/// `add_check_case`), so the check at the worker start builds it.
 pub fn register(app: &mut horsies::Horsies) -> Result<(), HorsiesError> {
     let _int_ok = sub_int_ok::register(app)?;
     let _int_fail = sub_int_fail::register(app)?;
@@ -371,10 +378,41 @@ pub fn register(app: &mut horsies::Horsies) -> Result<(), HorsiesError> {
     let _fail = sub_fail::register(app)?;
     let _nested_ok = sub_nested_ok_middle::register(app)?;
     let _nested_fail = sub_nested_fail_middle::register(app)?;
-    let _param = sub_param::register(app)?;
-    let _failed_input = sub_failed_input::register(app)?;
-    let _label = sub_label::register(app)?;
-    let _typed_kwarg = sub_typed_kwarg::register(app)?;
-    let _slow = sub_slow::register(app)?;
+    let _param = sub_param::registration()
+        .add_check_case(sub_param::Input {
+            value: TaskOutcome::Succeeded(1),
+        })
+        .add_check_case(sub_param::Input {
+            value: failed_check_value(),
+        })
+        .register(app)?;
+    let _failed_input = sub_failed_input::registration()
+        .add_check_case(sub_failed_input::Input {
+            value: TaskOutcome::Succeeded(1),
+        })
+        .add_check_case(sub_failed_input::Input {
+            value: failed_check_value(),
+        })
+        .register(app)?;
+    let _label = sub_label::registration()
+        .add_check_case(sub_label::Input {
+            label: "check".to_owned(),
+            value: TaskOutcome::Succeeded(1),
+        })
+        .register(app)?;
+    let _typed_kwarg = sub_typed_kwarg::registration()
+        .add_check_case(sub_typed_kwarg::Input {
+            pet: Pet::Dog {
+                name: "Ada".to_owned(),
+                bark_volume: 7,
+            },
+        })
+        .register(app)?;
+    let _slow = sub_slow::registration()
+        .add_check_case(sub_slow::Input {
+            value: "slow_child".to_owned(),
+            delay_ms: 1_000,
+        })
+        .register(app)?;
     Ok(())
 }

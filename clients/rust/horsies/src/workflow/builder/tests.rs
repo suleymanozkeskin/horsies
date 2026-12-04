@@ -244,6 +244,72 @@ fn builders_of_a_user_factory_register_and_pass_the_check() {
     assert!(app.check().is_ok());
 }
 
+/// A builder with input and no check case registers, and the app's check
+/// reports it (`HRS-027`, Python `_check_one_builder`): the check has no
+/// input to build it with.
+#[test]
+fn a_builder_without_a_case_is_refused() {
+    let mut app = app();
+    let _builder = app
+        .register_graph_workflow_builder("regional", regional)
+        .unwrap();
+    let findings = app.workflow_check_findings();
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(
+        findings[0].code,
+        Some(HorsiesErrorCode::GraphCheckCasesRequired)
+    );
+    let text = findings[0].to_string();
+    assert!(text.contains("'regional'"), "{text}");
+    assert!(app.check().is_err());
+}
+
+/// The input of a builder that reads the result of an upstream node.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Upstream {
+    total: crate::TaskOutcome<u32, std::convert::Infallible>,
+}
+
+/// A check case whose input holds a dependency result builds: the build
+/// reads the result as it reads an `args_from` member (Python passes the
+/// outcome to the builder). Each outcome reaches the build.
+#[test]
+fn a_check_case_with_a_dependency_result_builds() {
+    use std::sync::Mutex;
+
+    let mut app = app();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let seen_in_build = Arc::clone(&seen);
+    let _builder = GraphWorkflowBuilderRegistration::new(
+        "after_total",
+        move |g: GraphWorkflowSpecBuilder, input: Upstream| {
+            let outcome = match input.total {
+                crate::TaskOutcome::Succeeded(total) => total.to_string(),
+                crate::TaskOutcome::Failed(error) => error.code().as_str().to_owned(),
+            };
+            seen_in_build.lock().unwrap().push(outcome);
+            regional(g, region("eu"))
+        },
+    )
+    .add_check_case(Upstream {
+        total: crate::TaskOutcome::Succeeded(3),
+    })
+    .add_check_case(Upstream {
+        total: crate::TaskOutcome::Failed(crate::TaskError::built_in(
+            horsies_core::OutcomeCode::UpstreamSkipped,
+            "check case",
+        )),
+    })
+    .register(&mut app)
+    .unwrap();
+    let findings = app.workflow_check_findings();
+    assert!(findings.is_empty(), "{findings:?}");
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec!["3".to_owned(), "UPSTREAM_SKIPPED".to_owned()]
+    );
+}
+
 /// The app's check builds each check case of a registration: one finding
 /// for the case whose build refuses.
 #[test]

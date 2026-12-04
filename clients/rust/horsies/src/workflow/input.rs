@@ -9,6 +9,7 @@
 
 use horsies_core::core::codec::user_value::is_engine_key;
 use horsies_core::core::codec::{check_json_text_with, TextRule};
+use horsies_core::core::task::result::TASK_RESULT_ENVELOPE_KEY;
 use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_json::value::RawValue;
@@ -138,6 +139,64 @@ impl NodeInput {
     }
 }
 
+/// The input of a check case: the object text, and the names of the
+/// members that hold a dependency result (a `TaskOutcome` field). The build
+/// reads those members as it reads the `args_from` members of a child graph
+/// node.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CaseInput {
+    pub(crate) text: String,
+    pub(crate) result_members: Vec<String>,
+}
+
+/// The check case input of the object text `text`. A member whose value is
+/// a dependency result envelope (an object whose first key is
+/// `__h_task_result__`) is a result member, kept as written, after the
+/// other members; every other member follows the rules of a user value, as
+/// in [`NodeInput::from_object_text`].
+///
+/// Pure. Errors: the refusals of [`NodeInput::from_object_text`].
+pub(crate) fn case_input(text: &str) -> Result<CaseInput, InputRefused> {
+    check_json_text_with(text, TextRule::Stored)
+        .map_err(|refused| InputRefused::Unreadable(refused.to_string()))?;
+    if !text.trim_start().starts_with('{') {
+        return Err(InputRefused::NotAnObject);
+    }
+    let members =
+        read_members(text).map_err(|error| InputRefused::Unreadable(error.to_string()))?;
+    let mut input = NodeInput::empty();
+    let mut results: Vec<(String, Box<RawValue>)> = Vec::new();
+    for (name, value) in members {
+        match (is_result_envelope(&value), is_engine_key(&name)) {
+            (true, false) => results.push((name, value)),
+            (true, true) => return Err(InputRefused::EngineKey(name)),
+            (false, _) => input.set_member(&name, value)?,
+        }
+    }
+    let extra = results
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.get()))
+        .collect::<Vec<(&str, &str)>>();
+    Ok(CaseInput {
+        text: input.text_with(&extra),
+        result_members: results.into_iter().map(|(name, _)| name).collect(),
+    })
+}
+
+/// Whether `value` is a dependency result envelope: an object whose first
+/// key is the envelope key that only the engine writes. Pure.
+fn is_result_envelope(value: &RawValue) -> bool {
+    let text = value.get();
+    match text.trim_start().starts_with('{') {
+        false => false,
+        true => read_members(text).is_ok_and(|members| {
+            members
+                .first()
+                .is_some_and(|(key, _)| key == TASK_RESULT_ENVELOPE_KEY)
+        }),
+    }
+}
+
 /// `name` as a JSON string.
 fn quoted(name: &str) -> String {
     serde_json::to_string(name)
@@ -249,6 +308,42 @@ mod tests {
             .set_member("a", raw(r#"{"__builtin_task_code__": 1}"#))
             .is_err());
         assert_eq!(input.to_text(), "{}");
+    }
+
+    /// A member that holds a result envelope is a result member, kept as
+    /// written after the other members; the other members keep the rules of
+    /// a user value.
+    #[test]
+    fn a_case_input_keeps_its_result_members_apart() {
+        let case =
+            case_input(r#"{"value":{"__h_task_result__":true,"ok":1,"err":null},"label":"eu"}"#)
+                .unwrap();
+        assert_eq!(
+            case.text,
+            r#"{"label":"eu","value":{"__h_task_result__":true,"ok":1,"err":null}}"#
+        );
+        assert_eq!(case.result_members, vec!["value".to_owned()]);
+        let plain = case_input(r#"{"label":"eu"}"#).unwrap();
+        assert_eq!(plain.text, r#"{"label":"eu"}"#);
+        assert!(plain.result_members.is_empty());
+    }
+
+    #[test]
+    fn a_case_input_refuses_what_a_node_input_refuses() {
+        assert_eq!(case_input("3").unwrap_err(), InputRefused::NotAnObject);
+        assert!(matches!(
+            case_input(r#"{"a": 1, "a": 2}"#),
+            Err(InputRefused::Unreadable(_))
+        ));
+        let nested = case_input(r#"{"a": {"b": {"__h_task_result__": true}}}"#);
+        assert!(
+            matches!(nested, Err(InputRefused::Unreadable(_))),
+            "{nested:?}"
+        );
+        assert_eq!(
+            case_input(r#"{"__h_x": {"__h_task_result__": true}}"#).unwrap_err(),
+            InputRefused::EngineKey("__h_x".to_owned())
+        );
     }
 
     #[test]

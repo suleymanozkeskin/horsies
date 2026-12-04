@@ -5,11 +5,12 @@
 //! Python's does. The config and each registration were checked when the
 //! app was built; the check adds what needs the whole app:
 //!
-//! 1. Workflows: each workflow definition without params and each check
-//!    case of a workflow builder, built and checked against the registered
-//!    definitions and the app's queues, and walked into its sub-workflows;
-//!    a nesting is refused only when it reaches the depth limit for certain
-//!    (Python's phases 3.1 and 3.2).
+//! 1. Workflows: each graph workflow builder without input and each check
+//!    case, built and checked against the registered builders and the
+//!    app's queues, and walked into its child graphs; a nesting is refused
+//!    only when it reaches the depth limit for certain; a builder with input
+//!    and no check case is refused (`HRS-027`) (Python's phases 3.1 and
+//!    3.2).
 //! 2. Task options: the rules of each registered task's options that the
 //!    task attribute checks at compile time, for a task registered by hand,
 //!    and Python's text rule of each `retry_for` code

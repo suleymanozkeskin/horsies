@@ -79,7 +79,13 @@ fn build_app() -> Result<Horsies, HorsiesError> {
     let mut app = Horsies::new(config)?;
     let _fetch_sales = fetch_sales::register(&mut app)?;
     let _format_report = format_report::register(&mut app)?;
-    let _regional_report = regional_report::register(&mut app)?;
+    // A builder with input needs a check case: `check` and the worker
+    // start build the spec from it.
+    let _regional_report = regional_report::registration()
+        .add_check_case(regional_report::Input {
+            region: "emea".to_owned(),
+        })
+        .register(&mut app)?;
     let _start_report = start_report::register(&mut app)?;
     Ok(app)
 }

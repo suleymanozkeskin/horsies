@@ -19,7 +19,7 @@
 //! reaches it for certain (Python's nesting check).
 
 use std::any::{Any, TypeId};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
@@ -189,12 +189,14 @@ where
     )
 }
 
-/// A check case of a registered builder: the builder name, and the encoded
-/// input that the check builds the spec from.
+/// A check case of a registered builder: the builder name, the encoded
+/// input that the check builds the spec from, and the members of that input
+/// that hold a dependency result (read as `args_from` members are).
 #[derive(Debug, Clone)]
 pub(crate) struct CheckCase {
     pub(crate) builder_name: String,
     pub(crate) input_text: String,
+    pub(crate) result_members: Vec<String>,
 }
 
 /// The registered builders and check cases.
@@ -314,7 +316,8 @@ impl WorkflowRegistry {
         client_spec(spec, &self.config)
     }
 
-    /// Python's check of the registered builders: the spec of each builder
+    /// Python's check of the registered builders: a builder with input and
+    /// no check case is reported (`HRS-027`); the spec of each builder
     /// without input and the spec of each check case is built, checked
     /// against the registry and the app's queues, and walked into its child
     /// graphs down to the depth limit. A nesting is reported only when it
@@ -328,7 +331,7 @@ impl WorkflowRegistry {
     /// [`MAX_CHECK_CHILD_GRAPH_BUILDS`].
     fn check_findings_within(&self, build_bound: usize) -> Vec<HorsiesError> {
         let registered = self.read();
-        let mut findings = Vec::new();
+        let mut findings = cases_required_findings(&registered);
         let roots = registered
             .builders
             .values()
@@ -341,7 +344,7 @@ impl WorkflowRegistry {
             let built = registered
                 .builders
                 .get(&case.builder_name)
-                .map(|builder| builder.spec_from(&case.input_text, &[]));
+                .map(|builder| builder.spec_from(&case.input_text, &case.result_members));
             match built {
                 Some(Ok(spec)) => self.check_root(&registered, &spec, build_bound, &mut findings),
                 Some(Err(refused)) => findings.push(case_finding(&case.builder_name, refused)),
@@ -618,6 +621,44 @@ fn case_finding(builder_name: &str, refused: InputBuildRefused) -> HorsiesError 
         .with_note(text)
         .with_help("graph workflow builders must return a spec or a HorsiesError"),
     }
+}
+
+/// The finding of each builder with input that has no check case: the
+/// check has no input to build it with (`GRAPH_CHECK_CASES_REQUIRED`,
+/// HRS-027; Python `_check_one_builder`). A builder without input needs no
+/// case: the check builds its one spec. Pure.
+fn cases_required_findings(registered: &Registered) -> Vec<HorsiesError> {
+    let with_cases = registered
+        .check_cases
+        .iter()
+        .map(|case| case.builder_name.as_str())
+        .collect::<BTreeSet<&str>>();
+    registered
+        .builders
+        .values()
+        .filter_map(|builder| match &builder.kind {
+            BuilderKind::WithoutInput(_) => None,
+            BuilderKind::WithInput(_) => match with_cases.contains(builder.name.as_str()) {
+                true => None,
+                false => Some(cases_required(builder)),
+            },
+        })
+        .collect()
+}
+
+/// The finding of the builder with input `builder`, which has no check
+/// case (HRS-027). Pure.
+fn cases_required(builder: &RegisteredBuilder) -> HorsiesError {
+    HorsiesError::new(format!(
+        "graph workflow builder '{}' has no check case",
+        builder.name
+    ))
+    .with_code(HorsiesErrorCode::GraphCheckCasesRequired)
+    .with_note(format!("input type: {}", builder.input_type.name()))
+    .with_help(
+        "register the builder with a check case: registration().add_check_case(input), or \
+         GraphWorkflowBuilderRegistration::new(name, build).add_check_case(input)",
+    )
 }
 
 /// The registry answers the core's child builds. The answer is ready when

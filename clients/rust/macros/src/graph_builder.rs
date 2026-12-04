@@ -113,7 +113,8 @@ fn builder_module(
             }
 
             /// Register the builder on `app` with no check case and return
-            /// it.
+            /// it. For a builder with input, `app.check()` then reports
+            /// `HRS-027`: register it with `registration()` and a check case.
             ///
             /// Errors: the refusals of
             /// `GraphWorkflowBuilderRegistration::register`.

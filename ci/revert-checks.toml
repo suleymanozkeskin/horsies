@@ -2324,8 +2324,9 @@ timeout_minutes = 10
 # ---- Rust graph workflow builders: the registry by builder name, the typed lookup, the check cases ----
 # Each mutation removes one rule of the Rust client's graph workflow builders: the child build finds its builder by
 # the stored builder name, a builder name registers once, `finish` refuses an output node of another spec builder,
-# the typed lookup compares the input and output types, a child graph node needs a builder of its own types, and the
-# check builds each check case.
+# the typed lookup compares the input and output types, a child graph node needs a builder of its own types, the
+# check builds each check case, the check reports a builder with input and no check case, and a check case keeps a
+# dependency result as a result member.
 
 [[check]]
 id = "rust-graph-child-build-finds-the-builder-by-name"
@@ -2391,6 +2392,25 @@ replace = '        for case in registered.check_cases.iter().take(0) {'
 command = 'cargo test -p horsies --lib -- workflow::builder::tests::the_check_builds_each_check_case --exact'
 expect = "fail"
 timeout_minutes = 30
+
+[[check]]
+id = "rust-graph-builder-with-input-needs-a-check-case"
+file = "clients/rust/horsies/src/workflow/registry.rs"
+find = '            BuilderKind::WithInput(_) => match with_cases.contains(builder.name.as_str()) {'
+replace = '            BuilderKind::WithInput(_) => match with_cases.contains(builder.name.as_str()) || true {'
+command = 'cargo test -p horsies --lib -- workflow::builder::tests::a_builder_without_a_case_is_refused --exact'
+expect = "fail"
+timeout_minutes = 30
+
+[[check]]
+id = "rust-graph-check-case-keeps-a-dependency-result"
+file = "clients/rust/horsies/src/workflow/input.rs"
+find = '            (true, false) => results.push((name, value)),'
+replace = '            (true, false) => input.set_member(&name, value)?,'
+command = 'cargo test -p horsies --lib -- workflow::builder::tests::a_check_case_with_a_dependency_result_builds --exact'
+expect = "fail"
+timeout_minutes = 30
+
 # ---- Graph check codes: the numbers and categories of the codes that the graph names add ----
 # The mutation gives HRS-042 another number, so the number test refuses it.
 [[check]]
@@ -2441,6 +2461,15 @@ file = "clients/rust/horsies/src/workflow/spec.rs"
 find = '                .collect::<BTreeSet<usize>>()'
 replace = '                .collect::<Vec<usize>>()'
 command = 'cargo test -p horsies --lib -- workflow::spec::tests::allow_failed_only_is_built_as_sorted_indexes_without_repeats --exact'
+expect = "fail"
+timeout_minutes = 30
+
+[[check]]
+id = "rust-graph-allow-failed-variant-writes-its-kind"
+file = "clients/rust/horsies/src/workflow/spec_data.rs"
+find = '        NodeTolerance::All => json!({"kind": "ALL"}),'
+replace = '        NodeTolerance::All => json!({"kind": "NONE"}),'
+command = 'cargo test -p horsies --lib -- workflow::spec_data::tests::allow_failed_all_is_stored_as_kind_all --exact'
 expect = "fail"
 timeout_minutes = 30
 

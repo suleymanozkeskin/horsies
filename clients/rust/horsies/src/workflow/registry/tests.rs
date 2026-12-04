@@ -169,6 +169,26 @@ fn root_spec(child: &'static str) -> BuiltSpec {
     }
 }
 
+/// The codes of the check of the one root [`root`] with the child `child`,
+/// with a walk of at most `build_bound` child builds (Python
+/// `_check_one_builder(root)`). The findings of the other builders, as
+/// `HRS-027` for a child builder with input and no check case, are not in
+/// it.
+fn root_codes(
+    registry: &WorkflowRegistry,
+    child: &'static str,
+    build_bound: usize,
+) -> Vec<Option<HorsiesErrorCode>> {
+    let mut findings = Vec::new();
+    registry.check_root(
+        &registry.read(),
+        &root_spec(child),
+        build_bound,
+        &mut findings,
+    );
+    codes(&findings)
+}
+
 /// A builder name registers once (`HRS-303`); the registry finds it by its
 /// name.
 #[test]
@@ -534,8 +554,10 @@ fn an_input_field_with_no_member_fails_the_build_with_the_decode_text() {
 fn a_nesting_that_ends_has_no_finding() {
     let registry = registry();
     registry.register(countdown(), Vec::new()).unwrap();
-    registry.register(root("countdown"), Vec::new()).unwrap();
-    assert_eq!(codes(&registry.check_findings()), Vec::new());
+    assert_eq!(
+        root_codes(&registry, "countdown", MAX_CHECK_CHILD_GRAPH_BUILDS),
+        Vec::new()
+    );
 }
 
 /// A recursive builder whose child waits for a node stays valid: results
@@ -544,17 +566,18 @@ fn a_nesting_that_ends_has_no_finding() {
 fn a_repeat_after_a_dependency_has_no_finding() {
     let registry = registry();
     registry.register(waiting(), Vec::new()).unwrap();
-    registry.register(root("waiting"), Vec::new()).unwrap();
-    assert_eq!(codes(&registry.check_findings()), Vec::new());
+    assert_eq!(
+        root_codes(&registry, "waiting", MAX_CHECK_CHILD_GRAPH_BUILDS),
+        Vec::new()
+    );
 }
 
 #[test]
 fn a_repeat_with_the_same_input_at_once_is_reported() {
     let registry = registry();
     registry.register(mirror(), Vec::new()).unwrap();
-    registry.register(root("mirror"), Vec::new()).unwrap();
     assert_eq!(
-        codes(&registry.check_findings()),
+        root_codes(&registry, "mirror", MAX_CHECK_CHILD_GRAPH_BUILDS),
         vec![Some(HorsiesErrorCode::GraphChildGraphSelfNesting)]
     );
 }
@@ -563,9 +586,8 @@ fn a_repeat_with_the_same_input_at_once_is_reported() {
 fn a_nesting_past_the_depth_limit_at_once_is_reported() {
     let registry = registry();
     registry.register(countup(), Vec::new()).unwrap();
-    registry.register(root("countup"), Vec::new()).unwrap();
     assert_eq!(
-        codes(&registry.check_findings()),
+        root_codes(&registry, "countup", MAX_CHECK_CHILD_GRAPH_BUILDS),
         vec![Some(HorsiesErrorCode::GraphChildGraphDepthLimit)]
     );
 }
@@ -577,9 +599,8 @@ const SMALL_BUILD_BOUND: usize = 5;
 fn a_walk_past_the_bound_of_builds_stops_with_one_finding() {
     let registry = registry();
     registry.register(fanout(), Vec::new()).unwrap();
-    registry.register(root("fanout"), Vec::new()).unwrap();
     assert_eq!(
-        codes(&registry.check_findings_within(SMALL_BUILD_BOUND)),
+        root_codes(&registry, "fanout", SMALL_BUILD_BOUND),
         vec![Some(HorsiesErrorCode::GraphCheckBuildLimit)]
     );
 }
@@ -614,6 +635,7 @@ fn refused_case(registry: &WorkflowRegistry, name: &str, error: HorsiesError) {
     let case = CheckCase {
         builder_name: name.to_owned(),
         input_text: r#"{"n":1}"#.to_owned(),
+        result_members: Vec::new(),
     };
     registry.register(builder, vec![case]).unwrap();
 }
@@ -662,6 +684,7 @@ fn the_check_builds_each_check_case() {
     let case = |input: &str| CheckCase {
         builder_name: "countdown".to_owned(),
         input_text: input.to_owned(),
+        result_members: Vec::new(),
     };
     registry
         .register(
@@ -730,6 +753,7 @@ fn a_check_case_that_panics_is_reported() {
     let case = CheckCase {
         builder_name: "panicking".to_owned(),
         input_text: r#"{"n": 4}"#.to_owned(),
+        result_members: Vec::new(),
     };
     registry.register(panicking(), vec![case]).unwrap();
     assert_eq!(
