@@ -75,7 +75,7 @@ let handle = payment_flow::start(&app, order, true).await?;
 - The output node has one type, so the output type of the spec is fixed. Nodes that depend on a flag are nodes before it, not the output.
 - `waits_for(validate)` keeps the order when `reserve` is `false` and the list of reservations is empty.
 - `finish` checks the spec before anything is written. A cycle cannot be built: a node refers only to nodes that the builder returned before.
-- A builder with input has no spec until it gets an input. `app.check()` cannot build it. Register check cases with `add_check_case`. See [Workflow API](/horsies/rust/concepts/workflows/workflow-api/#check-cases-of-a-builder-with-input).
+- A builder with input has no spec until it gets an input. `app.check()` cannot build it without a check case, and reports it (`HRS-027`). Register check cases with `add_check_case`. See [Workflow API](/horsies/rust/concepts/workflows/workflow-api/#check-cases-of-a-builder-with-input).
 
 ## Fan-Out (Parallel Execution)
 

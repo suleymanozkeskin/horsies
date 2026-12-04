@@ -239,7 +239,14 @@ fn register_checkout(
     let _charge_card = charge_card::register(app)?;
     let _write_invoice = write_invoice::register(app)?;
     let _send_receipt = send_receipt::register(app)?;
-    checkout_steps::register(app)
+    checkout_steps::registration()
+        .add_check_case(checkout_steps::Input {
+            order_id: "check".to_owned(),
+            customer_id: "check".to_owned(),
+            customer_email: "check@example.com".to_owned(),
+            amount_cents: 100,
+        })
+        .register(app)
 }
 
 async fn start_checkout(

@@ -40,7 +40,7 @@ fn region_report(
 - The attribute makes the input struct `region_report::Input { region }` and the field tokens `region_report::fields::region()`. The stored input has the keys of the parameter names.
 - The engine calls the function for each sub-workflow node that gives input, and can call it more than once for one node. Give it no side effects.
 - When the engine or the check builds a child, a panic of the function is a refusal of the build, with the panic text.
-- Register the builder with `region_report::register(&mut app)`, which returns a `GraphWorkflowBuilder<region_report::Input, NoGraphOutput>`. The builder also starts the workflow as a workflow of its own: see [Workflow API](/horsies/rust/concepts/workflows/workflow-api/#register-and-start).
+- Register the builder with `region_report::registration()`, a check case (`add_check_case`), and `register(&mut app)`, which returns a `GraphWorkflowBuilder<region_report::Input, NoGraphOutput>`. A builder with input and no check case is `HRS-027` at `app.check()`. The builder also starts the workflow as a workflow of its own: see [Workflow API](/horsies/rust/concepts/workflows/workflow-api/#register-and-start).
 
 ## Add a Sub-Workflow Node
 
@@ -201,8 +201,16 @@ use horsies::{Horsies, HorsiesError};
 fn register_reports(app: &mut Horsies) -> Result<(), HorsiesError> {
     let _fetch = fetch_report::register(app)?;
     let _list = list_regions::register(app)?;
-    let _region_report = region_report::register(app)?;
-    let _fan_out = region_fan_out::register(app)?;
+    let _region_report = region_report::registration()
+        .add_check_case(region_report::Input {
+            region: "eu".to_owned(),
+        })
+        .register(app)?;
+    let _fan_out = region_fan_out::registration()
+        .add_check_case(region_fan_out::Input {
+            regions: horsies::TaskOutcome::Succeeded(vec!["eu".to_owned()]),
+        })
+        .register(app)?;
     let _all_regions = all_regions::register(app)?;
     let _daily_regions = daily_regions::register(app)?;
     Ok(())

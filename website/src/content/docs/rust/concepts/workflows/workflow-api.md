@@ -86,7 +86,7 @@ The attribute makes a module with the name of the function. For a builder `x`:
 | `x::NAME` | The builder name |
 | `x::Input`, `x::fields::<name>()` | The input struct and the field tokens. Only for a builder with input parameters |
 | `x::registration()` | A `GraphWorkflowBuilderRegistration`: `add_check_case(input)`, then `register(&mut app)` |
-| `x::register(&mut app)` | Registers the builder with no check case. Returns `GraphWorkflowBuilder<x::Input, T>` |
+| `x::register(&mut app)` | Registers the builder with no check case. Returns `GraphWorkflowBuilder<x::Input, T>`. For a builder with input, `app.check()` then reports `HRS-027` |
 | `x::builder(&rt)` | The builder in the app of a `TaskRuntime` |
 | `x::build(&app, fields..)` | The `GraphWorkflowSpec<T>`. No start |
 | `x::start(&app, fields..)` | Builds and starts. Returns `GraphWorkflowHandle<T>` |
@@ -366,7 +366,7 @@ Both have `is_terminal()`. The transitions are on [Workflow Semantics](/horsies/
 
 ## Check Cases of a Builder With Input
 
-The check builds each builder without input. A builder with input has no spec to build until it gets an input: register check cases for it.
+The check builds each builder without input. A builder with input has no spec to build until it gets an input: register at least one check case for it. `app.check()` and the worker start report a builder with input and no check case (`HRS-027`).
 
 <!-- rust-check: alone -->
 ```rust
@@ -401,7 +401,7 @@ fn register_region_checks(app: &mut Horsies) -> Result<(), HorsiesError> {
 }
 ```
 
-`x::registration()` returns a `GraphWorkflowBuilderRegistration` with `add_check_case(input)` and `register(&mut app)`. For the closure form, use `GraphWorkflowBuilderRegistration::new(name, closure)`. `app.check()` builds and checks a spec from each case, and walks the child graphs of that spec. For each case, the builder gets a new spec builder of the app, then the case. A task body that builds the same spec at run time gets its builder from `x::builder(&rt)`. See [CLI Reference](/horsies/rust/cli/).
+`x::registration()` returns a `GraphWorkflowBuilderRegistration` with `add_check_case(input)` and `register(&mut app)`. For the closure form, use `GraphWorkflowBuilderRegistration::new(name, closure)`. `app.check()` builds and checks a spec from each case, and walks the child graphs of that spec. For an input that an `arg_from` gives at run time, the case holds the dependency result: `TaskOutcome::Succeeded(..)` or `TaskOutcome::Failed(..)`. For each case, the builder gets a new spec builder of the app, then the case. A task body that builds the same spec at run time gets its builder from `x::builder(&rt)`. See [CLI Reference](/horsies/rust/cli/).
 
 ## Things to Avoid
 

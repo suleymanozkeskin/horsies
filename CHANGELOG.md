@@ -9,59 +9,71 @@ and there is no migration contract between pre-1.0 versions.
 ## [Unreleased]
 
 - **Breaking: the Rust client builds graph workflows with registered
-  builders.** A builder is a function that takes a
-  `GraphWorkflowSpecBuilder` by value and the builder's inputs, and ends
-  with `g.finish(output)` (a `GraphWorkflowSpec<T>`) or
-  `g.finish_without_output()` (a `GraphWorkflowSpec<NoGraphOutput>`). The
-  attribute `#[horsies::graph_workflow_builder("name")]` registers such a
-  function and generates a module with `NAME`, `Input` and `fields` (for a
-  builder with inputs), `registration()`, `register(&mut app)`,
-  `builder(&runtime)`, `build(&app, ..)`, `start(&app, ..)`, `node()` and
-  `handle(&app, run_id)`. The closure form is
-  `app.register_graph_workflow_builder(name, |g, input| ..)`, for names
-  that a function computes. `GraphWorkflowBuilder<I, T>` builds, starts
-  (`start`, `start_with_id`, `resend_start`, and `blocking()`), makes child
-  graph nodes (`node()`, a `GraphWorkflowNode<I, T>`) and handles
-  (`handle(run_id)`). `app.graph_workflow_builder::<I, T>(name)` and
-  `runtime.graph_workflow_builder::<I, T>(name)` look a builder up by its
-  name and types (`GraphWorkflowBuilderNotFound::NotRegistered` or
-  `OtherTypes`). Check cases are typed:
+  builders.** A builder is a function that takes a `GraphWorkflowSpecBuilder`
+  by value and the builder's inputs, and ends with `g.finish(output)` (a
+  `GraphWorkflowSpec<T>`) or `g.finish_without_output()` (a
+  `GraphWorkflowSpec<NoGraphOutput>`). The attribute
+  `#[horsies::graph_workflow_builder("name")]` registers such a function and
+  generates a module with `NAME`, `Input` and `fields` (for a builder with
+  inputs), `registration()`, `register(&mut app)`, `builder(&runtime)`,
+  `build(&app, ..)`, `start(&app, ..)`, `node()` and `handle(&app, run_id)`. A
+  builder written with the attribute form stores its input as an object of its
+  named inputs. The closure form is
+  `app.register_graph_workflow_builder(name, |g, input| ..)`, for names that a
+  function computes. `GraphWorkflowBuilder<I, T>` builds, starts (`start`,
+  `start_with_id`, `resend_start`, and `blocking()`), makes child graph nodes
+  (`node()`, a `GraphWorkflowNode<I, T>`) and handles (`handle(run_id)`).
+  `app.graph_workflow_builder::<I, T>(name)` and
+  `runtime.graph_workflow_builder::<I, T>(name)` look a builder up by its name
+  and types (`GraphWorkflowBuilderNotFound::NotRegistered` or `OtherTypes`).
+  Check cases are typed:
   `GraphWorkflowBuilderRegistration::add_check_case(input)`; `app.check()`
-  builds each builder without input and each check case. The output type
-  of a spec is a type parameter, so a start whose handle type differs from
-  the spec is a compile error, not `HRS-025`. The builder name identifies
-  the graph: it is stored in the definition key slot of a run and of a
-  child graph node, and the definition key setter is gone. A duplicate
-  builder name is `HRS-303`; a child graph node of a builder that the app
-  does not register with the node's input and output types is `HRS-304`,
-  at start and at check. `AllowFailed` (`None`, `All`, `Only(nodes)`)
-  replaces the boolean of `allow_failed_dependencies`; `Only` needs join
-  all (`HRS-040`), lists dependencies of the node only (`HRS-041`) and
-  lists at least one node (`HRS-042`). Renamed: `WorkflowSpecBuilder` is
-  `GraphWorkflowSpecBuilder`, `WorkflowSpec` is `GraphWorkflowSpec<T>`,
-  `WorkflowHandle<T>` is `GraphWorkflowHandle<T>` (`workflow_id()` is
-  `run_id()`), `WorkflowReadError` is `GraphWorkflowReadError`
-  (`WorkflowNotFound` is `RunNotFound`, and the field `workflow_id` of each
-  variant is `run_id`), `WorkflowNodeInfo` is `GraphNodeInfo`
-  (`sub_workflow_id` and `sub_workflow_summary` are `child_run_id` and
-  `child_run_summary`), `NoWorkflowOutput` is `NoGraphOutput`,
-  `WorkflowContext` and `WorkflowContextError` are `GraphContext` and
-  `GraphContextError`, `workflow_context_from` is `graph_context_from`,
-  `#[derive(WorkflowInput)]` is `#[derive(GraphWorkflowInput)]`,
-  `WorkflowFunctionView` and `WorkflowTemplateView` are
-  `GraphWorkflowBuilderView`, and `WorkflowHandleView` is
-  `GraphWorkflowHandleView`. Removed: `WorkflowDefinition`,
-  `WorkflowDefinitionConfig`, `WorkflowFunction`, `WorkflowTemplate`,
-  `SubWorkflowNode`, `SubWorkflowParameters`,
+  builds each builder without input and each check case. A builder with input
+  and no check case is `HRS-027` at `app.check()` and at the worker start, as
+  in Python: `x::register(&mut app)` and `app.register_graph_workflow_builder`
+  register a builder with no check case. A check case of a builder whose input
+  reads a dependency result holds `TaskOutcome::Succeeded(..)` or
+  `TaskOutcome::Failed(..)`. The output type of a spec is a type parameter, so
+  a start whose handle type differs from the spec is a compile error, not
+  `HRS-025`. The builder name identifies the graph: it is stored in the
+  definition key slot of a run and of a child graph node, and the definition
+  key setter is gone. A duplicate builder name is `HRS-303`; a child graph
+  node of a builder that the app does not register with the node's input and
+  output types is `HRS-304`, at start and at check. `AllowFailed` (`None`,
+  `All`, `Only(nodes)`) replaces the boolean of `allow_failed_dependencies`
+  and is stored as written: `NONE`, `ALL`, or `ONLY` with the indexes of the
+  listed nodes. `Only` needs join all (`HRS-040`), lists dependencies of the
+  node only (`HRS-041`) and lists at least one node (`HRS-042`). Renamed:
+  `WorkflowSpecBuilder` is `GraphWorkflowSpecBuilder`, `WorkflowSpec` is
+  `GraphWorkflowSpec<T>`, `WorkflowHandle<T>` is `GraphWorkflowHandle<T>`
+  (`workflow_id()` is `run_id()`), `WorkflowReadError` is
+  `GraphWorkflowReadError` (`WorkflowNotFound` is `RunNotFound`, and the field
+  `workflow_id` of each variant is `run_id`), `WorkflowNodeInfo` is
+  `GraphNodeInfo` (`sub_workflow_id` and `sub_workflow_summary` are
+  `child_run_id` and `child_run_summary`), `NoWorkflowOutput` is
+  `NoGraphOutput`, `WorkflowContext` and `WorkflowContextError` are
+  `GraphContext` and `GraphContextError`, `workflow_context_from` is
+  `graph_context_from`, `#[derive(WorkflowInput)]` is
+  `#[derive(GraphWorkflowInput)]`, `WorkflowFunctionView` and
+  `WorkflowTemplateView` are `GraphWorkflowBuilderView`, and
+  `WorkflowHandleView` is `GraphWorkflowHandleView`. Removed:
+  `WorkflowDefinition`, `WorkflowDefinitionConfig`, `WorkflowFunction`,
+  `WorkflowTemplate`, `SubWorkflowNode`, `SubWorkflowParameters`,
   `WorkflowCheckBuilderRegistration`, `app.workflow_builder`,
   `app.check_workflow_builder`, `app.register_workflow_definition`,
-  `app.register_workflow_definition_with`, `app.start`,
-  `app.start_with_id`, `app.start_workflow`, `app.start_workflow_with`,
-  `app.workflow_handle`, the same starts on `app.blocking()`,
-  `runtime.workflow_builder`, `runtime.start`, `runtime.start_with_id`,
+  `app.register_workflow_definition_with`, `app.start`, `app.start_with_id`,
+  `app.start_workflow`, `app.start_workflow_with`, `app.workflow_handle`, the
+  same starts on `app.blocking()`, `runtime.workflow_builder`,
+  `runtime.start`, `runtime.start_with_id`,
   `WorkflowSpecBuilder::definition_key`, `WorkflowSpecBuilder::output` and
-  `WorkflowSpecBuilder::build`. The task attribute flag `workflow_context`
-  and the task parameter name `workflow_context` stay.
+  `WorkflowSpecBuilder::build`. The task attribute flag `workflow_context` and
+  the task parameter name `workflow_context` stay. Runs in flight: a run
+  started before the upgrade stores the old definition key of each of its
+  child graph nodes. After the upgrade a child build finds its builder by name
+  only, so the build of such a node fails (`CHILD_GRAPH_LOAD_FAILED`), unless
+  a builder is registered with the old key as its name. Let the runs with
+  child graph nodes finish before the upgrade, or register each builder with
+  its old key as its name.
 
 - **Breaking: graph names in the generated catalogs and the `check` codes.**
   The `HRS` codes keep their numbers and take the graph names of the sheet:

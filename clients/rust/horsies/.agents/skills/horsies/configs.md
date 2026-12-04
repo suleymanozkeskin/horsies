@@ -362,9 +362,10 @@ fn with_schedules(config: AppConfig) -> Result<AppConfig, Box<dyn std::error::Er
 
 The check stops at the first phase that refuses:
 
-1. Workflows: each definition without params and each check case of a
-   workflow builder, built and checked against the registered definitions
-   and the queues, with its sub-workflows.
+1. Workflows: each graph workflow builder without input and each check
+   case, built and checked against the registered builders and the queues,
+   with its child graphs. A builder with input and no check case is
+   `HRS-027`.
 2. Task options of each task registered by hand.
 3. Schedules (not for a worker): each enabled schedule's task, queue,
    input read-back and input size.

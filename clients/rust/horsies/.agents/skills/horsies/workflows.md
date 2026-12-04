@@ -98,7 +98,7 @@ The attribute makes a module of the same name as the function, with:
 | `x::NAME` | The builder name |
 | `x::Input`, `x::fields::<name>()` | The input struct and one field token per input parameter. Only for a builder with input parameters |
 | `x::registration()` | `GraphWorkflowBuilderRegistration<x::Input, T>`. Add check cases with `.add_check_case(x::Input { .. })`, then `.register(&mut app)?` |
-| `x::register(&mut app)?` | Registers with no check case. Returns `GraphWorkflowBuilder<x::Input, T>` (`GraphWorkflowBuilder<(), T>` for a builder with no input) |
+| `x::register(&mut app)?` | Registers with no check case. Returns `GraphWorkflowBuilder<x::Input, T>` (`GraphWorkflowBuilder<(), T>` for a builder with no input). For a builder with input, `check()` then reports `HRS-027` |
 | `x::builder(&rt)?` | The builder in the app of a `TaskRuntime`. `GraphWorkflowBuilderNotFound` when the app does not register it with these types |
 | `x::build(&app, fields..)?` | The `GraphWorkflowSpec<T>`. No start |
 | `x::start(&app, fields..).await?` | Builds and starts. Returns `GraphWorkflowHandle<T>` |
@@ -309,7 +309,7 @@ does not register yet (`HRS-302`).
 
 | Method | Returns |
 |---|---|
-| `x::register(&mut app)` | `Result<GraphWorkflowBuilder<x::Input, T>, HorsiesError>` |
+| `x::register(&mut app)` | `Result<GraphWorkflowBuilder<x::Input, T>, HorsiesError>`. For a builder with input, `check()` then reports `HRS-027` |
 | `x::registration().add_check_case(input).register(&mut app)` | The same, with check cases |
 | `app.register_graph_workflow_builder(name, closure)` | `Result<GraphWorkflowBuilder<I, T>, HorsiesError>` |
 | `GraphWorkflowBuilderRegistration::new(name, closure).add_check_case(input).register(&mut app)` | The closure form with check cases |
@@ -342,7 +342,14 @@ fn register_checkout(
     let _charge = charge_order::register(app)?;
     let _receipt = send_receipt::register(app)?;
     let _audit = audit_checkout::register(app)?;
-    checkout::register(app)
+    checkout::registration()
+        .add_check_case(checkout::Input {
+            order: Order {
+                order_id: "check".to_owned(),
+                total_cents: 100,
+            },
+        })
+        .register(app)
 }
 
 async fn run_checkout(
@@ -514,7 +521,9 @@ dependencies).
 ## Check Cases of a Builder With Input
 
 `check()` builds each builder with no input. A builder with input has no
-spec to build until it gets an input. Register check cases for it:
+spec to build until it gets an input. Register at least one check case for
+it: `check()` and the worker start report a builder with input and no check
+case (`HRS-027`).
 
 <!-- rust-check: skip partial -- fetch_report is a task that the file does not define -->
 ```rust
@@ -541,7 +550,9 @@ fn register_region_checks(app: &mut Horsies) -> Result<(), HorsiesError> {
 ```
 
 `check()` builds and checks a spec from each case, and walks the child
-graphs of that spec. For the closure form, use
+graphs of that spec. For an input that an `arg_from` gives at run time, the
+case holds the dependency result: `TaskOutcome::Succeeded(..)` or
+`TaskOutcome::Failed(..)`. For the closure form, use
 `GraphWorkflowBuilderRegistration::new(name, closure).add_check_case(input)`.
 A task body that builds the same spec at run time gets its builder from
 `region_fetch::builder(&rt)?`.
@@ -558,6 +569,7 @@ A task body that builds the same spec at run time gets its builder from
 | `HRS-020` | A missing parameter |
 | `HRS-021` | A parameter that both `set` and `arg_from` give |
 | `HRS-026` | An input that is not a JSON object |
+| `HRS-027` | `check()`: a builder with input and no check case |
 | `HRS-031` | A value that does not encode, does not read back, or has another type; a key that binds to no field, or a field with no value, inside the value of a parameter |
 | `HRS-034` | A priority outside 1 to 100 |
 | `HRS-036`, `HRS-037` | A child graph nesting that reaches the depth limit, or repeats at once |

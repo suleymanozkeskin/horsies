@@ -214,7 +214,7 @@ A schedule's `input` and a node's `input_json` use this form. A rename of a para
 
 ## Check the App
 
-`app.check()` builds and checks each workflow definition, each check case of a workflow builder, the task options of each task registered by hand, and each enabled schedule. It needs no database.
+`app.check()` builds and checks each graph workflow builder without input, each check case of a builder with input, the task options of each task registered by hand, and each enabled schedule. A builder with input and no check case is `HRS-027`. It needs no database.
 
 <!-- rust-check: skip partial -- build_app is the app builder of the user's binary -->
 ```rust
