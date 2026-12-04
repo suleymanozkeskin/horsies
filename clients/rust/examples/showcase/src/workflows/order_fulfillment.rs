@@ -3,7 +3,8 @@
 
 use chrono::{TimeZone, Utc};
 use horsies::{
-    graph_workflow_builder, GraphWorkflowSpec, GraphWorkflowSpecBuilder, HorsiesError, OnError,
+    graph_workflow_builder, AllowFailed, GraphWorkflowSpec, GraphWorkflowSpecBuilder, HorsiesError,
+    OnError,
 };
 
 use crate::domain::{Order, OrderLine, PaymentCapture};
@@ -90,7 +91,7 @@ pub fn order_fulfillment(
             .node_id("send_order_email")
             .set(send_order_email::fields::order_id(), order_id)?
             .arg_from(send_order_email::fields::capture(), capture)
-            .allow_failed_dependencies(true),
+            .allow_failed_dependencies(AllowFailed::All),
     )?;
     g.finish(capture)
 }

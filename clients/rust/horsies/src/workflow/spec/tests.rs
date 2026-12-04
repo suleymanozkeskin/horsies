@@ -260,6 +260,127 @@ fn a_quorum_outside_its_bounds_is_refused() {
     assert_eq!(code_of(builder), Some(HorsiesErrorCode::GraphInvalidJoin));
 }
 
+/// `AllowFailed::Only` lists at least one node (`HRS-042`).
+#[test]
+fn allow_failed_only_with_no_node_is_refused() {
+    let mut builder = test_builder("tolerance");
+    let charged = add(&mut builder, charge());
+    add(
+        &mut builder,
+        charge()
+            .waits_for(charged)
+            .allow_failed_dependencies(AllowFailed::Only(Vec::new())),
+    );
+    assert_eq!(
+        code_of(builder),
+        Some(HorsiesErrorCode::GraphAllowFailedOnlyEmpty)
+    );
+}
+
+/// `AllowFailed::Only` needs join all (`HRS-040`); `All` on an `any` join
+/// is accepted.
+#[test]
+fn allow_failed_only_on_a_join_that_is_not_all_is_refused() {
+    let mut builder = test_builder("tolerance");
+    let charged = add(&mut builder, charge());
+    add(
+        &mut builder,
+        charge()
+            .waits_for(charged)
+            .join_any()
+            .allow_failed_dependencies(AllowFailed::Only(vec![charged.into()])),
+    );
+    assert_eq!(
+        code_of(builder),
+        Some(HorsiesErrorCode::GraphAllowFailedOnlyRequiresJoinAll)
+    );
+
+    let mut builder = test_builder("tolerance");
+    let charged = add(&mut builder, charge());
+    add(
+        &mut builder,
+        charge()
+            .waits_for(charged)
+            .join_any()
+            .allow_failed_dependencies(AllowFailed::All),
+    );
+    let _spec = builder.finish_without_output().unwrap();
+}
+
+/// Each node that `AllowFailed::Only` lists is a dependency of the node
+/// (`HRS-041`).
+#[test]
+fn allow_failed_only_of_a_node_that_is_not_a_dependency_is_refused() {
+    let mut builder = test_builder("tolerance");
+    let charged = add(&mut builder, charge());
+    let other = add(&mut builder, charge());
+    add(
+        &mut builder,
+        charge()
+            .waits_for(charged)
+            .allow_failed_dependencies(AllowFailed::Only(vec![other.into()])),
+    );
+    let refused = refusal(builder);
+    assert_eq!(
+        refused.code,
+        Some(HorsiesErrorCode::GraphAllowFailedOnlyNotADependency)
+    );
+    assert!(refused.to_string().contains("tolerance:1"), "{refused}");
+}
+
+/// A node of another spec builder in `AllowFailed::Only` is a reference of
+/// another builder (`HRS-006`).
+#[test]
+fn allow_failed_only_of_another_builder_is_refused() {
+    let mut other = test_builder("other");
+    let foreign = add(&mut other, charge());
+    let mut builder = test_builder("tolerance");
+    let charged = add(&mut builder, charge());
+    add(
+        &mut builder,
+        charge()
+            .waits_for(charged)
+            .allow_failed_dependencies(AllowFailed::Only(vec![foreign.into()])),
+    );
+    assert_eq!(
+        code_of(builder),
+        Some(HorsiesErrorCode::GraphInvalidDependency)
+    );
+}
+
+/// The built tolerance of `AllowFailed::Only` holds the node indexes in
+/// ascending order, each once; `None` and `All` map one to one.
+#[test]
+fn allow_failed_only_is_built_as_sorted_indexes_without_repeats() {
+    let mut builder = test_builder("tolerance");
+    let first = add(&mut builder, charge());
+    let second = add(&mut builder, charge());
+    add(
+        &mut builder,
+        charge()
+            .waits_for(first)
+            .waits_for(second)
+            .allow_failed_dependencies(AllowFailed::Only(vec![
+                second.into(),
+                first.into(),
+                second.into(),
+            ])),
+    );
+    add(
+        &mut builder,
+        charge()
+            .waits_for(first)
+            .allow_failed_dependencies(AllowFailed::All),
+    );
+    let spec = built(builder);
+    assert_eq!(spec.nodes[0].allow_failed_dependencies, NodeTolerance::None);
+    assert_eq!(
+        spec.nodes[2].allow_failed_dependencies,
+        NodeTolerance::Only(vec![0, 1])
+    );
+    assert_eq!(spec.nodes[3].allow_failed_dependencies, NodeTolerance::All);
+}
+
 #[test]
 fn an_any_join_needs_a_default_for_each_result_member() {
     let mut builder = test_builder("join");

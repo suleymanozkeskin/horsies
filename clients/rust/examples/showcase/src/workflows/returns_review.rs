@@ -4,7 +4,8 @@
 //! so a resume writes the item off.
 
 use horsies::{
-    graph_workflow_builder, GraphWorkflowSpec, GraphWorkflowSpecBuilder, HorsiesError, OnError,
+    graph_workflow_builder, AllowFailed, GraphWorkflowSpec, GraphWorkflowSpecBuilder, HorsiesError,
+    OnError,
 };
 
 use crate::domain::RestockDecision;
@@ -40,7 +41,7 @@ pub fn returns_review(
             .node_id("restock_or_writeoff")
             .set(restock_or_writeoff::fields::return_id(), return_id)?
             .arg_from(restock_or_writeoff::fields::inspection(), inspect)
-            .allow_failed_dependencies(true),
+            .allow_failed_dependencies(AllowFailed::All),
     )?;
     g.finish(settle)
 }

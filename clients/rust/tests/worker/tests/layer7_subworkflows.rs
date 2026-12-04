@@ -9,9 +9,10 @@ use std::fmt::Debug;
 use std::time::Duration;
 
 use horsies::{
-    CustomCode, CustomErrorCode, GraphWorkflowHandle, GraphWorkflowSpec, GraphWorkflowSpecBuilder,
-    HorsiesError, NoGraphOutput, NodeKey, NodeResult, OnError, SubWorkflowFailure, SuccessCase,
-    SuccessPolicy, TaskNode, TaskOutcome, TypedNodeRef, GraphNodeStatus, RunState,
+    AllowFailed, CustomCode, CustomErrorCode, GraphNodeStatus, GraphWorkflowHandle,
+    GraphWorkflowSpec, GraphWorkflowSpecBuilder, HorsiesError, NoGraphOutput, NodeKey, NodeResult,
+    OnError, RunState, SubWorkflowFailure, SuccessCase, SuccessPolicy, TaskNode, TaskOutcome,
+    TypedNodeRef,
 };
 use horsies_test_support::rows::{self, NodeRow};
 use horsies_test_support::tokio_postgres::Client;
@@ -389,7 +390,7 @@ async fn test_failed_subworkflow_flows_through_args_from_and_workflow_ctx() {
                     node,
                 )
                 .graph_context_from([node])
-                .allow_failed_dependencies(true),
+                .allow_failed_dependencies(AllowFailed::All),
         );
         let _policy = spec
             .success_policy(SuccessPolicy::new(vec![SuccessCase::new([probe])]).optional([node]));
@@ -630,7 +631,7 @@ async fn test_subworkflow_allow_failed_dependencies_passes_failed_task_result_to
                 subworkflow::sub_failed_input::node()
                     .node_id("e2e_sub_failed_input_child")
                     .arg_from(subworkflow::sub_failed_input::fields::value(), source)
-                    .allow_failed_dependencies(true),
+                    .allow_failed_dependencies(AllowFailed::All),
             );
             let _policy = spec.success_policy(
                 SuccessPolicy::new(vec![SuccessCase::new([node])]).optional([source]),

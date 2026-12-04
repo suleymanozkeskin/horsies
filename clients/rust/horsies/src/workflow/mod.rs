@@ -30,7 +30,7 @@ pub use child_node::GraphWorkflowNode;
 pub use context::{GraphContext, GraphContextError};
 pub use dependency::NoGraphOutput;
 pub use handle::{GraphNodeInfo, GraphWorkflowHandle, GraphWorkflowReadError, NodeResult};
-pub use node::{InputField, JoinType, NodeKey, NodeRef, TaskNode, TypedNodeRef};
+pub use node::{AllowFailed, InputField, JoinType, NodeKey, NodeRef, TaskNode, TypedNodeRef};
 pub use spec::{GraphWorkflowSpec, GraphWorkflowSpecBuilder, SuccessCase, SuccessPolicy};
 
 pub(crate) use node::NodeRegistration;
@@ -80,9 +80,7 @@ pub use horsies_core::{
 /// The workflow types of the core: the error policy, the statuses, the
 /// summary of a child graph run and the graph meta of a task. The run
 /// state of the core (`RunState`) keeps its client name, `RunState`.
-pub use horsies_core::{
-    OnError, RunState as RunState, SubWorkflowSummary, WorkflowMetadata, GraphNodeStatus,
-};
+pub use horsies_core::{GraphNodeStatus, OnError, RunState, SubWorkflowSummary, WorkflowMetadata};
 
 /// A JSON value kept as its stored text: the `output` of a
 /// [`SubWorkflowSummary`].

@@ -24,7 +24,7 @@
 //!    node decoded with the input type of its task or child graph (keys
 //!    that bind to no field, missing fields, values of another type).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::marker::PhantomData;
 use std::sync::Arc;
 
@@ -35,8 +35,8 @@ use super::child_node::{GraphWorkflowNode, NodeParams};
 use super::dependency::{placeholder_context_text, placeholder_result_text, NoGraphOutput};
 use super::input::NodeInput;
 use super::node::{
-    BuilderId, InputCheck, JoinType, NodeDeadline, NodeIdChoice, NodeKey, NodeLinks, NodePriority,
-    NodeQueue, NodeRef, NodeRegistration, TaskNode, TypeTag, TypedNodeRef,
+    AllowFailed, BuilderId, InputCheck, JoinType, NodeDeadline, NodeIdChoice, NodeKey, NodeLinks,
+    NodePriority, NodeQueue, NodeRef, NodeRegistration, TaskNode, TypeTag, TypedNodeRef,
 };
 use crate::send::TaskFunctions;
 use crate::task::body::DecodeFailure;
@@ -141,6 +141,18 @@ pub(crate) enum SpecBody {
     },
 }
 
+/// The tolerance of a built node, by node index.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum NodeTolerance {
+    /// No dependency is tolerated.
+    None,
+    /// Every dependency is tolerated.
+    All,
+    /// The listed dependencies are tolerated: at least one index, in
+    /// ascending order with no repeat, each a dependency of the node.
+    Only(Vec<usize>),
+}
+
 /// One node of a built spec.
 #[derive(Debug, Clone)]
 pub(crate) struct SpecNode {
@@ -152,7 +164,7 @@ pub(crate) struct SpecNode {
     pub(crate) args_from: BTreeMap<String, usize>,
     /// The node ids of the context sources.
     pub(crate) workflow_context_from: Vec<String>,
-    pub(crate) allow_failed_dependencies: bool,
+    pub(crate) allow_failed_dependencies: NodeTolerance,
     pub(crate) join: JoinType,
     pub(crate) body: SpecBody,
     pub(crate) output: TypeTag,
@@ -548,6 +560,7 @@ impl GraphWorkflowSpecBuilder {
                 .iter()
                 .chain(links.args_from.values())
                 .chain(links.workflow_context_from.iter())
+                .chain(links.allow_failed_dependencies.listed())
                 .any(|reference| reference.builder() != self.id);
             if foreign {
                 report.add(
@@ -594,6 +607,7 @@ impl GraphWorkflowSpecBuilder {
     ) {
         let owner = format!("'{}' at index {index}", node.name);
         check_join(&owner, &node.links, report);
+        check_tolerance(&owner, &node.links, node_ids, report);
         for source in &node.links.workflow_context_from {
             if !node.links.dependencies.contains(source) {
                 report.add(
@@ -737,7 +751,7 @@ fn spec_node(index: usize, node: BuilderNode, node_ids: &[String]) -> SpecNode {
             .iter()
             .map(|source| node_ids[source.index()].clone())
             .collect(),
-        allow_failed_dependencies: links.allow_failed_dependencies,
+        allow_failed_dependencies: node_tolerance(&links.allow_failed_dependencies),
         join: links.join,
         body: match node.body {
             BuilderBody::Task {
@@ -804,6 +818,65 @@ fn check_join(owner: &str, links: &NodeLinks, report: &mut ValidationReport) {
             .with_code(HorsiesErrorCode::GraphInvalidJoin)
             .with_help("add nodes to waits_for, or set min_success to at most their number"),
         );
+    }
+}
+
+/// The checks of a node's `AllowFailed::Only`: at least one node
+/// (`HRS-042`), join all (`HRS-040`), and each listed node a dependency of
+/// the node (`HRS-041`). `None` and `All` have no check.
+fn check_tolerance(
+    owner: &str,
+    links: &NodeLinks,
+    node_ids: &[String],
+    report: &mut ValidationReport,
+) {
+    let listed = match &links.allow_failed_dependencies {
+        AllowFailed::None | AllowFailed::All => return,
+        AllowFailed::Only(listed) => listed,
+    };
+    if listed.is_empty() {
+        report.add(
+            HorsiesError::new(format!("node {owner} has AllowFailed::Only with no node"))
+                .with_code(HorsiesErrorCode::GraphAllowFailedOnlyEmpty)
+                .with_help("list at least one dependency, or use AllowFailed::None"),
+        );
+    }
+    match links.join {
+        JoinType::All => {}
+        JoinType::Any | JoinType::Quorum { .. } => report.add(
+            HorsiesError::new(format!(
+                "node {owner} has AllowFailed::Only on a join that is not all"
+            ))
+            .with_code(HorsiesErrorCode::GraphAllowFailedOnlyRequiresJoinAll)
+            .with_help("use join_all, or AllowFailed::All"),
+        ),
+    }
+    for source in listed {
+        if !links.dependencies.contains(source) {
+            report.add(
+                HorsiesError::new("AllowFailed::Only lists a node that is not a dependency")
+                    .with_code(HorsiesErrorCode::GraphAllowFailedOnlyNotADependency)
+                    .with_note(format!("node {owner} lists '{}'", node_ids[source.index()]))
+                    .with_help("add the node to waits_for or arg_from"),
+            );
+        }
+    }
+}
+
+/// The tolerance of a built node from the node's `AllowFailed`, whose
+/// checks passed: the `Only` indexes in ascending order, a repeat once.
+fn node_tolerance(allow: &AllowFailed) -> NodeTolerance {
+    match allow {
+        AllowFailed::None => NodeTolerance::None,
+        AllowFailed::All => NodeTolerance::All,
+        AllowFailed::Only(listed) => NodeTolerance::Only(
+            listed
+                .iter()
+                .map(NodeRef::index)
+                .collect::<BTreeSet<usize>>()
+                .into_iter()
+                .collect(),
+        ),
     }
 }
 

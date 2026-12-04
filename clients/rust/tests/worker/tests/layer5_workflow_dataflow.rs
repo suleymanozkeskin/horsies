@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use horsies::{
-    GraphWorkflowHandle, GraphWorkflowSpec, GraphWorkflowSpecBuilder, HorsiesError, NoGraphOutput,
-    TaskNode, TaskOutcome, TypedNodeRef,
+    AllowFailed, GraphWorkflowHandle, GraphWorkflowSpec, GraphWorkflowSpecBuilder, HorsiesError,
+    NoGraphOutput, TaskNode, TaskOutcome, TypedNodeRef,
 };
 use horsies_test_support::rows::{self, NodeRow};
 use horsies_test_worker::harness::{within, Suite};
@@ -150,7 +150,10 @@ async fn test_failed_propagation_via_args_from() {
     let _worker = suite.worker(Profile::Isolated1).await;
     let handle = start::<i64, _>(&mut suite, "failed_propagation", |mut spec| {
         let a = add(&mut spec, fail("a"));
-        let b = add(&mut spec, double("b", a).allow_failed_dependencies(true));
+        let b = add(
+            &mut spec,
+            double("b", a).allow_failed_dependencies(AllowFailed::All),
+        );
         spec.finish(b)
     })
     .await;
@@ -186,7 +189,7 @@ async fn test_skipped_propagation() {
             workflow::check_upstream_skipped::node()
                 .node_id("c")
                 .arg_from(workflow::check_upstream_skipped::fields::input_result(), b)
-                .allow_failed_dependencies(true),
+                .allow_failed_dependencies(AllowFailed::All),
         );
         spec.finish(c)
     })

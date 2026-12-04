@@ -103,7 +103,7 @@ Each method returns `Result<TaskNode<T, I>, HorsiesError>`. The text of `input_j
 
 What the parameter gets:
 
-| Dependency | Default | `allow_failed_dependencies(true)` |
+| Dependency | Default | `allow_failed_dependencies(AllowFailed::All)` |
 |------------|---------|---------------------------|
 | COMPLETED | The node runs with `TaskOutcome::Succeeded(value)` | The same |
 | FAILED | The node is SKIPPED | The node runs with `TaskOutcome::Failed(error)` |
@@ -168,7 +168,7 @@ let _audit = g.task(
 | `.node_id(id)` | Sets the node id: unique in the spec (`HRS-004`), `[A-Za-z0-9_\-:.]`, at most 128 characters (`HRS-003`). Without one the node gets `<workflow name slug>:<index>` |
 | `.queue(name)` | Runs the task on this queue in place of the task's queue |
 | `.priority(p)` | Claims the task with priority 1 (first) to 100 (last), in place of the queue's priority. Another value is `HRS-034` |
-| `.allow_failed_dependencies(true)` | Runs the node when a dependency failed or was skipped |
+| `.allow_failed_dependencies(AllowFailed::All)` | Runs the node when a dependency failed or was skipped |
 | `.join_all()` (default), `.join_any()`, `.join_quorum(min_success)` | When the node becomes ready. `min_success` is 1 to the node's dependencies (`HRS-013`) |
 | `.good_until(deadline)` | The task expires when it has not started by `deadline: DateTime<Utc>` |
 | `.key()` | `Option<NodeKey<T>>`: the key of the node's result when the node has a given node id |

@@ -2407,3 +2407,39 @@ replace = '''
 command = 'cargo test -p horsies-core --lib -- core::error::tests::graph_check_codes_have_their_numbers_and_categories --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "rust-graph-allow-failed-only-needs-a-node"
+file = "clients/rust/horsies/src/workflow/spec.rs"
+find = '    if listed.is_empty() {'
+replace = '    if listed.is_empty() && false {'
+command = 'cargo test -p horsies --lib -- workflow::spec::tests::allow_failed_only_with_no_node_is_refused --exact'
+expect = "fail"
+timeout_minutes = 30
+
+[[check]]
+id = "rust-graph-allow-failed-only-needs-join-all"
+file = "clients/rust/horsies/src/workflow/spec.rs"
+find = '    match links.join {'
+replace = '    match JoinType::All {'
+command = 'cargo test -p horsies --lib -- workflow::spec::tests::allow_failed_only_on_a_join_that_is_not_all_is_refused --exact'
+expect = "fail"
+timeout_minutes = 30
+
+[[check]]
+id = "rust-graph-allow-failed-only-lists-dependencies"
+file = "clients/rust/horsies/src/workflow/spec.rs"
+find = '        if !links.dependencies.contains(source) {'
+replace = '        if links.dependencies.is_empty() {'
+command = 'cargo test -p horsies --lib -- workflow::spec::tests::allow_failed_only_of_a_node_that_is_not_a_dependency_is_refused --exact'
+expect = "fail"
+timeout_minutes = 30
+
+[[check]]
+id = "rust-graph-allow-failed-only-indexes-sorted-once"
+file = "clients/rust/horsies/src/workflow/spec.rs"
+find = '                .collect::<BTreeSet<usize>>()'
+replace = '                .collect::<Vec<usize>>()'
+command = 'cargo test -p horsies --lib -- workflow::spec::tests::allow_failed_only_is_built_as_sorted_indexes_without_repeats --exact'
+expect = "fail"
+timeout_minutes = 30

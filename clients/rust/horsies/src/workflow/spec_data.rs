@@ -19,7 +19,7 @@ use serde_json::{json, Map, Value};
 use super::child_node::NodeParams;
 use super::input::NodeInput;
 use super::node::{JoinType, NodeDeadline, NodePriority};
-use super::spec::{BuiltSpec, SpecBody, SpecNode, SpecOutput};
+use super::spec::{BuiltSpec, NodeTolerance, SpecBody, SpecNode, SpecOutput};
 use crate::registry::{check_queue, queue_priority};
 use crate::{AppConfig, HorsiesError, HorsiesErrorCode};
 
@@ -158,7 +158,7 @@ fn node_document(
         "dependencies": node.dependencies,
         "args_from": node.args_from,
         "workflow_context_from": node.workflow_context_from,
-        "allow_failed_dependencies": node.allow_failed_dependencies,
+        "allow_failed_dependencies": stored_tolerance(spec, node)?,
         "join": match node.join {
             JoinType::All => json!({"kind": "ALL"}),
             JoinType::Any => json!({"kind": "ANY"}),
@@ -168,6 +168,24 @@ fn node_document(
         },
         "body": body,
     }))
+}
+
+/// The stored tolerance of `node`: the boolean of this release's spec
+/// data, `false` for `None` and `true` for `All`. Pure.
+///
+/// Errors: `AllowFailed::Only`, which the boolean cannot hold; the spec is
+/// not written.
+fn stored_tolerance(spec: &BuiltSpec, node: &SpecNode) -> Result<bool, HorsiesError> {
+    match &node.allow_failed_dependencies {
+        NodeTolerance::None => Ok(false),
+        NodeTolerance::All => Ok(true),
+        NodeTolerance::Only(_) => Err(HorsiesError::new(format!(
+            "graph '{}' node '{}': the spec data of this release stores no \
+             AllowFailed::Only",
+            spec.name, node.node_id
+        ))
+        .with_help("use AllowFailed::All or AllowFailed::None")),
+    }
 }
 
 /// The stored options text of a task node: the task's options with the
@@ -222,7 +240,7 @@ mod tests {
 
     use super::*;
     use crate::workflow::node::tests::{add, task_node, test_builder, ChargeInput};
-    use crate::workflow::{SuccessCase, SuccessPolicy};
+    use crate::workflow::{AllowFailed, SuccessCase, SuccessPolicy};
     use crate::{CustomQueueConfig, QueueMode};
 
     fn config() -> AppConfig {
@@ -273,6 +291,40 @@ mod tests {
         assert_eq!(policy.optional_indices, Some(vec![0]));
     }
 
+    /// `None` is stored as `false`, `All` as `true`; `Only` is refused
+    /// and nothing is written.
+    #[test]
+    fn the_tolerance_is_stored_as_the_boolean_of_this_release() {
+        let mut builder = test_builder("tolerance");
+        let first = add(&mut builder, charge());
+        add(&mut builder, charge().waits_for(first));
+        add(
+            &mut builder,
+            charge()
+                .waits_for(first)
+                .allow_failed_dependencies(AllowFailed::All),
+        );
+        let spec = builder.finish_without_output().unwrap();
+        let client = client_spec(spec.built(), &config()).unwrap();
+        assert!(!client.spec().tasks[1].allow_failed_dependencies);
+        assert!(client.spec().tasks[2].allow_failed_dependencies);
+
+        let mut builder = test_builder("tolerance");
+        let first = add(&mut builder, charge());
+        add(
+            &mut builder,
+            charge()
+                .waits_for(first)
+                .allow_failed_dependencies(AllowFailed::Only(vec![first.into()])),
+        );
+        let spec = builder.finish_without_output().unwrap();
+        let refused = client_spec(spec.built(), &config()).unwrap_err();
+        assert!(
+            refused.to_string().contains("AllowFailed::Only"),
+            "{refused}"
+        );
+    }
+
     #[test]
     fn a_deadline_joins_the_task_options() {
         let deadline = Utc.with_ymd_and_hms(2026, 11, 18, 0, 0, 0).unwrap();
@@ -305,10 +357,7 @@ mod tests {
         add(&mut builder, charge().queue("bulk"));
         let spec = builder.finish_without_output().unwrap();
         let refused = client_spec(spec.built(), &config()).unwrap_err();
-        assert_eq!(
-            refused.code,
-            Some(HorsiesErrorCode::GraphUnresolvedQueue)
-        );
+        assert_eq!(refused.code, Some(HorsiesErrorCode::GraphUnresolvedQueue));
     }
 
     #[test]

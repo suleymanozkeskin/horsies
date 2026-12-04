@@ -202,7 +202,8 @@ In `src/workflows/order_fulfillment.rs`:
 <!-- rust-check: skip partial -- uses the tasks and the domain module of the example package -->
 ```rust
 use horsies::{
-    graph_workflow_builder, GraphWorkflowSpec, GraphWorkflowSpecBuilder, HorsiesError, OnError,
+    graph_workflow_builder, AllowFailed, GraphWorkflowSpec, GraphWorkflowSpecBuilder, HorsiesError,
+    OnError,
 };
 
 use crate::domain::{Order, OrderLine, PaymentCapture};
@@ -255,7 +256,7 @@ pub fn fulfill_order(
             .node_id("send_order_email")
             .set(send_order_email::fields::order_id(), order.order_id)?
             .arg_from(send_order_email::fields::capture(), capture)
-            .allow_failed_dependencies(true),
+            .allow_failed_dependencies(AllowFailed::All),
     )?;
     g.finish(capture)
 }
@@ -388,7 +389,7 @@ A child graph node in the spec needs a registered child. See [Workflow API](/hor
 
 `arg_from(field, source)` gives the outcome of `source` to a parameter of type `TaskOutcome<S, E>`. The node waits for `source`.
 
-| State of the dependency | Default | With `allow_failed_dependencies(true)` |
+| State of the dependency | Default | With `allow_failed_dependencies(AllowFailed::All)` |
 |-------------------------|---------|----------------------------------------|
 | Completed | The node runs with `Succeeded(value)` | The same |
 | Failed | The node is skipped | The node runs with `Failed(error)` |
@@ -407,7 +408,7 @@ In this workflow:
 | `.node_id(id)` | The id of a node, for the records and for `NodeKey` |
 | `.waits_for(node)`, `.waits_for_all(nodes)` | The nodes that must end before this node runs. No data moves |
 | `.arg_from(field, source)` | The outcome of `source` becomes a parameter. The node waits for `source` |
-| `.allow_failed_dependencies(true)` | The node runs when a dependency failed or was skipped |
+| `.allow_failed_dependencies(AllowFailed::All)` | The node runs when a dependency failed or was skipped |
 | `g.finish(node)` | The node whose value is the result of the workflow |
 | `OnError` | `Fail` fails the workflow after the DAG resolves. `Pause` pauses it at a failed node |
 | `handle.result_for::<V, E>(&key)` | The typed outcome of one node. It does not wait |

@@ -9,8 +9,9 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use horsies::{
-    GraphWorkflowHandle, GraphWorkflowSpec, GraphWorkflowSpecBuilder, HorsiesError, NoGraphOutput,
-    NodeKey, OnError, SuccessCase, SuccessPolicy, TaskNode, TaskOutcome, TypedNodeRef,
+    AllowFailed, GraphWorkflowHandle, GraphWorkflowSpec, GraphWorkflowSpecBuilder, HorsiesError,
+    NoGraphOutput, NodeKey, OnError, SuccessCase, SuccessPolicy, TaskNode, TaskOutcome,
+    TypedNodeRef,
 };
 use horsies_test_support::poll;
 use horsies_test_support::rows::{self, NodeRow};
@@ -733,7 +734,7 @@ async fn test_workflow_recovers_after_worker_crash() {
             &mut spec,
             recovery_step("e", 50)
                 .waits_for_all([c, d])
-                .allow_failed_dependencies(true)
+                .allow_failed_dependencies(AllowFailed::All)
                 .queue("recovery"),
         );
         let _f = add(

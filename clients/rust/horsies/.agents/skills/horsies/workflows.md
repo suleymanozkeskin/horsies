@@ -160,7 +160,7 @@ the task's registration on the builder's app.
 | `.node_id(id)` | Unique in the spec, `[A-Za-z0-9_\-:.]`, at most 128 characters |
 | `.queue(name)` | Runs on this queue in place of the task's queue |
 | `.priority(p)` | 1 (first) to 100 (last), in place of the queue's priority |
-| `.allow_failed_dependencies(true)` | Runs even when a dependency failed |
+| `.allow_failed_dependencies(AllowFailed::All)` | Runs even when a dependency failed |
 | `.join_all()` (default), `.join_any()`, `.join_quorum(n)` | When the node becomes ready |
 | `.good_until(deadline)` | The task expires when it has not started by then |
 | `.key()` | `Option<NodeKey<T>>`: the key when the node has a given node id |
@@ -176,7 +176,7 @@ the task's registration on the builder's app.
 
 Data flow rules:
 
-| Dependency | Default | `allow_failed_dependencies(true)` |
+| Dependency | Default | `allow_failed_dependencies(AllowFailed::All)` |
 |---|---|---|
 | COMPLETED | Runs with `TaskOutcome::Succeeded(value)` | Same |
 | FAILED | The node is SKIPPED | Runs with `TaskOutcome::Failed(error)` |

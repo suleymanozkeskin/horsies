@@ -252,6 +252,32 @@ pub(crate) enum NodeIdChoice {
     Given(String),
 }
 
+/// The failed or skipped dependencies that a node tolerates (Python
+/// `AllowFailed`). On join all, a node with a dependency that ended
+/// `FAILED` or `SKIPPED` and that its tolerance does not cover is skipped.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum AllowFailed {
+    /// No dependency is tolerated (the default).
+    #[default]
+    None,
+    /// Every dependency is tolerated: the node starts after each one ended.
+    All,
+    /// The listed dependencies are tolerated; every other one is strict.
+    /// Valid only on join all, with at least one node, each a dependency of
+    /// the node. A node listed twice counts once.
+    Only(Vec<NodeRef>),
+}
+
+impl AllowFailed {
+    /// The listed nodes of `Only`; none for `None` and `All`.
+    pub(crate) fn listed(&self) -> &[NodeRef] {
+        match self {
+            Self::None | Self::All => &[],
+            Self::Only(listed) => listed,
+        }
+    }
+}
+
 /// The links of a node to the other nodes of its spec, and its join rule.
 #[derive(Debug, Clone)]
 pub(crate) struct NodeLinks {
@@ -261,7 +287,7 @@ pub(crate) struct NodeLinks {
     pub(crate) args_from: BTreeMap<String, NodeRef>,
     /// The dependencies whose results the workflow context takes.
     pub(crate) workflow_context_from: Vec<NodeRef>,
-    pub(crate) allow_failed_dependencies: bool,
+    pub(crate) allow_failed_dependencies: AllowFailed,
     pub(crate) join: JoinType,
     pub(crate) node_id: NodeIdChoice,
 }
@@ -272,7 +298,7 @@ impl NodeLinks {
             dependencies: Vec::new(),
             args_from: BTreeMap::new(),
             workflow_context_from: Vec::new(),
-            allow_failed_dependencies: false,
+            allow_failed_dependencies: AllowFailed::None,
             join: JoinType::All,
             node_id: NodeIdChoice::Auto,
         }
@@ -688,8 +714,10 @@ impl<T, I> TaskNode<T, I> {
         self
     }
 
-    /// Run the node even when a dependency failed.
-    pub fn allow_failed_dependencies(mut self, allow: bool) -> Self {
+    /// The failed or skipped dependencies that the node tolerates. The
+    /// default is `AllowFailed::None`. The checks run when the spec is
+    /// built.
+    pub fn allow_failed_dependencies(mut self, allow: AllowFailed) -> Self {
         self.links.allow_failed_dependencies = allow;
         self
     }

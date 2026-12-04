@@ -16,8 +16,8 @@ use serde::Serialize;
 
 use super::input::NodeInput;
 use super::node::{
-    decode_check, input_with_member, whole_input, InputCheck, InputField, JoinType, NodeIdChoice,
-    NodeKey, NodeLinks, NodeRef, TypedNodeRef,
+    decode_check, input_with_member, whole_input, AllowFailed, InputCheck, InputField, JoinType,
+    NodeIdChoice, NodeKey, NodeLinks, NodeRef, TypedNodeRef,
 };
 use crate::{HorsiesError, TaskOutcome};
 
@@ -170,8 +170,9 @@ where
         self
     }
 
-    /// Start the child even when a dependency failed.
-    pub fn allow_failed_dependencies(mut self, allow: bool) -> Self {
+    /// The failed or skipped dependencies that the node tolerates, as
+    /// `TaskNode::allow_failed_dependencies`.
+    pub fn allow_failed_dependencies(mut self, allow: AllowFailed) -> Self {
         self.links.allow_failed_dependencies = allow;
         self
     }

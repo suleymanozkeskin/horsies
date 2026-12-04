@@ -126,7 +126,7 @@ The parameters of a task have their tokens in the task's own module: `task_name:
 | `.arg_from(field, source)` | Gives the child the outcome of `source` as the input member `field` of type `TaskOutcome<S, E>`. The node then waits for `source` |
 | `.waits_for(node)`, `.waits_for_all(nodes)` | Waits for the nodes, with no data |
 | `.node_id(id)` | Sets the node id, as `TaskNode::node_id` |
-| `.allow_failed_dependencies(true)` | Starts the child when a dependency failed or was skipped |
+| `.allow_failed_dependencies(AllowFailed::All)` | Starts the child when a dependency failed or was skipped |
 | `.join_all()` (default), `.join_any()`, `.join_quorum(min_success)` | When the node becomes ready |
 | `.key()` | `Option<NodeKey<T>>`: the key of the node's result when the node has a given node id |
 | `.builder_name()` | The child's builder name |
@@ -187,7 +187,7 @@ fn daily_regions(
 
 `fetch_report` is the task of [A Builder With Input](#a-builder-with-input).
 
-- A FAILED or SKIPPED source skips the node, unless the node has `allow_failed_dependencies(true)`; then the function gets `TaskOutcome::Failed`.
+- A FAILED or SKIPPED source skips the node, unless the node has `allow_failed_dependencies(AllowFailed::All)`; then the function gets `TaskOutcome::Failed`.
 - A function that refuses or panics at run time fails its node with `RUN_ENQUEUE_FAILED`. A list with no element builds a spec with no node, which `finish_without_output` refuses (`HRS-002`).
 - The check does not build a child whose node has an `arg_from`: its input exists only at run time.
 
