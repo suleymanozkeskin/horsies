@@ -2320,3 +2320,16 @@ replace = '''
 command = 'uvx --with pyyaml pytest .github/scripts/test_group_verify.py::test_the_contract_check_of_a_program_commit_compares_with_its_checkpoint'
 expect = "fail"
 timeout_minutes = 10
+# ---- Spec data: the dependencies of a node name each node at most once ----
+# The mutation removes the repeat test, so a repeated dependency parses and its node waits for ever.
+[[check]]
+id = "spec-data-dependency-no-repeat"
+file = "core/src/workflow_engine/spec_data.rs"
+find = '''
+        if !named.insert(position) {
+'''
+replace = '''
+        if false {
+'''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::spec_data::tests::a_repeated_dependency_is_refused_at_its_item --exact'
+expect = "fail"

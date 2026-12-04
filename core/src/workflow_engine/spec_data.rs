@@ -14,6 +14,7 @@
 //! - Each node is at its index: `nodes[i].index == i`. Every index that the
 //!   spec names (dependencies, `args_from`, the output, the success policy)
 //!   names a node of the spec.
+//! - The `dependencies` of a node name each node at most once, in any order.
 //! - The task options of a task node are the client's text, with the node's
 //!   deadline already merged into them (`good_until`), as the node row stores
 //!   them.
@@ -25,7 +26,7 @@
 //! error: the client refuses user errors when it builds the spec. The
 //! refusal names the field path and never a value.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::Deserialize;
 
@@ -277,8 +278,9 @@ pub enum SpecSubWorkflowParams {
 ///
 /// Pure: no I/O. Errors: [`SpecDataRefused`] with the field path for a text
 /// that does not parse, an unknown or missing field, a value outside its
-/// bounds, a node away from its index, an index that names no node, and a
-/// task queue without a class or a class of no task queue.
+/// bounds, a node away from its index, an index that names no node, a
+/// dependency that names the node of an earlier dependency of its node, and
+/// a task queue without a class or a class of no task queue.
 pub fn parse_workflow_spec_data(text: &str) -> Result<ClientSpec, SpecDataRefused> {
     let data: WorkflowSpecData = parse_manifest(text).map_err(|refused| SpecDataRefused {
         field_path: refused.field_path,
@@ -356,6 +358,35 @@ fn named_nodes(
         .collect()
 }
 
+/// The positions of a node's `dependencies`, in the given order.
+///
+/// Pure. Outcomes: `Ok` with one position per item; `Err(SpecDataRefused)` at
+/// `{field_path}[k]` for the first item `k` that names no node, or that names
+/// the node of an earlier item. Readiness counts the items of the list
+/// against the node rows of the dependencies, so a repeat would leave the
+/// node waiting for ever. It does not sort the list: the start fingerprint
+/// holds the given order.
+fn dependency_positions(
+    indexes: Vec<NodeIndex>,
+    node_count: usize,
+    field_path: &str,
+) -> Result<Vec<usize>, SpecDataRefused> {
+    let mut named: HashSet<usize> = HashSet::with_capacity(indexes.len());
+    let mut positions = Vec::with_capacity(indexes.len());
+    for (item, index) in indexes.into_iter().enumerate() {
+        let item_path = format!("{field_path}[{item}]");
+        let position = named_node(index, node_count, item_path.clone())?;
+        if !named.insert(position) {
+            return Err(SpecDataRefused::at(
+                item_path,
+                "names the node of an earlier dependency",
+            ));
+        }
+        positions.push(position);
+    }
+    Ok(positions)
+}
+
 /// The core's success policy of the data. An empty `optional` list is no
 /// optional list, as the client's stored form has none.
 fn success_policy(
@@ -403,7 +434,7 @@ fn any_node(
             "a node is not at its index",
         ));
     }
-    let dependencies = named_nodes(
+    let dependencies = dependency_positions(
         node.dependencies,
         node_count,
         &format!("{path}.dependencies"),

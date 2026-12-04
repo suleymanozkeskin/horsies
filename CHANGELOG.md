@@ -8,6 +8,15 @@ and there is no migration contract between pre-1.0 versions.
 
 ## [Unreleased]
 
+- **The core refuses a repeated node in a node's dependencies.** The parse
+  of workflow spec data refuses a `dependencies` item that names the node of
+  an earlier item of the same node, at the field path
+  `nodes[i].dependencies[k]` of the repeat. The order of the list stays free.
+  Before, a repeat was stored, and readiness counted it twice against the
+  node rows of the dependencies, so the node stayed `PENDING`. No client
+  sends a repeat: the Python, Rust and TypeScript spec builders keep each
+  dependency once.
+
 - **Web UI: run states and task origin.** The run list filter and the run views
   use the run states `ACTIVE`, `PAUSED`, `BLOCKED`,
   `RUNNING_IF_NOT_COMPLETE_ACTIONS`, `COMPLETED`, `FAILED`, `CANCELLED` and
