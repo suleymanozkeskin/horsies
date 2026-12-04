@@ -26,7 +26,8 @@ use std::task::{Context, Poll, Waker};
 use horsies::monitoring::{cancel_task, list_workflow_names, pause_workflow_action, CancelPolicy};
 use horsies::rerun::{RerunCommand, RerunEnqueuePolicy};
 use horsies::{
-    task, AppConfig, Horsies, TaskError, TaskInfoParts, WaitLimit, WorkflowHandle, WorkflowSpec,
+    task, AppConfig, GraphWorkflowBuilder, GraphWorkflowHandle, GraphWorkflowSpecBuilder, Horsies,
+    TaskError, TaskInfoParts, WaitLimit,
 };
 use horsies_core::process_runtime::process_runtime;
 use uuid::Uuid;
@@ -86,25 +87,27 @@ fn first_poll<F: Future>(future: F) -> Poll<F::Output> {
         .poll(&mut Context::from_waker(Waker::noop()))
 }
 
-/// A workflow of one node whose output is `answer`.
-fn one_node_spec(app: &mut Horsies) -> WorkflowSpec {
-    let answer_function = answer::register(app).expect("register the workflow task");
-    let mut builder = app.workflow_builder("fork_refusal_flow");
-    builder.definition_key("tests.fork_refusal.flow.v1");
-    let output = builder
-        .task(answer_function.node())
-        .expect("the app registers answer");
-    builder.output(output);
-    builder.build().expect("the spec builds")
+/// The registered builder of a workflow of one node whose output is
+/// `answer`.
+fn one_node_builder(app: &mut Horsies) -> GraphWorkflowBuilder<(), u32> {
+    let _answer_function = answer::register(app).expect("register the workflow task");
+    app.register_graph_workflow_builder(
+        "fork_refusal_flow",
+        |mut g: GraphWorkflowSpecBuilder, (): ()| {
+            let output = g.task(answer::node())?;
+            g.finish(output)
+        },
+    )
+    .expect("register the builder")
 }
 
 /// One call of each family, in the fork. Returns a line for each call that
 /// did not panic with the refusal.
 fn child_report(app: &mut Horsies) -> Vec<String> {
     let echo_function = echo::register(app).expect("register the task");
-    let spec = one_node_spec(app);
+    let builder = one_node_builder(app);
     let task_handle = app.task_handle::<u32, Infallible>(TASK_ID);
-    let workflow: WorkflowHandle<u32> = app.workflow_handle(WORKFLOW_ID);
+    let workflow: GraphWorkflowHandle<u32> = builder.handle(WORKFLOW_ID);
     let app = &*app;
     let calls: [Option<String>; 18] = [
         refusal_of("TaskFunction::send", || {
@@ -137,16 +140,16 @@ fn child_report(app: &mut Horsies) -> Vec<String> {
         refusal_of("blocking Horsies::check_live", || {
             let _never = app.blocking().check_live();
         }),
-        refusal_of("Horsies::start", || {
-            let _never = first_poll(app.start::<u32>(&spec));
+        refusal_of("GraphWorkflowBuilder::start", || {
+            let _never = first_poll(builder.start(()));
         }),
-        refusal_of("blocking Horsies::start", || {
-            let _never = app.blocking().start::<u32>(&spec);
+        refusal_of("blocking GraphWorkflowBuilder::start", || {
+            let _never = builder.blocking().start(());
         }),
-        refusal_of("WorkflowHandle::status", || {
+        refusal_of("GraphWorkflowHandle::status", || {
             let _never = first_poll(workflow.status());
         }),
-        refusal_of("blocking WorkflowHandle::get", || {
+        refusal_of("blocking GraphWorkflowHandle::get", || {
             let _never = workflow.blocking().get(WaitLimit::NoLimit);
         }),
         refusal_of("monitoring::list_workflow_names", || {

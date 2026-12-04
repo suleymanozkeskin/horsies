@@ -10,8 +10,7 @@
 use std::time::Duration;
 
 use horsies::{
-    NoWorkflowOutput, TaskInfoParts, TaskNode, TaskOutcome, TaskStatus, TypedNodeRef,
-    WorkflowSpecBuilder,
+    GraphWorkflowSpecBuilder, TaskInfoParts, TaskNode, TaskOutcome, TaskStatus, TypedNodeRef,
 };
 use horsies_test_support::rows::{self, TaskRow};
 use horsies_test_support::tokio_postgres::Client;
@@ -142,11 +141,11 @@ async fn assert_not_claimed_again(suite: &Suite, client: &Client, task_id: Uuid,
     );
 }
 
-/// Add `node` to `spec`, a workflow builder of the suite's app. The app
-/// registers every task of the test binary, so a refusal is a defect of the
-/// test.
+/// Add `node` to `spec`, a graph workflow spec builder of the suite's app.
+/// The app registers every task of the test binary, so a refusal is a defect
+/// of the test.
 fn add<T: 'static, I: 'static>(
-    spec: &mut WorkflowSpecBuilder,
+    spec: &mut GraphWorkflowSpecBuilder,
     node: TaskNode<T, I>,
 ) -> TypedNodeRef<T> {
     spec.task(node)
@@ -154,10 +153,8 @@ fn add<T: 'static, I: 'static>(
 }
 
 /// A step node `id` that returns `completed_<id>`.
-fn step(suite: &Suite, id: &str) -> TaskNode<String, workflow::step::Input> {
-    suite
-        .function(workflow::step::function)
-        .node()
+fn step(id: &str) -> TaskNode<String, workflow::step::Input> {
+    workflow::step::node()
         .node_id(id)
         .set(workflow::step::fields::step(), id.to_owned())
         .expect("a step input")
@@ -202,21 +199,24 @@ async fn a_refused_timeout_fails_in_one_claim_and_is_not_claimed_again() {
 #[tokio::test]
 #[serial]
 async fn a_refused_timeout_fails_its_workflow_node() {
-    let suite = Suite::start(BIN, Instance::Default).await;
+    let mut suite = Suite::start(BIN, Instance::Default).await;
     let client = suite.client().await;
-    let mut spec = suite.app.workflow_builder("stored_timeout_flow");
-    let _key = spec.definition_key("tests.e2e.stored_timeout_flow.v1");
-    let a = add(&mut spec, step(&suite, "a"));
-    let _b = add(&mut spec, step(&suite, "b").waits_for(a));
-    let spec = spec
-        .build()
-        .unwrap_or_else(|refused| panic!("build the spec: {refused}"));
-    let handle = suite
+    let builder = suite
         .app
-        .start::<NoWorkflowOutput>(&spec)
+        .register_graph_workflow_builder(
+            "stored_timeout_flow",
+            |mut spec: GraphWorkflowSpecBuilder, (): ()| {
+                let a = add(&mut spec, step("a"));
+                let _b = add(&mut spec, step("b").waits_for(a));
+                spec.finish_without_output()
+            },
+        )
+        .unwrap_or_else(|refused| panic!("register the builder: {refused}"));
+    let handle = builder
+        .start(())
         .await
         .unwrap_or_else(|refused| panic!("start the workflow: {refused}"));
-    let workflow_id = handle.workflow_id();
+    let workflow_id = handle.run_id();
     let task_id = rows::workflow_node(&client, workflow_id, 0)
         .await
         .task_id

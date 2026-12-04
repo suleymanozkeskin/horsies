@@ -1,16 +1,14 @@
-//! The Acme workflow definitions.
+//! The Acme graph workflow builders.
 //!
-//! Three definitions take params and are registered as templates
-//! (`order_fulfillment`, `shipping`, `returns_review`); each has a check
-//! case, so `check()` builds it. The other nine build one fixed spec each.
+//! Three builders take inputs (`order_fulfillment`, `shipping`,
+//! `returns_review`); each has a check case, so `check()` builds it. The
+//! other nine have no input and build one fixed spec each.
 
-use horsies::{
-    Horsies, HorsiesError, NoWorkflowOutput, WorkflowDefinition, WorkflowFunction, WorkflowTemplate,
-};
+use horsies::{GraphWorkflowBuilder, Horsies, HorsiesError, NoGraphOutput};
 
 use crate::domain::{
-    AbandonedCartSweep, CacheWarm, MarketingBlast, Order, PaymentCapture, PaymentRefund,
-    RestockDecision, SalesRollup, StockRelease, StockUpdate, TrackingSeed,
+    AbandonedCartSweep, CacheWarm, MarketingBlast, PaymentCapture, PaymentRefund, RestockDecision,
+    SalesRollup, StockRelease, StockUpdate, TrackingSeed,
 };
 
 pub mod catalog_import;
@@ -45,18 +43,20 @@ pub const ALL_WORKFLOW_NAMES: &[&str] = &[
 /// The registered workflows, for the scenarios that start them.
 #[derive(Clone)]
 pub struct RegisteredWorkflows {
-    pub order_fulfillment: WorkflowTemplate<Order, PaymentCapture>,
-    pub shipping: WorkflowTemplate<shipping::ShippingParams, TrackingSeed>,
-    pub returns_review: WorkflowTemplate<returns_review::ReturnsParams, RestockDecision>,
-    pub catalog_import: WorkflowFunction<NoWorkflowOutput>,
-    pub customer_winback: WorkflowFunction<MarketingBlast>,
-    pub daily_report: WorkflowFunction<AbandonedCartSweep>,
-    pub flash_sale: WorkflowFunction<CacheWarm>,
-    pub fraud_review: WorkflowFunction<PaymentRefund>,
-    pub price_sync: WorkflowFunction<CacheWarm>,
-    pub restock: WorkflowFunction<StockUpdate>,
-    pub seasonal_markdown: WorkflowFunction<SalesRollup>,
-    pub warehouse_transfer: WorkflowFunction<StockRelease>,
+    pub order_fulfillment:
+        GraphWorkflowBuilder<order_fulfillment::order_fulfillment::Input, PaymentCapture>,
+    pub shipping: GraphWorkflowBuilder<shipping::shipping::Input, TrackingSeed>,
+    pub returns_review:
+        GraphWorkflowBuilder<returns_review::returns_review::Input, RestockDecision>,
+    pub catalog_import: GraphWorkflowBuilder<(), NoGraphOutput>,
+    pub customer_winback: GraphWorkflowBuilder<(), MarketingBlast>,
+    pub daily_report: GraphWorkflowBuilder<(), AbandonedCartSweep>,
+    pub flash_sale: GraphWorkflowBuilder<(), CacheWarm>,
+    pub fraud_review: GraphWorkflowBuilder<(), PaymentRefund>,
+    pub price_sync: GraphWorkflowBuilder<(), CacheWarm>,
+    pub restock: GraphWorkflowBuilder<(), StockUpdate>,
+    pub seasonal_markdown: GraphWorkflowBuilder<(), SalesRollup>,
+    pub warehouse_transfer: GraphWorkflowBuilder<(), StockRelease>,
 }
 
 impl RegisteredWorkflows {
@@ -79,59 +79,35 @@ impl RegisteredWorkflows {
     }
 }
 
-/// Register every Acme workflow on `app`, after the tasks: the definitions
-/// build their nodes from the registered tasks. The shipping template comes
-/// before the order template, whose sub-workflow node it is.
+/// Register every Acme workflow on `app`, after the tasks: a builder
+/// without input builds its spec at registration, from the registered
+/// tasks. The shipping builder comes before the order builder, whose child
+/// graph node it is.
 ///
 /// Errors: the first registration refusal.
 pub fn register_all(app: &mut Horsies) -> Result<RegisteredWorkflows, HorsiesError> {
-    let shipping = app.register_workflow_definition_with::<shipping::Shipping>()?;
-    app.check_workflow_builder(
-        shipping::Shipping::name(),
-        |builder, params: &shipping::ShippingParams| {
-            shipping::Shipping::build_with(builder, params.clone())
-        },
-    )
-    .case(shipping::check_params())
-    .register()?;
-
-    let order_fulfillment =
-        app.register_workflow_definition_with::<order_fulfillment::OrderFulfillment>()?;
-    app.check_workflow_builder(
-        order_fulfillment::OrderFulfillment::name(),
-        |builder, order: &Order| {
-            order_fulfillment::OrderFulfillment::build_with(builder, order.clone())
-        },
-    )
-    .case(order_fulfillment::check_order())
-    .register()?;
-
-    let returns_review =
-        app.register_workflow_definition_with::<returns_review::ReturnsReview>()?;
-    app.check_workflow_builder(
-        returns_review::ReturnsReview::name(),
-        |builder, params: &returns_review::ReturnsParams| {
-            returns_review::ReturnsReview::build_with(builder, params.clone())
-        },
-    )
-    .case(returns_review::check_params())
-    .register()?;
+    let shipping = shipping::shipping::registration()
+        .add_check_case(shipping::check_params())
+        .register(app)?;
+    let order_fulfillment = order_fulfillment::order_fulfillment::registration()
+        .add_check_case(order_fulfillment::check_input())
+        .register(app)?;
+    let returns_review = returns_review::returns_review::registration()
+        .add_check_case(returns_review::check_params())
+        .register(app)?;
 
     Ok(RegisteredWorkflows {
         order_fulfillment,
         shipping,
         returns_review,
-        catalog_import: app.register_workflow_definition::<catalog_import::CatalogImport>()?,
-        customer_winback: app
-            .register_workflow_definition::<customer_winback::CustomerWinback>()?,
-        daily_report: app.register_workflow_definition::<daily_report::DailyReport>()?,
-        flash_sale: app.register_workflow_definition::<flash_sale::FlashSale>()?,
-        fraud_review: app.register_workflow_definition::<fraud_review::FraudReview>()?,
-        price_sync: app.register_workflow_definition::<price_sync::PriceSync>()?,
-        restock: app.register_workflow_definition::<restock::Restock>()?,
-        seasonal_markdown: app
-            .register_workflow_definition::<seasonal_markdown::SeasonalMarkdown>()?,
-        warehouse_transfer: app
-            .register_workflow_definition::<warehouse_transfer::WarehouseTransfer>()?,
+        catalog_import: catalog_import::catalog_import::register(app)?,
+        customer_winback: customer_winback::customer_winback::register(app)?,
+        daily_report: daily_report::daily_report::register(app)?,
+        flash_sale: flash_sale::flash_sale::register(app)?,
+        fraud_review: fraud_review::fraud_review::register(app)?,
+        price_sync: price_sync::price_sync::register(app)?,
+        restock: restock::restock::register(app)?,
+        seasonal_markdown: seasonal_markdown::seasonal_markdown::register(app)?,
+        warehouse_transfer: warehouse_transfer::warehouse_transfer::register(app)?,
     })
 }

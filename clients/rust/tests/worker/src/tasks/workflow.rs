@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use horsies::{
-    blocking_task, task, CustomErrorCode, NodeKey, RetryPolicy, TaskError, TaskOutcome,
-    WorkflowContext,
+    blocking_task, task, CustomErrorCode, GraphContext, NodeKey, RetryPolicy, TaskError,
+    TaskOutcome,
 };
 
 use crate::markers;
@@ -216,12 +216,9 @@ pub async fn receive_dict(
 }
 
 /// The value of node `node_id` in `context`, read as an integer.
-fn context_value(
-    context: Option<&WorkflowContext>,
-    node_id: &str,
-) -> Result<i64, TaskError<WfCode>> {
+fn context_value(context: Option<&GraphContext>, node_id: &str) -> Result<i64, TaskError<WfCode>> {
     let context =
-        context.ok_or_else(|| TaskError::custom(WfCode::NoCtx, "WorkflowContext not provided"))?;
+        context.ok_or_else(|| TaskError::custom(WfCode::NoCtx, "GraphContext not provided"))?;
     match context.result_for::<i64, WfCode>(&NodeKey::new(node_id)) {
         Ok(TaskOutcome::Succeeded(value)) => Ok(value),
         Ok(TaskOutcome::Failed(error)) => Err(error),
@@ -233,7 +230,7 @@ fn context_value(
 #[task("e2e_wf_ctx_reader", workflow_context)]
 pub async fn ctx_reader(
     source: String,
-    workflow_context: Option<WorkflowContext>,
+    workflow_context: Option<GraphContext>,
 ) -> Result<i64, TaskError<WfCode>> {
     context_value(workflow_context.as_ref(), &source)
 }
@@ -243,10 +240,10 @@ pub async fn ctx_reader(
 #[task("e2e_wf_ctx_reader_str", workflow_context)]
 pub async fn ctx_reader_str(
     source: String,
-    workflow_context: Option<WorkflowContext>,
+    workflow_context: Option<GraphContext>,
 ) -> Result<String, TaskError<WfCode>> {
     let context = workflow_context
-        .ok_or_else(|| TaskError::custom(WfCode::NoCtx, "WorkflowContext not provided"))?;
+        .ok_or_else(|| TaskError::custom(WfCode::NoCtx, "GraphContext not provided"))?;
     match context.result_for::<String, WfCode>(&NodeKey::new(source)) {
         Ok(TaskOutcome::Succeeded(value)) => Ok(value),
         Ok(TaskOutcome::Failed(error)) => Err(error),
@@ -260,7 +257,7 @@ pub async fn ctx_reader_str(
 pub async fn ctx_sum(
     first: String,
     second: String,
-    workflow_context: Option<WorkflowContext>,
+    workflow_context: Option<GraphContext>,
 ) -> Result<i64, TaskError<WfCode>> {
     let first = context_value(workflow_context.as_ref(), &first)?;
     let second = context_value(workflow_context.as_ref(), &second)?;
@@ -273,7 +270,7 @@ pub async fn ctx_sum(
 pub async fn mixed_reader(
     from_args: TaskOutcome<i64, WfCode>,
     ctx_source: String,
-    workflow_context: Option<WorkflowContext>,
+    workflow_context: Option<GraphContext>,
 ) -> Result<BTreeMap<String, i64>, TaskError<WfCode>> {
     let from_args = match from_args {
         TaskOutcome::Succeeded(value) => value,

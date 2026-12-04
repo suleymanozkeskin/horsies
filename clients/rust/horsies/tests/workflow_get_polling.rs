@@ -1,4 +1,4 @@
-//! The polling fallback of `WorkflowHandle::get` (Python
+//! The polling fallback of `GraphWorkflowHandle::get` (Python
 //! `TestListenerFallbackContract`, `clients/python/tests/integration/test_workflow_handle.py`):
 //! the reading app's session URL refuses each connect, so the wait cannot
 //! subscribe on `horsies_run_done` and reads the workflow row again every
@@ -17,8 +17,9 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use horsies::{
-    task, AppConfig, Horsies, SchemaMode, TaskError, TaskOutcome, WaitLimit, WorkflowHandle,
-    WorkflowReadError, WorkflowStatus,
+    task, AppConfig, GraphWorkflowBuilder, GraphWorkflowHandle, GraphWorkflowReadError,
+    GraphWorkflowSpecBuilder, Horsies, SchemaMode, TaskError, TaskOutcome, WaitLimit,
+    WorkflowStatus,
 };
 use horsies_core::core::lifecycle::{OwnedClaim, WorkflowSuccessOutcome};
 use horsies_core::{
@@ -107,6 +108,18 @@ async fn covered_database() -> (TestDatabase, PostgresBroker) {
     (database, worker)
 }
 
+/// Registers the builder `name` on `app`: one node, the task `answer`, which
+/// is its output. The app registers `answer` first, because a builder
+/// without input builds at its registration.
+fn register_one_node_builder(app: &mut Horsies, name: &str) -> GraphWorkflowBuilder<(), u32> {
+    let _answer_function = answer::register(app).expect("register the task");
+    app.register_graph_workflow_builder(name, |mut g: GraphWorkflowSpecBuilder, (): ()| {
+        let output = g.task(answer::node())?;
+        g.finish(output)
+    })
+    .expect("register the builder")
+}
+
 /// Starts a workflow of one node, the task `answer`, which is its output,
 /// on an app of `url`. No worker runs the task: the workflow stays RUNNING.
 async fn start_one_node_workflow(url: &str, name: &str) -> Uuid {
@@ -116,19 +129,12 @@ async fn start_one_node_workflow(url: &str, name: &str) -> Uuid {
         horsies::KeyHorizon::from_days(1).expect("one day is a key horizon"),
     ))
     .expect("the writing app");
-    let answer_function = answer::register(&mut writer).expect("register the task");
-    let mut builder = writer.workflow_builder(name);
-    builder.definition_key(format!("tests.workflow_get_polling.{name}.v1"));
-    let output = builder
-        .task(answer_function.node())
-        .expect("the writing app registers answer");
-    builder.output(output);
-    let spec = builder.build().expect("the spec builds");
-    let started: WorkflowHandle<u32> = writer.start(&spec).await.expect("the workflow starts");
-    started.workflow_id()
+    let builder = register_one_node_builder(&mut writer, name);
+    let started: GraphWorkflowHandle<u32> = builder.start(()).await.expect("the workflow starts");
+    started.run_id()
 }
 
-/// The handle of `workflow_id` on an app that reads the database of `url`
+/// The handle of `workflow_id`, a run of the builder `name`, on an app that reads the database of `url`
 /// and whose listener cannot connect. Its session URL is on a port where no
 /// server listens, so the listener's connect is refused; the URL names a
 /// database of its own, so the listener of the process for it is new. The
@@ -137,7 +143,11 @@ async fn start_one_node_workflow(url: &str, name: &str) -> Uuid {
 ///
 /// Checks that the workflow is RUNNING: that read opens the connection of
 /// the app's core pool.
-async fn listener_refused_handle(url: &str, workflow_id: Uuid) -> WorkflowHandle<u32> {
+async fn listener_refused_handle(
+    url: &str,
+    name: &str,
+    workflow_id: Uuid,
+) -> GraphWorkflowHandle<u32> {
     let mut config = AppConfig::from_database_url(
         url,
         horsies::OutageTolerance::none(),
@@ -149,9 +159,9 @@ async fn listener_refused_handle(url: &str, workflow_id: Uuid) -> WorkflowHandle
             Uuid::new_v4().simple()
         ),
     };
-    let reader =
+    let mut reader =
         Horsies::with_schema_mode(config, SchemaMode::ObserveOnly).expect("the reading app");
-    let handle = reader.workflow_handle::<u32>(workflow_id);
+    let handle = register_one_node_builder(&mut reader, name).handle(workflow_id);
     let status = handle.status().await;
     assert!(
         matches!(status, Ok(WorkflowStatus::Active)),
@@ -246,7 +256,7 @@ async fn end_the_node(database: &TestDatabase, worker: &PostgresBroker, workflow
 async fn get_polls_to_the_end_when_the_listener_connect_is_refused() {
     let (database, worker) = covered_database().await;
     let workflow_id = start_one_node_workflow(database.url(), "listen_refused_poll").await;
-    let handle = listener_refused_handle(database.url(), workflow_id).await;
+    let handle = listener_refused_handle(database.url(), "listen_refused_poll", workflow_id).await;
     let limit = WaitLimit::Within(POLLED_WAIT_LIMIT);
 
     let wait = handle.get(limit);
@@ -276,7 +286,8 @@ async fn get_polls_to_the_end_when_the_listener_connect_is_refused() {
 async fn get_answers_wait_timed_out_when_the_limit_passes_while_polling() {
     let (database, worker) = covered_database().await;
     let workflow_id = start_one_node_workflow(database.url(), "listen_refused_timeout").await;
-    let handle = listener_refused_handle(database.url(), workflow_id).await;
+    let handle =
+        listener_refused_handle(database.url(), "listen_refused_timeout", workflow_id).await;
     let limit = WaitLimit::Within(SHORT_WAIT_LIMIT);
 
     let started = Instant::now();
@@ -286,9 +297,9 @@ async fn get_answers_wait_timed_out_when_the_limit_passes_while_polling() {
     let waited = started.elapsed();
 
     match answered {
-        Err(WorkflowReadError::WaitTimeout {
-            workflow_id: timed_out,
-        }) => assert_eq!(timed_out, workflow_id),
+        Err(GraphWorkflowReadError::WaitTimeout { run_id: timed_out }) => {
+            assert_eq!(timed_out, workflow_id);
+        }
         other => panic!("expected WaitTimeout, got {other:?}"),
     }
     assert!(

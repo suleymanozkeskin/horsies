@@ -22,10 +22,10 @@ pub async fn run() -> ScenarioResult<()> {
         let handle = showcase
             .workflows
             .flash_sale
-            .start()
+            .start(())
             .await
             .map_err(|error| error.to_string())?;
-        bullet(format!("{campaign}: {}", handle.workflow_id()));
+        bullet(format!("{campaign}: {}", handle.run_id()));
     }
     let good_until = Utc::now() + Duration::seconds(tuning::PRICE_GOOD_UNTIL_SECONDS);
     let expiring = showcase

@@ -1,7 +1,7 @@
 //! Operator-facing Acme scenarios.
 
 use chrono::Utc;
-use horsies::{SchemaMode, WorkflowHandle};
+use horsies::{GraphWorkflowHandle, SchemaMode};
 
 use crate::app::{build_app_for_url, ShowcaseApp};
 use crate::domain::{CatalogEntry, Order, OrderLine, PaymentCapture, Product, StockLevel};
@@ -9,6 +9,7 @@ use crate::settings::{resolve_database_settings, DatabaseSettings};
 use crate::store::{ensure_database, Store};
 use crate::tasks::promotions::{apply_promotions, compute_loyalty_points};
 use crate::tasks::AcmeTasks;
+use crate::workflows::order_fulfillment::order_fulfillment;
 use crate::workflows::RegisteredWorkflows;
 use crate::{simulate, tuning};
 
@@ -250,10 +251,10 @@ pub fn register_runtime(url: &str) -> ScenarioResult<ShowcaseApp> {
 pub async fn start_order(
     workflows: &RegisteredWorkflows,
     order: Order,
-) -> ScenarioResult<WorkflowHandle<PaymentCapture>> {
+) -> ScenarioResult<GraphWorkflowHandle<PaymentCapture>> {
     workflows
         .order_fulfillment
-        .start(order)
+        .start(order_fulfillment::Input { order })
         .await
         .map_err(|error| error.to_string())
 }

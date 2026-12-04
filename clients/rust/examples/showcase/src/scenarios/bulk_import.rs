@@ -9,10 +9,10 @@ pub async fn run() -> ScenarioResult<()> {
     let handle = showcase
         .workflows
         .catalog_import
-        .start()
+        .start(())
         .await
         .map_err(|error| error.to_string())?;
-    bullet(format!("catalog import workflow: {}", handle.workflow_id()));
+    bullet(format!("catalog import workflow: {}", handle.run_id()));
     say(format!(
         "catalog rows available: {}",
         store

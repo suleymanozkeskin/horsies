@@ -1,16 +1,16 @@
 //! Layer 6: joins, pause and resume, success policies, recovery and
 //! retries of workflows (Python
-//! `clients/python/tests/e2e/test_layer6_workflow_advanced.py`). The specs are built in the
-//! test process with the typed DSL and started with `Horsies::start`; the
-//! worker runs their nodes, and its reaper runs the workflow recovery.
+//! `clients/python/tests/e2e/test_layer6_workflow_advanced.py`). The specs are built by graph
+//! workflow builders that each test registers on its app in the test process
+//! and starts; the worker runs their nodes, and its reaper runs the workflow
+//! recovery.
 
 use std::convert::Infallible;
 use std::time::Duration;
 
 use horsies::{
-    HorsiesError, NoWorkflowOutput, NodeKey, OnError, SubWorkflowParameters, SuccessCase,
-    SuccessPolicy, TaskNode, TaskOutcome, TypedNodeRef, WorkflowDefinition, WorkflowHandle,
-    WorkflowSpecBuilder,
+    GraphWorkflowHandle, GraphWorkflowSpec, GraphWorkflowSpecBuilder, HorsiesError, NoGraphOutput,
+    NodeKey, OnError, SuccessCase, SuccessPolicy, TaskNode, TaskOutcome, TypedNodeRef,
 };
 use horsies_test_support::poll;
 use horsies_test_support::rows::{self, NodeRow};
@@ -39,17 +39,11 @@ const RECOVERY_WAIT: Duration = Duration::from_secs(120);
 /// How long a paused workflow must stay paused.
 const PAUSED_WINDOW: Duration = Duration::from_secs(1);
 
-fn builder(suite: &Suite, name: &str) -> WorkflowSpecBuilder {
-    let mut builder = suite.app.workflow_builder(name);
-    let _key = builder.definition_key(format!("tests.e2e.{name}.v1"));
-    builder
-}
-
-/// Add `node` to `spec`, a workflow builder of the suite's app. The app
-/// registers every task of the test binary, so a refusal is a defect of the
-/// test.
+/// Add `node` to `spec`, a graph workflow spec builder of the suite's app.
+/// The app registers every task of the test binary, so a refusal is a defect
+/// of the test.
 fn add<T: 'static, I: 'static>(
-    spec: &mut WorkflowSpecBuilder,
+    spec: &mut GraphWorkflowSpecBuilder,
     node: TaskNode<T, I>,
 ) -> TypedNodeRef<T> {
     spec.task(node)
@@ -57,24 +51,16 @@ fn add<T: 'static, I: 'static>(
 }
 
 /// A step node `id` that returns `completed_<id>`.
-fn step(suite: &Suite, id: &str) -> TaskNode<String, workflow::step::Input> {
-    suite
-        .function(workflow::step::function)
-        .node()
+fn step(id: &str) -> TaskNode<String, workflow::step::Input> {
+    workflow::step::node()
         .node_id(id)
         .set(workflow::step::fields::step(), id.to_owned())
         .expect("a step input")
 }
 
 /// A slow step node `id` that runs `delay_ms` and returns `completed_<id>`.
-fn slow_step(
-    suite: &Suite,
-    id: &str,
-    delay_ms: u64,
-) -> TaskNode<String, workflow::slow_step::Input> {
-    suite
-        .function(workflow::slow_step::function)
-        .node()
+fn slow_step(id: &str, delay_ms: u64) -> TaskNode<String, workflow::slow_step::Input> {
+    workflow::slow_step::node()
         .node_id(id)
         .set(workflow::slow_step::fields::step(), id.to_owned())
         .and_then(|node| node.set(workflow::slow_step::fields::delay_ms(), delay_ms))
@@ -82,39 +68,29 @@ fn slow_step(
 }
 
 /// A node `id` that returns `value`.
-fn mark(suite: &Suite, id: &str, value: &str) -> TaskNode<String, workflow::mark::Input> {
-    suite
-        .function(workflow::mark::function)
-        .node()
+fn mark(id: &str, value: &str) -> TaskNode<String, workflow::mark::Input> {
+    workflow::mark::node()
         .node_id(id)
         .set(workflow::mark::fields::value(), value.to_owned())
         .expect("a mark input")
 }
 
 /// A node `id` that returns `value`.
-fn produce(suite: &Suite, id: &str, value: i64) -> TaskNode<i64, workflow::produce_int::Input> {
-    suite
-        .function(workflow::produce_int::function)
-        .node()
+fn produce(id: &str, value: i64) -> TaskNode<i64, workflow::produce_int::Input> {
+    workflow::produce_int::node()
         .node_id(id)
         .set(workflow::produce_int::fields::value(), value)
         .expect("a produce input")
 }
 
 /// A node `id` that fails with `DELIBERATE_FAILURE`.
-fn fail(suite: &Suite, id: &str) -> TaskNode<i64, ()> {
-    suite.function(workflow::fail::function).node().node_id(id)
+fn fail(id: &str) -> TaskNode<i64, ()> {
+    workflow::fail::node().node_id(id)
 }
 
 /// A node `id` that fails with the code named `error_code`.
-fn fail_with(
-    suite: &Suite,
-    id: &str,
-    error_code: &str,
-) -> TaskNode<i64, workflow::fail_with::Input> {
-    suite
-        .function(workflow::fail_with::function)
-        .node()
+fn fail_with(id: &str, error_code: &str) -> TaskNode<i64, workflow::fail_with::Input> {
+    workflow::fail_with::node()
         .node_id(id)
         .set(
             workflow::fail_with::fields::error_code(),
@@ -125,14 +101,11 @@ fn fail_with(
 
 /// A node `id` that needs `succeed_on_attempt` attempts of `token`.
 fn retry_then_ok(
-    suite: &Suite,
     id: &str,
     token: &str,
     succeed_on_attempt: u32,
 ) -> TaskNode<String, workflow::retry_then_ok::Input> {
-    suite
-        .function(workflow::retry_then_ok::function)
-        .node()
+    workflow::retry_then_ok::node()
         .node_id(id)
         .set(workflow::retry_then_ok::fields::token(), token.to_owned())
         .and_then(|node| {
@@ -145,30 +118,32 @@ fn retry_then_ok(
 }
 
 /// A node `id` of the recovery queue instance that runs `delay_ms`.
-fn recovery_step(
-    suite: &Suite,
-    id: &str,
-    delay_ms: u64,
-) -> TaskNode<String, recovery::recovery_wf_step::Input> {
-    suite
-        .function(recovery::recovery_wf_step::function)
-        .node()
+fn recovery_step(id: &str, delay_ms: u64) -> TaskNode<String, recovery::recovery_wf_step::Input> {
+    recovery::recovery_wf_step::node()
         .node_id(id)
         .set(recovery::recovery_wf_step::fields::step(), id.to_owned())
         .and_then(|node| node.set(recovery::recovery_wf_step::fields::delay_ms(), delay_ms))
         .expect("a recovery step input")
 }
 
-async fn start<T: DeserializeOwned + 'static>(
-    suite: &Suite,
-    builder: WorkflowSpecBuilder,
-) -> WorkflowHandle<T> {
-    let spec = builder
-        .build()
-        .unwrap_or_else(|refused: HorsiesError| panic!("build the spec: {refused}"));
-    suite
+/// Register the graph workflow builder `name` on the suite's app, with
+/// `build` as its build, and start it. The builder has no input.
+async fn start<T, F>(suite: &mut Suite, name: &str, build: F) -> GraphWorkflowHandle<T>
+where
+    T: DeserializeOwned + 'static,
+    F: Fn(GraphWorkflowSpecBuilder) -> Result<GraphWorkflowSpec<T>, HorsiesError>
+        + Send
+        + Sync
+        + 'static,
+{
+    let builder = suite
         .app
-        .start::<T>(&spec)
+        .register_graph_workflow_builder(name, move |spec: GraphWorkflowSpecBuilder, (): ()| {
+            build(spec)
+        })
+        .unwrap_or_else(|refused| panic!("register the builder {name}: {refused}"));
+    builder
+        .start(())
         .await
         .unwrap_or_else(|refused| panic!("start the workflow: {refused}"))
 }
@@ -176,18 +151,22 @@ async fn start<T: DeserializeOwned + 'static>(
 /// The nodes of a workflow once it ended with `status` within `limit`.
 async fn ended_nodes_within<T>(
     suite: &Suite,
-    handle: &WorkflowHandle<T>,
+    handle: &GraphWorkflowHandle<T>,
     status: &str,
     limit: Duration,
 ) -> Vec<NodeRow> {
     let client = suite.client().await;
-    let ended = rows::wait_for_workflow_end(&client, handle.workflow_id(), limit).await;
+    let ended = rows::wait_for_workflow_end(&client, handle.run_id(), limit).await;
     assert_eq!(ended, status, "the workflow status");
-    rows::workflow_nodes(&client, handle.workflow_id()).await
+    rows::workflow_nodes(&client, handle.run_id()).await
 }
 
 /// The nodes of a workflow once it ended with `status`.
-async fn ended_nodes<T>(suite: &Suite, handle: &WorkflowHandle<T>, status: &str) -> Vec<NodeRow> {
+async fn ended_nodes<T>(
+    suite: &Suite,
+    handle: &GraphWorkflowHandle<T>,
+    status: &str,
+) -> Vec<NodeRow> {
     ended_nodes_within(suite, handle, status, WORKFLOW_WAIT).await
 }
 
@@ -197,7 +176,7 @@ fn statuses(nodes: &[NodeRow]) -> Vec<&str> {
 
 /// The output of a workflow that completed.
 async fn output<T: DeserializeOwned + Clone + std::fmt::Debug + 'static>(
-    handle: &WorkflowHandle<T>,
+    handle: &GraphWorkflowHandle<T>,
 ) -> T {
     match handle
         .get(within(WORKFLOW_WAIT))
@@ -211,7 +190,7 @@ async fn output<T: DeserializeOwned + Clone + std::fmt::Debug + 'static>(
 
 /// The failure code of a workflow read through its handle.
 async fn failed_code<T: DeserializeOwned + Clone + std::fmt::Debug + 'static>(
-    handle: &WorkflowHandle<T>,
+    handle: &GraphWorkflowHandle<T>,
 ) -> String {
     match handle
         .get(within(WORKFLOW_WAIT))
@@ -225,13 +204,14 @@ async fn failed_code<T: DeserializeOwned + Clone + std::fmt::Debug + 'static>(
 
 /// Python `spec_pausable`: A (100 ms), B (200 ms), C (200 ms), D (100 ms),
 /// each after the one before.
-fn pausable(suite: &Suite) -> WorkflowSpecBuilder {
-    let mut spec = builder(suite, "pausable");
-    let a = add(&mut spec, slow_step(suite, "a", 100));
-    let b = add(&mut spec, slow_step(suite, "b", 200).waits_for(a));
-    let c = add(&mut spec, slow_step(suite, "c", 200).waits_for(b));
-    let _d = add(&mut spec, slow_step(suite, "d", 100).waits_for(c));
-    spec
+fn pausable(
+    mut spec: GraphWorkflowSpecBuilder,
+) -> Result<GraphWorkflowSpec<NoGraphOutput>, HorsiesError> {
+    let a = add(&mut spec, slow_step("a", 100));
+    let b = add(&mut spec, slow_step("b", 200).waits_for(a));
+    let c = add(&mut spec, slow_step("c", 200).waits_for(b));
+    let _d = add(&mut spec, slow_step("d", 100).waits_for(c));
+    spec.finish_without_output()
 }
 
 /// Wait until node A of a pausable workflow completed while node D is
@@ -251,24 +231,23 @@ async fn wait_for_pause_point(client: &Client, workflow_id: Uuid) {
 
 /// Python `spec_on_error_pause`: A, then B that fails, then C; the workflow
 /// pauses on a failure.
-fn pausing_on_error(suite: &Suite) -> WorkflowSpecBuilder {
-    let mut spec = builder(suite, "on_error_pause");
+fn pausing_on_error(
+    mut spec: GraphWorkflowSpecBuilder,
+) -> Result<GraphWorkflowSpec<NoGraphOutput>, HorsiesError> {
     let _policy = spec.on_error(OnError::Pause);
-    let a = add(&mut spec, step(suite, "a"));
-    let b = add(&mut spec, fail(suite, "b").waits_for(a));
-    let _c = add(&mut spec, step(suite, "c").waits_for(b));
-    spec
+    let a = add(&mut spec, step("a"));
+    let b = add(&mut spec, fail("b").waits_for(a));
+    let _c = add(&mut spec, step("c").waits_for(b));
+    spec.finish_without_output()
 }
 
 /// Python `spec_linear`: A, B, C, each after the one before; the output is
 /// C.
-fn linear(suite: &Suite, name: &str) -> WorkflowSpecBuilder {
-    let mut spec = builder(suite, name);
-    let a = add(&mut spec, step(suite, "a"));
-    let b = add(&mut spec, step(suite, "b").waits_for(a));
-    let c = add(&mut spec, step(suite, "c").waits_for(b));
-    let _output = spec.output(c);
-    spec
+fn linear(mut spec: GraphWorkflowSpecBuilder) -> Result<GraphWorkflowSpec<String>, HorsiesError> {
+    let a = add(&mut spec, step("a"));
+    let b = add(&mut spec, step("b").waits_for(a));
+    let c = add(&mut spec, step("c").waits_for(b));
+    spec.finish(c)
 }
 
 /// Put an ended workflow back to ACTIVE with its nodes as they are, as a
@@ -324,25 +303,25 @@ async fn child_workflow(client: &Client, workflow_id: Uuid, task_index: i32) -> 
 #[tokio::test]
 #[serial]
 async fn test_quorum_ctx_gating() {
-    let suite = Suite::start(BIN, Instance::Default).await;
+    let mut suite = Suite::start(BIN, Instance::Default).await;
     let _worker = suite.worker(Profile::Isolated4).await;
-    let mut spec = builder(&suite, "quorum_ctx_gating");
-    let a = add(&mut spec, slow_step(&suite, "a", 100));
-    let b = add(&mut spec, slow_step(&suite, "b", 150));
-    let c = add(&mut spec, slow_step(&suite, "c", 300));
-    let _d = add(
-        &mut spec,
-        suite
-            .function(workflow::ctx_reader_str::function)
-            .node()
-            .node_id("d")
-            .set(workflow::ctx_reader_str::fields::source(), "c".to_owned())
-            .expect("a reader input")
-            .waits_for_all([a, b, c])
-            .workflow_context_from([c])
-            .join_quorum(2),
-    );
-    let handle = start::<NoWorkflowOutput>(&suite, spec).await;
+    let handle = start::<NoGraphOutput, _>(&mut suite, "quorum_ctx_gating", |mut spec| {
+        let a = add(&mut spec, slow_step("a", 100));
+        let b = add(&mut spec, slow_step("b", 150));
+        let c = add(&mut spec, slow_step("c", 300));
+        let _d = add(
+            &mut spec,
+            workflow::ctx_reader_str::node()
+                .node_id("d")
+                .set(workflow::ctx_reader_str::fields::source(), "c".to_owned())
+                .expect("a reader input")
+                .waits_for_all([a, b, c])
+                .graph_context_from([c])
+                .join_quorum(2),
+        );
+        spec.finish_without_output()
+    })
+    .await;
     let nodes = ended_nodes(&suite, &handle, "COMPLETED").await;
     assert_eq!(statuses(&nodes), vec!["COMPLETED"; 4]);
     assert!(
@@ -361,21 +340,23 @@ async fn test_quorum_ctx_gating() {
 #[tokio::test]
 #[serial]
 async fn test_quorum_impossible_skips() {
-    let suite = Suite::start(BIN, Instance::Default).await;
+    let mut suite = Suite::start(BIN, Instance::Default).await;
     let _worker = suite.worker(Profile::Isolated1).await;
-    let mut spec = builder(&suite, "quorum_impossible");
-    let a = add(&mut spec, fail(&suite, "a"));
-    let b = add(&mut spec, fail(&suite, "b"));
-    let c = add(&mut spec, step(&suite, "c"));
-    let _d = add(
-        &mut spec,
-        step(&suite, "d")
-            .waits_for(a)
-            .waits_for(b)
-            .waits_for(c)
-            .join_quorum(3),
-    );
-    let handle = start::<NoWorkflowOutput>(&suite, spec).await;
+    let handle = start::<NoGraphOutput, _>(&mut suite, "quorum_impossible", |mut spec| {
+        let a = add(&mut spec, fail("a"));
+        let b = add(&mut spec, fail("b"));
+        let c = add(&mut spec, step("c"));
+        let _d = add(
+            &mut spec,
+            step("d")
+                .waits_for(a)
+                .waits_for(b)
+                .waits_for(c)
+                .join_quorum(3),
+        );
+        spec.finish_without_output()
+    })
+    .await;
     let nodes = ended_nodes(&suite, &handle, "FAILED").await;
     assert_eq!(
         statuses(&nodes),
@@ -387,16 +368,15 @@ async fn test_quorum_impossible_skips() {
 #[tokio::test]
 #[serial]
 async fn test_join_any_all_deps_fail_skips() {
-    let suite = Suite::start(BIN, Instance::Default).await;
+    let mut suite = Suite::start(BIN, Instance::Default).await;
     let _worker = suite.worker(Profile::Isolated1).await;
-    let mut spec = builder(&suite, "join_any_all_fail");
-    let a = add(&mut spec, fail(&suite, "a"));
-    let b = add(&mut spec, fail(&suite, "b"));
-    let _c = add(
-        &mut spec,
-        step(&suite, "c").waits_for_all([a, b]).join_any(),
-    );
-    let handle = start::<NoWorkflowOutput>(&suite, spec).await;
+    let handle = start::<NoGraphOutput, _>(&mut suite, "join_any_all_fail", |mut spec| {
+        let a = add(&mut spec, fail("a"));
+        let b = add(&mut spec, fail("b"));
+        let _c = add(&mut spec, step("c").waits_for_all([a, b]).join_any());
+        spec.finish_without_output()
+    })
+    .await;
     let nodes = ended_nodes(&suite, &handle, "FAILED").await;
     assert_eq!(statuses(&nodes), vec!["FAILED", "FAILED", "SKIPPED"]);
 }
@@ -409,11 +389,11 @@ async fn test_join_any_all_deps_fail_skips() {
 #[tokio::test]
 #[serial]
 async fn test_pause_blocks_ready_transitions() {
-    let suite = Suite::start(BIN, Instance::Default).await;
+    let mut suite = Suite::start(BIN, Instance::Default).await;
     let _worker = suite.worker(Profile::Isolated1).await;
     let client = suite.client().await;
-    let handle = start::<NoWorkflowOutput>(&suite, pausable(&suite)).await;
-    let workflow_id = handle.workflow_id();
+    let handle = start::<NoGraphOutput, _>(&mut suite, "pausable", pausable).await;
+    let workflow_id = handle.run_id();
     wait_for_pause_point(&client, workflow_id).await;
     assert!(handle.pause().await.expect("pause"), "the workflow paused");
     assert_eq!(
@@ -432,11 +412,11 @@ async fn test_pause_blocks_ready_transitions() {
 #[tokio::test]
 #[serial]
 async fn test_resume_continues_workflow() {
-    let suite = Suite::start(BIN, Instance::Default).await;
+    let mut suite = Suite::start(BIN, Instance::Default).await;
     let _worker = suite.worker(Profile::Isolated1).await;
     let client = suite.client().await;
-    let handle = start::<NoWorkflowOutput>(&suite, pausable(&suite)).await;
-    let workflow_id = handle.workflow_id();
+    let handle = start::<NoGraphOutput, _>(&mut suite, "pausable", pausable).await;
+    let workflow_id = handle.run_id();
     wait_for_pause_point(&client, workflow_id).await;
     assert!(handle.pause().await.expect("pause"), "the workflow paused");
     assert_eq!(
@@ -461,11 +441,11 @@ async fn test_resume_continues_workflow() {
 #[tokio::test]
 #[serial]
 async fn test_pause_then_cancel() {
-    let suite = Suite::start(BIN, Instance::Default).await;
+    let mut suite = Suite::start(BIN, Instance::Default).await;
     let _worker = suite.worker(Profile::Isolated1).await;
     let client = suite.client().await;
-    let handle = start::<NoWorkflowOutput>(&suite, pausable(&suite)).await;
-    wait_for_pause_point(&client, handle.workflow_id()).await;
+    let handle = start::<NoGraphOutput, _>(&mut suite, "pausable", pausable).await;
+    wait_for_pause_point(&client, handle.run_id()).await;
     assert!(handle.pause().await.expect("pause"), "the workflow paused");
     handle.cancel().await.expect("cancel the workflow");
     let nodes = ended_nodes(&suite, &handle, "CANCELLED").await;
@@ -477,11 +457,11 @@ async fn test_pause_then_cancel() {
 #[tokio::test]
 #[serial]
 async fn test_pause_idempotent() {
-    let suite = Suite::start(BIN, Instance::Default).await;
+    let mut suite = Suite::start(BIN, Instance::Default).await;
     let _worker = suite.worker(Profile::Isolated1).await;
     let client = suite.client().await;
-    let handle = start::<NoWorkflowOutput>(&suite, pausable(&suite)).await;
-    wait_for_pause_point(&client, handle.workflow_id()).await;
+    let handle = start::<NoGraphOutput, _>(&mut suite, "pausable", pausable).await;
+    wait_for_pause_point(&client, handle.run_id()).await;
     assert!(handle.pause().await.expect("pause"), "the first pause");
     assert!(
         !handle.pause().await.expect("pause again"),
@@ -493,11 +473,11 @@ async fn test_pause_idempotent() {
 #[tokio::test]
 #[serial]
 async fn test_resume_on_running_noop() {
-    let suite = Suite::start(BIN, Instance::Default).await;
+    let mut suite = Suite::start(BIN, Instance::Default).await;
     let _worker = suite.worker(Profile::Isolated1).await;
     let client = suite.client().await;
-    let handle = start::<NoWorkflowOutput>(&suite, pausable(&suite)).await;
-    rows::wait_for_workflow_status(&client, handle.workflow_id(), "ACTIVE", WORKFLOW_WAIT).await;
+    let handle = start::<NoGraphOutput, _>(&mut suite, "pausable", pausable).await;
+    rows::wait_for_workflow_status(&client, handle.run_id(), "ACTIVE", WORKFLOW_WAIT).await;
     assert!(
         !handle.resume().await.expect("resume"),
         "a resume of a RUNNING workflow returns false"
@@ -508,12 +488,12 @@ async fn test_resume_on_running_noop() {
 #[tokio::test]
 #[serial]
 async fn test_on_error_pause_stops_workflow() {
-    let suite = Suite::start(BIN, Instance::Default).await;
+    let mut suite = Suite::start(BIN, Instance::Default).await;
     let _worker = suite.worker(Profile::Isolated1).await;
     let client = suite.client().await;
-    let handle = start::<NoWorkflowOutput>(&suite, pausing_on_error(&suite)).await;
-    rows::wait_for_workflow_status(&client, handle.workflow_id(), "PAUSED", WORKFLOW_WAIT).await;
-    let nodes = rows::workflow_nodes(&client, handle.workflow_id()).await;
+    let handle = start::<NoGraphOutput, _>(&mut suite, "on_error_pause", pausing_on_error).await;
+    rows::wait_for_workflow_status(&client, handle.run_id(), "PAUSED", WORKFLOW_WAIT).await;
+    let nodes = rows::workflow_nodes(&client, handle.run_id()).await;
     assert_eq!(statuses(&nodes), vec!["COMPLETED", "FAILED", "PENDING"]);
     assert_eq!(failed_code(&handle).await, "RUN_PAUSED");
 }
@@ -523,11 +503,11 @@ async fn test_on_error_pause_stops_workflow() {
 #[tokio::test]
 #[serial]
 async fn test_on_error_pause_resume_completes() {
-    let suite = Suite::start(BIN, Instance::Default).await;
+    let mut suite = Suite::start(BIN, Instance::Default).await;
     let _worker = suite.worker(Profile::Isolated1).await;
     let client = suite.client().await;
-    let handle = start::<NoWorkflowOutput>(&suite, pausing_on_error(&suite)).await;
-    rows::wait_for_workflow_status(&client, handle.workflow_id(), "PAUSED", WORKFLOW_WAIT).await;
+    let handle = start::<NoGraphOutput, _>(&mut suite, "on_error_pause", pausing_on_error).await;
+    rows::wait_for_workflow_status(&client, handle.run_id(), "PAUSED", WORKFLOW_WAIT).await;
     assert!(
         handle.resume().await.expect("resume"),
         "the workflow resumed"
@@ -541,21 +521,23 @@ async fn test_on_error_pause_resume_completes() {
 #[tokio::test]
 #[serial]
 async fn test_cancel_cascades_to_child_workflow() {
-    let suite = Suite::start(BIN, Instance::Default).await;
+    let mut suite = Suite::start(BIN, Instance::Default).await;
     let _worker = suite.worker(Profile::Isolated1).await;
     let client = suite.client().await;
-    let mut spec = builder(&suite, "cancel_running_child_cascade");
-    let child = spec.sub_workflow(
-        subworkflow::SubSlow::node(SubWorkflowParameters::Given(subworkflow::SlowParams {
-            value: "cancel_me".to_owned(),
-            delay_ms: 2_000,
-        }))
-        .expect("a slow child node")
-        .node_id("l7_cancel_running_child"),
-    );
-    let _output = spec.output(child);
-    let handle = start::<String>(&suite, spec).await;
-    let child_id = child_workflow(&client, handle.workflow_id(), 0).await;
+    let handle = start::<String, _>(&mut suite, "cancel_running_child_cascade", |mut spec| {
+        let child = spec.graph_workflow(
+            subworkflow::sub_slow::node()
+                .set_input(subworkflow::sub_slow::Input {
+                    value: "cancel_me".to_owned(),
+                    delay_ms: 2_000,
+                })
+                .expect("a slow child node")
+                .node_id("l7_cancel_running_child"),
+        );
+        spec.finish(child)
+    })
+    .await;
+    let child_id = child_workflow(&client, handle.run_id(), 0).await;
     rows::wait_for_workflow_status(&client, child_id, "ACTIVE", WORKFLOW_WAIT).await;
     handle.cancel().await.expect("cancel the workflow");
     let _nodes = ended_nodes(&suite, &handle, "CANCELLED").await;
@@ -571,37 +553,41 @@ async fn test_cancel_cascades_to_child_workflow() {
 #[tokio::test]
 #[serial]
 async fn test_success_policy_satisfied() {
-    let suite = Suite::start(BIN, Instance::Default).await;
+    let mut suite = Suite::start(BIN, Instance::Default).await;
     let _worker = suite.worker(Profile::Isolated1).await;
-    let mut spec = builder(&suite, "success_policy_satisfied");
-    let a = add(&mut spec, mark(&suite, "a", "required_A"));
-    let b = add(&mut spec, fail_with(&suite, "b", "OPTIONAL_FAIL"));
-    let _policy =
-        spec.success_policy(SuccessPolicy::new(vec![SuccessCase::new([a])]).optional([b]));
-    let handle = start::<NoWorkflowOutput>(&suite, spec).await;
+    let handle = start::<NoGraphOutput, _>(&mut suite, "success_policy_satisfied", |mut spec| {
+        let a = add(&mut spec, mark("a", "required_A"));
+        let b = add(&mut spec, fail_with("b", "OPTIONAL_FAIL"));
+        let _policy =
+            spec.success_policy(SuccessPolicy::new(vec![SuccessCase::new([a])]).optional([b]));
+        spec.finish_without_output()
+    })
+    .await;
     let nodes = ended_nodes(&suite, &handle, "COMPLETED").await;
     assert_eq!(statuses(&nodes), vec!["COMPLETED", "FAILED"]);
 }
 
 /// A and B are both required; B fails with `REQUIRED_FAIL`.
-fn policy_not_met(suite: &Suite) -> WorkflowSpecBuilder {
-    let mut spec = builder(suite, "success_policy_not_met");
-    let a = add(&mut spec, mark(suite, "a", "required_A"));
-    let b = add(&mut spec, fail_with(suite, "b", "REQUIRED_FAIL"));
+fn policy_not_met(
+    mut spec: GraphWorkflowSpecBuilder,
+) -> Result<GraphWorkflowSpec<NoGraphOutput>, HorsiesError> {
+    let a = add(&mut spec, mark("a", "required_A"));
+    let b = add(&mut spec, fail_with("b", "REQUIRED_FAIL"));
     let _policy = spec.success_policy(SuccessPolicy::new(vec![SuccessCase::new([
         a.untyped(),
         b.untyped(),
     ])]));
-    spec
+    spec.finish_without_output()
 }
 
 /// Python: `test_layer6_workflow_advanced.py::test_success_policy_not_met`.
 #[tokio::test]
 #[serial]
 async fn test_success_policy_not_met() {
-    let suite = Suite::start(BIN, Instance::Default).await;
+    let mut suite = Suite::start(BIN, Instance::Default).await;
     let _worker = suite.worker(Profile::Isolated1).await;
-    let handle = start::<NoWorkflowOutput>(&suite, policy_not_met(&suite)).await;
+    let handle =
+        start::<NoGraphOutput, _>(&mut suite, "success_policy_not_met", policy_not_met).await;
     let nodes = ended_nodes(&suite, &handle, "FAILED").await;
     assert_eq!(statuses(&nodes), vec!["COMPLETED", "FAILED"]);
 }
@@ -611,9 +597,10 @@ async fn test_success_policy_not_met() {
 #[tokio::test]
 #[serial]
 async fn test_success_policy_not_met_error_content() {
-    let suite = Suite::start(BIN, Instance::Default).await;
+    let mut suite = Suite::start(BIN, Instance::Default).await;
     let _worker = suite.worker(Profile::Isolated1).await;
-    let handle = start::<NoWorkflowOutput>(&suite, policy_not_met(&suite)).await;
+    let handle =
+        start::<NoGraphOutput, _>(&mut suite, "success_policy_not_met", policy_not_met).await;
     let _nodes = ended_nodes(&suite, &handle, "FAILED").await;
     assert_eq!(failed_code(&handle).await, "REQUIRED_FAIL");
 }
@@ -624,16 +611,18 @@ async fn test_success_policy_not_met_error_content() {
 #[tokio::test]
 #[serial]
 async fn test_success_policy_multiple_cases() {
-    let suite = Suite::start(BIN, Instance::Default).await;
+    let mut suite = Suite::start(BIN, Instance::Default).await;
     let _worker = suite.worker(Profile::Isolated1).await;
-    let mut spec = builder(&suite, "success_policy_multi");
-    let a = add(&mut spec, fail_with(&suite, "a", "CASE1_FAIL"));
-    let b = add(&mut spec, mark(&suite, "b", "case2_ok"));
-    let _policy = spec.success_policy(SuccessPolicy::new(vec![
-        SuccessCase::new([a]),
-        SuccessCase::new([b]),
-    ]));
-    let handle = start::<NoWorkflowOutput>(&suite, spec).await;
+    let handle = start::<NoGraphOutput, _>(&mut suite, "success_policy_multi", |mut spec| {
+        let a = add(&mut spec, fail_with("a", "CASE1_FAIL"));
+        let b = add(&mut spec, mark("b", "case2_ok"));
+        let _policy = spec.success_policy(SuccessPolicy::new(vec![
+            SuccessCase::new([a]),
+            SuccessCase::new([b]),
+        ]));
+        spec.finish_without_output()
+    })
+    .await;
     let nodes = ended_nodes(&suite, &handle, "COMPLETED").await;
     assert_eq!(statuses(&nodes), vec!["FAILED", "COMPLETED"]);
 }
@@ -648,14 +637,14 @@ async fn test_success_policy_multiple_cases() {
 #[tokio::test]
 #[serial]
 async fn test_recovery_preserves_results() {
-    let suite = Suite::start(BIN, Instance::Recovery).await;
+    let mut suite = Suite::start(BIN, Instance::Recovery).await;
     let _worker = suite.worker(Profile::Isolated1).await;
     let client = suite.client().await;
-    let handle = start::<String>(&suite, linear(&suite, "recovery_linear")).await;
+    let handle = start::<String, _>(&mut suite, "recovery_linear", linear).await;
     let _nodes = ended_nodes(&suite, &handle, "COMPLETED").await;
     assert_eq!(output(&handle).await, "completed_c");
-    unfinalize(&client, handle.workflow_id()).await;
-    rows::wait_for_workflow_status(&client, handle.workflow_id(), "COMPLETED", RECOVERY_WAIT).await;
+    unfinalize(&client, handle.run_id()).await;
+    rows::wait_for_workflow_status(&client, handle.run_id(), "COMPLETED", RECOVERY_WAIT).await;
     assert_eq!(output(&handle).await, "completed_c");
 }
 
@@ -663,18 +652,19 @@ async fn test_recovery_preserves_results() {
 #[tokio::test]
 #[serial]
 async fn test_recovery_preserves_failed_state() {
-    let suite = Suite::start(BIN, Instance::Recovery).await;
+    let mut suite = Suite::start(BIN, Instance::Recovery).await;
     let _worker = suite.worker(Profile::Isolated1).await;
     let client = suite.client().await;
-    let mut spec = builder(&suite, "recovery_linear_fail_mid");
-    let a = add(&mut spec, step(&suite, "a"));
-    let b = add(&mut spec, fail(&suite, "b").waits_for(a));
-    let c = add(&mut spec, step(&suite, "c").waits_for(b));
-    let _output = spec.output(c);
-    let handle = start::<String>(&suite, spec).await;
+    let handle = start::<String, _>(&mut suite, "recovery_linear_fail_mid", |mut spec| {
+        let a = add(&mut spec, step("a"));
+        let b = add(&mut spec, fail("b").waits_for(a));
+        let c = add(&mut spec, step("c").waits_for(b));
+        spec.finish(c)
+    })
+    .await;
     let _nodes = ended_nodes(&suite, &handle, "FAILED").await;
-    unfinalize(&client, handle.workflow_id()).await;
-    rows::wait_for_workflow_status(&client, handle.workflow_id(), "FAILED", RECOVERY_WAIT).await;
+    unfinalize(&client, handle.run_id()).await;
+    rows::wait_for_workflow_status(&client, handle.run_id(), "FAILED", RECOVERY_WAIT).await;
     assert_eq!(failed_code(&handle).await, "DELIBERATE_FAILURE");
 }
 
@@ -684,14 +674,16 @@ async fn test_recovery_preserves_failed_state() {
 #[tokio::test]
 #[serial]
 async fn test_recovery_recomputes_first_failed_error() {
-    let suite = Suite::start(BIN, Instance::Recovery).await;
+    let mut suite = Suite::start(BIN, Instance::Recovery).await;
     let _worker = suite.worker(Profile::Isolated1).await;
     let client = suite.client().await;
-    let mut spec = builder(&suite, "recovery_first_error");
-    let _first = add(&mut spec, fail_with(&suite, "first", "FIRST_ERROR"));
-    let _second = add(&mut spec, fail_with(&suite, "second", "SECOND_ERROR"));
-    let handle = start::<NoWorkflowOutput>(&suite, spec).await;
-    let workflow_id = handle.workflow_id();
+    let handle = start::<NoGraphOutput, _>(&mut suite, "recovery_first_error", |mut spec| {
+        let _first = add(&mut spec, fail_with("first", "FIRST_ERROR"));
+        let _second = add(&mut spec, fail_with("second", "SECOND_ERROR"));
+        spec.finish_without_output()
+    })
+    .await;
+    let workflow_id = handle.run_id();
     let _nodes = ended_nodes(&suite, &handle, "FAILED").await;
     let changed = client
         .execute(
@@ -729,29 +721,29 @@ async fn test_recovery_recomputes_first_failed_error() {
 #[tokio::test]
 #[serial]
 async fn test_workflow_recovers_after_worker_crash() {
-    let suite = Suite::start(BIN, Instance::RecoveryQueues).await;
+    let mut suite = Suite::start(BIN, Instance::RecoveryQueues).await;
     let client = suite.client().await;
     let mut crashed = suite.worker(Profile::Isolated2).await;
-    let mut spec = builder(&suite, "recovery_crash");
-    let a = add(&mut spec, recovery_step(&suite, "a", 50));
-    let b = add(&mut spec, recovery_step(&suite, "b", 50).waits_for(a));
-    let c = add(&mut spec, recovery_step(&suite, "c", 60_000).waits_for(b));
-    let d = add(&mut spec, recovery_step(&suite, "d", 60_000).waits_for(b));
-    let e = add(
-        &mut spec,
-        recovery_step(&suite, "e", 50)
-            .waits_for_all([c, d])
-            .allow_failed_dependencies(true)
-            .queue("recovery"),
-    );
-    let _f = add(
-        &mut spec,
-        recovery_step(&suite, "f", 50)
-            .waits_for(e)
-            .queue("recovery"),
-    );
-    let handle = start::<NoWorkflowOutput>(&suite, spec).await;
-    let workflow_id = handle.workflow_id();
+    let handle = start::<NoGraphOutput, _>(&mut suite, "recovery_crash", |mut spec| {
+        let a = add(&mut spec, recovery_step("a", 50));
+        let b = add(&mut spec, recovery_step("b", 50).waits_for(a));
+        let c = add(&mut spec, recovery_step("c", 60_000).waits_for(b));
+        let d = add(&mut spec, recovery_step("d", 60_000).waits_for(b));
+        let e = add(
+            &mut spec,
+            recovery_step("e", 50)
+                .waits_for_all([c, d])
+                .allow_failed_dependencies(true)
+                .queue("recovery"),
+        );
+        let _f = add(
+            &mut spec,
+            recovery_step("f", 50).waits_for(e).queue("recovery"),
+        );
+        spec.finish_without_output()
+    })
+    .await;
+    let workflow_id = handle.run_id();
     rows::wait_for_node_status(&client, workflow_id, 1, "COMPLETED", WORKFLOW_WAIT).await;
     for task_index in [2, 3] {
         let task_id = node_task(&client, workflow_id, task_index).await;
@@ -803,12 +795,13 @@ async fn test_workflow_recovers_after_worker_crash() {
 #[tokio::test]
 #[serial]
 async fn test_workflow_task_retries() {
-    let suite = Suite::start(BIN, Instance::Default).await;
+    let mut suite = Suite::start(BIN, Instance::Default).await;
     let _worker = suite.worker(Profile::Isolated1).await;
-    let mut spec = builder(&suite, "retry_test");
-    let a = add(&mut spec, retry_then_ok(&suite, "a", "wf-retry-ok", 2));
-    let _output = spec.output(a);
-    let handle = start::<String>(&suite, spec).await;
+    let handle = start::<String, _>(&mut suite, "retry_test", |mut spec| {
+        let a = add(&mut spec, retry_then_ok("a", "wf-retry-ok", 2));
+        spec.finish(a)
+    })
+    .await;
     let nodes = ended_nodes_within(&suite, &handle, "COMPLETED", RETRY_WAIT).await;
     assert_eq!(statuses(&nodes), vec!["COMPLETED"]);
     assert_eq!(output(&handle).await, "succeeded_on_attempt_2");
@@ -820,15 +813,13 @@ async fn test_workflow_task_retries() {
 #[tokio::test]
 #[serial]
 async fn test_workflow_task_retries_exhausted() {
-    let suite = Suite::start(BIN, Instance::Default).await;
+    let mut suite = Suite::start(BIN, Instance::Default).await;
     let _worker = suite.worker(Profile::Isolated1).await;
-    let mut spec = builder(&suite, "retry_exhausted");
-    let a = add(
-        &mut spec,
-        retry_then_ok(&suite, "a", "wf-retry-exhausted", 10),
-    );
-    let _output = spec.output(a);
-    let handle = start::<String>(&suite, spec).await;
+    let handle = start::<String, _>(&mut suite, "retry_exhausted", |mut spec| {
+        let a = add(&mut spec, retry_then_ok("a", "wf-retry-exhausted", 10));
+        spec.finish(a)
+    })
+    .await;
     let nodes = ended_nodes_within(&suite, &handle, "FAILED", RETRY_WAIT).await;
     assert_eq!(statuses(&nodes), vec!["FAILED"]);
     assert_eq!(failed_code(&handle).await, "RETRY_NEEDED");
@@ -848,19 +839,19 @@ async fn test_workflow_task_retries_exhausted() {
 #[tokio::test]
 #[serial]
 async fn test_subworkflow_mixed_explicit_and_args_from() {
-    let suite = Suite::start(BIN, Instance::Default).await;
+    let mut suite = Suite::start(BIN, Instance::Default).await;
     let _worker = suite.worker(Profile::Isolated1).await;
-    let mut spec = builder(&suite, "subworkflow_mixed_input");
-    let source: TypedNodeRef<i64> = add(&mut spec, produce(&suite, "produce", 21));
-    let child = spec.sub_workflow(
-        subworkflow::SubLabel::node(SubWorkflowParameters::NotGiven)
-            .expect("a label child node")
-            .node_id("child")
-            .set(subworkflow::LabelParams::field_label(), "count".to_owned())
-            .expect("a label param")
-            .arg_from(subworkflow::LabelParams::field_value(), source),
-    );
-    let _output = spec.output(child);
-    let handle = start::<String>(&suite, spec).await;
+    let handle = start::<String, _>(&mut suite, "subworkflow_mixed_input", |mut spec| {
+        let source: TypedNodeRef<i64> = add(&mut spec, produce("produce", 21));
+        let child = spec.graph_workflow(
+            subworkflow::sub_label::node()
+                .node_id("child")
+                .set(subworkflow::sub_label::fields::label(), "count".to_owned())
+                .expect("a label param")
+                .arg_from(subworkflow::sub_label::fields::value(), source),
+        );
+        spec.finish(child)
+    })
+    .await;
     assert_eq!(output(&handle).await, "count=21");
 }

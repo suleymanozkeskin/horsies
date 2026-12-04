@@ -197,7 +197,7 @@ fn check() -> Result<(), String> {
 }
 
 /// The monitoring UI of the showcase database, served with the app's
-/// workflow definitions, so a resume can build the sub-workflows it owes.
+/// graph workflow builders, so a resume can build the sub-workflows it owes.
 #[cfg(feature = "web")]
 mod web {
     use clap::{Args, ValueEnum};

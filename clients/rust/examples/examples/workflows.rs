@@ -1,6 +1,6 @@
 //! A workflow: a graph of task nodes whose results feed later nodes.
 //! `load_prices` runs first; `sum_prices` and `count_items` take its result
-//! and run side by side; `summarize` takes both. The definition is built
+//! and run side by side; `summarize` takes both. The graph is built
 //! and checked at registration: a field that does not exist, or a source of
 //! another type, is refused there, not at run time.
 //!
@@ -15,8 +15,8 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use horsies::{
-    task, AppConfig, CustomErrorCode, Horsies, HorsiesError, TaskError, TaskOutcome, WaitLimit,
-    WorkflowDefinition, WorkflowDefinitionConfig, WorkflowSpecBuilder,
+    graph_workflow_builder, task, AppConfig, CustomErrorCode, GraphWorkflowSpec,
+    GraphWorkflowSpecBuilder, Horsies, HorsiesError, TaskError, TaskOutcome, WaitLimit,
 };
 use horsies_examples::{
     app_refused, database_url, isolated_profile, main_of, DemoResult, DEFAULT_PROFILE,
@@ -78,35 +78,22 @@ fn upstream_failed<E: CustomErrorCode>(error: &TaskError<E>) -> TaskError<Pipeli
     TaskError::custom(PipelineCode::UpstreamFailed, error.to_string())
 }
 
-/// The definition: its nodes, and the node whose result is the workflow's.
-struct OrderSummary;
-
-impl WorkflowDefinition for OrderSummary {
-    type Output = String;
-    type Parameters = ();
-
-    fn name() -> &'static str {
-        "order_summary"
-    }
-
-    fn definition_key() -> &'static str {
-        "examples.order_summary.v1"
-    }
-
-    fn define(builder: &mut WorkflowSpecBuilder) -> Result<WorkflowDefinitionConfig, HorsiesError> {
-        let load =
-            builder.task(load_prices::node().set(load_prices::fields::order_id(), ORDER_ID)?)?;
-        let total =
-            builder.task(sum_prices::node().arg_from(sum_prices::fields::prices(), load))?;
-        let count =
-            builder.task(count_items::node().arg_from(count_items::fields::prices(), load))?;
-        let summary = builder.task(
-            summarize::node()
-                .arg_from(summarize::fields::total(), total)
-                .arg_from(summarize::fields::count(), count),
-        )?;
-        Ok(WorkflowDefinitionConfig::new().output(summary))
-    }
+/// The graph workflow builder: its nodes, and the node whose result is the
+/// workflow's. The attribute names the builder and makes the module
+/// `order_summary` with `register`, `start` and `handle`.
+#[graph_workflow_builder("order_summary")]
+fn order_summary(
+    mut g: GraphWorkflowSpecBuilder,
+) -> Result<GraphWorkflowSpec<String>, HorsiesError> {
+    let load = g.task(load_prices::node().set(load_prices::fields::order_id(), ORDER_ID)?)?;
+    let total = g.task(sum_prices::node().arg_from(sum_prices::fields::prices(), load))?;
+    let count = g.task(count_items::node().arg_from(count_items::fields::prices(), load))?;
+    let summary = g.task(
+        summarize::node()
+            .arg_from(summarize::fields::total(), total)
+            .arg_from(summarize::fields::count(), count),
+    )?;
+    g.finish(summary)
 }
 
 fn build_app() -> Result<Horsies, HorsiesError> {
@@ -121,14 +108,14 @@ fn build_app() -> Result<Horsies, HorsiesError> {
     let _sum_prices = sum_prices::register(&mut app)?;
     let _count_items = count_items::register(&mut app)?;
     let _summarize = summarize::register(&mut app)?;
-    // The tasks first: the definition builds its nodes from them.
-    let _order_summary = app.register_workflow_definition::<OrderSummary>()?;
+    // The tasks first: the builder builds its nodes from them.
+    let _order_summary = order_summary::register(&mut app)?;
     Ok(app)
 }
 
 async fn demo(app: Horsies) -> DemoResult {
-    let handle = app.start_workflow::<OrderSummary>().await?;
-    println!("started workflow {}", handle.workflow_id());
+    let handle = order_summary::start(&app).await?;
+    println!("started workflow {}", handle.run_id());
     let limit = WaitLimit::Within(Duration::from_secs(60));
     match handle.get(limit).await? {
         TaskOutcome::Succeeded(summary) => println!("summary: {summary}"),

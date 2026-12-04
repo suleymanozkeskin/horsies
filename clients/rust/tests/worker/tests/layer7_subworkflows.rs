@@ -1,26 +1,23 @@
 //! Layer 7: sub-workflows on every read surface (Python
-//! `clients/python/tests/e2e/test_layer7_subworkflows.py`). The parent specs are built in
-//! the test process with the typed DSL; their children are the definitions
-//! of `horsies_test_worker::tasks::subworkflow`, which every process of the
+//! `clients/python/tests/e2e/test_layer7_subworkflows.py`). The parent specs are built by
+//! graph workflow builders that each test registers on its app in the test
+//! process; their children are the builders of
+//! `horsies_test_worker::tasks::subworkflow`, which every process of the
 //! instance registers, so the worker builds each child from its registry.
 
 use std::fmt::Debug;
 use std::time::Duration;
 
 use horsies::{
-    CustomCode, CustomErrorCode, HorsiesError, NoWorkflowOutput, NodeKey, NodeResult, OnError,
-    SubWorkflowFailure, SubWorkflowNode, SubWorkflowParameters, SuccessCase, SuccessPolicy,
-    TaskNode, TaskOutcome, TypedNodeRef, WorkflowDefinition, WorkflowHandle, WorkflowNodeStatus,
-    WorkflowSpecBuilder, WorkflowStatus,
+    CustomCode, CustomErrorCode, GraphWorkflowHandle, GraphWorkflowSpec, GraphWorkflowSpecBuilder,
+    HorsiesError, NoGraphOutput, NodeKey, NodeResult, OnError, SubWorkflowFailure, SuccessCase,
+    SuccessPolicy, TaskNode, TaskOutcome, TypedNodeRef, WorkflowNodeStatus, WorkflowStatus,
 };
 use horsies_test_support::rows::{self, NodeRow};
 use horsies_test_support::tokio_postgres::Client;
 use horsies_test_worker::harness::{within, Suite};
 use horsies_test_worker::instance::{Instance, Profile};
-use horsies_test_worker::tasks::subworkflow::{
-    self, Pet, PetParams, SubFail, SubFailedInput, SubNestedFailMiddle, SubNestedOkMiddle, SubOk,
-    SubParam, SubTypedKwarg, UpstreamParams, SUB_OK_VALUE,
-};
+use horsies_test_worker::tasks::subworkflow::{self, Pet, SUB_OK_VALUE};
 use horsies_test_worker::tasks::workflow::{self, WfCode};
 use serde::de::DeserializeOwned;
 use serde_json::json;
@@ -32,59 +29,57 @@ const BIN: &str = env!("CARGO_BIN_EXE_horsies-test-worker");
 /// The longest wait for a workflow to end, or to pause.
 const WORKFLOW_WAIT: Duration = Duration::from_secs(30);
 
-/// The builder of Python's `_workflow_spec(name, ...)`.
-fn layer7(suite: &Suite, name: &str) -> WorkflowSpecBuilder {
-    let mut builder = suite.app.workflow_builder(format!("e2e_layer7_{name}"));
-    let _key = builder.definition_key(format!("tests.e2e.layer7.{name}.v1"));
-    builder
-}
-
-/// Add `node` to `spec`, a workflow builder of the suite's app. The app
-/// registers every task of the test binary, so a refusal is a defect of the
-/// test.
+/// Add `node` to `spec`, a graph workflow spec builder of the suite's app.
+/// The app registers every task of the test binary, so a refusal is a defect
+/// of the test.
 fn add<T: 'static, I: 'static>(
-    spec: &mut WorkflowSpecBuilder,
+    spec: &mut GraphWorkflowSpecBuilder,
     node: TaskNode<T, I>,
 ) -> TypedNodeRef<T> {
     spec.task(node)
         .expect("the app of the suite registers the task of the node")
 }
 
-/// A sub-workflow node `node_id` of `D` that gives no params.
-fn child<D>(node_id: &str) -> SubWorkflowNode<(), D::Output>
+/// Register the graph workflow builder `e2e_layer7_<name>` on the suite's app,
+/// with `build` as its build (Python `_workflow_spec(name, ...)`), and start
+/// it. The builder has no input.
+async fn start<T, F>(suite: &mut Suite, name: &str, build: F) -> GraphWorkflowHandle<T>
 where
-    D: WorkflowDefinition<Parameters = ()>,
+    T: DeserializeOwned + 'static,
+    F: Fn(GraphWorkflowSpecBuilder) -> Result<GraphWorkflowSpec<T>, HorsiesError>
+        + Send
+        + Sync
+        + 'static,
 {
-    D::node(SubWorkflowParameters::NotGiven)
-        .unwrap_or_else(|refused| panic!("a node of {}: {refused}", D::name()))
-        .node_id(node_id)
-}
-
-async fn start<T: DeserializeOwned + 'static>(
-    suite: &Suite,
-    builder: WorkflowSpecBuilder,
-) -> WorkflowHandle<T> {
-    let spec = builder
-        .build()
-        .unwrap_or_else(|refused: HorsiesError| panic!("build the spec: {refused}"));
-    suite
+    let builder_name = format!("e2e_layer7_{name}");
+    let builder = suite
         .app
-        .start::<T>(&spec)
+        .register_graph_workflow_builder(
+            builder_name.as_str(),
+            move |spec: GraphWorkflowSpecBuilder, (): ()| build(spec),
+        )
+        .unwrap_or_else(|refused| panic!("register the builder {builder_name}: {refused}"));
+    builder
+        .start(())
         .await
         .unwrap_or_else(|refused| panic!("start the workflow: {refused}"))
 }
 
 /// The nodes of a workflow once it ended with `status`.
-async fn ended_nodes<T>(suite: &Suite, handle: &WorkflowHandle<T>, status: &str) -> Vec<NodeRow> {
+async fn ended_nodes<T>(
+    suite: &Suite,
+    handle: &GraphWorkflowHandle<T>,
+    status: &str,
+) -> Vec<NodeRow> {
     let client = suite.client().await;
-    let ended = rows::wait_for_workflow_end(&client, handle.workflow_id(), WORKFLOW_WAIT).await;
+    let ended = rows::wait_for_workflow_end(&client, handle.run_id(), WORKFLOW_WAIT).await;
     assert_eq!(ended, status, "the workflow status");
-    rows::workflow_nodes(&client, handle.workflow_id()).await
+    rows::workflow_nodes(&client, handle.run_id()).await
 }
 
 /// The outcome of a workflow that ended.
 async fn outcome<T: DeserializeOwned + 'static>(
-    handle: &WorkflowHandle<T>,
+    handle: &GraphWorkflowHandle<T>,
 ) -> TaskOutcome<T, CustomCode> {
     handle
         .get(within(WORKFLOW_WAIT))
@@ -93,7 +88,7 @@ async fn outcome<T: DeserializeOwned + 'static>(
 }
 
 /// The output of a workflow that completed.
-async fn output<T: DeserializeOwned + Debug + 'static>(handle: &WorkflowHandle<T>) -> T {
+async fn output<T: DeserializeOwned + Debug + 'static>(handle: &GraphWorkflowHandle<T>) -> T {
     match outcome(handle).await {
         TaskOutcome::Succeeded(value) => value,
         TaskOutcome::Failed(error) => panic!("the workflow failed: {error:?}"),
@@ -181,13 +176,15 @@ fn row_of(rows: &[TreeRow], workflow_id: Uuid) -> &TreeRow {
 #[tokio::test]
 #[serial]
 async fn test_subworkflow_success_full_surface_matrix() {
-    let suite = Suite::start(BIN, Instance::Default).await;
+    let mut suite = Suite::start(BIN, Instance::Default).await;
     let _worker = suite.worker(Profile::Isolated1).await;
     let client = suite.client().await;
-    let mut spec = layer7(&suite, "success_full_surface");
-    let node = spec.sub_workflow(child::<SubOk>("e2e_sub_success_child"));
-    let _output = spec.output(node);
-    let handle = start::<i64>(&suite, spec).await;
+    let handle = start::<i64, _>(&mut suite, "success_full_surface", |mut spec| {
+        let node =
+            spec.graph_workflow(subworkflow::sub_ok::node().node_id("e2e_sub_success_child"));
+        spec.finish(node)
+    })
+    .await;
     let nodes = ended_nodes(&suite, &handle, "COMPLETED").await;
     assert_eq!(output(&handle).await, SUB_OK_VALUE);
 
@@ -199,7 +196,7 @@ async fn test_subworkflow_success_full_surface_matrix() {
     assert_eq!(infos.len(), 1);
     let info = &infos[0];
     assert_eq!(info.status, WorkflowNodeStatus::Completed);
-    assert_eq!(info.sub_workflow_id, Some(child_id));
+    assert_eq!(info.child_run_id, Some(child_id));
     let Some(NodeResult::Outcome(TaskOutcome::Succeeded(value))) = &info.result else {
         panic!("the node info has no ok result: {:?}", info.result);
     };
@@ -208,7 +205,7 @@ async fn test_subworkflow_success_full_surface_matrix() {
         SUB_OK_VALUE
     );
     let summary = info
-        .sub_workflow_summary
+        .child_run_summary
         .as_ref()
         .expect("the summary of the ended child");
     assert_eq!(summary.status, WorkflowStatus::Completed);
@@ -228,27 +225,29 @@ async fn test_subworkflow_success_full_surface_matrix() {
         .expect("read the node");
     assert_eq!(by_node, TaskOutcome::Succeeded(SUB_OK_VALUE));
 
-    let rows = tree(&client, handle.workflow_id()).await;
+    let rows = tree(&client, handle.run_id()).await;
     let child_row = row_of(&rows, child_id);
     assert_eq!(child_row.status, "COMPLETED");
-    assert_eq!(child_row.parent_workflow_id, Some(handle.workflow_id()));
+    assert_eq!(child_row.parent_workflow_id, Some(handle.run_id()));
     assert_eq!(child_row.parent_task_index, Some(nodes[0].task_index));
     assert_eq!(child_row.depth, 1);
-    assert_eq!(child_row.root_workflow_id, Some(handle.workflow_id()));
+    assert_eq!(child_row.root_workflow_id, Some(handle.run_id()));
 }
 
 /// Python: `test_layer7_subworkflows.py::test_subworkflow_failure_fail_policy_preserves_error_everywhere`.
 #[tokio::test]
 #[serial]
 async fn test_subworkflow_failure_fail_policy_preserves_error_everywhere() {
-    let suite = Suite::start(BIN, Instance::Default).await;
+    let mut suite = Suite::start(BIN, Instance::Default).await;
     let _worker = suite.worker(Profile::Isolated1).await;
     let client = suite.client().await;
-    let mut spec = layer7(&suite, "failure_fail_policy");
-    let _policy = spec.on_error(OnError::Fail);
-    let node = spec.sub_workflow(child::<SubFail>("e2e_sub_failure_child"));
-    let _output = spec.output(node);
-    let handle = start::<i64>(&suite, spec).await;
+    let handle = start::<i64, _>(&mut suite, "failure_fail_policy", |mut spec| {
+        let _policy = spec.on_error(OnError::Fail);
+        let node =
+            spec.graph_workflow(subworkflow::sub_fail::node().node_id("e2e_sub_failure_child"));
+        spec.finish(node)
+    })
+    .await;
     let nodes = ended_nodes(&suite, &handle, "FAILED").await;
 
     assert_eq!(nodes.len(), 1);
@@ -261,7 +260,7 @@ async fn test_subworkflow_failure_fail_policy_preserves_error_everywhere() {
         .expect("read the node");
     let _failure = subworkflow_failure(&by_node, child_id);
 
-    let stored = rows::workflow_error(&client, handle.workflow_id()).await;
+    let stored = rows::workflow_error(&client, handle.run_id()).await;
     assert!(
         stored
             .as_deref()
@@ -274,9 +273,9 @@ async fn test_subworkflow_failure_fail_policy_preserves_error_everywhere() {
     assert_eq!(infos.len(), 1);
     let info = &infos[0];
     assert_eq!(info.status, WorkflowNodeStatus::Failed);
-    assert_eq!(info.sub_workflow_id, Some(child_id));
+    assert_eq!(info.child_run_id, Some(child_id));
     let summary = info
-        .sub_workflow_summary
+        .child_run_summary
         .as_ref()
         .expect("the summary of the ended child");
     assert_eq!(summary.status, WorkflowStatus::Failed);
@@ -292,21 +291,23 @@ async fn test_subworkflow_failure_fail_policy_preserves_error_everywhere() {
 #[tokio::test]
 #[serial]
 async fn test_subworkflow_failure_pause_policy_preserves_error_after_resume() {
-    let suite = Suite::start(BIN, Instance::Default).await;
+    let mut suite = Suite::start(BIN, Instance::Default).await;
     let _worker = suite.worker(Profile::Isolated1).await;
     let client = suite.client().await;
-    let mut spec = layer7(&suite, "failure_pause_policy");
-    let _policy = spec.on_error(OnError::Pause);
-    let node = spec.sub_workflow(child::<SubFail>("e2e_sub_pause_child"));
-    let _output = spec.output(node);
-    let handle = start::<i64>(&suite, spec).await;
-    rows::wait_for_workflow_status(&client, handle.workflow_id(), "PAUSED", WORKFLOW_WAIT).await;
+    let handle = start::<i64, _>(&mut suite, "failure_pause_policy", |mut spec| {
+        let _policy = spec.on_error(OnError::Pause);
+        let node =
+            spec.graph_workflow(subworkflow::sub_fail::node().node_id("e2e_sub_pause_child"));
+        spec.finish(node)
+    })
+    .await;
+    rows::wait_for_workflow_status(&client, handle.run_id(), "PAUSED", WORKFLOW_WAIT).await;
 
     match outcome(&handle).await {
         TaskOutcome::Failed(error) => assert_eq!(error.code().as_str(), "RUN_PAUSED"),
         TaskOutcome::Succeeded(value) => panic!("the paused workflow read {value}"),
     }
-    let parent = rows::workflow_node(&client, handle.workflow_id(), 0).await;
+    let parent = rows::workflow_node(&client, handle.run_id(), 0).await;
     assert_eq!(parent.status, "FAILED");
     let child_id = child_of(&parent);
     let by_node = handle
@@ -314,7 +315,7 @@ async fn test_subworkflow_failure_pause_policy_preserves_error_after_resume() {
         .await
         .expect("read the node");
     let _failure = subworkflow_failure(&by_node, child_id);
-    let paused_error = rows::workflow_error(&client, handle.workflow_id()).await;
+    let paused_error = rows::workflow_error(&client, handle.run_id()).await;
     assert!(
         paused_error
             .as_deref()
@@ -338,21 +339,21 @@ async fn test_subworkflow_failure_pause_policy_preserves_error_after_resume() {
 #[tokio::test]
 #[serial]
 async fn test_successful_subworkflow_is_available_through_workflow_ctx() {
-    let suite = Suite::start(BIN, Instance::Default).await;
+    let mut suite = Suite::start(BIN, Instance::Default).await;
     let _worker = suite.worker(Profile::Isolated1).await;
-    let mut spec = layer7(&suite, "success_ctx_probe");
-    let node = spec.sub_workflow(child::<SubOk>(subworkflow::SUCCESS_CTX_CHILD));
-    let probe = add(
-        &mut spec,
-        suite
-            .function(subworkflow::sub_probe_success_ctx::function)
-            .node()
-            .node_id("e2e_sub_success_ctx_probe")
-            .waits_for(node)
-            .workflow_context_from([node]),
-    );
-    let _output = spec.output(probe);
-    let handle = start::<serde_json::Value>(&suite, spec).await;
+    let handle = start::<serde_json::Value, _>(&mut suite, "success_ctx_probe", |mut spec| {
+        let node = spec
+            .graph_workflow(subworkflow::sub_ok::node().node_id(subworkflow::SUCCESS_CTX_CHILD));
+        let probe = add(
+            &mut spec,
+            subworkflow::sub_probe_success_ctx::node()
+                .node_id("e2e_sub_success_ctx_probe")
+                .waits_for(node)
+                .graph_context_from([node]),
+        );
+        spec.finish(probe)
+    })
+    .await;
     let _nodes = ended_nodes(&suite, &handle, "COMPLETED").await;
     assert_eq!(
         output(&handle).await,
@@ -373,27 +374,28 @@ async fn test_successful_subworkflow_is_available_through_workflow_ctx() {
 #[tokio::test]
 #[serial]
 async fn test_failed_subworkflow_flows_through_args_from_and_workflow_ctx() {
-    let suite = Suite::start(BIN, Instance::Default).await;
+    let mut suite = Suite::start(BIN, Instance::Default).await;
     let _worker = suite.worker(Profile::Isolated1).await;
-    let mut spec = layer7(&suite, "failure_args_ctx_probe");
-    let node = spec.sub_workflow(child::<SubFail>(subworkflow::FAILURE_PROBE_CHILD));
-    let probe = add(
-        &mut spec,
-        suite
-            .function(subworkflow::sub_probe_failed_child::function)
-            .node()
-            .node_id("e2e_sub_failure_probe")
-            .arg_from(
-                subworkflow::sub_probe_failed_child::fields::child_result(),
-                node,
-            )
-            .workflow_context_from([node])
-            .allow_failed_dependencies(true),
-    );
-    let _output = spec.output(probe);
-    let _policy =
-        spec.success_policy(SuccessPolicy::new(vec![SuccessCase::new([probe])]).optional([node]));
-    let handle = start::<serde_json::Value>(&suite, spec).await;
+    let handle = start::<serde_json::Value, _>(&mut suite, "failure_args_ctx_probe", |mut spec| {
+        let node = spec.graph_workflow(
+            subworkflow::sub_fail::node().node_id(subworkflow::FAILURE_PROBE_CHILD),
+        );
+        let probe = add(
+            &mut spec,
+            subworkflow::sub_probe_failed_child::node()
+                .node_id("e2e_sub_failure_probe")
+                .arg_from(
+                    subworkflow::sub_probe_failed_child::fields::child_result(),
+                    node,
+                )
+                .graph_context_from([node])
+                .allow_failed_dependencies(true),
+        );
+        let _policy = spec
+            .success_policy(SuccessPolicy::new(vec![SuccessCase::new([probe])]).optional([node]));
+        spec.finish(probe)
+    })
+    .await;
     let _nodes = ended_nodes(&suite, &handle, "COMPLETED").await;
     assert_eq!(
         output(&handle).await,
@@ -413,25 +415,26 @@ async fn test_failed_subworkflow_flows_through_args_from_and_workflow_ctx() {
 #[tokio::test]
 #[serial]
 async fn test_outputless_success_policy_keeps_failed_subworkflow_result() {
-    let suite = Suite::start(BIN, Instance::Default).await;
+    let mut suite = Suite::start(BIN, Instance::Default).await;
     let _worker = suite.worker(Profile::Isolated1).await;
-    let mut spec = layer7(&suite, "outputless_success_policy");
-    let required = add(
-        &mut spec,
-        suite
-            .function(workflow::mark::function)
-            .node()
-            .node_id("e2e_sub_outputless_ok")
-            .set(workflow::mark::fields::value(), "required_ok".to_owned())
-            .expect("a mark input"),
-    );
-    let optional = spec.sub_workflow(child::<SubFail>("e2e_sub_outputless_fail_child"));
-    let _policy = spec.success_policy(
-        SuccessPolicy::new(vec![SuccessCase::new([required])]).optional([optional]),
-    );
-    let handle = start::<NoWorkflowOutput>(&suite, spec).await;
+    let handle = start::<NoGraphOutput, _>(&mut suite, "outputless_success_policy", |mut spec| {
+        let required = add(
+            &mut spec,
+            workflow::mark::node()
+                .node_id("e2e_sub_outputless_ok")
+                .set(workflow::mark::fields::value(), "required_ok".to_owned())
+                .expect("a mark input"),
+        );
+        let optional = spec
+            .graph_workflow(subworkflow::sub_fail::node().node_id("e2e_sub_outputless_fail_child"));
+        let _policy = spec.success_policy(
+            SuccessPolicy::new(vec![SuccessCase::new([required])]).optional([optional]),
+        );
+        spec.finish_without_output()
+    })
+    .await;
     let nodes = ended_nodes(&suite, &handle, "COMPLETED").await;
-    assert_eq!(output(&handle).await, NoWorkflowOutput);
+    assert_eq!(output(&handle).await, NoGraphOutput);
     let results = handle.results().await.expect("the node results");
     let Some(NodeResult::Outcome(TaskOutcome::Succeeded(required))) =
         results.get("e2e_sub_outputless_ok")
@@ -454,14 +457,18 @@ async fn test_outputless_success_policy_keeps_failed_subworkflow_result() {
 #[tokio::test]
 #[serial]
 async fn test_parallel_subworkflows_preserve_independent_success_and_failure() {
-    let suite = Suite::start(BIN, Instance::Default).await;
+    let mut suite = Suite::start(BIN, Instance::Default).await;
     let _worker = suite.worker(Profile::Isolated4).await;
-    let mut spec = layer7(&suite, "parallel_success_failure");
-    let ok = spec.sub_workflow(child::<SubOk>("e2e_sub_parallel_ok_child"));
-    let failing = spec.sub_workflow(child::<SubFail>("e2e_sub_parallel_fail_child"));
-    let _policy =
-        spec.success_policy(SuccessPolicy::new(vec![SuccessCase::new([ok])]).optional([failing]));
-    let handle = start::<NoWorkflowOutput>(&suite, spec).await;
+    let handle = start::<NoGraphOutput, _>(&mut suite, "parallel_success_failure", |mut spec| {
+        let ok =
+            spec.graph_workflow(subworkflow::sub_ok::node().node_id("e2e_sub_parallel_ok_child"));
+        let failing = spec
+            .graph_workflow(subworkflow::sub_fail::node().node_id("e2e_sub_parallel_fail_child"));
+        let _policy = spec
+            .success_policy(SuccessPolicy::new(vec![SuccessCase::new([ok])]).optional([failing]));
+        spec.finish_without_output()
+    })
+    .await;
     let nodes = ended_nodes(&suite, &handle, "COMPLETED").await;
     assert_eq!(nodes.len(), 2);
     assert_eq!(nodes[0].status, "COMPLETED");
@@ -484,7 +491,7 @@ async fn test_parallel_subworkflows_preserve_independent_success_and_failure() {
     let summaries: Vec<Option<WorkflowStatus>> = infos
         .iter()
         .map(|info| {
-            info.sub_workflow_summary
+            info.child_run_summary
                 .as_ref()
                 .map(|summary| summary.status)
         })
@@ -506,17 +513,20 @@ async fn test_parallel_subworkflows_preserve_independent_success_and_failure() {
 #[tokio::test]
 #[serial]
 async fn test_nested_subworkflow_success_records_depth_root_and_result() {
-    let suite = Suite::start(BIN, Instance::Default).await;
+    let mut suite = Suite::start(BIN, Instance::Default).await;
     let _worker = suite.worker(Profile::Isolated1).await;
     let client = suite.client().await;
-    let mut spec = layer7(&suite, "nested_success");
-    let node = spec.sub_workflow(child::<SubNestedOkMiddle>("e2e_sub_nested_success_child"));
-    let _output = spec.output(node);
-    let handle = start::<i64>(&suite, spec).await;
+    let handle = start::<i64, _>(&mut suite, "nested_success", |mut spec| {
+        let node = spec.graph_workflow(
+            subworkflow::sub_nested_ok_middle::node().node_id("e2e_sub_nested_success_child"),
+        );
+        spec.finish(node)
+    })
+    .await;
     let _nodes = ended_nodes(&suite, &handle, "COMPLETED").await;
     assert_eq!(output(&handle).await, SUB_OK_VALUE);
 
-    let root_id = handle.workflow_id();
+    let root_id = handle.run_id();
     let rows = tree(&client, root_id).await;
     assert_eq!(rows.len(), 3, "the root, the middle and the leaf: {rows:?}");
     let depths: Vec<i32> = rows.iter().map(|row| row.depth).collect();
@@ -539,13 +549,16 @@ async fn test_nested_subworkflow_success_records_depth_root_and_result() {
 #[tokio::test]
 #[serial]
 async fn test_nested_subworkflow_failure_surfaces_each_child_error() {
-    let suite = Suite::start(BIN, Instance::Default).await;
+    let mut suite = Suite::start(BIN, Instance::Default).await;
     let _worker = suite.worker(Profile::Isolated1).await;
     let client = suite.client().await;
-    let mut spec = layer7(&suite, "nested_failure");
-    let node = spec.sub_workflow(child::<SubNestedFailMiddle>("e2e_sub_nested_failure_child"));
-    let _output = spec.output(node);
-    let handle = start::<i64>(&suite, spec).await;
+    let handle = start::<i64, _>(&mut suite, "nested_failure", |mut spec| {
+        let node = spec.graph_workflow(
+            subworkflow::sub_nested_fail_middle::node().node_id("e2e_sub_nested_failure_child"),
+        );
+        spec.finish(node)
+    })
+    .await;
     let nodes = ended_nodes(&suite, &handle, "FAILED").await;
     let middle_id = child_of(&nodes[0]);
 
@@ -553,7 +566,7 @@ async fn test_nested_subworkflow_failure_surfaces_each_child_error() {
     let root_failure = subworkflow_failure(&root_outcome, middle_id);
     assert_eq!(root_failure.sub_workflow_summary.failed_nodes, 1);
 
-    let middle = suite.app.workflow_handle::<i64>(middle_id);
+    let middle = subworkflow::sub_nested_fail_middle::handle(&suite.app, middle_id);
     let middle_outcome = outcome(&middle).await;
     let middle_nodes = rows::workflow_nodes(&client, middle_id).await;
     let leaf_id = child_of(&middle_nodes[0]);
@@ -574,26 +587,24 @@ async fn test_nested_subworkflow_failure_surfaces_each_child_error() {
 #[tokio::test]
 #[serial]
 async fn test_subworkflow_build_with_args_from_receives_typed_task_result() {
-    let suite = Suite::start(BIN, Instance::Default).await;
+    let mut suite = Suite::start(BIN, Instance::Default).await;
     let _worker = suite.worker(Profile::Isolated1).await;
-    let mut spec = layer7(&suite, "build_with_args_from");
-    let source = add(
-        &mut spec,
-        suite
-            .function(workflow::produce_int::function)
-            .node()
-            .node_id("e2e_sub_param_source")
-            .set(workflow::produce_int::fields::value(), 37)
-            .expect("a produce input"),
-    );
-    let node = spec.sub_workflow(
-        SubParam::node(SubWorkflowParameters::NotGiven)
-            .expect("a param child node")
-            .node_id("e2e_sub_param_child")
-            .arg_from(UpstreamParams::field_value(), source),
-    );
-    let _output = spec.output(node);
-    let handle = start::<i64>(&suite, spec).await;
+    let handle = start::<i64, _>(&mut suite, "build_with_args_from", |mut spec| {
+        let source = add(
+            &mut spec,
+            workflow::produce_int::node()
+                .node_id("e2e_sub_param_source")
+                .set(workflow::produce_int::fields::value(), 37)
+                .expect("a produce input"),
+        );
+        let node = spec.graph_workflow(
+            subworkflow::sub_param::node()
+                .node_id("e2e_sub_param_child")
+                .arg_from(subworkflow::sub_param::fields::value(), source),
+        );
+        spec.finish(node)
+    })
+    .await;
     let _nodes = ended_nodes(&suite, &handle, "COMPLETED").await;
     assert_eq!(output(&handle).await, 37);
 }
@@ -602,32 +613,35 @@ async fn test_subworkflow_build_with_args_from_receives_typed_task_result() {
 #[tokio::test]
 #[serial]
 async fn test_subworkflow_allow_failed_dependencies_passes_failed_task_result_to_build_with() {
-    let suite = Suite::start(BIN, Instance::Default).await;
+    let mut suite = Suite::start(BIN, Instance::Default).await;
     let _worker = suite.worker(Profile::Isolated1).await;
-    let mut spec = layer7(&suite, "allow_failed_dependencies_to_build_with");
-    let source = add(
-        &mut spec,
-        suite
-            .function(workflow::fail_with::function)
-            .node()
-            .node_id("e2e_sub_failed_input_source")
-            .set(
-                workflow::fail_with::fields::error_code(),
-                "E2E_UPSTREAM_FAIL".to_owned(),
-            )
-            .expect("a fail input"),
-    );
-    let node = spec.sub_workflow(
-        SubFailedInput::node(SubWorkflowParameters::NotGiven)
-            .expect("a failed-input child node")
-            .node_id("e2e_sub_failed_input_child")
-            .arg_from(UpstreamParams::field_value(), source)
-            .allow_failed_dependencies(true),
-    );
-    let _output = spec.output(node);
-    let _policy =
-        spec.success_policy(SuccessPolicy::new(vec![SuccessCase::new([node])]).optional([source]));
-    let handle = start::<serde_json::Value>(&suite, spec).await;
+    let handle = start::<serde_json::Value, _>(
+        &mut suite,
+        "allow_failed_dependencies_to_build_with",
+        |mut spec| {
+            let source = add(
+                &mut spec,
+                workflow::fail_with::node()
+                    .node_id("e2e_sub_failed_input_source")
+                    .set(
+                        workflow::fail_with::fields::error_code(),
+                        "E2E_UPSTREAM_FAIL".to_owned(),
+                    )
+                    .expect("a fail input"),
+            );
+            let node = spec.graph_workflow(
+                subworkflow::sub_failed_input::node()
+                    .node_id("e2e_sub_failed_input_child")
+                    .arg_from(subworkflow::sub_failed_input::fields::value(), source)
+                    .allow_failed_dependencies(true),
+            );
+            let _policy = spec.success_policy(
+                SuccessPolicy::new(vec![SuccessCase::new([node])]).optional([source]),
+            );
+            spec.finish(node)
+        },
+    )
+    .await;
     let _nodes = ended_nodes(&suite, &handle, "COMPLETED").await;
     assert_eq!(
         output(&handle).await,
@@ -644,21 +658,25 @@ async fn test_subworkflow_allow_failed_dependencies_passes_failed_task_result_to
 #[tokio::test]
 #[serial]
 async fn test_subworkflow_static_kwargs_preserve_build_with_types() {
-    let suite = Suite::start(BIN, Instance::Default).await;
+    let mut suite = Suite::start(BIN, Instance::Default).await;
     let _worker = suite.worker(Profile::Isolated1).await;
-    let mut spec = layer7(&suite, "static_kwargs_preserve_types");
-    let node = spec.sub_workflow(
-        SubTypedKwarg::node(SubWorkflowParameters::Given(PetParams {
-            pet: Pet::Dog {
-                name: "Ada".to_owned(),
-                bark_volume: 7,
-            },
-        }))
-        .expect("a typed child node")
-        .node_id("e2e_sub_typed_kwarg_child"),
-    );
-    let _output = spec.output(node);
-    let handle = start::<serde_json::Value>(&suite, spec).await;
+    let handle =
+        start::<serde_json::Value, _>(&mut suite, "static_kwargs_preserve_types", |mut spec| {
+            let node = spec.graph_workflow(
+                subworkflow::sub_typed_kwarg::node()
+                    .set(
+                        subworkflow::sub_typed_kwarg::fields::pet(),
+                        Pet::Dog {
+                            name: "Ada".to_owned(),
+                            bark_volume: 7,
+                        },
+                    )
+                    .expect("a typed child node")
+                    .node_id("e2e_sub_typed_kwarg_child"),
+            );
+            spec.finish(node)
+        })
+        .await;
     let _nodes = ended_nodes(&suite, &handle, "COMPLETED").await;
     assert_eq!(
         output(&handle).await,

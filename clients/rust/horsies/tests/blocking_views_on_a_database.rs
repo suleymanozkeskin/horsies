@@ -3,7 +3,7 @@
 //! answer (Python's sync calls: `send`, `resend`,
 //! `TaskHandle.get` and `info`, the app's reads by task id and health
 //! reads, `check(live=True)`, the workflow starts and `resend_start`, and the
-//! sync methods of `WorkflowHandle`). One test per outcome of the database.
+//! sync methods of `GraphWorkflowHandle`). One test per outcome of the database.
 //!
 //! The blocking calls run on an OS thread of their own that runs no tokio
 //! runtime, as in a program without one ([`off_the_runtime`]). That thread
@@ -24,11 +24,11 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use horsies::{
-    task, AppConfig, HandleResult, Horsies, HorsiesError, NodeKey, NodeResult, PingTarget,
-    ReadError, ResultSlot, TaskError, TaskFunction, TaskInfoParts, TaskOutcome, TaskSendErrorCode,
-    TaskSendOptions, TaskStatus, WaitLimit, WholeSeconds, WorkerHistoryLimit, WorkflowDefinition,
-    WorkflowDefinitionConfig, WorkflowHandleError, WorkflowReadError, WorkflowSpec,
-    WorkflowSpecBuilder, WorkflowStartErrorCode, WorkflowStatus,
+    task, AppConfig, GraphWorkflowBuilder, GraphWorkflowReadError, GraphWorkflowSpecBuilder,
+    HandleResult, Horsies, NodeKey, NodeResult, PingTarget, ReadError, ResultSlot, TaskError,
+    TaskFunction, TaskInfoParts, TaskOutcome, TaskSendErrorCode, TaskSendOptions, TaskStatus,
+    WaitLimit, WholeSeconds, WorkerHistoryLimit, WorkflowHandleError, WorkflowStartErrorCode,
+    WorkflowStatus,
 };
 use horsies_core::core::lifecycle::{OwnedClaim, TerminalizationOutcome, WorkflowSuccessOutcome};
 use horsies_core::{
@@ -37,6 +37,7 @@ use horsies_core::{
     FinishWorkflowSuccess, PlainSuccess, PostgresBroker, StreamCoverageState, SuccessBatch,
     TaskResult, WorkflowTaskCompletion,
 };
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 /// The test databases of the core. This binary creates copies of the
@@ -120,97 +121,62 @@ async fn answer() -> Result<u32, TaskError<Infallible>> {
     Ok(ANSWER)
 }
 
-/// The params of each start of a workflow template here. The build does
+/// The registered names of the builders here.
+const NIGHTLY: &str = "blocking_views_nightly";
+const REGIONAL: &str = "blocking_views_regional";
+const BY_TYPE_NIGHTLY: &str = "blocking_views_by_type_nightly";
+const BY_TYPE_REGIONAL: &str = "blocking_views_by_type_regional";
+
+/// The params of each start of a builder with input here. The build does
 /// not read them.
 const TEMPLATE_PARAMS: u32 = 1;
 
-/// One node, the task `answer` with the node id [`ANSWER_NODE`], which is
-/// the output. The app of the builder registers `answer` before any build.
-fn answer_output(
-    builder: &mut WorkflowSpecBuilder,
-) -> Result<WorkflowDefinitionConfig, HorsiesError> {
-    let output = builder.task(answer::node().node_id(ANSWER_NODE))?;
-    Ok(WorkflowDefinitionConfig::new().output(output))
+/// The input of a builder with input here.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+struct RegionalInput {
+    params: u32,
 }
 
-/// A definition without params, for the views of a workflow function.
-struct Nightly;
-
-impl WorkflowDefinition for Nightly {
-    type Output = u32;
-    type Parameters = ();
-
-    fn name() -> &'static str {
-        "blocking_views_nightly"
-    }
-
-    fn definition_key() -> &'static str {
-        "tests.blocking_views.nightly.v1"
-    }
-
-    fn define(builder: &mut WorkflowSpecBuilder) -> Result<WorkflowDefinitionConfig, HorsiesError> {
-        answer_output(builder)
+/// The input of each start of a builder with input here.
+fn regional_input() -> RegionalInput {
+    RegionalInput {
+        params: TEMPLATE_PARAMS,
     }
 }
 
-/// A definition with params, for the views of a workflow template.
-struct Regional;
-
-impl WorkflowDefinition for Regional {
-    type Output = u32;
-    type Parameters = u32;
-
-    fn name() -> &'static str {
-        "blocking_views_regional"
-    }
-
-    fn definition_key() -> &'static str {
-        "tests.blocking_views.regional.v1"
-    }
-
-    fn define(builder: &mut WorkflowSpecBuilder) -> Result<WorkflowDefinitionConfig, HorsiesError> {
-        answer_output(builder)
-    }
+/// Registers the builder `name` on `app`, without input: one node, the
+/// task `answer` with the node id `node_id`, which is the output. The app
+/// registers `answer` before, because a builder without input builds at its
+/// registration. Two apps that register one name with two node ids give two
+/// start commands of one name.
+fn register_one_node_builder(
+    app: &mut Horsies,
+    name: &str,
+    node_id: &str,
+) -> GraphWorkflowBuilder<(), u32> {
+    let node_id = node_id.to_owned();
+    app.register_graph_workflow_builder(name, move |mut g: GraphWorkflowSpecBuilder, (): ()| {
+        let output = g.task(answer::node().node_id(node_id.clone()))?;
+        g.finish(output)
+    })
+    .expect("register the builder")
 }
 
-/// A definition without params for the start by type on the app.
-struct ByTypeNightly;
-
-impl WorkflowDefinition for ByTypeNightly {
-    type Output = u32;
-    type Parameters = ();
-
-    fn name() -> &'static str {
-        "blocking_views_by_type_nightly"
-    }
-
-    fn definition_key() -> &'static str {
-        "tests.blocking_views.by_type_nightly.v1"
-    }
-
-    fn define(builder: &mut WorkflowSpecBuilder) -> Result<WorkflowDefinitionConfig, HorsiesError> {
-        answer_output(builder)
-    }
-}
-
-/// A definition with params for the start by type on the app.
-struct ByTypeRegional;
-
-impl WorkflowDefinition for ByTypeRegional {
-    type Output = u32;
-    type Parameters = u32;
-
-    fn name() -> &'static str {
-        "blocking_views_by_type_regional"
-    }
-
-    fn definition_key() -> &'static str {
-        "tests.blocking_views.by_type_regional.v1"
-    }
-
-    fn define(builder: &mut WorkflowSpecBuilder) -> Result<WorkflowDefinitionConfig, HorsiesError> {
-        answer_output(builder)
-    }
+/// Registers the builder `name` on `app`, with the input [`RegionalInput`]:
+/// one node, the task `answer` with the node id [`ANSWER_NODE`], which is
+/// the output. The build does not read the input.
+fn register_one_node_builder_with_input(
+    app: &mut Horsies,
+    name: &str,
+) -> GraphWorkflowBuilder<RegionalInput, u32> {
+    app.register_graph_workflow_builder(
+        name,
+        |mut g: GraphWorkflowSpecBuilder, _input: RegionalInput| {
+            let output = g.task(answer::node().node_id(ANSWER_NODE))?;
+            g.finish(output)
+        },
+    )
+    .expect("register the builder")
 }
 
 /// Runs `call` on a new OS thread that runs no tokio runtime, as a program
@@ -263,24 +229,6 @@ fn thread_runtime() -> tokio::runtime::Runtime {
         .expect("a runtime of this thread")
 }
 
-/// The spec of a workflow `name` of one node, the task `answer`, which is
-/// its output, built on a builder of `app`, which registers `answer`.
-fn one_node_spec(app: &Horsies, name: &str) -> WorkflowSpec {
-    one_node_spec_with_node_id(app, name, ANSWER_NODE)
-}
-
-/// [`one_node_spec`] whose node has the id `node_id`: with another id, a
-/// start command of the same name that differs from [`one_node_spec`].
-fn one_node_spec_with_node_id(app: &Horsies, name: &str, node_id: &str) -> WorkflowSpec {
-    let mut builder = app.workflow_builder(name);
-    builder.definition_key(format!("tests.blocking_views.{name}.v1"));
-    let output = builder
-        .task(answer::node().node_id(node_id))
-        .expect("the app registers answer");
-    builder.output(output);
-    builder.build().expect("the spec builds")
-}
-
 /// Sends `echo` with a blocking send on an app of `url`. Returns the task
 /// id.
 fn send_echo(url: &str) -> Uuid {
@@ -295,11 +243,12 @@ fn send_echo(url: &str) -> Uuid {
 /// Starts a workflow of one node with a blocking start on an app of `url`.
 /// No worker runs the node: the workflow stays RUNNING. Returns its id.
 fn start_one_node_workflow(url: &str, name: &str) -> Uuid {
-    let (app, _echo_function) = app_on(url);
-    app.blocking()
-        .start::<u32>(&one_node_spec(&app, name))
+    let (mut app, _echo_function) = app_on(url);
+    register_one_node_builder(&mut app, name, ANSWER_NODE)
+        .blocking()
+        .start(())
         .expect("the blocking start")
-        .workflow_id()
+        .run_id()
 }
 
 /// A test database, and a worker broker on it. The broker ran one coverage
@@ -844,31 +793,34 @@ async fn blocking_health_reads_and_the_live_check_answer_from_the_database() {
     database.drop().await;
 }
 
-/// `Horsies::start` and `start_with_id`: a start writes a RUNNING workflow;
-/// a start again with its id and its start command answers the same
-/// workflow and writes nothing; a start with its id and another name is
-/// `WORKFLOW_ID_CONFLICT`, and one with its id, its name and another start
-/// command is `WORKFLOW_COMMAND_CONFLICT`; neither writes.
+/// The blocking `start` and `start_with_id` of a registered builder: a
+/// start writes a RUNNING workflow; a start again with its id and its start
+/// command answers the same workflow and writes nothing; a start with its id
+/// and another name is `WORKFLOW_ID_CONFLICT`, and one with its id, its name
+/// and another start command is `WORKFLOW_COMMAND_CONFLICT`; neither writes.
+/// The other start command comes from a second app that registers the same
+/// builder name with another node id.
 #[tokio::test]
-async fn blocking_app_starts_write_find_or_refuse_by_the_workflow_id() {
+async fn blocking_builder_starts_write_find_or_refuse_by_the_workflow_id() {
     let (database, worker) = covered_database().await;
     let url = database.url().to_owned();
     let started = off_the_runtime(move || {
-        let (app, _echo_function) = app_on(&url);
-        let spec = one_node_spec(&app, "blocking_views_app_start");
-        let started = app
+        let (mut app, _echo_function) = app_on(&url);
+        let builder = register_one_node_builder(&mut app, "blocking_views_app_start", ANSWER_NODE);
+        let started = builder
             .blocking()
-            .start::<u32>(&spec)
+            .start(())
             .expect("the blocking start")
-            .workflow_id();
-        let found = app
+            .run_id();
+        let found = builder
             .blocking()
-            .start_with_id::<u32>(&spec, started)
+            .start_with_id((), started)
             .expect("a start again with the same id and name")
-            .workflow_id();
+            .run_id();
         assert_eq!(found, started);
-        let other_name = one_node_spec(&app, "blocking_views_other_name");
-        match app.blocking().start_with_id::<u32>(&other_name, started) {
+        let other_name =
+            register_one_node_builder(&mut app, "blocking_views_other_name", ANSWER_NODE);
+        match other_name.blocking().start_with_id((), started) {
             Err(refused) => {
                 assert_eq!(
                     refused.code(),
@@ -879,12 +831,13 @@ async fn blocking_app_starts_write_find_or_refuse_by_the_workflow_id() {
             }
             Ok(handle) => panic!(
                 "the start with a taken id answered workflow {}",
-                handle.workflow_id()
+                handle.run_id()
             ),
         }
+        let (mut other_app, _other_echo) = app_on(&url);
         let other_command =
-            one_node_spec_with_node_id(&app, "blocking_views_app_start", "other_node");
-        match app.blocking().start_with_id::<u32>(&other_command, started) {
+            register_one_node_builder(&mut other_app, "blocking_views_app_start", "other_node");
+        match other_command.blocking().start_with_id((), started) {
             Err(refused) => {
                 assert_eq!(
                     refused.code(),
@@ -896,7 +849,7 @@ async fn blocking_app_starts_write_find_or_refuse_by_the_workflow_id() {
             }
             Ok(handle) => panic!(
                 "the start with another command answered workflow {}",
-                handle.workflow_id()
+                handle.run_id()
             ),
         }
         started
@@ -926,14 +879,15 @@ async fn blocking_app_starts_write_find_or_refuse_by_the_workflow_id() {
 #[tokio::test]
 async fn two_concurrent_starts_with_one_id_and_two_commands_write_one_workflow() {
     let (database, worker) = covered_database().await;
-    let (app, _echo_function) = app_on(database.url());
+    let (mut first_app, _first_echo) = app_on(database.url());
+    let (mut second_app, _second_echo) = app_on(database.url());
     let workflow_id = Uuid::new_v4();
-    let first = one_node_spec(&app, "start_once_race");
-    let second = one_node_spec_with_node_id(&app, "start_once_race", "other_node");
+    let first = register_one_node_builder(&mut first_app, "start_once_race", ANSWER_NODE);
+    let second = register_one_node_builder(&mut second_app, "start_once_race", "other_node");
 
     let (first_start, second_start) = tokio::join!(
-        app.start_with_id::<u32>(&first, workflow_id),
-        app.start_with_id::<u32>(&second, workflow_id),
+        first.start_with_id((), workflow_id),
+        second.start_with_id((), workflow_id),
     );
 
     let winner_node = match (first_start, second_start) {
@@ -945,8 +899,8 @@ async fn two_concurrent_starts_with_one_id_and_two_commands_write_one_workflow()
         }
         (first_start, second_start) => panic!(
             "one start wins and the other is a command conflict, got {:?} and {:?}",
-            first_start.map(|handle| handle.workflow_id()),
-            second_start.map(|handle| handle.workflow_id()),
+            first_start.map(|handle| handle.run_id()),
+            second_start.map(|handle| handle.run_id()),
         ),
     };
     assert!(
@@ -964,7 +918,7 @@ async fn two_concurrent_starts_with_one_id_and_two_commands_write_one_workflow()
 #[tokio::test]
 async fn a_run_with_no_stored_start_command_is_returned_to_a_start_with_its_id() {
     let (database, worker) = covered_database().await;
-    let (app, _echo_function) = app_on(database.url());
+    let (mut app, _echo_function) = app_on(database.url());
     let workflow_id = Uuid::new_v4();
     database
         .client()
@@ -979,11 +933,12 @@ async fn a_run_with_no_stored_start_command_is_returned_to_a_start_with_its_id()
         .await
         .expect("insert a run with no stored start command");
 
-    let found = app
-        .start_with_id::<u32>(&one_node_spec(&app, "start_once_unrecorded"), workflow_id)
+    let builder = register_one_node_builder(&mut app, "start_once_unrecorded", ANSWER_NODE);
+    let found = builder
+        .start_with_id((), workflow_id)
         .await
         .expect("the start returns the run")
-        .workflow_id();
+        .run_id();
 
     assert_eq!(found, workflow_id);
     assert!(node_ids(&database, workflow_id).await.is_empty());
@@ -991,53 +946,49 @@ async fn a_run_with_no_stored_start_command_is_returned_to_a_start_with_its_id()
     database.drop().await;
 }
 
-/// The starts of a workflow function and of a workflow template: `start`
-/// writes a RUNNING workflow; the function's `start_with_id` again with
-/// its id answers the same workflow; the template's `start_with_id` writes
-/// the workflow with the given id.
+/// The starts of a builder without input and of a builder with input:
+/// `start` writes a RUNNING workflow; the first builder's `start_with_id`
+/// again with its id answers the same workflow; the second builder's
+/// `start_with_id` writes the workflow with the given id.
 #[tokio::test]
-async fn blocking_function_and_template_starts_write_their_workflows() {
+async fn blocking_starts_of_builders_with_and_without_input_write_their_workflows() {
     let (database, worker) = covered_database().await;
     let url = database.url().to_owned();
     let chosen = Uuid::new_v4();
     let (nightly, regional) = off_the_runtime(move || {
         let (mut app, _echo_function) = app_on(&url);
-        let function = app
-            .register_workflow_definition::<Nightly>()
-            .expect("register the definition");
+        let function = register_one_node_builder(&mut app, NIGHTLY, ANSWER_NODE);
         let nightly = function
             .blocking()
-            .start()
-            .expect("the function start")
-            .workflow_id();
+            .start(())
+            .expect("the start without input")
+            .run_id();
         let found = function
             .blocking()
-            .start_with_id(nightly)
+            .start_with_id((), nightly)
             .expect("a start again with the same id")
-            .workflow_id();
+            .run_id();
         assert_eq!(found, nightly);
-        let template = app
-            .register_workflow_definition_with::<Regional>()
-            .expect("register the template");
+        let template = register_one_node_builder_with_input(&mut app, REGIONAL);
         let regional = template
             .blocking()
-            .start(TEMPLATE_PARAMS)
-            .expect("the template start")
-            .workflow_id();
+            .start(regional_input())
+            .expect("the start with input")
+            .run_id();
         let with_id = template
             .blocking()
-            .start_with_id(TEMPLATE_PARAMS, chosen)
-            .expect("the template start with an id")
-            .workflow_id();
+            .start_with_id(regional_input(), chosen)
+            .expect("the start with input and an id")
+            .run_id();
         assert_eq!(with_id, chosen);
         (nightly, regional)
     })
     .await;
 
     let mut expected = vec![
-        (nightly, Nightly::name().to_owned(), "ACTIVE".to_owned()),
-        (regional, Regional::name().to_owned(), "ACTIVE".to_owned()),
-        (chosen, Regional::name().to_owned(), "ACTIVE".to_owned()),
+        (nightly, NIGHTLY.to_owned(), "ACTIVE".to_owned()),
+        (regional, REGIONAL.to_owned(), "ACTIVE".to_owned()),
+        (chosen, REGIONAL.to_owned(), "ACTIVE".to_owned()),
     ];
     let mut rows = workflow_rows(&database).await;
     expected.sort();
@@ -1047,46 +998,38 @@ async fn blocking_function_and_template_starts_write_their_workflows() {
     database.drop().await;
 }
 
-/// The blocking `start_workflow` and `start_workflow_with` of the app view:
-/// each starts its definition through its registration on the app, on the
-/// database of that app.
+/// The blocking starts of a builder that the app's lookup
+/// (`Horsies::graph_workflow_builder`) finds by its name: each starts its
+/// builder on the database of that app.
 #[tokio::test]
-async fn blocking_starts_by_type_write_their_workflows() {
+async fn blocking_starts_through_the_app_lookup_write_their_workflows() {
     let (database, worker) = covered_database().await;
     let url = database.url().to_owned();
     let (nightly, regional) = off_the_runtime(move || {
         let (mut app, _echo_function) = app_on(&url);
-        let _function = app
-            .register_workflow_definition::<ByTypeNightly>()
-            .expect("register the definition");
-        let _template = app
-            .register_workflow_definition_with::<ByTypeRegional>()
-            .expect("register the template");
+        let _function = register_one_node_builder(&mut app, BY_TYPE_NIGHTLY, ANSWER_NODE);
+        let _template = register_one_node_builder_with_input(&mut app, BY_TYPE_REGIONAL);
         let nightly = app
+            .graph_workflow_builder::<(), u32>(BY_TYPE_NIGHTLY)
+            .expect("the lookup of the builder without input")
             .blocking()
-            .start_workflow::<ByTypeNightly>()
-            .expect("the start by type")
-            .workflow_id();
+            .start(())
+            .expect("the start through the lookup")
+            .run_id();
         let regional = app
+            .graph_workflow_builder::<RegionalInput, u32>(BY_TYPE_REGIONAL)
+            .expect("the lookup of the builder with input")
             .blocking()
-            .start_workflow_with::<ByTypeRegional>(TEMPLATE_PARAMS)
-            .expect("the start by type with params")
-            .workflow_id();
+            .start(regional_input())
+            .expect("the start with input through the lookup")
+            .run_id();
         (nightly, regional)
     })
     .await;
 
     let mut expected = vec![
-        (
-            nightly,
-            ByTypeNightly::name().to_owned(),
-            "ACTIVE".to_owned(),
-        ),
-        (
-            regional,
-            ByTypeRegional::name().to_owned(),
-            "ACTIVE".to_owned(),
-        ),
+        (nightly, BY_TYPE_NIGHTLY.to_owned(), "ACTIVE".to_owned()),
+        (regional, BY_TYPE_REGIONAL.to_owned(), "ACTIVE".to_owned()),
     ];
     let mut rows = workflow_rows(&database).await;
     expected.sort();
@@ -1105,11 +1048,9 @@ async fn a_blocking_resend_start_writes_the_refused_start_with_its_workflow_id()
     let url = database.url().to_owned();
     let refused_id = off_the_runtime(move || {
         let (mut app, _echo_function) = app_on(&url);
-        let function = app
-            .register_workflow_definition::<Nightly>()
-            .expect("register the definition");
+        let function = register_one_node_builder(&mut app, NIGHTLY, ANSWER_NODE);
         let refused = thread_runtime()
-            .block_on(async { function.blocking().start() })
+            .block_on(async { function.blocking().start(()) })
             .expect_err("a blocking start on a runtime thread is refused");
         assert_eq!(
             refused.code(),
@@ -1118,9 +1059,9 @@ async fn a_blocking_resend_start_writes_the_refused_start_with_its_workflow_id()
         );
         let started = function
             .blocking()
-            .resend_start(&refused)
+            .resend_start((), &refused)
             .expect("the blocking retry of the refused start")
-            .workflow_id();
+            .run_id();
         assert_eq!(started, refused.workflow_id());
         started
     })
@@ -1128,7 +1069,7 @@ async fn a_blocking_resend_start_writes_the_refused_start_with_its_workflow_id()
 
     assert_eq!(
         workflow_rows(&database).await,
-        vec![(refused_id, Nightly::name().to_owned(), "ACTIVE".to_owned())]
+        vec![(refused_id, NIGHTLY.to_owned(), "ACTIVE".to_owned())]
     );
     worker.close().await;
     database.drop().await;
@@ -1142,12 +1083,12 @@ async fn blocking_handle_reads_of_a_running_workflow() {
     let (database, worker) = covered_database().await;
     let url = database.url().to_owned();
     off_the_runtime(move || {
-        let (app, _echo_function) = app_on(&url);
-        let handle = app
+        let (mut app, _echo_function) = app_on(&url);
+        let handle = register_one_node_builder(&mut app, "blocking_views_running", ANSWER_NODE)
             .blocking()
-            .start::<u32>(&one_node_spec(&app, "blocking_views_running"))
+            .start(())
             .expect("the blocking start");
-        let workflow_id = handle.workflow_id();
+        let workflow_id = handle.run_id();
         let view = handle.blocking();
 
         let status = view.status();
@@ -1165,8 +1106,8 @@ async fn blocking_handle_reads_of_a_running_workflow() {
         let results = view.results().expect("the node results");
         assert!(results.is_empty(), "{results:?}");
         match view.result_for::<u32, Infallible>(&NodeKey::new(ANSWER_NODE)) {
-            Err(WorkflowReadError::ResultNotReady {
-                workflow_id: read,
+            Err(GraphWorkflowReadError::ResultNotReady {
+                run_id: read,
                 node_id,
             }) => {
                 assert_eq!(read, workflow_id);
@@ -1175,8 +1116,8 @@ async fn blocking_handle_reads_of_a_running_workflow() {
             other => panic!("expected RESULT_NOT_READY, got {other:?}"),
         }
         match view.result_for::<u32, Infallible>(&NodeKey::new("no_such_node")) {
-            Err(WorkflowReadError::NodeNotFound {
-                workflow_id: read,
+            Err(GraphWorkflowReadError::NodeNotFound {
+                run_id: read,
                 node_id,
             }) => {
                 assert_eq!(read, workflow_id);
@@ -1185,9 +1126,9 @@ async fn blocking_handle_reads_of_a_running_workflow() {
             other => panic!("expected NODE_NOT_FOUND, got {other:?}"),
         }
         match view.get(wait_of(SHORT_WAIT)) {
-            Err(WorkflowReadError::WaitTimeout {
-                workflow_id: waited,
-            }) => assert_eq!(waited, workflow_id),
+            Err(GraphWorkflowReadError::WaitTimeout { run_id: waited }) => {
+                assert_eq!(waited, workflow_id)
+            }
             other => panic!("expected WAIT_TIMEOUT, got {other:?}"),
         }
     })
@@ -1206,8 +1147,9 @@ async fn blocking_pause_and_resume_move_the_workflow_between_running_and_paused(
     let url = database.url().to_owned();
     off_the_runtime(move || {
         let workflow_id = start_one_node_workflow(&url, "blocking_views_paused");
-        let (app, _echo_function) = app_on(&url);
-        let handle = app.workflow_handle::<u32>(workflow_id);
+        let (mut app, _echo_function) = app_on(&url);
+        let handle = register_one_node_builder(&mut app, "blocking_views_paused", ANSWER_NODE)
+            .handle(workflow_id);
         let view = handle.blocking();
 
         let paused = view.pause();
@@ -1240,8 +1182,9 @@ async fn a_blocking_cancel_ends_the_workflow_as_cancelled() {
     let url = database.url().to_owned();
     off_the_runtime(move || {
         let workflow_id = start_one_node_workflow(&url, "blocking_views_cancelled");
-        let (app, _echo_function) = app_on(&url);
-        let handle = app.workflow_handle::<u32>(workflow_id);
+        let (mut app, _echo_function) = app_on(&url);
+        let handle = register_one_node_builder(&mut app, "blocking_views_cancelled", ANSWER_NODE)
+            .handle(workflow_id);
         let view = handle.blocking();
 
         view.cancel().expect("the blocking cancel");
@@ -1284,8 +1227,9 @@ async fn blocking_handle_reads_of_a_completed_workflow_answer_its_result() {
     end_the_node(&database, &worker, workflow_id).await;
 
     off_the_runtime(move || {
-        let (app, _echo_function) = app_on(&url);
-        let handle = app.workflow_handle::<u32>(workflow_id);
+        let (mut app, _echo_function) = app_on(&url);
+        let handle = register_one_node_builder(&mut app, "blocking_views_completed", ANSWER_NODE)
+            .handle(workflow_id);
         let view = handle.blocking();
 
         let status = view.status();
@@ -1322,9 +1266,10 @@ async fn blocking_handle_methods_of_an_unknown_workflow_are_workflow_not_found()
     let (database, worker) = covered_database().await;
     let url = database.url().to_owned();
     off_the_runtime(move || {
-        let (app, _echo_function) = app_on(&url);
+        let (mut app, _echo_function) = app_on(&url);
         let workflow_id = Uuid::new_v4();
-        let handle = app.workflow_handle::<u32>(workflow_id);
+        let handle = register_one_node_builder(&mut app, "blocking_views_unknown", ANSWER_NODE)
+            .handle(workflow_id);
         let view = handle.blocking();
 
         assert_workflow_not_found(view.status(), workflow_id);
@@ -1334,15 +1279,15 @@ async fn blocking_handle_methods_of_an_unknown_workflow_are_workflow_not_found()
         assert_workflow_not_found(view.resume(), workflow_id);
         assert_workflow_not_found(view.cancel(), workflow_id);
         match view.get(wait_of(SHORT_WAIT)) {
-            Err(WorkflowReadError::WorkflowNotFound {
-                workflow_id: missing,
-            }) => assert_eq!(missing, workflow_id),
+            Err(GraphWorkflowReadError::RunNotFound { run_id: missing }) => {
+                assert_eq!(missing, workflow_id)
+            }
             other => panic!("expected RUN_NOT_FOUND, got {other:?}"),
         }
         match view.result_for::<u32, Infallible>(&NodeKey::new(ANSWER_NODE)) {
-            Err(WorkflowReadError::WorkflowNotFound {
-                workflow_id: missing,
-            }) => assert_eq!(missing, workflow_id),
+            Err(GraphWorkflowReadError::RunNotFound { run_id: missing }) => {
+                assert_eq!(missing, workflow_id)
+            }
             other => panic!("expected RUN_NOT_FOUND, got {other:?}"),
         }
     })

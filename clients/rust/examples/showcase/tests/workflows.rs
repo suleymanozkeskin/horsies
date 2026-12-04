@@ -13,8 +13,8 @@ use acme_showcase::workflows::{order_fulfillment, ALL_WORKFLOW_NAMES};
 use acme_showcase::{simulate, tuning};
 use chrono::Utc;
 use horsies::{
-    CustomCode, IntervalSchedule, ScheduleConfig, SchedulePattern, SchemaMode, TaskOutcome,
-    TaskSchedule, WaitLimit, WorkflowReadError,
+    CustomCode, GraphWorkflowReadError, IntervalSchedule, ScheduleConfig, SchedulePattern,
+    SchemaMode, TaskOutcome, TaskSchedule, WaitLimit,
 };
 use serde_json::json;
 use serial_test::serial;
@@ -97,14 +97,14 @@ async fn seed_successful_order(store: &Store, prefix: &str, stock: i32, quantity
 async fn run_order(
     order: Order,
     url: &str,
-) -> Result<TaskOutcome<PaymentCapture, CustomCode>, WorkflowReadError> {
+) -> Result<TaskOutcome<PaymentCapture, CustomCode>, GraphWorkflowReadError> {
     let showcase =
         build_app_for_url(url, SchemaMode::MigrateAndValidate).expect("the showcase app");
     let _worker = support::WorkerProcess::start(&showcase).await;
     let handle = showcase
         .workflows
         .order_fulfillment
-        .start(order)
+        .start(order_fulfillment::order_fulfillment::Input { order })
         .await
         .expect("start the order workflow");
     let limit = WaitLimit::Within(support::RESULT_WAIT);

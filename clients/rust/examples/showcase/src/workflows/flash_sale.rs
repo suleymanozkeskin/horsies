@@ -4,68 +4,55 @@
 //! fail.
 
 use horsies::{
-    HorsiesError, SuccessCase, SuccessPolicy, WorkflowDefinition, WorkflowDefinitionConfig,
-    WorkflowSpecBuilder,
+    graph_workflow_builder, GraphWorkflowSpec, GraphWorkflowSpecBuilder, HorsiesError, SuccessCase,
+    SuccessPolicy,
 };
 
 use crate::domain::CacheWarm;
 use crate::tasks::promotions::{prewarm_search, publish_cdn, publish_origin, warm_cache_edge};
 
-/// The campaign that the definition publishes.
+/// The campaign that the builder publishes.
 pub const CAMPAIGN_ID: &str = "FLASH-CHECK";
-/// The SKU that the definition publishes.
+/// The SKU that the builder publishes.
 pub const SKU: &str = "ACME-SKU-0001";
 
 /// The flash sale workflow. Its result is the edge cache warm-up.
-pub struct FlashSale;
-
-impl WorkflowDefinition for FlashSale {
-    type Output = CacheWarm;
-    type Parameters = ();
-
-    fn name() -> &'static str {
-        "flash_sale"
-    }
-
-    fn definition_key() -> &'static str {
-        "acme.flash_sale.v1"
-    }
-
-    fn define(builder: &mut WorkflowSpecBuilder) -> Result<WorkflowDefinitionConfig, HorsiesError> {
-        let cdn = builder.task(
-            publish_cdn::node()
-                .node_id("publish_cdn")
-                .set(publish_cdn::fields::campaign_id(), CAMPAIGN_ID.to_owned())?
-                .set(publish_cdn::fields::sku(), SKU.to_owned())?,
-        )?;
-        let origin = builder.task(
-            publish_origin::node()
-                .node_id("publish_origin")
-                .set(
-                    publish_origin::fields::campaign_id(),
-                    CAMPAIGN_ID.to_owned(),
-                )?
-                .set(publish_origin::fields::sku(), SKU.to_owned())?,
-        )?;
-        let search = builder.task(prewarm_search::node().node_id("prewarm_search").set(
-            prewarm_search::fields::campaign_id(),
-            CAMPAIGN_ID.to_owned(),
-        )?)?;
-        let warm = builder.task(
-            warm_cache_edge::node()
-                .node_id("warm_cache_edge")
-                .set(
-                    warm_cache_edge::fields::campaign_id(),
-                    CAMPAIGN_ID.to_owned(),
-                )?
-                .waits_for(cdn)
-                .waits_for(origin)
-                .join_any(),
-        )?;
-        let policy = SuccessPolicy::new(vec![SuccessCase::new([cdn]), SuccessCase::new([origin])])
-            .optional([search]);
-        Ok(WorkflowDefinitionConfig::new()
-            .output(warm)
-            .success_policy(policy))
-    }
+#[graph_workflow_builder("flash_sale")]
+pub fn flash_sale(
+    mut g: GraphWorkflowSpecBuilder,
+) -> Result<GraphWorkflowSpec<CacheWarm>, HorsiesError> {
+    let cdn = g.task(
+        publish_cdn::node()
+            .node_id("publish_cdn")
+            .set(publish_cdn::fields::campaign_id(), CAMPAIGN_ID.to_owned())?
+            .set(publish_cdn::fields::sku(), SKU.to_owned())?,
+    )?;
+    let origin = g.task(
+        publish_origin::node()
+            .node_id("publish_origin")
+            .set(
+                publish_origin::fields::campaign_id(),
+                CAMPAIGN_ID.to_owned(),
+            )?
+            .set(publish_origin::fields::sku(), SKU.to_owned())?,
+    )?;
+    let search = g.task(prewarm_search::node().node_id("prewarm_search").set(
+        prewarm_search::fields::campaign_id(),
+        CAMPAIGN_ID.to_owned(),
+    )?)?;
+    let warm = g.task(
+        warm_cache_edge::node()
+            .node_id("warm_cache_edge")
+            .set(
+                warm_cache_edge::fields::campaign_id(),
+                CAMPAIGN_ID.to_owned(),
+            )?
+            .waits_for(cdn)
+            .waits_for(origin)
+            .join_any(),
+    )?;
+    let policy = SuccessPolicy::new(vec![SuccessCase::new([cdn]), SuccessCase::new([origin])])
+        .optional([search]);
+    g.success_policy(policy);
+    g.finish(warm)
 }

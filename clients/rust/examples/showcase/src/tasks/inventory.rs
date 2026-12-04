@@ -2,7 +2,7 @@
 //! supplier feeds that the restock workflow aggregates.
 
 use horsies::{
-    task, Horsies, HorsiesError, NodeKey, TaskError, TaskOutcome, TaskRuntime, WorkflowContext,
+    task, GraphContext, Horsies, HorsiesError, NodeKey, TaskError, TaskOutcome, TaskRuntime,
 };
 
 use crate::domain::{
@@ -98,7 +98,7 @@ pub async fn sync_supplier_feed(supplier: String) -> Result<SupplierFeed, TaskEr
 )]
 pub async fn update_stock_levels(
     feed_node_ids: Vec<String>,
-    workflow_context: Option<WorkflowContext>,
+    workflow_context: Option<GraphContext>,
 ) -> Result<StockUpdate, TaskError<AcmeCode>> {
     let context = workflow_context.ok_or_else(|| {
         TaskError::custom(

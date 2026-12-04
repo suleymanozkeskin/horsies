@@ -1,14 +1,14 @@
 //! Layer 4: workflow structure (Python
-//! `clients/python/tests/e2e/test_layer4_workflow_structure.py`). The specs are built in
-//! the test process with the typed DSL and started with `Horsies::start`;
-//! the worker runs their nodes.
+//! `clients/python/tests/e2e/test_layer4_workflow_structure.py`). The specs are built by
+//! graph workflow builders that each test registers on its app in the test
+//! process and starts; the worker runs their nodes.
 
 use std::time::Duration;
 
 use chrono::Utc;
 use horsies::{
-    HorsiesError, NoWorkflowOutput, TaskNode, TaskOutcome, TypedNodeRef, WorkflowHandle,
-    WorkflowSpecBuilder,
+    GraphWorkflowHandle, GraphWorkflowSpec, GraphWorkflowSpecBuilder, HorsiesError, NoGraphOutput,
+    TaskNode, TaskOutcome, TypedNodeRef,
 };
 use horsies_test_support::poll;
 use horsies_test_support::rows::{self, NodeRow};
@@ -23,17 +23,11 @@ const BIN: &str = env!("CARGO_BIN_EXE_horsies-test-worker");
 /// The longest wait for a workflow to end.
 const WORKFLOW_WAIT: Duration = Duration::from_secs(30);
 
-fn builder(suite: &Suite, name: &str) -> WorkflowSpecBuilder {
-    let mut builder = suite.app.workflow_builder(name);
-    let _key = builder.definition_key(format!("tests.e2e.{name}.v1"));
-    builder
-}
-
-/// Add `node` to `spec`, a workflow builder of the suite's app. The app
-/// registers every task of the test binary, so a refusal is a defect of the
-/// test.
+/// Add `node` to `spec`, a graph workflow spec builder of the suite's app.
+/// The app registers every task of the test binary, so a refusal is a defect
+/// of the test.
 fn add<T: 'static, I: 'static>(
-    spec: &mut WorkflowSpecBuilder,
+    spec: &mut GraphWorkflowSpecBuilder,
     node: TaskNode<T, I>,
 ) -> TypedNodeRef<T> {
     spec.task(node)
@@ -41,24 +35,16 @@ fn add<T: 'static, I: 'static>(
 }
 
 /// A step node `id` that returns `completed_<id>`.
-fn step(suite: &Suite, id: &str) -> TaskNode<String, workflow::step::Input> {
-    suite
-        .function(workflow::step::function)
-        .node()
+fn step(id: &str) -> TaskNode<String, workflow::step::Input> {
+    workflow::step::node()
         .node_id(id)
         .set(workflow::step::fields::step(), id.to_owned())
         .expect("a step input")
 }
 
 /// A slow step node `id` that runs `delay_ms`.
-fn slow_step(
-    suite: &Suite,
-    id: &str,
-    delay_ms: u64,
-) -> TaskNode<String, workflow::slow_step::Input> {
-    suite
-        .function(workflow::slow_step::function)
-        .node()
+fn slow_step(id: &str, delay_ms: u64) -> TaskNode<String, workflow::slow_step::Input> {
+    workflow::slow_step::node()
         .node_id(id)
         .set(workflow::slow_step::fields::step(), id.to_owned())
         .and_then(|node| node.set(workflow::slow_step::fields::delay_ms(), delay_ms))
@@ -66,30 +52,42 @@ fn slow_step(
 }
 
 /// A node `id` that fails with `DELIBERATE_FAILURE`.
-fn fail(suite: &Suite, id: &str) -> TaskNode<i64, ()> {
-    suite.function(workflow::fail::function).node().node_id(id)
+fn fail(id: &str) -> TaskNode<i64, ()> {
+    workflow::fail::node().node_id(id)
 }
 
-async fn start<T: DeserializeOwned + 'static>(
-    suite: &Suite,
-    builder: WorkflowSpecBuilder,
-) -> WorkflowHandle<T> {
-    let spec = builder
-        .build()
-        .unwrap_or_else(|refused: HorsiesError| panic!("build the spec: {refused}"));
-    suite
+/// Register the graph workflow builder `name` on the suite's app, with
+/// `build` as its build, and start it. The builder has no input.
+async fn start<T, F>(suite: &mut Suite, name: &str, build: F) -> GraphWorkflowHandle<T>
+where
+    T: DeserializeOwned + 'static,
+    F: Fn(GraphWorkflowSpecBuilder) -> Result<GraphWorkflowSpec<T>, HorsiesError>
+        + Send
+        + Sync
+        + 'static,
+{
+    let builder = suite
         .app
-        .start::<T>(&spec)
+        .register_graph_workflow_builder(name, move |spec: GraphWorkflowSpecBuilder, (): ()| {
+            build(spec)
+        })
+        .unwrap_or_else(|refused| panic!("register the builder {name}: {refused}"));
+    builder
+        .start(())
         .await
         .unwrap_or_else(|refused| panic!("start the workflow: {refused}"))
 }
 
 /// The nodes of a workflow once it ended with `status`.
-async fn ended_nodes<T>(suite: &Suite, handle: &WorkflowHandle<T>, status: &str) -> Vec<NodeRow> {
+async fn ended_nodes<T>(
+    suite: &Suite,
+    handle: &GraphWorkflowHandle<T>,
+    status: &str,
+) -> Vec<NodeRow> {
     let client = suite.client().await;
-    let ended = rows::wait_for_workflow_end(&client, handle.workflow_id(), WORKFLOW_WAIT).await;
+    let ended = rows::wait_for_workflow_end(&client, handle.run_id(), WORKFLOW_WAIT).await;
     assert_eq!(ended, status, "the workflow status");
-    rows::workflow_nodes(&client, handle.workflow_id()).await
+    rows::workflow_nodes(&client, handle.run_id()).await
 }
 
 fn statuses(nodes: &[NodeRow]) -> Vec<&str> {
@@ -98,7 +96,7 @@ fn statuses(nodes: &[NodeRow]) -> Vec<&str> {
 
 /// The failure code of a workflow read through its handle.
 async fn failed_code<T: DeserializeOwned + Clone + std::fmt::Debug + 'static>(
-    handle: &WorkflowHandle<T>,
+    handle: &GraphWorkflowHandle<T>,
 ) -> String {
     match handle
         .get(within(WORKFLOW_WAIT))
@@ -114,14 +112,15 @@ async fn failed_code<T: DeserializeOwned + Clone + std::fmt::Debug + 'static>(
 #[tokio::test]
 #[serial]
 async fn test_linear_workflow() {
-    let suite = Suite::start(BIN, Instance::Default).await;
+    let mut suite = Suite::start(BIN, Instance::Default).await;
     let _worker = suite.worker(Profile::Isolated1).await;
-    let mut spec = builder(&suite, "linear");
-    let a = add(&mut spec, step(&suite, "a"));
-    let b = add(&mut spec, step(&suite, "b").waits_for(a));
-    let c = add(&mut spec, step(&suite, "c").waits_for(b));
-    let _output = spec.output(c);
-    let handle = start::<String>(&suite, spec).await;
+    let handle = start::<String, _>(&mut suite, "linear", |mut spec| {
+        let a = add(&mut spec, step("a"));
+        let b = add(&mut spec, step("b").waits_for(a));
+        let c = add(&mut spec, step("c").waits_for(b));
+        spec.finish(c)
+    })
+    .await;
     let outcome = handle
         .get(within(WORKFLOW_WAIT))
         .await
@@ -137,14 +136,16 @@ async fn test_linear_workflow() {
 #[tokio::test]
 #[serial]
 async fn test_fanout_parallel_execution() {
-    let suite = Suite::start(BIN, Instance::Default).await;
+    let mut suite = Suite::start(BIN, Instance::Default).await;
     let _worker = suite.worker(Profile::Isolated4).await;
-    let mut spec = builder(&suite, "fanout");
-    let root = add(&mut spec, step(&suite, "root"));
-    for id in ["b", "c", "d"] {
-        let _branch = add(&mut spec, slow_step(&suite, id, 1_000).waits_for(root));
-    }
-    let handle = start::<NoWorkflowOutput>(&suite, spec).await;
+    let handle = start::<NoGraphOutput, _>(&mut suite, "fanout", |mut spec| {
+        let root = add(&mut spec, step("root"));
+        for id in ["b", "c", "d"] {
+            let _branch = add(&mut spec, slow_step(id, 1_000).waits_for(root));
+        }
+        spec.finish_without_output()
+    })
+    .await;
     let nodes = ended_nodes(&suite, &handle, "COMPLETED").await;
     let branches = &nodes[1..];
     let latest_start = branches.iter().map(|node| node.started_at).max().flatten();
@@ -163,19 +164,20 @@ async fn test_fanout_parallel_execution() {
 #[tokio::test]
 #[serial]
 async fn test_fanin_waits_for_all() {
-    let suite = Suite::start(BIN, Instance::Default).await;
+    let mut suite = Suite::start(BIN, Instance::Default).await;
     let _worker = suite.worker(Profile::Isolated4).await;
-    let mut spec = builder(&suite, "fanin");
-    let sources: Vec<_> = [("a", 200), ("b", 400), ("c", 600)]
-        .into_iter()
-        .map(|(id, delay)| add(&mut spec, slow_step(&suite, id, delay)))
-        .collect();
-    let aggregate = add(
-        &mut spec,
-        step(&suite, "aggregate").waits_for_all(sources.iter().copied()),
-    );
-    let _output = spec.output(aggregate);
-    let handle = start::<String>(&suite, spec).await;
+    let handle = start::<String, _>(&mut suite, "fanin", |mut spec| {
+        let sources: Vec<_> = [("a", 200), ("b", 400), ("c", 600)]
+            .into_iter()
+            .map(|(id, delay)| add(&mut spec, slow_step(id, delay)))
+            .collect();
+        let aggregate = add(
+            &mut spec,
+            step("aggregate").waits_for_all(sources.iter().copied()),
+        );
+        spec.finish(aggregate)
+    })
+    .await;
     let nodes = ended_nodes(&suite, &handle, "COMPLETED").await;
     let last_source_end = nodes[..3]
         .iter()
@@ -192,15 +194,16 @@ async fn test_fanin_waits_for_all() {
 #[tokio::test]
 #[serial]
 async fn test_diamond_structure() {
-    let suite = Suite::start(BIN, Instance::Default).await;
+    let mut suite = Suite::start(BIN, Instance::Default).await;
     let _worker = suite.worker(Profile::Isolated2).await;
-    let mut spec = builder(&suite, "diamond");
-    let a = add(&mut spec, step(&suite, "a"));
-    let b = add(&mut spec, step(&suite, "b").waits_for(a));
-    let c = add(&mut spec, step(&suite, "c").waits_for(a));
-    let d = add(&mut spec, step(&suite, "d").waits_for(b).waits_for(c));
-    let _output = spec.output(d);
-    let handle = start::<String>(&suite, spec).await;
+    let handle = start::<String, _>(&mut suite, "diamond", |mut spec| {
+        let a = add(&mut spec, step("a"));
+        let b = add(&mut spec, step("b").waits_for(a));
+        let c = add(&mut spec, step("c").waits_for(a));
+        let d = add(&mut spec, step("d").waits_for(b).waits_for(c));
+        spec.finish(d)
+    })
+    .await;
     let outcome = handle
         .get(within(WORKFLOW_WAIT))
         .await
@@ -214,12 +217,13 @@ async fn test_diamond_structure() {
 #[tokio::test]
 #[serial]
 async fn test_single_node_workflow() {
-    let suite = Suite::start(BIN, Instance::Default).await;
+    let mut suite = Suite::start(BIN, Instance::Default).await;
     let _worker = suite.worker(Profile::Isolated1).await;
-    let mut spec = builder(&suite, "single");
-    let only = add(&mut spec, step(&suite, "only"));
-    let _output = spec.output(only);
-    let handle = start::<String>(&suite, spec).await;
+    let handle = start::<String, _>(&mut suite, "single", |mut spec| {
+        let only = add(&mut spec, step("only"));
+        spec.finish(only)
+    })
+    .await;
     let outcome = handle
         .get(within(WORKFLOW_WAIT))
         .await
@@ -231,13 +235,15 @@ async fn test_single_node_workflow() {
 #[tokio::test]
 #[serial]
 async fn test_linear_failure_cascades_to_skip() {
-    let suite = Suite::start(BIN, Instance::Default).await;
+    let mut suite = Suite::start(BIN, Instance::Default).await;
     let _worker = suite.worker(Profile::Isolated1).await;
-    let mut spec = builder(&suite, "linear_fail_first");
-    let a = add(&mut spec, fail(&suite, "a"));
-    let b = add(&mut spec, step(&suite, "b").waits_for(a));
-    let _c = add(&mut spec, step(&suite, "c").waits_for(b));
-    let handle = start::<NoWorkflowOutput>(&suite, spec).await;
+    let handle = start::<NoGraphOutput, _>(&mut suite, "linear_fail_first", |mut spec| {
+        let a = add(&mut spec, fail("a"));
+        let b = add(&mut spec, step("b").waits_for(a));
+        let _c = add(&mut spec, step("c").waits_for(b));
+        spec.finish_without_output()
+    })
+    .await;
     let nodes = ended_nodes(&suite, &handle, "FAILED").await;
     assert_eq!(statuses(&nodes), vec!["FAILED", "SKIPPED", "SKIPPED"]);
 }
@@ -246,14 +252,15 @@ async fn test_linear_failure_cascades_to_skip() {
 #[tokio::test]
 #[serial]
 async fn test_workflow_fails_with_error() {
-    let suite = Suite::start(BIN, Instance::Default).await;
+    let mut suite = Suite::start(BIN, Instance::Default).await;
     let _worker = suite.worker(Profile::Isolated1).await;
-    let mut spec = builder(&suite, "linear_fail_mid");
-    let a = add(&mut spec, step(&suite, "a"));
-    let b = add(&mut spec, fail(&suite, "b").waits_for(a));
-    let c = add(&mut spec, step(&suite, "c").waits_for(b));
-    let _output = spec.output(c);
-    let handle = start::<String>(&suite, spec).await;
+    let handle = start::<String, _>(&mut suite, "linear_fail_mid", |mut spec| {
+        let a = add(&mut spec, step("a"));
+        let b = add(&mut spec, fail("b").waits_for(a));
+        let c = add(&mut spec, step("c").waits_for(b));
+        spec.finish(c)
+    })
+    .await;
     let _nodes = ended_nodes(&suite, &handle, "FAILED").await;
     assert_eq!(failed_code(&handle).await, "DELIBERATE_FAILURE");
 }
@@ -262,14 +269,16 @@ async fn test_workflow_fails_with_error() {
 #[tokio::test]
 #[serial]
 async fn test_fanout_one_branch_fails() {
-    let suite = Suite::start(BIN, Instance::Default).await;
+    let mut suite = Suite::start(BIN, Instance::Default).await;
     let _worker = suite.worker(Profile::Isolated4).await;
-    let mut spec = builder(&suite, "fanout_one_fail");
-    let root = add(&mut spec, step(&suite, "root"));
-    let _b = add(&mut spec, fail(&suite, "b").waits_for(root));
-    let _c = add(&mut spec, step(&suite, "c").waits_for(root));
-    let _d = add(&mut spec, step(&suite, "d").waits_for(root));
-    let handle = start::<NoWorkflowOutput>(&suite, spec).await;
+    let handle = start::<NoGraphOutput, _>(&mut suite, "fanout_one_fail", |mut spec| {
+        let root = add(&mut spec, step("root"));
+        let _b = add(&mut spec, fail("b").waits_for(root));
+        let _c = add(&mut spec, step("c").waits_for(root));
+        let _d = add(&mut spec, step("d").waits_for(root));
+        spec.finish_without_output()
+    })
+    .await;
     let nodes = ended_nodes(&suite, &handle, "FAILED").await;
     assert_eq!(
         statuses(&nodes),
@@ -281,20 +290,19 @@ async fn test_fanout_one_branch_fails() {
 #[tokio::test]
 #[serial]
 async fn test_fanin_one_dep_fails_skips_aggregator() {
-    let suite = Suite::start(BIN, Instance::Default).await;
+    let mut suite = Suite::start(BIN, Instance::Default).await;
     let _worker = suite.worker(Profile::Isolated4).await;
-    let mut spec = builder(&suite, "fanin_one_fail");
-    let a = add(&mut spec, fail(&suite, "a"));
-    let b = add(&mut spec, step(&suite, "b"));
-    let c = add(&mut spec, step(&suite, "c"));
-    let _aggregate = add(
-        &mut spec,
-        step(&suite, "aggregate")
-            .waits_for(a)
-            .waits_for(b)
-            .waits_for(c),
-    );
-    let handle = start::<NoWorkflowOutput>(&suite, spec).await;
+    let handle = start::<NoGraphOutput, _>(&mut suite, "fanin_one_fail", |mut spec| {
+        let a = add(&mut spec, fail("a"));
+        let b = add(&mut spec, step("b"));
+        let c = add(&mut spec, step("c"));
+        let _aggregate = add(
+            &mut spec,
+            step("aggregate").waits_for(a).waits_for(b).waits_for(c),
+        );
+        spec.finish_without_output()
+    })
+    .await;
     let nodes = ended_nodes(&suite, &handle, "FAILED").await;
     assert_eq!(
         statuses(&nodes),
@@ -308,16 +316,17 @@ async fn test_fanin_one_dep_fails_skips_aggregator() {
 #[tokio::test]
 #[serial]
 async fn test_workflow_cancellation() {
-    let suite = Suite::start(BIN, Instance::Default).await;
+    let mut suite = Suite::start(BIN, Instance::Default).await;
     let _worker = suite.worker(Profile::Isolated1).await;
     let client = suite.client().await;
-    let mut spec = builder(&suite, "slow_linear");
-    let a = add(&mut spec, slow_step(&suite, "a", 500));
-    let b = add(&mut spec, slow_step(&suite, "b", 3_000).waits_for(a));
-    let c = add(&mut spec, slow_step(&suite, "c", 3_000).waits_for(b));
-    let _output = spec.output(c);
-    let handle = start::<String>(&suite, spec).await;
-    rows::wait_for_node_status(&client, handle.workflow_id(), 0, "COMPLETED", WORKFLOW_WAIT).await;
+    let handle = start::<String, _>(&mut suite, "slow_linear", |mut spec| {
+        let a = add(&mut spec, slow_step("a", 500));
+        let b = add(&mut spec, slow_step("b", 3_000).waits_for(a));
+        let c = add(&mut spec, slow_step("c", 3_000).waits_for(b));
+        spec.finish(c)
+    })
+    .await;
+    rows::wait_for_node_status(&client, handle.run_id(), 0, "COMPLETED", WORKFLOW_WAIT).await;
     handle.cancel().await.expect("cancel the workflow");
     let nodes = ended_nodes(&suite, &handle, "CANCELLED").await;
     for node in &nodes[1..] {
@@ -359,21 +368,22 @@ const REAPER_PASS_MARGIN: Duration = Duration::from_secs(10);
 #[tokio::test]
 #[serial]
 async fn test_workflow_task_expired_while_claimed_before_start() {
-    let suite = Suite::start(BIN, Instance::Default).await;
+    let mut suite = Suite::start(BIN, Instance::Default).await;
     let _worker = suite.worker(Profile::Isolated1).await;
     let client = suite.client().await;
-    let mut spec = builder(&suite, "expiring_node");
-    let a = add(&mut spec, slow_step(&suite, "a", 3_000));
-    let b = add(
-        &mut spec,
-        step(&suite, "b")
-            .waits_for(a)
-            .good_until(Utc::now() + chrono::Duration::seconds(1)),
-    );
-    let _output = spec.output(b);
-    let handle = start::<String>(&suite, spec).await;
+    let handle = start::<String, _>(&mut suite, "expiring_node", |mut spec| {
+        let a = add(&mut spec, slow_step("a", 3_000));
+        let b = add(
+            &mut spec,
+            step("b")
+                .waits_for(a)
+                .good_until(Utc::now() + chrono::Duration::seconds(1)),
+        );
+        spec.finish(b)
+    })
+    .await;
     let expiring = poll::poll_until(WORKFLOW_WAIT, "node b gets its task", async || {
-        rows::workflow_node(&client, handle.workflow_id(), 1)
+        rows::workflow_node(&client, handle.run_id(), 1)
             .await
             .task_id
     })
@@ -408,12 +418,12 @@ async fn test_workflow_task_expired_while_claimed_before_start() {
     );
     let ended = rows::wait_for_workflow_end(
         &client,
-        handle.workflow_id(),
+        handle.run_id(),
         phase2_grace(&suite) + reaper_interval(&suite) + REAPER_PASS_MARGIN,
     )
     .await;
     assert_eq!(ended, "FAILED", "the workflow status");
-    let nodes = rows::workflow_nodes(&client, handle.workflow_id()).await;
+    let nodes = rows::workflow_nodes(&client, handle.run_id()).await;
     assert_eq!(nodes[0].status, "COMPLETED");
     assert_eq!(nodes[1].status, "FAILED");
     assert_eq!(failed_code(&handle).await, "TASK_EXPIRED");

@@ -10,7 +10,7 @@ use crate::domain::{CatalogEntry, Order, ReturnCase};
 use crate::store::Store;
 use crate::tasks::promotions::{apply_promotions, compute_loyalty_points};
 use crate::tasks::AcmeTasks;
-use crate::workflows::returns_review::ReturnsParams;
+use crate::workflows::returns_review::returns_review;
 use crate::workflows::RegisteredWorkflows;
 use crate::{simulate, tuning};
 
@@ -35,7 +35,7 @@ async fn place_and_start(
     say(format!(
         "  workflow: {}/workflows?run={}",
         web_base_url(),
-        handle.workflow_id()
+        handle.run_id()
     ));
     send_standalone(tasks, &order).await?;
     Ok(order)
@@ -69,7 +69,7 @@ async fn spawn_return(
         .map_err(|error| error.to_string())?;
     let handle = workflows
         .returns_review
-        .start(ReturnsParams {
+        .start(returns_review::Input {
             return_id: return_id.clone(),
             order_id: order.order_id.clone(),
             sku: line.sku.clone(),
@@ -80,7 +80,7 @@ async fn spawn_return(
     say(format!(
         "  return {return_id}  ->  {}/workflows?run={}",
         web_base_url(),
-        handle.workflow_id()
+        handle.run_id()
     ));
     Ok(())
 }
@@ -88,13 +88,13 @@ async fn spawn_return(
 async fn spawn_restock(workflows: &RegisteredWorkflows) -> ScenarioResult<()> {
     let handle = workflows
         .restock
-        .start()
+        .start(())
         .await
         .map_err(|error| error.to_string())?;
     say(format!(
         "  restock  ->  {}/workflows?run={}",
         web_base_url(),
-        handle.workflow_id()
+        handle.run_id()
     ));
     Ok(())
 }

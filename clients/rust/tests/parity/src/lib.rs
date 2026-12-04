@@ -13,13 +13,13 @@ use std::time::Duration;
 
 use horsies::rerun::{RerunCommand, RerunEnqueuePolicy, RerunOutcome};
 use horsies::{
-    blocking_task, task, AppConfig, ChildPreload, CustomErrorCode, Horsies, HorsiesError,
-    IntervalSchedule, IsolatedChildren, IsolatedSetting, KeyHorizon, PingTarget, RetryPolicy,
-    ScheduleConfig, SchedulePattern, SharedAsyncChildren, SharedAsyncSetting, SharedThreadChildren,
-    SharedThreadSetting, SubWorkflowParameters, TaskError, TaskErrorCode, TaskOutcome, TaskRuntime,
-    TaskSchedule, TaskSendError, TaskSendOptions, WaitLimit, WorkerPong, WorkerProfile,
-    WorkflowDefinition, WorkflowDefinitionConfig, WorkflowFunction, WorkflowHandle,
-    WorkflowSpecBuilder,
+    blocking_task, graph_workflow_builder, task, AppConfig, ChildPreload, CustomErrorCode,
+    GraphWorkflowBuilder, GraphWorkflowHandle, GraphWorkflowSpec, GraphWorkflowSpecBuilder,
+    Horsies, HorsiesError, IntervalSchedule, IsolatedChildren, IsolatedSetting, KeyHorizon,
+    PingTarget, RetryPolicy, ScheduleConfig, SchedulePattern, SharedAsyncChildren,
+    SharedAsyncSetting, SharedThreadChildren, SharedThreadSetting, TaskError, TaskErrorCode,
+    TaskOutcome, TaskRuntime, TaskSchedule, TaskSendError, TaskSendOptions, WaitLimit, WorkerPong,
+    WorkerProfile,
 };
 use uuid::Uuid;
 
@@ -46,12 +46,9 @@ pub const TASK_KEY_HORIZON_DAYS: u64 = 3;
 /// not the app's or the task's, and not a whole second.
 pub const SEND_KEY_HORIZON_MICROS: u64 = (36 * 3_600 * 1_000_000) + 500;
 
-pub const CHAIN_NAME: &str = "parity_chain";
-pub const CHAIN_DEFINITION_KEY: &str = "crossclient.parity.chain.v1";
-pub const CHILD_NAME: &str = "parity_child";
-pub const CHILD_DEFINITION_KEY: &str = "crossclient.parity.child.v1";
-pub const PARENT_NAME: &str = "parity_parent";
-pub const PARENT_DEFINITION_KEY: &str = "crossclient.parity.parent.v1";
+pub const CHAIN_NAME: &str = parity_chain::NAME;
+pub const CHILD_NAME: &str = parity_child::NAME;
+pub const PARENT_NAME: &str = parity_parent::NAME;
 
 /// The resends of a send of the form [`SendForm::RetryOfAsyncContext`].
 const SEND_RETRIES: usize = 2;
@@ -221,89 +218,46 @@ pub fn thread_past_deadline() -> Result<String, TaskError<Infallible>> {
 
 /// Two nodes: the second takes the result of the first (Python
 /// `parity_chain`).
-pub struct ParityChain;
-
-impl WorkflowDefinition for ParityChain {
-    type Output = i64;
-    type Parameters = ();
-
-    fn name() -> &'static str {
-        CHAIN_NAME
-    }
-
-    fn definition_key() -> &'static str {
-        CHAIN_DEFINITION_KEY
-    }
-
-    fn define(builder: &mut WorkflowSpecBuilder) -> Result<WorkflowDefinitionConfig, HorsiesError> {
-        let first = builder.task(
-            add::node()
-                .node_id("add")
-                .set(add::fields::a(), 2)?
-                .set(add::fields::b(), 3)?,
-        )?;
-        let second = builder.task(
-            double::node()
-                .node_id("double")
-                .arg_from(double::fields::upstream(), first),
-        )?;
-        Ok(WorkflowDefinitionConfig::new().output(second))
-    }
+#[graph_workflow_builder("parity_chain")]
+fn parity_chain(mut g: GraphWorkflowSpecBuilder) -> Result<GraphWorkflowSpec<i64>, HorsiesError> {
+    let first = g.task(
+        add::node()
+            .node_id("add")
+            .set(add::fields::a(), 2)?
+            .set(add::fields::b(), 3)?,
+    )?;
+    let second = g.task(
+        double::node()
+            .node_id("double")
+            .arg_from(double::fields::upstream(), first),
+    )?;
+    g.finish(second)
 }
 
 /// The child of `parity_parent`: one node, its output (Python
 /// `ParityChild`).
-pub struct ParityChild;
-
-impl WorkflowDefinition for ParityChild {
-    type Output = i64;
-    type Parameters = ();
-
-    fn name() -> &'static str {
-        CHILD_NAME
-    }
-
-    fn definition_key() -> &'static str {
-        CHILD_DEFINITION_KEY
-    }
-
-    fn define(builder: &mut WorkflowSpecBuilder) -> Result<WorkflowDefinitionConfig, HorsiesError> {
-        let added = builder.task(
-            add::node()
-                .node_id("add")
-                .set(add::fields::a(), 2)?
-                .set(add::fields::b(), 3)?,
-        )?;
-        Ok(WorkflowDefinitionConfig::new().output(added))
-    }
+#[graph_workflow_builder("parity_child")]
+fn parity_child(mut g: GraphWorkflowSpecBuilder) -> Result<GraphWorkflowSpec<i64>, HorsiesError> {
+    let added = g.task(
+        add::node()
+            .node_id("add")
+            .set(add::fields::a(), 2)?
+            .set(add::fields::b(), 3)?,
+    )?;
+    g.finish(added)
 }
 
-/// A sub-workflow node of [`ParityChild`], then a node that takes the
+/// A child graph node of `parity_child`, then a node that takes the
 /// child's output (Python `parity_parent`).
-pub struct ParityParent;
-
-impl WorkflowDefinition for ParityParent {
-    type Output = i64;
-    type Parameters = ();
-
-    fn name() -> &'static str {
-        PARENT_NAME
-    }
-
-    fn definition_key() -> &'static str {
-        PARENT_DEFINITION_KEY
-    }
-
-    fn define(builder: &mut WorkflowSpecBuilder) -> Result<WorkflowDefinitionConfig, HorsiesError> {
-        let child = builder
-            .sub_workflow(ParityChild::node(SubWorkflowParameters::NotGiven)?.node_id("child"));
-        let doubled = builder.task(
-            double::node()
-                .node_id("double")
-                .arg_from(double::fields::upstream(), child),
-        )?;
-        Ok(WorkflowDefinitionConfig::new().output(doubled))
-    }
+#[graph_workflow_builder("parity_parent")]
+fn parity_parent(mut g: GraphWorkflowSpecBuilder) -> Result<GraphWorkflowSpec<i64>, HorsiesError> {
+    let child = g.graph_workflow(parity_child::node().node_id("child"));
+    let doubled = g.task(
+        double::node()
+            .node_id("double")
+            .arg_from(double::fields::upstream(), child),
+    )?;
+    g.finish(doubled)
 }
 
 // ---- The app ----
@@ -311,8 +265,8 @@ impl WorkflowDefinition for ParityParent {
 /// The app of this side and its started workflows.
 pub struct ParityApp {
     pub app: Horsies,
-    pub chain: WorkflowFunction<i64>,
-    pub parent: WorkflowFunction<i64>,
+    pub chain: GraphWorkflowBuilder<(), i64>,
+    pub parent: GraphWorkflowBuilder<(), i64>,
 }
 
 /// The app of this side on `database_url`, with every parity task,
@@ -346,9 +300,9 @@ pub fn build_app(database_url: &str) -> Result<ParityApp, HorsiesError> {
     let _refuse_thread = refuse_thread::register(&mut app)?;
     let _transient_thread = transient_thread::register(&mut app)?;
     let _thread_past_deadline = thread_past_deadline::register(&mut app)?;
-    let chain = app.register_workflow_definition::<ParityChain>()?;
-    let _child = app.register_workflow_definition::<ParityChild>()?;
-    let parent = app.register_workflow_definition::<ParityParent>()?;
+    let chain = parity_chain::register(&mut app)?;
+    let _child = parity_child::register(&mut app)?;
+    let parent = parity_parent::register(&mut app)?;
     Ok(ParityApp { app, chain, parent })
 }
 
@@ -1065,7 +1019,10 @@ async fn ping(app: &Horsies, expected: usize) -> Result<String, SendRefused> {
 
 /// Run the action `action` on its started workflow. A pause and a resume
 /// must answer true.
-async fn act(action: &WorkflowAction, handles: &[WorkflowHandle<i64>]) -> Result<(), SendRefused> {
+async fn act(
+    action: &WorkflowAction,
+    handles: &[GraphWorkflowHandle<i64>],
+) -> Result<(), SendRefused> {
     let handle = handles
         .get(action.index)
         .ok_or_else(|| SendRefused(format!("{action:?} names no started workflow")))?;
@@ -1111,7 +1068,7 @@ pub async fn run_sends(
                 .to_string(),
         );
     }
-    let mut handles: Vec<WorkflowHandle<i64>> = Vec::with_capacity(scenario.workflows.len());
+    let mut handles: Vec<GraphWorkflowHandle<i64>> = Vec::with_capacity(scenario.workflows.len());
     for (index, workflow) in scenario.workflows.iter().enumerate() {
         let function = match *workflow {
             CHAIN_NAME => &parity.chain,
@@ -1122,11 +1079,11 @@ pub async fn run_sends(
                 )))
             }
         };
-        let handle = function.start().await.map_err(|error| {
+        let handle = function.start(()).await.map_err(|error| {
             SendRefused(format!("the start of {workflow} was refused: {error}"))
         })?;
         lines.push(
-            serde_json::json!({"kind": "workflow", "index": index, "id": handle.workflow_id().to_string()})
+            serde_json::json!({"kind": "workflow", "index": index, "id": handle.run_id().to_string()})
                 .to_string(),
         );
         handles.push(handle);

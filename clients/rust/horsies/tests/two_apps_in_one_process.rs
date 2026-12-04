@@ -1,9 +1,10 @@
 //! Two apps in one process, each on a database of its own. Each send, each
-//! workflow start of a spec and each start of a definition by its type goes
-//! to the database of the app that it names. A send, a node or a start by
-//! type of a task or a definition that the app does not register is refused
-//! and writes nothing, also when another app of the process registers it.
-//! No send, node or start reads a process-wide registration.
+//! start of a registered graph workflow builder and each start of a builder
+//! that the app's lookup finds by its name goes to the database of the app
+//! that it names. A send, a node or a lookup of a task or a builder that the
+//! app does not register is refused and writes nothing, also when another
+//! app of the process registers it. No send, node or start reads a
+//! process-wide registration.
 //!
 //! Each database is a copy of the core's test template
 //! (`core/src/test_support/database.rs`), so the tests need the test
@@ -15,14 +16,13 @@
 use std::convert::Infallible;
 
 use horsies::{
-    task, AppConfig, Horsies, HorsiesError, HorsiesErrorCode, TaskError, TaskSendError,
-    TaskSendOptions, WholeSeconds, WorkflowDefinition, WorkflowDefinitionConfig, WorkflowSpec,
-    WorkflowSpecBuilder, WorkflowStartError,
+    task, AppConfig, GraphWorkflowBuilder, GraphWorkflowBuilderNotFound, GraphWorkflowSpecBuilder,
+    Horsies, HorsiesErrorCode, TaskError, TaskSendError, TaskSendOptions, WholeSeconds,
 };
 use horsies_core::{
-    BrokerRefusalCause, CoverageOutcome, CoverageRequest, CoverageSerialization, FailureCause,
-    PostgresBroker,
+    BrokerRefusalCause, CoverageOutcome, CoverageRequest, CoverageSerialization, PostgresBroker,
 };
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 /// The test databases of the core. This binary creates copies of the
@@ -70,56 +70,26 @@ async fn answer() -> Result<u32, TaskError<Infallible>> {
     Ok(ANSWER)
 }
 
-/// The one node of each definition: `answer`, as the output.
+/// The registered names of the builders that `app_on` registers.
+const NIGHTLY: &str = "two_apps_nightly";
+const REGIONAL: &str = "two_apps_regional";
+
+/// The input of the builder [`REGIONAL`].
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+struct RegionalInput {
+    params: u32,
+}
+
+/// The input of each start of [`REGIONAL`]; the build does not read it.
+const REGIONAL_INPUT: RegionalInput = RegionalInput { params: 1 };
+
+/// The one node of each builder: `answer`, as the output.
 fn answer_output(
-    builder: &mut WorkflowSpecBuilder,
-) -> Result<WorkflowDefinitionConfig, HorsiesError> {
-    let output = builder.task(answer::node().node_id(ANSWER_NODE))?;
-    Ok(WorkflowDefinitionConfig::new().output(output))
+    mut g: GraphWorkflowSpecBuilder,
+) -> Result<horsies::GraphWorkflowSpec<u32>, horsies::HorsiesError> {
+    let output = g.task(answer::node().node_id(ANSWER_NODE))?;
+    g.finish(output)
 }
-
-/// A definition without params, started by its type.
-struct Nightly;
-
-impl WorkflowDefinition for Nightly {
-    type Output = u32;
-    type Parameters = ();
-
-    fn name() -> &'static str {
-        "two_apps_nightly"
-    }
-
-    fn definition_key() -> &'static str {
-        "tests.two_apps.nightly.v1"
-    }
-
-    fn define(builder: &mut WorkflowSpecBuilder) -> Result<WorkflowDefinitionConfig, HorsiesError> {
-        answer_output(builder)
-    }
-}
-
-/// A definition with params, started by its type.
-struct Regional;
-
-impl WorkflowDefinition for Regional {
-    type Output = u32;
-    type Parameters = u32;
-
-    fn name() -> &'static str {
-        "two_apps_regional"
-    }
-
-    fn definition_key() -> &'static str {
-        "tests.two_apps.regional.v1"
-    }
-
-    fn define(builder: &mut WorkflowSpecBuilder) -> Result<WorkflowDefinitionConfig, HorsiesError> {
-        answer_output(builder)
-    }
-}
-
-/// The params of each start of [`Regional`]; the build does not read them.
-const REGIONAL_PARAMS: u32 = 1;
 
 /// A test database, and a worker broker on it that ran one coverage pass.
 async fn covered_database() -> (TestDatabase, PostgresBroker) {
@@ -141,7 +111,7 @@ async fn covered_database() -> (TestDatabase, PostgresBroker) {
 }
 
 /// An app on the database of `url` that registers `echo` and `answer`,
-/// then [`Nightly`] and [`Regional`]. No I/O.
+/// then the builders [`NIGHTLY`] and [`REGIONAL`]. No I/O.
 fn app_on(url: &str) -> Horsies {
     let mut app = Horsies::new(AppConfig::from_database_url(
         url,
@@ -152,38 +122,41 @@ fn app_on(url: &str) -> Horsies {
     let _echo = echo::register(&mut app).expect("register echo");
     let _answer = answer::register(&mut app).expect("register answer");
     let _nightly = app
-        .register_workflow_definition::<Nightly>()
-        .expect("register the definition");
+        .register_graph_workflow_builder(NIGHTLY, |g: GraphWorkflowSpecBuilder, (): ()| {
+            answer_output(g)
+        })
+        .expect("register the builder without input");
     let _regional = app
-        .register_workflow_definition_with::<Regional>()
-        .expect("register the template");
+        .register_graph_workflow_builder(
+            REGIONAL,
+            |g: GraphWorkflowSpecBuilder, _input: RegionalInput| answer_output(g),
+        )
+        .expect("register the builder with input");
     app
 }
 
-/// `refused` is the refusal of a start whose definition the app does not
-/// register: `VALIDATION_FAILED` with the cause `PreconditionFailed`.
-fn assert_start_not_registered(refused: &WorkflowStartError) {
-    assert!(
-        matches!(refused, WorkflowStartError::ValidationFailed { .. }),
-        "{refused}"
-    );
-    assert_eq!(
-        refused.failure_cause(),
-        FailureCause::PreconditionFailed,
-        "{refused}"
-    );
+/// `found` is the refusal of a lookup of a builder that the app does not
+/// register: `NotRegistered`.
+fn assert_lookup_not_registered<I, T>(
+    found: Result<GraphWorkflowBuilder<I, T>, GraphWorkflowBuilderNotFound>,
+    name: &str,
+) {
+    match found {
+        Err(GraphWorkflowBuilderNotFound::NotRegistered { builder_name }) => {
+            assert_eq!(builder_name, name);
+        }
+        Err(other) => panic!("expected NotRegistered, got {other}"),
+        Ok(builder) => panic!("the lookup found the builder {}", builder.name()),
+    }
 }
 
-/// The spec of a workflow `name` of one node, the task `answer`, which is
-/// its output, on a workflow builder of `app`.
-fn one_node_spec(app: &Horsies, name: &str) -> WorkflowSpec {
-    let mut builder = app.workflow_builder(name);
-    builder.definition_key(format!("tests.two_apps.{name}.v1"));
-    let output = builder
-        .task(answer::node().node_id(ANSWER_NODE))
-        .expect("the app registers answer");
-    builder.output(output);
-    builder.build().expect("the spec builds")
+/// Registers the builder `name` on `app`, without input: one node, the task
+/// `answer`, which is its output.
+fn register_one_node_builder(app: &mut Horsies, name: &str) -> GraphWorkflowBuilder<(), u32> {
+    app.register_graph_workflow_builder(name, |g: GraphWorkflowSpecBuilder, (): ()| {
+        answer_output(g)
+    })
+    .expect("register the builder")
 }
 
 /// A table that holds the rows of the sends or of the starts.
@@ -251,15 +224,16 @@ async fn due_after_now(database: &TestDatabase, task_id: Uuid) -> bool {
 
 /// Each app of one process sends and starts on its own database: the rows
 /// of the first app are in the first database only, the rows of the
-/// second app in the second database only. A start of a spec and a start
-/// of a definition by its type each go through the app that they name. The
+/// second app in the second database only. A start of a builder that the
+/// test registers and a start of a builder that the app's lookup finds each
+/// go through the app that they name. The
 /// delayed send of the second app is due after its delay.
 #[tokio::test]
 async fn each_send_and_each_start_goes_to_the_database_of_its_app() {
     let (first_database, first_worker) = covered_database().await;
     let (second_database, second_worker) = covered_database().await;
-    let first = app_on(first_database.url());
-    let second = app_on(second_database.url());
+    let mut first = app_on(first_database.url());
+    let mut second = app_on(second_database.url());
 
     let first_task = echo::send(&first, 1)
         .await
@@ -271,26 +245,30 @@ async fn each_send_and_each_start_goes_to_the_database_of_its_app() {
         .await
         .expect("the delayed send through the second app")
         .task_id();
-    let first_workflow = first
-        .start::<u32>(&one_node_spec(&first, "first"))
+    let first_workflow = register_one_node_builder(&mut first, "first")
+        .start(())
         .await
         .expect("the start through the first app")
-        .workflow_id();
-    let second_workflow = second
-        .start::<u32>(&one_node_spec(&second, "second"))
+        .run_id();
+    let second_workflow = register_one_node_builder(&mut second, "second")
+        .start(())
         .await
         .expect("the start through the second app")
-        .workflow_id();
+        .run_id();
     let first_by_type = first
-        .start_workflow::<Nightly>()
+        .graph_workflow_builder::<(), u32>(NIGHTLY)
+        .expect("the lookup through the first app")
+        .start(())
         .await
-        .expect("the start by type through the first app")
-        .workflow_id();
+        .expect("the start by lookup through the first app")
+        .run_id();
     let second_by_type = second
-        .start_workflow_with::<Regional>(REGIONAL_PARAMS)
+        .graph_workflow_builder::<RegionalInput, u32>(REGIONAL)
+        .expect("the lookup through the second app")
+        .start(REGIONAL_INPUT)
         .await
-        .expect("the start by type with params through the second app")
-        .workflow_id();
+        .expect("the start by lookup with input through the second app")
+        .run_id();
 
     let first_rows = [
         (Table::Tasks, first_task),
@@ -321,16 +299,16 @@ async fn each_send_and_each_start_goes_to_the_database_of_its_app() {
     second_database.drop().await;
 }
 
-/// An app that registers no task and no definition, on a database where
-/// another app of the process registers them: its send and its starts by
-/// type are `VALIDATION_FAILED` with the cause `PreconditionFailed`, its
-/// workflow builder refuses the node with `HRS-302`, and the database holds
-/// no task and no workflow.
+/// An app that registers no task and no builder, on a database where
+/// another app of the process registers them: its send is
+/// `VALIDATION_FAILED`, its lookups of the builders find none
+/// (`NotRegistered`), its registration of a builder refuses the node with
+/// `HRS-302`, and the database holds no task and no workflow.
 #[tokio::test]
 async fn a_send_and_a_node_of_a_task_that_the_app_does_not_register_write_nothing() {
     let (database, worker) = covered_database().await;
     let _registered = app_on(database.url());
-    let app = Horsies::new(AppConfig::from_database_url(
+    let mut app = Horsies::new(AppConfig::from_database_url(
         database.url(),
         horsies::OutageTolerance::none(),
         horsies::KeyHorizon::from_days(1).expect("one day is a key horizon"),
@@ -347,26 +325,26 @@ async fn a_send_and_a_node_of_a_task_that_the_app_does_not_register_write_nothin
         }
         other => panic!("expected VALIDATION_FAILED, got {other}"),
     }
-    let mut builder = app.workflow_builder("unregistered");
-    let refused = match builder.task(answer::node()) {
+    let refused = match app.register_graph_workflow_builder(
+        "unregistered",
+        |mut g: GraphWorkflowSpecBuilder, (): ()| {
+            let output = g.task(answer::node())?;
+            g.finish(output)
+        },
+    ) {
         Err(refused) => refused,
-        Ok(node) => panic!("the builder added the node at index {}", node.index()),
+        Ok(builder) => panic!("the app registered the builder {}", builder.name()),
     };
     assert_eq!(
         refused.code,
         Some(HorsiesErrorCode::WorkflowUnregisteredTask),
         "{refused}"
     );
-    let refused = match app.start_workflow::<Nightly>().await {
-        Err(refused) => refused,
-        Ok(handle) => panic!("the start wrote workflow {}", handle.workflow_id()),
-    };
-    assert_start_not_registered(&refused);
-    let refused = match app.start_workflow_with::<Regional>(REGIONAL_PARAMS).await {
-        Err(refused) => refused,
-        Ok(handle) => panic!("the start wrote workflow {}", handle.workflow_id()),
-    };
-    assert_start_not_registered(&refused);
+    assert_lookup_not_registered(app.graph_workflow_builder::<(), u32>(NIGHTLY), NIGHTLY);
+    assert_lookup_not_registered(
+        app.graph_workflow_builder::<RegionalInput, u32>(REGIONAL),
+        REGIONAL,
+    );
 
     for table in ["horsies_tasks", "horsies_runs"] {
         let count_sql = format!("SELECT count(*) FROM {table}");

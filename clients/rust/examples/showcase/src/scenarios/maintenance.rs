@@ -1,17 +1,20 @@
 //! Maintenance workflow scenario.
 
-use horsies::WorkflowFunction;
+use horsies::GraphWorkflowBuilder;
 use serde::de::DeserializeOwned;
 
 use super::{bullet, heading, prepare_database, register_runtime, say, ScenarioResult};
 
 /// Start `workflow` and print its id.
-async fn start<T>(workflow: &WorkflowFunction<T>) -> ScenarioResult<()>
+async fn start<T>(workflow: &GraphWorkflowBuilder<(), T>) -> ScenarioResult<()>
 where
     T: DeserializeOwned + 'static,
 {
-    let handle = workflow.start().await.map_err(|error| error.to_string())?;
-    bullet(format!("{}: {}", workflow.name(), handle.workflow_id()));
+    let handle = workflow
+        .start(())
+        .await
+        .map_err(|error| error.to_string())?;
+    bullet(format!("{}: {}", workflow.name(), handle.run_id()));
     Ok(())
 }
 
