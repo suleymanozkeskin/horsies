@@ -38,6 +38,7 @@ from horsies.core.models.workflow import (
     GraphWorkflowSpec,
 )
 from horsies.core.codec.json_io import SerializationError
+from horsies.core.errors import HorsiesErrorCode, WorkflowValidationError
 from horsies.core.types.result import Err, Ok, Result, is_err, is_ok
 from horsies.core.workflows.lifecycle import start_workflow_async
 from horsies.core.workflows.spec_data import workflow_spec_data, workflow_spec_json
@@ -320,6 +321,23 @@ class TestStartAnswers:
 
         assert is_err(result)
         assert isinstance(result.err_value, WorkflowStartValidationFailed)
+        broker._core_handle.start_workflow_async.assert_not_awaited()  # pyright: ignore[reportPrivateUsage]
+
+    @pytest.mark.asyncio(loop_scope='function')
+    async def test_a_spec_built_outside_a_builder_is_refused_with_no_core_call(self) -> None:
+        broker = _broker(_record(core.WorkflowStarted))
+        built = _spec()
+        direct = GraphWorkflowSpec[Any](
+            name='start_core.direct', nodes=list(built.nodes), broker=broker,
+        )
+
+        result = await start_workflow_async(direct, broker, WORKFLOW_ID, SENT_AT)
+
+        assert is_err(result)
+        error = result.err_value
+        assert isinstance(error, WorkflowStartValidationFailed)
+        assert isinstance(error.cause, WorkflowValidationError)
+        assert error.cause.code == HorsiesErrorCode.WORKFLOW_CHECK_UNDECORATED_BUILDER
         broker._core_handle.start_workflow_async.assert_not_awaited()  # pyright: ignore[reportPrivateUsage]
 
 

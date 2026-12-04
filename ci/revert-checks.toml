@@ -2320,3 +2320,160 @@ replace = '''
 command = 'uvx --with pyyaml pytest .github/scripts/test_group_verify.py::test_the_contract_check_of_a_program_commit_compares_with_its_checkpoint'
 expect = "fail"
 timeout_minutes = 10
+
+# ---- Python graph workflow builders: the builder name, the build scope, the check and the child build ----
+# Each mutation removes one rule of `@app.graph_workflow_builder`: the spec takes the builder name, a second builder
+# under a registered name is refused while a reimport of the same definition is not, `app.graph_workflow` outside a
+# builder and a start of a spec that no builder built are refused, a returned spec must come from the same call and
+# match the declared output, the check builds each case, the child build loads the builder by its stored name, and
+# the builder keeps the parameter types of its function.
+
+[[check]]
+id = "python-graph-spec-takes-the-builder-name"
+file = "clients/python/horsies/core/app.py"
+find = '''
+            spec = GraphWorkflowSpec(
+                name=name,
+'''
+replace = '''
+            spec = GraphWorkflowSpec(
+                name=f'{name}.graph',
+'''
+command = "cd clients/python && uv run pytest 'tests/unit/test_graph_workflow_builder.py::TestBuild::test_the_spec_takes_the_registered_name_and_the_scope_of_its_call' -q"
+expect = "fail"
+timeout_minutes = 30
+
+[[check]]
+id = "python-graph-builder-name-registered-once"
+file = "clients/python/horsies/core/app.py"
+find = "            if _is_reimport(existing.function, function):"
+replace = "            if True:"
+command = "cd clients/python && uv run pytest 'tests/unit/test_graph_workflow_builder.py::TestRegistration::test_a_second_builder_with_a_registered_name_is_refused' -q"
+expect = "fail"
+timeout_minutes = 30
+
+[[check]]
+id = "python-graph-builder-reimport-gives-the-registered-builder"
+file = "clients/python/horsies/core/app.py"
+find = "            if _is_reimport(existing.function, function):"
+replace = "            if False:"
+command = "cd clients/python && uv run pytest 'tests/unit/test_graph_workflow_builder.py::TestRegistration::test_a_reimport_of_the_same_definition_gives_the_registered_builder' -q"
+expect = "fail"
+timeout_minutes = 30
+
+[[check]]
+id = "python-graph-workflow-outside-a-builder-refused"
+file = "clients/python/horsies/core/app.py"
+find = '''
+            case OutsideBuilder():
+                raise WorkflowValidationError(
+                    message='app.graph_workflow() was called outside a graph workflow builder',
+'''
+replace = '''
+            case OutsideBuilder():
+                name = 'outside'
+                _ = WorkflowValidationError(
+                    message='app.graph_workflow() was called outside a graph workflow builder',
+'''
+command = "cd clients/python && uv run pytest 'tests/unit/test_graph_workflow_builder.py::TestBuild::test_graph_workflow_outside_a_builder_is_refused' -q"
+expect = "fail"
+timeout_minutes = 30
+
+[[check]]
+id = "python-graph-start-refuses-a-spec-no-builder-built"
+file = "clients/python/horsies/core/workflows/lifecycle.py"
+find = '''
+        _ = require_built_by_builder(spec)
+'''
+replace = '''
+'''
+command = "cd clients/python && uv run pytest 'tests/unit/test_workflow_start_through_core.py::TestStartAnswers::test_a_spec_built_outside_a_builder_is_refused_with_no_core_call' -q"
+expect = "fail"
+timeout_minutes = 30
+
+[[check]]
+id = "python-graph-builder-refuses-a-spec-of-another-call"
+file = "clients/python/horsies/core/models/workflow/builder.py"
+find = "        if spec_build_scope(spec) != scope:"
+replace = "        if spec_build_scope(spec) != scope and False:"
+command = "cd clients/python && uv run pytest 'tests/unit/test_graph_workflow_builder.py::TestBuild::test_a_spec_that_this_call_did_not_build_is_refused' -q"
+expect = "fail"
+timeout_minutes = 30
+
+[[check]]
+id = "python-graph-builder-checks-the-declared-output"
+file = "clients/python/horsies/core/models/workflow/builder.py"
+find = '''
+        validate_builder_output_match(self, spec)
+        return spec
+'''
+replace = '''
+        return spec
+'''
+command = "cd clients/python && uv run pytest 'tests/unit/test_graph_workflow_builder.py::TestBuild::test_an_output_of_another_type_than_declared_is_refused' -q"
+expect = "fail"
+timeout_minutes = 30
+
+[[check]]
+id = "python-graph-check-builds-each-case"
+file = "clients/python/horsies/core/app.py"
+find = "        for index, case in enumerate(cases):"
+replace = "        for index, case in enumerate(cases[:1]):"
+command = "cd clients/python && uv run pytest 'tests/unit/test_graph_workflow_builder.py::TestCheck::test_check_builds_each_case' -q"
+expect = "fail"
+timeout_minutes = 30
+
+[[check]]
+id = "python-graph-child-build-loads-the-builder-by-its-stored-name"
+file = "clients/python/horsies/core/workflows/child_build.py"
+find = "            match find_builder(app, name):"
+replace = "            match find_builder(app, f'{name}.child'):"
+command = "cd clients/python && uv run pytest 'tests/unit/test_graph_workflow_builder.py::TestRegistryByName::test_the_child_build_loads_the_builder_by_its_stored_name' -q"
+expect = "fail"
+timeout_minutes = 30
+
+[[check]]
+id = "python-graph-builder-build-keeps-the-parameter-types"
+file = "clients/python/horsies/core/models/workflow/builder.py"
+find = "    def build(self, *args: P.args, **kwargs: P.kwargs) -> GraphWorkflowSpec[OutT]:"
+replace = "    def build(self, *args: Any, **kwargs: Any) -> GraphWorkflowSpec[OutT]:"
+command = "cd clients/python && uv run pyright -p pyrightconfig.clean.json tests/typing/graph_workflow_builder_pin.py"
+expect = "fail"
+timeout_minutes = 30
+
+# ---- Python AllowFailed: the spec copy, the node row and the spec data ----
+# Each mutation removes one rule: a spec copy points an ONLY list at the copied nodes, the node row holds the ONLY
+# indexes ascending and each once, and the spec data carries NONE as false and ALL as true.
+
+[[check]]
+id = "python-allow-failed-only-names-the-copied-nodes"
+file = "clients/python/horsies/core/models/workflow/spec.py"
+find = "                nodes=tuple(old_to_new.get(id(node), node) for node in nodes),"
+replace = "                nodes=tuple(nodes),"
+command = "cd clients/python && uv run pytest 'tests/unit/test_allow_failed_dependencies.py::TestSpecCopy::test_only_names_the_copies_of_its_nodes' -q"
+expect = "fail"
+timeout_minutes = 30
+
+[[check]]
+id = "python-allow-failed-only-row-indexes-ascending-once"
+file = "clients/python/horsies/core/workflows/child_build.py"
+find = "                dependencies=tuple(sorted({_index_of(listed) for listed in nodes})),"
+replace = "                dependencies=tuple(_index_of(listed) for listed in nodes),"
+command = "cd clients/python && uv run pytest 'tests/unit/test_allow_failed_dependencies.py::TestNodeRow::test_only_holds_the_indexes_ascending_and_each_once' -q"
+expect = "fail"
+timeout_minutes = 30
+
+[[check]]
+id = "python-allow-failed-all-crosses-as-true"
+file = "clients/python/horsies/core/workflows/spec_data.py"
+find = '''
+        case ToleranceAll():
+            return True
+'''
+replace = '''
+        case ToleranceAll():
+            return False
+'''
+command = "cd clients/python && uv run pytest 'tests/unit/test_allow_failed_dependencies.py::TestSpecData::test_none_and_all_cross_as_false_and_true' -q"
+expect = "fail"
+timeout_minutes = 30
