@@ -213,9 +213,7 @@ impl ToleratedDependencies {
         assert!(
             !positions.is_empty()
                 && positions.windows(2).all(|pair| pair[0] < pair[1])
-                && positions
-                    .iter()
-                    .all(|position| *position < MAX_GRAPH_NODES),
+                && positions.iter().all(|position| *position < MAX_GRAPH_NODES),
             "the spec-data parse passed a tolerated list that is empty, not strictly ascending \
              or out of range: {positions:?}",
         );
