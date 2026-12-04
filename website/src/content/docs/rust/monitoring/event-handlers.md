@@ -151,8 +151,8 @@ The read never holds an event: the span waits in a queue of at most 1,000 spans 
 Limits:
 
 - A span that the body made and exported before the kill keeps the id of the lost span as its parent. A trace shows it next to the span of the worker, not under it.
-- When the node read fails, or finds no node (the workflow was deleted), the span of a workflow task has no `horsies.workflow.*` attribute. The span stays in the trace of the workflow start through the stored carrier.
-- When the queue of the reader is full, the span is made at once with no `horsies.workflow.*` attribute. At the stop of the worker, the reader gets the 2 seconds of the handlers; the span whose read still runs and each span still in the queue are then made with no `horsies.workflow.*` attribute, within 1 second (`NODE_READER_STOP_BOUND`).
+- When the node read fails, or finds no node (the workflow was deleted), the span of a workflow task has no `horsies.run.*` attribute. The span stays in the trace of the workflow start through the stored carrier.
+- When the queue of the reader is full, the span is made at once with no `horsies.run.*` attribute. At the stop of the worker, the reader gets the 2 seconds of the handlers; the span whose read still runs and each span still in the queue are then made with no `horsies.run.*` attribute, within 1 second (`NODE_READER_STOP_BOUND`).
 - The worker metric `horsies.spans.worker_ended.read_failures` counts the spans made with no workflow node, by `reason`: `read_failed` (the read ran and failed) and `not_read` (the queue was full, or the child stopped first). The handler child also logs them with the task id: the first of each reason, then one line per 1,000.
 - Without the feature `otel` the app makes no such span, and the worker starts no handler child for it.
 

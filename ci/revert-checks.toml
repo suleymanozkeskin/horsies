@@ -2598,6 +2598,6 @@ id = "rust-attempt-span-run-node-attribute-name"
 file = "clients/rust/horsies/src/otel/attempt.rs"
 find = '''const RUN_NODE_KEY: &str = "horsies.run.node";'''
 replace = '''const RUN_NODE_KEY: &str = "horsies.workflow.node";'''
-command = 'cargo test -p horsies --lib otel::attempt::tests::the_attempt_span_of_a_workflow_task_names_its_workflow_node_and_root -- --exact'
+command = 'cargo test -p horsies --lib --features otel otel::attempt::tests::the_attempt_span_of_a_workflow_task_names_its_workflow_node_and_root -- --exact'
 expect = "fail"
 timeout_minutes = 45

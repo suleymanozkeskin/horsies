@@ -13,7 +13,8 @@ and there is no migration contract between pre-1.0 versions.
   `horsies.workflow.root_id` are now `horsies.run.id`, `horsies.run.node` and
   `horsies.run.root_id` in the Python, Rust and TypeScript clients.
   `horsies.workflow.name` is unchanged. A trace query or a dashboard that
-  filters on an old name must use the new name.
+  filters on an old name must use the new name. During a rolling deploy, one
+  trace can hold both names until every process runs this build.
 
 - **The texts of a stored exception record are cut, in every client.** The
   `type`, `module`, `message` and `repr` of a stored exception record are at

@@ -322,7 +322,7 @@ ended at the deadline is `AttemptEndReportedByChild` with
 child makes none (one attempt, one span). For a workflow task the
 handler child reads the node by the task id (one bounded core read, only for
 these attempts, on one reader thread with a queue of at most 1,000 spans:
-never on the event path) and sets `horsies.workflow.*`. A failed read, a
+never on the event path) and sets `horsies.run.*`. A failed read, a
 full queue and a span still queued at the stop leave them out; the worker
 metric `horsies.spans.worker_ended.read_failures{reason}` (`read_failed`,
 `not_read`) counts them. The worker then starts the handler child also

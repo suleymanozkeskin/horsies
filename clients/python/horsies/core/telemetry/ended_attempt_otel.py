@@ -24,7 +24,7 @@ never ended:
   `horsies.task.execution`, and `horsies.span.source` = `worker`. The
   workflow node of a workflow task is the one that the handler child read
   (`ended_attempt_span.workflow_of_read`); with `WorkflowNotKnown` the span
-  has no `horsies.workflow.*` attribute, and the carrier still places it in
+  has no `horsies.run.*` attribute, and the carrier still places it in
   the trace of the workflow start.
 
 Spans that the task code made inside the killed attempt and that were

@@ -161,7 +161,7 @@ Set the tracer provider of the handler child in its start hook (Python `@app.on_
 
 The worker does not know the workflow node of a workflow task: the start write of the child reads it. For an attempt of a workflow task that the worker ended, the handler child reads the node by the task id, with at most 1 second for a connection and 1 second for the statement. The read never holds an event: the span waits in a queue of at most 1,000 spans, and one reader reads the node of each span in turn, then makes it.
 
-- When the read fails or finds no node, or the queue is full, or the worker stops first, the span has no `horsies.workflow.*` attribute. The stored carrier still places it in the trace of the workflow start. `horsies.spans.worker_ended.read_failures{reason}` counts these spans: `read_failed` and `not_read`.
+- When the read fails or finds no node, or the queue is full, or the worker stops first, the span has no `horsies.run.*` attribute. The stored carrier still places it in the trace of the workflow start. `horsies.spans.worker_ended.read_failures{reason}` counts these spans: `read_failed` and `not_read`.
 - The span is made on the thread or task of the handler child that hands out the events. A span processor that exports in `on_end` delays the events by its export: use a batch span processor.
 
 ## The Trace Id of a Task
