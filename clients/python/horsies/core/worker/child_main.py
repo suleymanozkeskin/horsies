@@ -75,7 +75,6 @@ from horsies.core.models.boot_failure import (
 from horsies.core.telemetry.attempt_span import flush_attempt_spans_at_stop
 from horsies.core.types.result import Err, Ok, Result
 from horsies.core.worker.child_frames import (
-    MAX_BODY_BYTES,
     PROTOCOL_NUMBERS,
     AttemptStart,
     BodyReturnedFrame,
@@ -114,7 +113,6 @@ from horsies.core.worker.run_return import (
     CoreStoppedBeforeStart,
     MarkerEnd,
     ResultEnvelope,
-    ResultText,
     RunCancelled,
     RunReturn,
     SetRunning,
@@ -407,8 +405,8 @@ def start_native_parent_frames(sock: socket.socket) -> NativeParentFrames:
 
 def _end_child_over_bound(frame: ChildFrame, too_large: core.FrameTooLarge) -> NoReturn:
     """End the process: ``frame`` is over a bound of the header. That is a
-    defect of the child: every body is bounded before (``bounded_end``), and
-    every text is cut by the core."""
+    defect of the child: every result envelope is bounded where it is built
+    (``child_runner.encoded_result``), and every text is cut by the core."""
     logger.critical(
         'The child built a %s frame whose %s has %s bytes, over the bound of %s',
         type(frame).__name__,
@@ -660,48 +658,6 @@ def bounded_text(text: str, limit: int) -> str:
     return f'{safe[:limit]} [cut from {len(safe)} characters]'
 
 
-def envelope_bytes(text: ResultText) -> int:
-    """The size of the text of a result envelope in UTF-8 bytes. An ASCII
-    ``str`` has one byte per character, so its size is its length and nothing
-    is copied; any other ``str`` is encoded once to count its bytes. An
-    ``EncodedText`` holds its size."""
-    match text:
-        case str():
-            return len(text) if text.isascii() else len(text.encode('utf-8'))
-        case core.EncodedText():
-            return text.byte_count
-        case _ as unreachable:
-            assert_never(unreachable)
-
-
-def bounded_envelope(task_name: str, result: ResultEnvelope) -> ResultEnvelope:
-    """Make a result envelope safe to frame: an envelope too large to ever
-    be stored (over ``MAX_BODY_BYTES``) becomes ``WORKER_SERIALIZATION_ERROR``.
-    Logs that case. The size is that of ``envelope_bytes``. The encoder of the
-    core stops at the bound itself, so its text is never over it."""
-    size = envelope_bytes(result.text)
-    if size <= MAX_BODY_BYTES:
-        return result
-    logger.error(f'result of task {task_name} is {size} bytes, above the frame body bound')
-    return ResultEnvelope(core.result_over_bound_envelope_text(task_name))
-
-
-def bounded_end(task_name: str, end: RunEnd) -> RunEnd:
-    """``bounded_envelope`` of a result; a stop passes unchanged."""
-    match end:
-        case ResultEnvelope():
-            return bounded_envelope(task_name, end)
-        case CoreStoppedAfterBody(result=result, stopped=stopped):
-            return CoreStoppedAfterBody(
-                result=bounded_envelope(task_name, result),
-                stopped=stopped,
-            )
-        case StoppedBeforeRunning() | CoreStoppedBeforeStart():
-            return end
-        case _ as unreachable:
-            assert_never(unreachable)
-
-
 def end_shared_child_after_frame(end: SeatEnd, task_id: uuid.UUID) -> None:
     """Call after the frame that reports ``end`` of a shared child is
     written. An end that met the stopped core of the child ends the child
@@ -867,8 +823,8 @@ def _report_run(
 
     A run that stopped before its RUNNING update (``StoppedBeforeRunning``)
     writes no marker and ran no task code, so it left no work. The result
-    envelope is bounded here (``bounded_envelope``). A parent that is gone
-    ends the process (``_send_child_frame``).
+    envelope was bounded where it was built (``child_runner.encoded_result``).
+    A parent that is gone ends the process (``_send_child_frame``).
 
     The child ends itself once the frame of a run that met its stopped core
     is written: a start that the core refused (``CoreStoppedBeforeStart``),
@@ -886,7 +842,7 @@ def _report_run(
     started: AttemptStart
     match returned:
         case SetRunning(result=result, started_at=started_at):
-            end: RunEnd = bounded_envelope(frame.task_name, result)
+            end: RunEnd = result
             started = StartReported(started_at)
         case StoppedBeforeRunning() | CoreStoppedBeforeStart():
             end = returned

@@ -67,7 +67,11 @@ from horsies.core.codec.json_io import (
     dumps_json,
     SerializationError,
 )
-from horsies.core.codec.error_payload import serialize_error_payload
+from horsies.core.codec.error_payload import (
+    bounded_exception_text,
+    bounded_exception_type_name,
+    serialize_error_payload,
+)
 from horsies.core.codec.typed import (
     Json,
     conform_to_target,
@@ -107,6 +111,7 @@ from horsies.core.worker.stored_timeout import (
     TimeoutValueInvalid,
 )
 from horsies.core.worker.child_frames import (
+    MAX_BODY_BYTES,
     PROTOCOL_NUMBERS,
     RunTrace,
     run_trace_of,
@@ -126,6 +131,7 @@ from horsies.core.worker.run_return import (
     ResultFailed,
     ResultOutcome,
     ResultSucceeded,
+    ResultText,
     RunCancelled,
     RunReturn,
     RunWorkflow,
@@ -284,11 +290,77 @@ def result_outcome_of(out: Result[Any, TaskError]) -> ResultOutcome:
                     return ResultFailed(error_code_text(error.code), NothingRaised())
 
 
-def _encoded_error(error: TaskError) -> EncodedResult:
-    """The envelope of an error that the run built itself, and its outcome."""
-    return EncodedResult(
-        ResultEnvelope(serialize_error_payload(error)),
-        result_outcome_of(Err(error)),
+OVER_BOUND_OUTCOME: Final = ResultFailed(
+    OperationalCode.WORKER_SERIALIZATION_ERROR.value,
+    NothingRaised(),
+)
+"""The outcome of the over-bound error: what the worker stores for an
+envelope above the frame body bound, and what the attempt span ends with."""
+
+
+def envelope_bytes(text: ResultText) -> int:
+    """The size of the text of a result envelope in UTF-8 bytes. An ASCII
+    ``str`` has one byte per character, so its size is its length and nothing
+    is copied; any other ``str`` is encoded once to count its bytes. An
+    ``EncodedText`` holds its size. Pure."""
+    match text:
+        case str():
+            return len(text) if text.isascii() else len(text.encode('utf-8'))
+        case core.EncodedText():
+            return text.byte_count
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
+def encoded_result(task_name: str, text: ResultText, outcome: ResultOutcome) -> EncodedResult:
+    """The result of a run of task ``task_name`` whose envelope text is
+    ``text`` and holds ``outcome``: the one builder of a result envelope from
+    a text. The size is that of ``envelope_bytes``.
+
+    Outcomes:
+
+    - ``text`` is at most ``MAX_BODY_BYTES``: ``text`` with ``outcome``.
+    - ``text`` is above it: ``over_bound_result(task_name, outcome)``, the
+      over-bound error that names what ``text`` held. Logs this case.
+
+    Does not frame, send or store the result.
+    """
+    size = envelope_bytes(text)
+    if size <= MAX_BODY_BYTES:
+        return EncodedResult(ResultEnvelope(text), outcome)
+    logger.error(f'result of task {task_name} is {size} bytes, above the frame body bound')
+    return over_bound_result(task_name, outcome)
+
+
+def over_bound_result(task_name: str, refused: ResultOutcome) -> EncodedResult:
+    """The result of a run of task ``task_name`` whose envelope, which held
+    ``refused``, is above the frame body bound (``MAX_BODY_BYTES``):
+    ``WORKER_SERIALIZATION_ERROR`` with ``OVER_BOUND_OUTCOME``, in the text
+    that the core writes and every client stores. Its data names what was
+    refused:
+
+    - ``ResultSucceeded``: an ok value (``result_over_bound_envelope_text``);
+    - ``ResultFailed``: an error, with its code
+      (``error_over_bound_envelope_text``).
+
+    Pure. Does not log.
+    """
+    match refused:
+        case ResultSucceeded():
+            text = core.result_over_bound_envelope_text(task_name)
+        case ResultFailed(error_code=error_code):
+            text = core.error_over_bound_envelope_text(task_name, error_code)
+        case _ as unreachable:
+            assert_never(unreachable)
+    return EncodedResult(ResultEnvelope(text), OVER_BOUND_OUTCOME)
+
+
+def _encoded_error(task_name: str, error: TaskError) -> EncodedResult:
+    """The result of an error of task ``task_name`` that the run built
+    itself: its envelope under the bound (``encoded_result``), and its
+    outcome."""
+    return encoded_result(
+        task_name, serialize_error_payload(error), result_outcome_of(Err(error)),
     )
 
 
@@ -303,7 +375,7 @@ def _serialization_error_response(
         message=str(error),
         data={'task_name': task_name},
     )
-    return _encoded_error(task_error)
+    return _encoded_error(task_name, task_error)
 
 
 def _stored_timeout_refusal_response(
@@ -341,7 +413,7 @@ def _stored_timeout_refusal_response(
         message=reason,
         data=data,
     )
-    return _encoded_error(task_error)
+    return _encoded_error(task_name, task_error)
 
 
 from horsies.core.errors import ConfigurationError, HorsiesErrorCode
@@ -1241,7 +1313,7 @@ def _resolution_failure(task_name: str, message: str) -> EncodedResult:
         message=message,
         data={'task_name': task_name},
     )
-    return _encoded_error(task_error)
+    return _encoded_error(task_name, task_error)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1774,11 +1846,11 @@ def _task_exception_response(task_name: str, e: BaseException) -> EncodedResult:
     # If the task raised an exception, we wrap it in a TaskError
     task_error = TaskError(
         code=OperationalCode.TASK_EXCEPTION,
-        message=f'{type(e).__name__}: {exception_text(e)}',
+        message=f'{bounded_exception_type_name(e)}: {bounded_exception_text(e)}',
         data={'task_name': task_name},
         exception=e,  # pydantic will accept and we flatten on serialization if needed elsewhere
     )
-    return _encoded_error(task_error)
+    return _encoded_error(task_name, task_error)
 
 
 def _encode_task_outcome(
@@ -1842,24 +1914,9 @@ def _encode_task_outcome(
         )
     with spans.excluded():
         ser = dumps_json(envelope)
-    if is_err(ser):
-        return _serialization_error_response(task_name, ser.err_value)
-    return EncodedResult(ResultEnvelope(ser.ok_value), result_outcome_of(out))
-
-
-def _result_over_bound_response(task_name: str) -> EncodedResult:
-    """The result of a task whose encoded result passed the bound of a frame
-    body (``MAX_BODY_BYTES``): ``WORKER_SERIALIZATION_ERROR``, written by the
-    core (``result_over_bound_envelope_text``), the text that every client
-    stores for it. Logs it."""
-    logger.error(f'result of task {task_name} is above the frame body bound')
-    return EncodedResult(
-        ResultEnvelope(core.result_over_bound_envelope_text(task_name)),
-        ResultFailed(
-            error_code_text(OperationalCode.WORKER_SERIALIZATION_ERROR),
-            NothingRaised(),
-        ),
-    )
+        if is_err(ser):
+            return _serialization_error_response(task_name, ser.err_value)
+        return encoded_result(task_name, ser.ok_value, result_outcome_of(out))
 
 
 @dataclass(frozen=True, slots=True)
@@ -1908,9 +1965,10 @@ def encoded_of_walk(
     not a refusal of the codec is raised as it was."""
     match written:
         case core.EncodedText():
-            return EncodedResult(ResultEnvelope(written), outcome)
+            return encoded_result(task_name, written, outcome)
         case core.ResultOverBound():
-            return _result_over_bound_response(task_name)
+            logger.error(f'result of task {task_name} is above the frame body bound')
+            return over_bound_result(task_name, outcome)
         case core.WalkRefused():
             return _encode_refused_response(task_name, walk_refusal_text(written))
         case core.UnitRaised(error=error, position=position):
@@ -2011,11 +2069,11 @@ def advance_one_pass_walk(walk: OnePassWalk) -> WalkSlice:
             assert_never(unreachable)
 
 
-def stopped_end_path_result(cause: CancelCause) -> EncodedResult:
-    """What a run returns in place of a result that its stop dropped: the
-    deadline, an operator cancel or a lost claim came before the encode of the
-    result ended. The end of the run is the end of that stop, so nothing reads
-    this envelope. Pure."""
+def stopped_end_path_result(task_name: str, cause: CancelCause) -> EncodedResult:
+    """What a run of task ``task_name`` returns in place of a result that its
+    stop dropped: the deadline, an operator cancel or a lost claim came before
+    the encode of the result ended. The end of the run is the end of that
+    stop, so nothing reads this envelope. Pure."""
     match cause:
         case CancelCause.DEADLINE:
             code = OutcomeCode.TASK_TIMEOUT
@@ -2023,7 +2081,7 @@ def stopped_end_path_result(cause: CancelCause) -> EncodedResult:
             code = OutcomeCode.TASK_CANCELLED
         case _ as unreachable:
             assert_never(unreachable)
-    return _encoded_error(TaskError(
+    return _encoded_error(task_name, TaskError(
         code=code,
         message='the result was dropped: a stop came before its encode ended',
     ))

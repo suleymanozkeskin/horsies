@@ -133,8 +133,7 @@ class _RecordingWriter:
         with self._lock:
             self.frames.append(frame)
 
-    def send_result(self, task_name: str, frame: SharedResultFrame) -> None:
-        _ = task_name
+    def send_result(self, frame: SharedResultFrame) -> None:
         with self._lock:
             self.frames.append(frame)
 

@@ -12,16 +12,25 @@
 //   another value (`string`, `number`, `bigint`, `boolean`, `symbol`);
 // - `message` and `repr`: `String(value)`, or `value of type <type>` when that conversion throws; `traceback` is
 //   empty.
-// Each text is cut at a character boundary: `message` and `repr` at 16 KiB of UTF-8, `traceback` at 64 KiB. A read
-// that throws (a getter, a revoked `Proxy`) gives a fixed text. No function here throws.
+// Each text is cut by the rule of the core (`cutExceptionText`): `type`, `message` and `repr` at
+// `MAX_EXCEPTION_TEXT_BYTES`, `traceback` at `MAX_TRACEBACK_BYTES`, both from the core's constants. A read that
+// throws (a getter, a revoked `Proxy`) gives a fixed text. No function here throws.
 
+import {
+  EXCEPTION_CUT_MARK,
+  MAX_EXCEPTION_TEXT_BYTES,
+  MAX_TRACEBACK_BYTES,
+} from "../_catalog/codec_bounds.ts";
 import { isArray, isBigint, isBoolean, isNumber, isObjectLike, isString } from "../codec/values.ts";
 
-/** The longest `message` and `repr`, in bytes of UTF-8 (the core's panic text bound). */
-export const MESSAGE_CUT_BYTES: number = 16 * 1024;
+/** The size in bytes of the UTF-8 form of the cut mark (ASCII). */
+const CUT_MARK_BYTES: number = new TextEncoder().encode(EXCEPTION_CUT_MARK).length;
 
-/** The longest `traceback`, in bytes of UTF-8 (the core's backtrace bound). */
-export const TRACEBACK_CUT_BYTES: number = 64 * 1024;
+/**
+ * The bound of a cut text: `"text"` for `type`, `message` and `repr` (`MAX_EXCEPTION_TEXT_BYTES`), `"traceback"` for
+ * `traceback` (`MAX_TRACEBACK_BYTES`).
+ */
+export type ExceptionTextBound = "text" | "traceback";
 
 /** The most links of a `cause` chain in a traceback, the thrown error included. */
 export const MAX_CAUSE_LINKS = 64;
@@ -48,23 +57,23 @@ export function thrownRecord(cause: unknown): ThrownRecord {
   const error = errorOf(cause);
 
   if (error === undefined) {
-    const message = cutAtCharacter(valueText(cause), MESSAGE_CUT_BYTES);
+    const message = cutExceptionText(valueText(cause), "text");
 
     return Object.freeze({ type: typeNameOf(cause), message, repr: message, traceback: "" });
   }
 
-  const type = cutAtCharacter(readText(() => error.name), MESSAGE_CUT_BYTES);
+  const type = cutExceptionText(readText(() => error.name), "text");
   const summary = zodSummaryOf(error);
 
   if (summary !== undefined) {
-    const text = cutAtCharacter(summary, MESSAGE_CUT_BYTES);
+    const text = cutExceptionText(summary, "text");
 
     return Object.freeze({ type, message: text, repr: text, traceback: text });
   }
 
-  const message = cutAtCharacter(readText(() => error.message), MESSAGE_CUT_BYTES);
+  const message = cutExceptionText(readText(() => error.message), "text");
 
-  return Object.freeze({ type, message, repr: message, traceback: cutAtCharacter(chainText(error), TRACEBACK_CUT_BYTES) });
+  return Object.freeze({ type, message, repr: message, traceback: cutExceptionText(chainText(error), "traceback") });
 }
 
 /** `cause` as an `Error`, or `undefined` for any other value (and for a value whose prototype check throws). */
@@ -245,20 +254,46 @@ function issueText(cause: unknown): string {
   return parts.length === 0 ? `[${codeText}]` : `${parts.join(".")}: [${codeText}]`;
 }
 
-/** `text` cut to at most `bytes` bytes of UTF-8, at a character boundary. Pure. */
-export function cutAtCharacter(text: string, bytes: number): string {
+/** The size of `bound` in bytes of UTF-8, the mark of a cut included. Each bound is larger than the mark. Pure. */
+export function boundBytes(bound: ExceptionTextBound): number {
+  switch (bound) {
+    case "text":
+      return MAX_EXCEPTION_TEXT_BYTES;
+    case "traceback":
+      return MAX_TRACEBACK_BYTES;
+    default: {
+      const unreachable: never = bound;
+
+      return unreachable;
+    }
+  }
+}
+
+/**
+ * `text` cut to at most `boundBytes(bound)` bytes of UTF-8, keeping its head. A text of at most the bound is returned
+ * as it is. A longer text is cut at a character boundary and ends with `EXCEPTION_CUT_MARK`; the kept text and the mark
+ * together are at most the bound. Pure.
+ */
+export function cutExceptionText(text: string, bound: ExceptionTextBound): string {
+  const bytes = boundBytes(bound);
+  const keptBudget = bytes - CUT_MARK_BYTES;
   let used = 0;
   let end = 0;
+  let keptEnd = 0;
 
   for (const character of text) {
     const size = utf8Size(character);
 
     if (used + size > bytes) {
-      return text.slice(0, end);
+      return `${text.slice(0, keptEnd)}${EXCEPTION_CUT_MARK}`;
     }
 
     used += size;
     end += character.length;
+
+    if (used <= keptBudget) {
+      keptEnd = end;
+    }
   }
 
   return text;

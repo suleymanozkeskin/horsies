@@ -92,3 +92,16 @@ def test_the_core_writes_the_over_bound_error_text_of_its_vector() -> None:
     assert isinstance(inputs, dict)
 
     assert core.result_over_bound_envelope_text(text_of(inputs, 'task_name')) == text_of(vector, 'text')
+
+
+@pytest.mark.unit
+def test_the_core_writes_the_over_bound_error_text_of_a_refused_error_of_its_vector() -> None:
+    vector = next(
+        row for row in _VECTORS if text_of(row, 'name') == 'worker_serialization_error_error_over_bound'
+    )
+    inputs = vector['inputs']
+    assert isinstance(inputs, dict)
+
+    assert core.error_over_bound_envelope_text(
+        text_of(inputs, 'task_name'), text_of(inputs, 'refused_error_code'),
+    ) == text_of(vector, 'text')

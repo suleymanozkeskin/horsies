@@ -507,7 +507,7 @@ def test_the_writer_holds_neither_the_gil_nor_a_copy_of_a_large_result() -> None
         drainer.start()
         baseline = tracemalloc.get_traced_memory()[0]
         tracemalloc.reset_peak()
-        writer.send_result('task', frame)
+        writer.send_result(frame)
         closer = threading.Thread(target=finish_writes, name='test-writer-close')
         closer.start()
         largest_gap = asyncio.run(tick_until_read())

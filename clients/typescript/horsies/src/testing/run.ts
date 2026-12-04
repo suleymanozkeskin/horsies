@@ -13,6 +13,8 @@
 import {
   MAX_JSON_DEPTH,
   MAX_RESULT_VALUE_BYTES,
+  REFUSED_OUTCOME_KEY,
+  REFUSED_OUTCOME_VALUE,
   RESULT_OVER_BOUND_BYTES_KEY,
   RESULT_OVER_BOUND_MESSAGE,
   RESULT_OVER_BOUND_TASK_NAME_KEY,
@@ -215,6 +217,7 @@ function overBoundError(taskName: string): TaskError {
     data: {
       [RESULT_OVER_BOUND_TASK_NAME_KEY]: taskName,
       [RESULT_OVER_BOUND_BYTES_KEY]: MAX_RESULT_VALUE_BYTES,
+      [REFUSED_OUTCOME_KEY]: REFUSED_OUTCOME_VALUE,
     },
     exception: null,
     subWorkflow: null,

@@ -24,6 +24,7 @@ mod walk;
 #[cfg(test)]
 mod tests;
 
+use horsies_core::core::task::RefusedOutcome;
 use horsies_core::frame_protocol::MAX_BODY_BYTES;
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
@@ -293,13 +294,26 @@ fn encode_ok_value(
     }
 }
 
-/// The text of the stored envelope of a result of task `task_name` that is
+/// The text of the stored envelope of an ok value of task `task_name` that is
 /// above the bound of a frame body. The core writes it (the same text that
 /// the child host of the core writes for the same result); Python builds no
 /// text of this error.
 #[pyfunction]
 fn result_over_bound_envelope_text(task_name: &str) -> String {
-    horsies_core::core::task::result_over_bound_envelope_text(task_name)
+    horsies_core::core::task::result_over_bound_envelope_text(task_name, &RefusedOutcome::Value)
+}
+
+/// The text of the stored envelope of an error of task `task_name` that is
+/// above the bound of a frame body: the same over-bound error, with the stored
+/// code `error_code` of the refused error in its data. The core writes it.
+#[pyfunction]
+fn error_over_bound_envelope_text(task_name: &str, error_code: &str) -> String {
+    horsies_core::core::task::result_over_bound_envelope_text(
+        task_name,
+        &RefusedOutcome::Error {
+            code: error_code.to_owned(),
+        },
+    )
 }
 
 pub fn add_encode(module: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -313,5 +327,6 @@ pub fn add_encode(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(build_encode_plan, module)?)?;
     module.add_function(wrap_pyfunction!(encode_ok_value, module)?)?;
     module.add_function(wrap_pyfunction!(result_over_bound_envelope_text, module)?)?;
+    module.add_function(wrap_pyfunction!(error_over_bound_envelope_text, module)?)?;
     Ok(())
 }
